@@ -31,6 +31,15 @@ struct Mp3Info {
         : sampleRate(rate), channels(ch), bitrate(br), isValid(true) {}
 };
 
+// MP3 backend selection. minimp3 is the default and the supported
+// configuration; Helix is opt-in and temporary (FastLED#4139).
+#if defined(FASTLED_MP3_BACKEND_HELIX) && defined(FASTLED_MP3_BACKEND_MINIMP3)
+#error "Select only one FastLED MP3 backend"
+#endif
+#if !defined(FASTLED_MP3_BACKEND_HELIX) && !defined(FASTLED_MP3_BACKEND_MINIMP3)
+#define FASTLED_MP3_BACKEND_MINIMP3
+#endif
+
 namespace third_party {
     // Forward declarations of internal implementation classes
     class Mp3StreamDecoderImpl;
@@ -63,6 +72,103 @@ namespace third_party {
     // Mp3Minimp3Decoder wraps the vendored minimp3 decoder (fixed-point by
     // default; see MINIMP3_FLOAT_POINT for the float opt-out).
     // This is exposed for backend-parity testing.
+#if defined(FASTLED_MP3_BACKEND_HELIX)
+    // Mp3HelixDecoder wraps the Helix MP3 fixed-point decoder.
+    //
+    // Restored in FastLED#4139 as a *selectable* backend so the shipping
+    // fixed-point minimp3 can be compared against it on real hardware, not just
+    // on a host. minimp3 remains the default; Helix is opt-in with
+    // -DFASTLED_MP3_BACKEND_HELIX.
+    //
+    // NOTE ON LICENSING: libhelix_mp3 is RPSL/RCSL, which is why FastLED#4056
+    // removed it. It is back deliberately and temporarily, by maintainer
+    // decision, to close the performance gap; the licence question is deferred,
+    // not resolved. Anything shipping with this backend selected carries those
+    // obligations. See src/third_party/libhelix_mp3/RPSL.txt and RCSL.txt.
+    class Mp3HelixDecoder {
+    public:
+        Mp3HelixDecoder() FL_NO_EXCEPT;
+        ~Mp3HelixDecoder() FL_NO_EXCEPT;
+
+        // Initialize the decoder. Returns true on success.
+        bool init();
+
+        // Reset decoder state
+        void reset();
+
+        // Decode MP3 data from the input buffer. Calls the provided callback
+        // for each decoded frame. Returns the number of frames decoded.
+        template <typename Fn>
+        int decode(const fl::u8* data, fl::size len, Fn on_frame) {
+            if (!mDecoder) {
+                return 0;
+            }
+
+            const fl::u8* inptr = data;
+            fl::size bytes_left = len;
+            int frames_decoded = 0;
+
+            while (bytes_left > 0) {
+                // Find sync word
+                int offset = findSyncWord(inptr, bytes_left);
+                if (offset < 0) {
+                    break;  // No sync word found
+                }
+
+                inptr += offset;
+                bytes_left -= offset;
+
+                // Decode one frame
+                int result = decodeFrame(&inptr, &bytes_left);
+                if (result == 0) {
+                    // Successfully decoded a frame
+                    Mp3Frame frame;
+                    frame.pcm = mPcmBuffer.get();
+                    frame.samples = mFrameInfo.outputSamps / mFrameInfo.nChans;
+                    frame.channels = mFrameInfo.nChans;
+                    frame.sample_rate = mFrameInfo.samprate;
+                    frame.bitrate = mFrameInfo.bitrate;
+                    frame.version = mFrameInfo.version;
+                    frame.layer = mFrameInfo.layer;
+
+                    on_frame(frame);
+                    frames_decoded++;
+                } else if (result < 0) {
+                    // Decode error - skip a bit and try again
+                    if (bytes_left > 0) {
+                        inptr++;
+                        bytes_left--;
+                    }
+                }
+            }
+
+            return frames_decoded;
+        }
+
+        // Decode MP3 data and convert to audio::Sample objects
+        fl::vector<audio::Sample> decodeToAudioSamples(const fl::u8* data, fl::size len);
+
+        // Public members/methods used by internal decoder implementation
+        int findSyncWord(const fl::u8* buf, fl::size len);
+        int decodeFrame(const fl::u8** inbuf, fl::size* bytes_left);
+
+        fl::unique_ptr<fl::i16[], Mp3MemoryDeleter<fl::i16>> mPcmBuffer;
+        struct FrameInfo {
+            int bitrate;
+            int nChans;
+            int samprate;
+            int bitsPerSample;
+            int outputSamps;
+            int layer;
+            int version;
+        };
+        FrameInfo mFrameInfo;
+
+    private:
+        void* mDecoder;  // HMP3Decoder handle
+    };
+#endif  // FASTLED_MP3_BACKEND_HELIX
+
     class Mp3Minimp3Decoder {
     public:
         Mp3Minimp3Decoder() FL_NO_EXCEPT;

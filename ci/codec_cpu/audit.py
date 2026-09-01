@@ -29,7 +29,20 @@ PROFILE_RUNS = 30
 # reference the fixed-vs-float gates compare against, and it keeps its history
 # rather than being replaced (FastLED#4110). They cannot share a translation
 # unit, so each has its own source below and its own namespace.
+# "helix" is the retired RPSL/RCSL decoder, restored under ci/ as a
+# benchmark-only reference while FastLED#4139 closes the ~1.59x gap FastLED#4138
+# measured. It is never compiled into the library; see
+# ci/codec_cpu/reference/README.md. Remove it, and the reference directory, once
+# parity lands.
+HELIX_REFERENCE = ROOT / "ci" / "codec_cpu" / "reference"
+HAS_HELIX = (
+    HELIX_REFERENCE / "third_party" / "libhelix_mp3" / "_build.cpp.hpp"
+).exists()
 BACKENDS = ("minimp3-float", "minimp3-fixed")
+# Helix carries no stage or operation instrumentation, so it takes part in the
+# host cycle profile only -- everything else keyed on BACKENDS would have
+# nothing to report for it.
+CYCLE_BACKENDS = BACKENDS + (("helix",) if HAS_HELIX else ())
 STAGES = (
     "scalefactors",
     "huffman",
@@ -457,6 +470,19 @@ def _common_compile_flags(optimization: str = "-O0") -> list[str]:
     ]
 
 
+def _helix_flags() -> list[str]:
+    """Flags that switch the benchmark-only Helix backend on.
+
+    Only the plain driver gets these. The instrumented builds run LLVM
+    stage/operation passes that Helix is not annotated for, and defining
+    FL_CODEC_CPU_HAS_HELIX there would make driver.cpp reference a decode
+    function whose object is not in that link.
+    """
+    if not HAS_HELIX:
+        return []
+    return [f"-I{HELIX_REFERENCE}", "-DFL_CODEC_CPU_HAS_HELIX=1"]
+
+
 def build_instrumented_driver(*, operations: bool = True) -> InstrumentedDriver:
     BUILD.mkdir(parents=True, exist_ok=True)
     compiler = compiler_path()
@@ -547,12 +573,15 @@ def build_plain_driver() -> Path:
         "minimp3": ROOT / "ci" / "codec_memory" / "minimp3_audit.cpp",
         "minimp3_fixed": ROOT / "ci" / "codec_cpu" / "minimp3_fixed_driver.cpp",
     }
+    if HAS_HELIX:
+        plain_sources["helix"] = ROOT / "ci" / "codec_cpu" / "helix_driver.cpp"
     for backend, source in plain_sources.items():
         obj = BUILD / f"{backend}.plain.o"
         RunningProcess.run(
             [
                 str(compiler),
                 *_common_compile_flags("-O1"),
+                *_helix_flags(),
                 "-g",
                 "-gdwarf-4",
                 "-c",
@@ -569,6 +598,7 @@ def build_plain_driver() -> Path:
         [
             str(compiler),
             *_common_compile_flags("-O1"),
+            *_helix_flags(),
             "-g",
             "-gdwarf-4",
             str(Path(__file__).with_name("driver.cpp")),
@@ -673,8 +703,8 @@ def run_host_stage_profile(binary: Path) -> dict[str, dict[str, float]]:
 
 def run_cycle_profile(binary: Path) -> dict[str, float]:
     affinity = host_affinity_prefix()
-    samples: dict[str, list[int]] = {backend: [] for backend in BACKENDS}
-    for backend in BACKENDS:
+    samples: dict[str, list[int]] = {backend: [] for backend in CYCLE_BACKENDS}
+    for backend in CYCLE_BACKENDS:
         for _ in range(PROFILE_RUNS):
             result = RunningProcess.run(
                 [
@@ -692,12 +722,22 @@ def run_cycle_profile(binary: Path) -> dict[str, float]:
                 raise RuntimeError(f"cycle profile result missing for {backend}")
             samples[backend].append(int(match.group(4)))
     report: dict[str, float] = {}
-    for backend in BACKENDS:
+    for backend in CYCLE_BACKENDS:
         report[backend] = round(statistics.median(samples[backend]), 6)
         print(
             f"HOST_CYCLES:backend={backend}:runs={PROFILE_RUNS}:"
             f"median={report[backend]}:source=clang-readcyclecounter"
         )
+    # The point of keeping Helix in the tree (FastLED#4139) is this line: the
+    # shipping fixed-point build's distance from the decoder it replaced, on
+    # this host, this run. Reported rather than gated -- Helix is a target to
+    # reach, not a budget to hold.
+    if "helix" in report and report["helix"]:
+        for backend in BACKENDS:
+            print(
+                f"HELIX_RATIO:backend={backend}:"
+                f"ratio={report[backend] / report['helix']:.3f}"
+            )
     return report
 
 

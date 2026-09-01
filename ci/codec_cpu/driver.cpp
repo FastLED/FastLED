@@ -6,6 +6,12 @@
 
 #include "fl/codec/mp3_memory.h"
 
+#if defined(FL_CODEC_CPU_HAS_HELIX)
+/* Benchmark-only reference decoder; see ci/codec_cpu/reference/README.md.
+   RPSL/RCSL, never linked into the FastLED library. */
+#include "third_party/libhelix_mp3/pub/mp3dec.h"
+#endif
+
 // Pinned to the float variant: this driver links minimp3_audit.o, which pins it
 // the same way, and the audit's host baselines are keyed by that build's
 // symbols. minimp3.h now defaults to fixed point, so relying on the default
@@ -194,6 +200,61 @@ bool decodeMinimp3(const unsigned char* data, size_t size, uint64_t* checksum,
     return *frames > frames_before;
 }
 
+#if defined(FL_CODEC_CPU_HAS_HELIX)
+/* Helix decode, for the benchmark-only reference backend. Structurally the same
+   loop as decodeMinimp3 above -- same checksum, same frame accounting -- so the
+   measured work is comparable. The API differs in one way that matters: Helix
+   does not scan for sync itself, so MP3FindSyncWord runs before every frame,
+   where minimp3 folds that into mp3dec_decode_frame_r. That is Helix's real
+   cost shape, not an artefact of the harness. */
+bool decodeHelix(const unsigned char* data, size_t size, uint64_t* checksum,
+                 int* frames) {
+    const int frames_before = *frames;
+    HMP3Decoder dec = fl::third_party::MP3InitDecoder();
+    if (!dec) {
+        return false;
+    }
+    int16_t* pcm = static_cast<int16_t*>(::malloc(2304 * sizeof(int16_t)));
+    if (!pcm) {
+        fl::third_party::MP3FreeDecoder(dec);
+        return false;
+    }
+    const unsigned char* read = data;
+    int bytes_left = static_cast<int>(size);
+    while (bytes_left > 4) {
+        const int offset = fl::third_party::MP3FindSyncWord(read, bytes_left);
+        if (offset < 0) {
+            break;
+        }
+        read += offset;
+        bytes_left -= offset;
+        size_t left = static_cast<size_t>(bytes_left);
+        const int err = fl::third_party::MP3Decode(dec, &read, &left, pcm, 0);
+        bytes_left = static_cast<int>(left);
+        if (err != 0) {
+            /* Resync one byte on, the way a caller recovers from a bad frame. */
+            if (bytes_left > 1) {
+                read += 1;
+                bytes_left -= 1;
+                continue;
+            }
+            break;
+        }
+        MP3FrameInfo info;
+        ::memset(&info, 0, sizeof(info));
+        fl::third_party::MP3GetLastFrameInfo(dec, &info);
+        if (info.outputSamps > 0 && info.nChans > 0) {
+            *checksum ^= checksumPcm(pcm, info.outputSamps / info.nChans,
+                                     info.nChans);
+            ++*frames;
+        }
+    }
+    ::free(pcm);
+    fl::third_party::MP3FreeDecoder(dec);
+    return *frames > frames_before;
+}
+#endif // FL_CODEC_CPU_HAS_HELIX
+
 } // anonymous namespace
 
 extern "C" void fastled_mp3_cpu_stage_enter(int stage) {
@@ -272,8 +333,18 @@ void Mp3MemoryFree(void* ptr, fl::size bytes, Mp3MemoryTag tag) FL_NO_EXCEPT {
 int main(int argc, char** argv) {
     const bool want_fixed = argc == 2 && ::strcmp(argv[1], "minimp3-fixed") == 0;
     const bool want_float = argc == 2 && ::strcmp(argv[1], "minimp3-float") == 0;
-    if (!want_fixed && !want_float) {
-        ::fprintf(stderr, "usage: codec_cpu_driver minimp3-float|minimp3-fixed\n");
+#if defined(FL_CODEC_CPU_HAS_HELIX)
+    const bool want_helix = argc == 2 && ::strcmp(argv[1], "helix") == 0;
+#else
+    const bool want_helix = false;
+#endif
+    if (!want_fixed && !want_float && !want_helix) {
+        ::fprintf(stderr,
+                  "usage: codec_cpu_driver minimp3-float|minimp3-fixed"
+#if defined(FL_CODEC_CPU_HAS_HELIX)
+                  "|helix"
+#endif
+                  "\n");
         return 2;
     }
     uint64_t checksum = 0;
@@ -296,11 +367,19 @@ int main(int argc, char** argv) {
         }
         callgrindStart();
         const uint64_t cycle_start = cycleCounter();
-        const bool decoded =
-            want_fixed ? decodeMinimp3<FixedVariant>(data, size, &checksum,
-                                                     &frames)
-                       : decodeMinimp3<FloatVariant>(data, size, &checksum,
-                                                     &frames);
+        bool decoded;
+#if defined(FL_CODEC_CPU_HAS_HELIX)
+        if (want_helix) {
+            decoded = decodeHelix(data, size, &checksum, &frames);
+        } else
+#endif
+        {
+            decoded = want_fixed
+                          ? decodeMinimp3<FixedVariant>(data, size, &checksum,
+                                                        &frames)
+                          : decodeMinimp3<FloatVariant>(data, size, &checksum,
+                                                        &frames);
+        }
         cycles += cycleCounter() - cycle_start;
         callgrindStop();
         ::free(data);
