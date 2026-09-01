@@ -734,9 +734,13 @@ def run_cycle_profile(binary: Path) -> dict[str, float]:
     # reach, not a budget to hold.
     if "helix" in report and report["helix"]:
         for backend in BACKENDS:
+            ratio = report[backend] / report["helix"]
+            # Spelled out because a bare "1.59x" reads as "faster" to most
+            # people, and it means the opposite here.
+            sense = "slower" if ratio > 1.0 else "faster"
             print(
-                f"HELIX_RATIO:backend={backend}:"
-                f"ratio={report[backend] / report['helix']:.3f}"
+                f"HELIX_RATIO:backend={backend}:ratio={ratio:.3f}:"
+                f"sense={sense}:pct={abs(ratio - 1.0) * 100:.0f}"
             )
     return report
 

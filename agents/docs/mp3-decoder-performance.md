@@ -14,11 +14,15 @@ earlier on different hardware.
 
 Scalar (`-DMINIMP3_NO_SIMD`), `-O2` with inlining, five-file corpus, 892 frames:
 
-| build | instructions | vs Helix | ships on |
-|---|---|---|---|
-| minimp3-float | 202,832,660 | **0.91x** | hosts with an FPU |
-| minimp3-fixed | 353,592,466 | **1.59x** | every embedded target |
-| helix | 222,939,814 | 1.00x | -- |
+Ratios below are `backend / helix` **instructions executed**, so higher is
+worse. 1.59x means minimp3-fixed does 59% *more* work than Helix, not that it is
+faster.
+
+| build | instructions | vs Helix | | ships on |
+|---|---|---|---|---|
+| minimp3-float | 202,832,660 | 0.91x | **9% fewer instructions** | hosts with an FPU |
+| minimp3-fixed | 353,592,466 | 1.59x | **59% MORE instructions** | every embedded target |
+| helix | 222,939,814 | 1.00x | (reference) | -- |
 
 The configuration matters more than it looks. At `-O1 -fno-inline` (the audit's
 flags) the same comparison gives 1.42x by instructions and 1.18x by cycles.
