@@ -94,29 +94,36 @@ large unrolled routine; minimp3's `mp3d_synth_pair` is small and called many
 times. Static size does not order the two -- dynamic instruction count does,
 and that is the table above.
 
-## Fresh measurement, 2026-09-01
+## Withdrawn: the first cycle measurement
 
-Helix reconstructed from `6990cdc3e4^` into a scratch directory and driven by a
-harness copying `ci/codec_cpu/driver.cpp` verbatim: same five-file corpus, same
-`__builtin_readcyclecounter`, same FNV-1a checksum, same flags. Only the decoder
-differs. All three decode 892 frames -- if that count diverges the comparison is
-void. Median of 30 runs, pinned to one core.
+The first pass at this used wall-clock cycles and produced 2.41x / 1.59x. Both
+numbers are withdrawn. The run was taken at load average 12, with SIMD enabled
+on the minimp3 side and none on Helix's (its acceleration is ARM assembly),
+which is three independent errors in one measurement.
 
-| backend | audit flags | vs Helix | production flags | vs Helix |
-|---|---|---|---|---|
-| minimp3-float | 163,146,708 | 0.60x | 39,078,828 | 0.60x |
-| minimp3-fixed | 660,438,396 | 2.41x | 102,928,770 | **1.59x** |
-| helix | 274,149,774 | 1.00x | 64,732,068 | 1.00x |
+It is recorded here because the failure mode is instructive: every absolute
+figure in that run was inflated about 3x, *including for binaries that had not
+been rebuilt*, and that was visible in the data at the time. A three-fold shift
+in an untouched binary is a machine-state problem, not a code problem.
 
-*Audit flags* are `audit.py`'s: `-O1 -fno-inline -DMINIMP3_NO_SIMD`.
-*Production flags* are `-O2` with inlining and SIMD on. `-fno-inline` inflates
-the fixed-point gap from 1.59x to 2.41x; it does not create it. Measuring only
-under audit flags would have overstated the problem by half, and measuring only
-the float build would have missed it entirely.
+Use Callgrind. It cannot fail this way.
 
-**Helix was not restored to the tree and must not be.** The measurement is
-reproducible from git history; the RPSL/RCSL obligations are the entire reason
-the code was removed.
+## Accuracy, for context
+
+The speed gap is not free -- minimp3-fixed buys real accuracy with it:
+
+| decoder | PSNR on `l3-hecommon.bit` |
+|---|---|
+| minimp3-fixed (ships) | **123.24 dB** |
+| helix | 102.87 dB |
+| ISO limited-accuracy floor | 60 dB |
+
+minimp3-fixed is **20.37 dB better than Helix** and holds 63 dB of margin over
+the ISO floor. A 16-bit MAC variant was measured at 44.37 dB -- 15 dB *below*
+the floor -- so that particular trade is closed (FastLED#4108).
+
+Any speed work has to keep 123.24 dB, or state plainly what it is spending and
+why.
 
 ## Where to look for the slowdown
 
