@@ -172,6 +172,72 @@ dB of accuracy. The cost here is the clamp being evaluated per intermediate at
 all. Any change must keep #4127's bounds and its ISO conformance -- the 83-vector
 suite exists precisely to catch a regression there.
 
+## The saturation defends exactly one malformed stream
+
+Follow-up measurement, because the Callgrind finding above was taken on x86-64
+and the obvious fix -- int64 accumulation -- is the thing FastLED#4133 proved
+costs +78% on 32-bit. Two questions had to be settled before touching anything:
+does the cost exist on the target, and does the saturation ever do anything?
+
+**Does it cost on RISC-V?** Yes. `mp3d_DCT_II` compiled for riscv32-esp at
+`-Os`, scalar, with the butterfly saturation stripped as an experiment:
+
+| riscv32 `mp3d_DCT_II` | instructions |
+|---|---|
+| with saturation (ships) | **373** |
+| without | **252** |
+| | **-121, -32.4%** |
+
+So it is not an x86 artefact. A third of that function is clamping.
+
+**Does the clamp ever fire?** Almost never, and never on anything valid.
+Instrumented `mp3d_sat64` counting actual clamps, not calls:
+
+| corpus | calls | clamps | rate |
+|---|---|---|---|
+| 83 ISO conformance vectors | 154,115,265 | 4,609 | 0.003% |
+| repo corpus (real music) | 82,537,927 | **0** | 0% |
+
+And every one of those 4,609 comes from a single file:
+
+    l3-nonstandard-big-iscf.bit    4609 clamps
+    (all other 82 vectors)            0
+
+That is the malformed intensity-stereo vector -- the same stream that found the
+polyphase UB in FastLED#4133. Its scalefactors drive the DSP far outside
+anything a conformant encoder produces.
+
+### What this reframes
+
+The trade is not accuracy versus speed. On conformant input, saturating and not
+saturating produce **identical output** -- the branch is never taken. The trade
+is *malformed-input robustness* versus about a third of the DCT-32 on every
+32-bit target.
+
+That robustness is not worthless, and the reason is in minimp3.h's own comment:
+without the clamp a wrap produces "a sign-flipped full-scale sample -- an
+audible bang instead of a bounded clip". For a decoder fed untrusted bytes that
+is a real property, not a theoretical one.
+
+So the options are better defined than "HQ vs Fast":
+
+1. **Bound the input, not every intermediate.** The vector is `big-iscf`: large
+   intensity-stereo scalefactors. If the DCT's *input* is bounded at
+   dequantisation, the butterfly network cannot overflow and needs no internal
+   clamping at all. Most promising, and it fixes the cause rather than the
+   symptom.
+2. **Clamp once per stage, not per operation.** Growth is at most 2x per
+   butterfly stage, so one clamp per stage bounds the network with roughly an
+   eighth of the current clamp count.
+3. **Cheaper clamp.** Already tried and reverted: a branchless 32-bit form cost
+   6,265 bytes of text (+24%) for ~3% of decode time. Do not repeat without
+   cross-compiled numbers.
+4. **Accept it.** 32% of one function, defending against untrusted input, is a
+   defensible price -- but it should be a decision, not an accident.
+
+Whatever is chosen, `l3-nonstandard-big-iscf` is the regression test, and
+FastLED#4127's clamp *bounds* must not move.
+
 ## Disable SIMD when tracing on the host
 
 **Host profiling must pass `-DMINIMP3_NO_SIMD`.** `ci/codec_cpu/audit.py`
