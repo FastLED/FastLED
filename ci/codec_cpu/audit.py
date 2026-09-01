@@ -34,10 +34,10 @@ PROFILE_RUNS = 30
 # measured. It is never compiled into the library; see
 # ci/codec_cpu/reference/README.md. Remove it, and the reference directory, once
 # parity lands.
-HELIX_REFERENCE = ROOT / "ci" / "codec_cpu" / "reference"
-HAS_HELIX = (
-    HELIX_REFERENCE / "third_party" / "libhelix_mp3" / "_build.cpp.hpp"
-).exists()
+# Helix now lives in src/ as a selectable backend (FastLED#4139), not under a
+# ci/ reference tree. Detected rather than assumed so the audit keeps working
+# unchanged on the day it is deleted again.
+HAS_HELIX = (ROOT / "src" / "third_party" / "libhelix_mp3" / "_build.cpp.hpp").exists()
 BACKENDS = ("minimp3-float", "minimp3-fixed")
 # Helix carries no stage or operation instrumentation, so it takes part in the
 # host cycle profile only -- everything else keyed on BACKENDS would have
@@ -480,7 +480,7 @@ def _helix_flags() -> list[str]:
     """
     if not HAS_HELIX:
         return []
-    return [f"-I{HELIX_REFERENCE}", "-DFL_CODEC_CPU_HAS_HELIX=1"]
+    return ["-DFL_CODEC_CPU_HAS_HELIX=1"]
 
 
 def build_instrumented_driver(*, operations: bool = True) -> InstrumentedDriver:
