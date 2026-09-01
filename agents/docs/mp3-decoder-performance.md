@@ -6,15 +6,25 @@ FastLED replaced libhelix_mp3 with minimp3 in FastLED#4056, for licensing
 reasons: Helix is RPSL/RCSL, minimp3 is CC0. minimp3 wins on memory and on
 licence. On speed the picture splits, and the half that ships is the slow half:
 
-| build | vs Helix | ships on |
-|---|---|---|
-| minimp3-float | **0.38x** (2.6x faster) | hosts with an FPU |
-| minimp3-fixed | **1.18x** (~18% slower) | every embedded target |
+**Use Callgrind instruction counts, not cycles.** They are deterministic, so
+they do not move with machine load -- and this file has already been wrong once
+because a cycle measurement was taken on a loaded box. As a cross-check, the
+Helix count measured in 2026-09 came out 0.18% from the baseline recorded a year
+earlier on different hardware.
 
-Measured scalar (`-DMINIMP3_NO_SIMD`), pinned affinity, 30-run medians, three
-consecutive trials agreeing to three decimals. An earlier revision of this file
-said 1.59x; that run was taken at load average 12 *and* with SIMD enabled, and
-is withdrawn. See FastLED#4138.
+Scalar (`-DMINIMP3_NO_SIMD`), `-O2` with inlining, five-file corpus, 892 frames:
+
+| build | instructions | vs Helix | ships on |
+|---|---|---|---|
+| minimp3-float | 202,832,660 | **0.91x** | hosts with an FPU |
+| minimp3-fixed | 353,592,466 | **1.59x** | every embedded target |
+| helix | 222,939,814 | 1.00x | -- |
+
+The configuration matters more than it looks. At `-O1 -fno-inline` (the audit's
+flags) the same comparison gives 1.42x by instructions and 1.18x by cycles.
+Helix gains more from inlining than minimp3 does -- 2.07x against 1.86x -- so
+the gap *widens* with optimisation, and the `-fno-inline` number understates
+what ships. Quote the `-O2` scalar figure.
 
 `minimp3-fixed` is the default everywhere -- the choice is made in
 `minimp3.h`, not by a build flag -- so the configuration FastLED actually ships
@@ -126,6 +136,37 @@ minimp3-float:
 The fixed build's huffman stage is notably worse than the float build's
 (12,134 vs 7,373 ns/frame) despite huffman being integer work in both, which is
 a concrete lead.
+
+## Where the gap is: saturation, not DSP
+
+Callgrind attribution, scalar `-O2`, the numbers that should drive any
+optimisation work:
+
+| minimp3-fixed | | helix | |
+|---|---|---|---|
+| `mp3d_synth_granule` | **201,839,372 (57.1%)** | PolyphaseStereo (asm + hpp) | 66,139,380 (29.7%) |
+| ...of which one line | **86,547,296 (24.5%)** | `ClipToShort` + `clip_2n_helper` | ~26M |
+| `mp3dec_decode_frame_r` | 57,394,378 (16.2%) | IMDCT | 30,288,816 (13.6%) |
+| `L3_imdct36` | 43,809,800 (12.4%) | FDCT32 | 26,169,120 (11.7%) |
+| **total** | **353,592,466** | **total** | **222,939,814** |
+
+The whole gap is 130.7M instructions. Synthesis alone differs by 135.7M, so
+**synthesis is the gap** -- everything else roughly cancels.
+
+And inside it, one line of C:
+
+    if (value > MP3D_SAT_MAX) return MP3D_SAT_MAX;   // 86,547,296 -- 24.5%
+
+`mp3d_sat64` saturates every intermediate in the polyphase. Helix does not: it
+truncates via `MULSHIFT32` in the inner loop and clips once, at output, in
+`ClipToShort`. That is a design difference, not a micro-optimisation, and it is
+where roughly two thirds of the excess lives.
+
+Note this is *not* the clamp FastLED#4127 fixed. #4127 corrected the clamp's
+*bounds* (it was pinning to +/-1.0 instead of the int32 range) and was worth 81
+dB of accuracy. The cost here is the clamp being evaluated per intermediate at
+all. Any change must keep #4127's bounds and its ISO conformance -- the 83-vector
+suite exists precisely to catch a regression there.
 
 ## Disable SIMD when tracing on the host
 
