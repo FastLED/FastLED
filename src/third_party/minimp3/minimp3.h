@@ -427,10 +427,41 @@ static int32_t mp3d_shr_round(int32_t value, int shift) FL_NO_EXCEPT
 }
 
 /* Narrow a Q30 accumulator to a sample, rounding once (half toward +infinity,
-   as above) for the whole accumulation rather than once per product. */
+   as above) for the whole accumulation rather than once per product.
+
+   The narrow wraps rather than saturating (FastLED#4139, third instance).
+
+   This is the IMDCT's output stage: L3_imdct36's twiddle-and-window loop and
+   L3_imdct12 between them call it four times per output, and it is the only
+   caller of mp3d_sat64 left on the IMDCT path. Out of line the saturating form
+   is two 64-bit comparisons against 64-bit constants, which a 32-bit target
+   pays for as a compare/branch pair per half.
+
+   Instrumented the same way the butterfly and mulshift clamps were before they
+   went, counting actual clamps rather than calls:
+
+     83 ISO conformance vectors   14,685,696 calls   273 clamps   0.0019%
+     repo corpus (real music)      2,635,776 calls     0 clamps   0%
+
+   and all 273 come from l3-nonstandard-big-iscf.bit, the same malformed
+   intensity-stereo vector that accounts for every clamp the other two ever
+   took. The other 82 vectors clamp zero times. So on conformant input the two
+   forms produce identical bits, because the branch is never taken.
+
+   The narrowing is written through uint32_t rather than as a plain int64 ->
+   int32 conversion. That conversion is implementation-defined, not undefined,
+   so it would not be a correctness bug -- but the wrapping form is specified,
+   compiles to the same instruction, and matches MP3D_WRAP_ADD's idiom.
+
+   The vector path's mp3d_v_narrow still saturates, because there vqmovn_s64
+   and its SSE equivalent do it for free. That divergence is pre-existing --
+   MP3D_V_MULSHIFT already saturates where the scalar mp3d_mulshift no longer
+   does -- and it is unobservable on everything except the one malformed
+   vector; the SIMD-equals-scalar gate runs the real-music corpus, where
+   neither form ever clamps. */
 FL_ALWAYS_INLINE int32_t mp3d_narrow_q30(int64_t acc) FL_NO_EXCEPT
 {
-    return mp3d_sat64((acc + ((int64_t)1 << 29)) >> 30);
+    return (int32_t)(uint32_t)((acc + ((int64_t)1 << 29)) >> 30);
 }
 
 /* Butterfly add/subtract with defined wraparound (FastLED#4139).
@@ -2944,41 +2975,73 @@ static void mp3d_synth(int32_t *xl, mp3d_sample_t *dstl, int nch, int32_t *lins)
     };
     int32_t *zlin = lins + 15*64;
     const int32_t *w = g_win;
+    /* Lane stride through the four-lane accumulator.
+
+       The four lanes are (left, right) x (subband i, subband i+1). In mono
+       `xr == xl` and `dstr == dstl`, so lanes 1 and 3 recompute lanes 0 and 2
+       and their stores are immediately overwritten by the lane 0/2 stores that
+       follow them -- half the polyphase filterbank, thrown away. Helix avoids
+       it by shipping a separate PolyphaseMono; here it is the same function
+       with a two-lane tap chain, which is worth 34% of a mono decode on an
+       ESP32-C6 (136,546 -> 89,699 us over 60 frames of 16 kHz MPEG-2 Layer III,
+       bit-identical output).
+
+       Nothing else reads the odd lanes in mono. The granule's mono carry loop
+       (`for (i = 0; i < 15*64; i += 2)`) already saves only even indices, so
+       the odd lanes of the history are stale in mono either way -- today they
+       are read and discarded, which is exactly the work this removes.
+
+       The lane step is a literal in each of two copies of the tap chain rather
+       than a variable in one copy. One copy with `j += jstep` was tried first,
+       on the reasoning that riscv32 -Os does not unroll the four-lane loop
+       anyway (mp3d_synth_granule has exactly 32 `mulh` -- 8 taps x 4 products,
+       not 8 x 4 x 4), so the step ought to have been free. Measured on the C6
+       it was not: the stereo Layer III path went 46,294 -> 47,665 us, +3.0%,
+       against a helix reference that moved 0.01% between the same two runs.
+       Two chains with literal steps cost .text and nothing else. */
 #if MP3D_HAVE_INT_SIMD
     const int use_simd = MP3D_SIMD_AVAILABLE();
 #endif
 
     zlin[4*15]     = xl[18*16];
-    zlin[4*15 + 1] = xr[18*16];
     zlin[4*15 + 2] = xl[0];
-    zlin[4*15 + 3] = xr[0];
 
     zlin[4*31]     = xl[1 + 18*16];
-    zlin[4*31 + 1] = xr[1 + 18*16];
     zlin[4*31 + 2] = xl[1];
-    zlin[4*31 + 3] = xr[1];
 
-    mp3d_synth_pair(dstr, nch, lins + 4*15 + 1);
-    mp3d_synth_pair(dstr + 32*nch, nch, lins + 4*15 + 64 + 1);
+    if (nch == 2)
+    {
+        zlin[4*15 + 1] = xr[18*16];
+        zlin[4*15 + 3] = xr[0];
+        zlin[4*31 + 1] = xr[1 + 18*16];
+        zlin[4*31 + 3] = xr[1];
+
+        mp3d_synth_pair(dstr, nch, lins + 4*15 + 1);
+        mp3d_synth_pair(dstr + 32*nch, nch, lins + 4*15 + 64 + 1);
+    }
     mp3d_synth_pair(dstl, nch, lins + 4*15);
     mp3d_synth_pair(dstl + 32*nch, nch, lins + 4*15 + 64);
 
     for (i = 14; i >= 0; i--)
     {
 #define LOAD(k) int32_t w0 = *w++; int32_t w1 = *w++; const int32_t *vz = &zlin[4*i - k*64]; const int32_t *vy = &zlin[4*i - (15 - k)*64];
-#define S0(k) { int j; LOAD(k); for (j = 0; j < 4; j++) b[j]  = (int64_t)vz[j]*w1 + (int64_t)vy[j]*w0, a[j]  = (int64_t)vz[j]*w0 - (int64_t)vy[j]*w1; }
-#define S1(k) { int j; LOAD(k); for (j = 0; j < 4; j++) b[j] += (int64_t)vz[j]*w1 + (int64_t)vy[j]*w0, a[j] += (int64_t)vz[j]*w0 - (int64_t)vy[j]*w1; }
-#define S2(k) { int j; LOAD(k); for (j = 0; j < 4; j++) b[j] += (int64_t)vz[j]*w1 + (int64_t)vy[j]*w0, a[j] += (int64_t)vy[j]*w1 - (int64_t)vz[j]*w0; }
+#define S0(k, st) { int j; LOAD(k); for (j = 0; j < 4; j += st) b[j]  = (int64_t)vz[j]*w1 + (int64_t)vy[j]*w0, a[j]  = (int64_t)vz[j]*w0 - (int64_t)vy[j]*w1; }
+#define S1(k, st) { int j; LOAD(k); for (j = 0; j < 4; j += st) b[j] += (int64_t)vz[j]*w1 + (int64_t)vy[j]*w0, a[j] += (int64_t)vz[j]*w0 - (int64_t)vy[j]*w1; }
+#define S2(k, st) { int j; LOAD(k); for (j = 0; j < 4; j += st) b[j] += (int64_t)vz[j]*w1 + (int64_t)vy[j]*w0, a[j] += (int64_t)vy[j]*w1 - (int64_t)vz[j]*w0; }
+#define MP3D_SYNTH_CHAIN(st) S0(0, st) S2(1, st) S1(2, st) S2(3, st) S1(4, st) S2(5, st) S1(6, st) S2(7, st)
         int64_t a[4], b[4];
 
         zlin[4*i]     = xl[18*(31 - i)];
-        zlin[4*i + 1] = xr[18*(31 - i)];
         zlin[4*i + 2] = xl[1 + 18*(31 - i)];
-        zlin[4*i + 3] = xr[1 + 18*(31 - i)];
         zlin[4*(i + 16)]   = xl[1 + 18*(1 + i)];
-        zlin[4*(i + 16) + 1] = xr[1 + 18*(1 + i)];
         zlin[4*(i - 16) + 2] = xl[18*(1 + i)];
-        zlin[4*(i - 16) + 3] = xr[18*(1 + i)];
+        if (nch == 2)
+        {
+            zlin[4*i + 1] = xr[18*(31 - i)];
+            zlin[4*i + 3] = xr[1 + 18*(31 - i)];
+            zlin[4*(i + 16) + 1] = xr[1 + 18*(1 + i)];
+            zlin[4*(i - 16) + 3] = xr[18*(1 + i)];
+        }
 
 #if MP3D_HAVE_INT_SIMD
         if (use_simd)
@@ -2988,16 +3051,27 @@ static void mp3d_synth(int32_t *xl, mp3d_sample_t *dstl, int nch, int32_t *lins)
         }
         else
 #endif
+        if (nch == 1)
         {
-        S0(0) S2(1) S1(2) S2(3) S1(4) S2(5) S1(6) S2(7)
+            MP3D_SYNTH_CHAIN(2)
+        }
+        else
+        {
+            MP3D_SYNTH_CHAIN(1)
         }
 
-        dstr[(15 - i)*nch] = mp3d_scale_pcm(a[1]);
-        dstr[(17 + i)*nch] = mp3d_scale_pcm(b[1]);
+        /* In mono a[1], a[3], b[1] and b[3] were never written -- reading
+           them would be reading indeterminate values, not merely redundant --
+           and dstr is dstl, so the four stores below carry the whole output. */
+        if (nch == 2)
+        {
+            dstr[(15 - i)*nch] = mp3d_scale_pcm(a[1]);
+            dstr[(17 + i)*nch] = mp3d_scale_pcm(b[1]);
+            dstr[(47 - i)*nch] = mp3d_scale_pcm(a[3]);
+            dstr[(49 + i)*nch] = mp3d_scale_pcm(b[3]);
+        }
         dstl[(15 - i)*nch] = mp3d_scale_pcm(a[0]);
         dstl[(17 + i)*nch] = mp3d_scale_pcm(b[0]);
-        dstr[(47 - i)*nch] = mp3d_scale_pcm(a[3]);
-        dstr[(49 + i)*nch] = mp3d_scale_pcm(b[3]);
         dstl[(47 - i)*nch] = mp3d_scale_pcm(a[2]);
         dstl[(49 + i)*nch] = mp3d_scale_pcm(b[2]);
     }
@@ -3749,6 +3823,7 @@ void mp3dec_f32_to_s16(const float *in, int16_t *out, int num_samples) FL_NO_EXC
 #undef MINIMP3_ONLY_SIMD
 #undef MODE_JOINT_STEREO
 #undef MODE_MONO
+#undef MP3D_SYNTH_CHAIN
 #undef PEEK_BITS
 #undef RELOAD_SCALEFACTOR
 #undef S0
