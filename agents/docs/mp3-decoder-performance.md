@@ -1,5 +1,31 @@
 # MP3 decoder performance: minimp3 vs the retired Helix backend
 
+## The decoder's upstream home
+
+The fixed-point decoder is developed at
+**https://github.com/zackees/minimp3-fixed**, a fork of `lieff/minimp3` at
+`ea99364`. FastLED vendors five files from it verbatim:
+
+| FastLED | fork |
+|---|---|
+| `src/third_party/minimp3/minimp3.h` | `minimp3.h` |
+| `src/third_party/minimp3/minimp3_synth_fixed.h` | `minimp3_synth_fixed.h` |
+| `src/third_party/minimp3/minimp3_fixed_tables.h` | `minimp3_fixed_tables.h` |
+| `src/fl/math/int_asm.h` | `port/fl/math/int_asm.h` |
+| `src/platforms/int_asm.h` | `port/platforms/int_asm.h` |
+
+They must stay byte-identical; the fork's `tools/check_vendor_sync.py
+--fastled <path>` proves it. Drift here would be silent -- both copies would
+still compile and still decode -- and would make every measurement taken in
+the fork meaningless for the code that ships.
+
+Optimisation work belongs in the fork, where the conformance suite, QEMU
+cross-ISA bit-exactness checks for riscv32 and arm, and cross-target code-size
+tooling all run without hardware. **Hardware timing stays here**: `bash
+mp3measure` flashes an ESP32-C6 and is still the only authority on whether a
+change is actually faster. The fork's README carries the same doctrine and the
+table of four occasions when the host got the sign or the magnitude wrong.
+
 ## Measuring a change: one command
 
 ```
