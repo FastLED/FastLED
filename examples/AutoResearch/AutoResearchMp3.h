@@ -59,6 +59,18 @@ struct Result {
        makes the pair interpretable: the ratio is the real-time margin, and on a
        160 MHz part it is not large enough to leave implicit. */
     fl::u32 audio_micros;
+    /* The same streams decoded by Helix, on the same core, in the same run --
+       0 when Helix is not compiled in. No reflash between the two, which is
+       what makes the ratio trustworthy: a build-to-build comparison carries
+       flash and boot variance that this does not (FastLED#4139). */
+    fl::u32 helix_micros;
+    fl::u32 helix_frames;
+    fl::u32 helix_samples;
+    /* minimp3 over the same Layer III streams Helix was given, so the two are
+       comparable. */
+    fl::u32 l3_micros;
+    fl::u32 l3_frames;
+    fl::u32 l3_samples;
 };
 
 inline fl::u32 fnv1a(fl::u32 hash, const fl::i16* samples, fl::u32 count) {
@@ -143,6 +155,57 @@ inline void recordFailure(Result& r, const char* name, fl::u32 expected_hash,
     }
 }
 
+/* Decode every fixture stream with Helix, returning elapsed microseconds, or 0
+   if Helix is not compiled in.
+
+   Helix is timed only -- never checksummed. The two decoders are different
+   implementations held to a shared 60 dB ISO floor, not to bit-identity;
+   minimp3-fixed is 20.4 dB more accurate. Holding Helix to minimp3's fixture
+   checksums would be a category error. Comparing their speed is the point. */
+/* Layer III only, for both decoders.
+
+   Helix is an MP3 (Layer III) decoder and does not handle the Layer I fixture
+   at all -- it returns 8 frames where minimp3 returns 11. Timing the two over
+   the full fixture set therefore compared minimp3 doing 11 frames of work
+   against Helix doing 8, and reported Helix as 4.32x faster. It is not; it was
+   skipping a third of the job.
+
+   So the comparison runs over the Layer III streams only, which is also what
+   MP3 playback actually is. minimp3's Layer I support is extra capability, not
+   a handicap, and it is measured separately by the conformance suite. */
+inline fl::u32 runHelixTiming(fl::u32* frames_out, fl::u32* samples_out) {
+    *frames_out = 0;
+    *samples_out = 0;
+#if defined(FASTLED_MP3_HELIX_AVAILABLE)
+    fl::u32 frames = 0, samples = 0;
+    const fl::u32 started = (fl::u32)micros();
+    for (fl::u32 i = 0; i < mp3_fixture::kStreamCount; ++i) {
+        const mp3_fixture::Stream& s = mp3_fixture::kStreams[i];
+        if (s.layer != 3u) {
+            continue;
+        }
+        fl::third_party::Mp3HelixDecoder helix;
+        if (!helix.init()) {
+            return 0;
+        }
+        helix.decode(s.data, s.size,
+                     [&](const fl::third_party::Mp3Frame& f) {
+                         ++frames;
+                         samples += (fl::u32)f.samples * (fl::u32)f.channels;
+                     });
+    }
+    const fl::u32 elapsed = (fl::u32)micros() - started;
+    /* A timing with no work behind it is worse than no timing: report what was
+       actually decoded so the caller can refuse a ratio measured against a
+       decoder that bailed out early. */
+    *frames_out = frames;
+    *samples_out = samples;
+    return elapsed;
+#else
+    return 0;
+#endif
+}
+
 inline Result run() {
     Result r;
     fl::memset(&r, 0, sizeof(r));
@@ -168,13 +231,21 @@ inline Result run() {
 
     const fl::u32 started = (fl::u32)micros();
     fl::u32 audio_us = 0;
+    fl::u32 l3_us = 0, l3_frames = 0, l3_samples = 0;
 
     // Pass 1: a fresh decoder per stream, which is how the host fixture was
     // produced. This is the bit-exactness check.
     for (fl::u32 i = 0; i < mp3_fixture::kStreamCount; ++i) {
         const mp3_fixture::Stream& s = mp3_fixture::kStreams[i];
         fl::third_party::mp3dec_init(dec.get());
+        const fl::u32 stream_started = (fl::u32)micros();
         const Decoded got = decodeStream(dec.get(), scratch.get(), pcm.get(), s);
+        const fl::u32 stream_us = (fl::u32)micros() - stream_started;
+        if (s.layer == 3u) {
+            l3_us += stream_us;
+            l3_frames += got.frames;
+            l3_samples += got.samples;
+        }
         ++r.streams_run;
         r.samples_decoded += got.samples;
         r.frames_decoded += got.frames;
@@ -220,6 +291,10 @@ inline Result run() {
     }
 
     r.verify_micros = (fl::u32)micros() - verify_started;
+    r.l3_micros = l3_us;
+    r.l3_frames = l3_frames;
+    r.l3_samples = l3_samples;
+    r.helix_micros = runHelixTiming(&r.helix_frames, &r.helix_samples);
     r.success = r.streams_failed == 0u && r.shared_decoder_matched &&
                 r.streams_run == mp3_fixture::kStreamCount;
     return r;

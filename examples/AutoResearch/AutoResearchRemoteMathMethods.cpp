@@ -268,6 +268,15 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
                      static_cast<int64_t>(r.verify_micros));
         response.set("audio_micros",
                      static_cast<int64_t>(r.audio_micros));
+        response.set("helix_micros",
+                     static_cast<int64_t>(r.helix_micros));
+        response.set("helix_frames",
+                     static_cast<int64_t>(r.helix_frames));
+        response.set("helix_samples",
+                     static_cast<int64_t>(r.helix_samples));
+        response.set("l3_micros", static_cast<int64_t>(r.l3_micros));
+        response.set("l3_frames", static_cast<int64_t>(r.l3_frames));
+        response.set("l3_samples", static_cast<int64_t>(r.l3_samples));
         return response;
     });
 

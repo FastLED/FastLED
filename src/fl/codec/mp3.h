@@ -40,6 +40,16 @@ struct Mp3Info {
 #define FASTLED_MP3_BACKEND_MINIMP3
 #endif
 
+// Compiling Helix in is separate from selecting it. AutoResearch defines
+// FASTLED_MP3_HELIX_AVAILABLE so one firmware carries both decoders and can
+// measure them against each other on the same silicon, in the same run, with no
+// flash-to-flash variance -- which is the only way to get a trustworthy
+// on-device ratio (FastLED#4139). Selecting the backend still uses
+// FASTLED_MP3_BACKEND_HELIX.
+#if defined(FASTLED_MP3_BACKEND_HELIX) && !defined(FASTLED_MP3_HELIX_AVAILABLE)
+#define FASTLED_MP3_HELIX_AVAILABLE
+#endif
+
 namespace third_party {
     // Forward declarations of internal implementation classes
     class Mp3StreamDecoderImpl;
@@ -72,7 +82,7 @@ namespace third_party {
     // Mp3Minimp3Decoder wraps the vendored minimp3 decoder (fixed-point by
     // default; see MINIMP3_FLOAT_POINT for the float opt-out).
     // This is exposed for backend-parity testing.
-#if defined(FASTLED_MP3_BACKEND_HELIX)
+#if defined(FASTLED_MP3_HELIX_AVAILABLE)
     // Mp3HelixDecoder wraps the Helix MP3 fixed-point decoder.
     //
     // Restored in FastLED#4139 as a *selectable* backend so the shipping
@@ -167,7 +177,7 @@ namespace third_party {
     private:
         void* mDecoder;  // HMP3Decoder handle
     };
-#endif  // FASTLED_MP3_BACKEND_HELIX
+#endif  // FASTLED_MP3_HELIX_AVAILABLE
 
     class Mp3Minimp3Decoder {
     public:

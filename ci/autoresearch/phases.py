@@ -1138,6 +1138,13 @@ def _parse_args_and_build_commands(args: Args) -> RunContext | int:
     # against perfectly healthy firmware. The two flags are mutually
     # exclusive host-side (both claim DMA0 channels + flash budget).
     bench_defines: list[str] = []
+    if getattr(args, "mp3", False):
+        # Compile Helix in alongside minimp3 so the MP3 check can time both on
+        # the same silicon in one run. This makes it *available*, not selected:
+        # Mp3SelectedDecoder stays minimp3 unless FASTLED_MP3_BACKEND_HELIX is
+        # also set. A two-build comparison would carry flash and boot variance
+        # that this does not (FastLED#4139).
+        bench_defines.append("FASTLED_MP3_HELIX_AVAILABLE=1")
     if args.legacy and args.rmt and args.chipset in {"ws2814", "ws2818"}:
         # ESP32-C6/P4/H2/C5 normally bind legacy templates to PARLIO. This
         # request-scoped define moves the existing public template path to
@@ -3001,6 +3008,39 @@ async def _run_mp3_tests(ctx: RunContext) -> int:
                 f"{'' if ratio >= 1.0 else '  <-- SLOWER THAN REAL TIME'}"
             )
             print(f"   shared-decoder verification pass: {verify} us")
+            helix = int(data.get("helix_micros", 0))
+            hframes = int(data.get("helix_frames", 0))
+            hsamples = int(data.get("helix_samples", 0))
+            l3us = int(data.get("l3_micros", 0))
+            l3f = int(data.get("l3_frames", 0))
+            l3s = int(data.get("l3_samples", 0))
+            if helix and (hframes != l3f or hsamples != l3s):
+                # A ratio against a decoder that bailed out early is worse than
+                # no ratio, because it looks like a result.
+                print(
+                    f"{Fore.RED}   helix decoded {hframes} frames / "
+                    f"{hsamples} samples against minimp3's {frames} / "
+                    f"{samples} -- not the same work, ratio suppressed"
+                    f"{Style.RESET_ALL}"
+                )
+            elif helix:
+                # Same silicon, same run, no reflash between them -- so this
+                # ratio carries none of the build-to-build variance a two-flash
+                # comparison would (FastLED#4139).
+                hr = l3us / helix
+                sense = "slower" if hr > 1.0 else "faster"
+                print(
+                    f"   Layer III only -- minimp3 {l3us} us,"
+                    f" helix {helix} us"
+                    f"  ->  minimp3-fixed is {hr:.2f}x helix"
+                    f" ({abs(hr - 1.0) * 100:.0f}% {sense})"
+                    f"  [both decoded {hframes} frames]"
+                )
+            else:
+                print(
+                    "   helix not compiled in; rebuild with"
+                    " --defines FASTLED_MP3_HELIX_AVAILABLE=1 to compare"
+                )
             if ratio < 1.0:
                 print(
                     f"{Fore.RED}   the decoder cannot keep up with playback on "

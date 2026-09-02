@@ -9,7 +9,7 @@
 // Helix is compiled only when selected as the MP3 backend (FastLED#4139).
 // Guarding it here rather than including unconditionally keeps the default
 // build free of RPSL/RCSL code -- see the licensing note in fl/codec/mp3.h.
-#if defined(FASTLED_MP3_BACKEND_HELIX)
+#if defined(FASTLED_MP3_HELIX_AVAILABLE) || defined(FASTLED_MP3_BACKEND_HELIX)
 #include "third_party/libhelix_mp3/_build.cpp.hpp"
 #endif
 

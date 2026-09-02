@@ -733,7 +733,13 @@ static int32_t HybridTransform(int32_t *xCurr, int32_t *xPrev, int32_t y[BLOCK_S
  * Return:      0 on success,  -1 if null input pointers
  **************************************************************************************/
  // a bit faster in RAM
-int32_t IMDCT(MP3DecInfo *mp3DecInfo, int32_t gr, int32_t ch) FL_NO_EXCEPT
+/* FastLED: `int`, not `int32_t`, to match the prototype in pub/mp3common.h.
+   They are the same type on x86-64 and on Xtensa, so this compiled and linked
+   everywhere Helix was ever built before -- but riscv32-esp defines int32_t as
+   `long int`, which mangles differently, and the definition became a separate
+   overload the caller never found. Undefined reference to IMDCT at link time,
+   on ESP32-C6 only. */
+int IMDCT(MP3DecInfo *mp3DecInfo, int gr, int ch) FL_NO_EXCEPT
 {
 	int32_t nBfly, blockCutoff;
 	FrameHeader *fh;

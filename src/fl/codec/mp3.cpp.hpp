@@ -7,7 +7,7 @@
 #include "third_party/minimp3/minimp3.h"
 #include "fl/codec/mp3_vbr_tag.h"
 
-#if defined(FASTLED_MP3_BACKEND_HELIX)
+#if defined(FASTLED_MP3_HELIX_AVAILABLE)
 // Helix internal API, in the fl::third_party namespace.
 #include "third_party/libhelix_mp3/pub/mp3dec.h"
 #endif
@@ -266,7 +266,7 @@ Mp3Minimp3Decoder::decodeToAudioSamples(const fl::u8* data,
     return samples;
 }
 
-#if defined(FASTLED_MP3_BACKEND_HELIX)
+#if defined(FASTLED_MP3_HELIX_AVAILABLE)
 // Helix implementation, restored in FastLED#4139 as a selectable
 // backend for on-hardware comparison. See the licensing note in mp3.h.
 // Mp3HelixDecoder implementation
@@ -379,7 +379,7 @@ fl::vector<audio::Sample> Mp3HelixDecoder::decodeToAudioSamples(const fl::u8* da
 
     return samples;
 }
-#endif  // FASTLED_MP3_BACKEND_HELIX
+#endif  // FASTLED_MP3_HELIX_AVAILABLE
 
 #if defined(FASTLED_MP3_BACKEND_HELIX)
 using Mp3SelectedDecoder = Mp3HelixDecoder;

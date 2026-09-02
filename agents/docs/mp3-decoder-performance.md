@@ -179,6 +179,50 @@ dB of accuracy. The cost here is the clamp being evaluated per intermediate at
 all. Any change must keep #4127's bounds and its ISO conformance -- the 83-vector
 suite exists precisely to catch a regression there.
 
+## On-device: the host understates the gap by 2.5x
+
+Measured on an ESP32-C6 at 160 MHz, both decoders compiled into one firmware and
+timed in the same run with no reflash between them
+(`bash autoresearch esp32c6 --mp3`):
+
+```
+Layer III only -- minimp3 142647 us, helix 35742 us
+  ->  minimp3-fixed is 3.99x helix (299% slower)  [both decoded 8 frames]
+```
+
+| | host x86-64 | **ESP32-C6 (riscv32)** |
+|---|---|---|
+| minimp3-fixed vs Helix | 1.59x | **3.99x** |
+
+**This is why the host number could not be trusted.** Nothing about the host
+profile hinted at 4x. The likely cause is the same one FastLED#4133 ran into:
+minimp3-fixed's arithmetic is full of int64 -- `mp3d_sat64`, the polyphase
+accumulators, `mp3d_mulshift` -- and an int64 operation is a register pair plus
+a carry chain on a 32-bit core while being free on x86-64. Helix was written for
+32-bit MCUs and uses `MULSHIFT32`, a 32x32 taking the high half, throughout.
+
+### Two measurement traps hit while getting this number
+
+Both produced confident, wrong answers first. Recording them because the shape
+recurs:
+
+**Helix does not decode Layer I.** The first on-device run reported 4.32x, timing
+minimp3 over 11 frames against Helix over 8 -- Helix silently skipped the Layer I
+fixture, since it is an MP3 (Layer III) decoder. The comparison now runs Layer
+III only, on both sides, and the runner *suppresses the ratio entirely* if the
+two did not decode the same frame and sample counts. A ratio against a decoder
+that bailed out early is worse than no ratio, because it looks like a result.
+
+**Timing without checking the work.** The first version called
+`helix.decode(...)` with a no-op callback and timed it. That measures nothing if
+the decoder returns early, and it did. Always report what a timing actually
+decoded alongside the timing.
+
+Residual bias, quantified rather than waved away: minimp3's leg computes the
+fixture FNV-1a while Helix's callback is empty. That is roughly 74k operations
+against a 142 ms measurement -- about 0.3%, and it biases *against* minimp3, so
+the 3.99x is if anything slightly generous to it.
+
 ## The saturation defends exactly one malformed stream
 
 Follow-up measurement, because the Callgrind finding above was taken on x86-64
