@@ -57,7 +57,12 @@ FLAGS = [
     "-Isrc",
     "-Isrc/platforms/stub",
     "-std=gnu++11",
-    "-O2",
+    # -Os, not -O2: the ESP32-C6 and every other target this decoder ships to
+        # build at -Os, and the two are not interchangeable here. -O3 on the
+        # polyphase produces 395 memory operations against a hand-written 188,
+        # and -O2 sits between. Profiling an optimisation level nobody ships
+        # measures a different program.
+        "-Os",
     "-fno-exceptions",
     "-fno-rtti",
     "-fno-strict-aliasing",

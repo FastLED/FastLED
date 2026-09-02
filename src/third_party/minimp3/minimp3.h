@@ -253,6 +253,57 @@ namespace MINIMP3_NAMESPACE {
 #define MAX_FRAME_SYNC_MATCHES      10
 #endif /* MAX_FRAME_SYNC_MATCHES */
 
+/* ---------------------------------------------------------------------------
+   Inline policy.
+
+   Two things are wanted from the same source and they conflict. While hunting
+   hotspots the hot functions must stay separable, or the profiler attributes
+   their cost to whatever inlined them -- that is how `mp3d_synth_granule` came
+   to read as 53% of the decode when a third of it was the DCT-32. While
+   shipping, the opposite: inline everything and let the compiler see through
+   it, because the wins in this decoder have repeatedly come from removing call
+   overhead and spill traffic around small leaves.
+
+   Three modes, selected at build time:
+
+     (default)                 the shipping policy. Leaves force-inlined; hot
+                               blocks left to the compiler except where a
+                               measurement said otherwise.
+     MINIMP3_PROFILE_ATTRIBUTION   keep the hot blocks out of line so
+                               callgrind_annotate can attribute them
+                               separately. Slower; for measurement only.
+     MINIMP3_MAX_INLINE        force-inline everything and ask for O3 on the
+                               kernels. Largest .text; use when flash is free
+                               and the last few percent matter.
+
+   MP3D_LEAF marks small helpers that should essentially always be inlined.
+   MP3D_HOT marks the big kernels whose attribution matters when profiling.
+
+   Do not assume MAX_INLINE is fastest without measuring. -O3 on the polyphase
+   emits 395 memory operations against a hand-written 188, and the biggest win
+   in this file came from *out*-of-lining mp3d_synth so the register allocator
+   stopped spilling across it. Measure on the device: the 64-bit host has
+   ranked these changes backwards twice.
+   --------------------------------------------------------------------------- */
+#if defined(MINIMP3_PROFILE_ATTRIBUTION) && defined(MINIMP3_MAX_INLINE)
+#error "MINIMP3_PROFILE_ATTRIBUTION and MINIMP3_MAX_INLINE are mutually exclusive"
+#endif
+
+#if defined(MINIMP3_MAX_INLINE)
+#define MP3D_LEAF FASTLED_FORCE_INLINE
+#define MP3D_HOT FASTLED_FORCE_INLINE
+#define MP3D_KERNEL FL_OPTIMIZE_FUNCTION
+#elif defined(MINIMP3_PROFILE_ATTRIBUTION)
+#define MP3D_LEAF static
+#define MP3D_HOT FL_NO_INLINE static
+#define MP3D_KERNEL FL_NO_INLINE
+#else
+#define MP3D_LEAF FL_ALWAYS_INLINE
+#define MP3D_HOT FL_NO_INLINE static
+#define MP3D_KERNEL FL_OPTIMIZE_FUNCTION
+#endif
+
+
 #define MAX_L3_FRAME_PAYLOAD_BYTES  MAX_FREE_FORMAT_FRAME_SIZE /* MUST be >= 320000/8/32000*1152 = 1440 */
 
 #define MAX_BITRESERVOIR_BYTES      511
@@ -391,7 +442,7 @@ static int32_t mp3d_sat64(int64_t value) FL_NO_EXCEPT
    Not to be confused with FastLED#4127's dequant clamp, which is a different
    clamp on a different quantity and is untouched. */
 template <int Bits>
-FL_ALWAYS_INLINE int32_t mp3d_mulshift(int32_t value, int32_t coef) FL_NO_EXCEPT
+MP3D_LEAF int32_t mp3d_mulshift(int32_t value, int32_t coef) FL_NO_EXCEPT
 {
     return fl::math::mul_shift_round32<Bits>(value, coef);
 }
@@ -459,7 +510,7 @@ static int32_t mp3d_shr_round(int32_t value, int shift) FL_NO_EXCEPT
    does -- and it is unobservable on everything except the one malformed
    vector; the SIMD-equals-scalar gate runs the real-music corpus, where
    neither form ever clamps. */
-FL_ALWAYS_INLINE int32_t mp3d_narrow_q30(int64_t acc) FL_NO_EXCEPT
+MP3D_LEAF int32_t mp3d_narrow_q30(int64_t acc) FL_NO_EXCEPT
 {
     return (int32_t)(uint32_t)((acc + ((int64_t)1 << 29)) >> 30);
 }
@@ -825,7 +876,7 @@ static void bs_init(bs_t *bs, const uint8_t *data, int bytes) FL_NO_EXCEPT
    above is Layer III only. It is kept because it is the same situation --
    216 bytes out of line at -Os on a per-sample leaf -- and because removing
    it would invalidate the measurement the other three come from. */
-FL_ALWAYS_INLINE uint32_t get_bits(bs_t *bs, int n) FL_NO_EXCEPT
+MP3D_LEAF uint32_t get_bits(bs_t *bs, int n) FL_NO_EXCEPT
 {
     uint32_t next, cache = 0, s = bs->pos & 7;
     int shl = n + s;
@@ -942,7 +993,7 @@ static const L12_subband_alloc_t *L12_subband_alloc_table(const uint8_t *hdr, L1
 #if MINIMP3_HAVE_FIXED_POINT
 /* raw quantised value * Layer I/II step, landed in Q(MINIMP3_FRAC_BITS). */
 /* Force-inlined with get_bits above; see that comment. */
-FL_ALWAYS_INLINE int32_t mp3d_l12_scale(int32_t raw, int32_t mant, int exp) FL_NO_EXCEPT
+MP3D_LEAF int32_t mp3d_l12_scale(int32_t raw, int32_t mant, int exp) FL_NO_EXCEPT
 {
     int64_t product = (int64_t)raw * (int64_t)mant;
     int shift;
@@ -1360,7 +1411,7 @@ static int32_t mp3d_pow43(int x, int *exp) FL_NO_EXCEPT
    Both inputs carry their own exponent, so this is where the pipeline's one
    unbounded quantity collapses into the fixed Q format. */
 /* Force-inlined with get_bits above; see that comment. */
-FL_ALWAYS_INLINE int32_t mp3d_dequant(int32_t gain_mant, int gain_exp,
+MP3D_LEAF int32_t mp3d_dequant(int32_t gain_mant, int gain_exp,
                             int32_t pow_mant, int pow_exp) FL_NO_EXCEPT
 {
     int64_t product;
@@ -1502,7 +1553,7 @@ static int32_t mp3d_huff_escape(int32_t gain_mant, int gain_exp, int lsb,
 }
 
 /* Force-inlined with get_bits above; see that comment. */
-FL_ALWAYS_INLINE int32_t mp3d_huff_one(int32_t gain_mant, int gain_exp,
+MP3D_LEAF int32_t mp3d_huff_one(int32_t gain_mant, int gain_exp,
                              int negative) FL_NO_EXCEPT
 {
     const int32_t value = mp3d_scale_to_q(gain_mant, gain_exp);
@@ -1989,7 +2040,7 @@ static void mp3d_imdct36_twiddle(int32_t *grbuf, int32_t *overlap,
 
 /* -O3 for the same reason as mp3d_DCT_II above; the two were measured
    together. */
-FL_OPTIMIZE_FUNCTION static void L3_imdct36(int32_t *grbuf, int32_t *overlap, const int32_t *window, int nbands) FL_NO_EXCEPT
+MP3D_KERNEL static void L3_imdct36(int32_t *grbuf, int32_t *overlap, const int32_t *window, int nbands) FL_NO_EXCEPT
 {
     int i, j;
 
@@ -2726,7 +2777,7 @@ MP3D_SIMD_TARGET static void mp3d_dct2_bands4(int32_t *grbuf, int k) FL_NO_EXCEP
    the low bit, and #4055's gate is exact equality. */
 /* -O3 for the same reason as mp3d_DCT_II above; the two were measured
    together. */
-FL_OPTIMIZE_FUNCTION static void mp3d_imdct36_twiddle(int32_t *grbuf, int32_t *overlap,
+MP3D_KERNEL static void mp3d_imdct36_twiddle(int32_t *grbuf, int32_t *overlap,
                                  const int32_t *window, const int32_t *co,
                                  const int32_t *si) FL_NO_EXCEPT
 {
@@ -2775,7 +2826,7 @@ FL_OPTIMIZE_FUNCTION static void mp3d_imdct36_twiddle(int32_t *grbuf, int32_t *o
    188 the hand-written pair form below produces, and .text goes to 20,748
    bytes. The unroll is the thing that helps, and doing it by hand is both
    smaller and faster than asking for it. */
-FL_OPTIMIZE_FUNCTION static void mp3d_DCT_II(int32_t *grbuf, int n) FL_NO_EXCEPT
+MP3D_KERNEL static void mp3d_DCT_II(int32_t *grbuf, int n) FL_NO_EXCEPT
 {
     int i, k = 0;
 #if MP3D_HAVE_INT_SIMD
@@ -2883,7 +2934,7 @@ FL_OPTIMIZE_FUNCTION static void mp3d_DCT_II(int32_t *grbuf, int n) FL_NO_EXCEPT
    ESP32-C6 reports the same combined FNV-1a over the decoded PCM. */
 #define MP3D_PCM_HALF   ((int64_t)1 << (MINIMP3_FRAC_BITS - 1))
 
-FL_ALWAYS_INLINE mp3d_sample_t mp3d_scale_pcm(int64_t sample) FL_NO_EXCEPT
+MP3D_LEAF mp3d_sample_t mp3d_scale_pcm(int64_t sample) FL_NO_EXCEPT
 {
     const int64_t t = sample + MP3D_PCM_HALF;
     int32_t s = (int32_t)(t >= 0 ? (t >> MINIMP3_FRAC_BITS)
@@ -3025,7 +3076,7 @@ MP3D_SIMD_TARGET static void mp3d_synth_taps(const int32_t *zlin,
    the next comment down instead: the restructuring below it is a 3.2% host
    *regression* and it is what actually took the device from 1.33x Helix to
    1.20x. */
-FL_NO_INLINE static void mp3d_synth(int32_t *xl, mp3d_sample_t *dstl, int nch, int32_t *lins) FL_NO_EXCEPT
+MP3D_HOT void mp3d_synth(int32_t *xl, mp3d_sample_t *dstl, int nch, int32_t *lins) FL_NO_EXCEPT
 {
     int i;
     int32_t *xr = xl + 576*(nch - 1);
@@ -3896,6 +3947,9 @@ void mp3dec_f32_to_s16(const float *in, int16_t *out, int num_samples) FL_NO_EXC
 #undef MP3D_HUFF_ONE
 #undef MP3D_WRAP_ADD
 #undef MP3D_WRAP_SUB
+#undef MP3D_LEAF
+#undef MP3D_HOT
+#undef MP3D_KERNEL
 #undef MP3D_SAT_MAX
 #undef MP3D_SAT_MIN
 #undef MP3D_PCM_HALF
