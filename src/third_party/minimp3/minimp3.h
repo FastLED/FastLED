@@ -7,6 +7,7 @@
     This software is distributed without any warranty.
     See <http://creativecommons.org/publicdomain/zero/1.0/>.
 */
+#include "fl/stl/compiler_control.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/stdint.h"
@@ -332,6 +333,32 @@ static int32_t mp3d_sat64(int64_t value) FL_NO_EXCEPT
     return (int32_t)value;
 }
 
+/* FastLED: the small arithmetic helpers are force-inlined, and on a 32-bit
+   target that is worth more than any amount of tuning inside them.
+
+   gcc at -Os declines to inline mp3d_mulshift, mp3d_narrow_q30 and
+   mp3d_scale_pcm -- they are called from 36, 12 and 10 sites respectively, and
+   the size heuristic sees three functions worth keeping once. They are also
+   the innermost helpers in the decoder, which is the part the heuristic cannot
+   see: mp3d_scale_pcm alone runs 1.46M times over the audit corpus.
+
+   mp3d_mulshift is the worst of the three, and for an extra reason: `bits` is
+   a parameter, so out of line the compiler must emit a *variable* 64-bit shift
+   and a runtime rounding term -- 42 instructions on riscv32, plus call
+   overhead. Every one of its call sites passes a literal (27, 29, 30 or 31),
+   which folds that down to a handful. Inlining it alone took the C6 from
+   102,461 us to 56,105 us; adding the other two brought it to 50,933 us, a
+   ratio against Helix of 1.46x where it started at 2.84x.
+
+   The cost is 1750 bytes on the codec translation unit's .text, +14% measured
+   against the unmodified header (the mp3d_scale_pcm rewrite below gives 46 of
+   those bytes back, so the inlining alone accounts for 1796). Nothing about
+   the arithmetic changes: the host CPU-audit checksum and the device's FNV-1a
+   over decoded PCM are both unchanged, so this is pure codegen.
+
+   x86-64 sees none of this -- clang at -O2 already inlines all three, which is
+   exactly why the host callgrind number cannot be the authority here. */
+
 /* value * coefficient, where the coefficient is Q`bits`.
 
    Saturates on the way down to 32 bits. The coefficients are not all <= 1 --
@@ -346,7 +373,7 @@ static int32_t mp3d_sat64(int64_t value) FL_NO_EXCEPT
 
    Worth stating why this cannot be left to the fuzz gate: narrowing an int64 to
    int32 is implementation-defined, not undefined, so UBSan does not see it. */
-static int32_t mp3d_mulshift(int32_t value, int32_t coef, int bits) FL_NO_EXCEPT
+FL_ALWAYS_INLINE int32_t mp3d_mulshift(int32_t value, int32_t coef, int bits) FL_NO_EXCEPT
 {
     int64_t product = (int64_t)value * (int64_t)coef;
     product += (int64_t)1 << (bits - 1);
@@ -385,7 +412,7 @@ static int32_t mp3d_shr_round(int32_t value, int shift) FL_NO_EXCEPT
 
 /* Narrow a Q30 accumulator to a sample, rounding once (half toward +infinity,
    as above) for the whole accumulation rather than once per product. */
-static int32_t mp3d_narrow_q30(int64_t acc) FL_NO_EXCEPT
+FL_ALWAYS_INLINE int32_t mp3d_narrow_q30(int64_t acc) FL_NO_EXCEPT
 {
     return mp3d_sat64((acc + ((int64_t)1 << 29)) >> 30);
 }
@@ -2729,19 +2756,45 @@ static void mp3d_DCT_II(int32_t *grbuf, int n) FL_NO_EXCEPT
    rounding exactly: add a half, truncate toward zero, then step away from zero
    for negatives ("away from zero, to be compliant"). Matching it matters --
    the fixed-vs-float gate is measured in LSBs, and a different rounding rule
-   alone would put a one-LSB difference on roughly every sample. */
-#define MP3D_PCM_HALF   ((int64_t)1 << (MINIMP3_FRAC_BITS - 1))
-#define MP3D_PCM_UPPER  (((int64_t)65533) << (MINIMP3_FRAC_BITS - 1))
-#define MP3D_PCM_LOWER  (-(((int64_t)65535) << (MINIMP3_FRAC_BITS - 1)))
+   alone would put a one-LSB difference on roughly every sample.
 
-static mp3d_sample_t mp3d_scale_pcm(int64_t sample) FL_NO_EXCEPT
+   The clamp happens after the shift rather than before it, which is what keeps
+   all but one operation here in 32 bits. This is an exact rewrite, not an
+   approximation, and the equivalence is worth spelling out because the
+   thresholds look like they moved:
+
+     - The old upper test fired at sample >= 32766.5 LSB. At exactly that point
+       t is 32767 LSB, so the shift yields s = 32767 and the new `s > 32767`
+       clamp returns 32767 -- and above it, more. Below it t < 32767 LSB, so
+       s <= 32766 and the clamp cannot fire. Same partition, same answers.
+     - The old lower test fired at sample <= -32767.5 LSB, where -t is at least
+       32767 LSB; truncation gives s <= -32767 and the `s -= (s < 0)` step puts
+       it at -32768 or beyond, which the new clamp returns. Above it -t is under
+       32767 LSB, so s >= -32767 after the step and the clamp cannot fire.
+
+   The shift result always fits in int32 long before the clamp needs to
+   consider it: the polyphase accumulator is bounded by 2^31 * 178833 < 2^48.5
+   (the largest window row, summed in absolute value), so `t >> 26` is at most
+   about 2^22.5.
+
+   What this buys is two 64-bit comparisons against 64-bit constants, which a
+   32-bit target pays for in a compare/branch pair per half. Measured out of
+   line on riscv32 -Os the function drops from 42 instructions to 29, and the
+   host callgrind total from 283.0M to 276.2M. It is a small win on its own --
+   0.8% of Layer III on the C6, against the 50% the force-inlining above is
+   worth -- but it is free. Nothing about the arithmetic
+   changes -- the CPU audit checksum is byte-identical either way, and the
+   ESP32-C6 reports the same combined FNV-1a over the decoded PCM. */
+#define MP3D_PCM_HALF   ((int64_t)1 << (MINIMP3_FRAC_BITS - 1))
+
+FL_ALWAYS_INLINE mp3d_sample_t mp3d_scale_pcm(int64_t sample) FL_NO_EXCEPT
 {
-    int64_t t, s;
-    if (sample >= MP3D_PCM_UPPER) return (int16_t) 32767;
-    if (sample <= MP3D_PCM_LOWER) return (int16_t)-32768;
-    t = sample + MP3D_PCM_HALF;
-    s = t >= 0 ? (t >> MINIMP3_FRAC_BITS) : -((-t) >> MINIMP3_FRAC_BITS);
+    const int64_t t = sample + MP3D_PCM_HALF;
+    int32_t s = (int32_t)(t >= 0 ? (t >> MINIMP3_FRAC_BITS)
+                                 : -((-t) >> MINIMP3_FRAC_BITS));
     s -= (s < 0);
+    if (s > 32767) return (int16_t) 32767;
+    if (s < -32768) return (int16_t)-32768;
     return (int16_t)s;
 }
 
@@ -3615,8 +3668,6 @@ void mp3dec_f32_to_s16(const float *in, int16_t *out, int num_samples) FL_NO_EXC
 #undef MP3D_SAT_MAX
 #undef MP3D_SAT_MIN
 #undef MP3D_PCM_HALF
-#undef MP3D_PCM_UPPER
-#undef MP3D_PCM_LOWER
 /* Only release MINIMP3_NO_SIMD if this header is what set it; a caller that
    asked for the scalar build must keep getting it on a re-include. */
 #undef MP3D_FLOAT_SIMD_OFF
