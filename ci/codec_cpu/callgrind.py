@@ -58,11 +58,11 @@ FLAGS = [
     "-Isrc/platforms/stub",
     "-std=gnu++11",
     # -Os, not -O2: the ESP32-C6 and every other target this decoder ships to
-        # build at -Os, and the two are not interchangeable here. -O3 on the
-        # polyphase produces 395 memory operations against a hand-written 188,
-        # and -O2 sits between. Profiling an optimisation level nobody ships
-        # measures a different program.
-        "-Os",
+    # build at -Os, and the two are not interchangeable here. -O3 on the
+    # polyphase produces 395 memory operations against a hand-written 188,
+    # and -O2 sits between. Profiling an optimisation level nobody ships
+    # measures a different program.
+    "-Os",
     "-fno-exceptions",
     "-fno-rtti",
     "-fno-strict-aliasing",
@@ -176,9 +176,7 @@ class Attribution:
 
 
 def _run(command: list[str], cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        command, cwd=cwd, check=True, text=True, capture_output=True
-    )
+    return subprocess.run(command, cwd=cwd, check=True, text=True, capture_output=True)
 
 
 def _require(tool: str) -> str:
@@ -235,7 +233,9 @@ def compile_driver(out_dir: Path, include_first: Path | None, per_file: bool) ->
         obj = out_dir / name
         _run([clang, *prefix, *flags, "-c", unit, "-o", str(obj)])
         objects.append(str(obj))
-    _run([clang, *prefix, *flags, "ci/codec_cpu/driver.cpp", *objects, "-o", str(binary)])
+    _run(
+        [clang, *prefix, *flags, "ci/codec_cpu/driver.cpp", *objects, "-o", str(binary)]
+    )
     return binary
 
 
@@ -291,6 +291,16 @@ def callgrind(binary: Path, args: list[str], out: Path, top: int) -> Attribution
     attribution = Attribution(total=int(match.group(1).replace(",", "")))
 
     annotate = shutil.which("callgrind_annotate")
+    if top and not annotate:
+        # Asking for per-function attribution and silently getting none is the
+        # failure mode this whole file exists to avoid: the totals still print,
+        # so the run looks complete while the numbers that rank the change are
+        # simply absent.
+        raise SystemExit(
+            "callgrind_annotate is not on PATH, so per-function attribution "
+            "cannot be produced. Install valgrind, or pass --top 0 to ask for "
+            "totals only."
+        )
     if annotate and top:
         text = subprocess.run(
             # 99, not 90: callgrind_annotate's threshold is a *cumulative*
@@ -379,12 +389,13 @@ def main(argv: list[str] | None = None) -> int:
             binary = compile_driver(out_dir, include, per_file=True)
             rows: dict[str, tuple[int, str]] = {}
             for relative in CORPUS:
-                run = callgrind(
-                    binary, [relative], out_dir / "cg.perfile", top=0
-                )
+                run = callgrind(binary, [relative], out_dir / "cg.perfile", top=0)
                 detail = subprocess.run(
-                    [str(binary), relative], cwd=ROOT, check=True,
-                    text=True, capture_output=True,
+                    [str(binary), relative],
+                    cwd=ROOT,
+                    check=True,
+                    text=True,
+                    capture_output=True,
                 ).stdout.strip()
                 rows[relative] = (run.total, detail.replace("DECODE ", ""))
             per_file[label] = rows
@@ -430,8 +441,10 @@ def main(argv: list[str] | None = None) -> int:
         print()
     if args.baseline:
         delta = totals["tree"] - totals[args.baseline]
-        print(f"{'delta':10s} {'':>14s} {delta:14,d} "
-              f"({_pct(totals['tree'], totals[args.baseline])})")
+        print(
+            f"{'delta':10s} {'':>14s} {delta:14,d} "
+            f"({_pct(totals['tree'], totals[args.baseline])})"
+        )
 
     tree = attributions["tree"]
     print(f"\ntop {args.top} functions (tree, {args.decoder}):")
@@ -439,9 +452,9 @@ def main(argv: list[str] | None = None) -> int:
         share = 100.0 * count / tree.total if tree.total else 0.0
         line = f"  {share:5.1f}%  {count:14,d}  {name}"
         if args.baseline:
-            before = dict(
-                (n, c) for c, n in attributions[args.baseline].functions
-            ).get(name)
+            before = dict((n, c) for c, n in attributions[args.baseline].functions).get(
+                name
+            )
             if before is not None:
                 line += f"   ({_pct(count, before)})"
         print(line)
