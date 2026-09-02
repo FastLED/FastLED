@@ -804,7 +804,28 @@ static void bs_init(bs_t *bs, const uint8_t *data, int bytes) FL_NO_EXCEPT
     bs->limit = bytes*8;
 }
 
-static uint32_t get_bits(bs_t *bs, int n) FL_NO_EXCEPT
+/* Force-inlined for riscv32 -Os, which leaves all four of these out of line.
+
+   FastLED#4117 force-inlined the DSP leaves and left the bitstream ones
+   alone, on the reading that minimp3 was already ahead of the retired Helix
+   backend on Huffman and dequantisation. It was not: that comparison counted
+   only the rows Callgrind attributed to this header and dropped the ones it
+   attributed to fl/math's int_asm.h for the same functions. Summed properly,
+   mp3dec_decode_frame_r is 43.6M instructions against Helix's 37.7M for
+   DecodeHuffman plus DequantBlock -- 5.9M behind, not 1.6M ahead.
+
+   Inlining the four leaves gcc leaves out of line at -Os is worth
+   41,634 -> 40,868 us on an ESP32-C6, 1.8% of the whole Layer III decode
+   (0.97% after normalising against the Helix reference measured in the same
+   two flashes, which moved 0.9%). Output is bit-identical: combined FNV-1a
+   0xc6b632ab, unchanged. It costs 1,716 bytes of .text.
+
+   mp3d_l12_scale is in the set on the same reasoning but honestly cannot be
+   credited with any of that number: it is Layer I/II code and the benchmark
+   above is Layer III only. It is kept because it is the same situation --
+   216 bytes out of line at -Os on a per-sample leaf -- and because removing
+   it would invalidate the measurement the other three come from. */
+FL_ALWAYS_INLINE uint32_t get_bits(bs_t *bs, int n) FL_NO_EXCEPT
 {
     uint32_t next, cache = 0, s = bs->pos & 7;
     int shl = n + s;
@@ -920,7 +941,8 @@ static const L12_subband_alloc_t *L12_subband_alloc_table(const uint8_t *hdr, L1
 
 #if MINIMP3_HAVE_FIXED_POINT
 /* raw quantised value * Layer I/II step, landed in Q(MINIMP3_FRAC_BITS). */
-static int32_t mp3d_l12_scale(int32_t raw, int32_t mant, int exp) FL_NO_EXCEPT
+/* Force-inlined with get_bits above; see that comment. */
+FL_ALWAYS_INLINE int32_t mp3d_l12_scale(int32_t raw, int32_t mant, int exp) FL_NO_EXCEPT
 {
     int64_t product = (int64_t)raw * (int64_t)mant;
     int shift;
@@ -1337,7 +1359,8 @@ static int32_t mp3d_pow43(int x, int *exp) FL_NO_EXCEPT
 /* scalefactor gain * x**(4/3), landed in Q(MINIMP3_FRAC_BITS) and clamped.
    Both inputs carry their own exponent, so this is where the pipeline's one
    unbounded quantity collapses into the fixed Q format. */
-static int32_t mp3d_dequant(int32_t gain_mant, int gain_exp,
+/* Force-inlined with get_bits above; see that comment. */
+FL_ALWAYS_INLINE int32_t mp3d_dequant(int32_t gain_mant, int gain_exp,
                             int32_t pow_mant, int pow_exp) FL_NO_EXCEPT
 {
     int64_t product;
@@ -1478,7 +1501,8 @@ static int32_t mp3d_huff_escape(int32_t gain_mant, int gain_exp, int lsb,
     return negative ? -value : value;
 }
 
-static int32_t mp3d_huff_one(int32_t gain_mant, int gain_exp,
+/* Force-inlined with get_bits above; see that comment. */
+FL_ALWAYS_INLINE int32_t mp3d_huff_one(int32_t gain_mant, int gain_exp,
                              int negative) FL_NO_EXCEPT
 {
     const int32_t value = mp3d_scale_to_q(gain_mant, gain_exp);
@@ -1963,7 +1987,9 @@ static void mp3d_imdct36_twiddle(int32_t *grbuf, int32_t *overlap,
                                  const int32_t *window, const int32_t *co,
                                  const int32_t *si) FL_NO_EXCEPT;
 
-static void L3_imdct36(int32_t *grbuf, int32_t *overlap, const int32_t *window, int nbands) FL_NO_EXCEPT
+/* -O3 for the same reason as mp3d_DCT_II above; the two were measured
+   together. */
+FL_OPTIMIZE_FUNCTION static void L3_imdct36(int32_t *grbuf, int32_t *overlap, const int32_t *window, int nbands) FL_NO_EXCEPT
 {
     int i, j;
 
@@ -2698,7 +2724,9 @@ MP3D_SIMD_TARGET static void mp3d_dct2_bands4(int32_t *grbuf, int k) FL_NO_EXCEP
    the scalar loop otherwise. Both compute each output as two int64 products
    narrowed once; rounding per product would differ between the two paths in
    the low bit, and #4055's gate is exact equality. */
-static void mp3d_imdct36_twiddle(int32_t *grbuf, int32_t *overlap,
+/* -O3 for the same reason as mp3d_DCT_II above; the two were measured
+   together. */
+FL_OPTIMIZE_FUNCTION static void mp3d_imdct36_twiddle(int32_t *grbuf, int32_t *overlap,
                                  const int32_t *window, const int32_t *co,
                                  const int32_t *si) FL_NO_EXCEPT
 {
@@ -2726,7 +2754,28 @@ static void mp3d_imdct36_twiddle(int32_t *grbuf, int32_t *overlap,
     }
 }
 
-static void mp3d_DCT_II(int32_t *grbuf, int n) FL_NO_EXCEPT
+/* Forced to -O3 for the device, not for the host.
+
+   Every ESP-IDF build in this project compiles at -Os
+   (CONFIG_COMPILER_OPTIMIZATION_SIZE=y), and on these three kernels that is
+   the wrong trade: they are straight-line butterfly code with no loop that
+   -Os is protecting anyone from. Raising just them, on top of the polyphase
+   rework below, is 41,998 -> 41,634 us on an ESP32-C6 -- 0.87%, about three
+   times the flash-to-flash drift of the Helix reference measured alongside
+   it -- for 1,310 bytes of .text (14,564 -> 15,874, +9.0%). Output is
+   bit-identical: the ESP32-C6's combined FNV-1a over the decoded PCM is
+   0xc6b632ab either way.
+
+   ci/codec_cpu/callgrind.py cannot see this at all, because the host harness
+   already builds at -O2. It is one of the few changes in this file that has
+   to be decided on hardware.
+
+   Deliberately not applied to mp3d_synth: there -O3 unrolls the four-lane
+   chain to 3,007 instructions and 798 memory operations against the 998 and
+   188 the hand-written pair form below produces, and .text goes to 20,748
+   bytes. The unroll is the thing that helps, and doing it by hand is both
+   smaller and faster than asking for it. */
+FL_OPTIMIZE_FUNCTION static void mp3d_DCT_II(int32_t *grbuf, int n) FL_NO_EXCEPT
 {
     int i, k = 0;
 #if MP3D_HAVE_INT_SIMD
@@ -2950,7 +2999,33 @@ MP3D_SIMD_TARGET static void mp3d_synth_taps(const int32_t *zlin,
 }
 #endif /* MP3D_HAVE_INT_SIMD */
 
-static void mp3d_synth(int32_t *xl, mp3d_sample_t *dstl, int nch, int32_t *lins) FL_NO_EXCEPT
+/* Kept out of line deliberately, but for much less than the host says.
+
+   gcc inlines this into mp3d_synth_granule's `for (i = 0; i < nbands; i += 2)`
+   loop at both -O2 and -Os. On an x86-64 host that is a large pessimisation:
+   the polyphase keeps its 64-bit accumulators live across an eight-tap chain,
+   and folded into the granule's frame alongside the DCT-32 inlined just above
+   it the allocator spills them. ci/codec_cpu/callgrind.py on the 892-frame
+   corpus, scalar, -O2: 236,721,305 Ir inlined against 225,422,041 out of
+   line, 4.8% of the whole decode for a keyword, and the ratio to the retired
+   Helix backend goes 1.062x -> 1.011x.
+
+   On the ESP32-C6 -- which is the one that counts -- the same keyword alone
+   moved 46,505 -> 46,402 us. Each of those numbers is stable to 0.00% across
+   repeats, but the *unchanged* Helix reference drifts about 0.9% between
+   flashes, so 0.2% is indistinguishable from zero: on device this buys
+   nothing measurable. Not a contradiction -- -Os allocates the inlined
+   granule differently than -O2 does, and the host spill this removes was
+   never being paid on the device.
+
+   It is kept because it costs six bytes of .text (the granule shrinks by
+   what mp3d_synth takes on) and because it makes the polyphase separately
+   attributable in a profile, not because it is worth the 4.8% the host
+   reports. Anyone reading the host number as a device prediction should read
+   the next comment down instead: the restructuring below it is a 3.2% host
+   *regression* and it is what actually took the device from 1.33x Helix to
+   1.20x. */
+FL_NO_INLINE static void mp3d_synth(int32_t *xl, mp3d_sample_t *dstl, int nch, int32_t *lins) FL_NO_EXCEPT
 {
     int i;
     int32_t *xr = xl + 576*(nch - 1);
@@ -3024,12 +3099,77 @@ static void mp3d_synth(int32_t *xl, mp3d_sample_t *dstl, int nch, int32_t *lins)
 
     for (i = 14; i >= 0; i--)
     {
-#define LOAD(k) int32_t w0 = *w++; int32_t w1 = *w++; const int32_t *vz = &zlin[4*i - k*64]; const int32_t *vy = &zlin[4*i - (15 - k)*64];
-#define S0(k, st) { int j; LOAD(k); for (j = 0; j < 4; j += st) b[j]  = (int64_t)vz[j]*w1 + (int64_t)vy[j]*w0, a[j]  = (int64_t)vz[j]*w0 - (int64_t)vy[j]*w1; }
-#define S1(k, st) { int j; LOAD(k); for (j = 0; j < 4; j += st) b[j] += (int64_t)vz[j]*w1 + (int64_t)vy[j]*w0, a[j] += (int64_t)vz[j]*w0 - (int64_t)vy[j]*w1; }
-#define S2(k, st) { int j; LOAD(k); for (j = 0; j < 4; j += st) b[j] += (int64_t)vz[j]*w1 + (int64_t)vy[j]*w0, a[j] += (int64_t)vy[j]*w1 - (int64_t)vz[j]*w0; }
-#define MP3D_SYNTH_CHAIN(st) S0(0, st) S2(1, st) S1(2, st) S2(3, st) S1(4, st) S2(5, st) S1(6, st) S2(7, st)
-        int64_t a[4], b[4];
+/* One tap of one lane pair. S0/S1/S2 are the original chain unchanged: S0
+   opens the accumulators, S1 adds and S2 adds with the `a` operands swapped.
+   The arithmetic, the operand order and the accumulation order are identical
+   to the four-lane form these replaced, which is why the PCM checksum does
+   not move.
+
+   Two things changed, and only the second one is arithmetic-free by accident.
+
+   The chain used to carry all four lanes -- eight int64 accumulators, held in
+   `int64_t a[4], b[4]` -- across the whole eight-tap run. On riscv32 -Os that
+   array is a stack slot, and the tap body paid eight memory operations per
+   tap per lane to reload and rewrite it: of its 35 instructions, four loads
+   and four stores were accumulator traffic and nothing else.
+
+   Halving the live set is necessary but not sufficient. `int64_t a[2], b[2]`
+   with the lane loop left rolled spills exactly as badly, because at -Os gcc
+   does not unroll a two-iteration loop and a variable index into a local array
+   has to be memory. The lanes are therefore written out as named scalars,
+   which is what actually lets the accumulators live in registers.
+
+   One lane at a time was tried too. It removes the spill just as completely
+   but re-reads the window pair and recomputes the two zlin base addresses
+   four times per tap instead of twice, which costs 3.2% on an x86-64 host
+   that had registers to spare and was never paying the spill. The pair keeps
+   both ends. */
+#define LOAD(k) const int32_t w0 = w[2*(k)]; const int32_t w1 = w[2*(k) + 1]; const int32_t *vz = &zlin[4*i + g - (k)*64]; const int32_t *vy = &zlin[4*i + g - (15 - (k))*64];
+#define S0(k, st) { LOAD(k);                                                   \
+        b0  = (int64_t)vz[0]*w1 + (int64_t)vy[0]*w0;                           \
+        a0  = (int64_t)vz[0]*w0 - (int64_t)vy[0]*w1;                           \
+        if (st == 1) {                                                         \
+        b1  = (int64_t)vz[1]*w1 + (int64_t)vy[1]*w0;                           \
+        a1  = (int64_t)vz[1]*w0 - (int64_t)vy[1]*w1; } }
+#define S1(k, st) { LOAD(k);                                                   \
+        b0 += (int64_t)vz[0]*w1 + (int64_t)vy[0]*w0;                           \
+        a0 += (int64_t)vz[0]*w0 - (int64_t)vy[0]*w1;                           \
+        if (st == 1) {                                                         \
+        b1 += (int64_t)vz[1]*w1 + (int64_t)vy[1]*w0;                           \
+        a1 += (int64_t)vz[1]*w0 - (int64_t)vy[1]*w1; } }
+#define S2(k, st) { LOAD(k);                                                   \
+        b0 += (int64_t)vz[0]*w1 + (int64_t)vy[0]*w0;                           \
+        a0 += (int64_t)vy[0]*w1 - (int64_t)vz[0]*w0;                           \
+        if (st == 1) {                                                         \
+        b1 += (int64_t)vz[1]*w1 + (int64_t)vy[1]*w0;                           \
+        a1 += (int64_t)vy[1]*w1 - (int64_t)vz[1]*w0; } }
+/* Lane pair g writes (a, b) to (15 - i, 17 + i) for g == 0 and to the same
+   pair plus 32 samples for g == 2; within the pair, lane 0 is the left
+   channel and lane 1 is dstr, which is dstl + (nch - 1). Both are address
+   arithmetic on the pair index rather than four copies of the chain.
+
+   In mono the odd lane recomputes the even one into the same address, so the
+   step is 2 and lane 1 never runs at all -- a1 and b1 are dead, not merely
+   redundant, and the zeroing below is what tells the compiler so rather than
+   a value anything reads. */
+#define MP3D_SYNTH_CHAIN(st)                                                   \
+        {                                                                      \
+            int g;                                                             \
+            for (g = 0; g < 4; g += 2)                                         \
+            {                                                                  \
+                mp3d_sample_t *d = dstl + g*16*nch;                            \
+                int64_t a0, b0, a1 = 0, b1 = 0;                                \
+                S0(0, st) S2(1, st) S1(2, st) S2(3, st)                        \
+                S1(4, st) S2(5, st) S1(6, st) S2(7, st)                        \
+                if (st == 1)                                                   \
+                {                                                              \
+                    d[(15 - i)*nch + 1] = mp3d_scale_pcm(a1);                  \
+                    d[(17 + i)*nch + 1] = mp3d_scale_pcm(b1);                  \
+                }                                                              \
+                d[(15 - i)*nch] = mp3d_scale_pcm(a0);                          \
+                d[(17 + i)*nch] = mp3d_scale_pcm(b0);                          \
+            }                                                                  \
+        }
 
         zlin[4*i]     = xl[18*(31 - i)];
         zlin[4*i + 2] = xl[1 + 18*(31 - i)];
@@ -3046,11 +3186,26 @@ static void mp3d_synth(int32_t *xl, mp3d_sample_t *dstl, int nch, int32_t *lins)
 #if MP3D_HAVE_INT_SIMD
         if (use_simd)
         {
+            /* The vector kernel still produces all four lanes at once, so it
+               keeps the array form and the store block that goes with it. */
+            int64_t a[4], b[4];
             mp3d_synth_taps(zlin, w, i, a, b);
-            w += 16; /* the scalar chain below advances w as a side effect */
+            if (nch == 2)
+            {
+                dstr[(15 - i)*nch] = mp3d_scale_pcm(a[1]);
+                dstr[(17 + i)*nch] = mp3d_scale_pcm(b[1]);
+                dstr[(47 - i)*nch] = mp3d_scale_pcm(a[3]);
+                dstr[(49 + i)*nch] = mp3d_scale_pcm(b[3]);
+            }
+            dstl[(15 - i)*nch] = mp3d_scale_pcm(a[0]);
+            dstl[(17 + i)*nch] = mp3d_scale_pcm(b[0]);
+            dstl[(47 - i)*nch] = mp3d_scale_pcm(a[2]);
+            dstl[(49 + i)*nch] = mp3d_scale_pcm(b[2]);
         }
         else
 #endif
+        /* In mono the odd lanes recompute the even ones into the same
+           addresses, so the step is 2 and lanes 1 and 3 never run. */
         if (nch == 1)
         {
             MP3D_SYNTH_CHAIN(2)
@@ -3059,21 +3214,7 @@ static void mp3d_synth(int32_t *xl, mp3d_sample_t *dstl, int nch, int32_t *lins)
         {
             MP3D_SYNTH_CHAIN(1)
         }
-
-        /* In mono a[1], a[3], b[1] and b[3] were never written -- reading
-           them would be reading indeterminate values, not merely redundant --
-           and dstr is dstl, so the four stores below carry the whole output. */
-        if (nch == 2)
-        {
-            dstr[(15 - i)*nch] = mp3d_scale_pcm(a[1]);
-            dstr[(17 + i)*nch] = mp3d_scale_pcm(b[1]);
-            dstr[(47 - i)*nch] = mp3d_scale_pcm(a[3]);
-            dstr[(49 + i)*nch] = mp3d_scale_pcm(b[3]);
-        }
-        dstl[(15 - i)*nch] = mp3d_scale_pcm(a[0]);
-        dstl[(17 + i)*nch] = mp3d_scale_pcm(b[0]);
-        dstl[(47 - i)*nch] = mp3d_scale_pcm(a[2]);
-        dstl[(49 + i)*nch] = mp3d_scale_pcm(b[2]);
+        w += 16;
     }
 }
 
