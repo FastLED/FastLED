@@ -538,21 +538,48 @@ MP3D_KERNEL static void mp3d_DCT_II(int32_t *grbuf, int n) FL_NO_EXCEPT
     {
         int32_t t[4][8], *x, *y = grbuf + k;
 
-        for (x = t[0], i = 0; i < 8; i++, x++)
-        {
-            const int32_t x0 = y[i*18];
-            const int32_t x1 = y[(15 - i)*18];
-            const int32_t x2 = y[(16 + i)*18];
-            const int32_t x3 = y[(31 - i)*18];
-            const int32_t t0 = mp3d_add_sat(x0, x3);
-            const int32_t t1 = mp3d_add_sat(x1, x2);
-            const int32_t t2 = mp3d_mulshift<27>(mp3d_sub_sat(x1, x2), g_sec_q27[3*i + 0]);
-            const int32_t t3 = mp3d_mulshift<27>(mp3d_sub_sat(x0, x3), g_sec_q27[3*i + 1]);
-            x[0]  = mp3d_add_sat(t0, t1);
-            x[8]  = mp3d_mulshift<27>(mp3d_sub_sat(t0, t1), g_sec_q27[3*i + 2]);
-            x[16] = mp3d_add_sat(t3, t2);
-            x[24] = mp3d_mulshift<27>(mp3d_sub_sat(t3, t2), g_sec_q27[3*i + 2]);
-        }
+        /* Pass 1, spelled out rather than written as a loop over i.
+
+           gcc unrolls it either way -- it was 443 riscv32 instructions inside
+           the k loop before this, with no backward branch -- so the unroll is
+           not what this buys. What it buys is `i` being a template argument,
+           which makes g_sec_q27[3*i + k] a constant expression and lets each
+           of the four multiplies use mp3d_mulshift_k. Written as a loop the
+           secant is an int32 the compiler happens to know the value of, which
+           is not the same thing: a template argument can pick the integer and
+           fractional parts apart at compile time, and a value cannot.
+
+           g_sec_q27 stays the single definition of these numbers -- the
+           coefficients are read from it here, not transcribed -- which is why
+           it is `constexpr`. The SIMD kernel still indexes it at run time. */
+#define MP3D_DCT_PASS1(I)                                                      \
+        do {                                                                   \
+            const int32_t x0 = y[(I)*18];                                      \
+            const int32_t x1 = y[(15 - (I))*18];                               \
+            const int32_t x2 = y[(16 + (I))*18];                               \
+            const int32_t x3 = y[(31 - (I))*18];                               \
+            const int32_t t0 = mp3d_add_sat(x0, x3);                           \
+            const int32_t t1 = mp3d_add_sat(x1, x2);                           \
+            const int32_t t2 = mp3d_mulshift_k<27, g_sec_q27[3*(I) + 0]>(      \
+                mp3d_sub_sat(x1, x2));                                         \
+            const int32_t t3 = mp3d_mulshift_k<27, g_sec_q27[3*(I) + 1]>(      \
+                mp3d_sub_sat(x0, x3));                                         \
+            t[0][I] = mp3d_add_sat(t0, t1);                                    \
+            t[1][I] = mp3d_mulshift_k<27, g_sec_q27[3*(I) + 2]>(               \
+                mp3d_sub_sat(t0, t1));                                         \
+            t[2][I] = mp3d_add_sat(t3, t2);                                    \
+            t[3][I] = mp3d_mulshift_k<27, g_sec_q27[3*(I) + 2]>(               \
+                mp3d_sub_sat(t3, t2));                                         \
+        } while (0)
+        MP3D_DCT_PASS1(0);
+        MP3D_DCT_PASS1(1);
+        MP3D_DCT_PASS1(2);
+        MP3D_DCT_PASS1(3);
+        MP3D_DCT_PASS1(4);
+        MP3D_DCT_PASS1(5);
+        MP3D_DCT_PASS1(6);
+        MP3D_DCT_PASS1(7);
+#undef MP3D_DCT_PASS1
         for (x = t[0], i = 0; i < 4; i++, x += 8)
         {
             int32_t x0 = x[0], x1 = x[1], x2 = x[2], x3 = x[3];
