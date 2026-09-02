@@ -232,6 +232,11 @@ const BANNED_HEADER_EXCEPTIONS: &[(&str, &str)] = &[
     ("Arduino.h", "platforms/wasm/compiler/Arduino.h"),
     ("Arduino.h", "platforms/wasm/led_sysdefs_wasm.h"),
     ("pthread.h", "fl/stl/thread_local.h"),
+    // Restored with the benchmark-only Helix backend (FastLED#4139). This
+    // exception was deleted alongside the decoder in FastLED#4056; bringing the
+    // code back without it made a vendored file that had always been exempt
+    // fail the banned-header check. Goes away when Helix does.
+    ("stdlib.h", "third_party/libhelix_mp3/real/buffers.hpp"),
     ("mutex", "fl/stl/mutex.h"),
     ("mutex", "platforms/stub/thread_stub_stl.h"),
     ("mutex", "platforms/stub/mutex_stub_stl.h"),
