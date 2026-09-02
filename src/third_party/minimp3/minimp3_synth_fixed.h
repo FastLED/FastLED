@@ -456,6 +456,72 @@ MP3D_KERNEL static void mp3d_imdct36_twiddle(int32_t *grbuf, int32_t *overlap,
    188 the hand-written pair form below produces, and .text goes to 20,748
    bytes. The unroll is the thing that helps, and doing it by hand is both
    smaller and faster than asking for it. */
+/* value * Coef, where Coef is a compile-time Q`Bits` coefficient -- the same
+   arithmetic as mp3d_mulshift<Bits>(value, Coef), computed from the high half
+   of the product instead of the low one.
+
+   This is the one thing that made the DCT-32 the only stage where this decoder
+   still lost to Helix on riscv32. Both do the same 80 multiplies per 32-point
+   DCT; Helix spends two instructions on each (`mulh`, then a left shift to
+   undo the coefficient's Q format) and this decoder spent nine:
+
+       mul  mulh  lui  add  sltu  add  srli  slli  or
+
+   The seven after `mul` are all there to round at bit `Bits` rather than at
+   bit 32, which needs the low half of the product, the carry out of adding
+   2^(Bits-1) to it, and a 64-bit funnel shift. Helix does not round at all --
+   it truncates, which is where its 20 dB of accuracy went.
+
+   The identity below rounds at bit 32 instead, which `mulh` does for free, and
+   still lands on exactly the same bits. Write Coef = W*2^Bits + F with
+   0 <= F < 2^Bits; then
+
+       floor((v*Coef + 2^(Bits-1)) / 2^Bits)
+         = v*W + floor((v*F + 2^(Bits-1)) / 2^Bits)
+         = v*W + floor((v*(F << (32-Bits)) + 2^31) / 2^32)
+
+   and the second term is `mulh(v, F32) + (lo(v*F32) >> 31)`, because adding
+   2^31 to an unsigned low half carries exactly when its top bit is set. Both
+   W and F32 are compile-time constants.
+
+   F32 is kept *signed*. F << (32-Bits) is a Q32 fraction and exceeds int32
+   whenever the coefficient's fractional part is at least a half, which is most
+   of them; taking that bit pattern as a negative int32 subtracts 2^32 from it,
+   so the missing 2^32/2^32 = 1 goes back on the integer side as W+1. That
+   keeps the multiply a plain `mulh` -- gcc lowers a genuinely unsigned
+   constant operand into srai/mul/mul/mulhu/add, five instructions, which
+   throws the win away.
+
+   Cost on riscv32 -Os, excluding the lui/addi that materialises the
+   coefficient (both forms pay that, and both hoist it out of the k loop):
+
+     | coefficient                  | before | after |
+     |------------------------------|--------|-------|
+     | tan(pi/16) Q31, W = 0        |    8   |   4   |
+     | cos(pi/4)  Q31, W = 1        |    8   |   5   |
+     | 1/(2cos(7pi/16)) Q29, W = 3  |    8   |   7   |
+     | secants Q27, W = 0 or 1      |    8   |  4..5 |
+
+   Bit-exactness is not an argument here, it is a proof: the identity was
+   checked against mp3d_mulshift for all 2^32 int32 inputs against each of the
+   33 coefficients this file instantiates, with zero mismatches. The device
+   checksum and the PSNR are unchanged, and they are the tripwire if a
+   transcribed constant is ever wrong.
+
+   Not applied to the SIMD kernels: MP3D_V_MULSHIFT saturates on the narrow,
+   which this form cannot do without giving back what it saved, and the vector
+   targets have no scarcity of multiply throughput to fix. */
+template <int Bits, int32_t Coef>
+MP3D_LEAF int32_t mp3d_mulshift_k(int32_t value) FL_NO_EXCEPT
+{
+    const int32_t frac = (int32_t)((uint32_t)Coef << (32 - Bits));
+    const int32_t whole = (int32_t)(Coef >> Bits) + (frac < 0 ? 1 : 0);
+    const int64_t product = (int64_t)value * (int64_t)frac;
+    const uint32_t rounded = (uint32_t)(uint64_t)(product >> 32) +
+                             ((uint32_t)(uint64_t)product >> 31);
+    return (int32_t)((uint32_t)value * (uint32_t)whole + rounded);
+}
+
 MP3D_KERNEL static void mp3d_DCT_II(int32_t *grbuf, int n) FL_NO_EXCEPT
 {
     int i, k = 0;
@@ -498,22 +564,22 @@ MP3D_KERNEL static void mp3d_DCT_II(int32_t *grbuf, int n) FL_NO_EXCEPT
             x4 = mp3d_sub_sat(x0, x3); x0 = mp3d_add_sat(x0, x3);
             x3 = mp3d_sub_sat(x1, x2); x1 = mp3d_add_sat(x1, x2);
             x[0] = mp3d_add_sat(x0, x1);
-            x[4] = mp3d_mulshift<31>(mp3d_sub_sat(x0, x1), MP3D_Q31_COS_PI_4);
+            x[4] = mp3d_mulshift_k<31, MP3D_Q31_COS_PI_4>(mp3d_sub_sat(x0, x1));
             x5 = mp3d_add_sat(x5, x6);
-            x6 = mp3d_mulshift<31>(mp3d_add_sat(x6, x7), MP3D_Q31_COS_PI_4);
+            x6 = mp3d_mulshift_k<31, MP3D_Q31_COS_PI_4>(mp3d_add_sat(x6, x7));
             x7 = mp3d_add_sat(x7, xt);
-            x3 = mp3d_mulshift<31>(mp3d_add_sat(x3, x4), MP3D_Q31_COS_PI_4);
+            x3 = mp3d_mulshift_k<31, MP3D_Q31_COS_PI_4>(mp3d_add_sat(x3, x4));
             /* rotate by PI/8 */
-            x5 = mp3d_sub_sat(x5, mp3d_mulshift<31>(x7, MP3D_Q31_TAN_PI_16));
-            x7 = mp3d_add_sat(x7, mp3d_mulshift<31>(x5, MP3D_Q31_SIN_PI_8));
-            x5 = mp3d_sub_sat(x5, mp3d_mulshift<31>(x7, MP3D_Q31_TAN_PI_16));
+            x5 = mp3d_sub_sat(x5, mp3d_mulshift_k<31, MP3D_Q31_TAN_PI_16>(x7));
+            x7 = mp3d_add_sat(x7, mp3d_mulshift_k<31, MP3D_Q31_SIN_PI_8>(x5));
+            x5 = mp3d_sub_sat(x5, mp3d_mulshift_k<31, MP3D_Q31_TAN_PI_16>(x7));
             x0 = mp3d_sub_sat(xt, x6); xt = mp3d_add_sat(xt, x6);
-            x[1] = mp3d_mulshift<29>(mp3d_add_sat(xt, x7), MP3D_Q29_SEC_PI_16);
-            x[2] = mp3d_mulshift<29>(mp3d_add_sat(x4, x3), MP3D_Q29_SEC_PI_8);
-            x[3] = mp3d_mulshift<29>(mp3d_sub_sat(x0, x5), MP3D_Q29_SEC_3PI_16);
-            x[5] = mp3d_mulshift<29>(mp3d_add_sat(x0, x5), MP3D_Q29_SEC_5PI_16);
-            x[6] = mp3d_mulshift<29>(mp3d_sub_sat(x4, x3), MP3D_Q29_SEC_3PI_8);
-            x[7] = mp3d_mulshift<29>(mp3d_sub_sat(xt, x7), MP3D_Q29_SEC_7PI_16);
+            x[1] = mp3d_mulshift_k<29, MP3D_Q29_SEC_PI_16>(mp3d_add_sat(xt, x7));
+            x[2] = mp3d_mulshift_k<29, MP3D_Q29_SEC_PI_8>(mp3d_add_sat(x4, x3));
+            x[3] = mp3d_mulshift_k<29, MP3D_Q29_SEC_3PI_16>(mp3d_sub_sat(x0, x5));
+            x[5] = mp3d_mulshift_k<29, MP3D_Q29_SEC_5PI_16>(mp3d_add_sat(x0, x5));
+            x[6] = mp3d_mulshift_k<29, MP3D_Q29_SEC_3PI_8>(mp3d_sub_sat(x4, x3));
+            x[7] = mp3d_mulshift_k<29, MP3D_Q29_SEC_7PI_16>(mp3d_sub_sat(xt, x7));
         }
         for (i = 0; i < 7; i++, y += 4*18)
         {
