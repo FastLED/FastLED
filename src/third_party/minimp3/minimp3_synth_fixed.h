@@ -435,27 +435,6 @@ MP3D_KERNEL static void mp3d_imdct36_twiddle(int32_t *grbuf, int32_t *overlap,
     }
 }
 
-/* Forced to -O3 for the device, not for the host.
-
-   Every ESP-IDF build in this project compiles at -Os
-   (CONFIG_COMPILER_OPTIMIZATION_SIZE=y), and on these three kernels that is
-   the wrong trade: they are straight-line butterfly code with no loop that
-   -Os is protecting anyone from. Raising just them, on top of the polyphase
-   rework below, is 41,998 -> 41,634 us on an ESP32-C6 -- 0.87%, about three
-   times the flash-to-flash drift of the Helix reference measured alongside
-   it -- for 1,310 bytes of .text (14,564 -> 15,874, +9.0%). Output is
-   bit-identical: the ESP32-C6's combined FNV-1a over the decoded PCM is
-   0xc6b632ab either way.
-
-   ci/codec_cpu/callgrind.py cannot see this at all, because the host harness
-   already builds at -O2. It is one of the few changes in this file that has
-   to be decided on hardware.
-
-   Deliberately not applied to mp3d_synth: there -O3 unrolls the four-lane
-   chain to 3,007 instructions and 798 memory operations against the 998 and
-   188 the hand-written pair form below produces, and .text goes to 20,748
-   bytes. The unroll is the thing that helps, and doing it by hand is both
-   smaller and faster than asking for it. */
 /* value * Coef, where Coef is a compile-time Q`Bits` coefficient -- the same
    arithmetic as mp3d_mulshift<Bits>(value, Coef), computed from the high half
    of the product instead of the low one.
@@ -514,6 +493,10 @@ MP3D_KERNEL static void mp3d_imdct36_twiddle(int32_t *grbuf, int32_t *overlap,
 template <int Bits, int32_t Coef>
 MP3D_LEAF int32_t mp3d_mulshift_k(int32_t value) FL_NO_EXCEPT
 {
+    /* Every DCT-32 coefficient is a positive secant or cosine. The split
+       relies on that: `Coef >> Bits` is implementation-defined for a negative
+       value, and W would have to round the other way. */
+    static_assert(Coef > 0, "mp3d_mulshift_k: coefficient must be positive");
     const int32_t frac = (int32_t)((uint32_t)Coef << (32 - Bits));
     const int32_t whole = (int32_t)(Coef >> Bits) + (frac < 0 ? 1 : 0);
     const int64_t product = (int64_t)value * (int64_t)frac;
@@ -522,6 +505,27 @@ MP3D_LEAF int32_t mp3d_mulshift_k(int32_t value) FL_NO_EXCEPT
     return (int32_t)((uint32_t)value * (uint32_t)whole + rounded);
 }
 
+/* Forced to -O3 for the device, not for the host.
+
+   Every ESP-IDF build in this project compiles at -Os
+   (CONFIG_COMPILER_OPTIMIZATION_SIZE=y), and on these three kernels that is
+   the wrong trade: they are straight-line butterfly code with no loop that
+   -Os is protecting anyone from. Raising just them, on top of the polyphase
+   rework below, is 41,998 -> 41,634 us on an ESP32-C6 -- 0.87%, about three
+   times the flash-to-flash drift of the Helix reference measured alongside
+   it -- for 1,310 bytes of .text (14,564 -> 15,874, +9.0%). Output is
+   bit-identical: the ESP32-C6's combined FNV-1a over the decoded PCM is
+   0xc6b632ab either way.
+
+   ci/codec_cpu/callgrind.py cannot see this at all, because the host harness
+   already builds at -O2. It is one of the few changes in this file that has
+   to be decided on hardware.
+
+   Deliberately not applied to mp3d_synth: there -O3 unrolls the four-lane
+   chain to 3,007 instructions and 798 memory operations against the 998 and
+   188 the hand-written pair form below produces, and .text goes to 20,748
+   bytes. The unroll is the thing that helps, and doing it by hand is both
+   smaller and faster than asking for it. */
 MP3D_KERNEL static void mp3d_DCT_II(int32_t *grbuf, int n) FL_NO_EXCEPT
 {
     int i, k = 0;
