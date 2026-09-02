@@ -289,6 +289,45 @@ So the options are better defined than "HQ vs Fast":
 Whatever is chosen, `l3-nonstandard-big-iscf` is the regression test, and
 FastLED#4127's clamp *bounds* must not move.
 
+## Host Callgrind finds candidates; it cannot rank them
+
+Use host Callgrind to locate hot code — it is deterministic and takes 9 seconds
+against the device's 59. Do **not** use it to choose between two candidate
+changes. On this decoder it has now been wrong about the ranking in both
+direction and magnitude:
+
+| change | host | ESP32-C6 |
+|---|---|---|
+| `FL_NO_INLINE` on `mp3d_synth` | **-4.8%** | ~0% (inside measurement drift) |
+| polyphase lane-pair restructure | **+3.2%** (a regression) | **-9.7%** |
+
+Acting on the host ranking would have shipped the keyword and discarded the
+restructure. Both wrong.
+
+Earlier rounds transferred cleanly (-20/-6/-11% host became -28/-4.6/-4.2%
+device), which is what made the heuristic look safe. It is not: what transfers
+is *direction on changes that remove work*, and what does not transfer is
+anything whose cost is register pressure or spill traffic. x86-64 has registers
+to spare and a 32-bit RISC-V core does not, so a change that only helps by
+keeping values out of memory is invisible on the host, and a change that helps
+the host's scheduler can be neutral on the device.
+
+The clearest instance: the polyphase kept four lanes' accumulators in
+`int64_t a[4], b[4]`. At `-Os` that array is a stack slot -- a variable index
+must be memory -- so every tap-lane paid eight memory operations of pure spill.
+Rewriting two lanes at a time as *named scalars* took the function from 313
+load/stores to 188 against an unchanged 195 multiplies. The host, where those
+values live in registers either way, called it a regression.
+
+Practical rule: iterate on host, confirm on device, and let the device settle
+any comparison closer than about 5%. `ci/codec_cpu/report.py --baseline HEAD
+--runs 2` does both in one command; device spread is 0.00% across runs, so small
+deltas there are real.
+
+Related: `-O3` on the polyphase is worse than hand-unrolling (gcc emits 395
+memory operations against a hand-written 188) but *does* pay on the DCT-32 and
+IMDCT -- which host Callgrind at `-O2` structurally cannot observe at all.
+
 ## Disable SIMD when tracing on the host
 
 **Host profiling must pass `-DMINIMP3_NO_SIMD`.** `ci/codec_cpu/audit.py`
