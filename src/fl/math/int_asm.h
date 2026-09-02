@@ -11,6 +11,7 @@
 /// | function | meaning | riscv32 | armv7-m |
 /// |---|---|---|---|
 /// | `mulshift32(x,y)` | high half of a signed 32x32 product | `mulh` | `smull` |
+/// | `mul_shift_round32<S>(x,y)` | `(x*y + 2^(S-1)) >> S`, truncating narrow | 10 insns | -- |
 /// | `wrap_add32(x,y)` | 32-bit add, defined wraparound | `add` | `add` |
 /// | `wrap_sub32(x,y)` | 32-bit subtract, defined wraparound | `sub` | `sub` |
 ///
@@ -33,6 +34,12 @@ namespace math {
 /// @copydoc fl::platforms::math::int_asm::mulshift32
 FASTLED_FORCE_INLINE i32 mulshift32(i32 x, i32 y) FL_NO_EXCEPT {
     return platforms::math::int_asm::mulshift32(x, y);
+}
+
+/// @copydoc fl::platforms::math::int_asm::mul_shift_round32
+template <int Shift>
+FASTLED_FORCE_INLINE i32 mul_shift_round32(i32 x, i32 y) FL_NO_EXCEPT {
+    return platforms::math::int_asm::mul_shift_round32<Shift>(x, y);
 }
 
 /// @copydoc fl::platforms::math::int_asm::wrap_add32

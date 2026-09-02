@@ -8,6 +8,7 @@
     See <http://creativecommons.org/publicdomain/zero/1.0/>.
 */
 #include "fl/stl/compiler_control.h"
+#include "fl/math/int_asm.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/stdint.h"
@@ -373,11 +374,26 @@ static int32_t mp3d_sat64(int64_t value) FL_NO_EXCEPT
 
    Worth stating why this cannot be left to the fuzz gate: narrowing an int64 to
    int32 is implementation-defined, not undefined, so UBSan does not see it. */
-FL_ALWAYS_INLINE int32_t mp3d_mulshift(int32_t value, int32_t coef, int bits) FL_NO_EXCEPT
+/* `(value * coef + 2^(Bits-1)) >> Bits`, via fl::math::mul_shift_round32.
+   Templated on the shift rather than taking it as a parameter: every one of the
+   36 call sites passes a literal (27, 29, 30 or 31), and a runtime `bits` forces
+   a variable 64-bit shift plus a runtime rounding term -- 42 riscv32
+   instructions against 10.
+
+   The result is no longer saturated. On riscv32 -Os the saturating form was 25
+   instructions, 15 of them the 64-bit clamp, and that clamp is very nearly
+   never taken: across the 83 ISO conformance vectors it fired 268 times in
+   40,613,225 calls, all 268 from one malformed stream
+   (`l3-nonstandard-big-iscf`), and zero times in 21,067,559 calls on real
+   music. Same reasoning, same evidence and same regression vector as the
+   butterfly clamp removed earlier.
+
+   Not to be confused with FastLED#4127's dequant clamp, which is a different
+   clamp on a different quantity and is untouched. */
+template <int Bits>
+FL_ALWAYS_INLINE int32_t mp3d_mulshift(int32_t value, int32_t coef) FL_NO_EXCEPT
 {
-    int64_t product = (int64_t)value * (int64_t)coef;
-    product += (int64_t)1 << (bits - 1);
-    return mp3d_sat64(product >> bits);
+    return fl::math::mul_shift_round32<Bits>(value, coef);
 }
 
 /* Left shift that is defined for negative inputs, with saturation. `shift` is
@@ -1277,14 +1293,14 @@ static int32_t mp3d_pow43(int x, int *exp) FL_NO_EXCEPT
        and shifting a negative value left is UB, which the differential fuzzer
        caught under UBSan. */
     frac = (int32_t)(((int64_t)num * ((int64_t)1 << 30)) / den);
-    term = MP3D_Q30_POW43_C1 + mp3d_mulshift(frac, MP3D_Q30_POW43_C2, 30);
+    term = MP3D_Q30_POW43_C1 + mp3d_mulshift<30>(frac, MP3D_Q30_POW43_C2);
     /* Shift by 31 rather than 30: the polynomial reaches 1.72, which would
        carry a normalised mantissa past INT32_MAX. The lost bit is paid back
        in the exponent. */
-    poly = ((int32_t)1 << 30) + mp3d_mulshift(frac, term, 30);
+    poly = ((int32_t)1 << 30) + mp3d_mulshift<30>(frac, term);
     idx = 16 + ((x + sign) >> 6);
     *exp = g_pow43_exp[idx] + mult_log2 + 1;
-    return mp3d_mulshift(g_pow43_mant[idx], poly, 31);
+    return mp3d_mulshift<31>(g_pow43_mant[idx], poly);
 }
 
 /* scalefactor gain * x**(4/3), landed in Q(MINIMP3_FRAC_BITS) and clamped.
@@ -1678,8 +1694,8 @@ static void L3_intensity_stereo_band(mp3d_dsp_t *left, int n, mp3d_coef_t kl, mp
     for (i = 0; i < n; i++)
     {
 #if MINIMP3_HAVE_FIXED_POINT
-        left[i + 576] = mp3d_mulshift(left[i], kr, 30);
-        left[i] = mp3d_mulshift(left[i], kl, 30);
+        left[i + 576] = mp3d_mulshift<30>(left[i], kr);
+        left[i] = mp3d_mulshift<30>(left[i], kl);
 #else
         left[i + 576] = left[i]*kr;
         left[i] = left[i]*kl;
@@ -1750,8 +1766,8 @@ static void L3_stereo_process(mp3d_dsp_t *left, const uint8_t *ist_pos, const ui
                     kr = (int32_t)1 << 30;
                 }
             }
-            L3_intensity_stereo_band(left, sfb[i], mp3d_mulshift(kl, s, 30),
-                                     mp3d_mulshift(kr, s, 30));
+            L3_intensity_stereo_band(left, sfb[i], mp3d_mulshift<30>(kl, s),
+                                     mp3d_mulshift<30>(kr, s));
 #else
             float kl, kr, s = HDR_TEST_MS_STEREO(hdr) ? 1.41421356f : 1;
             if (HDR_TEST_MPEG1(hdr))
@@ -1846,10 +1862,10 @@ static void L3_antialias(mp3d_dsp_t *grbuf, int nbands) FL_NO_EXCEPT
 #if MINIMP3_HAVE_FIXED_POINT
             const int32_t u = grbuf[18 + i];
             const int32_t d = grbuf[17 - i];
-            grbuf[18 + i] = mp3d_sub_sat(mp3d_mulshift(u, g_aa_cs_q31[i], 31),
-                                         mp3d_mulshift(d, g_aa_ca_q31[i], 31));
-            grbuf[17 - i] = mp3d_add_sat(mp3d_mulshift(u, g_aa_ca_q31[i], 31),
-                                         mp3d_mulshift(d, g_aa_cs_q31[i], 31));
+            grbuf[18 + i] = mp3d_sub_sat(mp3d_mulshift<31>(u, g_aa_cs_q31[i]),
+                                         mp3d_mulshift<31>(d, g_aa_ca_q31[i]));
+            grbuf[17 - i] = mp3d_add_sat(mp3d_mulshift<31>(u, g_aa_ca_q31[i]),
+                                         mp3d_mulshift<31>(d, g_aa_cs_q31[i]));
 #else
             float u = grbuf[18 + i];
             float d = grbuf[17 - i];
@@ -1873,9 +1889,9 @@ static void L3_dct3_9(int32_t *y) FL_NO_EXCEPT
     s0 = y[0]; s2 = y[2]; s4 = y[4]; s6 = y[6]; s8 = y[8];
     t0 = mp3d_add_sat(s0, mp3d_shr_round(s6, 1));
     s0 = mp3d_sub_sat(s0, s6);
-    t4 = mp3d_mulshift(mp3d_add_sat(s4, s2), MP3D_Q31_COS_PI_9, 31);
-    t2 = mp3d_mulshift(mp3d_add_sat(s8, s2), MP3D_Q31_COS_2PI_9, 31);
-    s6 = mp3d_mulshift(mp3d_sub_sat(s4, s8), MP3D_Q31_COS_4PI_9, 31);
+    t4 = mp3d_mulshift<31>(mp3d_add_sat(s4, s2), MP3D_Q31_COS_PI_9);
+    t2 = mp3d_mulshift<31>(mp3d_add_sat(s8, s2), MP3D_Q31_COS_2PI_9);
+    s6 = mp3d_mulshift<31>(mp3d_sub_sat(s4, s8), MP3D_Q31_COS_4PI_9);
     s4 = mp3d_add_sat(s4, mp3d_sub_sat(s8, s2));
 
     s2 = mp3d_sub_sat(s0, mp3d_shr_round(s4, 1));
@@ -1886,12 +1902,12 @@ static void L3_dct3_9(int32_t *y) FL_NO_EXCEPT
 
     s1 = y[1]; s3 = y[3]; s5 = y[5]; s7 = y[7];
 
-    s3 = mp3d_mulshift(s3, MP3D_Q31_COS_PI_6, 31);
-    t0 = mp3d_mulshift(mp3d_add_sat(s5, s1), MP3D_Q31_COS_PI_18, 31);
-    t4 = mp3d_mulshift(mp3d_sub_sat(s5, s7), MP3D_Q31_COS_7PI_18, 31);
-    t2 = mp3d_mulshift(mp3d_add_sat(s1, s7), MP3D_Q31_COS_5PI_18, 31);
-    s1 = mp3d_mulshift(mp3d_sub_sat(mp3d_sub_sat(s1, s5), s7),
-                       MP3D_Q31_COS_PI_6, 31);
+    s3 = mp3d_mulshift<31>(s3, MP3D_Q31_COS_PI_6);
+    t0 = mp3d_mulshift<31>(mp3d_add_sat(s5, s1), MP3D_Q31_COS_PI_18);
+    t4 = mp3d_mulshift<31>(mp3d_sub_sat(s5, s7), MP3D_Q31_COS_7PI_18);
+    t2 = mp3d_mulshift<31>(mp3d_add_sat(s1, s7), MP3D_Q31_COS_5PI_18);
+    s1 = mp3d_mulshift<31>(mp3d_sub_sat(mp3d_sub_sat(s1, s5), s7),
+                       MP3D_Q31_COS_PI_6);
 
     s5 = mp3d_sub_sat(mp3d_sub_sat(t0, s3), t2);
     s7 = mp3d_sub_sat(mp3d_sub_sat(t4, s3), t0);
@@ -1951,7 +1967,7 @@ static void L3_imdct36(int32_t *grbuf, int32_t *overlap, const int32_t *window, 
 
 static void L3_idct3(int32_t x0, int32_t x1, int32_t x2, int32_t *dst) FL_NO_EXCEPT
 {
-    const int32_t m1 = mp3d_mulshift(x1, MP3D_Q31_COS_PI_6, 31);
+    const int32_t m1 = mp3d_mulshift<31>(x1, MP3D_Q31_COS_PI_6);
     const int32_t a1 = mp3d_sub_sat(x0, mp3d_shr_round(x2, 1));
     dst[1] = mp3d_add_sat(x0, x2);
     dst[0] = mp3d_add_sat(a1, m1);
@@ -2703,12 +2719,12 @@ static void mp3d_DCT_II(int32_t *grbuf, int n) FL_NO_EXCEPT
             const int32_t x3 = y[(31 - i)*18];
             const int32_t t0 = mp3d_add_sat(x0, x3);
             const int32_t t1 = mp3d_add_sat(x1, x2);
-            const int32_t t2 = mp3d_mulshift(mp3d_sub_sat(x1, x2), g_sec_q27[3*i + 0], 27);
-            const int32_t t3 = mp3d_mulshift(mp3d_sub_sat(x0, x3), g_sec_q27[3*i + 1], 27);
+            const int32_t t2 = mp3d_mulshift<27>(mp3d_sub_sat(x1, x2), g_sec_q27[3*i + 0]);
+            const int32_t t3 = mp3d_mulshift<27>(mp3d_sub_sat(x0, x3), g_sec_q27[3*i + 1]);
             x[0]  = mp3d_add_sat(t0, t1);
-            x[8]  = mp3d_mulshift(mp3d_sub_sat(t0, t1), g_sec_q27[3*i + 2], 27);
+            x[8]  = mp3d_mulshift<27>(mp3d_sub_sat(t0, t1), g_sec_q27[3*i + 2]);
             x[16] = mp3d_add_sat(t3, t2);
-            x[24] = mp3d_mulshift(mp3d_sub_sat(t3, t2), g_sec_q27[3*i + 2], 27);
+            x[24] = mp3d_mulshift<27>(mp3d_sub_sat(t3, t2), g_sec_q27[3*i + 2]);
         }
         for (x = t[0], i = 0; i < 4; i++, x += 8)
         {
@@ -2721,22 +2737,22 @@ static void mp3d_DCT_II(int32_t *grbuf, int n) FL_NO_EXCEPT
             x4 = mp3d_sub_sat(x0, x3); x0 = mp3d_add_sat(x0, x3);
             x3 = mp3d_sub_sat(x1, x2); x1 = mp3d_add_sat(x1, x2);
             x[0] = mp3d_add_sat(x0, x1);
-            x[4] = mp3d_mulshift(mp3d_sub_sat(x0, x1), MP3D_Q31_COS_PI_4, 31);
+            x[4] = mp3d_mulshift<31>(mp3d_sub_sat(x0, x1), MP3D_Q31_COS_PI_4);
             x5 = mp3d_add_sat(x5, x6);
-            x6 = mp3d_mulshift(mp3d_add_sat(x6, x7), MP3D_Q31_COS_PI_4, 31);
+            x6 = mp3d_mulshift<31>(mp3d_add_sat(x6, x7), MP3D_Q31_COS_PI_4);
             x7 = mp3d_add_sat(x7, xt);
-            x3 = mp3d_mulshift(mp3d_add_sat(x3, x4), MP3D_Q31_COS_PI_4, 31);
+            x3 = mp3d_mulshift<31>(mp3d_add_sat(x3, x4), MP3D_Q31_COS_PI_4);
             /* rotate by PI/8 */
-            x5 = mp3d_sub_sat(x5, mp3d_mulshift(x7, MP3D_Q31_TAN_PI_16, 31));
-            x7 = mp3d_add_sat(x7, mp3d_mulshift(x5, MP3D_Q31_SIN_PI_8, 31));
-            x5 = mp3d_sub_sat(x5, mp3d_mulshift(x7, MP3D_Q31_TAN_PI_16, 31));
+            x5 = mp3d_sub_sat(x5, mp3d_mulshift<31>(x7, MP3D_Q31_TAN_PI_16));
+            x7 = mp3d_add_sat(x7, mp3d_mulshift<31>(x5, MP3D_Q31_SIN_PI_8));
+            x5 = mp3d_sub_sat(x5, mp3d_mulshift<31>(x7, MP3D_Q31_TAN_PI_16));
             x0 = mp3d_sub_sat(xt, x6); xt = mp3d_add_sat(xt, x6);
-            x[1] = mp3d_mulshift(mp3d_add_sat(xt, x7), MP3D_Q29_SEC_PI_16, 29);
-            x[2] = mp3d_mulshift(mp3d_add_sat(x4, x3), MP3D_Q29_SEC_PI_8, 29);
-            x[3] = mp3d_mulshift(mp3d_sub_sat(x0, x5), MP3D_Q29_SEC_3PI_16, 29);
-            x[5] = mp3d_mulshift(mp3d_add_sat(x0, x5), MP3D_Q29_SEC_5PI_16, 29);
-            x[6] = mp3d_mulshift(mp3d_sub_sat(x4, x3), MP3D_Q29_SEC_3PI_8, 29);
-            x[7] = mp3d_mulshift(mp3d_sub_sat(xt, x7), MP3D_Q29_SEC_7PI_16, 29);
+            x[1] = mp3d_mulshift<29>(mp3d_add_sat(xt, x7), MP3D_Q29_SEC_PI_16);
+            x[2] = mp3d_mulshift<29>(mp3d_add_sat(x4, x3), MP3D_Q29_SEC_PI_8);
+            x[3] = mp3d_mulshift<29>(mp3d_sub_sat(x0, x5), MP3D_Q29_SEC_3PI_16);
+            x[5] = mp3d_mulshift<29>(mp3d_add_sat(x0, x5), MP3D_Q29_SEC_5PI_16);
+            x[6] = mp3d_mulshift<29>(mp3d_sub_sat(x4, x3), MP3D_Q29_SEC_3PI_8);
+            x[7] = mp3d_mulshift<29>(mp3d_sub_sat(xt, x7), MP3D_Q29_SEC_7PI_16);
         }
         for (i = 0; i < 7; i++, y += 4*18)
         {
