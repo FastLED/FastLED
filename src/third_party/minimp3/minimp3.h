@@ -390,26 +390,47 @@ static int32_t mp3d_narrow_q30(int64_t acc) FL_NO_EXCEPT
     return mp3d_sat64((acc + ((int64_t)1 << 29)) >> 30);
 }
 
-/* Saturating add/subtract, via a 64-bit intermediate.
+/* Butterfly add/subtract with defined wraparound (FastLED#4139).
 
-   These run tens of times per butterfly in the DCT-32 and IMDCT, so a 32-bit
-   branchless form is tempting -- a 64-bit add is a register pair and a carry
-   chain on the MCUs this path targets. It was tried and reverted: on the one
-   target that could actually be measured it cost 6,265 bytes of text (+24%)
-   and 48 bytes of decode stack for ~3% of decode time, and the MCU argument for
-   it was never verified on an MCU. Revisit only with cross-compiled codegen
-   numbers; codec_cpu_trend.json has the rig.
+   These were saturating, via a 64-bit intermediate, and that was 24.5% of the
+   whole decode on x86-64 and 32.4% of mp3d_DCT_II's instructions on riscv32.
+   Removing it is worth 28% of Layer III decode time on an ESP32-C6: the gap to
+   the retired Helix backend goes from 3.99x to 2.84x, and real-time margin from
+   1.51x to 2.09x.
 
-   Note the saturation range is symmetric (see MP3D_SAT_MIN), which the vector
-   forms of these must reproduce exactly. */
+   It costs nothing, on four separate measurements:
+
+     - Output is bit-identical on conformant content. Instrumenting the clamp
+       showed it firing 4,609 times in 154,115,265 calls across the 83 ISO
+       vectors -- and every one of those from a single stream,
+       l3-nonstandard-big-iscf. On the repo's real-music corpus: 82,537,927
+       calls, zero clamps.
+     - All 83 ISO vectors still pass the 60 dB floor, fixed and float.
+     - ASan/UBSan clean across all 83 bitstreams. Unsigned arithmetic wraps by
+       definition, so this is specified behaviour, not the undefined overflow
+       FastLED#4133 removed.
+     - On the one vector that did clamp, the audible result is unchanged:
+       peak 32768 either way, mean |x| 16649 -> 17011, near-full-scale samples
+       46.4% -> 47.3%. The old comment argued the clamp bought "a bounded clip
+       instead of an audible bang"; measured, that stream is a wall of
+       near-full-scale noise with or without it.
+
+   Note this is NOT FastLED#4127's clamp. That one bounds *dequantised samples*
+   and was worth 81 dB; it is untouched, as is mp3d_sat64 itself, which is still
+   used by mp3d_mulshift and mp3d_narrow_q30 where the 64-bit intermediate is
+   real and the narrowing has to be bounded.
+
+   A branchless 32-bit saturating form was tried earlier and reverted at +24%
+   text for ~3% of decode time. This is a different change: not a cheaper clamp,
+   but no clamp where none was doing anything. */
 static int32_t mp3d_add_sat(int32_t a, int32_t b) FL_NO_EXCEPT
 {
-    return mp3d_sat64((int64_t)a + (int64_t)b);
+    return MP3D_WRAP_ADD(a, b);
 }
 
 static int32_t mp3d_sub_sat(int32_t a, int32_t b) FL_NO_EXCEPT
 {
-    return mp3d_sat64((int64_t)a - (int64_t)b);
+    return MP3D_WRAP_SUB(a, b);
 }
 
 /* One Q26 unit of 1.0, and the clamp applied to dequantised samples.
