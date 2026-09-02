@@ -1,24 +1,31 @@
 #!/usr/bin/env python3
 """One command: measure an MP3 decoder change on host and hardware.
 
-The workflow this replaces was six manual compiler invocations for the host
-profile plus a device run whose single number carried no variance estimate. Both
-halves are needed and neither is sufficient: on this decoder the host and the
-ESP32-C6 have disagreed by 2.5x, and a change that removed 15 of 25 riscv32
-instructions delivered 4.6% on device because the branches it removed were
-predictable.
-
     uv run python ci/codec_cpu/report.py --baseline HEAD
 
-runs both, prints one report, and says explicitly when a delta is inside the
-run-to-run spread rather than letting it read as a result.
+Prints host instruction counts, the device ratio with a variance estimate, the
+riscv32 .text delta and the accuracy figure -- everything needed to answer "did
+my edit help" -- in roughly twenty-five lines.
+
+Both halves are needed and neither is sufficient. On this decoder the host and
+the ESP32-C6 have disagreed in both direction and magnitude: a change measured
+at -4.8% on host delivered nothing on device, and a polyphase restructure that
+read as a +3.2% *regression* on host delivered -9.7% on the C6. Quote the device
+ratio for speed claims.
+
+Subprocess output is captured to files rather than printed. An earlier version
+let the lint gate emit a hundred lines of cargo warnings plus a help screen into
+the middle of the report, which meant re-running the whole thing -- including a
+58-second device flash -- through grep just to read thirty lines.
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -26,21 +33,39 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 
+PSNR_PROBE = """
+import sys, importlib.util
+spec = importlib.util.spec_from_file_location(
+    'cr', 'ci/codec_conformance/run.py')
+m = importlib.util.module_from_spec(spec); sys.modules['cr'] = m
+spec.loader.exec_module(m)
+v = m.fetch_vectors(); b = m.build_harness()
+for bit, ref in m.collect(v):
+    o = m.run_vector(b, bit, ref)
+    if o.name == 'l3-hecommon':
+        print(f'PSNR={o.psnr:.2f}')
+"""
 
-def _run(command: list[str], label: str) -> tuple[int, str]:
-    print(f"\n{'=' * 68}\n{label}\n{'=' * 68}", flush=True)
+# 123.24 dB is what the decoder holds today and 20.4 dB better than the
+# reference it replaced. It is not currency; a change that spends it needs to
+# say so explicitly rather than let it slide past in a wall of output.
+PSNR_EXPECTED = 123.24
+
+
+def _run(command: list[str], label: str, logs: Path, quiet: bool = True):
+    """Run a step, print its verdict, keep its output in a file."""
     started = time.monotonic()
     proc = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
-    out = proc.stdout + proc.stderr
-    # The toolchain shim prints an unavoidable libxml2 soname warning on this
-    # host; it is noise, not a finding.
-    for line in out.splitlines():
-        if "libxml2" in line or "no version information" in line:
-            continue
-        print(line)
-    print(f"  [{label.lower()} took {time.monotonic() - started:.0f}s, "
-          f"rc={proc.returncode}]")
-    return proc.returncode, out
+    text = proc.stdout + proc.stderr
+    log = logs / (re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") + ".log")
+    log.write_text(text)
+    if not quiet:
+        for line in text.splitlines():
+            if "libxml2" not in line and "no version information" not in line:
+                print(line)
+    mark = "ok " if proc.returncode == 0 else "FAIL"
+    print(f"  [{mark}] {label:<34} {time.monotonic() - started:5.0f}s  {log}")
+    return proc.returncode, text
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -51,54 +76,108 @@ def main(argv: list[str] | None = None) -> int:
         help="git ref to compare against; HEAD measures uncommitted work",
     )
     parser.add_argument("--board", default="esp32c6")
-    parser.add_argument("--runs", type=int, default=2,
-                        help="device repeats; 1 gives no variance estimate")
+    parser.add_argument(
+        "--runs",
+        type=int,
+        default=2,
+        help="device repeats; 1 gives no variance estimate",
+    )
     parser.add_argument("--skip-host", action="store_true")
     parser.add_argument("--skip-device", action="store_true")
-    parser.add_argument("--gates", action="store_true",
-                        help="also run PSNR, conformance, sanitizers and lint")
+    parser.add_argument(
+        "--gates",
+        action="store_true",
+        help="also run PSNR, conformance, sanitizers and lint",
+    )
+    parser.add_argument(
+        "--keep-logs", type=Path, help="write step logs here instead of a temp dir"
+    )
     args = parser.parse_args(argv)
 
+    logs = args.keep_logs or Path(tempfile.mkdtemp(prefix="mp3report-"))
+    logs.mkdir(parents=True, exist_ok=True)
     failures: list[str] = []
 
     if not args.skip_host:
+        print("\nHOST -- Callgrind, scalar, -Os, deterministic")
         rc, _ = _run(
-            [sys.executable, str(HERE / "callgrind.py"),
-             "--baseline", args.baseline],
-            "HOST -- Callgrind, scalar, deterministic",
+            [sys.executable, str(HERE / "callgrind.py"), "--baseline", args.baseline],
+            "host profile",
+            logs,
+            quiet=False,
         )
         if rc:
             failures.append("host profile")
 
-    if not args.skip_device:
+        print("\nSIZE -- riscv32 -Os .text")
         rc, _ = _run(
-            [sys.executable, str(HERE / "device_profile.py"),
-             "--board", args.board, "--runs", str(args.runs)],
-            f"DEVICE -- {args.board}, {args.runs} run(s), the authority",
+            [sys.executable, str(HERE / "text_size.py"), "--baseline", args.baseline],
+            "text size",
+            logs,
+            quiet=False,
+        )
+        if rc:
+            failures.append("text size")
+
+    if not args.skip_device:
+        print(f"\nDEVICE -- {args.board}, {args.runs} run(s), the authority")
+        rc, _ = _run(
+            [
+                sys.executable,
+                str(HERE / "device_profile.py"),
+                "--board",
+                args.board,
+                "--runs",
+                str(args.runs),
+            ],
+            "device profile",
+            logs,
+            quiet=False,
         )
         if rc:
             failures.append("device profile")
 
     if args.gates:
+        print("\nGATES")
         conformance = ROOT / "ci" / "codec_conformance" / "run.py"
+
+        # PSNR is a gate, not a footnote: it is the reason this decoder is worth
+        # keeping. An earlier version of this script claimed --gates covered it
+        # and did not, so it had to be run by hand every time.
+        rc, text = _run([sys.executable, "-c", PSNR_PROBE], "PSNR", logs)
+        match = re.search(r"PSNR=([\d.]+)", text)
+        if rc or not match:
+            failures.append("PSNR")
+        else:
+            psnr = float(match.group(1))
+            drift = psnr - PSNR_EXPECTED
+            note = "" if abs(drift) < 0.005 else f"   <-- moved {drift:+.2f} dB"
+            print(
+                f"         l3-hecommon {psnr:.2f} dB "
+                f"(expected {PSNR_EXPECTED:.2f}){note}"
+            )
+            if abs(drift) >= 0.005:
+                failures.append(f"PSNR moved {drift:+.2f} dB")
+
         for label, command in (
             ("conformance, fixed", [sys.executable, str(conformance)]),
             ("conformance, float", [sys.executable, str(conformance), "--float"]),
             ("sanitizers", [sys.executable, str(conformance), "--sanitize"]),
             ("lint", ["bash", "lint", "--cpp"]),
         ):
-            rc, _ = _run(command, f"GATE -- {label}")
+            rc, _ = _run(command, label, logs)
             if rc:
                 failures.append(label)
 
-    print(f"\n{'=' * 68}")
+    print()
     if failures:
         print(f"FAILED: {', '.join(failures)}")
+        print(f"Logs in {logs}")
         return 1
-    print("All requested measurements completed.")
-    print("Reminder: quote the DEVICE ratio for speed claims. Host and device")
-    print("have disagreed by 2.5x on this decoder, and static instruction")
-    print("counts bound a win rather than measuring it.")
+    print(f"All measurements completed. Logs in {logs}")
+    print("Quote the DEVICE ratio for speed claims: host and device have")
+    print("disagreed by 2.5x on this decoder, and static instruction counts")
+    print("bound a win rather than measuring it.")
     return 0
 
 
