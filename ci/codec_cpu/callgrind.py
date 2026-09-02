@@ -239,8 +239,28 @@ _IREFS = re.compile(r"I\s+refs:\s+([\d,]+)")
 # The file part is matched as "no spaces and no colons" rather than "\S+": a
 # greedy \S+ backtracks to the last colon in the C++ signature and slices the
 # name off mid-argument-list.
+# callgrind_annotate emits one row per (file, function) pair, so a function
+# whose body was inlined from a second header appears twice: once as
+# `minimp3.h:mp3d_synth_granule ... [/path/to/binary]` and once as
+# `int_asm.h:mp3d_synth_granule` with no trailing binary marker.
+#
+# Requiring that trailing `\[` -- which the first version of this regex did --
+# silently kept only the first row. For minimp3-fixed the dropped half was every
+# fl::math::mul_shift_round32 the decoder inlines: 12.3M under
+# mp3d_synth_granule and 7.5M under mp3dec_decode_frame_r. Helix splits the same
+# way (assembly.h against polyphase.hpp / dct32.hpp / imdct.hpp) but happened to
+# be read with both halves summed, so the two decoders were not being measured
+# the same way and two conclusions drawn from it were backwards.
+#
+# Keep every row and aggregate by function name below.
 _ANNOTATED = re.compile(
-    r"^\s*([\d,]+)\s+\([\d.]+%\)\s+([^\s:]+):(.*?)\s+\[", re.MULTILINE
+    # `\(\s*[\d.]+%\)` -- the whitespace matters. callgrind_annotate
+    # right-aligns the percentage, so anything under 10% arrives as "( 6.71%)"
+    # with a leading space. Without that `\s*` the pattern silently matched only
+    # functions above 10%, which on this decoder is exactly three of them, and
+    # `--top 12` returning 3 rows was the visible symptom.
+    r"^\s*([\d,]+)\s+\(\s*[\d.]+%\)\s+([^\s:]+):([^\[\n]+)",
+    re.MULTILINE,
 )
 
 
@@ -268,18 +288,36 @@ def callgrind(binary: Path, args: list[str], out: Path, top: int) -> Attribution
     annotate = shutil.which("callgrind_annotate")
     if annotate and top:
         text = subprocess.run(
-            [annotate, "--threshold=90", str(out)],
+            # 99, not 90: callgrind_annotate's threshold is a *cumulative*
+            # percentage, so at 90 it stops emitting rows once the running
+            # total reaches 90% of the program -- which silently caps the list
+            # at three or four functions regardless of --top. Asking for the
+            # top 12 and getting 3 is what that looks like.
+            [annotate, "--threshold=99", str(out)],
             cwd=ROOT,
             check=False,
             text=True,
             capture_output=True,
         ).stdout
         found: list[tuple[int, str]] = []
-        for count, _source, symbol in _ANNOTATED.findall(text):
+        # Aggregate by function, not by (file, function): an inlined body
+        # split across two headers is one function's cost, and reporting half
+        # of it makes decoders with different header layouts incomparable.
+        totals: dict[str, int] = {}
+        breakdown: dict[str, dict[str, int]] = {}
+        for count, source, symbol in _ANNOTATED.findall(text):
+            symbol = symbol.strip()
+            if not symbol or symbol.startswith("<"):
+                continue
             # Strip the namespace and the argument list; what is wanted is a
             # name short enough to sit in a table.
             name = symbol.split("(")[0].split("::")[-1]
-            found.append((int(count.replace(",", "")), name))
+            value = int(count.replace(",", ""))
+            totals[name] = totals.get(name, 0) + value
+            breakdown.setdefault(name, {})[source] = (
+                breakdown.setdefault(name, {}).get(source, 0) + value
+            )
+        found = [(value, name) for name, value in totals.items()]
         found.sort(reverse=True)
         attribution.functions = found[:top]
     return attribution
