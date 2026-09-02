@@ -85,9 +85,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-host", action="store_true")
     parser.add_argument("--skip-device", action="store_true")
     parser.add_argument(
+        "--skip-accuracy",
+        action="store_true",
+        help="do not check PSNR; you almost never want this",
+    )
+    parser.add_argument(
         "--gates",
         action="store_true",
-        help="also run PSNR, conformance, sanitizers and lint",
+        help="also run full conformance, sanitizers and lint",
     )
     parser.add_argument(
         "--keep-logs", type=Path, help="write step logs here instead of a temp dir"
@@ -137,27 +142,30 @@ def main(argv: list[str] | None = None) -> int:
         if rc:
             failures.append("device profile")
 
-    if args.gates:
-        print("\nGATES")
-        conformance = ROOT / "ci" / "codec_conformance" / "run.py"
-
-        # PSNR is a gate, not a footnote: it is the reason this decoder is worth
-        # keeping. An earlier version of this script claimed --gates covered it
-        # and did not, so it had to be run by hand every time.
+    if not args.skip_accuracy:
+        # Accuracy is checked every run, not behind --gates. A sub-agent
+        # optimizing fixed-point math can "win" by breaking the math, and an
+        # opt-in tripwire is one the loop will skip.
+        print("\nACCURACY -- the tripwire, checked every run")
         rc, text = _run([sys.executable, "-c", PSNR_PROBE], "PSNR", logs)
         match = re.search(r"PSNR=([\d.]+)", text)
         if rc or not match:
-            failures.append("PSNR")
+            failures.append("PSNR did not run")
         else:
             psnr = float(match.group(1))
             drift = psnr - PSNR_EXPECTED
-            note = "" if abs(drift) < 0.005 else f"   <-- moved {drift:+.2f} dB"
-            print(
-                f"         l3-hecommon {psnr:.2f} dB "
-                f"(expected {PSNR_EXPECTED:.2f}){note}"
-            )
-            if abs(drift) >= 0.005:
+            if abs(drift) < 0.005:
+                print(f"  [ok ] l3-hecommon {psnr:.2f} dB, unchanged")
+            else:
+                print(
+                    f"  [FAIL] l3-hecommon {psnr:.2f} dB, "
+                    f"moved {drift:+.2f} dB from {PSNR_EXPECTED:.2f}"
+                )
                 failures.append(f"PSNR moved {drift:+.2f} dB")
+
+    if args.gates:
+        print("\nGATES")
+        conformance = ROOT / "ci" / "codec_conformance" / "run.py"
 
         for label, command in (
             ("conformance, fixed", [sys.executable, str(conformance)]),

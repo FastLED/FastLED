@@ -1,5 +1,31 @@
 # MP3 decoder performance: minimp3 vs the retired Helix backend
 
+## Measuring a change: one command
+
+```
+bash mp3measure
+```
+
+Host Callgrind instruction counts against the last commit, an ESP32-C6
+autoresearch run with the Helix ratio, the riscv32 `.text` delta, and PSNR.
+`--gates` adds conformance, sanitizers and lint; `--skip-device` when no board
+is attached. Step output goes to log files, so the report stays readable.
+
+**Optimisation work happens in one file:
+`src/third_party/minimp3/minimp3_synth_fixed.h`** -- the fixed-point synthesis
+back-end (DCT-32, polyphase, integer SIMD). It is 57% of a decode and holds the
+one stage where this decoder still loses to Helix on RISC-V. It is textually
+included from `minimp3.h` at a single point inside
+`#if MINIMP3_HAVE_FIXED_POINT` and does not compile standalone.
+
+PSNR is checked on every run, not behind `--gates`: fixed-point work can "win"
+by breaking the arithmetic, and an opt-in tripwire is one a loop will skip. The
+device checksum (`0xc6b632ab`) covers the same risk on hardware.
+
+A serial timeout is retried automatically. The board re-enumerates on reset, so
+a back-to-back run can open the port the previous run left behind and hear
+nothing; that is the link failing, not the decoder.
+
 ## Summary
 
 FastLED replaced libhelix_mp3 with minimp3 in FastLED#4056, for licensing
