@@ -437,6 +437,12 @@ async def run_net_loopback_autoresearch(
             await client.close()
 
 
+# connectSta() does not retry, so a transient association failure is terminal
+# until the join is re-issued. Poll ~15 s per attempt, and re-issue a few times.
+kJoinAttempts = 4
+kJoinPollsPerAttempt = 30
+
+
 async def run_net_peer_autoresearch(
     upload_port: str,
     peer_upload_port: str,
@@ -538,16 +544,49 @@ async def run_net_peer_autoresearch(
             if not connect.get("success"):
                 raise RpcError(f"RP2350W wifiConnect failed: {connect}")
 
+            # connectSta() issues a single WiFi.beginNoBlock() and never
+            # retries (src/platforms/arm/rp/wifi_rp.cpp.hpp), so one transient
+            # CYW43 association failure leaves status()=FAILED for good. Re-issue
+            # the join rather than failing the cycle on a single attempt.
             rp_ip: str | None = None
-            for _ in range(20):
-                wifi_status = await rpc_data(primary, "wifiStatus")
-                candidate_ip = wifi_status.get("ip")
-                if wifi_status.get("connected") and isinstance(candidate_ip, str):
-                    rp_ip = candidate_ip
+            wifi_status: dict[str, Any] = {}
+            join_started = time.monotonic()
+            attempts = 0
+            for attempt in range(kJoinAttempts):
+                attempts = attempt + 1
+                if attempt > 0:
+                    print(
+                        f"  RP2350W association reported "
+                        f"{wifi_status.get('status')!r}; re-issuing join "
+                        f"({attempts}/{kJoinAttempts})"
+                    )
+                    reconnect = await rpc_data(
+                        primary, "wifiConnect", {"ssid": ssid, "password": password}
+                    )
+                    if not reconnect.get("success"):
+                        raise RpcError(f"RP2350W wifiConnect failed: {reconnect}")
+                for _ in range(kJoinPollsPerAttempt):
+                    wifi_status = await rpc_data(primary, "wifiStatus")
+                    candidate_ip = wifi_status.get("ip")
+                    if wifi_status.get("connected") and isinstance(candidate_ip, str):
+                        rp_ip = candidate_ip
+                        break
+                    if str(wifi_status.get("status")) == "FAILED":
+                        break  # terminal for this attempt; re-issue the join
+                    await asyncio.sleep(min(0.5, rpc_timeout()))
+                if rp_ip:
                     break
-                await asyncio.sleep(min(0.5, rpc_timeout()))
+            join_elapsed = time.monotonic() - join_started
             if not rp_ip:
-                raise RpcTimeoutError("RP2350W did not join the ESP32-C6 AP")
+                raise RpcTimeoutError(
+                    "RP2350W did not join the ESP32-C6 AP after "
+                    f"{join_elapsed:.1f}s across {attempts} attempt(s); "
+                    f"last wifiStatus={wifi_status!r}"
+                )
+            print(
+                f"  RP2350W joined in {join_elapsed:.1f}s "
+                f"(attempt {attempts}) -> {rp_ip}"
+            )
 
             rp_server = await rpc_data(primary, "startNetServer")
             rp_port = rp_server.get("port")
@@ -569,7 +608,18 @@ async def run_net_peer_autoresearch(
                 max_wait=30.0,
             )
             if not c6_to_rp.get("success"):
-                raise RpcError(f"ESP32-C6 -> RP2350W HTTP failed: {c6_to_rp}")
+                # The RP is the server for this direction, so ask it why it
+                # gave up. A 408 alone does not say which budget expired or
+                # how much of the request had arrived.
+                server_stats: Any = None
+                try:
+                    server_stats = await rpc_data(primary, "netServerStats")
+                except (RpcError, RpcTimeoutError) as exc:  # noqa: BLE001
+                    server_stats = f"<unavailable: {exc}>"
+                raise RpcError(
+                    f"ESP32-C6 -> RP2350W HTTP failed: {c6_to_rp}; "
+                    f"RP server stats: {server_stats!r}"
+                )
 
             stop_result = await rpc_data(primary, "stopNet")
             if not stop_result.get("success"):
