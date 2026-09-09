@@ -629,11 +629,21 @@ async def run_net_peer_autoresearch(
                     # that continuing would starve the remaining cycles -- and,
                     # more importantly, would consume the budget the failure
                     # diagnostics below need in order to report at all.
-                    if deadline - time.monotonic() < kJoinReserveSeconds:
+                    poll_budget = (
+                        deadline - time.monotonic() - kJoinReserveSeconds
+                    )
+                    if poll_budget <= 0:
                         cut_short = True
                         break
                     polls += 1
-                    wifi_status = await rpc_data(primary, "wifiStatus")
+                    # Clamp the poll itself to the budget, not just the check
+                    # before it. Checking first and then letting the RPC wait
+                    # its own 15 s can land the next check inside the reserve
+                    # -- and if that RPC times out, the run dies before the
+                    # join-failure report this reserve exists to protect.
+                    wifi_status = await rpc_data(
+                        primary, "wifiStatus", max_wait=min(15.0, poll_budget)
+                    )
                     candidate_ip = wifi_status.get("ip")
                     if wifi_status.get("connected") and isinstance(candidate_ip, str):
                         rp_ip = candidate_ip
