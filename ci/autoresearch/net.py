@@ -438,9 +438,15 @@ async def run_net_loopback_autoresearch(
 
 
 # connectSta() does not retry, so a transient association failure is terminal
-# until the join is re-issued. Poll ~15 s per attempt, and re-issue a few times.
+# until the join is re-issued. Measured on the bench: the radio reports
+# status 'FAILED' and stays there -- 60 polls across 33.3 s never changed it,
+# and a re-issue recovered the same association in 9.3 s. See FastLED#3899.
 kJoinAttempts = 4
 kJoinPollsPerAttempt = 30
+# Reserve enough of the run deadline for the post-failure wifiStatus report and
+# the teardown pings. Polling to the very last second loses the diagnostics
+# this change exists to produce.
+kJoinReserveSeconds = 20.0
 
 
 def _summarize_client_tests(label: str, data: dict[str, Any]) -> None:
@@ -603,6 +609,8 @@ async def run_net_peer_autoresearch(
             wifi_status: dict[str, Any] = {}
             join_started = time.monotonic()
             attempts = 0
+            polls = 0
+            cut_short = False
             for attempt in range(kJoinAttempts):
                 attempts = attempt + 1
                 if attempt > 0:
@@ -617,21 +625,42 @@ async def run_net_peer_autoresearch(
                     if not reconnect.get("success"):
                         raise RpcError(f"RP2350W wifiConnect failed: {reconnect}")
                 for _ in range(kJoinPollsPerAttempt):
+                    # Stop polling once the whole-run deadline is close enough
+                    # that continuing would starve the remaining cycles -- and,
+                    # more importantly, would consume the budget the failure
+                    # diagnostics below need in order to report at all.
+                    if deadline - time.monotonic() < kJoinReserveSeconds:
+                        cut_short = True
+                        break
+                    polls += 1
                     wifi_status = await rpc_data(primary, "wifiStatus")
                     candidate_ip = wifi_status.get("ip")
                     if wifi_status.get("connected") and isinstance(candidate_ip, str):
                         rp_ip = candidate_ip
                         break
                     if str(wifi_status.get("status")) == "FAILED":
-                        break  # terminal for this attempt; re-issue the join
+                        # Terminal for this attempt: the radio will not leave
+                        # this state on its own, so polling it again is wasted
+                        # budget. Re-issue instead.
+                        break
                     await asyncio.sleep(min(0.5, rpc_timeout()))
-                if rp_ip:
+                if rp_ip or cut_short:
                     break
             join_elapsed = time.monotonic() - join_started
             if not rp_ip:
+                # Report what the radio actually said, and how much of the
+                # budget was actually spent. Quoting the configured maximum
+                # would overstate the evidence whenever the deadline reserve
+                # cut the loop short.
+                note = (
+                    " (stopped early to reserve deadline for this report)"
+                    if cut_short
+                    else ""
+                )
                 raise RpcTimeoutError(
                     "RP2350W did not join the ESP32-C6 AP after "
-                    f"{join_elapsed:.1f}s across {attempts} attempt(s); "
+                    f"{join_elapsed:.1f}s across {attempts} attempt(s) and "
+                    f"{polls} wifiStatus poll(s){note}; "
                     f"last wifiStatus={wifi_status!r}"
                 )
             print(
