@@ -23,6 +23,7 @@ and removals.
 #include "fl/stl/pair.h"
 #include "fl/stl/type_traits.h"
 #include "fl/stl/unique_ptr.h"
+#include "fl/system/sketch_macros.h"  // FL_PLATFORM_HAS_LARGE_MEMORY
 #include "fl/stl/vector.h"
 #include "fl/stl/unordered_map_basic.h"  // type-erased probing helper (#3235 Tier 1C)
 #include "fl/stl/initializer_list.h"  // IWYU pragma: keep
@@ -914,10 +915,15 @@ class FL_ALIGN unordered_map {
 
     void rehash_internal(fl::size new_cap) FL_NO_EXCEPT {
         new_cap = next_power_of_two(new_cap);
-        // The old buckets (an inline Entry buffer) and the 1024-bit occupancy
-        // copy live on the heap: on the stack they cost about 1 KB, which
+#if FL_PLATFORM_HAS_LARGE_MEMORY
+        // Large stacks: keep the scratch local and skip a heap round trip.
+        fl::vector_inlined<Entry, INLINED_COUNT> old(_buckets.get_resource());
+        fl::bitset<1024> old_occupied = _occupied;
+#else
+        // Small stacks: the old buckets (an inline Entry buffer) and the
+        // 1024-bit occupancy copy cost about 1 KB on the stack, which
         // overflowed ESP8266's 4 KB loop stack when an RPC registry grew
-        // during setup().
+        // during setup(), so they live on the heap.
         struct Scratch {
             explicit Scratch(fl::memory_resource* r) FL_NO_EXCEPT : buckets(r) {}
             fl::vector_inlined<Entry, INLINED_COUNT> buckets;
@@ -927,6 +933,7 @@ class FL_ALIGN unordered_map {
         fl::vector_inlined<Entry, INLINED_COUNT>& old = scratch->buckets;
         fl::bitset<1024>& old_occupied = scratch->occupied;
         old_occupied = _occupied;
+#endif
 
         _buckets.swap(old);
         _buckets.clear();
