@@ -83,6 +83,18 @@ physical RAM (see the AVR section above). The regression guard is
 `tests/data/attiny85_bloat_budget.json`, run with
 `bash bloat attiny85 --build --budget tests/data/attiny85_bloat_budget.json`.
 
+#4761 esp32c3 no-Serial scorecard: esp32c3 Blink (`examples/Blink`,
+Serial-free since #4759) on Arduino-ESP32 3.1.0 / IDF 5.3.2. Image flash /
+attributed RAM is 384692 / 26670 B on fbuild 2.5.39. The same ELF measured
+24607 B attributed RAM on fbuild 2.5.37; the 2.5.39 jump is fbuild#1663
+attributing weak vtable owners, not a code change, and the image size is
+identical. The board totals (402670 / 68388 B) are fbuild's board summary,
+not image_flash or attributed RAM; never compare them against these numbers.
+3.10.3 and 3.10.6 esp32c3 numbers are not recorded with the no-Serial sketch
+here; never reuse their old Serial-enabled measurements. The regression guard
+is `tests/data/esp32c3_bloat_budget.json`, run with
+`bash bloat esp32c3 --build --budget tests/data/esp32c3_bloat_budget.json`.
+
 Rejected because flash cost outweighed RAM: replacing the `addLeds` static
 guard with a placement-new flag (-7 B RAM, +116 B flash, since the compiler
 loses the controller's dynamic type and divides at runtime) and a power-limit
