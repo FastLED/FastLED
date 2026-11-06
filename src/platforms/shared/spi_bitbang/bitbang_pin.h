@@ -19,6 +19,13 @@ constexpr i64 bitbangPhaseDelay(i64 requested, i64 minimum,
         : (minimum > work ? minimum - work : 0);
 }
 
+/// Per-phase delay for a rate in Hz: a quarter of the bit period, in ns. Divides
+/// the rate directly so sub-MHz and fractional-MHz rates stay exact. Zero has no
+/// period; the Teensy 4 writer rejects it at compile time.
+constexpr u32 bitbangPhaseNsFromHz(u32 hz) FL_NO_EXCEPT {
+    return hz == 0 ? 0 : 1000000000UL / hz / 4;
+}
+
 /// One atomic GPIO update, without a data-dependent branch. Platforms with
 /// write-one-to-set/clear registers can use this instead of a port snapshot.
 template <u8 BIT>
@@ -26,6 +33,31 @@ FASTLED_FORCE_INLINE void writeBitSetClear(u8 value, u32 mask,
                                          volatile u32* set,
                                          volatile u32* clear) FL_NO_EXCEPT {
     volatile u32* target = (value & (1U << BIT)) ? set : clear;
+    *target = mask;
+}
+
+/// writeBitSetClear for 16-bit set/clear registers, keeping the vendor access width.
+template <u8 BIT>
+FASTLED_FORCE_INLINE void writeBitSetClear(u8 value, u16 mask,
+                                         volatile u16* set,
+                                         volatile u16* clear) FL_NO_EXCEPT {
+    volatile u16* target = (value & (1U << BIT)) ? set : clear;
+    *target = mask;
+}
+
+/// writeBitSetClear without a data-dependent branch, for targets where the
+/// ternary compiles to one. The asm keeps GCC from restoring the branch, so this
+/// costs extra instructions even when the bit is known at compile time.
+template <u8 BIT>
+FASTLED_FORCE_INLINE void writeBitSetClearNoBranch(u8 value, u32 mask,
+                                                   volatile u32* set,
+                                                   volatile u32* clear) FL_NO_EXCEPT {
+    uptr selected = static_cast<uptr>(0) - ((value >> BIT) & 1U);
+    __asm__ __volatile__("" : "+r"(selected));
+    // Plain casts: at -Os, fl::bit_cast is an out-of-line call per address.
+    const uptr setAddr = reinterpret_cast<uptr>(set); // ok reinterpret cast
+    const uptr clearAddr = reinterpret_cast<uptr>(clear); // ok reinterpret cast
+    volatile u32* target = reinterpret_cast<volatile u32*>(clearAddr ^ ((setAddr ^ clearAddr) & selected)); // ok reinterpret cast
     *target = mask;
 }
 

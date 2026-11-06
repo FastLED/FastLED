@@ -301,6 +301,16 @@ foreach test_name : test_names
   ]
   test_cpp_args = shared_test_cpp_args
 
+  # Parse the production generic writer with its actual interrupt-safe mode.
+  # The shared PCH has already parsed that header under the default mode.
+  if test_name == 'same53_pin_atomic'
+    test_sources = [test_file]
+    test_cpp_args = test_abs_include_args + unit_test_compile_args + [
+      '-DTEST_DLL_MODE',
+      '-DFAST_SPI_INTERRUPTS_WRITE_PINS=1',
+    ]
+  endif
+
   # host_sim.cpp is now compiled as part of libfastled.a when STUB_PLATFORM is defined
   # No need to add it explicitly to individual tests anymore
 

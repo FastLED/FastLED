@@ -23,6 +23,7 @@
 #include "pixel_controller.h"
 #include "fastspi_types.h"
 #include "fl/stl/noexcept.h"
+#include "fl/stl/static_assert.h"
 #include "platforms/shared/spi_bitbang/bitbang_pin.h"
 
 FL_DISABLE_WARNING_PUSH
@@ -67,10 +68,11 @@ class GenericSoftwareSPIOutput {
 #ifdef FAST_SPI_INTERRUPTS_WRITE_PINS
 		return true;
 #else
-		// Keep the existing combined-port optimization. Separate
-		// ports can use atomic set/clear writes without whole-port snapshots.
+		// Keep the combined-port optimization where a pin policy opts into
+		// streaming. Otherwise atomic pins never take whole-port snapshots.
 		return BitbangPin<fl::FastPin<DATA_PIN>>::kAtomicWrite &&
-			fl::FastPin<DATA_PIN>::port() != fl::FastPin<CLOCK_PIN>::port();
+			(!kCanStreamSamePort ||
+			 fl::FastPin<DATA_PIN>::port() != fl::FastPin<CLOCK_PIN>::port());
 #endif
 	}
 
@@ -181,9 +183,9 @@ private:
 public:
 
 #if defined(FL_IS_TEENSY_4X)
-	#define DELAY_NS (1000 / (SPI_SPEED/1000000))
-	#define CLOCK_HI_DELAY do { delayNanoseconds((DELAY_NS/4)); } while(0);
-	#define CLOCK_LO_DELAY do { delayNanoseconds((DELAY_NS/4)); } while(0);
+	FL_STATIC_ASSERT(SPI_SPEED > 0, "Teensy 4 software SPI rate is in Hz and must be nonzero");
+	#define CLOCK_HI_DELAY do { delayNanoseconds(bitbangPhaseNsFromHz(SPI_SPEED)); } while(0);
+	#define CLOCK_LO_DELAY do { delayNanoseconds(bitbangPhaseNsFromHz(SPI_SPEED)); } while(0);
 #else
 	// Only a calibrated platform may retain the legacy call/GPIO credits.
 	// Other platforms receive the full rounded-up half-period or 35ns floor,
@@ -206,37 +208,11 @@ public:
 	/// @tparam BIT the bit index in the byte
 	/// @param b the byte to read the bit from
 	template <u8 BIT> __attribute__((always_inline, hot)) inline static void writeBit(u8 b) FL_NO_EXCEPT {
-#ifndef FL_IS_ESP32
 		BitbangPin<fl::FastPin<DATA_PIN>>::template write<BIT>(b);
 		fl::FastPin<CLOCK_PIN>::hi();
 		if (kNeedsGpioPadding) { CLOCK_HI_DELAY; }
 		fl::FastPin<CLOCK_PIN>::lo();
 		if (kNeedsGpioPadding) { CLOCK_LO_DELAY; }
-#else
-		//cli();
-		if(b & (1 << BIT)) {
-			fl::FastPin<DATA_PIN>::hi();
-#ifdef FL_IS_ESP32
-			// try to ensure we never have adjacent write opcodes to the same register
-			fl::FastPin<CLOCK_PIN>::lo();
-			fl::FastPin<CLOCK_PIN>::hi(); CLOCK_HI_DELAY;
-			fl::FastPin<CLOCK_PIN>::toggle(); CLOCK_LO_DELAY;
-#else
-			fl::FastPin<CLOCK_PIN>::hi(); CLOCK_HI_DELAY;
-			fl::FastPin<CLOCK_PIN>::lo(); CLOCK_LO_DELAY;
-#endif
-		} else {
-			fl::FastPin<DATA_PIN>::lo();
-			fl::FastPin<CLOCK_PIN>::hi(); CLOCK_HI_DELAY;
-#ifdef FL_IS_ESP32
-			// try to ensure we never have adjacent write opcodes to the same register
-			fl::FastPin<CLOCK_PIN>::toggle(); CLOCK_HI_DELAY;
-#else
-			fl::FastPin<CLOCK_PIN>::lo(); CLOCK_LO_DELAY;
-#endif
-		}
-		//sei();
-#endif
 	}
 
 private:

@@ -16,6 +16,8 @@
 #include "fl/system/fastpin.h"
 #include "fl/stl/compiler_control.h"
 #include "fl/stl/noexcept.h"
+#include "fl/stl/type_traits.h"
+#include "platforms/shared/spi_bitbang/bitbang_pin.h"
 
 FL_DISABLE_WARNING_PUSH
 FL_DISABLE_WARNING_DEPRECATED_REGISTER
@@ -210,7 +212,50 @@ _FL_DEFPIN(56); _FL_DEFPIN(57); _FL_DEFPIN(58); _FL_DEFPIN(59);
 _FL_DEFPIN(60); _FL_DEFPIN(61); _FL_DEFPIN(62); _FL_DEFPIN(63);
 
 #define HAS_HARDWARE_PIN_SUPPORT
+
+template <u8 PIN, u32 MASK, bool VALIDPIN>
+constexpr bool isEsp32HardwarePin(const _ESPPIN<PIN, MASK, VALIDPIN>*) FL_NO_EXCEPT {
+    return true;
+}
 #endif // !defined(FASTLED_FORCE_SOFTWARE_PINS)
+
+constexpr bool isEsp32HardwarePin(const void*) FL_NO_EXCEPT { return false; }
+
+/// Separates the data store from the clock edge, which can target the same
+/// set/clear register. Espressif erratum CPU-3.3 (ESP32 v0.0, fixed in v1.0) can
+/// lose consecutive writes to one address. The RISC-V fence includes device I/O,
+/// which `fence rw, rw` in FL_MEMORY_BARRIER does not.
+FASTLED_FORCE_INLINE void gpioStoreBarrier() FL_NO_EXCEPT {
+#if defined(__XTENSA__)
+    __asm__ __volatile__("memw" : : : "memory");
+#else
+    __asm__ __volatile__("fence" : : : "memory");
+#endif
+}
+
+/// Software SPI data updates are atomic per pin. Whole-port streaming stays off
+/// because a port snapshot could overwrite concurrent GPIO updates.
+template <u8 PIN> struct BitbangPin<FastPin<PIN>> : BitbangPinDefaults<FastPin<PIN>> {
+    static constexpr bool kAtomicWrite = isEsp32HardwarePin(static_cast<const FastPin<PIN>*>(nullptr));
+    template <u8 BIT>
+    FASTLED_FORCE_INLINE static void write(u8 value) FL_NO_EXCEPT {
+        writeImpl<BIT>(value, fl::integral_constant<bool, kAtomicWrite>());
+    }
+
+  private:
+    template <u8 BIT>
+    FASTLED_FORCE_INLINE static void writeImpl(u8 value, fl::integral_constant<bool, true>) FL_NO_EXCEPT {
+        FL_STATIC_ASSERT(Esp32OutputPinValidity<PIN>::value,
+                         "ESP32 bit-bang output pin must satisfy SDK and user mask policy");
+        gpioStoreBarrier();
+        writeBitSetClearNoBranch<BIT>(value, FastPin<PIN>::mask(), FastPin<PIN>::sport(), FastPin<PIN>::cport());
+        gpioStoreBarrier();
+    }
+    template <u8 BIT>
+    FASTLED_FORCE_INLINE static void writeImpl(u8 value, fl::integral_constant<bool, false>) FL_NO_EXCEPT {
+        BitbangPinDefaults<FastPin<PIN>>::template write<BIT>(value);
+    }
+};
 
 #pragma GCC diagnostic pop
 }  // namespace fl
