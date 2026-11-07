@@ -46,6 +46,7 @@ PY_SMOKE = (
     # execution only, with no SDK/compiler, device or factory admission.
     "ci/tests/test_software_spi_esp32_rv32_route.py",
     "ci/tests/test_software_spi_esp32_rv32_native.py",
+    "ci/tests/test_software_spi_esp32_rv32_elf.py",
 )
 
 
