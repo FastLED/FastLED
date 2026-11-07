@@ -47,6 +47,7 @@ PY_SMOKE = (
     "ci/tests/test_software_spi_esp32_rv32_route.py",
     "ci/tests/test_software_spi_esp32_rv32_native.py",
     "ci/tests/test_software_spi_esp32_rv32_elf.py",
+    "ci/tests/test_software_spi_esp32_rv32_route_factory.py",
 )
 
 

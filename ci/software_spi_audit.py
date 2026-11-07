@@ -2478,3 +2478,9 @@ def _run_my9221_rp2040_irq_proof(root: Path):
     from ci.software_spi_my9221_rp2040_runner import run_rp2040_irq_proof
 
     return run_rp2040_irq_proof(root)
+
+
+def _run_esp32_c6_route_proof(root: Path):
+    from ci.software_spi_esp32_rv32_route_runner import run_c6_route_proof
+
+    return run_c6_route_proof(root)

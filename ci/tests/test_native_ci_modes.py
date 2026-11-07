@@ -19,9 +19,9 @@ def workflow(name: str) -> dict:
 
 def test_smoke_manifest_sources_exist_and_is_small() -> None:
     assert 1 <= len(CPP_SMOKE) <= 5
-    # Keep the prior13 entries and structural ELF parser controls as entry14.
-    # Synthetic parser carriers grant no SDK/build or device admission.
-    assert 1 <= len(PY_SMOKE) <= 14
+    # Preserve prior14 entries and the bounded owned-route factory contracts.
+    # SDK acceptance remains explicitly opt-in; smoke uses pure unit controls.
+    assert 1 <= len(PY_SMOKE) <= 15
     for target, source in CPP_SMOKE.items():
         assert target
         assert (ROOT / source).is_file(), target
@@ -33,6 +33,7 @@ def test_smoke_manifest_sources_exist_and_is_small() -> None:
     assert "ci/tests/test_software_spi_esp32_rv32_route.py" in PY_SMOKE
     assert "ci/tests/test_software_spi_esp32_rv32_native.py" in PY_SMOKE
     assert "ci/tests/test_software_spi_esp32_rv32_elf.py" in PY_SMOKE
+    assert "ci/tests/test_software_spi_esp32_rv32_route_factory.py" in PY_SMOKE
 
 
 def test_smoke_cli_emits_binary_lf_for_windows_bash_mapfile(monkeypatch) -> None:
