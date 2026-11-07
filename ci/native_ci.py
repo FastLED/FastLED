@@ -42,6 +42,9 @@ PY_SMOKE = (
     # Guard for the driver-enable-define lint (#4940 / #4949): the amnesty must
     # keep covering the tree, and new opt-in driver defines must fail.
     "ci/tests/test_driver_enable_define_checker.py",
+    # Bounded conditional RV32 route regressions (~1s); pure captured-byte
+    # execution only, with no SDK/compiler, device or factory admission.
+    "ci/tests/test_software_spi_esp32_rv32_route.py",
 )
 
 
