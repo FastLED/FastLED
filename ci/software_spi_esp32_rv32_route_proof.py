@@ -5,6 +5,12 @@ not authenticate an ELF image. Portable API summaries assume normal return,
 callee-saved/SP preservation and no writes to caller frames or selected global
 objects. Pad input is an independent0/1 observation, never the output latch.
 Object alignment/write permissions are model premises, not physical MMU facts.
+The native pinMode summary additionally assumes preservation of the modeled
+GPIO latch/register state; this peripheral-effect premise does not follow from
+ABI preservation and does not establish actual SDK pinMode behavior.
+Native unrelated-bit proofs apply algebraically to arbitrary incoming latch
+values for each observed command mask, not to all initial states taking the
+same execution path.
 Full ELF/SDK factories, actual native witnesses and delay qualification remain
 separate work; no caller-supplied capture can obtain those claims here.
 """
@@ -61,6 +67,9 @@ class Program:
     boundaries: tuple[ApiBoundary, ...]
     zero_initialized_bss: bool
     memory_policy: MemoryPolicy = MemoryPolicy.DECLARED_OBJECTS
+    native_gpio: "NativeGpioMap | None" = None
+    initial_out: int = 0
+    pad_input: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +88,8 @@ class ExecutionPath:
     stack_restored: bool = True
     callee_saved_restored: bool = True
     mmio_events: tuple = ()
+    initial_out: int | None = None
+    final_out: int | None = None
 
 
 @dataclass(slots=True)
@@ -93,6 +104,7 @@ class SliceResult:
     factory_admission: bool = False
     runtime_proven: bool = False
     delay_qualified: bool = False
+    native_mmio_qualified: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +151,10 @@ class _State:
     steps: int = 0
     serial: int = 1
     done: bool = False
+    mmio: list["MmioEvent"] = field(default_factory=list)
+    out: int | None = None
+    initial_out: int | None = None
+    active_pc: int = 0
 
     def fork(self):
         return _State(
@@ -152,6 +168,10 @@ class _State:
             self.steps,
             self.serial,
             self.done,
+            mmio=list(self.mmio),
+            out=self.out,
+            initial_out=self.initial_out,
+            active_pc=self.active_pc,
         )
 
 
@@ -243,6 +263,18 @@ class _Machine:
             ):
                 raise ValueError("invalid-data-object")
             self._interval(block.symbol, block.address, block.size, names, intervals)
+        if self.program.native_gpio is not None:
+            derived = native_gpio_map(self.program)
+            if (
+                not isinstance(self.program.native_gpio, NativeGpioMap)
+                or self.program.native_gpio != derived
+            ):
+                raise ValueError("unbound-native-register-map")
+            if any(
+                type(value) is not int or not 0 <= value <= _U32
+                for value in (self.program.initial_out, self.program.pad_input)
+            ):
+                raise ValueError("invalid-native-latch-or-input-premise")
         expected = {
             "_ZN2fl12digitalWriteEiNS_8PinValueE": ApiKind.WRITE,
             "_ZN2fl11digitalReadEi": ApiKind.READ,
@@ -332,6 +364,25 @@ class _Machine:
         raise _ExecutionFailure("unknown-" + operation)
 
     def load(self, state, address, width, signed=False):
+        register = self.native_register(address, width, False)
+        if register is not None:
+            if register not in ("OUT", "IN"):
+                raise _ExecutionFailure("writeonly-load")
+            value = state.out if register == "OUT" else self.program.pad_input
+            state.mmio.append(
+                MmioEvent(
+                    "read",
+                    register,
+                    address,
+                    value,
+                    width,
+                    state.out,
+                    state.out,
+                    0,
+                    state.active_pc,
+                )
+            )
+            return value
         owner = self.memory_owner(state, address, width, False)
         if isinstance(owner, CodeBlock):
             offset = address - owner.address
@@ -353,6 +404,33 @@ class _Machine:
         return _sext(value, width * 8) & _U32 if signed else value
 
     def store(self, state, address, width, value):
+        register = self.native_register(address, width, True)
+        if register is not None:
+            if register == "IN":
+                raise _ExecutionFailure("readonly-store")
+            value = _integer(value, "unknown-store-value")
+            before = state.out
+            if register == "SET":
+                after, affected = before | value, value
+            elif register == "CLEAR":
+                after, affected = before & ~value & _U32, value
+            else:
+                after, affected = value, _U32
+            state.mmio.append(
+                MmioEvent(
+                    "write",
+                    register,
+                    address,
+                    value,
+                    width,
+                    before,
+                    after,
+                    affected,
+                    state.active_pc,
+                )
+            )
+            state.out = after
+            return
         owner = self.memory_owner(state, address, width, True)
         if type(value) is int:
             parts = list((value & ((1 << (width * 8)) - 1)).to_bytes(width, "little"))
@@ -366,6 +444,26 @@ class _Machine:
             raise _ExecutionFailure("unknown-store-value")
         for index, part in enumerate(parts):
             state.memory[address + index] = part
+
+    def native_register(self, address, width, write):
+        gpio = self.program.native_gpio
+        if gpio is None:
+            return None
+        for name, base in (
+            ("OUT", gpio.out),
+            ("IN", gpio.input),
+            ("SET", gpio.set),
+            ("CLEAR", gpio.clear),
+        ):
+            if _overlap(address, width, base, 4):
+                if address % width:
+                    raise _ExecutionFailure(
+                        "misaligned-store" if write else "misaligned-load"
+                    )
+                if width != 4 or address != base:
+                    raise _ExecutionFailure("mmio-width")
+                return name
+        return None
 
     @staticmethod
     def check_frame(state):
@@ -482,6 +580,7 @@ class _Machine:
         return [state]
 
     def step(self, state):
+        state.active_pc = state.pc
         block = self.block(state.pc)
         offset = state.pc - block.address
         half = int.from_bytes(block.code[offset : offset + 2], "little")
@@ -599,7 +698,24 @@ class _Machine:
         elif opcode == 0x67 and f3 == 0:
             return self.indirect(state, left, immediate, rd, state.pc)
         elif opcode == 0x0F and f3 == 0:
-            pass  # Ordering instruction only; no physical timing/MMIO claim.
+            if rd or rs1 or word >> 28:
+                raise _DecodeFailure("unsupported-fence-form")
+            if self.program.native_gpio is not None:
+                state.mmio.append(
+                    MmioEvent(
+                        "fence",
+                        None,
+                        None,
+                        None,
+                        0,
+                        state.out,
+                        state.out,
+                        0,
+                        pc,
+                        pred=(word >> 24) & 15,
+                        succ=(word >> 20) & 15,
+                    )
+                )
         elif opcode == 0x73 and word in (0x00100073, 0x00000073):
             raise _ExecutionFailure("trap")
         else:
@@ -766,7 +882,13 @@ class _Machine:
                 bytes(values) if all(type(value) is int for value in values) else None
             )
         return ExecutionPath(
-            tuple(state.events), tuple(state.pad), tuple(state.entered), final
+            tuple(state.events),
+            tuple(state.pad),
+            tuple(state.entered),
+            final,
+            mmio_events=tuple(state.mmio),
+            initial_out=state.initial_out,
+            final_out=state.out,
         )
 
 
@@ -827,6 +949,13 @@ def execute_slice(
         [_Frame(token, _STACK_TOP, tuple(registers[index] for index in _SAVED), block)],
         entered=[block.symbol],
     )
+    if program.native_gpio is not None:
+        state.out = program.initial_out
+        state.initial_out = program.initial_out
+        result.assumptions += (
+            "declared-native-register-effects",
+            "native-pinMode-summary-no-latch-writes",
+        )
     pending = [state]
     total_steps = 0
     while pending:
@@ -927,3 +1056,264 @@ def assess_portable_byte(result: SliceResult, value: int) -> PropertyAssessment:
         if error not in errors:
             errors.append(error)
     return PropertyAssessment(errors)
+
+
+@dataclass(frozen=True, slots=True)
+class NativeGpioMap:
+    out: int
+    input: int
+    set: int
+    clear: int
+    factory_admission: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class MmioEvent:
+    kind: str
+    register: str | None
+    address: int | None
+    value: int | None
+    width: int
+    before_out: int
+    after_out: int
+    affected_mask: int
+    pc: int
+    pred: int = 0
+    succ: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class NativeAssessment:
+    """Per-observed-command-mask algebra, not universal path invariance.
+
+    An unaffected bit is preserved for any incoming latch value by each
+    observed command's declared transfer function. This does not prove that
+    other initial latch values execute the same path or command sequence.
+    """
+
+    errors: list[str]
+    unrelated_bits_proven: bool
+    preserved_mask: int
+    proof_method: str = "per-event-symbolic-mask"
+    factory_admission: bool = False
+    runtime_proven: bool = False
+
+
+def native_gpio_map(program: Program) -> NativeGpioMap:
+    """Bind declared IO words to caller-capture exports, not to an ELF/SDK.
+
+    Export ownership, initializer bytes and read-only object permissions are
+    model declarations. Physical register semantics and image authenticity are
+    not established by these caller-provided objects.
+    """
+    if not isinstance(program, Program):
+        raise ValueError("invalid-export-program")
+    values = {}
+    export_names = (
+        "merge_sdk_out",
+        "merge_sdk_input",
+        "merge_sdk_set",
+        "merge_sdk_clear",
+    )
+    for name in export_names:
+        matches = [block for block in program.data if block.symbol == name]
+        if len(matches) != 1:
+            raise ValueError("missing-or-ambiguous-export-symbol")
+        block = matches[0]
+        if (
+            type(block.size) is not int
+            or block.size != 4
+            or not isinstance(block.data, bytes)
+            or len(block.data) != 4
+        ):
+            raise ValueError("invalid-export-word-bytes")
+        if block.writable is not False:
+            raise ValueError("export-must-be-readonly")
+        if (
+            type(block.address) is not int
+            or block.address < 0
+            or block.address & 3
+            or block.address + 4 > 1 << 32
+        ):
+            raise ValueError("invalid-export-word-address")
+        # The export object itself must have one complete declared owner.
+        if any(
+            other is not block and _overlap(block.address, 4, other.address, other.size)
+            for other in program.data
+        ):
+            raise ValueError("export-object-alias")
+        if any(
+            _overlap(block.address, 4, other.address, len(other.code))
+            for other in program.code
+        ):
+            raise ValueError("export-code-alias")
+        values[name] = int.from_bytes(block.data, "little")
+    addresses = list(values.values())
+    for index, address in enumerate(addresses):
+        if address == 0 or address + 4 > 1 << 32:
+            raise ValueError("invalid-native-register-address-range")
+        if address & 3:
+            raise ValueError("unaligned-native-register-address")
+        if any(_overlap(address, 4, other, 4) for other in addresses[index + 1 :]):
+            raise ValueError("native-registers-must-be-distinct-no-alias")
+        if _overlap(address, 4, _STACK_BOTTOM, _STACK_TOP - _STACK_BOTTOM):
+            raise ValueError("native-register-stack-alias")
+        if any(
+            _overlap(address, 4, block.address, len(block.code))
+            for block in program.code
+        ):
+            raise ValueError("native-register-code-alias")
+        if any(
+            _overlap(address, 4, block.address, block.size) for block in program.data
+        ):
+            raise ValueError("native-register-data-alias")
+    return NativeGpioMap(*(values[name] for name in export_names))
+
+
+def _native_effects(result: SliceResult, allowed_mask: int) -> NativeAssessment:
+    if not _complete(result) or any(
+        path.initial_out is None or path.final_out is None for path in result.paths
+    ):
+        return NativeAssessment(["incomplete-native-execution"], False, 0)
+    affected = 0
+    errors = []
+    for path in result.paths:
+        for event in path.mmio_events:
+            if event.kind != "write":
+                continue
+            value = event.value
+            if type(value) is not int or event.width != 4:
+                errors.append("invalid-register-effect")
+                continue
+            if event.register == "SET":
+                expected = event.before_out | value
+                footprint = value
+            elif event.register == "CLEAR":
+                expected = event.before_out & ~value & _U32
+                footprint = value
+            elif event.register == "OUT":
+                expected, footprint = value, _U32
+            else:
+                errors.append("invalid-register-effect")
+                continue
+            if event.after_out != expected or event.affected_mask != footprint:
+                errors.append("invalid-register-effect")
+            affected |= footprint
+    preserved = _U32 ^ affected
+    # This is a per-command algebraic fact for ANY incoming latch word. It is
+    # deliberately not inferred from before^after for a sampled initial word.
+    return NativeAssessment(
+        list(dict.fromkeys(errors)),
+        not errors and not (affected & ~allowed_mask & _U32),
+        preserved,
+    )
+
+
+def _io_output_fences(events: tuple[MmioEvent, ...], store: MmioEvent) -> bool:
+    try:
+        index = next(index for index, event in enumerate(events) if event is store)
+    except StopIteration:
+        return False
+    if not 0 < index < len(events) - 1:
+        return False
+    before, after = events[index - 1], events[index + 1]
+    # RISC-V FENCE I/O domains are distinct from ordinary memory R/W. Device
+    # Output is bit2 in BOTH pred/succ (unprivileged ISA RV32I FENCE chapter).
+    # Two unrelated fences elsewhere do not bracket this relevant data store.
+    return all(
+        event.kind == "fence" and event.pred & 4 and event.succ & 4
+        for event in (before, after)
+    )
+
+
+def _native_phase_errors(
+    path: ExecutionPath, writes: list[MmioEvent], value: int
+) -> list[str]:
+    errors = []
+    if len(writes) != 3:
+        return ["clock-phase-missing"]
+    data, high, low = writes
+    if data.register == "OUT":
+        errors.append("non-atomic-output-store")
+    if data.value != 4 or data.width != 4:
+        errors.append("data-mask-mismatch")
+    if data.register != ("SET" if value & 1 else "CLEAR"):
+        errors.append("data-value-mismatch")
+    if (high.register, high.value, high.width) != ("SET", 8, 4) or (
+        low.register,
+        low.value,
+        low.width,
+    ) != ("CLEAR", 8, 4):
+        errors.append("clock-phase-missing")
+    if not _io_output_fences(path.mmio_events, data):
+        errors.append("missing-io-output-fence")
+    return errors
+
+
+def assess_native_bit(result: SliceResult, value: int) -> NativeAssessment:
+    effect = _native_effects(result, 4 | 8)
+    if not _complete(result):
+        return effect
+    errors = list(effect.errors)
+    for path in result.paths:
+        if path.initial_out is None or path.initial_out & 8:
+            errors.append("initial-clock-not-low")
+        if path.events:
+            errors.append("native-route-missing")
+        writes = [event for event in path.mmio_events if event.kind == "write"]
+        errors.extend(_native_phase_errors(path, writes, value))
+    return NativeAssessment(
+        list(dict.fromkeys(errors)), effect.unrelated_bits_proven, effect.preserved_mask
+    )
+
+
+def assess_native_byte(result: SliceResult, value: int) -> NativeAssessment:
+    effect = _native_effects(result, 4 | 8)
+    if not _complete(result):
+        return effect
+    errors = list(effect.errors)
+    for path in result.paths:
+        if path.initial_out is None or path.initial_out & 8:
+            errors.append("initial-clock-not-low")
+        if path.events:
+            errors.append("native-route-missing")
+        writes = [event for event in path.mmio_events if event.kind == "write"]
+        if len(writes) != 24:
+            errors.append("byte-event-count")
+            continue
+        for index in range(8):
+            phase = _native_phase_errors(
+                path, writes[index * 3 : index * 3 + 3], (value >> (7 - index)) & 1
+            )
+            errors.extend(
+                "byte-data-order-mismatch" if error == "data-value-mismatch" else error
+                for error in phase
+            )
+    return NativeAssessment(
+        list(dict.fromkeys(errors)), effect.unrelated_bits_proven, effect.preserved_mask
+    )
+
+
+def assess_native_toggle(result: SliceResult) -> NativeAssessment:
+    effect = _native_effects(result, 4)
+    if not _complete(result):
+        return effect
+    errors = list(effect.errors)
+    for path in result.paths:
+        reads = [event for event in path.mmio_events if event.kind == "read"]
+        writes = [event for event in path.mmio_events if event.kind == "write"]
+        if len(reads) != 1 or reads[0].register != "OUT":
+            errors.append("toggle-latch-source")
+        if len(writes) != 1 or path.initial_out is None:
+            errors.append("toggle-effect-mismatch")
+            continue
+        expected = "CLEAR" if path.initial_out & 4 else "SET"
+        if (writes[0].register, writes[0].value, writes[0].width) != (
+            expected,
+            4,
+            4,
+        ) or path.final_out != path.initial_out ^ 4:
+            errors.append("toggle-effect-mismatch")
+    return NativeAssessment(
+        list(dict.fromkeys(errors)), effect.unrelated_bits_proven, effect.preserved_mask
+    )

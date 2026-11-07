@@ -19,9 +19,9 @@ def workflow(name: str) -> dict:
 
 def test_smoke_manifest_sources_exist_and_is_small() -> None:
     assert 1 <= len(CPP_SMOKE) <= 5
-    # Keep the existing11 entries and the bounded captured-byte RV32 route
-    # regressions as entry12 (~1s, no SDK/compiler or device execution).
-    assert 1 <= len(PY_SMOKE) <= 12
+    # Keep the prior12 entries and bounded native register-effect regressions
+    # as entry13 (pure captured-byte model, no SDK/compiler or device execution).
+    assert 1 <= len(PY_SMOKE) <= 13
     for target, source in CPP_SMOKE.items():
         assert target
         assert (ROOT / source).is_file(), target
@@ -31,6 +31,7 @@ def test_smoke_manifest_sources_exist_and_is_small() -> None:
     assert "channel_driver_uart" in CPP_SMOKE
     assert "ci/tests/test_color_reference_corpus.py" in PY_SMOKE
     assert "ci/tests/test_software_spi_esp32_rv32_route.py" in PY_SMOKE
+    assert "ci/tests/test_software_spi_esp32_rv32_native.py" in PY_SMOKE
 
 
 def test_smoke_cli_emits_binary_lf_for_windows_bash_mapfile(monkeypatch) -> None:
