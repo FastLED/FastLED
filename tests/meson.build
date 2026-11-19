@@ -399,7 +399,7 @@ int main() { return __wrap__ZN2fl9libc_impl13aligned_allocEmm(8, 8) != nullptr; 
   test_runner = custom_target(test_name + '_runner',
     input: runner_exe,
     output: test_name + '.exe',
-    command: ['cp', '@INPUT@', '@OUTPUT@'],
+    command: [host_python, '-c', 'import shutil, sys; shutil.copyfile(sys.argv[1], sys.argv[2])', '@INPUT@', '@OUTPUT@'],
     depends: [test_dll],  # Ensure DLL is built first
     build_by_default: false
   )
