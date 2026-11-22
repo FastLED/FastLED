@@ -256,7 +256,13 @@ public:
     /// @return Aggregate state (READY if all ready, BUSY if any busy, ERROR if any error)
     /// @note This is NOT an IChannelDriver override - it's a diagnostic/test helper
     /// @note Polls all drivers and returns the "worst" state (ERROR > BUSY > READY)
+    /// @note Builds no string unless a driver reports ERROR (#5380).
     IChannelDriver::DriverState poll() FL_NO_EXCEPT;
+
+    /// @brief Text of the driver error behind the last poll() that returned ERROR
+    /// @return The first failing driver's errorMessage(), or "" when the last
+    ///         poll() saw no error. Valid until the next poll().
+    const char* errorMessage() const FL_NO_EXCEPT { return mLastPollError.c_str(); }
 
     /// @brief Wait for all drivers to become READY
     /// @note Polls drivers in a loop, calling async_run() and yielding with minimal delay
@@ -337,6 +343,10 @@ private:
     /// @note When non-empty, new drivers are auto-disabled if name doesn't match.
     ///       Set by `setExclusiveDriverByName()` / cleared on empty name.
     fl::string mExclusiveDriver;
+
+    /// @brief Copy of the first failing driver's errorMessage() from the last
+    ///        poll(). Written only on the ERROR path; empty otherwise.
+    fl::string mLastPollError;
 
     /// @brief Shared callback installed on drivers that can signal poll-needed events.
     IChannelDriver::PollNeededCallback mPollNeededCallback;

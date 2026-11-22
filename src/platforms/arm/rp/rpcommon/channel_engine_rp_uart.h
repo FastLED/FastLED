@@ -24,6 +24,8 @@ class ChannelEngineRpUart final : public IChannelDriver {
     void enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT override;
     void show() FL_NO_EXCEPT override;
     DriverState poll() FL_NO_EXCEPT override;
+    /// Reason for the last poll() that returned ERROR (#5380).
+    const char* errorMessage() const FL_NO_EXCEPT override { return mLastError.c_str(); }
 
     fl::string getName() const FL_NO_EXCEPT override {
         return mUartIndex == 0 ? fl::string::from_literal("UART0")

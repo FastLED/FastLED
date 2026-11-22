@@ -58,6 +58,7 @@ class ChannelDriverLcdClockless : public IChannelDriver {
     void enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT override;
     void show() FL_NO_EXCEPT override;
     DriverState poll() FL_NO_EXCEPT override;
+    const char* errorMessage() const FL_NO_EXCEPT override;
     void setPollNeededCallback(PollNeededCallback callback) FL_NO_EXCEPT override;
 
     /// Resolved worker affinity: -2 before creation, -1 for no affinity.

@@ -903,7 +903,7 @@ Hardware drivers use a 4-state machine for non-blocking DMA transmission:
 | **READY** | Idle, ready to accept new data | Hardware is idle, safe to call `show()` |
 | **BUSY** | Actively transmitting or queuing channels | Transmission in progress, driver is working |
 | **DRAINING** | All channels enqueued, DMA still transmitting | Transmission finishing, no more data needed |
-| **ERROR** | Hardware error occurred | Error state, check error message |
+| **ERROR** | Hardware error occurred | Error state; read `errorMessage()` |
 
 **State flow:** READY → `show()` → BUSY → DRAINING → `poll()` → READY
 
@@ -944,7 +944,7 @@ void loop() {
         // Do useful work while waiting
         computeNextFrame();
     } else if (state == fl::IChannelDriver::DriverState::ERROR) {
-        Serial.println(state.error.c_str());
+        Serial.println(manager.errorMessage());
     }
     // BUSY state: Keep polling until DRAINING or READY
 
@@ -1187,7 +1187,7 @@ Engines implement a 4-state machine for non-blocking transmission:
 | **READY** | Idle, ready for new data | Hardware idle, no transmissions in progress |
 | **BUSY** | Actively transmitting channels | Hardware actively working, still accepting data |
 | **DRAINING** | All channels enqueued, DMA finishing | All data submitted, no more `poll()` needed |
-| **ERROR** | Hardware error occurred | Error state, check error message |
+| **ERROR** | Hardware error occurred | Error state; read `errorMessage()` |
 
 **State flow:**
 ```
@@ -1276,7 +1276,7 @@ void show() override {
 - Return `DriverState::ERROR` on hardware failures
 - Clear `isInUse` flags before returning ERROR
 - Log errors with `FL_WARN()` or `FL_DBG()`
-- Provide diagnostic information in error messages
+- Provide the diagnostic text through `errorMessage()` (keep strings out of `poll()`)
 
 **Performance:**
 - Minimize work in `show()` and `poll()` (hot paths)

@@ -43,6 +43,8 @@ class ChannelEngineRpPio final : public IChannelDriver {
     void enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT override;
     void show() FL_NO_EXCEPT override;
     DriverState poll() FL_NO_EXCEPT override;
+    /// Reason for the last poll() that returned ERROR (#5380).
+    const char* errorMessage() const FL_NO_EXCEPT override { return mLastError.c_str(); }
 
     bool isActive() const FL_NO_EXCEPT { return mActive; }
     const fl::string& lastError() const FL_NO_EXCEPT { return mLastError; }

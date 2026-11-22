@@ -20,6 +20,8 @@ class ChannelEngineRpSpi final : public IChannelDriver {
     void enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT override;
     void show() FL_NO_EXCEPT override;
     DriverState poll() FL_NO_EXCEPT override;
+    /// Reason for the last poll() that returned ERROR (#5380).
+    const char* errorMessage() const FL_NO_EXCEPT override { return mLastError.c_str(); }
 
     /// Capture MISO for the next queued transfer. This is an internal
     /// diagnostic hook; normal FastLED output continues to discard RX bytes.
@@ -53,6 +55,7 @@ class ChannelEngineRpSpi final : public IChannelDriver {
     bool mActive;
     bool mFailed;
     fl::string mError;
+    fl::string mLastError;  // set by fail(); read through errorMessage()
 };
 
 }  // namespace fl

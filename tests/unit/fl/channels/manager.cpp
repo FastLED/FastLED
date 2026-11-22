@@ -21,6 +21,8 @@
 #include "fl/channels/manager.h"
 #include "fl/stl/shared_ptr.h"
 #include "fl/stl/string.h"
+#include "fl/stl/static_assert.h"
+#include "fl/stl/type_traits.h"
 #include "test.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
@@ -37,6 +39,7 @@ public:
 
     // Controllable state
     DriverState::Value mState = DriverState::READY;
+    const char* mError = "";
     int showCount = 0;
     int enqueueCount = 0;
     int pollCount = 0;
@@ -46,6 +49,7 @@ public:
     void show() override { showCount++; }
     DriverState poll() override { pollCount++; return DriverState(mState); }
     fl::string getName() const override { return mName; }
+    const char* errorMessage() const override { return mError; }
 
     Capabilities getCapabilities() const override {
         return Capabilities(true, false);
@@ -200,6 +204,38 @@ FL_TEST_CASE("isDriverEnabled(driver) matches by instance, falls back to name (#
     // An unregistered instance with a registered name uses that name's state.
     StatefulMockDriver lookalike("BY_PTR_A");
     FL_CHECK_FALSE(mgr.isDriverEnabled(lookalike));
+}
+
+// #5380: poll() runs several times per show(); its result must be a plain
+// value with no fl::string to build, copy and destroy on every call.
+FL_STATIC_ASSERT(fl::is_trivially_copyable<DriverState>::value,
+                 "DriverState must stay a plain value (no fl::string on poll)");
+FL_STATIC_ASSERT(fl::is_trivially_destructible<DriverState>::value,
+                 "DriverState must stay a plain value (no fl::string on poll)");
+
+FL_TEST_CASE("driver error message reaches ChannelManager (#5380)") {
+    ChannelManager mgr;
+    auto healthy = fl::make_shared<StatefulMockDriver>("ERR_OK");
+    auto faulty = fl::make_shared<StatefulMockDriver>("ERR_BAD");
+    mgr.addDriver(10, healthy);
+    mgr.addDriver(20, faulty);
+
+    FL_CHECK(mgr.poll().state == DriverState::READY);
+    FL_CHECK(fl::string(mgr.errorMessage()).empty());
+
+    faulty->mState = DriverState::ERROR;
+    faulty->mError = "MOCK: peripheral fault";
+    healthy->mState = DriverState::BUSY;
+    FL_CHECK(mgr.poll().state == DriverState::ERROR);
+    FL_CHECK_EQ(fl::string(mgr.errorMessage()),
+                fl::string("MOCK: peripheral fault"));
+
+    // Once the driver recovers the manager stops reporting the old text.
+    faulty->mState = DriverState::READY;
+    faulty->mError = "";
+    healthy->mState = DriverState::READY;
+    FL_CHECK(mgr.poll().state == DriverState::READY);
+    FL_CHECK(fl::string(mgr.errorMessage()).empty());
 }
 
 } // namespace draining_state_test

@@ -550,26 +550,38 @@ bool ChannelManager::waitForState(bool allowDraining, u32 timeoutMs) FL_NO_EXCEP
 IChannelDriver::DriverState ChannelManager::poll() FL_NO_EXCEPT {
     // Poll all registered drivers and return aggregate state
     // Priority order: ERROR > BUSY > DRAINING > READY
+    // No string is touched unless a driver reports ERROR (#5380).
     bool anyBusy = false;
     bool anyDraining = false;
-    fl::string firstError;
+    const char* firstError = nullptr;
 
     for (auto& entry : mDrivers) {
-        IChannelDriver::DriverState result = entry.driver->poll();
+        const IChannelDriver::DriverState result = entry.driver->poll();
         if (result.state == IChannelDriver::DriverState::BUSY) {
             anyBusy = true;
         } else if (result.state == IChannelDriver::DriverState::DRAINING) {
             anyDraining = true;
-        }
-        // Capture first error encountered
-        if (result.state == IChannelDriver::DriverState::ERROR && firstError.empty()) {
-            firstError = result.error;
+        } else if (result.state == IChannelDriver::DriverState::ERROR &&
+                   firstError == nullptr) {
+            // Capture the first error that carries a message. An ERROR with
+            // no message is not escalated, as before #5380.
+            const char* message = entry.driver->errorMessage();
+            if (message != nullptr && message[0] != '\0') {
+                firstError = message;
+            }
         }
     }
 
     // Return error if any driver reported error
-    if (!firstError.empty()) {
-        return IChannelDriver::DriverState(IChannelDriver::DriverState::ERROR, firstError);
+    if (firstError != nullptr) {
+        if (mLastPollError != firstError) {
+            mLastPollError = firstError;
+            FL_ERROR("ChannelManager: driver error: " << mLastPollError.c_str());
+        }
+        return IChannelDriver::DriverState(IChannelDriver::DriverState::ERROR);
+    }
+    if (!mLastPollError.empty()) {
+        mLastPollError.clear();
     }
 
     if (anyBusy) {

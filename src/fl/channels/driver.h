@@ -164,31 +164,30 @@ public:
             : supportsClockless(clockless), supportsSpi(spi) {}
     };
 
-    /// @brief Driver state with optional error message
+    /// @brief Driver state returned by poll()
     /// @note Backward compatible: DriverState::READY, BUSY, DRAINING, ERROR still work
+    /// @note A plain value on purpose (#5380): poll() runs several times per
+    ///       show(), so the result carries no string. When the state is ERROR,
+    ///       read the text from IChannelDriver::errorMessage().
     struct DriverState {
         enum Value {
             READY,      ///< Hardware idle; ready to accept new transmissions
             BUSY,       ///< Active: channels transmitting or queued
             DRAINING,   ///< All channels submitted; still transmitting
-            ERROR,      ///< Driver encountered an error
+            ERROR,      ///< Driver encountered an error (see errorMessage())
         };
 
         Value state;        ///< Current driver state
-        fl::string error;   ///< Error message (only populated when state == ERROR)
 
-        /// @brief Construct from state only (no error)
-        DriverState(Value v) FL_NO_EXCEPT : state(v), error() {}
-
-        /// @brief Construct from state and error message
-        DriverState(Value v, const fl::string& e) FL_NO_EXCEPT : state(v), error(e) {}
+        /// @brief Construct from state
+        constexpr DriverState(Value v) FL_NO_EXCEPT : state(v) {}
 
         /// @brief Implicit conversion to Value for backward compatibility
-        operator Value() const FL_NO_EXCEPT { return state; }
+        constexpr operator Value() const FL_NO_EXCEPT { return state; }
 
         /// @brief Comparison operators for backward compatibility
-        bool operator==(Value v) const FL_NO_EXCEPT { return state == v; }
-        bool operator!=(Value v) const FL_NO_EXCEPT { return state != v; }
+        constexpr bool operator==(Value v) const FL_NO_EXCEPT { return state == v; }
+        constexpr bool operator!=(Value v) const FL_NO_EXCEPT { return state != v; }
     };
 
     /// @brief Enqueue channel data for transmission
@@ -204,13 +203,20 @@ public:
     virtual void show() FL_NO_EXCEPT = 0;
 
     /// @brief Query driver state and perform maintenance
-    /// @return DriverState containing state and optional error message
+    /// @return Current DriverState (a plain enum value; no string is built)
     /// @note Non-blocking. Returns immediately with current hardware status.
     /// @note Implementations should use this to:
     ///   - Check hardware transmission status
     ///   - Clear channel "in use" flags when transmission completes
-    ///   - Return error message via DriverState when state == ERROR
+    ///   - Return ERROR and expose the reason through errorMessage()
     virtual DriverState poll() FL_NO_EXCEPT = 0;
+
+    /// @brief Text describing the error behind the last poll() that returned ERROR
+    /// @return NUL-terminated message, or "" when the driver has none.
+    /// @note Read only after poll() returned ERROR; it is off the poll hot
+    ///       path (#5380). The pointer stays valid until the next non-const
+    ///       call on the driver.
+    virtual const char* errorMessage() const FL_NO_EXCEPT { return ""; }
 
     /// @brief Get the driver name for affinity binding
     /// @return Driver name (e.g., "RMT", "SPI", "PARLIO"), or empty string if unnamed
