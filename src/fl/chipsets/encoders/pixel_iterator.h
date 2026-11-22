@@ -108,12 +108,18 @@ struct PixelControllerVtable {
   }
   /// The per-pixel ScaledPixelIteratorRGB sequence -- has(1),
   /// loadAndScaleRGB, stepDithering, advanceData -- over a run, in one
-  /// type-erased call (#5399). Bytes come out in the controller's own order.
-  static int loadScaledRGBBulk(void* pixel_controller, u8* out, int max_pixels) FL_NO_EXCEPT {
+  /// type-erased call (#5399). The controller's byte k lands at
+  /// `out[slot[k]]`, so the caller's colour order costs nothing per pixel
+  /// beyond the store offsets (#5378).
+  static int loadScaledRGBBulk(void* pixel_controller, u8* out, int max_pixels,
+                               const u8* slot) FL_NO_EXCEPT {
     PixelControllerT* pc = static_cast<PixelControllerT*>(pixel_controller);
+    const u8 s0 = slot[0];
+    const u8 s1 = slot[1];
+    const u8 s2 = slot[2];
     int n = 0;
     for (; n < max_pixels && pc->has(1); ++n, out += 3) {
-      pc->loadAndScaleRGB(out, out + 1, out + 2);
+      pc->loadAndScaleRGB(out + s0, out + s1, out + s2);
       pc->stepDithering();
       pc->advanceData();
     }
@@ -205,10 +211,10 @@ typedef void (*loadRawPremixedFunction)(void* pixel_controller, u8* raw, u8* pre
 /// stepping dithering and advancing per pixel; returns how many were read
 /// (FastLED#5377: one type-erased call per run instead of several per pixel).
 typedef int (*loadRawBulkFunction)(void* pixel_controller, u8* raw, int max_pixels);
-/// Up to `max_pixels` loaded, scaled and dithered pixels (3 bytes each, the
-/// source's own order) into `out`, stepping dithering and advancing per pixel;
-/// returns how many were read (FastLED#5399).
-typedef int (*loadScaledRGBBulkFunction)(void* pixel_controller, u8* out, int max_pixels);
+/// Up to `max_pixels` loaded, scaled and dithered pixels (3 bytes each) into
+/// `out`, the source's byte k at `slot[k]` of each pixel, stepping dithering
+/// and advancing per pixel; returns how many were read (FastLED#5399, #5378).
+typedef int (*loadScaledRGBBulkFunction)(void* pixel_controller, u8* out, int max_pixels, const u8* slot);
 typedef void (*loadAndScaleRGBWWUnorderedFunction)(void* pixel_controller, Rgbww rgbww, u8* r_out, u8* g_out, u8* b_out, u8* ww_out, u8* wc_out);
 
 namespace detail {
@@ -361,6 +367,16 @@ class PixelIterator {
       for (int i = 0; i < 3; ++i) {
         mOrder[i] = static_cast<u8>((static_cast<int>(order) >> (3 * (2 - i))) & 0x3);
       }
+      // Inverse permutation for the bulk load: source channel mOrder[i]
+      // is stored at wire byte i.
+      mOrderSlot[0] = 0;
+      mOrderSlot[1] = 1;
+      mOrderSlot[2] = 2;
+      for (int i = 0; i < 3; ++i) {
+        if (mOrder[i] < 3) {
+          mOrderSlot[mOrder[i]] = static_cast<u8>(i);
+        }
+      }
       refreshWireOrder();
     }
 
@@ -461,9 +477,9 @@ class PixelIterator {
     ///
     /// Byte-identical to calling has(1), loadAndScaleRGB, stepDithering and
     /// advanceData per pixel, but a `PixelController` source does the run in
-    /// one type-erased call and the colour order is applied over the run
-    /// (FastLED#5399). Other sources (colour-managed) take that per-pixel
-    /// sequence.
+    /// one type-erased call (FastLED#5399) that stores each byte straight at
+    /// its wire position, so no per-run reorder pass is left (FastLED#5378).
+    /// Other sources (colour-managed) take that per-pixel sequence.
     int loadScaledRGBBulk(u8* out, int max_pixels) FL_NO_EXCEPT {
       if (mLoadScaledRGBBulk == nullptr) {
         int n = 0;
@@ -474,20 +490,7 @@ class PixelIterator {
         }
         return n;
       }
-      const int n = mLoadScaledRGBBulk(mPixelController, out, max_pixels);
-      if (mOrder[0] != 0 || mOrder[1] != 1) {  // not the identity order
-        const u8 o0 = mOrder[0];
-        const u8 o1 = mOrder[1];
-        const u8 o2 = mOrder[2];
-        u8* const end = out + n * 3;
-        for (u8* p = out; p != end; p += 3) {
-          const u8 c[3] = {p[0], p[1], p[2]};
-          p[0] = c[o0];
-          p[1] = c[o1];
-          p[2] = c[o2];
-        }
-      }
-      return n;
+      return mLoadScaledRGBBulk(mPixelController, out, max_pixels, mOrderSlot);
     }
 #if !FL_PLATFORM_HAS_TINY_MEMORY
     /// One pixel at the source's own precision, wire-ordered.
@@ -1001,6 +1004,9 @@ class PixelIterator {
     // Wire byte i comes from source channel mOrder[i]. Identity unless
     // setColorOrder() is called; PixelIteratorAny is the caller.
     u8 mOrder[3] = {0, 1, 2};
+    // Inverse of mOrder: source channel c is stored at wire byte
+    // mOrderSlot[c]. Set with mOrder, so the bulk load needs no reorder.
+    u8 mOrderSlot[3] = {0, 1, 2};
     // NOTE: mLoadAndScale_APA102_HD removed - use fl::loadAndScale_APA102_HD<RGB_ORDER>() from apa102.h encoder
     // NOTE: mLoadAndScale_WS2816_HD removed - use fl::loadAndScale_WS2816_HD<RGB_ORDER>() from ws2816.h encoder
     stepDitheringFunction mStepDithering = nullptr;
