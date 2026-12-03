@@ -475,13 +475,18 @@ class ChannelDriverPARLIOImpl : public IChannelDriver {
   private:
     /// @brief Begin LED data transmission for all enqueued channels
     /// @param channelData Span of channel data to transmit
-    void beginTransmission(fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT;
+    /// @return true if hardware transmission started, false if skipped or failed
+    bool beginTransmission(fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT;
 
     /// @brief Prepare scratch buffer with per-lane data layout
     /// @param channelData Span of channel data to copy
     /// @param maxChannelSize Maximum channel size in bytes
-    void prepareScratchBuffer(fl::span<const ChannelDataPtr> channelData,
-                             size_t maxChannelSize) FL_NO_EXCEPT;
+    /// @return true on success, false on overflow or allocation failure
+    bool prepareScratchBuffer(fl::span<const ChannelDataPtr> channelData,
+                              size_t maxChannelSize) FL_NO_EXCEPT;
+
+    /// @brief Release in-use flags and clear active transmission state
+    void releaseTransmittingChannels() FL_NO_EXCEPT;
 
   private:
     /// @brief Group of channels sharing the same chipset timing
@@ -605,13 +610,19 @@ class ChannelDriverPARLIO : public IChannelDriver {
 
   private:
     /// @brief Begin clockless transmission with lazy init and reconfiguration
-    void beginClocklessTransmission(fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT;
+    /// @return true if clockless transmission started, false otherwise
+    bool beginClocklessTransmission(fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT;
 
     /// @brief Begin SPI transmission (sequential per-channel)
-    void beginSpiTransmission() FL_NO_EXCEPT;
+    /// @return true if an SPI channel started transmitting, false otherwise
+    bool beginSpiTransmission() FL_NO_EXCEPT;
 
     /// @brief Begin SPI transmission for a single channel
-    void beginSingleSpiChannel(const ChannelDataPtr& channelData) FL_NO_EXCEPT;
+    /// @return true if transmission started, false otherwise
+    bool beginSingleSpiChannel(const ChannelDataPtr& channelData) FL_NO_EXCEPT;
+
+    /// @brief Release in-use flags and clear active transmission state
+    void releaseAllChannels() FL_NO_EXCEPT;
 
     /// @brief Transmission phase state machine
     enum class TransmitPhase { IDLE, CLOCKLESS, SPI };
@@ -627,6 +638,9 @@ class ChannelDriverPARLIO : public IChannelDriver {
 
     /// @brief Manager-owned callback signaled by the PARLIO engine ISR.
     PollNeededCallback mPollNeededCallback;
+
+    /// @brief Channels enqueued via enqueue(), waiting for show()
+    fl::vector<ChannelDataPtr> mEnqueuedChannels;
 
     /// @brief All channels currently transmitting (for isInUse cleanup)
     fl::vector<ChannelDataPtr> mTransmittingChannels;

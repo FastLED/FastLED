@@ -7,7 +7,7 @@
 ///
 /// Classes provided:
 /// - NetworkDetector: Stub network detection (always returns false)
-/// - NetworkStateTracker: Stub network state tracking (no-op)
+/// - NetworkStateTracker: Controllable network state tracking
 /// - RmtMemoryManager: Stub RMT memory management (always succeeds)
 /// - RMTBufferPool: Stub buffer pool (uses std::vector)
 ///
@@ -27,6 +27,9 @@
 #define SOC_RMT_MEM_WORDS_PER_CHANNEL 64  // Stub value (doesn't matter for host tests)
 #define FL_RMT5_INTERRUPT_LEVEL 3  // Stub value
 #define CONFIG_IDF_TARGET "stub"  // Platform identifier
+#ifndef FASTLED_RMT_NETWORK_REDUCE_CHANNELS
+#define FASTLED_RMT_NETWORK_REDUCE_CHANNELS 1
+#endif
 #define IRAM_ATTR  // Stub: No IRAM attribute on host
 
 // Stub ESP-IDF error types
@@ -63,15 +66,24 @@ public:
 
 /// @brief Stub network state tracker for host testing
 ///
-/// No-op implementation - network state never changes in host tests.
 class NetworkStateTracker {
 public:
     static NetworkStateTracker& instance() FL_NO_EXCEPT {
         // Process-wide registry: one instance across DLLs (#4641).
         return fl::SingletonShared<NetworkStateTracker>::instance();
     }
-    bool hasChanged() FL_NO_EXCEPT { return false; }
-    bool isActive() FL_NO_EXCEPT { return false; }
+    bool hasChanged() FL_NO_EXCEPT {
+        const bool changed = mActive != mLastActive;
+        mLastActive = mActive;
+        return changed;
+    }
+
+    bool isActive() FL_NO_EXCEPT { return mActive; }
+    void setActive(bool active) FL_NO_EXCEPT { mActive = active; }
+
+private:
+    bool mActive = false;
+    bool mLastActive = false;
 };
 
 //=============================================================================
@@ -94,15 +106,23 @@ public:
         return fl::SingletonShared<RmtMemoryManager>::instance();
     }
 
-    static fl::size calculateMemoryBlocks(bool) FL_NO_EXCEPT { return 2; }
+    static fl::size calculateMemoryBlocks(bool active) FL_NO_EXCEPT { return active ? 3 : 2; }
 
     fl::size rollbackAllocationCount() const FL_NO_EXCEPT {
         return mRollbackAllocationCount;
     }
 
     AllocationResult allocateTx(u8, bool, bool) FL_NO_EXCEPT { return AllocationResult{}; }
-    bool tryAllocateTx(u8, bool, bool, fl::size& out_words) FL_NO_EXCEPT {
-        out_words = 64;
+    u8 lastTxAllocationId() const FL_NO_EXCEPT;
+
+    void setTxAllocationWords(fl::size words) FL_NO_EXCEPT;
+    fl::size recoveryAllocationCount() const FL_NO_EXCEPT;
+    u8 lastRecoveryAllocationId() const FL_NO_EXCEPT;
+    fl::size lastRecoveryAllocationWords() const FL_NO_EXCEPT;
+
+    bool tryAllocateTx(u8 channel_id, bool, bool, fl::size& out_words) FL_NO_EXCEPT {
+        mLastTxAllocationId = channel_id;
+        out_words = mTxAllocationWords;
         return true;
     }
     bool tryAllocateRx(u8, fl::size, bool, fl::size& out_words) FL_NO_EXCEPT {
@@ -111,7 +131,7 @@ public:
     }
     void free(u8, bool) FL_NO_EXCEPT {}  // ok bare allocation
     void rollbackAllocation(u8, bool) FL_NO_EXCEPT { ++mRollbackAllocationCount; }
-    void recordRecoveryAllocation(u8, fl::size, bool) FL_NO_EXCEPT {}
+    void recordRecoveryAllocation(u8 channel_id, fl::size words, bool) FL_NO_EXCEPT;
     /// @brief Test hook: pretend the chip has RMT DMA hardware
     ///
     /// The stub has no real DMA peripheral, so `isDMAAvailable()` is false by
@@ -131,6 +151,11 @@ public:
 
 private:
     fl::size mRollbackAllocationCount = 0;
+    fl::size mRecoveryAllocationCount = 0;
+    fl::size mLastRecoveryAllocationWords = 0;
+    fl::size mTxAllocationWords = SOC_RMT_MEM_WORDS_PER_CHANNEL;
+    u8 mLastTxAllocationId = 0;
+    u8 mLastRecoveryAllocationId = 0;
     bool mDMAHardwareAvailable = false;
 };
 

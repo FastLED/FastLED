@@ -1143,4 +1143,95 @@ FL_TEST_CASE("ChannelEngineUART - canHandle validates timing") {
     }
 }
 
+FL_TEST_CASE("ChannelEngineUART - inUse lifecycle, 3-channel DRAINING, and stuck-busy show/dtor") {
+    FL_SUBCASE("Three channels stay inUse and DRAINING until all complete") {
+        ChannelEngineUARTFixture fixture;
+        auto ch1 = fixture.createChannel(17, 5);
+        auto ch2 = fixture.createChannel(18, 5);
+        auto ch3 = fixture.createChannel(19, 5);
+
+        fixture.mDriver.enqueue(ch1);
+        fixture.mDriver.enqueue(ch2);
+        fixture.mDriver.enqueue(ch3);
+        fixture.mDriver.show();
+
+        FL_CHECK(ch1->isInUse());
+        FL_CHECK(ch2->isInUse());
+        FL_CHECK(ch3->isInUse());
+
+        // Complete channel 0 -> channel 1 starts; must return DRAINING (NOT READY).
+        fixture.mMockPeripheral->forceTransmissionComplete();
+        FL_CHECK(fixture.mDriver.poll() == IChannelDriver::DriverState::DRAINING);
+        FL_CHECK(ch3->isInUse());
+
+        // Complete channel 1 -> channel 2 starts; must return DRAINING.
+        fixture.mMockPeripheral->forceTransmissionComplete();
+        FL_CHECK(fixture.mDriver.poll() == IChannelDriver::DriverState::DRAINING);
+        FL_CHECK(ch3->isInUse());
+
+        // Complete channel 2 -> READY and all channels released.
+        fixture.mMockPeripheral->forceTransmissionComplete();
+        FL_CHECK(fixture.mDriver.poll() == IChannelDriver::DriverState::READY);
+        FL_CHECK_FALSE(ch1->isInUse());
+        FL_CHECK_FALSE(ch2->isInUse());
+        FL_CHECK_FALSE(ch3->isInUse());
+    }
+
+    FL_SUBCASE("Stuck-busy show() drops pending frame and destructor does not hang") {
+        struct StuckUartPeripheral : IUartPeripheral {
+            bool initialized = false;
+            bool busy = false;
+            int writeCount = 0;
+            UartPeripheralConfig cfg;
+
+            bool initialize(const UartPeripheralConfig& config) FL_NO_EXCEPT override {
+                cfg = config;
+                initialized = true;
+                return true;
+            }
+            void deinitialize() FL_NO_EXCEPT override {
+                initialized = false;
+                busy = false;
+            }
+            bool isInitialized() const FL_NO_EXCEPT override { return initialized; }
+            bool writeBytes(const u8*, size_t) FL_NO_EXCEPT override {
+                ++writeCount;
+                busy = true;
+                return true;
+            }
+            bool waitTxDone(u32) FL_NO_EXCEPT override { return !busy; }
+            bool isBusy() const FL_NO_EXCEPT override { return busy; }
+            const UartPeripheralConfig& getConfig() const FL_NO_EXCEPT override { return cfg; }
+        };
+
+        auto periph = fl::make_shared<StuckUartPeripheral>();
+        ChipsetTimingConfig timing(WS2812_T0H, WS2812_T0L, WS2812_T1H, WS2812_T1L);
+        fl::vector_psram<u8> d1 = {0xAA, 0xBB, 0xCC};
+        fl::vector_psram<u8> d2 = {0x11, 0x22, 0x33};
+        auto chActive = fl::make_shared<ChannelData>(
+            17, timing, fl::move(d1), ChannelPixelFormat::RGB);
+        auto chDropped = fl::make_shared<ChannelData>(
+            18, timing, fl::move(d2), ChannelPixelFormat::RGB);
+
+        {
+            ChannelEngineUART driver(periph);
+            driver.enqueue(chActive);
+            driver.show();
+            FL_CHECK(chActive->isInUse());
+            FL_CHECK_EQ(periph->writeCount, 1);
+
+            // Second show() while busy times out, drops chDropped, and keeps chActive intact.
+            driver.enqueue(chDropped);
+            driver.show();
+            FL_CHECK_FALSE(chDropped->isInUse());
+            FL_CHECK(chActive->isInUse());
+            FL_CHECK_EQ(periph->writeCount, 1);
+            // Destructor exits cleanly even while periph->busy == true.
+        }
+
+        FL_CHECK_FALSE(chActive->isInUse());
+        FL_CHECK_FALSE(periph->isInitialized());
+    }
+}
+
 } // FL_TEST_FILE

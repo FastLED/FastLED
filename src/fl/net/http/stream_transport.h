@@ -205,6 +205,8 @@ private:
     void checkHeartbeatTimeout(u32 currentTimeMs) FL_NO_EXCEPT;
     bool processIncomingData() FL_NO_EXCEPT;
     void handleConnectionStateChange(u32 currentTimeMs) FL_NO_EXCEPT;
+    void failPendingRequests(const char* reason) FL_NO_EXCEPT;
+    void disconnectWithError(const char* reason) FL_NO_EXCEPT;
     void parseChunkedMessages() FL_NO_EXCEPT;
     bool resolveRpc(const fl::json& msg, const fl::string& idKey) FL_NO_EXCEPT;
     bool resolveRpcStream(const fl::json& msg, const fl::string& idKey) FL_NO_EXCEPT;

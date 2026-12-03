@@ -190,22 +190,24 @@ def _iter_source_files() -> list[Path]:
 
 
 def _compute_fingerprint() -> str:
-    """Hash the (path, size, mtime_ns) of every fingerprint input.
+    """Hash the (path, size, content) of every fingerprint input.
 
-    This is content-agnostic but very fast: ~20 ``os.stat`` calls. If any
-    file is added, removed, or rewritten the digest changes.
+    Using content bytes instead of ``st_mtime_ns`` prevents spurious rebuilds
+    across git branch switches, rebases, and CI cache restores when the Rust
+    sources are unchanged. The crate is ~30 small files (<500 KB total), so
+    content hashing completes in a few milliseconds.
     """
     hasher = hashlib.blake2b(digest_size=16)
     for path in _iter_source_files():
-        st = path.stat()
+        data = path.read_bytes()
         # Use the project-relative path so the fingerprint is stable across
         # checkouts in different locations.
         relative = path.resolve().relative_to(PROJECT_ROOT)
         hasher.update(str(relative).replace("\\", "/").encode("utf-8"))
         hasher.update(b"\0")
-        hasher.update(str(st.st_size).encode("ascii"))
+        hasher.update(str(len(data)).encode("ascii"))
         hasher.update(b"\0")
-        hasher.update(str(st.st_mtime_ns).encode("ascii"))
+        hasher.update(data)
         hasher.update(b"\0")
     return hasher.hexdigest()
 

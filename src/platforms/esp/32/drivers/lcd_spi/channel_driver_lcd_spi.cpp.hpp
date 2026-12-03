@@ -59,21 +59,52 @@ ChannelDriverLcdSpi::ChannelDriverLcdSpi(
 }
 
 ChannelDriverLcdSpi::~ChannelDriverLcdSpi() {
-    // Block until DMA completes â€” ring buffers are DMA sources,
-    // so freeing them while DMA is active would be a use-after-free.
+    // Block until DMA completes — ring buffers are DMA sources.
+    bool dmaDrained = true;
     if (mBusy && mPeripheral) {
-        bool done = mPeripheral->waitTransmitDone(2000);
+        dmaDrained = mPeripheral->waitTransmitDone(2000);
         mBusy = false;
-        if (!done) {
-            // If a 2 s wait didn't drain the peripheral, it's either stuck
-            // hardware or a mock with no auto-completion. Free anyway:
-            // LeakSanitizer flags the alternative, and a 2 s stall already
-            // indicates the DMA is lost.
-            FL_WARN("ChannelDriverLcdSpi: DMA wait timed out â€” "
-                    "freeing ring buffers anyway");
+    }
+    if (dmaDrained) {
+        if (mPeripheral && mPeripheral->isInitialized()) {
+            mPeripheral->deinitialize();
+            mInitialized = false;
+        }
+        freeRingBuffers();
+    } else {
+        // Clear the peripheral ISR callback without blocking so a late DMA-done
+        // interrupt cannot invoke isrChunkDone() with this destroyed driver as
+        // user_ctx.
+        if (mPeripheral) {
+            mPeripheral->registerTransmitCallback(nullptr, nullptr);
+        }
+        // On real ESP32 hardware, do NOT call deinitialize() (esp_lcd_panel_io_del
+        // blocks on portMAX_DELAY when a transfer is stuck) and do NOT free ring
+        // buffers while DMA may still read them. On host/mock builds there is no
+        // hardware DMA, so free the mock allocations to keep LeakSanitizer clean.
+        FL_ERROR("ChannelDriverLcdSpi: DMA wait timed out — skipping "
+                 "blocking panel deletion");
+#if FL_LCD_SPI_HAS_ESP_PERIPHERAL
+        for (size_t i = 0; i < kRingBufferCount; i++) {
+            mRingBuffers[i] = nullptr;
+        }
+        mRingCapacity = 0;
+#else
+        freeRingBuffers();
+#endif
+    }
+    for (auto& ch : mEnqueuedChannels) {
+        if (ch) {
+            ch->setInUse(false);
         }
     }
-    freeRingBuffers();
+    mEnqueuedChannels.clear();
+    for (auto& ch : mTransmittingChannels) {
+        if (ch) {
+            ch->setInUse(false);
+        }
+    }
+    mTransmittingChannels.clear();
 }
 
 //=============================================================================
@@ -127,27 +158,24 @@ void ChannelDriverLcdSpi::enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT {
 }
 
 void ChannelDriverLcdSpi::show() FL_NO_EXCEPT {
-    // Release channels from any completed previous transmission
-    poll();
+    // Release channels from any completed previous transmission.
+    auto state = poll();
 
     if (mEnqueuedChannels.empty()) {
         return;
     }
 
-    // Wait for previous transmission to complete (max ~5 seconds)
+    // Wait for the previous transmission to complete (max ~5 seconds).
     constexpr int kMaxIterations = 20000;
-    int iterations = 0;
-    while (mBusy && iterations++ < kMaxIterations) {
-        poll();
+    for (int i = 0; state == DriverState::DRAINING && i < kMaxIterations; ++i) {
         fl::task::yield_system(250);
+        state = poll();
     }
-    if (mBusy) {
-        FL_WARN("ChannelDriverLcdSpi: DMA hung â€” forcing release");
-        mBusy = false;
-        for (auto &channel : mTransmittingChannels) {
-            channel->setInUse(false);
-        }
-        mTransmittingChannels.clear();
+    if (state == DriverState::DRAINING) {
+        FL_WARN("ChannelDriverLcdSpi: DMA wait timed out; dropping queued frame");
+        // The chunk callback can still read the active channel data and ring buffers.
+        mEnqueuedChannels.clear();
+        return;
     }
 
     mTransmittingChannels = fl::move(mEnqueuedChannels);
@@ -165,13 +193,11 @@ IChannelDriver::DriverState ChannelDriverLcdSpi::poll() FL_NO_EXCEPT {
         return DriverState::READY;
     }
 
-    // Stream complete: ISR processed all chunks and peripheral is idle
-    bool streamDone = mIsrCtx.mStreamComplete;
-    bool peripheralIdle = mPeripheral && !mPeripheral->isBusy();
-
-    if (streamDone || peripheralIdle) {
+    // The peripheral can appear idle before the ISR submits the next chunk.
+    // Keep the frame until the callback finishes the stream and DMA is idle.
+    if (mIsrCtx.mStreamComplete.load(fl::memory_order_acquire) &&
+        mPeripheral && !mPeripheral->isBusy()) {
         mBusy = false;
-        mIsrCtx.mStreamComplete = false;
         for (auto &channel : mTransmittingChannels) {
             channel->setInUse(false);
         }
@@ -179,7 +205,7 @@ IChannelDriver::DriverState ChannelDriverLcdSpi::poll() FL_NO_EXCEPT {
         return DriverState::READY;
     }
 
-    return mBusy ? DriverState::DRAINING : DriverState::READY;
+    return DriverState::DRAINING;
 }
 
 //=============================================================================
@@ -231,8 +257,7 @@ bool ChannelDriverLcdSpi::isrChunkDone(void *panel_io, const void *edata,
 
     // All chunks transmitted?
     if (ctx.mNextByteOffset >= ctx.mTotalBytes) {
-        ctx.mStreamComplete = true;
-        self->mBusy = false;
+        ctx.mStreamComplete.store(true, fl::memory_order_release);
         return false;
     }
 
@@ -263,8 +288,7 @@ bool ChannelDriverLcdSpi::isrChunkDone(void *panel_io, const void *edata,
     size_t dmaBytes = chunkBytes * 8 * sizeof(u16);
     if (!self->mPeripheral->transmit(buf, dmaBytes)) {
         // Transmit failed â€” abort stream
-        ctx.mStreamComplete = true;
-        self->mBusy = false;
+        ctx.mStreamComplete.store(true, fl::memory_order_release);
         FL_WARN("ChannelDriverLcdSpi: ISR transmit failed");
     }
 

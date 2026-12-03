@@ -39,6 +39,7 @@ class ReorderingPixelIteratorAny {
     static fl::vector<CRGB>& getReorderBufferTLS() FL_NO_EXCEPT {
         return SingletonThreadLocal<fl::vector<CRGB>>::instance();
     }
+    // Initialized before mPixelIterator, which may reference it.
     fl::optional<PixelController<RGB, 1, 0xFFFFFFFF>> mAddressedController;
     PixelIteratorAny mPixelIterator;
 #if FL_COLOR_PROFILE_RUNTIME
@@ -56,6 +57,54 @@ class ReorderingPixelIteratorAny {
     FL_ALIGNAS(8) unsigned char mManagedIteratorStorage[kColorPipelineIteratorStorage];
     PixelIterator* mManagedIterator = nullptr;
 #endif
+
+    PixelController<RGB, 1, 0xFFFFFFFF>& applyAddressing(
+        PixelController<RGB, 1, 0xFFFFFFFF>& pixels,
+        const XYMap* addressing, const fl::string& channelName) FL_NO_EXCEPT {
+        FL_UNUSED(channelName);  // only consumed by FL_ERROR, a no-op on small platforms
+        if (!addressing) {
+            return pixels;
+        }
+
+        u16 numLeds = pixels.size();
+        u16 width = addressing->getWidth();
+        u16 height = addressing->getHeight();
+        if (width == 0 || height == 0 || numLeds == 0) {
+            return pixels;
+        }
+        u32 expectedLeds = static_cast<u32>(width) * static_cast<u32>(height);
+
+        // Validate that XYMap dimensions match channel LED count
+        if (expectedLeds != numLeds) {
+            FL_ERROR("Channel '" << channelName << "': XYMap dimensions (" << width << "x" << height << "=" << expectedLeds << ") don't match LED count (" << numLeds << "). Addressing transformation may produce unexpected results.");
+        }
+
+        // Cast mData to CRGB array
+        const CRGB* pixelArray = (const CRGB*)pixels.mData;
+
+        // Get thread-local buffer (reuses allocation if size unchanged)
+        fl::vector<CRGB>& buffer = getReorderBufferTLS();
+        buffer.clear();
+        buffer.resize(numLeds);
+        if (buffer.size() != numLeds) {
+            FL_ERROR("Channel '" << channelName << "': Failed to allocate XYMap reorder buffer for " << numLeds << " LEDs");
+            return pixels;
+        }
+
+        // Fill buffer by mapping each physical index to its source
+        for (u16 physicalIdx = 0; physicalIdx < numLeds; physicalIdx++) {
+            u16 x = physicalIdx % width;
+            u16 y = physicalIdx / width;
+            u16 sourceIdx = addressing->mapToIndex(x, y);
+            buffer[physicalIdx] = (sourceIdx < numLeds) ? pixelArray[sourceIdx] : CRGB::Black;
+        }
+
+        // Construct PixelController with reordered buffer
+        mAddressedController.emplace(
+            buffer.data(), buffer.size(),
+            pixels.mColorAdjustment, DISABLE_DITHER);
+        return mAddressedController.value();
+    }
 
   public:
     /// @brief Construct pixel iterator with optional addressing transformation
@@ -77,46 +126,11 @@ class ReorderingPixelIteratorAny {
         StreamingPipelineQ16* pipeline,
 #endif
         u8 ditherPhase, u8 brightness) FL_NO_EXCEPT
-        : mPixelIterator(pixels, rgbOrder, rgbw, rgbww) {
+        : mPixelIterator(applyAddressing(pixels, addressing, channelName),
+                         rgbOrder, rgbw, rgbww) {
         FL_UNUSED(pipeline);
         FL_UNUSED(ditherPhase);  // read only by the colour-managed source
         FL_UNUSED(brightness);   // read only by the colour-managed source
-        FL_UNUSED(channelName);  // only consumed by FL_ERROR, a no-op on small platforms
-
-        // Apply addressing transformation if configured
-        if (addressing) {
-            u16 numLeds = pixels.size();
-            u16 width = addressing->getWidth();
-            u16 height = addressing->getHeight();
-            u16 expectedLeds = width * height;
-
-            // Validate that XYMap dimensions match channel LED count
-            if (expectedLeds != numLeds) {
-                FL_ERROR("Channel '" << channelName << "': XYMap dimensions (" << width << "x" << height << "=" << expectedLeds << ") don't match LED count (" << numLeds << "). Addressing transformation may produce unexpected results.");
-            }
-
-            // Cast mData to CRGB array
-            const CRGB* pixelArray = (const CRGB*)pixels.mData;
-
-            // Get thread-local buffer (reuses allocation if size unchanged)
-            fl::vector<CRGB>& buffer = getReorderBufferTLS();
-            buffer.clear();
-            buffer.resize(numLeds);
-
-            // Fill buffer by mapping each physical index to its source
-            for (u16 physicalIdx = 0; physicalIdx < numLeds; physicalIdx++) {
-                u16 x = physicalIdx % width;
-                u16 y = physicalIdx / width;
-                u16 sourceIdx = addressing->mapToIndex(x, y);
-                buffer[physicalIdx] = (sourceIdx < numLeds) ? pixelArray[sourceIdx] : CRGB::Black;
-            }
-
-            // Construct PixelController with reordered buffer
-            mAddressedController.emplace(
-                buffer.data(), buffer.size(),
-                pixels.mColorAdjustment, DISABLE_DITHER);
-            mPixelIterator = PixelIteratorAny(mAddressedController.value(), rgbOrder, rgbw, rgbww);
-        }
 
 #if FL_COLOR_PROFILE_RUNTIME
         const ColorPipelineHooks& hooks = colorPipelineHooks();
@@ -557,7 +571,7 @@ namespace {
 /// @param encoder ClocklessEncoder value identifying the UCS7604 mode
 /// @param settings Channel settings (for gamma override)
 /// @param rgbOrder RGB ordering for current control reordering
-void writeUCS7604(fl::vector_psram<u8>* data, PixelIterator& pixelIterator,
+bool writeUCS7604(fl::vector_psram<u8>* data, PixelIterator& pixelIterator,
                   ClocklessEncoder encoder, const ChannelOptions& settings,
                   EOrder rgbOrder, bool managed) FL_NO_EXCEPT {
     // Map encoder enum to UCS7604Mode
@@ -623,9 +637,15 @@ void writeUCS7604(fl::vector_psram<u8>* data, PixelIterator& pixelIterator,
                      "silence this warning.");
     }
 
-    // Encode into the data buffer
+    // The frame includes a 15-byte preamble and up to two padding bytes.
+    constexpr size_t maxSize = static_cast<size_t>(-1);
+    if (num_leds > (maxSize - 17) / ucs7604BytesPerLed(mode, is_rgbw)) {
+        return false;
+    }
+    const size_t expectedSize = ucs7604FrameBytes(num_leds, mode, is_rgbw);
     encodeUCS7604(pixelIterator, num_leds, fl::back_inserter(*data),
                   mode, wire_current, is_rgbw, gamma8.get(), wide_source);
+    return data->size() == expectedSize;
 }
 
 } // anonymous namespace
@@ -636,7 +656,7 @@ namespace {
 /// leaves avoids duplicating the optional pipeline hook in every writer.
 FL_NO_INLINE
 bool tryEncodeManagedSpi(Channel& channel, PixelIterator& pixels,
-                         bool managed, fl::vector_psram<u8>& output,
+                         bool managed, detail::ChannelFrameOutput& output,
                          SpiChipset chipset)
     FL_NO_EXCEPT {
 #if FL_COLOR_PROFILE_RUNTIME
@@ -665,141 +685,160 @@ SpiChipset spiChipsetFor(const Channel& channel) FL_NO_EXCEPT {
 }  // anonymous namespace
 
 FL_NO_INLINE
-void Channel::encodeWS2812(Channel&, PixelIterator& pixels,
+bool Channel::encodeWS2812(Channel&, PixelIterator& pixels,
                            bool, fl::vector_psram<u8>& output) FL_NO_EXCEPT {
     pixels.writeWS2812(&output);
+    return true;
 }
 
 FL_NO_INLINE
-void Channel::encodeTM1812RGBWW(Channel&, PixelIterator& pixels,
+bool Channel::encodeTM1812RGBWW(Channel&, PixelIterator& pixels,
                                 bool, fl::vector_psram<u8>& output) FL_NO_EXCEPT {
+    const auto pixelCount = static_cast<u64>(pixels.size());
+    // Two logical pixels per 12-byte IC frame, including a padded odd pixel.
+    const u64 expectedSize = ((pixelCount + 1) / 2) * 12;
     pixels.writeTM1812RGBWW(&output);
+    return output.size() == expectedSize;
 }
 
 FL_NO_INLINE
-void Channel::encodeTM1908(Channel&, PixelIterator& pixels,
+bool Channel::encodeTM1908(Channel&, PixelIterator& pixels,
                            bool, fl::vector_psram<u8>& output) FL_NO_EXCEPT {
+    // Nine command bytes followed by three bytes per pixel.
+    const u64 expectedSize = 9 + static_cast<u64>(pixels.size()) * 3;
     pixels.writeTM1908(&output);
+    return output.size() == expectedSize;
 }
 
 FL_NO_INLINE
-void Channel::encodeUCS7604(Channel& channel, PixelIterator& pixels,
+bool Channel::encodeUCS7604(Channel& channel, PixelIterator& pixels,
                             bool managed,
                             fl::vector_psram<u8>& output) FL_NO_EXCEPT {
     const ClocklessChipset* clockless =
         channel.mChipset.ptr<ClocklessChipset>();
-    writeUCS7604(&output, pixels, clockless->encoder, channel.mSettings,
-                 channel.mRgbOrder, managed);
+    return writeUCS7604(&output, pixels, clockless->encoder, channel.mSettings,
+                        channel.mRgbOrder, managed);
 }
 
 FL_NO_INLINE
-void Channel::encodeAPA102(Channel& channel, PixelIterator& pixels,
+bool Channel::encodeAPA102(Channel& channel, PixelIterator& pixels,
                            bool managed, fl::vector_psram<u8>& output)
     FL_NO_EXCEPT {
+    detail::ChannelFrameOutput frame(output);
     const SpiChipset chipset = spiChipsetFor(channel);
-    if (tryEncodeManagedSpi(channel, pixels, managed, output, chipset)) {
-        return;
+    if (!tryEncodeManagedSpi(channel, pixels, managed, frame, chipset)) {
+        const bool hdGamma = chipset == SpiChipset::APA102HD ||
+                             chipset == SpiChipset::DOTSTARHD ||
+                             chipset == SpiChipset::HD107HD;
+        pixels.writeAPA102(&frame, hdGamma);
     }
-    const bool hdGamma = chipset == SpiChipset::APA102HD ||
-                         chipset == SpiChipset::DOTSTARHD ||
-                         chipset == SpiChipset::HD107HD;
-    pixels.writeAPA102(&output, hdGamma);
+    return !frame.failed();
 }
 
 FL_NO_INLINE
-void Channel::encodeSK9822(Channel& channel, PixelIterator& pixels,
+bool Channel::encodeSK9822(Channel& channel, PixelIterator& pixels,
                            bool managed, fl::vector_psram<u8>& output)
     FL_NO_EXCEPT {
+    detail::ChannelFrameOutput frame(output);
     const SpiChipset chipset = spiChipsetFor(channel);
-    if (tryEncodeManagedSpi(channel, pixels, managed, output, chipset)) {
-        return;
+    if (!tryEncodeManagedSpi(channel, pixels, managed, frame, chipset)) {
+        pixels.writeSK9822(&frame, chipset == SpiChipset::SK9822HD);
     }
-    pixels.writeSK9822(&output, chipset == SpiChipset::SK9822HD);
+    return !frame.failed();
 }
 
 FL_NO_INLINE
-void Channel::encodeWS2801(Channel& channel, PixelIterator& pixels,
+bool Channel::encodeWS2801(Channel& channel, PixelIterator& pixels,
                            bool managed, fl::vector_psram<u8>& output)
     FL_NO_EXCEPT {
-    if (tryEncodeManagedSpi(channel, pixels, managed, output,
+    detail::ChannelFrameOutput frame(output);
+    if (!tryEncodeManagedSpi(channel, pixels, managed, frame,
                            spiChipsetFor(channel))) {
-        return;
+        pixels.writeWS2801(&frame);
     }
-    pixels.writeWS2801(&output);
+    return !frame.failed();
 }
 
 FL_NO_INLINE
-void Channel::encodeWS2803(Channel& channel, PixelIterator& pixels,
+bool Channel::encodeWS2803(Channel& channel, PixelIterator& pixels,
                            bool managed, fl::vector_psram<u8>& output)
     FL_NO_EXCEPT {
-    if (tryEncodeManagedSpi(channel, pixels, managed, output,
+    detail::ChannelFrameOutput frame(output);
+    if (!tryEncodeManagedSpi(channel, pixels, managed, frame,
                            spiChipsetFor(channel))) {
-        return;
+        pixels.writeWS2803(&frame);
     }
-    pixels.writeWS2803(&output);
+    return !frame.failed();
 }
 
 FL_NO_INLINE
-void Channel::encodeP9813(Channel& channel, PixelIterator& pixels,
+bool Channel::encodeP9813(Channel& channel, PixelIterator& pixels,
                           bool managed, fl::vector_psram<u8>& output)
     FL_NO_EXCEPT {
-    if (tryEncodeManagedSpi(channel, pixels, managed, output,
+    detail::ChannelFrameOutput frame(output);
+    if (!tryEncodeManagedSpi(channel, pixels, managed, frame,
                            spiChipsetFor(channel))) {
-        return;
+        pixels.writeP9813(&frame);
     }
-    pixels.writeP9813(&output);
+    return !frame.failed();
 }
 
 FL_NO_INLINE
-void Channel::encodeLPD8806(Channel& channel, PixelIterator& pixels,
+bool Channel::encodeLPD8806(Channel& channel, PixelIterator& pixels,
                             bool managed, fl::vector_psram<u8>& output)
     FL_NO_EXCEPT {
-    if (tryEncodeManagedSpi(channel, pixels, managed, output,
+    detail::ChannelFrameOutput frame(output);
+    if (!tryEncodeManagedSpi(channel, pixels, managed, frame,
                            spiChipsetFor(channel))) {
-        return;
+        pixels.writeLPD8806(&frame);
     }
-    pixels.writeLPD8806(&output);
+    return !frame.failed();
 }
 
 FL_NO_INLINE
-void Channel::encodeLPD6803(Channel& channel, PixelIterator& pixels,
+bool Channel::encodeLPD6803(Channel& channel, PixelIterator& pixels,
                             bool managed, fl::vector_psram<u8>& output)
     FL_NO_EXCEPT {
-    if (tryEncodeManagedSpi(channel, pixels, managed, output,
+    detail::ChannelFrameOutput frame(output);
+    if (!tryEncodeManagedSpi(channel, pixels, managed, frame,
                            spiChipsetFor(channel))) {
-        return;
+        pixels.writeLPD6803(&frame);
     }
-    pixels.writeLPD6803(&output);
+    return !frame.failed();
 }
 
 FL_NO_INLINE
-void Channel::encodeSM16716(Channel& channel, PixelIterator& pixels,
+bool Channel::encodeSM16716(Channel& channel, PixelIterator& pixels,
                             bool managed, fl::vector_psram<u8>& output)
     FL_NO_EXCEPT {
-    if (tryEncodeManagedSpi(channel, pixels, managed, output,
+    detail::ChannelFrameOutput frame(output);
+    if (!tryEncodeManagedSpi(channel, pixels, managed, frame,
                            spiChipsetFor(channel))) {
-        return;
+        pixels.writeSM16716(&frame);
     }
-    pixels.writeSM16716(&output);
+    return !frame.failed();
 }
 
 FL_NO_INLINE
-void Channel::encodeHD108(Channel& channel, PixelIterator& pixels,
+bool Channel::encodeHD108(Channel& channel, PixelIterator& pixels,
                           bool managed, fl::vector_psram<u8>& output)
     FL_NO_EXCEPT {
-    if (tryEncodeManagedSpi(channel, pixels, managed, output,
+    detail::ChannelFrameOutput frame(output);
+    if (!tryEncodeManagedSpi(channel, pixels, managed, frame,
                            spiChipsetFor(channel))) {
-        return;
+        pixels.writeHD108(&frame, managed);
     }
-    pixels.writeHD108(&output, managed);
+    return !frame.failed();
 }
 
 FL_NO_INLINE
-void Channel::encodeMY9221(Channel& channel, PixelIterator& pixels,
+bool Channel::encodeMY9221(Channel& channel, PixelIterator& pixels,
                            bool managed, fl::vector_psram<u8>& output)
     FL_NO_EXCEPT {
-    (void)tryEncodeManagedSpi(channel, pixels, managed, output,
+    detail::ChannelFrameOutput frame(output);
+    (void)tryEncodeManagedSpi(channel, pixels, managed, frame,
                              spiChipsetFor(channel));
+    return !frame.failed();
 }
 
 /// @brief Resolve the driver for this channel. Handles dynamic
@@ -892,8 +931,7 @@ bool Channel::waitForInUseBuffer() FL_NO_EXCEPT {
         FL_ERROR("Channel '" << mName << "': Timeout occurred while waiting for driver to become READY");
         return false;
     }
-    FL_WARN("Channel '" << mName << "': Engine became READY after waiting");
-    return true;
+    return !mChannelData->isInUse();
 }
 
 // showPixels() is only a dispatcher (#4566): in-use wait, driver resolution,
@@ -927,13 +965,14 @@ void Channel::showPixels(PixelController<RGB, 1, 0xFFFFFFFF> &pixels) FL_NO_EXCE
     return;
 #endif
 
-    encodeFrame(pixels);
-    submitFrame(driver);
+    if (encodeFrame(pixels)) {
+        submitFrame(driver);
+    }
 }
 
 // Encode `pixels` into mChannelData with the construction-bound encoder and
 // fire onChannelDataEncoded (#4566: out of line from showPixels()).
-void Channel::encodeFrame(PixelController<RGB, 1, 0xFFFFFFFF> &pixels) FL_NO_EXCEPT {
+bool Channel::encodeFrame(PixelController<RGB, 1, 0xFFFFFFFF> &pixels) FL_NO_EXCEPT {
     // Build pixel iterator with optional addressing transformation
     // (#2558) Pass both Rgbw and Rgbww from the current rendering settings; the iterator
     // carries both, and the encoder dispatch below picks the right path based
@@ -995,7 +1034,17 @@ void Channel::encodeFrame(PixelController<RGB, 1, 0xFFFFFFFF> &pixels) FL_NO_EXC
     }
 
     if (mPixelEncoder != nullptr) {
-        mPixelEncoder(*this, pixelIterator, iterator.isManaged(), data);
+        const auto* clockless = mChipset.ptr<ClocklessChipset>();
+        const bool usesWS2812 =
+            clockless != nullptr && clockless->encoder == ClocklessEncoder::CLOCKLESS_ENCODER_WS2812;
+        const auto pixelCount = usesWS2812 ? pixelIterator.size() : 0;
+        const bool complete = mPixelEncoder(*this, pixelIterator, iterator.isManaged(), data);
+        // A failed buffer growth can leave a prefix of the frame in data.
+        if (!complete || (usesWS2812 &&
+            data.size() != static_cast<u64>(pixelCount) * mChannelData->getBytesPerPixel())) {
+            data.clear();
+            return false;
+        }
     }
 
     // Fire event after encoding completes
@@ -1003,6 +1052,7 @@ void Channel::encodeFrame(PixelController<RGB, 1, 0xFFFFFFFF> &pixels) FL_NO_EXC
         auto& events = ChannelEvents::instance();
         events.onChannelDataEncoded(*this, *mChannelData);
     }
+    return true;
 }
 
 // Submit the encoded frame to `driver` (#4566: out of line from showPixels()).
@@ -1018,13 +1068,14 @@ void Channel::submitFrame(const fl::shared_ptr<IChannelDriver>& driver) FL_NO_EX
     // Reset the latch whenever the driver returns to ENABLED so a later
     // disable re-emits the diagnostic.
     fl::string driverName = driver->getName();
-    auto status = ChannelManager::instance().driverStatus(driverName);
+    auto& manager = ChannelManager::instance();
+    auto status = manager.driverStatus(driverName);
     if (status == ChannelManager::DriverStatus::STATUS_DISABLED) {
 #if FASTLED_LOG_RUNTIME_ENABLED
         if (!mDisabledDriverWarned) {
             emitDisabledDriverError(
                 mName, driverName,
-                ChannelManager::instance().exclusiveDriverName());
+                manager.exclusiveDriverName());
             mDisabledDriverWarned = true;
         }
 #endif
@@ -1048,6 +1099,7 @@ void Channel::submitFrame(const fl::shared_ptr<IChannelDriver>& driver) FL_NO_EX
 
     // Enqueue for transmission (will be sent when driver->show() is called)
     driver->enqueue(mChannelData);
+    manager.onDriverEnqueued();  // The next frame start must poll (#5381).
     // Presented, per the driver contract: an accepted enqueue is the frame.
     ++mDitherPhase;
     auto& events = ChannelEvents::instance();

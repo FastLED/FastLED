@@ -180,6 +180,10 @@ public:
     ///        disabled and aborted) and drop its state. Safe when idle.
     void abort() FL_NO_EXCEPT;
 
+    /// @brief Abort any active transmission and unregister the DMA channel ISR
+    ///        so no callback can fire after the transmitter is destroyed.
+    void deinitialize() FL_NO_EXCEPT;
+
     /// @brief Start a chunked SCT+DMA transmission of a raw byte stream.
     ///
     /// **Async semantics (LPC845):** encodes the first two chunks, starts

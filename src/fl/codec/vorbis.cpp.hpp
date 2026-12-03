@@ -144,16 +144,25 @@ bool VorbisDecoderImpl::begin(fl::filebuf_ptr stream) FL_NO_EXCEPT {
         return false;
     }
 
-    // stb_vorbis pulldata API requires entire file in memory
-    // Read entire stream into buffer
+    // stb_vorbis pulldata API requires entire file in memory.
+    // Read directly into mFileData to avoid a 1 KB stack buffer.
     mFileData.clear();
-    fl::u8 buffer[1024];
+    const fl::size kChunkSize = 1024;
     while (stream->available(1)) {
-        fl::size bytesRead = stream->read(buffer, sizeof(buffer));
-        if (bytesRead == 0) break;
-        for (fl::size i = 0; i < bytesRead; ++i) {
-            mFileData.push_back(buffer[i]);
+        const fl::size oldSize = mFileData.size();
+        if (oldSize + kChunkSize < oldSize) {
+            mError = "Vorbis stream exceeds addressable buffer size";
+            return false;
         }
+        mFileData.resize(oldSize + kChunkSize);
+        if (mFileData.size() < oldSize + kChunkSize) {
+            mFileData.resize(oldSize);
+            mError = "Out of memory reading Vorbis stream";
+            return false;
+        }
+        const fl::size bytesRead = stream->read(mFileData.data() + oldSize, kChunkSize);
+        mFileData.resize(oldSize + bytesRead);
+        if (bytesRead == 0) break;
     }
 
     if (mFileData.empty()) {

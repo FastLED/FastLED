@@ -45,9 +45,12 @@ void resetMockState() { I2sPeripheralEsp32DevMock::instance().reset(); }
 /// lightweight wrapper that forwards every call into the singleton.
 /// Follows the S3 sibling's exact pattern
 /// (`tests/.../channel_driver_i2s.cpp:43-87`).
-fl::shared_ptr<II2sPeripheralEsp32Dev> createMockPeripheral() {
+fl::shared_ptr<II2sPeripheralEsp32Dev> createMockPeripheral(bool checkIdleBeforeFree = false) {
     class MockWrapper : public II2sPeripheralEsp32Dev {
       public:
+        explicit MockWrapper(bool checkIdleBeforeFree)
+            : mCheckIdleBeforeFree(checkIdleBeforeFree) {}
+
         bool initialize(const I2sEsp32DevPeripheralConfig &cfg)
             FL_NO_EXCEPT override {
             return I2sPeripheralEsp32DevMock::instance().initialize(cfg);
@@ -63,7 +66,11 @@ fl::shared_ptr<II2sPeripheralEsp32Dev> createMockPeripheral() {
                 size_bytes);
         }
         void freeBuffer(u8 *buffer) FL_NO_EXCEPT override {
-            I2sPeripheralEsp32DevMock::instance().freeBuffer(buffer);
+            auto &mock = I2sPeripheralEsp32DevMock::instance();
+            if (mCheckIdleBeforeFree) {
+                FL_CHECK_FALSE(mock.isBusy());
+            }
+            mock.freeBuffer(buffer);
         }
         bool transmit(const u8 *buffer,
                       size_t size_bytes) FL_NO_EXCEPT override {
@@ -90,8 +97,10 @@ fl::shared_ptr<II2sPeripheralEsp32Dev> createMockPeripheral() {
         getConfig() const FL_NO_EXCEPT override {
             return I2sPeripheralEsp32DevMock::instance().getConfig();
         }
+      private:
+        bool mCheckIdleBeforeFree;
     };
-    return fl::make_shared<MockWrapper>();
+    return fl::make_shared<MockWrapper>(checkIdleBeforeFree);
 }
 
 /// @brief Build a minimal `ChannelData` with N bytes of test pixel
@@ -220,6 +229,25 @@ FL_TEST_CASE("I2sEsp32Dev - show() with no enqueued channels stays READY") {
     engine.show();
     FL_CHECK(engine.currentState() == IChannelDriver::DriverState::READY);
     FL_CHECK(I2sPeripheralEsp32DevMock::instance().getTransmitCount() == 0u);
+}
+
+FL_TEST_CASE("I2sEsp32Dev - empty show leaves the active frame in flight") {
+    resetMockState();
+    ChannelEngineI2sEsp32Dev engine(createMockPeripheral());
+    auto &mock = I2sPeripheralEsp32DevMock::instance();
+    auto active = makeChannelData(0, 3);
+    engine.enqueue(active);
+    engine.show();
+    FL_REQUIRE(active->isInUse());
+
+    engine.show();
+    FL_CHECK(engine.poll() == IChannelDriver::DriverState::BUSY);
+    FL_CHECK(active->isInUse());
+    FL_CHECK(mock.getTransmitCount() == 1u);
+
+    mock.simulateTransmitDone();
+    FL_CHECK(engine.poll() == IChannelDriver::DriverState::READY);
+    FL_CHECK_FALSE(active->isInUse());
 }
 
 FL_TEST_CASE("I2sEsp32Dev - show() with data initializes peripheral once") {
@@ -429,6 +457,21 @@ FL_TEST_CASE("I2sEsp32Dev - destructor frees the scratch buffer") {
         0u);
 }
 
+FL_TEST_CASE("I2sEsp32Dev - destructor stops DMA before freeing the frame") {
+    resetMockState();
+    auto &mock = I2sPeripheralEsp32DevMock::instance();
+    auto active = makeChannelData(0, 30);
+    {
+        ChannelEngineI2sEsp32Dev engine(createMockPeripheral(true));
+        engine.enqueue(active);
+        engine.show();
+        FL_REQUIRE(mock.isBusy());
+        FL_REQUIRE(active->isInUse());
+    }
+    FL_CHECK_FALSE(active->isInUse());
+    FL_CHECK(mock.getOutstandingBufferCount() == 0u);
+}
+
 //=============================================================================
 // Error injection
 //=============================================================================
@@ -492,6 +535,39 @@ FL_TEST_CASE("I2sEsp32Dev - marks channels inUse for the transmit window") {
     mock.simulateTransmitDone();
     engine.poll();
     FL_CHECK_FALSE(data->isInUse());
+}
+
+FL_TEST_CASE("I2sEsp32Dev - timeout retains the active clockless frame") {
+    resetMockState();
+    ChannelEngineI2sEsp32Dev engine(createMockPeripheral());
+    auto &mock = I2sPeripheralEsp32DevMock::instance();
+
+    auto active = makeChannelData(0, 3);
+    engine.enqueue(active);
+    engine.show();
+    FL_REQUIRE(active->isInUse());
+    const auto allocationCount = mock.getAllocateBufferCount();
+
+    auto dropped = makeChannelData(0, 30);
+    engine.enqueue(dropped);
+    engine.show();
+    FL_CHECK(active->isInUse());
+    FL_CHECK_FALSE(dropped->isInUse());
+    FL_CHECK(mock.getAllocateBufferCount() == allocationCount);
+    FL_CHECK(mock.getTransmitCount() == 1u);
+    FL_CHECK(engine.poll() == IChannelDriver::DriverState::BUSY);
+
+    mock.simulateTransmitDone();
+    FL_CHECK(engine.poll() == IChannelDriver::DriverState::READY);
+    FL_CHECK_FALSE(active->isInUse());
+
+    auto next = makeChannelData(0, 30);
+    engine.enqueue(next);
+    engine.show();
+    FL_CHECK(next->isInUse());
+    FL_CHECK(mock.getTransmitCount() == 2u);
+    mock.simulateTransmitDone();
+    FL_CHECK(engine.poll() == IChannelDriver::DriverState::READY);
 }
 
 FL_TEST_CASE("I2sEsp32Dev - enqueue during BUSY doesn't mutate in-flight set") {
@@ -635,7 +711,7 @@ FL_TEST_CASE("I2sEsp32Dev - pure clockless batch still succeeds") {
 FL_TEST_CASE("I2sEsp32Dev - pure SPI batch — Phase 2c delegate path") {
     // FastLED#3526 Phase 2c — SPI batches now delegate to the tested
     // ChannelDriverI2sSpi. On host builds the delegate factory returns
-    // nullptr (no ESP peripheral), so the engine drops to ERROR
+    // no driver, so the engine drops to ERROR
     // cleanly with the "SPI delegate unavailable" path. On device
     // (esp32dev) the delegate is functional and the batch reaches BUSY.
     resetMockState();
@@ -655,6 +731,56 @@ FL_TEST_CASE("I2sEsp32Dev - pure SPI batch — Phase 2c delegate path") {
     auto state = engine.currentState();
     FL_CHECK(state == IChannelDriver::DriverState::BUSY ||
              state == IChannelDriver::DriverState::ERROR);
+}
+
+FL_TEST_CASE("I2sEsp32Dev - a queued frame cannot replace a draining SPI frame") {
+    class SpiDelegate : public IChannelDriver {
+      public:
+        void enqueue(ChannelDataPtr data) FL_NO_EXCEPT override { channel = fl::move(data); }
+        void show() FL_NO_EXCEPT override { channel->setInUse(true); }
+        DriverState poll() FL_NO_EXCEPT override {
+            if (!done) {
+                return DriverState::DRAINING;
+            }
+            channel->setInUse(false);
+            return DriverState::READY;
+        }
+        Capabilities getCapabilities() const FL_NO_EXCEPT override { return {}; }
+        bool canHandle(const ChannelDataPtr &data) const FL_NO_EXCEPT override {
+            return data && data->isSpi();
+        }
+
+        ChannelDataPtr channel;
+        bool done = false;
+    };
+
+    resetMockState();
+    auto delegate = fl::make_shared<SpiDelegate>();
+    ChannelEngineI2sEsp32Dev engine(createMockPeripheral(), 1, delegate);
+    auto spi = makeSpiChannelData(23, 18, 6, 0xCC);
+    auto clockless = makeChannelData(17, 6);
+    engine.enqueue(spi);
+    engine.show();
+    FL_REQUIRE(spi->isInUse());
+
+    engine.enqueue(clockless);
+    engine.show();
+    FL_CHECK(spi->isInUse());
+    FL_CHECK_FALSE(clockless->isInUse());
+    FL_CHECK_EQ(I2sPeripheralEsp32DevMock::instance().getTransmitCount(), 0u);
+    FL_CHECK(engine.poll() == IChannelDriver::DriverState::DRAINING);
+
+    delegate->done = true;
+    FL_CHECK(engine.poll() == IChannelDriver::DriverState::READY);
+    FL_CHECK_FALSE(spi->isInUse());
+
+    engine.enqueue(clockless);
+    engine.show();
+    FL_CHECK(engine.poll() == IChannelDriver::DriverState::BUSY);
+    FL_CHECK(clockless->isInUse());
+    I2sPeripheralEsp32DevMock::instance().simulateTransmitDone();
+    FL_CHECK(engine.poll() == IChannelDriver::DriverState::READY);
+    FL_CHECK_FALSE(clockless->isInUse());
 }
 
 FL_TEST_CASE("I2sEsp32Dev - mixed clockless+SPI batch rejected") {

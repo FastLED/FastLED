@@ -44,14 +44,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install arduino-cli
         uses: arduino/setup-arduino-cli@v2
 
       - name: Cache Arduino core
         id: arduino-core-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.arduino15
           key: arduino15-${{ env.ZEPHYR_CORE }}
@@ -68,7 +68,7 @@ jobs:
 
       - name: Save arduino-core-cache on default-branch writers
         if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.arduino-core-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.arduino15

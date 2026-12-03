@@ -97,8 +97,10 @@ class LcdSpiPeripheralEsp : public ILcdSpiPeripheral {
     esp_lcd_i80_bus_handle_t mI80Bus;
     esp_lcd_panel_io_handle_t mPanelIo;
     SemaphoreHandle_t mCompleteSem;
+    portMUX_TYPE mCallbackMux;
     void *mCallback;
     void *mUserCtx;
+    volatile bool mInCallback;
     volatile bool mBusy;
     volatile size_t mPendingTransmits;
     size_t mLastTransmitSize;

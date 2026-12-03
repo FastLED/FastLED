@@ -19,6 +19,7 @@
 #include "fl/math/screenmap.h"
 #include "fl/math/xymap.h"
 #include "fl/math/xmap.h"
+#include "fl/stl/memory_resource.h"
 #include "fl/stl/scope_exit.h"
 #include "fl/stl/shared_ptr.h"
 #include "fl/stl/span.h"
@@ -1535,6 +1536,103 @@ fl::vector<u8> showOnce4566(fl::span<CRGB> pixels, u8 brightness,
 
 }  // namespace
 
+FL_TEST_CASE("Runtime clockless channels drop incomplete frames and retry") {
+    struct TestCase {
+        const char* name;
+        ClocklessChipset timing;
+        fl::size frameBytes;
+    };
+    const TestCase cases[] = {
+        {"WS2812", makeClockless<TIMING_WS2812_800KHZ>(141), 99},
+        {"TM1812", makeClockless<TIMING_TM1812_RGBWW_800KHZ>(141), 204},
+        {"TM1908", makeClockless<TIMING_TM1908>(141), 108},
+        {"UCS7604", makeClockless<TIMING_UCS7604_800KHZ>(141), 213},
+    };
+    for (const auto& test : cases) {
+        FL_SUBCASE(test.name) {
+            struct FrameMemory : fl::memory_resource {
+                bool mLimitAllocation = true;
+
+                void* do_allocate(fl::size bytes) FL_NO_EXCEPT override {
+                    if (mLimitAllocation && bytes > 96) {
+                        return nullptr;
+                    }
+                    return fl::default_memory_resource()->allocate(bytes);
+                }
+
+                void do_deallocate(void* ptr, fl::size bytes) FL_NO_EXCEPT override {
+                    fl::default_memory_resource()->deallocate(ptr, bytes);
+                }
+            } memory;
+
+            auto& manager = ChannelManager::instance();
+            auto driver = fl::make_shared<ByteCapturingMockEngine>("CLOCKLESS_ALLOCATION_FAILURE");
+            manager.addDriver(9400, driver);
+            auto removeDriver = fl::make_scope_exit([&] { manager.removeDriver(driver); });
+            FL_REQUIRE_TRUE(manager.setExclusiveDriverByName("CLOCKLESS_ALLOCATION_FAILURE"));
+
+            CRGB leds[33] = {};
+            ChannelOptions options;
+            options.mDitherMode = BINARY_DITHER;
+            auto channel = Channel::create(ChannelConfig(test.timing, leds, GRB, options));
+            FL_REQUIRE(channel != nullptr);
+            channel->showLeds(255);
+            FL_REQUIRE_EQ(driver->mCapturedChannels.size(), 1u);
+            fl::vector<u8> frameBuffer(&memory);
+            auto& bytes = driver->mCapturedChannels.front()->getData();
+            bytes.swap(frameBuffer);
+            driver->mCapturedChannels.clear();
+
+            int encodedEvents = 0;
+            auto& onEncoded = ChannelEvents::instance().onChannelDataEncoded;
+            int listener = onEncoded.add([&](const IChannel&, const ChannelData&) { ++encodedEvents; });
+            auto removeListener = fl::make_scope_exit([&] { onEncoded.remove(listener); });
+            const auto phase = channel->ditherPhase();
+
+            channel->showLeds(255);
+            FL_CHECK(driver->mCapturedChannels.empty());
+            FL_CHECK_EQ(encodedEvents, 0);
+            FL_CHECK_EQ(channel->ditherPhase(), phase);
+
+            memory.mLimitAllocation = false;
+            channel->showLeds(255);
+            FL_REQUIRE_EQ(driver->mCapturedChannels.size(), 1u);
+            FL_CHECK_EQ(bytes.size(), test.frameBytes);
+            FL_CHECK_EQ(encodedEvents, 1);
+        }
+    }
+}
+
+FL_TEST_CASE("Runtime channel preserves a frame still owned by a ready driver") {
+    auto& manager = ChannelManager::instance();
+    manager.clearAllDrivers();
+    auto cleanup = fl::make_scope_exit([&] { manager.clearAllDrivers(); });
+    auto driver = fl::make_shared<ByteCapturingMockEngine>("WS2812_OWNED_FRAME");
+    manager.addDriver(9400, driver);
+    FL_REQUIRE_TRUE(manager.setExclusiveDriverByName("WS2812_OWNED_FRAME"));
+
+    CRGB leds[] = {CRGB::Red};
+    auto timing = makeTimingConfig<TIMING_WS2812_800KHZ>();
+    auto channel = Channel::create(ChannelConfig(141, timing, leds, RGB));
+    FL_REQUIRE(channel != nullptr);
+    channel->showLeds(255);
+    FL_REQUIRE_EQ(driver->mCapturedChannels.size(), 1u);
+    auto frame = driver->mCapturedChannels.front();
+    const auto original = frame->getData();
+    frame->setInUse(true);
+    auto releaseFrame = fl::make_scope_exit([&] { frame->setInUse(false); });
+
+    leds[0] = CRGB::Blue;
+    channel->showLeds(255);
+    FL_CHECK_EQ(driver->mCapturedChannels.size(), 1u);
+    FL_CHECK(frame->getData() == original);
+
+    frame->setInUse(false);
+    channel->showLeds(255);
+    FL_CHECK_EQ(driver->mCapturedChannels.size(), 2u);
+    FL_CHECK(frame->getData() != original);
+}
+
 FL_TEST_CASE("[#4566] dynamic WS2812 channel encodes GRB and enqueues once per show") {
     auto& mgr = ChannelManager::instance();
     mgr.clearAllDrivers();
@@ -1833,6 +1931,28 @@ FL_TEST_CASE("[#5157] typed RGB channels accept late direct RGBW and RGBWW optio
     else channel->setRgbw(whiteOptions.rgbw());
     channel->showLeds(255);
     FL_CHECK_EQ(driver->mCapturedChannels.back()->getData(), expected);
+}
+
+FL_TEST_CASE("Channel::applyAddressing ignores zero-width XYMap without divide-by-zero") {
+    auto& manager = ChannelManager::instance();
+    manager.clearAllDrivers();
+    auto driver = fl::make_shared<ByteCapturingMockEngine>("ZERO_WIDTH_XYMAP");
+    manager.addDriver(9400, driver);
+    auto cleanup = fl::make_scope_exit([&manager]() { manager.clearAllDrivers(); });
+
+    CRGB leds[2] = {CRGB(10, 20, 30), CRGB(40, 50, 60)};
+    ChannelOptions options;
+    options.mDitherMode = DISABLE_DITHER;
+    const auto timing = makeTimingConfig<TIMING_WS2812_800KHZ>();
+    auto channel = Channel::create(
+        ChannelConfig(144, timing, fl::span<CRGB>(leds, 2), RGB, options));
+    FL_REQUIRE(channel != nullptr);
+    channel->setScreenMap(fl::XYMap::constructRectangularGrid(0, 2));
+
+    channel->showLeds(255);
+    FL_REQUIRE_EQ(driver->mCapturedChannels.size(), 1u);
+    FL_CHECK_EQ(driver->mCapturedChannels.back()->getData(),
+                fl::vector<u8>({10, 20, 30, 40, 50, 60}));
 }
 
 }  // FL_TEST_FILE

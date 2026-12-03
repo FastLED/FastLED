@@ -128,7 +128,8 @@ public:
     u8* allocateDmaBuffer(size_t size) FL_NO_EXCEPT override = 0;
     void freeDmaBuffer(u8* buffer) FL_NO_EXCEPT override = 0;
     u32 getPinRouting(int pin) FL_NO_EXCEPT override = 0;
-    bool rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT override = 0;
+    bool isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCEPT override = 0;
+    PinRebindResult rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT override = 0;
 
     //=========================================================================
     // Mock-Specific API (for unit tests)
@@ -173,12 +174,28 @@ public:
     /// CHECK_FALSE(result);  // Should fail
     /// ```
     virtual void setTransmitFailure(bool should_fail) FL_NO_EXCEPT = 0;
+    virtual void setDisableFailure(bool should_fail) FL_NO_EXCEPT = 0;
+
+    /// Set whether TX callback registration fails.
+    virtual void setCallbackRegistrationFailure(bool should_fail) FL_NO_EXCEPT = 0;
+
+    virtual void setChannelDeletionFailure(bool should_fail) FL_NO_EXCEPT = 0;
+
+    virtual void setWaitFailure(bool should_fail) FL_NO_EXCEPT = 0;
+
+    /// @brief Inject encoder creation failure for negative testing
+    virtual void setEncoderCreationFailure(bool should_fail) FL_NO_EXCEPT = 0;
+
+    virtual void setPinRebindDisableFailure(bool should_fail) FL_NO_EXCEPT = 0;
+
+    virtual void setPinRebindFailure(bool should_fail) FL_NO_EXCEPT = 0;
 
     /// @brief Limit how many TX channels can exist at once (0 = unlimited)
     ///
     /// Models hardware with fewer RMT TX channels than strips, so
     /// createTxChannel() fails once the limit is reached.
     virtual void setMaxChannels(size_t max_channels) FL_NO_EXCEPT = 0;
+    virtual void setMaxSymbolsPerChannel(size_t max_symbols) FL_NO_EXCEPT = 0;
 
     /// @brief Hand @p pin to another peripheral (FastLED#4905)
     ///
@@ -188,6 +205,7 @@ public:
 
     /// @brief Number of successful rebindTxPin() calls
     virtual size_t getPinRebindCount() const FL_NO_EXCEPT = 0;
+    virtual size_t getPinRoutingQueryCount() const FL_NO_EXCEPT = 0;
 
     //-------------------------------------------------------------------------
     // Waveform Capture (for validation)

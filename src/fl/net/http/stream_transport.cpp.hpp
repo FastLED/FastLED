@@ -84,13 +84,19 @@ void HttpStreamTransport::parseChunkedMessages() FL_NO_EXCEPT {
             break;
         }
 
-        u8 stackBuf[512];
+        u8 stackBuf[128];
         fl::vector<u8> heapBuf;
         fl::span<u8> outSpan;
         if (chunkSize <= sizeof(stackBuf)) {
             outSpan = fl::span<u8>(stackBuf, sizeof(stackBuf));
         } else {
             heapBuf.resize(chunkSize);
+            if (heapBuf.size() < chunkSize) {
+                // Fail explicitly rather than leaving an unpopped chunk
+                // blocking all subsequent messages.
+                disconnectWithError("Chunk buffer allocation failed");
+                break;
+            }
             outSpan = heapBuf;
         }
 
@@ -139,7 +145,8 @@ bool HttpStreamTransport::resolveRpc(const fl::json& msg, const fl::string& idKe
 
     // Check for error
     if (msg.contains("error")) {
-        fl::task::Error err(msg["error"]["message"].as_string().value());
+        const fl::json error = msg["error"];
+        fl::task::Error err(error["message"].as_string().value());
         pending->promise.complete_with_error(err);
         mPendingCalls.erase(idKey);
         return true;
@@ -168,7 +175,8 @@ bool HttpStreamTransport::resolveRpcStream(const fl::json& msg, const fl::string
 
     // Check for error
     if (msg.contains("error")) {
-        fl::task::Error err(msg["error"]["message"].as_string().value());
+        const fl::json error = msg["error"];
+        fl::task::Error err(error["message"].as_string().value());
         pending->promise.complete_with_error(err);
         mPendingStreams.erase(idKey);
         return true;
@@ -412,9 +420,32 @@ void HttpStreamTransport::checkHeartbeatTimeout(u32 currentTimeMs) FL_NO_EXCEPT 
     u32 timeSinceLastReceived = currentTimeMs - mLastHeartbeatReceived;
     if (timeSinceLastReceived >= getTimeout()) {
         // Heartbeat timeout - connection is dead
-        mConnection.onDisconnected();
-        disconnect();
+        disconnectWithError("Heartbeat timeout");
     }
+}
+
+void HttpStreamTransport::failPendingRequests(const char* reason) FL_NO_EXCEPT {
+    if (mPendingCalls.empty() && mPendingStreams.empty()) {
+        return;
+    }
+    fl::task::Error err(reason);
+    auto calls = fl::move(mPendingCalls);
+    mPendingCalls.clear();
+    auto streams = fl::move(mPendingStreams);
+    mPendingStreams.clear();
+    for (auto& kv : calls) {
+        kv.second.promise.complete_with_error(err);
+    }
+    for (auto& kv : streams) {
+        kv.second.promise.complete_with_error(err);
+    }
+}
+
+void HttpStreamTransport::disconnectWithError(const char* reason) FL_NO_EXCEPT {
+    mReader.reset();
+    mConnection.onDisconnected();
+    disconnect();
+    failPendingRequests(reason);
 }
 
 bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
@@ -422,14 +453,18 @@ bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
         return false;
     }
 
-    // Read incoming data from socket
-    u8 buffer[1024];
-    int bytesRead = recvData(buffer);
+    // Read incoming data from socket into a heap buffer to keep AVR stack small,
+    // falling back to a small stack buffer if the heap allocation fails.
+    fl::vector<u8> heapBuf(1024);
+    u8 fallbackBuf[64];
+    fl::span<u8> rxSpan = (heapBuf.size() >= 1024)
+        ? fl::span<u8>(heapBuf)
+        : fl::span<u8>(fallbackBuf, sizeof(fallbackBuf));
+    int bytesRead = recvData(rxSpan);
 
     if (bytesRead < 0) {
         // Error reading from socket
-        mConnection.onDisconnected();
-        disconnect();
+        disconnectWithError("Socket read error");
         return false;
     }
 
@@ -439,7 +474,7 @@ bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
     }
 
     // Feed data to chunked reader
-    mReader.feed(fl::span<const u8>(buffer, static_cast<size_t>(bytesRead)));
+    mReader.feed(rxSpan.subspan(0, static_cast<size_t>(bytesRead)));
 
     return true;
 }
@@ -456,6 +491,8 @@ void HttpStreamTransport::handleConnectionStateChange(u32 currentTimeMs) FL_NO_E
         }
     } else {
         // Just disconnected
+        mReader.reset();
+        failPendingRequests("Disconnected");
         if (mOnDisconnect) {
             mOnDisconnect();
         }

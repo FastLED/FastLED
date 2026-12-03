@@ -38,9 +38,11 @@
 #include "fl/system/pin.h"
 #include "fl/log/log.h"
 #include "fl/stl/algorithm.h"
+#include "fl/stl/array.h"
 #include "fl/stl/bit_cast.h"
 #include "fl/stl/assert.h"
 #include "fl/stl/optional.h"
+#include "fl/stl/scope_exit.h"
 #include "fl/stl/sstream.h"
 #include "fl/stl/chrono.h"
 #include "fl/stl/unique_ptr.h"
@@ -66,7 +68,6 @@
     #include "platforms/esp/32/drivers/rmt/rmt_5/common.h"  // ESP32 constants (FASTLED_RMT5_CLOCK_HZ, IRAM_ATTR, etc.)
     #include "platforms/esp/32/drivers/rmt/rmt_5/rmt_memory_manager.h"  // RmtMemoryManager
     #include "platforms/esp/32/drivers/rmt/rmt_5/buffer_pool.h"  // RMTBufferPool
-    #include "platforms/esp/32/drivers/rmt/rmt_5/network_detector.h"  // NetworkDetector
     #include "platforms/esp/32/drivers/rmt/rmt_5/network_state_tracker.h"  // NetworkStateTracker
 #else
     // Stub platform: Mock implementations for testing
@@ -76,6 +77,12 @@
 
 namespace fl {
 
+namespace detail {
+bool IRMT5Peripheral::isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCEPT {
+    return getPinRouting(pin) == routing;
+}
+} // namespace detail
+
 // Import types from detail namespace
 using detail::IRMT5Peripheral;
 using detail::Rmt5ChannelConfig;
@@ -84,7 +91,6 @@ using detail::Rmt5ChannelConfig;
 // On stub platforms: These types are in detail:: namespace
 #ifdef FASTLED_STUB_IMPL
 using detail::RmtMemoryManager;
-using detail::NetworkDetector;
 using detail::NetworkStateTracker;
 using detail::RMTBufferPool;
 #endif
@@ -163,7 +169,6 @@ enum class RmtChannelWarning : u8 {
     RX_DMA_CONFLICT,
     DMA_TX_ALLOCATION_FAILED,
     DMA_LEDGER_ALLOCATION_FAILED,
-    DMA_ENCODER_CREATION_FAILED,
     DMA_CHANNEL_CREATION_FAILED,
     TX_ALLOCATION_FAILED,
     ENCODER_CREATION_FAILED,
@@ -186,9 +191,6 @@ FL_NO_INLINE FL_COLD void emitRmtChannelWarning(
         break;
     case RmtChannelWarning::DMA_LEDGER_ALLOCATION_FAILED:
         FL_WARN("DMA hardware creation succeeded but memory manager allocation failed");
-        break;
-    case RmtChannelWarning::DMA_ENCODER_CREATION_FAILED:
-        FL_WARN("Failed to create encoder for DMA channel");
         break;
     case RmtChannelWarning::DMA_CHANNEL_CREATION_FAILED:
         FL_WARN("DMA channel creation failed - unexpected failure on DMA-capable platform, falling back to non-DMA");
@@ -322,11 +324,22 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 
     void show() FL_NO_EXCEPT override {
         FL_SCOPED_TRACE;
+        // Callers can populate queued data up until show().
+        auto end = fl::remove_if(mEnqueuedChannels.begin(), mEnqueuedChannels.end(),
+                                 [](const ChannelDataPtr& channel) FL_NO_EXCEPT {
+                                     return channel->getSize() == 0;
+                                 });
+        while (end != mEnqueuedChannels.end()) {
+            mEnqueuedChannels.pop_back();
+        }
         if (mEnqueuedChannels.empty()) {
             return;
         }
-        // Wait for previous transmission to complete
-        waitForReady();
+        if (!waitForReady()) {
+            // Preserve the active frame until its completion callback arrives.
+            mEnqueuedChannels.clear();
+            return;
+        }
 
         // Mark all channels as in use before transmission
         for (auto &channel : mEnqueuedChannels) {
@@ -465,6 +478,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
               inUse(false),
               useDMA(false),
               enabled(false),
+              mAllocatedWithNetwork(false),
               reset_us(0),
               pooledBuffer(),
               memoryChannelId(0),
@@ -480,6 +494,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
               inUse(other.inUse),
               useDMA(other.useDMA),
               enabled(other.enabled),
+              mAllocatedWithNetwork(other.mAllocatedWithNetwork),
               reset_us(other.reset_us),
               pooledBuffer(other.pooledBuffer),
               memoryChannelId(other.memoryChannelId),
@@ -498,6 +513,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
                 inUse = other.inUse;
                 useDMA = other.useDMA;
                 enabled = other.enabled;
+                mAllocatedWithNetwork = other.mAllocatedWithNetwork;
                 reset_us = other.reset_us;
                 pooledBuffer = other.pooledBuffer;
                 memoryChannelId = other.memoryChannelId;
@@ -522,6 +538,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         bool inUse;
         bool useDMA; // Whether this channel uses DMA
         bool enabled; // rmt_enable() done; stays set across frames (#5359)
+        bool mAllocatedWithNetwork; // On-chip allocation mode
         u32 reset_us;
         fl::span<u8> pooledBuffer; // Buffer acquired from pool (must be
                                         // released on complete)
@@ -535,9 +552,6 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     /// available
     struct PendingChannel {
         ChannelDataPtr data;
-        int pin;
-        ChipsetTiming timing;
-        u32 reset_us;
     };
 
     /// @brief Begin LED data transmission for all channels (internal)
@@ -560,6 +574,22 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             mAllocationFailed = false;
         }
 
+        // A lone strip needs no sorting or temporary shared_ptr owners (#5382).
+        if (channelData.size() == 1 && mPendingChannels.empty()) {
+            const auto& data = channelData[0];
+            const auto result = transmitChannel(data);
+            if (result == TransmissionResult::STARTED) {
+                return;
+            }
+            if (!hasChannelInUse()) {
+                // A failed submission has no completion callback to retry it.
+                mAllocationFailed = false;
+                return;
+            }
+            mPendingChannels.push_back({data});
+            return;
+        }
+
         // Sort: smallest strips first (helps async parallelism).
         // Container is bounded at 16 by construction (fl::vector_inlined<T, 16>),
         // so use sort_small to avoid instantiating quicksort_impl in the
@@ -572,18 +602,9 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             return a->getSize() > b->getSize();  // Reverse order for back-to-front processing
         });
 
-        // Queue all channels as pending first
+        // Queue all channels as pending first. Timing remains in ChannelData.
         for (const auto& data : sorted) {
-            int pin = data->getPin();
-            const auto& timingCfg = data->getTiming();
-            ChipsetTiming timing = {
-                timingCfg.t1_ns,
-                timingCfg.t2_ns,
-                timingCfg.t3_ns,
-                timingCfg.reset_us,
-                timingCfg.name
-            };
-            mPendingChannels.push_back({data, pin, timing, timingCfg.reset_us});
+            mPendingChannels.push_back({data});
         }
 
         // Start as many transmissions as HW channels allow
@@ -595,6 +616,8 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     /// @return Pointer to channel state, or nullptr if no HW available
     ChannelState *acquireChannel(int pin, const ChipsetTiming &timing,
                                  fl::size dataSize = 0) FL_NO_EXCEPT;
+    FL_NO_INLINE ChannelState *acquireChannelSlow(int pin, const ChipsetTiming &timing,
+                                                 fl::size dataSize) FL_NO_EXCEPT;
 
     /// @brief True when an observed transmit-done flag implies the RMT ISR
     /// has finished its post-completion hand-off (#5364). On one core the
@@ -792,6 +815,18 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         // Get memory manager reference
         auto &memMgr = RmtMemoryManager::instance();
 
+        // Allocate the encoder first so a failure cannot strand a hardware channel.
+        auto *encoder = mPeripheral.createEncoder(timing, FASTLED_RMT5_CLOCK_HZ);
+        if (!encoder) {
+#if FL_HAS_WARN
+            emitRmtChannelWarning(RmtChannelWarning::ENCODER_CREATION_FAILED);
+#endif
+            return false;
+        }
+        auto releaseEncoder = fl::make_scope_exit([this, encoder] {
+            mPeripheral.deleteEncoder(encoder);
+        });
+
         // Get current Network state for memory allocation.
         // Under FL_RMT_STATIC_ALLOCATION the user has asserted no
         // network during LED transmission, so this resolves to a compile-
@@ -801,7 +836,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 #if FL_RMT_STATIC_ALLOCATION
         constexpr bool networkActive = false;
 #else
-        bool networkActive = NetworkDetector::isAnyNetworkActive();
+        const bool networkActive = NetworkStateTracker::instance().isActive();
 #endif
 
         // ============================================================================
@@ -930,21 +965,8 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
                 state->useDMA = true;
                 state->transmissionComplete.store(false, fl::memory_order_release);
 
-                // Create encoder for this DMA channel
-                state->encoder = mPeripheral.createEncoder(timing, FASTLED_RMT5_CLOCK_HZ);
-                if (!state->encoder) {
-#if FL_HAS_WARN
-                    emitRmtChannelWarning(
-                        RmtChannelWarning::DMA_ENCODER_CREATION_FAILED);
-#endif
-                    deleteHwChannel(state);
-                    state->channel = nullptr;
-                    mDMAChannelsInUse--;
-                    // Free DMA and memory allocation
-                    memMgr.rollbackDMA(state->memoryChannelId, true);
-                    memMgr.rollbackAllocation(state->memoryChannelId, true);
-                    return false;
-                }
+                state->encoder = encoder;
+                releaseEncoder.release();
 
                 FL_LOG_RMT("TX Channel #" << ((mChannels.size() + 1)) << ": DMA enabled on GPIO " << (static_cast<int>(pin)) << " (" << dma_mem_block_symbols << " symbols)");
                 state->pinRouting = mPeripheral.getPinRouting(pin);
@@ -987,6 +1009,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 
         // Apply previously discovered memory reduction offset (from self-healing)
         // This prevents re-running the progressive retry on every allocation
+        const size_t reserved_symbols = mem_block_symbols;
         if (mMemoryReductionOffset > 0 && mem_block_symbols > mMemoryReductionOffset) {
             FL_LOG_RMT("Applying memory reduction offset: " << mMemoryReductionOffset << " symbols (learned from previous recovery)");
             mem_block_symbols -= mMemoryReductionOffset;
@@ -1029,7 +1052,13 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         // - Reduce by 1 symbol per retry until success or minimum reached
         // - Minimum: SOC_RMT_MEM_WORDS_PER_CHANNEL (1 block)
 
-        if (!success && mem_block_symbols > SOC_RMT_MEM_WORDS_PER_CHANNEL) {
+        if (success) {
+            if (mem_block_symbols != reserved_symbols) {
+                // Match the ledger to the size accepted by the peripheral.
+                memMgr.rollbackAllocation(state->memoryChannelId, true);
+                memMgr.recordRecoveryAllocation(state->memoryChannelId, mem_block_symbols, true);
+            }
+        } else if (mem_block_symbols > SOC_RMT_MEM_WORDS_PER_CHANNEL) {
             // Progressive memory-reduction recovery is a cold path: extracted
             // into an FL_NO_INLINE helper so its FL_WARN/FL_LOG_RMT operator<<
             // instantiations don't bloat the hot createChannel body.
@@ -1037,10 +1066,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             if (!attemptAllocationRecovery(state, pin, intr_priority, mem_block_symbols)) {
                 return false;
             }
-            success = true;
-        }
-
-        if (!success) {
+        } else {
             // Non-recoverable error (already at minimum or other failure)
             FL_LOG_RMT("Failed to create non-DMA RMT channel on pin " << (static_cast<int>(pin)));
             state->channel = nullptr;
@@ -1054,21 +1080,11 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         state->pin = pin;
         state->timing = timing;
         state->useDMA = false; // Non-DMA channel
+        state->mAllocatedWithNetwork = networkActive;
         state->transmissionComplete.store(false, fl::memory_order_release);
 
-        // Create encoder for this channel
-        state->encoder = mPeripheral.createEncoder(timing, FASTLED_RMT5_CLOCK_HZ);
-        if (!state->encoder) {
-#if FL_HAS_WARN
-            emitRmtChannelWarning(
-                RmtChannelWarning::ENCODER_CREATION_FAILED);
-#endif
-            deleteHwChannel(state);
-            state->channel = nullptr;
-            // Free memory allocation
-            memMgr.rollbackAllocation(state->memoryChannelId, true);
-            return false;
-        }
+        state->encoder = encoder;
+        releaseEncoder.release();
 
         FL_LOG_RMT("[RMT TX] Channel created on GPIO " << (static_cast<int>(pin)) << " (" << mem_block_symbols << " symbols, non-DMA)");
         state->pinRouting = mPeripheral.getPinRouting(pin);
@@ -1081,23 +1097,20 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     /// pinMode()) could take its pin. The channel kept transmitting into a
     /// pin that no longer carried its signal, so every later frame on that
     /// pin was lost.
-    void reclaimPin(ChannelState *state) FL_NO_EXCEPT {
-        if (state->pinRouting == IRMT5Peripheral::kPinRoutingUnknown ||
-            mPeripheral.getPinRouting(state->pin) == state->pinRouting) {
-            return;
-        }
+    bool reclaimPin(ChannelState *state) FL_NO_EXCEPT {
         FL_LOG_RMT("GPIO " << state->pin << " was rerouted while idle - reclaiming it");
         // Keep the original baseline when the rebind fails, so a later frame
         // retries instead of accepting the stolen routing (the peripheral
         // warns only once).
-        // rebindTxPin() disables the channel (rmt_tx_switch_gpio() needs it
-        // disabled), even when the switch itself then fails, so the next
-        // transmission must enable it again.
-        const bool rebound = mPeripheral.rebindTxPin(state->channel, state->pin);
-        state->enabled = false;
-        if (rebound) {
-            state->pinRouting = mPeripheral.getPinRouting(state->pin);
+        const auto result = mPeripheral.rebindTxPin(state->channel, state->pin);
+        if (result != IRMT5Peripheral::PinRebindResult::Failed) {
+            state->enabled = false;
         }
+        if (result != IRMT5Peripheral::PinRebindResult::Rebound) {
+            return false;
+        }
+        state->pinRouting = mPeripheral.getPinRouting(state->pin);
+        return true;
     }
 
     /// @brief Delete a channel's RMT handle, disabling it first if enabled.
@@ -1122,7 +1135,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 
     /// @brief Configure existing channel (handle pin/timing changes)
     /// @param dataSize Size of LED data in bytes (0 = use default buffer size)
-    void configureChannel(ChannelState *state, int pin,
+    bool configureChannel(ChannelState *state, int pin,
                           const ChipsetTiming &timing, fl::size dataSize = 0) FL_NO_EXCEPT {
         // Check if timing changed - if so, encoder must be recreated
         bool timingChanged =
@@ -1135,19 +1148,16 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         if (state->channel && state->pin != pin) {
             FL_LOG_RMT("Pin changed from " << (static_cast<int>(state->pin)) << " to " << (static_cast<int>(pin)) << ", recreating channel");
 
-            // Wait for any pending transmission to complete
-            mPeripheral.waitAllDone(state->channel, 100);
-
-            // Delete encoder before deleting channel
+            // Preserve the original channel until it drains and can be deleted.
+            if (!mPeripheral.waitAllDone(state->channel, 100) ||
+                !deleteHwChannel(state)) {
+                return false;
+            }
+            state->channel = nullptr;
             if (state->encoder) {
                 mPeripheral.deleteEncoder(state->encoder);
                 state->encoder = nullptr;
             }
-
-            // deleteHwChannel() disables first: rmt_del_channel() rejects an
-            // enabled channel.
-            deleteHwChannel(state);
-            state->channel = nullptr;
 
             // Free DMA and memory allocation
             auto &memMgr = RmtMemoryManager::instance();
@@ -1159,43 +1169,24 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             memMgr.rollbackAllocation(state->memoryChannelId, true);
 
             state->useDMA = false;
-        }
-
-        // If timing changed but channel exists, recreate encoder
-        if (timingChanged) {
+        } else if (timingChanged) {
+            // Only replace the encoder when keeping the channel.
             FL_LOG_RMT("Timing changed for pin " << (static_cast<int>(pin)) << ", recreating encoder");
             FL_LOG_RMT("  Old: T1=" << state->timing.T1 << " T2=" << state->timing.T2 << " T3=" << state->timing.T3);
             FL_LOG_RMT("  New: T1=" << timing.T1 << " T2=" << timing.T2 << " T3=" << timing.T3);
 
-            // Wait for any pending transmission to complete
-            mPeripheral.waitAllDone(state->channel, 100);
-
-            // Delete old encoder
-            if (state->encoder) {
-                mPeripheral.deleteEncoder(state->encoder);
-                state->encoder = nullptr;
+            if (!mPeripheral.waitAllDone(state->channel, 100)) {
+                return false;
             }
 
-            // Create new encoder with updated timing
-            state->encoder = mPeripheral.createEncoder(timing, FASTLED_RMT5_CLOCK_HZ);
-            if (!state->encoder) {
+            // Keep the existing encoder usable if the replacement cannot be allocated.
+            auto *encoder = mPeripheral.createEncoder(timing, FASTLED_RMT5_CLOCK_HZ);
+            if (!encoder) {
                 FL_WARN("Failed to recreate encoder with new timing");
-                // Channel is still valid but encoder is broken - mark channel
-                // as unusable
-                deleteHwChannel(state);
-                state->channel = nullptr;
-
-                // Free DMA and memory allocation
-                auto &memMgr = RmtMemoryManager::instance();
-                if (state->useDMA) {
-                    memMgr.rollbackDMA(state->memoryChannelId, true);
-                    mDMAChannelsInUse--;
-                }
-                memMgr.rollbackAllocation(state->memoryChannelId, true);
-
-                state->useDMA = false;
-                return;
+                return false;
             }
+            mPeripheral.deleteEncoder(state->encoder);
+            state->encoder = encoder;
 
             FL_LOG_RMT("Encoder recreated successfully with new timing");
         }
@@ -1204,43 +1195,27 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         if (!state->channel) {
             if (!createChannel(state, pin, timing, dataSize)) {
                 FL_LOG_RMT("Failed to recreate channel for pin " << (static_cast<int>(pin)));
-                return;
+                return false;
             }
 
             // Register callback after creation (state pointer is already stable
             // here)
             if (!registerChannelCallback(state)) {
                 FL_WARN("Failed to register callback after reconfiguration");
-                if (state->encoder) {
-                    mPeripheral.deleteEncoder(state->encoder);
-                    state->encoder = nullptr;
-                }
-                deleteHwChannel(state);
-                state->channel = nullptr;
-
-                // Free DMA and memory allocation
-                auto &memMgr = RmtMemoryManager::instance();
-                if (state->useDMA) {
-                    memMgr.rollbackDMA(state->memoryChannelId,
-                                       true); // true = TX channel
-                    mDMAChannelsInUse--;
-                }
-                memMgr.rollbackAllocation(state->memoryChannelId, true);
-
-                state->useDMA = false;
-                return;
+                rollbackUnregisteredChannel(*state);
+                return false;
             }
         }
 
         // Update timing
         state->timing = timing;
         state->transmissionComplete.store(false, fl::memory_order_release);
+        return true;
     }
 
     FL_NO_INLINE FL_COLD void releaseFailedPendingChannel(
         ChannelState* channel, bool disable_channel) FL_NO_EXCEPT {
-        if (disable_channel) {
-            mPeripheral.disableChannel(channel->channel);
+        if (disable_channel && mPeripheral.disableChannel(channel->channel)) {
             channel->enabled = false;
         }
         if (channel->useDMA) {
@@ -1261,6 +1236,115 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         return false;
     }
 
+    enum class TransmissionResult { STARTED, NO_CHANNEL, RETRY };
+
+    // Share hardware acquisition, submission, and cleanup for direct and queued strips.
+    FL_NO_INLINE TransmissionResult transmitChannel(const ChannelDataPtr& data) FL_NO_EXCEPT {
+        const fl::size dataSize = data->getSize();
+        const auto& timingCfg = data->getTiming();
+        ChipsetTiming timing = {
+            timingCfg.t1_ns, timingCfg.t2_ns, timingCfg.t3_ns,
+            timingCfg.reset_us, timingCfg.name
+        };
+        ChannelState* channel = acquireChannel(data->getPin(), timing, dataSize);
+        if (!channel) {
+            return TransmissionResult::NO_CHANNEL;
+        }
+
+        // Verify channel has encoder (should always be true if createChannel succeeded)
+        if (!channel->encoder) {
+#if FL_HAS_WARN
+            emitPendingChannelLog(PendingChannelLog::MISSING_ENCODER,
+                                  channel->pin, dataSize, channel->useDMA);
+#endif
+            releaseChannel(channel);
+            return TransmissionResult::RETRY;
+        }
+
+        // Start transmission
+        channel->reset_us = timingCfg.reset_us;
+        channel->transmissionComplete.store(false, fl::memory_order_release);
+
+        // Acquire buffer from pool (PSRAM -> DRAM/DMA transfer)
+        // Note: dataSize already retrieved earlier for channel acquisition
+        fl::span<u8> pooledBuffer = channel->useDMA ?
+            mBufferPool.acquireDMA(dataSize) :
+            mBufferPool.acquireInternal(dataSize);
+
+        if (pooledBuffer.empty()) {
+#if FL_HAS_WARN
+            emitPendingChannelLog(PendingChannelLog::BUFFER_ACQUIRE_FAILED,
+                                  channel->pin, dataSize, channel->useDMA);
+#endif
+            releaseChannel(channel);
+            return TransmissionResult::RETRY;
+        }
+
+        // Copy data from PSRAM to pooled buffer using writeWithPadding
+        // Note: writeWithPadding uses zero padding since RMT can handle any byte array size
+        data->writeWithPadding(pooledBuffer);
+
+        // Store pooled buffer in channel state for release on completion
+        channel->pooledBuffer = pooledBuffer;
+
+        bool enable_success = channel->enabled;
+        if (!enable_success) {
+            // An unregistered channel is retained if its deletion failed.
+            enable_success = (channel->owner || registerChannelCallback(channel)) &&
+                             mPeripheral.enableChannel(channel->channel);
+            channel->enabled = enable_success;
+        }
+        if (!enable_success) {
+#if FL_HAS_RMT_LOG
+            emitPendingChannelLog(PendingChannelLog::ENABLE_FAILED,
+                                  channel->pin, dataSize, channel->useDMA);
+#endif
+            releaseFailedPendingChannel(channel, false);
+            return TransmissionResult::RETRY;
+        }
+
+        // Explicitly reset encoder before each transmission to ensure clean state
+        if (!mPeripheral.resetEncoder(channel->encoder)) {
+#if FL_HAS_RMT_LOG
+            emitPendingChannelLog(PendingChannelLog::RESET_FAILED,
+                                  channel->pin, dataSize, channel->useDMA);
+#endif
+            releaseFailedPendingChannel(channel, true);
+            return TransmissionResult::RETRY;
+        }
+
+        // CRITICAL: Synchronize cache before DMA transmission
+        // This ensures CPU writes to the LED buffer are flushed to SRAM
+        // before RMT DMA reads the data. Without this, DMA may read stale
+        // cache data, causing LED color corruption on ESP32-S3/C3/C6/H2.
+        // NOTE: Only call syncCache() for DMA buffers.
+        // Non-DMA buffers use internal SRAM (no cache coherency issues).
+        if (channel->useDMA) {
+            mPeripheral.syncCache(pooledBuffer.data(), pooledBuffer.size());
+        }
+
+        // Pass pooled buffer (DRAM/DMA) instead of PSRAM pointer
+        bool tx_success = mPeripheral.transmit(channel->channel, channel->encoder,
+                                                pooledBuffer.data(),
+                                                pooledBuffer.size());
+        if (!tx_success) {
+#if FL_HAS_WARN
+            emitPendingChannelLog(PendingChannelLog::TRANSMIT_FAILED,
+                                  static_cast<int>(channel->pin), dataSize,
+                                  channel->useDMA);
+#endif
+            releaseFailedPendingChannel(channel, true);
+            return TransmissionResult::RETRY;
+        }
+
+#if FL_HAS_RMT_LOG
+        emitPendingChannelLog(PendingChannelLog::STARTED, channel->pin,
+                              data->getSize(), channel->useDMA);
+#endif
+
+        return TransmissionResult::STARTED;
+    }
+
     /// @brief Process pending channels that couldn't be started earlier
     void processPendingChannels() FL_NO_EXCEPT {
         if (mPendingChannels.empty()) {
@@ -1271,126 +1355,18 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         for (size_t i = 0; i < mPendingChannels.size(); ) {
             const auto& pending = mPendingChannels[i];
 
-            // Get data size for DMA buffer calculation
-            fl::size dataSize = pending.data->getSize();
-
-            // Acquire channel for this transmission
-            ChannelState* channel = acquireChannel(pending.pin, pending.timing, dataSize);
-            if (!channel) {
-                if (mAllocationFailed && !hasChannelInUse()) {
-                    // A failed setup with no active transmission cannot make
-                    // progress until the next frame, when acquireChannel() is
-                    // allowed to retry. Drop this pending item so poll() can
-                    // return READY and clear its ChannelData in-use flag
-                    // instead of pinning the driver in BUSY forever. While a
-                    // channel is in use, keep waiting: its release lets this
-                    // strip reuse the channel (more strips than channels).
-                    if (i < mPendingChannels.size() - 1) {
-                        mPendingChannels[i] = mPendingChannels.back();
-                    }
-                    mPendingChannels.pop_back();
-                    // The failure belonged to the dropped strip; give each
-                    // remaining strip its own setup attempt this frame.
-                    mAllocationFailed = false;
+            const auto result = transmitChannel(pending.data);
+            if (result != TransmissionResult::STARTED) {
+                // Only a running transfer can trigger another attempt via poll().
+                if (hasChannelInUse()) {
+                    ++i;
                     continue;
                 }
-                ++i;  // Channels may still become available after active TX completes.
-                continue;
+                if (result == TransmissionResult::NO_CHANNEL) {
+                    // Give the remaining strips their own setup attempt.
+                    mAllocationFailed = false;
+                }
             }
-
-            // Verify channel has encoder (should always be true if createChannel succeeded)
-            if (!channel->encoder) {
-#if FL_HAS_WARN
-                emitPendingChannelLog(PendingChannelLog::MISSING_ENCODER,
-                                      pending.pin, dataSize, channel->useDMA);
-#endif
-                releaseChannel(channel);
-                ++i;
-                continue;
-            }
-
-            // Start transmission
-            channel->reset_us = pending.reset_us;
-            channel->transmissionComplete.store(false, fl::memory_order_release);
-
-            // Acquire buffer from pool (PSRAM -> DRAM/DMA transfer)
-            // Note: dataSize already retrieved earlier for channel acquisition
-            fl::span<u8> pooledBuffer = channel->useDMA ?
-                mBufferPool.acquireDMA(dataSize) :
-                mBufferPool.acquireInternal(dataSize);
-
-            if (pooledBuffer.empty()) {
-#if FL_HAS_WARN
-                emitPendingChannelLog(PendingChannelLog::BUFFER_ACQUIRE_FAILED,
-                                      pending.pin, dataSize, channel->useDMA);
-#endif
-                releaseChannel(channel);
-                ++i;
-                continue;
-            }
-
-            // Copy data from PSRAM to pooled buffer using writeWithPadding
-            // Note: writeWithPadding uses zero padding since RMT can handle any byte array size
-            pending.data->writeWithPadding(pooledBuffer);
-
-            // Store pooled buffer in channel state for release on completion
-            channel->pooledBuffer = pooledBuffer;
-
-            bool enable_success = channel->enabled;
-            if (!enable_success) {
-                enable_success = mPeripheral.enableChannel(channel->channel);
-                channel->enabled = enable_success;
-            }
-            if (!enable_success) {
-#if FL_HAS_RMT_LOG
-                emitPendingChannelLog(PendingChannelLog::ENABLE_FAILED,
-                                      pending.pin, dataSize, channel->useDMA);
-#endif
-                releaseFailedPendingChannel(channel, false);
-                ++i;
-                continue;
-            }
-
-            // Explicitly reset encoder before each transmission to ensure clean state
-            if (!mPeripheral.resetEncoder(channel->encoder)) {
-#if FL_HAS_RMT_LOG
-                emitPendingChannelLog(PendingChannelLog::RESET_FAILED,
-                                      pending.pin, dataSize, channel->useDMA);
-#endif
-                releaseFailedPendingChannel(channel, true);
-                ++i;
-                continue;
-            }
-
-            // CRITICAL: Synchronize cache before DMA transmission
-            // This ensures CPU writes to the LED buffer are flushed to SRAM
-            // before RMT DMA reads the data. Without this, DMA may read stale
-            // cache data, causing LED color corruption on ESP32-S3/C3/C6/H2.
-            // NOTE: Only call syncCache() for DMA buffers.
-            // Non-DMA buffers use internal SRAM (no cache coherency issues).
-            if (channel->useDMA) {
-                mPeripheral.syncCache(pooledBuffer.data(), pooledBuffer.size());
-            }
-
-            // Pass pooled buffer (DRAM/DMA) instead of PSRAM pointer
-            bool tx_success = mPeripheral.transmit(channel->channel, channel->encoder,
-                                                    pooledBuffer.data(),
-                                                    pooledBuffer.size());
-            if (!tx_success) {
-#if FL_HAS_WARN
-                emitPendingChannelLog(PendingChannelLog::TRANSMIT_FAILED,
-                                      static_cast<int>(channel->pin), dataSize,
-                                      channel->useDMA);
-#endif
-                releaseFailedPendingChannel(channel, true);
-                ++i;
-                continue;
-            }
-
-#if FL_HAS_RMT_LOG
-            emitPendingChannelLog(PendingChannelLog::STARTED, pending.pin,
-                                  pending.data->getSize(), channel->useDMA);
-#endif
 
             // Remove from pending queue (swap with last and pop)
             if (i < mPendingChannels.size() - 1) {
@@ -1403,12 +1379,10 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 
     /// @brief Destroy a single channel and free resources
     /// @param state Channel state to destroy (must not be in use)
-    void destroyChannel(ChannelState *state) FL_NO_EXCEPT;
+    bool destroyChannel(ChannelState *state) FL_NO_EXCEPT;
 
-    /// @brief Destroy least-used channels to free resources
-    /// @param count Number of channels to destroy (from end of mChannels
-    /// vector)
-    void destroyLeastUsedChannels(size_t count) FL_NO_EXCEPT;
+    /// @brief Reach the total channel target by releasing idle on-chip channels.
+    bool reduceOnChipChannels(size_t targetChannels) FL_NO_EXCEPT;
 
     /// @brief Calculate target channel count based on network state and
     /// platform
@@ -1450,8 +1424,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     /// Callback registration failure is exceptional. Keep its diagnostic and
     /// rollback sequence out of the normal network-reconfiguration loop.
     FL_NO_INLINE FL_COLD void handleReconfigureCallbackFailure(
-        ChannelState &state, RmtMemoryManager &memMgr,
-        fl::size channel_index) FL_NO_EXCEPT {
+        ChannelState &state, fl::size channel_index) FL_NO_EXCEPT {
 #if FL_HAS_WARN
         emitRmtChannelWarning(
             RmtChannelWarning::RECONFIGURE_CALLBACK_FAILED,
@@ -1459,10 +1432,16 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 #else
         (void)channel_index;
 #endif
-        if (state.channel) {
-            deleteHwChannel(&state);
-            state.channel = nullptr;
+        rollbackUnregisteredChannel(state);
+    }
+
+    FL_NO_INLINE FL_COLD void rollbackUnregisteredChannel(
+        ChannelState &state) FL_NO_EXCEPT {
+        if (!deleteHwChannel(&state)) {
+            return;
         }
+        state.channel = nullptr;
+        auto &memMgr = RmtMemoryManager::instance();
         if (state.encoder) {
             mPeripheral.deleteEncoder(state.encoder);
             state.encoder = nullptr;
@@ -1478,39 +1457,32 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     /// @brief Reconfigure channels for network state change (destroy/recreate
     /// as needed)
     void reconfigureForNetwork() FL_NO_EXCEPT {
-        // Check if Network state changed using singleton tracker
         auto& networkTracker = NetworkStateTracker::instance();
-        if (!networkTracker.hasChanged()) {
-            return;  // No change - nothing to do
+        if (!networkTracker.hasChanged() && !mNetworkReconfigurationPending) {
+            return;
         }
 
-        bool networkActive = networkTracker.isActive();
-        bool wasNetworkActive = !networkActive;  // Previous state is opposite of current
-        FL_DBG("Network state changed: " << ((networkActive ? "ACTIVE" : "INACTIVE")) << " (was: " << ((wasNetworkActive ? "ACTIVE" : "INACTIVE")) << ")");
+        const bool networkActive = networkTracker.isActive();
+        // The live ledger can report equal sizes under pressure. Finish a
+        // pending reconfiguration even if those estimates now match.
+        if (!mNetworkReconfigurationPending &&
+            RmtMemoryManager::calculateMemoryBlocks(!networkActive) ==
+                RmtMemoryManager::calculateMemoryBlocks(networkActive)) {
+            return;
+        }
 
-        // Check if memory allocation size would actually change
-        // On platforms like ESP32-C3/C6/H2 with limited memory, network state doesn't affect memory blocks
         auto& memMgr = RmtMemoryManager::instance();
-        size_t oldMemBlocks = RmtMemoryManager::calculateMemoryBlocks(wasNetworkActive);
-        size_t newMemBlocks = RmtMemoryManager::calculateMemoryBlocks(networkActive);
-
-        if (oldMemBlocks == newMemBlocks) {
-            FL_DBG("Network state changed but memory allocation size unchanged (" << newMemBlocks << "x blocks) - skipping reconfiguration");
-            return;  // Memory allocation size doesn't change - no need to reconfigure
-        }
-
-        FL_DBG("Memory allocation changing from " << oldMemBlocks << "x to " << newMemBlocks << "x blocks due to network state change");
-
         // Calculate target channel count for new Network state
         size_t targetChannels = calculateTargetChannelCount(networkActive);
         FL_DBG("Target channel count: " << targetChannels << " (current: " << mChannels.size() << ")");
 
-        // PHASE 1: Destroy excess channels if Network activated and we exceed target
-        if (networkActive && mChannels.size() > targetChannels) {
-            size_t channelsToDestroy = mChannels.size() - targetChannels;
-            FL_DBG("Network activated - destroying " << channelsToDestroy << " excess channels");
-            destroyLeastUsedChannels(channelsToDestroy);
+        // PHASE 1: Free on-chip memory for larger network-mode buffers.
+        if (networkActive && mChannels.size() > targetChannels &&
+            !reduceOnChipChannels(targetChannels)) {
+            mNetworkReconfigurationPending = true;
+            return;
         }
+        mNetworkReconfigurationPending = false;
 
         // PHASE 2: Reconfigure remaining idle channels with new memory allocation
         // This ensures existing channels use Network-appropriate memory (2x vs 3x blocks)
@@ -1519,33 +1491,21 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         for (size_t i = 0; i < mChannels.size(); ++i) {
             ChannelState& state = mChannels[i];
 
-            // Skip channels that are in use or already destroyed
-            if (state.inUse || !state.channel) {
+            // DMA channels do not use the on-chip blocks being resized.
+            if (!state.channel || state.useDMA ||
+                state.mAllocatedWithNetwork == networkActive) {
                 continue;
             }
 
-            // Destroy the channel and its encoder
-            FL_DBG("Reconfiguring idle channel " << i << " (pin: " << (static_cast<int>(state.pin)) << ")");
-
-            // Delete encoder first
+            if (state.inUse || !mPeripheral.waitAllDone(state.channel, 100) ||
+                !deleteHwChannel(&state)) {
+                mNetworkReconfigurationPending = true;
+                continue;
+            }
+            state.channel = nullptr;
             if (state.encoder) {
                 mPeripheral.deleteEncoder(state.encoder);
                 state.encoder = nullptr;
-            }
-
-            // Delete channel
-            if (state.channel) {
-                mPeripheral.waitAllDone(state.channel, 100);
-                deleteHwChannel(&state);
-                state.channel = nullptr;
-            }
-
-            // Free DMA if this channel was using it
-            if (state.useDMA) {
-                memMgr.rollbackDMA(state.memoryChannelId,
-                                   true);  // true = TX channel
-                mDMAChannelsInUse--;
-                state.useDMA = false;
             }
 
             // Free memory allocation
@@ -1557,7 +1517,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             if (createChannel(&state, state.pin, state.timing, 0)) {
                 // Re-register callback for the recreated channel
                 if (!registerChannelCallback(&state)) {
-                    handleReconfigureCallbackFailure(state, memMgr, i);
+                    handleReconfigureCallbackFailure(state, i);
                 } else {
                     reconfigured++;
                     FL_DBG("Successfully reconfigured channel " << i);
@@ -1587,6 +1547,9 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 
     /// @brief All RMT channels (active and idle)
     fl::vector_inlined<ChannelState, 16> mChannels;
+    // One-based channel indices, never borrowed vector pointers. Stale entries
+    // after a pop/reconfiguration are rejected by size, handle and pin checks.
+    fl::array<u8, 64> mChannelForPin{};
 
     /// @brief Pending channel data waiting for show() to be called
     fl::vector_inlined<ChannelDataPtr, 16> mEnqueuedChannels;
@@ -1614,6 +1577,9 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     /// @brief Track allocation failures to avoid hammering the driver
     bool mAllocationFailed;
 
+    /// @brief Retry resizing channels after the network edge was consumed.
+    bool mNetworkReconfigurationPending = false;
+
     /// @brief Progressive retry: Memory reduction offset (symbols to reduce per retry)
     /// When RMT allocation fails, progressively reduce memory allocation by this amount
     size_t mMemoryReductionOffset;
@@ -1636,42 +1602,95 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 
 ChannelEngineRMTImpl::ChannelState *ChannelEngineRMTImpl::acquireChannel(
     int pin, const ChipsetTiming &timing, fl::size dataSize) FL_NO_EXCEPT {
+    if (static_cast<u32>(pin) < mChannelForPin.size()) {
+        const u8 cached = mChannelForPin[pin];
+        if (cached && cached <= mChannels.size()) {
+            auto &ch = mChannels[cached - 1];
+            if (!ch.inUse && ch.channel && ch.pin == pin) {
+#if !FL_RMT_STATIC_ALLOCATION
+                if (ch.timing.T1 != timing.T1 ||
+                    ch.timing.T2 != timing.T2 || ch.timing.T3 != timing.T3 ||
+                    ch.timing.RESET != timing.RESET) {
+                    if (!configureChannel(&ch, pin, timing, dataSize)) {
+                        mAllocationFailed = true;
+                        return nullptr;
+                    }
+                }
+#endif
+                if (ch.pinRouting != IRMT5Peripheral::kPinRoutingUnknown &&
+                    !mPeripheral.isPinRoutingCurrent(pin, ch.pinRouting) &&
+                    !reclaimPin(&ch)) {
+                    return nullptr;
+                }
+                ch.inUse = true;
+                return &ch;
+            }
+        }
+    }
+    auto *channel = acquireChannelSlow(pin, timing, dataSize);
+    if (channel && static_cast<u32>(pin) < mChannelForPin.size()) {
+        mChannelForPin[pin] = channel->memoryChannelId + 1;
+    }
+    return channel;
+}
+
+ChannelEngineRMTImpl::ChannelState *ChannelEngineRMTImpl::acquireChannelSlow(
+    int pin, const ChipsetTiming &timing, fl::size dataSize) FL_NO_EXCEPT {
     // Strategy 1: Find channel with matching pin (zero-cost reuse)
     // This applies to both DMA and non-DMA channels
     FL_LOG_RMT("acquireChannel: Finding channel with matching pin " << (static_cast<int>(pin)));
     for (auto &ch : mChannels) {
-        if (!ch.inUse && ch.channel && ch.pin == pin) {
-            ch.inUse = true;
+        if (ch.channel && ch.pin == pin) {
+            // A second channel would take over the GPIO routing mid-frame.
+            if (ch.inUse) {
+                return nullptr;
+            }
 #if FL_RMT_STATIC_ALLOCATION
             // The static-allocation contract keeps the channel's pin and
             // timing immutable after setup, so reuse it without the dynamic
             // reconfiguration path.
 #else
-            configureChannel(&ch, pin, timing, dataSize);
+            if (!configureChannel(&ch, pin, timing, dataSize)) {
+                mAllocationFailed = true;
+                return nullptr;
+            }
 #endif
-            reclaimPin(&ch);
+            if (ch.pinRouting != IRMT5Peripheral::kPinRoutingUnknown &&
+                !mPeripheral.isPinRoutingCurrent(pin, ch.pinRouting) &&
+                !reclaimPin(&ch)) {
+                return nullptr;
+            }
+            ch.inUse = true;
             FL_LOG_RMT("Reusing " << ((ch.useDMA ? "DMA" : "non-DMA")) << " channel for pin " << (static_cast<int>(pin)));
             return &ch;
         }
     }
 
-    // Strategy 2: Find any idle non-DMA channel (requires reconfiguration)
+    // Strategy 2: Prefer an idle non-DMA channel that already owns hardware.
+    // If none is available, a vacant slot can hold a fresh allocation.
 #if !FL_RMT_STATIC_ALLOCATION
+    ChannelState *reusable = nullptr;
     for (auto &ch : mChannels) {
-        if (!ch.inUse && ch.channel && !ch.useDMA) {
-            ch.inUse = true;
-            configureChannel(&ch, pin, timing, dataSize);
-            if (!ch.channel || !ch.encoder) {
-                // Reconfiguration destroyed the old channel and could not
-                // build a new one (e.g. invalid pin). Report failure instead
-                // of handing out a dead channel.
-                ch.inUse = false;
-                mAllocationFailed = true;
-                return nullptr;
-            }
-            FL_LOG_RMT("Reconfiguring idle non-DMA channel for pin " << (static_cast<int>(pin)));
-            return &ch;
+        if (ch.inUse || ch.useDMA) {
+            continue;
         }
+        if (ch.channel) {
+            reusable = &ch;
+            break;
+        }
+        if (!reusable && !mAllocationFailed) {
+            reusable = &ch;
+        }
+    }
+    if (reusable) {
+        reusable->inUse = true;
+        if (!configureChannel(reusable, pin, timing, dataSize)) {
+            reusable->inUse = false;
+            mAllocationFailed = true;
+            return nullptr;
+        }
+        FL_LOG_RMT("Reconfigured idle channel for pin " << (static_cast<int>(pin)));
+        return reusable;
     }
 #endif
 
@@ -1694,15 +1713,11 @@ ChannelEngineRMTImpl::ChannelState *ChannelEngineRMTImpl::acquireChannel(
         ChannelState *stablePtr = &mChannels.back();
         if (!registerChannelCallback(stablePtr)) {
             FL_WARN("Failed to register callback for new channel");
-            // Free memory allocation that createChannel() made
-            auto &memMgr = RmtMemoryManager::instance();
-            if (stablePtr->useDMA) {
-                memMgr.rollbackDMA(stablePtr->memoryChannelId, true);
-                mDMAChannelsInUse--;
+            stablePtr->inUse = false;
+            rollbackUnregisteredChannel(*stablePtr);
+            if (!stablePtr->channel) {
+                mChannels.pop_back();
             }
-            memMgr.rollbackAllocation(stablePtr->memoryChannelId, true);
-            deleteHwChannel(stablePtr);
-            mChannels.pop_back();
             mAllocationFailed = true; // Mark failure
             return nullptr;
         }
@@ -1771,6 +1786,7 @@ bool ChannelEngineRMTImpl::registerChannelCallback(ChannelState *state) FL_NO_EX
         &transmitDoneCallback,
         state);
     if (!success) {
+        state->owner = nullptr;
         FL_WARN("Failed to register callbacks");
         return false;
     }
@@ -1783,31 +1799,24 @@ bool ChannelEngineRMTImpl::registerChannelCallback(ChannelState *state) FL_NO_EX
 // Network-Aware Channel Destruction Helpers
 //=============================================================================
 
-void ChannelEngineRMTImpl::destroyChannel(ChannelState *state) FL_NO_EXCEPT {
+bool ChannelEngineRMTImpl::destroyChannel(ChannelState *state) FL_NO_EXCEPT {
     FL_ASSERT(state != nullptr, "destroyChannel called with nullptr");
 
     if (!state->channel) {
-        return; // Already destroyed
+        return true; // Already destroyed
     }
 
-    // Wait for transmission to complete (should already be done if !inUse)
-    bool wait_success = mPeripheral.waitAllDone(state->channel, 100);
-    if (!wait_success) {
-        FL_WARN("destroyChannel: Wait all done timeout for pin " << (static_cast<int>(state->pin)));
+    if (!mPeripheral.waitAllDone(state->channel, 100) ||
+        !deleteHwChannel(state)) {
+        FL_WARN("destroyChannel: Failed to delete channel");
+        return false;
     }
+    state->channel = nullptr;
 
-    // Delete encoder
     if (state->encoder) {
         mPeripheral.deleteEncoder(state->encoder);
         state->encoder = nullptr;
     }
-
-    // Delete channel
-    bool del_success = deleteHwChannel(state);
-    if (!del_success) {
-        FL_WARN("destroyChannel: Failed to delete channel");
-    }
-    state->channel = nullptr;
 
     // Free memory resources
     auto &memMgr = RmtMemoryManager::instance();
@@ -1820,36 +1829,32 @@ void ChannelEngineRMTImpl::destroyChannel(ChannelState *state) FL_NO_EXCEPT {
     state->useDMA = false;
 
     FL_LOG_RMT("Destroyed channel on pin " << (static_cast<int>(state->pin)) << " (memoryChannelId: " << (static_cast<int>(state->memoryChannelId)) << ")");
+    return true;
 }
 
-void ChannelEngineRMTImpl::destroyLeastUsedChannels(size_t count) FL_NO_EXCEPT {
-    if (count == 0) {
-        return;
-    }
-
-    FL_LOG_RMT("Destroying " << count << " least-used channels");
-
-    // Destroy channels from end of vector (FIFO - oldest channels at end)
-    // NOTE: Future enhancement could track lastUsedTimestamp for true LRU
-    // behavior
-    size_t destroyed = 0;
-    while (destroyed < count && !mChannels.empty()) {
-        auto &state = mChannels.back();
-
-        // Only destroy if not in use
-        if (!state.inUse) {
-            destroyChannel(&state);
-            mChannels.pop_back();
-            destroyed++;
-        } else {
-            // Cannot destroy in-use channel - skip for now
-            // This could happen if WiFi activates during transmission
-            FL_WARN("destroyLeastUsedChannels: Cannot destroy in-use channel on pin " << (static_cast<int>(state.pin)) << ", skipping");
-            break;
+bool ChannelEngineRMTImpl::reduceOnChipChannels(size_t targetChannels) FL_NO_EXCEPT {
+    size_t activeChannels = 0;
+    for (const auto &state : mChannels) {
+        if (state.channel) {
+            ++activeChannels;
         }
     }
 
-    FL_LOG_RMT("Destroyed " << destroyed << " channels (requested: " << count << ")");
+    // Walk backward without moving surviving slots. SDK callbacks retain their addresses.
+    for (size_t i = mChannels.size(); i > 0 && activeChannels > targetChannels; --i) {
+        auto &state = mChannels[i - 1];
+        if (!state.channel || state.useDMA || state.inUse) {
+            continue;
+        }
+        if (!destroyChannel(&state)) {
+            return false;
+        }
+        --activeChannels;
+    }
+    while (!mChannels.empty() && !mChannels.back().channel) {
+        mChannels.pop_back();
+    }
+    return activeChannels <= targetChannels;
 }
 
 //=============================================================================

@@ -71,7 +71,14 @@ bool parlioDmaPsramAvailable() FL_NO_EXCEPT {
 #ifdef FASTLED_STUB_IMPL
     return false;
 #else
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+    // ESP32-P4 PSRAM does not carry MALLOC_CAP_DMA in ESP-IDF 5.5+, and
+    // heap_caps_get_largest_free_block() does not match MALLOC_CAP_CACHE_ALIGNED
+    // (which is applied by the allocator in allocateDmaBuffer()).
+    constexpr fl::u32 caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+#else
     constexpr fl::u32 caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+#endif
     return heap_caps_get_largest_free_block(caps) > 0;
 #endif
 }
@@ -1207,6 +1214,10 @@ bool ParlioEngine::allocateRingBuffers() FL_NO_EXCEPT {
     // - Eliminates ESP-IDF cache errors that lead to system crashes
     // - Memory barriers (FL_MEMORY_BARRIER) provide ordering guarantees
 
+    // Always release any existing ring buffers before checking heap headroom
+    // and allocating replacements so retries never hold 2x DMA buffers.
+    mRingBuffer.reset();
+
     u8* buffers[3] = {nullptr, nullptr, nullptr};
 
     if (!parlioDmaPsramAvailable() &&
@@ -1482,6 +1493,7 @@ bool ParlioEngine::initialize(size_t dataWidth,
         );
         if (!mPeripheral->initialize(config)) {
             FL_LOG_PARLIO("PARLIO_INIT: FAILED to reinitialize TX unit");
+            mRingBuffer.reset();
             mInitialized = false;
             return false;
         }
@@ -1489,6 +1501,7 @@ bool ParlioEngine::initialize(size_t dataWidth,
                 reinterpret_cast<void*>(txDoneCallback), this)) { // ok reinterpret cast - callback function pointer to void*
             FL_LOG_PARLIO("PARLIO_INIT: FAILED to re-register ISR callback");
             mPeripheral->deinitialize();
+            mRingBuffer.reset();
             mInitialized = false;
             return false;
         }
@@ -1710,6 +1723,7 @@ bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
             mPeripheral->disable();
         }
         mPeripheral->deinitialize();
+        mRingBuffer.reset();
         mInitialized = false;
         mTxUnitEnabled = false;
     }
@@ -1900,8 +1914,9 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
     // The ESP-IDF PARLIO driver's internal DMA queue may still have the last buffer
     // queued even after our ISR context shows mStreamComplete=true. Without this,
     // consecutive transmissions with the same config fail silently (0 bytes output).
-    if (mTxUnitEnabled) {
-        mPeripheral->waitAllDone(100);  // 100ms timeout - should be near-instant
+    if (mTxUnitEnabled && !mPeripheral->waitAllDone(100)) {
+        FL_LOG_PARLIO("PARLIO_TX: Previous transmission did not drain");
+        return false;
     }
 
     // Check if already transmitting

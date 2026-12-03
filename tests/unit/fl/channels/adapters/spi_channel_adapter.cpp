@@ -14,7 +14,12 @@
 #include "fl/stl/shared_ptr.h"
 #include "platforms/shared/spi_hw_base.h"
 #include "platforms/shared/spi_hw_1.h"
+#include "platforms/shared/spi_hw_2.h"
+#include "platforms/shared/spi_hw_4.h"
+#include "platforms/shared/spi_hw_8.h"
+#include "platforms/shared/spi_hw_16.h"
 #include "platforms/shared/spi_dma_stream.h"
+#include "fl/math/transposition.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -34,9 +39,39 @@ public:
     // SpiHwBase interface
     bool begin(const void* config) override {
         mBeginCalled = true;
-        mClockSpeedHz = static_cast<const SpiHw1::Config*>(config)->clock_speed_hz;
+        mDataPins.clear();
+        if (mLaneCount == 1) {
+            const auto* c = static_cast<const SpiHw1::Config*>(config);
+            mClockSpeedHz = c->clock_speed_hz;
+            mClockPin = c->clock_pin;
+            mDataPins.push_back(c->data_pin);
+        } else if (mLaneCount == 2) {
+            const auto* c = static_cast<const SpiHw2::Config*>(config);
+            mClockSpeedHz = c->clock_speed_hz;
+            mClockPin = c->clock_pin;
+            mDataPins = {c->data0_pin, c->data1_pin};
+        } else if (mLaneCount == 4) {
+            const auto* c = static_cast<const SpiHw4::Config*>(config);
+            mClockSpeedHz = c->clock_speed_hz;
+            mClockPin = c->clock_pin;
+            mDataPins = {c->data0_pin, c->data1_pin, c->data2_pin, c->data3_pin};
+        } else if (mLaneCount == 8) {
+            const auto* c = static_cast<const SpiHw8::Config*>(config);
+            mClockSpeedHz = c->clock_speed_hz;
+            mClockPin = c->clock_pin;
+            mDataPins = {c->data0_pin, c->data1_pin, c->data2_pin, c->data3_pin,
+                         c->data4_pin, c->data5_pin, c->data6_pin, c->data7_pin};
+        } else if (mLaneCount == 16) {
+            const auto* c = static_cast<const SpiHw16::Config*>(config);
+            mClockSpeedHz = c->clock_speed_hz;
+            mClockPin = c->clock_pin;
+            mDataPins = {c->data0_pin, c->data1_pin, c->data2_pin, c->data3_pin,
+                         c->data4_pin, c->data5_pin, c->data6_pin, c->data7_pin,
+                         c->data8_pin, c->data9_pin, c->data10_pin, c->data11_pin,
+                         c->data12_pin, c->data13_pin, c->data14_pin, c->data15_pin};
+        }
         mClockSpeeds.push_back(mClockSpeedHz);
-        mInitialized = true;
+        mInitialized = mBeginReturnValue;
         return mBeginReturnValue;
     }
 
@@ -47,11 +82,8 @@ public:
 
     DMABuffer acquireDMABuffer(size_t size) override {
         mAcquireBufferCalled = true;
-        if (size > mDmaBuffer.size()) {
-            mDmaBuffer.resize(size);
-        }
-        // Return a DMABuffer constructed with size
-        return DMABuffer(size);
+        mLastBuffer = DMABuffer(size);
+        return mLastBuffer;
     }
 
     bool transmit(TransmitMode mode = TransmitMode::ASYNC) override {
@@ -126,6 +158,9 @@ public:
     bool wasWaitCompleteCalled() const { return mWaitCompleteCalled; }
     int getTransmitCount() const { return mTransmitCount; }
     u32 getClockSpeedHz() const { return mClockSpeedHz; }
+    i8 getClockPin() const { return mClockPin; }
+    const fl::vector<i8>& getDataPins() const { return mDataPins; }
+    fl::span<const u8> getLastDmaData() const { return mLastBuffer.data(); }
     const fl::vector<u32>& getClockSpeeds() const { return mClockSpeeds; }
     TransmitMode getLastTransmitMode() const { return mTransmitMode; }
 
@@ -160,6 +195,9 @@ private:
     bool mWaitCompleteCalled = false;
     int mTransmitCount = 0;
     u32 mClockSpeedHz = 0;
+    i8 mClockPin = -1;
+    fl::vector<i8> mDataPins;
+    DMABuffer mLastBuffer;
     fl::vector<u32> mClockSpeeds;
 
     // Configurable return values
@@ -765,6 +803,173 @@ FL_TEST_CASE("SpiChannelEngineAdapter - AUTO preserves controller priority") {
 
     FL_CHECK_TRUE(preferred->wasTransmitCalled());
     FL_CHECK_FALSE(fallback->wasTransmitCalled());
+}
+
+FL_TEST_CASE("SpiChannelEngineAdapter - streaming protects channels 1..N, avoids DRAINING livelock, and bounds dtor") {
+    auto hw = fl::make_shared<MockSpiHw>(1, "SPI2");
+    hw->setBusId(2);
+    hw->setStreaming(true);
+
+    auto first = createSpiChannelData(5, 18, Esp32SpiBus::HOST2);
+    auto second = createSpiChannelData(6, 18, Esp32SpiBus::HOST2);
+    auto dropped = createSpiChannelData(7, 18, Esp32SpiBus::HOST2);
+
+    {
+        auto adapter = SpiChannelEngineAdapter::create({hw}, {5}, {"SPI2"}, "SPI");
+        adapter->enqueue(first);
+        adapter->enqueue(second);
+        adapter->show();
+
+        // Both channel 0 and deferred channel 1 must be marked in use immediately.
+        FL_CHECK_TRUE(first->isInUse());
+        FL_CHECK_TRUE(second->isInUse());
+        FL_CHECK_EQ(adapter->poll(), IChannelDriver::DriverState::BUSY);
+
+        // Enqueue a new frame while streaming is busy: show() must time out,
+        // drop `dropped` (avoiding a stuck DRAINING livelock), and preserve
+        // the active streaming frame.
+        adapter->enqueue(dropped);
+        adapter->show();
+        FL_CHECK_FALSE(dropped->isInUse());
+        FL_CHECK_TRUE(first->isInUse());
+        FL_CHECK_TRUE(second->isInUse());
+
+        // Completing the two active channels must return READY (NOT DRAINING!).
+        hw->completeTransmission();
+        FL_CHECK_EQ(adapter->poll(), IChannelDriver::DriverState::BUSY);
+        FL_CHECK_FALSE(first->isInUse());
+        FL_CHECK_TRUE(second->isInUse());
+
+        hw->completeTransmission();
+        FL_CHECK_EQ(adapter->poll(), IChannelDriver::DriverState::READY);
+        FL_CHECK_FALSE(second->isInUse());
+
+        // Start another streaming frame and destroy adapter while still busy:
+        // destructor must exit within bounded timeout and release channels.
+        adapter->enqueue(first);
+        adapter->show();
+        FL_CHECK_TRUE(first->isInUse());
+    }
+
+    FL_CHECK_FALSE(first->isInUse());
+    FL_CHECK_FALSE(hw->hasCompletionCallback());
+}
+
+FL_TEST_CASE("SpiChannelEngineAdapter - Multi-lane SpiHw2 initializes pins and transposes data") {
+    auto spi2 = fl::make_shared<MockSpiHw>(2, "SPI_DUAL", 6);
+    spi2->setBusId(2);
+    auto adapter = SpiChannelEngineAdapter::create({spi2}, {6}, {"SPI_DUAL"}, "SPI_DUAL");
+
+    SpiEncoder enc = SpiEncoder::apa102(8000000);
+    fl::vector_psram<u8> d0 = {0xAB, 0xCD};
+    fl::vector_psram<u8> d1 = {0x12, 0x34};
+    auto ch0 = ChannelData::create(SpiChipsetConfig{5, 18, enc}, fl::move(d0));
+    auto ch1 = ChannelData::create(SpiChipsetConfig{6, 18, enc}, fl::move(d1));
+
+    adapter->enqueue(ch0);
+    adapter->enqueue(ch1);
+    adapter->show();
+
+    FL_REQUIRE(spi2->wasBeginCalled());
+    FL_CHECK_EQ(spi2->getTransmitCount(), 1);
+    FL_CHECK_EQ(spi2->getClockPin(), 18);
+    FL_CHECK_EQ(spi2->getClockSpeedHz(), 8000000u);
+    FL_REQUIRE_EQ(spi2->getDataPins().size(), 2u);
+    FL_CHECK_EQ(spi2->getDataPins()[0], 5);
+    FL_CHECK_EQ(spi2->getDataPins()[1], 6);
+
+    fl::vector<u8> expected(4, 0);
+    fl::optional<SPITransposer::LaneData> l0 = SPITransposer::LaneData{ch0->getData(), fl::span<const u8>()};
+    fl::optional<SPITransposer::LaneData> l1 = SPITransposer::LaneData{ch1->getData(), fl::span<const u8>()};
+    FL_REQUIRE(SPITransposer::transpose2(l0, l1, expected));
+    auto actual = spi2->getLastDmaData();
+    FL_REQUIRE_EQ(actual.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i) {
+        FL_CHECK_EQ(actual[i], expected[i]);
+    }
+    FL_CHECK_EQ(adapter->poll(), IChannelDriver::DriverState::READY);
+    FL_CHECK_FALSE(ch0->isInUse());
+    FL_CHECK_FALSE(ch1->isInUse());
+}
+
+FL_TEST_CASE("SpiChannelEngineAdapter - Multi-lane SpiHw4/8/16 initialize active and unused (-1) pins") {
+    // 4-lane with 3 active strips (lane 3 = -1)
+    {
+        auto spi4 = fl::make_shared<MockSpiHw>(4, "SPI_QUAD", 7);
+        spi4->setBusId(2);
+        auto adapter = SpiChannelEngineAdapter::create({spi4}, {7}, {"SPI_QUAD"}, "SPI_QUAD");
+        for (int pin : {10, 11, 12}) {
+            adapter->enqueue(createSpiChannelData(pin, 18, Esp32SpiBus::AUTO, 10000000));
+        }
+        adapter->show();
+        FL_CHECK_EQ(spi4->getTransmitCount(), 1);
+        FL_REQUIRE_EQ(spi4->getDataPins().size(), 4u);
+        FL_CHECK_EQ(spi4->getDataPins()[0], 10);
+        FL_CHECK_EQ(spi4->getDataPins()[1], 11);
+        FL_CHECK_EQ(spi4->getDataPins()[2], 12);
+        FL_CHECK_EQ(spi4->getDataPins()[3], -1);
+        FL_CHECK_EQ(spi4->getLastDmaData().size(), 4u * 4u);
+    }
+
+    // 8-lane with 5 active strips (lanes 5..7 = -1)
+    {
+        auto spi8 = fl::make_shared<MockSpiHw>(8, "SPI_OCTAL", 8);
+        spi8->setBusId(2);
+        auto adapter = SpiChannelEngineAdapter::create({spi8}, {8}, {"SPI_OCTAL"}, "SPI_OCTAL");
+        for (int i = 0; i < 5; ++i) {
+            adapter->enqueue(createSpiChannelData(20 + i, 18, Esp32SpiBus::AUTO, 12000000));
+        }
+        adapter->show();
+        FL_CHECK_EQ(spi8->getTransmitCount(), 1);
+        FL_REQUIRE_EQ(spi8->getDataPins().size(), 8u);
+        for (int i = 0; i < 5; ++i) {
+            FL_CHECK_EQ(spi8->getDataPins()[i], 20 + i);
+        }
+        for (int i = 5; i < 8; ++i) {
+            FL_CHECK_EQ(spi8->getDataPins()[i], -1);
+        }
+        FL_CHECK_EQ(spi8->getLastDmaData().size(), 4u * 8u);
+    }
+
+    // 16-lane with 9 active strips (lanes 9..15 = -1)
+    {
+        auto spi16 = fl::make_shared<MockSpiHw>(16, "SPI_HEXADECA", 9);
+        spi16->setBusId(0);
+        auto adapter = SpiChannelEngineAdapter::create({spi16}, {9}, {"SPI_HEXADECA"}, "SPI_HEXADECA");
+        for (int i = 0; i < 9; ++i) {
+            adapter->enqueue(createSpiChannelData(30 + i, 18, Esp32SpiBus::AUTO, 10000000));
+        }
+        adapter->show();
+        FL_CHECK_EQ(spi16->getTransmitCount(), 1);
+        FL_REQUIRE_EQ(spi16->getDataPins().size(), 16u);
+        for (int i = 0; i < 9; ++i) {
+            FL_CHECK_EQ(spi16->getDataPins()[i], 30 + i);
+        }
+        for (int i = 9; i < 16; ++i) {
+            FL_CHECK_EQ(spi16->getDataPins()[i], -1);
+        }
+        FL_CHECK_EQ(spi16->getLastDmaData().size(), 4u * 16u);
+    }
+}
+
+FL_TEST_CASE("SpiChannelEngineAdapter - Mixed multi-lane and single-lane explicit bus routing") {
+    auto spiQuad = fl::make_shared<MockSpiHw>(4, "SPI2_QUAD", 7);
+    auto spiSingle = fl::make_shared<MockSpiHw>(1, "SPI3_SINGLE", 5);
+    spiQuad->setBusId(2);
+    spiSingle->setBusId(3);
+    auto adapter = SpiChannelEngineAdapter::create(
+        {spiQuad, spiSingle}, {7, 5}, {"SPI2_QUAD", "SPI3_SINGLE"}, "SPI_UNIFIED");
+
+    // 2 channels on HOST3 (1-lane only) must transmit sequentially on spiSingle
+    adapter->enqueue(createSpiChannelData(1, 18, Esp32SpiBus::HOST3));
+    adapter->enqueue(createSpiChannelData(2, 18, Esp32SpiBus::HOST3));
+    // 2 channels on HOST2 (4-lane) must batch into one multi-lane transfer on spiQuad
+    adapter->enqueue(createSpiChannelData(3, 19, Esp32SpiBus::HOST2));
+    adapter->enqueue(createSpiChannelData(4, 19, Esp32SpiBus::HOST2));
+    adapter->show();
+
+    FL_CHECK_EQ(spiSingle->getTransmitCount(), 2);
+    FL_CHECK_EQ(spiQuad->getTransmitCount(), 1);
 }
 
 } // FL_TEST_FILE

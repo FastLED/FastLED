@@ -47,6 +47,18 @@ struct DriverInfo {
 /// This manager acts as a registry for concrete driver implementations (RMT, SPI, PARLIO).
 /// Channels select drivers via selectDriverForChannel() and bind directly to them via weak_ptr.
 ///
+/// @brief Compile-time switch for the platform's default Channel-API drivers.
+///
+/// `1` (default): the first `ChannelManager::instance()` call registers the
+/// platform defaults (`platforms::initChannelDrivers()`). `0`: nothing is
+/// registered implicitly and `initChannelDrivers()` drops out of the link, so
+/// only drivers named by `FastLED.enable<fl::Bus::X>()`, an `addLeds<..., Bus>`
+/// controller or `FastLED.enableAllDrivers()` exist. Build flag:
+/// `-DFL_CHANNEL_DEFAULT_DRIVERS=0`.
+#ifndef FL_CHANNEL_DEFAULT_DRIVERS
+#define FL_CHANNEL_DEFAULT_DRIVERS 1
+#endif
+
 /// Platform-specific code registers drivers during static initialization.
 class ChannelManager : public EngineEvents::Listener {
 public:
@@ -80,16 +92,16 @@ public:
     /// @note Drivers are automatically sorted by priority on each insertion
     /// @note Driver name is obtained via driver->getName()
     /// @note If driver->getName() returns empty string, driver is rejected (emits FL_WARN and returns)
-    /// @note If a driver with the same name already exists, it will be replaced:
-    ///       1. FL_WARN emitted about replacement
-    ///       2. All drivers polled until READY state (1 second timeout)
-    ///       3. Old driver removed (shared_ptr may trigger deletion)
-    ///       4. New driver added with specified priority
+    /// @note Replacing an existing driver with the same name waits for all
+    ///       drivers to become READY. On timeout (1 second), the existing
+    ///       driver stays registered and the caller can retry later.
     void addDriver(int priority, fl::shared_ptr<IChannelDriver> driver) FL_NO_EXCEPT;
 
     /// @brief Remove a driver from the manager
     /// @param driver Shared pointer to the driver to remove
-    /// @return true if driver was found and removed, false if not found
+    /// @return true if driver was found and removed, false if not found or busy on timeout
+    /// @note Waits for the driver to become READY before removing. On timeout
+    ///       (1 second), the driver stays registered and the caller can retry later.
     /// @note Emits FL_WARN if driver is not found
     /// @note Useful for test cleanup
     bool removeDriver(fl::shared_ptr<IChannelDriver> driver) FL_NO_EXCEPT;
@@ -97,7 +109,8 @@ public:
     /// @brief Remove all drivers from the manager
     /// @note Clears the entire driver registry
     /// @note Useful for FastLED.reset() with CHANNEL_DRIVERS flag
-    /// @note Waits for all drivers to become READY before clearing (1 second timeout)
+    /// @note Waits for all drivers to become READY before clearing. On timeout
+    ///       (1 second), the registry stays intact and the caller can retry later.
     /// @note Also clears any exclusive-driver filter set by
     ///       `setExclusiveDriver*()`. The filter names a driver in the
     ///       registry being emptied, and `addDriver()` consults it, so keeping
@@ -276,6 +289,10 @@ public:
     /// @note Call this between test cases or when reinitializing the LED system
     void reset() FL_NO_EXCEPT;
 
+    /// @brief Record that data was enqueued to a driver outside the manager.
+    /// @note Drops the cached all-READY state so the next frame start polls.
+    void onDriverEnqueued() FL_NO_EXCEPT { mAllReady = false; }
+
 private:
     enum class AddDriverSlowReason : u8 {
         NULL_DRIVER,
@@ -343,6 +360,11 @@ private:
 
     /// @brief Platform wait primitive owned by the manager.
     platforms::ChannelPollSignal mPollNeededSignal;
+
+    /// @brief The last poll() saw every driver READY and no work was created
+    /// since (#5381). Set only by poll(); cleared by enqueue, show() and
+    /// driver registration/removal. Lets onBeginFrame() skip a redundant poll.
+    bool mAllReady = false;
 
     // Non-copyable, non-movable
     ChannelManager(const ChannelManager&) FL_NO_EXCEPT = delete;

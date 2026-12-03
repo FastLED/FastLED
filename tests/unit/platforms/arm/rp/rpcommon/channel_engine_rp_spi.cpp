@@ -44,7 +44,14 @@ class SpiMock final : public IRpSpiPeripheral {
     bool isWireBusy() const FL_NO_EXCEPT override { return wireBusy; }
     bool hasError() const FL_NO_EXCEPT override { return error; }
     u32 nowMicros() const FL_NO_EXCEPT override { return timeUs; }
-    void abort() FL_NO_EXCEPT override { ++abortCalls; txBusy = false; rxBusy = false; }
+    void abort() FL_NO_EXCEPT override {
+        ++abortCalls;
+        if (watchedChannel) {
+            sawInUseAtAbort = watchedChannel->isInUse();
+        }
+        txBusy = false;
+        rxBusy = false;
+    }
     void deinitialize() FL_NO_EXCEPT override { ++deinitializeCalls; }
 
     RpSpiConfig lastConfig;
@@ -63,6 +70,8 @@ class SpiMock final : public IRpSpiPeripheral {
     int deinitializeCalls = 0;
     size_t byteCount = 0;
     u8 firstByte = 0;
+    ChannelDataPtr watchedChannel;
+    bool sawInUseAtAbort = false;
 };
 
 ChannelDataPtr makeChannel(int mosi, int sck, u32 clock_hz, u8 first_byte = 0xA5) {
@@ -159,6 +168,39 @@ FL_TEST_CASE("RP SPI times out a stalled transfer and releases its ownership") {
     FL_CHECK_EQ(engine.poll(), IChannelDriver::DriverState::ERROR);
     FL_CHECK_FALSE(channel->isInUse());
     FL_CHECK(peripheral->abortCalls > 0);
+}
+
+FL_TEST_CASE("RP SPI destructor aborts DMA before releasing in-flight channel and busy show drops pending") {
+    auto peripheral = fl::make_shared<SpiMock>();
+    auto active = makeChannel(3, 2, 6000000, 0x11);
+    auto dropped = makeChannel(7, 6, 6000000, 0x22);
+    peripheral->watchedChannel = active;
+
+    {
+        ChannelEngineRpSpi engine(peripheral, 0);
+        engine.enqueue(active);
+        engine.show();
+        FL_REQUIRE(active->isInUse());
+
+        engine.enqueue(dropped);
+        engine.show();
+        FL_CHECK_FALSE(dropped->isInUse());
+        FL_CHECK(active->isInUse());
+
+        peripheral->txBusy = false;
+        peripheral->rxBusy = false;
+        FL_REQUIRE_EQ(engine.poll(), IChannelDriver::DriverState::READY);
+        const int startsBefore = peripheral->startCalls;
+        engine.show();
+        FL_CHECK_EQ(peripheral->startCalls, startsBefore);
+
+        engine.enqueue(active);
+        engine.show();
+        FL_REQUIRE(active->isInUse());
+    }
+
+    FL_CHECK(peripheral->sawInUseAtAbort);
+    FL_CHECK_FALSE(active->isInUse());
 }
 
 }  // FL_TEST_FILE

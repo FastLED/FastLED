@@ -40,7 +40,13 @@ class RpUartPeripheralMock final : public IRpUartPeripheral {
     bool isWireBusy() const FL_NO_EXCEPT override { return wireBusy; }
     bool hasError() const FL_NO_EXCEPT override { return error; }
     u32 nowMicros() const FL_NO_EXCEPT override { return timeUs; }
-    void abort() FL_NO_EXCEPT override { ++abortCalls; dmaBusy = false; }
+    void abort() FL_NO_EXCEPT override {
+        ++abortCalls;
+        if (watchedChannel) {
+            sawInUseAtAbort = watchedChannel->isInUse();
+        }
+        dmaBusy = false;
+    }
     void deinitialize() FL_NO_EXCEPT override { ++deinitializeCalls; }
 
     RpUartConfig lastConfig;
@@ -61,6 +67,8 @@ class RpUartPeripheralMock final : public IRpUartPeripheral {
     // previous behavior; zero-clock cases set this to 0 explicitly.
     u32 maxBaud = kRpUartBaudCeiling;
     i32 baudOffset = 0;
+    ChannelDataPtr watchedChannel;
+    bool sawInUseAtAbort = false;
 };
 
 ChannelDataPtr makeWs2812Channel(int pin, u8 value) {
@@ -233,6 +241,40 @@ FL_TEST_CASE("RP UART reports a failed second start after preserving its latch i
                 fl::string("RP UART: peripheral configure failed"));
     FL_CHECK_FALSE(first->isInUse());
     FL_CHECK_FALSE(second->isInUse());
+}
+
+FL_TEST_CASE("RP UART destructor aborts DMA before releasing in-flight channel and busy show drops pending") {
+    auto peripheral = fl::make_shared<RpUartPeripheralMock>();
+    auto active = makeWs2812Channel(0, 0x11);
+    auto dropped = makeWs2812Channel(12, 0x22);
+    peripheral->watchedChannel = active;
+
+    {
+        ChannelEngineRpUart engine(peripheral, 0);
+        engine.enqueue(active);
+        engine.show();
+        FL_REQUIRE(active->isInUse());
+
+        engine.enqueue(dropped);
+        engine.show();
+        FL_CHECK_FALSE(dropped->isInUse());
+        FL_CHECK(active->isInUse());
+
+        peripheral->dmaBusy = false;
+        FL_REQUIRE_EQ(engine.poll(), IChannelDriver::DriverState::DRAINING);
+        peripheral->timeUs += 1000;
+        FL_REQUIRE_EQ(engine.poll(), IChannelDriver::DriverState::READY);
+        const int startsBefore = peripheral->startCalls;
+        engine.show();
+        FL_CHECK_EQ(peripheral->startCalls, startsBefore);
+
+        engine.enqueue(active);
+        engine.show();
+        FL_REQUIRE(active->isInUse());
+    }
+
+    FL_CHECK(peripheral->sawInUseAtAbort);
+    FL_CHECK_FALSE(active->isInUse());
 }
 
 }  // FL_TEST_FILE

@@ -126,14 +126,12 @@ protected:
             return;
         }
 
-        // (A8) If the previous frame's buffer is still in flight, block
-        // (bounded) until the driver reports it can accept more work rather
-        // than racing the driver's in-progress transfer.
-        if (mData->isInUse()) {
-            if (!driver->waitForReady()) {
-                FL_WARN_ONCE("SlimSpiBridgeController: driver '" << driver->getName() << "' did not become ready in time - dropping frame");
-                return;
-            }
+        // Runtime routing can select a different driver while the previous
+        // frame still owns this buffer. READY alone cannot release it.
+        if (mData->isInUse() &&
+            (!driver->waitForReady() || mData->isInUse())) {
+            FL_WARN_ONCE("SlimSpiBridgeController: previous frame still owns the buffer - dropping frame");
+            return;
         }
 
         // (A5) Publish the pixel byte layout so the driver (and any
@@ -154,9 +152,16 @@ protected:
 
         // (A3) Re-encode into the same buffer every frame -- clear() keeps
         // capacity, so steady-state operation is allocation-free.
-        mData->getData().clear();
+        auto& bytes = mData->getData();
+        bytes.clear();
         fl::PixelIterator it(&pixels, this->getRgbw(), this->getRgbww());
-        encode(it, mData->getData());
+        detail::ChannelFrameOutput output(bytes);
+        encode(it, output);
+        if (output.failed()) {
+            bytes.clear();
+            FL_WARN_ONCE("SlimSpiBridgeController: incomplete encoded frame - dropping frame");
+            return;
+        }
 
         driver->enqueue(mData);
         // Presented, per the driver contract: an accepted enqueue is the
@@ -214,7 +219,7 @@ private:
     ///        Mirrors the `managed == false` branch of `Channel::encodeAPA102()`
     ///        .. `Channel::encodeHD108()` (`channel.cpp.hpp`, ~712-815) -- see
     ///        file-level comment for why `managed` is always `false` here.
-    static void encode(fl::PixelIterator& it, fl::vector_psram<u8>& out) FL_NO_EXCEPT {
+    static void encode(fl::PixelIterator& it, detail::ChannelFrameOutput& out) FL_NO_EXCEPT {
         switch (CHIPSET) {
             case fl::SpiChipset::APA102:
             case fl::SpiChipset::DOTSTAR:

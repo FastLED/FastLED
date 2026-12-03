@@ -73,6 +73,7 @@ def test_malformed_budget_line_is_rejected() -> None:
 def test_checked_in_budget_file_parses() -> None:
     budgets = load_budgets()
     assert budgets[("esp32c6", "RMT")] > 0
+    assert budgets[("esp32c6", "PARLIO")] > 0
 
 
 def test_gate_applies_only_to_single_driver_legacy_runs() -> None:
@@ -109,6 +110,29 @@ def test_instruction_counter_is_reported_when_present() -> None:
 def test_instruction_counter_absent_on_other_boards() -> None:
     verdict = evaluate(_result(215.0), budget_us=280)
     assert "instr/show" not in verdict.message
+
+
+def test_real_cycles_and_post_show_state_are_reported() -> None:
+    result = _result(215.0)
+    result.update(
+        {
+            "cpu_mhz": 160,
+            "show_cycle_total": 500 * 34567,
+            "show_cycle_count": 500,
+            "show_draining_count": 499,
+            "show_ready_count": 1,
+        }
+    )
+    verdict = evaluate(result, budget_us=280)
+    assert "34567 real cycles/show" in verdict.message
+    assert "DRAINING 499, READY 1" in verdict.message
+    assert "IPC" not in verdict.message
+
+
+def test_zero_cycle_samples_are_not_reported() -> None:
+    result = _result(215.0)
+    result.update({"show_cycle_total": 0, "show_cycle_count": 0})
+    assert "cycles/show" not in evaluate(result, budget_us=280).message
 
 
 def test_zero_mean_does_not_divide_by_zero() -> None:

@@ -9,9 +9,11 @@
 #if defined(FL_IS_ESP8266)
 
 #include "fl/channels/config.h"
+#include "fl/log/log.h"
 #include "fl/stl/algorithm.h"
 #include "fl/stl/has_include.h"
 #include "fl/stl/noexcept.h"
+#include "fl/stl/chrono.h"
 #include "platforms/esp/8266/i2s_ws2812_codec.h"
 
 // The Arduino core ships the verified I2S implementation (TX + RX). Gate on the
@@ -97,22 +99,37 @@ void Esp8266I2sChannelDriver::transmit(
     i2s_set_bits(16);
 
     const fl::vector_psram<fl::u8>& data = channel->getData();
+    const fl::size sampleCount =
+        static_cast<fl::size>(i2sSamplesForBytes(static_cast<fl::u32>(data.size()))) +
+        kResetSamples;
     fl::vector<fl::u16> samples;
-    samples.resize(static_cast<fl::size>(i2sSamplesForBytes(
-                       static_cast<fl::u32>(data.size()))) +
-                   kResetSamples);
+    samples.resize(sampleCount);
+    if (samples.size() != sampleCount) {
+        FL_WARN("Esp8266I2sChannelDriver: failed to allocate sample buffer (" << sampleCount << " samples)");
+        return;
+    }
     encodeFrame(data.data(), data.size(), samples.data(), samples.size());
 
     // Stream the frame; `_nb` returns false when the DMA is momentarily full, so
-    // retry until every sample (incl. the reset tail) is queued.
+    // retry until every sample (incl. the reset tail) is queued, with a bounded
+    // timeout so a wedged I2S peripheral cannot hang indefinitely.
+    constexpr fl::u32 kTransmitTimeoutMs = 2000;
+    const fl::u32 startMs = fl::millis();
     fl::size sent = 0;
     while (sent < samples.size()) {
         if (i2s_write_sample_nb(samples[sent])) {
             ++sent;
+        } else if (static_cast<fl::u32>(fl::millis() - startMs) >= kTransmitTimeoutMs) {
+            FL_WARN("Esp8266I2sChannelDriver: timeout queuing I2S samples");
+            return;
         }
     }
     // Wait for the DMA to empty so the next frame does not clobber this one.
     while (!i2s_is_empty()) {
+        if (static_cast<fl::u32>(fl::millis() - startMs) >= kTransmitTimeoutMs) {
+            FL_WARN("Esp8266I2sChannelDriver: timeout waiting for I2S DMA drain");
+            break;
+        }
     }
 }
 

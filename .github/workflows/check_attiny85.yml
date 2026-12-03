@@ -35,6 +35,9 @@ jobs:
     uses: ./.github/workflows/build_template_binary_size.yml
     with:
       board: attiny85
+      # FROZEN SIZE THRESHOLD (enforced by ci/lint/check_size_thresholds.py
+      # and .coderabbit.yaml; see docs/SIZE_THRESHOLD_HISTORY.md). Do NOT raise
+      # to make CI green — fix the regression or pair with FROZEN_THRESHOLDS.
       max_size: 2628
       max_size_apa102: 12000
 

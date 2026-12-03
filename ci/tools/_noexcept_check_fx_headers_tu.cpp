@@ -17,6 +17,7 @@
 #include "fl/fx/2d/animartrix.hpp"
 #include "fl/fx/2d/blend.h"
 #include "fl/fx/2d/flowfield.h"
+#include "fl/fx/2d/fluid_sim.h"
 #include "fl/fx/2d/luminova.h"
 #include "fl/fx/2d/noisepalette.h"
 #include "fl/fx/2d/redsquare.h"

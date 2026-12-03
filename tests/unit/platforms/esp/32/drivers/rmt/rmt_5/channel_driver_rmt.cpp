@@ -25,6 +25,7 @@
 #include "fl/channels/data.h"
 #include "fl/channels/config.h"
 #include "fl/channels/driver.h"
+#include "fl/stl/chrono.h"
 #include "fl/stl/vector.h"
 #include "test.h"
 
@@ -152,6 +153,43 @@ FL_TEST_CASE("RMT5 driver - single channel transmission") {
     FL_CHECK(ch->isInUse() == false);
 }
 
+FL_TEST_CASE("RMT5 driver - single channel submits without temporary owners") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    uint8_t pixel[] = {0x12, 0x34, 0x56};
+    auto ch = createChannelData(18, 1, pixel);
+    long ownersDuringWrite = 0;
+    ch->setPaddingGenerator([&](fl::span<const u8> src, fl::span<u8> dst) {
+        ownersDuringWrite = ch.use_count();
+        for (size_t i = 0; i < src.size(); ++i) {
+            dst[i] = src[i];
+        }
+    });
+
+    // Exercise both initial hardware acquisition and reuse of the idle channel.
+    for (int frame = 0; frame < 2; ++frame) {
+        driver->enqueue(ch);
+        const long ownersBeforeShow = ch.use_count();
+        driver->show();
+
+        // Sorting and pending-queue copies must not add owners on this path.
+        FL_CHECK_EQ(ownersDuringWrite, ownersBeforeShow);
+        const auto& history = mock.getTransmissionHistory();
+        FL_REQUIRE_EQ(history.size(), static_cast<size_t>(frame + 1));
+        FL_CHECK_EQ(history.back().gpio_pin, 18);
+        FL_REQUIRE_EQ(history.back().buffer_copy.size(), 3u);
+        FL_CHECK_EQ(history.back().buffer_copy[0], 0x34);
+        FL_CHECK_EQ(history.back().buffer_copy[1], 0x12);
+        FL_CHECK_EQ(history.back().buffer_copy[2], 0x56);
+        FL_CHECK(driver->poll() == DriverState::DRAINING);
+
+        mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+        FL_CHECK(driver->poll() == DriverState::READY);
+        FL_CHECK_FALSE(ch->isInUse());
+    }
+}
+
 FL_TEST_CASE("RMT5 driver - multiple LED transmission") {
     resetMock();
     auto& mock = Rmt5PeripheralMock::instance();
@@ -261,6 +299,142 @@ FL_TEST_CASE("RMT5 driver - same pin sequential frames") {
     }
 }
 
+FL_TEST_CASE("RMT5 driver - changing pin and timing leaves one encoder") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+
+    driver->enqueue(createChannelData(18, 1));
+    driver->show();
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    const ChipsetTimingConfig timing(400, 400, 450, 80, "alternate timing");
+    driver->enqueue(ChannelData::create(19, timing, fl::vector_psram<uint8_t>{0, 0, 0}));
+    driver->show();
+    FL_CHECK_EQ(mock.getTransmissionCount(), 2u);
+    FL_CHECK_EQ(mock.getEncoderCount(), 1u);
+    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    FL_CHECK(driver->poll() == DriverState::READY);
+}
+
+FL_TEST_CASE("RMT5 driver - cached pin skips routing query until changed") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto showFrame = [&](int pin, int handle, size_t numLeds = 1) {
+        auto data = createChannelData(pin, numLeds);
+        const auto before = mock.getTransmissionHistory().size();
+        driver->enqueue(data);
+        driver->show();
+        FL_REQUIRE_EQ(mock.getTransmissionHistory().size(), before + 1);
+        FL_CHECK_EQ(driver->poll().state, DriverState::DRAINING);
+        mock.simulateTransmitDone(reinterpret_cast<void*>(static_cast<uintptr_t>(handle)));
+        FL_CHECK_EQ(driver->poll().state, DriverState::READY);
+    };
+
+    showFrame(18, 1);
+    const auto initialQueries = mock.getPinRoutingQueryCount();
+    FL_REQUIRE_GT(initialQueries, 0u);
+    showFrame(18, 1); // The same hardware handle must complete this frame too.
+    FL_CHECK_EQ(mock.getPinRoutingQueryCount(), initialQueries);
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+    FL_CHECK_EQ(mock.getPinRebindCount(), 0u);
+
+    // Payload buffers can change size without changing the bound hardware.
+    showFrame(18, 1, 2);
+    FL_CHECK_EQ(mock.getPinRoutingQueryCount(), initialQueries);
+    FL_CHECK_EQ(mock.getTransmissionHistory().back().buffer_size, 6u);
+
+    auto timing = createWS2812Timing();
+    timing.t1_ns += 50;
+    fl::vector_psram<uint8_t> bytes(3, 0x12);
+    auto retimed = ChannelData::create(18, timing, fl::move(bytes));
+    const auto beforeRetime = mock.getTransmissionHistory().size();
+    driver->enqueue(retimed);
+    driver->show();
+    FL_REQUIRE_EQ(mock.getTransmissionHistory().size(), beforeRetime + 1);
+    FL_CHECK_EQ(mock.getTransmissionHistory().back().timing.T1, timing.t1_ns);
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    FL_CHECK_EQ(driver->poll().state, DriverState::READY);
+    FL_CHECK_EQ(mock.getPinRoutingQueryCount(), initialQueries);
+
+    mock.simulatePinReroute(18);
+    showFrame(18, 1);
+    FL_CHECK_GT(mock.getPinRoutingQueryCount(), initialQueries);
+    FL_CHECK_EQ(mock.getPinRebindCount(), 1u);
+    const auto reclaimedQueries = mock.getPinRoutingQueryCount();
+    showFrame(18, 1);
+    FL_CHECK_EQ(mock.getPinRoutingQueryCount(), reclaimedQueries);
+
+    showFrame(19, 2);
+    FL_CHECK_GT(mock.getPinRoutingQueryCount(), reclaimedQueries);
+    FL_CHECK_EQ(mock.getTransmissionHistory().back().gpio_pin, 19);
+}
+
+FL_TEST_CASE("RMT5 driver - failed timing change preserves the existing encoder") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    void* channel_handle = reinterpret_cast<void*>(1);
+    auto original = createChannelData(18, 1);
+    auto timing = createWS2812Timing();
+    timing.t1_ns += 50;
+    auto retimed = ChannelData::create(18, timing, fl::vector_psram<uint8_t>{0, 0, 0});
+
+    driver->enqueue(original);
+    driver->show();
+    FL_REQUIRE_EQ(mock.getTransmissionCount(), 1u);
+    mock.simulateTransmitDone(channel_handle);
+    FL_REQUIRE_EQ(driver->poll().state, DriverState::READY);
+
+    mock.setEncoderCreationFailure(true);
+    driver->enqueue(retimed);
+    driver->show();
+    FL_CHECK_EQ(mock.getTransmissionCount(), 1u);
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+    FL_CHECK_EQ(mock.getEncoderCount(), 1u);
+
+    driver->enqueue(original);
+    driver->show();
+    FL_CHECK_EQ(mock.getTransmissionCount(), 2u);
+    FL_CHECK_EQ(mock.getTransmissionHistory().back().timing.T1, createWS2812Timing().t1_ns);
+    mock.simulateTransmitDone(channel_handle);
+    FL_CHECK_EQ(driver->poll().state, DriverState::READY);
+
+    mock.setEncoderCreationFailure(false);
+    driver->enqueue(retimed);
+    driver->show();
+    FL_CHECK_EQ(mock.getTransmissionCount(), 3u);
+    FL_CHECK_EQ(mock.getTransmissionHistory().back().timing.T1, timing.t1_ns);
+    FL_CHECK_EQ(mock.getEncoderCount(), 1u);
+    mock.simulateTransmitDone(channel_handle);
+    FL_CHECK_EQ(driver->poll().state, DriverState::READY);
+}
+
+FL_TEST_CASE("RMT5 driver - encoder allocation failure leaves no hardware channel") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto data = createChannelData(18, 1);
+    mock.setMaxChannels(1);
+    mock.setEncoderCreationFailure(true);
+    mock.setChannelDeletionFailure(true);
+
+    driver->enqueue(data);
+    driver->show();
+    FL_CHECK_EQ(driver->poll().state, DriverState::READY);
+    FL_CHECK_EQ(mock.getChannelCount(), 0u);
+
+    mock.setEncoderCreationFailure(false);
+    mock.setChannelDeletionFailure(false);
+    driver->enqueue(data);
+    driver->show();
+    FL_REQUIRE_EQ(mock.getTransmissionCount(), 1u);
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    FL_CHECK_EQ(driver->poll().state, DriverState::READY);
+}
+
 // FastLED#4905: another peripheral (or pinMode) can take the pin of an idle
 // cached channel. Reusing that channel must route the pin back to it, and
 // must leave an untouched pin alone.
@@ -296,6 +470,63 @@ FL_TEST_CASE("RMT5 driver - reused channel reclaims a rerouted pin") {
 
     showFrame();
     FL_CHECK(mock.getPinRebindCount() == 1);
+}
+
+FL_TEST_CASE("RMT5 driver - failed pin rebind skips submission and retries next frame") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto data = createChannelData(18, 1);
+    void* handle = reinterpret_cast<void*>(1);
+
+    driver->enqueue(data);
+    driver->show();
+    mock.simulateTransmitDone(handle);
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    mock.simulatePinReroute(18);
+    mock.setPinRebindFailure(true);
+    driver->enqueue(data);
+    driver->show();
+    FL_CHECK_EQ(mock.getTransmissionCount(), 1u);
+    if (mock.getTransmissionCount() > 1u) {
+        mock.simulateTransmitDone(handle);
+    }
+    FL_CHECK(driver->poll() == DriverState::READY);
+    FL_CHECK_FALSE(data->isInUse());
+
+    mock.setPinRebindFailure(false);
+    driver->enqueue(data);
+    driver->show();
+    FL_CHECK_EQ(mock.getTransmissionCount(), 2u);
+    FL_CHECK_EQ(mock.getPinRebindCount(), 1u);
+    mock.simulateTransmitDone(handle);
+    FL_CHECK(driver->poll() == DriverState::READY);
+}
+
+FL_TEST_CASE("RMT5 driver - failed disable during pin reclaim preserves channel ownership") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto data = createChannelData(18, 1);
+    void* handle = reinterpret_cast<void*>(1);
+
+    driver->enqueue(data);
+    driver->show();
+    mock.simulateTransmitDone(handle);
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+    FL_REQUIRE(mock.isChannelEnabled(handle));
+
+    mock.simulatePinReroute(18);
+    mock.setPinRebindDisableFailure(true);
+    driver->enqueue(data);
+    driver->show();
+    FL_CHECK_EQ(mock.getTransmissionCount(), 1u);
+    FL_CHECK(driver->poll() == DriverState::READY);
+
+    mock.setPinRebindDisableFailure(false);
+    driver.reset();
+    FL_CHECK_EQ(mock.getChannelCount(), 0u);
 }
 
 // FastLED#5356: enabling and disabling the RMT channel around every frame
@@ -426,6 +657,271 @@ FL_TEST_CASE("RMT5 driver - failed channel setup rolls back and allows retry") {
     FL_CHECK_FALSE(valid->isInUse());
 }
 
+FL_TEST_CASE("RMT5 driver - callback registration failure releases the new channel and encoder") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto frame = createChannelData(18, 1);
+
+    mock.setCallbackRegistrationFailure(true);
+    driver->enqueue(frame);
+    driver->show();
+
+    FL_CHECK_EQ(mock.getChannelCount(), 0u);
+    FL_CHECK_EQ(mock.getEncoderCount(), 0u);
+    FL_CHECK_EQ(mock.getTransmissionCount(), 0u);
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+    FL_CHECK_FALSE(frame->isInUse());
+
+    mock.setCallbackRegistrationFailure(false);
+    driver->enqueue(frame);
+    driver->show();
+
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+    FL_CHECK_EQ(mock.getEncoderCount(), 1u);
+    FL_REQUIRE_EQ(mock.getTransmissionCount(), 1u);
+
+    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    FL_CHECK(driver->poll() == DriverState::READY);
+    FL_CHECK_FALSE(frame->isInUse());
+}
+
+FL_TEST_CASE("RMT5 driver - learned allocation reduction updates later ledger entries") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& memMgr = RmtMemoryManager::instance();
+    auto driver = ChannelEngineRMT::create();
+    const auto recoveries = memMgr.recoveryAllocationCount();
+
+    // The first channel learns the smaller limit. The next channel fits on
+    // its first hardware attempt but must also record the smaller allocation.
+    mock.setMaxSymbolsPerChannel(SOC_RMT_MEM_WORDS_PER_CHANNEL);
+    memMgr.setTxAllocationWords(2 * SOC_RMT_MEM_WORDS_PER_CHANNEL);
+    driver->enqueue(createChannelData(18, 2));
+    driver->enqueue(createChannelData(19, 1));
+    driver->show();
+    memMgr.setTxAllocationWords(SOC_RMT_MEM_WORDS_PER_CHANNEL);
+
+    FL_CHECK_EQ(mock.getTransmissionCount(), 2u);
+    FL_CHECK_EQ(memMgr.recoveryAllocationCount(), recoveries + 2);
+    FL_CHECK_EQ(memMgr.lastRecoveryAllocationId(), 1u);
+    FL_CHECK_EQ(memMgr.lastRecoveryAllocationWords(), SOC_RMT_MEM_WORDS_PER_CHANNEL);
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    FL_CHECK(driver->poll() == DriverState::READY);
+}
+
+FL_TEST_CASE("RMT5 driver - failed callback cleanup retains the channel for retry") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto frame = createChannelData(18, 1);
+
+    mock.setCallbackRegistrationFailure(true);
+    mock.setChannelDeletionFailure(true);
+    driver->enqueue(frame);
+    driver->show();
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+    FL_CHECK_EQ(mock.getEncoderCount(), 1u);
+    FL_CHECK_EQ(mock.getTransmissionCount(), 0u);
+    FL_CHECK(driver->poll() == DriverState::READY);
+
+    mock.setCallbackRegistrationFailure(false);
+    mock.setChannelDeletionFailure(false);
+    driver->enqueue(frame);
+    driver->show();
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+    FL_CHECK_EQ(mock.getTransmissionCount(), 1u);
+
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    FL_CHECK(driver->poll() == DriverState::READY);
+    driver.reset();
+    FL_CHECK_EQ(mock.getChannelCount(), 0u);
+}
+
+FL_TEST_CASE("RMT5 driver - failed pin changes leave a reusable slot") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& memMgr = RmtMemoryManager::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto valid = createChannelData(18, 1);
+    auto invalid = createChannelData(-1, 1);
+
+    for (size_t frame = 0; frame < 3; ++frame) {
+        driver->enqueue(valid);
+        driver->show();
+        FL_REQUIRE_EQ(mock.getTransmissionCount(), frame + 1);
+        FL_CHECK_EQ(memMgr.lastTxAllocationId(), 0u);
+        mock.simulateTransmitDone(
+            reinterpret_cast<void*>(static_cast<uintptr_t>(frame + 1)));
+        FL_REQUIRE(driver->poll() == DriverState::READY);
+
+        driver->enqueue(invalid);
+        driver->show();
+        FL_REQUIRE(driver->poll() == DriverState::READY);
+        FL_CHECK_FALSE(invalid->isInUse());
+        FL_CHECK_EQ(mock.getChannelCount(), 0u);
+    }
+}
+
+FL_TEST_CASE("RMT5 driver - failed pin change keeps the original pin channel reusable") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto original = createChannelData(18, 1);
+    auto replacement = createChannelData(19, 1);
+    void* originalHandle = reinterpret_cast<void*>(1);
+
+    driver->enqueue(original);
+    driver->show();
+    mock.simulateTransmitDone(originalHandle);
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    FL_SUBCASE("channel wait times out") {
+        mock.setWaitFailure(true);
+        driver->enqueue(replacement);
+        driver->show();
+        mock.setWaitFailure(false);
+    }
+    FL_SUBCASE("hardware deletion fails") {
+        mock.setChannelDeletionFailure(true);
+        driver->enqueue(replacement);
+        driver->show();
+        mock.setChannelDeletionFailure(false);
+    }
+    FL_REQUIRE_EQ(mock.getTransmissionCount(), 1u);
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+    FL_CHECK_FALSE(replacement->isInUse());
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+    FL_CHECK_EQ(mock.getEncoderCount(), 1u);
+
+    driver->enqueue(original);
+    driver->show();
+    FL_REQUIRE_EQ(mock.getTransmissionCount(), 2u);
+    mock.simulateTransmitDone(originalHandle);
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    driver->enqueue(replacement);
+    driver->show();
+    FL_REQUIRE_EQ(mock.getTransmissionCount(), 3u);
+    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+    driver.reset();
+    FL_CHECK_EQ(mock.getChannelCount(), 0u);
+}
+
+FL_TEST_CASE("RMT5 driver - network reconfiguration preserves a channel that cannot be deleted") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& network = fl::detail::NetworkStateTracker::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto data = createChannelData(18, 1);
+    void* originalHandle = reinterpret_cast<void*>(1);
+
+    driver->enqueue(data);
+    driver->show();
+    mock.simulateTransmitDone(originalHandle);
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    const auto rollbacks = fl::detail::RmtMemoryManager::instance().rollbackAllocationCount();
+    network.setActive(true);
+    mock.setChannelDeletionFailure(true);
+    driver->enqueue(data);
+    driver->show();
+    mock.setChannelDeletionFailure(false);
+
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+    FL_CHECK_EQ(mock.getEncoderCount(), 1u);
+    FL_CHECK_EQ(fl::detail::RmtMemoryManager::instance().rollbackAllocationCount(), rollbacks);
+    FL_CHECK_EQ(mock.getTransmissionCount(), 2u);
+    mock.simulateTransmitDone(originalHandle);
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    driver->enqueue(data);
+    driver->show();
+    network.setActive(false);
+    network.hasChanged();
+
+    FL_CHECK_EQ(fl::detail::RmtMemoryManager::instance().rollbackAllocationCount(), rollbacks + 1);
+    FL_CHECK_EQ(mock.getTransmissionCount(), 3u);
+    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    FL_CHECK(driver->poll() == DriverState::READY);
+    driver.reset();
+    FL_CHECK_EQ(mock.getChannelCount(), 0u);
+}
+
+FL_TEST_CASE("RMT5 driver - network channel reduction retries an undeletable slot") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& network = fl::detail::NetworkStateTracker::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto first = createChannelData(18, 2);
+    auto second = createChannelData(19, 1);
+    void* firstHandle = reinterpret_cast<void*>(1);
+    void* secondHandle = reinterpret_cast<void*>(2);
+
+    driver->enqueue(first);
+    driver->enqueue(second);
+    driver->show();
+    mock.simulateTransmitDone(firstHandle);
+    mock.simulateTransmitDone(secondHandle);
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    const auto waits = mock.getWaitAllDoneCount();
+    network.setActive(true);
+    mock.setChannelDeletionFailure(true);
+    driver->enqueue(second);
+    driver->show();
+    mock.setChannelDeletionFailure(false);
+
+    FL_CHECK_EQ(mock.getWaitAllDoneCount(), waits + 1);
+    FL_CHECK_EQ(mock.getChannelCount(), 2u);
+    FL_CHECK_EQ(mock.getEncoderCount(), 2u);
+    FL_CHECK_EQ(mock.getTransmissionCount(), 3u);
+    mock.simulateTransmitDone(secondHandle);
+    FL_CHECK(driver->poll() == DriverState::READY);
+
+    driver->enqueue(first);
+    driver->show();
+    network.setActive(false);
+    network.hasChanged();
+
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+    FL_CHECK_EQ(mock.getEncoderCount(), 1u);
+    FL_CHECK_EQ(mock.getTransmissionCount(), 4u);
+    mock.simulateTransmitDone(firstHandle);
+    mock.simulateTransmitDone(reinterpret_cast<void*>(3));
+    FL_CHECK(driver->poll() == DriverState::READY);
+    driver.reset();
+    FL_CHECK_EQ(mock.getChannelCount(), 0u);
+}
+
+FL_TEST_CASE("RMT5 driver - idle hardware takes priority over a vacant slot") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    driver->enqueue(createChannelData(18, 2));
+    driver->enqueue(createChannelData(19, 1));
+    driver->show();
+    FL_REQUIRE_EQ(mock.getTransmissionCount(), 2u);
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    driver->enqueue(createChannelData(-1, 1));
+    driver->show();
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+    FL_REQUIRE_EQ(mock.getChannelCount(), 1u);
+    mock.setMaxChannels(1);
+
+    driver->enqueue(createChannelData(20, 1));
+    driver->show();
+    FL_REQUIRE_EQ(mock.getTransmissionCount(), 3u);
+    FL_CHECK_EQ(mock.getTransmissionHistory().back().gpio_pin, 20);
+    mock.simulateTransmitDone(reinterpret_cast<void*>(3));
+    FL_CHECK(driver->poll() == DriverState::READY);
+}
+
 FL_TEST_CASE("RMT5 driver - failed strip setup does not drop a valid strip") {
     resetMock();
     auto& mock = Rmt5PeripheralMock::instance();
@@ -469,11 +965,17 @@ FL_TEST_CASE("RMT5 driver - strips beyond channel limit wait for a free channel"
     FL_CHECK_EQ(mock.getChannelCount(), 1u);
     FL_CHECK_EQ(mock.getTransmissionCount(), 1u);
     FL_CHECK(driver->poll() == DriverState::BUSY);
+    FL_REQUIRE_EQ(mock.getTransmissionHistory().size(), 1u);
+    FL_CHECK_EQ(mock.getTransmissionHistory()[0].gpio_pin, 18);
+    FL_CHECK_EQ(mock.getTransmissionHistory()[0].buffer_size, 30u);
 
     mock.simulateTransmitDone(reinterpret_cast<void*>(1));
     // The second strip is now on the wire and nothing is pending.
     FL_CHECK(driver->poll() == DriverState::DRAINING);
     FL_CHECK_EQ(mock.getTransmissionCount(), 2u);
+    FL_REQUIRE_EQ(mock.getTransmissionHistory().size(), 2u);
+    FL_CHECK_EQ(mock.getTransmissionHistory()[1].gpio_pin, 19);
+    FL_CHECK_EQ(mock.getTransmissionHistory()[1].buffer_size, 15u);
 
     for (int i = 0; i < 10 && second->isInUse(); i++) {
         mock.simulateTransmitDone(reinterpret_cast<void*>(2));
@@ -485,29 +987,61 @@ FL_TEST_CASE("RMT5 driver - strips beyond channel limit wait for a free channel"
     mock.setMaxChannels(0);
 }
 
-// TODO: Re-enable after fixing driver failure handling
-// FL_TEST_CASE("RMT5 driver - handle transmission failure") {
-//     resetMock();
-//     auto& mock = Rmt5PeripheralMock::instance();
-//     auto driver = ChannelEngineRMT::create();
+FL_TEST_CASE("RMT5 driver - failed submission and disable preserve channel ownership") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto data = createChannelData(18, 1);
+    void* handle = reinterpret_cast<void*>(1);
 
-//     // Inject failure
-//     mock.setTransmitFailure(true);
+    mock.setTransmitFailure(true);
+    mock.setDisableFailure(true);
+    driver->enqueue(data);
+    driver->show();
+    FL_CHECK_EQ(mock.getTransmissionCount(), 0u);
+    FL_CHECK(driver->poll() == DriverState::READY);
+    FL_CHECK_FALSE(data->isInUse());
+    FL_CHECK(mock.isChannelEnabled(handle));
 
-//     auto ch = createChannelData(18, 1);
-//     driver->enqueue(ch);
-//     driver->show();
+    mock.setTransmitFailure(false);
+    mock.setDisableFailure(false);
+    driver.reset();
+    FL_CHECK_EQ(mock.getChannelCount(), 0u);
+}
 
-//     // Engine should handle failure gracefully (no crash)
-//     auto state = driver->poll();
-//     (void)state; // May be READY or ERROR depending on implementation
+FL_TEST_CASE("RMT5 driver - failed submission releases the frame") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto first = createChannelData(18, 10);
+    auto second = createChannelData(19, 1);
+    auto retry = first;
+    uintptr_t retryHandle = 1;
 
-//     // Disable failure for next test
-//     mock.setTransmitFailure(false);
+    mock.setTransmitFailure(true);
+    driver->enqueue(first);
+    FL_SUBCASE("single strip") {}
+    FL_SUBCASE("multiple strips") {
+        driver->enqueue(second);
+        // The mock assigns a new handle when the idle channel changes pins.
+        retry = second;
+        retryHandle = 2;
+    }
+    driver->show();
+    mock.setTransmitFailure(false);
 
-//     // Note: The channel may be in an error state and stuck BUSY.
-//     // The driver destructor has a timeout to handle this gracefully.
-// }
+    FL_CHECK_EQ(mock.getTransmissionCount(), 0u);
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+    FL_CHECK_FALSE(first->isInUse());
+    FL_CHECK_FALSE(second->isInUse());
+
+    driver->enqueue(retry);
+    driver->show();
+    FL_REQUIRE_EQ(mock.getTransmissionCount(), 1u);
+    mock.simulateTransmitDone(reinterpret_cast<void*>(retryHandle));
+    FL_CHECK(driver->poll() == DriverState::READY);
+    FL_CHECK_FALSE(retry->isInUse());
+}
 
 //=============================================================================
 // Test Suite: Edge Cases
@@ -525,21 +1059,104 @@ FL_TEST_CASE("RMT5 driver - empty enqueue") {
     FL_CHECK(mock.getTransmissionCount() == 0);
 }
 
-// TODO: Re-enable after fixing driver 0-byte buffer handling
-// FL_TEST_CASE("RMT5 driver - zero LED channel") {
-//     resetMock();
-//     auto driver = ChannelEngineRMT::create();
+FL_TEST_CASE("RMT5 driver - queued strips on one pin transmit serially") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto first = createChannelData(18, 2);
+    auto second = createChannelData(18, 1);
 
-//     auto ch = createChannelData(18, 0);  // Zero LEDs
+    driver->enqueue(first);
+    driver->enqueue(second);
+    driver->show();
 
-//     driver->enqueue(ch);
-//     driver->show();
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+    FL_CHECK_EQ(mock.getTransmissionCount(), 1u);
+    FL_CHECK(driver->poll() == DriverState::BUSY);
 
-//     // Should handle gracefully (0 bytes = no transmission, immediate READY)
-//     auto state = driver->poll();
-//     FL_CHECK(state == DriverState::READY);
-//     FL_CHECK(ch->isInUse() == false);  // Should not be in use (no valid transmission)
-// }
+    auto handle = reinterpret_cast<void*>(1);
+    mock.simulateTransmitDone(handle);
+    driver->poll();
+    FL_CHECK_EQ(mock.getTransmissionCount(), 2u);
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+
+    mock.simulateTransmitDone(handle);
+    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    FL_CHECK(driver->poll() == DriverState::READY);
+    FL_CHECK_FALSE(first->isInUse());
+    FL_CHECK_FALSE(second->isInUse());
+}
+
+FL_TEST_CASE("RMT5 driver - zero LED channel leaves the hardware idle") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto ch = createChannelData(18, 0);
+
+    driver->enqueue(ch);
+    driver->show();
+
+    FL_CHECK_FALSE(ch->isInUse());
+    FL_CHECK(driver->poll() == DriverState::READY);
+    FL_CHECK_EQ(mock.getChannelCount(), 0u);
+    FL_CHECK_EQ(mock.getTransmissionCount(), 0u);
+}
+
+FL_TEST_CASE("RMT5 driver - queued payload can be populated before show") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto ch = createChannelData(18, 0);
+
+    driver->enqueue(ch);
+    ch->getData() = createChannelData(18, 1)->getData();
+    driver->show();
+
+    FL_REQUIRE_EQ(mock.getTransmissionCount(), 1u);
+    FL_CHECK_TRUE(ch->isInUse());
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    FL_CHECK(driver->poll() == DriverState::READY);
+    FL_CHECK_FALSE(ch->isInUse());
+}
+
+FL_TEST_CASE("RMT5 driver - show timeout preserves the active frame") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto active = createChannelData(18, 1);
+    auto next = createChannelData(19, 1);
+
+    driver->enqueue(active);
+    driver->show();
+    FL_REQUIRE_EQ(mock.getTransmissionCount(), 1u);
+    FL_CHECK(active->isInUse());
+
+    driver->enqueue(next);
+    fl::u32 nowMs = 0;
+    fl::inject_time_provider([&nowMs]() { return nowMs += 1000; });
+    driver->show();
+    fl::clear_time_provider();
+
+    const auto submitted = mock.getTransmissionCount();
+    FL_CHECK_EQ(submitted, 1u);
+    FL_CHECK(active->isInUse());
+    FL_CHECK_FALSE(next->isInUse());
+
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    if (submitted > 1) {
+        // Drain the unexpected transfer so the regression can fail immediately.
+        mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    }
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+    FL_REQUIRE_FALSE(active->isInUse());
+
+    driver->enqueue(next);
+    driver->show();
+    FL_CHECK_EQ(mock.getTransmissionCount(), 2u);
+    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    FL_CHECK(driver->poll() == DriverState::READY);
+    FL_CHECK_FALSE(next->isInUse());
+}
 
 FL_TEST_CASE("RMT5 driver - rapid show() calls") {
     resetMock();
@@ -617,6 +1234,78 @@ FL_TEST_CASE("RMT5 driver - long strip still uses DMA when available") {
     // 300 LEDs = 900 bytes = 7200 RMT symbols, past the DMA block size, so the
     // streaming backend is still worth its heap.
     FL_CHECK(frameUsedDma(300, true) == true);
+}
+
+FL_TEST_CASE("RMT5 driver - network reconfiguration keeps the DMA channel") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& network = fl::detail::NetworkStateTracker::instance();
+    auto& memMgr = RmtMemoryManager::instance();
+    memMgr.setDMAHardwareAvailable(true);
+    auto driver = ChannelEngineRMT::create();
+    auto data = createChannelData(18, 300);
+
+    driver->enqueue(data);
+    driver->show();
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    FL_CHECK(driver->poll() == DriverState::READY);
+
+    network.setActive(true);
+    driver->enqueue(data);
+    driver->show();
+    network.setActive(false);
+    network.hasChanged();
+    memMgr.setDMAHardwareAvailable(false);
+
+    const auto& history = mock.getTransmissionHistory();
+    FL_CHECK_EQ(history.size(), 2u);
+    if (history.size() == 2) {
+        FL_CHECK(history.front().used_dma);
+        FL_CHECK(history.back().used_dma);
+    }
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    FL_CHECK(driver->poll() == DriverState::READY);
+}
+
+FL_TEST_CASE("RMT5 driver - network channel reduction evicts on-chip hardware before DMA") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& network = fl::detail::NetworkStateTracker::instance();
+    auto& memMgr = RmtMemoryManager::instance();
+    auto driver = ChannelEngineRMT::create();
+    auto onChip = createChannelData(18, 301);
+    auto dma = createChannelData(19, 300);
+    void* onChipHandle = reinterpret_cast<void*>(1);
+    void* dmaHandle = reinterpret_cast<void*>(2);
+
+    // Seed an on-chip channel, then put the DMA channel in the last slot.
+    driver->enqueue(onChip);
+    driver->show();
+    mock.simulateTransmitDone(onChipHandle);
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+    memMgr.setDMAHardwareAvailable(true);
+    driver->enqueue(onChip);
+    driver->enqueue(dma);
+    driver->show();
+    mock.simulateTransmitDone(onChipHandle);
+    mock.simulateTransmitDone(dmaHandle);
+    FL_CHECK(driver->poll() == DriverState::READY);
+
+    network.setActive(true);
+    driver->enqueue(dma);
+    driver->show();
+    network.setActive(false);
+    network.hasChanged();
+    memMgr.setDMAHardwareAvailable(false);
+
+    const auto& history = mock.getTransmissionHistory();
+    FL_REQUIRE_EQ(history.size(), 4u);
+    FL_CHECK(history[2].used_dma);
+    FL_CHECK(history.back().used_dma);
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+    mock.simulateTransmitDone(dmaHandle);
+    FL_CHECK(driver->poll() == DriverState::READY);
 }
 
 FL_TEST_CASE("RMT5 driver - no DMA hardware means no DMA channel") {
