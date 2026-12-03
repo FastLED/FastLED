@@ -72,9 +72,10 @@ bool parlioDmaPsramAvailable() FL_NO_EXCEPT {
     return false;
 #else
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
-    // ESP32-P4 PSRAM does not carry MALLOC_CAP_DMA in ESP-IDF 5.5+, even
-    // though PARLIO AXI-DMA streams directly from cache-aligned external RAM.
-    constexpr fl::u32 caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_CACHE_ALIGNED | MALLOC_CAP_8BIT;
+    // ESP32-P4 PSRAM does not carry MALLOC_CAP_DMA in ESP-IDF 5.5+, and
+    // heap_caps_get_largest_free_block() does not match MALLOC_CAP_CACHE_ALIGNED
+    // (which is applied by the allocator in allocateDmaBuffer()).
+    constexpr fl::u32 caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
 #else
     constexpr fl::u32 caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
 #endif
