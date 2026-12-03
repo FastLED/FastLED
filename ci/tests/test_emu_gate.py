@@ -272,16 +272,23 @@ class EmuGateTest(unittest.TestCase):
                 "--run",
                 cwd=self.repo.parent,
                 env=env,
+                start_new_session=os.name == "posix",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            deadline = asyncio.get_running_loop().time() + 5.0
-            while not ready.exists() and asyncio.get_running_loop().time() < deadline:
-                await asyncio.sleep(0.02)
-            self.assertTrue(ready.exists())
-            child.terminate()
-            await asyncio.wait_for(child.wait(), 5.0)
-            return child.returncode or 0
+            try:
+                deadline = asyncio.get_running_loop().time() + 5.0
+                while (
+                    not ready.exists() and asyncio.get_running_loop().time() < deadline
+                ):
+                    await asyncio.sleep(0.02)
+                self.assertTrue(ready.exists())
+                child.terminate()
+                await asyncio.wait_for(child.wait(), 5.0)
+                return child.returncode or 0
+            finally:
+                if child.returncode is None:
+                    await _terminate_tree(child)
 
         code = asyncio.run(run_and_terminate())
         self.assertEqual(code, 143)

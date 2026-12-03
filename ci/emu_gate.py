@@ -220,13 +220,30 @@ async def _kill_and_reap(child: asyncio.subprocess.Process) -> None:
     await child.wait()
 
 
+_GIT_REPO_ENV_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+    }
+)
+
+
 async def execute(
     args: list[str], repo: Path, timeout: float, capture: bool
 ) -> ExecResult:
     """Drain git output; stream tests to stderr. Kill the process group on timeout/cancel/SIGTERM."""
+    env: dict[str, str] | None = None
+    if args and args[0] == "git":
+        env = {k: v for k, v in os.environ.items() if k not in _GIT_REPO_ENV_VARS}
     child = await asyncio.create_subprocess_exec(
         *args,
         cwd=repo,
+        env=env,
         start_new_session=os.name == "posix",
         stdout=asyncio.subprocess.PIPE if capture else sys.stderr,
         stderr=asyncio.subprocess.PIPE if capture else sys.stderr,
