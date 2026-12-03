@@ -460,4 +460,48 @@ FL_TEST_CASE("RP FLEX_IO defers native SPI pin pairs to the hardware driver") {
     }
 }
 
+FL_TEST_CASE("RP PIO drops pending channels on busy show and aborts DMA before release in dtor") {
+    resetTxMock();
+    RpPioTxPeripheralMock& peripheral = RpPioTxPeripheralMock::instance();
+    fl::vector_psram<u8> bytes;
+    bytes.push_back(0xAA);
+    auto active = makeChannel(10, bytes);
+    auto dropped = makeChannel(12, bytes);
+
+    {
+        ChannelEngineRpPio engine(createTxMockPeripheral());
+        engine.enqueue(active);
+        engine.show();
+        FL_REQUIRE(active->isInUse());
+
+        // Calling show() while active must drop the queued frame rather than
+        // merging it into a later show().
+        engine.enqueue(dropped);
+        engine.show();
+        FL_CHECK_FALSE(dropped->isInUse());
+        FL_CHECK(active->isInUse());
+
+        peripheral.dmaBusy = false;
+        peripheral.terminal = true;
+        FL_REQUIRE_EQ(engine.poll(), IChannelDriver::DriverState::DRAINING);
+        peripheral.timeUs += 400;
+        FL_REQUIRE_EQ(engine.poll(), IChannelDriver::DriverState::READY);
+        FL_CHECK_FALSE(active->isInUse());
+
+        // Next show() with nothing newly enqueued must be a no-op (dropped was not retained).
+        const int startsBefore = peripheral.startCalls;
+        engine.show();
+        FL_CHECK_EQ(peripheral.startCalls, startsBefore);
+
+        // Start a frame and destroy engine mid-transfer: abort must run.
+        peripheral.dmaBusy = true;
+        peripheral.terminal = false;
+        engine.enqueue(active);
+        engine.show();
+        FL_REQUIRE(active->isInUse());
+    }
+    FL_CHECK_FALSE(active->isInUse());
+    FL_CHECK(peripheral.abortCalls > 0);
+}
+
 }  // FL_TEST_FILE

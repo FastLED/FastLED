@@ -38,15 +38,18 @@ ChannelEngineRpPio::ChannelEngineRpPio(
 }
 
 ChannelEngineRpPio::~ChannelEngineRpPio() {
-    releaseInFlight();
+    // Stop DMA before releasing in-flight buffers and ChannelData ownership.
     for (TxSlot& slot : mTxSlots) {
-        slot.peripheral->abort();
-        slot.peripheral->deinitialize();
+        if (slot.peripheral) {
+            slot.peripheral->abort();
+            slot.peripheral->deinitialize();
+        }
     }
     if (mSpiPeripheral) {
         mSpiPeripheral->abort();
         mSpiPeripheral->deinitialize();
     }
+    releaseInFlight();
 }
 
 bool ChannelEngineRpPio::canHandle(const ChannelDataPtr& data) const FL_NO_EXCEPT {
@@ -71,7 +74,11 @@ void ChannelEngineRpPio::enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT {
 }
 
 void ChannelEngineRpPio::show() FL_NO_EXCEPT {
-    if (mActive || mPendingChannels.empty()) {
+    if (mActive) {
+        mPendingChannels.clear();
+        return;
+    }
+    if (mPendingChannels.empty()) {
         return;
     }
     mInFlightChannels = fl::move(mPendingChannels);
@@ -257,6 +264,11 @@ bool ChannelEngineRpPio::startSpi(size_t job_index) FL_NO_EXCEPT {
     for (u8 byte : input) {
         mSpiWords.push_back(static_cast<u32>(byte) << 24);
     }
+    if (mSpiWords.size() != input.size()) {
+        mSpiPeripheral->deinitialize();
+        mSpiWords.clear();
+        return false;
+    }
     mLastStartAttempted = true;
     mLastWordCount = mSpiWords.size();
     mLastStartSucceeded = mSpiPeripheral->startTxDma(mSpiWords.data(), mSpiWords.size());
@@ -306,7 +318,13 @@ bool ChannelEngineRpPio::startClockless(TxSlot& slot, size_t job_index) FL_NO_EX
         // the base pin, and lane 0 is the channel on the base pin.
         const u8 unit = rpPioPackedTransferBytes(lanes);
         const size_t total_bytes = input.size() * lanes;
-        words.resize((total_bytes + 3u) / 4u, 0u);
+        const size_t word_count = (total_bytes + 3u) / 4u;
+        words.resize(word_count, 0u);
+        if (words.size() != word_count) {
+            slot.peripheral->deinitialize();
+            words.clear();
+            return false;
+        }
         size_t byte_offset = 0;
         for (size_t byte_index = 0; byte_index < input.size(); ++byte_index) {
             u32 high = 0;  // planes 7..4 for 8 lanes, else unused
@@ -339,7 +357,8 @@ bool ChannelEngineRpPio::startClockless(TxSlot& slot, size_t job_index) FL_NO_EX
         // XTRA0 chipsets (GE8822, GW6205) expect that many zero bits after
         // every byte, which breaks byte alignment: fall back to one 32-bit
         // word per bit-plane (plane in the MSBs), zero planes for the tail.
-        words.reserve(input.size() * (8u + extra_zero_bits));
+        const size_t expected_words = input.size() * (8u + extra_zero_bits);
+        words.reserve(expected_words);
         for (size_t byte_index = 0; byte_index < input.size(); ++byte_index) {
             for (int bit = 7; bit >= 0; --bit) {
                 u32 plane = 0;
@@ -352,6 +371,11 @@ bool ChannelEngineRpPio::startClockless(TxSlot& slot, size_t job_index) FL_NO_EX
             for (u8 extra = 0; extra < extra_zero_bits; ++extra) {
                 words.push_back(0u);
             }
+        }
+        if (words.size() != expected_words) {
+            slot.peripheral->deinitialize();
+            words.clear();
+            return false;
         }
         transfers = words.size();
     }
