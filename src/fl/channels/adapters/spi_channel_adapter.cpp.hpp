@@ -71,14 +71,18 @@ SpiChannelEngineAdapter::SpiChannelEngineAdapter(const char* name)
 SpiChannelEngineAdapter::~SpiChannelEngineAdapter() FL_NO_EXCEPT {
     FL_DBG("SpiChannelEngineAdapter: Destructor for '" << mName << "'");
 
-    // Clear any enqueued channels that were never transmitted
-    // This prevents infinite loop in poll() which returns DRAINING if enqueued channels exist
+    // Clear any enqueued channels that were never transmitted so poll() can
+    // reach READY instead of reporting DRAINING.
+    for (auto& channel : mEnqueuedChannels) {
+        if (channel) {
+            channel->setInUse(false);
+        }
+    }
     mEnqueuedChannels.clear();
 
-    // Poll until READY to ensure cleanup of any in-flight transmissions
-    while (poll() != DriverState::READY) {
-        // Busy-wait for transmission completion
-        // This is acceptable in destructor context
+    // Bounded wait for any in-flight transmissions before shutting down hardware
+    if (!waitForReady()) {
+        FL_ERROR("SpiChannelEngineAdapter: Destructor timeout waiting for READY");
     }
 
     // Shutdown all initialized controllers
@@ -88,6 +92,16 @@ SpiChannelEngineAdapter::~SpiChannelEngineAdapter() FL_NO_EXCEPT {
         }
         if (ctrl.controller) ctrl.controller->setStreamCompletionCallback(nullptr, nullptr);
     }
+
+    // Release any channels that remained in flight after a timeout
+    for (auto& channel : mTransmittingChannels) {
+        if (channel) {
+            channel->setInUse(false);
+        }
+    }
+    mTransmittingChannels.clear();
+    mStreamingFrame = false;
+    mNextStreamingChannel = 0;
 }
 
 int SpiChannelEngineAdapter::getPriority() const FL_NO_EXCEPT {
@@ -235,19 +249,40 @@ void SpiChannelEngineAdapter::enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT {
 }
 
 void SpiChannelEngineAdapter::show() FL_NO_EXCEPT {
-    if (mStreamingFrame) {
-        // Preserve the active frame and its source owners if called early.
-        if (advanceStreaming() == DriverState::BUSY) return;
-    }
     if (mEnqueuedChannels.empty()) {
+        if (mStreamingFrame) {
+            (void)advanceStreaming();
+        }
         return;
     }
 
-    FL_DBG("SpiChannelEngineAdapter: show() called with " << mEnqueuedChannels.size() << " channels");
-
-    // Move enqueued channels to transmitting list
-    mTransmittingChannels = fl::move(mEnqueuedChannels);
+    // Detach newly enqueued channels before waiting so poll() can return READY
+    // once the active frame completes instead of livelocking in DRAINING.
+    fl::vector<ChannelDataPtr> pending = fl::move(mEnqueuedChannels);
     mEnqueuedChannels.clear();
+
+    if (!waitForReady()) {
+        FL_WARN("SpiChannelEngineAdapter: show() timed out waiting for previous transmission; dropping frame");
+        for (auto& channel : pending) {
+            if (channel) {
+                channel->setInUse(false);
+            }
+        }
+        return;
+    }
+
+    FL_DBG("SpiChannelEngineAdapter: show() called with " << pending.size() << " channels");
+
+    // Mark ALL pending channels in use upfront so deferred channels (1..N)
+    // cannot be mutated while channel 0 is transmitting.
+    for (auto& channel : pending) {
+        if (channel) {
+            channel->setInUse(true);
+        }
+    }
+
+    // Move pending channels to transmitting list
+    mTransmittingChannels = fl::move(pending);
 
     for (const auto& ctrl : mControllers) {
         if (ctrl.controller->supportsStreaming()) {
@@ -271,6 +306,11 @@ void SpiChannelEngineAdapter::show() FL_NO_EXCEPT {
 
         if (!transmitBatch(group.channels)) {
             FL_WARN("SpiChannelEngineAdapter: Failed to transmit batch for clock pin " << group.clockPin);
+            for (const auto& channel : group.channels) {
+                if (channel) {
+                    channel->setInUse(false);
+                }
+            }
             // Continue with other groups rather than aborting entirely
         }
     }

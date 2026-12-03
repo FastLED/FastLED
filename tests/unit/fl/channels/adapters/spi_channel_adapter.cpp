@@ -767,4 +767,54 @@ FL_TEST_CASE("SpiChannelEngineAdapter - AUTO preserves controller priority") {
     FL_CHECK_FALSE(fallback->wasTransmitCalled());
 }
 
+FL_TEST_CASE("SpiChannelEngineAdapter - streaming protects channels 1..N, avoids DRAINING livelock, and bounds dtor") {
+    auto hw = fl::make_shared<MockSpiHw>(1, "SPI2");
+    hw->setBusId(2);
+    hw->setStreaming(true);
+
+    auto first = createSpiChannelData(5, 18, Esp32SpiBus::HOST2);
+    auto second = createSpiChannelData(6, 18, Esp32SpiBus::HOST2);
+    auto dropped = createSpiChannelData(7, 18, Esp32SpiBus::HOST2);
+
+    {
+        auto adapter = SpiChannelEngineAdapter::create({hw}, {5}, {"SPI2"}, "SPI");
+        adapter->enqueue(first);
+        adapter->enqueue(second);
+        adapter->show();
+
+        // Both channel 0 and deferred channel 1 must be marked in use immediately.
+        FL_CHECK_TRUE(first->isInUse());
+        FL_CHECK_TRUE(second->isInUse());
+        FL_CHECK_EQ(adapter->poll(), IChannelDriver::DriverState::BUSY);
+
+        // Enqueue a new frame while streaming is busy: show() must time out,
+        // drop `dropped` (avoiding a stuck DRAINING livelock), and preserve
+        // the active streaming frame.
+        adapter->enqueue(dropped);
+        adapter->show();
+        FL_CHECK_FALSE(dropped->isInUse());
+        FL_CHECK_TRUE(first->isInUse());
+        FL_CHECK_TRUE(second->isInUse());
+
+        // Completing the two active channels must return READY (NOT DRAINING!).
+        hw->completeTransmission();
+        FL_CHECK_EQ(adapter->poll(), IChannelDriver::DriverState::BUSY);
+        FL_CHECK_FALSE(first->isInUse());
+        FL_CHECK_TRUE(second->isInUse());
+
+        hw->completeTransmission();
+        FL_CHECK_EQ(adapter->poll(), IChannelDriver::DriverState::READY);
+        FL_CHECK_FALSE(second->isInUse());
+
+        // Start another streaming frame and destroy adapter while still busy:
+        // destructor must exit within bounded timeout and release channels.
+        adapter->enqueue(first);
+        adapter->show();
+        FL_CHECK_TRUE(first->isInUse());
+    }
+
+    FL_CHECK_FALSE(first->isInUse());
+    FL_CHECK_FALSE(hw->hasCompletionCallback());
+}
+
 } // FL_TEST_FILE
