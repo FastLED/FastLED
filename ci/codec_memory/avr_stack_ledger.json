@@ -146,6 +146,7 @@
     "server.cpp.hpp:fl::size_t fl::Server::pull()": 216,
     "simplex.cpp.hpp:fl::u16 snoise16(fl::u32, fl::u32, fl::u32, fl::u32)": 138,
     "slow_fade.cpp.hpp:virtual void fl::Slow_Fade_FP::draw(fl::Context&)": 154,
+    "software_decoder.cpp.hpp:bool fl::third_party::SoftwareGifDecoder::loadMoreData()": 170,
     "source_xyz.cpp.hpp:bool fl::buildSourceMatrixQ16(const fl::RgbPrimaries&, fl::SourceMatrixQ16*)": 262,
     "spi_manager.cpp.hpp:fl::SPIBusManager::SPIBusManager()": 230,
     "spi_manager.cpp.hpp:void fl::SPIBusManager::finalizeTransmission(fl::SPIBusHandle)": 198,

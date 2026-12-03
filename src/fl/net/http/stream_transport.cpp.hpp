@@ -92,6 +92,10 @@ void HttpStreamTransport::parseChunkedMessages() FL_NO_EXCEPT {
         } else {
             heapBuf.resize(chunkSize);
             if (heapBuf.size() < chunkSize) {
+                // Fail explicitly rather than leaving an unpopped chunk
+                // blocking all subsequent messages.
+                mConnection.onDisconnected();
+                disconnect();
                 break;
             }
             outSpan = heapBuf;
@@ -427,12 +431,14 @@ bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
         return false;
     }
 
-    // Read incoming data from socket into a heap buffer to keep AVR stack small.
-    fl::vector<u8> buffer(1024);
-    if (buffer.size() < 1024) {
-        return false;
-    }
-    int bytesRead = recvData(buffer);
+    // Read incoming data from socket into a heap buffer to keep AVR stack small,
+    // falling back to a small stack buffer if the heap allocation fails.
+    fl::vector<u8> heapBuf(1024);
+    u8 fallbackBuf[64];
+    fl::span<u8> rxSpan = (heapBuf.size() >= 1024)
+        ? fl::span<u8>(heapBuf)
+        : fl::span<u8>(fallbackBuf, sizeof(fallbackBuf));
+    int bytesRead = recvData(rxSpan);
 
     if (bytesRead < 0) {
         // Error reading from socket
@@ -447,7 +453,7 @@ bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
     }
 
     // Feed data to chunked reader
-    mReader.feed(fl::span<const u8>(buffer).subspan(0, static_cast<size_t>(bytesRead)));
+    mReader.feed(rxSpan.subspan(0, static_cast<size_t>(bytesRead)));
 
     return true;
 }
