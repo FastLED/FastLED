@@ -201,6 +201,7 @@ void loop()  { autoResearchLowMemoryLoop(); }
 
 #include <FastLED.h>
 #include "fl/channels/all_drivers.h"  // for FastLED.enableAllDrivers() post-#2428
+#include "fl/system/serial_config.h"  // fl::serial_set_buffer_sizes / fl::serial_set_tx_timeout_ms
 #include "fl/wdt/watchdog.h"  // FL_WATCHDOG_AUTO() — unified cross-platform WDT guard
 #include "fl/stl/undef.h"  // Undefine Arduino macros (DEFAULT, INPUT, OUTPUT)
 #include "fl/stl/sstream.h"
@@ -258,14 +259,7 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 // ============================================================================
 
 // Serial port timeout (milliseconds) - wait for serial monitor to attach
-static constexpr uint32_t SERIAL_TIMEOUT_MS = 120000;  // 120 seconds
-#if defined(FL_IS_ESP_32S3) || defined(FL_IS_ESP_32C3) ||                  \
-    defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) ||                 \
-    defined(CONFIG_IDF_TARGET_ESP32P4) || defined(FL_IS_RP)
-static constexpr uint32_t AUTORESEARCH_SERIAL_WAIT_MS = 2000;
-#else
-static constexpr uint32_t AUTORESEARCH_SERIAL_WAIT_MS = SERIAL_TIMEOUT_MS;
-#endif
+static constexpr uint32_t AUTORESEARCH_SERIAL_WAIT_MS = autoresearch::defaultSerialWaitMs();
 
 const fl::RxBackend RX_BACKEND = fl::RxBackend::PLATFORM_DEFAULT;
 
@@ -302,27 +296,8 @@ constexpr int DEFAULT_PIN_RX = autoresearch::defaultRxPin();
 #define CHIPSET WS2812B
 #define COLOR_ORDER RGB  // No reordering needed.
 
-// RX buffer sized for maximum expected strip size
-// Each LED = 24 bits = 24 symbols, plus headroom for RESET pulses
-// Maximum: 3000 LEDs (hardcoded for ESP32/S3 with PSRAM support)
-#if defined(FL_IS_TEENSY_4X)
-// Teensy 4.x: the FlexPWM RX streams through a small DMA ring and FlexIO /
-// ObjectFLED TX stream from ISRs, so the 1000-LED loopback fits. This
-// shared buffer sets the per-lane cap (size / 32 = 1003 LEDs).
-constexpr int RX_BUFFER_SIZE = 1000 * 32 + 100;
-#elif defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) || \
-    defined(FL_IS_ESP_32C5) || defined(FL_IS_RP)
-constexpr int RX_BUFFER_SIZE = 100 * 32 + 100;  // Memory-constrained: 100 LEDs max for autoresearch
-#elif defined(FL_IS_ESP_32DEV)
-// FastLED#3569 — classic ESP32-WROOM (~320 KB DRAM, no PSRAM) ran out
-// of heap during runSingleTest with the 96 KB tier: `fl::aligned_alloc`
-// returned null inside fl::json::set (StoreProhibited @ 0x400d2ece).
-// 1000 LEDs × 32 symbols covers every bench scenario and frees 64 KB
-// for the 16 KB loop stack + result-JSON building.
-constexpr int RX_BUFFER_SIZE = 1000 * 32 + 100;
-#else
-constexpr int RX_BUFFER_SIZE = 3000 * 32 + 100;  // LEDs × 32:1 expansion + headroom
-#endif
+// RX buffer sized for maximum expected strip size (platform tier in AutoResearchPlatform.h)
+constexpr int RX_BUFFER_SIZE = autoresearch::defaultRxBufferSize();
 // FastLED#4903 — the 3000-LED tier assumes PSRAM. A board that reports heap
 // but no PSRAM (a XIAO ESP32-S3 here) was left with 30 KB of heap, so the RX
 // capture could not allocate and every loopback decode stopped at 200 edges.
@@ -358,15 +333,10 @@ fl::shared_ptr<AutoResearchState> g_autoresearch_state;  // Shared state pointer
 // Serial Initialization Helper
 // ============================================================================
 
-// Initialize serial buffers with platform-specific configuration
-// Note: Some boards (ESP32S2) don't support setTxBufferSize() on USBCDC interface
+// Configure 4 KB RX/TX serial ring buffers on platforms that support it
+// (ESP32 HWCDC defaults to 256 bytes, too small for base64/JSON-RPC frames).
 void init_serial_buffers() {
-#if defined(FL_IS_ESP32) && !defined(FL_IS_ESP_32S2)
-    // A 512-byte OTA chunk expands beyond the ESP32 HWCDC default 256-byte
-    // receive queue once base64 and JSON-RPC framing are added.
-    Serial.setRxBufferSize(4096);  // ok serial - platform-specific RX buffer sizing, no fl:: equivalent
-    Serial.setTxBufferSize(4096);  // 4KB buffer (default is 256 bytes)  // ok serial - platform-specific TX buffer sizing, no fl:: equivalent
-#endif
+    fl::serial_set_buffer_sizes(4096, 4096);
 }
 
 // ============================================================================
@@ -423,15 +393,8 @@ void setup() {
     init_serial_buffers();
     fl::serial_begin(115200);
     fl::setLogLevel(static_cast<fl::u8>(fl::LogLevel::FL_LOG_LEVEL_NONE));
-#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
-    // Make HWCDC writes drop instead of block when no host is reading.
-    // Without this, Serial.print() on ESP32-C3/C6/H2 can stall up to ~2s
-    // per call once the TX ring fills with no host draining it.
-    // See FastLED issue #2668 and arduino-esp32 PR #7583.
-    // Redundant with fl::serial_begin() which already sets this on HWCDC,
-    // kept as defense-in-depth for sketches that bypass fl::serial_begin.
-    Serial.setTxTimeoutMs(0);  // ok serial - platform-specific TX timeout, no fl:: equivalent
-#endif
+    // Make HWCDC writes drop instead of block when no host is reading (#2668).
+    fl::serial_set_tx_timeout_ms(0);
     uint32_t serial_wait_start = millis();
     while (!fl::serial_ready() && (millis() - serial_wait_start) < AUTORESEARCH_SERIAL_WAIT_MS) {
         // Feed the WDT while waiting for the serial monitor — on
@@ -442,16 +405,11 @@ void setup() {
         // the port silent.
         FastLED.watchdog().feed();
     }
-#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
     if (fl::serial_ready()) {
         // A host is attached and draining: allow writes to block up to
-        // 100 ms instead of dropping. With tx timeout 0, every RPC
-        // response longer than the 64-byte USB-Serial-JTAG FIFO was
-        // truncated mid-line on the C6 bench (host parse failures).
-        // Headless boots keep the drop-fast behavior above.
-        Serial.setTxTimeoutMs(100);  // ok serial - platform-specific TX timeout, no fl:: equivalent
+        // 100 ms instead of truncating long JSON-RPC responses on USB-CDC.
+        fl::serial_set_tx_timeout_ms(100);
     }
-#endif
 
     // The RP watchdog count is retained through a watchdog reboot. Do this
     // before allocating buffers, binding RPC handlers, claiming PIO, or

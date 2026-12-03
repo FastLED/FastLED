@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "fl/stl/int.h"
+#include "fl/system/platform_info.h"
 #include "platforms/is_platform.h"
 
 namespace autoresearch {
@@ -69,28 +71,33 @@ constexpr int defaultRxPin() {
 #endif
 }
 
-// Human-readable chip/platform name
+// Human-readable chip/platform name (delegates to core fl::platformName())
 constexpr const char* chipName() {
-#if defined(FL_IS_STUB)
-    return "Stub/Native";
-#elif defined(FL_IS_ESP_32C6)
-    return "ESP32-C6 (RISC-V)";
-#elif defined(FL_IS_ESP_32S3)
-    return "ESP32-S3 (Xtensa)";
-#elif defined(FL_IS_ESP_32C3)
-    return "ESP32-C3 (RISC-V)";
-#elif defined(FL_IS_ESP_32DEV)
-    return "ESP32 (Xtensa)";
-#elif defined(FL_IS_ESP_32P4)
-    return "ESP32-P4 (dual-core RISC-V)";
-#elif defined(FL_IS_TEENSY_4X)
-    return "Teensy 4.x (Cortex-M7)";
-#elif defined(ARDUINO_RASPBERRY_PI_PICO_2W) || defined(ARDUINO_RPIPICO2W)
-    return "Raspberry Pi Pico 2 W (RP2350)";
-#elif defined(FL_IS_RP2350)
-    return "RP2350";
+    return fl::platformName();
+}
+
+// Default serial wait timeout (ms) during boot.
+constexpr fl::u32 defaultSerialWaitMs() {
+#if defined(FL_IS_ESP_32S3) || defined(FL_IS_ESP_32C3) ||                  \
+    defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) ||                 \
+    defined(FL_IS_ESP_32P4) || defined(FL_IS_RP)
+    return 2000;
 #else
-    return "Unknown platform";
+    return 120000;
+#endif
+}
+
+// Default RX capture buffer size (bytes) based on platform SRAM tier.
+constexpr int defaultRxBufferSize() {
+#if defined(FL_IS_TEENSY_4X)
+    return 1000 * 32 + 100;
+#elif defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) || \
+    defined(FL_IS_ESP_32C5) || defined(FL_IS_RP)
+    return 100 * 32 + 100;
+#elif defined(FL_IS_ESP_32DEV)
+    return 1000 * 32 + 100;
+#else
+    return 3000 * 32 + 100;
 #endif
 }
 
