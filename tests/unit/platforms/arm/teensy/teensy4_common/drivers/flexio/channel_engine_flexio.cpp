@@ -230,6 +230,16 @@ FL_TEST_CASE("FlexIO engine - handles init failure gracefully") {
     FL_CHECK(engine.poll() == DriverState::READY);
 }
 
+FL_TEST_CASE("FlexIO engine - missing peripheral releases enqueued channel on show") {
+    ChannelEngineFlexIO engine(nullptr);
+    auto ch = createChannelData(10, 1);
+    engine.enqueue(ch);
+    FL_CHECK(ch->isInUse());
+    engine.show();
+    FL_CHECK_FALSE(ch->isInUse());
+    FL_CHECK(engine.poll() == DriverState::READY);
+}
+
 #endif // FASTLED_STUB_IMPL
 
 } // FL_TEST_FILE

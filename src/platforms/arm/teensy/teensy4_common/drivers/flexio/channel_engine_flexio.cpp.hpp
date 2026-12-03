@@ -104,39 +104,44 @@ void ChannelEngineFlexIO::enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT {
 }
 
 void ChannelEngineFlexIO::show() FL_NO_EXCEPT {
-    if (!mPeripheral) {
+    if (mEnqueuedChannels.empty()) {
         return;
     }
 
-    // Wait for any previous transmission (per DMA Wait Pattern). Bounded
-    // wait so a stuck FlexIO from a previous show cannot hang subsequent
-    // shows -- if poll never becomes READY, force-drop the previous channel
-    // set and proceed. 100 ms is plenty for any reasonable WS2812 frame.
-#if defined(FL_IS_TEENSY_4X)
-    const u32 spin_start = millis();
-    while (poll() != DriverState::READY) {
-        if ((u32)(millis() - spin_start) >= 100) {
-            // Previous transmission stuck -- force-clear so we can proceed.
-            for (auto& ch : mTransmittingChannels) {
+    if (!mPeripheral) {
+        for (auto& ch : mEnqueuedChannels) {
+            if (ch) {
                 ch->setInUse(false);
             }
-            mTransmittingChannels.clear();
-            break;
         }
+        mEnqueuedChannels.clear();
+        return;
     }
-#else
-    while (poll() != DriverState::READY) {
-        // Spin until FlexIO DMA completes
+
+    // Wait for any previous transmission (per DMA Wait Pattern). On timeout,
+    // preserve mTransmittingChannels so active DMA retains ownership and drop
+    // only the newly enqueued batch.
+    if (!waitForReady(100)) {
+        for (auto& ch : mEnqueuedChannels) {
+            if (!ch) continue;
+            bool stillActive = false;
+            for (const auto& active : mTransmittingChannels) {
+                if (active == ch) {
+                    stillActive = true;
+                    break;
+                }
+            }
+            if (!stillActive) {
+                ch->setInUse(false);
+            }
+        }
+        mEnqueuedChannels.clear();
+        return;
     }
-#endif
 
     // Move enqueued → transmitting
     mTransmittingChannels.swap(mEnqueuedChannels);
     mEnqueuedChannels.clear();
-
-    if (mTransmittingChannels.empty()) {
-        return;
-    }
 
     // #3416 FX-LOW-6: current driver serialises strips through one
     // shifter + one timer. FlexIO2 hardware supports up to 8 parallel
