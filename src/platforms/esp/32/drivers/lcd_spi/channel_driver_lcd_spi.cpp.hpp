@@ -59,21 +59,33 @@ ChannelDriverLcdSpi::ChannelDriverLcdSpi(
 }
 
 ChannelDriverLcdSpi::~ChannelDriverLcdSpi() {
-    // Block until DMA completes â€” ring buffers are DMA sources,
-    // so freeing them while DMA is active would be a use-after-free.
+    // Block until DMA completes — ring buffers are DMA sources,
+    // so deinitialize hardware BEFORE freeing buffers even on timeout.
     if (mBusy && mPeripheral) {
         bool done = mPeripheral->waitTransmitDone(2000);
         mBusy = false;
         if (!done) {
-            // If a 2 s wait didn't drain the peripheral, it's either stuck
-            // hardware or a mock with no auto-completion. Free anyway:
-            // LeakSanitizer flags the alternative, and a 2 s stall already
-            // indicates the DMA is lost.
-            FL_WARN("ChannelDriverLcdSpi: DMA wait timed out â€” "
-                    "freeing ring buffers anyway");
+            FL_WARN("ChannelDriverLcdSpi: DMA wait timed out — "
+                    "deinitializing peripheral before freeing ring buffers");
         }
     }
+    if (mPeripheral && mPeripheral->isInitialized()) {
+        mPeripheral->deinitialize();
+        mInitialized = false;
+    }
     freeRingBuffers();
+    for (auto& ch : mEnqueuedChannels) {
+        if (ch) {
+            ch->setInUse(false);
+        }
+    }
+    mEnqueuedChannels.clear();
+    for (auto& ch : mTransmittingChannels) {
+        if (ch) {
+            ch->setInUse(false);
+        }
+    }
+    mTransmittingChannels.clear();
 }
 
 //=============================================================================

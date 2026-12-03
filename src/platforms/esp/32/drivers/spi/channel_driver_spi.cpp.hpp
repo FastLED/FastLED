@@ -169,10 +169,17 @@ ChannelEngineSpi::ChannelEngineSpi(detail::ISpiPeripheral& peripheral) FL_NO_EXC
 ChannelEngineSpi::~ChannelEngineSpi() {
     FL_DBG("ChannelEngineSpi: Destructor called");
 
-    // Wait for any in-flight pipeline to complete before cleanup
-    while (mPipeline.mPhase != DmaPipelineState::IDLE) {
+    // Bounded wait for any in-flight pipeline to complete before cleanup
+    constexpr u32 kMaxDestructorWaitIterations = 20000;
+    u32 iterations = 0;
+    while (mPipeline.mPhase != DmaPipelineState::IDLE &&
+           iterations++ < kMaxDestructorWaitIterations) {
         advancePipeline();
         fl::delayMicroseconds(100);
+    }
+    if (mPipeline.mPhase != DmaPipelineState::IDLE) {
+        FL_ERROR("ChannelEngineSpi: Destructor timeout waiting for DMA pipeline");
+        mPipeline.mPhase = DmaPipelineState::IDLE;
     }
 
     // Poll to ensure cleanup of any in-flight transmissions
@@ -180,23 +187,11 @@ ChannelEngineSpi::~ChannelEngineSpi() {
 
     mMultiLaneConfigs.clear();
 
-    // Clean up all channels
+    // Clean up all channels: stop hardware & drain in-flight SPI transactions
+    // BEFORE freeing DMA staging buffers so hardware cannot read freed memory.
     for (auto &channel : mChannels) {
-        // Free staging buffers (allocated with allocateDma)
-        if (channel.stagingA) {
-            mPeripheral.freeDma(channel.stagingA);
-        }
-        if (channel.stagingB) {
-            mPeripheral.freeDma(channel.stagingB);
-        }
-        // Free LED source buffer
-        if (channel.ledSourceBuffer) {
-            mPeripheral.freeInternal(channel.ledSourceBuffer);
-        }
-
-        // Remove SPI device
+        // Remove SPI device after draining pending transactions
         if (channel.hasDevice) {
-            // Wait for any pending transactions
             if (channel.transAInFlight || channel.transBInFlight) {
                 mPeripheral.pollTransaction(1000, nullptr);
                 if (channel.transAInFlight || channel.transBInFlight) {
@@ -204,17 +199,46 @@ ChannelEngineSpi::~ChannelEngineSpi() {
                 }
             }
             mPeripheral.removeDevice();
+            channel.hasDevice = false;
         }
 
         // Release SPI host
         if (channel.spi_host != kNoSpiHost) {
             releaseSpiHost(channel.spi_host);
+            channel.spi_host = kNoSpiHost;
+        }
+
+        // Now safe to free DMA staging buffers and LED source buffer
+        if (channel.stagingA) {
+            mPeripheral.freeDma(channel.stagingA);
+            channel.stagingA = nullptr;
+        }
+        if (channel.stagingB) {
+            mPeripheral.freeDma(channel.stagingB);
+            channel.stagingB = nullptr;
+        }
+        if (channel.ledSourceBuffer) {
+            mPeripheral.freeInternal(channel.ledSourceBuffer);
+            channel.ledSourceBuffer = nullptr;
         }
 
         // Restore GPIO pulldown when SPI channel is destroyed
         // This ensures pin returns to stable LOW state
         (fl::pinMode)(channel.pin, fl::PinMode::InputPulldown);
     }
+
+    for (auto& ch : mEnqueuedChannels) {
+        if (ch) {
+            ch->setInUse(false);
+        }
+    }
+    mEnqueuedChannels.clear();
+    for (auto& ch : mTransmittingChannels) {
+        if (ch) {
+            ch->setInUse(false);
+        }
+    }
+    mTransmittingChannels.clear();
 }
 
 bool ChannelEngineSpi::canHandle(const ChannelDataPtr& data) const FL_NO_EXCEPT {
