@@ -254,20 +254,26 @@ bool SoftwareMpeg1Decoder::initializeDecoder() FL_NO_EXCEPT {
         return false;
     }
 
-    // Read the entire stream into memory for pl_mpeg
-    // First, estimate the size by reading chunks
-    const fl::size CHUNK_SIZE = 8192;
+    // Read the entire stream directly into tempBuffer (avoids an 8 KB stack
+    // buffer that overflows AVR/constrained-RAM stacks).
+    const fl::size CHUNK_SIZE = 4096;
     fl::vector<fl::u8> tempBuffer;
 
-    fl::u8 chunk[CHUNK_SIZE];
-    fl::size bytesRead;
+    fl::size bytesRead = 0;
     do {
-        bytesRead = stream_->read(chunk, CHUNK_SIZE);
-        if (bytesRead > 0) {
-            for (fl::size i = 0; i < bytesRead; ++i) {
-                tempBuffer.push_back(chunk[i]);
-            }
+        const fl::size oldSize = tempBuffer.size();
+        if (oldSize + CHUNK_SIZE < oldSize) {
+            setError("MPEG1 stream exceeds addressable buffer size");
+            return false;
         }
+        tempBuffer.resize(oldSize + CHUNK_SIZE);
+        if (tempBuffer.size() < oldSize + CHUNK_SIZE) {
+            tempBuffer.resize(oldSize);
+            setError("Out of memory reading MPEG1 stream");
+            return false;
+        }
+        bytesRead = stream_->read(tempBuffer.data() + oldSize, CHUNK_SIZE);
+        tempBuffer.resize(oldSize + bytesRead);
     } while (bytesRead == CHUNK_SIZE);
 
     if (tempBuffer.empty()) {

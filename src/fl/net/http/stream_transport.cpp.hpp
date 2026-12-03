@@ -84,13 +84,16 @@ void HttpStreamTransport::parseChunkedMessages() FL_NO_EXCEPT {
             break;
         }
 
-        u8 stackBuf[512];
+        u8 stackBuf[128];
         fl::vector<u8> heapBuf;
         fl::span<u8> outSpan;
         if (chunkSize <= sizeof(stackBuf)) {
             outSpan = fl::span<u8>(stackBuf, sizeof(stackBuf));
         } else {
             heapBuf.resize(chunkSize);
+            if (heapBuf.size() < chunkSize) {
+                break;
+            }
             outSpan = heapBuf;
         }
 
@@ -424,8 +427,11 @@ bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
         return false;
     }
 
-    // Read incoming data from socket
-    u8 buffer[1024];
+    // Read incoming data from socket into a heap buffer to keep AVR stack small.
+    fl::vector<u8> buffer(1024);
+    if (buffer.size() < 1024) {
+        return false;
+    }
     int bytesRead = recvData(buffer);
 
     if (bytesRead < 0) {
@@ -441,7 +447,7 @@ bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
     }
 
     // Feed data to chunked reader
-    mReader.feed(fl::span<const u8>(buffer, static_cast<size_t>(bytesRead)));
+    mReader.feed(fl::span<const u8>(buffer).subspan(0, static_cast<size_t>(bytesRead)));
 
     return true;
 }
