@@ -233,10 +233,16 @@ FL_EXTERN_C_END
 #if defined(FL_IS_ESP_32DEV)
 #define RMT5_STOP_TRANSMISSION(channel_id) \
     RMT.conf_ch[channel_id].conf1.tx_start = 0
-#elif defined(FL_IS_ESP_32S3) || defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) || defined(FL_IS_ESP_32C5) || defined(FL_IS_ESP_32P4) || defined(FL_IS_ESP_32S31)
+#elif defined(FL_IS_ESP_32S3) || defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) || defined(FL_IS_ESP_32C5) || defined(FL_IS_ESP_32P4)
 #define RMT5_STOP_TRANSMISSION(channel_id) \
     RMT.chnconf0[channel_id].tx_start_chn = 0; \
     RMT.chnconf0[channel_id].conf_update_chn = 1
+#elif defined(FL_IS_ESP_32S31)
+#define RMT5_STOP_TRANSMISSION(channel_id) \
+    do { \
+        RMT.chnconf0[channel_id].tx_stop_chn = 1; \
+        RMT.chnconf0[channel_id].conf_update_chn = 1; \
+    } while(0)
 #elif defined(FL_IS_ESP_32C3)
 #define RMT5_STOP_TRANSMISSION(channel_id) \
     RMT.tx_conf[channel_id].tx_start = 0; \
@@ -438,10 +444,10 @@ FL_EXTERN_C_END
  * @param channel_id Hardware RMT channel
  * @return true if read error occurred, false otherwise
  */
-#if defined(FL_IS_ESP_32DEV)
-// ESP32: Not available
+#if defined(FL_IS_ESP_32DEV) || defined(FL_IS_ESP_32S31)
+// ESP32 / ESP32-S31: Not available on TX chnstatus
 #define RMT5_HAS_MEM_RD_ERROR(channel_id) 0
-#elif defined(FL_IS_ESP_32S3) || defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) || defined(FL_IS_ESP_32C5) || defined(FL_IS_ESP_32P4) || defined(FL_IS_ESP_32S31)
+#elif defined(FL_IS_ESP_32S3) || defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) || defined(FL_IS_ESP_32C5) || defined(FL_IS_ESP_32P4)
 // ESP32-S3/C6/H2/C5/P4: chnstatus.apb_mem_rd_err_chn
 #define RMT5_HAS_MEM_RD_ERROR(channel_id) \
     (RMT.chnstatus[channel_id].apb_mem_rd_err_chn != 0)
@@ -671,7 +677,7 @@ FL_EXTERN_C_END
 #if defined(FL_IS_ESP_32DEV)
 #define RMT5_SET_REF_ALWAYS_ON(channel_id, always_on) \
     RMT.conf_ch[channel_id].conf1.ref_always_on = (always_on)
-#elif defined(FL_IS_ESP_32S3) || defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) || defined(FL_IS_ESP_32C5) || defined(FL_IS_ESP_32P4) || defined(FL_IS_ESP_32S31)
+#elif defined(FL_IS_ESP_32S3) || defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) || defined(FL_IS_ESP_32C5) || defined(FL_IS_ESP_32P4)
 #define RMT5_SET_REF_ALWAYS_ON(channel_id, always_on) \
     do { \
         RMT.chnconf0[channel_id].ref_always_on_chn = (always_on); \
@@ -683,6 +689,9 @@ FL_EXTERN_C_END
         RMT.tx_conf[channel_id].ref_always_on = (always_on); \
         RMT.tx_conf[channel_id].conf_update = 1; \
     } while(0)
+#elif defined(FL_IS_ESP_32S31)
+// ESP32-S31: rmt_chnconf0_reg_t has no ref_always_on_chn field in ESP-IDF v6.1
+// (clock source is selected globally via RMT.sys_conf.sclk_sel); intentionally not defined.
 #else
 #error "RMT5 device not yet implemented for this ESP32 variant"
 #endif
