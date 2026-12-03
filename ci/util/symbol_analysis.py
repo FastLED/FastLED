@@ -15,11 +15,12 @@ import json
 import re
 import sys
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from running_process import RunningProcess
+from running_process import PIPE, RunningProcess
 
 # Import board mapping system
 from ci.boards import create_board
@@ -149,29 +150,82 @@ def run_command(cmd: str) -> str:
         return ""
 
 
-def demangle_symbol(mangled_name: str, cppfilt_path: str) -> str:
-    """Demangle a C++ symbol using c++filt"""
-    try:
-        cmd = f'echo "{mangled_name}" | "{cppfilt_path}"'
-        proc = RunningProcess(cmd, shell=True, auto_run=True, timeout=10)
-        output = ""
-        from running_process import EndOfStream
+_DEMANGLE_CACHE: dict[tuple[str, str], str] = {}
+_DEMANGLE_CHUNK_SIZE = 2000
 
-        while line := proc.get_next_line(timeout=10):
-            if isinstance(line, EndOfStream):
-                break
-            output += str(line)
-        exit_code = proc.wait()
-        demangled = output.strip()
-        # If demangling failed, c++filt returns the original name
-        return demangled if demangled and demangled != mangled_name else mangled_name
-    except KeyboardInterrupt as ki:
-        handle_keyboard_interrupt(ki)
-        raise
-    except Exception as e:
-        print(f"Error demangling symbol: {mangled_name}")
-        print(f"Error: {e}")
+
+def demangle_symbols(mangled_names: Iterable[str], cppfilt_path: str) -> dict[str, str]:
+    """Batch-demangle C++ symbols in a single c++filt invocation per chunk.
+
+    Spawning c++filt once per symbol takes 200-300+ seconds on ESP32 binaries
+    with thousands of symbols (and hits the 5-minute CI step timeout on
+    esp32c5). Piping unique names in chunks finishes in under a second and
+    avoids shell interpolation of symbol names.
+    """
+    result: dict[str, str] = {}
+    pending: list[str] = []
+    seen_pending: set[str] = set()
+
+    for name in mangled_names:
+        if not name:
+            continue
+        cache_key = (cppfilt_path, name)
+        cached = _DEMANGLE_CACHE.get(cache_key)
+        if cached is not None:
+            result[name] = cached
+            continue
+        if "\n" in name or "\r" in name:
+            _DEMANGLE_CACHE[cache_key] = name
+            result[name] = name
+            continue
+        if name not in seen_pending:
+            seen_pending.add(name)
+            pending.append(name)
+
+    for start in range(0, len(pending), _DEMANGLE_CHUNK_SIZE):
+        chunk = pending[start : start + _DEMANGLE_CHUNK_SIZE]
+        try:
+            completed = RunningProcess.run(
+                [cppfilt_path],
+                input="\n".join(chunk) + "\n",
+                stdout=PIPE,
+                stderr=PIPE,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=60,
+            )
+            lines = (
+                completed.stdout.splitlines()
+                if completed.returncode == 0 and completed.stdout
+                else []
+            )
+            if len(lines) == len(chunk):
+                for raw, demangled in zip(chunk, lines):
+                    cleaned = demangled.strip() or raw
+                    _DEMANGLE_CACHE[(cppfilt_path, raw)] = cleaned
+                    result[raw] = cleaned
+            else:
+                for raw in chunk:
+                    result[raw] = raw
+        except KeyboardInterrupt as ki:
+            handle_keyboard_interrupt(ki)
+            raise
+        except Exception as e:
+            print(f"Error batch-demangling {len(chunk)} symbols: {e}")
+            for raw in chunk:
+                result[raw] = raw
+
+    return result
+
+
+def demangle_symbol(mangled_name: str, cppfilt_path: str) -> str:
+    """Demangle a single C++ symbol using cached batched c++filt."""
+    if not mangled_name:
         return mangled_name
+    return demangle_symbols([mangled_name], cppfilt_path).get(
+        mangled_name, mangled_name
+    )
 
 
 def analyze_symbols(
@@ -192,6 +246,7 @@ def analyze_symbols(
         output = run_command(readelf_cmd)
 
         if output:
+            readelf_entries: list[tuple[str, int, str, str]] = []
             for line in output.strip().split("\n"):
                 line = line.strip()
                 # Skip header and empty lines
@@ -218,51 +273,54 @@ def analyze_symbols(
                         # Skip empty names and section symbols
                         if not name or name.startswith(".") or symbol_type == "SECTION":
                             continue
-
-                        # Demangle the symbol name
-                        demangled_name = demangle_symbol(name, cppfilt_path)
-
-                        # Normalize address to int for comparison (readelf uses hex)
-                        try:
-                            addr_int = int(addr, 16)
-                        except ValueError:
-                            addr_int = 0
-
-                        # Create key: Use address ONLY for non-zero addresses (symbol type can vary between tools)
-                        # For zero-address symbols, use demangled_name+type to catch duplicates
-                        sym_type_char = symbol_type[0].upper()
-                        if addr_int != 0:
-                            key = f"{addr_int}"
-                        else:
-                            key = f"0:{demangled_name}:{sym_type_char}"
-
-                        if key not in symbols_dict:
-                            symbol_info = SymbolInfo(
-                                address=addr,
-                                size=size,
-                                type=sym_type_char,  # T, D, B, etc.
-                                name=name,
-                                demangled_name=demangled_name,
-                                source="readelf",
-                            )
-
-                            symbols_dict[key] = symbol_info
-                        else:
-                            # If duplicate found, prefer the one with more accurate data
-                            existing = symbols_dict[key]
-
-                            # Prefer non-truncated mangled names (longer is usually better)
-                            if len(name) > len(existing.name):
-                                symbols_dict[key].name = name
-                                symbols_dict[key].demangled_name = demangled_name
-
-                            # Prefer larger non-zero size (more accurate measurement)
-                            if size > existing.size:
-                                symbols_dict[key].size = size
-                                symbols_dict[key].source = "readelf-updated"
-
+                        readelf_entries.append((addr, size, symbol_type, name))
                     except (ValueError, IndexError):
                         continue  # Skip malformed lines
+
+            demangled_map = demangle_symbols(
+                (entry[3] for entry in readelf_entries), cppfilt_path
+            )
+            for addr, size, symbol_type, name in readelf_entries:
+                demangled_name = demangled_map.get(name, name)
+
+                # Normalize address to int for comparison (readelf uses hex)
+                try:
+                    addr_int = int(addr, 16)
+                except ValueError:
+                    addr_int = 0
+
+                # Create key: Use address ONLY for non-zero addresses (symbol type can vary between tools)
+                # For zero-address symbols, use demangled_name+type to catch duplicates
+                sym_type_char = symbol_type[0].upper()
+                if addr_int != 0:
+                    key = f"{addr_int}"
+                else:
+                    key = f"0:{demangled_name}:{sym_type_char}"
+
+                if key not in symbols_dict:
+                    symbol_info = SymbolInfo(
+                        address=addr,
+                        size=size,
+                        type=sym_type_char,  # T, D, B, etc.
+                        name=name,
+                        demangled_name=demangled_name,
+                        source="readelf",
+                    )
+
+                    symbols_dict[key] = symbol_info
+                else:
+                    # If duplicate found, prefer the one with more accurate data
+                    existing = symbols_dict[key]
+
+                    # Prefer non-truncated mangled names (longer is usually better)
+                    if len(name) > len(existing.name):
+                        symbols_dict[key].name = name
+                        symbols_dict[key].demangled_name = demangled_name
+
+                    # Prefer larger non-zero size (more accurate measurement)
+                    if size > existing.size:
+                        symbols_dict[key].size = size
+                        symbols_dict[key].source = "readelf-updated"
 
     # Method 2: Use nm with --print-size to get symbols with sizes (for accurate size info)
     print("Getting sized symbols using nm...")
@@ -270,6 +328,7 @@ def analyze_symbols(
     output = run_command(nm_cmd)
 
     if output:
+        nm_entries: list[tuple[str, int, str, str]] = []
         for line in output.strip().split("\n"):
             if not line.strip():
                 continue
@@ -281,54 +340,57 @@ def analyze_symbols(
                     size = int(parts[1])
                     symbol_type = parts[2]
                     name = " ".join(parts[3:])
-
-                    # Demangle the symbol name
-                    demangled_name = demangle_symbol(name, cppfilt_path)
-
-                    # Normalize address to int for comparison (nm --radix=d uses decimal)
-                    try:
-                        addr_int = int(addr)
-                    except ValueError:
-                        addr_int = 0
-
-                    # Create key: Use address ONLY for non-zero addresses
-                    if addr_int != 0:
-                        key = f"{addr_int}"
-                    else:
-                        key = f"0:{demangled_name}:{symbol_type}"
-
-                    # If we already have this symbol from readelf, update with accurate size
-                    if key in symbols_dict:
-                        existing = symbols_dict[key]
-
-                        # Prefer non-truncated mangled names (longer is usually better)
-                        if len(name) > len(existing.name):
-                            symbols_dict[key].name = name
-                            symbols_dict[key].demangled_name = demangled_name
-
-                        # Prefer larger non-zero size (more accurate measurement)
-                        if size > existing.size:
-                            symbols_dict[key].size = size
-                            symbols_dict[key].type = symbol_type
-                            symbols_dict[key].source = "nm+readelf"
-                        # If same size, prefer nm over readelf (nm --print-size is more accurate)
-                        elif size == existing.size and "nm" not in existing.source:
-                            symbols_dict[key].source = "nm+readelf"
-                    else:
-                        # New symbol not found by readelf
-                        symbol_info = SymbolInfo(
-                            address=addr,
-                            size=size,
-                            type=symbol_type,
-                            name=name,
-                            demangled_name=demangled_name,
-                            source="nm",
-                        )
-
-                        symbols_dict[key] = symbol_info
-
+                    nm_entries.append((addr, size, symbol_type, name))
                 except (ValueError, IndexError):
                     continue  # Skip malformed lines
+
+        demangled_map = demangle_symbols(
+            (entry[3] for entry in nm_entries), cppfilt_path
+        )
+        for addr, size, symbol_type, name in nm_entries:
+            demangled_name = demangled_map.get(name, name)
+
+            # Normalize address to int for comparison (nm --radix=d uses decimal)
+            try:
+                addr_int = int(addr)
+            except ValueError:
+                addr_int = 0
+
+            # Create key: Use address ONLY for non-zero addresses
+            if addr_int != 0:
+                key = f"{addr_int}"
+            else:
+                key = f"0:{demangled_name}:{symbol_type}"
+
+            # If we already have this symbol from readelf, update with accurate size
+            if key in symbols_dict:
+                existing = symbols_dict[key]
+
+                # Prefer non-truncated mangled names (longer is usually better)
+                if len(name) > len(existing.name):
+                    symbols_dict[key].name = name
+                    symbols_dict[key].demangled_name = demangled_name
+
+                # Prefer larger non-zero size (more accurate measurement)
+                if size > existing.size:
+                    symbols_dict[key].size = size
+                    symbols_dict[key].type = symbol_type
+                    symbols_dict[key].source = "nm+readelf"
+                # If same size, prefer nm over readelf (nm --print-size is more accurate)
+                elif size == existing.size and "nm" not in existing.source:
+                    symbols_dict[key].source = "nm+readelf"
+            else:
+                # New symbol not found by readelf
+                symbol_info = SymbolInfo(
+                    address=addr,
+                    size=size,
+                    type=symbol_type,
+                    name=name,
+                    demangled_name=demangled_name,
+                    source="nm",
+                )
+
+                symbols_dict[key] = symbol_info
 
     # Method 3: Use nm with -a to get all symbols including debugger-only
     print("Getting additional symbols using nm -a...")
@@ -336,57 +398,55 @@ def analyze_symbols(
     output = run_command(nm_all_cmd)
 
     if output:
+        nm_all_entries: list[tuple[str, str, str]] = []
         for line in output.strip().split("\n"):
             if not line.strip():
                 continue
 
             parts = line.split()
             if len(parts) >= 3:
-                try:
-                    addr = parts[0]
-                    symbol_type = parts[1]
-                    name = " ".join(parts[2:])
+                addr = parts[0]
+                symbol_type = parts[1]
+                name = " ".join(parts[2:])
+                if name:
+                    nm_all_entries.append((addr, symbol_type, name))
 
-                    # Skip empty names
-                    if not name:
-                        continue
+        demangled_map = demangle_symbols(
+            (entry[2] for entry in nm_all_entries), cppfilt_path
+        )
+        for addr, symbol_type, name in nm_all_entries:
+            demangled_name = demangled_map.get(name, name)
 
-                    # Demangle the symbol name
-                    demangled_name = demangle_symbol(name, cppfilt_path)
+            # Normalize address to int for comparison (nm -a uses decimal with --radix=d)
+            try:
+                addr_int = int(addr)
+            except ValueError:
+                addr_int = 0
 
-                    # Normalize address to int for comparison (nm -a uses decimal with --radix=d)
-                    try:
-                        addr_int = int(addr)
-                    except ValueError:
-                        addr_int = 0
+            # Create key: Use address ONLY for non-zero addresses
+            if addr_int != 0:
+                key = f"{addr_int}"
+            else:
+                key = f"0:{demangled_name}:{symbol_type}"
 
-                    # Create key: Use address ONLY for non-zero addresses
-                    if addr_int != 0:
-                        key = f"{addr_int}"
-                    else:
-                        key = f"0:{demangled_name}:{symbol_type}"
+            if key not in symbols_dict:
+                # New symbol not found by other methods
+                symbol_info = SymbolInfo(
+                    address=addr,
+                    size=0,  # nm -a doesn't provide size
+                    type=symbol_type,
+                    name=name,
+                    demangled_name=demangled_name,
+                    source="nm-a",
+                )
 
-                    if key not in symbols_dict:
-                        # New symbol not found by other methods
-                        symbol_info = SymbolInfo(
-                            address=addr,
-                            size=0,  # nm -a doesn't provide size
-                            type=symbol_type,
-                            name=name,
-                            demangled_name=demangled_name,
-                            source="nm-a",
-                        )
-
-                        symbols_dict[key] = symbol_info
-                    else:
-                        # If duplicate found, prefer non-truncated mangled names
-                        existing = symbols_dict[key]
-                        if len(name) > len(existing.name):
-                            symbols_dict[key].name = name
-                            symbols_dict[key].demangled_name = demangled_name
-
-                except (ValueError, IndexError):
-                    continue  # Skip malformed lines
+                symbols_dict[key] = symbol_info
+            else:
+                # If duplicate found, prefer non-truncated mangled names
+                existing = symbols_dict[key]
+                if len(name) > len(existing.name):
+                    symbols_dict[key].name = name
+                    symbols_dict[key].demangled_name = demangled_name
 
     # Convert dict to list
     symbols: list[SymbolInfo] = list(symbols_dict.values())
@@ -413,6 +473,7 @@ def analyze_function_calls(
     symbol_map: dict[str, dict[str, str]] = {}  # address -> {name, demangled}
     function_symbols: set[str] = set()  # set of function names
 
+    objdump_entries: list[tuple[str, str]] = []
     for line in symbol_output.strip().split("\n"):
         if not line.strip():
             continue
@@ -421,21 +482,21 @@ def analyze_function_calls(
         # Format: address flags section size name
         parts = line.split()
         if len(parts) >= 5 and ("F" in parts[1] or "f" in parts[1]):  # Function symbol
-            try:
-                address = parts[0]
-                symbol_name = " ".join(parts[4:])
+            address = parts[0]
+            symbol_name = " ".join(parts[4:])
+            objdump_entries.append((address, symbol_name))
 
-                # Demangle the symbol name
-                demangled_name = demangle_symbol(symbol_name, cppfilt_path)
-
-                entry: dict[str, str] = {
-                    "name": symbol_name,
-                    "demangled": demangled_name,
-                }
-                symbol_map[address] = entry
-                function_symbols.add(demangled_name)
-            except (ValueError, IndexError):
-                continue
+    objdump_demangled = demangle_symbols(
+        (entry[1] for entry in objdump_entries), cppfilt_path
+    )
+    for address, symbol_name in objdump_entries:
+        demangled_name = objdump_demangled.get(symbol_name, symbol_name)
+        entry: dict[str, str] = {
+            "name": symbol_name,
+            "demangled": demangled_name,
+        }
+        symbol_map[address] = entry
+        function_symbols.add(demangled_name)
 
     print(f"Found {len(function_symbols)} function symbols")
 
@@ -468,21 +529,23 @@ def analyze_function_calls(
 
     function_start_pattern = re.compile(r"^([0-9a-f]+)\s+<([^>]+)>:")
 
+    raw_calls: defaultdict[str, set[str]] = defaultdict(set)
+    raw_names: set[str] = set()
+    current_raw_function: Optional[str] = None
+
     lines = disasm_output.split("\n")
-    for i, line in enumerate(lines):
+    for line in lines:
         line = line.strip()
 
         # Check for function start
         func_match = function_start_pattern.match(line)
         if func_match:
-            func_name = func_match.group(2)
-
-            # Demangle function name
-            current_function = demangle_symbol(func_name, cppfilt_path)
+            current_raw_function = func_match.group(2)
+            raw_names.add(current_raw_function)
             continue
 
         # Look for call instructions
-        if current_function and (
+        if current_raw_function and (
             "call" in line.lower() or "bl " in line.lower() or "jal" in line.lower()
         ):
             call_match = call_regex.search(line)
@@ -490,9 +553,15 @@ def analyze_function_calls(
                 # Extract the target function name
                 for group in call_match.groups():
                     if group:
-                        target_func = demangle_symbol(group, cppfilt_path)
-                        call_graph[current_function].add(target_func)
+                        raw_calls[current_raw_function].add(group)
+                        raw_names.add(group)
                         break
+
+    disasm_demangled = demangle_symbols(raw_names, cppfilt_path)
+    for raw_caller, raw_callees in raw_calls.items():
+        caller = disasm_demangled.get(raw_caller, raw_caller)
+        for raw_callee in raw_callees:
+            call_graph[caller].add(disasm_demangled.get(raw_callee, raw_callee))
 
     print(f"Built call graph with {len(call_graph)} calling functions")
 

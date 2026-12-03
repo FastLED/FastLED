@@ -23,6 +23,7 @@
 #include "fl/log/log.h"
 #include "fl/stl/bit_cast.h"
 #include "fl/stl/array.h"
+#include "fl/stl/limits.h"
 
 // Include ESP-IDF headers ONLY in .cpp file
 FL_EXTERN_C_BEGIN
@@ -35,14 +36,17 @@ FL_EXTERN_C_BEGIN
 #include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-// IWYU pragma: begin_keep
-#include "freertos/FreeRTOS.h"
-// IWYU pragma: end_keep
 #include "esp_rom_gpio.h"  // For esp_rom_gpio_connect_out_signal
 // IWYU pragma: begin_keep
 #include "soc/gpio_sig_map.h"  // For RMT_SIG_OUT0_IDX etc.
 // IWYU pragma: end_keep
 #include "soc/soc_caps.h"  // IWYU pragma: keep
+#include "soc/gpio_reg.h" // IWYU pragma: keep
+#include "soc/gpio_periph.h" // IWYU pragma: keep
+#include "soc/io_mux_reg.h" // IWYU pragma: keep
+#if defined(FL_IS_ESP_32S31)
+#include "soc/io_mux_struct.h" // IWYU pragma: keep
+#endif
 FL_EXTERN_C_END
 
 // IDF 6 moved the RMT instance/channel counts from SoC caps to the HAL.
@@ -127,8 +131,9 @@ public:
     bool syncCache(void* buffer, size_t size) FL_NO_EXCEPT override;
     u8* allocateDmaBuffer(size_t size) FL_NO_EXCEPT override;
     void freeDmaBuffer(u8* buffer) FL_NO_EXCEPT override;
-    u32 getPinRouting(int pin) FL_NO_EXCEPT override;
-    bool rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT override;
+    FL_NO_INLINE u32 getPinRouting(int pin) FL_NO_EXCEPT override;
+    bool isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCEPT override;
+    PinRebindResult rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT override;
 
 private:
     fl::array<TxCallbackContext, kTxCallbackSlots> mTxCallbacks;
@@ -199,7 +204,8 @@ bool Rmt5PeripheralESPImpl::createTxChannel(const Rmt5ChannelConfig& config,
     // With io_loop_back=1, ESP-IDF may reconfigure GPIO in ways that break subsequent TX.
     esp_config.flags.io_loop_back = 0;
 #endif
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 2, 0)
+// intr_priority first appears in rmt_tx_channel_config_t in IDF v5.1.2 (FastLED#5194).
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 1, 2)
     esp_config.intr_priority = config.intr_priority;
 #endif
 
@@ -337,12 +343,12 @@ bool Rmt5PeripheralESPImpl::waitAllDone(void* channel_handle, u32 timeout_ms) FL
     // Delegate to ESP-IDF
     rmt_channel_handle_t channel = static_cast<rmt_channel_handle_t>(channel_handle);
 
-    // Convert timeout to FreeRTOS ticks (portMAX_DELAY if timeout_ms == 0)
-    TickType_t timeout_ticks = (timeout_ms == 0)
-        ? portMAX_DELAY
-        : pdMS_TO_TICKS(timeout_ms);
-
-    esp_err_t err = rmt_tx_wait_all_done(channel, timeout_ticks);
+    // ESP-IDF converts milliseconds to ticks internally. Zero polls the queue.
+    constexpr i32 max_timeout_ms = (fl::numeric_limits<i32>::max)();
+    const i32 sdk_timeout_ms = timeout_ms > static_cast<u32>(max_timeout_ms)
+        ? max_timeout_ms
+        : static_cast<i32>(timeout_ms);
+    esp_err_t err = rmt_tx_wait_all_done(channel, sdk_timeout_ms);
 
     if (err != ESP_OK) {
         if (err == ESP_ERR_TIMEOUT) {
@@ -541,47 +547,67 @@ void Rmt5PeripheralESPImpl::freeDmaBuffer(u8* buffer) FL_NO_EXCEPT {
 // Pin Routing (FastLED#4905)
 //=============================================================================
 
-// gpio_get_io_config() and rmt_tx_switch_gpio() both ship in the IDF 5.5
-// bundled with Arduino-ESP32 3.3; older cores keep the previous behaviour.
+// rmt_tx_switch_gpio() ships in IDF 5.5, bundled with Arduino-ESP32 3.3;
+// older cores keep the previous behaviour.
 #define FL_RMT5_CAN_REBIND_PIN (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0))
 
 u32 Rmt5PeripheralESPImpl::getPinRouting(int pin) FL_NO_EXCEPT {
 #if FL_RMT5_CAN_REBIND_PIN
-    gpio_io_config_t io = {};
-    if (gpio_get_io_config(static_cast<gpio_num_t>(pin), &io) != ESP_OK) {
+    if (!GPIO_IS_VALID_GPIO(pin)) {
         return kPinRoutingUnknown;
     }
-    return (io.sig_out & 0xFFFFu) | (io.oe ? (1u << 16) : 0u) |
-           ((io.fun_sel & 0xFFu) << 20);
+#if defined(FL_IS_ESP_32S31)
+    const u32 function = IO_MUX.gpio[pin].mcu_sel;
+#else
+    const u32 muxRegister = GPIO_PIN_MUX_REG[pin];
+    if (!muxRegister) {
+        return kPinRoutingUnknown;
+    }
+    const u32 function = REG_GET_FIELD(muxRegister, MCU_SEL);
+#endif
+    // Keep the three-field token identical to the SPI peripheral's snapshot.
+    const u32 signal = REG_GET_FIELD(GPIO_FUNC0_OUT_SEL_CFG_REG + pin * 4, GPIO_FUNC0_OUT_SEL);
+    u32 enableRegister = GPIO_ENABLE_REG;
+#if SOC_GPIO_PIN_COUNT > 32
+    if (pin >= 32) {
+        enableRegister = GPIO_ENABLE1_REG;
+    }
+#endif
+    const u32 enabled = (REG_READ(enableRegister) >> (pin & 31)) & 1u;
+    return (signal & 0xFFFFu) | (enabled << 16) | ((function & 0xFFu) << 20);
 #else
     (void)pin;
     return kPinRoutingUnknown;
 #endif
 }
 
-bool Rmt5PeripheralESPImpl::rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT {
+bool Rmt5PeripheralESPImpl::isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCEPT {
+    return Rmt5PeripheralESPImpl::getPinRouting(pin) == routing;
+}
+
+IRMT5Peripheral::PinRebindResult Rmt5PeripheralESPImpl::rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT {
 #if FL_RMT5_CAN_REBIND_PIN
     if (channel_handle == nullptr) {
-        return false;
+        return PinRebindResult::Failed;
     }
     rmt_channel_handle_t channel = static_cast<rmt_channel_handle_t>(channel_handle);
-    // rmt_tx_switch_gpio() requires a disabled channel. The engine keeps idle
-    // channels disabled and enables them per transmission, so leave it so.
+    // rmt_tx_switch_gpio() requires a disabled channel.
     esp_err_t err = rmt_disable(channel);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         FL_WARN_ONCE("RMT5_PERIPH: rebind GPIO " << pin << ": rmt_disable failed: " << esp_err_to_name(err));
-        return false;
+        return PinRebindResult::Failed;
     }
+    const bool disabled = err == ESP_OK;
     err = rmt_tx_switch_gpio(channel, static_cast<gpio_num_t>(pin), false);
     if (err != ESP_OK) {
         FL_WARN_ONCE("RMT5_PERIPH: rebind GPIO " << pin << " failed: " << esp_err_to_name(err));
-        return false;
+        return disabled ? PinRebindResult::Disabled : PinRebindResult::Failed;
     }
-    return true;
+    return PinRebindResult::Rebound;
 #else
     (void)channel_handle;
     (void)pin;
-    return false;
+    return PinRebindResult::Failed;
 #endif
 }
 
@@ -620,22 +646,14 @@ struct Rmt5EncoderImpl {
     // Reset pulse symbol (low signal for RESET microseconds)
     rmt_symbol_word_t mResetCode;
 
-    // Timing configuration (stored for debugging)
-    u32 mBit0HighTicks;
-    u32 mBit0LowTicks;
-    u32 mBit1HighTicks;
-    u32 mBit1LowTicks;
-    u32 mResetTicks;
-
     // Factory method to create encoder instance
     static Rmt5EncoderImpl* create(const ChipsetTiming& timing, u32 resolution_hz) FL_NO_EXCEPT {
-        Rmt5EncoderImpl* impl = new Rmt5EncoderImpl(timing, resolution_hz);  // ok bare allocation
+        Rmt5EncoderImpl* impl = new Rmt5EncoderImpl();  // ok bare allocation
         if (impl == nullptr) {
             FL_WARN("Rmt5EncoderImpl::create: Failed to allocate encoder");
             return nullptr;
         }
-        if (impl->getHandle() == nullptr) {
-            FL_WARN("Rmt5EncoderImpl::create: Encoder initialization failed");
+        if (impl->initialize(timing, resolution_hz) != ESP_OK) {
             delete impl;  // ok bare allocation
             return nullptr;
         }
@@ -654,10 +672,8 @@ struct Rmt5EncoderImpl {
 
 private:
     // Private constructor - use create() factory method
-    Rmt5EncoderImpl(const ChipsetTiming& timing, u32 resolution_hz) FL_NO_EXCEPT
-        : mBytesEncoder(nullptr), mCopyEncoder(nullptr), mState(0),
-          mBit0HighTicks(0), mBit0LowTicks(0), mBit1HighTicks(0),
-          mBit1LowTicks(0), mResetTicks(0) {
+    Rmt5EncoderImpl() FL_NO_EXCEPT
+        : mBytesEncoder(nullptr), mCopyEncoder(nullptr), mState(0) {
         base.encode = Rmt5EncoderImpl::encodeCallback;
         base.reset = Rmt5EncoderImpl::resetCallback;
         base.del = Rmt5EncoderImpl::delCallback;
@@ -666,11 +682,6 @@ private:
         mResetCode.level0 = 0;
         mResetCode.duration1 = 0;
         mResetCode.level1 = 0;
-
-        esp_err_t ret = initialize(timing, resolution_hz);
-        if (ret != ESP_OK) {
-            FL_WARN("Rmt5EncoderImpl: Initialization failed: " << esp_err_to_name(ret));
-        }
     }
 
     // Private methods
@@ -751,26 +762,26 @@ private:
         // WS2812 3-phase to 4-phase conversion:
         // Bit 0: T0H = T1 (high), T0L = T2 + T3 (low)
         // Bit 1: T1H = T1 + T2 (high), T1L = T3 (low)
-        mBit0HighTicks = static_cast<u32>((timing.T1 + half_ns_per_tick) / ns_per_tick);
-        mBit0LowTicks = static_cast<u32>((timing.T2 + timing.T3 + half_ns_per_tick) / ns_per_tick);
-        mBit1HighTicks = static_cast<u32>((timing.T1 + timing.T2 + half_ns_per_tick) / ns_per_tick);
-        mBit1LowTicks = static_cast<u32>((timing.T3 + half_ns_per_tick) / ns_per_tick);
-        mResetTicks = static_cast<u32>((timing.RESET * 1000ULL + half_ns_per_tick) / ns_per_tick);
+        const u32 bit0HighTicks = static_cast<u32>((timing.T1 + half_ns_per_tick) / ns_per_tick);
+        const u32 bit0LowTicks = static_cast<u32>((timing.T2 + timing.T3 + half_ns_per_tick) / ns_per_tick);
+        const u32 bit1HighTicks = static_cast<u32>((timing.T1 + timing.T2 + half_ns_per_tick) / ns_per_tick);
+        const u32 bit1LowTicks = static_cast<u32>((timing.T3 + half_ns_per_tick) / ns_per_tick);
+        const u32 resetTicks = static_cast<u32>((timing.RESET * 1000ULL + half_ns_per_tick) / ns_per_tick);
 
         FL_DBG("[RMT5_ENCODER] Timing config: resolution=" << resolution_hz << "Hz, ns_per_tick=" << ns_per_tick);
-        FL_DBG("[RMT5_ENCODER] Bit0: high=" << mBit0HighTicks << " ticks, low=" << mBit0LowTicks << " ticks");
-        FL_DBG("[RMT5_ENCODER] Bit1: high=" << mBit1HighTicks << " ticks, low=" << mBit1LowTicks << " ticks");
-        FL_DBG("[RMT5_ENCODER] Reset: " << mResetTicks << " ticks");
+        FL_DBG("[RMT5_ENCODER] Bit0: high=" << bit0HighTicks << " ticks, low=" << bit0LowTicks << " ticks");
+        FL_DBG("[RMT5_ENCODER] Bit1: high=" << bit1HighTicks << " ticks, low=" << bit1LowTicks << " ticks");
+        FL_DBG("[RMT5_ENCODER] Reset: " << resetTicks << " ticks");
 
         rmt_bytes_encoder_config_t bytes_config = {};
         bytes_config.bit0.level0 = 1;
-        bytes_config.bit0.duration0 = mBit0HighTicks;
+        bytes_config.bit0.duration0 = bit0HighTicks;
         bytes_config.bit0.level1 = 0;
-        bytes_config.bit0.duration1 = mBit0LowTicks;
+        bytes_config.bit0.duration1 = bit0LowTicks;
         bytes_config.bit1.level0 = 1;
-        bytes_config.bit1.duration0 = mBit1HighTicks;
+        bytes_config.bit1.duration0 = bit1HighTicks;
         bytes_config.bit1.level1 = 0;
-        bytes_config.bit1.duration1 = mBit1LowTicks;
+        bytes_config.bit1.duration1 = bit1LowTicks;
         bytes_config.flags.msb_first = 1;  // WS2812B requires MSB-first transmission
 
         esp_err_t ret = rmt_new_bytes_encoder(&bytes_config, &mBytesEncoder);
@@ -787,12 +798,10 @@ private:
 #if FL_HAS_WARN
             emitRmt5EncoderCreateFailure("copy", ret);
 #endif
-            rmt_del_encoder(mBytesEncoder);
-            mBytesEncoder = nullptr;
             return ret;
         }
 
-        mResetCode.duration0 = mResetTicks;
+        mResetCode.duration0 = resetTicks;
         mResetCode.level0 = 0;
         mResetCode.duration1 = 0;
         mResetCode.level1 = 0;

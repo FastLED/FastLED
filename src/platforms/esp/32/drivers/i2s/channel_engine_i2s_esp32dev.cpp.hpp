@@ -57,7 +57,8 @@ fl::shared_ptr<II2sPeripheralEsp32Dev> makeI2sEsp32DevPeripheral(u8 port) FL_NO_
 
 ChannelEngineI2sEsp32Dev::ChannelEngineI2sEsp32Dev(
     fl::shared_ptr<II2sPeripheralEsp32Dev> peripheral,
-    u8 i2s_port) FL_NO_EXCEPT
+    u8 i2s_port,
+    fl::shared_ptr<IChannelDriver> spi_delegate) FL_NO_EXCEPT
     : mPeripheral(fl::move(peripheral)),
       mEnqueuedChannels(),
       mInFlightChannels(),
@@ -66,6 +67,7 @@ ChannelEngineI2sEsp32Dev::ChannelEngineI2sEsp32Dev(
       mState(DriverState::READY),
       mTransmitCompleted(false),
       mPeripheralInitialized(false),
+      mSpiDelegate(fl::move(spi_delegate)),
       mWave8ByteLut(),
       mCachedT1(0),
       mCachedT2(0),
@@ -102,10 +104,17 @@ bool ChannelEngineI2sEsp32Dev::ensurePeripheral() FL_NO_EXCEPT {
 }
 
 ChannelEngineI2sEsp32Dev::~ChannelEngineI2sEsp32Dev() {
-    // Drain any in-flight transmit so we don't tear down while the
-    // peripheral is still writing into the scratch buffer.
+    // Give an in-flight transmission time to finish before stopping DMA.
     if (mPeripheral && mPeripheral->isBusy()) {
         (void)mPeripheral->waitTransmitDone(/*timeout_ms=*/1000);
+    }
+
+    if (mPeripheral && mPeripheralInitialized) {
+        mPeripheral->deinitialize();
+        mPeripheralInitialized = false;
+    }
+    if (mPeripheral) {
+        (void)mPeripheral->registerTransmitCallback(nullptr, nullptr);
     }
 
     // Release channels' in-use marks.
@@ -121,16 +130,6 @@ ChannelEngineI2sEsp32Dev::~ChannelEngineI2sEsp32Dev() {
     }
 
     freeScratchBuffer();
-
-    // Clear our callback registration so a future re-init doesn't
-    // hold a dangling `this`.
-    if (mPeripheral) {
-        (void)mPeripheral->registerTransmitCallback(nullptr, nullptr);
-    }
-    if (mPeripheral && mPeripheralInitialized) {
-        mPeripheral->deinitialize();
-        mPeripheralInitialized = false;
-    }
 }
 
 //=============================================================================
@@ -177,25 +176,35 @@ void ChannelEngineI2sEsp32Dev::enqueue(ChannelDataPtr data) FL_NO_EXCEPT {
     mEnqueuedChannels.push_back(data);
 }
 
+bool ChannelEngineI2sEsp32Dev::hasActiveSpiFrame() const FL_NO_EXCEPT {
+    return mSpiDelegate && !mInFlightChannels.empty() &&
+           mInFlightChannels.front()->isSpi();
+}
+
 void ChannelEngineI2sEsp32Dev::show() FL_NO_EXCEPT {
     if (mEnqueuedChannels.empty()) {
-        // Nothing to do — release any pending in-use marks and stay
-        // in READY.
-        for (auto &data : mEnqueuedChannels) {
-            if (data) {
-                data->setInUse(false);
-            }
+        if (mState == DriverState::BUSY || mState == DriverState::DRAINING) {
+            poll();
+        } else {
+            mState = DriverState::READY;
         }
+        return;
+    }
+
+    if (hasActiveSpiFrame() && !waitDone(/*timeoutMs=*/5000)) {
+        FL_WARN("ChannelEngineI2sEsp32Dev: SPI DMA still active, dropping queued frame");
         mEnqueuedChannels.clear();
-        mState = DriverState::READY;
         return;
     }
 
     // If a prior clockless transmit is still in flight, wait for it
     // before we potentially reconfigure the peripheral. Callers who care
     // about throughput can pump `poll()` first.
-    if (mPeripheralInitialized && mPeripheral->isBusy()) {  // initialized implies non-null
-        (void)mPeripheral->waitTransmitDone(/*timeout_ms=*/500);
+    if (mPeripheralInitialized && mPeripheral->isBusy() &&
+        !mPeripheral->waitTransmitDone(/*timeout_ms=*/500)) {
+        FL_WARN("ChannelEngineI2sEsp32Dev: DMA still active, dropping queued frame");
+        mEnqueuedChannels.clear();
+        return;
     }
 
     // Move the enqueued list into the in-flight slot so future
@@ -246,6 +255,7 @@ void ChannelEngineI2sEsp32Dev::show() FL_NO_EXCEPT {
         if (!mSpiDelegate) {
             mSpiDelegate = fl::createI2sSpiEngine();
         }
+#endif
         if (!mSpiDelegate) {
             FL_WARN("ChannelEngineI2sEsp32Dev: SPI delegate unavailable");
             for (auto &data : mInFlightChannels) {
@@ -270,17 +280,6 @@ void ChannelEngineI2sEsp32Dev::show() FL_NO_EXCEPT {
         mSpiDelegate->show();
         mState = DriverState::BUSY;
         return;
-#else
-        FL_WARN("ChannelEngineI2sEsp32Dev: SPI mode unavailable on this target");
-        for (auto &data : mInFlightChannels) {
-            if (data) {
-                data->setInUse(false);
-            }
-        }
-        mInFlightChannels.clear();
-        mState = DriverState::ERROR;
-        return;
-#endif
     }
     // Clockless batch. On ESP32 the pipeline is reached only through
     // sClocklessBatch, installed by enableClockless() from every clockless
@@ -454,8 +453,7 @@ IChannelDriver::DriverState ChannelEngineI2sEsp32Dev::poll() FL_NO_EXCEPT {
     // READY / ERROR) up to our own callers. Switch statement enforces
     // full enum coverage — if a new DriverState value gets added, the
     // compiler flags the missing arm.
-    if (mSpiDelegate && (mState == DriverState::BUSY ||
-                         mState == DriverState::DRAINING)) {
+    if (hasActiveSpiFrame()) {
         const DriverState delegate_state = mSpiDelegate->poll();
         switch (delegate_state.state) {
         case DriverState::READY:

@@ -10,11 +10,22 @@
 #include "fl/stl/compiler_control.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/static_assert.h"
+
+// LPC845 / LPC804 have a native pin backend (platforms/arm/lpc/pin_lpc.hpp).
+// The other LPC families still resolve fl::pinMode / digitalWrite to
+// platforms/shared/pin_noop.hpp, so forced FastPin = NoPinMapPin would
+// silently do nothing (#5073, #5189). The guard lives here so every fastpin
+// route, including a direct fl/system/fastpin.h include, sees it.
+#if defined(FL_IS_ARM_LPC) && defined(FASTLED_FORCE_SOFTWARE_PINS) && \
+    !(defined(FL_IS_ARM_LPC_845) || defined(FL_IS_ARM_LPC_804))
+#error "FASTLED_FORCE_SOFTWARE_PINS is not supported on LPC11xx / LPC11Uxx / LPC15xx: these families have no pin backend yet (fl::pinMode/digitalWrite are no-ops; pending #5108 / #5110), so software pins could not drive anything. Remove the define to use the native GPIO pins."
+#endif
+
 #ifdef FASTLED_FORCE_SOFTWARE_PINS
 #include "fl/system/pin.h"  // IWYU pragma: keep
-#if defined(FASTLED_NO_PINMAP)
 #include "fl/system/fastpin_no_pinmap.h"  // IWYU pragma: keep
-#endif
+#include "fl/stl/cstddef.h"  // IWYU pragma: keep
+#include "fl/stl/int.h"  // IWYU pragma: keep
 #endif
 
 FL_DISABLE_WARNING_PUSH
@@ -72,10 +83,64 @@ public:
 ///
 /// Note that these classes are all static functions.  So the proper usage is Pin<13>::hi(); or such.  Instantiating objects is not recommended,
 /// as passing Pin objects around will likely -not- have the effect you're expecting.
-#if defined(FASTLED_FORCE_SOFTWARE_PINS) && defined(FASTLED_NO_PINMAP)
+// ESP32 and ESP8266 use SDK pin APIs rather than Arduino's register-port
+// mapping macros. LPC defines FASTLED_NO_PINMAP.
+#if defined(FASTLED_FORCE_SOFTWARE_PINS) && \
+    (defined(FASTLED_NO_PINMAP) || defined(FL_IS_ESP32) || defined(FL_IS_ESP8266))
+#define FL_FASTPIN_HAS_NO_PINMAP
 /// No register map exists to read, so every access goes through the core's pin API.
+#if defined(FL_IS_ESP32) || defined(FL_IS_ESP8266) || \
+    defined(FL_IS_ARM_LPC_845) || defined(FL_IS_ARM_LPC_804)
+// The ESP and LPC8xx headers supply checked specializations for all supported
+// pins. An unspecified pin must not inherit the permissive portless fallback.
+template<fl::u8 PIN> class FastPin : public NoPinMapPin<PIN> {
+public:
+    static constexpr bool validpin() FL_NO_EXCEPT { return false; }
+    static void setOutput() FL_NO_EXCEPT {
+        FL_STATIC_ASSERT(PIN != PIN, "No FastPin specialization for this pin");
+    }
+};
+#else
 template<fl::u8 PIN> class FastPin : public NoPinMapPin<PIN> {};
+#endif
 #elif defined(FASTLED_FORCE_SOFTWARE_PINS)
+#define FL_FASTPIN_HAS_RUNTIME_PORT
+
+// How the runtime-port FastPin writes one pin, selected per platform. Each
+// writer gets the pin's output and input registers from the Arduino port map.
+#if defined(FL_IS_NRF52)
+/// nRF52: drive the pin through the GPIO block's OUTSET/OUTCLR, one store each.
+/// A load and store of the whole OUT latch would write back, and so undo, any
+/// other pin an interrupt changed in between (#5396). The Arduino map hands
+/// out &NRF_GPIO_Type::OUT; the vendor struct locates OUTSET/OUTCLR from it.
+struct SoftwarePinWriter {
+	static NRF_GPIO_Type *gpio(volatile RwReg *out) {
+		return reinterpret_cast<NRF_GPIO_Type *>(  // ok reinterpret cast
+			reinterpret_cast<fl::uptr>(out) - FL_OFFSETOF(NRF_GPIO_Type, OUT));  // ok reinterpret cast
+	}
+	static void hi(volatile RwReg *out, volatile RoReg *, RwReg mask) { gpio(out)->OUTSET = mask; }
+	static void lo(volatile RwReg *out, volatile RoReg *, RwReg mask) { gpio(out)->OUTCLR = mask; }
+	static void toggle(volatile RwReg *out, volatile RoReg *in, RwReg mask) {
+		if (*out & mask) { lo(out, in, mask); } else { hi(out, in, mask); }
+	}
+};
+#else
+/// Ports without set/clear registers: read-modify-write the output latch.
+struct SoftwarePinWriter {
+	static void hi(volatile RwReg *out, volatile RoReg *, RwReg mask) { *out |= mask; }
+	static void lo(volatile RwReg *out, volatile RoReg *, RwReg mask) { *out &= ~mask; }
+	static void toggle(volatile RwReg *out, volatile RoReg *in, RwReg mask) {
+#ifdef FL_IS_AVR
+		(void)out;
+		*in = mask; // AVR PIN registers toggle output bits when written with ones.
+#else
+		(void)in;
+		*out ^= mask;
+#endif
+	}
+};
+#endif
+
 template<fl::u8 PIN> class FastPin {
 	static RwReg sPinMask;            ///< Bitmask for the pin within its register
 	static volatile RwReg *sPort;     ///< Output register for the pin
@@ -96,20 +161,20 @@ public:
 	inline static void setInput() { _init(); (fl::pinMode)(PIN, PinMode::Input); }
 
 	/// @copydoc Pin::hi()
-	inline static void hi() __attribute__ ((always_inline)) { *sPort |= sPinMask; }
+	inline static void hi() __attribute__ ((always_inline)) { SoftwarePinWriter::hi(sPort, sInPort, sPinMask); }
 	/// @copydoc Pin::lo()
-	inline static void lo() __attribute__ ((always_inline)) { *sPort &= ~sPinMask; }
+	inline static void lo() __attribute__ ((always_inline)) { SoftwarePinWriter::lo(sPort, sInPort, sPinMask); }
 
 	/// @copydoc Pin::strobe()
 	inline static void strobe() __attribute__ ((always_inline)) { toggle(); toggle(); }
 
 	/// @copydoc Pin::toggle()
-	inline static void toggle() __attribute__ ((always_inline)) { *sInPort = sPinMask; }
+	inline static void toggle() __attribute__ ((always_inline)) { SoftwarePinWriter::toggle(sPort, sInPort, sPinMask); }
 
 	/// @copydoc Pin::hi(FASTLED_REGISTER port_ptr_t)
-	inline static void hi(FASTLED_REGISTER port_ptr_t port) __attribute__ ((always_inline)) { *port |= sPinMask; }
+	inline static void hi(FASTLED_REGISTER port_ptr_t port) __attribute__ ((always_inline)) { SoftwarePinWriter::hi(port, sInPort, sPinMask); }
 	/// @copydoc Pin::lo(FASTLED_REGISTER port_ptr_t)
-	inline static void lo(FASTLED_REGISTER port_ptr_t port) __attribute__ ((always_inline)) { *port &= ~sPinMask; }
+	inline static void lo(FASTLED_REGISTER port_ptr_t port) __attribute__ ((always_inline)) { SoftwarePinWriter::lo(port, sInPort, sPinMask); }
 	/// @copydoc Pin::set(FASTLED_REGISTER port_t)
 	inline static void set(FASTLED_REGISTER port_t val) __attribute__ ((always_inline)) { *sPort = val; }
 

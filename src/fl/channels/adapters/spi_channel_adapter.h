@@ -132,7 +132,7 @@ private:
         fl::string name;                       ///< Name (e.g., "SPI2", "SPI3", "I2S0")
         fl::vector<int> assignedClockPins;     ///< Clock pins assigned to this controller
         bool isInitialized;                    ///< Whether begin() has been called
-        int configuredDataPin = -1;
+        fl::vector<i16> configuredDataPins;
         u32 configuredClockSpeedHz = 0;
 
         ControllerInfo(fl::shared_ptr<SpiHwBase> ctrl, int prio, const char* n)
@@ -145,10 +145,13 @@ private:
         size_t controllerIndex;  ///< Index into mControllers
     };
 
-    /// @brief Select best controller for a given clock pin
+    /// @brief Select best controller for a given clock pin and lane count
     /// @param clockPin Clock pin number to route
+    /// @param requestedBus Explicit SPI host or AUTO
+    /// @param laneCount Number of parallel data lanes required
     /// @returns Controller index, or -1 if none available
-    int selectControllerForClockPin(int clockPin, Esp32SpiBus requestedBus) FL_NO_EXCEPT;
+    int selectControllerForClockPin(int clockPin, Esp32SpiBus requestedBus,
+                                    size_t laneCount = 1) FL_NO_EXCEPT;
 
     /// @brief Check if controller can handle this clock pin
     /// @param ctrl Controller to check
@@ -156,19 +159,20 @@ private:
     /// @returns true if compatible, false otherwise
     bool canControllerHandleClockPin(const ControllerInfo& ctrl, int clockPin) const FL_NO_EXCEPT;
 
-    /// @brief Initialize controller if needed for this clock pin
+    /// @brief Initialize controller if needed for this clock pin and data pins
     /// @param ctrl Controller to initialize
     /// @param clockPin Clock pin for configuration
-    /// @param dataPin Data pin for configuration
+    /// @param dataPins Data pins for configuration (1..16 lanes)
     /// @param clockSpeedHz Requested SPI clock rate
     /// @returns true on success, false on error
-    bool initializeControllerIfNeeded(ControllerInfo& ctrl, int clockPin, int dataPin,
+    bool initializeControllerIfNeeded(ControllerInfo& ctrl, int clockPin,
+                                      fl::span<const i16> dataPins,
                                       u32 clockSpeedHz) FL_NO_EXCEPT;
 
     /// @brief Channels sharing one SPI bus configuration
     struct ClockPinGroup {
         int clockPin;
-        int dataPin;
+        fl::vector<i16> dataPins;
         u32 clockSpeedHz;
         Esp32SpiBus requestedBus = Esp32SpiBus::AUTO;
         fl::vector<ChannelDataPtr> channels;

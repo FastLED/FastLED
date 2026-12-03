@@ -36,6 +36,7 @@
 | Debugging a C++ crash | `agents/docs/debugging.md` |
 | PCH failures: `redefinition of` / `redefines default argument` in a PCH header, stale `test_pch.h.pch`, tests that only pass after `--clean` | `/pch-debug` skill (probe before cleaning; never add include guards to hide it) |
 | Investigating binary size / flash bloat | `agents/docs/binary-size-analysis.md` |
+| Counting instructions/cycles on ESP32 RISC-V (C3/C6/H2), judging a per-change optimisation | `/esp-perf-counters` skill (`.claude/skills/esp-perf-counters/SKILL.md`): accept per-change wins on instruction count, not wall time |
 | Checking or ingesting colour-profile artifacts | `agents/docs/color-profile-artifacts.md` (freshness findings are **status, not errors** — exempt from the fix-immediately policy; ingest only on explicit maintainer request) |
 | Changing the MP3 decoder, or profiling it | `agents/docs/mp3-decoder-performance.md` (one command measures a change: `bash mp3measure`. Edit `src/third_party/minimp3/minimp3_synth_fixed.h` for the synthesis back-end and `src/third_party/minimp3/minimp3.h` for the IMDCT and the shared arithmetic helpers; profile scalar with `-DMINIMP3_NO_SIMD`; minimp3-fixed is 1.13x Helix on an ESP32-C6, and host and device have disagreed in both direction and magnitude -- quote the device number) |
 | Creating a new C++ linter | `agents/docs/linter-architecture.md` |
@@ -73,6 +74,7 @@ See `agents/docs/build-system.md` for full command execution rules and forbidden
   - NEVER force-push to `master`/`main` (or any branch with an open PR others may be reviewing).
   - If changes exist on `master`, move them: `git checkout -b feat/<topic>` carries the working-tree changes to a feature branch, then commit + push + open a PR there.
 - **Land `master` PRs through the merge queue:** for a PR targeting `master`, `gh pr merge <N> --squash` enqueues once `CI summary` and review requirements pass (other base branches have no queue and merge directly). `--admin` bypasses the queue; do not use it for routine work. See `agents/docs/workflow.md`.
+- **Don't leave dead branches behind.** When a PR merges or closes, delete its local branch, its remote branch (merged PRs auto-delete), and its worktree, then run `git fetch --prune`. Never delete unlanded commits; report them instead. See `agents/docs/workflow.md` → "Don't Leave Dead Branches Behind".
 - **Recovery pattern for uncommitted changes on `master`:**
   1. `git status` — confirm scope
   2. `git checkout -b <descriptive-branch>` — changes follow to new branch
@@ -96,6 +98,7 @@ See `agents/docs/build-system.md` for full command execution rules and forbidden
 ### Examples Policy
 - **Keep the `examples/` tree minimal.** Do NOT create new one-off `.ino` sketches to try out functionality.
 - **Test new functionality in `examples/AutoResearch/AutoResearch.ino`** — that is the canonical scratch target for live/device testing.
+- **`examples/Blink/Blink.ino` is frozen — never use it as a probe.** `bash lint` pins its hash (`ci/lint/blink_lockdown.py`) and the same hook blocks agent Write/Edit on it. For a throwaway sketch, `git archive` the repo into the scratchpad and edit the copy there.
 - A `PreToolUse` hook (`ci/hooks/protect_example_ino.py`) **blocks creation of any new `.ino` under `examples/`**. Editing an existing `.ino` is always allowed.
 - **Override (only when a genuinely new example is required):** prepend a comment containing the `FL_AGENT_ALLOW_NEW_EXAMPLE` directive to the file (e.g. `// FL_AGENT_ALLOW_NEW_EXAMPLE`), or launch with the `FL_AGENT_ALLOW_NEW_EXAMPLE=1` env var.
 
@@ -150,6 +153,7 @@ See `agents/docs/workflow.md` for full workflow orchestration and task managemen
 - **Test simplicity**: Keep tests simple, avoid mocks. See `agents/tests.md`
 - **On-device / hardware tests go through `examples/AutoResearch/AutoResearch.ino`** — prefer reusing or augmenting its existing test harness (e.g. `AutoResearchSimd.h`, run via `bash autoresearch <board> --simd`/`--parlio`/etc.) rather than creating a new `.ino` in `examples/`. New example sketches bloat the CI compile matrix; AutoResearch already has the RPC/serial plumbing.
 - **Finish hardware bugs on the bench**: before deferring a pin/timing bug as "needs hardware" or "needs a capture", run `fbuild port scan` and test on any attached board that shares the code path, measuring over its physical pin loopback via `bash autoresearch`. See `agents/docs/workflow.md` → "Test on attached hardware before calling a hardware bug blocked".
+- **Never ask the user which pins are jumpered**: the board finds its own loopbacks (`findConnectedPins`, internal pull-up and pull-down both ways). If a build lacks the scan, add it. See `agents/docs/hardware-autoresearch.md` → "Discover the jumpers on the board".
 - **TDD for features/bugs**: Use `/tdd` (guided cycle) or `/tdd-implement` (full feature). Write tests FIRST.
 - **Orchestrated sub-agents skip `bash test`** — when a sub-agent is one step of a multi-step plan, the orchestrator runs `bash test --cpp` once at the end (the `Stop` hook covers this for free). Per-step sub-agents run `bash lint` only. See `agents/tests.md` → "Orchestrated Sub-Agent Carve-Out". The orchestrator must say so explicitly in the dispatch prompt.
 

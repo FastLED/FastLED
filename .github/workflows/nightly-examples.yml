@@ -36,10 +36,10 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       CACHE_DRY_RUN: ${{ github.event_name != 'schedule' && inputs.cache-dry-run }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
           version: "0.8.0"
@@ -74,7 +74,7 @@ jobs:
           ci-lint cache budget --repo "$GITHUB_WORKSPACE" --default-branch master
       - name: Retain cleanup evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cache-retention-evidence
           path: cache-*.json
@@ -83,7 +83,7 @@ jobs:
   examples:
     uses: ./.github/workflows/template_example_test.yml
     with:
-      os: ubuntu-latest
+      os: ubuntu-24.04
       build-mode: debug-thin
       example-group: Nightly
 

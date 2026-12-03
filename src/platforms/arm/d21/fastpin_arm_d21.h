@@ -64,16 +64,29 @@ public:
     inline static port_t mask() __attribute__ ((always_inline)) { return _MASK; }
 };
 
-/// True only for FastPin specializations backed by a real SAMD21 _ARMPIN.
-template <u8 PIN, u8 BIT, u32 MASK, int GRP>
-constexpr bool isD21HardwarePin(const _ARMPIN<PIN, BIT, MASK, GRP>*) { return true; }
-constexpr bool isD21HardwarePin(const void*) { return false; }
+/// Match FastPin specializations backed by a real SAMD21 _ARMPIN.
+template <class Pin, u8 PIN, u8 BIT, u32 MASK, int GRP>
+constexpr BitbangPinAccess d21BitbangPinAccess(const _ARMPIN<PIN, BIT, MASK, GRP>*) {
+    return bitbangPinAccess<Pin, _ARMPIN<PIN, BIT, MASK, GRP>>();
+}
+template <class Pin>
+constexpr BitbangPinAccess d21BitbangPinAccess(const void*) { return BitbangPinAccess::Default; }
 
+// FL_SAMD_ENABLE_FAST_SOFTWARE_SPI: optimized bit-bang software SPI pin policy (default 1).
+// Opt-out: define it to 0 to fall back to the legacy bit-bang writer.
+// Set it as a build flag (-D / build_flags), not a #define in the sketch: the
+// value must match in every translation unit, including FastLED's own sources.
+#ifndef FL_SAMD_ENABLE_FAST_SOFTWARE_SPI
+#define FL_SAMD_ENABLE_FAST_SOFTWARE_SPI 1
+#endif
+#if FL_SAMD_ENABLE_FAST_SOFTWARE_SPI
 /// Exclusive same-port bulk writes stream through the OUT latch; all other data
 /// updates use OUTSET/OUTCLR. kMinWriteCycles stays at its default: no IOBUS
 /// write latency has been measured here, so existing padding is kept.
 template <u8 PIN> struct BitbangPin<FastPin<PIN>> : BitbangPinDefaults<FastPin<PIN>> {
-    static constexpr bool kAtomicWrite = isD21HardwarePin(static_cast<const FastPin<PIN>*>(nullptr));
+    static constexpr auto kPinAccess = d21BitbangPinAccess<FastPin<PIN>>(static_cast<const FastPin<PIN>*>(nullptr));
+    static constexpr bool kAtomicWrite = kPinAccess == BitbangPinAccess::Native;
+    static constexpr bool kRequiresPinWrites = kPinAccess == BitbangPinAccess::Custom;
     static constexpr bool kTwoWriteStream = kAtomicWrite;
     template <u8 BIT>
     FASTLED_FORCE_INLINE static void write(u8 value) FL_NO_EXCEPT {
@@ -91,6 +104,7 @@ template <u8 PIN> struct BitbangPin<FastPin<PIN>> : BitbangPinDefaults<FastPin<P
         BitbangPinDefaults<FastPin<PIN>>::template write<BIT>(value);
     }
 };
+#endif  // FL_SAMD_ENABLE_FAST_SOFTWARE_SPI
 
 #define _R(T) struct __gen_struct_ ## T
 #define _RD32(T) struct __gen_struct_ ## T { static FASTLED_FORCE_INLINE volatile PortGroup * r() { return T; } };
@@ -278,6 +292,14 @@ _FL_DEFPIN(11, 18, 0); // PIN_NEOPIXEL
 // See platforms/default_pins.h.
 #define FL_PIN_SPI_DATA_1 2
 #define FL_PIN_SPI_CLOCK_1 4
+// The second SPI pair's fallback of 3/4 would land on a missing pin or on
+// FL_PIN_SPI_CLOCK_1, so it moves too.
+#ifndef FL_PIN_SPI_DATA_2
+#define FL_PIN_SPI_DATA_2 10
+#endif
+#ifndef FL_PIN_SPI_CLOCK_2
+#define FL_PIN_SPI_CLOCK_2 11
+#endif
 _FL_DEFPIN( 2, 14, 0); _FL_DEFPIN( 3, 9, 0); _FL_DEFPIN( 4, 8, 0);
 _FL_DEFPIN( 5, 15, 0); _FL_DEFPIN( 6, 20, 0); _FL_DEFPIN( 7, 21, 0);
 _FL_DEFPIN( 8, 6, 0); _FL_DEFPIN( 9, 7, 0); _FL_DEFPIN( 10, 18, 0);

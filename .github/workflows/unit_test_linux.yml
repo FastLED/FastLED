@@ -21,7 +21,7 @@ on:
       - 'src/**'
       - 'tests/**'
       - 'ci/**'
-      - '.github/workflows/build_unit_test*.yml'
+      - '.github/workflows/unit_test*.yml'
       - '.github/workflows/template_unit_test.yml'
       - 'CMakeLists.txt'
       - 'meson.build'
@@ -36,11 +36,42 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
 jobs:
+  reserve-runner:
+    name: Reserve unit test runner
+    if: >-
+      vars.FORGE_POOL_LEASE_CLASS != ''
+      && vars.FORGE_POOL_LABELS != ''
+      && (github.event_name == 'workflow_dispatch'
+          || github.event_name == 'merge_group'
+          || (github.event_name == 'push'
+              && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.reserve.outputs.runs-on || '' }}
+    steps:
+      - id: reserve
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          source: lease
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          fallback: ubuntu-24.04
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: test
+
   test:
+    needs: reserve-runner
     # Hard-block external-fork pull requests (no exceptions per #2757).
-    if: github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      !cancelled()
+      && (github.event.pull_request == null
+          || github.event.pull_request.head.repo.full_name == github.repository)
     uses: ./.github/workflows/template_unit_test.yml
     with:
-      os: ubuntu-latest
+      os: ubuntu-24.04
       build-mode: ${{ github.event_name == 'workflow_dispatch' && inputs.build-mode || 'debug-thin' }}
       full-suite: ${{ github.event_name == 'workflow_dispatch' || (contains(github.event.pull_request.labels.*.name, 'ci-full') || contains(github.event.pull_request.labels.*.name, 'ci-platforms-unit-test')) }}
+      reserved-runs-on: ${{ needs.reserve-runner.outputs.runs-on }}

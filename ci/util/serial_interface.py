@@ -15,6 +15,7 @@ import warnings
 from collections import deque
 from collections.abc import AsyncIterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from typing import Protocol, runtime_checkable
 
 import serial as pyserial
@@ -218,7 +219,10 @@ class FbuildSerialAdapter:
         await self._run_in_thread(self._connect_with_daemon_recovery)
 
     async def close(self) -> None:
-        await self._run_in_thread(self._monitor.__exit__, None, None, None)
+        # Look up the monitor when the exit runs, not now: a connect() still
+        # queued on the single-worker executor (Ctrl-C during daemon
+        # recovery) may replace it first, and that replacement must close.
+        await self._run_in_thread(lambda: self._monitor.__exit__(None, None, None))
         # NOTE: do NOT shut down self._executor here. The autoresearch
         # recovery path (ci/autoresearch/gpio.py) calls close() then reuses
         # the same adapter on a new RpcClient. Shutting the executor down
@@ -332,6 +336,60 @@ class FbuildSerialAdapter:
             return False
 
 
+# fbuild 2.5.52 fixed the attach failure of FastLED#5271: the daemon's
+# board-family lookup no longer counts against its 3 s open cap
+# (FastLED/fbuild#2089), and the client reports the daemon's own reason,
+# "daemon rejected serial attach: ...", instead of "session closed"
+# (FastLED/fbuild#2083, #2084). A rejection is definitive (e.g. another
+# workflow's exclusive lease), so it is not retried.
+# What remains is the client's 5 s WebSocket handshake timeout on a
+# CPU-starved host (FastLED/fbuild#2095): on the LPC845-BRK, 0 of 133 attaches
+# failed at the host's own load (18-97), but with CPU hogs added 11 of 16
+# failed at load 73-106 and 54 of 56 at 106-148. A
+# timed-out handshake leaves no session, so one more attempt is safe. It
+# rescues an attach that only just missed the deadline; a host starved for
+# longer than that fails both attempts.
+# The handshake retry and the lost-daemon restart are each allowed once, so a
+# restarted daemon still gets its timeout retry: at most 3 attaches in all.
+ATTACH_ATTEMPTS = 3
+ATTACH_RETRY_PAUSE_SECONDS = 1.0
+_HANDSHAKE_TIMEOUT = "daemon websocket attach/handshake timed out"
+
+
+def _describe_attempt(attempt: int, error: BaseException) -> str:
+    """One retried attach attempt, as recorded on the final error."""
+    return f"attach attempt {attempt} failed: {type(error).__name__}: {error}"
+
+
+def _note_earlier_attempts(error: BaseException, retried: list[str]) -> None:
+    """Record the retried attempts on the error that ends the attach.
+
+    The first failure is usually the symptom (#5271), but the error raised is
+    the last one. These are notes, so the error's type and cause are kept;
+    `__notes__` is what `add_note` sets on 3.11+ (we also run on 3.10).
+    `retried` holds text, not the exceptions, so no traceback (and with it
+    the attach frame) is kept alive.
+    """
+    if not retried:
+        return
+    notes: list[str] = []
+    existing = getattr(error, "__notes__", None)
+    if existing is not None:
+        for note in existing:
+            notes.append(str(note))
+    notes.extend(retried)
+    setattr(error, "__notes__", notes)  # noqa: B010 - also on 3.10, which lacks add_note
+
+
+def is_transient_attach_error(exc: Exception) -> bool:
+    """True for fbuild's client-side handshake timeout (FastLED/fbuild#2095).
+
+    It is checked before the lost-daemon recovery: its text also names the
+    daemon WebSocket, but the daemon is alive, only slow to answer.
+    """
+    return _HANDSHAKE_TIMEOUT in str(exc).lower()
+
+
 class NativeFbuildSerialAdapter:
     """Use fbuild's supported async monitor without a thread or read cap."""
 
@@ -359,23 +417,62 @@ class NativeFbuildSerialAdapter:
 
     async def connect(self) -> None:
         self._pending_lines.clear()
+        # One handler around the whole attach, daemon recovery included, so a
+        # KeyboardInterrupt anywhere in it is handled exactly once.
         try:
-            await self._monitor.__aenter__()
+            await self._attach()
         except KeyboardInterrupt as ki:
             handle_keyboard_interrupt(ki)
             raise
-        except Exception as first_error:
-            if not FbuildSerialAdapter._is_daemon_connection_error(first_error):
-                raise
-            try:
-                await asyncio.to_thread(ensure_fbuild_daemon)
-                self._monitor = self._new_monitor()
+
+    async def _attach(self) -> None:
+        # One handshake-timeout retry and one lost-daemon restart, each at
+        # most once, bound the attach to ATTACH_ATTEMPTS `__aenter__` calls.
+        daemon_error: Exception | None = None
+        retried: list[str] = []  # the retried handshake timeout, if any
+        for attempt in range(1, ATTACH_ATTEMPTS + 1):
+            try:  # noqa: KBI001 - connect() handles KeyboardInterrupt once for the whole attach
                 await self._monitor.__aenter__()
-            except KeyboardInterrupt as ki:
-                handle_keyboard_interrupt(ki)
+                return
+            except Exception as error:
+                timed_out = is_transient_attach_error(error)
+                if timed_out and not retried:
+                    retried.append(_describe_attempt(attempt, error))
+                    # The failed monitor holds no daemon session, but release
+                    # whatever client-side state it may hold before replacing it.
+                    with suppress(Exception):
+                        await self._monitor.__aexit__(None, None, None)
+                    port = self._monitor_args["port"]
+                    print(
+                        f"[serial] attach attempt {attempt} to {port} failed "
+                        f"({error}); retrying in {ATTACH_RETRY_PAUSE_SECONDS:g}s "
+                        "-- FastLED/fbuild#2095",
+                        flush=True,
+                    )
+                    # Replace the exited monitor before the pause: a cancel that
+                    # lands in the sleep must leave close() a fresh monitor, not
+                    # exit the failed one a second time.
+                    self._monitor = self._new_monitor()
+                    await asyncio.sleep(ATTACH_RETRY_PAUSE_SECONDS)
+                    continue
+                if (
+                    not timed_out
+                    and daemon_error is None
+                    and FbuildSerialAdapter._is_daemon_connection_error(error)
+                ):
+                    # A lost post-deploy daemon: restart it once.
+                    daemon_error = error
+                    try:  # noqa: KBI001 - connect() handles KeyboardInterrupt once for the whole attach
+                        await asyncio.to_thread(ensure_fbuild_daemon)
+                    except Exception as recovery_error:
+                        _note_earlier_attempts(recovery_error, retried)
+                        raise
+                    self._monitor = self._new_monitor()
+                    continue
+                _note_earlier_attempts(error, retried)
+                if daemon_error is not None:
+                    raise error from daemon_error
                 raise
-            except Exception as recovery_error:
-                raise recovery_error from first_error
 
     async def close(self) -> None:
         try:

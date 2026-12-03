@@ -13,7 +13,7 @@ on:
       - 'src/third_party/minimp3/**'
       - 'ci/codec_conformance/**'
       - 'ci/codec_tables/**'
-      - 'tests/fl/codec/mp3*'
+      - 'tests/unit/fl/codec/mp3*'
       - 'tests/data/codec/minimp3/**'
       - '.github/workflows/mp3_conformance.yml'
   pull_request:
@@ -23,7 +23,7 @@ on:
       - 'src/third_party/minimp3/**'
       - 'ci/codec_conformance/**'
       - 'ci/codec_tables/**'
-      - 'tests/fl/codec/mp3*'
+      - 'tests/unit/fl/codec/mp3*'
       - 'tests/data/codec/minimp3/**'
       - '.github/workflows/mp3_conformance.yml'
 
@@ -33,26 +33,23 @@ permissions:
 jobs:
   conformance:
     runs-on: ubuntu-24.04
+    env:
+      FASTLED_NATIVE_CLANG: soldr
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.10'
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
           enable-cache: true
           version: '0.8.0'
-
-      - name: Install clang
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang
 
       - name: Install project dependencies
         run: uv sync
@@ -62,7 +59,7 @@ jobs:
       # the repo stays small enough to clone.
       - name: Cache conformance vectors
         id: codec-conformance-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .cache/codec-conformance
           key: codec-conformance-ea99364f61c14656440e8d77e9c233ccf3124633
@@ -88,7 +85,7 @@ jobs:
 
       - name: Save codec-conformance-cache on default-branch writers
         if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.codec-conformance-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             .cache/codec-conformance

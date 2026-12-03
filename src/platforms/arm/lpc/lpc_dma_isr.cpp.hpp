@@ -25,10 +25,20 @@
 // callbacks. INTA bits are W1C; clear BEFORE the callback so a callback
 // that immediately re-arms and completes cannot lose its next edge.
 extern "C" void DMA0_IRQHandler(void) {
+    // ERRINT keeps the DMA0 line asserted until cleared, so clear every
+    // pending error here and latch it for the owning driver, which reads it
+    // through fl::lpc::takeDmaChannelError (polled drivers included).
+    const fl::u32 errors = DMA0->COMMON[0].ERRINT;
+    if (errors != 0u) {
+        DMA0->COMMON[0].ERRINT = errors;  // W1C
+        fl::lpc::dmaErrorLatch() |= errors;
+    }
     const fl::u32 pending =
         DMA0->COMMON[0].INTA & DMA0->COMMON[0].INTENSET;
     DMA0->COMMON[0].INTA = pending;  // W1C
-    fl::u32 bits = pending;
+    // Channels that asked for it also hear about their errors here; their
+    // callback reads the latch through takeDmaChannelError.
+    fl::u32 bits = pending | (errors & fl::lpc::dmaErrorCallbackMask());
     while (bits != 0u) {
         // Cortex-M0+ has no CLZ instruction; walk set bits from the LSB.
         const fl::u32 ch = static_cast<fl::u32>(__builtin_ctz(bits));

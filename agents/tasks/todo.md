@@ -63,10 +63,10 @@ fbuild SDK/toolchain mismatches; do not claim those target builds passed.
 
 - [x] Inventory open PRs; leave reciprocal license #4049 untouched.
 - [x] Reject patched-framework dependency and close #4898.
-- [ ] Refresh, validate and merge #4873, #4877 and #4886.
-- [ ] Integrate stock-compatible stack prerequisites and land #4894, #4896 and #4897.
-- [ ] Replace stale #4706 policy claims with an enforced, measured policy and finish its review.
-- [ ] Verify final PR states, reviews, CI and checkout.
+- [x] Refresh, validate and merge #4873, #4877 and #4886.
+- [x] Integrate stock-compatible stack prerequisites and land #4894, #4896 and #4897.
+- [x] Replace stale #4706 policy claims with an enforced, measured policy and finish its review.
+- [x] Verify final PR states, reviews, CI and checkout.
 
 ## Eliminate unused flash dependencies (#4870 follow-up)
 
@@ -305,8 +305,8 @@ timed out on both versions while direct ownership accounting passed.
 - [x] Integrate and inspect all worker diffs in deterministic slice order.
 - [x] Run focused checks, full lint, and full Python/C++ test gates.
 - [x] Run the pre-push review gate and address findings.
-- [ ] Push a closing PR, wait for GitHub Actions and review threads, then merge.
-- [ ] Confirm #4518-#4528 closed, remove owned worktrees/branches, and sync clean master.
+- [x] Push a closing PR, wait for GitHub Actions and review threads, then merge.
+- [x] Confirm #4518-#4528 closed, remove owned worktrees/branches, and sync clean master.
 
 ### Plan
 
@@ -449,7 +449,7 @@ timed out on both versions while direct ownership accounting passed.
 - [x] Enforce `codec_cpu_trend.json` with a 5% regression gate.
 - [x] Record `-Os` inner-loop codegen for Xtensa, RISC-V, M0+, and M4.
 - [x] Run focused and broad validation plus the pre-push review gate.
-- [ ] Push, merge the closing PR, and verify issue #4053/G2 state.
+- [x] Push, merge the closing PR, and verify issue #4053/G2 state.
 
 ### Review
 
@@ -772,9 +772,9 @@ USB/HAL callback roots. Physical USB enumeration/reconnect remains unverified.
 
 ## #4888 optional Arduino integration goal (sequential)
 
-- [x] #4889: implementation, review and local validation complete; published PR #4894 with ci-full attached. Master integration/full CI remains pending for the stack.
-- [x] #4890: implementation, contention HIL, matched bloat and local review complete; published PR #4896 with ci-full requested. Stack/master integration remains pending.
-- [x] #4891: implementation, regression/SDK/HIL/bloat validation and review complete; published PR #4897 with full CI requested. Stack/master integration pending.
+- [x] #4889: implementation, review and local validation complete; PR #4894 merged to master.
+- [x] #4890: implementation, contention HIL, matched bloat and local review complete; PR #4896 merged to master.
+- [x] #4891: implementation, regression/SDK/HIL/bloat validation and review complete; PR #4897 merged to master.
 - [ ] #4892: eliminate framework startup Serial0 retention from this repository while preserving application Serial APIs; measured maps and HIL.
 - [ ] #4893: physical native USB matrix, RPC/reconnect/ownership/LED and recovery checks; document any unavailable routes without claiming them validated.
 
@@ -823,7 +823,7 @@ and strong owner lifetime; it never begins/ends/reconfigures the app bus.
 - [x] Canonical firmware restored; GPIO connectivity and legacy RMT pass 3/3
       scenarios, both payload captures 4/4.
 - [x] Publish focused PR #4896 with evidence and ci-full requested.
-- [ ] Complete stack/master CI integration before closing #4890.
+- [x] Complete stack/master CI integration before closing #4890.
 
 Matched Lolin D32/espressif32@6.13.0: no SPI remains 231094 flash / 21000
 static RAM; native APA102 304118 -> 304170 flash, 23040 static unchanged;
@@ -833,9 +833,8 @@ The provider drops duplicate native SDK master code, saving 16824 flash and
 sharing controls. Runtime fixture workloads differ, so do not compare their
 absolute heap totals. Contended show is about 6.2ms including peer traffic.
 Docs: docs/ESP32_SPI_PROVIDER.md. Measurements: .build/4890/bloat/report.md.
-No workflows added. PR: https://github.com/FastLED/FastLED/pull/4896.
-Implementation/local validation is published; stack/master CI is pending.
-#4891 implementation/local verification is published in PR #4897 on
+No workflows added. PR: https://github.com/FastLED/FastLED/pull/4896 (merged).
+#4891 implementation/local verification merged in PR #4897 on
 `feat/esp32-transitive-arduino-lint`, based on `b58cf683f`.
 
 ### #4891 verification

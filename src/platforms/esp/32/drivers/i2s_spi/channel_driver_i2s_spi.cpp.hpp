@@ -46,15 +46,33 @@ ChannelDriverI2sSpi::ChannelDriverI2sSpi(
       mBufferSize(0), mBusy(false) {}
 
 ChannelDriverI2sSpi::~ChannelDriverI2sSpi() {
-    // Block until DMA completes before freeing resources.
+    // Block until DMA completes and deinitialize peripheral BEFORE freeing buffer.
     if (mBusy && mPeripheral) {
-        mPeripheral->waitTransmitDone(2000);
+        if (!mPeripheral->waitTransmitDone(2000)) {
+            FL_WARN("ChannelDriverI2sSpi: DMA wait timed out — deinitializing peripheral");
+        }
         mBusy = false;
+    }
+    if (mPeripheral && mPeripheral->isInitialized()) {
+        mPeripheral->deinitialize();
+        mInitialized = false;
     }
     if (mPeripheral && mBuffer != nullptr) {
         mPeripheral->freeBuffer(mBuffer);
         mBuffer = nullptr;
     }
+    for (auto& ch : mEnqueuedChannels) {
+        if (ch) {
+            ch->setInUse(false);
+        }
+    }
+    mEnqueuedChannels.clear();
+    for (auto& ch : mTransmittingChannels) {
+        if (ch) {
+            ch->setInUse(false);
+        }
+    }
+    mTransmittingChannels.clear();
 }
 
 //=============================================================================
@@ -89,12 +107,9 @@ void ChannelDriverI2sSpi::show() FL_NO_EXCEPT {
         fl::task::yield_system(250);
     }
     if (mBusy) {
-        FL_WARN("ChannelDriverI2sSpi: DMA hung — forcing release");
-        mBusy = false;
-        for (auto &channel : mTransmittingChannels) {
-            channel->setInUse(false);
-        }
-        mTransmittingChannels.clear();
+        FL_WARN("ChannelDriverI2sSpi: DMA still active, dropping queued frame");
+        mEnqueuedChannels.clear();
+        return;
     }
 
     // Move enqueued to transmitting

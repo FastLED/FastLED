@@ -162,6 +162,7 @@ def _make_args(**overrides) -> Args:
         parallel=False,
         decode=None,
         frames=None,
+        max_power_mw=None,
         tight_timing=False,
         tight_timing_iterations=8,
         tight_timing_max_overhead_us=2000,
@@ -275,6 +276,40 @@ def staged_project_dir(tmp_path: Path) -> Path:
 
 class TestParseArgsAndBuildCommands:
     """Test _parse_args_and_build_commands (pure computation, no mocks needed)."""
+
+    @pytest.mark.parametrize(
+        "field, environment",
+        [
+            ("environment_positional", "lpc804"),
+            ("environment_positional", "lpcxpresso804"),
+            ("environment", "lpc804"),
+        ],
+    )
+    def test_lpc804_is_refused_at_parse_time(
+        self, fake_project_dir: Path, field: str, environment: str
+    ) -> None:
+        """#5267: the sketch cannot fit, so refuse before port, build or link."""
+        args = _make_args(project_dir=fake_project_dir, **{field: environment})
+        out = io.StringIO()
+        with (
+            patch("ci.autoresearch.staging.synthesise_autoresearch_project") as stage,
+            contextlib.redirect_stdout(out),
+        ):
+            assert _parse_args_and_build_commands(args) == 1
+        assert "AutoResearch does not fit the LPC804" in out.getvalue()
+        stage.assert_not_called()
+
+    def test_lpc804_decode_is_not_refused(self, fake_project_dir: Path) -> None:
+        """#5267: --decode reads a capture file and builds nothing."""
+        args = _make_args(
+            project_dir=fake_project_dir,
+            environment_positional="lpc804",
+            decode="capture.json",
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _parse_args_and_build_commands(args)
+        assert "does not fit the LPC804" not in out.getvalue()
 
     def test_parlio_single_driver(self, fake_project_dir: Path) -> None:
         args = _make_args(parlio=True, project_dir=fake_project_dir)
@@ -1697,7 +1732,7 @@ class TestResolvePortAndEnvironment:
 
     @pytest.mark.parametrize(
         "environment",
-        ("esp32s3", "lpc845brk", "lpc845", "lpcxpresso845max", "lpcxpresso804"),
+        ("esp32s3", "lpc845brk", "lpc845", "lpcxpresso845max"),
     )
     def test_known_environment_defers_port_selection_to_fbuild(
         self, environment: str
@@ -3397,8 +3432,12 @@ def test_coroutine_exit_code_defaults_trust_older_firmware() -> None:
 
 
 def test_lpc_rx_defines_per_mode():
-    """DMA loopback builds drop pinToggleRx unless it is requested too."""
-    assert _lpc_rx_defines(_make_args(pin_toggle_rx=True)) == ["FASTLED_LPC_RX_SCT=1"]
+    """DMA loopback builds drop pinToggleRx unless it is requested too, and
+    only --pin-toggle-rx compiles in the vendor-core corePullCheck."""
+    assert _lpc_rx_defines(_make_args(pin_toggle_rx=True)) == [
+        "FASTLED_LPC_RX_SCT=1",
+        "FASTLED_AUTORESEARCH_LPC_CORE_PULL_CHECK=1",
+    ]
     assert _lpc_rx_defines(_make_args(ws2812_loopback=True)) == [
         "FASTLED_LPC_RX_SCT_DMA=1",
         "FASTLED_AUTORESEARCH_LPC_DMA_LOOPBACK=1",
@@ -3406,6 +3445,7 @@ def test_lpc_rx_defines_per_mode():
     ]
     assert _lpc_rx_defines(_make_args(ws2812_loopback=True, pin_toggle_rx=True)) == [
         "FASTLED_LPC_RX_SCT=1",
+        "FASTLED_AUTORESEARCH_LPC_CORE_PULL_CHECK=1",
         "FASTLED_LPC_RX_SCT_DMA=1",
         "FL_LPC_RX_SCT_DMA_RING_WORDS=128",
     ]
@@ -3444,6 +3484,51 @@ def test_lpc_subprocess_benches_release_the_harness_port(bench):
         asyncio.run(bench(ctx))
     iface.close.assert_awaited_once()
     assert seen_open_iface == [None]
+
+
+@pytest.mark.parametrize(
+    "bench",
+    [
+        _run_lpc_pin_toggle_rx_tests,
+        _run_lpc_ws2812_loopback_tests,
+        _run_lpc_pwm_dma_cl_tests,
+    ],
+)
+@pytest.mark.parametrize(
+    ("tx_pin", "rx_pin", "expected"),
+    [
+        (None, None, []),
+        (13, 10, ["--tx-pin", "13", "--rx-pin", "10"]),
+    ],
+)
+def test_lpc_loopback_benches_leave_pin_choice_to_the_jumper_scan(
+    bench, tx_pin, rx_pin, expected
+):
+    """Without explicit pins the bench script picks the pair the firmware's
+    findConnectedPins scan discovers; it never assumes P0_10 -> P0_11."""
+    iface = MagicMock()
+    iface.close = AsyncMock()
+    args = _make_args(parlio=False)
+    args.tx_pin = tx_pin
+    args.rx_pin = rx_pin
+    ctx = _make_ctx(
+        args=args,
+        drivers=[],
+        gpio_only_mode=False,
+        final_environment="lpc845",
+        upload_port="/dev/ttyACM3",
+        serial_iface=iface,
+    )
+    seen = []
+
+    def fake_run(cmd, *_a, **_k):
+        seen.append(cmd)
+        return MagicMock(returncode=0)
+
+    with patch(f"{_PATCH_MOD}.RunningProcess.run", side_effect=fake_run):
+        asyncio.run(bench(ctx))
+    cmd = seen[0]
+    assert cmd[cmd.index("--port") + 2 :] == expected
 
 
 def _single(driver: str) -> dict[str, Any]:

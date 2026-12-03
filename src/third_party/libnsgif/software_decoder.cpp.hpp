@@ -103,6 +103,9 @@ fl::DecodeResult SoftwareGifDecoder::decode() FL_NO_EXCEPT {
                 if (loadMoreData()) {
                     return decode(); // Retry
                 }
+                if (hasError_) {
+                    return fl::DecodeResult::Error;
+                }
             }
             endOfStream_ = true;
             return fl::DecodeResult::EndOfStream;
@@ -237,29 +240,49 @@ bool SoftwareGifDecoder::loadMoreData() FL_NO_EXCEPT {
         return false;
     }
 
-    // Read available data from stream in chunks and accumulate
-    const fl::size bufferSize = 4096; // Read in chunks
-    fl::u8 buffer[bufferSize];
-    fl::size bytesRead = stream_->read(buffer, bufferSize);
+    // Read up to 4096 bytes using a small 64-byte stack chunk so AVR stack
+    // usage stays tiny and EOF (0-byte read) never reallocates dataBuffer_
+    // behind libnsgif's stored input pointer.
+    const fl::size maxRead = 4096;
+    fl::u8 chunk[64];
+    fl::size totalRead = 0;
+    bool eofReached = false;
 
-    if (bytesRead == 0) {
-        // No more data available, mark as complete
+    while (totalRead < maxRead) {
+        const fl::size want = fl::min(static_cast<fl::size>(sizeof(chunk)), maxRead - totalRead);
+        const fl::size n = stream_->read(chunk, want);
+        if (n == 0) {
+            eofReached = true;
+            break;
+        }
+        const fl::size oldSize = dataBuffer_.size();
+        if (oldSize + n < oldSize) {
+            setError("GIF stream exceeds addressable buffer size");
+            return false;
+        }
+        dataBuffer_.resize(oldSize + n);
+        if (dataBuffer_.size() < oldSize + n) {
+            dataBuffer_.resize(oldSize);
+            setError("Out of memory reading GIF stream");
+            return false;
+        }
+        fl::memcpy(dataBuffer_.data() + oldSize, chunk, n);
+        totalRead += n;
+    }
+
+    if (totalRead == 0) {
+        // No more data available, mark as complete without modifying dataBuffer_
         nsgif_data_complete(gif_);
         dataComplete_ = true;
         return false;
     }
 
-    // Append new data to accumulated buffer
-    // libnsgif requires ALL data to be provided in each call to nsgif_data_scan
-    fl::size oldSize = dataBuffer_.size();
-    dataBuffer_.resize(oldSize + bytesRead);
-    fl::memcpy(dataBuffer_.data() + oldSize, buffer, bytesRead);
-
     // Feed ALL accumulated data to libnsgif
+    // libnsgif requires ALL data to be provided in each call to nsgif_data_scan
     nsgif_error result = nsgif_data_scan(gif_, dataBuffer_.size(), dataBuffer_.data());
 
-    // Check if we've read less than requested (likely end of stream)
-    if (bytesRead < bufferSize) {
+    // Check if we've reached end of stream
+    if (eofReached) {
         nsgif_data_complete(gif_);
         dataComplete_ = true;
     }
@@ -268,8 +291,6 @@ bool SoftwareGifDecoder::loadMoreData() FL_NO_EXCEPT {
         setError(fl::string("GIF data scan error: ") + nsgif_strerror(result));
         return false;
     }
-
-    // Frame count is available via nsgif_get_info() if needed in the future
 
     return true;
 }

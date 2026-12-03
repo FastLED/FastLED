@@ -25,13 +25,29 @@ When a task needs hardware, or the user says a board is attached or was missed, 
 
 1. **List ports:** run `fbuild port scan`. If the user names a board you can't see, also run `fbuild port doctor --port <PORT>`.
 2. **Treat the scan label as a hint.** The `└─ vendor / product` line is resolved from the USB identity, and USB-serial bridges and shared IDs are used by many boards. On 2026-11-06 a CH340 (`1A86:7523`) was labelled `OLIMEX ESP32-DevKit-LiPo` but was an ESP8266, and `303A:1001` matches 36 products.
-3. **Confirm the chip through fbuild:** deploy with `bash autoresearch <env> --upload-port <PORT>`. `This chip is X, not Y` from the deploy means the port holds an X, so retest with an environment for X. A passing RPC exchange or a `chip` field in the boot `RESULT:` line is the positive confirmation.
-4. **Report per port:** give the port, the scan label, the confirmed chip, and how it was confirmed. Example: "`/dev/ttyUSB0`: scan says OLIMEX ESP32; firmware confirms ESP8266. `/dev/ttyACM0`: firmware confirms ESP32-C6. I found no classic ESP32 on these two USB serial ports."
-5. **If the user disagrees with the result,** rescan and retest rather than defending the earlier answer. If the result still differs, show the evidence and ask which port the board is on or whether it needs reconnecting. Don't claim a board is present or absent beyond what the evidence shows.
+3. **Confirm the chip without flashing first.** Use a read-only chip-id probe or the boot/`RESULT:` output of firmware already running on the board. `fbuild port doctor --port <PORT>` reports port health only (attached, host state, remedies), not the chip type, so it is not chip evidence. Deploy with `bash autoresearch <env> --upload-port <PORT>` only when the user asked for hardware testing or agreed to it, and only after confirming the existing firmware can be recovered (or the user accepts losing it). Otherwise report the chip as **unconfirmed** and do not flash. If you do deploy, `This chip is X, not Y` means the port holds an X, so retest with an environment for X; a passing RPC exchange or a `chip` field in the boot `RESULT:` line is the positive confirmation.
+4. **Confirm the port mapping independently.** Native-USB boards (for example RP2040/RP2350) may not re-enumerate on the same port after flashing, and AutoResearch can follow a different port with the same USB serial, which may belong to another board. Standard AutoResearch `RESULT:` lines carry no chip ID or MAC, so they cannot tie a port to a board. A passing RPC counts as evidence for the requested port only if an independent check, done after the deploy's re-enumeration, ties that port to the board: rerun `fbuild port scan` and see that the requested port is the only candidate, or have the user unplug the board and confirm that exactly that port disappears (and returns on replug). Otherwise report the port mapping as **unconfirmed**.
+5. **Report per port:** give the port, the scan label, the confirmed chip, and how it was confirmed. Example: "`/dev/ttyUSB0`: scan says OLIMEX ESP32; a read-only chip-id probe confirms ESP8266. `/dev/ttyACM0`: running firmware confirms ESP32-C6. `/dev/ttyACM1`: deploy confirms RP2040, and an unplug test confirms the port. I found no classic ESP32 on these USB serial ports."
+6. **If the user disagrees with the result,** rescan and retest rather than defending the earlier answer. If the result still differs, show the evidence and ask which port the board is on or whether it needs reconnecting. Don't claim a board is present or absent beyond what the evidence shows.
 
 Also check the exit status of hardware commands (use `set -o pipefail`): piping through `tail` can report exit 0 for a run that never started. Select the port with `--upload-port`.
 
 Do NOT reason about attachment from memory or from "which board this task is about." Read the scan. Full rule + history (two incidents where boards were wrongly declared absent): `agents/docs/cpp-standards.md` → "Check if the target hardware might already be attached (REQUIRED)".
+
+## 🚨 Discover the jumpers on the board — NEVER ask the user what is wired (REQUIRED)
+
+**Do not ask the user which pins are connected, whether a jumper is fitted, or whether the bench has a pull-up.** The board can answer all of that itself, so asking wastes the user's time. The user has had to correct this more than once.
+
+When a loopback run fails, or before you choose TX/RX pins:
+
+1. **Run the board's pin-pair scan.** Use the `findConnectedPins` RPC (see the RPC table below). It drives each candidate pin and reads every other one, and it skips pads the platform reserves (`fl::pinProbeSkipReason` / `fl::pinProbeDriveSkipReason`).
+2. **Use the internal pulls to tell a real connection from a floating pin.** Most MCUs have internal pull-ups *and* pull-downs. Check each pair both ways: RX `InputPullup` with TX driving Low must read Low, and RX `InputPulldown` with TX driving High must read High. Also take a control read with TX released, to reject floating or stuck pins.
+3. **Pick the TX/RX pins from what the scan found** and pass them with `--tx-pin` / `--rx-pin`. On LPC, `--pin-toggle-rx`, `--ws2812-loopback` and `--pwm-dma-cl` scan and pick the pair themselves when no pins are given, driving TX from a push-pull pad. Don't hard-code a default pair and then blame the wiring when it fails.
+4. **If the scan doesn't exist on this platform or build** (for example a low-memory build that compiles it out), add it. A compact version in the platform's AutoResearch harness is enough, and that is part of the task, not a reason to ask. Use FastLED's `fl::pinMode` / `fl::digitalWrite` / `fl::digitalRead`, not the vendor Arduino core's. LPC8xx cores before framework-arduino-lpc8xx `547b5a7` apply the pull to the wrong pad (FastLED/framework-arduino-lpc8xx#40); `--pin-toggle-rx` now checks the pinned core's `pinMode` pulls on idle pins (`corePullCheck`, compiled only into that build; P0_4 and P0_24 are skipped because their IOCON slot equals their GPIO bit, so they can't detect #40).
+5. **Know which pins have no internal pulls before you blame the bench.** Some pads have neither pull, for example LPC845 `P0_10`/`P0_11`, which are true open-drain I2C pads (UM11029). A loopback on them only works with an external pull-up. Prefer a scanned pair of ordinary pins; only if the scan finds none, report that as a measured fact with the scan output.
+6. **Only a scan that found nothing counts as evidence that nothing is wired.** Even then, report the scan result, not a request for the user to describe their wiring.
+
+History: on 2026-11-17 an LPC845 `--pin-toggle-rx` run failed (`edges=1`) and the agent asked the user to check for a P0_10↔P0_11 jumper and a pull-up, instead of scanning the board. It had made the same mistake before.
 
 ## Live Device Testing (AI Agents)
 
@@ -555,7 +571,7 @@ the lower-level async UART TX DMA bench.
 targets. It uses the reduced bring-up surface when
 `FL_PLATFORM_HAS_LARGE_MEMORY == 0`.
 
-Low-memory boards, such as LPC845/LPC804:
+Low-memory boards, such as the LPC845:
 
 - Keep one bench per build. Flash/RAM budget may not fit SPI DMA, UART DMA,
   SCT/PWM DMA, fault tests, and WS2812 loopback together.
@@ -569,6 +585,39 @@ Low-memory boards, such as LPC845/LPC804:
 - Treat silence as possible crash/reset/USART routing failure. First prove
   board, port, firmware freshness, and wiring; then add or use fault/crash
   diagnostics.
+
+#### LPC804 does not fit (#5267)
+
+The LPC804 (32 KB flash, 4 KB SRAM; boards `lpc804`, `lpcxpresso804`) cannot
+run AutoResearch. The JSON-RPC stack that every bench talks through is larger
+than the chip. Gating the bench RPCs does not change that. Link results on
+2026-11-18 (fbuild 2.5.51, GCC 15.2, LPC8xx core `547b5a7`):
+
+| Build | Flash needed | RAM needed |
+|---|---:|---:|
+| Default low-memory sketch on the LPC804 (echo, `pinToggleRx`) | 50752 B (155%) | 6272 B (153%) |
+| Echo only (`--defines FASTLED_AUTORESEARCH_FAULT_TEST=1`, which drops the LPC pin RPCs) | 45528 B (139%) | 5992 B (146%) |
+| `Blink`, for comparison | 6872 B | 855 B |
+
+The echo-only flash, attributed from the failed link's `firmware.map`:
+`fl::json` parse/build 14.0 KB, `fl::Rpc`/`fl::Remote` 5.3 KB, hash maps and
+vectors 5.2 KB, strings 4.4 KB, soft-float 4.3 KB. In RAM, the `fl::Remote`
+singleton alone is 2784 B, and the RPC registry another 1024 B. `fl::Remote`
+already compiles out its large-memory features on this tier
+(`FL_PLATFORM_HAS_LARGE_MEMORY == 0`).
+
+`findConnectedPins` is not in the LPC804 build either: it is bound for the
+LPC845 only, the one LPC with a pin-probe skip table, so the LPC804 would also
+need one before the board could find its own jumpers.
+
+So `bash autoresearch lpc804` refuses while parsing its arguments
+(`LPC804_ENVS` in `ci/autoresearch/phases.py`); `--decode`, which only reads a
+capture file, still runs. The sketch's `@filter` leaves `lpcxpresso804` out,
+so board compiles skip AutoResearch there instead of failing at link. On-silicon bring-up of the LPC804 native pin
+backend (#5261) would need an RPC transport that does not use `fl::Remote` and
+`fl::json`: a fixed-format line protocol that the host `RpcClient` can still
+parse. That is new infrastructure, not gating. The bench has no LPC804 board,
+only the LPC845-BRK.
 
 Full-memory boards, such as ESP32-family and Teensy 4.x:
 
@@ -725,7 +774,13 @@ bash autoresearch lpc845 --test-fault-emit --upload-port COM10 --timeout 120s --
 ```
 
 The test intentionally crashes the target twice. A pass means both triggers
-emitted `FAULT:` diagnostics and the harness re-flashed between triggers. If it
+emitted `FAULT:` diagnostics and the harness re-flashed between triggers.
+Since framework-arduino-lpc8xx#41 the line reads
+`FAULT: HardFault PC=... LR=... xPSR=... EXC_RETURN=...`, and PC is the
+faulting instruction: check it against `arm-none-eabi-objdump -d` of
+`.build/fbuild/lpc845/.fbuild/build/release/firmware.elf` (both triggers end
+on the `udf` in `triggerLowMemoryNullFault`). A PC in RAM (`0x1000xxxx`) or
+an LR of `0xFFFFFFFx` means the core is older than that fix. If it
 fails with no `FAULT:` line, treat the LPC safety nets as regressed: consult
 [FastLED #3300](https://github.com/FastLED/FastLED/issues/3300),
 [FastLED #3302](https://github.com/FastLED/FastLED/issues/3302), and
@@ -769,6 +824,8 @@ resp = await client.send("echo", args=[42])    # mandatory JSON-RPC id correlati
 **Why the rule exists** (silicon-diagnosed 2026-07-04): the LPC845 SPI/UART bench runners were hand-rolling raw `pyserial` request/response loops. On Windows pyserial these were unreliable — replies were dropped roughly one-per-session (`in_waiting` under-reports, `reset_input_buffer()` before a write races the reply, byte-at-a-time reads straddle the port timeout). The firmware answered every RPC correctly; the *pyserial transport* lost them. Routing through `RpcClient`/fbuild's Rust monitor — the same path `ble.py`, `decode.py`, `driver_sweep.py`, and the coroutine tests already use — makes device serial deterministic.
 
 The only sanctioned pyserial touch is fbuild's own `PySerialAdapter` fallback inside `ci/util/serial_interface.py` (selected only via `use_pyserial=True`) and the DTR-reset helper there. Application/bench code must go through `create_serial_interface` + `RpcClient`. See also `agents/docs/python-standards.md` → "Device serial".
+
+**`Could not connect to <port>: daemon WebSocket attach/handshake timed out`** (#5271, FastLED/fbuild#2095). fbuild 2.5.52 fixed the original `session closed` attach failure. The daemon's board-family lookup no longer counts against its 3 s `open_port` cap (FastLED/fbuild#2089), and the client now reports the daemon's own reason, `daemon rejected serial attach: ...`, instead of `session closed` (FastLED/fbuild#2083, #2084). A rejection is definitive (for example, another workflow's exclusive lease), so it is not retried. Read its reason, then the daemon log. What remains is the client's 5 s WebSocket handshake timeout on a CPU-starved host. On the LPC845-BRK, 0 of 133 attaches failed at the host's own load (18-97). With CPU hogs added, 11 of 16 failed at load 73-106 and 54 of 56 failed at load 106-148. `NativeFbuildSerialAdapter.connect()` retries that one error once, after 1 s, without restarting the daemon, and prints `[serial] attach ... retrying`. A lost daemon gets one restart instead. Each of the two happens at most once, so an attach makes at most 3 attempts. `RpcBench` reports the whole error chain on a failed attach, with the retried attempt as a note. If both attempts time out, the host is starved: check `uptime` before blaming the firmware.
 
 ### Synthesised `platformio.ini` (no root dependency)
 
@@ -993,6 +1050,7 @@ Source of truth: `examples/AutoResearch/AutoResearchRemote.cpp` `mRemote->bind("
 | `setPins` | `[txPin, rxPin]` | `{success, txPin, rxPin}` |
 | `testGpioConnection` | `[txPin, rxPin]` | `{success, connected, rxWhenTxLow, rxWhenTxHigh, message}` |
 | `findConnectedPins` | `[]` or `[{startPin, endPin, autoApply}]` (all optional) | `{success, found, txPin, rxPin, autoApplied, testedPairs}` (or `{error, message}` on invalid range) |
+| `findConnectedPins` (LPC low-memory build) | `[]` | String `pairs=<tx>><rx>[od] ...;stuck=<pin><H\|L\|X> ...;skip=<pin>:<reason> ...;od=<pin> ...`. Every pin is tested against every other pin with `fl::pinMode`/`digitalWrite`/`digitalRead`: a released-TX control read, then TX Low against the RX pull-up and TX High against the RX pull-down. `od` marks an LPC845 open-drain driver (P0_10/P0_11, sink only); those pads are never the observed end. `--pin-toggle-rx`, `--ws2812-loopback` and `--pwm-dma-cl` run it and pick the pair (`ci/autoresearch/lpc_pin_scan.py`). |
 
 **Phase 3 — Tests (ASYNC; final response via `sendAsyncResponse`)**
 

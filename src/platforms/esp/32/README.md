@@ -111,7 +111,10 @@ Additional I2S defines and guidance:
   - **`FASTLED_DEBUG_COUNT_FRAME_RETRIES`**: When defined, enable counters/logging of frame retries due to timing issues (used in blockless/clockless drivers).
 
 - **RMT (IDF5 path in `rmt_5/`)**
-  - Uses the ESP-IDF v5 LED Strip driver through `IRmtStrip`. DMA is used automatically (`FASTLED_RMT_USE_DMA` marker macro). No user macro to select DMA mode (the driver picks it at runtime with `DMA_AUTO`).
+  - Uses the ESP-IDF v5 LED Strip driver through `IRmtStrip`. On chips with RMT DMA (ESP32-S3) the first TX channel takes the single DMA slot, which costs a fixed 4 KB DMA-capable internal-RAM block.
+  - **`FL_RMT5_DMA_AUTO`**: When `1` (default), the driver only takes the DMA channel when the encoded frame is longer than `FL_RMT5_DMA_MIN_SYMBOLS`. Short strips stay on the double-buffered on-chip RMT path and spend no DMA heap. Set `0` to always use DMA when the hardware supports it.
+  - **`FL_RMT5_DMA_MIN_SYMBOLS`**: Encoded RMT symbols at or below which a strip counts as short and skips DMA. Default `1024` (one DMA block, about 42 WS2812 RGB LEDs).
+  - **`FL_RMT5_USE_DMA`**: Set `0` to force non-DMA for every TX (and RX) channel regardless of strip length. Default `1`.
 
 - **I2S-parallel**
   - **`I2S_DEVICE`**: I2S device index. Default `0`.
@@ -124,6 +127,10 @@ Additional I2S defines and guidance:
 
 - **Clock source override**
   - **`F_CPU_RMT_CLOCK_MANUALLY_DEFINED`**: If defined, sets `F_CPU_RMT` explicitly for SoCs where APB clock detection is problematic (e.g., some C6/H2 variants). Otherwise `F_CPU_RMT` derives from `APB_CLK_FREQ`.
+
+- **Arduino startup (Arduino-ESP32 3.3.2–3.3.12)**
+  - On these cores (Arduino builds with `CONFIG_AUTOSTART_ARDUINO`, global Serial instances, and not native-USB-on-boot with `ARDUINO_USB_MODE=0`; see `esp32_lazy_serial0_gate.h`), FastLED provides its own copy of the core's `app_main()`/`loopTask()` (`cores/esp32/main.cpp`). The copy leaves Serial0 out of sketches that never use Serial. It creates the loop task with the same stack size, priority and core as the stock code, and it runs even if the sketch never calls `addLeds()`/`show()`.
+  - **`FL_ESP32_STOCK_ARDUINO_MAIN`**: Set to `1` to keep the core's stock startup. A `#define` before `#include "FastLED.h"` works without a build flag, so it can be used from the Arduino IDE. It must appear in every file outside FastLED that includes `FastLED.h`, which means every sketch `.ino`/`.cpp` and any other library's source that includes it. A file that includes `FastLED.h` without the define still emits FastLED's weak `app_main`. FastLED's own library objects never emit it, so the define behaves the same whether a build links libraries as objects (Arduino IDE) or as archives (fbuild). Alternatively, pass `-DFL_ESP32_STOCK_ARDUINO_MAIN=1` for the whole build. Use it to check whether FastLED is involved when a sketch misbehaves only after it includes FastLED. For FastLED#5365 (HTTPS requests failing on core 3.3.12), an ESP32-C6 A/B test of stock startup against FastLED's startup showed no difference.
 
 Unless otherwise noted, all defines should be placed before including `FastLED.h` in your sketch.
 

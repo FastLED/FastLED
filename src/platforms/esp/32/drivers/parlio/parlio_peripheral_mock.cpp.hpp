@@ -100,6 +100,10 @@ public:
     void setTransmitDelay(u32 microseconds) FL_NO_EXCEPT override;
     void simulateTransmitComplete() FL_NO_EXCEPT override;
     void setTransmitFailure(bool should_fail) FL_NO_EXCEPT override;
+    void setWaitFailure(bool should_fail) FL_NO_EXCEPT override;
+    void setInitializeFailure(bool should_fail) FL_NO_EXCEPT override;
+    void setRegisterCallbackFailure(bool should_fail) FL_NO_EXCEPT override;
+    size_t getActiveDmaAllocationCount() const FL_NO_EXCEPT override;
     const fl::vector<TransmissionRecord>& getTransmissionHistory() const FL_NO_EXCEPT override;
     void clearTransmissionHistory() FL_NO_EXCEPT override;
     fl::span<const u8> getTransmissionDataForPin(int gpio_pin) const FL_NO_EXCEPT override;
@@ -125,6 +129,10 @@ private:
     // Simulation settings
     u32 mTransmitDelayUs;
     bool mShouldFailTransmit;
+    bool mShouldFailWait = false;
+    bool mShouldFailInitialize = false;
+    bool mShouldFailRegisterCallback = false;
+    size_t mActiveDmaAllocations = 0;
 
     // Waveform capture
     fl::vector<TransmissionRecord> mHistory;
@@ -198,6 +206,9 @@ ParlioPeripheralMockImpl::~ParlioPeripheralMockImpl() {
 //=============================================================================
 
 bool ParlioPeripheralMockImpl::initialize(const ParlioPeripheralConfig& config) FL_NO_EXCEPT {
+    if (mShouldFailInitialize) {
+        return false;
+    }
     if (config.data_width == 0 || config.data_width > 16) {
         FL_WARN("ParlioPeripheralMock: Invalid data width: " << config.data_width);
         return false;
@@ -292,6 +303,9 @@ bool ParlioPeripheralMockImpl::transmit(const u8* buffer, size_t bit_count, u16 
 
 bool ParlioPeripheralMockImpl::waitAllDone(u32 timeout_ms) FL_NO_EXCEPT {
     (void)timeout_ms;
+    if (mShouldFailWait) {
+        return false;
+    }
     if (!mInitialized) {
         FL_WARN("ParlioPeripheralMock: Cannot wait - not initialized");
         return false;
@@ -332,6 +346,9 @@ void ParlioPeripheralMockImpl::settleEngineState() FL_NO_EXCEPT {
 //=============================================================================
 
 bool ParlioPeripheralMockImpl::registerTxDoneCallback(void* callback, void* user_ctx) FL_NO_EXCEPT {
+    if (mShouldFailRegisterCallback) {
+        return false;
+    }
     if (!mInitialized) {
         FL_WARN("ParlioPeripheralMock: Cannot register callback - not initialized");
         return false;
@@ -390,12 +407,17 @@ u8* ParlioPeripheralMockImpl::allocateDmaBuffer(size_t size) FL_NO_EXCEPT {
 
     if (buffer == nullptr) {
         FL_WARN("ParlioPeripheralMock: Failed to allocate buffer (" << aligned_size << " bytes)");
+    } else {
+        mActiveDmaAllocations++;
     }
     return static_cast<u8*>(buffer);
 }
 
 void ParlioPeripheralMockImpl::freeDmaBuffer(u8* buffer) FL_NO_EXCEPT {
     if (buffer != nullptr) {
+        if (mActiveDmaAllocations > 0) {
+            mActiveDmaAllocations--;
+        }
 #ifdef FL_IS_WIN
         _aligned_free(buffer);
 #else
@@ -425,9 +447,7 @@ u64 ParlioPeripheralMockImpl::getMicroseconds() FL_NO_EXCEPT {
 }
 
 void ParlioPeripheralMockImpl::freeDmaBuffer(void* ptr) FL_NO_EXCEPT {
-    if (ptr) {
-        fl::free(ptr);
-    }
+    freeDmaBuffer(static_cast<u8*>(ptr));
 }
 
 //=============================================================================
@@ -444,6 +464,22 @@ void ParlioPeripheralMockImpl::simulateTransmitComplete() FL_NO_EXCEPT {
 
 void ParlioPeripheralMockImpl::setTransmitFailure(bool should_fail) FL_NO_EXCEPT {
     mShouldFailTransmit = should_fail;
+}
+
+void ParlioPeripheralMockImpl::setWaitFailure(bool should_fail) FL_NO_EXCEPT {
+    mShouldFailWait = should_fail;
+}
+
+void ParlioPeripheralMockImpl::setInitializeFailure(bool should_fail) FL_NO_EXCEPT {
+    mShouldFailInitialize = should_fail;
+}
+
+void ParlioPeripheralMockImpl::setRegisterCallbackFailure(bool should_fail) FL_NO_EXCEPT {
+    mShouldFailRegisterCallback = should_fail;
+}
+
+size_t ParlioPeripheralMockImpl::getActiveDmaAllocationCount() const FL_NO_EXCEPT {
+    return mActiveDmaAllocations;
 }
 
 const fl::vector<ParlioPeripheralMock::TransmissionRecord>&
@@ -503,6 +539,9 @@ void ParlioPeripheralMockImpl::reset() FL_NO_EXCEPT {
     mUserCtx = nullptr;
     mTransmitDelayUs = 0;
     mShouldFailTransmit = false;
+    mShouldFailWait = false;
+    mShouldFailInitialize = false;
+    mShouldFailRegisterCallback = false;
     mHistory.clear();
     mPerPinData.clear();
     mPendingTransmissions = 0;

@@ -17,7 +17,7 @@ jobs:
     outputs:
       run_full: ${{ steps.check.outputs.run_full }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -38,7 +38,7 @@ jobs:
     if: needs.recent-change.outputs.run_full == 'true'
     uses: ./.github/workflows/template_unit_test.yml
     with:
-      os: ubuntu-latest
+      os: ubuntu-24.04
       build-mode: debug
 
   examples:
@@ -46,6 +46,6 @@ jobs:
     if: needs.recent-change.outputs.run_full == 'true'
     uses: ./.github/workflows/template_example_test.yml
     with:
-      os: ubuntu-latest
+      os: ubuntu-24.04
       build-mode: debug
       example-group: Nightly

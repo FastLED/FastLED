@@ -305,3 +305,270 @@ def test_fbuild_adapter_propagates_interrupt_during_daemon_recovery(
         adapter._executor.shutdown(wait=True)
 
     assert len(handled) == 1
+
+
+class _AttachMonitor:
+    """One monitor; its `__aenter__` raises `error`, or attaches if None."""
+
+    def __init__(self, error: Exception | None) -> None:
+        self.error = error
+        self.enters = 0
+        self.exits = 0
+
+    async def __aenter__(self):
+        self.enters += 1
+        if self.error is not None:
+            raise self.error
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self.exits += 1
+
+
+def _attach_adapter(monkeypatch, errors: list[Exception | None]):
+    """An adapter whose successive monitors fail with `errors` in order."""
+    from collections import deque
+
+    from ci.util import serial_interface
+    from ci.util.serial_interface import NativeFbuildSerialAdapter
+
+    monkeypatch.setattr(serial_interface, "ATTACH_RETRY_PAUSE_SECONDS", 0.0)
+    monitors = [_AttachMonitor(error) for error in errors]
+    fresh = iter(monitors[1:])
+    adapter = object.__new__(NativeFbuildSerialAdapter)
+    adapter._monitor_args = {"port": "FAKE_PORT"}
+    adapter._monitor = monitors[0]
+    adapter._new_monitor = lambda: next(fresh)
+    adapter._pending_lines = deque()
+    return adapter, monitors
+
+
+_HANDSHAKE_TIMEOUT = "daemon WebSocket attach/handshake timed out"
+_DAEMON_ERROR = "failed to connect to daemon WebSocket: connection actively refused"
+
+
+def _count_restarts(monkeypatch) -> list[None]:
+    from ci.util import serial_interface
+
+    restarts: list[None] = []
+    monkeypatch.setattr(
+        serial_interface, "ensure_fbuild_daemon", lambda: restarts.append(None)
+    )
+    return restarts
+
+
+def test_native_adapter_retries_a_handshake_timeout(monkeypatch) -> None:
+    """fbuild 2.5.52's client times out the WebSocket handshake after 5 s on a
+    CPU-starved host; the daemon is alive, so retry without restarting it."""
+    restarts = _count_restarts(monkeypatch)
+    adapter, monitors = _attach_adapter(
+        monkeypatch, [ConnectionError(_HANDSHAKE_TIMEOUT), None]
+    )
+    asyncio.run(adapter.connect())
+    assert [m.enters for m in monitors] == [1, 1]
+    assert monitors[0].exits == 1  # the failed monitor is released
+    assert adapter._monitor is monitors[1]  # and a fresh one attached
+    assert restarts == []
+
+
+def test_native_adapter_attach_retry_is_bounded(monkeypatch) -> None:
+    """One handshake-timeout retry; a second timeout is not a lost daemon."""
+    restarts = _count_restarts(monkeypatch)
+    adapter, monitors = _attach_adapter(
+        monkeypatch, [ConnectionError(_HANDSHAKE_TIMEOUT) for _ in range(3)]
+    )
+    with pytest.raises(ConnectionError, match="handshake timed out") as raised:
+        asyncio.run(adapter.connect())
+    assert [m.enters for m in monitors] == [1, 1, 0]
+    assert raised.value.__notes__ == [
+        f"attach attempt 1 failed: ConnectionError: {_HANDSHAKE_TIMEOUT}"
+    ]
+    assert restarts == []
+
+
+def test_native_adapter_timeout_then_lost_daemon_gets_both_recoveries(
+    monkeypatch,
+) -> None:
+    """The handshake retry and the daemon restart are separate allowances."""
+    restarts = _count_restarts(monkeypatch)
+    adapter, monitors = _attach_adapter(
+        monkeypatch,
+        [ConnectionError(_HANDSHAKE_TIMEOUT), RuntimeError(_DAEMON_ERROR), None],
+    )
+    asyncio.run(adapter.connect())
+    assert [m.enters for m in monitors] == [1, 1, 1]
+    assert restarts == [None]
+    assert adapter._monitor is monitors[2]
+
+
+def test_native_adapter_attach_makes_at_most_three_attempts(monkeypatch) -> None:
+    """Timeout, lost daemon, then any failure: the third error is raised."""
+    restarts = _count_restarts(monkeypatch)
+    adapter, monitors = _attach_adapter(
+        monkeypatch,
+        [
+            ConnectionError(_HANDSHAKE_TIMEOUT),
+            RuntimeError(_DAEMON_ERROR),
+            RuntimeError(_DAEMON_ERROR),
+            None,
+        ],
+    )
+    with pytest.raises(RuntimeError, match="actively refused") as raised:
+        asyncio.run(adapter.connect())
+    assert [m.enters for m in monitors] == [1, 1, 1, 0]
+    assert restarts == [None]
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    assert raised.value.__notes__ == [
+        f"attach attempt 1 failed: ConnectionError: {_HANDSHAKE_TIMEOUT}"
+    ]
+
+
+def test_native_adapter_handles_interrupt_during_daemon_recovery(
+    monkeypatch,
+) -> None:
+    from ci.util import serial_interface
+
+    def _interrupt() -> None:
+        raise KeyboardInterrupt
+
+    handled: list[KeyboardInterrupt] = []
+    monkeypatch.setattr(serial_interface, "ensure_fbuild_daemon", _interrupt)
+    monkeypatch.setattr(serial_interface, "handle_keyboard_interrupt", handled.append)
+    adapter, _monitors = _attach_adapter(
+        monkeypatch, [RuntimeError(_DAEMON_ERROR), None]
+    )
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(adapter.connect())
+    assert len(handled) == 1
+
+
+def test_native_adapter_failed_daemon_recovery_keeps_the_first_attempt(
+    monkeypatch,
+) -> None:
+    """PR #5293 review: a timeout, a lost daemon, then a failed restart: the
+    restart error still carries the retried timeout as a note."""
+    from ci.util import serial_interface
+
+    def _restart_fails() -> None:
+        raise RuntimeError("daemon restart failed")
+
+    monkeypatch.setattr(serial_interface, "ensure_fbuild_daemon", _restart_fails)
+    adapter, _monitors = _attach_adapter(
+        monkeypatch,
+        [ConnectionError(_HANDSHAKE_TIMEOUT), RuntimeError(_DAEMON_ERROR), None],
+    )
+    with pytest.raises(RuntimeError, match="restart failed") as raised:
+        asyncio.run(adapter.connect())
+    assert isinstance(raised.value.__context__, RuntimeError)
+    assert raised.value.__notes__ == [
+        f"attach attempt 1 failed: ConnectionError: {_HANDSHAKE_TIMEOUT}"
+    ]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        # fbuild 2.5.52 reports the daemon's reason; a rejection is definitive.
+        "daemon rejected serial attach: port is leased by another workflow",
+        # fbuild#2083's old text no longer marks a retryable attach.
+        "session closed",
+    ],
+)
+def test_native_adapter_does_not_retry_other_attach_errors(
+    monkeypatch, message: str
+) -> None:
+    restarts = _count_restarts(monkeypatch)
+    adapter, monitors = _attach_adapter(monkeypatch, [ConnectionError(message), None])
+    with pytest.raises(ConnectionError, match=message):
+        asyncio.run(adapter.connect())
+    assert [m.enters for m in monitors] == [1, 0]
+    assert restarts == []
+
+
+def test_native_adapter_final_error_keeps_the_first_attempt(monkeypatch) -> None:
+    """FastLED#5281: a handshake timeout, then a rejection: the raised error is
+    the rejection, with the retried timeout kept as a note."""
+    adapter, _monitors = _attach_adapter(
+        monkeypatch,
+        [
+            ConnectionError(_HANDSHAKE_TIMEOUT),
+            ConnectionError("daemon rejected serial attach: port busy"),
+            None,
+        ],
+    )
+    with pytest.raises(ConnectionError, match="port busy") as raised:
+        asyncio.run(adapter.connect())
+    assert raised.value.__notes__ == [
+        f"attach attempt 1 failed: ConnectionError: {_HANDSHAKE_TIMEOUT}"
+    ]
+
+
+def test_native_adapter_restarted_daemon_still_gets_the_timeout_retry(
+    monkeypatch,
+) -> None:
+    """Review of this change: the first attach to a freshly restarted daemon
+    is the likeliest to time out, so the restart must not use up its retry.
+    The note numbers the real attempt (FastLED#5281)."""
+    restarts = _count_restarts(monkeypatch)
+    adapter, monitors = _attach_adapter(
+        monkeypatch,
+        [
+            RuntimeError(_DAEMON_ERROR),
+            ConnectionError(_HANDSHAKE_TIMEOUT),
+            ConnectionError(_HANDSHAKE_TIMEOUT),
+            None,
+        ],
+    )
+    with pytest.raises(ConnectionError, match="handshake timed out") as raised:
+        asyncio.run(adapter.connect())
+    assert [m.enters for m in monitors] == [1, 1, 1, 0]
+    assert restarts == [None]
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    assert raised.value.__notes__ == [
+        f"attach attempt 2 failed: ConnectionError: {_HANDSHAKE_TIMEOUT}"
+    ]
+
+
+def test_fbuild_adapter_close_exits_the_monitor_current_when_it_runs() -> None:
+    """FastLED#5281: a connect() still queued on the executor may replace
+    the monitor before close()'s exit runs; the replacement must close."""
+    import threading
+
+    from ci.util import serial_interface
+    from ci.util.serial_interface import FbuildSerialAdapter
+
+    class _Monitor:
+        def __init__(self) -> None:
+            self.exits = 0
+
+        def __exit__(self, *_exc: object) -> None:
+            self.exits += 1
+
+    old, new = _Monitor(), _Monitor()
+    adapter = object.__new__(FbuildSerialAdapter)
+    adapter._monitor = old
+    adapter._executor = serial_interface.ThreadPoolExecutor(max_workers=1)
+    release = threading.Event()
+
+    def _queued_connect() -> None:
+        # Only swap once close() has queued its exit; a timed-out gate must
+        # fail the test, not let it pass without the race.
+        assert release.wait(5), "close() never queued its exit"
+        adapter._monitor = new  # what daemon recovery does
+
+    async def _run() -> None:
+        busy = asyncio.get_running_loop().run_in_executor(
+            adapter._executor, _queued_connect
+        )
+        closing = asyncio.ensure_future(adapter.close())
+        await asyncio.sleep(0)  # close() runs up to its executor submit
+        release.set()
+        await busy
+        await closing
+
+    try:
+        asyncio.run(_run())
+    finally:
+        release.set()  # never strand the worker, even on failure
+        adapter._executor.shutdown(wait=True)
+    assert (old.exits, new.exits) == (0, 1)

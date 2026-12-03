@@ -32,7 +32,7 @@ jobs:
       # The check compares the tag against the tree at the tagged commit;
       # a shallow checkout of that one commit is all it reads. The tagged
       # tree's own code runs next, so the token stays out of .git/config.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 

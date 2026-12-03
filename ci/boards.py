@@ -1300,7 +1300,10 @@ RPI_PICO2_W = Board(
 # released (fbuild 2.3.15 released 20:09 UTC, matcher merge 21:47 UTC).
 # Once fbuild 2.3.16 ships with #900 the `nxplpc@` prefix becomes
 # redundant but stays valid project-ini syntax (name @ source URI).
-_NXPLPC_PLATFORM = "nxplpc@https://github.com/FastLED/platform-nxp-lpc8xx.git#4b6d395cbbfb9faf97a53af3733ad802dc160f1d"
+_NXPLPC_PLATFORM = "nxplpc@https://github.com/FastLED/platform-nxp-lpc8xx.git#4804de671a3a43e204b0b742b8984380c5a1fe2b"
+# The LPC8xx Arduino core comes from fbuild's built-in pin, framework-arduino-
+# lpc8xx 547b5a7 since fbuild 2.5.52 (FastLED/fbuild#2078), which is the floor
+# in pyproject.toml. A new fbuild that moves that pin moves the core with it.
 
 # Preferred name for the LPC845 canary board target (FastLED #3220).
 # `LPC845` is the canonical entry — `bash compile lpc845 …` and
@@ -1607,6 +1610,14 @@ SAMD21G18A_FEATHER = Board(
 SAMD21G18A_ZERO = Board(
     board_name="samd21_zero",
     real_board_name="zeroUSB",
+    platform="atmelsam",
+    framework="arduino",
+)
+
+# SAMD21E (32-pin package): only SERCOM0-3 exist, unlike the G/J parts (#5373).
+SAMD21E18A_GEMMA_M0 = Board(
+    board_name="samd21e",
+    real_board_name="adafruit_gemma_m0",
     platform="atmelsam",
     framework="arduino",
 )

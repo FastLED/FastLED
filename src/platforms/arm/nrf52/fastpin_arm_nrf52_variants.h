@@ -43,14 +43,23 @@
 // so both always name the same physical pin. For valid pins,
 // fl::FastPin<ARDUINO_PIN> derives from it only when FASTLED_FORCE_SOFTWARE_PINS
 // is not set: an explicit specialization would override the forced software
-// primary template in fastpin_base.h (#5070). Invalid pins keep their FastPin
-// specialization in both modes, so the runtime "marked as invalid" warning in
-// _INVALID_ARMPIN is never bypassed. Each macro ends in a declaration that the
-// call site's semicolon terminates.
+// primary template in fastpin_base.h (#5070). Invalid pins follow the same
+// rule through _FL_NRF52_INVALID_FASTPIN: without forced software pins their
+// FastPin keeps the runtime "marked as invalid" warning in _INVALID_ARMPIN; in
+// forced mode FastPin is declared but left incomplete, so any use is a compile
+// error rather than a software pin on a pad the board may reserve. In both
+// modes the PWM and SPIM drivers reject the pin at compile time via
+// nrf52_pin_routable(), because their Nrf52HwPin would drive P0.00 (#5190). Each macro ends in a
+// declaration that the call site's semicolon terminates.
 #if defined(FASTLED_FORCE_SOFTWARE_PINS)
     #define _FL_NRF52_FASTPIN(ARDUINO_PIN) FL_STATIC_ASSERT(true, "forced software pin")
+    // Declared, never defined: any use of FastPin<invalid pin> fails to compile
+    // instead of reaching the software template (#5190).
+    #define _FL_NRF52_INVALID_FASTPIN(ARDUINO_PIN) template<> class fl::FastPin<ARDUINO_PIN>
 #else
     #define _FL_NRF52_FASTPIN(ARDUINO_PIN) \
+        template<> class fl::FastPin<ARDUINO_PIN> : public fl::Nrf52HwPin<ARDUINO_PIN> {}
+    #define _FL_NRF52_INVALID_FASTPIN(ARDUINO_PIN) \
         template<> class fl::FastPin<ARDUINO_PIN> : public fl::Nrf52HwPin<ARDUINO_PIN> {}
 #endif
 
@@ -63,7 +72,7 @@
         0                                                 \
         >                                                \
     {};                                                  \
-    template<> class fl::FastPin<ARDUINO_PIN> : public fl::Nrf52HwPin<ARDUINO_PIN> {}
+    _FL_NRF52_INVALID_FASTPIN(ARDUINO_PIN)
 
 // BOARD_PORT selects the port. The port number must come from it too: the
 // short form _FL_DEFPIN(3, 15, 1) means P1.15, and BOARD_PIN / 32 would be 0.
@@ -274,6 +283,25 @@
     // Arduino pins 32..34
     //_FL_DEFPIN(32, 21, 0); // D32 is P0.21 -- PIN_QSPI_DATA3
     //_FL_DEFPIN(33,  9, 0); // D33 is NFC1, only accessible via test point
+
+    // Default example pins: D1 (P0.24, UART RX) is excluded above, so the
+    // FL_PIN_SPI_DATA_1 fallback of 1 cannot be routed. Use the board's
+    // labelled SPI MOSI/SCK pads instead. See platforms/default_pins.h.
+    #ifndef FL_PIN_SPI_DATA_1
+    #define FL_PIN_SPI_DATA_1 25
+    #endif
+    #ifndef FL_PIN_SPI_CLOCK_1
+    #define FL_PIN_SPI_CLOCK_1 26
+    #endif
+    // Second clocked strip: the generic fallback pair (3/4) lands on D4, which
+    // is PIN_LED2 (blue) on the Sense, so both pins move. D6/D9 are broken out
+    // and are not UART or an onboard LED.
+    #ifndef FL_PIN_SPI_DATA_2
+    #define FL_PIN_SPI_DATA_2 6
+    #endif
+    #ifndef FL_PIN_SPI_CLOCK_2
+    #define FL_PIN_SPI_CLOCK_2 9
+    #endif
 #endif // defined (ARDUINO_NRF52840_FEATHER)
 
 
@@ -329,6 +357,25 @@
     // Arduino pins 32..34
     //_FL_DEF_INVALID_PIN(32, 21, 0); // D32 is P0.21 -- PIN_QSPI_DATA3
     //_FL_DEF_INVALID_PIN(33,  9, 0); // D33 is NFC1, only accessible via test point
+
+    // Default example pins: D1 (P0.24, UART RX) is excluded above, so the
+    // FL_PIN_SPI_DATA_1 fallback of 1 cannot be routed. Use the board's
+    // labelled SPI MOSI/SCK pads instead. See platforms/default_pins.h.
+    #ifndef FL_PIN_SPI_DATA_1
+    #define FL_PIN_SPI_DATA_1 25
+    #endif
+    #ifndef FL_PIN_SPI_CLOCK_1
+    #define FL_PIN_SPI_CLOCK_1 26
+    #endif
+    // Second clocked strip: the generic fallback pair (3/4) lands on D4, which
+    // is PIN_LED2 (blue) on the Sense, so both pins move. D6/D9 are broken out
+    // and are not UART or an onboard LED.
+    #ifndef FL_PIN_SPI_DATA_2
+    #define FL_PIN_SPI_DATA_2 6
+    #endif
+    #ifndef FL_PIN_SPI_CLOCK_2
+    #define FL_PIN_SPI_CLOCK_2 9
+    #endif
 #endif // defined (ARDUINO_NRF52840_FEATHER_SENSE)
 
 // Adafruit Bluefruit nRF52840 Metro Express
@@ -1283,6 +1330,26 @@
     // Arduino pins 32..34
     //_FL_DEFPIN(32, 21, 0); // D32 is P0.21 -- PIN_QSPI_DATA3
     //_FL_DEFPIN(33,  9, 0); // D33 is NFC1, only accessible via test point
+
+    // Default example pins: D1 is excluded above, so the FL_PIN_SPI_DATA_1
+    // fallback of 1 cannot be routed. D25/D26 are SPI MOSI/SCK in this
+    // Feather-derived fallback table; on an unrecognised board they are a
+    // guess, not a verified pad. See platforms/default_pins.h.
+    #ifndef FL_PIN_SPI_DATA_1
+    #define FL_PIN_SPI_DATA_1 25
+    #endif
+    #ifndef FL_PIN_SPI_CLOCK_1
+    #define FL_PIN_SPI_CLOCK_1 26
+    #endif
+    // Second clocked strip: the generic fallback pair (3/4) lands on D4, which
+    // is PIN_LED2 (blue) on the Sense, so both pins move. D6/D9 are broken out
+    // and are not UART or an onboard LED.
+    #ifndef FL_PIN_SPI_DATA_2
+    #define FL_PIN_SPI_DATA_2 6
+    #endif
+    #ifndef FL_PIN_SPI_CLOCK_2
+    #define FL_PIN_SPI_CLOCK_2 9
+    #endif
 #endif // defined (NRF52840_XXAA)
 
 #endif // __FASTPIN_ARM_NRF52_VARIANTS_H

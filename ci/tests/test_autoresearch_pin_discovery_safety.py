@@ -26,6 +26,7 @@ EXPECTED_LIBRARY_MASK = {
     "ESP_32C3": {11, 12, 13, 14, 15, 16, 17},
     "ESP_32S2": {27, 28, 29, 30, 31, 32},
     "ESP_32S3": {19, 20, 27, 28, 29, 30, 31, 32},
+    "ESP_32S31": {26, 27, 28, 30, 31, 32},
     "ESP_32C5": {13, 14, 15, 16, 17, 18, 20, 21, 22},
     "ESP_32C6": {12, 13, 24, 25, 26, 28, 29, 30},
     "ESP_32P4": {24, 25},
@@ -39,6 +40,7 @@ EXPECTED_LINK_PINS = {
     "ESP_32C3": (21, 20, 18, 19, -1, -1),
     "ESP_32S2": (43, 44, 19, 20, 26, -1),
     "ESP_32S3": (43, 44, 19, 20, 26, -1),
+    "ESP_32S31": (58, 59, 33, 34, -1, -1),
     "ESP_32C5": (11, 12, 13, 14, -1, -1),
     "ESP_32C6": (16, 17, 12, 13, -1, -1),
     "ESP_32P4": (37, 38, 24, 25, -1, -1),
@@ -130,6 +132,16 @@ def test_discovery_applies_link_mask_and_console_mode() -> None:
     assert "fl::pinProbeSkipReason(a)" in remote
     assert "fl::pinProbeSkipReason(b)" in remote
     assert "fl::pinProbeDriveSkipReason(tx)" in remote
+
+
+def test_psram_present_uses_installed_size() -> None:
+    source = PROBE.read_text(encoding="utf-8")
+    # A fully allocated PSRAM heap still owns its pins (#5196).
+    body = source[source.index("inline bool psramPresent()") :]
+    body = body[: body.index("\n}\n")]
+    assert "heap_caps_get_free_size" not in body
+    assert "esp_psram_get_size" in source
+    assert "esp_spiram_get_size" in source
 
 
 def test_vdd_spi_pins_skipped_by_probe_table() -> None:

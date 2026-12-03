@@ -37,6 +37,7 @@ from ci.autoresearch.gpio import (
     run_pin_discovery_segmented,
 )
 from ci.autoresearch.power_check import check_power_frames, display_power_frames
+from ci.autoresearch.show_latency import resolve_gate, run_show_latency_gate
 from ci.autoresearch.usb_power import absent_port_error, warn_selective_suspend
 from ci.debug_attached import run_cpp_lint
 from ci.rpc_client import (
@@ -498,13 +499,21 @@ LPC_BRING_UP_ENVS = {
     "lpc845brk",
     "lpc845",
     "lpcxpresso845max",
-    "lpcxpresso804",
 }
 # Every board whose AutoResearch build takes the low-memory sketch path
 # (FL_PLATFORM_HAS_LARGE_MEMORY == 0), which binds `echo` instead of the
 # pin-discovery / driver-matrix RPCs.
 LOW_MEMORY_BRING_UP_ENVS = LPC_BRING_UP_ENVS | {"esp8266"}
 LPC_WS2812_ENVS = {"lpc845brk", "lpc845", "lpcxpresso845max"}
+# The AutoResearch sketch does not fit the LPC804 (32 KB flash, 4 KB RAM);
+# measured sizes are in agents/docs/hardware-autoresearch.md (#5267). Refused
+# at argument parsing instead of at link time.
+LPC804_ENVS = {"lpc804", "lpcxpresso804"}
+LPC804_DOES_NOT_FIT = (
+    "AutoResearch does not fit the LPC804 (32 KB flash / 4 KB RAM): even the "
+    "echo-only build overflows both at link time. See "
+    "agents/docs/hardware-autoresearch.md -> 'LPC804 does not fit' (#5267)."
+)
 # SPI+DMA harness (#3456) — LPC845 only. LPC804 has no DMA peripheral
 # (see agents/docs/peripheral-existence.md); the earlier LPC804 widening
 # in #3505 was reverted after empirical evidence surfaced the phantom.
@@ -589,6 +598,10 @@ def _lpc_rx_defines(args: Args) -> list[str]:
     the low-memory sketch can leave out the unrelated pinToggleRx RPC: with
     the real RX-DMA capture linked, the 64 KB part has no room for both
     (~1 KB). An explicit --pin-toggle-rx keeps it.
+
+    --pin-toggle-rx also passes FASTLED_AUTORESEARCH_LPC_CORE_PULL_CHECK, which
+    compiles in the `corePullCheck` RPC. It tests the vendor core's ::pinMode,
+    which FastLED never calls, so other builds leave it out (#5270).
     """
     pin_toggle = bool(getattr(args, "pin_toggle_rx", False))
     dma_loopback = bool(getattr(args, "ws2812_loopback", False)) or bool(
@@ -597,6 +610,7 @@ def _lpc_rx_defines(args: Args) -> list[str]:
     defines: list[str] = []
     if pin_toggle:
         defines.append("FASTLED_LPC_RX_SCT=1")
+        defines.append("FASTLED_AUTORESEARCH_LPC_CORE_PULL_CHECK=1")
     if dma_loopback:
         defines.append("FASTLED_LPC_RX_SCT_DMA=1")
         if not pin_toggle:
@@ -626,6 +640,10 @@ def _parse_args_and_build_commands(args: Args) -> RunContext | int:
     final_environment = _canonical_board_environment(
         args.environment_positional or args.environment
     )
+    # Firmware runs only: --decode reads a capture file and builds nothing.
+    if args.decode is None and (final_environment or "").lower() in LPC804_ENVS:
+        print(f"\u274c {LPC804_DOES_NOT_FIT}")
+        return 1
 
     if args.lcd and not final_environment:
         final_environment = "esp32s3"
@@ -2706,8 +2724,8 @@ async def _run_tests_or_special_mode(ctx: RunContext, qctx: QuietContext) -> int
     serial_iface = ctx.serial_iface
     use_fbuild = ctx.use_fbuild
 
-    # Low-memory ARM bring-up mode short-circuit. LPC845/LPC804 boards run a
-    # JSON-RPC echo verification (examples/AutoResearchLpc/) instead of the
+    # Low-memory ARM bring-up mode short-circuit. LPC845 boards run a
+    # JSON-RPC echo verification (examples/AutoResearch/AutoResearch.ino) instead of the
     # GPIO + LED-protocol matrix that ESP32/Teensy targets use. Must come
     # BEFORE the gpio_only_mode early-return so the harness actually runs the
     # echo check instead of bailing with a "no tests requested" success.
@@ -3586,16 +3604,18 @@ def _build_and_deploy_nxplpc(
         )
         return False
 
-    firmware_bin = (
-        build_dir
-        / ".fbuild"
-        / "build"
-        / (environment or "lpc845brk")
-        / "release"
-        / "firmware.bin"
-    )
-    if not firmware_bin.is_file():
-        print(f"{Fore.RED}❌ firmware.bin not found at {firmware_bin}{Style.RESET_ALL}")
+    # Current fbuild writes `.fbuild/build/release/`; older releases nested
+    # the environment name (`.fbuild/build/<env>/release/`). Accept both.
+    fbuild_build = build_dir / ".fbuild" / "build"
+    candidates = [
+        fbuild_build / "release" / "firmware.bin",
+        fbuild_build / (environment or "lpc845brk") / "release" / "firmware.bin",
+    ]
+    if not any(candidate.is_file() for candidate in candidates):
+        searched = ", ".join(str(candidate) for candidate in candidates)
+        print(
+            f"{Fore.RED}❌ firmware.bin not found (searched {searched}){Style.RESET_ALL}"
+        )
         return False
 
     print("\n📡 Deploying firmware via fbuild...")
@@ -3633,10 +3653,10 @@ def _build_and_deploy_nxplpc(
 
 
 async def _run_bring_up_tests(ctx: RunContext) -> int:
-    """Run minimal LPC845/LPC804 bring-up validation via JSON-RPC echo.
+    """Run minimal LPC845 bring-up validation via JSON-RPC echo.
 
     Verifies the three transport components the bring-up sketch
-    (examples/AutoResearchLpc/) exposes:
+    (examples/AutoResearch/AutoResearch.ino) exposes:
       1. Serial.println — the response body itself ("REMOTE: {...}\\r\\n").
       2. FastLED log pipeline — the FL_DBG line from fl::Remote
          ("src/fl/remote/remote.cpp.hpp(151): Stored request ID for echo")
@@ -3891,6 +3911,20 @@ async def _release_harness_port(ctx: RunContext) -> None:
     ctx.serial_iface = None
 
 
+def _lpc_scan_pin_args(ctx: RunContext) -> list[str]:
+    """CLI pins for an LPC loopback bench script.
+
+    Explicit --tx-pin/--rx-pin pass through; otherwise none, and the script
+    takes the pair the firmware's findConnectedPins jumper scan discovers.
+    """
+    args: list[str] = []
+    if ctx.args.tx_pin is not None:
+        args += ["--tx-pin", str(ctx.args.tx_pin)]
+    if ctx.args.rx_pin is not None:
+        args += ["--rx-pin", str(ctx.args.rx_pin)]
+    return args
+
+
 async def _run_lpc_pin_toggle_rx_tests(ctx: RunContext) -> int:
     """Run the FastLED #3021 Phase-1 SCT-RX pin-toggle bench.
 
@@ -3902,13 +3936,12 @@ async def _run_lpc_pin_toggle_rx_tests(ctx: RunContext) -> int:
     upload_port = ctx.upload_port
     assert upload_port is not None
 
-    tx_pin = ctx.args.tx_pin if ctx.args.tx_pin is not None else 10
-    rx_pin = ctx.args.rx_pin if ctx.args.rx_pin is not None else 11
+    pin_args = _lpc_scan_pin_args(ctx)
 
     print()
     print("=" * 60)
     print("LPC SCT-RX MODE — pin-toggle TX → SCT-RX loopback (#3021 Phase 1)")
-    print(f"   Wiring required: jumper P0_{tx_pin} ↔ P0_{rx_pin} on LPC845-BRK")
+    print("   Wiring: discovered on the board by the findConnectedPins scan")
     print("=" * 60)
     print()
 
@@ -3921,10 +3954,7 @@ async def _run_lpc_pin_toggle_rx_tests(ctx: RunContext) -> int:
         "ci.autoresearch.test_lpc_pin_toggle_rx",
         "--port",
         upload_port,
-        "--tx-pin",
-        str(tx_pin),
-        "--rx-pin",
-        str(rx_pin),
+        *pin_args,
     ]
     result = RunningProcess.run(cmd)
     return 0 if result.returncode == 0 else 1
@@ -3948,14 +3978,13 @@ async def _run_lpc_ws2812_loopback_tests(ctx: RunContext) -> int:
     upload_port = ctx.upload_port
     assert upload_port is not None
 
-    tx_pin = ctx.args.tx_pin if ctx.args.tx_pin is not None else 10
-    rx_pin = ctx.args.rx_pin if ctx.args.rx_pin is not None else 11
+    pin_args = _lpc_scan_pin_args(ctx)
 
     print()
     print("=" * 60)
     print("LPC SCT-RX MODE — WS2812 byte-match loopback (#3021 Phase 2)")
-    print(f"   Wiring required: jumper P0_{tx_pin} ↔ P0_{rx_pin} on LPC845-BRK")
-    print("   ws2812SctTest RPC is platform-enabled on LPC845 builds")
+    print("   Wiring: discovered on the board by the findConnectedPins scan")
+    print("   (TX on a push-pull pad; LPC845 P0_10/P0_11 are open-drain)")
     print("=" * 60)
     print()
 
@@ -3968,10 +3997,7 @@ async def _run_lpc_ws2812_loopback_tests(ctx: RunContext) -> int:
         "ci.autoresearch.test_lpc_ws2812_loopback",
         "--port",
         upload_port,
-        "--tx-pin",
-        str(tx_pin),
-        "--rx-pin",
-        str(rx_pin),
+        *pin_args,
     ]
     result = RunningProcess.run(cmd)
     return 0 if result.returncode == 0 else 1
@@ -3984,7 +4010,8 @@ async def _run_lpc_pwm_dma_cl_tests(ctx: RunContext) -> int:
     `ChannelEngineLpcSctDma` engine (channels-API path) instead of the
     legacy `ClocklessController` template. LPC845 low-memory builds
     bind the `pwmDmaClFrameOnce` / `pwmDmaClFrameBurst` /
-    `pwmDmaClCaptureSelf` handlers automatically when
+    `pwmDmaClCaptureSelf` / `pwmDmaClDmaError` / `pwmDmaClCaptureStress`
+    handlers automatically when
     `FASTLED_LPC_PWM_DMA` is set at compile time — this phase driver
     injects that macro via `build_flags` before delegating to the
     test runner.
@@ -4000,13 +4027,12 @@ async def _run_lpc_pwm_dma_cl_tests(ctx: RunContext) -> int:
     upload_port = ctx.upload_port
     assert upload_port is not None
 
-    tx_pin = ctx.args.tx_pin if ctx.args.tx_pin is not None else 10
-    rx_pin = ctx.args.rx_pin if ctx.args.rx_pin is not None else 11
+    pin_args = _lpc_scan_pin_args(ctx)
 
     print()
     print("=" * 60)
     print("LPC SCT+DMA channels-API MODE — self-loopback (#3468)")
-    print(f"   Wiring required: jumper P0_{tx_pin} ↔ P0_{rx_pin} on LPC845-BRK")
+    print("   Wiring: discovered on the board by the findConnectedPins scan")
     print("   Engine: ChannelEngineLpcSctDma via BusTraits<Bus::BIT_BANG>")
     print("   Build flag: -DFASTLED_LPC_PWM_DMA=1 (see")
     print("   examples/AutoResearch/AutoResearchPwmDmaClockless.h)")
@@ -4022,10 +4048,7 @@ async def _run_lpc_pwm_dma_cl_tests(ctx: RunContext) -> int:
         "ci.autoresearch.test_lpc_pwm_dma_cl",
         "--port",
         upload_port,
-        "--tx-pin",
-        str(tx_pin),
-        "--rx-pin",
-        str(rx_pin),
+        *pin_args,
     ]
     result = RunningProcess.run(cmd)
     return 0 if result.returncode == 0 else 1
@@ -5280,6 +5303,34 @@ async def _run_rpc_tests(ctx: RunContext, qctx: QuietContext) -> int:
                 test_failed = True
                 stop_word_found = "ERROR"
                 break
+
+        # FastLED#5356: fail the run when show() latency regresses on a
+        # board/driver pair that has a budget.
+        latency_gate = (
+            resolve_gate(ctx) if not test_failed and stop_word_found == "OK" else None
+        )
+        if latency_gate is not None:
+            # The gate has its own RPC budget; keep the watchdog armed but
+            # give it the runway (same pattern as the cleanup phase). Only
+            # runs that actually time show() get the extension.
+            extend_autoresearch_watchdog_deadline(ctx, 40.0)
+            try:
+                gate_ok = await run_show_latency_gate(ctx, client, qctx, latency_gate)
+            except RpcCrashError:
+                print(
+                    f"{Fore.RED}\u274c Device crashed during timingDriftTest(){Style.RESET_ALL}"
+                )
+                qctx.emit("FAILURE class=crash method=timingDriftTest")
+                gate_ok = False
+            except RpcTimeoutError:
+                print(
+                    f"{Fore.RED}\u274c RPC timeout in show() latency gate{Style.RESET_ALL}"
+                )
+                qctx.emit("FAILURE class=timeout method=timingDriftTest")
+                gate_ok = False
+            if not gate_ok:
+                test_failed = True
+                stop_word_found = "ERROR"
 
     except KeyboardInterrupt as ki:
         print("\n\n\u26a0\ufe0f  Interrupted by user")

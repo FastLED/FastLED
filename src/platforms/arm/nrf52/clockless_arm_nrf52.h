@@ -76,6 +76,9 @@ class ClocklessNrf52Driver : public IChannelDriver {
     FL_STATIC_ASSERT(_T1+_T2     <  (0x8000u-2u), "_T1H must fit in 15 bits");
     FL_STATIC_ASSERT(_T1+_T2+_T3 <  (0x8000u-2u), "_TOP must fit in 15 bits");
     FL_STATIC_ASSERT(_T1+_T2+_T3 <= PWM_COUNTERTOP_COUNTERTOP_Msk, "_TOP too large for peripheral");
+    // An invalid pin's Nrf52HwPin resolves to P0.00, and this driver never
+    // constructs FastPin, so no runtime warning would fire (#5190).
+    FL_STATIC_ASSERT(nrf52_pin_routable<_DATA_PIN>(), "This pin is marked invalid in the nRF52 variant table; the PWM driver would drive P0.00 instead. Use a different pin.");
 
 private:
     static const bool     _INITIALIZE_PIN_HIGH = (_FLIP ? 1 : 0);
@@ -179,8 +182,14 @@ private:
     FASTLED_NRF52_INLINE_ATTRIBUTE static void startPwmPlayback_StartTask(NRF_PWM_Type * pwm) FL_NO_EXCEPT {
         nrf_pwm_task_trigger(pwm, NRF_PWM_TASK_SEQSTART0);
     }
-    FASTLED_NRF52_INLINE_ATTRIBUTE static void spinAcquireSequenceBuffer() FL_NO_EXCEPT {
-        while (!tryAcquireSequenceBuffer());
+    FASTLED_NRF52_INLINE_ATTRIBUTE static bool spinAcquireSequenceBuffer(u32 timeoutMicros = 1000000u) FL_NO_EXCEPT {
+        const u32 startMicros = fl::micros();
+        while (!tryAcquireSequenceBuffer()) {
+            if (static_cast<u32>(fl::micros() - startMicros) >= timeoutMicros) {
+                return false;
+            }
+        }
+        return true;
     }
     FASTLED_NRF52_INLINE_ATTRIBUTE static bool tryAcquireSequenceBuffer() FL_NO_EXCEPT {
         return __sync_bool_compare_and_swap(&s_SequenceBufferInUse, 0, 1);
@@ -269,7 +278,10 @@ public:
             ch->setInUse(true);
             const fl::vector_psram<u8>& bytes = ch->getData();
             // wait for the only sequence buffer to become available
-            spinAcquireSequenceBuffer();
+            if (!spinAcquireSequenceBuffer()) {
+                ch->setInUse(false);
+                continue;
+            }
             prepareSequenceBuffers(bytes.data(), static_cast<u32>(bytes.size()));
             // the bytes are now copied into the sequence buffer
             ch->setInUse(false);

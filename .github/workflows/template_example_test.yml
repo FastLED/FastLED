@@ -17,6 +17,11 @@ on:
         type: string
         default: CompileTests
         description: 'Example group to compile (CompileTests for the live gate)'
+      reserved-runs-on:
+        required: false
+        type: string
+        default: ""
+        description: 'JSON runner selection from the caller for this build only.'
 
 permissions:
   contents: read        # Required to checkout code
@@ -29,7 +34,9 @@ defaults:
 
 jobs:
   build:
-    runs-on: ${{ inputs.os }}
+    runs-on: ${{ inputs.reserved-runs-on != '' && fromJSON(inputs.reserved-runs-on) || inputs.os }}
+    env:
+      FASTLED_NATIVE_CLANG: ${{ startsWith(inputs.os, 'ubuntu') && 'soldr' || '' }}
     # Fail fast instead of waiting for the 6h default runner timeout.
     # Successful runs complete in ~8-20 minutes; anything past 45m is hung.
     # Observed Windows runners hanging in the Install step for 3+ hours
@@ -37,18 +44,18 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.10'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
           enable-cache: true
@@ -57,15 +64,18 @@ jobs:
 
       - name: Install libunwind-dev (Linux only)
         if: runner.os == 'Linux'
-        # Refresh apt indexes before install so stale mirror metadata
-        # (e.g. a transitional liblzma-dev version the mirror hasn't
-        # propagated yet, returning 404) doesn't fail the build.
+        # Strip the optional Microsoft apt source that periodically returns 403
+        # on hosted Ubuntu images, and skip apt if libunwind-dev is preinstalled.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libunwind-dev
+          if ! dpkg -s libunwind-dev >/dev/null 2>&1; then
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+              /etc/apt/sources.list.d/microsoft-prod.sources
+            sudo apt-get update
+            sudo apt-get install -y libunwind-dev
+          fi
 
-      - name: Install
-        run: ./install
+      - name: Sync Python environment
+        run: uv sync
         shell: bash
 
       - name: Compile ${{ inputs.example-group }}

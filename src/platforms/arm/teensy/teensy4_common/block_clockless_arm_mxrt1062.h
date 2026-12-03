@@ -82,6 +82,9 @@ protected:
         }
         bool inUse = false;
         for (u8 i = 0; i < mNActualLanes; ++i) {
+            if (!mData[i]) {
+                return;
+            }
             if (mData[i]->isInUse()) { inUse = true; }
         }
         if (inUse && !driver.waitForReady()) {
@@ -89,13 +92,32 @@ protected:
                          << "' did not become ready in time - dropping frame");
             return;
         }
+        for (u8 i = 0; i < mNActualLanes; ++i) {
+            if (mData[i]->isInUse()) {
+                FL_WARN_ONCE("FlexibleInlineBlockClocklessController: channel still in use after wait - dropping frame");
+                return;
+            }
+        }
 
         ChannelPixelFormat format = ChannelPixelFormat::RGB;
+        size_t bytesPerPixel = 3;
         if (this->getRgbww().active()) {
             format = ChannelPixelFormat::RGBWW;
+            bytesPerPixel = 5;
         } else if (this->getRgbw().active()) {
             format = ChannelPixelFormat::RGBW;
+            bytesPerPixel = 4;
         }
+
+        if (pixels.mLen < 0) {
+            return;
+        }
+        const size_t pixelCount = static_cast<size_t>(pixels.mLen);
+        if (pixelCount > (static_cast<size_t>(-1) / bytesPerPixel)) {
+            FL_WARN_ONCE("FlexibleInlineBlockClocklessController: frame size overflow - dropping frame");
+            return;
+        }
+        const size_t expectedBytes = pixelCount * bytesPerPixel;
 
         for (u8 lane = 0; lane < mNActualLanes; ++lane) {
             // Single-lane view over this lane's pixels: the multi-lane
@@ -114,7 +136,19 @@ protected:
             data->getData().clear();
             fl::PixelIterator iterator(&view, this->getRgbw(), this->getRgbww());
             iterator.writeWS2812(&data->getData());
-            driver.enqueue(data);
+            if (data->getData().size() != expectedBytes) {
+                FL_WARN_ONCE("FlexibleInlineBlockClocklessController: incomplete frame encode ("
+                             << data->getData().size() << " != " << expectedBytes
+                             << " bytes) - dropping frame");
+                for (u8 j = 0; j <= lane; ++j) {
+                    mData[j]->getData().clear();
+                }
+                return;
+            }
+        }
+
+        for (u8 lane = 0; lane < mNActualLanes; ++lane) {
+            driver.enqueue(mData[lane]);
         }
     }
 };

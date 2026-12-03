@@ -37,10 +37,10 @@
 
 // Engine compiles on LPC845 (the target) AND on host/stub builds so the
 // channels-API contract — canHandle filtering, state machine, capabilities,
-// name — can be exercised by `tests/fl/channels/lpc_sct_dma_engine.cpp`
+// name — can be exercised by `tests/unit/fl/channels/lpc_sct_dma_engine.cpp`
 // without requiring silicon. Same gate convention as `ChannelEngineObjectFLED`
 // which compiles under `FASTLED_STUB_IMPL` for its tests in
-// `tests/platforms/arm/teensy/teensy4_common/drivers/objectfled/`.
+// `tests/unit/platforms/arm/teensy/teensy4_common/drivers/objectfled/`.
 #if defined(FL_IS_ARM_LPC_845) || defined(FL_IS_STUB) || defined(FASTLED_STUB_IMPL)
 
 #include "fl/channels/driver.h"
@@ -49,6 +49,7 @@
 #include "fl/stl/string.h"
 #include "fl/stl/noexcept.h"
 #include "platforms/arm/lpc/drivers/sct_dma/lpc_sct_dma_runtime.h"
+#include "platforms/arm/lpc/lpc_dma_isr.h"
 
 namespace fl {
 
@@ -74,6 +75,25 @@ public:
     ///         `ARMHardwareSPIOutputDMA` driver) and HD chipsets like
     ///         WS2816 that need different encoding.
     bool canHandle(const ChannelDataPtr& data) const FL_NO_EXCEPT override;
+
+    /// Longest frame, in bits, this build sends; 0 means no limit. Without
+    /// the DMA ISR hub (`FASTLED_LPC_DMA_ISR=0`) only poll() hands chunks to
+    /// the DMA, and nothing polls between `FastLED.show()` calls, so the
+    /// frame would halt after the two preloaded chunks (192 of 240 bits for
+    /// 10 WS2812 LEDs on silicon, #5278). show() drops a longer frame with
+    /// a one-time FL_ERROR rather than send it cut short. Not a canHandle()
+    /// condition, so the manager still routes the strip here and the error
+    /// that names the fix is printed.
+    static constexpr u32 kMaxFrameBits =
+#if defined(FL_IS_ARM_LPC_845) && !FASTLED_LPC_DMA_ISR
+        2u * FASTLED_LPC_PWM_DMA_CHUNK_BITS;
+#else
+        0u;
+#endif
+
+    /// Whether show() sends a frame of `bytes` encoded bytes (see
+    /// kMaxFrameBits).
+    static bool frameFits(fl::size bytes) FL_NO_EXCEPT;
 
     /// @brief Store channel data for later show().
     void enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT override;
@@ -107,13 +127,17 @@ public:
     ///
     /// Test-facing accessor added for the #3468 TX→RX readback
     /// contract: on host the transmitter records the byte stream the
-    /// engine handed it, so `tests/fl/channels/lpc_sct_dma_engine.cpp`
+    /// engine handed it, so `tests/unit/fl/channels/lpc_sct_dma_engine.cpp`
     /// can round-trip the exact bytes through the LPC RX device's
     /// decoder without bypassing the engine's `show()` path.
     LpcSctDmaTransmitter& transmitter() FL_NO_EXCEPT { return mTransmitter; }
     const LpcSctDmaTransmitter& transmitter() const FL_NO_EXCEPT { return mTransmitter; }
 
 private:
+    /// @brief Clear isInUse() on the transmitting channels, drop them,
+    ///        and mark the engine idle.
+    void releaseTransmitting() FL_NO_EXCEPT;
+
     /// @brief Pending channels (set by enqueue, consumed by show).
     fl::vector<ChannelDataPtr> mEnqueuedChannels;
 

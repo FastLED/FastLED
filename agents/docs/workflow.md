@@ -37,7 +37,10 @@ capture" until you have tried the boards that are present:
 2. If any board shares the bug's code path (same platform, or a shared driver
    such as the generic bit-bang SPI writer that runs everywhere), run
    `bash autoresearch <env> --upload-port <port>`. Pin discovery reports which
-   pins are jumpered.
+   pins are jumpered. **Never ask the user what is wired**: scan the board
+   (`findConnectedPins`, both pull directions), or add the scan where it is
+   missing. See `agents/docs/hardware-autoresearch.md` → "Discover the
+   jumpers on the board".
 3. Measure over the loopback, RED on master and GREEN with the fix, through an
    existing AutoResearch RPC or a small addition to its harness (see
    `agents/docs/hardware-autoresearch.md`). Never add a new `.ino`.
@@ -69,6 +72,17 @@ which boards were present and why none of them applied.
 
 `master` is protected by the `main merge queue` ruleset (squash, required `CI summary`). Land every PR with `gh pr merge <N> --squash` once `CI summary` is green; GitHub adds it to the queue, runs `ci-labels.yml` plus the native smoke jobs on the exact merge result, and merges on success. A failed queue run ejects the PR, so fix and enqueue again. `--admin` bypasses the queue: reserve it for repairing a broken queue or a human-approved emergency.
 
+## Don't Leave Dead Branches Behind
+
+A branch is done when its PR merges or closes. Clean it up in the same session.
+
+- **Remote:** the repository auto-deletes a PR's head branch when it merges (`delete_branch_on_merge`). If you close a PR without merging, run `git push origin --delete <branch>` yourself. GitHub keeps the commits on `refs/pull/<N>/head`, and the PR page has a "Restore branch" button.
+- **Local:** after the merge, run `git checkout master && git pull --ff-only`, then `git branch -D <branch>`. Run `git fetch --prune` too, so stale `origin/*` refs disappear.
+- **Worktrees:** run `git worktree remove <path>` on any clean worktree whose PR has landed.
+- **Scratch and checkpoint branches** (`wip/`, `checkpoint/`, `exp/`, `diag/`): don't push them unless someone else needs them. Delete them when the experiment ends.
+- **Before deleting, confirm the work landed.** Delete a branch only if its tip is in `origin/master` or is the head of a merged or closed PR. Never delete a branch with commits that exist nowhere else. Report it instead. This checkout is shared between sessions, so never delete a branch that has an open PR or that is checked out somewhere else.
+- **Sweep:** to find dead branches in bulk, compare `gh pr list --state all --json headRefName,headRefOid,state` against `git branch` and `git branch -r`.
+
 ## CodeRabbit Review Loop
 
 When CodeRabbit posts review comments on a PR, run `/address-reviews` before any `gh pr merge`. The skill fetches open comments, classifies each, applies fixes for valid findings, and replies to threads. The pre-merge hook blocks merge while unresolved CodeRabbit threads remain. Security-critical findings are routed to a human — never auto-fixed. Max 3 iterations per PR; if CodeRabbit keeps asking after three rounds, stop and flag a human reviewer.
@@ -80,7 +94,7 @@ When polling CI on a PR (e.g. inside `/clud-pr-merge` or before `gh pr merge`):
 - **FastLED's slowest platform builds take 20–30 minutes** on GitHub Actions runners — one observed: 26m7s on `build / build`. A `until <no pending>; do sleep 30; done` poll therefore sits silent for that long. Tell the user upfront ("this can take up to 30 minutes") so they don't read the silence as a hung shell.
 - **The Claude Code harness blocks leading `sleep N; <cmd>` chains.** Use `until <condition>; do sleep N; done` (sleep inside the loop body), or pass `run_in_background: true` to the Bash tool. For waits longer than ~5 minutes, prefer `ScheduleWakeup` so the conversation isn't held open.
 - **`gh pr checks` returns exit code 1 when any check failed**, even with `--json`. A polled background task that ends with exit 1 may still have produced complete output — read the output file before concluding the poll itself failed.
-- **The `sync` check fails on every PR.** It belongs to the `project-automation` workflow on `pull_request_target` events; the failure is a 404 on "Generate GitHub App token" (the GitHub App isn't installed on the `FastLED` user/org). It does not run on `push` to master, so it won't appear in master's check-runs. Treat it as a known pre-existing infrastructure failure, never a regression.
+- **`project-automation` (`sync`)** retries transient GitHub GraphQL 5xx errors in `ci/github_project_sync.py`. If it still fails on a PR, inspect the run log rather than assuming a pre-existing failure.
 
 ## Background Watchers — The Silent-Stall Trap
 
