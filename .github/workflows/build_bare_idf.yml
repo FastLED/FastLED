@@ -72,7 +72,7 @@ jobs:
           - idf: v6.0
             target: esp32p4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure, compile and link without Arduino
         env:
           IDF_IMAGE: espressif/idf:${{ matrix.idf }}
@@ -92,7 +92,7 @@ jobs:
           bytes=$(stat -c %s ci/idf_app/build/fastled_bare_idf.bin)
           echo "Bare IDF $IDF_VERSION / $IDF_TARGET: $bytes bytes"
           echo "Bare IDF $IDF_VERSION / $IDF_TARGET: $bytes bytes" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bare-idf-${{ matrix.idf }}-${{ matrix.target }}
           path: |
@@ -103,7 +103,7 @@ jobs:
           if-no-files-found: error
       - name: Preserve configure and compile failure evidence
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bare-idf-failure-${{ matrix.idf }}-${{ matrix.target }}
           path: |
