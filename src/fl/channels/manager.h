@@ -89,7 +89,9 @@ public:
 
     /// @brief Remove a driver from the manager
     /// @param driver Shared pointer to the driver to remove
-    /// @return true if driver was found and removed, false if not found
+    /// @return true if driver was found and removed, false if not found or busy on timeout
+    /// @note Waits for the driver to become READY before removing. On timeout
+    ///       (1 second), the driver stays registered and the caller can retry later.
     /// @note Emits FL_WARN if driver is not found
     /// @note Useful for test cleanup
     bool removeDriver(fl::shared_ptr<IChannelDriver> driver) FL_NO_EXCEPT;
@@ -97,7 +99,8 @@ public:
     /// @brief Remove all drivers from the manager
     /// @note Clears the entire driver registry
     /// @note Useful for FastLED.reset() with CHANNEL_DRIVERS flag
-    /// @note Waits for all drivers to become READY before clearing (1 second timeout)
+    /// @note Waits for all drivers to become READY before clearing. On timeout
+    ///       (1 second), the registry stays intact and the caller can retry later.
     /// @note Also clears any exclusive-driver filter set by
     ///       `setExclusiveDriver*()`. The filter names a driver in the
     ///       registry being emptied, and `addDriver()` consults it, so keeping

@@ -214,7 +214,27 @@ bool ChannelManager::removeDriver(fl::shared_ptr<IChannelDriver> driver) FL_NO_E
         return false;
     }
 
-    // Find and remove the driver from the list
+    // Find the driver in the list
+    bool found = false;
+    for (size_t i = 0; i < mDrivers.size(); ++i) {
+        if (mDrivers[i].driver == driver) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        // Engine not found
+        FL_WARN("ChannelManager::removeDriver() - Engine " << driver.get() << " not found in registry");
+        return false;
+    }
+
+    // Wait for the driver to finish any active transfer before releasing it.
+    if (!driver->waitForReady()) {
+        FL_WARN("ChannelManager::removeDriver() - Timeout waiting for driver to become READY");
+        return false;
+    }
+
+    // Re-scan after waiting: task pumping in waitForReady() can mutate mDrivers.
     for (size_t i = 0; i < mDrivers.size(); ++i) {
         if (mDrivers[i].driver == driver) {
             FL_DBG("ChannelManager: Removing driver '" << mDrivers[i].name << "'");
@@ -228,8 +248,6 @@ bool ChannelManager::removeDriver(fl::shared_ptr<IChannelDriver> driver) FL_NO_E
         }
     }
 
-    // Engine not found
-    FL_WARN("ChannelManager::removeDriver() - Engine " << driver.get() << " not found in registry");
     return false;
 }
 
@@ -238,7 +256,9 @@ void ChannelManager::clearAllDrivers() FL_NO_EXCEPT {
 
     // Wait for all drivers to become READY before clearing
     // This prevents clearing drivers that are still transmitting
-    waitForReady();
+    if (!waitForReady()) {
+        return;
+    }
 
     FL_DBG("ChannelManager: Clearing " << mDrivers.size() << " drivers");
 
