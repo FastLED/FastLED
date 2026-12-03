@@ -857,6 +857,7 @@ fl::ChannelPtr CFastLED::add(const fl::ChannelConfig& config) FL_NO_EXCEPT {
             }
         }
     }
+#if FL_CHANNEL_DEFAULT_DRIVERS
     if (!served && bus == fl::Bus::AUTO && fl::DriverBindings::instance().empty()) {
         // Legacy (3.10.9) compatibility: the sketch never opted into any
         // driver, so bind the platform default driver for this chipset
@@ -878,6 +879,7 @@ fl::ChannelPtr CFastLED::add(const fl::ChannelConfig& config) FL_NO_EXCEPT {
             }
         }
     }
+#endif
     if (!served) {
         FL_WARN_EVERY(1000, "FastLED.add(cfg): no channel driver is enabled for bus '"
                       << fl::busName(bus) << "'. Call FastLED.enable<fl::Bus::"

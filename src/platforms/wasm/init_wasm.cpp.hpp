@@ -19,6 +19,7 @@
 
 // Include channel driver initialization
 #include "platforms/wasm/init_channel_driver.h"
+#include "fl/channels/manager.h"
 
 namespace fl {
 namespace platforms {
@@ -42,7 +43,9 @@ void init() {
 
     // Initialize channel drivers for WASM platform
     // This registers the stub driver with ChannelManager
+#if FL_CHANNEL_DEFAULT_DRIVERS
     platforms::initChannelDrivers();
+#endif
 
     initialized = true;
     FL_DBG("WASM: Platform initialization complete");

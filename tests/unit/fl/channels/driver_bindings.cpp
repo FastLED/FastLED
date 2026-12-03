@@ -78,6 +78,8 @@ FL_TEST_CASE("DriverBindings - platforms without a DefaultBus bind nothing") {
 // platform without a DefaultBus<ClocklessChipset> (teensy 3.x, nRF52, RP2040,
 // SAM3X, STM32, ...). It must compile and link nothing there.
 FL_TEST_CASE("DriverBindings - enable<Bus::AUTO>() without a DefaultBus binds nothing") {
+    FL_STATIC_ASSERT(FL_CHANNEL_DEFAULT_DRIVERS == 1,
+                     "FL_CHANNEL_DEFAULT_DRIVERS must default to 1");
     FL_STATIC_ASSERT(!fl::detail::CanBindBus<fl::Bus::AUTO, NoDefaultBusChipset>::value,
                   "AUTO with no platform default must not bind");
     FL_STATIC_ASSERT(fl::detail::CanBindBus<fl::Bus::BIT_BANG, NoDefaultBusChipset>::value,
