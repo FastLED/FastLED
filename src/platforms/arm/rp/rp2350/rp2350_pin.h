@@ -61,31 +61,34 @@ public:
   inline static port_t mask() __attribute__ ((always_inline)) { return _MASK; }
 };
 
-/// True only for GPIO0-31 backed by a real _RP2350PIN. GPIO32-47 (GPIO_HI bank)
+/// Enable native writes for GPIO0-31 backed by _RP2350PIN. GPIO32-47 (GPIO_HI bank)
 /// keep the plain hi()/lo() writer: the set/clear stream is only audited for bank 0.
-template <uint PIN, u32 MASK>
-constexpr bool isRp2350LowBankPin(const _RP2350PIN<PIN, MASK>*) { return PIN < 32; }
-constexpr bool isRp2350LowBankPin(const void*) { return false; }
+template <class Pin, uint PIN, u32 MASK>
+constexpr BitbangPinAccess rp2350BitbangPinAccess(const _RP2350PIN<PIN, MASK>*) {
+    return bitbangPinAccess<Pin, _RP2350PIN<PIN, MASK>>(PIN < 32);
+}
+template <class Pin>
+constexpr BitbangPinAccess rp2350BitbangPinAccess(const void*) { return BitbangPinAccess::Default; }
 
-// FL_RP_ENABLE_FAST_SOFTWARE_SPI: optimized bit-bang software SPI pin policy (default 0).
-// UNTESTED ON HARDWARE: no bench evidence exists for this platform yet.
-// Default 0 keeps the legacy bit-bang writer. Define it to 1 to enable the
-// optimized path at your own risk.
+// FL_RP_ENABLE_FAST_SOFTWARE_SPI: optimized bit-bang software SPI pin policy (default 1).
+// Opt-out: define it to 0 to fall back to the legacy bit-bang writer.
 // Set it as a build flag (-D / build_flags), not a #define in the sketch: the
 // value must match in every translation unit, including FastLED's own sources.
 #ifndef FL_RP_ENABLE_FAST_SOFTWARE_SPI
-#define FL_RP_ENABLE_FAST_SOFTWARE_SPI 0
+#define FL_RP_ENABLE_FAST_SOFTWARE_SPI 1
 #endif
 #if FL_RP_ENABLE_FAST_SOFTWARE_SPI
-/// Opt-in optimized policy; off by default, when pins use BitbangPinDefaults
-/// (legacy hi()/lo() writes). When enabled, data updates use gpio_set/gpio_clr.
+/// Optimized policy, on by default (define the flag to 0 to keep
+/// BitbangPinDefaults, i.e. legacy hi()/lo() writes). Data updates use gpio_set/gpio_clr.
 /// Both cores may write GPIO, so led_sysdefs defines
 /// FAST_SPI_INTERRUPTS_WRITE_PINS and the writer keeps per-pin stores; the
 /// two-store stream is reachable only by editing that define out for a build
 /// that owns all of SIO. kMinWriteCycles stays at its default:
 /// no SIO write latency has been measured here, so existing padding is kept.
 template <u8 PIN> struct BitbangPin<FastPin<PIN>> : BitbangPinDefaults<FastPin<PIN>> {
-  static constexpr bool kAtomicWrite = isRp2350LowBankPin(static_cast<const FastPin<PIN>*>(nullptr));
+  static constexpr auto kPinAccess = rp2350BitbangPinAccess<FastPin<PIN>>(static_cast<const FastPin<PIN>*>(nullptr));
+  static constexpr bool kAtomicWrite = kPinAccess == BitbangPinAccess::Native;
+  static constexpr bool kRequiresPinWrites = kPinAccess == BitbangPinAccess::Custom;
   static constexpr bool kTwoWriteStream = kAtomicWrite;
   template <u8 BIT>
   FASTLED_FORCE_INLINE static void write(u8 value) FL_NO_EXCEPT {

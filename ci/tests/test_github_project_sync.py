@@ -167,5 +167,85 @@ class TestDetermineStatus(unittest.TestCase):
         self.assertEqual(determine_status(config), "Triage")
 
 
+class TestGraphqlRetry(unittest.TestCase):
+    """Test transient HTTP 5xx retries in graphql()."""
+
+    def test_retries_transient_500_then_succeeds(self) -> None:
+        import email.message
+        import io
+        import urllib.error
+        from unittest.mock import patch
+
+        from ci.github_project_sync import graphql
+
+        calls = 0
+
+        class _FakeResponse:
+            def __enter__(self) -> "_FakeResponse":
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return b'{"data": {"ok": true}}'
+
+        def fake_urlopen(*_args: object, **_kwargs: object) -> _FakeResponse:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise urllib.error.HTTPError(
+                    url="https://api.github.com/graphql",
+                    code=500,
+                    msg="Internal Server Error",
+                    hdrs=email.message.Message(),
+                    fp=io.BytesIO(b"Something went wrong"),
+                )
+            return _FakeResponse()
+
+        with (
+            patch.dict("os.environ", {"GH_TOKEN": "test-token"}),
+            patch("urllib.request.urlopen", side_effect=fake_urlopen),
+            patch("time.sleep") as mock_sleep,
+        ):
+            data = graphql("query { viewer { login } }", {})
+
+        self.assertEqual(data, {"data": {"ok": True}})
+        self.assertEqual(calls, 2)
+        mock_sleep.assert_called_once()
+
+    def test_does_not_retry_client_400(self) -> None:
+        import email.message
+        import io
+        import urllib.error
+        from unittest.mock import patch
+
+        from ci.github_project_sync import graphql
+
+        calls = 0
+
+        def fake_urlopen(*_args: object, **_kwargs: object) -> object:
+            nonlocal calls
+            calls += 1
+            raise urllib.error.HTTPError(
+                url="https://api.github.com/graphql",
+                code=400,
+                msg="Bad Request",
+                hdrs=email.message.Message(),
+                fp=io.BytesIO(b"bad query"),
+            )
+
+        with (
+            patch.dict("os.environ", {"GH_TOKEN": "test-token"}),
+            patch("urllib.request.urlopen", side_effect=fake_urlopen),
+            patch("time.sleep") as mock_sleep,
+        ):
+            with self.assertRaises(SystemExit):
+                graphql("query { bad }", {})
+
+        self.assertEqual(calls, 1)
+        mock_sleep.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

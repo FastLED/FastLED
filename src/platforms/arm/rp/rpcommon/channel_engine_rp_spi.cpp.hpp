@@ -18,11 +18,12 @@ ChannelEngineRpSpi::ChannelEngineRpSpi(
       mRxCapture(nullptr), mRxCaptureSize(0), mActive(false), mFailed(false) {}
 
 ChannelEngineRpSpi::~ChannelEngineRpSpi() {
-    releaseInFlight();
+    // Stop DMA before releasing in-flight ChannelData ownership.
     if (mPeripheral) {
         mPeripheral->abort();
         mPeripheral->deinitialize();
     }
+    releaseInFlight();
 }
 
 bool ChannelEngineRpSpi::pinsForChannel(const ChannelDataPtr& channel,
@@ -61,7 +62,11 @@ void ChannelEngineRpSpi::enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT {
 }
 
 void ChannelEngineRpSpi::show() FL_NO_EXCEPT {
-    if (mActive || mPendingChannels.empty()) return;
+    if (mActive) {
+        mPendingChannels.clear();
+        return;
+    }
+    if (mPendingChannels.empty()) return;
     mInFlightChannels = fl::move(mPendingChannels);
     mPendingChannels.clear();
     mCurrentChannel = 0;
@@ -160,6 +165,7 @@ void ChannelEngineRpSpi::releaseInFlight() FL_NO_EXCEPT {
 }
 
 IChannelDriver::DriverState ChannelEngineRpSpi::fail(const char* message) FL_NO_EXCEPT {
+    mLastError = message;
     if (mPeripheral) {
         mPeripheral->abort();
         mPeripheral->deinitialize();
@@ -167,7 +173,7 @@ IChannelDriver::DriverState ChannelEngineRpSpi::fail(const char* message) FL_NO_
     releaseInFlight();
     mActive = false;
     mFailed = false;
-    return DriverState(DriverState::ERROR, fl::string(message));
+    return DriverState(DriverState::ERROR, mLastError.c_str());
 }
 
 }  // namespace fl

@@ -39,23 +39,37 @@ ChannelEngineUART::ChannelEngineUART(fl::shared_ptr<IUartPeripheral> peripheral,
 }
 
 ChannelEngineUART::~ChannelEngineUART() {
-    // Wait for any active transmissions to complete
-    while (poll() == DriverState::BUSY || poll() == DriverState::DRAINING) {
-        task::yield_system(250);
-    }
-
-    // Deinitialize peripheral
+    // Bounded wait for any active hardware transmission before tearing down
     if (mPeripheral && mPeripheral->isInitialized()) {
+        if (mPeripheral->isBusy() && !mPeripheral->waitTxDone(2000)) {
+            FL_ERROR("UART: Destructor timeout waiting for TX completion");
+        }
         mPeripheral->deinitialize();
+        mInitialized = false;
     }
 
-    // Clear state
+    // Release in-use flags and clear state
+    for (auto& channel : mEnqueuedChannels) {
+        if (channel) {
+            channel->setInUse(false);
+        }
+    }
+    mEnqueuedChannels.clear();
+    releaseTransmittingChannels();
+
     mScratchBuffer.clear();
     mEncodedBuffer.clear();
-    mEnqueuedChannels.clear();
+    mLutCache.clear();
+}
+
+void ChannelEngineUART::releaseTransmittingChannels() FL_NO_EXCEPT {
+    for (auto& channel : mTransmittingChannels) {
+        if (channel) {
+            channel->setInUse(false);
+        }
+    }
     mTransmittingChannels.clear();
     mChipsetGroups.clear();
-    mLutCache.clear();
     mCurrentGroupIndex = 0;
 }
 
@@ -86,6 +100,34 @@ void ChannelEngineUART::show() FL_NO_EXCEPT {
     FL_SCOPED_TRACE;
 
     if (!mEnqueuedChannels.empty()) {
+        if (!mPeripheral) {
+            FL_WARN("UART: show() called with null peripheral; dropping frame");
+            for (auto& channel : mEnqueuedChannels) {
+                if (channel) {
+                    channel->setInUse(false);
+                }
+            }
+            mEnqueuedChannels.clear();
+            return;
+        }
+
+        // Wait for previous transmission to complete before mutating active state
+        if (!waitForReady()) {
+            FL_WARN("UART: show() timed out waiting for previous transmission; dropping frame");
+            for (auto& channel : mEnqueuedChannels) {
+                if (channel) {
+                    channel->setInUse(false);
+                }
+            }
+            mEnqueuedChannels.clear();
+            return;
+        }
+
+        // Mark all enqueued channels as in use before starting transmission
+        for (auto& channel : mEnqueuedChannels) {
+            channel->setInUse(true);
+        }
+
         // Move enqueued channels to transmitting channels
         mTransmittingChannels = fl::move(mEnqueuedChannels);
         mEnqueuedChannels.clear();
@@ -161,18 +203,29 @@ void ChannelEngineUART::show() FL_NO_EXCEPT {
             mChipsetGroups.push_back(fl::move(singleChannelGroup));
         }
 
-        // Begin transmission of first channel
-        if (!mChipsetGroups.empty()) {
-            beginTransmission(fl::span<const ChannelDataPtr>(
-                mChipsetGroups[0].mChannels.data(),
-                mChipsetGroups[0].mChannels.size()));
+        // Begin transmission of first valid channel
+        bool started = false;
+        while (mCurrentGroupIndex < mChipsetGroups.size()) {
+            if (beginTransmission(fl::span<const ChannelDataPtr>(
+                    mChipsetGroups[mCurrentGroupIndex].mChannels.data(),
+                    mChipsetGroups[mCurrentGroupIndex].mChannels.size()))) {
+                started = true;
+                break;
+            }
+            mCurrentGroupIndex++;
+        }
+        if (!started) {
+            releaseTransmittingChannels();
         }
     }
 }
 
 IChannelDriver::DriverState ChannelEngineUART::poll() FL_NO_EXCEPT {
-    // If not initialized, we're ready (no hardware to poll)
-    if (!mInitialized) {
+    // If not initialized or peripheral missing, release any lingering state
+    if (!mInitialized || !mPeripheral) {
+        if (!mTransmittingChannels.empty()) {
+            releaseTransmittingChannels();
+        }
         return DriverState::READY;
     }
 
@@ -181,25 +234,18 @@ IChannelDriver::DriverState ChannelEngineUART::poll() FL_NO_EXCEPT {
 
     if (!busy) {
         // Current group completed - check if more groups need transmission
-        if (!mChipsetGroups.empty() &&
-            mCurrentGroupIndex < mChipsetGroups.size() - 1) {
-            // More groups remaining - start next group
+        while (!mChipsetGroups.empty() &&
+               mCurrentGroupIndex + 1 < mChipsetGroups.size()) {
             mCurrentGroupIndex++;
-
-            bool is_last_group =
-                (mCurrentGroupIndex == mChipsetGroups.size() - 1);
-
-            beginTransmission(fl::span<const ChannelDataPtr>(
-                mChipsetGroups[mCurrentGroupIndex].mChannels.data(),
-                mChipsetGroups[mCurrentGroupIndex].mChannels.size()));
-
-            return is_last_group ? DriverState::DRAINING : DriverState::READY;
+            if (beginTransmission(fl::span<const ChannelDataPtr>(
+                    mChipsetGroups[mCurrentGroupIndex].mChannels.data(),
+                    mChipsetGroups[mCurrentGroupIndex].mChannels.size()))) {
+                return DriverState::DRAINING;
+            }
         }
 
-        // All groups completed - clear state and return READY
-        mTransmittingChannels.clear();
-        mChipsetGroups.clear();
-        mCurrentGroupIndex = 0;
+        // All groups completed - release channels and return READY
+        releaseTransmittingChannels();
         return DriverState::READY;
     }
 
@@ -232,23 +278,26 @@ const Wave10Lut& ChannelEngineUART::getOrBuildLut(const ChipsetTimingConfig& tim
 // Private Methods - Transmission
 //=============================================================================
 
-void ChannelEngineUART::beginTransmission(
+bool ChannelEngineUART::beginTransmission(
     fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT {
 
     FL_DBG("UART: beginTransmission() called with " << channelData.size() << " channel(s)");
 
-    if (channelData.size() == 0) {
-        FL_DBG("UART: No channels to transmit (size==0)");
-        return;
+    if (!mPeripheral || channelData.size() == 0) {
+        FL_DBG("UART: No peripheral or channels to transmit");
+        return false;
     }
 
     // UART is single-lane only - show() guarantees single channel per transmission
     if (channelData.size() != 1) {
         FL_WARN("UART: Expected exactly 1 channel, got " << channelData.size() << " (internal error)");
-        return;
+        return false;
     }
 
     const ChannelDataPtr& channel = channelData[0];
+    if (!channel) {
+        return false;
+    }
     int pin = channel->getPin();
     const ChipsetTimingConfig& timing = channel->getTiming();
     size_t dataSize = channel->getSize();
@@ -256,7 +305,7 @@ void ChannelEngineUART::beginTransmission(
     FL_DBG("UART: Channel pin=" << pin << ", dataSize=" << dataSize);
 
     if (dataSize == 0) {
-        return;
+        return false;
     }
 
     // Get or build the wave LUT for this timing FIRST — the selected
@@ -266,7 +315,7 @@ void ChannelEngineUART::beginTransmission(
     const Wave10Lut& lut = getOrBuildLut(timing);
     if (lut.pulses_per_bit == 0) {
         FL_WARN("UART: timing not representable by any wave geometry");
-        return;
+        return false;
     }
     const u32 required_baud = lut.baudRate(timing);
     const u8 required_data_bits = lut.dataBits();
@@ -296,7 +345,7 @@ void ChannelEngineUART::beginTransmission(
 
         if (!mPeripheral->initialize(config)) {
             FL_WARN("UART: Peripheral initialization failed");
-            return;
+            return false;
         }
 
         FL_DBG("UART: Peripheral initialized successfully");
@@ -306,11 +355,17 @@ void ChannelEngineUART::beginTransmission(
     }
 
     // Prepare scratch buffer (copy LED RGB data)
-    prepareScratchBuffer(channelData, dataSize);
+    if (!prepareScratchBuffer(channelData, dataSize)) {
+        return false;
+    }
 
     // Encode LED data to UART bytes using wave10 encoding
     size_t required_encoded_size = calculateUartBufferSize(dataSize);
     mEncodedBuffer.resize(required_encoded_size);
+    if (mEncodedBuffer.size() != required_encoded_size) {
+        FL_WARN("UART: Failed to allocate encoded buffer (" << required_encoded_size << " bytes)");
+        return false;
+    }
 
     size_t encoded_bytes = encodeLedsToUart(
         mScratchBuffer.data(),
@@ -323,27 +378,41 @@ void ChannelEngineUART::beginTransmission(
 
     if (encoded_bytes == 0) {
         FL_WARN("UART: Encoding failed (required=" << required_encoded_size << " bytes)");
-        return;
+        return false;
     }
 
     // Submit encoded data to UART peripheral
     FL_DBG("UART: Writing " << encoded_bytes << " bytes to peripheral");
     if (!mPeripheral->writeBytes(mEncodedBuffer.data(), encoded_bytes)) {
         FL_WARN("UART: Write failed (size=" << encoded_bytes << " bytes)");
-        return;
+        return false;
     }
 
     FL_DBG("UART: Write successful, transmission started (non-blocking DMA)");
+    return true;
 }
 
-void ChannelEngineUART::prepareScratchBuffer(
+bool ChannelEngineUART::prepareScratchBuffer(
     fl::span<const ChannelDataPtr> channelData,
     size_t maxChannelSize) FL_NO_EXCEPT {
 
+    if (channelData.empty() || !channelData[0] || maxChannelSize == 0) {
+        return false;
+    }
+
     mScratchBuffer.resize(maxChannelSize);
+    if (mScratchBuffer.size() != maxChannelSize) {
+        FL_WARN("UART: Failed to allocate scratch buffer (" << maxChannelSize << " bytes)");
+        return false;
+    }
 
     const auto& srcData = channelData[0]->getData();
+    if (srcData.size() < maxChannelSize) {
+        FL_WARN("UART: Channel data shorter than expected (" << srcData.size() << " < " << maxChannelSize << ")");
+        return false;
+    }
     fl::memcpy(mScratchBuffer.data(), srcData.data(), maxChannelSize);
+    return true;
 }
 
 //=============================================================================

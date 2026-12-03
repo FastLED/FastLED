@@ -60,11 +60,11 @@ jobs:
         contains(github.event.pull_request.labels.*.name, 'ci-test:bloat') ||
         contains(github.event.pull_request.labels.*.name, 'ci-platform:esp32s3') ||
         contains(github.event.pull_request.labels.*.name, 'ci-platform:esp*')))
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Hard-block external-fork pull requests (mirrors build_esp32s3.yml policy
     # — see #2757).
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           # The gate compares the baseline against its merge-base version, so
@@ -113,7 +113,7 @@ jobs:
 
       - name: Set up uv (Python toolchain)
         if: steps.relevance.outputs.run == 'true'
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
           enable-cache: true
@@ -173,7 +173,7 @@ jobs:
       # when it is needed most.
       - name: Upload the symbol report
         if: always() && steps.relevance.outputs.run == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: esp32s3-bloat-report
           path: |

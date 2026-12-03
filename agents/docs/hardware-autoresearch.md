@@ -612,13 +612,12 @@ need one before the board could find its own jumpers.
 
 So `bash autoresearch lpc804` refuses while parsing its arguments
 (`LPC804_ENVS` in `ci/autoresearch/phases.py`); `--decode`, which only reads a
-capture file, still runs. The sketch's `@filter` still lists `lpcxpresso804`,
-so `bash compile lpcxpresso804 --examples AutoResearch` fails at link with the
-sizes above. On-silicon bring-up of the LPC804 native pin
+capture file, still runs. The sketch's `@filter` leaves `lpcxpresso804` out,
+so board compiles skip AutoResearch there instead of failing at link. On-silicon bring-up of the LPC804 native pin
 backend (#5261) would need an RPC transport that does not use `fl::Remote` and
 `fl::json`: a fixed-format line protocol that the host `RpcClient` can still
-parse. That is new infrastructure, not gating. No LPC804 board has been
-attached to measure it.
+parse. That is new infrastructure, not gating. The bench has no LPC804 board,
+only the LPC845-BRK.
 
 Full-memory boards, such as ESP32-family and Teensy 4.x:
 
@@ -826,7 +825,7 @@ resp = await client.send("echo", args=[42])    # mandatory JSON-RPC id correlati
 
 The only sanctioned pyserial touch is fbuild's own `PySerialAdapter` fallback inside `ci/util/serial_interface.py` (selected only via `use_pyserial=True`) and the DTR-reset helper there. Application/bench code must go through `create_serial_interface` + `RpcClient`. See also `agents/docs/python-standards.md` → "Device serial".
 
-**`Could not connect to <port>: session closed`** (#5271). The fbuild daemon caps a serial attach's `open_port` at 3 s, and the board-family lookup it does before the open counts against that cap. On a loaded host a healthy port can miss it, and fbuild's Python client then reports the daemon's explanation as just `session closed` (FastLED/fbuild#2083). In the daemon log, `pending serial attach` is followed more than 3 s later by `opening port` and no `port opened` line. `NativeFbuildSerialAdapter.connect()` retries this one error up to 2 more times, 1 s apart, and prints `[serial] attach ... retrying`. `RpcBench` reports the whole error chain on a failed attach. If the retries are exhausted, look at the daemon log before blaming the firmware. On Linux you can reproduce the client symptom on demand by holding the tty with `TIOCEXCL` from a separate process for 6 s and starting the attach while it is held. The daemon must have no live session for that port (otherwise it reuses the session, never opens the tty, and `TIOCEXCL` blocks nothing). This reproduces the symptom through port contention, not through the slow board-family lookup.
+**`Could not connect to <port>: daemon WebSocket attach/handshake timed out`** (#5271, FastLED/fbuild#2095). fbuild 2.5.52 fixed the original `session closed` attach failure. The daemon's board-family lookup no longer counts against its 3 s `open_port` cap (FastLED/fbuild#2089), and the client now reports the daemon's own reason, `daemon rejected serial attach: ...`, instead of `session closed` (FastLED/fbuild#2083, #2084). A rejection is definitive (for example, another workflow's exclusive lease), so it is not retried. Read its reason, then the daemon log. What remains is the client's 5 s WebSocket handshake timeout on a CPU-starved host. On the LPC845-BRK, 0 of 133 attaches failed at the host's own load (18-97). With CPU hogs added, 11 of 16 failed at load 73-106 and 54 of 56 failed at load 106-148. `NativeFbuildSerialAdapter.connect()` retries that one error once, after 1 s, without restarting the daemon, and prints `[serial] attach ... retrying`. A lost daemon gets one restart instead. Each of the two happens at most once, so an attach makes at most 3 attempts. `RpcBench` reports the whole error chain on a failed attach, with the retried attempt as a note. If both attempts time out, the host is starved: check `uptime` before blaming the firmware.
 
 ### Synthesised `platformio.ini` (no root dependency)
 

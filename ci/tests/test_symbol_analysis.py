@@ -510,5 +510,50 @@ class TestSymbolAnalysis(unittest.TestCase):
         print("Full workflow test completed successfully")
 
 
+class TestBatchedDemangling(unittest.TestCase):
+    """Test batched c++filt demangling avoids per-symbol subprocess overhead."""
+
+    def test_demangle_symbols_batches_unique_mangled_names(self) -> None:
+        from unittest.mock import patch
+
+        from running_process import CompletedProcess
+
+        from ci.util import symbol_analysis
+
+        symbol_analysis._DEMANGLE_CACHE.clear()
+        calls: list[str] = []
+
+        def fake_run(
+            args: list[str], *, input: str | None = None, **_kwargs: object
+        ) -> CompletedProcess[str]:
+            calls.append(input or "")
+            assert input is not None
+            lines = input.splitlines()
+            out = "\n".join(f"demangled::{line}" for line in lines) + "\n"
+            return CompletedProcess(args=args, returncode=0, stdout=out, stderr="")
+
+        with patch.object(symbol_analysis.RunningProcess, "run", side_effect=fake_run):
+            names = [
+                "plain_c_func",
+                "_GLOBAL__I__Z3foov",
+                "_ZN2fl4showEv",
+                "_ZN2fl4showEv",
+                "_ZN2fl5clearEv",
+            ]
+            result = symbol_analysis.demangle_symbols(names, "/usr/bin/c++filt")
+            # Second call should hit cache with zero additional subprocesses.
+            result2 = symbol_analysis.demangle_symbols(names, "/usr/bin/c++filt")
+
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(
+            calls[0],
+            "plain_c_func\n_GLOBAL__I__Z3foov\n_ZN2fl4showEv\n_ZN2fl5clearEv\n",
+        )
+        self.assertEqual(result["_GLOBAL__I__Z3foov"], "demangled::_GLOBAL__I__Z3foov")
+        self.assertEqual(result["_ZN2fl4showEv"], "demangled::_ZN2fl4showEv")
+        self.assertEqual(result["_ZN2fl5clearEv"], "demangled::_ZN2fl5clearEv")
+        self.assertEqual(result2, result)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -44,7 +44,18 @@ bool ChannelEngineLpcSctDma::frameFits(fl::size bytes) FL_NO_EXCEPT {
 }
 
 ChannelEngineLpcSctDma::ChannelEngineLpcSctDma() FL_NO_EXCEPT = default;
-ChannelEngineLpcSctDma::~ChannelEngineLpcSctDma() = default;
+ChannelEngineLpcSctDma::~ChannelEngineLpcSctDma() {
+    mTransmitter.deinitialize();
+    if (mTransmissionActive) {
+        releaseTransmitting();
+    }
+    for (fl::size i = 0; i < mEnqueuedChannels.size(); ++i) {
+        if (mEnqueuedChannels[i]) {
+            mEnqueuedChannels[i]->setInUse(false);
+        }
+    }
+    mEnqueuedChannels.clear();
+}
 
 bool ChannelEngineLpcSctDma::canHandle(
         const ChannelDataPtr& data) const FL_NO_EXCEPT {

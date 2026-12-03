@@ -126,16 +126,49 @@ canvas.drawPolygon(CRGB::Yellow, tri);
 ```
 
 - **3 to MAXN vertices.** Fewer than 3 draws nothing; more than MAXN is
-  truncated to the first MAXN. The default MAXN is 32 on large-memory
-  targets and 8 on `!FL_PLATFORM_HAS_LARGE_MEMORY` targets (AVR, ESP8266,
-  STM32F1, ...), where a 32-vertex tier needs ~4.3 KB of stack. Pass it
-  explicitly for more vertices: `canvas.drawPolygon<int, 12>(color, span)`.
+  truncated to the first MAXN. The default MAXN is 32 wherever the
+  32-vertex working set (~4.2 KB) has a home, and 8 elsewhere. It has a
+  home on any target without `FL_PLATFORM_HAS_SMALL_STACK` (AVR, Teensy
+  LC, LPC804, ... have small stacks; STM32F103C8, Teensy 3.x and Uno R4
+  do not), or in an `fl::scratch` side-stack arena
+  (`FL_SCRATCH_STACK_BYTES`, see `fl/stl/scratch.h`) of at least
+  `FL_GFX_POLYGON_LARGE_TIER_ARENA_BYTES` (4215 B). ESP8266 ships a
+  4608 B arena (single-threaded builds; 0 under `FASTLED_MULTITHREADED`),
+  so it gets 32 even though its `loop()` stack is only 4 KB. A working
+  set that fits the arena is leased from it; if the arena
+  is exhausted at run time (other `fl::scratch` users hold it), the draw
+  is skipped. On ESP8266 the default 32/64 Exact lease takes up to
+  4215 B, so every *other* lease live during that draw shares the
+  remaining 393 B (a smaller explicit tier leaves more); see the budget
+  in `fl/stl/scratch.h`. Other small-stack targets have no
+  arena by default (their stack and `.bss` share one SRAM, so an arena
+  frees nothing); a sketch opts in with `-DFL_SCRATCH_STACK_BYTES=N`, see
+  `fl/stl/scratch.h` for sizing. A working set that does not fit stays
+  on the stack. Pass MAXN explicitly for more vertices:
+  `canvas.drawPolygon<int, 12>(color, span)`.
+- **2 KB AVR parts (Uno, Nano).** Exact at the default 8/16 tier needs
+  ~1.2 KB of stack; the reference build (a 16x16 CRGB canvas, FastLED,
+  Serial, no other globals) leaves ~950 B, so the draw overflows the
+  stack. Use `PolyFill::ABuffer` (~0.6 KB, ~0.8 KB with callees) or a
+  canvas of at most 16x8 for Exact. Every extra global shrinks the
+  margin, so check your sketch's free stack before choosing a backend.
+  `fl::scratch` does not help there (same SRAM).
+  See the tier notes in `fl/gfx/canvas.h`.
 - **Fill rule** — even-odd: a point is inside if a ray crosses an odd
   number of edges. No holes or subpaths.
 - **Vertex coordinates** clamp to ±8191 px, so out-of-range values can't
   overflow.
 - Degenerate input (duplicate or collinear vertices, fully off-canvas
   polygons) is safe — it just draws nothing.
+- **Fill backend** — the fourth template argument picks it:
+  `fl::gfx::PolyFill::Exact` (the default; exact per-pixel area, 256
+  levels) or `fl::gfx::PolyFill::ABuffer` (8x4 subpixel samples, 32
+  levels; faster on dense fills, smaller working set, ignores CHUNK):
+  `canvas.drawPolygon<fl::s16x16, 8, 16, fl::gfx::PolyFill::ABuffer>(color, span)`.
+
+See `examples/Polygon/Polygon.ino` for both backends, float and `s16x16`
+vertices, even-odd self-intersection, additive vs overwrite drawing and an
+explicit MAXN.
 
 ---
 
@@ -456,7 +489,7 @@ out-of-bounds writes:
 | Zero radius or thickness | Draws nothing |
 | Zero-length line | Draws nothing |
 | Fewer than 3 polygon vertices, or all collinear | Draws nothing |
-| More than 32 polygon vertices | Truncated to the first 32 |
+| More than MAXN polygon vertices | Truncated to the first MAXN (default 32, or 8 on small-stack targets without a large enough `fl::scratch` arena) |
 | Center off-screen | Clips to canvas bounds |
 | Shape partially off-screen | Only visible pixels are written |
 | Negative coordinates | Clipped — no wrap-around |

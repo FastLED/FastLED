@@ -74,12 +74,22 @@ bool IRAM_ATTR lcd_spi_flush_ready(
     }
 
     bool result = false;
-    if (self->mCallback) {
-        // WARNING: callback MUST be in IRAM â€” called from ISR context.
+    portENTER_CRITICAL_ISR(&self->mCallbackMux);
+    void *cb = self->mCallback;
+    void *ctx = self->mUserCtx;
+    if (cb) {
+        self->mInCallback = true;
+    }
+    portEXIT_CRITICAL_ISR(&self->mCallbackMux);
+    if (cb) {
+        // WARNING: callback MUST be in IRAM -- called from ISR context.
         using CallbackType = bool (*)(void *, const void *, void *);
         auto fn =
-            reinterpret_cast<CallbackType>(self->mCallback); // ok reinterpret cast
-        result = fn(panel_io, edata, self->mUserCtx);
+            reinterpret_cast<CallbackType>(cb); // ok reinterpret cast
+        result = fn(panel_io, edata, ctx);
+        portENTER_CRITICAL_ISR(&self->mCallbackMux);
+        self->mInCallback = false;
+        portEXIT_CRITICAL_ISR(&self->mCallbackMux);
     }
 
     if (xHigherPriorityTaskWoken) {
@@ -100,7 +110,8 @@ LcdSpiPeripheralEsp &LcdSpiPeripheralEsp::instance() FL_NO_EXCEPT {
 
 LcdSpiPeripheralEsp::LcdSpiPeripheralEsp() FL_NO_EXCEPT
     : mInitialized(false), mConfig(), mI80Bus(nullptr), mPanelIo(nullptr),
-      mCompleteSem(nullptr), mCallback(nullptr), mUserCtx(nullptr),
+      mCompleteSem(nullptr), mCallbackMux(portMUX_INITIALIZER_UNLOCKED),
+      mCallback(nullptr), mUserCtx(nullptr), mInCallback(false),
       mBusy(false), mPendingTransmits(0), mLastTransmitSize(0),
       mOwner(LcdSpiOwnerDriver::NONE),
       mLastWaitForSlotTimeout(false),
@@ -523,11 +534,20 @@ bool LcdSpiPeripheralEsp::isBusy() const FL_NO_EXCEPT {
 
 bool LcdSpiPeripheralEsp::registerTransmitCallback(
     void *callback, void *user_ctx) FL_NO_EXCEPT {
-    if (!mInitialized) {
+    if (!mInitialized && callback != nullptr) {
         return false;
     }
+    portENTER_CRITICAL(&mCallbackMux);
     mCallback = callback;
     mUserCtx = user_ctx;
+    portEXIT_CRITICAL(&mCallbackMux);
+    if (callback == nullptr) {
+        // Wait briefly for any in-flight ISR callback on the other core to exit
+        // before the caller destroys its user_ctx.
+        const i64 deadline = esp_timer_get_time() + 10000;
+        while (mInCallback && esp_timer_get_time() < deadline) {
+        }
+    }
     return true;
 }
 

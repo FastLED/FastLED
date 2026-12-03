@@ -73,10 +73,12 @@ public:
     }
 
 private:
-    void beginTransmission(fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT;
+    bool beginTransmission(fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT;
 
-    void prepareScratchBuffer(fl::span<const ChannelDataPtr> channelData,
+    bool prepareScratchBuffer(fl::span<const ChannelDataPtr> channelData,
                               size_t maxChannelSize) FL_NO_EXCEPT;
+
+    void releaseTransmittingChannels() FL_NO_EXCEPT;
 
     /// @brief Get or create a Wave10Lut for the given timing
     /// @param timing Chipset timing configuration

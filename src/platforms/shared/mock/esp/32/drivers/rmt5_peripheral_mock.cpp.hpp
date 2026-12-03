@@ -9,6 +9,7 @@
 #if defined(FASTLED_STUB_IMPL) || (!defined(ARDUINO) && (defined(FL_IS_LINUX) || defined(FL_IS_APPLE) || defined(FL_IS_WIN)))
 
 #include "platforms/shared/mock/esp/32/drivers/rmt5_peripheral_mock.h"
+#include "platforms/shared/mock/esp/32/drivers/rmt5_support_stubs.h"
 #include "fl/log/log.h"
 #include "fl/log/log.h"
 #include "fl/stl/allocator.h"
@@ -94,7 +95,8 @@ public:
     u8* allocateDmaBuffer(size_t size) FL_NO_EXCEPT override;
     void freeDmaBuffer(u8* buffer) FL_NO_EXCEPT override;
     u32 getPinRouting(int pin) FL_NO_EXCEPT override;
-    bool rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT override;
+    bool isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCEPT override;
+    PinRebindResult rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT override;
 
     //=========================================================================
     // Mock-Specific API
@@ -102,9 +104,34 @@ public:
 
     void simulateTransmitDone(void* channel_handle) FL_NO_EXCEPT override;
     void setTransmitFailure(bool should_fail) FL_NO_EXCEPT override;
+    void setDisableFailure(bool should_fail) FL_NO_EXCEPT override {
+        mShouldFailDisable = should_fail;
+    }
+    void setCallbackRegistrationFailure(bool should_fail) FL_NO_EXCEPT override {
+        mShouldFailCallbackRegistration = should_fail;
+    }
+    void setChannelDeletionFailure(bool should_fail) FL_NO_EXCEPT override {
+        mShouldFailChannelDeletion = should_fail;
+    }
+    void setWaitFailure(bool should_fail) FL_NO_EXCEPT override {
+        mShouldFailWait = should_fail;
+    }
+    void setEncoderCreationFailure(bool should_fail) FL_NO_EXCEPT override {
+        mShouldFailEncoderCreation = should_fail;
+    }
     void setMaxChannels(size_t max_channels) FL_NO_EXCEPT override;
+    void setMaxSymbolsPerChannel(size_t max_symbols) FL_NO_EXCEPT override {
+        mMaxSymbolsPerChannel = max_symbols;
+    }
     void simulatePinReroute(int pin) FL_NO_EXCEPT override;
+    void setPinRebindDisableFailure(bool should_fail) FL_NO_EXCEPT override {
+        mShouldFailPinRebindDisable = should_fail;
+    }
+    void setPinRebindFailure(bool should_fail) FL_NO_EXCEPT override {
+        mShouldFailPinRebind = should_fail;
+    }
     size_t getPinRebindCount() const FL_NO_EXCEPT override;
+    size_t getPinRoutingQueryCount() const FL_NO_EXCEPT override;
     const fl::vector<TransmissionRecord>& getTransmissionHistory() const FL_NO_EXCEPT override;
     void clearTransmissionHistory() FL_NO_EXCEPT override;
     fl::span<const u8> getLastTransmissionData() const FL_NO_EXCEPT override;
@@ -112,6 +139,8 @@ public:
     size_t getEncoderCount() const FL_NO_EXCEPT override;
     size_t getTransmissionCount() const FL_NO_EXCEPT override;
     bool isChannelEnabled(void* channel_handle) const FL_NO_EXCEPT override;
+    size_t getEnableCount() const FL_NO_EXCEPT override;
+    size_t getWaitAllDoneCount() const FL_NO_EXCEPT override;
     void reset() FL_NO_EXCEPT override;
 
 private:
@@ -127,11 +156,22 @@ private:
 
     // Simulation settings
     bool mShouldFailTransmit;
+    bool mShouldFailDisable = false;
+    bool mShouldFailEncoderCreation = false;
+    bool mShouldFailCallbackRegistration = false;
     size_t mMaxChannels;  // 0 = unlimited
+    size_t mMaxSymbolsPerChannel = 0;
 
     // Pin routing: the channel id that owns each pin, or kOtherPeripheral
     fl::flat_map<fl::i32, u32> mPinRouting;
+    bool mShouldFailWait = false;
+    bool mShouldFailChannelDeletion = false;
+    bool mShouldFailPinRebindDisable = false;
+    bool mShouldFailPinRebind = false;
     size_t mPinRebindCount;
+    size_t mPinRoutingQueryCount = 0;
+    size_t mEnableCount;
+    size_t mWaitAllDoneCount;
     static constexpr u32 kOtherPeripheral = 0x8000u;
 
     // Waveform capture
@@ -153,6 +193,32 @@ Rmt5PeripheralMock& Rmt5PeripheralMock::instance() FL_NO_EXCEPT {
     return Singleton<Rmt5PeripheralMockImpl>::instance();
 }
 
+u8 RmtMemoryManager::lastTxAllocationId() const FL_NO_EXCEPT {
+    return mLastTxAllocationId;
+}
+
+void RmtMemoryManager::setTxAllocationWords(fl::size words) FL_NO_EXCEPT {
+    mTxAllocationWords = words;
+}
+
+fl::size RmtMemoryManager::recoveryAllocationCount() const FL_NO_EXCEPT {
+    return mRecoveryAllocationCount;
+}
+
+u8 RmtMemoryManager::lastRecoveryAllocationId() const FL_NO_EXCEPT {
+    return mLastRecoveryAllocationId;
+}
+
+fl::size RmtMemoryManager::lastRecoveryAllocationWords() const FL_NO_EXCEPT {
+    return mLastRecoveryAllocationWords;
+}
+
+void RmtMemoryManager::recordRecoveryAllocation(u8 channel_id, fl::size words, bool) FL_NO_EXCEPT {
+    ++mRecoveryAllocationCount;
+    mLastRecoveryAllocationId = channel_id;
+    mLastRecoveryAllocationWords = words;
+}
+
 //=============================================================================
 // Constructor / Destructor
 //=============================================================================
@@ -166,6 +232,8 @@ Rmt5PeripheralMockImpl::Rmt5PeripheralMockImpl()
       mMaxChannels(0),
       mPinRouting(),
       mPinRebindCount(0),
+      mEnableCount(0),
+      mWaitAllDoneCount(0),
       mHistory(),
       mTransmissionCount(0) {
 }
@@ -254,6 +322,10 @@ bool Rmt5PeripheralMockImpl::createTxChannel(const Rmt5ChannelConfig& config,
         return false;
     }
 
+    if (mMaxSymbolsPerChannel != 0 && config.mem_block_symbols > mMaxSymbolsPerChannel) {
+        return false;
+    }
+
     // Create mock channel
     int channel_id = mNextChannelId++;
     MockChannel* channel = new MockChannel();  // ok bare allocation
@@ -281,6 +353,17 @@ bool Rmt5PeripheralMockImpl::deleteChannel(void* channel_handle) FL_NO_EXCEPT {
         return false;
     }
 
+    if (mShouldFailChannelDeletion) {
+        return false;
+    }
+
+    // ESP-IDF rmt_del_channel() rejects a channel that is still enabled
+    // (ESP_ERR_INVALID_STATE).
+    if (channel->enabled) {
+        FL_WARN("Rmt5PeripheralMock: deleteChannel on an enabled channel");
+        return false;
+    }
+
     int id = channel->id;
     delete channel;  // Free the allocated memory  // ok bare allocation
     mChannels.erase(id);
@@ -296,7 +379,15 @@ bool Rmt5PeripheralMockImpl::enableChannel(void* channel_handle) FL_NO_EXCEPT {
         return false;
     }
 
+    // ESP-IDF rmt_enable() rejects an already-enabled channel
+    // (ESP_ERR_INVALID_STATE).
+    if (channel->enabled) {
+        FL_WARN("Rmt5PeripheralMock: enableChannel on an enabled channel");
+        return false;
+    }
+
     channel->enabled = true;
+    mEnableCount++;
     FL_DBG("RMT5_MOCK: Enabled channel " << channel->id);
     return true;
 }
@@ -308,6 +399,9 @@ bool Rmt5PeripheralMockImpl::disableChannel(void* channel_handle) FL_NO_EXCEPT {
         return false;
     }
 
+    if (mShouldFailDisable) {
+        return false;
+    }
     channel->enabled = false;
     FL_DBG("RMT5_MOCK: Disabled channel " << channel->id);
     return true;
@@ -373,6 +467,7 @@ bool Rmt5PeripheralMockImpl::transmit(void* channel_handle, void* encoder_handle
 
 bool Rmt5PeripheralMockImpl::waitAllDone(void* channel_handle, u32 timeout_ms) FL_NO_EXCEPT {
     (void)timeout_ms;  // Mock always returns immediately
+    mWaitAllDoneCount++;
 
     MockChannel* channel = findChannel(channel_handle);
     if (channel == nullptr) {
@@ -380,10 +475,8 @@ bool Rmt5PeripheralMockImpl::waitAllDone(void* channel_handle, u32 timeout_ms) F
         return false;
     }
 
-    // Mock implementation: Always return true immediately
-    // (transmission is instant in mock)
     FL_DBG("RMT5_MOCK: Wait all done for channel " << channel->id);
-    return true;
+    return !mShouldFailWait;
 }
 
 //=============================================================================
@@ -396,6 +489,10 @@ bool Rmt5PeripheralMockImpl::registerTxCallback(void* channel_handle,
     MockChannel* channel = findChannel(channel_handle);
     if (channel == nullptr) {
         FL_WARN("Rmt5PeripheralMock: Invalid channel handle");
+        return false;
+    }
+
+    if (mShouldFailCallbackRegistration) {
         return false;
     }
 
@@ -429,6 +526,10 @@ bool Rmt5PeripheralMockImpl::syncCache(void* buffer, size_t size) FL_NO_EXCEPT {
 
 void* Rmt5PeripheralMockImpl::createEncoder(const ChipsetTiming& timing,
                                               u32 resolution_hz) FL_NO_EXCEPT {
+    if (mShouldFailEncoderCreation) {
+        return nullptr;
+    }
+
     // Create mock encoder
     int encoder_id = mNextEncoderId++;
     MockEncoder* encoder = new MockEncoder();  // ok bare allocation
@@ -508,19 +609,34 @@ void Rmt5PeripheralMockImpl::freeDmaBuffer(u8* buffer) FL_NO_EXCEPT {
 }
 
 u32 Rmt5PeripheralMockImpl::getPinRouting(int pin) FL_NO_EXCEPT {
+    ++mPinRoutingQueryCount;
     auto it = mPinRouting.find(pin);
     return it == mPinRouting.end() ? kPinRoutingUnknown : it->second;
 }
 
-bool Rmt5PeripheralMockImpl::rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT {
+IRMT5Peripheral::PinRebindResult Rmt5PeripheralMockImpl::rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT {
     MockChannel* channel = findChannel(channel_handle);
     if (channel == nullptr) {
-        return false;
+        return PinRebindResult::Failed;
+    }
+    // Like the ESP implementation: rmt_tx_switch_gpio() needs a disabled
+    // channel, so the rebind leaves it disabled.
+    if (mShouldFailPinRebindDisable) {
+        return PinRebindResult::Failed;
+    }
+    channel->enabled = false;
+    if (mShouldFailPinRebind) {
+        return PinRebindResult::Disabled;
     }
     channel->config.gpio_num = pin;
     mPinRouting[pin] = static_cast<u32>(channel->id);
     mPinRebindCount++;
-    return true;
+    return PinRebindResult::Rebound;
+}
+
+bool Rmt5PeripheralMockImpl::isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCEPT {
+    auto it = mPinRouting.find(pin);
+    return it != mPinRouting.end() && it->second == routing;
 }
 
 //=============================================================================
@@ -559,6 +675,18 @@ void Rmt5PeripheralMockImpl::simulatePinReroute(int pin) FL_NO_EXCEPT {
 
 size_t Rmt5PeripheralMockImpl::getPinRebindCount() const FL_NO_EXCEPT {
     return mPinRebindCount;
+}
+
+size_t Rmt5PeripheralMockImpl::getPinRoutingQueryCount() const FL_NO_EXCEPT {
+    return mPinRoutingQueryCount;
+}
+
+size_t Rmt5PeripheralMockImpl::getEnableCount() const FL_NO_EXCEPT {
+    return mEnableCount;
+}
+
+size_t Rmt5PeripheralMockImpl::getWaitAllDoneCount() const FL_NO_EXCEPT {
+    return mWaitAllDoneCount;
 }
 
 const fl::vector<Rmt5PeripheralMock::TransmissionRecord>&
@@ -600,6 +728,9 @@ bool Rmt5PeripheralMockImpl::isChannelEnabled(void* channel_handle) const FL_NO_
 }
 
 void Rmt5PeripheralMockImpl::reset() FL_NO_EXCEPT {
+    mShouldFailCallbackRegistration = false;
+    mShouldFailChannelDeletion = false;
+    mShouldFailWait = false;
     // Delete all allocated channels
     for (auto pair : mChannels) {
         delete pair.second;  // ok bare allocation
@@ -616,9 +747,17 @@ void Rmt5PeripheralMockImpl::reset() FL_NO_EXCEPT {
     mNextChannelId = 1;
     mNextEncoderId = 1;
     mShouldFailTransmit = false;
+    mShouldFailDisable = false;
+    mShouldFailEncoderCreation = false;
     mMaxChannels = 0;
+    mMaxSymbolsPerChannel = 0;
     mPinRouting.clear();
+    mShouldFailPinRebindDisable = false;
+    mShouldFailPinRebind = false;
     mPinRebindCount = 0;
+    mPinRoutingQueryCount = 0;
+    mEnableCount = 0;
+    mWaitAllDoneCount = 0;
     mTransmissionCount = 0;
 
     FL_DBG("RMT5_MOCK: Reset to initial state");

@@ -1,0 +1,22 @@
+# On-device FastLED.show() latency budgets for the AutoResearch gate
+# (ci/autoresearch/show_latency.py, FastLED#5356).
+#
+# Format: <environment> <DRIVER> <max_mean_us>
+#
+# The gate runs timingDriftTest (the #2994 reproducer: 35 WS2812 on the
+# legacy addLeds path) after a passing `bash autoresearch <env> --legacy --<driver>`
+# run and fails when the mean FastLED.show() exceeds the budget, or reaches
+# half the 1050 us wire time (show() blocking on the transfer, #2994).
+#
+# Each budget is the measured mean plus headroom for code-layout noise:
+# builds that differ only in unrelated code have moved the mean by 10-20 us
+# on the same board. Raising a budget needs the reason written here.
+#
+# esp32c6 RMT: measured 125.3-144.8 us mean (8,352-8,377 instr/show, IPC 0.36-0.42)
+# on master after #5358, #5360, #5364, #5508 (#5378) on ESP32-C6 @ 160 MHz.
+# Previously 205-225 us (12.4k instr/show) when 280 us was set; 357 us before
+# #5358; 1687 us before #5350.
+esp32c6 RMT 175
+# esp32c6 PARLIO: measured 296.8 us mean (min 292, max 420; 25,621 instr/show,
+# IPC 0.54; post-show DRAINING 554, READY 0) on ESP32-C6 @ 160 MHz.
+esp32c6 PARLIO 360

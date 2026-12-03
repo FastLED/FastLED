@@ -86,9 +86,23 @@ ChannelDriverPARLIOImpl::~ChannelDriverPARLIOImpl() {
         state = poll();
     }
 
-    // Clear state
-    mScratchBuffer.clear();
+    // Release any remaining in-use flags and clear state
+    for (auto& channel : mEnqueuedChannels) {
+        if (channel) {
+            channel->setInUse(false);
+        }
+    }
     mEnqueuedChannels.clear();
+    releaseTransmittingChannels();
+    mScratchBuffer.clear();
+}
+
+void ChannelDriverPARLIOImpl::releaseTransmittingChannels() FL_NO_EXCEPT {
+    for (auto& channel : mTransmittingChannels) {
+        if (channel) {
+            channel->setInUse(false);
+        }
+    }
     mTransmittingChannels.clear();
     mChipsetGroups.clear();
     mCurrentGroupIndex = 0;
@@ -124,8 +138,17 @@ void ChannelDriverPARLIOImpl::setReversedPinOrder(bool reversed_pin_order) FL_NO
 void ChannelDriverPARLIOImpl::show() FL_NO_EXCEPT {
     FL_SCOPED_TRACE;
     if (!mEnqueuedChannels.empty()) {
-        // Wait for previous transmission to complete
-        waitForReady();
+        // Wait for previous transmission to complete before mutating active state
+        if (!waitForReady()) {
+            FL_WARN("PARLIO: show() timed out waiting for previous transmission; dropping frame");
+            for (auto& channel : mEnqueuedChannels) {
+                if (channel) {
+                    channel->setInUse(false);
+                }
+            }
+            mEnqueuedChannels.clear();
+            return;
+        }
 
         // Mark all channels as in use before transmission
         for (auto& channel : mEnqueuedChannels) {
@@ -241,14 +264,19 @@ void ChannelDriverPARLIOImpl::show() FL_NO_EXCEPT {
             }
         }
 
-        // Begin transmission of first chipset group
-        // Note: show() always starts first group synchronously, then returns
-        // The async behavior happens when first group is also the last group
-        // (common case: single chipset) - poll() will return DRAINING immediately
-        if (!mChipsetGroups.empty()) {
-            beginTransmission(fl::span<const ChannelDataPtr>(
-                mChipsetGroups[0].mChannels.data(),
-                mChipsetGroups[0].mChannels.size()));
+        // Begin transmission of first valid chipset group
+        bool started = false;
+        while (mCurrentGroupIndex < mChipsetGroups.size()) {
+            if (beginTransmission(fl::span<const ChannelDataPtr>(
+                    mChipsetGroups[mCurrentGroupIndex].mChannels.data(),
+                    mChipsetGroups[mCurrentGroupIndex].mChannels.size()))) {
+                started = true;
+                break;
+            }
+            mCurrentGroupIndex++;
+        }
+        if (!started) {
+            releaseTransmittingChannels();
         }
     }
 }
@@ -256,6 +284,9 @@ void ChannelDriverPARLIOImpl::show() FL_NO_EXCEPT {
 IChannelDriver::DriverState ChannelDriverPARLIOImpl::poll() FL_NO_EXCEPT {
     // If not initialized, we're ready (no hardware to poll)
     if (!mInitialized) {
+        if (!mTransmittingChannels.empty()) {
+            releaseTransmittingChannels();
+        }
         return DriverState::READY;
     }
 
@@ -265,29 +296,17 @@ IChannelDriver::DriverState ChannelDriverPARLIOImpl::poll() FL_NO_EXCEPT {
     switch (halState) {
         case detail::ParlioEngineState::READY:
             // Current group completed - check if more groups need transmission
-            if (!mChipsetGroups.empty() && mCurrentGroupIndex < mChipsetGroups.size() - 1) {
-                // More groups remaining - start next group
+            while (!mChipsetGroups.empty() && mCurrentGroupIndex + 1 < mChipsetGroups.size()) {
                 mCurrentGroupIndex++;
-
-                // Check if this is the last group
-                bool is_last_group = (mCurrentGroupIndex == mChipsetGroups.size() - 1);
-
-                beginTransmission(fl::span<const ChannelDataPtr>(
-                    mChipsetGroups[mCurrentGroupIndex].mChannels.data(),
-                    mChipsetGroups[mCurrentGroupIndex].mChannels.size()));
-
-                // If this is the last group, return DRAINING immediately (async)
-                // Otherwise return READY and wait for next poll
-                return is_last_group ? DriverState::DRAINING : DriverState::READY;
+                if (beginTransmission(fl::span<const ChannelDataPtr>(
+                        mChipsetGroups[mCurrentGroupIndex].mChannels.data(),
+                        mChipsetGroups[mCurrentGroupIndex].mChannels.size()))) {
+                    return DriverState::DRAINING;
+                }
             }
 
             // All groups completed - clear in-use flags and state
-            for (auto& channel : mTransmittingChannels) {
-                channel->setInUse(false);
-            }
-            mTransmittingChannels.clear();
-            mChipsetGroups.clear();
-            mCurrentGroupIndex = 0;
+            releaseTransmittingChannels();
             return DriverState::READY;
 
         case detail::ParlioEngineState::DRAINING:
@@ -299,15 +318,11 @@ IChannelDriver::DriverState ChannelDriverPARLIOImpl::poll() FL_NO_EXCEPT {
 
         case detail::ParlioEngineState::ERROR:
             // Clear in-use flags on error
-            for (auto& channel : mTransmittingChannels) {
-                channel->setInUse(false);
-            }
-            mTransmittingChannels.clear();
-            mChipsetGroups.clear();
-            mCurrentGroupIndex = 0;
+            releaseTransmittingChannels();
             return DriverState::ERROR;
 
         default:
+            releaseTransmittingChannels();
             return DriverState::ERROR;
     }
 }
@@ -320,26 +335,26 @@ void ChannelDriverPARLIOImpl::setPollNeededCallback(PollNeededCallback callback)
 // Private Methods - Transmission
 //=============================================================================
 
-void ChannelDriverPARLIOImpl::beginTransmission(
+bool ChannelDriverPARLIOImpl::beginTransmission(
     fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT {
 
     // Validate channel data first (before initialization)
     if (channelData.size() == 0) {
-        return;
+        return false;
     }
 
     // Validate channel count is within bounds
     size_t channel_count = channelData.size();
     if (channel_count > 16) {
         FL_WARN("PARLIO: Too many channels (got " << channel_count << ", max 16)");
-        return;
+        return false;
     }
 
     // Validate channel count matches data_width constraints
     size_t required_width = selectDataWidth(channel_count);
     if (required_width != mDataWidth) {
         FL_WARN("PARLIO: Channel count " << channel_count << " requires data_width=" << required_width << " but this instance is data_width=" << mDataWidth);
-        return;
+        return false;
     }
 
     // Extract and validate GPIO pins from channel data
@@ -348,7 +363,7 @@ void ChannelDriverPARLIOImpl::beginTransmission(
         int pin = channelData[i]->getPin();
         if (!isValidParlioOutputPin(pin)) {
             FL_WARN("PARLIO: Invalid output GPIO " << pin << " for this ESP32 target; refusing to configure PARLIO");
-            return;
+            return false;
         }
         pins.push_back(pin);
     }
@@ -368,7 +383,7 @@ void ChannelDriverPARLIOImpl::beginTransmission(
     for (size_t i = 0; i < channelData.size(); i++) {
         if (!channelData[i]) {
             FL_WARN("PARLIO: Null channel data at index " << i);
-            return;
+            return false;
         }
 
         size_t dataSize = channelData[i]->getSize();
@@ -382,7 +397,7 @@ void ChannelDriverPARLIOImpl::beginTransmission(
     }
 
     if (!hasData || maxChannelSize == 0) {
-        return;
+        return false;
     }
 
     // Calculate max LEDs for buffer sizing (cap at 300 to avoid excessive memory usage)
@@ -393,13 +408,15 @@ void ChannelDriverPARLIOImpl::beginTransmission(
     // Initialize HAL if needed
     if (!mDriver.initialize(mDataWidth, pins, timing, maxLeds)) {
         FL_WARN("PARLIO: HAL initialization failed (data_width=" << mDataWidth << ", channels=" << channel_count << ", maxLeds=" << maxLeds << "). Try reducing FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL or FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES");
-        return;
+        return false;
     }
 
     mInitialized = true;
 
     // Prepare scratch buffer (per-lane layout)
-    prepareScratchBuffer(channelData, maxChannelSize);
+    if (!prepareScratchBuffer(channelData, maxChannelSize)) {
+        return false;
+    }
 
     // Calculate total buffer size (all lanes)
     size_t totalBufferSize = channelData.size() * maxChannelSize;
@@ -411,16 +428,29 @@ void ChannelDriverPARLIOImpl::beginTransmission(
             channelData.size(),
             maxChannelSize)) {
         FL_WARN("PARLIO: Transmission failed");
+        return false;
     }
+    return true;
 }
 
-void ChannelDriverPARLIOImpl::prepareScratchBuffer(
+bool ChannelDriverPARLIOImpl::prepareScratchBuffer(
     fl::span<const ChannelDataPtr> channelData,
     size_t maxChannelSize) FL_NO_EXCEPT {
+
+    // Guard against integer overflow when computing total scratch buffer size
+    if (channelData.size() > 0 &&
+        maxChannelSize > (static_cast<size_t>(-1) / channelData.size())) {
+        FL_WARN("PARLIO: Scratch buffer size overflow");
+        return false;
+    }
 
     // Resize scratch buffer (per-lane layout)
     size_t totalSize = channelData.size() * maxChannelSize;
     mScratchBuffer.resize(totalSize);
+    if (mScratchBuffer.size() != totalSize) {
+        FL_WARN("PARLIO: Failed to allocate scratch buffer (" << totalSize << " bytes)");
+        return false;
+    }
 
     // Copy channel data to scratch buffer with right-padding
     for (size_t i = 0; i < channelData.size(); i++) {
@@ -429,10 +459,11 @@ void ChannelDriverPARLIOImpl::prepareScratchBuffer(
 
         const auto& srcData = channelData[i]->getData();
 
-        // Safety check: Skip empty channels (shouldn't happen in normal operation)
+        // Safety check: Zero-fill empty channels instead of leaking stale bytes
         if (srcData.size() == 0 || dataSize == 0) {
-            FL_WARN("PARLIO: Channel " << i << " has empty data (size=" << srcData.size() << "), skipping transmission");
-            return;  // Abort transmission - channel not ready
+            FL_WARN("PARLIO: Channel " << i << " has empty data (size=" << srcData.size() << "), zero-filling lane");
+            fl::memset(laneDst, 0, maxChannelSize);
+            continue;
         }
 
         if (dataSize < maxChannelSize) {
@@ -443,6 +474,7 @@ void ChannelDriverPARLIOImpl::prepareScratchBuffer(
             fl::memcpy(laneDst, srcData.data(), maxChannelSize);
         }
     }
+    return true;
 }
 
 //=============================================================================
@@ -457,7 +489,29 @@ ChannelDriverPARLIO::ChannelDriverPARLIO() FL_NO_EXCEPT
       mSpiInitialized(false) {}
 
 ChannelDriverPARLIO::~ChannelDriverPARLIO() {
+    if (mPhase != TransmitPhase::IDLE) {
+        waitForReady();
+    }
+    for (auto& channel : mEnqueuedChannels) {
+        if (channel) {
+            channel->setInUse(false);
+        }
+    }
+    mEnqueuedChannels.clear();
+    releaseAllChannels();
     mCurrentDataWidth = 0;
+}
+
+void ChannelDriverPARLIO::releaseAllChannels() FL_NO_EXCEPT {
+    for (auto& channel : mTransmittingChannels) {
+        if (channel) {
+            channel->setInUse(false);
+        }
+    }
+    mTransmittingChannels.clear();
+    mPendingSpi.clear();
+    mCurrentSpiChannelIndex = 0;
+    mPhase = TransmitPhase::IDLE;
 }
 
 bool ChannelDriverPARLIO::canHandle(const ChannelDataPtr& data) const FL_NO_EXCEPT {
@@ -470,18 +524,32 @@ bool ChannelDriverPARLIO::canHandle(const ChannelDataPtr& data) const FL_NO_EXCE
 
 void ChannelDriverPARLIO::enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT {
     if (channelData) {
-        mTransmittingChannels.push_back(channelData);
+        mEnqueuedChannels.push_back(channelData);
     }
 }
 
 void ChannelDriverPARLIO::show() FL_NO_EXCEPT {
     FL_SCOPED_TRACE;
-    if (mTransmittingChannels.empty()) return;
+    if (mEnqueuedChannels.empty()) return;
 
-    // Mark all channels as in use
-    for (auto& channel : mTransmittingChannels) {
+    // Wait for any active transmission to complete before mutating driver state
+    if (!waitForReady()) {
+        FL_WARN("PARLIO: show() timed out waiting for previous transmission; dropping frame");
+        for (auto& channel : mEnqueuedChannels) {
+            if (channel) {
+                channel->setInUse(false);
+            }
+        }
+        mEnqueuedChannels.clear();
+        return;
+    }
+
+    // Mark all enqueued channels as in use and move to transmitting list
+    for (auto& channel : mEnqueuedChannels) {
         channel->setInUse(true);
     }
+    mTransmittingChannels = fl::move(mEnqueuedChannels);
+    mEnqueuedChannels.clear();
 
     // Separate clockless and SPI channels
     fl::vector<ChannelDataPtr> clocklessChannels;
@@ -497,12 +565,20 @@ void ChannelDriverPARLIO::show() FL_NO_EXCEPT {
 
     // Begin transmission: clockless first, then SPI
     if (!clocklessChannels.empty()) {
-        beginClocklessTransmission(clocklessChannels);
-        mPhase = TransmitPhase::CLOCKLESS;
-    } else if (!mPendingSpi.empty()) {
-        beginSpiTransmission();
-        mPhase = TransmitPhase::SPI;
+        if (beginClocklessTransmission(clocklessChannels)) {
+            mPhase = TransmitPhase::CLOCKLESS;
+            return;
+        }
     }
+    if (!mPendingSpi.empty()) {
+        if (beginSpiTransmission()) {
+            mPhase = TransmitPhase::SPI;
+            return;
+        }
+    }
+
+    // Nothing started - release all channels cleanly
+    releaseAllChannels();
 }
 
 IChannelDriver::DriverState ChannelDriverPARLIO::poll() FL_NO_EXCEPT {
@@ -512,24 +588,27 @@ IChannelDriver::DriverState ChannelDriverPARLIO::poll() FL_NO_EXCEPT {
 
         case TransmitPhase::CLOCKLESS: {
             if (!mClocklessDriver) {
-                mPhase = TransmitPhase::IDLE;
+                releaseAllChannels();
                 return DriverState::ERROR;
             }
             DriverState state = mClocklessDriver->poll();
             if (state == DriverState::READY) {
                 // Clockless done - transition to SPI if pending
                 if (!mPendingSpi.empty()) {
-                    beginSpiTransmission();
-                    mPhase = TransmitPhase::SPI;
-                    return DriverState::DRAINING;
+                    if (beginSpiTransmission()) {
+                        mPhase = TransmitPhase::SPI;
+                        return DriverState::DRAINING;
+                    }
+                    releaseAllChannels();
+                    return DriverState::ERROR;
                 }
                 // All done
-                for (auto& channel : mTransmittingChannels) {
-                    channel->setInUse(false);
-                }
-                mTransmittingChannels.clear();
-                mPhase = TransmitPhase::IDLE;
+                releaseAllChannels();
                 return DriverState::READY;
+            }
+            if (state == DriverState::ERROR) {
+                releaseAllChannels();
+                return DriverState::ERROR;
             }
             return state;
         }
@@ -539,20 +618,15 @@ IChannelDriver::DriverState ChannelDriverPARLIO::poll() FL_NO_EXCEPT {
 
             if (halState == detail::ParlioEngineState::READY) {
                 // Current SPI channel completed - check if more pending
-                if (mCurrentSpiChannelIndex < mPendingSpi.size() - 1) {
+                while (mCurrentSpiChannelIndex + 1 < mPendingSpi.size()) {
                     mCurrentSpiChannelIndex++;
-                    beginSingleSpiChannel(mPendingSpi[mCurrentSpiChannelIndex]);
-                    return DriverState::DRAINING;
+                    if (beginSingleSpiChannel(mPendingSpi[mCurrentSpiChannelIndex])) {
+                        return DriverState::DRAINING;
+                    }
                 }
 
                 // All SPI channels completed
-                for (auto& channel : mTransmittingChannels) {
-                    channel->setInUse(false);
-                }
-                mTransmittingChannels.clear();
-                mPendingSpi.clear();
-                mCurrentSpiChannelIndex = 0;
-                mPhase = TransmitPhase::IDLE;
+                releaseAllChannels();
                 return DriverState::READY;
             }
 
@@ -564,17 +638,12 @@ IChannelDriver::DriverState ChannelDriverPARLIO::poll() FL_NO_EXCEPT {
             }
 
             // Error
-            for (auto& channel : mTransmittingChannels) {
-                channel->setInUse(false);
-            }
-            mTransmittingChannels.clear();
-            mPendingSpi.clear();
-            mCurrentSpiChannelIndex = 0;
-            mPhase = TransmitPhase::IDLE;
+            releaseAllChannels();
             return DriverState::ERROR;
         }
 
         default:
+            releaseAllChannels();
             return DriverState::ERROR;
     }
 }
@@ -587,22 +656,22 @@ void ChannelDriverPARLIO::setPollNeededCallback(PollNeededCallback callback) FL_
     }
 }
 
-void ChannelDriverPARLIO::beginClocklessTransmission(
+bool ChannelDriverPARLIO::beginClocklessTransmission(
     fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT {
     if (channelData.size() == 0) {
-        return;
+        return false;
     }
 
     size_t channel_count = channelData.size();
     if (channel_count > 16) {
         FL_WARN("PARLIO: Too many clockless channels (got " << channel_count << ", max 16)");
-        return;
+        return false;
     }
 
     size_t required_width = selectDataWidth(channel_count);
     if (required_width == 0) {
         FL_WARN("PARLIO: Invalid clockless channel count " << channel_count);
-        return;
+        return false;
     }
 
     // Create or reconfigure clockless driver
@@ -617,24 +686,27 @@ void ChannelDriverPARLIO::beginClocklessTransmission(
         mClocklessDriver->enqueue(ch);
     }
     mClocklessDriver->show();
+    return true;
 }
 
-void ChannelDriverPARLIO::beginSpiTransmission() FL_NO_EXCEPT {
-    if (mPendingSpi.empty()) return;
-
-    mCurrentSpiChannelIndex = 0;
-    beginSingleSpiChannel(mPendingSpi[0]);
+bool ChannelDriverPARLIO::beginSpiTransmission() FL_NO_EXCEPT {
+    for (mCurrentSpiChannelIndex = 0; mCurrentSpiChannelIndex < mPendingSpi.size(); ++mCurrentSpiChannelIndex) {
+        if (beginSingleSpiChannel(mPendingSpi[mCurrentSpiChannelIndex])) {
+            return true;
+        }
+    }
+    return false;
 }
 
-void ChannelDriverPARLIO::beginSingleSpiChannel(const ChannelDataPtr& channelData) FL_NO_EXCEPT {
-    if (!channelData || !channelData->isSpi()) return;
+bool ChannelDriverPARLIO::beginSingleSpiChannel(const ChannelDataPtr& channelData) FL_NO_EXCEPT {
+    if (!channelData || !channelData->isSpi()) return false;
 
     // Extract SPI config from channel data
     const ChipsetVariant& chipset = channelData->getChipset();
     const SpiChipsetConfig* spiConfig = chipset.ptr<SpiChipsetConfig>();
     if (!spiConfig) {
         FL_WARN("PARLIO_SPI: Channel is not SPI type");
-        return;
+        return false;
     }
 
     // Build pin vector: lane 0 = clock, lane 1 = data
@@ -644,7 +716,7 @@ void ChannelDriverPARLIO::beginSingleSpiChannel(const ChannelDataPtr& channelDat
 
     // Get encoded SPI bytes
     const auto& encodedData = channelData->getData();
-    if (encodedData.empty()) return;
+    if (encodedData.empty()) return false;
 
     size_t dataSize = encodedData.size();
 
@@ -652,18 +724,24 @@ void ChannelDriverPARLIO::beginSingleSpiChannel(const ChannelDataPtr& channelDat
     auto& driver = detail::ParlioEngine::getInstance();
     if (!driver.initializeSpi(pins, spiConfig->timing.clock_hz, dataSize)) {
         FL_WARN("PARLIO_SPI: HAL initialization failed");
-        return;
+        return false;
     }
     mSpiInitialized = true;
 
     // Prepare scratch buffer (single lane - raw SPI bytes)
     mSpiScratchBuffer.resize(dataSize);
+    if (mSpiScratchBuffer.size() != dataSize) {
+        FL_WARN("PARLIO_SPI: Failed to allocate scratch buffer (" << dataSize << " bytes)");
+        return false;
+    }
     fl::memcpy(mSpiScratchBuffer.data(), encodedData.data(), dataSize);
 
     // Transmit (single lane, laneStride = dataSize)
     if (!driver.beginTransmission(mSpiScratchBuffer.data(), dataSize, 1, dataSize)) {
         FL_WARN("PARLIO_SPI: Transmission failed");
+        return false;
     }
+    return true;
 }
 
 ParlioDebugMetrics getParlioDebugMetrics() FL_NO_EXCEPT {

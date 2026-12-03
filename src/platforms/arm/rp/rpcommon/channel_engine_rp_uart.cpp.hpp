@@ -17,11 +17,12 @@ ChannelEngineRpUart::ChannelEngineRpUart(
       mLastEncodedSize(0), mLastActualBaud(0) {}
 
 ChannelEngineRpUart::~ChannelEngineRpUart() {
-    releaseInFlight();
+    // Stop DMA before releasing in-flight buffers and ChannelData ownership.
     if (mPeripheral) {
         mPeripheral->abort();
         mPeripheral->deinitialize();
     }
+    releaseInFlight();
 }
 
 bool ChannelEngineRpUart::isValidTxPin(int pin) const FL_NO_EXCEPT {
@@ -112,7 +113,11 @@ void ChannelEngineRpUart::enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT {
 }
 
 void ChannelEngineRpUart::show() FL_NO_EXCEPT {
-    if (mActive || mPendingChannels.empty()) {
+    if (mActive) {
+        mPendingChannels.clear();
+        return;
+    }
+    if (mPendingChannels.empty()) {
         return;
     }
     mInFlightChannels = fl::move(mPendingChannels);
@@ -306,7 +311,7 @@ IChannelDriver::DriverState ChannelEngineRpUart::fail(const char* message) FL_NO
     releaseInFlight();
     mActive = false;
     mFailed = false;
-    return DriverState(DriverState::ERROR, fl::string(message));
+    return DriverState(DriverState::ERROR, mLastError.c_str());
 }
 
 }  // namespace fl

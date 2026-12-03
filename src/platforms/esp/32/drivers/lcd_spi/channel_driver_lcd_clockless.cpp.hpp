@@ -488,16 +488,10 @@ void ChannelDriverLcdClockless::show() FL_NO_EXCEPT {
 
     // A failed start owns no active transfer. Retry it directly rather than
     // waiting for its latched ERROR state to become READY by itself.
-    if (mStartError == StartError::None) {
-        (void)waitForReady(2000);
-    }
-    if (mBusy) {
-        FL_WARN("ChannelDriverLcdClockless: DMA hung â€” forcing release");
-        mBusy = false;
-        for (auto &channel : mTransmittingChannels) {
-            channel->setInUse(false);
-        }
-        mTransmittingChannels.clear();
+    if (mStartError == StartError::None && !waitForReady(2000)) {
+        // The DMA callback and worker can still read the active buffers.
+        mEnqueuedChannels.clear();
+        return;
     }
 
     mTransmittingChannels = fl::move(mEnqueuedChannels);
@@ -514,22 +508,22 @@ IChannelDriver::DriverState ChannelDriverLcdClockless::poll() FL_NO_EXCEPT {
     switch (mStartError) {
     case StartError::InvalidConfig:
         return DriverState(DriverState::ERROR,
-                           fl::string::from_literal("LCD_CLOCKLESS: invalid transmission configuration"));
+                           "LCD_CLOCKLESS: invalid transmission configuration");
     case StartError::WorkerCreation:
         return DriverState(DriverState::ERROR,
-                           fl::string::from_literal("LCD_CLOCKLESS: worker task creation failed"));
+                           "LCD_CLOCKLESS: worker task creation failed");
     case StartError::PeripheralInitialization:
         return DriverState(DriverState::ERROR,
-                           fl::string::from_literal("LCD_CLOCKLESS: peripheral initialization failed"));
+                           "LCD_CLOCKLESS: peripheral initialization failed");
     case StartError::BufferAllocation:
         return DriverState(DriverState::ERROR,
-                           fl::string::from_literal("LCD_CLOCKLESS: DMA ring buffer allocation failed"));
+                           "LCD_CLOCKLESS: DMA ring buffer allocation failed");
     case StartError::CallbackRegistration:
         return DriverState(DriverState::ERROR,
-                           fl::string::from_literal("LCD_CLOCKLESS: transmit callback registration failed"));
+                           "LCD_CLOCKLESS: transmit callback registration failed");
     case StartError::InitialTransmit:
         return DriverState(DriverState::ERROR,
-                           fl::string::from_literal("LCD_CLOCKLESS: initial transmit failed"));
+                           "LCD_CLOCKLESS: initial transmit failed");
     case StartError::None:
         break;
     }

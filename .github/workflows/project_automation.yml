@@ -59,11 +59,11 @@ jobs:
       # SECURITY: do NOT add `ref:` here. See invariant #1 above. Default
       # ref for pull_request_target is the BASE branch (trusted), which is
       # what we want. sparse-checkout further limits the surface to ci/.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: ci
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.10"
 

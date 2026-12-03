@@ -11,8 +11,9 @@ on:
       - 'src/fl/codec/mp3*'
       - 'src/third_party/minimp3/**'
       - 'ci/codec_tables/**'
-      - 'tests/fl/codec/mp3*'
-      - 'tests/fl/codec/minimp3_variants.hpp'
+      - 'tests/unit/fl/codec/mp3*'
+      - 'tests/unit/fl/codec/minimp3_variants.hpp'
+      - 'tests/integration/misc/mp3_simd_perf.cpp'
       - 'tests/data/codec/minimp3/**'
       - 'ci/codec_cpu/**'
       - 'ci/codec_memory/*_audit.cpp'
@@ -24,8 +25,9 @@ on:
       - 'src/fl/codec/mp3*'
       - 'src/third_party/minimp3/**'
       - 'ci/codec_tables/**'
-      - 'tests/fl/codec/mp3*'
-      - 'tests/fl/codec/minimp3_variants.hpp'
+      - 'tests/unit/fl/codec/mp3*'
+      - 'tests/unit/fl/codec/minimp3_variants.hpp'
+      - 'tests/integration/misc/mp3_simd_perf.cpp'
       - 'tests/data/codec/minimp3/**'
       - 'ci/codec_cpu/**'
       - 'ci/codec_memory/*_audit.cpp'
@@ -43,15 +45,15 @@ jobs:
       FASTLED_NATIVE_CLANG: soldr
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.10'
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
           enable-cache: true
@@ -115,8 +117,9 @@ jobs:
           done
 
       # The fixed-point SIMD kernels must not be slower than the scalar ones
-      # they replace (FastLED/FastLED#4055). That comparison lives in the codec
-      # unit tests, which measure both variants in one process so the result is
+      # they replace (FastLED/FastLED#4055). That comparison is the
+      # mp3_simd_perf integration test (tests/integration/misc/), which
+      # measures both variants in one process so the result is
       # same-host by construction and needs no baseline -- but it only asserts
       # in an optimised build, because -O0 punishes intrinsics far more than
       # scalar integer code and would measure the compiler instead of the
@@ -139,7 +142,13 @@ jobs:
       # want of integer SIMD and passed vacuously. That ambiguity is what
       # stalled FastLED#4183; with this, every run says which it was.
       - name: Verify the fixed-point SIMD is not slower than scalar
-        run: bash test fl_codec --cpp --build-mode release --verbose
+        run: bash test mp3_simd_perf --cpp --build-mode release --verbose
+
+      # The SIMD-vs-scalar bit-exactness cases stay in the fl_codec unit suite,
+      # which the default (-O0) runs cover. Run them optimised too: a kernel
+      # bug that only the optimiser exposes would pass at -O0.
+      - name: Verify the fixed-point SIMD is bit-exact in an optimised build
+        run: bash test fl_codec --cpp --build-mode release
 
       # Measure before gating, so a red gate still produces the numbers needed
       # to diagnose it -- and so that adding a backend can bootstrap its
@@ -159,7 +168,7 @@ jobs:
 
       - name: Upload measured report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: codec-cpu-current
           path: codec_cpu_current.json

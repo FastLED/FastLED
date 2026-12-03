@@ -71,7 +71,14 @@ bool parlioDmaPsramAvailable() FL_NO_EXCEPT {
 #ifdef FASTLED_STUB_IMPL
     return false;
 #else
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+    // ESP32-P4 PSRAM does not carry MALLOC_CAP_DMA in ESP-IDF 5.5+, and
+    // heap_caps_get_largest_free_block() does not match MALLOC_CAP_CACHE_ALIGNED
+    // (which is applied by the allocator in allocateDmaBuffer()).
+    constexpr fl::u32 caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+#else
     constexpr fl::u32 caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+#endif
     return heap_caps_get_largest_free_block(caps) > 0;
 #endif
 }
@@ -1207,6 +1214,10 @@ bool ParlioEngine::allocateRingBuffers() FL_NO_EXCEPT {
     // - Eliminates ESP-IDF cache errors that lead to system crashes
     // - Memory barriers (FL_MEMORY_BARRIER) provide ordering guarantees
 
+    // Always release any existing ring buffers before checking heap headroom
+    // and allocating replacements so retries never hold 2x DMA buffers.
+    mRingBuffer.reset();
+
     u8* buffers[3] = {nullptr, nullptr, nullptr};
 
     if (!parlioDmaPsramAvailable() &&
@@ -1401,6 +1412,7 @@ bool ParlioEngine::initialize(size_t dataWidth,
                           mTimingT3Ns == timing.t3_ns);
     if (mInitialized && mPeripheral && mPeripheral->isInitialized() && config_matches) {
         // Config matches but check if ring buffers need reallocation for larger LED count
+        bool ring_reallocated = false;
         if (maxLedsPerChannel > mMaxLedsPerChannel) {
             FL_LOG_PARLIO("PARLIO_INIT: Config matches but maxLeds increased from " << mMaxLedsPerChannel << " to " << maxLedsPerChannel << " - reallocating ring buffers");
 
@@ -1430,6 +1442,7 @@ bool ParlioEngine::initialize(size_t dataWidth,
                         return false;
                     }
                 }
+                ring_reallocated = true;
                 FL_LOG_PARLIO("PARLIO_INIT: Ring buffers reallocated (capacity=" << mRingBufferCapacity << ")");
             } else {
                 // Keep the existing (larger) allocation.
@@ -1439,13 +1452,31 @@ bool ParlioEngine::initialize(size_t dataWidth,
             mMaxLedsPerChannel = maxLedsPerChannel;
         }
 
-        // CRITICAL: Reinitialize the PARLIO TX unit when reusing the same config.
-        // The ESP32 PARLIO TX unit's internal DMA state machine can get stuck after
-        // channels are destroyed and recreated. A full deinit/reinit of the TX unit
-        // resets this state while keeping ring buffers allocated (avoiding fragmentation).
-        FL_LOG_PARLIO("PARLIO_INIT: Reinitializing TX unit for clean DMA state");
+        // Steady state (#5351): same pins, same clockless mode, same ring
+        // geometry -> the existing TX unit is already configured for this
+        // frame. Recreating it costs ~0.9 ms per show() on ESP32-C6, and
+        // beginTransmission() still runs its disable/enable cycle to reset
+        // the DMA state between frames.
+        if (!ring_reallocated && mEncodingMode == EncodingMode::CLOCKLESS &&
+            mPins == pins) {
+            return true;
+        }
+
+        // The pin set (or ring geometry) changed under the same width and
+        // timing, e.g. a lane was added or removed: rebuild the TX unit for
+        // the new pins while keeping ring buffers allocated (avoiding
+        // fragmentation).
+        FL_LOG_PARLIO("PARLIO_INIT: Reinitializing TX unit for new pins / ring geometry");
         mPeripheral->deinitialize();
         mTxUnitEnabled = false;
+        mPins = pins;
+        mActualChannels = 0;
+        for (size_t i = 0; i < pins.size(); i++) {
+            if (pins[i] >= 0) {
+                mActualChannels++;
+            }
+        }
+        mDummyLanes = mDataWidth - mActualChannels;
 
 #if PARLIO_FORCE_LSB_MODE
         constexpr auto packing = ParlioBitPackOrder::FL_PARLIO_LSB;
@@ -1462,6 +1493,7 @@ bool ParlioEngine::initialize(size_t dataWidth,
         );
         if (!mPeripheral->initialize(config)) {
             FL_LOG_PARLIO("PARLIO_INIT: FAILED to reinitialize TX unit");
+            mRingBuffer.reset();
             mInitialized = false;
             return false;
         }
@@ -1469,6 +1501,7 @@ bool ParlioEngine::initialize(size_t dataWidth,
                 reinterpret_cast<void*>(txDoneCallback), this)) { // ok reinterpret cast - callback function pointer to void*
             FL_LOG_PARLIO("PARLIO_INIT: FAILED to re-register ISR callback");
             mPeripheral->deinitialize();
+            mRingBuffer.reset();
             mInitialized = false;
             return false;
         }
@@ -1690,6 +1723,7 @@ bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
             mPeripheral->disable();
         }
         mPeripheral->deinitialize();
+        mRingBuffer.reset();
         mInitialized = false;
         mTxUnitEnabled = false;
     }
@@ -1880,8 +1914,9 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
     // The ESP-IDF PARLIO driver's internal DMA queue may still have the last buffer
     // queued even after our ISR context shows mStreamComplete=true. Without this,
     // consecutive transmissions with the same config fail silently (0 bytes output).
-    if (mTxUnitEnabled) {
-        mPeripheral->waitAllDone(100);  // 100ms timeout - should be near-instant
+    if (mTxUnitEnabled && !mPeripheral->waitAllDone(100)) {
+        FL_LOG_PARLIO("PARLIO_TX: Previous transmission did not drain");
+        return false;
     }
 
     // Check if already transmitting
@@ -2172,9 +2207,9 @@ ParlioEngineState ParlioEngine::poll() FL_NO_EXCEPT {
                 }
             }
 
-            // Short delay for GPIO stabilization
-            mPeripheral->delayMicroseconds(100);
-
+            // No settle delay here (#5351): the frame's reset/latch low
+            // time is already in the DMA buffer (resetPaddingBytes), and
+            // delayMicroseconds() yields at least one FreeRTOS tick (~1 ms).
             return ParlioEngineState::READY;
         } else {
             // Still draining final transmission
