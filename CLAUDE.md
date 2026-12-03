@@ -56,7 +56,7 @@
 - `bash autoresearch --parlio` — Live device testing (must specify driver)
 - `bash profile <function>` — Performance profiling
 - `bash bloat <board>` — Per-symbol flash/RAM bloat report (see `agents/docs/binary-size-analysis.md`)
-- `./push --test` — Publish a committed feature branch: hands off to `prooft --push` (needs prooft >= 0.3.2 and a Linux x86_64 glibc host, since the gates are linux-x64), which runs the `ci-attestations.yml` lanes (`bash lint`, then with `--test` `bash test --cpp`), stamps HEAD with `Ci-Attestation:` trailers, pushes with `--force-with-lease` and opens or reuses the PR (`--no-pr` pushes only). **Shadow mode:** no CI job reads the trailers yet, so hosted CI still runs everything.
+- `./push --test` — Publish a new committed feature branch (before opening a PR): hands off to `prooft --push` (needs `prooft >= 0.3.2` and a Linux x86_64 glibc host, since the gates are linux-x64), which runs the `ci-attestations.yml` lanes (`bash lint`, then with `--test` `bash test --cpp`), stamps `HEAD` with `Ci-Attestation:` trailers, pushes with `--force-with-lease`, and opens a PR (`--no-pr` pushes only). **Open-PR restriction:** both default and `--no-pr` forms rewrite `HEAD` and force-push, so do NOT use `./push` on a branch with an open PR that others may be reviewing (see the Git rules below); push follow-up commits with normal `git commit` + `git push` instead. **Shadow mode:** no CI job reads the trailers yet, so hosted CI still runs everything.
 
 **NEVER use:** `uv run python test.py` — use `bash test` or `uv run test.py`
 **FORBIDDEN:** `--no-fingerprint` (use `bash test --clean`), the PlatformIO tool (banned repo-wide, lint enforced — fbuild is the only board build backend), bare `meson`/`ninja`/`clang++`
