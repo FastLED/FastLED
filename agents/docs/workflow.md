@@ -94,7 +94,7 @@ When polling CI on a PR (e.g. inside `/clud-pr-merge` or before `gh pr merge`):
 - **FastLED's slowest platform builds take 20–30 minutes** on GitHub Actions runners — one observed: 26m7s on `build / build`. A `until <no pending>; do sleep 30; done` poll therefore sits silent for that long. Tell the user upfront ("this can take up to 30 minutes") so they don't read the silence as a hung shell.
 - **The Claude Code harness blocks leading `sleep N; <cmd>` chains.** Use `until <condition>; do sleep N; done` (sleep inside the loop body), or pass `run_in_background: true` to the Bash tool. For waits longer than ~5 minutes, prefer `ScheduleWakeup` so the conversation isn't held open.
 - **`gh pr checks` returns exit code 1 when any check failed**, even with `--json`. A polled background task that ends with exit 1 may still have produced complete output — read the output file before concluding the poll itself failed.
-- **The `sync` check fails on every PR.** It belongs to the `project-automation` workflow on `pull_request_target` events; the failure is a 404 on "Generate GitHub App token" (the GitHub App isn't installed on the `FastLED` user/org). It does not run on `push` to master, so it won't appear in master's check-runs. Treat it as a known pre-existing infrastructure failure, never a regression.
+- **`project-automation` (`sync`)** retries transient GitHub GraphQL 5xx errors in `ci/github_project_sync.py`. If it still fails on a PR, inspect the run log rather than assuming a pre-existing failure.
 
 ## Background Watchers — The Silent-Stall Trap
 
