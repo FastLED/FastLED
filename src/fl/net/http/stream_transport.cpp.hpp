@@ -431,11 +431,11 @@ void HttpStreamTransport::failPendingRequests(const char* reason) FL_NO_EXCEPT {
     fl::task::Error err(reason);
     auto calls = fl::move(mPendingCalls);
     mPendingCalls.clear();
+    auto streams = fl::move(mPendingStreams);
+    mPendingStreams.clear();
     for (auto& kv : calls) {
         kv.second.promise.complete_with_error(err);
     }
-    auto streams = fl::move(mPendingStreams);
-    mPendingStreams.clear();
     for (auto& kv : streams) {
         kv.second.promise.complete_with_error(err);
     }
