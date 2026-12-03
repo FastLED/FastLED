@@ -3383,4 +3383,99 @@ FL_TEST_CASE("ParlioEngine releases ring buffers on failed TX reinstall (#5491)"
     FL_CHECK_EQ(mock.getActiveDmaAllocationCount(), initialAllocations);
 }
 
+FL_TEST_CASE("ChannelDriverPARLIOImpl - 3 timing groups stay DRAINING until all groups complete") {
+    resetMockFull();
+
+    ChannelDriverPARLIOImpl impl(1);
+    ChipsetTimingConfig t1(300, 600, 300, 50, "GRP1");
+    ChipsetTimingConfig t2(350, 800, 450, 50, "GRP2");
+    ChipsetTimingConfig t3(400, 900, 600, 80, "GRP3");
+
+    fl::vector_psram<u8> b1 = {0x11, 0x22, 0x33};
+    fl::vector_psram<u8> b2 = {0x44, 0x55, 0x66};
+    fl::vector_psram<u8> b3 = {0x77, 0x88, 0x99};
+    auto ch1 = ChannelData::create(1, t1, fl::move(b1));
+    auto ch2 = ChannelData::create(2, t2, fl::move(b2));
+    auto ch3 = ChannelData::create(3, t3, fl::move(b3));
+
+    impl.enqueue(ch1);
+    impl.enqueue(ch2);
+    impl.enqueue(ch3);
+    impl.show();
+
+    // All channels remain marked in-use while groups are draining.
+    FL_CHECK(ch1->isInUse());
+    FL_CHECK(ch2->isInUse());
+    FL_CHECK(ch3->isInUse());
+
+    // First poll finishes group 0 and starts group 1 (middle group) -> must NOT return READY.
+    auto s1 = impl.poll();
+    FL_CHECK(s1 == IChannelDriver::DriverState::DRAINING);
+    FL_CHECK(ch3->isInUse());
+
+    // Second poll finishes group 1 and starts group 2 (last group) -> must return DRAINING.
+    auto s2 = impl.poll();
+    FL_CHECK(s2 == IChannelDriver::DriverState::DRAINING);
+    FL_CHECK(ch3->isInUse());
+
+    // Third poll finishes group 2 -> READY and all channels released.
+    auto s3 = impl.poll();
+    FL_CHECK(s3 == IChannelDriver::DriverState::READY);
+    FL_CHECK_FALSE(ch1->isInUse());
+    FL_CHECK_FALSE(ch2->isInUse());
+    FL_CHECK_FALSE(ch3->isInUse());
+}
+
+FL_TEST_CASE("ChannelDriverPARLIO - enqueue during active frame is preserved and error clears SPI inUse") {
+    resetMockFull();
+
+    fl::ChannelDriverPARLIO parlioDriver;
+    auto timing = fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
+
+    fl::vector_psram<u8> c1 = {0xAA, 0xBB, 0xCC};
+    auto clockless1 = ChannelData::create(1, timing, fl::move(c1));
+
+    SpiEncoder encoder = SpiEncoder::apa102(6000000);
+    SpiChipsetConfig spiConfig{5, 18, encoder};
+    fl::vector_psram<u8> s1 = {0x00, 0x00, 0x00, 0x00, 0xFF, 0x11, 0x22, 0x33};
+    auto spi1 = ChannelData::create(spiConfig, fl::move(s1));
+
+    parlioDriver.enqueue(clockless1);
+    parlioDriver.enqueue(spi1);
+    parlioDriver.show();
+
+    // Enqueue a next-frame channel while the current mixed frame is still in CLOCKLESS phase.
+    fl::vector_psram<u8> c2 = {0x10, 0x20, 0x30};
+    auto nextFrame = ChannelData::create(2, timing, fl::move(c2));
+    parlioDriver.enqueue(nextFrame);
+    FL_CHECK_FALSE(nextFrame->isInUse());
+
+    // Drain current frame completely.
+    waitForDriverReady(parlioDriver);
+    FL_CHECK_FALSE(clockless1->isInUse());
+    FL_CHECK_FALSE(spi1->isInUse());
+
+    // The channel enqueued during the previous frame must still be queued for show().
+    auto& mock = ParlioPeripheralMock::instance();
+    mock.clearTransmissionHistory();
+    parlioDriver.show();
+    waitForDriverReady(parlioDriver);
+    FL_CHECK(mock.getTransmissionHistory().size() > 0);
+    FL_CHECK_FALSE(nextFrame->isInUse());
+
+    // Verify SPI channel inUse is cleared if transmission fails (e.g. transmit failure).
+    mock.setTransmitFailure(true);
+    fl::vector_psram<u8> c3 = {0x01, 0x02, 0x03};
+    auto clocklessFail = ChannelData::create(1, timing, fl::move(c3));
+    fl::vector_psram<u8> s2 = {0x00, 0x00, 0x00, 0x00, 0xFF, 0x44, 0x55, 0x66};
+    auto spiFail = ChannelData::create(spiConfig, fl::move(s2));
+    parlioDriver.enqueue(clocklessFail);
+    parlioDriver.enqueue(spiFail);
+    parlioDriver.show();
+    waitForDriverReady(parlioDriver);
+    FL_CHECK_FALSE(clocklessFail->isInUse());
+    FL_CHECK_FALSE(spiFail->isInUse());
+    mock.setTransmitFailure(false);
+}
+
 } // FL_TEST_FILE
