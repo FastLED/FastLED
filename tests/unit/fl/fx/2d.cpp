@@ -7,3 +7,4 @@
 #include "tests/unit/fl/fx/2d/chasing_spirals.hpp"
 #include "tests/unit/fl/fx/2d/perlin_s8x8_test.hpp"
 #include "tests/unit/fl/fx/2d/flowfield.hpp"
+#include "tests/unit/fl/fx/2d/fluid_sim.hpp"
