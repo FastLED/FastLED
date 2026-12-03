@@ -45,8 +45,8 @@ bool ChannelEngineLpcSctDma::frameFits(fl::size bytes) FL_NO_EXCEPT {
 
 ChannelEngineLpcSctDma::ChannelEngineLpcSctDma() FL_NO_EXCEPT = default;
 ChannelEngineLpcSctDma::~ChannelEngineLpcSctDma() {
+    mTransmitter.deinitialize();
     if (mTransmissionActive) {
-        mTransmitter.abort();
         releaseTransmitting();
     }
     for (fl::size i = 0; i < mEnqueuedChannels.size(); ++i) {

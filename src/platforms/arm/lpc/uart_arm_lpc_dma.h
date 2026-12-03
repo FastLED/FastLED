@@ -384,12 +384,17 @@ public:
         return (uartBlock()->STAT & USART_STAT_TXIDLE_MASK) != 0u;
     }
 
-    static void abortStream() FL_NO_EXCEPT {
+    static bool abortStream() FL_NO_EXCEPT {
         const u32 primask = __get_PRIMASK();
         __disable_irq();
         DMA0->COMMON[0].INTENCLR = (1UL << kDmaChannel);
         DMA0->COMMON[0].ENABLECLR = (1UL << kDmaChannel);
-        for (u32 i = 0; i < 1000u && (DMA0->COMMON[0].BUSY & (1UL << kDmaChannel)); ++i) {
+        // UM11029 §16.6.15: wait until BUSY clears before writing ABORT.
+        for (u32 i = 0; i < 10000u && (DMA0->COMMON[0].BUSY & (1UL << kDmaChannel)); ++i) {
+        }
+        if ((DMA0->COMMON[0].BUSY & (1UL << kDmaChannel)) != 0u) {
+            __set_PRIMASK(primask);
+            return false;
         }
         DMA0->COMMON[0].ABORT = (1UL << kDmaChannel);
         DMA0->COMMON[0].INTA = (1UL << kDmaChannel);
@@ -399,6 +404,7 @@ public:
         stream.remaining = 0u;
         stream.running = false;
         __set_PRIMASK(primask);
+        return true;
     }
 
 private:

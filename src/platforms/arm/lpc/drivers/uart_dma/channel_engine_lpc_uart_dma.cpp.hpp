@@ -128,7 +128,13 @@ size_t encodeLpcUartBytes(const u8* input, size_t inputSize, u8* output,
 
 ChannelEngineLpcUartDma::~ChannelEngineLpcUartDma() {
     if (mTransmissionActive) {
-        lpc::LpcUartDmaRuntime::abortStream();
+        if (!lpc::LpcUartDmaRuntime::abortStream()) {
+            // DMA channel could not be confirmed idle: retain buffer ownership
+            // so hardware cannot read freed memory.
+            FL_ERROR("LPC UART DMA: Destructor abort timed out with DMA busy; retaining encoded buffer");
+            static fl::vector<u8> sRetainedEncodedBuffer;
+            sRetainedEncodedBuffer = fl::move(mEncodedBuffer);
+        }
         mTransmissionActive = false;
     }
     for (auto& channel : mTransmittingChannels) {
