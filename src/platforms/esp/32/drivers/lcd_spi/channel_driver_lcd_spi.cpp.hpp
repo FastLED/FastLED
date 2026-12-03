@@ -72,6 +72,12 @@ ChannelDriverLcdSpi::~ChannelDriverLcdSpi() {
         }
         freeRingBuffers();
     } else {
+        // Clear the peripheral ISR callback without blocking so a late DMA-done
+        // interrupt cannot invoke isrChunkDone() with this destroyed driver as
+        // user_ctx.
+        if (mPeripheral) {
+            mPeripheral->registerTransmitCallback(nullptr, nullptr);
+        }
         // On real ESP32 hardware, do NOT call deinitialize() (esp_lcd_panel_io_del
         // blocks on portMAX_DELAY when a transfer is stuck) and do NOT free ring
         // buffers while DMA may still read them. On host/mock builds there is no
