@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -78,6 +79,9 @@ class Config:
 
 
 GRAPHQL_URL = "https://api.github.com/graphql"
+TRANSIENT_HTTP_STATUS_CODES = frozenset({500, 502, 503, 504})
+MAX_GRAPHQL_ATTEMPTS = 4
+INITIAL_BACKOFF_SECONDS = 1.0
 
 
 def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
@@ -95,26 +99,50 @@ def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
         raise SystemExit("GH_TOKEN is required for GitHub GraphQL requests")
 
     body = json.dumps({"query": query, "variables": variables}).encode("utf-8")
-    request = urllib.request.Request(
-        GRAPHQL_URL,
-        data=body,
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "fastled-project-sync",
-        },
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            payload = response.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as error:
-        detail = error.read().decode("utf-8", errors="replace")
-        print(f"GraphQL HTTP error {error.code}: {detail}", file=sys.stderr)
-        raise SystemExit(f"GraphQL request failed: HTTP {error.code}")
-    except urllib.error.URLError as error:
-        raise SystemExit(f"GraphQL request failed: {error.reason}")
+    payload = ""
+    for attempt in range(1, MAX_GRAPHQL_ATTEMPTS + 1):
+        request = urllib.request.Request(
+            GRAPHQL_URL,
+            data=body,
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "fastled-project-sync",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                payload = response.read().decode("utf-8", errors="replace")
+            break
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")
+            if (
+                error.code in TRANSIENT_HTTP_STATUS_CODES
+                and attempt < MAX_GRAPHQL_ATTEMPTS
+            ):
+                delay = INITIAL_BACKOFF_SECONDS * (2 ** (attempt - 1))
+                print(
+                    f"Transient GraphQL HTTP {error.code} "
+                    f"(attempt {attempt}/{MAX_GRAPHQL_ATTEMPTS}); retrying in {delay:.1f}s",
+                    file=sys.stderr,
+                )
+                time.sleep(delay)
+                continue
+            print(f"GraphQL HTTP error {error.code}: {detail}", file=sys.stderr)
+            raise SystemExit(f"GraphQL request failed: HTTP {error.code}")
+        except urllib.error.URLError as error:
+            if attempt < MAX_GRAPHQL_ATTEMPTS:
+                delay = INITIAL_BACKOFF_SECONDS * (2 ** (attempt - 1))
+                print(
+                    f"Transient GraphQL network error ({error.reason}) "
+                    f"(attempt {attempt}/{MAX_GRAPHQL_ATTEMPTS}); retrying in {delay:.1f}s",
+                    file=sys.stderr,
+                )
+                time.sleep(delay)
+                continue
+            raise SystemExit(f"GraphQL request failed: {error.reason}")
 
     data: dict[str, Any] = json.loads(payload)
     if "errors" in data:

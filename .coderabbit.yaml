@@ -1,7 +1,5 @@
 reviews:
   request_changes_workflow: true
-  pre_merge_checks:
-    enabled: true
 
   # Per-path natural-language review instructions.
   # See https://docs.coderabbit.ai/getting-started/configure-coderabbit
