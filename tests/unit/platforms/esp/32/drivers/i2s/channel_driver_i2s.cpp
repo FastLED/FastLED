@@ -799,6 +799,92 @@ FL_TEST_CASE("StressI2S - buffer size scales with max lane") {
     FL_CHECK(size2 > size1);
 }
 
+FL_TEST_CASE("ChannelEngineI2S - multi-group inUse protection, stuck-busy show drop, and bounded dtor") {
+    struct ControllablePeripheral : II2sLcdCamPeripheral {
+        bool initialized = false;
+        bool busy = false;
+        int transmitCount = 0;
+        int allocCount = 0;
+        int freeCount = 0;
+        I2sLcdCamConfig cfg;
+
+        bool initialize(const I2sLcdCamConfig& config) FL_NO_EXCEPT override {
+            cfg = config;
+            initialized = true;
+            return true;
+        }
+        void deinitialize() FL_NO_EXCEPT override {
+            initialized = false;
+            busy = false;
+        }
+        bool isInitialized() const FL_NO_EXCEPT override { return initialized; }
+        u16* allocateBuffer(size_t size_bytes) FL_NO_EXCEPT override {
+            ++allocCount;
+            return I2sLcdCamPeripheralMock::instance().allocateBuffer(size_bytes);
+        }
+        void freeBuffer(u16* buffer) FL_NO_EXCEPT override {
+            if (buffer) {
+                ++freeCount;
+                I2sLcdCamPeripheralMock::instance().freeBuffer(buffer);
+            }
+        }
+        bool transmit(const u16*, size_t) FL_NO_EXCEPT override {
+            ++transmitCount;
+            busy = true;
+            return true;
+        }
+        bool waitTransmitDone(u32) FL_NO_EXCEPT override { return !busy; }
+        bool isBusy() const FL_NO_EXCEPT override { return busy; }
+        bool registerTransmitCallback(void*, void*) FL_NO_EXCEPT override { return true; }
+        const I2sLcdCamConfig& getConfig() const FL_NO_EXCEPT override { return cfg; }
+        u64 getMicroseconds() FL_NO_EXCEPT override { return 0; }
+        void delay(u32) FL_NO_EXCEPT override {}
+    };
+
+    auto periph = fl::make_shared<ControllablePeripheral>();
+    auto ws = getWS2812Timing();
+    auto sk = getSK6812Timing();
+
+    fl::vector_psram<u8> d1 = {0x11, 0x22, 0x33};
+    fl::vector_psram<u8> d2 = {0x44, 0x55, 0x66};
+    auto chGroup0 = ChannelData::create(1, ws, fl::move(d1));
+    auto chGroup1 = ChannelData::create(2, sk, fl::move(d2));
+    fl::vector_psram<u8> d3 = {0x77, 0x88, 0x99};
+    auto chDropped = ChannelData::create(3, ws, fl::move(d3));
+
+    {
+        ChannelEngineI2S driver(periph);
+        driver.enqueue(chGroup0);
+        driver.enqueue(chGroup1);
+        driver.show();
+
+        // Both group 0 AND deferred group 1 must be marked in-use immediately.
+        FL_CHECK(chGroup0->isInUse());
+        FL_CHECK(chGroup1->isInUse());
+        FL_CHECK_EQ(periph->transmitCount, 1);
+
+        // While hardware stays busy, poll() must report DRAINING (never READY).
+        FL_CHECK(driver.poll() == IChannelDriver::DriverState::DRAINING);
+
+        // Enqueue a new frame while stuck busy: show() must time out, drop the
+        // new frame, and leave the active frame undisturbed.
+        driver.enqueue(chDropped);
+        driver.show();
+        FL_CHECK_FALSE(chDropped->isInUse());
+        FL_CHECK(chGroup0->isInUse());
+        FL_CHECK(chGroup1->isInUse());
+        FL_CHECK_EQ(periph->transmitCount, 1);
+
+        // Destructor runs while periph->busy == true: must not hang and must
+        // release all channels and free all buffers.
+    }
+
+    FL_CHECK_FALSE(chGroup0->isInUse());
+    FL_CHECK_FALSE(chGroup1->isInUse());
+    FL_CHECK_FALSE(periph->isInitialized());
+    FL_CHECK_EQ(periph->allocCount, periph->freeCount);
+}
+
 #endif // FASTLED_STUB_IMPL
 
 } // FL_TEST_FILE

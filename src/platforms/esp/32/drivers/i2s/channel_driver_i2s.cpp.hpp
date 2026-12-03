@@ -79,18 +79,19 @@ ChannelEngineI2S::ChannelEngineI2S(fl::shared_ptr<detail::II2sLcdCamPeripheral> 
 }
 
 ChannelEngineI2S::~ChannelEngineI2S() {
-    // Wait for pending transmission
-    while (mBusy.load(fl::memory_order_acquire)) {
-        poll();
+    // Bounded wait for any in-flight DMA transfer before stopping hardware
+    if (mPeripheral && mPeripheral->isInitialized()) {
+        if (mPeripheral->isBusy() && !mPeripheral->waitTransmitDone(2000)) {
+            FL_ERROR("ChannelEngineI2S: Destructor timeout waiting for DMA");
+        }
+        (void)mPeripheral->registerTransmitCallback(nullptr, nullptr);
+        mPeripheral->deinitialize();
+        mInitialized = false;
     }
 
-    if (mPeripheral) {
-        if (mPeripheral->isInitialized()) {
-            (void)mPeripheral->registerTransmitCallback(nullptr, nullptr);
-            mPeripheral->deinitialize();
-            mInitialized = false;
-        }
+    mBusy.store(false, fl::memory_order_release);
 
+    if (mPeripheral) {
         // Free buffers after the peripheral is stopped so no ISR can reference them.
         for (int i = 0; i < 2; i++) {
             if (mBuffers[i] != nullptr) {
@@ -99,6 +100,25 @@ ChannelEngineI2S::~ChannelEngineI2S() {
             }
         }
     }
+
+    for (auto& channel : mEnqueuedChannels) {
+        if (channel) {
+            channel->setInUse(false);
+        }
+    }
+    mEnqueuedChannels.clear();
+    releaseTransmittingChannels();
+}
+
+void ChannelEngineI2S::releaseTransmittingChannels() FL_NO_EXCEPT {
+    for (auto& channel : mTransmittingChannels) {
+        if (channel) {
+            channel->setInUse(false);
+        }
+    }
+    mTransmittingChannels.clear();
+    mChipsetGroups.clear();
+    mCurrentGroupIndex = 0;
 }
 
 //=============================================================================
@@ -115,7 +135,9 @@ bool ChannelEngineI2S::canHandle(const ChannelDataPtr& data) const FL_NO_EXCEPT 
 
 
 void ChannelEngineI2S::enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT {
-    mEnqueuedChannels.push_back(fl::move(channelData));
+    if (channelData) {
+        mEnqueuedChannels.push_back(fl::move(channelData));
+    }
 }
 
 void ChannelEngineI2S::show() FL_NO_EXCEPT {
@@ -123,8 +145,23 @@ void ChannelEngineI2S::show() FL_NO_EXCEPT {
         return;
     }
 
-    // Wait for previous transmission to complete
-    waitForReady();
+    // Wait for previous transmission to complete before mutating active state
+    if (!waitForReady()) {
+        FL_WARN("ChannelEngineI2S: show() timed out waiting for previous transmission; dropping frame");
+        for (auto& channel : mEnqueuedChannels) {
+            if (channel) {
+                channel->setInUse(false);
+            }
+        }
+        mEnqueuedChannels.clear();
+        return;
+    }
+
+    // Mark ALL enqueued channels as in-use upfront so deferred timing groups
+    // (groups 1..N) cannot be mutated while group 0 is transmitting.
+    for (auto& channel : mEnqueuedChannels) {
+        channel->setInUse(true);
+    }
 
     // Group channels by timing configuration
     mChipsetGroups.clear();
@@ -152,12 +189,8 @@ void ChannelEngineI2S::show() FL_NO_EXCEPT {
     mCurrentGroupIndex = 0;
     if (!mChipsetGroups.empty()) {
         if (!beginTransmission(mChipsetGroups[0].mChannels)) {
-            // Transmission failed - clean up
-            for (auto& channel : mTransmittingChannels) {
-                channel->setInUse(false);
-            }
-            mTransmittingChannels.clear();
-            mChipsetGroups.clear();
+            // Transmission failed - clean up all channels
+            releaseTransmittingChannels();
         }
     }
 }
@@ -167,8 +200,14 @@ IChannelDriver::DriverState ChannelEngineI2S::poll() FL_NO_EXCEPT {
         return DriverState::READY;
     }
 
+    if (!mPeripheral) {
+        mBusy.store(false, fl::memory_order_release);
+        releaseTransmittingChannels();
+        return DriverState::READY;
+    }
+
     // Check if current transmission is complete
-    if (mPeripheral && !mPeripheral->isBusy()) {
+    if (!mPeripheral->isBusy()) {
         mBusy.store(false, fl::memory_order_release);
 
         // Move to next chipset group if available
@@ -176,26 +215,20 @@ IChannelDriver::DriverState ChannelEngineI2S::poll() FL_NO_EXCEPT {
         if (mCurrentGroupIndex < mChipsetGroups.size()) {
             if (!beginTransmission(mChipsetGroups[mCurrentGroupIndex].mChannels)) {
                 // Transmission of next group failed - clean up all remaining
-                for (auto& channel : mTransmittingChannels) {
-                    channel->setInUse(false);
-                }
-                mTransmittingChannels.clear();
-                mChipsetGroups.clear();
+                releaseTransmittingChannels();
                 return DriverState::READY;
             }
             return DriverState::BUSY;
         }
 
         // All groups complete - clean up
-        for (auto& channel : mTransmittingChannels) {
-            channel->setInUse(false);
-        }
-        mTransmittingChannels.clear();
-        mChipsetGroups.clear();
+        releaseTransmittingChannels();
         return DriverState::READY;
     }
 
-    return mBusy.load(fl::memory_order_acquire) ? DriverState::DRAINING : DriverState::READY;
+    // Peripheral is still busy with active mTransmittingChannels: never report
+    // READY without draining and releasing channel in-use state.
+    return DriverState::DRAINING;
 }
 
 void ChannelEngineI2S::setPollNeededCallback(PollNeededCallback callback) FL_NO_EXCEPT {
@@ -287,6 +320,10 @@ bool ChannelEngineI2S::beginTransmission(fl::span<const ChannelDataPtr> channelD
     if (channelData.empty() || !mPeripheral) {
         return false;
     }
+    if (channelData.size() > 16) {
+        FL_WARN("ChannelEngineI2S: Too many channels (" << channelData.size() << ", max 16)");
+        return false;
+    }
 
     // Get timing from first channel
     auto timing = channelData[0]->getTiming();
@@ -294,13 +331,16 @@ bool ChannelEngineI2S::beginTransmission(fl::span<const ChannelDataPtr> channelD
     // Find maximum channel size
     size_t maxChannelSize = 0;
     for (const auto& channel : channelData) {
+        if (!channel) {
+            return false;
+        }
         size_t sz = channel->getSize();
         if (sz > maxChannelSize) {
             maxChannelSize = sz;
         }
     }
 
-    if (maxChannelSize == 0) {
+    if (maxChannelSize < 3) {
         return false;
     }
 
@@ -337,9 +377,9 @@ bool ChannelEngineI2S::beginTransmission(fl::span<const ChannelDataPtr> channelD
     if (needsInit) {
         // Config change or buffer reallocation needed: must wait for DMA first
         // since we need to free/reallocate buffers that DMA may be reading.
-        while (mPeripheral->isBusy()) {
-            // Wait for in-flight DMA to complete before touching buffers
-            task::yield_system(250);
+        if (mPeripheral->isBusy() && !mPeripheral->waitTransmitDone(2000)) {
+            FL_WARN("ChannelEngineI2S: Timed out waiting for DMA before reconfiguration");
+            return false;
         }
         mBusy.store(false, fl::memory_order_release);
 
@@ -430,6 +470,12 @@ bool ChannelEngineI2S::beginTransmission(fl::span<const ChannelDataPtr> channelD
             mBuffers[i] = mPeripheral->allocateBuffer(mBufferSize);
             if (mBuffers[i] == nullptr) {
                 FL_WARN("ChannelEngineI2S: Failed to allocate buffer");
+                for (int j = 0; j < i; j++) {
+                    mPeripheral->freeBuffer(mBuffers[j]);
+                    mBuffers[j] = nullptr;
+                }
+                (void)mPeripheral->registerTransmitCallback(nullptr, nullptr);
+                mPeripheral->deinitialize();
                 return false;
             }
             // Initialize with zeros (LOW for reset)
@@ -451,7 +497,9 @@ bool ChannelEngineI2S::beginTransmission(fl::span<const ChannelDataPtr> channelD
 
     // Prepare scratch buffer and encode into back buffer BEFORE waiting for DMA.
     // This is safe because DMA reads the front buffer while we write the back buffer.
-    prepareScratchBuffer(channelData, maxChannelSize);
+    if (!prepareScratchBuffer(channelData, maxChannelSize)) {
+        return false;
+    }
 
     // Mark channels as in use
     for (const auto& channel : channelData) {
@@ -463,9 +511,9 @@ bool ChannelEngineI2S::beginTransmission(fl::span<const ChannelDataPtr> channelD
 
     // Now wait for any in-flight DMA to complete before starting new transmission.
     // Encoding has already been done above, so this wait is the only blocking time.
-    while (mPeripheral->isBusy()) {
-        // Wait for previous DMA to finish
-        task::yield_system(250);
+    if (mPeripheral->isBusy() && !mPeripheral->waitTransmitDone(2000)) {
+        FL_WARN("ChannelEngineI2S: Timed out waiting for previous DMA transfer");
+        return false;
     }
     mBusy.store(false, fl::memory_order_release);
 
@@ -474,10 +522,6 @@ bool ChannelEngineI2S::beginTransmission(fl::span<const ChannelDataPtr> channelD
     int backBuffer = 1 - mFrontBuffer;
     if (!mPeripheral->transmit(mBuffers[backBuffer], mBufferSize)) {
         mBusy.store(false, fl::memory_order_release);
-        // Clean up on failure - mark channels as not in use
-        for (const auto& channel : channelData) {
-            channel->setInUse(false);
-        }
         FL_WARN("ChannelEngineI2S: Failed to start transmission");
         return false;
     }
@@ -487,25 +531,49 @@ bool ChannelEngineI2S::beginTransmission(fl::span<const ChannelDataPtr> channelD
     return true;
 }
 
-void ChannelEngineI2S::prepareScratchBuffer(fl::span<const ChannelDataPtr> channelData,
+bool ChannelEngineI2S::prepareScratchBuffer(fl::span<const ChannelDataPtr> channelData,
                                             size_t maxChannelSize) FL_NO_EXCEPT {
+    if (channelData.size() > 16) {
+        FL_WARN("ChannelEngineI2S: Too many lanes for scratch buffer (" << channelData.size() << ")");
+        return false;
+    }
+    if (channelData.size() > 0 &&
+        maxChannelSize > (static_cast<size_t>(-1) / channelData.size())) {
+        FL_WARN("ChannelEngineI2S: Scratch buffer size overflow");
+        return false;
+    }
+
     // Resize scratch buffer to hold all channel data
     size_t totalSize = channelData.size() * maxChannelSize;
     mScratchBuffer.resize(totalSize);
+    if (mScratchBuffer.size() != totalSize) {
+        FL_WARN("ChannelEngineI2S: Failed to allocate scratch buffer (" << totalSize << " bytes)");
+        return false;
+    }
 
     // Zero-fill for unused bytes
-    fl::memset(mScratchBuffer.data(), 0, totalSize);
+    if (totalSize > 0) {
+        fl::memset(mScratchBuffer.data(), 0, totalSize);
+    }
+
+    for (int lane = 0; lane < 16; lane++) {
+        mStrips[lane] = nullptr;
+    }
 
     // Copy each channel's data to its lane
     for (size_t lane = 0; lane < channelData.size(); lane++) {
         const auto& channel = channelData[lane];
         const auto& data = channel->getData();
         size_t offset = lane * maxChannelSize;
-        fl::memcpy(mScratchBuffer.data() + offset, data.data(), data.size());
+        if (!data.empty()) {
+            size_t copyBytes = data.size() < maxChannelSize ? data.size() : maxChannelSize;
+            fl::memcpy(mScratchBuffer.data() + offset, data.data(), copyBytes);
+        }
 
         // Set strip pointer for encoding
         mStrips[lane] = reinterpret_cast<CRGB*>(mScratchBuffer.data() + offset); // ok reinterpret cast - scratch buffer layout matches CRGB alignment
     }
+    return true;
 }
 
 void ChannelEngineI2S::encodeFrame() FL_NO_EXCEPT {
