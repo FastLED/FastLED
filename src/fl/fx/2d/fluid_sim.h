@@ -51,6 +51,10 @@ class FluidSim : public Fx2d {
   public:
     FluidSim(const XYMap &xyMap,
              const FluidSimConfig &config = FluidSimConfig()) FL_NO_EXCEPT;
+    FluidSim(const FluidSim &) FL_NO_EXCEPT = delete;
+    FluidSim &operator=(const FluidSim &) FL_NO_EXCEPT = delete;
+    FluidSim(FluidSim &&) FL_NO_EXCEPT = delete;
+    FluidSim &operator=(FluidSim &&) FL_NO_EXCEPT = delete;
 
     void draw(DrawContext context) FL_NO_EXCEPT override;
     fl::string fxName() const FL_NO_EXCEPT override { return "FluidSim"; }
@@ -87,6 +91,8 @@ class FluidSim : public Fx2d {
                static_cast<size_t>(mStride) * static_cast<size_t>(j);
     }
 
+    void initGrid(u16 w, u16 h) FL_NO_EXCEPT;
+    void releaseFields() FL_NO_EXCEPT;
     void injectDefaultJets(float tSeconds, float dt) FL_NO_EXCEPT;
     void velStep(float dt, float visc, u16 iter) FL_NO_EXCEPT;
     void densStep(float dt, float diff, float dissipate, u16 iter) FL_NO_EXCEPT;
@@ -104,10 +110,10 @@ class FluidSim : public Fx2d {
     CRGB mapDensityToColor(float d) const FL_NO_EXCEPT;
 
     FluidSimConfig mConfig;
-    u16 mW;
-    u16 mH;
-    u16 mStride;
-    size_t mCells;
+    u16 mW = 0;
+    u16 mH = 0;
+    u32 mStride = 0;
+    size_t mCells = 0;
     u32 mLastTimeMs = 0;
     bool mHasLastTime = false;
     bool mValid = false;
