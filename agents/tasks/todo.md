@@ -772,9 +772,9 @@ USB/HAL callback roots. Physical USB enumeration/reconnect remains unverified.
 
 ## #4888 optional Arduino integration goal (sequential)
 
-- [x] #4889: implementation, review and local validation complete; published PR #4894 with ci-full attached. Master integration/full CI remains pending for the stack.
-- [x] #4890: implementation, contention HIL, matched bloat and local review complete; published PR #4896 with ci-full requested. Stack/master integration remains pending.
-- [x] #4891: implementation, regression/SDK/HIL/bloat validation and review complete; published PR #4897 with full CI requested. Stack/master integration pending.
+- [x] #4889: implementation, review and local validation complete; PR #4894 merged to master.
+- [x] #4890: implementation, contention HIL, matched bloat and local review complete; PR #4896 merged to master.
+- [x] #4891: implementation, regression/SDK/HIL/bloat validation and review complete; PR #4897 merged to master.
 - [ ] #4892: eliminate framework startup Serial0 retention from this repository while preserving application Serial APIs; measured maps and HIL.
 - [ ] #4893: physical native USB matrix, RPC/reconnect/ownership/LED and recovery checks; document any unavailable routes without claiming them validated.
 
@@ -833,9 +833,8 @@ The provider drops duplicate native SDK master code, saving 16824 flash and
 sharing controls. Runtime fixture workloads differ, so do not compare their
 absolute heap totals. Contended show is about 6.2ms including peer traffic.
 Docs: docs/ESP32_SPI_PROVIDER.md. Measurements: .build/4890/bloat/report.md.
-No workflows added. PR: https://github.com/FastLED/FastLED/pull/4896.
-Implementation/local validation is published; stack/master CI is pending.
-#4891 implementation/local verification is published in PR #4897 on
+No workflows added. PR: https://github.com/FastLED/FastLED/pull/4896 (merged).
+#4891 implementation/local verification merged in PR #4897 on
 `feat/esp32-transitive-arduino-lint`, based on `b58cf683f`.
 
 ### #4891 verification
