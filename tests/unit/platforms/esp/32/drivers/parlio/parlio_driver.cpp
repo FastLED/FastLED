@@ -3354,4 +3354,33 @@ FL_TEST_CASE("ParlioEngine - 8-lane transmission completes without crash") {
     FL_CHECK(history[0].bit_count > 0);
 }
 
+FL_TEST_CASE("ParlioEngine releases ring buffers on failed TX reinstall (#5491)") {
+    resetMockFull();
+    auto& driver = ParlioEngine::getInstance();
+    auto& mock = ParlioPeripheralMock::instance();
+
+    ChipsetTimingConfig timing = getWS2812Timing();
+    FL_REQUIRE(driver.initialize(1, {1}, timing, 10));
+    const size_t initialAllocations = mock.getActiveDmaAllocationCount();
+    FL_REQUIRE(initialAllocations > 0);
+
+    // Pin change triggers TX unit reinstall while config_matches is true.
+    mock.setInitializeFailure(true);
+    FL_CHECK_FALSE(driver.initialize(1, {2}, timing, 10));
+    FL_CHECK_EQ(mock.getActiveDmaAllocationCount(), static_cast<size_t>(0));
+
+    mock.setInitializeFailure(false);
+    FL_REQUIRE(driver.initialize(1, {2}, timing, 10));
+    FL_CHECK_EQ(mock.getActiveDmaAllocationCount(), initialAllocations);
+
+    // Callback re-registration failure must also release the ring buffer.
+    mock.setRegisterCallbackFailure(true);
+    FL_CHECK_FALSE(driver.initialize(1, {3}, timing, 10));
+    FL_CHECK_EQ(mock.getActiveDmaAllocationCount(), static_cast<size_t>(0));
+
+    mock.setRegisterCallbackFailure(false);
+    FL_REQUIRE(driver.initialize(1, {3}, timing, 10));
+    FL_CHECK_EQ(mock.getActiveDmaAllocationCount(), initialAllocations);
+}
+
 } // FL_TEST_FILE
