@@ -55,7 +55,7 @@ jobs:
 
       - name: Checkout repository (PR branch)
         if: github.event.issue.pull_request
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ steps.comment-branch.outputs.head_repo }}
           ref: ${{ steps.comment-branch.outputs.head_ref }}
@@ -64,7 +64,7 @@ jobs:
 
       - name: Checkout repository (default for issues/reviews)
         if: '!github.event.issue.pull_request'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 

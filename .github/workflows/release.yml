@@ -41,7 +41,7 @@ jobs:
           echo "Release runs must use master."
           exit 1
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0   # the check compares against every release tag
           persist-credentials: false
