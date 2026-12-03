@@ -27,7 +27,7 @@ Two complementary dispatch modes are available (introduced by issue #2428, refin
   - `FastLED.addLeds<WS2812, 4, GRB, fl::Bus::RMT>(leds, NUM)` — every `addLeds<>` variant takes an optional trailing `fl::Bus B = fl::Bus::AUTO` template parameter (#2460).
 
   Naming `Bus::X` at the call site is what links the driver's translation unit, so `--gc-sections` drops every driver the sketch doesn't reference. Unsupported bus/chipset combinations produce `static_assert` errors. An erased `ChannelConfig` with the wrong chipset family returns `nullptr` before registering a driver.
-- **Runtime selection** — `FastLED.add(cfg)` is **non-template**. Pick the driver by setting `cfg.options.mBus = fl::Bus::RMT` (typed `enum class`). `add(cfg)` does not link every driver on the platform: it binds the buses enabled with `FastLED.enable<fl::Bus::X>()` (or everything after `FastLED.enableAllDrivers()`), falls back to the platform `DefaultBus` when `mBus == Bus::AUTO` and no bus was explicitly enabled (unless `FL_CHANNEL_DEFAULT_DRIVERS=0`), and warns once a second when none can serve the channel. Custom/mock drivers (whose names aren't in the `fl::Bus` enum) bind via priority dispatch — register the mock with `manager.addDriver()` and either let it win by priority, or use `manager.setExclusiveDriver(name)` to force-select.
+- **Runtime selection** — `FastLED.add(cfg)` is **non-template**. Pick the driver by setting `cfg.options.mBus = fl::Bus::RMT` (typed `enum class`). `add(cfg)` does not link every driver on the platform: it binds the buses enabled with `FastLED.enable<fl::Bus::X>()` (or everything after `FastLED.enableAllDrivers()`), falls back to the platform `DefaultBus` when `mBus == Bus::AUTO` and no bus was explicitly enabled (unless `FL_CHANNEL_DEFAULT_DRIVERS=0`), and when none can serve the channel emits a rate-limited warning (at most once per second while `add(cfg)` executes, when warning logging is enabled). Custom/mock drivers (whose names aren't in the `fl::Bus` enum) bind via priority dispatch — register the mock with `manager.addDriver()` and either let it win by priority, or use `manager.setExclusiveDriver(name)` to force-select.
 
 **Why `Channel` still derives from `CPixelLEDController<RGB>`:** `FastLED.add(ChannelPtr)` puts the channel on the `CLEDController` draw list via `addToDrawList()` (`DeferRegister`), and the MY9221 `addLeds<>` path returns a `Channel` as a `CLEDController&`. Removing the base would need a separate channel draw list in `FastLED.show()` and a slim/managed MY9221 path.
 
@@ -411,7 +411,7 @@ Non-Channel-API controllers (older `ClocklessController` subclasses that pre-dat
 
 For **custom / third-party / mock drivers** whose names aren't in the `fl::Bus` enum, register the driver with `manager.addDriver(priority, driver)` and either (a) clear competing drivers first so priority dispatch picks it, or (b) call `manager.setExclusiveDriverByName(name)` for process-wide binding (the by-name escape hatch — `manager.setExclusiveDriver(fl::Bus)` is the typed form for built-in drivers).
 
-The non-template path **does not link every driver**. Enable the buses that `mBus` may name with `FastLED.enable<fl::Bus::X>()`, or call `FastLED.enableAllDrivers()` as the catch-all when the choice is fully data-driven. If no enabled driver can serve the channel, `add(cfg)` warns once a second (`FL_WARN_EVERY(1000, ...)`) and names the fix.
+The non-template path **does not link every driver**. Enable the buses that `mBus` may name with `FastLED.enable<fl::Bus::X>()`, or call `FastLED.enableAllDrivers()` as the catch-all when the choice is fully data-driven. If no enabled driver can serve the channel, `add(cfg)` emits a rate-limited warning via `FL_WARN_EVERY(1000, ...)` naming the fix (requiring warning logging to be enabled and firing at most once per second when `add(cfg)` executes).
 
 ```cpp
 #include "FastLED.h"
@@ -527,8 +527,9 @@ void setup() {
 ```
 
 The constraint: a `FastLED.add(cfg)` strip whose bus was never enabled gets no
-driver. It does not fail silently: `add(cfg)` warns once a second
-(`FL_WARN_EVERY(1000, ...)`) with the `FastLED.enable<fl::Bus::X>()` fix.
+driver. When warning logging is enabled, `add(cfg)` logs a rate-limited
+diagnostic (`FL_WARN_EVERY(1000, ...)`, firing at most once per second when
+`add(cfg)` executes) naming the `FastLED.enable<fl::Bus::X>()` fix.
 Combine with `FastLED.setExclusiveDriver<>()` / `setDriverEnabled()` for
 runtime control over the drivers that are linked.
 
