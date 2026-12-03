@@ -118,22 +118,21 @@ FL_NO_INLINE FL_COLD bool ChannelManager::addDriverSlow(
                 FL_DBG("ChannelManager::addDriver() - '" << engineName->c_str() << "' already registered at priority " << priority << " (idempotent no-op)");
                 return false;
             }
-            FL_WARN("ChannelManager::addDriver() - Replacing existing driver '" << engineName->c_str() << "'");
-
             FL_DBG("ChannelManager: Waiting for all drivers to become READY before replacement");
-            waitForReady();
+            if (!waitForReady()) {
+                return false;
+            }
+            FL_WARN("ChannelManager: Replacing driver '" << engineName->c_str() << "'");
 
             // Re-scan after waiting: task pumping in waitForReady() can run
             // callbacks, so do not retain an index or iterator across it.
-            for (size_t i = 0; i < mDrivers.size(); ++i) {
-                if (mDrivers[i].name != *engineName) {
+            for (auto it = mDrivers.begin(); it != mDrivers.end(); ++it) {
+                if (it->name != *engineName) {
                     continue;
                 }
                 FL_DBG("ChannelManager: Removing old driver '" << engineName->c_str() << "' (shared_ptr may delete)");
-                if (mDrivers[i].driver) {
-                    mDrivers[i].driver->setPollNeededCallback(IChannelDriver::PollNeededCallback());
-                }
-                mDrivers.erase(mDrivers.begin() + i);
+                it->driver->setPollNeededCallback(IChannelDriver::PollNeededCallback());
+                mDrivers.erase(it);
                 break;
             }
             return true;
