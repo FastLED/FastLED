@@ -268,10 +268,6 @@ bool SoftwareGifDecoder::loadMoreData() FL_NO_EXCEPT {
         }
         fl::memcpy(dataBuffer_.data() + oldSize, chunk, n);
         totalRead += n;
-        if (n < want) {
-            eofReached = true;
-            break;
-        }
     }
 
     if (totalRead == 0) {

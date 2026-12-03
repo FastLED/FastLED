@@ -94,8 +94,7 @@ void HttpStreamTransport::parseChunkedMessages() FL_NO_EXCEPT {
             if (heapBuf.size() < chunkSize) {
                 // Fail explicitly rather than leaving an unpopped chunk
                 // blocking all subsequent messages.
-                mConnection.onDisconnected();
-                disconnect();
+                disconnectWithError("Chunk buffer allocation failed");
                 break;
             }
             outSpan = heapBuf;
@@ -421,9 +420,32 @@ void HttpStreamTransport::checkHeartbeatTimeout(u32 currentTimeMs) FL_NO_EXCEPT 
     u32 timeSinceLastReceived = currentTimeMs - mLastHeartbeatReceived;
     if (timeSinceLastReceived >= getTimeout()) {
         // Heartbeat timeout - connection is dead
-        mConnection.onDisconnected();
-        disconnect();
+        disconnectWithError("Heartbeat timeout");
     }
+}
+
+void HttpStreamTransport::failPendingRequests(const char* reason) FL_NO_EXCEPT {
+    if (mPendingCalls.empty() && mPendingStreams.empty()) {
+        return;
+    }
+    fl::task::Error err(reason);
+    auto calls = fl::move(mPendingCalls);
+    mPendingCalls.clear();
+    for (auto& kv : calls) {
+        kv.second.promise.complete_with_error(err);
+    }
+    auto streams = fl::move(mPendingStreams);
+    mPendingStreams.clear();
+    for (auto& kv : streams) {
+        kv.second.promise.complete_with_error(err);
+    }
+}
+
+void HttpStreamTransport::disconnectWithError(const char* reason) FL_NO_EXCEPT {
+    mReader.reset();
+    mConnection.onDisconnected();
+    disconnect();
+    failPendingRequests(reason);
 }
 
 bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
@@ -442,8 +464,7 @@ bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
 
     if (bytesRead < 0) {
         // Error reading from socket
-        mConnection.onDisconnected();
-        disconnect();
+        disconnectWithError("Socket read error");
         return false;
     }
 
@@ -470,6 +491,8 @@ void HttpStreamTransport::handleConnectionStateChange(u32 currentTimeMs) FL_NO_E
         }
     } else {
         // Just disconnected
+        mReader.reset();
+        failPendingRequests("Disconnected");
         if (mOnDisconnect) {
             mOnDisconnect();
         }
