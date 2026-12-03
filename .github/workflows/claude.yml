@@ -9,12 +9,14 @@ on:
 jobs:
   claude:
     # Security: require BOTH a trusted actor (OWNER, MEMBER, COLLABORATOR)
-    # AND the `sanitized` label on the target issue/PR (per docs/issue-sanitizer.md).
-    # Only `issue_comment` and `issues` are admitted here; `pull_request_review`
-    # and `pull_request_review_comment` are excluded because the PR `sanitized`
-    # label does not cover unscreened review text.
+    # AND the `sanitized` label on the target issue (per docs/issue-sanitizer.md).
+    # Pull-request events (including PR conversation comments where
+    # claude-code-action automatically fetches PR reviews/inline comments) are
+    # excluded because the `sanitized` label does not cover unscreened review
+    # text added after labeling.
     if: |
       (github.event_name == 'issue_comment' &&
+        !github.event.issue.pull_request &&
         contains(github.event.comment.body, '@claude') &&
         contains(github.event.issue.labels.*.name, 'sanitized') &&
         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
@@ -64,24 +66,7 @@ jobs:
             exit 1
           fi
 
-      - name: Get PR branch information (for PR comments)
-        if: github.event.issue.pull_request
-        uses: xt0rted/pull-request-comment-branch@v3
-        id: comment-branch
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Checkout repository (PR branch)
-        if: github.event.issue.pull_request
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ steps.comment-branch.outputs.head_repo }}
-          ref: ${{ steps.comment-branch.outputs.head_ref }}
-          token: ${{ secrets.GITHUB_TOKEN }}
-          fetch-depth: 0  # Full history for better context
-
-      - name: Checkout repository (default for issues/reviews)
-        if: '!github.event.issue.pull_request'
+      - name: Checkout repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
