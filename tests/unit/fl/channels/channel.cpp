@@ -1919,4 +1919,26 @@ FL_TEST_CASE("[#5157] typed RGB channels accept late direct RGBW and RGBWW optio
     FL_CHECK_EQ(driver->mCapturedChannels.back()->getData(), expected);
 }
 
+FL_TEST_CASE("Channel::applyAddressing ignores zero-width XYMap without divide-by-zero") {
+    auto& manager = ChannelManager::instance();
+    manager.clearAllDrivers();
+    auto driver = fl::make_shared<ByteCapturingMockEngine>("ZERO_WIDTH_XYMAP");
+    manager.addDriver(9400, driver);
+    auto cleanup = fl::make_scope_exit([&manager]() { manager.clearAllDrivers(); });
+
+    CRGB leds[2] = {CRGB(10, 20, 30), CRGB(40, 50, 60)};
+    ChannelOptions options;
+    options.mDitherMode = DISABLE_DITHER;
+    const auto timing = makeTimingConfig<TIMING_WS2812_800KHZ>();
+    auto channel = Channel::create(
+        ChannelConfig(144, timing, fl::span<CRGB>(leds, 2), RGB, options));
+    FL_REQUIRE(channel != nullptr);
+    channel->setScreenMap(fl::XYMap::constructRectangularGrid(0, 2));
+
+    channel->showLeds(255);
+    FL_REQUIRE_EQ(driver->mCapturedChannels.size(), 1u);
+    FL_CHECK_EQ(driver->mCapturedChannels.back()->getData(),
+                fl::vector<u8>({10, 20, 30, 40, 50, 60}));
+}
+
 }  // FL_TEST_FILE

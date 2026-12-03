@@ -69,7 +69,10 @@ class ReorderingPixelIteratorAny {
         u16 numLeds = pixels.size();
         u16 width = addressing->getWidth();
         u16 height = addressing->getHeight();
-        u16 expectedLeds = width * height;
+        if (width == 0 || height == 0 || numLeds == 0) {
+            return pixels;
+        }
+        u32 expectedLeds = static_cast<u32>(width) * static_cast<u32>(height);
 
         // Validate that XYMap dimensions match channel LED count
         if (expectedLeds != numLeds) {
@@ -83,6 +86,10 @@ class ReorderingPixelIteratorAny {
         fl::vector<CRGB>& buffer = getReorderBufferTLS();
         buffer.clear();
         buffer.resize(numLeds);
+        if (buffer.size() != numLeds) {
+            FL_ERROR("Channel '" << channelName << "': Failed to allocate XYMap reorder buffer for " << numLeds << " LEDs");
+            return pixels;
+        }
 
         // Fill buffer by mapping each physical index to its source
         for (u16 physicalIdx = 0; physicalIdx < numLeds; physicalIdx++) {
