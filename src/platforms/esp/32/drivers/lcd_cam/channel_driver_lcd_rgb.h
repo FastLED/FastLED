@@ -174,10 +174,14 @@ private:
     /// @brief Prepare scratch buffer with per-lane data layout
     /// @param channelData Span of channel data to copy
     /// @param maxChannelSize Maximum channel size in bytes
+    /// @return true on success, false on overflow or allocation failure
     ///
     /// Copies LED RGB data from all channels into per-lane scratch buffer.
-    void prepareScratchBuffer(fl::span<const ChannelDataPtr> channelData,
+    bool prepareScratchBuffer(fl::span<const ChannelDataPtr> channelData,
                               size_t maxChannelSize) FL_NO_EXCEPT;
+
+    /// @brief Release in-use flags and clear active transmission state
+    void releaseTransmittingChannels() FL_NO_EXCEPT;
 
     /// @brief Encode frame data into DMA buffer
     ///

@@ -59,21 +59,52 @@ ChannelDriverLcdSpi::ChannelDriverLcdSpi(
 }
 
 ChannelDriverLcdSpi::~ChannelDriverLcdSpi() {
-    // Block until DMA completes â€” ring buffers are DMA sources,
-    // so freeing them while DMA is active would be a use-after-free.
+    // Block until DMA completes — ring buffers are DMA sources.
+    bool dmaDrained = true;
     if (mBusy && mPeripheral) {
-        bool done = mPeripheral->waitTransmitDone(2000);
+        dmaDrained = mPeripheral->waitTransmitDone(2000);
         mBusy = false;
-        if (!done) {
-            // If a 2 s wait didn't drain the peripheral, it's either stuck
-            // hardware or a mock with no auto-completion. Free anyway:
-            // LeakSanitizer flags the alternative, and a 2 s stall already
-            // indicates the DMA is lost.
-            FL_WARN("ChannelDriverLcdSpi: DMA wait timed out â€” "
-                    "freeing ring buffers anyway");
+    }
+    if (dmaDrained) {
+        if (mPeripheral && mPeripheral->isInitialized()) {
+            mPeripheral->deinitialize();
+            mInitialized = false;
+        }
+        freeRingBuffers();
+    } else {
+        // Clear the peripheral ISR callback without blocking so a late DMA-done
+        // interrupt cannot invoke isrChunkDone() with this destroyed driver as
+        // user_ctx.
+        if (mPeripheral) {
+            mPeripheral->registerTransmitCallback(nullptr, nullptr);
+        }
+        // On real ESP32 hardware, do NOT call deinitialize() (esp_lcd_panel_io_del
+        // blocks on portMAX_DELAY when a transfer is stuck) and do NOT free ring
+        // buffers while DMA may still read them. On host/mock builds there is no
+        // hardware DMA, so free the mock allocations to keep LeakSanitizer clean.
+        FL_ERROR("ChannelDriverLcdSpi: DMA wait timed out — skipping "
+                 "blocking panel deletion");
+#if FL_LCD_SPI_HAS_ESP_PERIPHERAL
+        for (size_t i = 0; i < kRingBufferCount; i++) {
+            mRingBuffers[i] = nullptr;
+        }
+        mRingCapacity = 0;
+#else
+        freeRingBuffers();
+#endif
+    }
+    for (auto& ch : mEnqueuedChannels) {
+        if (ch) {
+            ch->setInUse(false);
         }
     }
-    freeRingBuffers();
+    mEnqueuedChannels.clear();
+    for (auto& ch : mTransmittingChannels) {
+        if (ch) {
+            ch->setInUse(false);
+        }
+    }
+    mTransmittingChannels.clear();
 }
 
 //=============================================================================

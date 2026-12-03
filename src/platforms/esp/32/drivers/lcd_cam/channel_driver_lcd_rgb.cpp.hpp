@@ -55,23 +55,45 @@ ChannelEngineLcdRgb::ChannelEngineLcdRgb(fl::shared_ptr<detail::ILcdRgbPeriphera
 }
 
 ChannelEngineLcdRgb::~ChannelEngineLcdRgb() {
-    // Wait for pending transmission
-    while (mBusy) {
-        poll();
+    // Bounded wait for pending transmission before stopping peripheral
+    if (mBusy && !waitForReady()) {
+        FL_ERROR("ChannelEngineLcdRgb: Destructor timeout waiting for READY");
     }
+    mBusy = false;
 
-    // Free buffers and deinitialize peripheral
+    // Deinitialize peripheral BEFORE freeing DMA framebuffers so hardware
+    // cannot continue reading freed memory on timeout.
     if (mPeripheral) {
+        if (mPeripheral->isInitialized()) {
+            mPeripheral->deinitialize();
+            mInitialized = false;
+        }
         for (int i = 0; i < 2; i++) {
             if (mBuffers[i] != nullptr) {
                 mPeripheral->freeFrameBuffer(mBuffers[i]);
                 mBuffers[i] = nullptr;
             }
         }
-        if (mPeripheral->isInitialized()) {
-            mPeripheral->deinitialize();
+    }
+
+    for (auto& channel : mEnqueuedChannels) {
+        if (channel) {
+            channel->setInUse(false);
         }
     }
+    mEnqueuedChannels.clear();
+    releaseTransmittingChannels();
+}
+
+void ChannelEngineLcdRgb::releaseTransmittingChannels() FL_NO_EXCEPT {
+    for (auto& channel : mTransmittingChannels) {
+        if (channel) {
+            channel->setInUse(false);
+        }
+    }
+    mTransmittingChannels.clear();
+    mChipsetGroups.clear();
+    mCurrentGroupIndex = 0;
 }
 
 //=============================================================================
@@ -88,7 +110,9 @@ bool ChannelEngineLcdRgb::canHandle(const ChannelDataPtr& data) const FL_NO_EXCE
 
 
 void ChannelEngineLcdRgb::enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT {
-    mEnqueuedChannels.push_back(fl::move(channelData));
+    if (channelData) {
+        mEnqueuedChannels.push_back(fl::move(channelData));
+    }
 }
 
 void ChannelEngineLcdRgb::show() FL_NO_EXCEPT {
@@ -98,8 +122,19 @@ void ChannelEngineLcdRgb::show() FL_NO_EXCEPT {
 
     if (!waitForReady()) {
         // Drop the new batch while the previous frame still owns the DMA buffers.
+        for (auto& channel : mEnqueuedChannels) {
+            if (channel) {
+                channel->setInUse(false);
+            }
+        }
         mEnqueuedChannels.clear();
         return;
+    }
+
+    // Mark all enqueued channels as in-use upfront so deferred timing groups
+    // (groups 1..N) cannot be mutated while group 0 is transmitting.
+    for (auto& channel : mEnqueuedChannels) {
+        channel->setInUse(true);
     }
 
     // Group channels by timing configuration
@@ -128,12 +163,8 @@ void ChannelEngineLcdRgb::show() FL_NO_EXCEPT {
     mCurrentGroupIndex = 0;
     if (!mChipsetGroups.empty()) {
         if (!beginTransmission(mChipsetGroups[0].mChannels)) {
-            // Transmission failed - clean up
-            for (auto& channel : mTransmittingChannels) {
-                channel->setInUse(false);
-            }
-            mTransmittingChannels.clear();
-            mChipsetGroups.clear();
+            // Transmission failed - clean up all channels
+            releaseTransmittingChannels();
         }
     }
 }
@@ -143,8 +174,14 @@ IChannelDriver::DriverState ChannelEngineLcdRgb::poll() FL_NO_EXCEPT {
         return DriverState::READY;
     }
 
+    if (!mPeripheral) {
+        mBusy = false;
+        releaseTransmittingChannels();
+        return DriverState::READY;
+    }
+
     // Check if current transmission is complete
-    if (mPeripheral && !mPeripheral->isBusy()) {
+    if (!mPeripheral->isBusy()) {
         mBusy = false;
 
         // Move to next chipset group if available
@@ -152,26 +189,18 @@ IChannelDriver::DriverState ChannelEngineLcdRgb::poll() FL_NO_EXCEPT {
         if (mCurrentGroupIndex < mChipsetGroups.size()) {
             if (!beginTransmission(mChipsetGroups[mCurrentGroupIndex].mChannels)) {
                 // Transmission of next group failed - clean up all remaining
-                for (auto& channel : mTransmittingChannels) {
-                    channel->setInUse(false);
-                }
-                mTransmittingChannels.clear();
-                mChipsetGroups.clear();
+                releaseTransmittingChannels();
                 return DriverState::READY;
             }
             return DriverState::BUSY;
         }
 
         // All groups complete - clean up
-        for (auto& channel : mTransmittingChannels) {
-            channel->setInUse(false);
-        }
-        mTransmittingChannels.clear();
-        mChipsetGroups.clear();
+        releaseTransmittingChannels();
         return DriverState::READY;
     }
 
-    return mBusy ? DriverState::DRAINING : DriverState::READY;
+    return DriverState::DRAINING;
 }
 
 //=============================================================================
@@ -180,6 +209,10 @@ IChannelDriver::DriverState ChannelEngineLcdRgb::poll() FL_NO_EXCEPT {
 
 bool ChannelEngineLcdRgb::beginTransmission(fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT {
     if (channelData.empty() || !mPeripheral) {
+        return false;
+    }
+    if (channelData.size() > 16) {
+        FL_WARN("ChannelEngineLcdRgb: Too many channels (" << channelData.size() << ", max 16)");
         return false;
     }
 
@@ -209,18 +242,19 @@ bool ChannelEngineLcdRgb::beginTransmission(fl::span<const ChannelDataPtr> chann
                      mConfig.num_lanes != numLanes;
 
     if (needsInit) {
+        // Deinitialize peripheral BEFORE freeing old framebuffers so DMA
+        // cannot read freed memory during reconfiguration.
+        if (mPeripheral->isInitialized()) {
+            mPeripheral->deinitialize();
+            mInitialized = false;
+        }
+
         // Free old buffers
         for (int i = 0; i < 2; i++) {
             if (mBuffers[i] != nullptr) {
                 mPeripheral->freeFrameBuffer(mBuffers[i]);
                 mBuffers[i] = nullptr;
             }
-        }
-
-        // Deinitialize peripheral before reconfiguring (singleton may still
-        // be initialized from a previous configuration).
-        if (mPeripheral->isInitialized()) {
-            mPeripheral->deinitialize();
         }
 
         // Configure
@@ -287,6 +321,11 @@ bool ChannelEngineLcdRgb::beginTransmission(fl::span<const ChannelDataPtr> chann
             mBuffers[i] = mPeripheral->allocateFrameBuffer(mBufferSize);
             if (mBuffers[i] == nullptr) {
                 FL_WARN("ChannelEngineLcdRgb: Failed to allocate buffer");
+                mPeripheral->deinitialize();
+                for (int j = 0; j < i; j++) {
+                    mPeripheral->freeFrameBuffer(mBuffers[j]);
+                    mBuffers[j] = nullptr;
+                }
                 return false;
             }
             // Initialize with zeros
@@ -299,7 +338,9 @@ bool ChannelEngineLcdRgb::beginTransmission(fl::span<const ChannelDataPtr> chann
     }
 
     // Prepare scratch buffer
-    prepareScratchBuffer(channelData, maxChannelSize);
+    if (!prepareScratchBuffer(channelData, maxChannelSize)) {
+        return false;
+    }
 
     // Mark channels as in use
     for (const auto& channel : channelData) {
@@ -314,10 +355,6 @@ bool ChannelEngineLcdRgb::beginTransmission(fl::span<const ChannelDataPtr> chann
     int backBuffer = 1 - mFrontBuffer;
     if (!mPeripheral->drawFrame(mBuffers[backBuffer], mBufferSize)) {
         mBusy = false;
-        // Clean up on failure - mark channels as not in use
-        for (const auto& channel : channelData) {
-            channel->setInUse(false);
-        }
         FL_WARN("ChannelEngineLcdRgb: Failed to start transmission");
         return false;
     }
@@ -327,25 +364,49 @@ bool ChannelEngineLcdRgb::beginTransmission(fl::span<const ChannelDataPtr> chann
     return true;
 }
 
-void ChannelEngineLcdRgb::prepareScratchBuffer(fl::span<const ChannelDataPtr> channelData,
+bool ChannelEngineLcdRgb::prepareScratchBuffer(fl::span<const ChannelDataPtr> channelData,
                                                 size_t maxChannelSize) FL_NO_EXCEPT {
+    if (channelData.size() > 16) {
+        FL_WARN("ChannelEngineLcdRgb: Too many lanes for scratch buffer (" << channelData.size() << ")");
+        return false;
+    }
+    if (channelData.size() > 0 &&
+        maxChannelSize > (static_cast<size_t>(-1) / channelData.size())) {
+        FL_WARN("ChannelEngineLcdRgb: Scratch buffer size overflow");
+        return false;
+    }
+
     // Resize scratch buffer to hold all channel data
     size_t totalSize = channelData.size() * maxChannelSize;
     mScratchBuffer.resize(totalSize);
+    if (mScratchBuffer.size() != totalSize) {
+        FL_WARN("ChannelEngineLcdRgb: Failed to allocate scratch buffer (" << totalSize << " bytes)");
+        return false;
+    }
 
     // Zero-fill for unused bytes
-    fl::memset(mScratchBuffer.data(), 0, totalSize);
+    if (totalSize > 0) {
+        fl::memset(mScratchBuffer.data(), 0, totalSize);
+    }
+
+    for (int lane = 0; lane < 16; lane++) {
+        mStrips[lane] = nullptr;
+    }
 
     // Copy each channel's data to its lane
     for (size_t lane = 0; lane < channelData.size(); lane++) {
         const auto& channel = channelData[lane];
         const auto& data = channel->getData();
         size_t offset = lane * maxChannelSize;
-        fl::memcpy(mScratchBuffer.data() + offset, data.data(), data.size());
+        if (!data.empty()) {
+            size_t copyBytes = data.size() < maxChannelSize ? data.size() : maxChannelSize;
+            fl::memcpy(mScratchBuffer.data() + offset, data.data(), copyBytes);
+        }
 
         // Set strip pointer for encoding
         mStrips[lane] = reinterpret_cast<CRGB*>(mScratchBuffer.data() + offset); // ok reinterpret cast - scratch buffer layout matches CRGB alignment
     }
+    return true;
 }
 
 void ChannelEngineLcdRgb::encodeFrame() FL_NO_EXCEPT {

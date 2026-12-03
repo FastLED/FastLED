@@ -182,8 +182,14 @@ private:
     FASTLED_NRF52_INLINE_ATTRIBUTE static void startPwmPlayback_StartTask(NRF_PWM_Type * pwm) FL_NO_EXCEPT {
         nrf_pwm_task_trigger(pwm, NRF_PWM_TASK_SEQSTART0);
     }
-    FASTLED_NRF52_INLINE_ATTRIBUTE static void spinAcquireSequenceBuffer() FL_NO_EXCEPT {
-        while (!tryAcquireSequenceBuffer());
+    FASTLED_NRF52_INLINE_ATTRIBUTE static bool spinAcquireSequenceBuffer(u32 timeoutMicros = 1000000u) FL_NO_EXCEPT {
+        const u32 startMicros = fl::micros();
+        while (!tryAcquireSequenceBuffer()) {
+            if (static_cast<u32>(fl::micros() - startMicros) >= timeoutMicros) {
+                return false;
+            }
+        }
+        return true;
     }
     FASTLED_NRF52_INLINE_ATTRIBUTE static bool tryAcquireSequenceBuffer() FL_NO_EXCEPT {
         return __sync_bool_compare_and_swap(&s_SequenceBufferInUse, 0, 1);
@@ -272,7 +278,10 @@ public:
             ch->setInUse(true);
             const fl::vector_psram<u8>& bytes = ch->getData();
             // wait for the only sequence buffer to become available
-            spinAcquireSequenceBuffer();
+            if (!spinAcquireSequenceBuffer()) {
+                ch->setInUse(false);
+                continue;
+            }
             prepareSequenceBuffers(bytes.data(), static_cast<u32>(bytes.size()));
             // the bytes are now copied into the sequence buffer
             ch->setInUse(false);
