@@ -499,5 +499,22 @@ FL_TEST_CASE("#5265: lpcSctDmaEncodeClrMasks matches a per-bit reference") {
     }
 }
 
+FL_TEST_CASE("LPC SCT-DMA engine: destructor aborts active transmission and releases channel inUse") {
+    const u8 kPayload[] = {0x11, 0x22, 0x33};
+    auto activeCh = makeClocklessChannelData(/*pin=*/11, /*num_leds=*/1, kPayload);
+    auto queuedCh = makeClocklessChannelData(/*pin=*/11, /*num_leds=*/1, kPayload);
+
+    {
+        ChannelEngineLpcSctDma engine;
+        engine.enqueue(activeCh);
+        engine.show();
+        FL_CHECK(activeCh->isInUse());
+        // Enqueue another channel without calling poll() or show(), then destroy.
+        engine.enqueue(queuedCh);
+    }
+
+    FL_CHECK_FALSE(activeCh->isInUse());
+    FL_CHECK_FALSE(queuedCh->isInUse());
+}
 
 }  // FL_TEST_FILE

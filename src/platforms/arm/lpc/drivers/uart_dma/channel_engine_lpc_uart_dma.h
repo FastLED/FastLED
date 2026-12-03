@@ -23,7 +23,7 @@ namespace fl {
 class ChannelEngineLpcUartDma : public IChannelDriver {
 public:
     ChannelEngineLpcUartDma() FL_NO_EXCEPT = default;
-    ~ChannelEngineLpcUartDma() override = default;
+    ~ChannelEngineLpcUartDma() override;
 
     bool canHandle(const ChannelDataPtr& data) const FL_NO_EXCEPT override;
     void enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT override;
