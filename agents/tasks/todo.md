@@ -63,10 +63,10 @@ fbuild SDK/toolchain mismatches; do not claim those target builds passed.
 
 - [x] Inventory open PRs; leave reciprocal license #4049 untouched.
 - [x] Reject patched-framework dependency and close #4898.
-- [ ] Refresh, validate and merge #4873, #4877 and #4886.
-- [ ] Integrate stock-compatible stack prerequisites and land #4894, #4896 and #4897.
-- [ ] Replace stale #4706 policy claims with an enforced, measured policy and finish its review.
-- [ ] Verify final PR states, reviews, CI and checkout.
+- [x] Refresh, validate and merge #4873, #4877 and #4886.
+- [x] Integrate stock-compatible stack prerequisites and land #4894, #4896 and #4897.
+- [x] Replace stale #4706 policy claims with an enforced, measured policy and finish its review.
+- [x] Verify final PR states, reviews, CI and checkout.
 
 ## Eliminate unused flash dependencies (#4870 follow-up)
 
@@ -305,8 +305,8 @@ timed out on both versions while direct ownership accounting passed.
 - [x] Integrate and inspect all worker diffs in deterministic slice order.
 - [x] Run focused checks, full lint, and full Python/C++ test gates.
 - [x] Run the pre-push review gate and address findings.
-- [ ] Push a closing PR, wait for GitHub Actions and review threads, then merge.
-- [ ] Confirm #4518-#4528 closed, remove owned worktrees/branches, and sync clean master.
+- [x] Push a closing PR, wait for GitHub Actions and review threads, then merge.
+- [x] Confirm #4518-#4528 closed, remove owned worktrees/branches, and sync clean master.
 
 ### Plan
 
@@ -449,7 +449,7 @@ timed out on both versions while direct ownership accounting passed.
 - [x] Enforce `codec_cpu_trend.json` with a 5% regression gate.
 - [x] Record `-Os` inner-loop codegen for Xtensa, RISC-V, M0+, and M4.
 - [x] Run focused and broad validation plus the pre-push review gate.
-- [ ] Push, merge the closing PR, and verify issue #4053/G2 state.
+- [x] Push, merge the closing PR, and verify issue #4053/G2 state.
 
 ### Review
 
@@ -823,7 +823,7 @@ and strong owner lifetime; it never begins/ends/reconfigures the app bus.
 - [x] Canonical firmware restored; GPIO connectivity and legacy RMT pass 3/3
       scenarios, both payload captures 4/4.
 - [x] Publish focused PR #4896 with evidence and ci-full requested.
-- [ ] Complete stack/master CI integration before closing #4890.
+- [x] Complete stack/master CI integration before closing #4890.
 
 Matched Lolin D32/espressif32@6.13.0: no SPI remains 231094 flash / 21000
 static RAM; native APA102 304118 -> 304170 flash, 23040 static unchanged;
