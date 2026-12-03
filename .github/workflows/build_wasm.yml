@@ -133,11 +133,6 @@ jobs:
           path: examples/wasm/fastled_js/*.*
           if-no-files-found: ${{ matrix.os == 'ubuntu-latest' && 'error' || 'ignore' }}
 
-      - name: Install Playwright
-        run: |
-          uv pip install playwright
-          uv run python -m playwright install chromium
-
       - name: Verify FastLED_onFrame with Playwright
         run: |
           uv run ci/wasm_test.py

@@ -51,6 +51,8 @@ jobs:
 
       - name: Install system dependencies (Ubuntu)
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+            /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             build-essential \
@@ -72,7 +74,7 @@ jobs:
         shell: bash
 
       - name: Install FastLED dependencies
-        run: ./install
+        run: uv sync
         shell: bash
 
       - name: Run IWYU on C++ test suite

@@ -65,6 +65,12 @@ WORKFLOWS_DIR = PROJECT_ROOT / ".github" / "workflows"
 # history.
 # ============================================================================
 FROZEN_THRESHOLDS: dict[str, dict[str, frozenset[int]]] = {
+    "check_attiny85.yml": {
+        # #4743: measured Blink 2628 B image flash; Apa102 12000 B ceiling.
+        # `build_no_forced_inline` job uses -1 (no check).
+        "max_size": frozenset({2628, -1}),
+        "max_size_apa102": frozenset({12000, -1}),
+    },
     "check_bluepill_size.yml": {
         # real ceiling — STM32F103C8 has 64 KB flash; never bumped.
         "max_size": frozenset({55000}),
@@ -156,10 +162,13 @@ def _scan_file(path: Path) -> list[tuple[int, str, int]]:
 
 
 def check() -> list[Violation]:
-    """Walk every `.github/workflows/check_*_size.yml` and validate."""
+    """Walk every size-threshold workflow (`check_*_size.yml` and `check_attiny85.yml`)."""
     violations: list[Violation] = []
 
-    actual_files = sorted(p.name for p in WORKFLOWS_DIR.glob("check_*_size.yml"))
+    actual_files = sorted(
+        {p.name for p in WORKFLOWS_DIR.glob("check_*_size.yml")}
+        | {p.name for p in WORKFLOWS_DIR.glob("check_attiny85.yml")}
+    )
     known_files = set(FROZEN_THRESHOLDS.keys())
 
     # Unknown file: a new check_*_size.yml workflow without a frozen entry.

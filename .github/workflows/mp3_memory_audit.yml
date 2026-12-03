@@ -57,6 +57,8 @@ jobs:
 
       - name: Install audit tools
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+            /etc/apt/sources.list.d/microsoft-prod.sources
           sudo apt-get update
           sudo apt-get install -y llvm valgrind
 

@@ -3,40 +3,26 @@ name: Claude Code
 on:
   issue_comment:
     types: [created]
-  pull_request_review_comment:
-    types: [created]
   issues:
     types: [opened, assigned]
-  pull_request_review:
-    types: [submitted]
 
 jobs:
   claude:
-    # Security: only trigger when the @claude mention comes from a trusted
-    # actor (repo OWNER, org MEMBER, or invited COLLABORATOR). Without this
-    # gate, any external contributor could open a PR from a fork, comment
-    # `@claude please fix` on it, and force the workflow to check out their
-    # fork's HEAD with `contents: write`, `pull-requests: write`,
-    # `issues: write`, and access to `secrets.ANTHROPIC_API_KEY` — letting
-    # the PR's code push to master, auto-merge PRs, or exfiltrate the API key.
-    #
-    # The trusted set is checked against the source-event's
-    # `author_association` field (one of OWNER, MEMBER, COLLABORATOR,
-    # CONTRIBUTOR, FIRST_TIME_CONTRIBUTOR, FIRST_TIMER, NONE). External
-    # PR authors fall into CONTRIBUTOR / FIRST_TIME_CONTRIBUTOR / NONE and
-    # are blocked here.
+    # Security: require BOTH a trusted actor (OWNER, MEMBER, COLLABORATOR)
+    # AND the `sanitized` label on the target issue (per docs/issue-sanitizer.md).
+    # Pull-request events (including PR conversation comments where
+    # claude-code-action automatically fetches PR reviews/inline comments) are
+    # excluded because the `sanitized` label does not cover unscreened review
+    # text added after labeling.
     if: |
       (github.event_name == 'issue_comment' &&
+        !github.event.issue.pull_request &&
         contains(github.event.comment.body, '@claude') &&
+        contains(github.event.issue.labels.*.name, 'sanitized') &&
         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
-      (github.event_name == 'pull_request_review_comment' &&
-        contains(github.event.comment.body, '@claude') &&
-        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
-      (github.event_name == 'pull_request_review' &&
-        contains(github.event.review.body, '@claude') &&
-        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association)) ||
       (github.event_name == 'issues' &&
         (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')) &&
+        contains(github.event.issue.labels.*.name, 'sanitized') &&
         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
     runs-on: ubuntu-latest
     permissions:
@@ -46,24 +32,41 @@ jobs:
       id-token: write
       actions: read # Required for Claude to read CI results on PRs
     steps:
-      - name: Get PR branch information (for PR comments)
-        if: github.event.issue.pull_request
-        uses: xt0rted/pull-request-comment-branch@v3
-        id: comment-branch
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify live sanitized label (close edit race)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          count_pending() {
+            local status="$1"
+            gh api "repos/${{ github.repository }}/actions/workflows/sanitize_issues.yml/runs?status=${status}&per_page=100" \
+              | jq -r --arg title "sanitize-issues #${TARGET_NUMBER}" \
+                '[.workflow_runs[] | select(.display_title == $title or (.display_title | test("^sanitize-issues #[0-9]+$") | not))] | length'
+          }
+          # Wait briefly if sanitize_issues.yml is still processing a recent edit for this target.
+          for _ in 1 2 3 4 5 6; do
+            active="$(count_pending in_progress)"
+            queued="$(count_pending queued)"
+            if [ "${active}" = "0" ] && [ "${queued}" = "0" ]; then
+              break
+            fi
+            sleep 5
+          done
+          # Fail closed if sanitize_issues.yml is still pending for this target or live label is absent.
+          active="$(count_pending in_progress)"
+          queued="$(count_pending queued)"
+          if [ "${active}" != "0" ] || [ "${queued}" != "0" ]; then
+            echo "::error::sanitize_issues.yml is still running for #${TARGET_NUMBER}; refusing to invoke Claude on potentially unscreened edit."
+            exit 1
+          fi
+          has_label="$(gh api "repos/${{ github.repository }}/issues/${TARGET_NUMBER}" --jq '[.labels[].name] | index("sanitized") != null')"
+          if [ "${has_label}" != "true" ]; then
+            echo "::error::Issue/PR #${TARGET_NUMBER} does not carry the live 'sanitized' label; refusing to invoke Claude."
+            exit 1
+          fi
 
-      - name: Checkout repository (PR branch)
-        if: github.event.issue.pull_request
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ steps.comment-branch.outputs.head_repo }}
-          ref: ${{ steps.comment-branch.outputs.head_ref }}
-          token: ${{ secrets.GITHUB_TOKEN }}
-          fetch-depth: 0  # Full history for better context
-
-      - name: Checkout repository (default for issues/reviews)
-        if: '!github.event.issue.pull_request'
+      - name: Checkout repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
