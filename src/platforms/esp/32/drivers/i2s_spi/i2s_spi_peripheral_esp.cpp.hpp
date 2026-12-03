@@ -370,6 +370,19 @@ bool I2sSpiPeripheralEsp::initialize(const I2sSpiConfig &config) FL_NO_EXCEPT {
 }
 
 void I2sSpiPeripheralEsp::deinitialize() FL_NO_EXCEPT {
+    // Synchronously stop I2S TX and its DMA outlink BEFORE disabling interrupts
+    // or freeing DMA descriptors/buffers so hardware cannot access freed memory
+    // on a timeout teardown path.
+    if (mInitialized && mI2s != nullptr) {
+        mI2s->conf.tx_start = 0;
+        mI2s->out_link.stop = 1;
+        mI2s->out_link.start = 0;
+        mI2s->int_ena.val = 0;
+        mI2s->int_clr.val = mI2s->int_raw.val;
+        resetI2s();
+        resetDma();
+        resetFifo();
+    }
     if (mIntrHandle != nullptr) {
         esp_intr_disable(mIntrHandle);
         esp_intr_free(mIntrHandle);

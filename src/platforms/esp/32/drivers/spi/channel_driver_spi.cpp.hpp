@@ -177,49 +177,77 @@ ChannelEngineSpi::~ChannelEngineSpi() {
         advancePipeline();
         fl::delayMicroseconds(100);
     }
-    if (mPipeline.mPhase != DmaPipelineState::IDLE) {
+    const bool pipelineTimedOut = (mPipeline.mPhase != DmaPipelineState::IDLE);
+    if (pipelineTimedOut) {
         FL_ERROR("ChannelEngineSpi: Destructor timeout waiting for DMA pipeline");
-        mPipeline.mPhase = DmaPipelineState::IDLE;
+    } else {
+        // Poll to ensure cleanup of any in-flight transmissions
+        poll();
     }
-
-    // Poll to ensure cleanup of any in-flight transmissions
-    poll();
 
     mMultiLaneConfigs.clear();
 
-    // Clean up all channels: stop hardware & drain in-flight SPI transactions
-    // BEFORE freeing DMA staging buffers so hardware cannot read freed memory.
+    // Clean up all channels: drain in-flight SPI transactions and verify
+    // removeDevice() succeeds BEFORE freeing DMA staging buffers so hardware
+    // cannot read freed memory.
+    static fl::vector<u8*> sRetainedDmaBuffers;
     for (auto &channel : mChannels) {
+        bool safeToFreeBuffers = !pipelineTimedOut;
         // Remove SPI device after draining pending transactions
         if (channel.hasDevice) {
             if (channel.transAInFlight || channel.transBInFlight) {
-                mPeripheral.pollTransaction(1000, nullptr);
-                if (channel.transAInFlight || channel.transBInFlight) {
-                    mPeripheral.pollTransaction(1000, nullptr);
+                if (kSpiUsePolling) {
+                    (void)mPeripheral.pollingEnd(1000);
+                } else {
+                    (void)mPeripheral.pollTransaction(1000, nullptr);
+                    if (channel.transAInFlight || channel.transBInFlight) {
+                        (void)mPeripheral.pollTransaction(1000, nullptr);
+                    }
                 }
             }
-            mPeripheral.removeDevice();
-            channel.hasDevice = false;
+            const bool removed = mPeripheral.removeDevice();
+            if (removed) {
+                channel.hasDevice = false;
+                safeToFreeBuffers = true;
+            } else {
+                FL_ERROR("ChannelEngineSpi: removeDevice() failed with active DMA; retaining staging buffers");
+                safeToFreeBuffers = false;
+            }
         }
 
-        // Release SPI host
-        if (channel.spi_host != kNoSpiHost) {
+        // Release SPI host only when device is detached
+        if (!channel.hasDevice && channel.spi_host != kNoSpiHost) {
             releaseSpiHost(channel.spi_host);
             channel.spi_host = kNoSpiHost;
         }
 
-        // Now safe to free DMA staging buffers and LED source buffer
-        if (channel.stagingA) {
-            mPeripheral.freeDma(channel.stagingA);
-            channel.stagingA = nullptr;
-        }
-        if (channel.stagingB) {
-            mPeripheral.freeDma(channel.stagingB);
-            channel.stagingB = nullptr;
-        }
-        if (channel.ledSourceBuffer) {
-            mPeripheral.freeInternal(channel.ledSourceBuffer);
-            channel.ledSourceBuffer = nullptr;
+        // Free DMA staging buffers only once hardware detachment is confirmed
+        if (safeToFreeBuffers) {
+            if (channel.stagingA) {
+                mPeripheral.freeDma(channel.stagingA);
+                channel.stagingA = nullptr;
+            }
+            if (channel.stagingB) {
+                mPeripheral.freeDma(channel.stagingB);
+                channel.stagingB = nullptr;
+            }
+            if (channel.ledSourceBuffer) {
+                mPeripheral.freeInternal(channel.ledSourceBuffer);
+                channel.ledSourceBuffer = nullptr;
+            }
+        } else {
+            if (channel.stagingA) {
+                sRetainedDmaBuffers.push_back(channel.stagingA);
+                channel.stagingA = nullptr;
+            }
+            if (channel.stagingB) {
+                sRetainedDmaBuffers.push_back(channel.stagingB);
+                channel.stagingB = nullptr;
+            }
+            if (channel.ledSourceBuffer) {
+                sRetainedDmaBuffers.push_back(channel.ledSourceBuffer);
+                channel.ledSourceBuffer = nullptr;
+            }
         }
 
         // Restore GPIO pulldown when SPI channel is destroyed

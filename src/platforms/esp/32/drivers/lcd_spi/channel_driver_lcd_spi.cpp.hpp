@@ -59,21 +59,34 @@ ChannelDriverLcdSpi::ChannelDriverLcdSpi(
 }
 
 ChannelDriverLcdSpi::~ChannelDriverLcdSpi() {
-    // Block until DMA completes — ring buffers are DMA sources,
-    // so deinitialize hardware BEFORE freeing buffers even on timeout.
+    // Block until DMA completes — ring buffers are DMA sources.
+    bool dmaDrained = true;
     if (mBusy && mPeripheral) {
-        bool done = mPeripheral->waitTransmitDone(2000);
+        dmaDrained = mPeripheral->waitTransmitDone(2000);
         mBusy = false;
-        if (!done) {
-            FL_WARN("ChannelDriverLcdSpi: DMA wait timed out — "
-                    "deinitializing peripheral before freeing ring buffers");
+    }
+    if (dmaDrained) {
+        if (mPeripheral && mPeripheral->isInitialized()) {
+            mPeripheral->deinitialize();
+            mInitialized = false;
         }
+        freeRingBuffers();
+    } else {
+        // On real ESP32 hardware, do NOT call deinitialize() (esp_lcd_panel_io_del
+        // blocks on portMAX_DELAY when a transfer is stuck) and do NOT free ring
+        // buffers while DMA may still read them. On host/mock builds there is no
+        // hardware DMA, so free the mock allocations to keep LeakSanitizer clean.
+        FL_ERROR("ChannelDriverLcdSpi: DMA wait timed out — skipping "
+                 "blocking panel deletion");
+#if FL_LCD_SPI_HAS_ESP_PERIPHERAL
+        for (size_t i = 0; i < kRingBufferCount; i++) {
+            mRingBuffers[i] = nullptr;
+        }
+        mRingCapacity = 0;
+#else
+        freeRingBuffers();
+#endif
     }
-    if (mPeripheral && mPeripheral->isInitialized()) {
-        mPeripheral->deinitialize();
-        mInitialized = false;
-    }
-    freeRingBuffers();
     for (auto& ch : mEnqueuedChannels) {
         if (ch) {
             ch->setInUse(false);
