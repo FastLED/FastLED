@@ -126,6 +126,26 @@ size_t encodeLpcUartBytes(const u8* input, size_t inputSize, u8* output,
 
 }  // namespace
 
+ChannelEngineLpcUartDma::~ChannelEngineLpcUartDma() {
+    if (mTransmissionActive) {
+        lpc::LpcUartDmaRuntime::abortStream();
+        mTransmissionActive = false;
+    }
+    for (auto& channel : mTransmittingChannels) {
+        if (channel) {
+            channel->setInUse(false);
+        }
+    }
+    mTransmittingChannels.clear();
+    for (auto& channel : mEnqueuedChannels) {
+        if (channel) {
+            channel->setInUse(false);
+        }
+    }
+    mEnqueuedChannels.clear();
+    mCurrentChannel = 0;
+}
+
 bool ChannelEngineLpcUartDma::canHandle(
         const ChannelDataPtr& data) const FL_NO_EXCEPT {
     if (!data || !data->isClockless()) {
@@ -146,13 +166,32 @@ void ChannelEngineLpcUartDma::enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT {
 }
 
 void ChannelEngineLpcUartDma::show() FL_NO_EXCEPT {
-    if (mTransmissionActive || mEnqueuedChannels.empty()) {
+    if (mEnqueuedChannels.empty()) {
         return;
+    }
+    if (mTransmissionActive) {
+        FL_WARN("LPC UART DMA: show() called while transmission active; dropping pending frame");
+        for (auto& channel : mEnqueuedChannels) {
+            if (channel) {
+                channel->setInUse(false);
+            }
+        }
+        mEnqueuedChannels.clear();
+        return;
+    }
+    for (auto& channel : mEnqueuedChannels) {
+        if (channel) {
+            channel->setInUse(true);
+        }
     }
     mTransmittingChannels = fl::move(mEnqueuedChannels);
     mEnqueuedChannels.clear();
     mCurrentChannel = 0;
-    startNextTransmission();
+    if (!startNextTransmission()) {
+        mTransmissionActive = false;
+        mTransmittingChannels.clear();
+        mCurrentChannel = 0;
+    }
 }
 
 IChannelDriver::DriverState ChannelEngineLpcUartDma::poll() FL_NO_EXCEPT {
@@ -207,8 +246,16 @@ bool ChannelEngineLpcUartDma::beginTransmission(
         return false;
     }
 
+    if (data.size() > (static_cast<size_t>(-1) / 4u)) {
+        FL_WARN("LPC UART DMA: encoded buffer size overflow");
+        return false;
+    }
     const size_t encodedSize = data.size() * 4u;
     mEncodedBuffer.resize(encodedSize);
+    if (mEncodedBuffer.size() != encodedSize) {
+        FL_WARN("LPC UART DMA: failed to allocate encoded buffer (" << static_cast<unsigned>(encodedSize) << " bytes)");
+        return false;
+    }
     const size_t written = encodeLpcUartBytes(
         data.data(), data.size(), mEncodedBuffer.data(), mEncodedBuffer.size(),
         lut);

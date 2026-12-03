@@ -384,6 +384,23 @@ public:
         return (uartBlock()->STAT & USART_STAT_TXIDLE_MASK) != 0u;
     }
 
+    static void abortStream() FL_NO_EXCEPT {
+        const u32 primask = __get_PRIMASK();
+        __disable_irq();
+        DMA0->COMMON[0].INTENCLR = (1UL << kDmaChannel);
+        DMA0->COMMON[0].ENABLECLR = (1UL << kDmaChannel);
+        for (u32 i = 0; i < 1000u && (DMA0->COMMON[0].BUSY & (1UL << kDmaChannel)); ++i) {
+        }
+        DMA0->COMMON[0].ABORT = (1UL << kDmaChannel);
+        DMA0->COMMON[0].INTA = (1UL << kDmaChannel);
+        fl::lpc::registerDmaChannelIsr(kDmaChannel, nullptr, nullptr);
+        StreamState& stream = streamState();
+        stream.src = nullptr;
+        stream.remaining = 0u;
+        stream.running = false;
+        __set_PRIMASK(primask);
+    }
+
 private:
     static bool hasLoopbackRxPin() FL_NO_EXCEPT {
 #if defined(FL_LPC_UART_DMA_LOOPBACK_TEST)
