@@ -22,6 +22,7 @@
 #include "fl/channels/data.h"
 #include "fl/channels/manager.h"
 #include "fl/chipsets/chipset_timing_config.h"
+#include "fl/stl/chrono.h"
 #include "fl/stl/scope_exit.h"
 #include "fl/stl/shared_ptr.h"
 #include "fl/stl/string.h"
@@ -59,6 +60,44 @@ public:
 private:
     fl::string mName;
 };
+
+FL_TEST_CASE("ChannelManager preserves registered drivers on clear timeout") {
+    ChannelManager manager;
+    auto active = fl::make_shared<StatefulMockDriver>("CLEAR");
+    manager.addDriver(10, active);
+    active->mState = DriverState::DRAINING;
+
+    fl::u32 timeMs = 0;
+    fl::inject_time_provider([&timeMs]() { return timeMs += 1000; });
+    auto resetTime = fl::make_scope_exit([] { fl::clear_time_provider(); });
+    manager.clearAllDrivers();
+
+    FL_CHECK(manager.getDriverCount() == 1);
+    FL_CHECK(manager.poll() == DriverState::DRAINING);
+
+    active->mState = DriverState::READY;
+    manager.clearAllDrivers();
+    FL_CHECK(manager.getDriverCount() == 0);
+}
+
+FL_TEST_CASE("ChannelManager preserves a draining driver on remove timeout") {
+    ChannelManager manager;
+    auto active = fl::make_shared<StatefulMockDriver>("REMOVE");
+    manager.addDriver(10, active);
+    active->mState = DriverState::DRAINING;
+
+    fl::u32 timeMs = 0;
+    fl::inject_time_provider([&timeMs]() { return timeMs += 1000; });
+    auto resetTime = fl::make_scope_exit([] { fl::clear_time_provider(); });
+    FL_CHECK_FALSE(manager.removeDriver(active));
+
+    FL_CHECK(manager.getDriverCount() == 1);
+    FL_CHECK(manager.poll() == DriverState::DRAINING);
+
+    active->mState = DriverState::READY;
+    FL_CHECK(manager.removeDriver(active));
+    FL_CHECK(manager.getDriverCount() == 0);
+}
 
 FL_TEST_CASE("ChannelManager::poll propagates each state correctly") {
     auto driver = fl::make_shared<StatefulMockDriver>("DRAIN_POLL");
