@@ -208,9 +208,11 @@ def select(changed: list[str], mappings: list[Mapping]) -> Selection:
 
 
 async def _kill_and_reap(child: asyncio.subprocess.Process) -> None:
-    if sys.platform != "win32":
+    killpg = getattr(os, "killpg", None)
+    sigkill = getattr(signal, "SIGKILL", None)
+    if sys.platform != "win32" and killpg is not None and sigkill is not None:
         try:
-            os.killpg(child.pid, signal.SIGKILL)
+            killpg(child.pid, sigkill)
         except ProcessLookupError:
             pass
     elif child.returncode is None:

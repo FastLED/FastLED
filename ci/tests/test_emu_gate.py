@@ -39,6 +39,29 @@ class CommandResult(NamedTuple):
     stderr: str
 
 
+async def _terminate_tree(child: asyncio.subprocess.Process) -> None:
+    killpg = getattr(os, "killpg", None)
+    sigkill = getattr(signal, "SIGKILL", None)
+    if sys.platform != "win32" and killpg is not None and sigkill is not None:
+        # Terminate the runner cleanly first so its SIGTERM handler can
+        # clean up any separately sessioned child process groups (e.g., fbuild).
+        try:
+            killpg(child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            await asyncio.wait_for(child.wait(), 2)
+        except TimeoutError:
+            try:
+                killpg(child.pid, sigkill)
+            except ProcessLookupError:
+                pass
+            await child.wait()
+    elif child.returncode is None:
+        child.kill()
+        await child.wait()
+
+
 def command(args: list[str], cwd: Path, env: dict[str, str] | None) -> CommandResult:
     async def execute() -> CommandResult:
         child = await asyncio.create_subprocess_exec(
@@ -52,43 +75,11 @@ def command(args: list[str], cwd: Path, env: dict[str, str] | None) -> CommandRe
         try:
             stdout, stderr = await asyncio.wait_for(child.communicate(), 15)
         except KeyboardInterrupt:
-            if sys.platform != "win32":
-                try:
-                    os.killpg(child.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    await asyncio.wait_for(child.wait(), 2)
-                except TimeoutError:
-                    try:
-                        os.killpg(child.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    await child.wait()
-            elif child.returncode is None:
-                child.kill()
-                await child.wait()
+            await _terminate_tree(child)
             _thread.interrupt_main()
             raise
         except (TimeoutError, asyncio.CancelledError):
-            if sys.platform != "win32":
-                # Terminate the runner cleanly first so its SIGTERM handler can
-                # clean up any separately sessioned child process groups (e.g., fbuild).
-                try:
-                    os.killpg(child.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    await asyncio.wait_for(child.wait(), 2)
-                except TimeoutError:
-                    try:
-                        os.killpg(child.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    await child.wait()
-            elif child.returncode is None:
-                child.kill()
-                await child.wait()
+            await _terminate_tree(child)
             raise
         return CommandResult(child.returncode or 0, stdout.decode(), stderr.decode())
 
