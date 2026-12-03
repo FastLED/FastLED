@@ -424,9 +424,15 @@ u8* ParlioPeripheralESPImpl::allocateDmaBuffer(size_t size) FL_NO_EXCEPT {
     // Note: ESP-IDF parlio_tx_unit_transmit() handles cache sync internally
     // via esp_cache_msync(C2M) for cacheable addresses (PSRAM on ESP32-P4).
     if (mPreferPsram) {
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+        // ESP32-P4 PSRAM does not carry MALLOC_CAP_DMA in ESP-IDF 5.5+; PARLIO
+        // AXI-DMA streams directly from 64-byte cache-aligned PSRAM with msync.
+        constexpr u32 psram_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_CACHE_ALIGNED | MALLOC_CAP_8BIT;
+#else
+        constexpr u32 psram_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_CACHE_ALIGNED | MALLOC_CAP_8BIT;
+#endif
         buffer = static_cast<u8*>(
-            heap_caps_aligned_calloc(64, aligned_size, 1,
-                MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_CACHE_ALIGNED | MALLOC_CAP_8BIT)
+            heap_caps_aligned_calloc(64, aligned_size, 1, psram_caps)
         );
     }
 

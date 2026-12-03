@@ -167,6 +167,15 @@ public:
     /// Force waitAllDone() to report that the queue could not be drained.
     virtual void setWaitFailure(bool should_fail) FL_NO_EXCEPT = 0;
 
+    /// Force initialize() to fail for negative testing.
+    virtual void setInitializeFailure(bool should_fail) FL_NO_EXCEPT = 0;
+
+    /// Force registerTxDoneCallback() to fail for negative testing.
+    virtual void setRegisterCallbackFailure(bool should_fail) FL_NO_EXCEPT = 0;
+
+    /// Number of currently live DMA buffers allocated via allocateDmaBuffer().
+    virtual size_t getActiveDmaAllocationCount() const FL_NO_EXCEPT = 0;
+
     //-------------------------------------------------------------------------
     // Waveform Capture (for validation)
     //-------------------------------------------------------------------------
