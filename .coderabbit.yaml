@@ -653,3 +653,29 @@ reviews:
         breaks the developer-visibility contract above.
         For FL_WARN(...), flag an additional guard only if it prevents
         -DFL_LOG_LEVEL=2 (including FASTLED_TESTING) from restoring the call.
+
+    - path: "src/platforms/**"
+      instructions: |
+        Hardware, silicon, peripheral register, and board reference repositories:
+        When reviewing MCU support, pin mappings, peripheral registers, timing
+        constraints, or silicon errata, consult FastLED's authoritative sibling
+        repositories as ground truth:
+        - Board definitions & USB VID/PID registries:
+          https://github.com/FastLED/boards
+        - Vendor datasheets & chip reference manuals (layout:
+          `<vendor>/<product-type>/<part-number>/`):
+          https://github.com/FastLED/datasheets
+        Flag register bitfield names, clock trees, channel counts, or pinout
+        assumptions that contradict the vendor documentation in
+        `FastLED/datasheets` or the board definitions in `FastLED/boards`.
+
+    - path: "ci/boards.py"
+      instructions: |
+        Board definitions and MCU targets in `ci/boards.py` should stay aligned
+        with FastLED's canonical board and silicon reference repositories:
+        - https://github.com/FastLED/boards (Embedded Board Definitions)
+        - https://github.com/FastLED/datasheets (Vendor datasheets and chip
+          reference material, layout `<vendor>/<product-type>/<part-number>/`)
+        Cross-check new or modified board definitions, MCU variants, flash/RAM
+        limits, and USB VID/PID metadata against `FastLED/boards` and
+        `FastLED/datasheets`.
