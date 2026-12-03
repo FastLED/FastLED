@@ -73,6 +73,7 @@ def test_malformed_budget_line_is_rejected() -> None:
 def test_checked_in_budget_file_parses() -> None:
     budgets = load_budgets()
     assert budgets[("esp32c6", "RMT")] > 0
+    assert budgets[("esp32c6", "PARLIO")] > 0
 
 
 def test_gate_applies_only_to_single_driver_legacy_runs() -> None:
