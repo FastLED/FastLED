@@ -208,7 +208,7 @@ def select(changed: list[str], mappings: list[Mapping]) -> Selection:
 
 
 async def _kill_and_reap(child: asyncio.subprocess.Process) -> None:
-    if os.name == "posix":
+    if sys.platform != "win32":
         try:
             os.killpg(child.pid, signal.SIGKILL)
         except ProcessLookupError:

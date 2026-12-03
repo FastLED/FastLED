@@ -52,7 +52,7 @@ def command(args: list[str], cwd: Path, env: dict[str, str] | None) -> CommandRe
         try:
             stdout, stderr = await asyncio.wait_for(child.communicate(), 15)
         except KeyboardInterrupt:
-            if os.name == "posix":
+            if sys.platform != "win32":
                 try:
                     os.killpg(child.pid, signal.SIGTERM)
                 except ProcessLookupError:
@@ -71,7 +71,7 @@ def command(args: list[str], cwd: Path, env: dict[str, str] | None) -> CommandRe
             _thread.interrupt_main()
             raise
         except (TimeoutError, asyncio.CancelledError):
-            if os.name == "posix":
+            if sys.platform != "win32":
                 # Terminate the runner cleanly first so its SIGTERM handler can
                 # clean up any separately sessioned child process groups (e.g., fbuild).
                 try:
