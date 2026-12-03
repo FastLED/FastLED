@@ -1,9 +1,11 @@
 """Dependency-free integration tests for the hook/CI emulator selector."""
 
+import _thread
 import asyncio
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import unittest
@@ -37,18 +39,57 @@ class CommandResult(NamedTuple):
     stderr: str
 
 
-def command(
-    args: list[str], cwd: Path, env: dict[str, str] | None = None
-) -> CommandResult:
+def command(args: list[str], cwd: Path, env: dict[str, str] | None) -> CommandResult:
     async def execute() -> CommandResult:
         child = await asyncio.create_subprocess_exec(
             *args,
             cwd=cwd,
             env=env,
+            start_new_session=os.name == "posix",
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await asyncio.wait_for(child.communicate(), 15)
+        try:
+            stdout, stderr = await asyncio.wait_for(child.communicate(), 15)
+        except KeyboardInterrupt:
+            if os.name == "posix":
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    await asyncio.wait_for(child.wait(), 2)
+                except TimeoutError:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    await child.wait()
+            elif child.returncode is None:
+                child.kill()
+                await child.wait()
+            _thread.interrupt_main()
+            raise
+        except (TimeoutError, asyncio.CancelledError):
+            if os.name == "posix":
+                # Terminate the runner cleanly first so its SIGTERM handler can
+                # clean up any separately sessioned child process groups (e.g., fbuild).
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    await asyncio.wait_for(child.wait(), 2)
+                except TimeoutError:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    await child.wait()
+            elif child.returncode is None:
+                child.kill()
+                await child.wait()
+            raise
         return CommandResult(child.returncode or 0, stdout.decode(), stderr.decode())
 
     return asyncio.run(execute())
@@ -69,9 +110,9 @@ class EmuGateTest(unittest.TestCase):
         self.base = self.git("rev-parse", "HEAD").strip()
 
     def git(self, *args: str) -> str:
-        code, stdout, stderr = command(["git", *args], self.repo)
-        self.assertEqual(code, 0, stderr)
-        return stdout
+        res = command(["git", *args], self.repo, None)
+        self.assertEqual(res.code, 0, res.stderr)
+        return res.stdout
 
     def change(self, *paths: str) -> None:
         for path in paths:
@@ -81,7 +122,7 @@ class EmuGateTest(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "change")
 
-    def gate(self, *args: str, env: dict[str, str] | None = None) -> CommandResult:
+    def gate(self, *args: str, env: dict[str, str] | None) -> CommandResult:
         return command(
             [
                 sys.executable,
@@ -94,53 +135,68 @@ class EmuGateTest(unittest.TestCase):
                 "HEAD",
                 *args,
             ],
-            Path("/"),
+            self.repo.parent,
             env,
         )
 
     def fake_fbuild(self, body: str) -> dict[str, str]:
-        binary = self.repo / "bin" / "fbuild"
-        binary.parent.mkdir()
-        binary.write_text(f"#!{sys.executable}\n{body}\n")
-        binary.chmod(0o755)
-        return {
+        bin_dir = self.repo / "bin"
+        bin_dir.mkdir()
+        if os.name == "nt":
+            script = bin_dir / "fbuild_fake.py"
+            script.write_text(f"{body}\n")
+            wrapper = bin_dir / "fbuild.cmd"
+            wrapper.write_text(f'@"{sys.executable}" "{script}" %*\r\n')
+        else:
+            binary = bin_dir / "fbuild"
+            binary.write_text(f"#!{sys.executable}\n{body}\n")
+            binary.chmod(0o755)
+        env = {
             **os.environ,
-            "PATH": str(binary.parent) + os.pathsep + os.environ["PATH"],
+            "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
         }
+        if os.name == "nt":
+            pathext = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+            if ".CMD" not in pathext.upper().split(";"):
+                pathext = ".CMD;" + pathext
+            env["PATHEXT"] = pathext
+        return env
 
     def test_mapped_path_check_never_runs_fbuild(self) -> None:
         self.change("src/platforms/widget/driver.h")
         env = self.fake_fbuild("raise SystemExit('must not execute')")
-        code, stdout, stderr = self.gate(env=env)
-        self.assertEqual((code, stdout, stderr), (0, "sim:board\n", ""))
+        res = self.gate(env=env)
+        self.assertEqual((res.code, res.stdout, res.stderr), (0, "sim:board\n", ""))
 
     def test_shared_mapping_unions_and_deduplicates(self) -> None:
         self.change("src/platforms/shared/driver.h")
-        code, stdout, _ = self.gate("--check")
-        self.assertEqual(code, 0)
-        self.assertEqual(stdout.splitlines(), ["sim:board", "sim:other"])
+        res = self.gate("--check", env=None)
+        self.assertEqual(res.code, 0)
+        self.assertEqual(res.stdout.splitlines(), ["sim:board", "sim:other"])
 
     def test_gap_and_unknown_paths_are_visible(self) -> None:
         self.change(
             "src/platforms/gap/driver.h", "src/platforms/unknown/driver.h", "README.md"
         )
-        code, _, stderr = self.gate()
-        self.assertEqual(code, 3)
-        self.assertIn("unmapped src/platforms/gap/driver.h (gap: no emulator)", stderr)
-        self.assertIn("unmapped src/platforms/unknown/driver.h", stderr)
+        res = self.gate(env=None)
+        self.assertEqual(res.code, 3)
+        self.assertIn(
+            "unmapped src/platforms/gap/driver.h (gap: no emulator)", res.stderr
+        )
+        self.assertIn("unmapped src/platforms/unknown/driver.h", res.stderr)
         # Non-platform files are not this gate's business: listing them buried
         # the real gaps (a platform path nobody mapped) in noise.
-        self.assertNotIn("README.md", stderr)
+        self.assertNotIn("README.md", res.stderr)
 
     def test_no_changes_exits_three(self) -> None:
-        self.assertEqual(self.gate("--check")[0], 3)
+        self.assertEqual(self.gate("--check", env=None).code, 3)
 
     def test_json_shape_and_mixed_gap(self) -> None:
         self.change("src/platforms/widget/driver.h", "src/platforms/gap/driver.h")
-        code, stdout, stderr = self.gate("--json")
-        self.assertEqual(code, 0)
+        res = self.gate("--json", env=None)
+        self.assertEqual(res.code, 0)
         self.assertEqual(
-            json.loads(stdout),
+            json.loads(res.stdout),
             {
                 "v": 1,
                 "changed": [
@@ -158,32 +214,32 @@ class EmuGateTest(unittest.TestCase):
                 "results": [],
             },
         )
-        self.assertIn("unmapped", stderr)
+        self.assertIn("unmapped", res.stderr)
 
     def test_run_failure_and_command_contract(self) -> None:
         self.change("src/platforms/shared/driver.h")
         env = self.fake_fbuild(
             "import sys\n"
             "assert sys.argv[1:6] == ['test-emu', '--emulator', 'sim', '-e', sys.argv[5]]\n"
-            "assert sys.argv[6:8] == ['--timeout', '120']\n"
-            "assert sys.argv[8].endswith('.build/fbuild/' + sys.argv[5])\n"
+            "assert sys.argv[6:8] == ['--timeout', '240']\n"
+            "assert sys.argv[8].endswith('.build/fbuild/' + sys.argv[5]) or sys.argv[8].endswith('.build\\\\fbuild\\\\' + sys.argv[5])\n"
             "print('fake emulator output')\n"
             "raise SystemExit(7 if sys.argv[5] == 'board' else 0)"
         )
-        code, stdout, stderr = self.gate("--run", "--json", env=env)
-        self.assertEqual(code, 1, stderr)
-        results = json.loads(stdout)["results"]
+        res = self.gate("--run", "--json", "--timeout", "240", env=env)
+        self.assertEqual(res.code, 1, res.stderr)
+        results = json.loads(res.stdout)["results"]
         self.assertEqual([r["returncode"] for r in results], [7, 0])
         self.assertTrue(all(r["duration_s"] >= 0 for r in results))
-        self.assertEqual(stderr.count("duration="), 2)
-        self.assertIn("fake emulator output", stderr)
+        self.assertEqual(res.stderr.count("duration="), 2)
+        self.assertIn("fake emulator output", res.stderr)
 
     def test_timeout_is_failure(self) -> None:
         self.change("src/platforms/widget/driver.h")
         env = self.fake_fbuild("import time\ntime.sleep(10)")
-        code, stdout, _ = self.gate("--run", "--json", "--timeout", "0.05", env=env)
-        self.assertEqual(code, 1)
-        self.assertEqual(json.loads(stdout)["results"][0]["status"], "timeout")
+        res = self.gate("--run", "--json", "--timeout", "0.05", env=env)
+        self.assertEqual(res.code, 1)
+        self.assertEqual(json.loads(res.stdout)["results"][0]["status"], "timeout")
 
     @unittest.skipUnless(os.name == "posix", "process-group cleanup is POSIX-specific")
     def test_timeout_kills_descendants(self) -> None:
@@ -196,45 +252,89 @@ class EmuGateTest(unittest.TestCase):
             f"    Path({str(marker)!r}).write_text('leaked')\n"
             "time.sleep(10)"
         )
-        self.assertEqual(self.gate("--run", "--timeout", "0.15", env=env)[0], 1)
+        self.assertEqual(self.gate("--run", "--timeout", "0.15", env=env).code, 1)
         asyncio.run(asyncio.sleep(0.5))
+        self.assertFalse(marker.exists())
+
+    @unittest.skipUnless(os.name == "posix", "SIGTERM cleanup is POSIX-specific")
+    def test_sigterm_kills_active_child(self) -> None:
+        self.change("src/platforms/widget/driver.h")
+        ready = self.repo / "child-ready"
+        marker = self.repo / "sigterm-leaked"
+        env = self.fake_fbuild(
+            "import time\nfrom pathlib import Path\n"
+            f"Path({str(ready)!r}).write_text('ready')\n"
+            "time.sleep(0.5)\n"
+            f"Path({str(marker)!r}).write_text('leaked')\n"
+        )
+
+        async def run_and_terminate() -> int:
+            child = await asyncio.create_subprocess_exec(
+                sys.executable,
+                str(SCRIPT),
+                "--repo",
+                str(self.repo),
+                "--base",
+                self.base,
+                "--head",
+                "HEAD",
+                "--run",
+                cwd=self.repo.parent,
+                env=env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            deadline = asyncio.get_running_loop().time() + 5.0
+            while not ready.exists() and asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(0.02)
+            self.assertTrue(ready.exists())
+            child.terminate()
+            await asyncio.wait_for(child.wait(), 5.0)
+            return child.returncode or 0
+
+        code = asyncio.run(run_and_terminate())
+        self.assertEqual(code, 143)
+        asyncio.run(asyncio.sleep(0.6))
         self.assertFalse(marker.exists())
 
     def test_run_success(self) -> None:
         self.change("src/platforms/widget/driver.h")
         env = self.fake_fbuild("print('success')")
-        code, stdout, stderr = self.gate("--run", "--json", env=env)
-        self.assertEqual(code, 0, stderr)
-        self.assertEqual(json.loads(stdout)["results"][0]["status"], "passed")
+        res = self.gate("--run", "--json", env=env)
+        self.assertEqual(res.code, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout)["results"][0]["status"], "passed")
 
     def test_total_budget_skips_remaining_tests(self) -> None:
         self.change("src/platforms/shared/driver.h")
         env = self.fake_fbuild("import time\ntime.sleep(10)")
-        code, stdout, stderr = self.gate("--run", "--json", "--budget", "0.05", env=env)
-        self.assertEqual(code, 1, stderr)
+        res = self.gate("--run", "--json", "--budget", "0.05", env=env)
+        self.assertEqual(res.code, 1, res.stderr)
         self.assertEqual(
-            [r["status"] for r in json.loads(stdout)["results"]],
+            [r["status"] for r in json.loads(res.stdout)["results"]],
             ["timeout", "budget_exhausted"],
         )
 
+    @unittest.skipUnless(
+        os.name == "posix", "symlinked git PATH isolation is POSIX-specific"
+    )
     def test_missing_fbuild_is_failure(self) -> None:
         self.change("src/platforms/widget/driver.h")
         binary_dir = self.repo / "only-git"
         binary_dir.mkdir()
         (binary_dir / "git").symlink_to(shutil.which("git") or "/usr/bin/git")
         env = {**os.environ, "PATH": str(binary_dir)}
-        code, stdout, _ = self.gate("--run", "--json", env=env)
-        self.assertEqual(code, 1)
-        self.assertEqual(json.loads(stdout)["results"][0]["status"], "error")
+        res = self.gate("--run", "--json", env=env)
+        self.assertEqual(res.code, 1)
+        self.assertEqual(json.loads(res.stdout)["results"][0]["status"], "error")
 
     def test_rename_selects_both_old_and_new_platforms(self) -> None:
         self.change("src/platforms/widget/driver.h")
         self.base = self.git("rev-parse", "HEAD").strip()
         self.git("mv", "src/platforms/widget", "src/platforms/gap")
         self.git("commit", "-qm", "rename")
-        code, stdout, stderr = self.gate("--json")
-        self.assertEqual(code, 0, stderr)
-        payload = json.loads(stdout)
+        res = self.gate("--json", env=None)
+        self.assertEqual(res.code, 0, res.stderr)
+        payload = json.loads(res.stdout)
         self.assertEqual(payload["required"], ["sim:board"])
         self.assertEqual(
             payload["changed"],
@@ -246,10 +346,12 @@ class EmuGateTest(unittest.TestCase):
         (self.repo / "ci").mkdir(exist_ok=True)
         (self.repo / "ci" / "emu_map.toml").write_text("version = 1\nplatforms = []\n")
         self.change("src/platforms/widget/driver.h", "docs/readme.md")
-        code, stdout, stderr = self.gate("--json")
-        self.assertEqual(code, 3, stderr)
-        unmapped = json.loads(stdout)["unmapped"]
-        self.assertEqual([item["path"] for item in unmapped], ["src/platforms/widget/driver.h"])
+        res = self.gate("--json", env=None)
+        self.assertEqual(res.code, 3, res.stderr)
+        unmapped = json.loads(res.stdout)["unmapped"]
+        self.assertEqual(
+            [item["path"] for item in unmapped], ["src/platforms/widget/driver.h"]
+        )
 
     def test_stdlib_only(self) -> None:
         import ast
@@ -272,21 +374,24 @@ class EmuGateTest(unittest.TestCase):
             'version = 1\n[[platforms]]\npaths = ["src/platforms/*.h"]\ngates = ["sim:board"]\n'
         )
         self.change("src/platforms/widget/driver.h")
-        self.assertEqual(self.gate()[0], 3)
+        self.assertEqual(self.gate(env=None).code, 3)
 
     def test_deleted_platform_still_requires_test(self) -> None:
         self.change("src/platforms/widget/deep/driver.h")
         self.base = self.git("rev-parse", "HEAD").strip()
         self.git("rm", "src/platforms/widget/deep/driver.h")
         self.git("commit", "-qm", "delete")
-        self.assertEqual(self.gate()[:2], (0, "sim:board\n"))
+        res = self.gate(env=None)
+        self.assertEqual((res.code, res.stdout), (0, "sim:board\n"))
 
     def test_invalid_ref_is_error(self) -> None:
-        self.assertEqual(self.gate("--head", "not-a-ref")[0], 1)
+        self.assertEqual(self.gate("--head", "not-a-ref", env=None).code, 1)
 
     def test_invalid_mapping_is_error(self) -> None:
-        (self.repo / "ci" / "emu_map.toml").write_text('version = 1\nplatforms = ["legacy"]\n')
-        self.assertEqual(self.gate()[0], 1)
+        (self.repo / "ci" / "emu_map.toml").write_text(
+            'version = 1\nplatforms = ["legacy"]\n'
+        )
+        self.assertEqual(self.gate(env=None).code, 1)
 
 
 if __name__ == "__main__":

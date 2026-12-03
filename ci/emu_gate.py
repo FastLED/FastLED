@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Select or run declared emulator gates (Python 3.11+, stdlib only).
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""Select or run declared emulator gates (stdlib only; prefers Python 3.11+).
 
 Usage: uv run --no-project ci/emu_gate.py --base origin/master --head HEAD
 Add --run to execute, or --json for the v1 attestation payload. Exit codes:
 0 = selected/all executed gates passed; 3 = no gates; 1 = execution/config error.
 Unmapped paths are always reported, including declared no-emulator gaps.
 
-The worktree's ci.toml [allow].platform-code is a list of records with paths
-(glob strings), gates ("emulator:environment" strings), and optional gap text.
-Overlapping records union their gates; an empty gates list is a coverage gap.
-The declaration is supplied by the platform-code policy work item separately.
+The worktree's ci/emu_map.toml declares a [[platforms]] array of records with
+paths (glob strings), gates ("emulator:environment" strings), and optional gap
+text. Overlapping records union their gates; an empty gates list is a coverage
+gap.
 
 --run expects projects already staged at .build/fbuild/<environment>, as in
 ci/stage_fbuild_project.py. It never stages, installs, or downloads tools itself;
@@ -17,12 +20,15 @@ fbuild owns building/emulation and must already be on PATH. All child output and
 per-test duration lines go to stderr, leaving --json stdout as one object.
 """
 
+import _thread
 import argparse
+import ast
 import asyncio
 import json
 import math
 import os
 import re
+import shutil
 import signal
 import sys
 import time
@@ -30,10 +36,18 @@ from dataclasses import asdict, dataclass
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
-import tomllib
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    tomllib = None
 
 
+# Note: This module is intentionally stdlib-only (verified by test_stdlib_only)
+# so it runs under `uv run --no-project` with zero third-party packages; third-party
+# runtime decorators such as typeguard.@typechecked are therefore omitted.
 @dataclass
 class Mapping:
     paths: list[str]
@@ -49,11 +63,60 @@ class Unmapped:
 
 
 @dataclass
+class Selection:
+    required: list[str]
+    unmapped: list[Unmapped]
+
+
+@dataclass
+class ExecResult:
+    returncode: int
+    stdout: bytes
+
+
+@dataclass
 class Result:
     gate: str
     status: str
     returncode: int | None
     duration_s: float
+
+
+def _parse_emu_map_py310(text: str) -> dict[str, Any]:
+    """Minimal stdlib-only fallback parser for ci/emu_map.toml on Python 3.10."""
+    doc: dict[str, Any] = {}
+    current: dict[str, Any] | None = None
+    for raw_line in text.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line == "[[platforms]]":
+            platforms = doc.setdefault("platforms", [])
+            if not isinstance(platforms, list):
+                raise ValueError("ci/emu_map.toml platforms must be a list")
+            current = {}
+            platforms.append(current)
+            continue
+        if "=" not in line:
+            raise ValueError(f"Unsupported TOML line in ci/emu_map.toml: {line}")
+        key, val_str = (part.strip() for part in line.split("=", 1))
+        try:
+            value = ast.literal_eval(val_str)
+        except (SyntaxError, ValueError) as exc:
+            raise ValueError(f"Invalid TOML value for {key}: {val_str}") from exc
+        if current is None:
+            doc[key] = value
+        else:
+            current[key] = value
+    return doc
+
+
+def _load_toml(source_path: Path) -> dict[str, Any]:
+    if tomllib is not None:
+        with source_path.open("rb") as source:
+            data = tomllib.load(source)
+            return data if isinstance(data, dict) else {}
+    return _parse_emu_map_py310(source_path.read_text(encoding="utf-8"))
 
 
 def read_mapping(repo: Path) -> list[Mapping]:
@@ -66,8 +129,7 @@ def read_mapping(repo: Path) -> list[Mapping]:
     source_path = repo / "ci" / "emu_map.toml"
     if not source_path.is_file():
         raise ValueError("ci/emu_map.toml is missing")
-    with source_path.open("rb") as source:
-        entries = tomllib.load(source).get("platforms")
+    entries = _load_toml(source_path).get("platforms")
     if not isinstance(entries, list):
         raise ValueError("ci/emu_map.toml must declare a [[platforms]] array")
     mappings: list[Mapping] = []
@@ -122,9 +184,7 @@ def matches_path(path: str, pattern: str) -> bool:
 PLATFORM_ROOT = "src/platforms/"
 
 
-def select(
-    changed: list[str], mappings: list[Mapping]
-) -> tuple[list[str], list[Unmapped]]:
+def select(changed: list[str], mappings: list[Mapping]) -> Selection:
     required: set[str] = set()
     unmapped: list[Unmapped] = []
     for path in changed:
@@ -144,13 +204,24 @@ def select(
             unmapped.append(
                 Unmapped(path, platform, "; ".join(dict.fromkeys(gaps)) or "no mapping")
             )
-    return sorted(required), unmapped
+    return Selection(required=sorted(required), unmapped=unmapped)
+
+
+async def _kill_and_reap(child: asyncio.subprocess.Process) -> None:
+    if os.name == "posix":
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    elif child.returncode is None:
+        child.kill()
+    await child.wait()
 
 
 async def execute(
-    args: list[str], repo: Path, timeout: float, capture: bool = False
-) -> tuple[int, bytes]:
-    """Drain git output; stream tests to stderr. Kill the process group on timeout/cancel."""
+    args: list[str], repo: Path, timeout: float, capture: bool
+) -> ExecResult:
+    """Drain git output; stream tests to stderr. Kill the process group on timeout/cancel/SIGTERM."""
     child = await asyncio.create_subprocess_exec(
         *args,
         cwd=repo,
@@ -160,34 +231,31 @@ async def execute(
     )
     try:
         stdout, stderr = await asyncio.wait_for(child.communicate(), timeout)
+    except KeyboardInterrupt:
+        await _kill_and_reap(child)
+        _thread.interrupt_main()
+        raise
     except (TimeoutError, asyncio.CancelledError):
-        if os.name == "posix":
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        elif child.returncode is None:
-            child.kill()
-        await child.wait()
+        await _kill_and_reap(child)
         raise
     if capture and child.returncode:
         raise ValueError(
             (stderr or b"command failed").decode("utf-8", errors="replace").strip()
         )
-    return child.returncode or 0, stdout or b""
+    return ExecResult(returncode=child.returncode or 0, stdout=stdout or b"")
 
 
 async def changed_paths(repo: Path, base: str, head: str) -> list[str]:
     refs: list[str] = []
     for ref in (base, head):
-        _, output = await execute(
+        res = await execute(
             ["git", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
             repo,
             10,
             True,
         )
-        refs.append(output.decode().strip())
-    _, output = await execute(
+        refs.append(res.stdout.decode().strip())
+    res = await execute(
         [
             "git",
             "diff",
@@ -202,7 +270,7 @@ async def changed_paths(repo: Path, base: str, head: str) -> list[str]:
         10,
         True,
     )
-    return sorted({os.fsdecode(path) for path in output.split(b"\0") if path})
+    return sorted({os.fsdecode(path) for path in res.stdout.split(b"\0") if path})
 
 
 async def run_gates(
@@ -210,29 +278,36 @@ async def run_gates(
 ) -> list[Result]:
     deadline = time.monotonic() + budget
     results: list[Result] = []
+    fbuild_bin = shutil.which("fbuild") or "fbuild"
     for gate in gates:
         start = time.monotonic()
         remaining = deadline - start
         status, returncode = "budget_exhausted", None
         if remaining > 0:
             emulator, env = gate.split(":")
+            effective_timeout = min(timeout, remaining)
             try:
-                returncode, _ = await execute(
+                exec_res = await execute(
                     [
-                        "fbuild",
+                        fbuild_bin,
                         "test-emu",
                         "--emulator",
                         emulator,
                         "-e",
                         env,
                         "--timeout",
-                        str(min(120, math.ceil(timeout))),
+                        str(math.ceil(timeout)),
                         str(repo / ".build" / "fbuild" / env),
                     ],
                     repo,
-                    min(timeout, remaining),
+                    effective_timeout,
+                    False,
                 )
+                returncode = exec_res.returncode
                 status = "passed" if returncode == 0 else "failed"
+            except KeyboardInterrupt:
+                _thread.interrupt_main()
+                raise
             except TimeoutError:
                 status = "timeout"
             except OSError as error:
@@ -253,7 +328,7 @@ def bounded_seconds(value: str) -> float:
     return seconds
 
 
-async def main(argv: list[str] | None = None) -> int:
+async def main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -282,40 +357,64 @@ async def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     repo = args.repo.resolve()
+
+    terminated = False
+    loop = asyncio.get_running_loop()
+    current_task = asyncio.current_task()
+    if os.name == "posix" and current_task is not None:
+
+        def _on_sigterm() -> None:
+            nonlocal terminated
+            terminated = True
+            current_task.cancel()
+
+        loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+
     try:
         mappings = read_mapping(repo)
         changed = await changed_paths(repo, args.base, args.head)
-        required, unmapped = select(changed, mappings)
-        for item in unmapped:
+        selection = select(changed, mappings)
+        for item in selection.unmapped:
             detail = f" ({item.platform}: {item.reason})" if item.platform else ""
             print(f"unmapped {item.path}{detail}", file=sys.stderr)
         results = (
-            await run_gates(repo, required, args.timeout, args.budget)
+            await run_gates(repo, selection.required, args.timeout, args.budget)
             if args.run
             else []
         )
+    except KeyboardInterrupt:
+        _thread.interrupt_main()
+        return 130
+    except asyncio.CancelledError:
+        if terminated:
+            return 143
+        raise
     except (OSError, ValueError, TimeoutError) as error:
         print(f"emu_gate: {error}", file=sys.stderr)
         return 1
+    finally:
+        if os.name == "posix":
+            loop.remove_signal_handler(signal.SIGTERM)
+
     if args.json:
         print(
             json.dumps(
                 {
                     "v": 1,
                     "changed": changed,
-                    "required": required,
-                    "unmapped": [asdict(item) for item in unmapped],
+                    "required": selection.required,
+                    "unmapped": [asdict(item) for item in selection.unmapped],
                     "results": [asdict(result) for result in results],
                 }
             )
         )
     else:
-        for gate in required:
+        for gate in selection.required:
             print(gate)
     if any(result.status != "passed" for result in results):
         return 1
-    return 0 if required else 3
+    return 0 if selection.required else 3
 
 
 if __name__ == "__main__":
-    raise SystemExit(asyncio.run(main()))
+    raise SystemExit(asyncio.run(main(None)))
