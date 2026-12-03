@@ -43,6 +43,34 @@ jobs:
       id-token: write
       actions: read # Required for Claude to read CI results on PRs
     steps:
+      - name: Verify live sanitized label (close edit race)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Wait briefly if sanitize_issues.yml is still processing a recent edit.
+          for _ in 1 2 3 4 5 6; do
+            active="$(gh api "repos/${{ github.repository }}/actions/workflows/sanitize_issues.yml/runs?status=in_progress&per_page=1" --jq '.total_count')"
+            queued="$(gh api "repos/${{ github.repository }}/actions/workflows/sanitize_issues.yml/runs?status=queued&per_page=1" --jq '.total_count')"
+            if [ "${active}" = "0" ] && [ "${queued}" = "0" ]; then
+              break
+            fi
+            sleep 5
+          done
+          # Fail closed if sanitize_issues.yml is still pending or live label is absent.
+          active="$(gh api "repos/${{ github.repository }}/actions/workflows/sanitize_issues.yml/runs?status=in_progress&per_page=1" --jq '.total_count')"
+          queued="$(gh api "repos/${{ github.repository }}/actions/workflows/sanitize_issues.yml/runs?status=queued&per_page=1" --jq '.total_count')"
+          if [ "${active}" != "0" ] || [ "${queued}" != "0" ]; then
+            echo "::error::sanitize_issues.yml is still running; refusing to invoke Claude on potentially unscreened edit."
+            exit 1
+          fi
+          has_label="$(gh api "repos/${{ github.repository }}/issues/${TARGET_NUMBER}" --jq '[.labels[].name] | index("sanitized") != null')"
+          if [ "${has_label}" != "true" ]; then
+            echo "::error::Issue/PR #${TARGET_NUMBER} does not carry the live 'sanitized' label; refusing to invoke Claude."
+            exit 1
+          fi
+
       - name: Get PR branch information (for PR comments)
         if: github.event.issue.pull_request
         uses: xt0rted/pull-request-comment-branch@v3

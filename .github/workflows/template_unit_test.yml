@@ -72,11 +72,11 @@ jobs:
           fi
 
       - name: Sync Python environment
-        # Use `uv sync --frozen` instead of `./install` in CI: `./install`
+        # Use `uv sync` instead of `./install` in CI: `./install`
         # creates a second Python 3.11 venv, runs `uv sync --refresh` twice,
         # configures an unused `.build/meson-quick` tree, and downloads JS tools
         # on platforms that never run JS lint (~45-65s wasted per job).
-        run: uv sync --frozen
+        run: uv sync
         shell: bash
 
       - name: Python lint and lockdown checks
