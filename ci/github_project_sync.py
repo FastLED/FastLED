@@ -117,11 +117,11 @@ def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
                 payload = response.read().decode("utf-8", errors="replace")
             break
         except urllib.error.HTTPError as error:
-            detail = error.read().decode("utf-8", errors="replace")
             if (
                 error.code in TRANSIENT_HTTP_STATUS_CODES
                 and attempt < MAX_GRAPHQL_ATTEMPTS
             ):
+                error.close()
                 delay = INITIAL_BACKOFF_SECONDS * (2 ** (attempt - 1))
                 print(
                     f"Transient GraphQL HTTP {error.code} "
@@ -130,6 +130,12 @@ def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
                 )
                 time.sleep(delay)
                 continue
+            try:
+                detail = error.read().decode("utf-8", errors="replace")
+            except Exception as read_error:  # noqa: BLE001
+                detail = f"<unreadable body: {read_error}>"
+            finally:
+                error.close()
             print(f"GraphQL HTTP error {error.code}: {detail}", file=sys.stderr)
             raise SystemExit(f"GraphQL request failed: HTTP {error.code}")
         except urllib.error.URLError as error:

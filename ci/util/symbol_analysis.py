@@ -174,18 +174,7 @@ def demangle_symbols(mangled_names: Iterable[str], cppfilt_path: str) -> dict[st
         if cached is not None:
             result[name] = cached
             continue
-        # Only C++ mangled names (Itanium ABI _Z / __Z / ._Z or Rust _R) need
-        # c++filt; plain C identifiers pass straight through unchanged.
-        if (
-            "\n" in name
-            or "\r" in name
-            or not (
-                name.startswith("_Z")
-                or name.startswith("__Z")
-                or name.startswith("._Z")
-                or name.startswith("_R")
-            )
-        ):
+        if "\n" in name or "\r" in name:
             _DEMANGLE_CACHE[cache_key] = name
             result[name] = name
             continue
@@ -218,7 +207,6 @@ def demangle_symbols(mangled_names: Iterable[str], cppfilt_path: str) -> dict[st
                     result[raw] = cleaned
             else:
                 for raw in chunk:
-                    _DEMANGLE_CACHE[(cppfilt_path, raw)] = raw
                     result[raw] = raw
         except KeyboardInterrupt as ki:
             handle_keyboard_interrupt(ki)
@@ -226,7 +214,6 @@ def demangle_symbols(mangled_names: Iterable[str], cppfilt_path: str) -> dict[st
         except Exception as e:
             print(f"Error batch-demangling {len(chunk)} symbols: {e}")
             for raw in chunk:
-                _DEMANGLE_CACHE[(cppfilt_path, raw)] = raw
                 result[raw] = raw
 
     return result

@@ -535,19 +535,21 @@ class TestBatchedDemangling(unittest.TestCase):
         with patch.object(symbol_analysis.RunningProcess, "run", side_effect=fake_run):
             names = [
                 "plain_c_func",
+                "_GLOBAL__I__Z3foov",
                 "_ZN2fl4showEv",
                 "_ZN2fl4showEv",
                 "_ZN2fl5clearEv",
-                "main",
             ]
             result = symbol_analysis.demangle_symbols(names, "/usr/bin/c++filt")
             # Second call should hit cache with zero additional subprocesses.
             result2 = symbol_analysis.demangle_symbols(names, "/usr/bin/c++filt")
 
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0], "_ZN2fl4showEv\n_ZN2fl5clearEv\n")
-        self.assertEqual(result["plain_c_func"], "plain_c_func")
-        self.assertEqual(result["main"], "main")
+        self.assertEqual(
+            calls[0],
+            "plain_c_func\n_GLOBAL__I__Z3foov\n_ZN2fl4showEv\n_ZN2fl5clearEv\n",
+        )
+        self.assertEqual(result["_GLOBAL__I__Z3foov"], "demangled::_GLOBAL__I__Z3foov")
         self.assertEqual(result["_ZN2fl4showEv"], "demangled::_ZN2fl4showEv")
         self.assertEqual(result["_ZN2fl5clearEv"], "demangled::_ZN2fl5clearEv")
         self.assertEqual(result2, result)
