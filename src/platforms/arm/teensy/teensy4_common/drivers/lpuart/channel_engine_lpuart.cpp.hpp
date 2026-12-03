@@ -73,23 +73,35 @@ void ChannelEngineLPUART::enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT {
 // size change without re-calling createInstance().
 
 void ChannelEngineLPUART::show() FL_NO_EXCEPT {
-    if (!mPeripheral) return;
-
-    // Wait for any previous transmission. Bounded spin so a stuck
-    // peripheral can't hang subsequent shows -- if poll never becomes
-    // READY, force-clear and proceed (mirrors ChannelEngineFlexIO).
-    const u32 spin_start = millis();
-    while (poll() != DriverState::READY) {
-        if ((u32)(millis() - spin_start) >= 100) {
-            for (auto& ch : mTransmittingChannels) ch->setInUse(false);
-            mTransmittingChannels.clear();
-            break;
+    if (mEnqueuedChannels.empty()) return;
+    if (!mPeripheral) {
+        for (auto& ch : mEnqueuedChannels) {
+            if (ch) ch->setInUse(false);
         }
+        mEnqueuedChannels.clear();
+        return;
+    }
+
+    // Wait for any previous transmission. On timeout, preserve active
+    // mTransmittingChannels and drop only the newly enqueued batch.
+    if (!waitForReady(100)) {
+        for (auto& ch : mEnqueuedChannels) {
+            if (!ch) continue;
+            bool stillActive = false;
+            for (const auto& active : mTransmittingChannels) {
+                if (active == ch) {
+                    stillActive = true;
+                    break;
+                }
+            }
+            if (!stillActive) ch->setInUse(false);
+        }
+        mEnqueuedChannels.clear();
+        return;
     }
 
     mTransmittingChannels.swap(mEnqueuedChannels);
     mEnqueuedChannels.clear();
-    if (mTransmittingChannels.empty()) return;
 
     for (auto& ch : mTransmittingChannels) {
         const u8 pin = static_cast<u8>(ch->getPin());
@@ -128,12 +140,15 @@ void ChannelEngineLPUART::show() FL_NO_EXCEPT {
         }
 
         // Pre-encode raw WS2812 bytes -> 4 wave8 UART bytes each into
-        // the instance's TX buffer (per ILPUARTInstance contract).
+        // the instance's TX buffer (per ILPUARTInstance contract). Drop the
+        // frame rather than transmitting a silently truncated buffer.
         u8* dst = mInstance->getTxBuffer();
         const u32 dst_size = mInstance->getTxBufferSize();
-        const u32 encoded_bytes = raw_bytes * 4u;
-        const u32 max_raw_safe = (encoded_bytes < dst_size ? encoded_bytes : dst_size) / 4u;
-        for (u32 i = 0; i < max_raw_safe; ++i) {
+        if (!dst || raw_bytes > (0xFFFFFFFFu / 4u) || dst_size < raw_bytes * 4u) {
+            FL_LOG_FLEXIO("ChannelEngineLPUART: TX buffer too small (" << dst_size << " < " << (raw_bytes * 4u) << ")");
+            continue;
+        }
+        for (u32 i = 0; i < raw_bytes; ++i) {
             lpuart_encode_byte(data.data()[i], fl::span<u8, 4>{&dst[i * 4u], 4});
         }
 

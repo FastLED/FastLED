@@ -8,8 +8,11 @@
 
 #ifdef FASTLED_STUB_IMPL
 
+#include "platforms/arm/teensy/teensy4_common/drivers/lpuart/channel_engine_lpuart.h"
 #include "platforms/arm/teensy/teensy4_common/drivers/lpuart/ilpuart_peripheral.h"
 #include "platforms/shared/mock/arm/teensy4/drivers/lpuart/lpuart_peripheral_mock.h"
+#include "fl/channels/data.h"
+#include "fl/chipsets/led_timing.h"
 #include "fl/stl/shared_ptr.h"
 #include "test.h"
 
@@ -121,6 +124,48 @@ FL_TEST_CASE("ILPUARTPeripheral::create returns a mock on the host build") {
     // Should accept a known-good TX pin.
     FL_REQUIRE(periph->validatePin(1).valid);
     FL_REQUIRE_FALSE(periph->validatePin(0).valid);
+}
+
+FL_TEST_CASE("ChannelEngineLPUART releases enqueued channel on missing peripheral and drops undersized TX buffer") {
+    ChannelEngineLPUART nullEngine(nullptr);
+    fl::vector_psram<u8> bytes = {0xAA, 0xBB, 0xCC};
+    auto ch = ChannelData::create(1, makeTimingConfig<TIMING_WS2812_800KHZ>(), fl::move(bytes));
+    nullEngine.enqueue(ch);
+    FL_CHECK(ch->isInUse());
+    nullEngine.show();
+    FL_CHECK_FALSE(ch->isInUse());
+
+    struct ShortBufferInstance : ILPUARTInstance {
+        u8 buf[4] = {};
+        int* showCount = nullptr;
+        explicit ShortBufferInstance(int* counter) : showCount(counter) {}
+        u8* getTxBuffer() FL_NO_EXCEPT override { return buf; }
+        u32 getTxBufferSize() const FL_NO_EXCEPT override { return sizeof(buf); }
+        void show() FL_NO_EXCEPT override {
+            if (showCount) {
+                ++(*showCount);
+            }
+        }
+    };
+    struct ShortBufferPeripheral : ILPUARTPeripheral {
+        int createCount = 0;
+        int showCount = 0;
+        LPUARTPinResult validatePin(u8) const FL_NO_EXCEPT override { return {true, nullptr}; }
+        fl::unique_ptr<ILPUARTInstance> createInstance(
+            u8, u32, bool, u32, u32, u32, u32) FL_NO_EXCEPT override {
+            ++createCount;
+            return fl::make_unique<ShortBufferInstance>(&showCount);
+        }
+    };
+    auto shortPeriph = fl::make_shared<ShortBufferPeripheral>();
+    ChannelEngineLPUART shortEngine(shortPeriph);
+    fl::vector_psram<u8> bytes2 = {0x11, 0x22, 0x33};  // Needs 12 encoded bytes > 4
+    auto ch2 = ChannelData::create(1, makeTimingConfig<TIMING_WS2812_800KHZ>(), fl::move(bytes2));
+    shortEngine.enqueue(ch2);
+    shortEngine.show();
+    FL_CHECK_EQ(shortPeriph->createCount, 1);
+    FL_CHECK_EQ(shortPeriph->showCount, 0);
+    FL_CHECK_FALSE(ch2->isInUse());
 }
 
 }  // FL_TEST_FILE
