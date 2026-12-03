@@ -369,6 +369,16 @@ reviews:
         tracked in FastLED/FastLED#4720; do not flag untouched lines.
         Reference: `.claude/skills/code-review/review-rules.md` ->
         "examples/AutoResearch/** changes - PLATFORM NEUTRALITY".
+    - path: ".github/workflows/check_attiny85.yml"
+      instructions: |
+        BINARY-SIZE THRESHOLD LOCKDOWN (companion to `check_*_size.yml`).
+
+        The `max_size` and `max_size_apa102` values in `check_attiny85.yml` are
+        FROZEN in `ci/lint/check_size_thresholds.py`. Flag as HIGH SEVERITY any
+        PR that raises `max_size` or `max_size_apa102` without ALSO updating
+        `ci/lint/check_size_thresholds.py`, updating `docs/SIZE_THRESHOLD_HISTORY.md`,
+        linking an open tracking issue, and obtaining explicit maintainer sign-off.
+
     - path: ".github/workflows/check_*_size.yml"
       instructions: |
         BINARY-SIZE THRESHOLD LOCKDOWN.

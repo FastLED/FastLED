@@ -14,6 +14,7 @@ This doc is paired with `ci/lint/check_size_thresholds.py` (the lockdown lint) a
 
 | Board | Workflow file | Frozen `max_size` | Frozen `max_size_apa102` | Status | Tracking issue | Notes |
 |---|---|---:|---:|---|---|---|
+| attiny85 | `check_attiny85.yml` | 2628 / -1 | 12000 / -1 | real ceiling | #4743, #5492 | ATtiny85 has 8 KB flash. #4743 tightened Blink from 9500 to the measured 2628 B image flash; `build_no_forced_inline` uses `-1`. Added to `ci/lint/check_size_thresholds.py` in #5492. `tests/data/attiny85_bloat_budget.json` additionally enforces 189 B attributed RAM. |
 | uno | `check_uno_size.yml` | 5130 / -1 | 3642 / -1 | real ceiling | — | AVR ATmega328P has 32 KB flash. The `-1` second value is the `build_no_forced_inline` job's "no check" sentinel. Apa102 was tightened from 12050 → 9300 in `7edaf80f0` and 9300 → 8500 in #4725 (Arduino `Serial` stopped linking into sketches that never print; Apa102 measured 4510 → 3682 B). Both real optimisations, not bumps. #4742 ratchets Blink 11000 → 5138 and Apa102 8500 → 3650 to measured default image flash after exact adjustment arithmetic, compact RGBW selectors and AVR flash banner storage. Dedicated bloat budgets additionally enforce attributed RAM (Blink 438 B, Apa102 290 B). #4743 narrows bounded controller indices on 16-bit-int targets, ratcheting another 8 B each to 5130 / 3642. |
 | bluepill | `check_bluepill_size.yml` | 55000 | 45000 | real ceiling | — | STM32F103C8 has 64 KB flash. Workflow created at current values in `bf76a0319` (2025-06-25). Never bumped. |
 | esp32dev | `check_esp32_size.yml` | 313231 | 330000 | real ceilings | #3870 | #3870 found that the 402252-byte Blink result came from a silent legacy-backend fallback: build metadata exposes the fbuild size tool as `aliases.size`, while `compiled_size` looked only for `size_path`. The corrected fbuild measurement is 337355 B with Arduino-ESP32 3.3.11, so Blink received a narrow 10 KB framework rebaseline. Apa102 stays at 330000 after its templated `addLeds` path stopped enrolling every ESP32 driver; it measures 321275 B. #4738 ratchets Blink to 313231 B measured ELF text+data after RMT state packing, initialization of HTTP route ownership on actual use, and constant-initialized SPI host tracking; default board totals 310428/25892 B and scoped attributed RAM 34489 B. |
@@ -41,7 +42,8 @@ These are the events the audit found in `git log --all --follow --patch -- .gith
 | 2026-06-19 | `876409988` (PR #3295) | 330000 → 700000 | band-aid: CI red on master because the `[env:esp32dev]` size-strip flags weren't reaching fbuild (#3298) | **band-aid (reverted)** |
 | 2026-06-19 | `5dd070abc` (PR #3268), `30ee2eba2` (PR #3295 follow-up) | (intermediate work) | port the size-strip flags into `ci/boards.py::ESP32DEV.build_flags` | progress on #3298 |
 | 2026-06-19 | `ee842e51d` (PR #3303) | 700000 → 330000 | lockdown + revert: 330000 is the real ceiling; CI stays red until #3298 is fixed | superseded by #3870 |
-| 2026-08-18 | #3870 | Blink: 330000 → 340000; Apa102 unchanged | Correct the fbuild size-tool lookup (402252 B legacy fallback → 337355 B fbuild ELF); accommodate Arduino-ESP32 3.3.11 with 2645 B headroom. Remove Apa102's all-driver over-link (391463 B → 321275 B). | **current frozen values** |
+| 2026-08-18 | #3870 | Blink: 330000 → 340000; Apa102 unchanged | Correct the fbuild size-tool lookup (402252 B legacy fallback → 337355 B fbuild ELF); accommodate Arduino-ESP32 3.3.11 with 2645 B headroom. Remove Apa102's all-driver over-link (391463 B → 321275 B). | superseded by #4738 |
+| 2026-10-07 | #4738 | Blink: 340000 → 313231; Apa102 unchanged | Measured ELF text+data after RMT state packing, on-demand HTTP route ownership, and constant-initialized SPI host tracking. | **current frozen values** |
 
 ### teensy41 (`check_teensy41_size.yml`)
 
@@ -62,9 +64,9 @@ These are the events the audit found in `git log --all --follow --patch -- .gith
 
 `check_uno_size.yml`, `check_bluepill_size.yml`, `check_teensy30/31/32/35/36/lc_size.yml`: created at their current values and never bumped after creation (apart from Uno's *tightenings*: Apa102 12050 → 9300 in `7edaf80f0`, 9300 → 8500 in #4725, and #4742's measured Blink 11000 → 5138 / Apa102 8500 → 3650). All flagged **real ceiling**.
 
-### ATtiny85 legacy workflow
+### ATtiny85 workflow (`check_attiny85.yml`)
 
-#4743 tightens `check_attiny85.yml` Blink from 9500 to the measured 2628 B image flash. Its existing Apa102 and no-forced-inline limits are unchanged. This legacy filename is outside the `check_*_size.yml` frozen registry. `tests/data/attiny85_bloat_budget.json` additionally enforces 189 B attributed RAM; physical board RAM is 161 B because symbol attribution counts aliased vtables separately. Measurements use fbuild 2.5.37, AVR GCC 7.3.0-atmel3.6.1-arduino7, ATTinyCore 1.5.2 and 8 MHz.
+#4743 tightened `check_attiny85.yml` Blink from 9500 to the measured 2628 B image flash. Its existing Apa102 (12000 B) and no-forced-inline (`-1`) limits are unchanged. #5492 added `check_attiny85.yml` to the `ci/lint/check_size_thresholds.py` frozen registry and `.coderabbit.yaml` lockdown rules. `tests/data/attiny85_bloat_budget.json` additionally enforces 189 B attributed RAM; physical board RAM is 161 B because symbol attribution counts aliased vtables separately. Measurements use fbuild 2.5.37, AVR GCC 7.3.0-atmel3.6.1-arduino7, ATTinyCore 1.5.2 and 8 MHz.
 
 ## Band-aid follow-up: how to restore the real ceiling
 

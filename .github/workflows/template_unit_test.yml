@@ -17,6 +17,11 @@ on:
         type: boolean
         default: true
         description: 'Run every native/Python test; false uses ci/native_ci.py smoke inventory'
+      reserved-runs-on:
+        required: false
+        type: string
+        default: ""
+        description: 'JSON runner selection from the caller for this build only.'
 
 permissions:
   contents: read        # Required to checkout code
@@ -29,7 +34,7 @@ defaults:
 
 jobs:
   build:
-    runs-on: ${{ inputs.os }}
+    runs-on: ${{ inputs.reserved-runs-on != '' && fromJSON(inputs.reserved-runs-on) || inputs.os }}
     env:
       FASTLED_NATIVE_CLANG: ${{ startsWith(inputs.os, 'ubuntu') && 'soldr' || '' }}
     timeout-minutes: 45
@@ -53,23 +58,46 @@ jobs:
           cache-dependency-glob: "**/pyproject.toml"
           version: "0.8.0" # 0.8.8 has problems with deployment on linux.
 
-      - name: Install libunwind-dev (Linux only)
+      - name: Install Linux system packages (libunwind-dev, clang-tools)
         if: runner.os == 'Linux'
-        # Refresh apt indexes before install so stale mirror metadata
-        # (e.g. a transitional liblzma-dev version the mirror hasn't
-        # propagated yet, returning 404) doesn't fail the build.
+        # Strip the optional Microsoft apt source that periodically returns 403
+        # on hosted Ubuntu images, and install both libunwind-dev and clang-tools
+        # in one pass (skipping apt completely if already present on the runner).
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libunwind-dev
+          if ! dpkg -s libunwind-dev clang-tools >/dev/null 2>&1; then
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+              /etc/apt/sources.list.d/microsoft-prod.sources
+            sudo apt-get update
+            sudo apt-get install -y libunwind-dev clang-tools
+          fi
 
-      - name: Install
-        run: ./install
+      - name: Sync Python environment
+        # Use `uv sync --frozen` instead of `./install` in CI: `./install`
+        # creates a second Python 3.11 venv, runs `uv sync --refresh` twice,
+        # configures an unused `.build/meson-quick` tree, and downloads JS tools
+        # on platforms that never run JS lint (~45-65s wasted per job).
+        run: uv sync --frozen
+        shell: bash
+
+      - name: Python lint and lockdown checks
+        if: runner.os == 'Linux'
+        run: |
+          uv run ruff check --output-format=concise ci/ test.py
+          uv run ruff format --check ci/ test.py
+          uv run ty check ci/
+          uv run python ci/lint/check_size_thresholds.py
+          uv run python ci/lint/blink_lockdown.py
+          uv run python ci/lint/root_project_ini_lockdown.py
         shell: bash
 
       - name: JavaScript lint
         if: runner.os == 'Linux'
         run: |
           set -o pipefail
+          uv run ci/setup-js-linting-fast.py
+          if [ -d ".cache/js-tools" ] && [ ! -d ".cache/js-tools/node_modules/typescript" ]; then
+            (cd .cache/js-tools && ./node/bin/npm install typescript)
+          fi
           bash lint --js 2>&1 | tee js-lint.log
           grep -q 'ESLint completed successfully' js-lint.log
           grep -q 'TypeScript type checking completed successfully' js-lint.log
@@ -114,10 +142,15 @@ jobs:
             exit 0
           fi
           if [[ "$RUNNER_OS" == "Linux" ]]; then
-            sudo apt-get update
-            sudo apt-get install -y clang-tools
-            if ! command -v clang-query >/dev/null 2>&1; then
+            query_bin="$(find /usr/bin -maxdepth 1 -name 'clang-query-*' | sort -V | tail -n 1)"
+            if [[ -z "$query_bin" ]]; then
+              sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+                /etc/apt/sources.list.d/microsoft-prod.sources
+              sudo apt-get update
+              sudo apt-get install -y clang-tools
               query_bin="$(find /usr/bin -maxdepth 1 -name 'clang-query-*' | sort -V | tail -n 1)"
+            fi
+            if ! command -v clang-query >/dev/null 2>&1; then
               test -x "$query_bin"
               mkdir -p "$RUNNER_TEMP/clang-query-bin"
               ln -s "$query_bin" "$RUNNER_TEMP/clang-query-bin/clang-query"
