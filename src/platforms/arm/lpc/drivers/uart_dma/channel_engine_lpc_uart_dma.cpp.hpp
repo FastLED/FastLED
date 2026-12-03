@@ -11,6 +11,7 @@
 #include "fl/stl/cstddef.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/stdint.h"
+#include "fl/stl/unique_ptr.h"
 #include "fl/stl/utility.h"
 
 namespace fl {
@@ -129,11 +130,12 @@ size_t encodeLpcUartBytes(const u8* input, size_t inputSize, u8* output,
 ChannelEngineLpcUartDma::~ChannelEngineLpcUartDma() {
     if (mTransmissionActive) {
         if (!lpc::LpcUartDmaRuntime::abortStream()) {
-            // DMA channel could not be confirmed idle: retain buffer ownership
-            // so hardware cannot read freed memory.
+            // DMA channel could not be confirmed idle: intentionally leak this
+            // encoded buffer in its own heap holder so hardware cannot read
+            // freed memory and a later failed abort cannot overwrite it.
             FL_ERROR("LPC UART DMA: Destructor abort timed out with DMA busy; retaining encoded buffer");
-            static fl::vector<u8> sRetainedEncodedBuffer;
-            sRetainedEncodedBuffer = fl::move(mEncodedBuffer);
+            auto retained = fl::make_unique<fl::vector<u8>>(fl::move(mEncodedBuffer));
+            (void)retained.release();
         }
         mTransmissionActive = false;
     }

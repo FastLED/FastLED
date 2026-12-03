@@ -147,6 +147,7 @@ public:
         const u8* volatile src = nullptr;
         volatile u32 remaining = 0;
         volatile bool running = false;
+        volatile bool abortPending = false;
     };
 
     static constexpr bool isMovableUartPin(u8 pin) FL_NO_EXCEPT {
@@ -355,6 +356,14 @@ public:
         }
 #endif
         StreamState& stream = streamState();
+        if (stream.abortPending) {
+            // Complete deferred teardown from a prior failed abort; fail
+            // cleanly instead of stalling if hardware DMA is still BUSY.
+            if (!abortStream()) {
+                return false;
+            }
+            DMA0->COMMON[0].ENABLESET = (1UL << kDmaChannel);
+        }
         while (!done()) {
             __asm volatile("wfi" ::: "memory");
         }
@@ -378,7 +387,7 @@ public:
     }
 
     static bool streamDone() FL_NO_EXCEPT {
-        if (streamState().running || !done()) {
+        if (streamState().abortPending || streamState().running || !done()) {
             return false;
         }
         return (uartBlock()->STAT & USART_STAT_TXIDLE_MASK) != 0u;
@@ -389,20 +398,26 @@ public:
         __disable_irq();
         DMA0->COMMON[0].INTENCLR = (1UL << kDmaChannel);
         DMA0->COMMON[0].ENABLECLR = (1UL << kDmaChannel);
-        // UM11029 §16.6.15: wait until BUSY clears before writing ABORT.
+        // UM11029 section 16.6.15: wait until BUSY clears before writing ABORT.
         for (u32 i = 0; i < 10000u && (DMA0->COMMON[0].BUSY & (1UL << kDmaChannel)); ++i) {
         }
+        StreamState& stream = streamState();
         if ((DMA0->COMMON[0].BUSY & (1UL << kDmaChannel)) != 0u) {
+            fl::lpc::registerDmaChannelIsr(kDmaChannel, nullptr, nullptr);
+            stream.src = nullptr;
+            stream.remaining = 0u;
+            stream.running = false;
+            stream.abortPending = true;
             __set_PRIMASK(primask);
             return false;
         }
         DMA0->COMMON[0].ABORT = (1UL << kDmaChannel);
         DMA0->COMMON[0].INTA = (1UL << kDmaChannel);
         fl::lpc::registerDmaChannelIsr(kDmaChannel, nullptr, nullptr);
-        StreamState& stream = streamState();
         stream.src = nullptr;
         stream.remaining = 0u;
         stream.running = false;
+        stream.abortPending = false;
         __set_PRIMASK(primask);
         return true;
     }
@@ -610,6 +625,7 @@ public:
         const u8* volatile src = nullptr;
         volatile u32 remaining = 0;
         volatile bool running = false;
+        volatile bool abortPending = false;
     };
 
     static StreamState sStream;
