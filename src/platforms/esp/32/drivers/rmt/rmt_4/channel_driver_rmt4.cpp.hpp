@@ -265,12 +265,31 @@ ChannelEngineRMT4Impl::~ChannelEngineRMT4Impl() {
         destroyChannel(&state);
     }
     clearPendingChannels();
-    for (auto &data : mEnqueuedChannels) { data->setInUse(false); }
+    for (auto &data : mEnqueuedChannels) {
+        if (data) {
+            data->setInUse(false);
+        }
+    }
+    mEnqueuedChannels.clear();
     unlockFlash();
 }
 
 void ChannelEngineRMT4Impl::clearPendingChannels() FL_NO_EXCEPT {
-    for (auto &data : mPendingChannels) { data->setInUse(false); }
+    for (auto &data : mPendingChannels) {
+        if (!data) {
+            continue;
+        }
+        bool activeInHw = false;
+        for (const auto &state : mChannels) {
+            if (state.inUse && state.sourceData == data) {
+                activeInHw = true;
+                break;
+            }
+        }
+        if (!activeInHw) {
+            data->setInUse(false);
+        }
+    }
     mPendingChannels.clear();
 }
 
@@ -619,7 +638,18 @@ void ChannelEngineRMT4Impl::enqueue(ChannelDataPtr data) FL_NO_EXCEPT {
         const size_t previous = mEnqueuedChannels.size();
         mEnqueuedChannels.push_back(fl::move(data));
         if (mEnqueuedChannels.size() == previous) {
-            data->setInUse(false);
+            if (data) {
+                bool activeInHw = false;
+                for (const auto &state : mChannels) {
+                    if (state.inUse && state.sourceData == data) {
+                        activeInHw = true;
+                        break;
+                    }
+                }
+                if (!activeInHw) {
+                    data->setInUse(false);
+                }
+            }
             mError = true;
         }
     } else {
@@ -630,11 +660,27 @@ void ChannelEngineRMT4Impl::enqueue(ChannelDataPtr data) FL_NO_EXCEPT {
 void ChannelEngineRMT4Impl::show() FL_NO_EXCEPT {
     lockFlash();
     for (auto &data : mEnqueuedChannels) {
+        if (!data) {
+            continue;
+        }
         const size_t previous = mPendingChannels.size();
         mPendingChannels.push_back(fl::move(data));
         if (mPendingChannels.size() == previous) {
-            data->setInUse(false);
+            if (data) {
+                bool activeInHw = false;
+                for (const auto &state : mChannels) {
+                    if (state.inUse && state.sourceData == data) {
+                        activeInHw = true;
+                        break;
+                    }
+                }
+                if (!activeInHw) {
+                    data->setInUse(false);
+                }
+            }
             mError = true;
+        } else {
+            mPendingChannels.back()->setInUse(true);
         }
     }
     mEnqueuedChannels.clear();
