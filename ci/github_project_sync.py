@@ -12,7 +12,6 @@ Requires a GitHub App token with project read/write scope.
 
 from __future__ import annotations
 
-import _thread
 import json
 import os
 import sys
@@ -22,6 +21,15 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+
+
+# The workflow runs this file by path (`python ci/github_project_sync.py`), so
+# the repo root is not on sys.path; add it to reach the shared ci helpers.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from ci.util.global_interrupt_handler import (  # noqa: E402
+    handle_keyboard_interrupt,
+)
 
 
 VALID_OWNER_TYPES = {"organization", "user"}
@@ -133,9 +141,9 @@ def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
                 continue
             try:
                 detail = error.read().decode("utf-8", errors="replace")
-            except KeyboardInterrupt:
+            except KeyboardInterrupt as ki:
                 error.close()
-                _thread.interrupt_main()
+                handle_keyboard_interrupt(ki)
                 raise
             except Exception as read_error:  # noqa: BLE001
                 detail = f"<unreadable body: {read_error}>"
