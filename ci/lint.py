@@ -36,6 +36,7 @@ from ci.lint.stage_impls import (
     run_python_pipeline,
 )
 from ci.lint.stages import LintStage
+from ci.lint.workflow_uv_python import run as run_workflow_uv_python
 from ci.lint_meson.run_all_checkers import run_meson_lint
 from ci.release import run_release_version_lint
 from ci.util.global_interrupt_handler import install_signal_handler, wait_for_cleanup
@@ -332,6 +333,15 @@ def create_stages(args: LintArgs) -> list[LintStage]:
                 name="blink_lockdown",
                 display_name="BLINK SKETCH LOCKED",
                 run_fn=run_blink_lockdown,
+                timeout=10.0,
+            )
+        )
+        # Every Python call in a workflow run block goes through `uv run`.
+        stages.append(
+            LintStage(
+                name="workflow_uv_python",
+                display_name="WORKFLOW PYTHON VIA UV RUN",
+                run_fn=run_workflow_uv_python,
                 timeout=10.0,
             )
         )

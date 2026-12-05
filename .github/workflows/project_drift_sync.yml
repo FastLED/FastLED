@@ -38,6 +38,10 @@ jobs:
         with:
           python-version: "3.10"
 
+      - uses: astral-sh/setup-uv@v7
+        with:
+          save-cache: false
+
       - name: Generate App token
         id: app-token
         uses: actions/create-github-app-token@v3
@@ -53,4 +57,4 @@ jobs:
           PROJECT_NUMBER: ${{ vars.PROJECT_NUMBER }}
           FEEDER_REPOS: "FastLED,fbuild,fastled-playground,PlatformIO-Starter,fastled-fastled.github.io,WiLi"
           INCLUDE_CLOSED: ${{ inputs.include_closed || 'false' }}
-        run: python ci/github_project_drift_sync.py
+        run: uv run --no-project python -m ci.github_project_drift_sync
