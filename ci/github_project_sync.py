@@ -12,7 +12,6 @@ Requires a GitHub App token with project read/write scope.
 
 from __future__ import annotations
 
-import _thread
 import json
 import os
 import sys
@@ -22,6 +21,9 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
+
+
+from ci.util.global_interrupt_handler import handle_keyboard_interrupt
 
 
 VALID_OWNER_TYPES = {"organization", "user"}
@@ -133,9 +135,9 @@ def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
                 continue
             try:
                 detail = error.read().decode("utf-8", errors="replace")
-            except KeyboardInterrupt:
+            except KeyboardInterrupt as ki:
                 error.close()
-                _thread.interrupt_main()
+                handle_keyboard_interrupt(ki)
                 raise
             except Exception as read_error:  # noqa: BLE001
                 detail = f"<unreadable body: {read_error}>"

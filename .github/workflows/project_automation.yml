@@ -21,7 +21,7 @@ on:
   #      while secrets are live is the classic pull_request_target RCE.
   #
   #   2. NEVER run a script whose path could be edited by the fork PR.
-  #      `python ci/github_project_sync.py` is base-controlled because of
+  #      `uv run --no-project python -m ci.github_project_sync` is base-controlled because of
   #      invariant #1 — keep it that way. No `bash test`, no `./install`,
   #      nothing from the workspace that the PR could rewrite.
   #
@@ -67,6 +67,8 @@ jobs:
         with:
           python-version: "3.10"
 
+      - uses: astral-sh/setup-uv@v7
+
       - name: Generate GitHub App token
         id: app-token
         uses: actions/create-github-app-token@v3
@@ -90,4 +92,4 @@ jobs:
           EVENT_ACTION: ${{ github.event.action }}
           ITEM_NODE_ID: ${{ github.event.issue.node_id || github.event.pull_request.node_id }}
           IS_DRAFT: ${{ github.event.pull_request.draft || 'false' }}
-        run: python ci/github_project_sync.py
+        run: uv run --no-project python -m ci.github_project_sync
