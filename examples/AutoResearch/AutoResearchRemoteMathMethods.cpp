@@ -53,6 +53,7 @@
 #include "fl/codec/mp4_parser.h"
 #include "fl/stl/detail/memory_file_handle.h"
 #include "fl/fx/frame.h"
+#include "fl/fx/2d/fluid_sim.h"
 
 
 void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
@@ -185,6 +186,63 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
             // Encode as basis-points (1000ths) to avoid float in the json wire fmt
             response.set("speedup_x1000", static_cast<int64_t>(speedup * 1000.0));
         }
+        return response;
+    });
+
+    // Register "fluidSimPerf" - fl::FluidSim per-frame cost (#5418).
+    // Runs draw() on a WxH grid (default 48x32, the #5418 target) with a
+    // synthetic 16 ms clock so every frame is one solver substep with the
+    // default auto-injected jets. Args: {W, H, frames} (optional).
+    remote.bind("fluidSimPerf", [](const fl::json& args) -> fl::json {
+        int W = 48;
+        int H = 32;
+        int frames = 60;
+        fl::json config;
+        if (args.is_object()) {
+            config = args;
+        } else if (args.is_array() && args.size() >= 1 && args[0].is_object()) {
+            config = args[0];
+        }
+        if (!config.is_null()) {
+            if (config.contains("W") && config["W"].is_int()) {
+                W = static_cast<int>(config["W"].as_int().value());
+            }
+            if (config.contains("H") && config["H"].is_int()) {
+                H = static_cast<int>(config["H"].as_int().value());
+            }
+            if (config.contains("frames") && config["frames"].is_int()) {
+                frames = static_cast<int>(config["frames"].as_int().value());
+            }
+        }
+        fl::json response = fl::json::object();
+        response.set("W", static_cast<int64_t>(W));
+        response.set("H", static_cast<int64_t>(H));
+        response.set("frames", static_cast<int64_t>(frames));
+        if (W < 4 || H < 4 || W > 128 || H > 128 || frames < 1 || frames > 1000) {
+            response.set("success", false);
+            response.set("error", "out_of_range");
+            return response;
+        }
+        fl::XYMap xy = fl::XYMap::constructRectangularGrid(
+            static_cast<fl::u16>(W), static_cast<fl::u16>(H));
+        fl::FluidSim sim(xy);
+        fl::vector<CRGB> leds(static_cast<fl::size>(W * H));
+        fl::span<CRGB> span(leds.data(), leds.size());
+        fl::u32 now = 0;
+        sim.draw(fl::DrawContext(now, span)); // allocate + warm up
+        const fl::u32 t0 = fl::micros();
+        for (int i = 0; i < frames; ++i) {
+            now += 16;
+            sim.draw(fl::DrawContext(now, span));
+        }
+        const fl::u32 totalUs = fl::micros() - t0;
+        const double usPerFrame =
+            static_cast<double>(totalUs) / static_cast<double>(frames);
+        response.set("success", sim.valid());
+        response.set("total_us", static_cast<int64_t>(totalUs));
+        response.set("us_per_frame", usPerFrame);
+        response.set("fps", usPerFrame > 0.0 ? 1000000.0 / usPerFrame : 0.0);
+        response.set("peak_density", static_cast<double>(sim.peakDensity()));
         return response;
     });
 
