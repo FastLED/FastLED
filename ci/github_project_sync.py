@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-
 from ci.util.global_interrupt_handler import handle_keyboard_interrupt
 
 

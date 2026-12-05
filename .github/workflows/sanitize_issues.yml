@@ -100,6 +100,8 @@ jobs:
           python-version: "3.10"
 
       - uses: astral-sh/setup-uv@v7
+        with:
+          save-cache: false
 
       - name: Screen the submission with Jev
         env:
