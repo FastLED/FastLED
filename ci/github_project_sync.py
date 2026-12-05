@@ -12,6 +12,7 @@ Requires a GitHub App token with project read/write scope.
 
 from __future__ import annotations
 
+import _thread
 import json
 import os
 import sys
@@ -132,6 +133,10 @@ def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
                 continue
             try:
                 detail = error.read().decode("utf-8", errors="replace")
+            except KeyboardInterrupt:
+                error.close()
+                _thread.interrupt_main()
+                raise
             except Exception as read_error:  # noqa: BLE001
                 detail = f"<unreadable body: {read_error}>"
             finally:
