@@ -319,6 +319,11 @@ void AutoResearchRemoteControl::bindNetworkMethods(fl::Remote& remote) {
     // "wifiStop" — tear down STA + AP.
     remote.bind("wifiStop", [](const fl::json& args) -> fl::json {
         fl::net::wifi::stop();
+        // The shared stop also tears down any AP started by startNetClient /
+        // startNetServer / startOta, so drop their cached "AP up" flags or
+        // the next start would early-return without restarting the AP.
+        getNetState().wifi_ap_active = false;
+        getOtaState().wifi_ap_active = false;
         fl::json response = fl::json::object();
         response.set("success", true);
         return response;

@@ -30,7 +30,7 @@
 #include "fl/stl/unique_ptr.h"
 #include "fl/stl/singleton.h"
 #include "platforms/is_platform.h"
-#ifdef FL_IS_ESP32  // ok platform specific - ESP32-only diagnostic RPC headers
+#ifdef FL_IS_ESP32  // ok platform specific - PARLIO engine internals + raw IDF parlio_tx for parlioMetrics/parlioRawTest; no core API exposes driver ISR/DMA counters or raw peripheral TX
 #include "platforms/esp/32/feature_flags/enabled.h"
 #if FASTLED_ESP32_HAS_PARLIO
 #include "platforms/esp/32/drivers/parlio/parlio_engine.h"
@@ -312,7 +312,7 @@ void AutoResearchRemoteControl::bindSystemMethods(fl::Remote& remote) {
     // "parlioMetrics" — PARLIO engine ISR/DMA counters (C6 bring-up,
     // FastLED#3576 Phase 7). Reads the engine's debug metrics AFTER a
     // test to see whether the TX ISRs ever fired.
-#if defined(FL_IS_ESP32) && FASTLED_ESP32_HAS_PARLIO  // ok platform specific - parlioRawTest drives the raw IDF PARLIO TX API
+#if defined(FL_IS_ESP32) && FASTLED_ESP32_HAS_PARLIO  // ok platform specific - reads ParlioEngine ISR/DMA debug metrics; no core API exposes driver-internal counters
     remote.bind("parlioMetrics", [](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
         const auto m = fl::detail::ParlioEngine::getInstance().getDebugMetrics();
