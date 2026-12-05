@@ -99,6 +99,8 @@ jobs:
         with:
           python-version: "3.10"
 
+      - uses: astral-sh/setup-uv@v7
+
       - name: Screen the submission with Jev
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -110,9 +112,9 @@ jobs:
           DISPATCH_ISSUE: ${{ inputs.issue }}
         run: |
           if [ -n "${DISPATCH_ISSUE}" ]; then
-            python ci/issue_sanitizer.py --issue "${DISPATCH_ISSUE}" --verbose
+            uv run --no-project python ci/issue_sanitizer.py --issue "${DISPATCH_ISSUE}" --verbose
           else
-            python ci/issue_sanitizer.py --event --verbose
+            uv run --no-project python ci/issue_sanitizer.py --event --verbose
           fi
 
       # The decision matrix is already in the run summary (the script writes

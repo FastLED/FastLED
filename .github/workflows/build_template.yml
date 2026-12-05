@@ -361,9 +361,12 @@ jobs:
         run: |
           # take the input.args and parse out the first element, which will be the board name
           # do this to input.args
-          python -c "print('${{ inputs.args }}'.split()[0])" > board.txt
+          # First word of inputs.args (passed via env, never interpolated).
+          echo "${ARGS%% *}" > board.txt
           cat board.txt | xargs -I {} uv run ci/ci-cppcheck.py {}
         shell: bash
+        env:
+          ARGS: ${{ inputs.args }}
 
       - name: Check Compiled size of last compiled example
         continue-on-error: true
@@ -448,9 +451,12 @@ jobs:
         timeout-minutes: 5
         run: |
           # Parse the board name from args (first element)
-          python -c "print('${{ inputs.args }}'.split()[0])" > board.txt
+          # First word of inputs.args (passed via env, never interpolated).
+          echo "${ARGS%% *}" > board.txt
           cat board.txt | xargs -I {} uv run ci/symbol_analysis_runner.py --board {} --example Blink --skip-on-failure
         shell: bash
+        env:
+          ARGS: ${{ inputs.args }}
 
       - name: Optimization Report
         if: always()

@@ -76,6 +76,12 @@ jobs:
       # an ESP8266-only or stub/WASM-only push cannot move the ESP32-S3 image,
       # so the gate reports success without building. An explicit label always
       # runs it, and `ci-full` already selects this job.
+      - name: Set up uv (Python toolchain)
+        uses: astral-sh/setup-uv@v7
+        with:
+          save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+          enable-cache: true
+
       - name: Decide whether this change can affect ESP32-S3
         id: relevance
         env:
@@ -104,19 +110,12 @@ jobs:
           elif git rev-parse --verify --quiet "$HEAD_SHA~1" >/dev/null; then
             git diff --name-only "$HEAD_SHA~1" "$HEAD_SHA" > changed.txt
           fi
-          if python3 ci/changed_targets.py --changed-file changed.txt --affects esp32; then
+          if uv run --no-project python ci/changed_targets.py --changed-file changed.txt --affects esp32; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "Skipping the ESP32-S3 bloat gate: the change cannot affect ESP32." >> "$GITHUB_STEP_SUMMARY"
           fi
-
-      - name: Set up uv (Python toolchain)
-        if: steps.relevance.outputs.run == 'true'
-        uses: astral-sh/setup-uv@v7
-        with:
-          save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
-          enable-cache: true
 
       - name: Sync project dependencies
         if: steps.relevance.outputs.run == 'true'
