@@ -6,6 +6,7 @@
 #include "fl/stl/noexcept.h"
 // IWYU pragma: begin_keep
 #include "platforms/is_platform.h"
+#include "platforms/sdk_version.h"
 // IWYU pragma: end_keep
 
 namespace fl {
@@ -51,6 +52,13 @@ constexpr const char* platformName() FL_NO_EXCEPT {
 #else
     return "Unknown platform";
 #endif
+}
+
+/// Return the vendor SDK version for the active build target, e.g. the
+/// ESP-IDF version ("5.5.4") on ESP32, or "n/a" where no versioned
+/// vendor SDK applies (host, WASM, and other platforms).
+constexpr const char* platformSdkVersion() FL_NO_EXCEPT {
+    return FL_PLATFORM_SDK_VERSION;
 }
 
 }  // namespace fl
