@@ -1297,6 +1297,12 @@ class TestWorkflowFile(unittest.TestCase):
             )
         self.assertIsNone(re.search(r"^\s*pull_request:\s*$", self.text, re.M))
 
+    def test_maintainer_opened_containers_are_still_labelled(self) -> None:
+        # The trusted-sender skip must not cover opened/reopened: otherwise a
+        # maintainer-authored issue never earns its first ``sanitized`` label.
+        self.assertIn("github.event.action == 'opened'", self.text)
+        self.assertIn("github.event.action == 'reopened'", self.text)
+
     def test_uses_base_context_and_screens_the_event(self) -> None:
         self.assertIn("pull_request_target:", self.text)
         self.assertIn("issue_comment:", self.text)

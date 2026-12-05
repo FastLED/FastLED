@@ -25,6 +25,14 @@ of other resources still follows the gate below.
 - Trigger and workflow invariants: `.github/workflows/sanitize_issues.yml`
 - Tests: `ci/tests/test_issue_sanitizer.py`
 
+**Maintainer-only containers:** an issue or PR whose title, body and every
+conversation comment were written by trusted authors (see "Who counts as
+trusted") is never screened by Jev and must never block automation. Opening
+or reopening one runs the workflow, which applies `sanitized` without a judge
+call. If the label is still missing, agents may read the container after
+confirming every author is trusted, and should dispatch
+`sanitize_issues.yml` with the issue number to backfill the label.
+
 ## How a container is screened
 
 1. The workflow fires on issue open/edit/reopen, on issue and PR conversation
