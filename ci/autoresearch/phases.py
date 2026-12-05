@@ -3115,6 +3115,31 @@ async def _run_perf_wave2d_tests(ctx: RunContext) -> int:
                     f"{fps:.0f} fps{Style.RESET_ALL}"
                 )
 
+        # --- fl::FluidSim per-frame cost at the #5418 48x32 target -------
+        # Last step: a device panic here (FastLED/fbuild#2264 links an F/D
+        # libm into soft-float RISC-V builds) must not hide the results above.
+        print("   fluidSimPerf (48x32, 10 frames) ...", end="", flush=True)
+        try:
+            fluid_resp = await client.send_and_match(
+                "fluidSimPerf",
+                args=[{"W": 48, "H": 32, "frames": 10}],
+                match_key="success",
+                retries=2,
+            )
+        except RpcTimeoutError:
+            results["bench"]["fluid_sim_48x32"] = {
+                "success": False,
+                "error": "timeout (device panic or hang)",
+            }
+            print(f" {Fore.RED}TIMEOUT (device panic or hang){Style.RESET_ALL}")
+        else:
+            results["bench"]["fluid_sim_48x32"] = fluid_resp.data
+            print(
+                f" {Fore.GREEN}"
+                f"{float(fluid_resp.data.get('us_per_frame', 0.0)):.0f} us/frame, "
+                f"{float(fluid_resp.data.get('fps', 0.0)):.1f} fps{Style.RESET_ALL}"
+            )
+
         if untrusted_reasons:
             results["untrusted"] = True
             print()

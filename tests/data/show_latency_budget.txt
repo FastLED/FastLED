@@ -16,7 +16,14 @@
 # on master after #5358, #5360, #5364, #5508 (#5378) on ESP32-C6 @ 160 MHz.
 # Previously 205-225 us (12.4k instr/show) when 280 us was set; 357 us before
 # #5358; 1687 us before #5350.
+# Re-measured 2026-12-05 on master 86e4d73a80: 106.8 us mean (min 105,
+# max 151; 8,352 instr/show, IPC 0.49).
 esp32c6 RMT 175
 # esp32c6 PARLIO: measured 296.8 us mean (min 292, max 420; 25,621 instr/show,
 # IPC 0.54; post-show DRAINING 554, READY 0) on ESP32-C6 @ 160 MHz.
+# Re-measured 2026-12-05 on master 86e4d73a80: 325.1 us mean (min 317,
+# max 439; 26,834 instr/show, IPC 0.52; DRAINING 553, READY 0).
 esp32c6 PARLIO 360
+# esp32c6 has no other legacy-bindable driver: LegacyClocklessProxy.h binds
+# the legacy templates to PARLIO (default) or RMT, so `--legacy --spi`
+# fails with LegacyDriverMismatch and the gate cannot measure SPI there.
