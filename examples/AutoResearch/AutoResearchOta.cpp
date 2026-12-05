@@ -54,22 +54,21 @@ AutoResearchOtaState& getOtaState() {
 // stub branch — esp_wifi.h does not even preprocess there
 // (CONFIG_ESP_WIFI_* are absent from its sdkconfig). Gate on actual
 // WiFi silicon, not on the family macro. (FastLED#3576 Phase 4)
-#if defined(FL_IS_ESP32)
+#if defined(FL_IS_ESP32)  // ok platform specific - SOC_WIFI_SUPPORTED lives in the ESP32 soc caps
 #include "soc/soc_caps.h"  // SOC_WIFI_SUPPORTED
 #endif
 
-#if defined(FL_IS_ESP32) && defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED
+#if defined(FL_IS_ESP32) && defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED  // ok platform specific - ESP-IDF httpd artifact server + LittleFS (no fl HTTP-server file streaming yet)
 
 #include "fl/net/ota.h"
+#include "fl/net/wifi.h"
+#include "fl/stl/static_assert.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/unique_ptr.h"
 #include <Arduino.h>
 
-// ESP-IDF headers for WiFi AP
+// ESP-IDF HTTP server for the artifact endpoint
 // IWYU pragma: begin_keep
-#include <esp_wifi.h>
-#include <esp_netif.h>
-#include <esp_event.h>
 #include <esp_http_server.h>
 #include <LittleFS.h>
 #include <mbedtls/sha256.h>
@@ -77,9 +76,6 @@ AutoResearchOtaState& getOtaState() {
 
 struct EspOtaRuntimeState {
     fl::unique_ptr<fl::net::OTA> ota;
-    esp_netif_t* netif_ap = nullptr;
-    bool event_loop_initialized = false;
-    bool wifi_initialized = false;
 };
 
 struct OtaArtifactState {
@@ -208,75 +204,18 @@ static esp_err_t serveOtaArtifact(httpd_req_t* request) {
 
 static bool initOtaWifiAP() {
     AutoResearchOtaState& otaState = getOtaState();
-    EspOtaRuntimeState& runtimeState = getEspOtaRuntimeState();
     if (otaState.wifi_ap_active) {
         return true;  // Already active
     }
-
-    // Initialize TCP/IP stack (safe to call multiple times)
-    esp_err_t err = esp_netif_init();
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        FL_WARN("[OTA] esp_netif_init failed: " << esp_err_to_name(err));
+    // fl::net::wifi owns the netif / event-loop / driver bring-up and
+    // configures a WPA2 AP with max 4 stations on channel 1, matching the
+    // previous hand-rolled esp_wifi_* sequence (FastLED#4720).
+    // startAp falls back to an OPEN AP for passwords under 8 chars.
+    FL_STATIC_ASSERT(sizeof(AUTORESEARCH_OTA_PASSWORD) - 1 >= 8, "WPA2 AP password must be at least 8 characters");
+    if (!fl::net::wifi::startAp(AUTORESEARCH_OTA_SSID, AUTORESEARCH_OTA_PASSWORD, 1)) {
+        FL_WARN("[OTA] fl::net::wifi::startAp failed");
         return false;
     }
-
-    // Create default event loop (safe to call multiple times)
-    if (!runtimeState.event_loop_initialized) {
-        err = esp_event_loop_create_default();
-        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-            FL_WARN("[OTA] esp_event_loop_create_default failed: " << esp_err_to_name(err));
-            return false;
-        }
-        runtimeState.event_loop_initialized = true;
-    }
-
-    // Create default WiFi AP netif
-    if (!runtimeState.netif_ap) {
-        runtimeState.netif_ap = esp_netif_create_default_wifi_ap();
-        if (!runtimeState.netif_ap) {
-            FL_WARN("[OTA] esp_netif_create_default_wifi_ap failed");
-            return false;
-        }
-    }
-
-    // Initialize WiFi with default config
-    if (!runtimeState.wifi_initialized) {
-        wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-        err = esp_wifi_init(&cfg);
-        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-            FL_WARN("[OTA] esp_wifi_init failed: " << esp_err_to_name(err));
-            return false;
-        }
-        runtimeState.wifi_initialized = true;
-    }
-
-    // Configure AP
-    wifi_config_t wifi_config = {};
-    memcpy(wifi_config.ap.ssid, AUTORESEARCH_OTA_SSID, strlen(AUTORESEARCH_OTA_SSID));
-    wifi_config.ap.ssid_len = strlen(AUTORESEARCH_OTA_SSID);
-    memcpy(wifi_config.ap.password, AUTORESEARCH_OTA_PASSWORD, strlen(AUTORESEARCH_OTA_PASSWORD));
-    wifi_config.ap.max_connection = 4;
-    wifi_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
-    wifi_config.ap.channel = 1;
-
-    err = esp_wifi_set_mode(WIFI_MODE_AP);
-    if (err != ESP_OK) {
-        FL_WARN("[OTA] esp_wifi_set_mode failed: " << esp_err_to_name(err));
-        return false;
-    }
-
-    err = esp_wifi_set_config(WIFI_IF_AP, &wifi_config);
-    if (err != ESP_OK) {
-        FL_WARN("[OTA] esp_wifi_set_config failed: " << esp_err_to_name(err));
-        return false;
-    }
-
-    err = esp_wifi_start();
-    if (err != ESP_OK) {
-        FL_WARN("[OTA] esp_wifi_start failed: " << esp_err_to_name(err));
-        return false;
-    }
-
     otaState.wifi_ap_active = true;
     FL_WARN("[OTA] WiFi AP started: SSID=" << AUTORESEARCH_OTA_SSID << " IP=" << AUTORESEARCH_OTA_AP_IP);
     return true;
@@ -334,7 +273,7 @@ fl::json stopOta() {
 
     // Stop WiFi
     if (otaState.wifi_ap_active) {
-        esp_wifi_stop();
+        fl::net::wifi::stop();
         otaState.wifi_ap_active = false;
         FL_WARN("[OTA] WiFi AP stopped");
     }
@@ -577,7 +516,7 @@ fl::json otaArtifactStatus() {
 
 #endif  // FL_IS_ESP32
 
-#if defined(FL_IS_RP2350) && defined(PICO_CYW43_SUPPORTED)
+#if defined(FL_IS_RP2350) && defined(PICO_CYW43_SUPPORTED)  // ok platform specific - Arduino-Pico CYW43 peer, separate WiFiServer backend
 #include "FastLED.h"       // FastLED.watchdog()
 #include "fl/wdt/watchdog.h"
 #include <HTTPUpdate.h>

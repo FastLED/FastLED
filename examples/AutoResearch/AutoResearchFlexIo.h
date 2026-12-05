@@ -31,54 +31,10 @@
 #include "fl/stl/int.h"
 #include "fl/stl/json.h"
 #include "fl/stl/string.h"
-#include "platforms/is_platform.h"
+#include "fl/system/platform_info.h"
 
 namespace autoresearch {
 namespace flex_io {
-
-/// Platform identification string derived from build-time macros.
-inline fl::string siliconName() FL_NO_EXCEPT {
-#if defined(FL_IS_ESP_32DEV)
-    return fl::string::from_literal("ESP32");
-#elif defined(FL_IS_ESP_32S2)
-    return fl::string::from_literal("ESP32-S2");
-#elif defined(FL_IS_ESP_32S3)
-    return fl::string::from_literal("ESP32-S3");
-#elif defined(FL_IS_ESP_32C3)
-    return fl::string::from_literal("ESP32-C3");
-#elif defined(FL_IS_ESP_32C5)
-    return fl::string::from_literal("ESP32-C5");
-#elif defined(FL_IS_ESP_32C6)
-    return fl::string::from_literal("ESP32-C6");
-#elif defined(FL_IS_ESP_32H2)
-    return fl::string::from_literal("ESP32-H2");
-#elif defined(FL_IS_ESP_32P4)
-    return fl::string::from_literal("ESP32-P4");
-#elif defined(FL_IS_TEENSY_4X)
-    return fl::string::from_literal("Teensy-4.x");
-#elif defined(FL_IS_STUB)
-    return fl::string::from_literal("Host-stub");
-#else
-    return fl::string::from_literal("Unknown");
-#endif
-}
-
-/// ESP-IDF version string, or "n/a" on non-ESP32 targets.
-inline fl::string idfVersion() FL_NO_EXCEPT {
-#if defined(FL_IS_ESP32) && defined(ESP_IDF_VERSION_MAJOR)
-    fl::sstream s;
-    s << ESP_IDF_VERSION_MAJOR;
-#if defined(ESP_IDF_VERSION_MINOR)
-    s << '.' << ESP_IDF_VERSION_MINOR;
-#endif
-#if defined(ESP_IDF_VERSION_PATCH)
-    s << '.' << ESP_IDF_VERSION_PATCH;
-#endif
-    return s.str();
-#else
-    return fl::string::from_literal("n/a");
-#endif
-}
 
 /// Return the list of registered driver names. The FLEX_IO slot's
 /// binding is inferred by name — callers can match against the
@@ -119,8 +75,8 @@ inline fl::string firstDriverName() FL_NO_EXCEPT {
 ///   "bus": "FLEX_IO",
 ///   "instance": 0,
 ///   "driverName": "I2S_SPI",          // whatever IChannelDriver::getName() returns
-///   "silicon": "ESP32",
-///   "idfVersion": "5.5.4",
+///   "silicon": "ESP32 (Xtensa)",     // fl::platformName()
+///   "idfVersion": "5.5.4",           // fl::platformSdkVersion(); "n/a" off ESP32
 ///   "supportedByBuild": true          // false when no BusTraits<FLEX_IO, N> for this silicon
 /// }
 /// ```
@@ -139,8 +95,8 @@ inline fl::json buildDeviceInfo(fl::u8 instance) FL_NO_EXCEPT {
         names_arr.push_back(n);
     }
     info.set("registeredDriverNames", names_arr);
-    info.set("silicon", siliconName());
-    info.set("idfVersion", idfVersion());
+    info.set("silicon", fl::platformName());
+    info.set("idfVersion", fl::platformSdkVersion());
     info.set("supportedByBuild",
              firstDriverName() != fl::string::from_literal("<none>"));
     return info;

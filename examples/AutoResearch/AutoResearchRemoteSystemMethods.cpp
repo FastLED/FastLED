@@ -30,7 +30,7 @@
 #include "fl/stl/unique_ptr.h"
 #include "fl/stl/singleton.h"
 #include "platforms/is_platform.h"
-#ifdef FL_IS_ESP32
+#ifdef FL_IS_ESP32  // ok platform specific - ESP32-only diagnostic RPC headers
 #include "platforms/esp/32/feature_flags/enabled.h"
 #if FASTLED_ESP32_HAS_PARLIO
 #include "platforms/esp/32/drivers/parlio/parlio_engine.h"
@@ -76,7 +76,7 @@ FL_EXTERN_C_END
 
 namespace {
 
-#if defined(FL_IS_ESP32) && FASTLED_ESP32_HAS_PARLIO
+#if defined(FL_IS_ESP32) && FASTLED_ESP32_HAS_PARLIO  // ok platform specific - parlioRawTest drives the raw IDF PARLIO TX API
 struct ParlioRawTestState {
     uint8_t buffer[512];
 };
@@ -117,7 +117,7 @@ fl::json autoResearchDeviceJson(const fl::string& name) {
     // would hand them the unspecialized no-op resolver and report
     // is_noop=true / available=false -- the very regression this mapping
     // was added to fix, just moved to a different chip.
-#if defined(FL_IS_RP)
+#if defined(FL_IS_RP)  // ok platform specific - DeviceInfoResolver<SPI,0/1> is specialized only for RP
     if (name == "SPI0") return fl::deviceJson<fl::Bus::SPI, 0>();
     if (name == "SPI1") return fl::deviceJson<fl::Bus::SPI, 1>();
 #endif
@@ -312,7 +312,7 @@ void AutoResearchRemoteControl::bindSystemMethods(fl::Remote& remote) {
     // "parlioMetrics" — PARLIO engine ISR/DMA counters (C6 bring-up,
     // FastLED#3576 Phase 7). Reads the engine's debug metrics AFTER a
     // test to see whether the TX ISRs ever fired.
-#if defined(FL_IS_ESP32) && FASTLED_ESP32_HAS_PARLIO
+#if defined(FL_IS_ESP32) && FASTLED_ESP32_HAS_PARLIO  // ok platform specific - parlioRawTest drives the raw IDF PARLIO TX API
     remote.bind("parlioMetrics", [](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
         const auto m = fl::detail::ParlioEngine::getInstance().getDebugMetrics();
@@ -341,7 +341,7 @@ void AutoResearchRemoteControl::bindSystemMethods(fl::Remote& remote) {
     // unit @ requested clock on a pin, transmit an alternating pattern.
     // Bypasses the FastLED engine completely to split engine bugs from
     // IDF-driver/silicon behavior.
-#if defined(FL_IS_ESP32) && FASTLED_ESP32_HAS_PARLIO
+#if defined(FL_IS_ESP32) && FASTLED_ESP32_HAS_PARLIO  // ok platform specific - parlioRawTest drives the raw IDF PARLIO TX API
     remote.bind("parlioRawTest", [](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
         int pin = 1;
@@ -424,7 +424,7 @@ void AutoResearchRemoteControl::bindSystemMethods(fl::Remote& remote) {
     // timestamps up to 200 edges with the cycle counter. Arm it, run a
     // test, then read back exact pulse widths — a 6-ns logic probe for
     // "transmits but capture sees nothing" investigations.
-#if defined(FL_IS_ESP32)
+#if defined(FL_IS_ESP32)  // ok platform specific - edgeProbe uses the ESP32 GPIO ISR + cycle counter
     remote.bind("edgeProbe", [](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
         int pin = 0;
@@ -478,7 +478,7 @@ void AutoResearchRemoteControl::bindSystemMethods(fl::Remote& remote) {
     // "heapCheck" — heap integrity + stats (FastLED#3588 corruption
     // bisect). heap_caps_check_integrity_all walks every block; with
     // poisoning configured in the IDF libs it also validates canaries.
-#if defined(FL_IS_ESP32)
+#if defined(FL_IS_ESP32)  // ok platform specific - heapCheck reports IDF heap_caps integrity and FreeRTOS task stacks
     remote.bind("heapCheck", [](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
         const bool intact = heap_caps_check_integrity_all(true);
