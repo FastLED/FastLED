@@ -73,9 +73,15 @@ jobs:
     timeout-minutes: 10
     # Keep these sender identities in sync with ci/issue_sanitizer.py.
     # Dispatch is an explicit request to re-screen, regardless of sender.
+    # A maintainer *opening* (or reopening) an issue or PR still runs: the
+    # corpus is all-trusted, so the script labels it without calling Jev.
+    # Skipping those events left maintainer-authored issues permanently
+    # unlabelled and blocked every agent that honours the gate.
     if: >-
       github.repository == 'FastLED/FastLED' &&
       (github.event_name == 'workflow_dispatch' ||
+       ((github.event_name == 'issues' || github.event_name == 'pull_request_target') &&
+        (github.event.action == 'opened' || github.event.action == 'reopened')) ||
        !((github.event.sender.type == 'User' && github.event.sender.login == 'zackees') ||
          (github.event.sender.type == 'Bot' &&
           contains(fromJSON('["coderabbitai[bot]", "github-actions[bot]"]'), github.event.sender.login))))
