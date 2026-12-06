@@ -39,12 +39,15 @@ FL_EXTERN_C_BEGIN
 #include "esp_log.h"
 #include "esp_rom_gpio.h"  // For esp_rom_gpio_connect_out_signal
 #if !defined(CONFIG_FREERTOS_UNICORE)
+#if !defined(FL_RMT5_HAS_NONBLOCKING_IPC)
 #if defined(__has_include) && __has_include("esp_private/esp_ipc.h")
-#include "esp_private/esp_ipc.h"
 #define FL_RMT5_HAS_NONBLOCKING_IPC 1
 #else
-#include "esp_ipc.h"
 #define FL_RMT5_HAS_NONBLOCKING_IPC 0
+#endif
+#endif
+#if FL_RMT5_HAS_NONBLOCKING_IPC
+#include "esp_private/esp_ipc.h"
 #endif
 #include "esp_timer.h"
 // IWYU pragma: begin_keep
@@ -106,6 +109,16 @@ static constexpr size_t kTxCallbackSlots = SOC_RMT_GROUPS * SOC_RMT_TX_CANDIDATE
 static constexpr size_t kTxCallbackSlots = RMT_LL_INST_NUM * RMT_LL_TX_CANDIDATES_PER_INST;
 #endif
 
+#if !defined(CONFIG_FREERTOS_UNICORE)
+#if defined(SOC_CPU_CORES_NUM)
+static constexpr size_t kMaxQuiesceCores = SOC_CPU_CORES_NUM;
+#elif defined(portNUM_PROCESSORS)
+static constexpr size_t kMaxQuiesceCores = portNUM_PROCESSORS;
+#else
+static constexpr size_t kMaxQuiesceCores = 2;
+#endif
+#endif
+
 // Stable ISR user data, owned by the peripheral until the SDK releases the
 // channel. A hardware-bounded slot avoids allocating on channel recreation.
 struct TxCallbackContext {
@@ -117,12 +130,62 @@ struct TxCallbackContext {
     fl::atomic_int isr_core{-1};
     // Monotonic counter incremented before each rmt_transmit().
     fl::atomic_u32 tx_seq{0};
-    // Highest tx_seq for which quiesce was requested after SDK completion.
-    fl::atomic_u32 quiesce_req{0};
-    // Highest quiesce_req confirmed by task-context execution on isr_core.
+    // Highest tx_seq confirmed complete by rmt_tx_wait_all_done() == ESP_OK
+    // (or rejected before submission).
+    fl::atomic_u32 tx_done_seq{0};
+    // Per-core epoch allocated only after SDK completion for tx_done_seq.
+    fl::array<fl::atomic_u32, kMaxQuiesceCores> barrier_epoch{};
+    // Highest tx_done_seq confirmed by task-context execution on isr_core.
     fl::atomic_u32 quiesce_ack{0};
 #endif
 };
+
+#if !defined(CONFIG_FREERTOS_UNICORE)
+namespace {
+
+struct CoreQuiesceSlot {
+    fl::atomic_u32 req_epoch{0};
+    fl::atomic_u32 ack_epoch{0};
+#if !FL_RMT5_HAS_NONBLOCKING_IPC
+    fl::atomic_int init_state{0};  // 0 = uninit, 1 = creating, 2 = ready
+    TaskHandle_t task = nullptr;
+#if defined(configSUPPORT_STATIC_ALLOCATION) && configSUPPORT_STATIC_ALLOCATION
+    StaticTask_t tcb{};
+    StackType_t stack[2048 / sizeof(StackType_t)]{};
+#endif
+#endif
+};
+
+CoreQuiesceSlot sQuiesceSlots[kMaxQuiesceCores];
+
+u32 acquireCoreBarrierEpoch(size_t core) FL_NO_EXCEPT {
+    return sQuiesceSlots[core].req_epoch.fetch_add(1u) + 1u;
+}
+
+void ackCoreBarrierEpoch(CoreQuiesceSlot* slot) FL_NO_EXCEPT {
+    const u32 req = slot->req_epoch.load(fl::memory_order_acquire);
+    u32 cur = slot->ack_epoch.load(fl::memory_order_relaxed);
+    while (static_cast<i32>(cur - req) < 0 &&
+           !slot->ack_epoch.compare_exchange_weak(cur, req, fl::memory_order_release)) {}
+}
+
+#if FL_RMT5_HAS_NONBLOCKING_IPC
+void isrQuiesceIpcCallback(void* arg) {
+    ackCoreBarrierEpoch(static_cast<CoreQuiesceSlot*>(arg));
+}
+#else
+void coreQuiesceWorkerTask(void* arg) {
+    CoreQuiesceSlot* slot = static_cast<CoreQuiesceSlot*>(arg);
+    for (;;) {
+        if (ulTaskNotifyTake(pdTRUE, portMAX_DELAY) > 0) {
+            ackCoreBarrierEpoch(slot);
+        }
+    }
+}
+#endif
+
+} // namespace
+#endif
 
 //=============================================================================
 // Implementation Class (internal)
@@ -166,7 +229,7 @@ private:
         return static_cast<i32>(current - target) >= 0;
     }
     static void advanceMonotonic(fl::atomic_u32& counter, u32 target) FL_NO_EXCEPT;
-    static void isrQuiesceCallback(void* arg);
+    static bool kickCoreQuiesce(int core) FL_NO_EXCEPT;
     TxCallbackContext* findCallbackContext(void* channel_handle) FL_NO_EXCEPT;
     bool quiesceTxIsr(void* channel_handle, i64 remaining_us) FL_NO_EXCEPT;
     static constexpr i64 kRebindQuiesceTimeoutUs = 100000;
@@ -386,6 +449,7 @@ bool Rmt5PeripheralESPImpl::transmit(void* channel_handle, void* encoder_handle,
         FL_WARN("RMT5_PERIPH: rmt_transmit() FAILED: " << esp_err_to_name(err));
 #if !defined(CONFIG_FREERTOS_UNICORE)
         if (tx_ctx != nullptr) {
+            advanceMonotonic(tx_ctx->tx_done_seq, submitted_seq);
             advanceMonotonic(tx_ctx->quiesce_ack, submitted_seq);
         }
 #endif
@@ -401,12 +465,6 @@ bool Rmt5PeripheralESPImpl::waitAllDone(void* channel_handle, u32 timeout_ms) FL
         return false;
     }
 
-#if !defined(CONFIG_FREERTOS_UNICORE)
-    const i64 deadline_us = (timeout_ms == 0)
-        ? 0
-        : (esp_timer_get_time() + static_cast<i64>(timeout_ms) * 1000LL);
-#endif
-
     // Delegate to ESP-IDF
     rmt_channel_handle_t channel = static_cast<rmt_channel_handle_t>(channel_handle);
 
@@ -415,6 +473,16 @@ bool Rmt5PeripheralESPImpl::waitAllDone(void* channel_handle, u32 timeout_ms) FL
     const i32 sdk_timeout_ms = timeout_ms > static_cast<u32>(max_timeout_ms)
         ? max_timeout_ms
         : static_cast<i32>(timeout_ms);
+
+#if !defined(CONFIG_FREERTOS_UNICORE)
+    const i64 deadline_us = (timeout_ms == 0)
+        ? 0
+        : (esp_timer_get_time() + static_cast<i64>(sdk_timeout_ms) * 1000LL);
+    TxCallbackContext* tx_ctx = findCallbackContext(channel_handle);
+    const u32 done_target = (tx_ctx != nullptr)
+        ? tx_ctx->tx_seq.load(fl::memory_order_acquire)
+        : 0u;
+#endif
     esp_err_t err = rmt_tx_wait_all_done(channel, sdk_timeout_ms);
 
     if (err != ESP_OK) {
@@ -427,6 +495,15 @@ bool Rmt5PeripheralESPImpl::waitAllDone(void* channel_handle, u32 timeout_ms) FL
     }
 
 #if !defined(CONFIG_FREERTOS_UNICORE)
+    if (tx_ctx != nullptr &&
+        !seqReached(tx_ctx->tx_done_seq.load(fl::memory_order_acquire), done_target)) {
+        const int core = tx_ctx->isr_core.load(fl::memory_order_acquire);
+        if (core >= 0 && static_cast<size_t>(core) < kMaxQuiesceCores) {
+            const u32 epoch = acquireCoreBarrierEpoch(static_cast<size_t>(core));
+            tx_ctx->barrier_epoch[static_cast<size_t>(core)].store(epoch, fl::memory_order_release);
+        }
+        advanceMonotonic(tx_ctx->tx_done_seq, done_target);
+    }
     // Synchronize with any in-flight rmt_isr_handle_tx_done() tail on another
     // core within the caller's remaining timeout (non-blocking when timeout_ms == 0).
     const i64 remaining_us = (timeout_ms == 0) ? 0 : (deadline_us - esp_timer_get_time());
@@ -516,6 +593,7 @@ bool Rmt5PeripheralESPImpl::registerTxCallback(void* channel_handle,
 #if !defined(CONFIG_FREERTOS_UNICORE)
     ctx->isr_core.store(static_cast<int>(xPortGetCoreID()), fl::memory_order_release);
     const u32 cur_seq = ctx->tx_seq.load(fl::memory_order_relaxed);
+    advanceMonotonic(ctx->tx_done_seq, cur_seq);
     advanceMonotonic(ctx->quiesce_ack, cur_seq);
 #endif
 
@@ -681,10 +759,50 @@ void Rmt5PeripheralESPImpl::advanceMonotonic(fl::atomic_u32& counter, u32 target
                                           fl::memory_order_release)) {}
 }
 
-void Rmt5PeripheralESPImpl::isrQuiesceCallback(void* arg) {
-    TxCallbackContext* ctx = static_cast<TxCallbackContext*>(arg);
-    const u32 req = ctx->quiesce_req.load(fl::memory_order_acquire);
-    advanceMonotonic(ctx->quiesce_ack, req);
+bool Rmt5PeripheralESPImpl::kickCoreQuiesce(int core) FL_NO_EXCEPT {
+    if (core < 0 || static_cast<size_t>(core) >= kMaxQuiesceCores) {
+        return false;
+    }
+    CoreQuiesceSlot& slot = sQuiesceSlots[static_cast<size_t>(core)];
+#if FL_RMT5_HAS_NONBLOCKING_IPC
+    return esp_ipc_call_nonblocking(static_cast<uint32_t>(core), isrQuiesceIpcCallback, &slot) == ESP_OK;
+#else
+    int state = slot.init_state.load(fl::memory_order_acquire);
+    if (state == 0) {
+        int expected = 0;
+        if (slot.init_state.compare_exchange_weak(expected, 1, fl::memory_order_acq_rel)) {
+            const UBaseType_t prio = (configMAX_PRIORITIES > 1)
+                ? static_cast<UBaseType_t>(configMAX_PRIORITIES - 1)
+                : static_cast<UBaseType_t>(1);
+            TaskHandle_t handle = nullptr;
+#if defined(configSUPPORT_STATIC_ALLOCATION) && configSUPPORT_STATIC_ALLOCATION
+            handle = xTaskCreateStaticPinnedToCore(
+                coreQuiesceWorkerTask, "rmt_quiesce",
+                static_cast<uint32_t>(sizeof(slot.stack) / sizeof(StackType_t)),
+                &slot, prio, slot.stack, &slot.tcb, core);
+#else
+            if (xTaskCreatePinnedToCore(
+                    coreQuiesceWorkerTask, "rmt_quiesce", 2048, &slot, prio, &handle, core) != pdPASS) {
+                handle = nullptr;
+            }
+#endif
+            if (handle == nullptr) {
+                slot.init_state.store(0, fl::memory_order_release);
+                return false;
+            }
+            slot.task = handle;
+            slot.init_state.store(2, fl::memory_order_release);
+            state = 2;
+        } else {
+            state = expected;
+        }
+    }
+    if (state != 2 || slot.task == nullptr) {
+        return false;
+    }
+    xTaskNotifyGive(slot.task);
+    return true;
+#endif
 }
 
 TxCallbackContext* Rmt5PeripheralESPImpl::findCallbackContext(void* channel_handle) FL_NO_EXCEPT {
@@ -705,19 +823,34 @@ bool Rmt5PeripheralESPImpl::quiesceTxIsr(void* channel_handle, i64 remaining_us)
     if (seqReached(ctx->quiesce_ack.load(fl::memory_order_acquire), target)) {
         return true;
     }
+    // Ordering guarantee: only accept completion barriers allocated after
+    // rmt_tx_wait_all_done() == ESP_OK. Reject early quiesce requests without
+    // scheduling cross-core work.
+    if (!seqReached(ctx->tx_done_seq.load(fl::memory_order_acquire), target)) {
+        return false;
+    }
     const int core = ctx->isr_core.load(fl::memory_order_acquire);
     if (core < 0 || core == static_cast<int>(xPortGetCoreID())) {
         // Same-core tasks cannot preempt a Level-3 ISR, so the ISR has returned.
+        if (core >= 0 && static_cast<size_t>(core) < kMaxQuiesceCores) {
+            ackCoreBarrierEpoch(&sQuiesceSlots[static_cast<size_t>(core)]);
+        }
         advanceMonotonic(ctx->quiesce_ack, target);
         return true;
     }
-    if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) {
+    if (static_cast<size_t>(core) >= kMaxQuiesceCores ||
+        xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) {
         return false;
     }
-    advanceMonotonic(ctx->quiesce_req, target);
-#if FL_RMT5_HAS_NONBLOCKING_IPC
-    esp_err_t ipc_err = esp_ipc_call_nonblocking(static_cast<uint32_t>(core), isrQuiesceCallback, ctx);
-    if (seqReached(ctx->quiesce_ack.load(fl::memory_order_acquire), target)) {
+    CoreQuiesceSlot& slot = sQuiesceSlots[static_cast<size_t>(core)];
+    const u32 needed_epoch = ctx->barrier_epoch[static_cast<size_t>(core)].load(fl::memory_order_acquire);
+    if (seqReached(slot.ack_epoch.load(fl::memory_order_acquire), needed_epoch)) {
+        advanceMonotonic(ctx->quiesce_ack, target);
+        return true;
+    }
+    (void)kickCoreQuiesce(core);
+    if (seqReached(slot.ack_epoch.load(fl::memory_order_acquire), needed_epoch)) {
+        advanceMonotonic(ctx->quiesce_ack, target);
         return true;
     }
     if (remaining_us <= 0) {
@@ -725,15 +858,12 @@ bool Rmt5PeripheralESPImpl::quiesceTxIsr(void* channel_handle, i64 remaining_us)
     }
     const i64 start_us = esp_timer_get_time();
     const i64 deadline_us = start_us + remaining_us;
-    while (!seqReached(ctx->quiesce_ack.load(fl::memory_order_acquire), target)) {
+    while (!seqReached(slot.ack_epoch.load(fl::memory_order_acquire), needed_epoch)) {
         const i64 now_us = esp_timer_get_time();
         if (now_us >= deadline_us) {
             return false;
         }
-        if (ipc_err == ESP_FAIL) {
-            // Target IPC task was busy; retry non-blocking kick.
-            ipc_err = esp_ipc_call_nonblocking(static_cast<uint32_t>(core), isrQuiesceCallback, ctx);
-        }
+        (void)kickCoreQuiesce(core);
         const i64 left_us = deadline_us - now_us;
         if ((now_us - start_us) >= 500 && left_us >= static_cast<i64>(portTICK_PERIOD_MS) * 1000LL) {
             vTaskDelay(1);
@@ -741,13 +871,8 @@ bool Rmt5PeripheralESPImpl::quiesceTxIsr(void* channel_handle, i64 remaining_us)
             fl::delayMicroseconds(left_us < 20 ? static_cast<u32>(left_us) : 20u);
         }
     }
+    advanceMonotonic(ctx->quiesce_ack, target);
     return true;
-#else
-    if (remaining_us <= 0) {
-        return false;
-    }
-    return esp_ipc_call_blocking(static_cast<uint32_t>(core), isrQuiesceCallback, ctx) == ESP_OK;
-#endif
 }
 #endif
 

@@ -1,6 +1,7 @@
 """Test the real ESP RMT5 adapter against a minimal host SDK."""
 
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,11 @@ SDK = r"""
 #include <cstdio>
 #include <new>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #if TEST_IDF_MAJOR < 6
 #define SOC_RMT_GROUPS 1
 #define SOC_RMT_TX_CANDIDATES_PER_GROUP 4
@@ -59,12 +65,138 @@ inline const auto GPIO_PIN_MUX_REG=[] {
 #define ESP_IDF_VERSION ESP_IDF_VERSION_VAL(TEST_IDF_MAJOR,1,0)
 #define ESP_IDF_VERSION_6_OR_HIGHER (TEST_IDF_MAJOR >= 6)
 using esp_err_t = int;
-constexpr int ESP_OK=0, ESP_ERR_INVALID_ARG=1, ESP_ERR_TIMEOUT=2, ESP_ERR_INVALID_STATE=3;
+constexpr int ESP_FAIL=-1, ESP_OK=0, ESP_ERR_INVALID_ARG=1, ESP_ERR_TIMEOUT=2, ESP_ERR_INVALID_STATE=3;
 constexpr int ESP_LOG_NONE=0, ESP_LOG_WARN=0, RMT_CLK_SRC_DEFAULT=0, MALLOC_CAP_DMA=0;
 constexpr int ESP_CACHE_MSYNC_FLAG_DIR_C2M=1, ESP_CACHE_MSYNC_FLAG_UNALIGNED=2;
 using TickType_t = unsigned;
+using BaseType_t = int;
+using UBaseType_t = unsigned;
+using StackType_t = uint8_t;
+struct StaticTask_t {};
+using TaskFunction_t = void (*)(void*);
+using TaskHandle_t = void*;
 constexpr TickType_t portMAX_DELAY=~0u;
+constexpr BaseType_t pdTRUE=1, pdPASS=1;
+constexpr unsigned portTICK_PERIOD_MS=10u, configMAX_PRIORITIES=25u;
+constexpr int taskSCHEDULER_RUNNING=2;
+#define SOC_CPU_CORES_NUM 2
+#define configSUPPORT_STATIC_ALLOCATION 1
 #define pdMS_TO_TICKS(x) ((x) / 10u)
+using esp_ipc_func_t = void (*)(void*);
+inline std::atomic<int> fake_current_core{0};
+inline std::atomic<int> fake_scheduler_state{taskSCHEDULER_RUNNING};
+inline std::atomic<int64_t> fake_time_us{0};
+inline int64_t esp_timer_get_time() { return fake_time_us.load(std::memory_order_relaxed); }
+inline int xPortGetCoreID() { return fake_current_core.load(std::memory_order_relaxed); }
+inline int xTaskGetSchedulerState() { return fake_scheduler_state.load(std::memory_order_relaxed); }
+inline void vTaskDelay(TickType_t ticks) {
+    fake_time_us.fetch_add(static_cast<int64_t>(ticks) * portTICK_PERIOD_MS * 1000LL,
+                           std::memory_order_relaxed);
+}
+inline std::atomic<int> fake_ipc_calls{0};
+inline std::atomic<int> fake_ipc_busy_failures{0};
+inline std::atomic<bool> fake_ipc_defer{false};
+inline esp_ipc_func_t fake_pending_ipc_fn=nullptr;
+inline void* fake_pending_ipc_arg=nullptr;
+inline esp_err_t esp_ipc_call_nonblocking(uint32_t, esp_ipc_func_t fn, void* arg) {
+    fake_ipc_calls.fetch_add(1, std::memory_order_relaxed);
+    int busy = fake_ipc_busy_failures.load(std::memory_order_relaxed);
+    while (busy > 0 && !fake_ipc_busy_failures.compare_exchange_weak(busy, busy - 1)) {}
+    if (busy > 0) return ESP_FAIL;
+    if (fake_ipc_defer.load(std::memory_order_acquire)) {
+        fake_pending_ipc_fn = fn;
+        fake_pending_ipc_arg = arg;
+        return ESP_OK;
+    }
+    fn(arg);
+    return ESP_OK;
+}
+struct FakeTaskExit {};
+struct FakeWorker {
+    std::mutex m;
+    std::condition_variable cv;
+    int notifies = 0;
+    bool stop = false;
+    bool active = false;
+    std::thread th;
+};
+inline FakeWorker fake_workers[SOC_CPU_CORES_NUM];
+inline thread_local FakeWorker* tls_worker = nullptr;
+inline std::atomic<int> fake_worker_kicks{0};
+inline std::atomic<bool> fake_worker_defer{false};
+inline TaskHandle_t xTaskCreateStaticPinnedToCore(
+    TaskFunction_t fn, const char*, uint32_t, void* arg, UBaseType_t,
+    StackType_t*, StaticTask_t*, BaseType_t core) {
+    if (core < 0 || core >= SOC_CPU_CORES_NUM) return nullptr;
+    FakeWorker& w = fake_workers[core];
+    std::lock_guard<std::mutex> lk(w.m);
+    w.notifies = 0;
+    w.stop = false;
+    w.active = true;
+    w.th = std::thread([&w, fn, arg]() {
+        tls_worker = &w;
+        try { fn(arg); } catch (FakeTaskExit) {}
+    });
+    return &w;
+}
+inline BaseType_t xTaskNotifyGive(TaskHandle_t handle) {
+    fake_worker_kicks.fetch_add(1, std::memory_order_relaxed);
+    auto* w = static_cast<FakeWorker*>(handle);
+    {
+        std::lock_guard<std::mutex> lk(w->m);
+        ++w->notifies;
+    }
+    w->cv.notify_one();
+    return pdPASS;
+}
+inline uint32_t ulTaskNotifyTake(BaseType_t, TickType_t) {
+    FakeWorker* w = tls_worker;
+    std::unique_lock<std::mutex> lk(w->m);
+    w->cv.wait(lk, [&]() {
+        return w->stop || (w->notifies > 0 && !fake_worker_defer.load(std::memory_order_acquire));
+    });
+    if (w->stop) throw FakeTaskExit{};
+    uint32_t count = static_cast<uint32_t>(w->notifies);
+    w->notifies = 0;
+    return count;
+}
+inline void release_fake_workers() {
+    fake_worker_defer.store(false, std::memory_order_release);
+    for (auto& w : fake_workers) {
+        {
+            std::lock_guard<std::mutex> lk(w.m);
+            if (!w.active) continue;
+        }
+        w.cv.notify_all();
+    }
+    // Wait until workers have drained their notifications
+    for (int i = 0; i < 200; ++i) {
+        bool pending = false;
+        for (auto& w : fake_workers) {
+            std::lock_guard<std::mutex> lk(w.m);
+            if (w.active && w.notifies > 0) pending = true;
+        }
+        if (!pending) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+struct FakeWorkerCleanup {
+    ~FakeWorkerCleanup() {
+        fake_worker_defer.store(false, std::memory_order_release);
+        for (auto& w : fake_workers) {
+            std::thread to_join;
+            {
+                std::lock_guard<std::mutex> lk(w.m);
+                if (!w.active) continue;
+                w.stop = true;
+                to_join = std::move(w.th);
+                w.active = false;
+            }
+            w.cv.notify_all();
+            if (to_join.joinable()) to_join.join();
+        }
+    }
+};
 using gpio_num_t = int;
 struct gpio_io_config_t { unsigned sig_out=0, oe=0, fun_sel=0; };
 inline esp_err_t gpio_get_io_config(gpio_num_t, gpio_io_config_t*) { return ESP_ERR_INVALID_ARG; }
@@ -95,15 +227,15 @@ struct rmt_bytes_encoder_config_t {
 };
 struct rmt_copy_encoder_config_t {};
 static bool fail_register=false, fail_delete=false;
-static size_t live_allocations=0;
+static std::atomic<size_t> live_allocations{0};
 void* operator new(size_t size) {
     void* result=std::malloc(size);
     if (!result) std::abort();
-    ++live_allocations;
+    live_allocations.fetch_add(1, std::memory_order_relaxed);
     return result;
 }
 void operator delete(void* value) noexcept {
-    if (value) { --live_allocations; std::free(value); }
+    if (value) { live_allocations.fetch_sub(1, std::memory_order_relaxed); std::free(value); }
 }
 void operator delete(void* value, size_t) noexcept { ::operator delete(value); }
 inline esp_err_t rmt_new_tx_channel(const rmt_tx_channel_config_t*, rmt_channel_handle_t* out) {
@@ -124,9 +256,10 @@ inline esp_err_t rmt_tx_switch_gpio(rmt_channel_handle_t, gpio_num_t, bool) { re
 inline esp_err_t rmt_transmit(rmt_channel_handle_t, rmt_encoder_handle_t,
     const void*, size_t, const rmt_transmit_config_t*) { return ESP_OK; }
 inline int last_wait_timeout_ms = -1;
+inline esp_err_t fake_wait_result = ESP_OK;
 inline esp_err_t rmt_tx_wait_all_done(rmt_channel_handle_t, int timeout_ms) {
     last_wait_timeout_ms = timeout_ms;
-    return ESP_OK;
+    return fake_wait_result;
 }
 inline esp_err_t rmt_new_bytes_encoder(const rmt_bytes_encoder_config_t*, rmt_encoder_handle_t*) {
     return ESP_ERR_INVALID_ARG;
@@ -141,9 +274,17 @@ inline void* heap_caps_aligned_alloc(size_t, size_t size, int) { return std::mal
 inline void heap_caps_free(void* ptr) { std::free(ptr); }
 namespace fl {
 using std::array;
+constexpr auto memory_order_relaxed = std::memory_order_relaxed;
+constexpr auto memory_order_acquire = std::memory_order_acquire;
+constexpr auto memory_order_release = std::memory_order_release;
+constexpr auto memory_order_acq_rel = std::memory_order_acq_rel;
 using u8=uint8_t; using u32=uint32_t; using u64=uint64_t;
-using i32=int32_t;
-inline void delayMicroseconds(unsigned) {}
+using i32=int32_t; using i64=int64_t;
+using atomic_int = std::atomic<int>;
+using atomic_u32 = std::atomic<u32>;
+inline void delayMicroseconds(unsigned us) {
+    fake_time_us.fetch_add(us, std::memory_order_relaxed);
+}
 struct ChipsetTiming { u32 T1, T2, T3, RESET; };
 template<class T> struct Singleton { static T& instance() { static T value; return value; } };
 namespace detail {
@@ -187,7 +328,7 @@ public:
 HARNESS = r"""
 #define REQUIRE(condition) do { if (!(condition)) { \
     std::fprintf(stderr, "line %d: %s (live allocations: %zu)\n", \
-        __LINE__, #condition, live_allocations); return 1; } } while (false)
+        __LINE__, #condition, live_allocations.load()); return 1; } } while (false)
 struct CallbackState { int calls=0; void* channel=nullptr; const void* event=nullptr; };
 bool onDone(void* channel, const void* event, void* context) {
     auto& state=*static_cast<CallbackState*>(context);
@@ -198,6 +339,7 @@ bool fire(void* handle, const rmt_tx_done_event_data_t& event) {
     return channel->callbacks.on_trans_done(channel, &event, channel->context);
 }
 int main(int argc, char**) {
+    FakeWorkerCleanup worker_cleanup;
     fl::detail::Rmt5PeripheralESPImpl peripheral;
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5,5,0)
     gpio_registers[7]=0x1AB;
@@ -235,6 +377,80 @@ int main(int argc, char**) {
         REQUIRE(last_wait_timeout_ms==0);
         REQUIRE(peripheral.waitAllDone(handle, UINT32_MAX));
         REQUIRE(last_wait_timeout_ms==INT_MAX);
+        REQUIRE(peripheral.deleteChannel(handle));
+        return 0;
+    }
+    if (argc==7) {
+        // Cross-core quiesce ordering, bounded timeout, and both IPC paths.
+        rmt_encoder_t dummy_enc{};
+        const fl::u8 payload[1] = {0x55};
+        fake_current_core.store(0);
+        REQUIRE(peripheral.registerTxCallback(handle, onDone, &first));
+        // Simulate ISR running on core 0 while caller runs on core 1.
+        REQUIRE(fire(handle, event));
+        fake_current_core.store(1);
+
+        // Submit a transmission; SDK completion has NOT been observed yet.
+        REQUIRE(peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
+
+        // Early quiesce requests before waitAllDone() must be rejected without
+        // advancing quiesce state or scheduling cross-core work.
+        REQUIRE(!peripheral.disableChannel(handle));
+        REQUIRE(peripheral.rebindTxPin(handle, 5) ==
+                fl::detail::IRMT5Peripheral::PinRebindResult::Failed);
+        REQUIRE(!peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
+        REQUIRE(fake_ipc_calls.load() == 0);
+        REQUIRE(fake_worker_kicks.load() == 0);
+
+        // Failed rmt_tx_wait_all_done() must also not trigger quiesce work.
+        fake_wait_result = ESP_ERR_TIMEOUT;
+        REQUIRE(!peripheral.waitAllDone(handle, 5));
+        REQUIRE(fake_ipc_calls.load() == 0);
+        REQUIRE(fake_worker_kicks.load() == 0);
+
+        // SDK wait succeeds, but cross-core task execution is deferred.
+        fake_wait_result = ESP_OK;
+        fake_ipc_defer.store(true);
+        fake_ipc_busy_failures.store(1);
+        fake_worker_defer.store(true);
+
+        // Zero-timeout poll must be strictly non-blocking (no time advance).
+        const int64_t t_poll = fake_time_us.load();
+        REQUIRE(!peripheral.waitAllDone(handle, 0));
+        REQUIRE(fake_time_us.load() == t_poll);
+#if FL_RMT5_HAS_NONBLOCKING_IPC
+        REQUIRE(fake_ipc_calls.load() >= 1);
+#else
+        REQUIRE(fake_worker_kicks.load() >= 1);
+#endif
+
+        // Positive timeout must return false once the remaining deadline expires.
+        const int64_t t_before = fake_time_us.load();
+        REQUIRE(!peripheral.waitAllDone(handle, 5));
+        const int64_t elapsed = fake_time_us.load() - t_before;
+        REQUIRE(elapsed >= 5000 && elapsed < 25000);
+        REQUIRE(!peripheral.disableChannel(handle));
+        REQUIRE(!peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
+
+        // Complete the deferred cross-core barrier on core 0.
+#if FL_RMT5_HAS_NONBLOCKING_IPC
+        REQUIRE(fake_pending_ipc_fn != nullptr);
+        fake_ipc_defer.store(false);
+        fake_pending_ipc_fn(fake_pending_ipc_arg);
+        fake_pending_ipc_fn = nullptr;
+        fake_pending_ipc_arg = nullptr;
+#else
+        release_fake_workers();
+#endif
+
+        // Now zero-timeout poll, disable, rebind (IDF >= 5.5), and next TX succeed.
+        REQUIRE(peripheral.waitAllDone(handle, 0));
+        REQUIRE(peripheral.disableChannel(handle));
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5,5,0)
+        REQUIRE(peripheral.rebindTxPin(handle, 5) ==
+                fl::detail::IRMT5Peripheral::PinRebindResult::Rebound);
+#endif
+        REQUIRE(peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
         REQUIRE(peripheral.deleteChannel(handle));
         return 0;
     }
@@ -305,10 +521,15 @@ int main(int argc, char**) {
 """
 
 
-@pytest.fixture(scope="module", params=[5, 6], ids=["idf5", "idf6"])
+@pytest.fixture(
+    scope="module",
+    params=[(5, True), (5, False), (6, True)],
+    ids=["idf5-ipc", "idf5-fallback", "idf6-ipc"],
+)
 def callback_binary(
     tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
 ) -> Path:
+    idf_major, has_nonblocking_ipc = request.param
     compiler = shutil.which("clang++") or shutil.which("g++")
     if compiler is None:
         pytest.skip("host C++ compiler unavailable")
@@ -329,12 +550,15 @@ def callback_binary(
         "fl/stl/compiler_control.h",
         "fl/stl/noexcept.h",
         "fl/stl/array.h",
+        "fl/stl/atomic.h",
         "driver/gpio.h",
         "driver/rmt_tx.h",
         "esp_cache.h",
         "esp_heap_caps.h",
         "esp_log.h",
+        "esp_timer.h",
         "freertos/FreeRTOS.h",
+        "freertos/task.h",
         "esp_rom_gpio.h",
         "soc/gpio_sig_map.h",
         "soc/soc_caps.h",
@@ -343,6 +567,8 @@ def callback_binary(
         "soc/io_mux_reg.h",
         "platforms/esp/esp_cache_compat.h",
     ]
+    if has_nonblocking_ipc:
+        headers.append("esp_private/esp_ipc.h")
     for name in headers:
         path = directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -356,20 +582,23 @@ def callback_binary(
     source = directory / "main.cpp"
     source.write_text(f'#include "{SOURCE}"\n' + HARNESS, encoding="utf-8")
     binary = directory / "callbacks.exe"
+    cmd = [
+        compiler,
+        "-std=c++17",
+        "-O0",
+        f"-DTEST_IDF_MAJOR={idf_major}",
+        "-I",
+        str(directory),
+        "-I",
+        str(ROOT / "src"),
+        str(source),
+        "-o",
+        str(binary),
+    ]
+    if sys.platform != "win32":
+        cmd.append("-pthread")
     result = RunningProcess.run(
-        [
-            compiler,
-            "-std=c++17",
-            "-O0",
-            f"-DTEST_IDF_MAJOR={request.param}",
-            "-I",
-            str(directory),
-            "-I",
-            str(ROOT / "src"),
-            str(source),
-            "-o",
-            str(binary),
-        ],
+        cmd,
         capture_output=True,
         encoding="utf-8",
         errors="replace",
@@ -389,6 +618,7 @@ def callback_binary(
         "delete-failure",
         "multiple-channels",
         "wait-timeout",
+        "cross-core-quiesce",
     ],
 )
 def test_rmt5_peripheral(callback_binary: Path, scenario: str) -> None:
@@ -399,6 +629,7 @@ def test_rmt5_peripheral(callback_binary: Path, scenario: str) -> None:
         "delete-failure",
         "multiple-channels",
         "wait-timeout",
+        "cross-core-quiesce",
     ].index(scenario)
     result = RunningProcess.run(
         [str(callback_binary), *(["scenario"] * count)],
