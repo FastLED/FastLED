@@ -96,9 +96,11 @@ inline void vTaskDelay(TickType_t ticks) {
 inline std::atomic<int> fake_ipc_calls{0};
 inline std::atomic<int> fake_ipc_busy_failures{0};
 inline std::atomic<bool> fake_ipc_defer{false};
+inline std::atomic<int> fake_last_ipc_core{-1};
 inline esp_ipc_func_t fake_pending_ipc_fn=nullptr;
 inline void* fake_pending_ipc_arg=nullptr;
-inline esp_err_t esp_ipc_call_nonblocking(uint32_t, esp_ipc_func_t fn, void* arg) {
+inline esp_err_t esp_ipc_call_nonblocking(uint32_t core, esp_ipc_func_t fn, void* arg) {
+    fake_last_ipc_core.store(static_cast<int>(core), std::memory_order_relaxed);
     fake_ipc_calls.fetch_add(1, std::memory_order_relaxed);
     int busy = fake_ipc_busy_failures.load(std::memory_order_relaxed);
     while (busy > 0 && !fake_ipc_busy_failures.compare_exchange_weak(busy, busy - 1)) {}
@@ -116,6 +118,7 @@ struct FakeWorker {
     std::mutex m;
     std::condition_variable cv;
     int notifies = 0;
+    bool busy = false;
     bool stop = false;
     bool active = false;
     std::thread th;
@@ -131,6 +134,7 @@ inline TaskHandle_t xTaskCreateStaticPinnedToCore(
     FakeWorker& w = fake_workers[core];
     std::lock_guard<std::mutex> lk(w.m);
     w.notifies = 0;
+    w.busy = false;
     w.stop = false;
     w.active = true;
     w.th = std::thread([&w, fn, arg]() {
@@ -152,32 +156,26 @@ inline BaseType_t xTaskNotifyGive(TaskHandle_t handle) {
 inline uint32_t ulTaskNotifyTake(BaseType_t, TickType_t) {
     FakeWorker* w = tls_worker;
     std::unique_lock<std::mutex> lk(w->m);
+    if (w->busy) {
+        w->busy = false;
+        w->cv.notify_all();
+    }
     w->cv.wait(lk, [&]() {
         return w->stop || (w->notifies > 0 && !fake_worker_defer.load(std::memory_order_acquire));
     });
     if (w->stop) throw FakeTaskExit{};
     uint32_t count = static_cast<uint32_t>(w->notifies);
     w->notifies = 0;
+    w->busy = true;
     return count;
 }
 inline void release_fake_workers() {
     fake_worker_defer.store(false, std::memory_order_release);
     for (auto& w : fake_workers) {
-        {
-            std::lock_guard<std::mutex> lk(w.m);
-            if (!w.active) continue;
-        }
+        std::unique_lock<std::mutex> lk(w.m);
+        if (!w.active) continue;
         w.cv.notify_all();
-    }
-    // Wait until workers have drained their notifications
-    for (int i = 0; i < 200; ++i) {
-        bool pending = false;
-        for (auto& w : fake_workers) {
-            std::lock_guard<std::mutex> lk(w.m);
-            if (w.active && w.notifies > 0) pending = true;
-        }
-        if (!pending) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        w.cv.wait(lk, [&]() { return w.notifies == 0 && !w.busy; });
     }
 }
 struct FakeWorkerCleanup {
@@ -384,11 +382,9 @@ int main(int argc, char**) {
         // Cross-core quiesce ordering, bounded timeout, and both IPC paths.
         rmt_encoder_t dummy_enc{};
         const fl::u8 payload[1] = {0x55};
-        fake_current_core.store(0);
-        REQUIRE(peripheral.registerTxCallback(handle, onDone, &first));
-        // Simulate ISR running on core 0 while caller runs on core 1.
-        REQUIRE(fire(handle, event));
+        // Register callback on core 1 while the ISR will run on core 0.
         fake_current_core.store(1);
+        REQUIRE(peripheral.registerTxCallback(handle, onDone, &first));
 
         // Submit a transmission; SDK completion has NOT been observed yet.
         REQUIRE(peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
@@ -398,7 +394,6 @@ int main(int argc, char**) {
         REQUIRE(!peripheral.disableChannel(handle));
         REQUIRE(peripheral.rebindTxPin(handle, 5) ==
                 fl::detail::IRMT5Peripheral::PinRebindResult::Failed);
-        REQUIRE(!peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
         REQUIRE(fake_ipc_calls.load() == 0);
         REQUIRE(fake_worker_kicks.load() == 0);
 
@@ -408,8 +403,19 @@ int main(int argc, char**) {
         REQUIRE(fake_ipc_calls.load() == 0);
         REQUIRE(fake_worker_kicks.load() == 0);
 
-        // SDK wait succeeds, but cross-core task execution is deferred.
+        // SDK completion posted on core 1 BEFORE txDoneCallbackWrapper runs on core 0:
+        // waitAllDone() must not accept a barrier against the registration core.
         fake_wait_result = ESP_OK;
+        REQUIRE(!peripheral.waitAllDone(handle, 0));
+        REQUIRE(fake_ipc_calls.load() == 0);
+        REQUIRE(fake_worker_kicks.load() == 0);
+
+        // Now the ISR callback runs on core 0 and reports isr_core = 0.
+        fake_current_core.store(0);
+        REQUIRE(fire(handle, event));
+        fake_current_core.store(1);
+
+        // SDK wait succeeds, but cross-core task execution is deferred.
         fake_ipc_defer.store(true);
         fake_ipc_busy_failures.store(1);
         fake_worker_defer.store(true);
@@ -420,6 +426,7 @@ int main(int argc, char**) {
         REQUIRE(fake_time_us.load() == t_poll);
 #if FL_RMT5_HAS_NONBLOCKING_IPC
         REQUIRE(fake_ipc_calls.load() >= 1);
+        REQUIRE(fake_last_ipc_core.load() == 0);
 #else
         REQUIRE(fake_worker_kicks.load() >= 1);
 #endif
@@ -428,7 +435,7 @@ int main(int argc, char**) {
         const int64_t t_before = fake_time_us.load();
         REQUIRE(!peripheral.waitAllDone(handle, 5));
         const int64_t elapsed = fake_time_us.load() - t_before;
-        REQUIRE(elapsed >= 5000 && elapsed < 25000);
+        REQUIRE(elapsed == 5000);
         REQUIRE(!peripheral.disableChannel(handle));
         REQUIRE(!peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
 
@@ -450,7 +457,22 @@ int main(int argc, char**) {
         REQUIRE(peripheral.rebindTxPin(handle, 5) ==
                 fl::detail::IRMT5Peripheral::PinRebindResult::Rebound);
 #endif
+        // Two pipelined submissions on an enabled channel both succeed and are
+        // both covered by waitAllDone().
         REQUIRE(peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
+        REQUIRE(peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
+        fake_current_core.store(0);
+        REQUIRE(fire(handle, event));
+        fake_current_core.store(1);
+        REQUIRE(!peripheral.waitAllDone(handle, 0));
+        fake_current_core.store(0);
+        REQUIRE(fire(handle, event));
+        fake_current_core.store(1);
+#if !FL_RMT5_HAS_NONBLOCKING_IPC
+        (void)peripheral.waitAllDone(handle, 0);
+        release_fake_workers();
+#endif
+        REQUIRE(peripheral.waitAllDone(handle, 5));
         REQUIRE(peripheral.deleteChannel(handle));
         return 0;
     }
