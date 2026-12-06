@@ -23,6 +23,7 @@
 #include "fl/log/log.h"
 #include "fl/stl/bit_cast.h"
 #include "fl/stl/array.h"
+#include "fl/stl/atomic.h"
 #include "fl/stl/limits.h"
 
 // Include ESP-IDF headers ONLY in .cpp file
@@ -37,6 +38,13 @@ FL_EXTERN_C_BEGIN
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_rom_gpio.h"  // For esp_rom_gpio_connect_out_signal
+#if !defined(CONFIG_FREERTOS_UNICORE)
+#include "esp_ipc.h"
+// IWYU pragma: begin_keep
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+// IWYU pragma: end_keep
+#endif
 // IWYU pragma: begin_keep
 #include "soc/gpio_sig_map.h"  // For RMT_SIG_OUT0_IDX etc.
 // IWYU pragma: end_keep
@@ -97,6 +105,10 @@ struct TxCallbackContext {
     void* channel_handle = nullptr;
     Rmt5TxDoneCallback callback;
     void* user_ctx;
+#if !defined(CONFIG_FREERTOS_UNICORE)
+    // CPU core that owns/last ran this channel's TX-done ISR (-1 if none).
+    fl::atomic_int isr_core{-1};
+#endif
 };
 
 //=============================================================================
@@ -136,6 +148,11 @@ public:
     PinRebindResult rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT override;
 
 private:
+#if !defined(CONFIG_FREERTOS_UNICORE)
+    static void isrQuiesceNoop(void*) {}
+    bool quiesceTxIsr(void* channel_handle) const FL_NO_EXCEPT;
+#endif
+
     fl::array<TxCallbackContext, kTxCallbackSlots> mTxCallbacks;
 
     /// @brief Disable cache sync after ESP_ERR_INVALID_ARG error
@@ -259,6 +276,9 @@ bool Rmt5PeripheralESPImpl::deleteChannel(void* channel_handle) FL_NO_EXCEPT {
     for (auto& ctx : mTxCallbacks) {
         if (ctx.channel_handle == channel_handle) {
             ctx.channel_handle = nullptr;
+#if !defined(CONFIG_FREERTOS_UNICORE)
+            ctx.isr_core.store(-1, fl::memory_order_relaxed);
+#endif
             break;
         }
     }
@@ -359,6 +379,14 @@ bool Rmt5PeripheralESPImpl::waitAllDone(void* channel_handle, u32 timeout_ms) FL
         return false;
     }
 
+#if !defined(CONFIG_FREERTOS_UNICORE)
+    // Synchronize with any in-flight rmt_isr_handle_tx_done() tail on another
+    // core before allowing disable/rebind/resubmission on this handle.
+    if (!quiesceTxIsr(channel_handle)) {
+        return false;
+    }
+#endif
+
     // Brief delay to ensure RMT hardware has fully completed output
     // The rmt_tx_wait_all_done() returns when the TX queue is empty,
     // but there may be a small window before the last bits propagate to GPIO.
@@ -384,6 +412,11 @@ static bool FL_IRAM txDoneCallbackWrapper(
     if (ctx == nullptr || ctx->callback == nullptr) {
         return false;
     }
+#if !defined(CONFIG_FREERTOS_UNICORE)
+    // Record ISR core before invoking callback so any core observing completion
+    // via acquire semantics sees the core whose ISR tail must be quiesced.
+    ctx->isr_core.store(static_cast<int>(xPortGetCoreID()), fl::memory_order_release);
+#endif
     // Forward to user callback with void* casts
     return ctx->callback(
         static_cast<void*>(channel),
@@ -430,6 +463,9 @@ bool Rmt5PeripheralESPImpl::registerTxCallback(void* channel_handle,
     ctx->channel_handle = channel_handle;
     ctx->callback = callback;
     ctx->user_ctx = user_ctx;
+#if !defined(CONFIG_FREERTOS_UNICORE)
+    ctx->isr_core.store(static_cast<int>(xPortGetCoreID()), fl::memory_order_release);
+#endif
 
     FL_LOG_RMT("RMT5_PERIPH: TX callback registered successfully");
     return true;
@@ -585,11 +621,38 @@ bool Rmt5PeripheralESPImpl::isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCE
     return Rmt5PeripheralESPImpl::getPinRouting(pin) == routing;
 }
 
+#if !defined(CONFIG_FREERTOS_UNICORE)
+bool Rmt5PeripheralESPImpl::quiesceTxIsr(void* channel_handle) const FL_NO_EXCEPT {
+    int core = -1;
+    for (const auto& candidate : mTxCallbacks) {
+        if (candidate.channel_handle == channel_handle) {
+            core = candidate.isr_core.load(fl::memory_order_acquire);
+            break;
+        }
+    }
+    // Same-core tasks cannot preempt a Level-3 ISR, so the ISR has returned.
+    if (core < 0 || core == static_cast<int>(xPortGetCoreID())) {
+        return true;
+    }
+    // Cross-core: wait for a no-op to run in `core`'s IPC task, which cannot
+    // execute until any in-flight RMT TX-done ISR tail on `core` has returned.
+    if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) {
+        return false;
+    }
+    return esp_ipc_call_blocking(static_cast<uint32_t>(core), isrQuiesceNoop, nullptr) == ESP_OK;
+}
+#endif
+
 IRMT5Peripheral::PinRebindResult Rmt5PeripheralESPImpl::rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT {
 #if FL_RMT5_CAN_REBIND_PIN
     if (channel_handle == nullptr || pin < 0) {
         return PinRebindResult::Failed;
     }
+#if !defined(CONFIG_FREERTOS_UNICORE)
+    if (!quiesceTxIsr(channel_handle)) {
+        return PinRebindResult::Failed;
+    }
+#endif
     rmt_channel_handle_t channel = static_cast<rmt_channel_handle_t>(channel_handle);
     // rmt_tx_switch_gpio() requires a disabled channel (RMT_FSM_INIT). Try
     // switching first so already-disabled channels do not trigger ESP-IDF's
