@@ -381,6 +381,14 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 #endif
                 FL_LOG_RMT("Channel on pin " << ch.pin << " completed transmission");
 
+                if (!kIsrHandoffComplete &&
+                    !mPeripheral.waitAllDone(ch.channel, 100)) {
+                    // ISR handoff did not finish within timeout; keep ch.inUse
+                    // set so it stays unavailable for disable, rebind, or
+                    // resubmission until a subsequent poll() succeeds.
+                    continue;
+                }
+
                 // Without power management the channel stays enabled: the
                 // next frame on this pin reuses it, and a disable/enable pair
                 // per frame cost ~45 us of show() latency (#5359).
@@ -399,10 +407,10 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 
                 // Release channel back to pool
                 FL_LOG_RMT("Releasing channel " << ch.pin);
-                // The transmit-done ISR set the flag: the hardware is done.
-                // On a single core the ISR has also finished its hand-off by
-                // the time this task runs, so the queue wait is redundant.
-                releaseChannel(&ch, /*hardwareDone=*/kIsrHandoffComplete);
+                // On dual-core chips waitAllDone() above already completed the
+                // SDK drain and cross-core ISR handoff barrier; on single-core
+                // chips the ISR has returned before this task runs (#5364).
+                releaseChannel(&ch, /*hardwareDone=*/true);
 
                 // Decrement activeCount since we just released this channel
                 activeCount--;

@@ -39,7 +39,14 @@ FL_EXTERN_C_BEGIN
 #include "esp_log.h"
 #include "esp_rom_gpio.h"  // For esp_rom_gpio_connect_out_signal
 #if !defined(CONFIG_FREERTOS_UNICORE)
+#if defined(__has_include) && __has_include("esp_private/esp_ipc.h")
+#include "esp_private/esp_ipc.h"
+#define FL_RMT5_HAS_NONBLOCKING_IPC 1
+#else
 #include "esp_ipc.h"
+#define FL_RMT5_HAS_NONBLOCKING_IPC 0
+#endif
+#include "esp_timer.h"
 // IWYU pragma: begin_keep
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -108,6 +115,12 @@ struct TxCallbackContext {
 #if !defined(CONFIG_FREERTOS_UNICORE)
     // CPU core that owns/last ran this channel's TX-done ISR (-1 if none).
     fl::atomic_int isr_core{-1};
+    // Monotonic counter incremented before each rmt_transmit().
+    fl::atomic_u32 tx_seq{0};
+    // Highest tx_seq for which quiesce was requested after SDK completion.
+    fl::atomic_u32 quiesce_req{0};
+    // Highest quiesce_req confirmed by task-context execution on isr_core.
+    fl::atomic_u32 quiesce_ack{0};
 #endif
 };
 
@@ -149,8 +162,14 @@ public:
 
 private:
 #if !defined(CONFIG_FREERTOS_UNICORE)
-    static void isrQuiesceNoop(void*) {}
-    bool quiesceTxIsr(void* channel_handle) const FL_NO_EXCEPT;
+    static bool seqReached(u32 current, u32 target) FL_NO_EXCEPT {
+        return static_cast<i32>(current - target) >= 0;
+    }
+    static void advanceMonotonic(fl::atomic_u32& counter, u32 target) FL_NO_EXCEPT;
+    static void isrQuiesceCallback(void* arg);
+    TxCallbackContext* findCallbackContext(void* channel_handle) FL_NO_EXCEPT;
+    bool quiesceTxIsr(void* channel_handle, i64 remaining_us) FL_NO_EXCEPT;
+    static constexpr i64 kRebindQuiesceTimeoutUs = 100000;
 #endif
 
     fl::array<TxCallbackContext, kTxCallbackSlots> mTxCallbacks;
@@ -313,6 +332,12 @@ bool Rmt5PeripheralESPImpl::disableChannel(void* channel_handle) FL_NO_EXCEPT {
         return false;
     }
 
+#if !defined(CONFIG_FREERTOS_UNICORE)
+    if (!quiesceTxIsr(channel_handle, 0)) {
+        return false;
+    }
+#endif
+
     // Delegate to ESP-IDF
     rmt_channel_handle_t channel = static_cast<rmt_channel_handle_t>(channel_handle);
     esp_err_t err = rmt_disable(channel);
@@ -336,6 +361,17 @@ bool Rmt5PeripheralESPImpl::transmit(void* channel_handle, void* encoder_handle,
         return false;
     }
 
+#if !defined(CONFIG_FREERTOS_UNICORE)
+    if (!quiesceTxIsr(channel_handle, 0)) {
+        return false;
+    }
+    TxCallbackContext* tx_ctx = findCallbackContext(channel_handle);
+    u32 submitted_seq = 0;
+    if (tx_ctx != nullptr) {
+        submitted_seq = tx_ctx->tx_seq.fetch_add(1u) + 1u;
+    }
+#endif
+
     // Delegate to ESP-IDF
     rmt_channel_handle_t channel = static_cast<rmt_channel_handle_t>(channel_handle);
     rmt_encoder_handle_t encoder = static_cast<rmt_encoder_handle_t>(encoder_handle);
@@ -348,6 +384,11 @@ bool Rmt5PeripheralESPImpl::transmit(void* channel_handle, void* encoder_handle,
     esp_err_t err = rmt_transmit(channel, encoder, buffer, buffer_size, &tx_config);
     if (err != ESP_OK) {
         FL_WARN("RMT5_PERIPH: rmt_transmit() FAILED: " << esp_err_to_name(err));
+#if !defined(CONFIG_FREERTOS_UNICORE)
+        if (tx_ctx != nullptr) {
+            advanceMonotonic(tx_ctx->quiesce_ack, submitted_seq);
+        }
+#endif
         return false;
     }
 
@@ -359,6 +400,12 @@ bool Rmt5PeripheralESPImpl::waitAllDone(void* channel_handle, u32 timeout_ms) FL
         FL_WARN("Rmt5PeripheralESP: channel_handle is nullptr");
         return false;
     }
+
+#if !defined(CONFIG_FREERTOS_UNICORE)
+    const i64 deadline_us = (timeout_ms == 0)
+        ? 0
+        : (esp_timer_get_time() + static_cast<i64>(timeout_ms) * 1000LL);
+#endif
 
     // Delegate to ESP-IDF
     rmt_channel_handle_t channel = static_cast<rmt_channel_handle_t>(channel_handle);
@@ -381,16 +428,19 @@ bool Rmt5PeripheralESPImpl::waitAllDone(void* channel_handle, u32 timeout_ms) FL
 
 #if !defined(CONFIG_FREERTOS_UNICORE)
     // Synchronize with any in-flight rmt_isr_handle_tx_done() tail on another
-    // core before allowing disable/rebind/resubmission on this handle.
-    if (!quiesceTxIsr(channel_handle)) {
+    // core within the caller's remaining timeout (non-blocking when timeout_ms == 0).
+    const i64 remaining_us = (timeout_ms == 0) ? 0 : (deadline_us - esp_timer_get_time());
+    if (!quiesceTxIsr(channel_handle, remaining_us > 0 ? remaining_us : 0)) {
         return false;
     }
 #endif
 
-    // Brief delay to ensure RMT hardware has fully completed output
-    // The rmt_tx_wait_all_done() returns when the TX queue is empty,
-    // but there may be a small window before the last bits propagate to GPIO.
-    fl::delayMicroseconds(10);
+    if (timeout_ms > 0) {
+        // Brief delay to ensure RMT hardware has fully completed output
+        // The rmt_tx_wait_all_done() returns when the TX queue is empty,
+        // but there may be a small window before the last bits propagate to GPIO.
+        fl::delayMicroseconds(10);
+    }
 
     return true;
 }
@@ -465,6 +515,8 @@ bool Rmt5PeripheralESPImpl::registerTxCallback(void* channel_handle,
     ctx->user_ctx = user_ctx;
 #if !defined(CONFIG_FREERTOS_UNICORE)
     ctx->isr_core.store(static_cast<int>(xPortGetCoreID()), fl::memory_order_release);
+    const u32 cur_seq = ctx->tx_seq.load(fl::memory_order_relaxed);
+    advanceMonotonic(ctx->quiesce_ack, cur_seq);
 #endif
 
     FL_LOG_RMT("RMT5_PERIPH: TX callback registered successfully");
@@ -622,24 +674,80 @@ bool Rmt5PeripheralESPImpl::isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCE
 }
 
 #if !defined(CONFIG_FREERTOS_UNICORE)
-bool Rmt5PeripheralESPImpl::quiesceTxIsr(void* channel_handle) const FL_NO_EXCEPT {
-    int core = -1;
-    for (const auto& candidate : mTxCallbacks) {
+void Rmt5PeripheralESPImpl::advanceMonotonic(fl::atomic_u32& counter, u32 target) FL_NO_EXCEPT {
+    u32 current = counter.load(fl::memory_order_relaxed);
+    while (!seqReached(current, target) &&
+           !counter.compare_exchange_weak(current, target,
+                                          fl::memory_order_release)) {}
+}
+
+void Rmt5PeripheralESPImpl::isrQuiesceCallback(void* arg) {
+    TxCallbackContext* ctx = static_cast<TxCallbackContext*>(arg);
+    const u32 req = ctx->quiesce_req.load(fl::memory_order_acquire);
+    advanceMonotonic(ctx->quiesce_ack, req);
+}
+
+TxCallbackContext* Rmt5PeripheralESPImpl::findCallbackContext(void* channel_handle) FL_NO_EXCEPT {
+    for (auto& candidate : mTxCallbacks) {
         if (candidate.channel_handle == channel_handle) {
-            core = candidate.isr_core.load(fl::memory_order_acquire);
-            break;
+            return &candidate;
         }
     }
-    // Same-core tasks cannot preempt a Level-3 ISR, so the ISR has returned.
-    if (core < 0 || core == static_cast<int>(xPortGetCoreID())) {
+    return nullptr;
+}
+
+bool Rmt5PeripheralESPImpl::quiesceTxIsr(void* channel_handle, i64 remaining_us) FL_NO_EXCEPT {
+    TxCallbackContext* ctx = findCallbackContext(channel_handle);
+    if (ctx == nullptr) {
         return true;
     }
-    // Cross-core: wait for a no-op to run in `core`'s IPC task, which cannot
-    // execute until any in-flight RMT TX-done ISR tail on `core` has returned.
+    const u32 target = ctx->tx_seq.load(fl::memory_order_acquire);
+    if (seqReached(ctx->quiesce_ack.load(fl::memory_order_acquire), target)) {
+        return true;
+    }
+    const int core = ctx->isr_core.load(fl::memory_order_acquire);
+    if (core < 0 || core == static_cast<int>(xPortGetCoreID())) {
+        // Same-core tasks cannot preempt a Level-3 ISR, so the ISR has returned.
+        advanceMonotonic(ctx->quiesce_ack, target);
+        return true;
+    }
     if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) {
         return false;
     }
-    return esp_ipc_call_blocking(static_cast<uint32_t>(core), isrQuiesceNoop, nullptr) == ESP_OK;
+    advanceMonotonic(ctx->quiesce_req, target);
+#if FL_RMT5_HAS_NONBLOCKING_IPC
+    esp_err_t ipc_err = esp_ipc_call_nonblocking(static_cast<uint32_t>(core), isrQuiesceCallback, ctx);
+    if (seqReached(ctx->quiesce_ack.load(fl::memory_order_acquire), target)) {
+        return true;
+    }
+    if (remaining_us <= 0) {
+        return false;
+    }
+    const i64 start_us = esp_timer_get_time();
+    const i64 deadline_us = start_us + remaining_us;
+    while (!seqReached(ctx->quiesce_ack.load(fl::memory_order_acquire), target)) {
+        const i64 now_us = esp_timer_get_time();
+        if (now_us >= deadline_us) {
+            return false;
+        }
+        if (ipc_err == ESP_FAIL) {
+            // Target IPC task was busy; retry non-blocking kick.
+            ipc_err = esp_ipc_call_nonblocking(static_cast<uint32_t>(core), isrQuiesceCallback, ctx);
+        }
+        const i64 left_us = deadline_us - now_us;
+        if ((now_us - start_us) >= 500 && left_us >= static_cast<i64>(portTICK_PERIOD_MS) * 1000LL) {
+            vTaskDelay(1);
+        } else {
+            fl::delayMicroseconds(left_us < 20 ? static_cast<u32>(left_us) : 20u);
+        }
+    }
+    return true;
+#else
+    if (remaining_us <= 0) {
+        return false;
+    }
+    return esp_ipc_call_blocking(static_cast<uint32_t>(core), isrQuiesceCallback, ctx) == ESP_OK;
+#endif
 }
 #endif
 
@@ -649,7 +757,7 @@ IRMT5Peripheral::PinRebindResult Rmt5PeripheralESPImpl::rebindTxPin(void* channe
         return PinRebindResult::Failed;
     }
 #if !defined(CONFIG_FREERTOS_UNICORE)
-    if (!quiesceTxIsr(channel_handle)) {
+    if (!quiesceTxIsr(channel_handle, kRebindQuiesceTimeoutUs)) {
         return PinRebindResult::Failed;
     }
 #endif
