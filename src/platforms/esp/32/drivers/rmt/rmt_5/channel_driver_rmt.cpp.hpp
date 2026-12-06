@@ -1713,12 +1713,14 @@ ChannelEngineRMTImpl::ChannelState *ChannelEngineRMTImpl::acquireChannelSlow(
 
     // Strategy 2: Prefer any idle channel (DMA or non-DMA) that already owns
     // hardware so DMA channels are reused across multiplexed waves instead of
-    // sitting idle after their initial strip finishes. If none is available, a
-    // vacant slot can hold a fresh allocation.
+    // sitting idle after their initial strip finishes, while preserving the
+    // RX-active DMA exclusion enforced by createChannel(). If none is
+    // available, a vacant slot can hold a fresh allocation.
 #if !FL_RMT_STATIC_ALLOCATION
+    const bool rxActive = RmtMemoryManager::instance().hasActiveRxChannels();
     ChannelState *reusable = nullptr;
     for (auto &ch : mChannels) {
-        if (ch.inUse) {
+        if (ch.inUse || (ch.useDMA && rxActive)) {
             continue;
         }
         if (ch.channel) {

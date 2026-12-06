@@ -1352,6 +1352,35 @@ FL_TEST_CASE("RMT5 driver - multiplexed long strips reuse the DMA channel across
     FL_CHECK_EQ(mock.getPinRebindCount(), 1u);
 }
 
+FL_TEST_CASE("RMT5 driver - idle DMA channel is not reused while RX is active") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& memMgr = RmtMemoryManager::instance();
+    memMgr.setDMAHardwareAvailable(true);
+    auto driver = ChannelEngineRMT::create();
+    auto stripA = createChannelData(18, 300);
+    auto stripB = createChannelData(19, 300);
+
+    driver->enqueue(stripA);
+    driver->show();
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    memMgr.setActiveRxChannels(true);
+    driver->enqueue(stripB);
+    driver->show();
+    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+    memMgr.setActiveRxChannels(false);
+    memMgr.setDMAHardwareAvailable(false);
+
+    const auto& history = mock.getTransmissionHistory();
+    FL_REQUIRE_EQ(history.size(), 2u);
+    FL_CHECK(history[0].used_dma);
+    FL_CHECK_FALSE(history[1].used_dma);
+    FL_CHECK_EQ(mock.getPinRebindCount(), 0u);
+}
+
 #endif // FASTLED_STUB_IMPL
 
 } // FL_TEST_FILE
