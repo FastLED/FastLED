@@ -322,7 +322,10 @@ dependencies = [
     # device leases and spawned competing daemons (FastLED/fbuild#2143).
     # 2.5.55 keeps a contended cache checkpoint from aborting the daemon
     # during a build (FastLED/fbuild#2180).
-    "fbuild>=2.5.55",
+    # 2.5.57 serves toolchains/packages from the Cloudflare R2 artifact mirror
+    # (custom domain, DO Spaces fallback) and hardens mirror failover
+    # (FastLED/fbuild#2239, #2241, #2262).
+    "fbuild>=2.5.57",
     # Decodes the FastLED/boards `usb-vids.proto.zstd` registry artifact in
     # ci/util/audit_usb_registry.py. Declared explicitly rather than relied on
     # transitively (clang-tool-chain-bins pulls it in today) so the documented
