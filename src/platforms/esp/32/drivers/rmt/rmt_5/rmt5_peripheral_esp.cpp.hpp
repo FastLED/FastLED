@@ -1,4 +1,4 @@
-﻿// IWYU pragma: private
+// IWYU pragma: private
 
 /// @file rmt5_peripheral_esp.cpp
 /// @brief Real ESP32 RMT5 peripheral implementation
@@ -587,18 +587,24 @@ bool Rmt5PeripheralESPImpl::isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCE
 
 IRMT5Peripheral::PinRebindResult Rmt5PeripheralESPImpl::rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT {
 #if FL_RMT5_CAN_REBIND_PIN
-    if (channel_handle == nullptr) {
+    if (channel_handle == nullptr || pin < 0) {
         return PinRebindResult::Failed;
     }
     rmt_channel_handle_t channel = static_cast<rmt_channel_handle_t>(channel_handle);
-    // rmt_tx_switch_gpio() requires a disabled channel.
-    esp_err_t err = rmt_disable(channel);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        FL_WARN_ONCE("RMT5_PERIPH: rebind GPIO " << pin << ": rmt_disable failed: " << esp_err_to_name(err));
-        return PinRebindResult::Failed;
+    // rmt_tx_switch_gpio() requires a disabled channel (RMT_FSM_INIT). Try
+    // switching first so already-disabled channels do not trigger ESP-IDF's
+    // ESP_LOGE ("channel not in enable or run state") inside rmt_disable().
+    bool disabled = false;
+    esp_err_t err = rmt_tx_switch_gpio(channel, static_cast<gpio_num_t>(pin), false);
+    if (err == ESP_ERR_INVALID_STATE) {
+        err = rmt_disable(channel);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            FL_WARN_ONCE("RMT5_PERIPH: rebind GPIO " << pin << ": rmt_disable failed: " << esp_err_to_name(err));
+            return PinRebindResult::Failed;
+        }
+        disabled = (err == ESP_OK);
+        err = rmt_tx_switch_gpio(channel, static_cast<gpio_num_t>(pin), false);
     }
-    const bool disabled = err == ESP_OK;
-    err = rmt_tx_switch_gpio(channel, static_cast<gpio_num_t>(pin), false);
     if (err != ESP_OK) {
         FL_WARN_ONCE("RMT5_PERIPH: rebind GPIO " << pin << " failed: " << esp_err_to_name(err));
         return disabled ? PinRebindResult::Disabled : PinRebindResult::Failed;

@@ -313,8 +313,10 @@ FL_TEST_CASE("RMT5 driver - changing pin and timing leaves one encoder") {
     driver->enqueue(ChannelData::create(19, timing, fl::vector_psram<uint8_t>{0, 0, 0}));
     driver->show();
     FL_CHECK_EQ(mock.getTransmissionCount(), 2u);
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+    FL_CHECK_EQ(mock.getPinRebindCount(), 1u);
     FL_CHECK_EQ(mock.getEncoderCount(), 1u);
-    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
     FL_CHECK(driver->poll() == DriverState::READY);
 }
 
@@ -367,8 +369,10 @@ FL_TEST_CASE("RMT5 driver - cached pin skips routing query until changed") {
     showFrame(18, 1);
     FL_CHECK_EQ(mock.getPinRoutingQueryCount(), reclaimedQueries);
 
-    showFrame(19, 2);
+    showFrame(19, 1);
     FL_CHECK_GT(mock.getPinRoutingQueryCount(), reclaimedQueries);
+    FL_CHECK_EQ(mock.getPinRebindCount(), 2u);
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
     FL_CHECK_EQ(mock.getTransmissionHistory().back().gpio_pin, 19);
 }
 
@@ -784,10 +788,12 @@ FL_TEST_CASE("RMT5 driver - failed pin change keeps the original pin channel reu
         mock.setWaitFailure(false);
     }
     FL_SUBCASE("hardware deletion fails") {
+        mock.setPinRebindFailure(true);
         mock.setChannelDeletionFailure(true);
         driver->enqueue(replacement);
         driver->show();
         mock.setChannelDeletionFailure(false);
+        mock.setPinRebindFailure(false);
     }
     FL_REQUIRE_EQ(mock.getTransmissionCount(), 1u);
     FL_REQUIRE(driver->poll() == DriverState::READY);
@@ -804,7 +810,7 @@ FL_TEST_CASE("RMT5 driver - failed pin change keeps the original pin channel reu
     driver->enqueue(replacement);
     driver->show();
     FL_REQUIRE_EQ(mock.getTransmissionCount(), 3u);
-    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    mock.simulateTransmitDone(originalHandle);
     FL_REQUIRE(driver->poll() == DriverState::READY);
     driver.reset();
     FL_CHECK_EQ(mock.getChannelCount(), 0u);
@@ -918,7 +924,8 @@ FL_TEST_CASE("RMT5 driver - idle hardware takes priority over a vacant slot") {
     driver->show();
     FL_REQUIRE_EQ(mock.getTransmissionCount(), 3u);
     FL_CHECK_EQ(mock.getTransmissionHistory().back().gpio_pin, 20);
-    mock.simulateTransmitDone(reinterpret_cast<void*>(3));
+    FL_CHECK_EQ(mock.getPinRebindCount(), 1u);
+    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
     FL_CHECK(driver->poll() == DriverState::READY);
 }
 
@@ -978,7 +985,7 @@ FL_TEST_CASE("RMT5 driver - strips beyond channel limit wait for a free channel"
     FL_CHECK_EQ(mock.getTransmissionHistory()[1].buffer_size, 15u);
 
     for (int i = 0; i < 10 && second->isInUse(); i++) {
-        mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+        mock.simulateTransmitDone(reinterpret_cast<void*>(1));
         driver->poll();
     }
     FL_CHECK_FALSE(first->isInUse());
@@ -1023,9 +1030,9 @@ FL_TEST_CASE("RMT5 driver - failed submission releases the frame") {
     FL_SUBCASE("single strip") {}
     FL_SUBCASE("multiple strips") {
         driver->enqueue(second);
-        // The mock assigns a new handle when the idle channel changes pins.
+        // Rebinding the idle channel in-place keeps the original handle.
         retry = second;
-        retryHandle = 2;
+        retryHandle = 1;
     }
     driver->show();
     mock.setTransmitFailure(false);
@@ -1153,7 +1160,7 @@ FL_TEST_CASE("RMT5 driver - show timeout preserves the active frame") {
     driver->enqueue(next);
     driver->show();
     FL_CHECK_EQ(mock.getTransmissionCount(), 2u);
-    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
     FL_CHECK(driver->poll() == DriverState::READY);
     FL_CHECK_FALSE(next->isInUse());
 }
@@ -1312,6 +1319,37 @@ FL_TEST_CASE("RMT5 driver - no DMA hardware means no DMA channel") {
     // Sanity check on the stub hook itself: with no DMA hardware the channel is
     // always on-chip, however long the strip.
     FL_CHECK(frameUsedDma(300, false) == false);
+}
+
+FL_TEST_CASE("RMT5 driver - multiplexed long strips reuse the DMA channel across pins") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& memMgr = RmtMemoryManager::instance();
+    memMgr.setDMAHardwareAvailable(true);
+    auto driver = ChannelEngineRMT::create();
+    auto stripA = createChannelData(18, 300);
+    auto stripB = createChannelData(19, 300);
+    void* dmaHandle = reinterpret_cast<void*>(1);
+
+    driver->enqueue(stripA);
+    driver->show();
+    mock.simulateTransmitDone(dmaHandle);
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    driver->enqueue(stripB);
+    driver->show();
+    mock.simulateTransmitDone(dmaHandle);
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+    memMgr.setDMAHardwareAvailable(false);
+
+    const auto& history = mock.getTransmissionHistory();
+    FL_REQUIRE_EQ(history.size(), 2u);
+    FL_CHECK(history[0].used_dma);
+    FL_CHECK_EQ(history[0].gpio_pin, 18);
+    FL_CHECK(history[1].used_dma);
+    FL_CHECK_EQ(history[1].gpio_pin, 19);
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+    FL_CHECK_EQ(mock.getPinRebindCount(), 1u);
 }
 
 #endif // FASTLED_STUB_IMPL

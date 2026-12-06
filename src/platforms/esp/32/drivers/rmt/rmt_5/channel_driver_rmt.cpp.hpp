@@ -1,4 +1,4 @@
-﻿// IWYU pragma: private
+// IWYU pragma: private
 
 /// @file channel_driver_rmt.cpp
 /// @brief RMT5 ChannelEngine implementation
@@ -1144,32 +1144,77 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
              state->timing.T3 != timing.T3 ||
              state->timing.RESET != timing.RESET);
 
-        // If pin changed, destroy and recreate channel
+        // If pin changed, try fast in-place GPIO rebind (ESP-IDF >= 5.5) first
+        // to preserve the hardware channel, DMA attachment, and encoder.
         if (state->channel && state->pin != pin) {
-            FL_LOG_RMT("Pin changed from " << (static_cast<int>(state->pin)) << " to " << (static_cast<int>(pin)) << ", recreating channel");
+            const int oldPin = state->pin;
 
-            // Preserve the original channel until it drains and can be deleted.
-            if (!mPeripheral.waitAllDone(state->channel, 100) ||
-                !deleteHwChannel(state)) {
+            // Preserve the original channel until it drains.
+            if (!mPeripheral.waitAllDone(state->channel, 100)) {
                 return false;
             }
-            state->channel = nullptr;
-            if (state->encoder) {
-                mPeripheral.deleteEncoder(state->encoder);
-                state->encoder = nullptr;
+
+            // rmt_tx_switch_gpio() requires a disabled channel (RMT_FSM_INIT).
+            // Disable cleanly via our tracked state before rebinding so ESP-IDF
+            // does not log an error on redundant or out-of-state disable calls.
+            if (state->enabled) {
+                if (!mPeripheral.disableChannel(state->channel)) {
+                    return false;
+                }
+                state->enabled = false;
             }
 
-            // Free DMA and memory allocation
-            auto &memMgr = RmtMemoryManager::instance();
-            if (state->useDMA) {
-                memMgr.rollbackDMA(state->memoryChannelId,
-                                   true); // true = TX channel
-                mDMAChannelsInUse--;
+            const auto rebindResult = mPeripheral.rebindTxPin(state->channel, pin);
+            if (rebindResult != IRMT5Peripheral::PinRebindResult::Failed) {
+                state->enabled = false;
             }
-            memMgr.rollbackAllocation(state->memoryChannelId, true);
+            if (rebindResult == IRMT5Peripheral::PinRebindResult::Rebound) {
+                // Actively hold detached pin LOW so external level shifters
+                // (e.g. 74AHCT245) do not float High-Z after rmt_tx_switch_gpio()
+                // calls gpio_output_disable(oldPin).
+                (fl::digitalWrite)(oldPin, fl::PinValue::Low);
+                (fl::pinMode)(oldPin, fl::PinMode::Output);
+                if (static_cast<u32>(oldPin) < mChannelForPin.size() &&
+                    mChannelForPin[oldPin] == state->memoryChannelId + 1) {
+                    mChannelForPin[oldPin] = 0;
+                }
+                state->pin = pin;
+                state->pinRouting = mPeripheral.getPinRouting(pin);
+            } else {
+                FL_LOG_RMT("Pin changed from " << oldPin << " to " << pin << ", recreating channel");
 
-            state->useDMA = false;
-        } else if (timingChanged) {
+                // Fallback (ESP-IDF < 5.5 or rebind failure): destroy and recreate channel.
+                if (!deleteHwChannel(state)) {
+                    return false;
+                }
+                state->channel = nullptr;
+                if (state->encoder) {
+                    mPeripheral.deleteEncoder(state->encoder);
+                    state->encoder = nullptr;
+                }
+                (fl::digitalWrite)(oldPin, fl::PinValue::Low);
+                (fl::pinMode)(oldPin, fl::PinMode::Output);
+                if (static_cast<u32>(oldPin) < mChannelForPin.size() &&
+                    mChannelForPin[oldPin] == state->memoryChannelId + 1) {
+                    mChannelForPin[oldPin] = 0;
+                }
+
+                // Free DMA and memory allocation
+                auto &memMgr = RmtMemoryManager::instance();
+                if (state->useDMA) {
+                    memMgr.rollbackDMA(state->memoryChannelId,
+                                       true); // true = TX channel
+                    mDMAChannelsInUse--;
+                }
+                memMgr.rollbackAllocation(state->memoryChannelId, true);
+
+                state->useDMA = false;
+            }
+        }
+
+        // If timing changed and the channel was kept alive (same pin or in-place
+        // rebind), replace the encoder.
+        if (timingChanged && state->channel) {
             // Only replace the encoder when keeping the channel.
             FL_LOG_RMT("Timing changed for pin " << (static_cast<int>(pin)) << ", recreating encoder");
             FL_LOG_RMT("  Old: T1=" << state->timing.T1 << " T2=" << state->timing.T2 << " T3=" << state->timing.T3);
@@ -1666,12 +1711,14 @@ ChannelEngineRMTImpl::ChannelState *ChannelEngineRMTImpl::acquireChannelSlow(
         }
     }
 
-    // Strategy 2: Prefer an idle non-DMA channel that already owns hardware.
-    // If none is available, a vacant slot can hold a fresh allocation.
+    // Strategy 2: Prefer any idle channel (DMA or non-DMA) that already owns
+    // hardware so DMA channels are reused across multiplexed waves instead of
+    // sitting idle after their initial strip finishes. If none is available, a
+    // vacant slot can hold a fresh allocation.
 #if !FL_RMT_STATIC_ALLOCATION
     ChannelState *reusable = nullptr;
     for (auto &ch : mChannels) {
-        if (ch.inUse || ch.useDMA) {
+        if (ch.inUse) {
             continue;
         }
         if (ch.channel) {
