@@ -154,6 +154,8 @@ template<> struct BusInstanceCount<Bus::UART> { static constexpr fl::u8 value = 
 template<> struct BusInstanceCount<Bus::FLEX_IO> { static constexpr fl::u8 value = 2; };
 template<> struct BusInstanceCount<Bus::SPI> { static constexpr fl::u8 value = 1; };
 template<> struct BusInstanceCount<Bus::UART> { static constexpr fl::u8 value = 2; };
+#elif defined(FL_IS_ESP_32P4) && FASTLED_ESP32_HAS_LCD_RGB
+template<> struct BusInstanceCount<Bus::FLEX_IO> { static constexpr fl::u8 value = 2; };
 #elif defined(FL_IS_ESP_32DEV)
 // Classic ESP32 (FastLED#3576 Phase 1): FLEX_IO instance 0 = I2S1
 // primary clockless bank, instance 1 = I2S0 second bank ("I2S0",
@@ -211,6 +213,10 @@ inline const char* busDriverName(Bus b, fl::u8 which = 0, bool spi = false) FL_N
             #endif
             return "FLEX_IO_UNAVAILABLE";
 #elif defined(FL_IS_ESP32)
+#if defined(FL_IS_ESP_32P4)
+            if (which >= BusInstanceCount<Bus::FLEX_IO>::value) return "FLEX_IO_UNAVAILABLE";
+            if (which == 1) return "LCD_RGB";
+#endif
 #if FASTLED_HAS_PARLIO
             (void)which;
             (void)spi;
