@@ -254,7 +254,11 @@ async def execute(
         await _kill_and_reap(child)
         _thread.interrupt_main()
         raise
-    except (TimeoutError, asyncio.CancelledError):
+    # On Python 3.10 `asyncio.wait_for` raises `asyncio.TimeoutError`, which is a
+    # distinct class from the builtin `TimeoutError` (they were unified in 3.11).
+    # Catching only the builtin let the timeout escape as a traceback, which killed
+    # the gate before `_kill_and_reap` ran and produced empty stdout for the caller.
+    except (asyncio.TimeoutError, TimeoutError, asyncio.CancelledError):
         await _kill_and_reap(child)
         raise
     if capture and child.returncode:
@@ -327,7 +331,8 @@ async def run_gates(
             except KeyboardInterrupt:
                 _thread.interrupt_main()
                 raise
-            except TimeoutError:
+            # Same 3.10 split as above: the gate must report `timeout`, not crash.
+            except (asyncio.TimeoutError, TimeoutError):
                 status = "timeout"
             except OSError as error:
                 status = "error"
