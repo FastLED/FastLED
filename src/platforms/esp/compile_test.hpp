@@ -189,6 +189,18 @@ FL_STATIC_ASSERT(DefaultBus<SpiChipsetConfig>::value == Bus::BIT_BANG,
                  "ESP32 variants without true-SPI Channel support must default to BIT_BANG");
 #endif
 
+#if defined(CONFIG_IDF_TARGET_ESP32S31) && FASTLED_ESP32_HAS_RMT
+// S31 also exposes PARLIO. Both clockless entry points should still choose RMT.
+FL_STATIC_ASSERT(DefaultBus<ClocklessChipset>::value == Bus::RMT,
+                 "ESP32-S31 clockless channels must default to RMT");
+#if FASTLED_RMT5 && !defined(FASTLED_ESP32_USE_CLOCKLESS_SPI)
+using S31DefaultController = ClocklessController<38, TIMING_WS2812_800KHZ, GRB>;
+using S31RmtController = ClocklessIdf5<38, TIMING_WS2812_800KHZ, GRB>;
+FL_STATIC_ASSERT((fl::is_same<S31DefaultController, S31RmtController>::value),
+                 "ESP32-S31 clockless addLeds must default to RMT5");
+#endif
+#endif
+
 // Check for ESP32 driver capabilities
 #if !defined(FASTLED_ESP32_HAS_RMT) && !defined(FASTLED_ESP32_HAS_CLOCKLESS_SPI)
 #warning "No clockless drivers defined - you may not be able to drive WS2812 and similar chipsets"
