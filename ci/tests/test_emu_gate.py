@@ -1,6 +1,7 @@
 """Dependency-free integration tests for the hook/CI emulator selector."""
 
 import _thread
+import ast
 import asyncio
 import json
 import os
@@ -37,6 +38,41 @@ class CommandResult(NamedTuple):
     code: int
     stdout: str
     stderr: str
+
+
+def import_sites(path: Path) -> list[tuple[str, int, bool]]:
+    """`(top-level module, lineno, behind a sys.version_info guard)` per import."""
+
+    class _Visit(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.guard_depth = 0
+            self.sites: list[tuple[str, int, bool]] = []
+
+        def visit_If(self, node: ast.If) -> None:
+            # Only the version-gated body is guarded; the `else` branch is the
+            # fallback path and must stand on its own.
+            guarded = "sys.version_info" in ast.unparse(node.test)
+            self.guard_depth += 1 if guarded else 0
+            for statement in node.body:
+                self.visit(statement)
+            self.guard_depth -= 1 if guarded else 0
+            for statement in node.orelse:
+                self.visit(statement)
+
+        def visit_Import(self, node: ast.Import) -> None:
+            for alias in node.names:
+                self.sites.append(
+                    (alias.name.split(".")[0], node.lineno, self.guard_depth > 0)
+                )
+
+        def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+            self.sites.append(
+                ((node.module or "").split(".")[0], node.lineno, self.guard_depth > 0)
+            )
+
+    visitor = _Visit()
+    visitor.visit(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
+    return visitor.sites
 
 
 async def _terminate_tree(child: asyncio.subprocess.Process) -> None:
@@ -352,20 +388,22 @@ class EmuGateTest(unittest.TestCase):
         )
 
     def test_stdlib_only(self) -> None:
-        import ast
+        """The gate must run on a bare interpreter, with nothing installed.
 
-        for node in ast.walk(ast.parse(SCRIPT.read_text())):
-            if isinstance(node, ast.Import):
-                self.assertTrue(
-                    all(
-                        alias.name.split(".")[0] in sys.stdlib_module_names
-                        for alias in node.names
-                    )
-                )
-            elif isinstance(node, ast.ImportFrom):
-                self.assertIn(
-                    (node.module or "").split(".")[0], sys.stdlib_module_names
-                )
+        `tomllib` only joined the standard library in 3.11, so the gate imports
+        it behind a `sys.version_info` guard and falls back to its own parser on
+        3.10 -- the interpreter the `ci/tests` job runs. A module that is stdlib
+        only in a newer Python is therefore acceptable when it is imported
+        inside such a guard, and nowhere else.
+        """
+        newer_stdlib = {"tomllib"}  # stdlib since 3.11
+        stdlib = set(sys.stdlib_module_names)
+        offenders = [
+            f"{name} (line {lineno})"
+            for name, lineno, guarded in import_sites(SCRIPT)
+            if name not in stdlib and not (guarded and name in newer_stdlib)
+        ]
+        self.assertEqual(offenders, [], f"{SCRIPT.name} imports non-stdlib modules")
 
     def test_top_level_glob_does_not_match_nested_headers(self) -> None:
         (self.repo / "ci" / "emu_map.toml").write_text(

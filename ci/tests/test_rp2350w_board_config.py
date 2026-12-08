@@ -12,6 +12,8 @@ AUTORESEARCH_INO = REPO_ROOT / "examples" / "AutoResearch" / "AutoResearch.ino"
 AUTORESEARCH_PLATFORM = (
     REPO_ROOT / "examples" / "AutoResearch" / "AutoResearchPlatform.h"
 )
+PLATFORM_INFO = REPO_ROOT / "src" / "fl" / "system" / "platform_info.h"
+SERIAL_CONFIG = REPO_ROOT / "src" / "fl" / "system" / "serial_config.h"
 MUTEX_DISPATCH = REPO_ROOT / "src" / "platforms" / "mutex.h"
 MUTEX_IMPL = REPO_ROOT / "src" / "platforms" / "arm" / "rp" / "mutex_rp.cpp.hpp"
 SEMAPHORE_DISPATCH = REPO_ROOT / "src" / "platforms" / "semaphore.h"
@@ -119,14 +121,26 @@ def test_autoresearch_filter_admits_both_rp2350_profiles() -> None:
 
 
 def test_rp_autoresearch_does_not_block_rpc_on_usb_dtr() -> None:
-    source = AUTORESEARCH_INO.read_text(encoding="utf-8")
-    wait_policy = source[
-        source.index("#if defined(FL_IS_ESP_32S3)") : source.index(
-            "const fl::RxBackend RX_BACKEND"
-        )
+    """RP must not sit in the 120 s boot wait when no host drains its DTR.
+
+    #5514 hoisted the wait policy out of the sketch's inline `#if` ladder into
+    `autoresearch::defaultSerialWaitMs()`; USB-CDC and RP targets keep the
+    bounded 2 s wait, everything else keeps the 120 s one.
+    """
+    policy_source = AUTORESEARCH_PLATFORM.read_text(encoding="utf-8")
+    wait_policy = policy_source[
+        policy_source.index(
+            "constexpr fl::u32 defaultSerialWaitMs()"
+        ) : policy_source.index("// Default RX capture buffer size")
     ]
 
-    assert "defined(FL_IS_RP)" in wait_policy
+    bounded_branch, long_branch = wait_policy.split("#else", 1)
+    assert "defined(FL_IS_RP)" in bounded_branch
+    assert "return 2000;" in bounded_branch
+    assert "return 120000;" in long_branch
+
+    sketch = AUTORESEARCH_INO.read_text(encoding="utf-8")
+    assert "AUTORESEARCH_SERIAL_WAIT_MS = autoresearch::defaultSerialWaitMs()" in sketch
 
 
 def test_rp_bootloader_reboot_is_not_counted_as_a_watchdog_crash() -> None:
@@ -156,13 +170,28 @@ def test_rp_concurrency_probe_uses_a_separate_core1_stack() -> None:
 
 
 def test_autoresearch_identity_prioritizes_pico_2_w() -> None:
-    source = AUTORESEARCH_PLATFORM.read_text(encoding="utf-8")
-    pico_2_w_branch = source.index("defined(ARDUINO_RASPBERRY_PI_PICO_2W)")
+    """The Pico 2 W must never be reported as a generic RP2350.
+
+    #4720 phase 2 moved the identity ladder from AutoResearchPlatform.h into
+    the core `fl::platformName()` helper, which AutoResearch now delegates to.
+    """
+    source = PLATFORM_INFO.read_text(encoding="utf-8")
+    pico_2_w_branch = source.index(
+        "defined(ARDUINO_RASPBERRY_PI_PICO_2W) || defined(ARDUINO_RPIPICO2W)"
+    )
     generic_rp2350_branch = source.index("defined(FL_IS_RP2350)")
 
     assert pico_2_w_branch < generic_rp2350_branch
     assert 'return "Raspberry Pi Pico 2 W (RP2350)";' in source
     assert 'return "RP2350";' in source
+
+    adapter = AUTORESEARCH_PLATFORM.read_text(encoding="utf-8")
+    chip_name = adapter[
+        adapter.index("constexpr const char* chipName()") : adapter.index(
+            "// Default serial wait timeout"
+        )
+    ]
+    assert "return fl::platformName();" in chip_name
 
 
 def test_autoresearch_uses_uart_timing_for_both_rp_uart_engines() -> None:
@@ -273,7 +302,17 @@ def test_esp32_autoresearch_enlarges_rx_queue_before_serial_begin() -> None:
     )
     setup = source[setup_start : source.index("void loop()", setup_start)]
 
-    assert "Serial.setRxBufferSize(4096);" in init_buffers
+    # The RX ring is sized through the portable
+    # `fl::serial_set_buffer_sizes(rxBytes, txBytes)` helper (#5514) instead of
+    # calling `Serial.setRxBufferSize()` directly, so the Rx intent is pinned on
+    # the helper's first (Rx) argument.
+    sized = re.search(r"fl::serial_set_buffer_sizes\(\s*(\d+)\s*,", init_buffers)
+    assert sized is not None, init_buffers
+    assert sized.group(1) == "4096"
+    assert (
+        "inline void serial_set_buffer_sizes(size_t rxBytes, size_t txBytes)"
+        in SERIAL_CONFIG.read_text(encoding="utf-8")
+    )
     assert setup.index("init_serial_buffers();") < setup.index(
         "fl::serial_begin(115200);"
     )
