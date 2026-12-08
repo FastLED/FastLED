@@ -42,7 +42,7 @@ from ci.meson.zccache_retry import (
     format_zccache_transient_message,
     is_zccache_transient_failure,
 )
-from ci.util.cpu_count import cpu_count
+from ci.util.cpu_count import cpu_count, effective_cpu_count
 from ci.util.global_interrupt_handler import handle_keyboard_interrupt
 from ci.util.tee import StreamTee
 from ci.util.timestamp_print import ts_print as _ts_print
@@ -189,7 +189,14 @@ def stream_compile_only(
     """
     build_start = time.time()
     native_inputs = _run_precompile_passes(build_dir)
-    cmd = [get_meson_executable(), "compile", "-C", str(build_dir)]
+    cmd = [
+        get_meson_executable(),
+        "compile",
+        "-C",
+        str(build_dir),
+        "-j",
+        str(effective_cpu_count()),
+    ]
 
     # Determine build mode from build directory name
     build_mode = "unknown"

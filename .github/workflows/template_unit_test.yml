@@ -37,6 +37,7 @@ jobs:
     runs-on: ${{ inputs.reserved-runs-on != '' && fromJSON(inputs.reserved-runs-on) || inputs.os }}
     env:
       FASTLED_NATIVE_CLANG: ${{ startsWith(inputs.os, 'ubuntu') && 'soldr' || '' }}
+      ZCCACHE_PATH_REMAP: auto
     timeout-minutes: 45
     steps:
       - name: Checkout

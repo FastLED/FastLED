@@ -373,6 +373,7 @@ def _start_zccache_session(build_dir: Path, build_mode: str) -> None:
     """
     os.environ.pop("ZCCACHE_LINK_DEPLOY_CMD", None)
     os.environ.setdefault("ZCCACHE_STRICT_PATHS", "absolute")
+    os.environ.setdefault("ZCCACHE_PATH_REMAP", "auto")
     # ZCCACHE_PROBE_BYPASS=1 setdefault removed as a probe per #3129 A9
     # (the CLI-side probe-bypass fast-path was internalised in zccache
     # 1.12.x). If configure-phase try-compile times regress, revert.

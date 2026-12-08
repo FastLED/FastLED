@@ -500,11 +500,23 @@ class TestMesonNativeToolchain(unittest.TestCase):
                 ):
                     _start_zccache_session(Path("unused"), build_mode=build_mode)
                     self.assertIsNone(os.environ.get("ZCCACHE_LINK_DEPLOY_CMD"))
+                    self.assertEqual(os.environ.get("ZCCACHE_PATH_REMAP"), "auto")
 
     def test_meson_has_no_deploy_dependencies_flag(self) -> None:
         meson = Path("ci/meson/native/meson.build").read_text(encoding="utf-8")
         self.assertNotIn("--deploy-dependencies", meson)
         self.assertNotIn("deploy_link_args", meson)
+
+    def test_examples_meson_ino_path_is_project_relative(self) -> None:
+        examples_meson = Path("examples/meson.build").read_text(encoding="utf-8")
+        self.assertNotIn(
+            "ino_file = project_root / example_root",
+            examples_meson,
+        )
+        self.assertIn(
+            "ino_file = example_root_key + '/' + example_name + '.ino'",
+            examples_meson,
+        )
 
 
 if __name__ == "__main__":

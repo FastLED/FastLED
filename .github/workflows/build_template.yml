@@ -115,6 +115,7 @@ jobs:
       FBUILD_CACHE_INSTALLED_BUDGET: 5G
       FBUILD_CACHE_ARCHIVE_BUDGET: 2G
       FBUILD_CACHE_HIGH_WATERMARK: 6G
+      ZCCACHE_PATH_REMAP: auto
     steps:
       - name: Checkout
         uses: actions/checkout@v7

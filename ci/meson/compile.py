@@ -35,6 +35,7 @@ from ci.meson.zccache_retry import (
     format_zccache_transient_message,
     is_zccache_transient_failure,
 )
+from ci.util.cpu_count import effective_cpu_count
 from ci.util.global_interrupt_handler import handle_keyboard_interrupt
 from ci.util.host_load import load_scale
 from ci.util.output_formatter import TimestampFormatter
@@ -585,7 +586,14 @@ def compile_meson(
     Returns:
         CompileResult with success flag and error_output (empty on success).
     """
-    cmd = [get_meson_executable(), "compile", "-C", str(build_dir)]
+    cmd = [
+        get_meson_executable(),
+        "compile",
+        "-C",
+        str(build_dir),
+        "-j",
+        str(effective_cpu_count()),
+    ]
 
     # Derive build mode from build directory name if not provided
     if build_mode is None:
