@@ -29,6 +29,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   esp32s3_qemu_rmt:

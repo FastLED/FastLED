@@ -33,19 +33,73 @@ jobs:
             echo 'run_full=false' >> "$GITHUB_OUTPUT"
           fi
 
-  unit:
+  reserve-unit:
+    name: Reserve unit sanitizer runner
     needs: recent-change
-    if: needs.recent-change.outputs.run_full == 'true'
+    if: >-
+      needs.recent-change.outputs.run_full == 'true'
+      && vars.FORGE_POOL_LEASE_CLASS != ''
+      && vars.FORGE_POOL_LABELS != ''
+      && (github.event_name == 'workflow_dispatch'
+          || github.event_name == 'schedule')
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.reserve.outputs.runs-on || '' }}
+    steps:
+      - id: reserve
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          source: lease
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          fallback: ubuntu-24.04
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: full-sanitizer-unit
+
+  unit:
+    needs: [recent-change, reserve-unit]
+    if: ${{ !cancelled() && needs.recent-change.outputs.run_full == 'true' }}
     uses: ./.github/workflows/template_unit_test.yml
     with:
       os: ubuntu-24.04
       build-mode: debug
+      reserved-runs-on: ${{ needs.reserve-unit.outputs.runs-on }}
+
+  reserve-examples:
+    name: Reserve example sanitizer runner
+    needs: recent-change
+    if: >-
+      needs.recent-change.outputs.run_full == 'true'
+      && vars.FORGE_POOL_LEASE_CLASS != ''
+      && vars.FORGE_POOL_LABELS != ''
+      && (github.event_name == 'workflow_dispatch'
+          || github.event_name == 'schedule')
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.reserve.outputs.runs-on || '' }}
+    steps:
+      - id: reserve
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          source: lease
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          fallback: ubuntu-24.04
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: full-sanitizer-examples
 
   examples:
-    needs: recent-change
-    if: needs.recent-change.outputs.run_full == 'true'
+    needs: [recent-change, reserve-examples]
+    if: ${{ !cancelled() && needs.recent-change.outputs.run_full == 'true' }}
     uses: ./.github/workflows/template_example_test.yml
     with:
       os: ubuntu-24.04
       build-mode: debug
       example-group: Nightly
+      reserved-runs-on: ${{ needs.reserve-examples.outputs.runs-on }}

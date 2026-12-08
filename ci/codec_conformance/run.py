@@ -240,8 +240,13 @@ _SANITIZER_RE = re.compile(r"(AddressSanitizer|runtime error:|SEGV)")
 def run_vector(binary: Path, bitstream: Path, reference: Path) -> VectorResult:
     environment = dict(os.environ)
     # Leaks are not what this pass is looking for and the harness exits without
-    # freeing on some paths by design.
-    environment["ASAN_OPTIONS"] = "detect_leaks=0"
+    # freeing on some paths by design. Preserve all inherited ASAN_OPTIONS (e.g.
+    # verify_asan_link_order=0 on container runners with /etc/ld.so.preload),
+    # whether colon- or space-separated; ASan applies the last assignment, and
+    # log_path=stderr ensures sanitizer reports always reach captured stderr.
+    existing = environment.get("ASAN_OPTIONS", "").strip()
+    override = "detect_leaks=0:log_path=stderr"
+    environment["ASAN_OPTIONS"] = f"{existing}:{override}" if existing else override
     result = RunningProcess.run(
         [str(binary), str(bitstream), str(reference)],
         cwd=ROOT,

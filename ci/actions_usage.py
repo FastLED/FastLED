@@ -60,7 +60,7 @@ def job_seconds(job: dict) -> int:
         return 0
     start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
     end = datetime.fromisoformat(job["completed_at"].replace("Z", "+00:00"))
-    return max(0, round((end - start).total_seconds()))
+    return max(0, round(end.timestamp() - start.timestamp()))
 
 
 def summarize(runs: list[dict], jobs_by_run: dict[int, list[dict]]) -> dict:
