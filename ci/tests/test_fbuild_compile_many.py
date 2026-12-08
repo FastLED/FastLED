@@ -18,6 +18,7 @@ def test_cpu_count_no_longer_caps_on_github_actions(
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.delenv("NO_PARALLEL", raising=False)
     monkeypatch.setattr(cpu_count_module.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(cpu_count_module, "_cgroup_cpu_limit", lambda: None)
 
     assert cpu_count_module.cpu_count() == 8
 

@@ -60,6 +60,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') }}
     env:
       FASTLED_NATIVE_CLANG: soldr
+      ZCCACHE_PATH_REMAP: auto
     steps:
       - name: Checkout
         uses: actions/checkout@v7

@@ -1,3 +1,4 @@
+from ci.util.cpu_count import effective_cpu_count
 from ci.util.global_interrupt_handler import handle_keyboard_interrupt
 
 
@@ -133,6 +134,9 @@ def compile_examples(
     Returns:
         True if compilation successful, False otherwise
     """
+    os.environ.setdefault("ZCCACHE_STRICT_PATHS", "absolute")
+    os.environ.setdefault("ZCCACHE_PATH_REMAP", "auto")
+
     # Build command
     cmd = [get_meson_executable(), "compile", "-C", str(build_dir)]
 
@@ -147,6 +151,8 @@ def compile_examples(
         if not jobs_text.isdigit() or int(jobs_text) < 1:
             raise ValueError("FASTLED_EXAMPLE_JOBS must be a positive integer")
         cmd.extend(["-j", jobs_text])
+    else:
+        cmd.extend(["-j", str(effective_cpu_count())])
 
     # Determine targets to build
     # Note: process_group already shows "Compiling: <examples>" status

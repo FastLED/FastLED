@@ -383,6 +383,7 @@ def build_setup_env(compiler: CompilerDetection, build_mode: str) -> dict[str, s
     env = os.environ.copy()
     if compiler.cache_binary:
         env.setdefault("ZCCACHE_STRICT_PATHS", "absolute")
+        env.setdefault("ZCCACHE_PATH_REMAP", "auto")
 
     if sys.platform == "darwin" and build_mode == "debug":
         env["CC"] = _resolve_xcode_tool("clang")

@@ -37,6 +37,7 @@ jobs:
     runs-on: ${{ inputs.reserved-runs-on != '' && fromJSON(inputs.reserved-runs-on) || inputs.os }}
     env:
       FASTLED_NATIVE_CLANG: ${{ startsWith(inputs.os, 'ubuntu') && 'soldr' || '' }}
+      ZCCACHE_PATH_REMAP: auto
     # Fail fast instead of waiting for the 6h default runner timeout.
     # Successful runs complete in ~8-20 minutes; anything past 45m is hung.
     # Observed Windows runners hanging in the Install step for 3+ hours
@@ -85,7 +86,9 @@ jobs:
         run: |
           export PYTHONUNBUFFERED=1
           export PYTHONIOENCODING=utf-8
-          if [[ "$RUNNER_OS" == Linux && "$FASTLED_EXAMPLE_GROUP" == CompileTests ]]; then
+          # Cap hosted 4-vCPU/16 GiB runners to avoid OOM; self-hosted Dell
+          # runners have large RAM and cgroup CPU quotas honored by cpu_count().
+          if [[ "$RUNNER_OS" == Linux && "${RUNNER_ENVIRONMENT:-}" != "self-hosted" && "${FORGE_NODE_CACHE:-}" != "1" && "$FASTLED_EXAMPLE_GROUP" == CompileTests ]]; then
             export FASTLED_EXAMPLE_JOBS=2
           fi
           ./test --clang --examples --example-group "$FASTLED_EXAMPLE_GROUP" --verbose --build-mode "$FASTLED_BUILD_MODE"

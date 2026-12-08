@@ -233,8 +233,11 @@ foreach example_name : example_paths.keys()
         per_example_I_args += ['-I' + path_norm_root + '/' + inc_dir_fwd]
     endforeach
 
-    # Construct proper path: <example_root>/<example_name>.ino
-    ino_file = project_root / example_root / (example_name + '.ino')
+    # Construct project-relative forward-slash path: <example_root>/<example_name>.ino
+    # Resolved via -I<project_root> (path_norm_I_root in all_I_args) so the
+    # -DEXAMPLE_INO_PATH macro does not embed the worktree root and defeat
+    # cross-worktree zccache hits when ZCCACHE_PATH_REMAP=auto is active.
+    ino_file = example_root_key + '/' + example_name + '.ino'
 
     # Use static wrapper template instead of generating wrapper at build time
     # This eliminates custom_target overhead and Python script dependency
