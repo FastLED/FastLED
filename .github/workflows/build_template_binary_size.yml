@@ -56,6 +56,11 @@ jobs:
     needs: pool
     if: ${{ !cancelled() }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') }}
+    # Prevent fbuild's 5% disk budget from evicting active toolchains on Dell's 8 GiB RUNNER_TEMP tmpfs.
+    env:
+      FBUILD_CACHE_INSTALLED_BUDGET: 5G
+      FBUILD_CACHE_ARCHIVE_BUDGET: 2G
+      FBUILD_CACHE_HIGH_WATERMARK: 6G
     # The ``FASTLED_FAIL_ON_ROOT_MERGE`` tripwire from #3278 was retired
     # in #3279 Phase 4 along with the legacy merge code path it guarded.
     # There is no longer any code path that can silently inject root

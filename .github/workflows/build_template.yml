@@ -108,6 +108,13 @@ jobs:
     # so 45 leaves generous headroom for a cold toolchain download while still
     # turning a hang into a bounded, reportable failure.
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    # Dell runners mount RUNNER_TEMP on an 8 GiB tmpfs (runnerTempMiB=8192).
+    # fbuild's default 5% disk budget computes 409 MiB there, causing its
+    # 5-minute background GC to evict active ESP32 toolchains mid-compile.
+    env:
+      FBUILD_CACHE_INSTALLED_BUDGET: 5G
+      FBUILD_CACHE_ARCHIVE_BUDGET: 2G
+      FBUILD_CACHE_HIGH_WATERMARK: 6G
     steps:
       - name: Checkout
         uses: actions/checkout@v7
