@@ -33,7 +33,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 env:
   ZEPHYR_CORE: arduino:zephyr@1.0.0

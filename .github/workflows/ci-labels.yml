@@ -12,7 +12,6 @@ on:
 permissions:
   contents: read
   actions: read
-  id-token: write
   pull-requests: read
 
 # Label consumption gets its own group so a burst of label events cannot

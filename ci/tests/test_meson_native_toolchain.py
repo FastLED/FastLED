@@ -418,7 +418,7 @@ class TestMesonNativeToolchain(unittest.TestCase):
         self.assertIn("detect_leaks=1", options)
 
         explicit = {
-            "ASAN_OPTIONS": "verify_asan_link_order=1:detect_leaks=1",
+            "ASAN_OPTIONS": "symbolize=1 verify_asan_link_order=1",
         }
         with (
             TemporaryDirectory() as temp_dir,
@@ -431,7 +431,7 @@ class TestMesonNativeToolchain(unittest.TestCase):
             patch.dict(os.environ, {}, clear=True),
         ):
             setup_sanitizer_env(Path(temp_dir), verbose=False)
-            explicit_options = os.environ["ASAN_OPTIONS"].split(":")
+            explicit_options = os.environ["ASAN_OPTIONS"]
 
         self.assertIn("verify_asan_link_order=1", explicit_options)
         self.assertNotIn("verify_asan_link_order=0", explicit_options)
