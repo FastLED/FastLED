@@ -1,7 +1,6 @@
 """Shared sanitizer environment setup for unit and example runners."""
 
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -19,29 +18,41 @@ def _has_system_preload() -> bool:
         return False
 
 
-def _has_asan_option(asan_options: str, key: str) -> bool:
-    """Return True if key=... is explicitly set at a valid ASan delimiter boundary."""
-    # ASan accepts ':', whitespace, and optional quotes around values.
-    pattern = rf"(?:^|[:\s'\"]){re.escape(key)}="
-    return re.search(pattern, asan_options) is not None
+def _split_asan_options(asan_options: str) -> list[str]:
+    """Split ASAN_OPTIONS on unquoted ':' or whitespace delimiters."""
+    tokens: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    for ch in asan_options:
+        if quote is not None:
+            current.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+            current.append(ch)
+        elif ch == ":" or ch.isspace():
+            if current:
+                tokens.append("".join(current))
+                current = []
+        else:
+            current.append(ch)
+    if current:
+        tokens.append("".join(current))
+    return tokens
 
 
 def _merge_asan_option(
     asan_options: str, key: str, value: str, *, replace: bool
 ) -> str:
-    stripped = asan_options.strip()
-    if not replace:
-        if _has_asan_option(stripped, key):
-            return stripped
-        return f"{stripped}:{key}={value}" if stripped else f"{key}={value}"
-    # Replace mode (e.g. macOS detect_leaks=0): strip prior occurrences across
-    # colon/space boundaries while preserving other options, then append last.
-    cleaned = re.sub(
-        rf"(?:^|(?<=[:\s])){re.escape(key)}=[^\s:]+(?::|\s+)?",
-        "",
-        stripped,
-    ).strip(": ")
-    return f"{cleaned}:{key}={value}" if cleaned else f"{key}={value}"
+    tokens = _split_asan_options(asan_options)
+    prefix = f"{key}="
+    if replace:
+        tokens = [tok for tok in tokens if not tok.startswith(prefix)]
+    elif any(tok.startswith(prefix) for tok in tokens):
+        return ":".join(tokens)
+    tokens.append(f"{key}={value}")
+    return ":".join(tokens)
 
 
 def setup_sanitizer_env(source_dir: Path, verbose: bool) -> None:

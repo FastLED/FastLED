@@ -242,11 +242,11 @@ def run_vector(binary: Path, bitstream: Path, reference: Path) -> VectorResult:
     # Leaks are not what this pass is looking for and the harness exits without
     # freeing on some paths by design. Preserve all inherited ASAN_OPTIONS (e.g.
     # verify_asan_link_order=0 on container runners with /etc/ld.so.preload),
-    # whether colon- or space-separated; ASan applies the last assignment.
+    # whether colon- or space-separated; ASan applies the last assignment, and
+    # log_path=stderr ensures sanitizer reports always reach captured stderr.
     existing = environment.get("ASAN_OPTIONS", "").strip()
-    environment["ASAN_OPTIONS"] = (
-        f"{existing}:detect_leaks=0" if existing else "detect_leaks=0"
-    )
+    override = "detect_leaks=0:log_path=stderr"
+    environment["ASAN_OPTIONS"] = f"{existing}:{override}" if existing else override
     result = RunningProcess.run(
         [str(binary), str(bitstream), str(reference)],
         cwd=ROOT,
