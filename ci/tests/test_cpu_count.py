@@ -63,6 +63,31 @@ def test_cgroup_v1_fallback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     assert cpu_count_module._cgroup_cpu_limit(cgroup_root, proc_cgroup) == 8
 
 
+def test_cgroup_v1_nested_subgroup_and_parent_quota(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cgroup_root = tmp_path / "cgroup"
+    controller = cgroup_root / "cpu,cpuacct"
+    parent_group = controller / "pool"
+    child_group = parent_group / "runner"
+    child_group.mkdir(parents=True)
+    (controller / "cpu.cfs_quota_us").write_text("-1\n", encoding="utf-8")
+    (controller / "cpu.cfs_period_us").write_text("100000\n", encoding="utf-8")
+    (parent_group / "cpu.cfs_quota_us").write_text("600000\n", encoding="utf-8")
+    (parent_group / "cpu.cfs_period_us").write_text("100000\n", encoding="utf-8")
+    (child_group / "cpu.cfs_quota_us").write_text("200000\n", encoding="utf-8")
+    (child_group / "cpu.cfs_period_us").write_text("100000\n", encoding="utf-8")
+    proc_cgroup = tmp_path / "proc_cgroup"
+    proc_cgroup.write_text("3:cpu,cpuacct:/pool/runner\n", encoding="utf-8")
+
+    monkeypatch.setattr(cpu_count_module.sys, "platform", "linux")
+    assert cpu_count_module._cgroup_cpu_limit(cgroup_root, proc_cgroup) == 2
+
+    # Parent quota still constrains child when child is unlimited.
+    (child_group / "cpu.cfs_quota_us").write_text("-1\n", encoding="utf-8")
+    assert cpu_count_module._cgroup_cpu_limit(cgroup_root, proc_cgroup) == 6
+
+
 def test_cgroup_fractional_quota_clamps_to_at_least_one(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

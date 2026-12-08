@@ -49,19 +49,55 @@ def _cgroup_v2_limit(cgroup_root: Path, proc_cgroup: Path) -> int | None:
     return min(limits) if limits else None
 
 
-def _cgroup_v1_limit(cgroup_root: Path) -> int | None:
-    """Return the Linux cgroup v1 CFS CPU quota (in whole CPUs), if any."""
-    for subdir in ("cpu", "cpu,cpuacct"):
-        quota_path = cgroup_root / subdir / "cpu.cfs_quota_us"
-        period_path = cgroup_root / subdir / "cpu.cfs_period_us"
-        try:
-            quota = int(quota_path.read_text(encoding="utf-8").strip())
-            period = int(period_path.read_text(encoding="utf-8").strip())
-        except (OSError, ValueError):
-            continue
-        if quota > 0 and period > 0:
-            return max(1, quota // period)
+def _parse_cgroup_v1_quota(group_dir: Path) -> int | None:
+    quota_path = group_dir / "cpu.cfs_quota_us"
+    period_path = group_dir / "cpu.cfs_period_us"
+    try:
+        quota = int(quota_path.read_text(encoding="utf-8").strip())
+        period = int(period_path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    if quota > 0 and period > 0:
+        return max(1, quota // period)
     return None
+
+
+def _cgroup_v1_limit(cgroup_root: Path, proc_cgroup: Path) -> int | None:
+    """Return the tightest Linux cgroup v1 CFS CPU quota (in whole CPUs), if any."""
+    proc_rel_by_controller: dict[str, str] = {}
+    try:
+        for line in proc_cgroup.read_text(encoding="utf-8").splitlines():
+            parts = line.split(":", 2)
+            if len(parts) != 3 or not parts[1]:
+                continue
+            controllers = parts[1].split(",")
+            rel = parts[2].strip().lstrip("/")
+            if "cpu" in controllers:
+                proc_rel_by_controller[parts[1]] = rel
+                proc_rel_by_controller.setdefault("cpu", rel)
+    except OSError:
+        pass
+
+    limits: list[int] = []
+    for subdir in ("cpu", "cpu,cpuacct"):
+        controller_root = cgroup_root / subdir
+        candidates: list[Path] = []
+        rel = proc_rel_by_controller.get(subdir) or proc_rel_by_controller.get("cpu")
+        if rel:
+            current = controller_root / rel
+            while True:
+                candidates.append(current)
+                if current == controller_root or current.parent == current:
+                    break
+                current = current.parent
+        if controller_root not in candidates:
+            candidates.append(controller_root)
+
+        for group_dir in candidates:
+            limit = _parse_cgroup_v1_quota(group_dir)
+            if limit is not None:
+                limits.append(limit)
+    return min(limits) if limits else None
 
 
 def _cgroup_cpu_limit(
@@ -74,7 +110,7 @@ def _cgroup_cpu_limit(
     limit = _cgroup_v2_limit(cgroup_root, proc_cgroup)
     if limit is not None:
         return limit
-    return _cgroup_v1_limit(cgroup_root)
+    return _cgroup_v1_limit(cgroup_root, proc_cgroup)
 
 
 def effective_cpu_count() -> int:

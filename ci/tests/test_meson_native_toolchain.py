@@ -500,7 +500,27 @@ class TestMesonNativeToolchain(unittest.TestCase):
                 ):
                     _start_zccache_session(Path("unused"), build_mode=build_mode)
                     self.assertIsNone(os.environ.get("ZCCACHE_LINK_DEPLOY_CMD"))
-                    self.assertEqual(os.environ.get("ZCCACHE_PATH_REMAP"), "auto")
+
+    def test_start_zccache_session_defaults_and_preserves_path_remap(self) -> None:
+        with (
+            patch(
+                "ci.meson.runner_helpers._find_zccache_binary",
+                return_value=None,
+            ),
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            _start_zccache_session(Path("unused"), build_mode="quick")
+            self.assertEqual(os.environ.get("ZCCACHE_PATH_REMAP"), "auto")
+
+        with (
+            patch(
+                "ci.meson.runner_helpers._find_zccache_binary",
+                return_value=None,
+            ),
+            patch.dict(os.environ, {"ZCCACHE_PATH_REMAP": "off"}, clear=True),
+        ):
+            _start_zccache_session(Path("unused"), build_mode="quick")
+            self.assertEqual(os.environ.get("ZCCACHE_PATH_REMAP"), "off")
 
     def test_meson_has_no_deploy_dependencies_flag(self) -> None:
         meson = Path("ci/meson/native/meson.build").read_text(encoding="utf-8")
