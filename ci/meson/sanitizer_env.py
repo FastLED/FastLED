@@ -28,7 +28,7 @@ def _split_asan_options(asan_options: str) -> list[str]:
             current.append(ch)
             if ch == quote:
                 quote = None
-        elif ch in ("'", '"'):
+        elif ch in ("'", '"') and current and current[-1] == "=":
             quote = ch
             current.append(ch)
         elif ch == ":" or ch.isspace():
