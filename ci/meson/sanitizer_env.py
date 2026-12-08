@@ -7,6 +7,30 @@ from pathlib import Path
 from ci.util.timestamp_print import ts_print as _ts_print
 
 
+_LD_SO_PRELOAD = Path("/etc/ld.so.preload")
+
+
+def _has_system_preload() -> bool:
+    """Return True when /etc/ld.so.preload injects a library (e.g. libeatmydata)."""
+    try:
+        return bool(_LD_SO_PRELOAD.read_text(encoding="utf-8").strip())
+    except OSError:
+        return False
+
+
+def _merge_asan_option(
+    asan_options: str, key: str, value: str, *, replace: bool
+) -> str:
+    options = [opt for opt in asan_options.split(":") if opt]
+    prefix = f"{key}="
+    if replace:
+        options = [opt for opt in options if not opt.startswith(prefix)]
+    elif any(opt.startswith(prefix) for opt in options):
+        return ":".join(options)
+    options.append(f"{key}={value}")
+    return ":".join(options)
+
+
 def setup_sanitizer_env(source_dir: Path, verbose: bool) -> None:
     """Configure platform-compatible ASan/LSan options for debug builds."""
     from clang_tool_chain import (
@@ -23,14 +47,22 @@ def setup_sanitizer_env(source_dir: Path, verbose: bool) -> None:
         # detect_leaks=1 before main() with "not supported on this platform."
         # LeakSanitizer is therefore unavailable on this runtime; keep all ASan
         # and UBSan instrumentation active while disabling only that option.
-        asan_options = sanitizer_env.get("ASAN_OPTIONS", "")
-        options = [
-            option
-            for option in asan_options.split(":")
-            if option and not option.startswith("detect_leaks=")
-        ]
-        options.append("detect_leaks=0")
-        sanitizer_env["ASAN_OPTIONS"] = ":".join(options)
+        sanitizer_env["ASAN_OPTIONS"] = _merge_asan_option(
+            sanitizer_env.get("ASAN_OPTIONS", ""),
+            "detect_leaks",
+            "0",
+            replace=True,
+        )
+    elif sys.platform.startswith("linux") and _has_system_preload():
+        # Container runners that preload libeatmydata via /etc/ld.so.preload
+        # place it ahead of libclang_rt.asan.so in the dynamic linker list,
+        # triggering ASan's startup link-order abort under -shared-libasan.
+        sanitizer_env["ASAN_OPTIONS"] = _merge_asan_option(
+            sanitizer_env.get("ASAN_OPTIONS", ""),
+            "verify_asan_link_order",
+            "0",
+            replace=False,
+        )
 
     os.environ.update(sanitizer_env)
 

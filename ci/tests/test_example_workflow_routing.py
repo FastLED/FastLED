@@ -39,16 +39,28 @@ def test_nightly_and_full_sanitizer_select_full_examples() -> None:
 
 
 def test_build_and_test_workflows_do_not_request_unused_oidc() -> None:
+    # Template workflows whose callers handle runner reservation never need OIDC.
+    for name in (
+        "template_example_test.yml",
+        "template_unit_test.yml",
+    ):
+        workflow = (WORKFLOWS / name).read_text(encoding="utf-8")
+        assert "id-token: write" not in workflow, name
+
+    # Workflows that request OIDC must actively use it for Signal runner leases
+    # (directly via `source: lease` or by calling `build_template.yml`).
     for name in (
         "nightly-examples.yml",
         "full_sanitizer_linux.yml",
-        "template_example_test.yml",
-        "template_unit_test.yml",
         "build_template.yml",
         "check_attiny85_twinklefox.yml",
     ):
         workflow = (WORKFLOWS / name).read_text(encoding="utf-8")
-        assert "id-token: write" not in workflow, name
+        if "id-token: write" in workflow:
+            assert (
+                "source: lease" in workflow
+                or "uses: ./.github/workflows/build_template.yml" in workflow
+            ), name
 
 
 def test_readme_examples_badge_reports_nightly_workflow() -> None:

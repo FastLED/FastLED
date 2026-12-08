@@ -12,6 +12,7 @@ on:
 permissions:
   contents: read
   actions: read
+  id-token: write
   pull-requests: read
 
 # Label consumption gets its own group so a burst of label events cannot
@@ -94,13 +95,38 @@ jobs:
   # Merge queue gate. The queue tests the exact merge result with the same
   # smoke inventory the standalone wrappers run on PRs; GitHub cannot require
   # a check spanning workflows, so these jobs live beside the required summary.
+  reserve-unit-linux:
+    name: Reserve queue unit test runner
+    if: >-
+      github.event_name == 'merge_group'
+      && vars.FORGE_POOL_LEASE_CLASS != ''
+      && vars.FORGE_POOL_LABELS != ''
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.reserve.outputs.runs-on || '' }}
+    steps:
+      - id: reserve
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          source: lease
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          fallback: ubuntu-24.04
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: queue-unit-linux
+
   queue-unit-linux:
-    if: github.event_name == 'merge_group'
+    needs: reserve-unit-linux
+    if: ${{ !cancelled() && github.event_name == 'merge_group' }}
     uses: ./.github/workflows/template_unit_test.yml
     with:
       os: ubuntu-24.04
       build-mode: debug-thin
       full-suite: false
+      reserved-runs-on: ${{ needs.reserve-unit-linux.outputs.runs-on }}
 
   queue-unit-windows:
     if: github.event_name == 'merge_group'
@@ -109,13 +135,38 @@ jobs:
       os: windows-latest
       full-suite: false
 
+  reserve-examples-linux:
+    name: Reserve queue example test runner
+    if: >-
+      github.event_name == 'merge_group'
+      && vars.FORGE_POOL_LEASE_CLASS != ''
+      && vars.FORGE_POOL_LABELS != ''
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.reserve.outputs.runs-on || '' }}
+    steps:
+      - id: reserve
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          source: lease
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          fallback: ubuntu-24.04
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: queue-examples-linux
+
   queue-examples-linux:
-    if: github.event_name == 'merge_group'
+    needs: reserve-examples-linux
+    if: ${{ !cancelled() && github.event_name == 'merge_group' }}
     uses: ./.github/workflows/template_example_test.yml
     with:
       os: ubuntu-24.04
       build-mode: debug-thin
       example-group: CompileTests
+      reserved-runs-on: ${{ needs.reserve-examples-linux.outputs.runs-on }}
 
   # Merge queue gate: refuse a PR with unresolved CodeRabbit review threads,
   # unless CodeRabbit is rate limited (exhausted) and cannot re-review.

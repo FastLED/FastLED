@@ -13,8 +13,37 @@ on:
       - 'src/**/*.hpp'
       - '.github/workflows/header-perf.yml'
 jobs:
+  pool:
+    name: Select runner
+    if: >-
+      vars.FORGE_POOL_LEASE_CLASS != ''
+      && vars.FORGE_POOL_LABELS != ''
+      && (github.event_name == 'workflow_dispatch'
+          || github.event_name == 'merge_group'
+          || (github.event_name == 'push'
+              && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-24.04"' }}
+    steps:
+      - name: Select pool or hosted
+        id: select
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        with:
+          source: lease
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          fallback: ubuntu-24.04
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: header-perf
+
   header-perf:
-    runs-on: ubuntu-latest
+    needs: pool
+    if: ${{ !cancelled() }}
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') }}
 
     steps:
       - uses: actions/checkout@v7

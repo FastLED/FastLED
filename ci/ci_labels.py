@@ -63,7 +63,9 @@ def test_jobs(root: Path = ROOT) -> dict[str, dict[str, str]]:
     for filename, (label, board) in TEST_WORKFLOWS.items():
         path = root / ".github" / "workflows" / filename
         data = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
-        result[filename] = {job: f"{label}|{board}" for job in data["jobs"]}
+        result[filename] = {
+            job: f"{label}|{board}" for job in data["jobs"] if job != "reserve-runner"
+        }
     return result
 
 
