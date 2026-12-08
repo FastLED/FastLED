@@ -86,6 +86,11 @@ jobs:
         contains(github.event.pull_request.labels.*.name, 'ci-platform:esp32s3') ||
         contains(github.event.pull_request.labels.*.name, 'ci-platform:esp*'))))
     runs-on: ${{ fromJSON(needs.reserve-runner.outputs.runs-on || '"ubuntu-24.04"') }}
+    # Prevent fbuild's 5% disk budget from evicting active toolchains on Dell's 8 GiB RUNNER_TEMP tmpfs.
+    env:
+      FBUILD_CACHE_INSTALLED_BUDGET: 5G
+      FBUILD_CACHE_ARCHIVE_BUDGET: 2G
+      FBUILD_CACHE_HIGH_WATERMARK: 6G
     # Hard-block external-fork pull requests (mirrors build_esp32s3.yml policy
     # — see #2757).
     steps:
