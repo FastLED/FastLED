@@ -24,6 +24,7 @@
 #include "fl/stl/bit_cast.h"
 #include "fl/stl/array.h"
 #include "fl/stl/atomic.h"
+#include "fl/stl/has_include.h"
 #include "fl/stl/limits.h"
 
 // Include ESP-IDF headers ONLY in .cpp file
@@ -40,14 +41,14 @@ FL_EXTERN_C_BEGIN
 #include "esp_rom_gpio.h"  // For esp_rom_gpio_connect_out_signal
 #if !defined(CONFIG_FREERTOS_UNICORE)
 #if !defined(FL_RMT5_HAS_NONBLOCKING_IPC)
-#if defined(__has_include) && __has_include("esp_private/esp_ipc.h")
+#if FL_HAS_INCLUDE("esp_private/esp_ipc.h")
 #define FL_RMT5_HAS_NONBLOCKING_IPC 1
 #else
 #define FL_RMT5_HAS_NONBLOCKING_IPC 0
 #endif
 #endif
 #if FL_RMT5_HAS_NONBLOCKING_IPC
-#include "esp_private/esp_ipc.h"
+#include "esp_private/esp_ipc.h"  // IWYU pragma: keep
 #endif
 #include "esp_timer.h"
 // IWYU pragma: begin_keep
@@ -127,7 +128,7 @@ struct TxCallbackContext {
     void* user_ctx;
 #if !defined(CONFIG_FREERTOS_UNICORE)
     // CPU core that owns/last ran this channel's TX-done ISR (-1 if none).
-    fl::atomic_int isr_core{-1};
+    fl::atomic_i32 isr_core{-1};
     // Monotonic counter incremented before each rmt_transmit().
     fl::atomic_u32 tx_seq{0};
     // Monotonic counter incremented after txDoneCallbackWrapper() records isr_core.
@@ -158,10 +159,16 @@ struct CoreQuiesceSlot {
 #endif
 };
 
-CoreQuiesceSlot sQuiesceSlots[kMaxQuiesceCores];
+struct CoreQuiesceSlots {
+    fl::array<CoreQuiesceSlot, kMaxQuiesceCores> slots{};
+};
+
+CoreQuiesceSlot& quiesceSlotForCore(size_t core) FL_NO_EXCEPT {
+    return Singleton<CoreQuiesceSlots>::instance().slots[core];
+}
 
 u32 acquireCoreBarrierEpoch(size_t core) FL_NO_EXCEPT {
-    return sQuiesceSlots[core].req_epoch.fetch_add(1u) + 1u;
+    return quiesceSlotForCore(core).req_epoch.fetch_add(1u) + 1u;
 }
 
 void ackCoreBarrierEpoch(CoreQuiesceSlot* slot) FL_NO_EXCEPT {
@@ -172,11 +179,11 @@ void ackCoreBarrierEpoch(CoreQuiesceSlot* slot) FL_NO_EXCEPT {
 }
 
 #if FL_RMT5_HAS_NONBLOCKING_IPC
-void isrQuiesceIpcCallback(void* arg) {
+void isrQuiesceIpcCallback(void* arg) FL_NO_EXCEPT {
     ackCoreBarrierEpoch(static_cast<CoreQuiesceSlot*>(arg));
 }
 #else
-void coreQuiesceWorkerTask(void* arg) {
+void coreQuiesceWorkerTask(void* arg) FL_NO_EXCEPT {
     CoreQuiesceSlot* slot = static_cast<CoreQuiesceSlot*>(arg);
     for (;;) {
         if (ulTaskNotifyTake(pdTRUE, portMAX_DELAY) > 0) {
@@ -560,7 +567,7 @@ static bool FL_IRAM txDoneCallbackWrapper(
         return false;
     }
 #if !defined(CONFIG_FREERTOS_UNICORE)
-    ctx->isr_core.store(static_cast<int>(xPortGetCoreID()), fl::memory_order_release);
+    ctx->isr_core.store(static_cast<i32>(xPortGetCoreID()), fl::memory_order_release);
 #endif
     // Forward to user callback with void* casts
     const bool res = ctx->callback(
@@ -786,9 +793,9 @@ bool Rmt5PeripheralESPImpl::kickCoreQuiesce(int core) FL_NO_EXCEPT {
     if (core < 0 || static_cast<size_t>(core) >= kMaxQuiesceCores) {
         return false;
     }
-    CoreQuiesceSlot& slot = sQuiesceSlots[static_cast<size_t>(core)];
+    CoreQuiesceSlot& slot = quiesceSlotForCore(static_cast<size_t>(core));
 #if FL_RMT5_HAS_NONBLOCKING_IPC
-    return esp_ipc_call_nonblocking(static_cast<uint32_t>(core), isrQuiesceIpcCallback, &slot) == ESP_OK;
+    return esp_ipc_call_nonblocking(static_cast<u32>(core), isrQuiesceIpcCallback, &slot) == ESP_OK;
 #else
     int state = slot.init_state.load(fl::memory_order_acquire);
     if (state == 0) {
@@ -801,7 +808,7 @@ bool Rmt5PeripheralESPImpl::kickCoreQuiesce(int core) FL_NO_EXCEPT {
 #if defined(configSUPPORT_STATIC_ALLOCATION) && configSUPPORT_STATIC_ALLOCATION
             handle = xTaskCreateStaticPinnedToCore(
                 coreQuiesceWorkerTask, "rmt_quiesce",
-                static_cast<uint32_t>(sizeof(slot.stack) / sizeof(StackType_t)),
+                static_cast<u32>(sizeof(slot.stack) / sizeof(StackType_t)),
                 &slot, prio, slot.stack, &slot.tcb, core);
 #else
             if (xTaskCreatePinnedToCore(
@@ -852,11 +859,11 @@ bool Rmt5PeripheralESPImpl::quiesceTxIsr(void* channel_handle, i64 remaining_us)
     if (!seqReached(ctx->tx_done_seq.load(fl::memory_order_acquire), target)) {
         return false;
     }
-    const int core = ctx->isr_core.load(fl::memory_order_acquire);
+    const i32 core = ctx->isr_core.load(fl::memory_order_acquire);
     if (core < 0 || static_cast<size_t>(core) >= kMaxQuiesceCores) {
         return false;
     }
-    if (core == static_cast<int>(xPortGetCoreID())) {
+    if (core == static_cast<i32>(xPortGetCoreID())) {
         // Same-core tasks cannot preempt a Level-3 ISR, so the ISR has returned.
         advanceMonotonic(ctx->quiesce_ack, target);
         return true;
@@ -864,7 +871,7 @@ bool Rmt5PeripheralESPImpl::quiesceTxIsr(void* channel_handle, i64 remaining_us)
     if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) {
         return false;
     }
-    CoreQuiesceSlot& slot = sQuiesceSlots[static_cast<size_t>(core)];
+    CoreQuiesceSlot& slot = quiesceSlotForCore(static_cast<size_t>(core));
     const u32 needed_epoch = ctx->barrier_epoch[static_cast<size_t>(core)].load(fl::memory_order_acquire);
     if (seqReached(slot.ack_epoch.load(fl::memory_order_acquire), needed_epoch)) {
         advanceMonotonic(ctx->quiesce_ack, target);

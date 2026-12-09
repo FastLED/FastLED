@@ -15,6 +15,7 @@ SOURCE = ROOT / "src/platforms/esp/32/drivers/rmt/rmt_5/rmt5_peripheral_esp.cpp.
 SDK = r"""
 #pragma once
 #include <climits>
+#include <csetjmp>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -113,10 +114,10 @@ inline esp_err_t esp_ipc_call_nonblocking(uint32_t core, esp_ipc_func_t fn, void
     fn(arg);
     return ESP_OK;
 }
-struct FakeTaskExit {};
 struct FakeWorker {
     std::mutex m;
     std::condition_variable cv;
+    std::jmp_buf exit_jmp{};
     int notifies = 0;
     bool busy = false;
     bool stop = false;
@@ -139,7 +140,9 @@ inline TaskHandle_t xTaskCreateStaticPinnedToCore(
     w.active = true;
     w.th = std::thread([&w, fn, arg]() {
         tls_worker = &w;
-        try { fn(arg); } catch (FakeTaskExit) {}
+        if (setjmp(w.exit_jmp) == 0) {
+            fn(arg);
+        }
     });
     return &w;
 }
@@ -155,18 +158,26 @@ inline BaseType_t xTaskNotifyGive(TaskHandle_t handle) {
 }
 inline uint32_t ulTaskNotifyTake(BaseType_t, TickType_t) {
     FakeWorker* w = tls_worker;
-    std::unique_lock<std::mutex> lk(w->m);
-    if (w->busy) {
-        w->busy = false;
-        w->cv.notify_all();
+    uint32_t count = 0;
+    bool should_stop = false;
+    {
+        std::unique_lock<std::mutex> lk(w->m);
+        if (w->busy) {
+            w->busy = false;
+            w->cv.notify_all();
+        }
+        w->cv.wait(lk, [&]() {
+            return w->stop || (w->notifies > 0 && !fake_worker_defer.load(std::memory_order_acquire));
+        });
+        if (w->stop) {
+            should_stop = true;
+        } else {
+            count = static_cast<uint32_t>(w->notifies);
+            w->notifies = 0;
+            w->busy = true;
+        }
     }
-    w->cv.wait(lk, [&]() {
-        return w->stop || (w->notifies > 0 && !fake_worker_defer.load(std::memory_order_acquire));
-    });
-    if (w->stop) throw FakeTaskExit{};
-    uint32_t count = static_cast<uint32_t>(w->notifies);
-    w->notifies = 0;
-    w->busy = true;
+    if (should_stop) std::longjmp(w->exit_jmp, 1);
     return count;
 }
 inline void release_fake_workers() {
@@ -279,6 +290,7 @@ constexpr auto memory_order_acq_rel = std::memory_order_acq_rel;
 using u8=uint8_t; using u32=uint32_t; using u64=uint64_t;
 using i32=int32_t; using i64=int64_t;
 using atomic_int = std::atomic<int>;
+using atomic_i32 = std::atomic<i32>;
 using atomic_u32 = std::atomic<u32>;
 inline void delayMicroseconds(unsigned us) {
     fake_time_us.fetch_add(us, std::memory_order_relaxed);
