@@ -80,6 +80,27 @@ FL_TEST_CASE("RP UART affinity names and device metadata preserve Which") {
 }
 #endif
 
+#if defined(FL_IS_ESP_32P4)
+FL_TEST_CASE("ESP32-P4 FLEX_IO routes and reports its RGB LCD slot") {
+    using fl::Bus;
+#if FASTLED_HAS_PARLIO
+    FL_CHECK_EQ(fl::string(fl::busDriverName(Bus::FLEX_IO, 0)), fl::string("PARLIO"));
+#endif
+    auto rgb = fl::deviceInfo<Bus::FLEX_IO, 1>();
+#if FASTLED_ESP32_HAS_LCD_RGB
+    FL_CHECK_EQ(fl::BusInstanceCount<Bus::FLEX_IO>::value, 2);
+    FL_CHECK_EQ(fl::string(fl::busDriverName(Bus::FLEX_IO, 1)), fl::string("LCD_RGB"));
+    FL_CHECK_EQ(fl::string(rgb.vendor_name), fl::string("LCD_RGB"));
+    FL_CHECK(rgb.runtime.available);
+#else
+    FL_CHECK_EQ(fl::BusInstanceCount<Bus::FLEX_IO>::value, 1);
+    FL_CHECK_EQ(fl::string(fl::busDriverName(Bus::FLEX_IO, 1)), fl::string("FLEX_IO_UNAVAILABLE"));
+    FL_CHECK_FALSE(rgb.runtime.available);
+#endif
+    FL_CHECK_EQ(fl::string(fl::busDriverName(Bus::FLEX_IO, 2)), fl::string("FLEX_IO_UNAVAILABLE"));
+}
+#endif
+
 FL_TEST_CASE("deviceInfo reports SPI entries and out-of-range no-op") {
     auto spi0 = fl::deviceInfo<fl::Bus::SPI, 0>();
     FL_CHECK(spi0.bus == fl::Bus::SPI);
