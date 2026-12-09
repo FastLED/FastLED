@@ -147,7 +147,10 @@ public:
     void rollbackDMA(u8, bool) FL_NO_EXCEPT {}
     fl::size availableTxWords() FL_NO_EXCEPT { return 256; }
     int getDMAChannelsInUse() FL_NO_EXCEPT { return 0; }
-    bool hasActiveRxChannels() const FL_NO_EXCEPT { return false; }
+    void setActiveRxChannels(bool active) FL_NO_EXCEPT {
+        mActiveRxChannels = active;
+    }
+    bool hasActiveRxChannels() const FL_NO_EXCEPT { return mActiveRxChannels; }
 
 private:
     fl::size mRollbackAllocationCount = 0;
@@ -157,6 +160,7 @@ private:
     u8 mLastTxAllocationId = 0;
     u8 mLastRecoveryAllocationId = 0;
     bool mDMAHardwareAvailable = false;
+    bool mActiveRxChannels = false;
 };
 
 //=============================================================================

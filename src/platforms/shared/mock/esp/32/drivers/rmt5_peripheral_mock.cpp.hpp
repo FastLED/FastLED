@@ -616,7 +616,7 @@ u32 Rmt5PeripheralMockImpl::getPinRouting(int pin) FL_NO_EXCEPT {
 
 IRMT5Peripheral::PinRebindResult Rmt5PeripheralMockImpl::rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT {
     MockChannel* channel = findChannel(channel_handle);
-    if (channel == nullptr) {
+    if (channel == nullptr || pin < 0) {
         return PinRebindResult::Failed;
     }
     // Like the ESP implementation: rmt_tx_switch_gpio() needs a disabled
