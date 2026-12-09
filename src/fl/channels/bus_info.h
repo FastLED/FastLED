@@ -238,7 +238,7 @@ template<> struct DeviceInfoResolver<Bus::FLEX_IO, 1> {
     static inline DeviceInfo get() FL_NO_EXCEPT {
 #if defined(FL_IS_ESP_32P4) && FASTLED_ESP32_HAS_LCD_RGB
         return makeInfo(Bus::FLEX_IO, 1, "LCD_RGB", "ESP32-P4 RGB LCD");
-#elif FASTLED_HAS_LCD_CAM_CLOCKLESS || FASTLED_HAS_LCD_SPI
+#elif !defined(FL_IS_ESP_32P4) && (FASTLED_HAS_LCD_CAM_CLOCKLESS || FASTLED_HAS_LCD_SPI)
         return makeInfo(Bus::FLEX_IO, 1, "LCD_CAM", "ESP32-S3 LCD_CAM secondary");
 #else
         return makeNoop(Bus::FLEX_IO, 1, "secondary parallel I/O unavailable");
