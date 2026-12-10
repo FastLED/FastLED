@@ -43,7 +43,6 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: false
-          version: "0.8.0"
       - name: Classify before cleanup
         continue-on-error: true
         run: >-

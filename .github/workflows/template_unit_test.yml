@@ -38,6 +38,7 @@ jobs:
     env:
       FASTLED_NATIVE_CLANG: ${{ startsWith(inputs.os, 'ubuntu') && 'soldr' || '' }}
       ZCCACHE_PATH_REMAP: auto
+      ZCCACHE_DURABILITY: none
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -57,7 +58,6 @@ jobs:
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
           enable-cache: true
           cache-dependency-glob: "**/pyproject.toml"
-          version: "0.8.0" # 0.8.8 has problems with deployment on linux.
 
       - name: Install Linux system packages (libunwind-dev, clang-tools)
         if: runner.os == 'Linux'

@@ -73,7 +73,6 @@ jobs:
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
           enable-cache: true
           cache-dependency-glob: "**/pyproject.toml"
-          version: "0.8.0"
 
       - name: Set up Python
         uses: actions/setup-python@v7
