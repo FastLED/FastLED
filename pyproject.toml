@@ -429,7 +429,14 @@ dependencies = [
     # Private, content-verified PCH input snapshots preserve shared source mtimes.
     # 1.15.11: internal PCH alias scans no longer fail -Werror builds on
     # driver-injected -Wl,... flags, and fail open (forge-ci/zccache#2027, #4973).
-    "zccache>=1.15.11",
+    # 1.15.27: deferred artifact/WAL writeback with batched checkpoint fencing
+    # (forge-ci/zccache#2341), target-dir independent C/C++ keys, and overdue
+    # lock-acquisition warnings instead of aborting.
+    # 1.15.29: ZCCACHE_DURABILITY=none skips checkpoint fsync barriers for
+    # disposable CI caches (forge-ci/zccache#2362) and launches compilers
+    # through kernal-api 0.1.48's single-threaded posix_spawn helper
+    # (forge-ci/zccache#2374).
+    "zccache>=1.15.29",
     "ninja",
     "meson>=1.11.0",
     "download",
@@ -455,12 +462,11 @@ dependencies = [
     "ffmpeg-python>=0.2.0",
     "static-ffmpeg>=2.7",
     "fastled>=2.0.20",
-    # Cap below 4.10.10: that release regressed its wheel tags from
-    # `cp310-abi3` (installable on 3.10+) to `cp311-cp311` (3.11 only), so
-    # every CI job on CPython 3.12 falls back to the sdist, and the sdist
-    # build fails because soldr refuses an unpinned Rust toolchain. Lift the
-    # cap once running-process publishes abi3 wheels again.
-    "running-process>=4.0.0,<4.10.10",
+    # 4.10.20 restores cp310-abi3 wheels across all 6 target platforms (lifting
+    # the old <4.10.10 wheel-tag regression cap) and picks up argv spawning into
+    # caller-owned handles, interruptible Windows pipe reads, and Tokio 1.53
+    # relay compatibility (FastLED#5538).
+    "running-process>=4.10.20",
     "nodejs-wheel>=22.0.0",
     "daemoniker>=0.2.3",
     "colorama>=0.4.6",
@@ -472,7 +478,12 @@ dependencies = [
     # layer in ci/lint_cpp/rust_binary_cache.py
     # only invokes soldr when the crate sources change, so the per-call cost
     # of having soldr installed but unused is zero. See FastLED #3288.
-    "soldr>=0.9.53",
+    # 0.9.65 ships the Linux small spawn helper (forge-ci/soldr#4309),
+    # long-lived daemon event writer (#4344), self-retiring idle daemons
+    # (#4342), atomic managed LLVM install (#4295), SOLDR_DOWNLOAD_MIRROR
+    # (#4370), in-process COFF engine (#4298), and updated vendored zccache
+    # (FastLED#5536).
+    "soldr>=0.9.65",
 ]
 
 [build-system]

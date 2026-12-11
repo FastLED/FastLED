@@ -38,6 +38,7 @@ jobs:
     env:
       FASTLED_NATIVE_CLANG: ${{ startsWith(inputs.os, 'ubuntu') && 'soldr' || '' }}
       ZCCACHE_PATH_REMAP: auto
+      ZCCACHE_DURABILITY: none
     # Fail fast instead of waiting for the 6h default runner timeout.
     # Successful runs complete in ~8-20 minutes; anything past 45m is hung.
     # Observed Windows runners hanging in the Install step for 3+ hours
@@ -61,7 +62,6 @@ jobs:
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
           enable-cache: true
           cache-dependency-glob: "**/pyproject.toml"
-          version: "0.8.0" # 0.8.8 has problems with deployment on linux.
 
       - name: Install libunwind-dev (Linux only)
         if: runner.os == 'Linux'

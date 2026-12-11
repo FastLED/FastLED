@@ -116,6 +116,7 @@ jobs:
       FBUILD_CACHE_ARCHIVE_BUDGET: 2G
       FBUILD_CACHE_HIGH_WATERMARK: 6G
       ZCCACHE_PATH_REMAP: auto
+      ZCCACHE_DURABILITY: none
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -133,7 +134,6 @@ jobs:
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
           enable-cache: true
           cache-dependency-glob: "**/pyproject.toml"
-          version: "0.8.0" # 0.8.8 has problems with deployment on linux.
 
       - name: "Set up Python"
         uses: actions/setup-python@v7

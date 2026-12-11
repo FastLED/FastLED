@@ -59,7 +59,6 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
-          version: "0.8.0"
       - name: Check registry and generated board gates
         run: bash ci-labels check
       - name: Check GitHub label catalog
@@ -180,12 +179,11 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           save-cache: false
-          version: "0.8.0"
       - name: Check CodeRabbit threads are resolved
         env:
           GH_TOKEN: ${{ github.token }}
           QUEUE_REF: ${{ github.event.merge_group.head_ref }}
-        run: uv run --no-project --python 3.12 --with 'running-process>=4.0.0,<4.10.10' python ci/coderabbit_gate.py --repo "$GITHUB_REPOSITORY" --ref "$QUEUE_REF"
+        run: uv run --no-project --python 3.12 --with 'running-process>=4.10.20' python ci/coderabbit_gate.py --repo "$GITHUB_REPOSITORY" --ref "$QUEUE_REF"
 
   # Required by the master ruleset on PRs and in the queue. Fork PRs skip
   # `validate` and get no hosted CI until a maintainer enqueues them, so
