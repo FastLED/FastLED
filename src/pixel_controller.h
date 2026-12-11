@@ -517,7 +517,14 @@ struct PixelController {
     FASTLED_FORCE_INLINE void loadAndScaleRGBWUnordered(
         const Rgbw& rgbw, fl::u8 *r_out, fl::u8 *g_out, fl::u8 *b_out,
         fl::u8 *w_out) FL_NO_EXCEPT {
+#ifdef FL_IS_AVR
+        // Preserve AVR source dithering; the converter applies scaling once.
+        const CRGB rgb(fl::Dither::apply(mData[0], d[0]),
+                       fl::Dither::apply(mData[1], d[1]),
+                       fl::Dither::apply(mData[2], d[2]));
+#else
         const CRGB rgb(mData[0], mData[1], mData[2]);
+#endif
         *w_out = 0;
         fl::rgb_2_rgbw(rgbw,
                    rgb.r, rgb.g, rgb.b,
