@@ -656,8 +656,12 @@ fl::u32 controller_dither_reserve_mW(const fl::CLEDController& controller) FL_NO
         }
         fl::u8 weights[5];
         emitter_power_weights(4, weights);
+        // Boosted white triples the scaled minimum before saturation, so
+        // its white output can rise by three times the RGB code bound.
+        const fl::u8 white_gain = controller.getRgbw().rgbw_mode ==
+            fl::RGBW_MODE::kRGBWBoostedWhite ? 3 : 1;
         const dither_acc_t scaled = static_cast<dither_acc_t>(lit) *
-            weights[3] * kDitherReserveCodes * max_power_step();
+            weights[3] * kDitherReserveCodes * white_gain * max_power_step();
         const dither_acc_t reserve = rgb_reserve + ((scaled + 255) >> 8);
         return reserve > 0xFFFFFFFFu ? 0xFFFFFFFFu
                                      : static_cast<fl::u32>(reserve);
