@@ -632,6 +632,69 @@ FL_TEST_CASE("Managed wide dither reserves every physical emitter") {
 }
 #endif
 
+FL_TEST_CASE("Legacy RGBW dither reserve includes AVR white output") {
+    ScopedRgbwPowerModel guard(PowerModelRGBW(10, 20, 30, 80, 5));
+    CRGB leds[] = {CRGB(1, 1, 1), CRGB(1, 0, 0), CRGB::Black};
+    RegisteredController controller;
+    controller.setLeds(leds, 3);
+    controller.setDither(BINARY_DITHER);
+    const fl::u32 rgbReserve = dither_reserve_mW(fl::span<const CRGB>(leds));
+    FL_CHECK_EQ(controller_dither_reserve_mW(controller), rgbReserve);
+    controller.setRgbw(fl::RgbwDefault::value());
+#if defined(FL_IS_AVR) && !FL_PLATFORM_HAS_TINY_MEMORY
+    // Two lit pixels, two codes, and an 80 mW white emitter, rounded up.
+    FL_CHECK_EQ(controller_dither_reserve_mW(controller), rgbReserve + 2u);
+    set_power_model(PowerModelRGB(10, 20, 30, 5));
+    // An undeclared white emitter uses the conservative 255 mW weight.
+    FL_CHECK_EQ(controller_dither_reserve_mW(controller), rgbReserve + 4u);
+#else
+    FL_CHECK_EQ(controller_dither_reserve_mW(controller), 0u);
+#endif
+    controller.setDither(DISABLE_DITHER);
+    FL_CHECK_EQ(controller_dither_reserve_mW(controller), 0u);
+    controller.setLeds(nullptr, 0);
+}
+
+#if defined(FL_IS_AVR) && !FL_PLATFORM_HAS_TINY_MEMORY
+FL_TEST_CASE("Boosted white reserve covers spatial dithering on sparse AVR pixels") {
+    ScopedRgbwPowerModel guard(PowerModelRGBW(10, 20, 30, 255, 0));
+    CRGB leds[64];
+    for (int i = 0; i < 64; ++i) {
+        leds[i] = i & 1 ? CRGB(1, 1, 1) : CRGB::Black;
+    }
+    const fl::Rgbw rgbw(fl::kRGBWDefaultColorTemp,
+                        fl::RGBW_MODE::kRGBWBoostedWhite, fl::EOrderW::W3);
+    RegisteredController controller;
+    controller.setLeds(leds, 64);
+    controller.setRgbw(rgbw);
+    controller.setDither(BINARY_DITHER);
+    ColorAdjustment adjustment = ColorAdjustment::noAdjustment();
+    adjustment.premixed = CRGB(8, 8, 8);
+    PixelController<RGB> pixels(leds, 64, adjustment, BINARY_DITHER);
+    fl::Dither::init(pixels.d, pixels.e, adjustment.premixed.raw, 0);
+    FL_REQUIRE_EQ(fl::Dither::phase(0), 16);
+    fl::u32 white = 0;
+    for (int i = 0; i < 64; ++i) {
+        fl::u8 bytes[4];
+        pixels.loadAndScaleRGBW(rgbw, &bytes[0], &bytes[1], &bytes[2], &bytes[3]);
+        FL_CHECK_EQ(bytes[0] | bytes[1] | bytes[2], 0);
+        FL_CHECK_EQ(bytes[3], i & 1 ? 3 : 0);
+        white += bytes[3];
+        pixels.advanceData();
+        pixels.stepDithering();
+    }
+    const fl::u32 emitted = (white * 255) >> 8;
+    FL_CHECK_EQ(emitted, 95u);
+    const fl::u32 reserve = controller_dither_reserve_mW(controller);
+    FL_CHECK_EQ(reserve, dither_reserve_mW(fl::span<const CRGB>(leds)) +
+                            ((32u * 255u * 6u + 255u) >> 8));
+    const fl::u32 modeled = scale_power_for_brightness(
+        controller_unscaled_power_mW(controller), 8) + reserve;
+    FL_CHECK_GE(modeled, emitted);
+    controller.setLeds(nullptr, 0);
+}
+#endif
+
 FL_TEST_CASE("Power model - an RGBW declaration keeps its white emitter") {
     // `set_power_model(PowerModelRGBW)` used to route through `toRGB()`,
     // which drops `white_mW`. The API accepted the number and threw it away,

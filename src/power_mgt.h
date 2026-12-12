@@ -346,7 +346,10 @@ fl::u32 dither_reserve_mW(fl::span<const CRGB> leds) FL_NO_EXCEPT;
 /// `dither_reserve_mW()` for a controller that dithers, and zero for one that
 /// does not: a mode other than `BINARY_DITHER`, or an active RGBW/RGBWW
 /// conversion (which reads the raw pixel on every non-AVR target). A
-/// colour-managed channel never takes the legacy offsets (C5); with
+/// legacy AVR RGBW controller also reserves white for every lit source pixel,
+/// using the two-code RGB bound, tripled for boosted white, and the
+/// conservative undeclared emitter weight.
+/// A colour-managed channel never takes the legacy offsets (C5); with
 /// `BINARY_DITHER` it runs the pipeline's temporal dither instead, and is
 /// reserved one code on every channel of every lit pixel.
 ///
