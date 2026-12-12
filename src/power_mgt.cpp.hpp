@@ -643,8 +643,27 @@ fl::u32 controller_dither_reserve_mW(const fl::CLEDController& controller) FL_NO
         return 0;
     }
 #endif
-    return dither_reserve_mW(fl::span<const CRGB>(
-        controller.leds(), static_cast<fl::size>(controller.size())));
+    const fl::span<const CRGB> leds(
+        controller.leds(), static_cast<fl::size>(controller.size()));
+    const fl::u32 rgb_reserve = dither_reserve_mW(leds);
+#if defined(FL_IS_AVR)
+    if (controller.getRgbw().active()) {
+        // Dithered RGB can extract white too. Black stays black, so charge
+        // the white emitter once per lit source pixel, in addition to RGB.
+        fl::u32 lit = 0;
+        for (fl::size i = 0; i < leds.size(); ++i) {
+            lit += (leds[i].r | leds[i].g | leds[i].b) != 0 ? 1u : 0u;
+        }
+        fl::u8 weights[5];
+        emitter_power_weights(4, weights);
+        const dither_acc_t scaled = static_cast<dither_acc_t>(lit) *
+            weights[3] * kDitherReserveCodes * max_power_step();
+        const dither_acc_t reserve = rgb_reserve + ((scaled + 255) >> 8);
+        return reserve > 0xFFFFFFFFu ? 0xFFFFFFFFu
+                                     : static_cast<fl::u32>(reserve);
+    }
+#endif
+    return rgb_reserve;
 }
 #endif  // FL_PLATFORM_HAS_TINY_MEMORY
 
