@@ -36,6 +36,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "EaseInOut",
         "Fire2012",
         "Fire2012WithPalette",
+        "FlowRing",
         "MoodRing",
         "Pacifica",
         "Pride2015",
