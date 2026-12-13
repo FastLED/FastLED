@@ -10,6 +10,7 @@
 #include "fl/math/screenmap.h"
 #include "fl/stl/span.h"
 
+#include "hd.h"
 #include "swell.h"
 
 namespace flowring {
@@ -25,9 +26,9 @@ class Concept {
   public:
     virtual ~Concept() {}
     virtual const char *name() const = 0;
-    /// Render one frame into `out` (one CRGB per ring LED, index 0 at 3
+    /// Render one frame into `out` (one 8.8 CRGB16 per ring LED, index 0 at 3
     /// o'clock, counter-clockwise).
-    void render(const FrameInfo &f, fl::span<CRGB> out);
+    void render(const FrameInfo &f, fl::span<CRGB16> out);
 
   protected:
     /// Base pace of this concept, in "clock seconds" per real second.
@@ -35,7 +36,7 @@ class Concept {
     /// How much the sound drive is allowed to speed this concept up.
     virtual float driveDepth() const { return 0.8f; }
     virtual void draw(const FrameInfo &f, float tSec, fl::u32 tMs,
-                      fl::span<CRGB> out) = 0;
+                      fl::span<CRGB16> out) = 0;
 
   private:
     double mClockMs = 0.0;

@@ -77,8 +77,42 @@ one rule: **audio never moves anything directly.** All sound goes through
 lamp, and at 1 it responds fully. Turn on **Debug: Print Sound** to watch the
 envelopes in the console.
 
+## 8.8 colour pipeline
+
+Slow, dim gradients are where 8-bit maths falls apart. Each 8-bit stage
+(palette brightness, scaling, adding, crossfades, global brightness)
+rounds again, and the errors stack into visible stair steps. FlowRing does
+all colour maths in 8.8 fixed point (`fl::CRGB16`, three `fl::u8x8`
+channels) and converts to 8-bit **once**, when the frame goes to the strip
+(`hd.h`):
+
+* Palettes use `ColorFromPaletteHD` with a 16-bit position and an 8.8
+  brightness.
+* The 2D engines draw their usual 8-bit 32×32 grid. The ring samples it
+  bilinearly straight into 8.8, so values between cells keep their
+  fraction instead of flattening into 8-bit plateaus.
+* Brightness and `TypicalLEDStrip` colour correction are folded into one
+  8.8 gain during the final conversion. FastLED's own brightness,
+  correction and dither are set to neutral, so nothing re-quantizes the
+  frame after it.
+* **Dither 8.8 → 8-bit** (on by default) rounds each channel at level 8 or
+  above up or down on a golden-ratio pattern over LED, channel and frame.
+  Over a few frames the LED averages to the true 8.8 value. Darker levels
+  round to nearest instead, because toggling 0↔1 or 3↔4 is a big relative
+  jump that can flicker at a long strip's frame rate.
+
+Measured on Tidepool's green channel at brightness 160 with
+`TypicalLEDStrip` correction, as mean error against the exact value:
+
+| Pipeline | Mean error (8-bit steps) |
+|----------|--------------------------|
+| Old: 8-bit at every stage, FastLED brightness and correction | 0.98 |
+| 8.8, one rounding at the end | 0.19 |
+| 8.8 with dither, averaged over 64 frames | 0.05 |
+
 ## Files
 
 * `FlowRing.ino`: UI, audio wiring, mood selection, showcase and crossfade.
 * `swell.h/.cpp`: slow-attack sound model, plus the simulated song.
 * `concepts.h/.cpp`: the ten renderers.
+* `hd.h`: 8.8 colour helpers and the single dithered 8-bit conversion.
