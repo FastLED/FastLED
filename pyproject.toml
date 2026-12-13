@@ -461,7 +461,7 @@ dependencies = [
     "pillow>=11.3.0",
     "ffmpeg-python>=0.2.0",
     "static-ffmpeg>=2.7",
-    "fastled>=2.0.20",
+    "fastled>=2.0.22",
     # 4.10.20 restores cp310-abi3 wheels across all 6 target platforms (lifting
     # the old <4.10.10 wheel-tag regression cap) and picks up argv spawning into
     # caller-owned handles, interruptible Windows pipe reads, and Tokio 1.53

@@ -395,7 +395,6 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
     remote.bind("softSpiClockLoopback", [this](const fl::json& args) -> fl::json {
         (void)args;
         fl::json response = fl::json::object();
-        constexpr int kLedCount = 16;
         static bool already_run = false;
         if (already_run) {
             response.set("success", false);
@@ -409,6 +408,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         response.set("error", "Esp32Only");
         return response;
 #else
+        constexpr int kLedCount = 16;
         // addLeds<APA102> goes through the Channels SPI driver, which never
         // reaches SPIBusManager's software writer, so drive the legacy
         // SPIOutput proxy directly: under FASTLED_FORCE_SOFTWARE_SPI it flushes
