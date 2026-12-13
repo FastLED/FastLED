@@ -142,7 +142,7 @@ phase. Remember the probe overhead from pitfall 4.
   `bash autoresearch esp32c6 --legacy --rmt --upload-port <port>`
 - Take an fbuild lease when you share the board with other agents.
 - Flash only through `fbuild deploy`, which `bash autoresearch` calls. Never run
-  ad-hoc flash tools (see CLAUDE.md, "Deployment is fbuild's job").
+  ad-hoc flash tools (see AGENTS.md, "Deployment is fbuild's job").
 
 ## Xtensa (ESP32 / S2 / S3)
 

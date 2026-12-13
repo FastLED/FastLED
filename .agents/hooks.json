@@ -1,0 +1,158 @@
+{
+  "fastled-check-forbidden-commands": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent antigravity ci/hooks/check_forbidden_commands.py"
+          }
+        ]
+      }
+    ]
+  },
+  "fastled-check-test-file-pairing": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent antigravity ci/hooks/check_test_file_pairing.py"
+          }
+        ]
+      }
+    ]
+  },
+  "fastled-protect-example-ino": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent antigravity ci/hooks/protect_example_ino.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "fastled-check-pr-merge-reviews": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent antigravity ci/hooks/check_pr_merge_reviews.py",
+            "timeout": 45
+          }
+        ]
+      }
+    ]
+  },
+  "fastled-rust-tool-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent antigravity ci/hooks/rust_tool_guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "fastled-tdd-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent antigravity ci/hooks/tdd_guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "fastled-protect-platform-headers": {
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent antigravity ci/hooks/protect_platform_headers.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "fastled-lint-on-save": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent antigravity ci/hooks/lint-on-save.py",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  },
+  "fastled-auto-test-suggest": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent antigravity ci/hooks/auto_test_suggest.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "fastled-compile-example": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent antigravity ci/hooks/compile_example.py",
+            "timeout": 300
+          }
+        ]
+      }
+    ]
+  },
+  "fastled-check-on-start": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent antigravity ci/hooks/check-on-start.py",
+        "timeout": 10
+      }
+    ]
+  },
+  "fastled-check-on-stop": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent antigravity ci/hooks/check-on-stop.py",
+        "timeout": 600
+      }
+    ]
+  }
+}

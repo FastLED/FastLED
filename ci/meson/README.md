@@ -248,7 +248,7 @@ See `.deprecated/README.md` for information about previously used Python scripts
 
 ## Best Practices
 
-Following [CLAUDE.md Meson Best Practices](../../CLAUDE.md):
+Following [AGENTS.md Meson Best Practices](../../AGENTS.md):
 
 1. **NO Embedded Python Scripts** - Extract to standalone files in `ci/meson/`
 2. **Configuration as Data** - Define settings in Python config files, not meson.build

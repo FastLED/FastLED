@@ -14,7 +14,7 @@ Use these sources in order:
    [phase runner](../../ci/autoresearch/phases.py).
 2. The [AutoResearch firmware harness](../../examples/AutoResearch) and the
    relevant driver implementation.
-3. The project runbooks: [CLAUDE.md](../../CLAUDE.md) and
+3. The project runbooks: [AGENTS.md](../../AGENTS.md) and
    [hardware AutoResearch guidance](hardware-autoresearch.md).
 4. Hardware facts in [FastLED/datasheets](https://github.com/FastLED/datasheets)
    and production USB board identity in

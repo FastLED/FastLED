@@ -33,7 +33,7 @@ Concurrency Control:
     - No legacy file-based locking required
 
 Usage:
-    ⚠️ AI agents should use 'bash autoresearch' for device testing (see CLAUDE.md)
+    ⚠️ AI agents should use 'bash autoresearch' for device testing (see AGENTS.md)
 
     uv run ci/debug_attached.py                          # Use default_envs & default sketch (default: 60s timeout, waits until timeout)
     uv run ci/debug_attached.py RX                       # Compile RX sketch (examples/RX), use default_envs

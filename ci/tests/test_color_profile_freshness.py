@@ -208,6 +208,6 @@ class TestTheDocsStateTheExemption(unittest.TestCase):
     def test_the_task_table_points_at_it(
         self: "TestTheDocsStateTheExemption",
     ) -> None:
-        claude = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        claude = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("agents/docs/color-profile-artifacts.md", claude)
         self.assertIn("status, not errors", claude)

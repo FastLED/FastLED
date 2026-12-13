@@ -335,6 +335,8 @@ dependencies = [
     "python-dateutil",
     "ruff",
     "pyright>=1.1.373",
+    # Bans Any / untyped dict access in ci/ (ci/lint/basedpyright_any.py).
+    "basedpyright>=1.40.2",
     "types-python-dateutil",
     "clang-format",
     "pip",

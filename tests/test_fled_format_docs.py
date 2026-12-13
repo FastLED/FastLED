@@ -82,7 +82,7 @@ def test_fled_readme_opens_with_format_spec_link() -> None:
 def test_video_and_agent_docs_route_to_local_fled_spec() -> None:
     video_entry = _read("src/fl/video/_build.cpp.hpp")
     agent_summary = _read("agents/docs/fled-format.md")
-    claude = _read("CLAUDE.md")
+    claude = _read("AGENTS.md")
 
     assert "../fled/FLED_FORMAT.md" in video_entry
     assert "src/fl/fled/FLED_FORMAT.md" in agent_summary

@@ -1,6 +1,6 @@
 # Commands Reference
 
-Detailed reference for all build, test, and development commands. For quick reference, see the Key Commands section in `CLAUDE.md`.
+Detailed reference for all build, test, and development commands. For quick reference, see the Key Commands section in `AGENTS.md`.
 
 ## Docker Testing (retired)
 

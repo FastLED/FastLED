@@ -11,6 +11,7 @@ import os
 import sys
 from pathlib import Path
 
+from ci.agent_config import run as run_agent_config_sync
 from ci.lint.args_parser import LintArgs, parse_lint_args
 from ci.lint.banned_build_tools import run_banned_build_tools_lint
 from ci.lint.banned_linkers import run_banned_linkers_lint
@@ -195,7 +196,7 @@ def create_stages(args: LintArgs) -> list[LintStage]:
                 run_fn=lambda: run_python_pipeline(
                     args.no_fingerprint, args.run_pyright
                 ),
-                timeout=360.0,  # Combined timeout for all Python stages
+                timeout=480.0,  # Combined timeout for all Python stages
             )
         )
 
@@ -333,6 +334,16 @@ def create_stages(args: LintArgs) -> list[LintStage]:
                 name="blink_lockdown",
                 display_name="BLINK SKETCH LOCKED",
                 run_fn=run_blink_lockdown,
+                timeout=10.0,
+            )
+        )
+        # Generated agent config (.claude/skills, hooks for Claude, Codex and
+        # Antigravity) must match its sources; see ci/agent_config.py.
+        stages.append(
+            LintStage(
+                name="agent_config_sync",
+                display_name="AGENT CONFIG IN SYNC",
+                run_fn=run_agent_config_sync,
                 timeout=10.0,
             )
         )

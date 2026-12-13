@@ -182,7 +182,7 @@ copying stale or hallucinated syntax into the repo.
    `examples/AutoResearch/AutoResearchRemote.cpp`,
    `examples/AutoResearch/AutoResearchLowMemory.h`, and driver-specific
    headers under `examples/AutoResearch/`.
-3. Repo docs: this file, `CLAUDE.md`, `agents/docs/build-system.md`,
+3. Repo docs: this file, `AGENTS.md`, `agents/docs/build-system.md`,
    `src/fl/channels/README.md`, and platform READMEs such as
    `src/platforms/arm/lpc/README.md`.
 4. MCU facts: prefer https://github.com/FastLED/datasheets, then vendor
@@ -194,7 +194,7 @@ copying stale or hallucinated syntax into the repo.
 
 Reference links for agents:
 
-- [CLAUDE.md](../../CLAUDE.md)
+- [AGENTS.md](../../AGENTS.md)
 - [hardware-autoresearch.md](hardware-autoresearch.md)
 - [driver bring-up postmortems](driver-bringup-postmortems.md)
 - [autoresearch wrapper](../../autoresearch)
