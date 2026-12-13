@@ -49,6 +49,7 @@
 #include "fl/ui/ui.h"
 
 #include "concepts.h"
+#include "hd.h"
 #include "swell.h"
 
 FASTLED_TITLE("FlowRing");
@@ -80,9 +81,13 @@ FASTLED_TITLE("FlowRing");
 #define RING_CIRCUMFERENCE_CM (RING_FEET * 30.48f)
 #define LED_DIAMETER_CM (100.0f / PIXELS_PER_METER * 0.75f)
 
+// Wire buffer: 8-bit, written once per frame by quantizeFrame().
 CRGB leds[NUM_LEDS];
-CRGB gFadeFrom[NUM_LEDS];
-CRGB gFadeTo[NUM_LEDS];
+// Render buffers: 8.8 fixed point. Everything upstream of the strip stays
+// here so dim, slow gradients keep 256x finer steps (see hd.h).
+flowring::CRGB16 gFrame[NUM_LEDS];
+flowring::CRGB16 gFadeFrom[NUM_LEDS];
+flowring::CRGB16 gFadeTo[NUM_LEDS];
 
 fl::ScreenMap makeDisplayMap() {
     const float radius = RING_CIRCUMFERENCE_CM / 6.28318530718f;
@@ -115,8 +120,9 @@ fl::UISlider showcaseSeconds("Showcase Seconds Per Mood", 40, 10, 180, 5);
 fl::UISlider crossfadeSeconds("Crossfade Seconds", 3.5f, 0.5f, 10.0f, 0.5f);
 fl::UISlider flowSpeed("Flow Speed", 1.0f, 0.1f, 3.0f, 0.05f);
 fl::UISlider brightness("Brightness", 160, 0, 255, 1);
+fl::UICheckbox dither("Dither 8.8 -> 8-bit", true);
 fl::UIGroup lookGroup("Look", mood, showcaseSeconds, crossfadeSeconds,
-                      flowSpeed, brightness);
+                      flowSpeed, brightness, dither);
 
 fl::UIAudio audio("Audio Input");
 fl::UIDropdown soundSource("Sound Source",
@@ -145,10 +151,15 @@ static const int kShowcaseIndex = 10;
 
 void setup() {
     Serial.begin(115200);
+    // Brightness and colour correction are applied in 8.8 inside
+    // quantizeFrame() (TypicalLEDStrip below). Letting FastLED scale the
+    // 8-bit output again would re-quantize it to fewer levels, and its own
+    // temporal dither would beat against ours, so both are neutral here.
     FastLED.addLeds<WS2812, PIN_DATA>(leds, NUM_LEDS)
-        .setCorrection(TypicalLEDStrip)
+        .setCorrection(UncorrectedColor)
         .setScreenMap(makeDisplayMap());
-    FastLED.setBrightness(static_cast<fl::u8>(brightness.value()));
+    FastLED.setBrightness(255);
+    FastLED.setDither(DISABLE_DITHER);
 
     flowring::buildConcepts(NUM_LEDS);
 
@@ -224,7 +235,7 @@ void loop() {
     chooseConcept(now);
 
     flowring::FrameInfo frame{dtMs, flowSpeed.value(), &sound};
-    fl::span<CRGB> out(leds, NUM_LEDS);
+    fl::span<flowring::CRGB16> out(gFrame, NUM_LEDS);
 
     const float fadeMs = crossfadeSeconds.value() * 1000.0f;
     const float fadeT =
@@ -235,14 +246,19 @@ void loop() {
     } else {
         // Both moods keep moving during the fade; ease in and out.
         flowring::conceptAt(gPrevious)
-            ->render(frame, fl::span<CRGB>(gFadeFrom, NUM_LEDS));
+            ->render(frame, fl::span<flowring::CRGB16>(gFadeFrom, NUM_LEDS));
         flowring::conceptAt(gCurrent)
-            ->render(frame, fl::span<CRGB>(gFadeTo, NUM_LEDS));
+            ->render(frame, fl::span<flowring::CRGB16>(gFadeTo, NUM_LEDS));
         const float e = fadeT * fadeT * (3.0f - 2.0f * fadeT);
-        const fl::u8 amt = static_cast<fl::u8>(e * 255.0f);
         for (int i = 0; i < NUM_LEDS; ++i)
-            leds[i] = blend(gFadeFrom[i], gFadeTo[i], amt);
+            gFrame[i] = flowring::hdLerp(gFadeFrom[i], gFadeTo[i], e);
     }
+
+    // The one and only 8.8 -> 8-bit conversion.
+    static fl::u8 sFrame = 0;
+    flowring::quantizeFrame(fl::span<const flowring::CRGB16>(gFrame, NUM_LEDS),
+                            leds, brightness.value() / 255.0f,
+                            CRGB(TypicalLEDStrip), dither.value(), sFrame++);
 
     if (printSound.value()) {
         static fl::u32 sLastPrint = 0;
@@ -252,6 +268,5 @@ void loop() {
         }
     }
 
-    FastLED.setBrightness(static_cast<fl::u8>(brightness.value()));
     FastLED.show();
 }
