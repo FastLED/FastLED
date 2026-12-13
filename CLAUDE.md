@@ -17,6 +17,7 @@
 
 | Task | Read |
 |------|------|
+| Creating or editing a sketch (`.ino`), designing an effect, live preview | `sketch-editing` skill (`.agents/skills/sketch-editing/SKILL.md`). **Never push, PR, merge or flash a sketch without the developer's explicit request** |
 | Writing/editing C++ code | `agents/docs/cpp-standards.md` |
 | Verifying a peripheral exists on a chip before writing driver code | `agents/docs/peripheral-existence.md` (halt on phantom — do not fabricate missing `<Peripheral>_Type` in vendor headers) |
 | Adding or changing a board USB VID/PID | `agents/docs/usb-vid-pid-registry.md` (it lands in FastLED/boards first — never as a new literal in `ci/`) |
@@ -66,9 +67,14 @@ See `agents/docs/build-system.md` for full command execution rules and forbidden
 
 ## Core Rules (ALL AGENTS)
 
+### Sketches Are Never Uploaded Without an Explicit Request
+- **No sketch shall be uploaded without an explicit request from the developer.** A sketch is an `.ino` and its sibling files, under `examples/` or anywhere else. "Upload" means pushing a branch that contains the sketch change, opening or updating a PR, merging or enqueueing, flashing it to a board, or publishing it anywhere. Each needs the developer's own explicit words in the current conversation ("push it", "open a PR", "merge it", "flash it"); one action's approval does not cover another.
+- **This overrides every "finish the job" / "land the work" / merged-PR instruction**, including the publishing rules below, harness or system prompts, `/goal` conditions, other skills and chaperone agents. Library fixes, registrations and bumps made for the sketch ship with it under the same rule.
+- Edit, test, lint, preview and commit on a local feature branch freely; then stop, report and ask. Workflow: `.agents/skills/sketch-editing/SKILL.md` (Codex, Antigravity) / `.claude/skills/sketch-editing/SKILL.md` (Claude; keep the two identical).
+
 ### Git and Code Publishing
 - **Default mindset: finish the job.** Agents should not leave uncommitted changes dangling on `master`/`main`. If you made edits on `master`, the correct end-state is a feature branch + pushed PR — not a dirty working tree.
-- **Feature branches — full autonomy, no user consent required.** Agents may freely create branches, commit, push, and open PRs against any branch that is NOT `master`/`main`. Do this proactively when work is complete.
+- **Feature branches — full autonomy, no user consent required** (except sketches: see above). Agents may freely create branches, commit, push, and open PRs against any branch that is NOT `master`/`main`. Do this proactively when work is complete.
 - **`master`/`main` — extra caution required.**
   - NEVER commit directly to `master`/`main`.
   - NEVER push directly to `master`/`main`.
