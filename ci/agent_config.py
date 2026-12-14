@@ -87,13 +87,13 @@ ANTIGRAVITY_EVENTS = {"PreToolUse", "PostToolUse", "SessionStart", "Stop"}
 # markers. Rationale: the "_cwd_resolution" and "_conflict_marker_guard"
 # notes in .claude/settings.json.
 _SHELL_TEMPLATE = (
-    '[ "$FL_HOOK_SKIP" = "1" ] && exit 0; S=ci/hooks/{script}; d=$PWD; '
+    '[ "${{FL_HOOK_SKIP:-}}" = "1" ] && exit 0; S=ci/hooks/{script}; d=$PWD; '
     'while [ "$d" != / ] && {{ [ ! -f "$d/pyproject.toml" ] || [ ! -f "$d/$S" ]; }}; '
     'do d=$(dirname "$d"); done; '
     'if [ -f "$d/pyproject.toml" ] && [ -f "$d/$S" ] && '
     "! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then "
     'cd "$d" && uv run --frozen --no-sync python {runner}; ST=$?; '
-    'if [ "$ST" != 0 ] && [ "$FL_HOOK_SOFT" = "1" ]; then '
+    'if [ "$ST" != 0 ] && [ "${{FL_HOOK_SOFT:-}}" = "1" ]; then '
     'echo "FL_HOOK_SOFT: $S exited $ST (forced to 0)" >&2; exit 0; fi; exit $ST; '
     'else echo "FastLED hook skipped: project root with $S not found above $PWD, '
     'or pyproject.toml has merge conflict markers" >&2; exit 0; fi'
