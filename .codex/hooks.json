@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"$FL_HOOK_SKIP\" = \"1\" ] && exit 0; S=ci/hooks/check_forbidden_commands.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"$FL_HOOK_SOFT\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi"
+            "command": "[ \"${FL_HOOK_SKIP:-}\" = \"1\" ] && exit 0; S=ci/hooks/check_forbidden_commands.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"${FL_HOOK_SOFT:-}\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi"
           }
         ]
       },
@@ -16,11 +16,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"$FL_HOOK_SKIP\" = \"1\" ] && exit 0; S=ci/hooks/check_test_file_pairing.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"$FL_HOOK_SOFT\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi"
+            "command": "[ \"${FL_HOOK_SKIP:-}\" = \"1\" ] && exit 0; S=ci/hooks/check_test_file_pairing.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"${FL_HOOK_SOFT:-}\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi"
           },
           {
             "type": "command",
-            "command": "[ \"$FL_HOOK_SKIP\" = \"1\" ] && exit 0; S=ci/hooks/protect_example_ino.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"$FL_HOOK_SOFT\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
+            "command": "[ \"${FL_HOOK_SKIP:-}\" = \"1\" ] && exit 0; S=ci/hooks/protect_example_ino.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"${FL_HOOK_SOFT:-}\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
             "timeout": 10
           }
         ]
@@ -30,12 +30,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"$FL_HOOK_SKIP\" = \"1\" ] && exit 0; S=ci/hooks/check_pr_merge_reviews.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"$FL_HOOK_SOFT\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
+            "command": "[ \"${FL_HOOK_SKIP:-}\" = \"1\" ] && exit 0; S=ci/hooks/check_pr_merge_reviews.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"${FL_HOOK_SOFT:-}\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
             "timeout": 45
           },
           {
             "type": "command",
-            "command": "[ \"$FL_HOOK_SKIP\" = \"1\" ] && exit 0; S=ci/hooks/rust_tool_guard.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"$FL_HOOK_SOFT\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
+            "command": "[ \"${FL_HOOK_SKIP:-}\" = \"1\" ] && exit 0; S=ci/hooks/rust_tool_guard.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"${FL_HOOK_SOFT:-}\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
             "timeout": 10
           }
         ]
@@ -45,12 +45,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"$FL_HOOK_SKIP\" = \"1\" ] && exit 0; S=ci/hooks/tdd_guard.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"$FL_HOOK_SOFT\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
+            "command": "[ \"${FL_HOOK_SKIP:-}\" = \"1\" ] && exit 0; S=ci/hooks/tdd_guard.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"${FL_HOOK_SOFT:-}\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "[ \"$FL_HOOK_SKIP\" = \"1\" ] && exit 0; S=ci/hooks/protect_platform_headers.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"$FL_HOOK_SOFT\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
+            "command": "[ \"${FL_HOOK_SKIP:-}\" = \"1\" ] && exit 0; S=ci/hooks/protect_platform_headers.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"${FL_HOOK_SOFT:-}\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
             "timeout": 10
           }
         ]
@@ -62,17 +62,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"$FL_HOOK_SKIP\" = \"1\" ] && exit 0; S=ci/hooks/lint-on-save.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"$FL_HOOK_SOFT\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
+            "command": "[ \"${FL_HOOK_SKIP:-}\" = \"1\" ] && exit 0; S=ci/hooks/lint-on-save.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"${FL_HOOK_SOFT:-}\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
             "timeout": 30
           },
           {
             "type": "command",
-            "command": "[ \"$FL_HOOK_SKIP\" = \"1\" ] && exit 0; S=ci/hooks/auto_test_suggest.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"$FL_HOOK_SOFT\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
+            "command": "[ \"${FL_HOOK_SKIP:-}\" = \"1\" ] && exit 0; S=ci/hooks/auto_test_suggest.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"${FL_HOOK_SOFT:-}\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "[ \"$FL_HOOK_SKIP\" = \"1\" ] && exit 0; S=ci/hooks/compile_example.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"$FL_HOOK_SOFT\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
+            "command": "[ \"${FL_HOOK_SKIP:-}\" = \"1\" ] && exit 0; S=ci/hooks/compile_example.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"${FL_HOOK_SOFT:-}\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
             "timeout": 300,
             "statusMessage": "Compiling example..."
           }
@@ -84,7 +84,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"$FL_HOOK_SKIP\" = \"1\" ] && exit 0; S=ci/hooks/check-on-start.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"$FL_HOOK_SOFT\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
+            "command": "[ \"${FL_HOOK_SKIP:-}\" = \"1\" ] && exit 0; S=ci/hooks/check-on-start.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"${FL_HOOK_SOFT:-}\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
             "timeout": 10
           }
         ]
@@ -95,7 +95,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"$FL_HOOK_SKIP\" = \"1\" ] && exit 0; S=ci/hooks/check-on-stop.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"$FL_HOOK_SOFT\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
+            "command": "[ \"${FL_HOOK_SKIP:-}\" = \"1\" ] && exit 0; S=ci/hooks/check-on-stop.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"${FL_HOOK_SOFT:-}\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
             "timeout": 600
           }
         ]
@@ -106,7 +106,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"$FL_HOOK_SKIP\" = \"1\" ] && exit 0; S=ci/hooks/git_context.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"$FL_HOOK_SOFT\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
+            "command": "[ \"${FL_HOOK_SKIP:-}\" = \"1\" ] && exit 0; S=ci/hooks/git_context.py; d=$PWD; while [ \"$d\" != / ] && { [ ! -f \"$d/pyproject.toml\" ] || [ ! -f \"$d/$S\" ]; }; do d=$(dirname \"$d\"); done; if [ -f \"$d/pyproject.toml\" ] && [ -f \"$d/$S\" ] && ! grep -q '^<<<<<<< ' \"$d/pyproject.toml\"; then cd \"$d\" && uv run --frozen --no-sync python ci/hooks/agent_hook.py --agent codex \"$S\"; ST=$?; if [ \"$ST\" != 0 ] && [ \"${FL_HOOK_SOFT:-}\" = \"1\" ]; then echo \"FL_HOOK_SOFT: $S exited $ST (forced to 0)\" >&2; exit 0; fi; exit $ST; else echo \"FastLED hook skipped: project root with $S not found above $PWD, or pyproject.toml has merge conflict markers\" >&2; exit 0; fi",
             "timeout": 10
           }
         ]

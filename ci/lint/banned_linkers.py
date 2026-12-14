@@ -152,10 +152,14 @@ def run_banned_linkers_lint(root: Path = PROJECT_ROOT) -> bool:
     return False
 
 
+class _Args(argparse.Namespace):
+    root: Path
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=PROJECT_ROOT)
-    args = parser.parse_args()
+    args = parser.parse_args(namespace=_Args())
     return 0 if run_banned_linkers_lint(args.root) else 1
 
 

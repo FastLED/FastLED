@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import cast
@@ -215,3 +216,14 @@ def test_claude_settings_keep_non_hook_keys() -> None:
     settings = as_object(load_json(raw.decode()))
     assert "_escape_hatches" in settings
     assert settings.get("hooks") == agent_config.claude_hooks().to_json()
+
+
+def test_hook_preserves_failure_with_unset_flags() -> None:
+    bash = shutil.which("bash")
+    if bash is None:
+        return
+    command = agent_config.codex_hooks().events["PreToolUse"][0].handlers[0].command
+    # Simulate a denying hook without depending on the caller's environment.
+    setup = "unset FL_HOOK_SKIP FL_HOOK_SOFT; uv() { return 2; }; "
+    result = RunningProcess.run([bash, "-uc", setup + command], cwd=REPO)
+    assert result.returncode == 2

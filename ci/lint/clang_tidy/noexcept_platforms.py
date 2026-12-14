@@ -13,12 +13,13 @@ Usage:
     uv run python ci/lint/clang_tidy/noexcept_platforms.py --fix        # auto-fix
 """
 
+import argparse
 import re
 import shutil
 import sys
 from pathlib import Path
 
-from running_process import PIPE, RunningProcess
+from running_process import PIPE, CompletedProcess, RunningProcess
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
@@ -98,7 +99,7 @@ def _find_missing_noexcept(clang_query: str) -> list[tuple[str, int, str]]:
         f'isExpansionInFileMatching("{_FILE_REGEX}"))'
     )
 
-    result = RunningProcess.run(
+    result: CompletedProcess[str] = RunningProcess.run(
         [clang_query, _TU, "--"] + _COMPILER_ARGS,
         input=query,
         stdout=PIPE,
@@ -318,8 +319,11 @@ def _apply_fixes(hits: list[tuple[str, int, str]], dry_run: bool) -> tuple[int, 
 # ============================================================================
 
 
+class _Args(argparse.Namespace):
+    fix: bool
+
+
 def main() -> int:
-    import argparse
 
     parser = argparse.ArgumentParser(
         description=(
@@ -332,7 +336,7 @@ def main() -> int:
         action="store_true",
         help="Auto-fix: insert FL_NO_EXCEPT into source files (default: check only)",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(namespace=_Args())
 
     clang_query = _find_clang_query()
     if not clang_query:

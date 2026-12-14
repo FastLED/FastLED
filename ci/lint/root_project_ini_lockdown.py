@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 from typing import Iterable, NamedTuple
 
-from running_process import PIPE, RunningProcess
+from running_process import PIPE, CompletedProcess, RunningProcess
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -54,7 +54,7 @@ class Violation(NamedTuple):
 def _run(cmd: list[str]) -> tuple[int, str]:
     """Run a git command, return (returncode, stdout). Stderr is discarded."""
     try:
-        result = RunningProcess.run(
+        result: CompletedProcess[str] = RunningProcess.run(
             cmd,
             cwd=str(PROJECT_ROOT),
             stdout=PIPE,
@@ -259,6 +259,10 @@ def check(warn_only: bool) -> bool:
     return False
 
 
+class _Args(argparse.Namespace):
+    error: bool
+
+
 def main(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -271,7 +275,7 @@ def main(argv: list[str] | None) -> int:
         action="store_true",
         help="Fail (exit 1) on any unjustified change. Default is warn-only.",
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv, namespace=_Args())
     # CLI --error always wins; otherwise honour the env-var fallback.
     warn_only = False if args.error else _warn_only_from_env()
     ok = check(warn_only=warn_only)

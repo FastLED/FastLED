@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from running_process import RunningProcess
+from running_process import CompletedProcess, RunningProcess
 
 from ci.cpp_lint_cache import (
     check_cpp_files_changed,
@@ -100,7 +100,7 @@ def run_clang_tidy(no_fingerprint: bool, run_tidy: bool) -> bool:
             compiler_args.extend(["-x", "c++-header"])
 
         # Run clang-tidy using clang-tool-chain wrapper via uv
-        result = RunningProcess.run(
+        result: CompletedProcess[str] = RunningProcess.run(
             [
                 "uv",
                 "run",
@@ -233,7 +233,7 @@ def run_cpp_lint(
         # the zccache binary from source — happens on macOS when soldr's
         # GitHub release fetch hits the per-IP API rate limit and falls
         # back to cargo. Well under the workflow's 30-min cap.
-        result = RunningProcess.run(
+        result: CompletedProcess[str] = RunningProcess.run(
             cmd,
             cwd=None,
             check=False,
@@ -714,7 +714,9 @@ def run_cpp_lint_single_file(
     cmd.append(file_path)
     # 900s (15 min) — see full-pass call above for rationale (cold cargo
     # install fallback when soldr can't fetch zccache prebuilt binary).
-    result = RunningProcess.run(cmd, cwd=None, check=False, timeout=900)
+    result: CompletedProcess[str] = RunningProcess.run(
+        cmd, cwd=None, check=False, timeout=900
+    )
     if result.stdout:
         print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
     if result.stderr:
@@ -780,7 +782,7 @@ def run_iwyu_single_file(file_path: str) -> bool:
         return True
 
     project_root = Path(__file__).parent.parent.parent
-    result = RunningProcess.run(
+    result: CompletedProcess[str] = RunningProcess.run(
         [
             sys.executable,
             str(project_root / "ci" / "ci-iwyu.py"),
