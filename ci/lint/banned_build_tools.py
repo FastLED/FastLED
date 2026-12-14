@@ -169,9 +169,12 @@ def find_banned_words(text: str) -> list[tuple[int, str, str]]:
 def _tracked_and_untracked_files(root: Path) -> list[str]:
     """Repo-relative paths git knows about plus untracked, non-ignored ones."""
     try:
-        from running_process import RunningProcess  # noqa: PLC0415 - lazy
+        from running_process import (  # noqa: PLC0415 - lazy
+            CompletedProcess,
+            RunningProcess,
+        )
 
-        result = RunningProcess.run(
+        result: CompletedProcess[str] = RunningProcess.run(
             ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
             capture_output=True,
             text=True,
@@ -265,10 +268,14 @@ def run_banned_build_tools_lint(root: Path = PROJECT_ROOT) -> bool:
     return False
 
 
+class _Args(argparse.Namespace):
+    root: Path
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=PROJECT_ROOT)
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv, namespace=_Args())
     return 0 if run_banned_build_tools_lint(args.root) else 1
 
 

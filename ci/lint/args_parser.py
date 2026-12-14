@@ -26,6 +26,20 @@ class LintArgs:
     files: list[str] = field(default_factory=lambda: list[str]())
 
 
+class _Args(argparse.Namespace):
+    js: bool
+    cpp: bool
+    no_fingerprint: bool
+    full: bool
+    iwyu: bool
+    strict: bool
+    tidy: bool
+    rust: bool
+    fix: bool
+    skip_meson: bool
+    files: list[str]
+
+
 def parse_lint_args(argv: list[str] | None = None) -> LintArgs:
     """
     Parse command-line arguments for linting.
@@ -143,7 +157,7 @@ Examples:
     if argv is None:
         argv = sys.argv[1:]
 
-    args = parser.parse_args(argv)
+    args = parser.parse_args(argv, namespace=_Args())
 
     files = [str(Path(f).resolve()) for f in args.files]
 

@@ -12,6 +12,7 @@ import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
 
 import yaml
 
@@ -37,7 +38,7 @@ def _iter_run_blocks(node: object) -> Iterator[str]:
 
 def find_violations(text: str) -> list[str]:
     """Return offending ``run:`` lines in one workflow document."""
-    doc = yaml.safe_load(text)
+    doc = cast(object, yaml.safe_load(text))
     bad: list[str] = []
     for block in _iter_run_blocks(doc):
         for line in block.splitlines():
