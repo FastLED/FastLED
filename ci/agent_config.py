@@ -178,11 +178,16 @@ class AntigravityHook:
     handler: Handler
 
     def to_json(self) -> JsonObject:
-        if self.matcher is None:
-            entry: JsonValue = self.handler.to_json()
-        else:
-            entry = {"matcher": self.matcher, "hooks": [self.handler.to_json()]}
-        entries: list[JsonValue] = [entry]
+        entry = self.handler.to_json()
+        if self.matcher is not None:
+            handlers: list[JsonValue] = []
+            handlers.append(entry)
+            wrapper: JsonObject = {}
+            wrapper["matcher"] = self.matcher
+            wrapper["hooks"] = handlers
+            entry = wrapper
+        entries: list[JsonValue] = []
+        entries.append(entry)
         return {self.event: entries}
 
 
