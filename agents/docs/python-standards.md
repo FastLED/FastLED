@@ -14,6 +14,20 @@ Prefer `@dataclass` over tuples and dicts for function return types:
 - Named fields are self-documenting, support IDE autocomplete, and make refactoring safer
 - Exception: Single-value returns or well-established conventions (e.g., `divmod`) don't need a dataclass
 
+## No `Any`, no untyped dictionary access
+`bash lint` runs basedpyright with `reportAny` and `reportExplicitAny` over `ci/`
+(`ci/lint/basedpyright_any.py`), so a value typed `Any` is a lint error:
+- Parse JSON into a `@dataclass` at the boundary. Read fields with the typed
+  helpers in `ci/util/json_types.py` (`load_json`, `as_object`, `get_str`,
+  `get_object`, ...), never `json.loads(text)["a"]["b"]`
+- Use `JsonObject` (`dict[str, JsonValue]`) instead of `dict[str, Any]`
+- Type argparse results with a `Namespace` subclass:
+  `parser.parse_args(argv, namespace=_Args())`
+- At an untyped library boundary, `cast` once to the real type
+- Amnesty: `# pyright: ignore[reportAny]` with a reason, or the pre-existing
+  violations in `ci/basedpyright.baseline.json`, which only shrinks. Never add
+  entries to it by hand
+
 ## Exception Handling - KeyboardInterrupt
 - **CRITICAL**: NEVER silently catch or suppress `KeyboardInterrupt` exceptions
 - When catching broad `Exception`, ALWAYS explicitly re-raise `KeyboardInterrupt` first:

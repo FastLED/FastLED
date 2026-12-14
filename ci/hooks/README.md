@@ -9,13 +9,30 @@ project root. Keep both flags: hooks use the existing environment without
 resolving or installing project dependencies, so an in-progress `pyproject.toml`
 pin cannot disable every hook. Run `uv sync` separately when dependencies change.
 
+## One set of scripts, three agents
+
+The scripts here are shared by Claude Code, Codex and Antigravity. Which
+script runs on which event is the `HOOKS` table in `ci/agent_config.py`;
+`uv run python ci/agent_config.py` generates the registrations:
+
+| Agent | Generated file | How scripts run |
+|-------|----------------|-----------------|
+| Claude Code | `.claude/settings.json` (`hooks` key) | directly |
+| Codex | `.codex/hooks.json` | through `agent_hook.py --agent codex` (splits `apply_patch` into per-file `Edit`/`Write`); trust once with `/hooks` |
+| Antigravity | `.agents/hooks.json` | through `agent_hook.py --agent antigravity` (maps `run_command`/`edit_file`/`write_file`, returns JSON `decision`) |
+
+Scripts keep reading the Claude payload and blocking with exit 2;
+`agent_hook.py` does the translation. Codex has no `Notification` event and
+Antigravity has neither `Notification` nor `UserPromptSubmit`, so those hooks
+are Claude-only. Never edit a generated file; `bash lint` fails on drift.
+
 ## check_forbidden_commands.py
 
 **Purpose:** Blocks direct invocation of build system commands that should go through FastLED's bash wrapper scripts.
 
 **Location:** `ci/hooks/check_forbidden_commands.py`
 **Hook Type:** `PreToolUse` (runs before any Bash command)
-**Configuration:** `.claude/settings.json`
+**Configuration:** `ci/agent_config.py` (`HOOKS` table)
 
 ### Forbidden Commands and Recommended Alternatives
 
@@ -156,10 +173,10 @@ FORBIDDEN_ENV_VARS = [
 To see hook execution in detail:
 - Run Claude Code with `--debug` flag
 - Toggle verbose mode with `Ctrl+O` during session
-- Check `.claude/settings.json` for hook configuration
+- Check the `HOOKS` table in `ci/agent_config.py` for hook configuration
 
 ### Related Documentation
 
 - `agents/docs/build-system.md` - Build system standards
-- `CLAUDE.md` - Core agent rules
+- `AGENTS.md` - Core agent rules
 - `agents/docs/testing-commands.md` - Testing commands

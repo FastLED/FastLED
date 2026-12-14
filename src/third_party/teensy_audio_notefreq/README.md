@@ -580,7 +580,7 @@ Permission is hereby granted, free of charge, to use, copy, modify, merge, publi
 
 ### FastLED Integration Patterns
 - **TJpg_Decoder Integration**: `src/third_party/TJpg_Decoder/README.md` (reference implementation)
-- **Third-Party Guidelines**: `CLAUDE.md` (project-wide integration rules)
+- **Third-Party Guidelines**: `AGENTS.md` (project-wide integration rules)
 - **Namespace Conventions**: `fl::third_party::*` pattern for all external libraries
 
 ---

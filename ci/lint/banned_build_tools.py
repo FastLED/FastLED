@@ -45,7 +45,7 @@ ALLOWED_PATHS: frozenset[str] = frozenset(
         "README.md",
         "SLIDE.md",
         "release_notes.md",
-        "CLAUDE.md",  # one sentence explaining the ban
+        "AGENTS.md",  # one sentence explaining the ban
         "examples/README.md",
         # Names an external data branch of FastLED/boards that is literally
         # called `platformio`; the registry doc has to spell it.

@@ -9,9 +9,9 @@ Subcommands:
           such header is a double include; both spellings are printed.
 
 Usage (from the repo root):
-  uv run python .claude/skills/pch-debug/pch_probe.py inputs
-  uv run python .claude/skills/pch-debug/pch_probe.py tu tests/unit/fl/stl/adl_barrier.cpp
-  uv run python .claude/skills/pch-debug/pch_probe.py --build-dir .build/meson-debug tu adl_barrier
+  uv run python .agents/skills/pch-debug/pch_probe.py inputs
+  uv run python .agents/skills/pch-debug/pch_probe.py tu tests/unit/fl/stl/adl_barrier.cpp
+  uv run python .agents/skills/pch-debug/pch_probe.py --build-dir .build/meson-debug tu adl_barrier
 
 Read-only: it never writes into the build tree (output goes to the null device).
 """
@@ -40,7 +40,7 @@ def canon(path: str, cwd: Path) -> str:
     return os.path.normcase(os.path.realpath(p)).replace("\\", "/")
 
 
-# The repo root, from this script's location (.claude/skills/pch-debug/), so it
+# The repo root, from this script's location (.agents/skills/pch-debug/), so it
 # does not depend on where --build-dir points.
 REPO_ROOT = Path(__file__).resolve().parents[3]
 

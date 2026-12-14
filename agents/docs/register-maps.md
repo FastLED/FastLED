@@ -213,5 +213,5 @@ and at the `FastLED-framework-arduino-lpc8xx` entries under fbuild's
 - `agents/docs/cpp-standards.md` — general C++ rules.
 - `.claude/agents/platform-port-agent.md` — porting walkthrough that links
   here before any peripheral struct is authored.
-- `.claude/skills/platform-port/SKILL.md` — same.
+- `.agents/skills/platform-port/SKILL.md` — same.
 - `src/platforms/arm/lpc/README.md` — worked anti-example reference.

@@ -103,7 +103,7 @@ rm -rf .build && bash test                 # WRONG - use bash test --clean
 ## Precompiled Header Invariant
 
 Debugging a PCH failure? Use the `/pch-debug` skill
-(`.claude/skills/pch-debug/`). Its `pch_probe.py` shows which header was
+(`.agents/skills/pch-debug/`). Its `pch_probe.py` shows which header was
 ingested twice and why, before anything is cleaned.
 
 **Rule: shared source headers keep their timestamps.** zccache supplies

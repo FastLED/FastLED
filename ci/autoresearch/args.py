@@ -336,7 +336,7 @@ Exit Codes:
 
 See Also:
   - examples/AutoResearch/AutoResearch.ino - AutoResearch sketch documentation
-  - CLAUDE.md Section "Live Device Testing (AI Agents)" - Usage guidelines
+  - AGENTS.md Section "Live Device Testing (AI Agents)" - Usage guidelines
         """,
         )
 

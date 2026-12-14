@@ -116,7 +116,7 @@ Run from the repo root, against the build dir that failed (`--build-dir
 
 1. **Dump what the PCH recorded and check it for staleness:**
    ```bash
-   uv run python .claude/skills/pch-debug/pch_probe.py inputs
+   uv run python .agents/skills/pch-debug/pch_probe.py inputs
    ```
    This reports odd spellings in `src/` or `tests/`, files recorded under two
    spellings, stale inputs and missing inputs. It reads the PCH with
@@ -140,8 +140,8 @@ Run from the repo root, against the build dir that failed (`--build-dir
 
 2. **Probe the failing TU exactly as the build compiles it:**
    ```bash
-   uv run python .claude/skills/pch-debug/pch_probe.py tu tests/unit/fl/stl/adl_barrier.cpp
-   uv run python .claude/skills/pch-debug/pch_probe.py tu adl_barrier --zccache .venv/bin/zccache
+   uv run python .agents/skills/pch-debug/pch_probe.py tu tests/unit/fl/stl/adl_barrier.cpp
+   uv run python .agents/skills/pch-debug/pch_probe.py tu adl_barrier --zccache .venv/bin/zccache
    ```
    This takes the TU's entry from `compile_commands.json`, runs it with `-H
    -fsyntax-only` and lists every project header the TU re-opened from disk

@@ -187,7 +187,7 @@ Confirmation by @phatpaul in `FastLED/FastLED#3499` (comment
 - `agents/docs/cpp-standards.md` — general C++ rules.
 - `.claude/agents/platform-port-agent.md` — porting walkthrough that links
   here BEFORE any peripheral struct is authored.
-- `.claude/skills/platform-port/SKILL.md` — same.
+- `.agents/skills/platform-port/SKILL.md` — same.
 - `FastLED/FastLED#3499` — LPC804 "SPI DMA support blocked on vendor CMSIS
   PAL." Should be closed as INVALID: the CMSIS PAL is not "missing" — the
   silicon is missing.

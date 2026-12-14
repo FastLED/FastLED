@@ -695,7 +695,7 @@ def create_compile_uno_test_process(enable_stack_trace: bool = True) -> RunningP
     # Force local compilation to avoid Docker detection hangs in test environment
     # Docker auto-detection can timeout if Docker is installed but not running
 
-    # Use 15 minute timeout for platform compilation (as per CLAUDE.md guidelines)
+    # Use 15 minute timeout for platform compilation (as per AGENTS.md guidelines)
     # Docker compilation may take longer during initial rsync sync without producing output
     return RunningProcess(
         cmd, auto_run=False, timeout=900, output_formatter=TimestampFormatter()

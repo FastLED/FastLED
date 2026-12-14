@@ -1,0 +1,12 @@
+{
+  "include": ["."],
+  "exclude": ["tmp", "wasm", "native", "**/__pycache__", "**/node_modules"],
+  "venvPath": "..",
+  "venv": ".venv",
+  "extraPaths": [".."],
+  "pythonVersion": "3.10",
+  "pythonPlatform": "All",
+  "typeCheckingMode": "off",
+  "reportAny": "error",
+  "reportExplicitAny": "error"
+}
