@@ -182,7 +182,8 @@ class AntigravityHook:
             entry: JsonValue = self.handler.to_json()
         else:
             entry = {"matcher": self.matcher, "hooks": [self.handler.to_json()]}
-        return {self.event: [entry]}
+        entries: list[JsonValue] = [entry]
+        return {self.event: entries}
 
 
 def antigravity_hooks() -> list[AntigravityHook]:
