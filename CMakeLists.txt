@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.5)
 # Collect all source files
 file(GLOB_RECURSE FastLED_SRCS "src/*.cpp")
 
-set(FASTLED_REQUIRES esp_http_server driver esp_wifi app_update esp_timer mbedtls)
+set(FASTLED_REQUIRES esp_http_server esp_http_client nvs_flash driver esp_wifi app_update esp_timer mbedtls)
 if(IDF_VERSION_MAJOR EQUAL 4)
     # mDNS moved from the SDK to the component registry in IDF 5.
     list(APPEND FASTLED_REQUIRES mdns)
