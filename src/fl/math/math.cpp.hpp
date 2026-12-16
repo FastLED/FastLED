@@ -480,15 +480,67 @@ double round_impl_double(double value) FL_NO_EXCEPT {
 }
 #pragma pop_macro("round")
 
+namespace {
+
+// Range-safe IEEE-754 remainder via binary doubling (no integer quotient cast,
+// avoiding UB when |x / y| exceeds 16-bit int or 64-bit long long range).
+template <typename F>
+F fmod_fallback(F x, F y) FL_NO_EXCEPT {
+    // Handle zero divisor, NaN, or infinite dividend.
+    if (y == F(0) || (x - x) != F(0) || y != y) {
+        return F(0);
+    }
+    // Finite dividend modulo +-Inf is the dividend itself.
+    if ((y - y) != F(0)) {
+        return x;
+    }
+    const bool neg = x < F(0);
+    F ax = neg ? -x : x;
+    const F ay = y < F(0) ? -y : y;
+    if (ax < ay) {
+        return x;
+    }
+    const F half_ax = ax * F(0.5);
+    F scaled = ay;
+    while (scaled <= half_ax) {
+        const F next = scaled + scaled;
+        if (!(next > scaled)) {
+            break;
+        }
+        scaled = next;
+    }
+    while (ax >= ay && scaled >= ay) {
+        if (ax >= scaled) {
+            ax -= scaled;
+        }
+        const F half_scaled = scaled * F(0.5);
+        if (!(half_scaled < scaled)) {
+            break;
+        }
+        scaled = half_scaled;
+    }
+    return neg ? -ax : ax;
+}
+
+}  // namespace
+
+namespace detail {
+
+float fmod_fallback_float(float x, float y) FL_NO_EXCEPT {
+    return fmod_fallback<float>(x, y);
+}
+
+double fmod_fallback_double(double x, double y) FL_NO_EXCEPT {
+    return fmod_fallback<double>(x, y);
+}
+
+}  // namespace detail
+
 float fmod_impl_float(float x, float y) FL_NO_EXCEPT {
 #if FL_MATH_USE_LIBM
     return ::fmodf(x, y);
 #else
-    if (y == 0.0f) return 0.0f;
-    const float q = x / y;
-    // Truncate toward zero (libm fmod convention).
-    const float t = q >= 0.0f ? floor_impl_float(q) : ceil_impl_float(q);
-    return x - t * y;
+    return detail::fmod_fallback_float(x, y);
 #endif
 }
 
@@ -496,10 +548,7 @@ double fmod_impl_double(double x, double y) FL_NO_EXCEPT {
 #if FL_MATH_USE_LIBM
     return ::fmod(x, y);
 #else
-    if (y == 0.0) return 0.0;
-    const double q = x / y;
-    const double t = q >= 0.0 ? floor_impl_double(q) : ceil_impl_double(q);
-    return x - t * y;
+    return detail::fmod_fallback_double(x, y);
 #endif
 }
 

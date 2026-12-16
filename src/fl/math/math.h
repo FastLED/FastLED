@@ -275,6 +275,10 @@ float round_impl_float(float value) FL_NO_EXCEPT;
 double round_impl_double(double value) FL_NO_EXCEPT;
 float fmod_impl_float(float x, float y) FL_NO_EXCEPT;
 double fmod_impl_double(double x, double y) FL_NO_EXCEPT;
+namespace detail {
+float fmod_fallback_float(float x, float y) FL_NO_EXCEPT;
+double fmod_fallback_double(double x, double y) FL_NO_EXCEPT;
+}  // namespace detail
 float atan2_impl_float(float y, float x) FL_NO_EXCEPT;
 double atan2_impl_double(double y, double x) FL_NO_EXCEPT;
 float hypot_impl_float(float x, float y) FL_NO_EXCEPT;
@@ -340,7 +344,7 @@ inline long lround(double value) FL_NO_EXCEPT { return lround_impl_double(value)
 template<typename T> inline typename enable_if<is_integral<T>::value, long>::type
 lround(T value) FL_NO_EXCEPT { return static_cast<long>(value); }
 
-// fmod — template form avoids "using fl::fmod" conflict with ::fmod
+// fmod -- template form avoids "using fl::fmod" conflict with ::fmod
 inline float fmodf(float x, float y) FL_NO_EXCEPT { return fmod_impl_float(x, y); }
 template<typename T>
 inline typename enable_if<!is_integral<T>::value, T>::type
@@ -353,6 +357,24 @@ inline double fmod<double>(double x, double y) FL_NO_EXCEPT {
 }
 template<typename T> inline typename enable_if<is_integral<T>::value, float>::type
 fmod(T x, T y) FL_NO_EXCEPT { return fmod_impl_float(static_cast<float>(x), static_cast<float>(y)); }
+template<typename T, typename U>
+inline typename enable_if<
+    !is_same<T, U>::value && is_arithmetic<T>::value && is_arithmetic<U>::value &&
+    (is_same<T, double>::value || is_same<U, double>::value ||
+     is_same<T, long double>::value || is_same<U, long double>::value),
+    double>::type
+fmod(T x, U y) FL_NO_EXCEPT {
+    return fmod_impl_double(static_cast<double>(x), static_cast<double>(y));
+}
+template<typename T, typename U>
+inline typename enable_if<
+    !is_same<T, U>::value && is_arithmetic<T>::value && is_arithmetic<U>::value &&
+    !(is_same<T, double>::value || is_same<U, double>::value ||
+      is_same<T, long double>::value || is_same<U, long double>::value),
+    float>::type
+fmod(T x, U y) FL_NO_EXCEPT {
+    return fmod_impl_float(static_cast<float>(x), static_cast<float>(y));
+}
 
 // ===== Trigonometry ==========================================================
 
