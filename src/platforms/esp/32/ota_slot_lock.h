@@ -41,11 +41,13 @@ bool isBusy() FL_NO_EXCEPT;
 class ScopedSlotLock {
 public:
     ScopedSlotLock() FL_NO_EXCEPT;
+    explicit ScopedSlotLock(bool acquire_now) FL_NO_EXCEPT;
     ~ScopedSlotLock() FL_NO_EXCEPT;
 
     ScopedSlotLock(const ScopedSlotLock&) = delete;
     ScopedSlotLock& operator=(const ScopedSlotLock&) = delete;
 
+    bool tryAcquire() FL_NO_EXCEPT;
     bool acquired() const FL_NO_EXCEPT;
     void markRebootArmed() FL_NO_EXCEPT;
 

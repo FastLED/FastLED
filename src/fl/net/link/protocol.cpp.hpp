@@ -4,6 +4,8 @@
 #include "fl/net/link/protocol.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/noexcept.h"
+#include "fl/stl/static_assert.h"
+#include "fl/stl/type_traits.h"
 
 namespace fl {
 namespace net {
@@ -376,6 +378,12 @@ void copyBounded(char* dst, size_t cap, const char* src) FL_NO_EXCEPT {
     dst[i] = '\0';
 }
 
+void clearPollJob(PollJob& out) FL_NO_EXCEPT {
+    FL_STATIC_ASSERT(fl::is_trivially_copyable<PollJob>::value,
+                     "PollJob must remain trivially copyable for memset");
+    fl::memset(&out, 0, sizeof(out));
+}
+
 }  // namespace
 
 size_t bytesToHex(fl::span<const u8> bytes, char* out, size_t out_cap) FL_NO_EXCEPT {
@@ -539,7 +547,7 @@ size_t buildClaimRequest(char* out, size_t out_cap, const char* invite_code) FL_
 }
 
 bool parsePollResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT {
-    out = PollJob{};
+    clearPollJob(out);
     if (!json || len == 0) {
         return false;
     }
@@ -633,25 +641,25 @@ bool parsePollResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT 
     // If none of the job fields were present (e.g. an object with only unknown
     // metadata), treat as idle.
     if (!saw_id && !saw_sha && !saw_size && !saw_lan_field) {
-        out = PollJob{};
+        clearPollJob(out);
         return true;
     }
 
     // Active job must have valid id, sha, and bounded non-zero size.
     if (!saw_id || !saw_sha || !saw_size) {
-        out = PollJob{};
+        clearPollJob(out);
         return false;
     }
     if (!isLowerHex(out.id, kJobIdHexLen) ||
         !isLowerHex(out.sha, kSha256HexLen) ||
         out.size == 0 || out.size > kMaxFirmwareSize) {
-        out = PollJob{};
+        clearPollJob(out);
         return false;
     }
 
     if (saw_lan_value) {
         if (!isValidLanUrl(out.lan)) {
-            out = PollJob{};
+            clearPollJob(out);
             return false;
         }
         out.has_lan = true;
