@@ -702,40 +702,28 @@ bool SpiChannelEngineAdapter::transmitBatch(fl::span<const ChannelDataPtr> chann
         const char* transposeError = nullptr;
         bool transposed = false;
 
+        fl::vector<fl::optional<SPITransposer::LaneData>> laneArr;
+        laneArr.resize(lanes);
+        if (laneArr.size() < lanes) {
+            FL_WARN("SpiChannelEngineAdapter: Out of memory allocating lane descriptors");
+            releaseAll();
+            return false;
+        }
+        for (size_t i = 0; i < channels.size() && i < lanes; ++i) {
+            if (channels[i]) {
+                laneArr[i] = SPITransposer::LaneData{channels[i]->getData(), fl::span<const u8>()};
+            }
+        }
+
         if (lanes == 2) {
-            fl::optional<SPITransposer::LaneData> lane0, lane1;
-            if (channels.size() > 0 && channels[0]) {
-                lane0 = SPITransposer::LaneData{channels[0]->getData(), fl::span<const u8>()};
-            }
-            if (channels.size() > 1 && channels[1]) {
-                lane1 = SPITransposer::LaneData{channels[1]->getData(), fl::span<const u8>()};
-            }
-            transposed = SPITransposer::transpose2(lane0, lane1, outSpan, &transposeError);
+            transposed = SPITransposer::transpose2(laneArr[0], laneArr[1], outSpan, &transposeError);
         } else if (lanes == 4) {
-            fl::optional<SPITransposer::LaneData> laneArr[4];
-            for (size_t i = 0; i < channels.size() && i < 4; ++i) {
-                if (channels[i]) {
-                    laneArr[i] = SPITransposer::LaneData{channels[i]->getData(), fl::span<const u8>()};
-                }
-            }
             transposed = SPITransposer::transpose4(laneArr[0], laneArr[1], laneArr[2], laneArr[3],
                                                    outSpan, &transposeError);
         } else if (lanes == 8) {
-            fl::optional<SPITransposer::LaneData> laneArr[8];
-            for (size_t i = 0; i < channels.size() && i < 8; ++i) {
-                if (channels[i]) {
-                    laneArr[i] = SPITransposer::LaneData{channels[i]->getData(), fl::span<const u8>()};
-                }
-            }
-            transposed = SPITransposer::transpose8(laneArr, outSpan, &transposeError);
+            transposed = SPITransposer::transpose8(laneArr.data(), outSpan, &transposeError);
         } else if (lanes == 16) {
-            fl::optional<SPITransposer::LaneData> laneArr[16];
-            for (size_t i = 0; i < channels.size() && i < 16; ++i) {
-                if (channels[i]) {
-                    laneArr[i] = SPITransposer::LaneData{channels[i]->getData(), fl::span<const u8>()};
-                }
-            }
-            transposed = SPITransposer::transpose16(laneArr, outSpan, &transposeError);
+            transposed = SPITransposer::transpose16(laneArr.data(), outSpan, &transposeError);
         }
 
         if (!transposed) {
