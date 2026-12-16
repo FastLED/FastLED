@@ -286,7 +286,9 @@ struct WorkerContext {
           mAllowLan(true),
           mHasCustomRootCert(false),
           mRollbackConfirmed(false),
+          mPendingPromotion(false),
           mCommitting(false),
+          mPendingJobLen(0),
           mPollIntervalMs(12000),
           mNetworkRetryMs(15000),
           mSntpRetryMs(30000),
@@ -298,6 +300,8 @@ struct WorkerContext {
           mClaimed(false),
           mStatus(static_cast<u8>(fl::net::link::Status::IDLE)) {
         mBearer[0] = '\0';
+        mPendingJobId[0] = '\0';
+        mPendingJobSha[0] = '\0';
     }
 
     ~WorkerContext() FL_NO_EXCEPT {
@@ -399,6 +403,19 @@ struct WorkerContext {
         nvs_erase_key(mNvsHandle, "plen");
         nvs_erase_key(mNvsHandle, "psha");
         nvs_commit(mNvsHandle);
+    }
+
+    void promotePendingJobIfNeeded() FL_NO_EXCEPT {
+        if (!mPendingPromotion || !mNvsOpen) {
+            return;
+        }
+        if (nvs_set_str(mNvsHandle, "id", mPendingJobId) == ESP_OK &&
+            nvs_set_u32(mNvsHandle, "len", mPendingJobLen) == ESP_OK &&
+            nvs_set_str(mNvsHandle, "sha", mPendingJobSha) == ESP_OK &&
+            nvs_commit(mNvsHandle) == ESP_OK) {
+            erasePendingJobNvs();
+            mPendingPromotion = false;
+        }
     }
 
     bool hashRunningPartition(const esp_partition_t* part, u32 len,
@@ -509,10 +526,13 @@ struct WorkerContext {
         const esp_partition_t* running = esp_ota_get_running_partition();
         if (running) {
             // 1. Check for a pending OTA job written before the last reboot.
-            //    Promote it to the confirmed record only if the running
-            //    partition actually matches its expected SHA-256 digest;
-            //    otherwise erase the stale pending record so rollback preserves
-            //    the previous confirmed image's job identity.
+            //    - On a matching running-partition hash, use it in RAM now and
+            //      defer NVS promotion until confirmOtaRollbackIfPending()
+            //      confirms the trial boot.
+            //    - On a transient hash failure (OOM / read error), retain the
+            //      pending metadata so a later start can recover it.
+            //    - Only erase pending metadata on a proven hash mismatch (e.g.
+            //      rollback / failed boot switch) or malformed pending fields.
             char pending_id[fl::net::link::kJobIdHexLen + 1];
             char pending_sha[fl::net::link::kSha256HexLen + 1];
             size_t pid_len = sizeof(pending_id);
@@ -525,28 +545,31 @@ struct WorkerContext {
             pid_len = sizeof(pending_id);
             psha_len = sizeof(pending_sha);
             pending_len = 0;
-            if (nvs_get_str(mNvsHandle, "pid", pending_id, &pid_len) == ESP_OK &&
-                fl::net::link::isLowerHex(pending_id, fl::net::link::kJobIdHexLen) &&
-                nvs_get_str(mNvsHandle, "psha", pending_sha, &psha_len) == ESP_OK &&
-                fl::net::link::isLowerHex(pending_sha, fl::net::link::kSha256HexLen) &&
-                nvs_get_u32(mNvsHandle, "plen", &pending_len) == ESP_OK &&
-                pending_len > 0 && pending_len <= running->size) {
+            const bool pending_valid =
+                (nvs_get_str(mNvsHandle, "pid", pending_id, &pid_len) == ESP_OK &&
+                 fl::net::link::isLowerHex(pending_id, fl::net::link::kJobIdHexLen) &&
+                 nvs_get_str(mNvsHandle, "psha", pending_sha, &psha_len) == ESP_OK &&
+                 fl::net::link::isLowerHex(pending_sha, fl::net::link::kSha256HexLen) &&
+                 nvs_get_u32(mNvsHandle, "plen", &pending_len) == ESP_OK &&
+                 pending_len > 0 && pending_len <= running->size);
+            if (pending_valid) {
                 char sha_hex[fl::net::link::kSha256HexLen + 1];
-                if (hashRunningPartition(
+                if (!hashRunningPartition(
                         running, pending_len,
-                        fl::span<char, fl::net::link::kSha256HexLen + 1>(sha_hex)) &&
-                    fl::strcmp(sha_hex, pending_sha) == 0) {
-                    if (nvs_set_str(mNvsHandle, "id", pending_id) == ESP_OK &&
-                        nvs_set_u32(mNvsHandle, "len", pending_len) == ESP_OK &&
-                        nvs_set_str(mNvsHandle, "sha", pending_sha) == ESP_OK) {
-                        nvs_commit(mNvsHandle);
-                    }
-                    erasePendingJobNvs();
+                        fl::span<char, fl::net::link::kSha256HexLen + 1>(sha_hex))) {
+                    // Retain pending NVS metadata across transient hash failures.
+                    return true;
+                }
+                if (fl::strcmp(sha_hex, pending_sha) == 0) {
+                    fl::memcpy(mPendingJobId, pending_id, sizeof(mPendingJobId));
+                    fl::memcpy(mPendingJobSha, pending_sha, sizeof(mPendingJobSha));
+                    mPendingJobLen = pending_len;
+                    mPendingPromotion = true;
                     mState.setAppliedJob(pending_id, sha_hex);
                     return true;
                 }
-            }
-            if (has_pending) {
+                erasePendingJobNvs();
+            } else if (has_pending) {
                 erasePendingJobNvs();
             }
 
@@ -671,29 +694,28 @@ struct WorkerContext {
     }
 
     void confirmOtaRollbackIfPending() FL_NO_EXCEPT {
-        if (mRollbackConfirmed) {
-            return;
-        }
-        const esp_partition_t* running = esp_ota_get_running_partition();
-        if (!running) {
-            mRollbackConfirmed = true;
-            return;
-        }
-        esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
-        esp_err_t err = esp_ota_get_state_partition(running, &ota_state);
-        if (err == ESP_ERR_NOT_SUPPORTED || err == ESP_ERR_NOT_FOUND) {
-            mRollbackConfirmed = true;
-            return;
-        }
-        if (err != ESP_OK) {
-            return;
-        }
-        if (ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
-            if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+        if (!mRollbackConfirmed) {
+            const esp_partition_t* running = esp_ota_get_running_partition();
+            if (!running) {
                 mRollbackConfirmed = true;
+            } else {
+                esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
+                esp_err_t err = esp_ota_get_state_partition(running, &ota_state);
+                if (err == ESP_ERR_NOT_SUPPORTED || err == ESP_ERR_NOT_FOUND) {
+                    mRollbackConfirmed = true;
+                } else if (err == ESP_OK) {
+                    if (ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+                        if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+                            mRollbackConfirmed = true;
+                        }
+                    } else {
+                        mRollbackConfirmed = true;
+                    }
+                }
             }
-        } else {
-            mRollbackConfirmed = true;
+        }
+        if (mRollbackConfirmed) {
+            promotePendingJobIfNeeded();
         }
     }
 
@@ -1076,7 +1098,9 @@ struct WorkerContext {
     bool mAllowLan;
     bool mHasCustomRootCert;
     bool mRollbackConfirmed;
+    bool mPendingPromotion;
     bool mCommitting;
+    u32 mPendingJobLen;
     u32 mPollIntervalMs;
     u32 mNetworkRetryMs;
     u32 mSntpRetryMs;
@@ -1086,6 +1110,8 @@ struct WorkerContext {
     fl::vector<char> mRootCertPem;
     fl::vector<char> mNvsNamespace;
     char mBearer[7 + fl::net::link::kKeyHexLen + 1];
+    char mPendingJobId[fl::net::link::kJobIdHexLen + 1];
+    char mPendingJobSha[fl::net::link::kSha256HexLen + 1];
 
     fl::net::link::LinkState mState;
     fl::mutex mCommitMu;
