@@ -289,6 +289,7 @@ struct WorkerContext {
           mRollbackConfirmed(false),
           mPendingPromotion(false),
           mCommitting(false),
+          mDeferredStop(false),
           mPendingJobLen(0),
           mPollIntervalMs(12000),
           mNetworkRetryMs(15000),
@@ -1148,6 +1149,15 @@ struct WorkerContext {
 
             vTaskDelay(pdMS_TO_TICKS(250));
         }
+
+        bool deferred_stop = false;
+        {
+            fl::lock_guard<fl::mutex> lock{mCommitMu};
+            deferred_stop = mDeferredStop;
+        }
+        if (deferred_stop && !esp32_ota_slot::isRebootArmed()) {
+            setStatusUnconditional(fl::net::link::Status::IDLE);
+        }
     }
 
     static void workerTaskEntry(void* arg) FL_NO_EXCEPT {
@@ -1183,6 +1193,7 @@ struct WorkerContext {
     bool mRollbackConfirmed;
     bool mPendingPromotion;
     bool mCommitting;
+    bool mDeferredStop;
     u32 mPendingJobLen;
     u32 mPollIntervalMs;
     u32 mNetworkRetryMs;
@@ -1293,14 +1304,17 @@ private:
         {
             fl::lock_guard<fl::mutex> lock{worker->mCommitMu};
             committing = worker->mCommitting;
-            if (!committing || for_destructor) {
-                worker->mStopRequested.store(true);
+            worker->mStopRequested.store(true);
+            if (committing && !for_destructor) {
+                worker->mDeferredStop = true;
             }
         }
         if (committing) {
             // Keep mActiveWorker attached during an active commit/reboot so
             // startInternal() cannot spawn a replacement worker that races
             // with the committing reboot or erases pending NVS metadata.
+            // Because mStopRequested is recorded above, if boot selection
+            // fails the worker exits immediately and transitions to IDLE.
             if (for_destructor) {
                 mActiveWorker.reset();
             }
