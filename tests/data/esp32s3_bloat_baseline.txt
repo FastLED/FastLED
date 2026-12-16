@@ -530,4 +530,11 @@
 # time while allowing callers to populate queued data before the frame.
 # Hosted Blink run 45599916964 measured 318723 B of image flash and
 # 22519 B of attributed RAM. The budget ceilings are unchanged.
-318723
+# +1,312 B, re-pin after master RMT5/channel fixes landed without running
+# bloat_regression_esp32s3 (primarily #5523: in-place rmt_tx_switch_gpio
+# rebinding, active-LOW detached pin drive, DMA reuse across multiplexed
+# strips, and dual-core TX-done ISR quiesce barrier). Hosted Blink run
+# 49904575409 measured 320035 B of image flash (still 468 B below the
+# unchanged 320503 B flash ceiling) and 22651 B of attributed RAM (below
+# the unchanged 40016 B RAM ceiling).
+320035
