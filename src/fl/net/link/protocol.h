@@ -101,10 +101,10 @@ public:
     void setBootNonce(const char* boot_hex) FL_NO_EXCEPT;
     void setAppliedJob(const char* job_id, const char* running_sha) FL_NO_EXCEPT;
 
-    const char* bootNonce() const FL_NO_EXCEPT { return mBoot; }
-    const char* lastJobId() const FL_NO_EXCEPT { return mLastJob; }
-    const char* runningSha() const FL_NO_EXCEPT { return mRunningSha; }
-    bool relayFallback() const FL_NO_EXCEPT { return mRelayFallback; }
+    const char* bootNonce() const FL_NO_EXCEPT;
+    const char* lastJobId() const FL_NO_EXCEPT;
+    const char* runningSha() const FL_NO_EXCEPT;
+    bool relayFallback() const FL_NO_EXCEPT;
 
     /// @brief Build the PollReport representing current controller state.
     PollReport makePollReport() const FL_NO_EXCEPT;

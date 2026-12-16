@@ -19,6 +19,16 @@ inline bool isAnyHexChar(char c) FL_NO_EXCEPT {
     return isLowerHexChar(c) || (c >= 'A' && c <= 'F');
 }
 
+inline u32 hexValue(char c) FL_NO_EXCEPT {
+    if (c >= '0' && c <= '9') {
+        return static_cast<u32>(c - '0');
+    }
+    if (c >= 'a' && c <= 'f') {
+        return static_cast<u32>(c - 'a' + 10);
+    }
+    return static_cast<u32>(c - 'A' + 10);
+}
+
 inline bool isTokenChar(char c) FL_NO_EXCEPT {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
            (c >= 'A' && c <= 'Z') || c == '-' || c == '_';
@@ -165,17 +175,26 @@ struct JsonCursor {
                         if (end - cur < 4) {
                             return false;
                         }
+                        u32 codepoint = 0;
                         for (int i = 0; i < 4; ++i) {
                             if (!isAnyHexChar(cur[i])) {
                                 return false;
                             }
+                            codepoint = (codepoint << 4) | hexValue(cur[i]);
                         }
                         cur += 4;
                         if (out) {
                             // Known protocol fields are strictly ASCII hex/URLs;
-                            // reject \uXXXX when capturing into a known field.
+                            // reject \uXXXX when capturing into a known value.
                             if (!allow_truncate) {
                                 return false;
+                            }
+                            // Normalize printable ASCII escapes (e.g. "\u0069d" -> "id")
+                            // so object-key dispatch and duplicate-key checks see the
+                            // canonical key spelling.
+                            if (codepoint >= 0x20u && codepoint <= 0x7Eu) {
+                                c = static_cast<char>(codepoint);
+                                break;
                             }
                             if (was_truncated) {
                                 *was_truncated = true;
@@ -656,6 +675,22 @@ void LinkState::setAppliedJob(const char* job_id, const char* running_sha) FL_NO
     copyBounded(mRunningSha, sizeof(mRunningSha), running_sha);
     mRelayFallback = false;
     mRelayIdleCount = 0;
+}
+
+const char* LinkState::bootNonce() const FL_NO_EXCEPT {
+    return mBoot;
+}
+
+const char* LinkState::lastJobId() const FL_NO_EXCEPT {
+    return mLastJob;
+}
+
+const char* LinkState::runningSha() const FL_NO_EXCEPT {
+    return mRunningSha;
+}
+
+bool LinkState::relayFallback() const FL_NO_EXCEPT {
+    return mRelayFallback;
 }
 
 PollReport LinkState::makePollReport() const FL_NO_EXCEPT {

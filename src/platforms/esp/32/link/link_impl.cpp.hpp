@@ -5,17 +5,22 @@
 
 #include "platforms/link.h"
 
-#if FL_LINK_HAS_PLATFORM_IMPL
+#ifdef FL_LINK_HAS_PLATFORM_IMPL
 
 // Pure ESP-IDF headers (never include Arduino.h in src/platforms/esp/)
 // IWYU pragma: begin_keep
+#if FL_HAS_INCLUDE("bootloader_random.h")
+#include <bootloader_random.h>
+#endif
 #include <esp_event.h>
 #include <esp_http_client.h>
 #include <esp_idf_version.h>
 #include <esp_netif.h>
 #include <esp_ota_ops.h>
 #include <esp_partition.h>
+#if FL_HAS_INCLUDE("esp_random.h")
 #include <esp_random.h>
+#endif
 #include <esp_sntp.h>
 #include <esp_system.h>
 #include <esp_timer.h>
@@ -245,97 +250,98 @@ private:
 /// destroyed while a blocking socket call is winding down.
 struct WorkerContext {
     explicit WorkerContext(fl::shared_ptr<CallbackSet> cbs) FL_NO_EXCEPT
-        : callbacks(fl::move(cbs)),
-          staNetif(nullptr),
-          nvsHandle(0),
-          nvsOpen(false),
-          manageWifi(false),
-          usesTls(true),
-          allowLan(true),
-          rollbackConfirmed(false),
-          pollIntervalMs(12000),
-          networkRetryMs(15000),
-          sntpRetryMs(30000),
-          exitSem(xSemaphoreCreateBinary()),
-          stopRequested(false),
-          connected(false),
-          claimed(false),
-          status(static_cast<u8>(fl::net::link::Status::IDLE)) {
-        bearer[0] = '\0';
+        : mCallbacks(fl::move(cbs)),
+          mStaNetif(nullptr),
+          mNvsHandle(0),
+          mNvsOpen(false),
+          mManageWifi(false),
+          mUsesTls(true),
+          mAllowLan(true),
+          mRollbackConfirmed(false),
+          mPollIntervalMs(12000),
+          mNetworkRetryMs(15000),
+          mSntpRetryMs(30000),
+          mExitSem(xSemaphoreCreateBinary()),
+          mTaskStarted(false),
+          mStopRequested(false),
+          mConnected(false),
+          mClaimed(false),
+          mStatus(static_cast<u8>(fl::net::link::Status::IDLE)) {
+        mBearer[0] = '\0';
     }
 
     ~WorkerContext() FL_NO_EXCEPT {
-        if (nvsOpen) {
-            nvs_close(nvsHandle);
-            nvsHandle = 0;
-            nvsOpen = false;
+        if (mNvsOpen) {
+            nvs_close(mNvsHandle);
+            mNvsHandle = 0;
+            mNvsOpen = false;
         }
-        if (exitSem) {
-            vSemaphoreDelete(exitSem);
-            exitSem = nullptr;
+        if (mExitSem) {
+            vSemaphoreDelete(mExitSem);
+            mExitSem = nullptr;
         }
     }
 
     void setStatus(fl::net::link::Status st) FL_NO_EXCEPT {
-        if (stopRequested.load()) {
+        if (mStopRequested.load()) {
             return;
         }
         const u8 raw = static_cast<u8>(st);
-        if (status.exchange(raw) == raw || !callbacks) {
+        if (mStatus.exchange(raw) == raw || !mCallbacks) {
             return;
         }
         fl::function<void(fl::net::link::Status)> cb;
         {
-            fl::lock_guard<fl::mutex> lock{callbacks->mu};
-            cb = callbacks->status;
+            fl::lock_guard<fl::mutex> lock{mCallbacks->mu};
+            cb = mCallbacks->status;
         }
-        if (cb && !stopRequested.load()) {
+        if (cb && !mStopRequested.load()) {
             cb(st);
         }
     }
 
     void reportError(const char* msg) FL_NO_EXCEPT {
-        if (stopRequested.load()) {
+        if (mStopRequested.load()) {
             return;
         }
         setStatus(fl::net::link::Status::ERROR);
-        if (!callbacks) {
+        if (!mCallbacks) {
             return;
         }
         fl::function<void(const char*)> cb;
         {
-            fl::lock_guard<fl::mutex> lock{callbacks->mu};
-            cb = callbacks->error;
+            fl::lock_guard<fl::mutex> lock{mCallbacks->mu};
+            cb = mCallbacks->error;
         }
-        if (cb && !stopRequested.load()) {
+        if (cb && !mStopRequested.load()) {
             cb(msg);
         }
     }
 
     void reportProgress(size_t written, size_t total) FL_NO_EXCEPT {
-        if (stopRequested.load() || !callbacks) {
+        if (mStopRequested.load() || !mCallbacks) {
             return;
         }
         fl::function<void(size_t, size_t)> cb;
         {
-            fl::lock_guard<fl::mutex> lock{callbacks->mu};
-            cb = callbacks->progress;
+            fl::lock_guard<fl::mutex> lock{mCallbacks->mu};
+            cb = mCallbacks->progress;
         }
-        if (cb && !stopRequested.load()) {
+        if (cb && !mStopRequested.load()) {
             cb(written, total);
         }
     }
 
     void invokeBeforeReboot() FL_NO_EXCEPT {
-        if (stopRequested.load() || !callbacks) {
+        if (mStopRequested.load() || !mCallbacks) {
             return;
         }
         fl::function<void()> cb;
         {
-            fl::lock_guard<fl::mutex> lock{callbacks->mu};
-            cb = callbacks->before_reboot;
+            fl::lock_guard<fl::mutex> lock{mCallbacks->mu};
+            cb = mCallbacks->before_reboot;
         }
-        if (cb && !stopRequested.load()) {
+        if (cb && !mStopRequested.load()) {
             cb();
         }
     }
@@ -376,7 +382,7 @@ struct WorkerContext {
                fl::net::link::kSha256HexLen;
     }
 
-    bool initNvsAndIdentity() FL_NO_EXCEPT {
+    bool initNvs() FL_NO_EXCEPT {
         esp_err_t err = nvs_flash_init();
         if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
             FL_WARN("FastLED Link: NVS partition needs recovery; refusing automatic erase");
@@ -388,44 +394,76 @@ struct WorkerContext {
             return false;
         }
 
-        const char* ns = nvsNamespace.empty() ? "fl_link" : nvsNamespace.c_str();
-        if (nvs_open(ns, NVS_READWRITE, &nvsHandle) != ESP_OK) {
+        const char* ns = mNvsNamespace.empty() ? "fl_link" : mNvsNamespace.c_str();
+        if (nvs_open(ns, NVS_READWRITE, &mNvsHandle) != ESP_OK) {
             reportError("NVS open failed");
             return false;
         }
-        nvsOpen = true;
+        mNvsOpen = true;
+        return true;
+    }
 
-        char boot_hex[fl::net::link::kBootNonceHexLen + 1];
-        fillRandomHex32(fl::span<char, fl::net::link::kBootNonceHexLen + 1>(boot_hex));
-        state.setBootNonce(boot_hex);
-
+    bool initIdentity() FL_NO_EXCEPT {
         char key_hex[fl::net::link::kKeyHexLen + 1];
         size_t key_len = sizeof(key_hex);
-        if (nvs_get_str(nvsHandle, "key", key_hex, &key_len) != ESP_OK ||
-            !fl::net::link::isLowerHex(key_hex, fl::net::link::kKeyHexLen)) {
+        const bool have_saved_key =
+            (nvs_get_str(mNvsHandle, "key", key_hex, &key_len) == ESP_OK &&
+             fl::net::link::isLowerHex(key_hex, fl::net::link::kKeyHexLen));
+
+        // Ensure a hardware entropy source is active before calling
+        // esp_fill_random(). When mManageWifi is true, initWifiSta() already
+        // called esp_wifi_start() so RF hardware entropy is enabled. When
+        // networking is managed externally without Wi-Fi (e.g. Ethernet),
+        // temporarily enable the bootloader SAR ADC entropy source while
+        // generating the boot nonce and any new bearer key.
+#if FL_HAS_INCLUDE("bootloader_random.h")
+        bool enabled_bootloader_rng = false;
+        if (!mManageWifi) {
+            wifi_mode_t wifi_mode = WIFI_MODE_NULL;
+            const bool rf_active =
+                (esp_wifi_get_mode(&wifi_mode) == ESP_OK && wifi_mode != WIFI_MODE_NULL);
+            if (!rf_active) {
+                bootloader_random_enable();
+                enabled_bootloader_rng = true;
+            }
+        }
+#endif
+        char boot_hex[fl::net::link::kBootNonceHexLen + 1];
+        fillRandomHex32(fl::span<char, fl::net::link::kBootNonceHexLen + 1>(boot_hex));
+        if (!have_saved_key) {
             fillRandomHex32(fl::span<char, fl::net::link::kKeyHexLen + 1>(key_hex));
-            if (nvs_set_str(nvsHandle, "key", key_hex) != ESP_OK ||
-                nvs_commit(nvsHandle) != ESP_OK) {
+        }
+#if FL_HAS_INCLUDE("bootloader_random.h")
+        if (enabled_bootloader_rng) {
+            bootloader_random_disable();
+        }
+#endif
+
+        mState.setBootNonce(boot_hex);
+
+        if (!have_saved_key) {
+            if (nvs_set_str(mNvsHandle, "key", key_hex) != ESP_OK ||
+                nvs_commit(mNvsHandle) != ESP_OK) {
                 reportError("Failed to persist device key");
                 return false;
             }
         }
-        fl::memcpy(bearer, "Bearer ", 7);
-        fl::memcpy(bearer + 7, key_hex, fl::net::link::kKeyHexLen + 1);
+        fl::memcpy(mBearer, "Bearer ", 7);
+        fl::memcpy(mBearer + 7, key_hex, fl::net::link::kKeyHexLen + 1);
 
         char last_id[fl::net::link::kJobIdHexLen + 1];
         size_t id_len = sizeof(last_id);
         u32 app_len = 0;
         const esp_partition_t* running = esp_ota_get_running_partition();
         if (running &&
-            nvs_get_str(nvsHandle, "id", last_id, &id_len) == ESP_OK &&
+            nvs_get_str(mNvsHandle, "id", last_id, &id_len) == ESP_OK &&
             fl::net::link::isLowerHex(last_id, fl::net::link::kJobIdHexLen) &&
-            nvs_get_u32(nvsHandle, "len", &app_len) == ESP_OK &&
+            nvs_get_u32(mNvsHandle, "len", &app_len) == ESP_OK &&
             app_len > 0 && app_len <= running->size) {
             char sha_hex[fl::net::link::kSha256HexLen + 1];
             if (hashRunningPartition(running, app_len,
                                      fl::span<char, fl::net::link::kSha256HexLen + 1>(sha_hex))) {
-                state.setAppliedJob(last_id, sha_hex);
+                mState.setAppliedJob(last_id, sha_hex);
             }
         }
         return true;
@@ -441,11 +479,11 @@ struct WorkerContext {
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
             return false;
         }
-        staNetif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-        if (!staNetif) {
-            staNetif = esp_netif_create_default_wifi_sta();
+        mStaNetif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+        if (!mStaNetif) {
+            mStaNetif = esp_netif_create_default_wifi_sta();
         }
-        if (!staNetif) {
+        if (!mStaNetif) {
             return false;
         }
         wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -464,7 +502,7 @@ struct WorkerContext {
             }
         }
         if (hostname && hostname[0] != '\0') {
-            esp_netif_set_hostname(staNetif, hostname);
+            esp_netif_set_hostname(mStaNetif, hostname);
         }
         if (ssid && ssid[0] != '\0') {
             wifi_config_t wifi_cfg = {};
@@ -493,11 +531,11 @@ struct WorkerContext {
     }
 
     bool hasIpAddress() FL_NO_EXCEPT {
-        esp_netif_t* netif = staNetif;
+        esp_netif_t* netif = mStaNetif;
         if (!netif) {
             netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
             if (netif) {
-                staNetif = netif;
+                mStaNetif = netif;
             }
         }
         if (netif) {
@@ -507,12 +545,18 @@ struct WorkerContext {
             }
         }
         // For externally configured networks (e.g., Ethernet), fall back to the
-        // default netif when WIFI_STA_DEF has no IP.
-        if (!manageWifi) {
-            esp_netif_t* def = esp_netif_get_default_netif();
-            if (def && def != netif) {
+        // default netif (IDF 5.1+) or ETH_DEF (IDF < 5.1) when WIFI_STA_DEF has no IP.
+        if (!mManageWifi) {
+            esp_netif_t* alt = nullptr;
+#if defined(ESP_IDF_VERSION) && defined(ESP_IDF_VERSION_VAL) && \
+    (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 1, 0))
+            alt = esp_netif_get_default_netif();
+#else
+            alt = esp_netif_get_handle_from_ifkey("ETH_DEF");
+#endif
+            if (alt && alt != netif) {
                 esp_netif_ip_info_t ip = {};
-                if (esp_netif_get_ip_info(def, &ip) == ESP_OK && ip.ip.addr != 0) {
+                if (esp_netif_get_ip_info(alt, &ip) == ESP_OK && ip.ip.addr != 0) {
                     return true;
                 }
             }
@@ -521,22 +565,22 @@ struct WorkerContext {
     }
 
     const char* customCertOrNull() const FL_NO_EXCEPT {
-        return rootCertPem.empty() ? nullptr : rootCertPem.c_str();
+        return mRootCertPem.empty() ? nullptr : mRootCertPem.c_str();
     }
 
     void confirmOtaRollbackIfPending() FL_NO_EXCEPT {
-        if (rollbackConfirmed) {
+        if (mRollbackConfirmed) {
             return;
         }
         const esp_partition_t* running = esp_ota_get_running_partition();
         if (!running) {
-            rollbackConfirmed = true;
+            mRollbackConfirmed = true;
             return;
         }
         esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
         esp_err_t err = esp_ota_get_state_partition(running, &ota_state);
         if (err == ESP_ERR_NOT_SUPPORTED || err == ESP_ERR_NOT_FOUND) {
-            rollbackConfirmed = true;
+            mRollbackConfirmed = true;
             return;
         }
         if (err != ESP_OK) {
@@ -544,10 +588,10 @@ struct WorkerContext {
         }
         if (ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
             if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
-                rollbackConfirmed = true;
+                mRollbackConfirmed = true;
             }
         } else {
-            rollbackConfirmed = true;
+            mRollbackConfirmed = true;
         }
     }
 
@@ -556,49 +600,49 @@ struct WorkerContext {
     FL_NO_INLINE bool fetchPollJob(fl::net::link::PollJob& out_job) FL_NO_EXCEPT {
         out_job = fl::net::link::PollJob{};
         char poll_url[256];
-        if (!joinUrl(poll_url, sizeof(poll_url), baseUrl.c_str(), "poll")) {
+        if (!joinUrl(poll_url, sizeof(poll_url), mBaseUrl.c_str(), "poll")) {
             return false;
         }
 
         char body[256];
         const size_t body_len = fl::net::link::buildPollRequest(
-            body, sizeof(body), state.makePollReport());
+            body, sizeof(body), mState.makePollReport());
         if (body_len == 0) {
             return false;
         }
 
         char reply[512];
         size_t reply_len = 0;
-        int http_status = ScopedHttpClient(poll_url, usesTls,
-                                           customCertOrNull(), bearer, 8000)
+        int http_status = ScopedHttpClient(poll_url, mUsesTls,
+                                           customCertOrNull(), mBearer, 8000)
                               .postJson(body, body_len, reply, sizeof(reply), reply_len);
 
-        if (stopRequested.load()) {
+        if (mStopRequested.load()) {
             return false;
         }
 
         if (http_status == 401) {
-            claimed.store(false);
-            if (fl::net::link::isLowerHex(inviteCode.c_str(), fl::net::link::kKeyHexLen)) {
+            mClaimed.store(false);
+            if (fl::net::link::isLowerHex(mInviteCode.c_str(), fl::net::link::kKeyHexLen)) {
                 setStatus(fl::net::link::Status::CLAIMING);
                 char claim_url[256];
-                if (joinUrl(claim_url, sizeof(claim_url), baseUrl.c_str(), "claim")) {
+                if (joinUrl(claim_url, sizeof(claim_url), mBaseUrl.c_str(), "claim")) {
                     char claim_body[96];
                     const size_t claim_len = fl::net::link::buildClaimRequest(
-                        claim_body, sizeof(claim_body), inviteCode.c_str());
+                        claim_body, sizeof(claim_body), mInviteCode.c_str());
                     if (claim_len > 0) {
                         size_t claim_reply_len = 0;
                         int claim_status =
-                            ScopedHttpClient(claim_url, usesTls,
-                                             customCertOrNull(), bearer, 8000)
+                            ScopedHttpClient(claim_url, mUsesTls,
+                                             customCertOrNull(), mBearer, 8000)
                                 .postJson(claim_body, claim_len, reply, sizeof(reply),
                                           claim_reply_len);
                         if (claim_status == 200) {
                             // Single-use invite consumed; clear from RAM.
-                            inviteCode.clear();
+                            mInviteCode.clear();
                         } else if (claim_status == 400 || claim_status == 401) {
                             // Permanently invalid/expired/reused invite code.
-                            inviteCode.clear();
+                            mInviteCode.clear();
                             reportError("Link invite code rejected or expired");
                         }
                     }
@@ -611,7 +655,7 @@ struct WorkerContext {
             return false;
         }
 
-        claimed.store(true);
+        mClaimed.store(true);
         confirmOtaRollbackIfPending();
         setStatus(fl::net::link::Status::POLLING);
 
@@ -623,7 +667,7 @@ struct WorkerContext {
 
     FL_NO_INLINE bool applyFirmware(const fl::net::link::PollJob& job,
                                     bool use_lan) FL_NO_EXCEPT {
-        if (stopRequested.load()) {
+        if (mStopRequested.load()) {
             return false;
         }
         const esp_partition_t* part = esp_ota_get_next_update_partition(nullptr);
@@ -647,12 +691,12 @@ struct WorkerContext {
             auth = nullptr;  // Security rule: never send device key to LAN peer!
             timeout_ms = 3000;
         } else {
-            if (!joinUrl(download_url, sizeof(download_url), baseUrl.c_str(), "download")) {
+            if (!joinUrl(download_url, sizeof(download_url), mBaseUrl.c_str(), "download")) {
                 return false;
             }
             url = download_url;
-            use_tls = usesTls;
-            auth = bearer;
+            use_tls = mUsesTls;
+            auth = mBearer;
             timeout_ms = 12000;
         }
 
@@ -695,7 +739,7 @@ struct WorkerContext {
         u32 written_total = 0;
         bool ok = true;
 
-        while (remaining > 0 && !stopRequested.load()) {
+        while (remaining > 0 && !mStopRequested.load()) {
             const i32 to_read = static_cast<i32>(remaining < kChunkBytes ? remaining : kChunkBytes);
             int got = esp_http_client_read(http.handle(), block.data(), to_read);
             if (got <= 0 || got > to_read) {
@@ -743,7 +787,7 @@ struct WorkerContext {
         const bool hash_ok = (sha256Finish(&hash_ctx, fl::span<u8, 32>(digest)) == 0);
         mbedtls_sha256_free(&hash_ctx);
 
-        if (!ok || !ota_started || !hash_ok || remaining != 0 || stopRequested.load()) {
+        if (!ok || !ota_started || !hash_ok || remaining != 0 || mStopRequested.load()) {
             if (ota_started) {
                 esp_ota_abort(slot);
             }
@@ -751,6 +795,11 @@ struct WorkerContext {
         }
 
         setStatus(fl::net::link::Status::VERIFYING);
+        if (mStopRequested.load()) {
+            esp_ota_abort(slot);
+            return false;
+        }
+
         char actual_hex[fl::net::link::kSha256HexLen + 1];
         fl::net::link::bytesToHex(fl::span<const u8>(digest, sizeof(digest)),
                                   actual_hex, sizeof(actual_hex));
@@ -760,14 +809,19 @@ struct WorkerContext {
             return false;
         }
 
+        if (mStopRequested.load()) {
+            esp_ota_abort(slot);
+            return false;
+        }
+
         if (esp_ota_end(slot) != ESP_OK) {
             reportError("esp_ota_end failed");
             return false;
         }
 
-        if (nvs_set_str(nvsHandle, "id", job.id) != ESP_OK ||
-            nvs_set_u32(nvsHandle, "len", job.size) != ESP_OK ||
-            nvs_commit(nvsHandle) != ESP_OK) {
+        if (nvs_set_str(mNvsHandle, "id", job.id) != ESP_OK ||
+            nvs_set_u32(mNvsHandle, "len", job.size) != ESP_OK ||
+            nvs_commit(mNvsHandle) != ESP_OK) {
             reportError("Failed to record job state in NVS");
             return false;
         }
@@ -790,14 +844,14 @@ struct WorkerContext {
             return;
         }
         if (!job.has_job) {
-            state.markIdle();
+            mState.markIdle();
             return;
         }
 
-        const fl::net::link::JobAction action = state.evaluateJob(job, allowLan);
+        const fl::net::link::JobAction action = mState.evaluateJob(job, mAllowLan);
         if (action == fl::net::link::JobAction::APPLY_LAN) {
             if (!applyFirmware(job, true)) {
-                state.markLanFailed(job.id);
+                mState.markLanFailed(job.id);
             }
         } else if (action == fl::net::link::JobAction::APPLY_RELAY) {
             applyFirmware(job, false);
@@ -811,14 +865,14 @@ struct WorkerContext {
         u64 last_sntp_retry_ms = 0;
         u64 last_poll_ms = 0;
 
-        while (!stopRequested.load()) {
+        while (!mStopRequested.load()) {
             const u64 now = nowMs();
 
             if (!hasIpAddress()) {
-                connected.store(false);
+                mConnected.store(false);
                 setStatus(fl::net::link::Status::WAITING_NETWORK);
-                const u32 retry_wait = wifi_retried_once ? networkRetryMs : kInitialWifiRetryMs;
-                if (manageWifi && (now - last_wifi_retry_ms) >= retry_wait) {
+                const u32 retry_wait = wifi_retried_once ? mNetworkRetryMs : kInitialWifiRetryMs;
+                if (mManageWifi && (now - last_wifi_retry_ms) >= retry_wait) {
                     last_wifi_retry_ms = now;
                     wifi_retried_once = true;
                     esp_wifi_connect();
@@ -827,12 +881,12 @@ struct WorkerContext {
                 continue;
             }
 
-            connected.store(true);
+            mConnected.store(true);
             wifi_retried_once = false;
 
-            if (usesTls && ::time(nullptr) < kMinValidEpoch) {
+            if (mUsesTls && ::time(nullptr) < kMinValidEpoch) {
                 setStatus(fl::net::link::Status::SYNCING_TIME);
-                if (!sntp_started || (now - last_sntp_retry_ms) >= sntpRetryMs) {
+                if (!sntp_started || (now - last_sntp_retry_ms) >= mSntpRetryMs) {
                     startSntp();
                     sntp_started = true;
                     last_sntp_retry_ms = now;
@@ -841,9 +895,9 @@ struct WorkerContext {
                 continue;
             }
 
-            const u32 interval = state.relayFallback()
-                                     ? (pollIntervalMs < 1500 ? pollIntervalMs : 1500)
-                                     : pollIntervalMs;
+            const u32 interval = mState.relayFallback()
+                                     ? (mPollIntervalMs < 1500 ? mPollIntervalMs : 1500)
+                                     : mPollIntervalMs;
             if (last_poll_ms == 0 || (now - last_poll_ms) >= interval) {
                 last_poll_ms = now;
                 pollBrokerOnce();
@@ -857,11 +911,11 @@ struct WorkerContext {
         WorkerContext* raw = static_cast<WorkerContext*>(arg);
         // Adopt the worker's ownership reference and clear the bootstrap slot
         // immediately so no reference cycle exists.
-        fl::shared_ptr<WorkerContext> self = fl::move(raw->selfKeepAlive);
+        fl::shared_ptr<WorkerContext> self = fl::move(raw->mSelfKeepAlive);
         if (self) {
             self->workerLoop();
-            if (self->exitSem) {
-                xSemaphoreGive(self->exitSem);
+            if (self->mExitSem) {
+                xSemaphoreGive(self->mExitSem);
             }
             // Drop the worker's shared_ptr BEFORE vTaskDelete(nullptr) since
             // FreeRTOS does not unwind stack locals on self-deletion.
@@ -872,40 +926,42 @@ struct WorkerContext {
 
     // Bootstrap keep-alive slot: populated on caller thread before xTaskCreate,
     // immediately moved into stack-local `self` inside workerTaskEntry.
-    fl::shared_ptr<WorkerContext> selfKeepAlive;
-    fl::shared_ptr<CallbackSet> callbacks;
+    fl::shared_ptr<WorkerContext> mSelfKeepAlive;
+    fl::shared_ptr<CallbackSet> mCallbacks;
 
-    esp_netif_t* staNetif;
-    nvs_handle_t nvsHandle;
-    bool nvsOpen;
-    bool manageWifi;
-    bool usesTls;
-    bool allowLan;
-    bool rollbackConfirmed;
-    u32 pollIntervalMs;
-    u32 networkRetryMs;
-    u32 sntpRetryMs;
+    esp_netif_t* mStaNetif;
+    nvs_handle_t mNvsHandle;
+    bool mNvsOpen;
+    bool mManageWifi;
+    bool mUsesTls;
+    bool mAllowLan;
+    bool mRollbackConfirmed;
+    u32 mPollIntervalMs;
+    u32 mNetworkRetryMs;
+    u32 mSntpRetryMs;
 
-    fl::string baseUrl;
-    fl::string inviteCode;
-    fl::string rootCertPem;
-    fl::string nvsNamespace;
-    char bearer[7 + fl::net::link::kKeyHexLen + 1];
+    fl::string mBaseUrl;
+    fl::string mInviteCode;
+    fl::string mRootCertPem;
+    fl::string mNvsNamespace;
+    char mBearer[7 + fl::net::link::kKeyHexLen + 1];
 
-    fl::net::link::LinkState state;
-    SemaphoreHandle_t exitSem;
+    fl::net::link::LinkState mState;
+    SemaphoreHandle_t mExitSem;
 
-    fl::atomic<bool> stopRequested;
-    fl::atomic<bool> connected;
-    fl::atomic<bool> claimed;
-    fl::atomic<u8> status;
+    fl::atomic<bool> mTaskStarted;
+    fl::atomic<bool> mStopRequested;
+    fl::atomic<bool> mConnected;
+    fl::atomic<bool> mClaimed;
+    fl::atomic<u8> mStatus;
 };
 
 }  // namespace
 
 class ESP32Link : public ILink {
 public:
-    ESP32Link() FL_NO_EXCEPT : mCallbacks(fl::make_shared<CallbackSet>()) {}
+    explicit ESP32Link(fl::shared_ptr<CallbackSet> callbacks) FL_NO_EXCEPT
+        : mCallbacks(fl::move(callbacks)) {}
 
     ~ESP32Link() FL_NO_EXCEPT override {
         stop();
@@ -925,12 +981,12 @@ public:
         if (!worker) {
             return;
         }
-        worker->stopRequested.store(true);
-        if (worker->exitSem) {
-            xSemaphoreTake(worker->exitSem, pdMS_TO_TICKS(kStopJoinTimeoutMs));
+        worker->mStopRequested.store(true);
+        if (worker->mTaskStarted.load() && worker->mExitSem) {
+            xSemaphoreTake(worker->mExitSem, pdMS_TO_TICKS(kStopJoinTimeoutMs));
         }
         const u8 idle = static_cast<u8>(fl::net::link::Status::IDLE);
-        if (worker->status.exchange(idle) != idle && mCallbacks) {
+        if (worker->mStatus.exchange(idle) != idle && mCallbacks) {
             fl::function<void(fl::net::link::Status)> cb;
             {
                 fl::lock_guard<fl::mutex> lock{mCallbacks->mu};
@@ -948,36 +1004,48 @@ public:
     }
 
     void onProgress(fl::function<void(size_t, size_t)> callback) FL_NO_EXCEPT override {
+        if (!mCallbacks) {
+            return;
+        }
         fl::lock_guard<fl::mutex> lock{mCallbacks->mu};
         mCallbacks->progress = fl::move(callback);
     }
 
     void onError(fl::function<void(const char*)> callback) FL_NO_EXCEPT override {
+        if (!mCallbacks) {
+            return;
+        }
         fl::lock_guard<fl::mutex> lock{mCallbacks->mu};
         mCallbacks->error = fl::move(callback);
     }
 
     void onStatus(fl::function<void(fl::net::link::Status)> callback) FL_NO_EXCEPT override {
+        if (!mCallbacks) {
+            return;
+        }
         fl::lock_guard<fl::mutex> lock{mCallbacks->mu};
         mCallbacks->status = fl::move(callback);
     }
 
     void onBeforeReboot(fl::function<void()> callback) FL_NO_EXCEPT override {
+        if (!mCallbacks) {
+            return;
+        }
         fl::lock_guard<fl::mutex> lock{mCallbacks->mu};
         mCallbacks->before_reboot = fl::move(callback);
     }
 
     bool isConnected() const FL_NO_EXCEPT override {
-        return mActiveWorker ? mActiveWorker->connected.load() : false;
+        return mActiveWorker ? mActiveWorker->mConnected.load() : false;
     }
 
     bool isClaimed() const FL_NO_EXCEPT override {
-        return mActiveWorker ? mActiveWorker->claimed.load() : false;
+        return mActiveWorker ? mActiveWorker->mClaimed.load() : false;
     }
 
     fl::net::link::Status status() const FL_NO_EXCEPT override {
         return mActiveWorker
-                   ? static_cast<fl::net::link::Status>(mActiveWorker->status.load())
+                   ? static_cast<fl::net::link::Status>(mActiveWorker->mStatus.load())
                    : fl::net::link::Status::IDLE;
     }
 
@@ -986,8 +1054,15 @@ private:
                        const fl::net::link::Options& options) FL_NO_EXCEPT {
         stop();
 
+        if (!mCallbacks) {
+            mCallbacks = fl::make_shared<CallbackSet>();
+            if (!mCallbacks) {
+                return false;
+            }
+        }
+
         fl::shared_ptr<WorkerContext> ctx = fl::make_shared<WorkerContext>(mCallbacks);
-        if (!ctx || !ctx->exitSem) {
+        if (!ctx || !ctx->mExitSem) {
             return false;
         }
 
@@ -997,20 +1072,20 @@ private:
             return false;
         }
 
-        ctx->manageWifi = manage_wifi;
-        ctx->baseUrl = base;
-        ctx->usesTls = (fl::strncmp(base, "https://", 8u) == 0);
-        ctx->inviteCode = options.invite_code ? options.invite_code : "";
-        ctx->rootCertPem = options.root_cert_pem ? options.root_cert_pem : "";
-        ctx->nvsNamespace = options.nvs_namespace ? options.nvs_namespace : "fl_link";
-        ctx->allowLan = options.allow_lan;
-        ctx->pollIntervalMs = options.poll_interval_ms >= 1000 ? options.poll_interval_ms : 1000;
-        ctx->networkRetryMs = options.network_retry_ms >= 2000 ? options.network_retry_ms : 2000;
-        ctx->sntpRetryMs = options.sntp_retry_ms >= 5000 ? options.sntp_retry_ms : 5000;
+        ctx->mManageWifi = manage_wifi;
+        ctx->mBaseUrl = base;
+        ctx->mUsesTls = (fl::strncmp(base, "https://", 8u) == 0);
+        ctx->mInviteCode = options.invite_code ? options.invite_code : "";
+        ctx->mRootCertPem = options.root_cert_pem ? options.root_cert_pem : "";
+        ctx->mNvsNamespace = options.nvs_namespace ? options.nvs_namespace : "fl_link";
+        ctx->mAllowLan = options.allow_lan;
+        ctx->mPollIntervalMs = options.poll_interval_ms >= 1000 ? options.poll_interval_ms : 1000;
+        ctx->mNetworkRetryMs = options.network_retry_ms >= 2000 ? options.network_retry_ms : 2000;
+        ctx->mSntpRetryMs = options.sntp_retry_ms >= 5000 ? options.sntp_retry_ms : 5000;
 
         // Initialize NVS BEFORE esp_wifi_init() so pure ESP-IDF builds with
         // CONFIG_ESP_WIFI_NVS_ENABLED=y succeed on first boot.
-        if (!ctx->initNvsAndIdentity()) {
+        if (!ctx->initNvs()) {
             return false;
         }
 
@@ -1020,11 +1095,31 @@ private:
                 return false;
             }
         } else {
-            ctx->staNetif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+            ctx->mStaNetif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
         }
 
+        // Generate boot nonce and (if needed) device key AFTER Wi-Fi/RF or
+        // explicit hardware entropy is enabled.
+        if (!ctx->initIdentity()) {
+            return false;
+        }
+
+        // Publish the pending start BEFORE invoking user callbacks so a
+        // re-entrant stop() or restart from onStatus(WAITING_NETWORK) observes
+        // this start and takes ownership cleanly. If an earlier synchronous
+        // callback (e.g. stop()'s IDLE or an OOM error during initIdentity())
+        // already started a nested worker, do not overwrite and orphan it.
+        if (mActiveWorker) {
+            return false;
+        }
+        mActiveWorker = ctx;
         ctx->setStatus(fl::net::link::Status::WAITING_NETWORK);
-        ctx->selfKeepAlive = ctx;
+        if (mActiveWorker.get() != ctx.get() || ctx->mStopRequested.load()) {
+            return false;
+        }
+
+        ctx->mSelfKeepAlive = ctx;
+        ctx->mTaskStarted.store(true);
 
         BaseType_t ok = xTaskCreate(
             WorkerContext::workerTaskEntry,
@@ -1034,12 +1129,18 @@ private:
             kWorkerPriority,
             nullptr);
         if (ok != pdPASS) {
-            ctx->selfKeepAlive.reset();
+            ctx->mTaskStarted.store(false);
+            ctx->mSelfKeepAlive.reset();
+            if (ctx->mExitSem) {
+                xSemaphoreGive(ctx->mExitSem);
+            }
+            if (mActiveWorker.get() == ctx.get()) {
+                mActiveWorker.reset();
+            }
             ctx->reportError("Failed to start Link worker task");
             return false;
         }
 
-        mActiveWorker = fl::move(ctx);
         return true;
     }
 
@@ -1048,7 +1149,11 @@ private:
 };
 
 fl::shared_ptr<ILink> platform_create_link() FL_NO_EXCEPT {
-    return fl::make_shared<ESP32Link>();
+    fl::shared_ptr<CallbackSet> callbacks = fl::make_shared<CallbackSet>();
+    if (!callbacks) {
+        return fl::shared_ptr<ILink>();
+    }
+    return fl::make_shared<ESP32Link>(fl::move(callbacks));
 }
 
 fl::shared_ptr<ILink> ILink::create() FL_NO_EXCEPT {

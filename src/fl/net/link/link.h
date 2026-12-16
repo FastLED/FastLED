@@ -122,7 +122,7 @@ public:
     /// @brief Default constructor (lazy initialization).
     Link() FL_NO_EXCEPT;
 
-    /// @brief Destructor — stops background polling and releases resources.
+    /// @brief Destructor -- stops background polling and releases resources.
     ~Link() FL_NO_EXCEPT;
 
     /// @brief Start FastLED Link assuming network connectivity is already set up.
@@ -152,9 +152,13 @@ public:
     using StatusCallback = fl::function<void(link::Status status)>;
     using BeforeRebootCallback = fl::function<void()>;
 
-    /// @note On ESP32, callbacks are invoked on the background Link FreeRTOS
-    ///       worker task. Callback setters are mutex-synchronized and safe to
-    ///       call before or after begin()/beginWiFi().
+    /// @note On ESP32, steady-state callbacks (polling, downloading, verifying,
+    ///       progress, reboot) are invoked on the background Link FreeRTOS
+    ///       worker task. Synchronous lifecycle notifications -- initial
+    ///       WAITING_NETWORK and startup errors from begin()/beginWiFi(), plus
+    ///       the IDLE transition from stop() -- are invoked on the caller task.
+    ///       Callback setters are mutex-synchronized and safe to call before or
+    ///       after begin()/beginWiFi().
     void onProgress(ProgressCallback callback) FL_NO_EXCEPT;
     void onError(ErrorCallback callback) FL_NO_EXCEPT;
     void onStatus(StatusCallback callback) FL_NO_EXCEPT;

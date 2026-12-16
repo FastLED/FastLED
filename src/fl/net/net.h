@@ -4,7 +4,7 @@
 /// @brief Umbrella header for fl::net — high-level networking facade
 ///
 /// Includes all fl::net sub-namespace headers:
-///   - fl::net::Link    — FastLED Link remote OTA client (primary class at fl::net)
+///   - fl::net::Link    -- FastLED Link remote OTA client (primary class at fl::net)
 ///   - fl::net::OTA     — Over-the-air firmware updates (primary class at fl::net)
 ///   - fl::net::rpc     — RPC transport aliases (Remote server: see fl/remote/remote.h)
 ///   - fl::net::http::* — HTTP client (fetch) and server (facade)

@@ -5,3 +5,4 @@
 
 // begin current directory includes
 #include "platforms/esp/32/link/link_impl.cpp.hpp"
+#include "platforms/esp/32/link/root_certs.cpp.hpp"

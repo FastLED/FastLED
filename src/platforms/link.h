@@ -24,10 +24,9 @@
 #if defined(FL_IS_ESP32) && ESP_IDF_VERSION_4_OR_HIGHER && \
     !ESP_IDF_VERSION_6_OR_HIGHER && \
     !defined(FL_IS_ESP_32H2) && !defined(FL_IS_ESP_32P4) && \
-    FL_HAS_INCLUDE("esp_http_client.h")
-#define FL_LINK_HAS_PLATFORM_IMPL 1
-#else
-#define FL_LINK_HAS_PLATFORM_IMPL 0
+    FL_HAS_INCLUDE("esp_http_client.h") && \
+    FL_HAS_INCLUDE("esp_netif.h")
+#define FL_LINK_HAS_PLATFORM_IMPL
 #endif
 
 namespace fl {
@@ -36,7 +35,7 @@ namespace platforms {
 /// @brief Platform interface for FastLED Link client implementations.
 class ILink {
 public:
-    virtual ~ILink() = default;
+    virtual ~ILink() FL_DTOR_NOEXCEPT;
 
     /// @brief Factory method to create platform-specific Link instance.
     static fl::shared_ptr<ILink> create() FL_NO_EXCEPT;

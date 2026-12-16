@@ -14,8 +14,11 @@
 
 namespace fl {
 
-#if !FL_LINK_HAS_PLATFORM_IMPL
 namespace platforms {
+
+ILink::~ILink() FL_DTOR_NOEXCEPT = default;
+
+#ifndef FL_LINK_HAS_PLATFORM_IMPL
 
 class NullLink : public ILink {
 public:
@@ -56,8 +59,9 @@ fl::shared_ptr<ILink> ILink::create() FL_NO_EXCEPT {
     return platform_create_link();
 }
 
-}  // namespace platforms
 #endif  // !FL_LINK_HAS_PLATFORM_IMPL
+
+}  // namespace platforms
 
 namespace net {
 
@@ -69,6 +73,9 @@ bool Link::begin(const link::Options& options) FL_NO_EXCEPT {
     if (!mImpl) {
         mImpl = platforms::ILink::create();
     }
+    if (!mImpl) {
+        return false;
+    }
     return mImpl->begin(options);
 }
 
@@ -76,6 +83,9 @@ bool Link::beginWiFi(const char* ssid, const char* wifi_pass,
                      const link::Options& options) FL_NO_EXCEPT {
     if (!mImpl) {
         mImpl = platforms::ILink::create();
+    }
+    if (!mImpl) {
+        return false;
     }
     return mImpl->beginWiFi(ssid, wifi_pass, options);
 }
@@ -96,12 +106,18 @@ void Link::onProgress(ProgressCallback callback) FL_NO_EXCEPT {
     if (!mImpl) {
         mImpl = platforms::ILink::create();
     }
+    if (!mImpl) {
+        return;
+    }
     mImpl->onProgress(callback);
 }
 
 void Link::onError(ErrorCallback callback) FL_NO_EXCEPT {
     if (!mImpl) {
         mImpl = platforms::ILink::create();
+    }
+    if (!mImpl) {
+        return;
     }
     mImpl->onError(callback);
 }
@@ -110,12 +126,18 @@ void Link::onStatus(StatusCallback callback) FL_NO_EXCEPT {
     if (!mImpl) {
         mImpl = platforms::ILink::create();
     }
+    if (!mImpl) {
+        return;
+    }
     mImpl->onStatus(callback);
 }
 
 void Link::onBeforeReboot(BeforeRebootCallback callback) FL_NO_EXCEPT {
     if (!mImpl) {
         mImpl = platforms::ILink::create();
+    }
+    if (!mImpl) {
+        return;
     }
     mImpl->onBeforeReboot(callback);
 }
