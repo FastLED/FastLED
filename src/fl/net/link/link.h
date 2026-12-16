@@ -103,7 +103,12 @@ struct Options {
     u32 sntp_retry_ms = 30000;
 
     /// Allow plaintext LAN download from private IPv4:8131 when offered by the
-    /// broker. Set false on untrusted networks to force HTTPS cloud relay.
+    /// broker. Chunks stream into the inactive OTA slot before SHA-256
+    /// verification completes: a corrupted or spoofed LAN transfer is rejected
+    /// before boot-partition selection and will never boot, but it overwrites
+    /// any previously bootable recovery image in that inactive slot. Set false
+    /// on untrusted LANs to force authenticated HTTPS cloud relay and preserve
+    /// the inactive slot.
     bool allow_lan = true;
 
     /// Allow non-HTTPS base_url (e.g. local test broker on 127.0.0.1 or LAN).

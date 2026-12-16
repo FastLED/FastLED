@@ -3,6 +3,7 @@
 /// @file platforms/esp/32/link/link_impl.cpp.hpp
 /// @brief Pure ESP-IDF FastLED Link implementation (zero Arduino/cJSON/sprintf/crt_bundle bloat).
 
+#include "platforms/esp/32/ota_slot_lock.h"
 #include "platforms/link.h"
 
 #ifdef FL_LINK_HAS_PLATFORM_IMPL
@@ -409,12 +410,56 @@ struct WorkerContext {
         if (!mPendingPromotion || !mNvsOpen) {
             return;
         }
+        esp32_ota_slot::ScopedSlotLock slot_lock;
+        if (!slot_lock.acquired()) {
+            return;
+        }
         if (nvs_set_str(mNvsHandle, "id", mPendingJobId) == ESP_OK &&
             nvs_set_u32(mNvsHandle, "len", mPendingJobLen) == ESP_OK &&
             nvs_set_str(mNvsHandle, "sha", mPendingJobSha) == ESP_OK &&
             nvs_commit(mNvsHandle) == ESP_OK) {
-            erasePendingJobNvs();
+            char cur_pid[fl::net::link::kJobIdHexLen + 1];
+            size_t cur_pid_len = sizeof(cur_pid);
+            if (nvs_get_str(mNvsHandle, "pid", cur_pid, &cur_pid_len) == ESP_OK &&
+                fl::strcmp(cur_pid, mPendingJobId) == 0) {
+                erasePendingJobNvs();
+            }
             mPendingPromotion = false;
+        }
+    }
+
+    void eraseStalePendingJobIfUnowned(const char* observed_pid,
+                                       u32 observed_plen,
+                                       const char* observed_psha,
+                                       bool had_valid_pending,
+                                       u32 running_size) FL_NO_EXCEPT {
+        esp32_ota_slot::ScopedSlotLock slot_lock;
+        if (!slot_lock.acquired()) {
+            // Another OTA writer holds the slot or has armed a reboot: leave
+            // pending NVS metadata intact.
+            return;
+        }
+        char cur_pid[fl::net::link::kJobIdHexLen + 1];
+        char cur_psha[fl::net::link::kSha256HexLen + 1];
+        size_t cur_pid_len = sizeof(cur_pid);
+        size_t cur_psha_len = sizeof(cur_psha);
+        u32 cur_plen = 0;
+        const bool cur_valid =
+            (nvs_get_str(mNvsHandle, "pid", cur_pid, &cur_pid_len) == ESP_OK &&
+             fl::net::link::isLowerHex(cur_pid, fl::net::link::kJobIdHexLen) &&
+             nvs_get_str(mNvsHandle, "psha", cur_psha, &cur_psha_len) == ESP_OK &&
+             fl::net::link::isLowerHex(cur_psha, fl::net::link::kSha256HexLen) &&
+             nvs_get_u32(mNvsHandle, "plen", &cur_plen) == ESP_OK &&
+             cur_plen > 0 && cur_plen <= running_size);
+        if (had_valid_pending) {
+            if (cur_valid &&
+                cur_plen == observed_plen &&
+                fl::strcmp(cur_pid, observed_pid) == 0 &&
+                fl::strcmp(cur_psha, observed_psha) == 0) {
+                erasePendingJobNvs();
+            }
+        } else if (!cur_valid) {
+            erasePendingJobNvs();
         }
     }
 
@@ -526,13 +571,17 @@ struct WorkerContext {
         const esp_partition_t* running = esp_ota_get_running_partition();
         if (running) {
             // 1. Check for a pending OTA job written before the last reboot.
+            //    - Reading NVS and hashing the running partition are read-only
+            //      so trial-boot identity is still restored even if another OTA
+            //      writer transiently holds the slot lock.
             //    - On a matching running-partition hash, use it in RAM now and
             //      defer NVS promotion until confirmOtaRollbackIfPending()
             //      confirms the trial boot.
             //    - On a transient hash failure (OOM / read error), retain the
             //      pending metadata so a later start can recover it.
-            //    - Only erase pending metadata on a proven hash mismatch (e.g.
-            //      rollback / failed boot switch) or malformed pending fields.
+            //    - Only erase stale/malformed pending metadata while holding
+            //      ScopedSlotLock and after re-verifying the keys have not
+            //      changed, so an armed reboot's record is never discarded.
             char pending_id[fl::net::link::kJobIdHexLen + 1];
             char pending_sha[fl::net::link::kSha256HexLen + 1];
             size_t pid_len = sizeof(pending_id);
@@ -568,9 +617,10 @@ struct WorkerContext {
                     mState.setAppliedJob(pending_id, sha_hex);
                     return true;
                 }
-                erasePendingJobNvs();
+                eraseStalePendingJobIfUnowned(
+                    pending_id, pending_len, pending_sha, true, running->size);
             } else if (has_pending) {
-                erasePendingJobNvs();
+                eraseStalePendingJobIfUnowned("", 0, "", false, running->size);
             }
 
             // 2. Restore the confirmed applied job record if it matches the
@@ -694,14 +744,28 @@ struct WorkerContext {
     }
 
     void confirmOtaRollbackIfPending() FL_NO_EXCEPT {
+        // Leave rollback confirmation to the owning updater/application unless
+        // Link positively identified the running partition as its own pending
+        // trial image (mPendingPromotion == true, hash matched "psha").
+        if (!mPendingPromotion) {
+            return;
+        }
         if (!mRollbackConfirmed) {
             const esp_partition_t* running = esp_ota_get_running_partition();
             if (!running) {
+                return;
+            }
+            const bool is_ota_slot =
+                (running->type == ESP_PARTITION_TYPE_APP &&
+                 running->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_MIN &&
+                 running->subtype < ESP_PARTITION_SUBTYPE_APP_OTA_MAX);
+            if (!is_ota_slot) {
                 mRollbackConfirmed = true;
             } else {
                 esp_ota_img_states_t ota_state = ESP_OTA_IMG_UNDEFINED;
                 esp_err_t err = esp_ota_get_state_partition(running, &ota_state);
-                if (err == ESP_ERR_NOT_SUPPORTED || err == ESP_ERR_NOT_FOUND) {
+                if (err == ESP_ERR_NOT_SUPPORTED) {
+                    // Rollback is disabled in bootloader configuration.
                     mRollbackConfirmed = true;
                 } else if (err == ESP_OK) {
                     if (ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
@@ -712,6 +776,9 @@ struct WorkerContext {
                         mRollbackConfirmed = true;
                     }
                 }
+                // Inconclusive errors (including ESP_ERR_NOT_FOUND from an
+                // esp_partition_mmap() failure in IDF 4.4.8 read_otadata())
+                // retain pending metadata and retry on subsequent polls.
             }
         }
         if (mRollbackConfirmed) {
@@ -798,6 +865,11 @@ struct WorkerContext {
     FL_NO_INLINE bool applyFirmware(const fl::net::link::PollJob& job,
                                     bool use_lan) FL_NO_EXCEPT {
         if (mStopRequested.load()) {
+            return false;
+        }
+        esp32_ota_slot::ScopedSlotLock slot_lock;
+        if (!slot_lock.acquired()) {
+            reportError("Another OTA update is already in progress");
             return false;
         }
         const esp_partition_t* part = esp_ota_get_next_update_partition(nullptr);
@@ -985,6 +1057,11 @@ struct WorkerContext {
             return false;
         }
 
+        // Hold OTA slot ownership permanently through esp_restart() so neither
+        // another OTA backend nor a replacement Link worker can alter the
+        // selected partition or erase pending NVS metadata before reboot.
+        slot_lock.markRebootArmed();
+
         setStatusUnconditional(fl::net::link::Status::REBOOTING);
         invokeBeforeReboot();
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -997,6 +1074,12 @@ struct WorkerContext {
         if (!fetchPollJob(job)) {
             return;
         }
+        // Defer applying a newer OTA job until the current trial boot's
+        // rollback confirmation and NVS promotion have completed, so the
+        // inactive rollback partition and pending metadata stay intact.
+        if (mPendingPromotion) {
+            return;
+        }
         if (!job.has_job) {
             mState.markIdle();
             return;
@@ -1004,7 +1087,7 @@ struct WorkerContext {
 
         const fl::net::link::JobAction action = mState.evaluateJob(job, mAllowLan);
         if (action == fl::net::link::JobAction::APPLY_LAN) {
-            if (!applyFirmware(job, true)) {
+            if (!applyFirmware(job, true) && !esp32_ota_slot::isBusy()) {
                 mState.markLanFailed(job.id);
             }
         } else if (action == fl::net::link::JobAction::APPLY_RELAY) {
@@ -1133,7 +1216,7 @@ public:
         : mCallbacks(fl::move(callbacks)) {}
 
     ~ESP32Link() FL_NO_EXCEPT override {
-        stop();
+        stopInternal(true);
     }
 
     bool begin(const fl::net::link::Options& options) FL_NO_EXCEPT override {
@@ -1146,35 +1229,7 @@ public:
     }
 
     void stop() FL_NO_EXCEPT override {
-        fl::shared_ptr<WorkerContext> worker = fl::move(mActiveWorker);
-        if (!worker) {
-            return;
-        }
-        bool committing = false;
-        {
-            fl::lock_guard<fl::mutex> lock{worker->mCommitMu};
-            committing = worker->mCommitting;
-            worker->mStopRequested.store(true);
-        }
-        if (committing) {
-            return;
-        }
-        const bool on_worker_task =
-            (worker->mTaskHandle.load() == xTaskGetCurrentTaskHandle());
-        if (!on_worker_task && worker->mTaskStarted.load() && worker->mExitSem) {
-            xSemaphoreTake(worker->mExitSem, pdMS_TO_TICKS(kStopJoinTimeoutMs));
-        }
-        const u8 idle = static_cast<u8>(fl::net::link::Status::IDLE);
-        if (worker->mStatus.exchange(idle) != idle && mCallbacks) {
-            fl::function<void(fl::net::link::Status)> cb;
-            {
-                fl::lock_guard<fl::mutex> lock{mCallbacks->mu};
-                cb = mCallbacks->status;
-            }
-            if (cb) {
-                cb(fl::net::link::Status::IDLE);
-            }
-        }
+        stopInternal(false);
     }
 
     void poll() FL_NO_EXCEPT override {
@@ -1229,13 +1284,63 @@ public:
     }
 
 private:
+    void stopInternal(bool for_destructor) FL_NO_EXCEPT {
+        fl::shared_ptr<WorkerContext> worker = mActiveWorker;
+        if (!worker) {
+            return;
+        }
+        bool committing = false;
+        {
+            fl::lock_guard<fl::mutex> lock{worker->mCommitMu};
+            committing = worker->mCommitting;
+            if (!committing || for_destructor) {
+                worker->mStopRequested.store(true);
+            }
+        }
+        if (committing) {
+            // Keep mActiveWorker attached during an active commit/reboot so
+            // startInternal() cannot spawn a replacement worker that races
+            // with the committing reboot or erases pending NVS metadata.
+            if (for_destructor) {
+                mActiveWorker.reset();
+            }
+            return;
+        }
+        if (mActiveWorker.get() == worker.get()) {
+            mActiveWorker.reset();
+        }
+        const bool on_worker_task =
+            (worker->mTaskHandle.load() == xTaskGetCurrentTaskHandle());
+        if (!on_worker_task && worker->mTaskStarted.load() && worker->mExitSem) {
+            xSemaphoreTake(worker->mExitSem, pdMS_TO_TICKS(kStopJoinTimeoutMs));
+        }
+        const u8 idle = static_cast<u8>(fl::net::link::Status::IDLE);
+        if (worker->mStatus.exchange(idle) != idle && mCallbacks) {
+            fl::function<void(fl::net::link::Status)> cb;
+            {
+                fl::lock_guard<fl::mutex> lock{mCallbacks->mu};
+                cb = mCallbacks->status;
+            }
+            if (cb) {
+                cb(fl::net::link::Status::IDLE);
+            }
+        }
+    }
+
     bool startInternal(bool manage_wifi, const char* ssid, const char* wifi_pass,
                        const fl::net::link::Options& options) FL_NO_EXCEPT {
+        // Refuse to start a replacement worker once an OTA reboot is armed so
+        // the pending NVS record and selected boot partition remain intact.
+        if (esp32_ota_slot::isRebootArmed()) {
+            return false;
+        }
+
         stop();
 
-        // If a synchronous IDLE callback inside stop() re-entrantly started
-        // Link, abort immediately before modifying NVS or Wi-Fi settings.
-        if (mActiveWorker) {
+        // If a committing worker stayed attached, a reboot became armed, or a
+        // synchronous IDLE callback inside stop() re-entrantly started Link,
+        // abort immediately before modifying NVS or Wi-Fi settings.
+        if (mActiveWorker || esp32_ota_slot::isRebootArmed()) {
             return false;
         }
 
@@ -1304,12 +1409,16 @@ private:
         // this start and takes ownership cleanly. If an earlier synchronous
         // callback (e.g. stop()'s IDLE or an OOM error during initIdentity())
         // already started a nested worker, do not overwrite and orphan it.
-        if (mActiveWorker) {
+        if (mActiveWorker || esp32_ota_slot::isRebootArmed()) {
             return false;
         }
         mActiveWorker = ctx;
         ctx->setStatus(fl::net::link::Status::WAITING_NETWORK);
-        if (mActiveWorker.get() != ctx.get() || ctx->mStopRequested.load()) {
+        if (mActiveWorker.get() != ctx.get() || ctx->mStopRequested.load() ||
+            esp32_ota_slot::isRebootArmed()) {
+            if (mActiveWorker.get() == ctx.get()) {
+                mActiveWorker.reset();
+            }
             return false;
         }
 
