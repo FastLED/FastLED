@@ -10,6 +10,7 @@
 #if defined(FL_IS_ESP32)
 
 #include "platforms/ota.h"
+#include "platforms/esp/32/ota_slot_lock.h"
 #include "platforms/esp/esp_version.h"
 #include "fl/net/ota/ota.h"  // For OTAService enum
 
@@ -482,6 +483,15 @@ esp_err_t otaHttpPostHandler(httpd_req_t *req) FL_NO_EXCEPT {
         return ESP_FAIL;  // Response already sent by checkBasicAuth
     }
 
+    esp32_ota_slot::ScopedSlotLock slot_lock;
+    if (!slot_lock.acquired()) {
+        if (ctx->error_cb && *ctx->error_cb) {
+            (*ctx->error_cb)("Another OTA update is already in progress");
+        }
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OTA update already in progress");
+        return ESP_FAIL;
+    }
+
     esp_ota_handle_t ota_handle = 0;
     const esp_partition_t* update_partition = nullptr;
     bool ota_started = false;
@@ -579,6 +589,8 @@ esp_err_t otaHttpPostHandler(httpd_req_t *req) FL_NO_EXCEPT {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to set boot partition");
         return ESP_FAIL;
     }
+
+    slot_lock.markRebootArmed();
 
     // Success
     httpd_resp_send(req, "OK", HTTPD_RESP_USE_STRLEN);
@@ -1049,6 +1061,19 @@ private:
 
         FL_DBG("OTA: TCP connected, receiving firmware (" << expected_size << " bytes)");
 
+        esp32_ota_slot::ScopedSlotLock slot_lock;
+        if (!slot_lock.acquired()) {
+            FL_WARN("OTA: Another OTA update is already in progress");
+            if (mErrorCb) {
+                mErrorCb("Another OTA update is already in progress");
+            }
+            lwip_close(tcp_socket);
+            if (mStateCb) {
+                mStateCb(3);  // OTA_ERROR
+            }
+            return;
+        }
+
         // Get OTA partition
         const esp_partition_t* update_partition = esp_ota_get_next_update_partition(nullptr);
         if (!update_partition) {
@@ -1191,6 +1216,8 @@ private:
             }
             return;
         }
+
+        slot_lock.markRebootArmed();
 
         FL_DBG("OTA: Firmware update successful!");
 

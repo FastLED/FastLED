@@ -124,6 +124,8 @@ def test_component_requirements(
     assert result.returncode == 0, result.stdout
     expected = {
         "esp_http_server",
+        "esp_http_client",
+        "nvs_flash",
         "driver",
         "esp_wifi",
         "app_update",
