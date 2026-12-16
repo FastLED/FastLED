@@ -227,6 +227,20 @@ FL_TEST_CASE("fl::fmod") {
         FL_CHECK(doctest::Approx(fl::fmod(7.5, 2.5)).epsilon(1e-10) == 0.0);
         FL_CHECK(doctest::Approx(fl::fmod(-5.0, 2.0)).epsilon(1e-10) == -1.0);
     }
+
+    FL_SUBCASE("mixed arithmetic types") {
+        // Matches Teensy 3.6 -fsingle-precision-constant where double + float
+        // literals mix in fl::fmod(double, float).
+        double d = 25.5;
+        float f = 24.0f;
+        FL_CHECK(doctest::Approx(fl::fmod(d, f)).epsilon(1e-10) == 1.5);
+        FL_CHECK(doctest::Approx(fl::fmod(f, 10.0)).epsilon(1e-10) == 4.0);
+        FL_CHECK(doctest::Approx(fl::fmod(7.5f, 2)).epsilon(1e-6f) == 1.5f);
+        FL_CHECK(doctest::Approx(fl::fmod(7, 2.5f)).epsilon(1e-6f) == 2.0f);
+        FL_CHECK_TRUE((fl::is_same<decltype(fl::fmod(d, f)), double>::value));
+        FL_CHECK_TRUE((fl::is_same<decltype(fl::fmod(f, 10.0)), double>::value));
+        FL_CHECK_TRUE((fl::is_same<decltype(fl::fmod(7.5f, 2)), float>::value));
+    }
 }
 
 FL_TEST_CASE("fl::atan2") {
