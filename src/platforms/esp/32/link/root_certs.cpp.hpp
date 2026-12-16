@@ -3,11 +3,10 @@
 /// @file platforms/esp/32/link/root_certs.cpp.hpp
 /// @brief Minimal root CA PEM bundle definition for FastLED Link (fastled.dev).
 
+#include "platforms/esp/32/link/root_certs.h"
 #include "platforms/link.h"
 
 #ifdef FL_LINK_HAS_PLATFORM_IMPL
-
-#include "platforms/esp/32/link/root_certs.h"
 
 namespace fl {
 namespace platforms {
