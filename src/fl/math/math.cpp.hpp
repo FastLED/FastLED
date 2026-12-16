@@ -480,7 +480,6 @@ double round_impl_double(double value) FL_NO_EXCEPT {
 }
 #pragma pop_macro("round")
 
-#if !FL_MATH_USE_LIBM
 namespace {
 
 // Range-safe IEEE-754 remainder via binary doubling (no integer quotient cast,
@@ -524,13 +523,24 @@ F fmod_fallback(F x, F y) FL_NO_EXCEPT {
 }
 
 }  // namespace
-#endif
+
+namespace detail {
+
+float fmod_fallback_float(float x, float y) FL_NO_EXCEPT {
+    return fmod_fallback<float>(x, y);
+}
+
+double fmod_fallback_double(double x, double y) FL_NO_EXCEPT {
+    return fmod_fallback<double>(x, y);
+}
+
+}  // namespace detail
 
 float fmod_impl_float(float x, float y) FL_NO_EXCEPT {
 #if FL_MATH_USE_LIBM
     return ::fmodf(x, y);
 #else
-    return fmod_fallback<float>(x, y);
+    return detail::fmod_fallback_float(x, y);
 #endif
 }
 
@@ -538,7 +548,7 @@ double fmod_impl_double(double x, double y) FL_NO_EXCEPT {
 #if FL_MATH_USE_LIBM
     return ::fmod(x, y);
 #else
-    return fmod_fallback<double>(x, y);
+    return detail::fmod_fallback_double(x, y);
 #endif
 }
 

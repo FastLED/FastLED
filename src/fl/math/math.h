@@ -275,6 +275,10 @@ float round_impl_float(float value) FL_NO_EXCEPT;
 double round_impl_double(double value) FL_NO_EXCEPT;
 float fmod_impl_float(float x, float y) FL_NO_EXCEPT;
 double fmod_impl_double(double x, double y) FL_NO_EXCEPT;
+namespace detail {
+float fmod_fallback_float(float x, float y) FL_NO_EXCEPT;
+double fmod_fallback_double(double x, double y) FL_NO_EXCEPT;
+}  // namespace detail
 float atan2_impl_float(float y, float x) FL_NO_EXCEPT;
 double atan2_impl_double(double y, double x) FL_NO_EXCEPT;
 float hypot_impl_float(float x, float y) FL_NO_EXCEPT;

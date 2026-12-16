@@ -244,6 +244,30 @@ FL_TEST_CASE("fl::fmod") {
         FL_CHECK_TRUE((fl::is_same<decltype(fl::fmod(f, 10.0)), double>::value));
         FL_CHECK_TRUE((fl::is_same<decltype(fl::fmod(7.5f, 2)), float>::value));
     }
+
+    FL_SUBCASE("non-libm fallback directly") {
+        // Directly exercises the range-safe binary-doubling remainder fallback
+        // used on FL_MATH_USE_LIBM=0 targets (e.g., AVR) even on native builds.
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_float(5.0f, 2.0f)).epsilon(1e-6f) == 1.0f);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_float(-5.0f, 2.0f)).epsilon(1e-6f) == -1.0f);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_float(5.0f, -2.0f)).epsilon(1e-6f) == 1.0f);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_float(-5.0f, -2.0f)).epsilon(1e-6f) == -1.0f);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_float(100000.0f, 2.0f)).epsilon(1e-6f) == 0.0f);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_float(-100001.5f, 2.0f)).epsilon(1e-5f) == -1.5f);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_float(1.5f, 2.0f)).epsilon(1e-6f) == 1.5f);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_float(5.0f, 0.0f)).epsilon(1e-6f) == 0.0f);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_float(5.0f, FL_INFINITY_FLOAT)).epsilon(1e-6f) == 5.0f);
+
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_double(5.0, 2.0)).epsilon(1e-10) == 1.0);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_double(-5.0, 2.0)).epsilon(1e-10) == -1.0);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_double(5.0, -2.0)).epsilon(1e-10) == 1.0);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_double(1e20, 2.0)).epsilon(1e-10) == 0.0);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_double(-1e20, 2.0)).epsilon(1e-10) == 0.0);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_double(1000000000000.5, 2.0)).epsilon(1e-10) == 0.5);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_double(-1000000000001.5, 2.0)).epsilon(1e-10) == -1.5);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_double(5.0, 0.0)).epsilon(1e-10) == 0.0);
+        FL_CHECK(doctest::Approx(fl::detail::fmod_fallback_double(5.0, FL_INFINITY_DOUBLE)).epsilon(1e-10) == 5.0);
+    }
 }
 
 FL_TEST_CASE("fl::atan2") {
