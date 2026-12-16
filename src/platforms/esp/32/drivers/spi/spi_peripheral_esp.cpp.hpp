@@ -36,7 +36,7 @@ FL_EXTERN_C_BEGIN
 #include "soc/gpio_reg.h" // IWYU pragma: keep
 #include "soc/gpio_periph.h" // IWYU pragma: keep
 #include "soc/io_mux_reg.h" // IWYU pragma: keep
-#if defined(FL_IS_ESP_32S31)
+#if defined(FL_IS_ESP_32S31) || defined(FL_IS_ESP_32C5)
 #include "soc/io_mux_struct.h" // IWYU pragma: keep
 #endif
 // IWYU pragma: begin_keep
@@ -446,7 +446,7 @@ u32 SpiPeripheralESPImpl::getPinRouting(int pin) FL_NO_EXCEPT {
     if (!GPIO_IS_VALID_GPIO(pin)) {
         return kPinRoutingUnknown;
     }
-#if defined(FL_IS_ESP_32S31)
+#if defined(FL_IS_ESP_32S31) || defined(FL_IS_ESP_32C5)
     const u32 function = IO_MUX.gpio[pin].mcu_sel;
 #else
     const u32 muxRegister = GPIO_PIN_MUX_REG[pin];
