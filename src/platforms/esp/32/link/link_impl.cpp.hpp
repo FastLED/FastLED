@@ -53,6 +53,7 @@ namespace platforms {
 
 namespace {
 
+constexpr const char* kDefaultBaseUrl = "https://fastled.dev/api/link/";
 constexpr time_t kMinValidEpoch = 1700000000;  // 2023-11-14 UTC
 constexpr size_t kChunkBytes = 2048;
 constexpr u32 kWorkerStackBytes = 12288;
@@ -86,6 +87,30 @@ inline int sha256Finish(mbedtls_sha256_context* ctx,
 #else
     return mbedtls_sha256_finish_ret(ctx, out.data());
 #endif
+}
+
+inline bool hashStringSha256(
+    const char* s,
+    fl::span<char, fl::net::link::kSha256HexLen + 1> out_hex) FL_NO_EXCEPT {
+    if (!s) {
+        return false;
+    }
+    mbedtls_sha256_context ctx;
+    mbedtls_sha256_init(&ctx);
+    if (sha256Starts(&ctx) != 0 ||
+        sha256Update(&ctx, s, fl::strlen(s)) != 0) {
+        mbedtls_sha256_free(&ctx);
+        return false;
+    }
+    u8 digest[32];
+    const int rc = sha256Finish(&ctx, fl::span<u8, 32>(digest));
+    mbedtls_sha256_free(&ctx);
+    if (rc != 0) {
+        return false;
+    }
+    return fl::net::link::bytesToHex(fl::span<const u8>(digest, sizeof(digest)),
+                                     out_hex.data(), out_hex.size()) ==
+           fl::net::link::kSha256HexLen;
 }
 
 inline void startSntp() FL_NO_EXCEPT {
@@ -288,6 +313,7 @@ struct WorkerContext {
           mHasCustomRootCert(false),
           mRollbackConfirmed(false),
           mPendingPromotion(false),
+          mPendingHashUnresolved(false),
           mCommitting(false),
           mDeferredStop(false),
           mPendingJobLen(0),
@@ -521,12 +547,148 @@ struct WorkerContext {
         return true;
     }
 
+    /// Isolated in a non-inlined frame so its NVS/hash stack buffers unwind
+    /// before pollBrokerOnce() starts a TLS handshake.
+    FL_NO_INLINE void resolveRunningImageIdentity() FL_NO_EXCEPT {
+        mPendingHashUnresolved = false;
+        const esp_partition_t* running = esp_ota_get_running_partition();
+
+        char pending_id[fl::net::link::kJobIdHexLen + 1];
+        char pending_sha[fl::net::link::kSha256HexLen + 1];
+        size_t pid_len = sizeof(pending_id);
+        size_t psha_len = sizeof(pending_sha);
+        u32 pending_len = 0;
+        const bool has_pending =
+            (nvs_get_str(mNvsHandle, "pid", pending_id, &pid_len) == ESP_OK ||
+             nvs_get_u32(mNvsHandle, "plen", &pending_len) == ESP_OK ||
+             nvs_get_str(mNvsHandle, "psha", pending_sha, &psha_len) == ESP_OK);
+
+        if (!running) {
+            if (has_pending) {
+                mPendingHashUnresolved = true;
+            }
+            return;
+        }
+
+        // 1. Check for a pending OTA job written before the last reboot.
+        //    - Reading NVS and hashing the running partition are read-only
+        //      so trial-boot identity is still restored even if another OTA
+        //      writer transiently holds the slot lock.
+        //    - On a matching running-partition hash, use it in RAM now and
+        //      defer NVS promotion until confirmOtaRollbackIfPending()
+        //      confirms the trial boot.
+        //    - On a transient hash failure (OOM / read error), retain the
+        //      pending metadata and mark mPendingHashUnresolved so workerLoop()
+        //      retries identification before admitting any newer OTA job.
+        //    - Only erase stale/malformed pending metadata while holding
+        //      ScopedSlotLock and after re-verifying the keys have not
+        //      changed, so an armed reboot's record is never discarded.
+        pid_len = sizeof(pending_id);
+        psha_len = sizeof(pending_sha);
+        pending_len = 0;
+        const bool pending_valid =
+            (nvs_get_str(mNvsHandle, "pid", pending_id, &pid_len) == ESP_OK &&
+             fl::net::link::isLowerHex(pending_id, fl::net::link::kJobIdHexLen) &&
+             nvs_get_str(mNvsHandle, "psha", pending_sha, &psha_len) == ESP_OK &&
+             fl::net::link::isLowerHex(pending_sha, fl::net::link::kSha256HexLen) &&
+             nvs_get_u32(mNvsHandle, "plen", &pending_len) == ESP_OK &&
+             pending_len > 0 && pending_len <= running->size);
+        if (pending_valid) {
+            char sha_hex[fl::net::link::kSha256HexLen + 1];
+            if (!hashRunningPartition(
+                    running, pending_len,
+                    fl::span<char, fl::net::link::kSha256HexLen + 1>(sha_hex))) {
+                // Retain pending NVS metadata across transient hash failures
+                // and retry in workerLoop() before admitting newer jobs.
+                mPendingHashUnresolved = true;
+                return;
+            }
+            if (fl::strcmp(sha_hex, pending_sha) == 0) {
+                fl::memcpy(mPendingJobId, pending_id, sizeof(mPendingJobId));
+                fl::memcpy(mPendingJobSha, pending_sha, sizeof(mPendingJobSha));
+                mPendingJobLen = pending_len;
+                mPendingPromotion = true;
+                mState.setAppliedJob(pending_id, sha_hex);
+                return;
+            }
+            eraseStalePendingJobIfUnowned(
+                pending_id, pending_len, pending_sha, true, running->size);
+        } else if (has_pending) {
+            eraseStalePendingJobIfUnowned("", 0, "", false, running->size);
+        }
+
+        // 2. Restore the confirmed applied job record if it matches the
+        //    running image (or has no stored "sha" from a legacy layout).
+        char last_id[fl::net::link::kJobIdHexLen + 1];
+        size_t id_len = sizeof(last_id);
+        u32 app_len = 0;
+        if (nvs_get_str(mNvsHandle, "id", last_id, &id_len) == ESP_OK &&
+            fl::net::link::isLowerHex(last_id, fl::net::link::kJobIdHexLen) &&
+            nvs_get_u32(mNvsHandle, "len", &app_len) == ESP_OK &&
+            app_len > 0 && app_len <= running->size) {
+            char sha_hex[fl::net::link::kSha256HexLen + 1];
+            if (hashRunningPartition(
+                    running, app_len,
+                    fl::span<char, fl::net::link::kSha256HexLen + 1>(sha_hex))) {
+                char saved_sha[fl::net::link::kSha256HexLen + 1];
+                size_t saved_sha_len = sizeof(saved_sha);
+                const bool have_saved_sha =
+                    (nvs_get_str(mNvsHandle, "sha", saved_sha, &saved_sha_len) == ESP_OK &&
+                     fl::net::link::isLowerHex(saved_sha, fl::net::link::kSha256HexLen));
+                if (!have_saved_sha || fl::strcmp(sha_hex, saved_sha) == 0) {
+                    mState.setAppliedJob(last_id, sha_hex);
+                }
+            }
+        }
+    }
+
     bool initIdentity() FL_NO_EXCEPT {
+        const char* base_url = cStrOrEmpty(mBaseUrl);
+        char base_hash[fl::net::link::kSha256HexLen + 1];
+        if (!hashStringSha256(
+                base_url,
+                fl::span<char, fl::net::link::kSha256HexLen + 1>(base_hash))) {
+            reportError("Failed to hash Link broker URL");
+            return false;
+        }
+
         char key_hex[fl::net::link::kKeyHexLen + 1];
         size_t key_len = sizeof(key_hex);
         const bool have_saved_key =
             (nvs_get_str(mNvsHandle, "key", key_hex, &key_len) == ESP_OK &&
              fl::net::link::isLowerHex(key_hex, fl::net::link::kKeyHexLen));
+
+        // Bind each persisted bearer key to its broker trust domain ("bsha")
+        // so switching base_url without changing nvs_namespace never leaks an
+        // existing broker's bearer key to a different broker.
+        if (have_saved_key) {
+            char saved_bsha[fl::net::link::kSha256HexLen + 1];
+            size_t bsha_len = sizeof(saved_bsha);
+            const esp_err_t bsha_err =
+                nvs_get_str(mNvsHandle, "bsha", saved_bsha, &bsha_len);
+            if (bsha_err == ESP_OK) {
+                if (!fl::net::link::isLowerHex(saved_bsha, fl::net::link::kSha256HexLen) ||
+                    fl::strcmp(saved_bsha, base_hash) != 0) {
+                    reportError("NVS key belongs to a different Link broker; use a separate nvs_namespace");
+                    return false;
+                }
+            } else if (bsha_err == ESP_ERR_NVS_NOT_FOUND) {
+                // Backward compatibility for devices provisioned before "bsha"
+                // existed: only bind the legacy key to the default broker URL.
+                if (fl::strcmp(base_url, kDefaultBaseUrl) != 0) {
+                    reportError("NVS key belongs to default Link broker; use a separate nvs_namespace");
+                    return false;
+                }
+                if (nvs_set_str(mNvsHandle, "bsha", base_hash) != ESP_OK ||
+                    nvs_commit(mNvsHandle) != ESP_OK) {
+                    reportError("Failed to persist Link broker binding");
+                    return false;
+                }
+            } else {
+                reportError("Invalid Link broker binding in NVS; use a separate nvs_namespace");
+                return false;
+            }
+        }
 
         // Ensure a hardware entropy source is active before calling
         // esp_fill_random(). When mManageWifi is true, initWifiSta() already
@@ -560,8 +722,15 @@ struct WorkerContext {
         mState.setBootNonce(boot_hex);
 
         if (!have_saved_key) {
-            if (nvs_set_str(mNvsHandle, "key", key_hex) != ESP_OK ||
+            // Write "bsha" BEFORE "key" so power loss mid-write leaves "key"
+            // absent and the next boot cleanly self-heals instead of leaving an
+            // unbound key on flash.
+            if (nvs_set_str(mNvsHandle, "bsha", base_hash) != ESP_OK ||
+                nvs_set_str(mNvsHandle, "key", key_hex) != ESP_OK ||
                 nvs_commit(mNvsHandle) != ESP_OK) {
+                nvs_erase_key(mNvsHandle, "key");
+                nvs_erase_key(mNvsHandle, "bsha");
+                nvs_commit(mNvsHandle);
                 reportError("Failed to persist device key");
                 return false;
             }
@@ -569,85 +738,7 @@ struct WorkerContext {
         fl::memcpy(mBearer, "Bearer ", 7);
         fl::memcpy(mBearer + 7, key_hex, fl::net::link::kKeyHexLen + 1);
 
-        const esp_partition_t* running = esp_ota_get_running_partition();
-        if (running) {
-            // 1. Check for a pending OTA job written before the last reboot.
-            //    - Reading NVS and hashing the running partition are read-only
-            //      so trial-boot identity is still restored even if another OTA
-            //      writer transiently holds the slot lock.
-            //    - On a matching running-partition hash, use it in RAM now and
-            //      defer NVS promotion until confirmOtaRollbackIfPending()
-            //      confirms the trial boot.
-            //    - On a transient hash failure (OOM / read error), retain the
-            //      pending metadata so a later start can recover it.
-            //    - Only erase stale/malformed pending metadata while holding
-            //      ScopedSlotLock and after re-verifying the keys have not
-            //      changed, so an armed reboot's record is never discarded.
-            char pending_id[fl::net::link::kJobIdHexLen + 1];
-            char pending_sha[fl::net::link::kSha256HexLen + 1];
-            size_t pid_len = sizeof(pending_id);
-            size_t psha_len = sizeof(pending_sha);
-            u32 pending_len = 0;
-            const bool has_pending =
-                (nvs_get_str(mNvsHandle, "pid", pending_id, &pid_len) == ESP_OK ||
-                 nvs_get_u32(mNvsHandle, "plen", &pending_len) == ESP_OK ||
-                 nvs_get_str(mNvsHandle, "psha", pending_sha, &psha_len) == ESP_OK);
-            pid_len = sizeof(pending_id);
-            psha_len = sizeof(pending_sha);
-            pending_len = 0;
-            const bool pending_valid =
-                (nvs_get_str(mNvsHandle, "pid", pending_id, &pid_len) == ESP_OK &&
-                 fl::net::link::isLowerHex(pending_id, fl::net::link::kJobIdHexLen) &&
-                 nvs_get_str(mNvsHandle, "psha", pending_sha, &psha_len) == ESP_OK &&
-                 fl::net::link::isLowerHex(pending_sha, fl::net::link::kSha256HexLen) &&
-                 nvs_get_u32(mNvsHandle, "plen", &pending_len) == ESP_OK &&
-                 pending_len > 0 && pending_len <= running->size);
-            if (pending_valid) {
-                char sha_hex[fl::net::link::kSha256HexLen + 1];
-                if (!hashRunningPartition(
-                        running, pending_len,
-                        fl::span<char, fl::net::link::kSha256HexLen + 1>(sha_hex))) {
-                    // Retain pending NVS metadata across transient hash failures.
-                    return true;
-                }
-                if (fl::strcmp(sha_hex, pending_sha) == 0) {
-                    fl::memcpy(mPendingJobId, pending_id, sizeof(mPendingJobId));
-                    fl::memcpy(mPendingJobSha, pending_sha, sizeof(mPendingJobSha));
-                    mPendingJobLen = pending_len;
-                    mPendingPromotion = true;
-                    mState.setAppliedJob(pending_id, sha_hex);
-                    return true;
-                }
-                eraseStalePendingJobIfUnowned(
-                    pending_id, pending_len, pending_sha, true, running->size);
-            } else if (has_pending) {
-                eraseStalePendingJobIfUnowned("", 0, "", false, running->size);
-            }
-
-            // 2. Restore the confirmed applied job record if it matches the
-            //    running image (or has no stored "sha" from a legacy layout).
-            char last_id[fl::net::link::kJobIdHexLen + 1];
-            size_t id_len = sizeof(last_id);
-            u32 app_len = 0;
-            if (nvs_get_str(mNvsHandle, "id", last_id, &id_len) == ESP_OK &&
-                fl::net::link::isLowerHex(last_id, fl::net::link::kJobIdHexLen) &&
-                nvs_get_u32(mNvsHandle, "len", &app_len) == ESP_OK &&
-                app_len > 0 && app_len <= running->size) {
-                char sha_hex[fl::net::link::kSha256HexLen + 1];
-                if (hashRunningPartition(
-                        running, app_len,
-                        fl::span<char, fl::net::link::kSha256HexLen + 1>(sha_hex))) {
-                    char saved_sha[fl::net::link::kSha256HexLen + 1];
-                    size_t saved_sha_len = sizeof(saved_sha);
-                    const bool have_saved_sha =
-                        (nvs_get_str(mNvsHandle, "sha", saved_sha, &saved_sha_len) == ESP_OK &&
-                         fl::net::link::isLowerHex(saved_sha, fl::net::link::kSha256HexLen));
-                    if (!have_saved_sha || fl::strcmp(sha_hex, saved_sha) == 0) {
-                        mState.setAppliedJob(last_id, sha_hex);
-                    }
-                }
-            }
-        }
+        resolveRunningImageIdentity();
         return true;
     }
 
@@ -864,17 +955,28 @@ struct WorkerContext {
     }
 
     FL_NO_INLINE bool applyFirmware(const fl::net::link::PollJob& job,
-                                    bool use_lan) FL_NO_EXCEPT {
+                                    bool use_lan,
+                                    bool* out_slot_busy = nullptr) FL_NO_EXCEPT {
+        if (out_slot_busy) {
+            *out_slot_busy = false;
+        }
         if (mStopRequested.load()) {
             return false;
         }
-        esp32_ota_slot::ScopedSlotLock slot_lock;
-        if (!slot_lock.acquired()) {
+        // Read-only fast-fail if another OTA writer already holds the slot or
+        // has armed a reboot, while still deferring lock acquisition until the
+        // first valid chunk arrives so a stalled download never blocks local OTA.
+        if (esp32_ota_slot::isBusy()) {
+            if (out_slot_busy) {
+                *out_slot_busy = true;
+            }
             reportError("Another OTA update is already in progress");
             return false;
         }
-        const esp_partition_t* part = esp_ota_get_next_update_partition(nullptr);
-        if (!part || job.size == 0 || job.size > part->size) {
+        // Read-only preflight check before opening the HTTP download so
+        // oversized payloads are rejected without wasting bandwidth.
+        const esp_partition_t* preview_part = esp_ota_get_next_update_partition(nullptr);
+        if (!preview_part || job.size == 0 || job.size > preview_part->size) {
             reportError("Firmware does not fit OTA partition");
             return false;
         }
@@ -939,6 +1041,12 @@ struct WorkerContext {
             return false;
         }
 
+        // Acquire exclusive OTA slot ownership only once the HTTP response is
+        // live and the first chunk passes the ESP32 image magic check, so a
+        // stalled remote peer cannot block local Web OTA / ArduinoOTA before
+        // any flash write begins.
+        esp32_ota_slot::ScopedSlotLock slot_lock(false);
+        const esp_partition_t* part = nullptr;
         esp_ota_handle_t slot = 0;
         bool ota_started = false;
         u32 remaining = job.size;
@@ -948,13 +1056,27 @@ struct WorkerContext {
         while (remaining > 0 && !mStopRequested.load()) {
             const i32 to_read = static_cast<i32>(remaining < kChunkBytes ? remaining : kChunkBytes);
             int got = esp_http_client_read(http.handle(), block.data(), to_read);
-            if (got <= 0 || got > to_read) {
+            if (got <= 0 || got > to_read || mStopRequested.load()) {
                 ok = false;
                 break;
             }
             if (!ota_started) {
                 if (static_cast<u8>(block[0]) != kEsp32ImageMagic) {
                     reportError("Invalid ESP32 firmware magic byte");
+                    ok = false;
+                    break;
+                }
+                if (!slot_lock.tryAcquire()) {
+                    if (out_slot_busy) {
+                        *out_slot_busy = true;
+                    }
+                    reportError("Another OTA update is already in progress");
+                    ok = false;
+                    break;
+                }
+                part = esp_ota_get_next_update_partition(nullptr);
+                if (!part || job.size == 0 || job.size > part->size) {
+                    reportError("Firmware does not fit OTA partition");
                     ok = false;
                     break;
                 }
@@ -1075,10 +1197,11 @@ struct WorkerContext {
         if (!fetchPollJob(job)) {
             return;
         }
-        // Defer applying a newer OTA job until the current trial boot's
-        // rollback confirmation and NVS promotion have completed, so the
-        // inactive rollback partition and pending metadata stay intact.
-        if (mPendingPromotion) {
+        // Defer applying a newer OTA job until any startup pending-image hash
+        // has been resolved and the current trial boot's rollback confirmation
+        // and NVS promotion have completed, so the inactive rollback partition
+        // and pending metadata stay intact.
+        if (mPendingPromotion || mPendingHashUnresolved) {
             return;
         }
         if (!job.has_job) {
@@ -1088,7 +1211,8 @@ struct WorkerContext {
 
         const fl::net::link::JobAction action = mState.evaluateJob(job, mAllowLan);
         if (action == fl::net::link::JobAction::APPLY_LAN) {
-            if (!applyFirmware(job, true) && !esp32_ota_slot::isBusy()) {
+            bool slot_busy = false;
+            if (!applyFirmware(job, true, &slot_busy) && !slot_busy) {
                 mState.markLanFailed(job.id);
             }
         } else if (action == fl::net::link::JobAction::APPLY_RELAY) {
@@ -1144,7 +1268,15 @@ struct WorkerContext {
                                      : mPollIntervalMs;
             if (last_poll_ms == 0 || (now - last_poll_ms) >= interval) {
                 last_poll_ms = now;
-                pollBrokerOnce();
+                if (mPendingHashUnresolved) {
+                    resolveRunningImageIdentity();
+                    if (mStopRequested.load()) {
+                        break;
+                    }
+                }
+                if (!mPendingHashUnresolved) {
+                    pollBrokerOnce();
+                }
             }
 
             vTaskDelay(pdMS_TO_TICKS(250));
@@ -1192,6 +1324,7 @@ struct WorkerContext {
     bool mHasCustomRootCert;
     bool mRollbackConfirmed;
     bool mPendingPromotion;
+    bool mPendingHashUnresolved;
     bool mCommitting;
     bool mDeferredStop;
     u32 mPendingJobLen;
@@ -1370,7 +1503,7 @@ private:
             return false;
         }
 
-        const char* base = options.base_url ? options.base_url : "https://fastled.dev/api/link/";
+        const char* base = options.base_url ? options.base_url : kDefaultBaseUrl;
         if (!fl::net::link::isValidBaseUrl(base, options.allow_insecure_http)) {
             ctx->reportError("Invalid FastLED Link base URL");
             return false;

@@ -60,12 +60,23 @@ bool isBusy() FL_NO_EXCEPT {
 }
 
 ScopedSlotLock::ScopedSlotLock() FL_NO_EXCEPT
-    : mAcquired(tryAcquire()), mArmed(false) {}
+    : mAcquired(esp32_ota_slot::tryAcquire()), mArmed(false) {}
+
+ScopedSlotLock::ScopedSlotLock(bool acquire_now) FL_NO_EXCEPT
+    : mAcquired(acquire_now ? esp32_ota_slot::tryAcquire() : false), mArmed(false) {}
 
 ScopedSlotLock::~ScopedSlotLock() FL_NO_EXCEPT {
     if (mAcquired && !mArmed) {
         release();
     }
+}
+
+bool ScopedSlotLock::tryAcquire() FL_NO_EXCEPT {
+    if (mAcquired) {
+        return true;
+    }
+    mAcquired = esp32_ota_slot::tryAcquire();
+    return mAcquired;
 }
 
 bool ScopedSlotLock::acquired() const FL_NO_EXCEPT {
