@@ -44,7 +44,6 @@
 #include "fl/stl/move.h"
 #include "fl/stl/mutex.h"
 #include "fl/stl/span.h"
-#include "fl/stl/string.h"
 #include "fl/stl/vector.h"
 #include "platforms/esp/32/link/root_certs.h"
 
@@ -144,6 +143,34 @@ inline bool joinUrl(char* out, size_t cap, const char* base,
     }
     out[pos] = '\0';
     return true;
+}
+
+inline bool copyCString(fl::vector<char>& dst, const char* src) FL_NO_EXCEPT {
+    dst.clear();
+    if (!src || src[0] == '\0') {
+        return true;
+    }
+    const size_t len = fl::strlen(src);
+    dst.resize(len + 1);
+    if (dst.size() != len + 1) {
+        dst.clear();
+        return false;
+    }
+    fl::memcpy(dst.data(), src, len);
+    dst[len] = '\0';
+    return true;
+}
+
+inline const char* cStrOrEmpty(const fl::vector<char>& buf) FL_NO_EXCEPT {
+    return buf.empty() ? "" : buf.data();
+}
+
+inline bool netifHasUsableIp(esp_netif_t* netif) FL_NO_EXCEPT {
+    if (!netif || !esp_netif_is_netif_up(netif)) {
+        return false;
+    }
+    esp_netif_ip_info_t ip = {};
+    return esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0;
 }
 
 /// Thread-safe callback holder shared between ESP32Link and its worker context.
@@ -257,11 +284,14 @@ struct WorkerContext {
           mManageWifi(false),
           mUsesTls(true),
           mAllowLan(true),
+          mHasCustomRootCert(false),
           mRollbackConfirmed(false),
+          mCommitting(false),
           mPollIntervalMs(12000),
           mNetworkRetryMs(15000),
           mSntpRetryMs(30000),
           mExitSem(xSemaphoreCreateBinary()),
+          mTaskHandle(nullptr),
           mTaskStarted(false),
           mStopRequested(false),
           mConnected(false),
@@ -332,8 +362,23 @@ struct WorkerContext {
         }
     }
 
+    void setStatusUnconditional(fl::net::link::Status st) FL_NO_EXCEPT {
+        const u8 raw = static_cast<u8>(st);
+        if (mStatus.exchange(raw) == raw || !mCallbacks) {
+            return;
+        }
+        fl::function<void(fl::net::link::Status)> cb;
+        {
+            fl::lock_guard<fl::mutex> lock{mCallbacks->mu};
+            cb = mCallbacks->status;
+        }
+        if (cb) {
+            cb(st);
+        }
+    }
+
     void invokeBeforeReboot() FL_NO_EXCEPT {
-        if (mStopRequested.load() || !mCallbacks) {
+        if (!mCallbacks) {
             return;
         }
         fl::function<void()> cb;
@@ -341,9 +386,19 @@ struct WorkerContext {
             fl::lock_guard<fl::mutex> lock{mCallbacks->mu};
             cb = mCallbacks->before_reboot;
         }
-        if (cb && !mStopRequested.load()) {
+        if (cb) {
             cb();
         }
+    }
+
+    void erasePendingJobNvs() FL_NO_EXCEPT {
+        if (!mNvsOpen) {
+            return;
+        }
+        nvs_erase_key(mNvsHandle, "pid");
+        nvs_erase_key(mNvsHandle, "plen");
+        nvs_erase_key(mNvsHandle, "psha");
+        nvs_commit(mNvsHandle);
     }
 
     bool hashRunningPartition(const esp_partition_t* part, u32 len,
@@ -394,7 +449,7 @@ struct WorkerContext {
             return false;
         }
 
-        const char* ns = mNvsNamespace.empty() ? "fl_link" : mNvsNamespace.c_str();
+        const char* ns = mNvsNamespace.empty() ? "fl_link" : mNvsNamespace.data();
         if (nvs_open(ns, NVS_READWRITE, &mNvsHandle) != ESP_OK) {
             reportError("NVS open failed");
             return false;
@@ -451,19 +506,72 @@ struct WorkerContext {
         fl::memcpy(mBearer, "Bearer ", 7);
         fl::memcpy(mBearer + 7, key_hex, fl::net::link::kKeyHexLen + 1);
 
-        char last_id[fl::net::link::kJobIdHexLen + 1];
-        size_t id_len = sizeof(last_id);
-        u32 app_len = 0;
         const esp_partition_t* running = esp_ota_get_running_partition();
-        if (running &&
-            nvs_get_str(mNvsHandle, "id", last_id, &id_len) == ESP_OK &&
-            fl::net::link::isLowerHex(last_id, fl::net::link::kJobIdHexLen) &&
-            nvs_get_u32(mNvsHandle, "len", &app_len) == ESP_OK &&
-            app_len > 0 && app_len <= running->size) {
-            char sha_hex[fl::net::link::kSha256HexLen + 1];
-            if (hashRunningPartition(running, app_len,
-                                     fl::span<char, fl::net::link::kSha256HexLen + 1>(sha_hex))) {
-                mState.setAppliedJob(last_id, sha_hex);
+        if (running) {
+            // 1. Check for a pending OTA job written before the last reboot.
+            //    Promote it to the confirmed record only if the running
+            //    partition actually matches its expected SHA-256 digest;
+            //    otherwise erase the stale pending record so rollback preserves
+            //    the previous confirmed image's job identity.
+            char pending_id[fl::net::link::kJobIdHexLen + 1];
+            char pending_sha[fl::net::link::kSha256HexLen + 1];
+            size_t pid_len = sizeof(pending_id);
+            size_t psha_len = sizeof(pending_sha);
+            u32 pending_len = 0;
+            const bool has_pending =
+                (nvs_get_str(mNvsHandle, "pid", pending_id, &pid_len) == ESP_OK ||
+                 nvs_get_u32(mNvsHandle, "plen", &pending_len) == ESP_OK ||
+                 nvs_get_str(mNvsHandle, "psha", pending_sha, &psha_len) == ESP_OK);
+            pid_len = sizeof(pending_id);
+            psha_len = sizeof(pending_sha);
+            pending_len = 0;
+            if (nvs_get_str(mNvsHandle, "pid", pending_id, &pid_len) == ESP_OK &&
+                fl::net::link::isLowerHex(pending_id, fl::net::link::kJobIdHexLen) &&
+                nvs_get_str(mNvsHandle, "psha", pending_sha, &psha_len) == ESP_OK &&
+                fl::net::link::isLowerHex(pending_sha, fl::net::link::kSha256HexLen) &&
+                nvs_get_u32(mNvsHandle, "plen", &pending_len) == ESP_OK &&
+                pending_len > 0 && pending_len <= running->size) {
+                char sha_hex[fl::net::link::kSha256HexLen + 1];
+                if (hashRunningPartition(
+                        running, pending_len,
+                        fl::span<char, fl::net::link::kSha256HexLen + 1>(sha_hex)) &&
+                    fl::strcmp(sha_hex, pending_sha) == 0) {
+                    if (nvs_set_str(mNvsHandle, "id", pending_id) == ESP_OK &&
+                        nvs_set_u32(mNvsHandle, "len", pending_len) == ESP_OK &&
+                        nvs_set_str(mNvsHandle, "sha", pending_sha) == ESP_OK) {
+                        nvs_commit(mNvsHandle);
+                    }
+                    erasePendingJobNvs();
+                    mState.setAppliedJob(pending_id, sha_hex);
+                    return true;
+                }
+            }
+            if (has_pending) {
+                erasePendingJobNvs();
+            }
+
+            // 2. Restore the confirmed applied job record if it matches the
+            //    running image (or has no stored "sha" from a legacy layout).
+            char last_id[fl::net::link::kJobIdHexLen + 1];
+            size_t id_len = sizeof(last_id);
+            u32 app_len = 0;
+            if (nvs_get_str(mNvsHandle, "id", last_id, &id_len) == ESP_OK &&
+                fl::net::link::isLowerHex(last_id, fl::net::link::kJobIdHexLen) &&
+                nvs_get_u32(mNvsHandle, "len", &app_len) == ESP_OK &&
+                app_len > 0 && app_len <= running->size) {
+                char sha_hex[fl::net::link::kSha256HexLen + 1];
+                if (hashRunningPartition(
+                        running, app_len,
+                        fl::span<char, fl::net::link::kSha256HexLen + 1>(sha_hex))) {
+                    char saved_sha[fl::net::link::kSha256HexLen + 1];
+                    size_t saved_sha_len = sizeof(saved_sha);
+                    const bool have_saved_sha =
+                        (nvs_get_str(mNvsHandle, "sha", saved_sha, &saved_sha_len) == ESP_OK &&
+                         fl::net::link::isLowerHex(saved_sha, fl::net::link::kSha256HexLen));
+                    if (!have_saved_sha || fl::strcmp(sha_hex, saved_sha) == 0) {
+                        mState.setAppliedJob(last_id, sha_hex);
+                    }
+                }
             }
         }
         return true;
@@ -538,11 +646,8 @@ struct WorkerContext {
                 mStaNetif = netif;
             }
         }
-        if (netif) {
-            esp_netif_ip_info_t ip = {};
-            if (esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0) {
-                return true;
-            }
+        if (netifHasUsableIp(netif)) {
+            return true;
         }
         // For externally configured networks (e.g., Ethernet), fall back to the
         // default netif (IDF 5.1+) or ETH_DEF (IDF < 5.1) when WIFI_STA_DEF has no IP.
@@ -554,18 +659,15 @@ struct WorkerContext {
 #else
             alt = esp_netif_get_handle_from_ifkey("ETH_DEF");
 #endif
-            if (alt && alt != netif) {
-                esp_netif_ip_info_t ip = {};
-                if (esp_netif_get_ip_info(alt, &ip) == ESP_OK && ip.ip.addr != 0) {
-                    return true;
-                }
+            if (alt && alt != netif && netifHasUsableIp(alt)) {
+                return true;
             }
         }
         return false;
     }
 
     const char* customCertOrNull() const FL_NO_EXCEPT {
-        return mRootCertPem.empty() ? nullptr : mRootCertPem.c_str();
+        return mHasCustomRootCert ? mRootCertPem.data() : nullptr;
     }
 
     void confirmOtaRollbackIfPending() FL_NO_EXCEPT {
@@ -600,7 +702,7 @@ struct WorkerContext {
     FL_NO_INLINE bool fetchPollJob(fl::net::link::PollJob& out_job) FL_NO_EXCEPT {
         out_job = fl::net::link::PollJob{};
         char poll_url[256];
-        if (!joinUrl(poll_url, sizeof(poll_url), mBaseUrl.c_str(), "poll")) {
+        if (!joinUrl(poll_url, sizeof(poll_url), cStrOrEmpty(mBaseUrl), "poll")) {
             return false;
         }
 
@@ -623,13 +725,16 @@ struct WorkerContext {
 
         if (http_status == 401) {
             mClaimed.store(false);
-            if (fl::net::link::isLowerHex(mInviteCode.c_str(), fl::net::link::kKeyHexLen)) {
+            if (fl::net::link::isLowerHex(cStrOrEmpty(mInviteCode), fl::net::link::kKeyHexLen)) {
                 setStatus(fl::net::link::Status::CLAIMING);
+                if (mStopRequested.load()) {
+                    return false;
+                }
                 char claim_url[256];
-                if (joinUrl(claim_url, sizeof(claim_url), mBaseUrl.c_str(), "claim")) {
+                if (joinUrl(claim_url, sizeof(claim_url), cStrOrEmpty(mBaseUrl), "claim")) {
                     char claim_body[96];
                     const size_t claim_len = fl::net::link::buildClaimRequest(
-                        claim_body, sizeof(claim_body), mInviteCode.c_str());
+                        claim_body, sizeof(claim_body), cStrOrEmpty(mInviteCode));
                     if (claim_len > 0) {
                         size_t claim_reply_len = 0;
                         int claim_status =
@@ -658,6 +763,9 @@ struct WorkerContext {
         mClaimed.store(true);
         confirmOtaRollbackIfPending();
         setStatus(fl::net::link::Status::POLLING);
+        if (mStopRequested.load()) {
+            return false;
+        }
 
         if (!fl::net::link::parsePollResponse(reply, reply_len, out_job)) {
             return false;
@@ -691,7 +799,7 @@ struct WorkerContext {
             auth = nullptr;  // Security rule: never send device key to LAN peer!
             timeout_ms = 3000;
         } else {
-            if (!joinUrl(download_url, sizeof(download_url), mBaseUrl.c_str(), "download")) {
+            if (!joinUrl(download_url, sizeof(download_url), cStrOrEmpty(mBaseUrl), "download")) {
                 return false;
             }
             url = download_url;
@@ -701,6 +809,9 @@ struct WorkerContext {
         }
 
         setStatus(fl::net::link::Status::DOWNLOADING);
+        if (mStopRequested.load()) {
+            return false;
+        }
         ScopedHttpClient http{url, use_tls, customCertOrNull(), auth, timeout_ms};
         if (!http.handle()) {
             return false;
@@ -819,19 +930,40 @@ struct WorkerContext {
             return false;
         }
 
-        if (nvs_set_str(mNvsHandle, "id", job.id) != ESP_OK ||
-            nvs_set_u32(mNvsHandle, "len", job.size) != ESP_OK ||
+        // Record pending job metadata without overwriting the currently running
+        // image's confirmed "id"/"len"/"sha" until the new image actually boots.
+        if (nvs_set_str(mNvsHandle, "pid", job.id) != ESP_OK ||
+            nvs_set_u32(mNvsHandle, "plen", job.size) != ESP_OK ||
+            nvs_set_str(mNvsHandle, "psha", job.sha) != ESP_OK ||
             nvs_commit(mNvsHandle) != ESP_OK) {
-            reportError("Failed to record job state in NVS");
+            erasePendingJobNvs();
+            reportError("Failed to record pending job state in NVS");
             return false;
         }
 
+        // Mutually exclude cancellation and entry into the boot-partition
+        // commit phase so stop() racing with esp_ota_end() cleanly cancels
+        // without changing the boot partition.
+        {
+            fl::lock_guard<fl::mutex> lock{mCommitMu};
+            if (mStopRequested.load()) {
+                erasePendingJobNvs();
+                return false;
+            }
+            mCommitting = true;
+        }
+
         if (esp_ota_set_boot_partition(part) != ESP_OK) {
+            {
+                fl::lock_guard<fl::mutex> lock{mCommitMu};
+                mCommitting = false;
+            }
+            erasePendingJobNvs();
             reportError("Failed to set OTA boot partition");
             return false;
         }
 
-        setStatus(fl::net::link::Status::REBOOTING);
+        setStatusUnconditional(fl::net::link::Status::REBOOTING);
         invokeBeforeReboot();
         vTaskDelay(pdMS_TO_TICKS(50));
         esp_restart();
@@ -871,6 +1003,9 @@ struct WorkerContext {
             if (!hasIpAddress()) {
                 mConnected.store(false);
                 setStatus(fl::net::link::Status::WAITING_NETWORK);
+                if (mStopRequested.load()) {
+                    break;
+                }
                 const u32 retry_wait = wifi_retried_once ? mNetworkRetryMs : kInitialWifiRetryMs;
                 if (mManageWifi && (now - last_wifi_retry_ms) >= retry_wait) {
                     last_wifi_retry_ms = now;
@@ -886,6 +1021,9 @@ struct WorkerContext {
 
             if (mUsesTls && ::time(nullptr) < kMinValidEpoch) {
                 setStatus(fl::net::link::Status::SYNCING_TIME);
+                if (mStopRequested.load()) {
+                    break;
+                }
                 if (!sntp_started || (now - last_sntp_retry_ms) >= mSntpRetryMs) {
                     startSntp();
                     sntp_started = true;
@@ -913,6 +1051,7 @@ struct WorkerContext {
         // immediately so no reference cycle exists.
         fl::shared_ptr<WorkerContext> self = fl::move(raw->mSelfKeepAlive);
         if (self) {
+            self->mTaskHandle.store(xTaskGetCurrentTaskHandle());
             self->workerLoop();
             if (self->mExitSem) {
                 xSemaphoreGive(self->mExitSem);
@@ -935,20 +1074,24 @@ struct WorkerContext {
     bool mManageWifi;
     bool mUsesTls;
     bool mAllowLan;
+    bool mHasCustomRootCert;
     bool mRollbackConfirmed;
+    bool mCommitting;
     u32 mPollIntervalMs;
     u32 mNetworkRetryMs;
     u32 mSntpRetryMs;
 
-    fl::string mBaseUrl;
-    fl::string mInviteCode;
-    fl::string mRootCertPem;
-    fl::string mNvsNamespace;
+    fl::vector<char> mBaseUrl;
+    fl::vector<char> mInviteCode;
+    fl::vector<char> mRootCertPem;
+    fl::vector<char> mNvsNamespace;
     char mBearer[7 + fl::net::link::kKeyHexLen + 1];
 
     fl::net::link::LinkState mState;
+    fl::mutex mCommitMu;
     SemaphoreHandle_t mExitSem;
 
+    fl::atomic<TaskHandle_t> mTaskHandle;
     fl::atomic<bool> mTaskStarted;
     fl::atomic<bool> mStopRequested;
     fl::atomic<bool> mConnected;
@@ -981,8 +1124,18 @@ public:
         if (!worker) {
             return;
         }
-        worker->mStopRequested.store(true);
-        if (worker->mTaskStarted.load() && worker->mExitSem) {
+        bool committing = false;
+        {
+            fl::lock_guard<fl::mutex> lock{worker->mCommitMu};
+            committing = worker->mCommitting;
+            worker->mStopRequested.store(true);
+        }
+        if (committing) {
+            return;
+        }
+        const bool on_worker_task =
+            (worker->mTaskHandle.load() == xTaskGetCurrentTaskHandle());
+        if (!on_worker_task && worker->mTaskStarted.load() && worker->mExitSem) {
             xSemaphoreTake(worker->mExitSem, pdMS_TO_TICKS(kStopJoinTimeoutMs));
         }
         const u8 idle = static_cast<u8>(fl::net::link::Status::IDLE);
@@ -1054,6 +1207,12 @@ private:
                        const fl::net::link::Options& options) FL_NO_EXCEPT {
         stop();
 
+        // If a synchronous IDLE callback inside stop() re-entrantly started
+        // Link, abort immediately before modifying NVS or Wi-Fi settings.
+        if (mActiveWorker) {
+            return false;
+        }
+
         if (!mCallbacks) {
             mCallbacks = fl::make_shared<CallbackSet>();
             if (!mCallbacks) {
@@ -1072,12 +1231,22 @@ private:
             return false;
         }
 
+        const char* nvs_ns = (options.nvs_namespace && options.nvs_namespace[0] != '\0')
+                                 ? options.nvs_namespace
+                                 : "fl_link";
+        const bool has_custom_root =
+            (options.root_cert_pem && options.root_cert_pem[0] != '\0');
+        if (!copyCString(ctx->mBaseUrl, base) ||
+            !copyCString(ctx->mInviteCode, options.invite_code) ||
+            !copyCString(ctx->mRootCertPem, options.root_cert_pem) ||
+            !copyCString(ctx->mNvsNamespace, nvs_ns)) {
+            ctx->reportError("Out of memory copying FastLED Link options");
+            return false;
+        }
+
         ctx->mManageWifi = manage_wifi;
-        ctx->mBaseUrl = base;
         ctx->mUsesTls = (fl::strncmp(base, "https://", 8u) == 0);
-        ctx->mInviteCode = options.invite_code ? options.invite_code : "";
-        ctx->mRootCertPem = options.root_cert_pem ? options.root_cert_pem : "";
-        ctx->mNvsNamespace = options.nvs_namespace ? options.nvs_namespace : "fl_link";
+        ctx->mHasCustomRootCert = has_custom_root;
         ctx->mAllowLan = options.allow_lan;
         ctx->mPollIntervalMs = options.poll_interval_ms >= 1000 ? options.poll_interval_ms : 1000;
         ctx->mNetworkRetryMs = options.network_retry_ms >= 2000 ? options.network_retry_ms : 2000;

@@ -73,10 +73,11 @@ bool Link::begin(const link::Options& options) FL_NO_EXCEPT {
     if (!mImpl) {
         mImpl = platforms::ILink::create();
     }
-    if (!mImpl) {
+    fl::shared_ptr<platforms::ILink> impl = mImpl;
+    if (!impl) {
         return false;
     }
-    return mImpl->begin(options);
+    return impl->begin(options);
 }
 
 bool Link::beginWiFi(const char* ssid, const char* wifi_pass,
@@ -84,15 +85,17 @@ bool Link::beginWiFi(const char* ssid, const char* wifi_pass,
     if (!mImpl) {
         mImpl = platforms::ILink::create();
     }
-    if (!mImpl) {
+    fl::shared_ptr<platforms::ILink> impl = mImpl;
+    if (!impl) {
         return false;
     }
-    return mImpl->beginWiFi(ssid, wifi_pass, options);
+    return impl->beginWiFi(ssid, wifi_pass, options);
 }
 
 void Link::stop() FL_NO_EXCEPT {
-    if (mImpl) {
-        mImpl->stop();
+    fl::shared_ptr<platforms::ILink> impl = mImpl;
+    if (impl) {
+        impl->stop();
     }
 }
 

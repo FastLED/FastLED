@@ -141,6 +141,9 @@ public:
                    const link::Options& options = link::Options()) FL_NO_EXCEPT;
 
     /// @brief Stop FastLED Link background polling.
+    /// @note Cancels pending downloads and verification cleanly. Once a verified
+    ///       OTA image enters the boot-partition commit phase, stop() cannot
+    ///       cancel the pending reboot.
     void stop() FL_NO_EXCEPT;
 
     /// @brief Poll hook for loop(). On ESP32, Link runs in a background FreeRTOS
