@@ -327,7 +327,10 @@ dependencies = [
     # (FastLED/fbuild#2239, #2241, #2262).
     # 2.5.58 can reuse verified ARM GNU and Teensy ARM GCC toolchains and
     # CMSIS packages from a read-only runner seed (FastLED/fbuild#2474).
-    "fbuild>=2.5.58",
+    # 2.5.59 adds cores/<core>/api/deprecated to megaAVR include paths, so
+    # attiny1616 / nano_every builds of bundled libraries (SD, SoftwareSerial)
+    # find Print.h / Stream.h again (FastLED/fbuild#2497, #2501).
+    "fbuild>=2.5.59",
     # Decodes the FastLED/boards `usb-vids.proto.zstd` registry artifact in
     # ci/util/audit_usb_registry.py. Declared explicitly rather than relied on
     # transitively (clang-tool-chain-bins pulls it in today) so the documented
