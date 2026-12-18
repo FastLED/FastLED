@@ -1084,6 +1084,134 @@ FL_TEST_CASE("Power limiter - show() reports the brightness it applied") {
 }
 
 
+// ---------------------------------------------------------------------------
+// #1039: showColor() latches one colour on every LED of every controller, so
+// the limiter has to charge that colour, not whatever the controllers' own
+// buffers hold. It should pick the brightness show() picks for a frame that
+// holds the colour on every LED.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// The brightness FastLED.showColor(color, scale) applies over a black
+/// buffer, and the one FastLED.show(scale) applies to the frame showColor()
+/// latched: the same buffer filled with `color`.
+struct ShowColorAndShow {
+    int show_color;
+    int show;
+};
+
+ShowColorAndShow showColorThenShow(RegisteredController& controller, CRGB* leds,
+                                   int count, const CRGB& color, fl::u8 scale,
+                                   fl::u8 dither) {
+    ShowColorAndShow result;
+    for (int i = 0; i < count; ++i) {
+        leds[i] = CRGB(0, 0, 0);
+    }
+    controller.setDither(dither);
+    FastLED.showColor(color, scale);
+    result.show_color = FastLED.getLastShowBrightness();
+    for (int i = 0; i < count; ++i) {
+        leds[i] = color;
+    }
+    controller.setDither(dither);
+    FastLED.show(scale);
+    result.show = FastLED.getLastShowBrightness();
+    return result;
+}
+
+/// Cases where showColor() and show() of its frame disagree.
+int showColorMismatches(const fl::Rgbw* rgbw) {
+    const CRGB colors[] = {CRGB(255, 255, 255), CRGB(1, 1, 1),
+                           CRGB(10, 200, 30), CRGB(255, 0, 0), CRGB(0, 0, 0)};
+    const int counts[] = {1, 60, 144, 300};
+    const fl::u32 budgets[] = {300, 500, 2000, 10000};
+    const fl::u8 dithers[] = {BINARY_DITHER, DISABLE_DITHER};
+    const fl::u8 scales[] = {255, 100};
+    static CRGB leds[300];
+    int mismatches = 0;
+    for (int count : counts) {
+        RegisteredController controller;
+        controller.setLeds(leds, count);
+        if (rgbw) {
+            controller.setRgbw(*rgbw);
+        }
+        for (const CRGB& color : colors) {
+            for (fl::u32 budget : budgets) {
+                FastLED.setMaxPowerInMilliWatts(budget);
+                for (fl::u8 dither : dithers) {
+                    for (fl::u8 scale : scales) {
+                        const ShowColorAndShow got = showColorThenShow(
+                            controller, leds, count, color, scale, dither);
+                        if (got.show_color != got.show) {
+                            if (mismatches < 5) {
+                                FL_MESSAGE("color (" << int(color.r) << ","
+                                           << int(color.g) << "," << int(color.b)
+                                           << ") x" << count << ", " << budget
+                                           << " mW, dither " << int(dither)
+                                           << ", scale " << int(scale)
+                                           << ": showColor() " << got.show_color
+                                           << ", show() " << got.show);
+                            }
+                            ++mismatches;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return mismatches;
+}
+
+} // namespace
+
+FL_TEST_CASE("Power limiter - showColor() charges the colour it shows") {
+    ScopedDefaultPowerModel model_guard;
+    ScopedShowSettings settings_guard;
+    const int kCount = 144;  // one metre of 144/m WS2812B
+    CRGB leds[kCount] = {};
+    RegisteredController controller;
+    controller.setLeds(leds, kCount);
+    FastLED.setMaxPowerInVoltsAndMilliamps(5, 2000);  // a 5 V 2 A supply
+
+    // The buffer is black, as before a sketch's first frame or after
+    // FastLED.clear(). White at 255 would model 31203 mW here.
+    controller.setDither(BINARY_DITHER);
+    FastLED.showColor(CRGB::White, 255);
+    FL_CHECK_EQ(int(FastLED.getLastShowBrightness()), 74);
+    FL_CHECK(FastLED.isPowerLimited());
+
+    const ShowColorAndShow got = showColorThenShow(
+        controller, leds, kCount, CRGB::White, 255, BINARY_DITHER);
+    FL_CHECK_EQ(got.show, 74);
+    FL_CHECK_EQ(got.show_color, got.show);
+}
+
+FL_TEST_CASE("Power limiter - showColor() matches show() of the frame it latches") {
+    ScopedShowSettings settings_guard;
+    {
+        ScopedDefaultPowerModel model_guard;
+        FL_CHECK_EQ(showColorMismatches(nullptr), 0);
+    }
+#if SKETCH_HAS_LARGE_MEMORY
+    {
+        ScopedDefaultPowerModel model_guard;
+        ScopedPowerScalingExponent exponent_guard(0.6f);
+        FL_CHECK_EQ(showColorMismatches(nullptr), 0);
+    }
+#endif
+    // RGBW: the colour goes through the controller's conversion, and a legacy
+    // RGBW controller takes no dither reserve off AVR, as in show().
+    ScopedRgbwPowerModel guard{PowerModelRGBW()};
+    const fl::Rgbw modes[] = {
+        fl::Rgbw(fl::kRGBWDefaultColorTemp, fl::RGBW_MODE::kRGBWMaxBrightness),
+        fl::Rgbw(fl::kRGBWDefaultColorTemp, fl::RGBW_MODE::kRGBWExactColors),
+        fl::Rgbw(fl::kRGBWDefaultColorTemp, fl::RGBW_MODE::kRGBWBoostedWhite)};
+    for (const fl::Rgbw& rgbw : modes) {
+        FL_CHECK_EQ(showColorMismatches(&rgbw), 0);
+    }
+}
+
 // --- 32-bit limiter arithmetic is bit-exact with the 64-bit form it replaced.
 // The limiter used to take its brightness ratio and scale32by8 in 64-bit
 // arithmetic, which links ~1 KB of libgcc helpers on AVR. These compare the

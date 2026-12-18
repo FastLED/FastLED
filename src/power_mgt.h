@@ -420,6 +420,16 @@ fl::u8 calculate_max_brightness_for_power_vmA(const CRGB* ledbuffer, fl::u16 num
 /// but may be lower depending on the power limit.
 fl::u8  calculate_max_brightness_for_power_mW( fl::u8 target_brightness, fl::u32 max_power_mW) FL_NO_EXCEPT;
 
+/// The same, for CFastLED::showColor(): every LED of every controller shows
+/// `color`, so the limiter charges `color`, not the controllers' own buffers
+/// (#1039). Gives what the call above gives once every buffer holds `color`.
+/// @param color the colour every LED will show
+/// @param target_brightness the brightness you'd ideally like to use
+/// @param max_power_mW the max power draw desired, in milliwatts
+/// @returns a limited brightness value. No higher than the target brightness,
+/// but may be lower depending on the power limit.
+fl::u8 calculate_max_brightness_for_color_power_mW(const CRGB& color, fl::u8 target_brightness, fl::u32 max_power_mW) FL_NO_EXCEPT;
+
 /// min(255, floor(255 * num / den)) for den > 0, computed in 32-bit
 /// arithmetic. The limiter's brightness ratio; declared for its tests.
 fl::u32 power_ratio_of_255(fl::u32 num, fl::u32 den) FL_NO_EXCEPT;

@@ -467,14 +467,9 @@ void CFastLED::showColor(const CRGB & color, fl::u8 scale) FL_NO_EXCEPT {
 	// If we have a function for computing power, use it!
 	if(mPPowerFunc) {
 		// showColor() encodes a constant, not controller source pixels; the
-		// source-frame managed prepass cannot model it.
-#if FL_COLOR_PIPELINE_SHARED
-		const fl::FramePowerDispatch* dispatch = fl::activeFramePowerDispatch();
-		scale = dispatch ? dispatch->showColorBrightness(scale, mNPowerData)
-			: (*mPPowerFunc)(scale, mNPowerData);
-#else
-		scale = (*mPPowerFunc)(scale, mNPowerData);
-#endif
+		// source-frame managed prepass cannot model it. The buffers are not
+		// what is shown either, so charge the constant (#1039).
+		scale = calculate_max_brightness_for_color_power_mW(color, scale, mNPowerData);
 	}
 	mLastShownScale = scale;
 
