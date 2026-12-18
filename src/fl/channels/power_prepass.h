@@ -37,7 +37,6 @@ struct FramePowerPlan {
 struct FramePowerDispatch {
     FramePowerPlan (*calculate)(u8 requested_brightness, u32 budget_mW);
     u8 (*showBrightness)(u8 requested_brightness, u32 budget_mW);
-    u8 (*showColorBrightness)(u8 requested_brightness, u32 budget_mW);
 };
 
 /// Referenced only by the built-in power-limit setter, so an ordinary show()
