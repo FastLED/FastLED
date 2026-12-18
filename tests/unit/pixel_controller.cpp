@@ -5,6 +5,34 @@
 
 FL_TEST_FILE(FL_FILEPATH) {
 
+FL_TEST_CASE("RGBW preserves the platform's source dithering policy") {
+    CRGB pixel(1, 0, 0);
+    ColorAdjustment adjustment = ColorAdjustment::noAdjustment();
+    adjustment.premixed = CRGB(8, 8, 8);
+    PixelController<GRB> pixels(&pixel, 1, adjustment, BINARY_DITHER);
+    pixels.d[0] = pixels.d[1] = pixels.d[2] = 31;
+    fl::u8 bytes[4];
+    pixels.loadAndScaleRGBW(fl::RgbwDefault::value(), &bytes[0], &bytes[1],
+                           &bytes[2], &bytes[3]);
+#ifdef FL_IS_AVR
+    FL_CHECK_EQ(bytes[1], fl::Dither::kEnabled ? 1 : 0);
+#else
+    // Preserve the existing non-AVR RGBW path, which ignores source dithering.
+    FL_CHECK_EQ(bytes[1], 0);
+#endif
+    FL_CHECK_EQ(bytes[0], 0);
+    FL_CHECK_EQ(bytes[2], 0);
+    FL_CHECK_EQ(bytes[3], 0);
+
+    PixelController<RGB> disabled(&pixel, 1, adjustment, DISABLE_DITHER);
+    disabled.loadAndScaleRGBWUnordered(fl::RgbwDefault::value(), &bytes[0],
+                                     &bytes[1], &bytes[2], &bytes[3]);
+    FL_CHECK_EQ(bytes[0], 0);
+    FL_CHECK_EQ(bytes[1], 0);
+    FL_CHECK_EQ(bytes[2], 0);
+    FL_CHECK_EQ(bytes[3], 0);
+}
+
 FL_TEST_CASE("PixelController uses the same temporal dither phase for multiple controllers") {
     CRGB pixel(40, 40, 40);
     ColorAdjustment adjustment = ColorAdjustment::noAdjustment();

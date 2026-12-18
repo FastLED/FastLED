@@ -16,6 +16,7 @@
 #include "platforms/shared/clockless_blocking.h"
 #include "platforms/is_platform.h"
 #include "fl/stl/noexcept.h"
+#include "platforms/avr/clockless_rgbw_avr.h"
 
 FL_DISABLE_WARNING_PUSH
 FL_DISABLE_WARNING_DEPRECATED_REGISTER
@@ -248,6 +249,17 @@ public:
 
 protected:
 	virtual void showPixels(PixelController<RGB_ORDER> & pixels) FL_NO_EXCEPT {
+		using RgbwWriter = ClocklessRgbwAvr<DATA_PIN, TIMING, RGB_ORDER, XTRA0, FLIP>;
+		if (RgbwWriter::active(*this)) {
+			mWait.wait();
+			const u8 savedSreg = SREG;
+			// Interrupt handlers must not stretch the conversion gap into a reset.
+			cli();
+			RgbwWriter::show(pixels, this->getRgbw(), avr_time_accumulator());
+			SREG = savedSreg;
+			mWait.mark();
+			return;
+		}
 
 		mWait.wait();
 #if (!defined(FASTLED_ALLOW_INTERRUPTS) || FASTLED_ALLOW_INTERRUPTS == 0)
