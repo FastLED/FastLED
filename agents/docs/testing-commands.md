@@ -51,6 +51,24 @@ is `colorimetric_strategy_table`. Integration-tier suites are excluded from the
 default build (`build_by_default: false`) and from the default `meson test` run
 (`--no-suite integration`), and they get a 300 s watchdog instead of 20 s.
 
+### Optional review for logic regressions
+
+When two paths should agree, try this [SLOP-inspired review](external-tools.md#slop-review).
+
+1. State the invariant and check for earlier reports. In [PR #5555](https://github.com/FastLED/FastLED/pull/5555),
+   the author revisited #1039. With the same power budget, scale and dithering,
+   `showColor(CRGB::White)` over a black buffer should apply the same brightness as
+   `show()` over a white frame of the same length.
+2. Add the smallest comparison to the relevant host suite (here,
+   [power_mgt.cpp](../../tests/unit/power_mgt.cpp)). Record the base SHA,
+   inputs and failing result with the production code unchanged. Run the
+   same test after the fix and record the passing SHA and output. For this
+   suite use `bash test power_mgt` and rerun failures with `bash test power_mgt --debug`.
+3. Ask an independent reviewer to try to disprove the explanation. For example,
+   vary the starting buffer while holding the requested color fixed. Record
+   counterexamples and limits. A host brightness comparison cannot establish
+   actual strip current.
+
 ## Test Timeouts and Hang Detection
 
 **Tests automatically timeout after 10 seconds to detect infinite loops and deadlocks.**

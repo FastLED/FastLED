@@ -52,6 +52,28 @@ Multi-agent PR review: launches 4 parallel agents (2x CLAUDE.md compliance, 1x b
 
 ---
 
+## SLOP review
+
+**2026-12-19 · Adopt the optional [regression review](testing-commands.md#optional-review-for-logic-regressions).
+Defer tool integration.** [SLOP (Spec, Logic, Observe, Prove) at ef22719](https://github.com/slopfirst/SLOP/tree/ef22719be384b8b228f568d445b814f551382d6a)
+models firmware decisions in [Quint](https://github.com/quint-co/quint).
+Its audit process tests a suspected discrepancy against real source and asks
+an independent agent to challenge the result.
+
+The author of [FastLED PR #5555](https://github.com/FastLED/FastLED/pull/5555)
+credits SLOP and reports reproducing a known power-limiter issue in a host test.
+The Quint simulation covered the model. The test compared library behavior.
+The author reported no board or strip measurements.
+
+FastLED already has host tests and a hardware bench. Keep the plugin, generated
+firmware, proof and flashing pipeline out of CI. Revisit a local pilot if
+multiple regressions depend on sequences that table-driven tests miss. Compare
+standalone Quint for state transitions and [RapidCheck](https://github.com/emil-e/rapidcheck)
+for C++ input generation. Track new reproducible cases, rejected reports and
+review time against the existing tests before adding a dependency.
+
+---
+
 ## MCP Servers Evaluated
 
 ### Serial Port (Best Available)
@@ -150,6 +172,7 @@ If LSP has issues on Windows: `npx tweakcc --apply` from Piebald-AI/tweakcc patc
 | Trail of Bits static-analysis | **TRY** | CodeQL/Semgrep for vulnerability scanning |
 | code-review plugin | **TRY** | Multi-agent review with confidence scoring |
 | superpowers (selective) | **TRY** | systematic-debugging, verification skills |
+| [SLOP](#slop-review) | **DEFER tooling** | Use independent review and host reproduction now |
 | serial-mcp-server | **OPTIONAL** | Only if interactive serial debugging needed |
 | arduino-mcp-server | **SKIP** | Wrong build system (arduino-cli vs fbuild) |
 | embedded-debugger-mcp | **SKIP** | Wrong debug infrastructure (probe-rs vs ESP tools) |
