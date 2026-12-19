@@ -2,8 +2,39 @@
 #include "fl/stl/stdint.h"
 #include "test.h"
 #include "fl/stl/int.h"
+#include "fl/stl/cstdio.h"
+#include "fl/stl/string.h"
+#include "fl/stl/vector.h"
+
+// Exercise the actual ESP macro without changing the host assertion backend
+// for the rest of this translation unit.
+#pragma push_macro("FASTLED_ASSERT")
+#undef FASTLED_ASSERT
+#include "platforms/esp/esp_assert.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
+
+FL_TEST_CASE("ESP assertions are lazy and emit one prefixed line per failure") {
+    fl::vector<fl::string> lines;
+    fl::inject_println_handler([&](const char *text) { lines.push_back(text); });
+    int conditions = 0;
+    int messages = 0;
+    const char *dynamic = "runtime";
+    FASTLED_ASSERT(++conditions == 1, "unused " << ++messages);
+    FASTLED_ASSERT(++conditions == 1, "100% failed");
+    FASTLED_ASSERT(false, dynamic);
+    FASTLED_ASSERT(false, "value " << ++messages << "!");
+    fl::clear_println_handler();
+
+    FL_CHECK_EQ(conditions, 2);
+    FL_CHECK_EQ(messages, 1);
+    FL_REQUIRE_EQ(lines.size(), 3u);
+    FL_CHECK_EQ(lines[0], "FASTLED ASSERT FAILED: 100% failed");
+    FL_CHECK_EQ(lines[1], "FASTLED ASSERT FAILED: runtime");
+    FL_CHECK_EQ(lines[2], "FASTLED ASSERT FAILED: value 1!");
+}
+
+#pragma pop_macro("FASTLED_ASSERT")
 
 using namespace fl;
 
