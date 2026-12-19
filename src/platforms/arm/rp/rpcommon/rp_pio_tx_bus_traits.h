@@ -11,7 +11,11 @@
 #include "fl/channels/bus_traits.h"
 #include "fl/channels/manager.h"
 #include "fl/stl/shared_ptr.h"
+#include "platforms/stub/is_stub.h"
+#include "platforms/win/is_win.h"
+#if defined(FL_IS_STUB) || defined(FL_IS_WIN)
 #include "fl/stl/singleton.h"
+#endif
 #include "fl/stl/type_traits.h"
 #include "platforms/arm/rp/rpcommon/channel_engine_rp_pio.h"
 #include "platforms/arm/rp/rpcommon/rp_pio_spi_peripheral.h"
@@ -43,10 +47,16 @@ struct RpPioTxBusHolder {
               })) {}
 };
 
+#if defined(FL_IS_STUB) || defined(FL_IS_WIN)
+// Host tests can access the same bus from different DLLs.
 template<u8 Which>
 inline fl::shared_ptr<ChannelEngineRpPio> rpPioTxInstancePtr() FL_NO_EXCEPT {
     return SingletonShared<RpPioTxBusHolder<Which>>::instance().driver;
 }
+#else
+template<u8 Which>
+fl::shared_ptr<ChannelEngineRpPio> rpPioTxInstancePtr() FL_NO_EXCEPT;
+#endif
 
 }  // namespace detail
 

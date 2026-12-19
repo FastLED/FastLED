@@ -26,6 +26,9 @@
 #include "fl/log/log.h"
 #include "fl/log/log.h"
 #include "fl/stl/shared_ptr.h"
+#include "fl/stl/singleton.h"
+#include "platforms/stub/is_stub.h"
+#include "platforms/win/is_win.h"
 #include "platforms/arm/rp/rpcommon/init_channel_driver.h"
 #include "platforms/arm/rp/rpcommon/rp_uart_bus_traits.h"
 #include "platforms/arm/rp/rpcommon/rp_spi_bus_traits.h"
@@ -37,6 +40,22 @@
 namespace fl {
 
 namespace detail {
+
+#if !defined(FL_IS_STUB) && !defined(FL_IS_WIN)
+// Firmware has one image. Keep one never-destroyed holder per PIO block
+// across sketch and library TUs without linking the cross-DLL registry.
+// As before, first access must occur on one core before sharing the bus.
+template<u8 Which>
+fl::shared_ptr<ChannelEngineRpPio> rpPioTxInstancePtr() FL_NO_EXCEPT {
+    return Singleton<RpPioTxBusHolder<Which>>::instance().driver;
+}
+
+template fl::shared_ptr<ChannelEngineRpPio> rpPioTxInstancePtr<0>() FL_NO_EXCEPT;
+template fl::shared_ptr<ChannelEngineRpPio> rpPioTxInstancePtr<1>() FL_NO_EXCEPT;
+#if defined(FL_IS_RP2350)
+template fl::shared_ptr<ChannelEngineRpPio> rpPioTxInstancePtr<2>() FL_NO_EXCEPT;
+#endif
+#endif
 
 /// @brief Add HW SPI drivers if supported by platform (UNIFIED VERSION)
 static void addSpiHardwareIfPossible(ChannelManager& manager) {
