@@ -1,5 +1,6 @@
-"""Regression contract for ESP32 RMT4 reset/latch timing."""
+"""Regression contracts for ESP32 RMT4 interrupt and reset/latch timing."""
 
+import re
 from pathlib import Path
 
 
@@ -17,6 +18,23 @@ HEADER = (
 )
 IMPLEMENTATION = HEADER.with_suffix(".cpp.hpp")
 CLOCKLESS = HEADER.parent / "idf4_clockless_rmt_esp32.h"
+
+
+def test_rmt4_sdk_interrupt_defers_while_flash_cache_is_disabled() -> None:
+    # IDF 4 shares the first installed channel's ISR. Either TX or RX can
+    # install it first, and TX refill can call flash-resident atomics (#5524).
+    drivers = HEADER.parents[2]
+    for source in (
+        HEADER.parent / "rmt4_peripheral_esp.cpp.hpp",
+        drivers / "rmt_rx/rmt_rx_4/rmt_rx_channel_4.cpp.hpp",
+    ):
+        code = re.sub(
+            r"//[^\n]*|/\*.*?\*/", "", source.read_text(encoding="utf-8"), flags=re.S
+        )
+        flags = re.findall(
+            r"\brmt_driver_install\s*\([^,;]+,[^,;]+,\s*([^)]+?)\s*\)", code
+        )
+        assert flags == ["ESP_INTR_FLAG_LEVEL3"], source
 
 
 def test_rmt4_keeps_idle_low_until_chipset_reset_time_elapses() -> None:
@@ -39,6 +57,38 @@ def test_rmt4_keeps_idle_low_until_chipset_reset_time_elapses() -> None:
         "fl::micros() - state.resetStartTimeUs >= state.resetDurationUs" in completion
     )
     assert "releaseChannel(&state);" in completion
+
+
+def test_rmt4_aborted_tx_keeps_pin_reserved_through_reset() -> None:
+    # The IDF-only engine can't run on the host. Check both refill races and
+    # timeout enter the same latch as successful TX, without touching a reused
+    # hardware channel on subsequent polls.
+    code = IMPLEMENTATION.read_text(encoding="utf-8")
+    poll = code[code.index("ChannelEngineRMT4Impl::poll()") :]
+    assert "destroyChannel(&state)" not in poll
+    assert poll.count("abortTransmission(&state);") == 3
+    active = poll[
+        poll.index("if (!state.resetWaitStarted)") : poll.index(
+            "if (state.resetWaitStarted)"
+        )
+    ]
+    assert active.count("lateRefill.exchange(") == 2
+    assert active.count("abortTransmission(&state);") == 2
+    abort = code.split("ChannelEngineRMT4Impl::abortTransmission(", 1)[1].split(
+        "\n}", 1
+    )[0]
+    assert abort.index("deconfigureChannel(state);") < abort.index(
+        "state->resetStartTimeUs = fl::micros();"
+    )
+    assert "state->resetWaitStarted = true;" in abort
+    assert "mError = true;" in abort
+    teardown = code.split("ChannelEngineRMT4Impl::deconfigureChannel(", 1)[1].split(
+        "\n}", 1
+    )[0]
+    assert "gpio_set_level(state->pin, 0);" in teardown
+    assert "releaseChannel(" not in teardown + abort
+    assert "state.inUse && state.pin == pin" in code
+    assert "!old.configured && !old.inUse" in code
 
 
 SLIM_BRIDGE = ROOT / "src" / "fl" / "channels" / "slim_bridge_controller.h"

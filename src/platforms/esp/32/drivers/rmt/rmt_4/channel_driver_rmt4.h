@@ -314,7 +314,9 @@ class ChannelEngineRMT4Impl final : public ChannelEngineRMT4 {
     ChannelState *acquireChannel(gpio_num_t pin,
                                 const ChipsetTimingConfig &timing) FL_NO_EXCEPT;
     void releaseChannel(ChannelState *state) FL_NO_EXCEPT;
+    void deconfigureChannel(ChannelState *state) FL_NO_EXCEPT;
     void destroyChannel(ChannelState *state) FL_NO_EXCEPT;
+    void abortTransmission(ChannelState *state) FL_NO_EXCEPT;
     bool configureChannel(ChannelState *state, gpio_num_t pin,
                           const ChipsetTimingConfig &timing) FL_NO_EXCEPT;
     void processPendingChannels() FL_NO_EXCEPT;

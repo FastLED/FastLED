@@ -367,6 +367,21 @@ rmt_item32_t ChannelEngineRMT4Impl::makeOneSymbol(
 
 
 void ChannelEngineRMT4Impl::destroyChannel(ChannelState *state) FL_NO_EXCEPT {
+    deconfigureChannel(state);
+    releaseChannel(state);
+}
+
+void ChannelEngineRMT4Impl::abortTransmission(ChannelState *state) FL_NO_EXCEPT {
+    // The last edge may have occurred just before TX stopped. Keep the pin
+    // in use until a full reset has elapsed from known idle-low, even if a
+    // retry is submitted immediately after ERROR.
+    deconfigureChannel(state);
+    state->resetStartTimeUs = fl::micros();
+    state->resetWaitStarted = true;
+    mError = true;
+}
+
+void ChannelEngineRMT4Impl::deconfigureChannel(ChannelState *state) FL_NO_EXCEPT {
     if (state->configured) {
         // Stop the SDK ISR before releasing its source buffer or memory span.
         rmt_tx_stop(state->channel);
@@ -378,7 +393,6 @@ void ChannelEngineRMT4Impl::destroyChannel(ChannelState *state) FL_NO_EXCEPT {
         manager.free(static_cast<int>(state->channel), true);
         state->configured = false;
     }
-    releaseChannel(state);
 }
 
 void ChannelEngineRMT4Impl::releaseChannel(ChannelState *state) FL_NO_EXCEPT {
@@ -515,9 +529,9 @@ ChannelEngineRMT4Impl::ChannelState *ChannelEngineRMT4Impl::acquireChannel(
             return nullptr;
         }
         state.inUse = true;
-        // Dead timeout slots can be reused without growing the state vector.
+        // An aborted slot still owns its pin until the latch expires.
         for (auto &old : mChannels) {
-            if (!old.configured) {
+            if (!old.configured && !old.inUse) {
                 old = fl::move(state);
                 return &old;
             }
@@ -696,22 +710,24 @@ IChannelDriver::DriverState ChannelEngineRMT4Impl::poll() FL_NO_EXCEPT {
         if (!state.inUse) {
             continue;
         }
-        if (sRmt4Symbols[state.channel].lateRefill.exchange(false, memory_order_acquire)) {
-            destroyChannel(&state);
-            mError = true;
-            continue;
-        }
-        if (!state.resetWaitStarted && rmt_wait_tx_done(state.channel, 0) == ESP_OK) {
-            state.resetWaitStarted = true;
-            state.resetStartTimeUs = fl::micros();
-        }
-        // Completion can race the first flag load. Once TX is done the ISR
-        // cannot publish another late refill for this frame.
-        if (state.resetWaitStarted &&
-            sRmt4Symbols[state.channel].lateRefill.exchange(false, memory_order_acquire)) {
-            destroyChannel(&state);
-            mError = true;
-            continue;
+        // During an abort latch the hardware channel may already belong to
+        // another pin. Never consume that transmission's late-refill flag.
+        if (!state.resetWaitStarted) {
+            auto &lateRefill = sRmt4Symbols[state.channel].lateRefill;
+            if (lateRefill.exchange(false, memory_order_acquire)) {
+                abortTransmission(&state);
+                continue;
+            }
+            if (rmt_wait_tx_done(state.channel, 0) == ESP_OK) {
+                // Completion can race the first flag load. Once TX is done
+                // the ISR cannot publish another late refill for this frame.
+                if (lateRefill.exchange(false, memory_order_acquire)) {
+                    abortTransmission(&state);
+                    continue;
+                }
+                state.resetWaitStarted = true;
+                state.resetStartTimeUs = fl::micros();
+            }
         }
         if (state.resetWaitStarted) {
             if (fl::micros() - state.resetStartTimeUs >= state.resetDurationUs) {
@@ -723,8 +739,7 @@ IChannelDriver::DriverState ChannelEngineRMT4Impl::poll() FL_NO_EXCEPT {
         if (fl::millis() - state.transmissionStartTime > FASTLED_RMT4_TRANSMISSION_TIMEOUT_MS) {
             // Stopping alone leaves the SDK's TX semaphore taken. Uninstall
             // before reuse so a timed-out channel cannot deadlock its next TX.
-            destroyChannel(&state);
-            mError = true;
+            abortTransmission(&state);
         }
 #endif
     }

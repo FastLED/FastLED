@@ -293,8 +293,10 @@ class RmtRxChannelImpl : public RmtRxChannel {
         // symbol count (each rmt_item32_t is 4 bytes).
         // Leave room for the ring-buffer item header and a full hardware frame.
         size_t rx_buf_bytes = 2 * (capacity + 4) * sizeof(rmt_item32_t);
+        // RX may install the shared SDK interrupt before TX. Like TX, allow
+        // IDF to mask it during flash operations (#5524).
         err = rmt_driver_install(static_cast<rmt_channel_t>(mChannel),
-                                 rx_buf_bytes, ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_LEVEL3);
+                                 rx_buf_bytes, ESP_INTR_FLAG_LEVEL3);
         if (err != ESP_OK) {
             FL_WARN("[RMT4 RX] rmt_driver_install failed on channel " << mChannel << ", err=" << err);
             teardown();
