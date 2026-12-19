@@ -19,27 +19,19 @@ FL_TEST_CASE("ESP assertions are lazy and emit one prefixed line per failure") {
     fl::inject_println_handler([&](const char *text) { lines.push_back(text); });
     int conditions = 0;
     int messages = 0;
-    FASTLED_ASSERT(++conditions == 1, "unused " << ++messages);
-#if FASTLED_LOG_RUNTIME_ENABLED
     const char *dynamic = "runtime";
+    FASTLED_ASSERT(++conditions == 1, "unused " << ++messages);
     FASTLED_ASSERT(++conditions == 1, "100% failed");
     FASTLED_ASSERT(false, dynamic);
     FASTLED_ASSERT(false, "value " << ++messages << "!");
-#endif
     fl::clear_println_handler();
 
-#if FASTLED_LOG_RUNTIME_ENABLED
     FL_CHECK_EQ(conditions, 2);
     FL_CHECK_EQ(messages, 1);
     FL_REQUIRE_EQ(lines.size(), 3u);
     FL_CHECK_EQ(lines[0], "FASTLED ASSERT FAILED: 100% failed");
     FL_CHECK_EQ(lines[1], "FASTLED ASSERT FAILED: runtime");
     FL_CHECK_EQ(lines[2], "FASTLED ASSERT FAILED: value 1!");
-#else
-    FL_CHECK_EQ(conditions, 0);
-    FL_CHECK_EQ(messages, 0);
-    FL_CHECK(lines.empty());
-#endif
 }
 
 #pragma pop_macro("FASTLED_ASSERT")
