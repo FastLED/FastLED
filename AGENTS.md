@@ -100,6 +100,11 @@ See `agents/docs/build-system.md` for full command execution rules and forbidden
 - Quick mode failures without debug re-run are INCOMPLETE — the root cause is often only visible with sanitizers
 - Do NOT attempt to fix the code based only on quick-mode output — always get debug output first
 
+### Flaky fbuild Is a Failing Build
+- **Any flaky fbuild failure counts as a failing build.** This covers an fbuild CI/release test that fails then passes on rerun, or an intermittent `bash compile`/`bash autoresearch` failure that traces into fbuild. Assume it is a real bug and that the flake is a canary telling us to fix it now.
+- **Investigate from this repo, right away.** Don't just rerun. Pull the failing log (`gh run view --repo FastLED/fbuild --job <id> --log-failed`) and dispatch a sub-agent to root-cause and fix it in the `fastled-extern/fbuild` sister checkout while the main task continues. Fix product code, not the assertion; no retries or `#[ignore]` to hide it.
+- File or update a `flaky(<os>): <test>` issue on FastLED/fbuild with run/job IDs and the root cause, and link it from the fix PR. fbuild's own rule: "Flaky tests are failing tests" in fbuild `CLAUDE.md`.
+
 ### Error Fixing Policy
 - **Fix ALL encountered errors immediately**, even pre-existing ones unrelated to your current task
 
