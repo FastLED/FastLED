@@ -59,6 +59,38 @@ def test_rmt4_keeps_idle_low_until_chipset_reset_time_elapses() -> None:
     assert "releaseChannel(&state);" in completion
 
 
+def test_rmt4_aborted_tx_keeps_pin_reserved_through_reset() -> None:
+    # The IDF-only engine can't run on the host. Check both refill races and
+    # timeout enter the same latch as successful TX, without touching a reused
+    # hardware channel on subsequent polls.
+    code = IMPLEMENTATION.read_text(encoding="utf-8")
+    poll = code[code.index("ChannelEngineRMT4Impl::poll()") :]
+    assert "destroyChannel(&state)" not in poll
+    assert poll.count("abortTransmission(&state);") == 3
+    active = poll[
+        poll.index("if (!state.resetWaitStarted)") : poll.index(
+            "if (state.resetWaitStarted)"
+        )
+    ]
+    assert active.count("lateRefill.exchange(") == 2
+    assert active.count("abortTransmission(&state);") == 2
+    abort = code.split("ChannelEngineRMT4Impl::abortTransmission(", 1)[1].split(
+        "\n}", 1
+    )[0]
+    assert abort.index("deconfigureChannel(state);") < abort.index(
+        "state->resetStartTimeUs = fl::micros();"
+    )
+    assert "state->resetWaitStarted = true;" in abort
+    assert "mError = true;" in abort
+    teardown = code.split("ChannelEngineRMT4Impl::deconfigureChannel(", 1)[1].split(
+        "\n}", 1
+    )[0]
+    assert "gpio_set_level(state->pin, 0);" in teardown
+    assert "releaseChannel(" not in teardown + abort
+    assert "state.inUse && state.pin == pin" in code
+    assert "!old.configured && !old.inUse" in code
+
+
 SLIM_BRIDGE = ROOT / "src" / "fl" / "channels" / "slim_bridge_controller.h"
 
 
