@@ -537,4 +537,6 @@
 # 49904575409 measured 320035 B of image flash (still 468 B below the
 # unchanged 320503 B flash ceiling) and 22651 B of attributed RAM (below
 # the unchanged 40016 B RAM ceiling).
-320035
+# -544 B vs the previous baseline. Shared ESP assertion stream setup
+# (#5562); hosted Blink run 50554834406 measured 319491 B image flash.
+319491
