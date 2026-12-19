@@ -1,5 +1,6 @@
-"""Regression contract for ESP32 RMT4 reset/latch timing."""
+"""Regression contracts for ESP32 RMT4 interrupt and reset/latch timing."""
 
+import re
 from pathlib import Path
 
 
@@ -17,6 +18,23 @@ HEADER = (
 )
 IMPLEMENTATION = HEADER.with_suffix(".cpp.hpp")
 CLOCKLESS = HEADER.parent / "idf4_clockless_rmt_esp32.h"
+
+
+def test_rmt4_sdk_interrupt_defers_while_flash_cache_is_disabled() -> None:
+    # IDF 4 shares the first installed channel's ISR. Either TX or RX can
+    # install it first, and TX refill can call flash-resident atomics (#5524).
+    drivers = HEADER.parents[2]
+    for source in (
+        HEADER.parent / "rmt4_peripheral_esp.cpp.hpp",
+        drivers / "rmt_rx/rmt_rx_4/rmt_rx_channel_4.cpp.hpp",
+    ):
+        code = re.sub(
+            r"//[^\n]*|/\*.*?\*/", "", source.read_text(encoding="utf-8"), flags=re.S
+        )
+        flags = re.findall(
+            r"\brmt_driver_install\s*\([^,;]+,[^,;]+,\s*([^)]+?)\s*\)", code
+        )
+        assert flags == ["ESP_INTR_FLAG_LEVEL3"], source
 
 
 def test_rmt4_keeps_idle_low_until_chipset_reset_time_elapses() -> None:
