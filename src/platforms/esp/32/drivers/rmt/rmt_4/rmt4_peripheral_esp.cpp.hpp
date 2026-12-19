@@ -65,9 +65,10 @@ bool Rmt4PeripheralESP::configureChannel(const detail::Rmt4ChannelConfig &cfg)
 }
 
 bool Rmt4PeripheralESP::installDriver(int channel) FL_NO_EXCEPT {
-    esp_err_t err =
-        rmt_driver_install(static_cast<rmt_channel_t>(channel), 0,
-                           ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_LEVEL3);
+    // The translator can call flash-resident atomic helpers (#5524). Allow
+    // IDF to mask the shared RMT interrupt while the flash cache is off.
+    esp_err_t err = rmt_driver_install(static_cast<rmt_channel_t>(channel), 0,
+                                       ESP_INTR_FLAG_LEVEL3);
     if (err != ESP_OK) {
         FL_WARN("Rmt4PeripheralESP: rmt_driver_install failed on channel " << channel << ", error=" << err);
         return false;

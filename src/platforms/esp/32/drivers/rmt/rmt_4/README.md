@@ -135,10 +135,14 @@ hardware refill interval. The first and subsequent deadline checks remain
 enabled. A late refill ends the affected frame and reports an error, rather
 than presenting truncated output as successful completion.
 
-IRAM interrupt flags request cache-safe SDK handling, but behavior also depends
-on the SDK build configuration and on the first RMT channel installed. Device
-loopback checks do not establish reliability under Wi-Fi or flash-cache stress;
-those require separate measurements. The existing IDF 3-only
+The SDK shares one interrupt across RMT channels. FastLED installs both TX and
+RX at level 3 without `ESP_INTR_FLAG_IRAM` so IDF can defer interrupts while
+flash cache is disabled. The TX translator can call flash-resident atomic
+helpers (#5524). A flash operation can therefore interrupt a frame, but the
+translator won't run with the cache off. If another library installs the first
+channel, its interrupt flags apply instead.
+
+The existing IDF 3-only
 `FASTLED_ESP32_FLASH_LOCK=1` setting holds the flash-operation lock until all
 active transmissions finish. IDF 4 has no implementation of that setting.
 

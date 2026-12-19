@@ -95,7 +95,8 @@ class IRMT4Peripheral {
     configureChannel(const Rmt4ChannelConfig &cfg) FL_NO_EXCEPT = 0;
 
     /// @brief Install the SDK-managed TX driver with no RX ring buffer.
-    /// Requests IRAM and LEVEL3 interrupt allocation flags.
+    /// Requests LEVEL3 without IRAM so IDF can defer refills during flash
+    /// operations. The first SDK channel sets the shared interrupt flags.
     virtual bool installDriver(int channel) FL_NO_EXCEPT = 0;
 
     /// @brief Uninstall the ESP-IDF RMT driver for one channel.
