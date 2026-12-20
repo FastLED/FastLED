@@ -34,6 +34,44 @@ void fill_custom_irregular_lut(fl::u16* out, fl::u16 width, fl::u16 height) {
 } // namespace xymap_test
 using namespace xymap_test;
 
+FL_TEST_CASE("XYMap - conversion preserves an offset index") {
+    XYMap map(1, 1, false, 1);
+    FL_CHECK_EQ(map(0, 0), 1);
+    map.convertToLookUpTable();
+    FL_CHECK_EQ(map(0, 0), 1);
+}
+
+FL_TEST_CASE("XYMap - conversion preserves all grid mappings and offsets") {
+    const fl::u16 offsets[] = {0, 7, 65534};
+    for (fl::u16 offset : offsets) {
+        for (int kind = 0; kind < 3; ++kind) {
+            XYMap map = kind == 0 ? XYMap::constructRectangularGrid(3, 2, offset)
+                        : kind == 1 ? XYMap::constructSerpentine(3, 2, offset)
+                                    : XYMap::constructWithUserFunction(3, 2, fl::xy_serpentine, offset);
+            fl::u16 original[6];
+            for (fl::u16 y = 0; y < 2; ++y) {
+                for (fl::u16 x = 0; x < 3; ++x) {
+                    original[y * 3 + x] = map(x, y);
+                }
+            }
+            for (int conversion = 0; conversion < 2; ++conversion) {
+                map.convertToLookUpTable();
+                for (fl::u16 y = 0; y < 2; ++y) {
+                    for (fl::u16 x = 0; x < 3; ++x) {
+                        FL_CHECK_EQ(map(x, y), original[y * 3 + x]);
+                    }
+                }
+            }
+            map.setRectangularGrid();
+            for (fl::u16 y = 0; y < 2; ++y) {
+                for (fl::u16 x = 0; x < 3; ++x) {
+                    FL_CHECK_EQ(map(x, y), static_cast<fl::u16>(offset + y * 3 + x));
+                }
+            }
+        }
+    }
+}
+
 FL_TEST_CASE("XYMap - LUT and wrapped user function mappings are identical (serpentine)") {
     constexpr fl::u16 W = 5;
     constexpr fl::u16 H = 4;
