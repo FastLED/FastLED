@@ -105,9 +105,9 @@ LIB8STATIC void nscale8x3_video(u8 &r, u8 &g, u8 &b,
                                 fract8 scale) FL_NO_EXCEPT {
 #if SCALE8_C == 1
     u8 nonzeroscale = (scale != 0) ? 1 : 0;
-    r = (r == 0) ? 0 : (((int)r * (int)(scale)) >> 8) + nonzeroscale;
-    g = (g == 0) ? 0 : (((int)g * (int)(scale)) >> 8) + nonzeroscale;
-    b = (b == 0) ? 0 : (((int)b * (int)(scale)) >> 8) + nonzeroscale;
+    r = (r == 0) ? 0 : (((unsigned)r * (int)(scale)) >> 8) + nonzeroscale;
+    g = (g == 0) ? 0 : (((unsigned)g * (int)(scale)) >> 8) + nonzeroscale;
+    b = (b == 0) ? 0 : (((unsigned)b * (int)(scale)) >> 8) + nonzeroscale;
 #elif SCALE8_AVRASM == 1
     nscale8_video_LEAVING_R1_DIRTY(r, scale);
     nscale8_video_LEAVING_R1_DIRTY(g, scale);
@@ -160,8 +160,8 @@ LIB8STATIC void nscale8x2(u8 &i, u8 &j, fract8 scale) FL_NO_EXCEPT {
 LIB8STATIC void nscale8x2_video(u8 &i, u8 &j, fract8 scale) FL_NO_EXCEPT {
 #if SCALE8_C == 1
     u8 nonzeroscale = (scale != 0) ? 1 : 0;
-    i = (i == 0) ? 0 : (((int)i * (int)(scale)) >> 8) + nonzeroscale;
-    j = (j == 0) ? 0 : (((int)j * (int)(scale)) >> 8) + nonzeroscale;
+    i = (i == 0) ? 0 : (((unsigned)i * (int)(scale)) >> 8) + nonzeroscale;
+    j = (j == 0) ? 0 : (((unsigned)j * (int)(scale)) >> 8) + nonzeroscale;
 #elif SCALE8_AVRASM == 1
     nscale8_video_LEAVING_R1_DIRTY(i, scale);
     nscale8_video_LEAVING_R1_DIRTY(j, scale);
