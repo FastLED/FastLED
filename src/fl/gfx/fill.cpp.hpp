@@ -51,58 +51,48 @@ void fill_rainbow(CHSV *targetArray, int numToFill, u8 initialhue,
     }
 }
 
-void fill_rainbow_circular(CRGB *targetArray, int numToFill,
-                           u8 initialhue, bool reversed) FL_NO_EXCEPT {
-    if (numToFill == 0)
-        return; // avoiding div/0
+template <typename Pixel>
+static void fill_rainbow_circular_impl(Pixel *targetArray, int numToFill,
+                                       u8 initialhue, bool reversed) FL_NO_EXCEPT {
+    if (numToFill <= 0)
+        return;
 
-    CHSV hsv;
-    hsv.hue = initialhue;
-    hsv.val = 255;
-    hsv.sat = 240;
+    CHSV hsv(initialhue, 240, 255);
+    u16 hueOffset = 0;
+    const u32 count = static_cast<u32>(numToFill);
+    if (count >= 65536u) {
+        // floor(i * 65536 / count) advances by at most one tick per LED.
+        // Carry the remainder instead of dividing at each pixel.
+        u32 remainder = 0;
+        for (int i = 0; i < numToFill; ++i) {
+            targetArray[i] = hsv;
+            remainder += 65536u;
+            if (remainder >= count) {
+                remainder -= count;
+                hueOffset += reversed ? -1 : 1;
+                hsv.hue = initialhue + (hueOffset >> 8);
+            }
+        }
+        return;
+    }
 
-    const u16 hueChange =
-        65535 / (u16)numToFill; // hue change for each LED, * 256 for
-                                     // precision (256 * 256 - 1)
-    u16 hueOffset = 0; // offset for hue value, with precision (*256)
-
+    // Preserve the original 8.8 fixed-point rounding for shorter strips.
+    const u16 hueChange = 65535u / static_cast<u16>(numToFill);
     for (int i = 0; i < numToFill; ++i) {
         targetArray[i] = hsv;
-        if (reversed)
-            hueOffset -= hueChange;
-        else
-            hueOffset += hueChange;
-        hsv.hue = initialhue +
-                  (u8)(hueOffset >>
-                            8); // assign new hue with precise offset (as 8-bit)
+        hueOffset += reversed ? -hueChange : hueChange;
+        hsv.hue = initialhue + (hueOffset >> 8);
     }
+}
+
+void fill_rainbow_circular(CRGB *targetArray, int numToFill,
+                           u8 initialhue, bool reversed) FL_NO_EXCEPT {
+    fill_rainbow_circular_impl(targetArray, numToFill, initialhue, reversed);
 }
 
 void fill_rainbow_circular(CHSV *targetArray, int numToFill,
                            u8 initialhue, bool reversed) FL_NO_EXCEPT {
-    if (numToFill == 0)
-        return; // avoiding div/0
-
-    CHSV hsv;
-    hsv.hue = initialhue;
-    hsv.val = 255;
-    hsv.sat = 240;
-
-    const u16 hueChange =
-        65535 / (u16)numToFill; // hue change for each LED, * 256 for
-                                     // precision (256 * 256 - 1)
-    u16 hueOffset = 0; // offset for hue value, with precision (*256)
-
-    for (int i = 0; i < numToFill; ++i) {
-        targetArray[i] = hsv;
-        if (reversed)
-            hueOffset -= hueChange;
-        else
-            hueOffset += hueChange;
-        hsv.hue = initialhue +
-                  (u8)(hueOffset >>
-                            8); // assign new hue with precise offset (as 8-bit)
-    }
+    fill_rainbow_circular_impl(targetArray, numToFill, initialhue, reversed);
 }
 
 void fill_gradient_RGB(CRGB *leds, u16 startpos, CRGB startcolor,

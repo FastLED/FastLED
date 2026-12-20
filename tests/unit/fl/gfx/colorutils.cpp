@@ -1,5 +1,6 @@
 #include "FastLED.h"
 #include "test.h"
+#include "fl/stl/vector.h"
 
 namespace {
 
@@ -62,6 +63,44 @@ CRGB downconvert(const fl::CRGB16 &rgb) {
 } // namespace
 
 FL_TEST_FILE(FL_FILEPATH) {
+
+FL_TEST_CASE("Circular rainbow handles large pixel counts in both directions") {
+    for (int count : {65536, 65537}) {
+        fl::vector<CHSV> hsv(count);
+        fl::vector<CRGB> rgb(count);
+        for (int reversed = 0; reversed < 2; ++reversed) {
+            fill_rainbow_circular(hsv.data(), count, 0, reversed);
+            fill_rainbow_circular(rgb.data(), count, 0, reversed);
+            for (int i : {0, count / 4, count / 2, 3 * count / 4, count - 1}) {
+                const fl::u16 phase = static_cast<fl::u16>(
+                    static_cast<fl::u64>(i) * 65536u / count);
+                const fl::u16 offset = reversed ? static_cast<fl::u16>(-phase) : phase;
+                const CHSV expected(static_cast<fl::u8>(offset >> 8), 240, 255);
+                check_hsv_eq(hsv[i], expected);
+                check_rgb_eq(rgb[i], CRGB(expected));
+                rgb[i] = CRGB::Black; // The span call must rewrite each sample.
+            }
+            fill_rainbow_circular(fl::span<CRGB>(rgb), 0, reversed);
+            for (int i : {0, count / 4, count / 2, 3 * count / 4, count - 1}) {
+                check_rgb_eq(rgb[i], CRGB(hsv[i]));
+            }
+        }
+    }
+}
+
+FL_TEST_CASE("Circular rainbow preserves zero and 65535 pixel behavior") {
+    CHSV untouched(12, 34, 56);
+    fill_rainbow_circular(&untouched, 0, 0, false);
+    check_hsv_eq(untouched, CHSV(12, 34, 56));
+    fl::vector<CHSV> hsv(65535);
+    for (int reversed = 0; reversed < 2; ++reversed) {
+        fill_rainbow_circular(hsv.data(), 65535, 0, reversed);
+        for (int i : {0, 16383, 32767, 49151, 65534}) {
+            const fl::u16 offset = static_cast<fl::u16>(reversed ? -i : i);
+            check_hsv_eq(hsv[i], CHSV(static_cast<fl::u8>(offset >> 8), 240, 255));
+        }
+    }
+}
 
 FL_TEST_CASE("HSV gradient uses signed division and modular steps") {
 #if FASTLED_USE_32_BIT_GRADIENT_FILL
