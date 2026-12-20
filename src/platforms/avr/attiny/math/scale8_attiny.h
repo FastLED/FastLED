@@ -64,7 +64,7 @@ inline u8 scale8_LEAVING_R1_DIRTY(u8 i, fract8 scale) FL_NO_EXCEPT {
 #if (FASTLED_SCALE8_FIXED == 1)
     return (((u16)i) * ((u16)(scale) + 1)) >> 8;
 #else
-    return ((int)i * (int)(scale)) >> 8;
+    return ((u16)i * (u16)(scale)) >> 8;
 #endif
 }
 
@@ -74,7 +74,7 @@ inline void nscale8_LEAVING_R1_DIRTY(u8 &i, fract8 scale) FL_NO_EXCEPT {
 #if (FASTLED_SCALE8_FIXED == 1)
     i = (((u16)i) * ((u16)(scale) + 1)) >> 8;
 #else
-    i = ((int)i * (int)(scale)) >> 8;
+    i = ((u16)i * (u16)(scale)) >> 8;
 #endif
 }
 
