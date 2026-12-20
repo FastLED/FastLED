@@ -11,6 +11,41 @@ FL_TEST_FILE(FL_FILEPATH) {
 
 
 
+#ifdef FASTLED_STUB_IMPL
+template <fl::u32 Scale>
+static void checkLutPositions() {
+    const fl::u32 alpha = Scale - 1;
+    const fl::u32 boundary = 0xffffffffu / alpha;
+    const fl::u32 indices[] = {0, 1, boundary - 1, boundary, boundary + 1, 0xfffffffeu};
+    const fl::u32 alphas[] = {0, 1, Scale / 2, alpha, Scale};
+    for (auto maxIndex : indices) {
+        for (auto a : alphas) {
+            const auto pos = fl::lut_detail::position<Scale>(a, maxIndex);
+            const fl::u64 product = fl::u64(a) * maxIndex;
+            FL_CHECK_EQ(pos.index, product / Scale);
+            FL_CHECK_EQ(pos.blend, product % Scale);
+        }
+    }
+}
+
+FL_TEST_CASE("LUT positions match wide products across the overflow boundary") {
+    checkLutPositions<255>();
+    checkLutPositions<65535>();
+}
+
+FL_TEST_CASE("LUT interp16 addresses entries beyond the 32-bit product boundary") {
+    static fl::u8 values[65540] = {};
+    values[65537] = values[65538] = 42;
+    values[65539] = 73;
+    fl::LUT<fl::u8> lut(65540, values);
+    FL_CHECK_EQ(lut.interp16(65534), 42);
+    FL_CHECK_EQ(lut.interp16(0), 0);
+    FL_CHECK_EQ(lut.interp16(65535), 73);
+    FL_CHECK_EQ(lut.interp8(0), 0);
+    FL_CHECK_EQ(lut.interp8(255), 73);
+}
+#endif
+
 FL_TEST_CASE("LUT interp8") {
     fl::LUT<uint16_t> lut(2);
     uint16_t* data = lut.getDataMutable();
