@@ -62,13 +62,9 @@ Provenance (fbuild version, toolchain, what changed) is in
 | `teensy41` | #4769 | 47104 B | 21738 B | `tests/data/teensy41_bloat_budget.json` |
 | `rp2040` | #4770 | 103212 B | 8624 B | `tests/data/rp2040_bloat_budget.json` |
 
-Image flash and attributed RAM are bloat-report metrics, **not** fbuild's board
-flash/RAM totals; the two are not interchangeable for any board in this table.
-Unknown readings are not replaced with budget ceilings: Uno's 118 B is
-physical RAM. The two classic ESP32 rows are from `76e8f751ce`;
-the other ESP rows are local 2026-11-03 readings. The
-[matched recovery scorecard](binary-size-scorecards.md#esp-flash-recovery-after-5003)
-records the toolchains, fbuild version and historical comparisons.
+Do not substitute board totals or budget ceilings for bloat metrics. Uno's
+118 B is physical RAM. Classic ESP32: `76e8f751ce`; other ESP: 2026-11-03.
+See the [matched recovery scorecard](binary-size-scorecards.md#esp-flash-recovery-after-5003).
 
 ## Rules for quoting a number
 
