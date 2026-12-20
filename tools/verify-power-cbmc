@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Opt-in C++ frontend experiment (#5573). From the repository root:
+#   CBMC=/absolute/path/to/cbmc bash tools/verify-power-cbmc
+# Linux, Bash, GNU coreutils/grep/time, gcc preprocessor. Tested with the
+# ubuntu-22.04-cbmc-6.11.0-Linux.deb from diffblue/cbmc tag cbmc-6.11.0
+# SHA256 de9fa1cc4cf51c493e708a1c7608b192ad4956717b684d9c4501e22fd22d88a0.
+# CBMC: four-clause BSD (advertising clause); see tag LICENSE and component
+# notices. No binary distributed or CI dependency.
+#
+# Linux x86_64 trial, seconds / peak RSS in KiB per process (GNU time):
+#           mutant        original 1/3    n>=d, d>0     full d>0
+# LP32      0.16/22072    0.17/22080      0.22/22076    25.01/66156
+# ILP32     0.17/22088    0.17/22100      0.23/22100    25.05/65520
+# Both: mutant returned 84; original proved 85 and symbolic saturation;
+# full unsigned domain UNKNOWN at 25 s per run (memory measured, not capped).
+# Keep #5566's integer model for full-domain reasoning. This avoids manually
+# translating the loop but adds a pinned frontend, stubs and trace format.
+# Neither checks firmware identity, caller preconditions or physical current.
+#
+# Exit 0: original verified under assumptions; 2: symbolic timeout (unknown);
+# other nonzero: unexpected result, source drift or tool failure (inspect log).
+set -Eeuo pipefail
+trap 'exit 1' ERR
+export LC_ALL=C
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+# Pin independently of tools/verify-power: changing the model's digest must
+# not silently bless a new frontend input. Match the entire 17-line function.
+grep -A16 '^fl::u32 power_ratio_of_255(' src/power_mgt.cpp.hpp > "$work/body"
+expected=ebc4bac1d68a1ecb8535df0ec026e38b7e9ab68f223b21fd64f993ba9336f147
+if [[ $(sha256sum "$work/body" | cut -d' ' -f1) != "$expected" ]]; then
+    printf 'Unknown: review changed power_ratio_of_255 before repinning.\n' >&2
+    exit 1
+fi
+cbmc=${CBMC:-cbmc}
+version=$("$cbmc" --version)
+printf 'CBMC %s\n' "$version"
+[[ $version == '6.11.0 (cbmc-6.11.0)' ]] || exit 1
+
+# These stubs model the arithmetic, not SDK headers, pointers or hardware.
+# Assume eight-bit bytes, no preprocessing changes to the body, AVR unsigned
+# long vs ESP32 unsigned int for u32. Both promote u8 to signed int.
+ratio=$(<"$work/body")
+printf '%s\n' "${ratio/return r >= num/return r > num}" > "$work/mutant"
+cat > "$work/check.cpp" <<'CPP'
+#define FL_NO_EXCEPT noexcept
+namespace fl {
+typedef unsigned char u8;
+#ifdef AVR_MODEL
+typedef unsigned long u32;
+#else
+typedef unsigned int u32;
+#endif
+}
+#ifdef MUTANT
+#include "mutant"
+#else
+#include "body"
+#endif
+extern fl::u32 nondet_uint();
+int main() {
+#ifdef AVR_MODEL
+    __CPROVER_assert(sizeof(int) == 2, "int16");
+#else
+    __CPROVER_assert(sizeof(int) == 4, "int32");
+#endif
+    __CPROVER_assert(sizeof(fl::u32) == 4 && sizeof(fl::u8) == 1 &&
+                     sizeof(unsigned long long) == 8, "widths");
+#ifdef SYMBOLIC
+    fl::u32 n = nondet_uint(), d = nondet_uint();
+    __CPROVER_assume(d != 0);
+#ifdef SATURATION
+    __CPROVER_assume(n >= d);
+#endif
+#else
+    fl::u32 n = 1, d = 3;
+#endif
+    fl::u32 result = power_ratio_of_255(n, d);
+    __CPROVER_assert(result <= 255, "range");
+    __CPROVER_assert(result == (n >= d ? 255ULL : 255ULL * n / d), "spec");
+    return 0;
+}
+CPP
+
+# Eight loop iterations plus the terminating guard. Keep overflow, shift
+# and unwind failures distinct from the expected rounding counterexample.
+status=0
+run() {
+    local case_name=$1 rc=0 log=$work/output
+    shift
+    printf '%s %s: ' "$model" "$case_name"
+    env time -f '%e s, %M KiB' -o "$work/cost" timeout --verbose -k 2s 25s \
+        "$cbmc" "$work/check.cpp" --cpp11 "${flags[@]}" "$@" --trace \
+        --unsigned-overflow-check --signed-overflow-check --undefined-shift-check \
+        --unwind 9 --unwinding-assertions > "$log" 2>&1 || rc=$?
+    if [[ $case_name == mutant ]]; then
+        if [[ $rc == 10 ]] && grep -q ' spec: FAILURE$' "$log" &&
+            grep -qE 'result=84u(l)? ' "$log" && grep -q '^\*\* 1 of ' "$log"; then
+            printf 'counterexample (1,3): 84 instead of 85\n'
+        else
+            cat "$log" >&2
+            exit 1
+        fi
+    elif [[ $rc == 0 ]] && grep -q ' spec: SUCCESS$' "$log" &&
+        grep -q '^VERIFICATION SUCCESSFUL$' "$log"; then
+        printf 'verified under assumptions\n'
+    elif [[ $case_name == full || $case_name == saturation ]] &&
+        [[ $rc == 124 || $rc == 137 ]] && grep -q '^timeout: sending signal TERM' "$log"; then
+        printf 'unknown (timeout)\n'
+        cat "$log" >&2
+        status=2
+    else
+        cat "$log" >&2
+        exit 1
+    fi
+    tail -n 1 "$work/cost"
+}
+for model in LP32 ILP32; do
+    flags=("--$model")
+    if [[ $model == LP32 ]]; then flags+=(-DAVR_MODEL); fi
+    run mutant -DMUTANT
+    run 'original (1,3)'
+    run saturation -DSYMBOLIC -DSATURATION
+    run full -DSYMBOLIC
+done
+exit "$status"
