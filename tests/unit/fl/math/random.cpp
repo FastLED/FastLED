@@ -14,6 +14,38 @@ FL_TEST_FILE(FL_FILEPATH) {
 
 using namespace fl;
 
+FL_TEST_CASE("random8 - bounded draws preserve scaling and seed") {
+    const u16 saved_seed = random16_get_seed();
+    for (u32 value = 0; value < 256; ++value) {
+        // Choose a seed whose next state has value as its low byte and zero high byte.
+        const u16 seed = static_cast<u16>((value + 65536u - 13849u) * 33997u);
+        for (u32 bound = 0; bound < 256; ++bound) {
+            const u8 expected = static_cast<u8>((value * bound) >> 8);
+            random16_set_seed(seed);
+            fl_random rng(seed);
+            FL_CHECK_EQ(random8(static_cast<u8>(bound)), expected);
+            FL_CHECK_EQ(rng.random8(static_cast<u8>(bound)), expected);
+            FL_CHECK_EQ(random16_get_seed(), value);
+            FL_CHECK_EQ(rng.get_seed(), value);
+        }
+    }
+
+    random16_set_seed(918);
+    fl_random rng(918);
+    FL_CHECK_EQ(random8(129), 128);
+    FL_CHECK_EQ(rng.random8(129), 128);
+    FL_CHECK_EQ(random16_get_seed(), 63495);
+    FL_CHECK_EQ(rng.get_seed(), 63495);
+
+    random16_set_seed(918);
+    rng.set_seed(918);
+    FL_CHECK_EQ(random8(10, 139), 138);
+    FL_CHECK_EQ(rng.random8(10, 139), 138);
+    FL_CHECK_EQ(random16_get_seed(), 63495);
+    FL_CHECK_EQ(rng.get_seed(), 63495);
+    random16_set_seed(saved_seed);
+}
+
 FL_TEST_CASE("fl::fl_random - Basic construction and seeding") {
     FL_SUBCASE("Default constructor") {
         fl_random rng;
