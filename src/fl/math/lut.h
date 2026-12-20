@@ -31,6 +31,23 @@ FASTLED_SHARED_PTR_NO_FWD(LUTXY16);
 FASTLED_SHARED_PTR_NO_FWD(LUTXYFLOAT);
 FASTLED_SHARED_PTR_NO_FWD(LUTXYZFLOAT);
 
+namespace lut_detail {
+struct Position {
+    u32 index;
+    u32 blend;
+};
+
+// Compute divmod(alpha * maxIndex, Scale) without forming a 48-bit product.
+// alpha <= Scale <= 65535, so the remainder product fits in u32 and
+// the final index is at most maxIndex.
+template <u32 Scale>
+inline Position position(u32 alpha, u32 maxIndex) FL_NO_EXCEPT {
+    const u32 whole = maxIndex / Scale;
+    const u32 partial = alpha * (maxIndex % Scale);
+    return {alpha * whole + partial / Scale, partial % Scale};
+}
+} // namespace lut_detail
+
 // Templated lookup table.
 template <typename T> class LUT {
   public:
@@ -64,12 +81,10 @@ template <typename T> class LUT {
         if (alpha == 255)
             return data[length - 1];
 
-        // treat alpha/255 as fraction, scale to [0..length-1]
-        u32 maxIndex = length - 1;
-        u32 pos = u32(alpha) * maxIndex; // numerator
-        u32 idx0 = pos / 255;                 // floor(position)
-        u32 idx1 = idx0 < maxIndex ? idx0 + 1 : maxIndex;
-        u8 blend = pos % 255; // fractional part
+        const auto pos = lut_detail::position<255>(alpha, length - 1);
+        const u32 idx0 = pos.index;
+        const u32 idx1 = idx0 < length - 1 ? idx0 + 1 : idx0;
+        const u8 blend = static_cast<u8>(pos.blend);
 
         const T &a = data[idx0];
         const T &b = data[idx1];
@@ -84,12 +99,10 @@ template <typename T> class LUT {
         if (alpha == 65535)
             return data[length - 1];
 
-        // treat alpha/65535 as fraction, scale to [0..length-1]
-        u32 maxIndex = length - 1;
-        u32 pos = u32(alpha) * maxIndex; // numerator
-        u32 idx0 = pos / 65535;               // floor(position)
-        u32 idx1 = idx0 < maxIndex ? idx0 + 1 : maxIndex;
-        u16 blend = pos % 65535; // fractional part
+        const auto pos = lut_detail::position<65535>(alpha, length - 1);
+        const u32 idx0 = pos.index;
+        const u32 idx1 = idx0 < length - 1 ? idx0 + 1 : idx0;
+        const u16 blend = static_cast<u16>(pos.blend);
 
         const T &a = data[idx0];
         const T &b = data[idx1];
