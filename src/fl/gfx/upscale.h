@@ -58,8 +58,9 @@ inline void upscale(const CRGB *input, CRGB *output, u16 inputWidth,
                     u16 inputHeight, const fl::XYMap& xyMap) FL_NO_EXCEPT {
     u16 outputWidth = xyMap.getWidth();
     u16 outputHeight = xyMap.getHeight();
-    const bool wontFit =
-        (outputWidth != xyMap.getWidth() || outputHeight != xyMap.getHeight());
+    // Both power-of-two paths use byte-sized dimensions.
+    const bool wontFit = inputWidth > 255 || inputHeight > 255 ||
+                         outputWidth > 255 || outputHeight > 255;
     
     // Check if we can use the optimized rectangular version
     const bool isRectangular = (xyMap.getType() == XYMap::kLineByLine);
