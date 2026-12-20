@@ -243,6 +243,36 @@ FL_TEST_CASE("blend_u8_16 blends two vectors correctly") {
     FL_REQUIRE(dst[12] == 100);  // 50 + ((150 - 50) * 128) / 256 = 100
 }
 
+FL_TEST_CASE("blend_u8_16 floors both directions with a divisor of 256") {
+    const u8 a[16] = {1, 0, 255, 0, 255, 255, 0, 1, 17, 42, 201, 6, 0, 254, 7, 255};
+    const u8 b[16] = {0, 1, 0, 255, 255, 0, 255, 0, 42, 17, 6, 201, 254, 0, 7, 0};
+    for (u32 t = 0; t < 256; ++t) {
+        u8 out[16];
+        simd::store_u8_16(out, simd::blend_u8_16(simd::load_u8_16(a),
+            simd::load_u8_16(b), static_cast<u8>(t)));
+        for (int i = 0; i < 16; ++i) {
+            FL_REQUIRE(out[i] == (a[i] * (256 - t) + b[i] * t) / 256);
+        }
+    }
+}
+
+FL_TEST_CASE("narrow_u16_to_u8 saturates above the signed halfword boundary") {
+    const u8 low[16] = {0, 0, 254, 255, 3, 0, 255, 5, 0, 7, 255, 10, 12, 0, 14, 15};
+    const u8 high[16] = {0, 128, 0, 255, 0, 255, 127, 0, 1, 0, 0, 128, 0, 0, 255, 0};
+    auto l = simd::load_u8_16(low);
+    auto h = simd::load_u8_16(high);
+    auto weight = simd::set1_u16_8(256);
+    auto lo = simd::add_u16_8(simd::widen_lo_u8_to_u16(l),
+        simd::mullo_u16_8(simd::widen_lo_u8_to_u16(h), weight));
+    auto hi = simd::add_u16_8(simd::widen_hi_u8_to_u16(l),
+        simd::mullo_u16_8(simd::widen_hi_u8_to_u16(h), weight));
+    u8 out[16];
+    simd::store_u8_16(out, simd::narrow_u16_to_u8(lo, hi));
+    for (int i = 0; i < 16; ++i) {
+        FL_REQUIRE(out[i] == (high[i] ? 255 : low[i]));
+    }
+}
+
 FL_TEST_CASE("blend_u8_16 handles edge cases") {
     uint8_t a[16] = {100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100};
     uint8_t b[16] = {200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200};

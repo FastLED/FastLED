@@ -522,7 +522,7 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 narrow_u16_to_u8(simd_u16x8 lo, simd_u16
     // 32767 saturates to 0 rather than to 255: 65280 narrowed to 0 here and
     // to 255 on every other backend, and on the non-SSE2 path in this same
     // file. The lanes are unsigned, and NEON's `vqmovn_u16`, ARM-DSP's
-    // `USAT16` and the scalar loops all clamp them as such.
+    // `UQSUB16`-based clamp and the scalar loops all clamp them as such.
     //
     // Clamping to 255 first makes the pack exact. `min(x, 255)` without
     // SSE4.1's `_mm_min_epu16`: `_mm_subs_epu16(x, 255)` is `max(x - 255, 0)`,

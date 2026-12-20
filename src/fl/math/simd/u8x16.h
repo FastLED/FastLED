@@ -108,10 +108,11 @@ using platforms::andnot_u8_16;  // ok bare using
 // Blend Operations
 //==============================================================================
 
-/// Blend two uint8_t vectors: result = a + ((b - a) * amount) / 256
+/// Blend each lane as floor((a * (256 - amount) + b * amount) / 256).
 /// @param a First input vector (16 uint8_t)
 /// @param b Second input vector (16 uint8_t)
-/// @param amount Blend factor (0 = all a, 255 = all b)
+/// @param amount Weight of b in 256ths. At 0 the result is a; at 255
+/// an increasing lane ends one below b and a decreasing lane reaches b.
 /// @return Blended result
 using platforms::blend_u8_16;  // ok bare using
 
