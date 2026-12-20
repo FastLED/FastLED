@@ -123,7 +123,7 @@ struct alpha16 {
     constexpr T scale_signed(T v) const FL_NO_EXCEPT {
         return static_cast<T>(
             (static_cast<long long>(v) *
-             static_cast<long long>(static_cast<unsigned int>(value) + 1u)) >> 16);
+             (static_cast<long long>(value) + 1)) >> 16);
     }
 
   private:
