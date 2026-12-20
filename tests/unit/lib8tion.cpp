@@ -10,6 +10,7 @@
 
 #include "lib8tion.h"
 #include "test.h"
+#include "tests/unit/nscale8x3_constexpr.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
