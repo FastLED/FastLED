@@ -16,7 +16,7 @@ enum class RampPhase {
     Falling    // Ramping down from 255 to 0
 };
 
-// Use this function to compute the alpha value based on the time elapsed
+// Equal start and end times give a step from zero to full scale at start.
 // 0 -> 255
 u8 time_alpha8(u32 now, u32 start, u32 end) FL_NO_EXCEPT;
 // 0 -> 65535
@@ -25,6 +25,9 @@ u16 time_alpha16(u32 now, u32 start, u32 end) FL_NO_EXCEPT;
 inline float time_alphaf(u32 now, u32 start, u32 end) FL_NO_EXCEPT {
     if (now < start) {
         return 0.0f;
+    }
+    if (start == end) {
+        return 1.0f;
     }
     u32 elapsed = now - start;
     u32 total = end - start;
@@ -139,7 +142,7 @@ class TimeClampedTransition : public TimeAlpha {
         if (!hasStarted(elapsed)) {
             return 0;
         }
-        float out = mDuration ? time_alphaf(elapsed, 0, mDuration) : 1.0f;
+        float out = time_alphaf(elapsed, 0, mDuration);
         if (mMaxClamp > 0.f) {
             out = fl::min(out, mMaxClamp);
         }

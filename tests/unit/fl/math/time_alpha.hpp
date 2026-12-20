@@ -128,6 +128,40 @@ FL_TEST_CASE("TimeClampedTransition - sampling window and zero duration") {
     FL_CHECK_EQ(instant.updatef(0), 1.0f);
 }
 
+FL_TEST_CASE("time alpha - zero duration is an instantaneous step") {
+    FL_CHECK_EQ(fl::time_alpha8(11, 12, 12), 0);
+    FL_CHECK_EQ(fl::time_alpha8(12, 12, 12), 255);
+    FL_CHECK_EQ(fl::time_alpha8(13, 12, 12), 255);
+    FL_CHECK_EQ(fl::time_alpha16(11, 12, 12), 0);
+    FL_CHECK_EQ(fl::time_alpha16(12, 12, 12), 65535);
+    FL_CHECK_EQ(fl::time_alpha16(13, 12, 12), 65535);
+    FL_CHECK_EQ(fl::time_alphaf(11, 12, 12), 0.0f);
+    FL_CHECK_EQ(fl::time_alphaf(12, 12, 12), 1.0f);
+    FL_CHECK_EQ(fl::time_alphaf(13, 12, 12), 1.0f);
+    FL_CHECK_EQ(fl::time_alphaf(15, 10, 20), 0.5f);
+    FL_CHECK_EQ(fl::time_alphaf(25, 10, 20), 1.5f);
+}
+
+FL_TEST_CASE("TimeClampedTransition - instantaneous step and clamp") {
+    fl::TimeClampedTransition transition(0);
+    FL_CHECK_EQ(transition.update8(0), 0);
+    FL_CHECK_EQ(transition.update16(0), 0);
+    FL_CHECK_EQ(transition.updatef(0), 0.0f);
+    transition.trigger(12);
+    FL_CHECK_EQ(transition.update8(11), 0);
+    FL_CHECK_EQ(transition.update16(12), 65535);
+    FL_CHECK_EQ(transition.update8(13), 255);
+    FL_CHECK_EQ(transition.updatef(12), 1.0f);
+    transition.set_max_clamp(0.5f);
+    FL_CHECK_EQ(transition.updatef(11), 0.0f);
+    FL_CHECK_EQ(transition.updatef(12), 0.5f);
+    FL_CHECK_EQ(transition.updatef(13), 0.5f);
+    transition.trigger(0);
+    FL_CHECK_EQ(transition.update8(0), 255);
+    FL_CHECK_EQ(transition.update16(0), 65535);
+    FL_CHECK_EQ(transition.updatef(0), 0.5f);
+}
+
 FL_TEST_CASE("Real world Bug") {
     fl::TimeRamp transition = fl::TimeRamp(500, 0, 500);
 
