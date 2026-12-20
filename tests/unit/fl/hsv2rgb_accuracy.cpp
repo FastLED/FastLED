@@ -107,6 +107,19 @@ static AccuracyStats testConversionFunction(ConversionFunc hsv2rgb_func, const c
     return stats;
 }
 
+FL_TEST_CASE("hsv2rgb_fullspectrum - hue zero chroma across all byte pairs (#5625)") {
+    for (u16 v = 0; v <= 255; ++v) {
+        for (u16 s = 0; s <= 255; ++s) {
+            const CRGB rgb = hsv2rgb_fullspectrum(
+                CHSV(0, static_cast<u8>(s), static_cast<u8>(v)));
+            const u32 floor = v - (static_cast<u32>(v) * s) / 255;
+            FL_CHECK_EQ(rgb.r, v);
+            FL_CHECK_EQ(rgb.g, floor);
+            FL_CHECK_EQ(rgb.b, floor);
+        }
+    }
+}
+
 FL_TEST_CASE("HSV to RGB Conversion Accuracy Comparison") {
     FL_WARN("=== HSV to RGB Conversion Accuracy Test ===");
     FL_WARN("Testing RGB -> HSV -> RGB round-trip accuracy");
