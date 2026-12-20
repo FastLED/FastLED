@@ -736,8 +736,13 @@ FL_TEST_CASE("video fade-in stays monotonic across the 32-bit product limit") {
         FL_CHECK_EQ(int(pixel[0].r), expected);
     };
     check(0, 0);
-    check(16843008, 238);
-    check(16843010, 238);
+    for (fl::u32 now = 1000; now < 18000000; now += 1000) {
+        FL_REQUIRE(video.draw(now, pixel));
+        if (now == 16843000) {
+            check(16843009, 238); // Last timestamp where now * 255 fits in u32.
+            check(16843010, 238);
+        }
+    }
     check(18000000, 255);
 }
 
