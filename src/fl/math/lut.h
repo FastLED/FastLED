@@ -136,6 +136,14 @@ template <typename T> class LUT {
         return static_cast<u8>(interpolate(u16(a), u16(b), blend, scale));
     }
 
+    template <typename Blend, typename Scale>
+    static vec2<u16> interpolate(const vec2<u16> &a, const vec2<u16> &b,
+                                 Blend blend, Scale scale) FL_NO_EXCEPT {
+        // Vector operators narrow each intermediate, so blend the axes separately.
+        return {interpolate(a.x, b.x, blend, scale),
+                interpolate(a.y, b.y, blend, scale)};
+    }
+
     fl::unique_ptr<T> mDataHandle;
     T *data = nullptr;
     u32 length;

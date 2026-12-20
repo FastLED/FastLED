@@ -98,6 +98,35 @@ FL_TEST_CASE("LUT16 interpolation uses wide products") {
     FL_CHECK_EQ(lut.interp16(65534), 1);
 }
 
+FL_TEST_CASE("LUTXY16 interpolates each coordinate with wide arithmetic") {
+    fl::vec2<fl::u16> values[] = {{0, 0}, {512, 512}};
+    fl::LUTXY16 lut(2, values);
+    const auto midpoint = lut.interp8(128);
+    FL_CHECK_EQ(midpoint.x, 257);
+    FL_CHECK_EQ(midpoint.y, 257);
+
+    const auto check = [&](fl::vec2<fl::u16> result, fl::i64 alpha, fl::i64 scale) {
+        const fl::i64 dx = fl::i64(values[1].x) - values[0].x;
+        const fl::i64 dy = fl::i64(values[1].y) - values[0].y;
+        FL_CHECK_EQ(result.x, values[0].x + dx * alpha / scale);
+        FL_CHECK_EQ(result.y, values[0].y + dy * alpha / scale);
+    };
+    const fl::u8 alphas8[] = {0, 1, 128, 254, 255};
+    const fl::u16 alphas16[] = {0, 1, 32768, 65534, 65535};
+    values[0] = {0, 65535};
+    values[1] = {65535, 0};
+    for (auto alpha : alphas8)
+        check(lut.interp8(alpha), alpha, 255);
+    for (auto alpha : alphas16)
+        check(lut.interp16(alpha), alpha, 65535);
+
+    // Non-integral descending steps truncate toward the starting coordinate.
+    values[0] = {512, 10};
+    values[1] = {0, 37};
+    check(lut.interp8(128), 128, 255);
+    check(lut.interp16(32768), 32768, 65535);
+}
+
 FL_TEST_CASE("LUT byte interpolation avoids 16-bit int overflow") {
     uint8_t values[] = {0, 255};
     fl::LUT<uint8_t> lut(2, values);
