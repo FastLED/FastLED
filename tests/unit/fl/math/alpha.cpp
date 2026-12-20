@@ -1,4 +1,5 @@
 #include "test.h"
+#include "FastLED.h"
 #include "fl/stl/static_assert.h"
 
 #include "fl/math/alpha.h"
@@ -192,6 +193,25 @@ FL_TEST_CASE("alpha16 signed scaling at full opacity") {
     FL_CHECK_EQ(full.scale_signed(255), 255);
     FL_CHECK_EQ(full.scale_signed(-1234), -1234);
     FL_CHECK_EQ(alpha16(65534).scale_signed(255), 254);
+}
+
+FL_TEST_CASE("alpha16 signed scaling avoids wide product overflow") {
+    constexpr long long wide = 1LL << 48;
+    FL_STATIC_ASSERT(alpha16(32767).scale_signed(wide) == (1LL << 47),
+                     "half opacity scales wide values in constexpr");
+
+#if defined(__SIZEOF_INT128__)
+    const long long inputs[] = {-9223372036854775807LL - 1, -wide - 1, -1,
+                                0, 1, wide, 9223372036854775807LL};
+    const unsigned factors[] = {0, 1, 32767, 65533, 65534, 65535};
+    for (long long input : inputs) {
+        for (unsigned factor : factors) {
+            const __int128 product = static_cast<__int128>(input) * (factor + 1);
+            const long long expected = static_cast<long long>(product >> 16);
+            FL_CHECK_EQ(alpha16(factor).scale_signed(input), expected);
+        }
+    }
+#endif
 }
 
 FL_TEST_CASE("alpha16 float clamp") {
