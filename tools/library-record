@@ -14,7 +14,7 @@ case $board in
     esp32dev) archive=$build/lib/FastLED/libFastLED.a ;;
     *) fail 'expected uno or esp32dev' ;;
 esac
-root=$(realpath -e "${2:-.build/fbuild}/$board")
+root=$(realpath -e -- "${2:-.build/fbuild}/$board")
 cd "$root"
 impl=lib/FastLED/power_mgt.cpp.hpp
 tu=lib/FastLED/fl/build/src.cpp
@@ -38,9 +38,13 @@ object=$(perl -we '
         local $/;
         my $rule = <$fh>;
         $rule =~ s/\\\n/ /g;
+        # Protect escaped spaces while splitting GCC path tokens.
+        die "unexpected NUL in $path\n" if $rule =~ /\0/;
+        $rule =~ s/\\ /\0/g;
         $rule =~ /^([^\s:\\]+\.o):[ \t]+([^:\n\\]+)$/ or die "unsupported depfile $path\n";
         my ($obj, $inputs) = ($1, $2);
-        my @ids = map { identity($_) } split " ", $inputs;
+        $obj =~ tr/\0/ /;
+        my @ids = map { tr/\0/ /; identity($_) } split " ", $inputs;
         next unless grep { $_ eq $impl } @ids;
         die "unexpected translation unit in $path\n" unless $ids[0] eq $tu;
         push @matches, $obj;
@@ -67,7 +71,7 @@ mutant=$(perl -pe '
 [[ $original != "$mutant" ]] || fail 'mutation no longer applies'
 
 # Count file records, not commands inferred from the sketch or analysis DB.
-tu_path=$(realpath -e "$tu")
+tu_id=$(stat -Lc '%d:%i' -- "$tu")
 count=$(jq -rs '
     def path: type == "string" and length > 0 and (test("[\u0000\r\n]") | not);
     if length != 1 or (.[0] | type != "array" or length == 0)
@@ -77,8 +81,8 @@ count=$(jq -rs '
         (.command | type == "string" and length > 0))
     then if .file | startswith("/") then .file else .directory + "/" + .file end
     else error("invalid compilation database path") end
-' "$build/compile_commands.raw.json" | xargs -r -d '\n' realpath -m -- | \
-    jq -Rn --arg tu "$tu_path" '[inputs | select(. == $tu)] | length')
+' "$build/compile_commands.raw.json" | xargs -r -d '\n' stat -Lc '%d:%i' -- | \
+    jq -Rn --arg tu "$tu_id" '[inputs | select(. == $tu)] | length')
 object_hash=$(digest < "$object")
 wrapper_hash=$(digest < src/main.cpp)
 printf '%s: %s -> %s -> %s(%s)\n' "$board" "$tu" "$object" "$archive" "$member"
