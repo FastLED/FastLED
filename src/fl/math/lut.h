@@ -73,8 +73,7 @@ template <typename T> class LUT {
 
         const T &a = data[idx0];
         const T &b = data[idx1];
-        // a + (b-a) * blend/255
-        return a + (b - a) * blend / 255;
+        return interpolate(a, b, blend, 255);
     }
 
     T interp16(u16 alpha) FL_NO_EXCEPT {
@@ -94,11 +93,29 @@ template <typename T> class LUT {
 
         const T &a = data[idx0];
         const T &b = data[idx1];
-        // a + (b-a) * blend/65535
-        return a + (b - a) * blend / 65535;
+        return interpolate(a, b, blend, 65535);
     }
 
   private:
+    template <typename U, typename Blend, typename Scale>
+    static U interpolate(const U &a, const U &b, Blend blend, Scale scale) FL_NO_EXCEPT {
+        return a + (b - a) * blend / scale;
+    }
+
+    template <typename Blend, typename Scale>
+    static u16 interpolate(u16 a, u16 b, Blend blend, Scale scale) FL_NO_EXCEPT {
+        // The magnitude fits u32, but not signed int. Apply the direction
+        // after division so descending steps still truncate toward zero.
+        const u32 delta = b >= a ? b - a : a - b;
+        const u32 step = delta * blend / scale;
+        return static_cast<u16>(b >= a ? a + step : a - step);
+    }
+
+    template <typename Blend, typename Scale>
+    static u8 interpolate(u8 a, u8 b, Blend blend, Scale scale) FL_NO_EXCEPT {
+        return static_cast<u8>(interpolate(u16(a), u16(b), blend, scale));
+    }
+
     fl::unique_ptr<T> mDataHandle;
     T *data = nullptr;
     u32 length;
