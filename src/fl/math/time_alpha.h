@@ -112,48 +112,34 @@ class TimeRamp : public TimeAlpha {
  *
  *
  */
+// Sample within 2^31 ms (~24.85 days) of trigger, even across millis()
+// rollover. Larger unsigned offsets are interpreted as pre-start, except
+// that the entire inclusive active interval takes priority for long ramps.
+// For durations >= 2^31 ms, only samples during the ramp are unambiguous.
 class TimeClampedTransition : public TimeAlpha {
   public:
     TimeClampedTransition(u32 duration) FL_NO_EXCEPT : mDuration(duration) {}
 
     void trigger(u32 now) FL_NO_EXCEPT override {
         mStart = now;
-        mEnd = now + mDuration;
+        mTriggered = true;
     }
 
     bool isActive(u32 now) const FL_NO_EXCEPT override {
-        bool not_started = (mEnd == 0) && (mStart == 0);
-        if (not_started) {
-            // if we have not started, we are not active
-            return false;
-        }
-        if (now < mStart) {
-            // if the time is before the start, we are not active
-            return false;
-        }
-        if (now > mEnd) {
-            // if the time is after the finished rising, we are not active
-            return false;
-        }
-        return true;
+        return mTriggered && now - mStart <= mDuration;
     }
 
     u8 update8(u32 now) FL_NO_EXCEPT override {
-        bool not_started = (mEnd == 0) && (mStart == 0);
-        if (not_started) {
-            // if we have not started, we are not active
-            return 0;
-        }
-        u8 out = time_alpha8(now, mStart, mEnd);
-        return out;
+        const u32 elapsed = now - mStart;
+        return hasStarted(elapsed) ? time_alpha8(elapsed, 0, mDuration) : 0;
     }
 
     float updatef(u32 now) FL_NO_EXCEPT override {
-        bool not_started = (mEnd == 0) && (mStart == 0);
-        if (not_started) {
+        const u32 elapsed = now - mStart;
+        if (!hasStarted(elapsed)) {
             return 0;
         }
-        float out = time_alphaf(now, mStart, mEnd);
+        float out = mDuration ? time_alphaf(elapsed, 0, mDuration) : 1.0f;
         if (mMaxClamp > 0.f) {
             out = fl::min(out, mMaxClamp);
         }
@@ -165,7 +151,11 @@ class TimeClampedTransition : public TimeAlpha {
   private:
     u32 mStart = 0;
     u32 mDuration = 0;
-    u32 mEnd = 0;
+    bool mTriggered = false;
+
+    bool hasStarted(u32 elapsed) const FL_NO_EXCEPT {
+        return mTriggered && (elapsed < 0x80000000u || elapsed <= mDuration);
+    }
     float mMaxClamp = -1.f; // default disabled.
 };
 

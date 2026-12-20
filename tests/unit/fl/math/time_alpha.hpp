@@ -50,6 +50,61 @@ FL_TEST_CASE("Test transition ramp") {
     FL_REQUIRE(ramp.update8(410) == 0);
 }
 
+FL_TEST_CASE("time alpha - long intervals do not overflow") {
+    FL_CHECK_EQ(fl::time_alpha16(65537, 0, 100000), 42949);
+    FL_CHECK_EQ(fl::time_alpha16(65538, 0, 100000), 42950);
+    FL_CHECK_EQ(fl::time_alpha16(100000, 0, 100000), 65535);
+    FL_CHECK_EQ(fl::time_alpha8(16843009, 0, 18000000), 238);
+    FL_CHECK_EQ(fl::time_alpha8(16843010, 0, 18000000), 238);
+    FL_CHECK_EQ(fl::time_alpha8(18000000, 0, 18000000), 255);
+    FL_CHECK_EQ(fl::time_alpha8(9, 10, 10), 0);
+    FL_CHECK_EQ(fl::time_alpha8(10, 10, 10), 255);
+    FL_CHECK_EQ(fl::time_alpha16(10, 10, 10), 65535);
+}
+
+FL_TEST_CASE("TimeClampedTransition - rollover matches ordinary timestamps") {
+    fl::TimeClampedTransition ordinary(32);
+    fl::TimeClampedTransition rollover(32);
+    ordinary.trigger(100);
+    rollover.trigger(0xfffffff0u);
+    FL_CHECK_EQ(rollover.update8(0xfffffff0u), 0);
+    FL_CHECK(rollover.isActive(0));
+    FL_CHECK_EQ(rollover.update8(0), 127);
+    FL_CHECK_EQ(rollover.updatef(0), 0.5f);
+    FL_CHECK(rollover.isActive(16));
+    FL_CHECK_FALSE(rollover.isActive(17));
+    FL_CHECK_EQ(rollover.updatef(17), 33.0f / 32.0f);
+    ordinary.set_max_clamp(0.75f);
+    rollover.set_max_clamp(0.75f);
+    FL_CHECK_EQ(rollover.updatef(16), 0.75f);
+
+    for (int offset = -1; offset <= 33; ++offset) {
+        const fl::u32 a = 100u + offset;
+        const fl::u32 b = 0xfffffff0u + offset;
+        FL_CHECK_EQ(rollover.isActive(b), ordinary.isActive(a));
+        FL_CHECK_EQ(rollover.update8(b), ordinary.update8(a));
+        FL_CHECK_EQ(rollover.update16(b), ordinary.update16(a));
+        FL_CHECK_EQ(rollover.updatef(b), ordinary.updatef(a));
+    }
+}
+
+FL_TEST_CASE("TimeClampedTransition - sampling window and zero duration") {
+    fl::TimeClampedTransition transition(32);
+    FL_CHECK_FALSE(transition.isActive(0));
+    transition.trigger(0xffffffe0u);
+    FL_CHECK(transition.isActive(0));
+    FL_CHECK_EQ(transition.update8(0), 255);
+    transition.trigger(0);
+    FL_CHECK_EQ(transition.update8(0x7fffffffu), 255);
+    FL_CHECK_EQ(transition.update8(0x80000000u), 0);
+    fl::TimeClampedTransition instant(0);
+    FL_CHECK_FALSE(instant.isActive(0));
+    instant.trigger(0);
+    FL_CHECK(instant.isActive(0));
+    FL_CHECK_EQ(instant.update8(0), 255);
+    FL_CHECK_EQ(instant.updatef(0), 1.0f);
+}
+
 FL_TEST_CASE("Real world Bug") {
     fl::TimeRamp transition = fl::TimeRamp(500, 0, 500);
 
