@@ -1,4 +1,4 @@
-// Unit tests for multi-channel video scaling.
+// Unit tests for scalar and multi-channel video scaling.
 
 #include "test.h"
 #include "FastLED.h"
@@ -11,6 +11,17 @@ FL_TEST_CASE("Video scaling - all byte pairs and mixed zero channels") {
     for (unsigned value = 0; value < 256; ++value) {
         for (unsigned scale = 0; scale < 256; ++scale) {
             const unsigned expected = value * scale / 256 + (value != 0 && scale != 0);
+            FL_CHECK_EQ(scale8_video(value, scale), expected);
+
+            const u8 scaled = scale8_video_LEAVING_R1_DIRTY(value, scale);
+            cleanup_R1();
+            FL_CHECK_EQ(scaled, expected);
+
+            u8 in_place = value;
+            nscale8_video_LEAVING_R1_DIRTY(in_place, scale);
+            cleanup_R1();
+            FL_CHECK_EQ(in_place, expected);
+
             u8 a = value, b = 0, c = value;
             nscale8x3_video(a, b, c, scale);
             FL_CHECK_EQ(a, expected);

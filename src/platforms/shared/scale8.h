@@ -37,7 +37,7 @@ constexpr u8 scale8_constexpr(u8 i, fract8 scale) FL_NO_EXCEPT {
 
 /// The "video" version of scale8() (C implementation)
 FL_ALWAYS_INLINE u8 scale8_video(u8 i, fract8 scale) FL_NO_EXCEPT {
-    u8 j = (((int)i * (int)scale) >> 8) + ((i && scale) ? 1 : 0);
+    u8 j = (((unsigned)i * (int)scale) >> 8) + ((i && scale) ? 1 : 0);
     return j;
 }
 
@@ -67,7 +67,7 @@ FL_ALWAYS_INLINE void nscale8_LEAVING_R1_DIRTY(u8 &i,
 /// @warning You **MUST** call cleanup_R1() after using this function!
 FL_ALWAYS_INLINE u8 scale8_video_LEAVING_R1_DIRTY(u8 i,
                                                                fract8 scale) FL_NO_EXCEPT {
-    u8 j = (((int)i * (int)scale) >> 8) + ((i && scale) ? 1 : 0);
+    u8 j = (((unsigned)i * (int)scale) >> 8) + ((i && scale) ? 1 : 0);
     return j;
 }
 
@@ -75,7 +75,7 @@ FL_ALWAYS_INLINE u8 scale8_video_LEAVING_R1_DIRTY(u8 i,
 /// @warning You **MUST** call cleanup_R1() after using this function!
 FL_ALWAYS_INLINE void nscale8_video_LEAVING_R1_DIRTY(u8 &i,
                                                              fract8 scale) FL_NO_EXCEPT {
-    i = (((int)i * (int)scale) >> 8) + ((i && scale) ? 1 : 0);
+    i = (((unsigned)i * (int)scale) >> 8) + ((i && scale) ? 1 : 0);
 }
 
 /// Clean up the r1 register after a series of *LEAVING_R1_DIRTY calls (C implementation)

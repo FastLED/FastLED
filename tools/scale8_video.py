@@ -1,12 +1,13 @@
 """Opt-in #5575/#5580 arithmetic experiment, not a compiler or hardware test.
 
 With the project environment and host c++ on PATH:
-    uv run --no-sync python tools/scale8_video.py --direct    # #5585 GREEN
-    uv run --no-sync python tools/scale8_video.py             # scalar RED
-    uv run --no-sync python tools/scale8_video.py --unsigned  # scalar candidate
+    uv run --no-sync python tools/scale8_video.py          # #5591 and #5585
+    uv run --no-sync python tools/scale8_video.py --direct # #5585 only
+    uv run --no-sync python tools/scale8_video.py --signed-baseline # negative control
 
-The direct paths now cast the channel to unsigned int. The usual arithmetic
-conversions convert the int scale operand to unsigned int before multiplication.
+Both paths cast the channel to unsigned int. The usual arithmetic conversions
+convert the int scale operand to unsigned int before multiplication. The ATtiny
+selector includes math/scale8_attiny.h, not its sibling math/scale8.h.
 
 Reproduce the target probes with CXX set to avr-g++ 7.3.0 (MCU=-mmcu=attiny85)
 or riscv32-esp-elf-g++ 15.2.0 (MCU empty):
@@ -95,7 +96,7 @@ def check_direct_source(source: str, channels: str) -> None:
 
 def check_source(source: str, prefix: str, name: str) -> None:
     """Reject drift in the signature, assignment, return or modelled expression."""
-    expression = "(((int)i * (int)scale) >> 8) + ((i && scale) ? 1 : 0)"
+    expression = "(((unsigned)i * (int)scale) >> 8) + ((i && scale) ? 1 : 0)"
     if name.startswith("nscale"):
         signature = f"void {name}(u8 &i, fract8 scale)"
         body = f"i = {expression};"
@@ -145,14 +146,15 @@ def check_pairs(bits: int, unsigned: bool, *, direct: bool = False) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--unsigned",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--signed-baseline",
         action="store_true",
-        help="model unsigned int casts instead of int for scalar helpers",
+        help="simulate the former signed scalar product (expected to fail on 16-bit int)",
     )
-    parser.add_argument("--direct", action="store_true", help="skip scalar helpers")
+    mode.add_argument("--direct", action="store_true", help="skip scalar helpers")
     args = parser.parse_args()
-    unsigned: bool = args.unsigned
+    unsigned = not args.signed_baseline
     start = perf_counter()
     passed = True
     direct_source = (PLATFORMS / "scale8.h").read_text(encoding="utf-8")
@@ -167,7 +169,7 @@ def main() -> int:
                     header,
                     name,
                     bits,
-                    "unsigned candidate" if unsigned else "signed baseline",
+                    "unsigned source" if unsigned else "simulated signed baseline",
                 )
                 if not check_pairs(bits, unsigned):
                     passed = False
