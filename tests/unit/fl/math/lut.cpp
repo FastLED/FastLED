@@ -109,6 +109,41 @@ FL_TEST_CASE("LUT byte interpolation avoids 16-bit int overflow") {
     FL_CHECK_EQ(lut.interp16(32767), 128);
 }
 
+FL_TEST_CASE("LUT signed and unsigned scalar interpolation preserves direction") {
+    fl::i16 signedValues[] = {-32768, 32767};
+    fl::LUT<fl::i16> signedLut(2, signedValues);
+    FL_CHECK_EQ(signedLut.interp16(65534), 32766);
+
+    fl::u32 unsignedValues[] = {255, 0};
+    fl::LUT<fl::u32> unsignedLut(2, unsignedValues);
+    FL_CHECK_EQ(unsignedLut.interp8(128), 127u);
+
+    const fl::u32 alphas8[] = {0, 1, 128, 254, 255};
+    const fl::u32 alphas16[] = {0, 1, 32768, 65534, 65535};
+    for (int direction = 0; direction < 2; ++direction) {
+        signedValues[0] = direction ? 32767 : -32768;
+        signedValues[1] = direction ? -32768 : 32767;
+        unsignedValues[0] = direction ? 0xffffffffu : 0u;
+        unsignedValues[1] = direction ? 0u : 0xffffffffu;
+        for (auto alpha : alphas8) {
+            const fl::i64 signedExpected = fl::i64(signedValues[0]) +
+                (fl::i64(signedValues[1]) - signedValues[0]) * alpha / 255;
+            const fl::i64 unsignedExpected = fl::i64(unsignedValues[0]) +
+                (fl::i64(unsignedValues[1]) - unsignedValues[0]) * alpha / 255;
+            FL_CHECK_EQ(signedLut.interp8(alpha), signedExpected);
+            FL_CHECK_EQ(unsignedLut.interp8(alpha), unsignedExpected);
+        }
+        for (auto alpha : alphas16) {
+            const fl::i64 signedExpected = fl::i64(signedValues[0]) +
+                (fl::i64(signedValues[1]) - signedValues[0]) * alpha / 65535;
+            const fl::i64 unsignedExpected = fl::i64(unsignedValues[0]) +
+                (fl::i64(unsignedValues[1]) - unsignedValues[0]) * alpha / 65535;
+            FL_CHECK_EQ(signedLut.interp16(alpha), signedExpected);
+            FL_CHECK_EQ(unsignedLut.interp16(alpha), unsignedExpected);
+        }
+    }
+}
+
 FL_TEST_CASE("LUT interpolation preserves fractional values") {
     float values[] = {0.25f, 255.25f};
     fl::LUT<float> lut(2, values);

@@ -13,6 +13,7 @@ LUT - Look up table implementation for various types.
 #include "fl/stl/int.h"
 #include "fl/math/geometry.h"
 #include "fl/stl/noexcept.h"
+#include "fl/stl/type_traits.h"
 namespace fl {
 
 // LUT holds a look up table to map data from one
@@ -112,7 +113,13 @@ template <typename T> class LUT {
   private:
     template <typename U, typename Blend, typename Scale>
     static U interpolate(const U &a, const U &b, Blend blend, Scale scale) FL_NO_EXCEPT {
-        return a + (b - a) * blend / scale;
+        // Widen before subtraction: a full u32 delta times a 16-bit blend
+        // needs 48 magnitude bits plus a sign. Keep vector operands by reference.
+        using Operand = conditional_t<is_integral<U>::value && sizeof(U) <= sizeof(u32),
+                                      i64, const U &>;
+        Operand start = a;
+        Operand end = b;
+        return start + (end - start) * blend / scale;
     }
 
     template <typename Blend, typename Scale>
