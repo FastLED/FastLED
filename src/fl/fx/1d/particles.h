@@ -113,7 +113,7 @@ class Particles1d : public Fx1d {
         float getPower(u32 now) const FL_NO_EXCEPT;
 
         /// @brief Spawn with random position, velocity, color, and lifetime
-        void spawn(u16 numLeds) FL_NO_EXCEPT;
+        void spawn(u16 numLeds, u16 averageLifetimeMs) FL_NO_EXCEPT;
 
         /// @brief Spawn with specific parameters
         /// @param pos Initial position

@@ -43,7 +43,7 @@ void Particles1d::spawnRandomParticle() FL_NO_EXCEPT {
     // First, try to find an inactive particle
     for (size_t i = 0; i < mParticles.size(); i++) {
         if (!mParticles[i].active) {
-            mParticles[i].spawn(mNumLeds);
+            mParticles[i].spawn(mNumLeds, mLifetimeMs);
             return;
         }
     }
@@ -57,7 +57,7 @@ void Particles1d::spawnRandomParticle() FL_NO_EXCEPT {
             oldestIdx = i;
         }
     }
-    mParticles[oldestIdx].spawn(mNumLeds);
+    mParticles[oldestIdx].spawn(mNumLeds, mLifetimeMs);
 }
 
 void Particles1d::setLifetime(u16 lifetime_ms) FL_NO_EXCEPT {
@@ -93,12 +93,12 @@ float Particles1d::Particle::getPower(u32 now) const FL_NO_EXCEPT {
     return fl::clamp(power, 0.0f, 1.0f);
 }
 
-void Particles1d::Particle::spawn(u16 numLeds) FL_NO_EXCEPT {
+void Particles1d::Particle::spawn(u16 numLeds, u16 averageLifetimeMs) FL_NO_EXCEPT {
     pos = random16(numLeds);
     float speed = 0.02f + (random16(1000) / 1000.0f) * 0.13f;
     baseVel = random8(2) ? speed : -speed;
     baseColor = CHSV(random8(), random8(), 120 + random8(81));
-    lifetime = 4000 * (500 + random16(1000)) / 1000;  // 2-6 seconds
+    lifetime = static_cast<u32>(averageLifetimeMs) * (500 + random16(1000)) / 1000;
     birthTime = fl::millis();
     active = true;
 }
