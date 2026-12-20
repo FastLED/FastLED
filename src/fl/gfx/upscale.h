@@ -53,35 +53,34 @@ void upscaleRectangular(const CRGB *input, CRGB *output, u16 inputWidth,
 void upscaleRectangularPowerOf2(const CRGB *input, CRGB *output, u8 inputWidth,
                                 u8 inputHeight, u8 outputWidth, u8 outputHeight) FL_NO_EXCEPT;
 
-//
+/// Singleton output axes sample input coordinate zero. Empty inputs and
+/// grids exceeding the u16 pixel index range leave the output unchanged.
 inline void upscale(const CRGB *input, CRGB *output, u16 inputWidth,
                     u16 inputHeight, const fl::XYMap& xyMap) FL_NO_EXCEPT {
-    u16 outputWidth = xyMap.getWidth();
-    u16 outputHeight = xyMap.getHeight();
-    const bool wontFit =
-        (outputWidth != xyMap.getWidth() || outputHeight != xyMap.getHeight());
-    
-    // Check if we can use the optimized rectangular version
-    const bool isRectangular = (xyMap.getType() == XYMap::kLineByLine);
-    
-    if (isRectangular) {
-        // Use optimized rectangular version that bypasses XY mapping
-        if (wontFit || (inputWidth & (inputWidth - 1)) ||
-            (inputHeight & (inputHeight - 1))) {
-            upscaleRectangular(input, output, inputWidth, inputHeight, 
-                              outputWidth, outputHeight);
-        } else {
+    const u16 outputWidth = xyMap.getWidth();
+    const u16 outputHeight = xyMap.getHeight();
+    if (!inputWidth || !inputHeight ||
+        static_cast<u32>(inputWidth) * inputHeight > 65535u ||
+        static_cast<u32>(outputWidth) * outputHeight > 65535u) {
+        return;
+    }
+    const bool useFastPath = inputWidth <= 255 && inputHeight <= 255 &&
+                             outputWidth <= 255 && outputHeight <= 255 &&
+                             !(inputWidth & (inputWidth - 1)) &&
+                             !(inputHeight & (inputHeight - 1));
+
+    if (xyMap.getType() == XYMap::kLineByLine) {
+        if (useFastPath) {
             upscaleRectangularPowerOf2(input, output, inputWidth, inputHeight,
-                                      outputWidth, outputHeight);
+                                       outputWidth, outputHeight);
+        } else {
+            upscaleRectangular(input, output, inputWidth, inputHeight,
+                               outputWidth, outputHeight);
         }
-    } else {
-        // Use the original XY-mapped versions
-    if (wontFit || (inputWidth & (inputWidth - 1)) ||
-        (inputHeight & (inputHeight - 1))) {
-        upscaleArbitrary(input, output, inputWidth, inputHeight, xyMap);
-    } else {
+    } else if (useFastPath) {
         upscalePowerOf2(input, output, inputWidth, inputHeight, xyMap);
-        }
+    } else {
+        upscaleArbitrary(input, output, inputWidth, inputHeight, xyMap);
     }
 }
 

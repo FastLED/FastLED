@@ -3,6 +3,7 @@
 // VIBE CODED WITH AI
 
 #include "fl/gfx/downscale.h"
+#include "fl/gfx/detail/scale_coordinate.h"
 #include "fl/stl/compiler_control.h"
 #include "fl/stl/int.h"
 
@@ -81,17 +82,6 @@ void downscaleHalf(const CRGB *src, const XYMap &srcXY, CRGB *dst,
     }
 }
 
-// floor(edge * srcSize * 256 / dstSize). Widen before multiplying on AVR,
-// then split off whole pixels if the Q8 numerator would overflow u32.
-static inline u32 downscaleBoundary(u16 edge, u16 srcSize,
-                                    u16 dstSize) FL_NO_EXCEPT {
-    const u32 product = static_cast<u32>(edge) * srcSize;
-    if (product <= 0x00ffffffu) {
-        return (product << 8) / dstSize;
-    }
-    return ((product / dstSize) << 8) + ((product % dstSize) << 8) / dstSize;
-}
-
 void downscaleArbitrary(const CRGB *src, const XYMap &srcXY, CRGB *dst,
                         const XYMap &dstXY) FL_NO_EXCEPT {
     const fl::u16 srcWidth = srcXY.getWidth();
@@ -108,12 +98,12 @@ void downscaleArbitrary(const CRGB *src, const XYMap &srcXY, CRGB *dst,
 
     for (fl::u16 dy = 0; dy < dstHeight; ++dy) {
         // Fractional boundaries in Q8.8
-        fl::u32 dstY0 = downscaleBoundary(dy, srcHeight, dstHeight);
-        fl::u32 dstY1 = downscaleBoundary(dy + 1, srcHeight, dstHeight);
+        fl::u32 dstY0 = detail::scaleCoordinateQ8(dy, srcHeight, dstHeight);
+        fl::u32 dstY1 = detail::scaleCoordinateQ8(dy + 1, srcHeight, dstHeight);
 
         for (fl::u16 dx = 0; dx < dstWidth; ++dx) {
-            fl::u32 dstX0 = downscaleBoundary(dx, srcWidth, dstWidth);
-            fl::u32 dstX1 = downscaleBoundary(dx + 1, srcWidth, dstWidth);
+            fl::u32 dstX0 = detail::scaleCoordinateQ8(dx, srcWidth, dstWidth);
+            fl::u32 dstX1 = detail::scaleCoordinateQ8(dx + 1, srcWidth, dstWidth);
 
             fl::u64 rSum = 0, gSum = 0, bSum = 0;
             fl::u32 totalWeight = 0;

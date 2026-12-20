@@ -6,6 +6,7 @@
 
 #include "crgb.h"
 #include "fl/gfx/upscale.h"
+#include "fl/gfx/detail/scale_coordinate.h"
 #include "fl/math/xymap.h"
 #include "fl/stl/noexcept.h"
 
@@ -22,12 +23,9 @@ void upscaleRectangular(const CRGB *input, CRGB *output, u16 inputWidth,
     const u16 scale_factor = 256; // Using 8 bits for the fractional part
 
     for (u16 y = 0; y < outputHeight; y++) {
+        const u32 fy = detail::scaleCoordinateQ8(y, inputHeight - 1, outputHeight - 1);
         for (u16 x = 0; x < outputWidth; x++) {
-            // Calculate the corresponding position in the input grid
-            u32 fx = ((u32)x * (inputWidth - 1) * scale_factor) /
-                          (outputWidth - 1);
-            u32 fy = ((u32)y * (inputHeight - 1) * scale_factor) /
-                          (outputHeight - 1);
+            const u32 fx = detail::scaleCoordinateQ8(x, inputWidth - 1, outputWidth - 1);
 
             u16 ix = fx / scale_factor; // Integer part of x
             u16 iy = fy / scale_factor; // Integer part of y
@@ -63,10 +61,9 @@ void upscaleRectangular(const CRGB *input, CRGB *output, u16 inputWidth,
 void upscaleRectangularPowerOf2(const CRGB *input, CRGB *output, u8 inputWidth,
                                 u8 inputHeight, u8 outputWidth, u8 outputHeight) FL_NO_EXCEPT {
     for (u8 y = 0; y < outputHeight; y++) {
+        const u16 fy = detail::scaleCoordinateQ8(y, inputHeight - 1, outputHeight - 1);
         for (u8 x = 0; x < outputWidth; x++) {
-            // The 8.8 result fits in u16, but its numerator needs up to 24 bits.
-            u16 fx = ((u32)x * (inputWidth - 1) * 256) / (outputWidth - 1);
-            u16 fy = ((u32)y * (inputHeight - 1) * 256) / (outputHeight - 1);
+            const u16 fx = detail::scaleCoordinateQ8(x, inputWidth - 1, outputWidth - 1);
 
             u8 ix = fx >> 8; // Integer part
             u8 iy = fy >> 8;
@@ -110,12 +107,9 @@ void upscaleArbitrary(const CRGB *input, CRGB *output, u16 inputWidth,
     const u16 scale_factor = 256; // Using 8 bits for the fractional part
 
     for (u16 y = 0; y < outputHeight; y++) {
+        const u32 fy = detail::scaleCoordinateQ8(y, inputHeight - 1, outputHeight - 1);
         for (u16 x = 0; x < outputWidth; x++) {
-            // Calculate the corresponding position in the input grid
-            u32 fx = ((u32)x * (inputWidth - 1) * scale_factor) /
-                          (outputWidth - 1);
-            u32 fy = ((u32)y * (inputHeight - 1) * scale_factor) /
-                          (outputHeight - 1);
+            const u32 fx = detail::scaleCoordinateQ8(x, inputWidth - 1, outputWidth - 1);
 
             u16 ix = fx / scale_factor; // Integer part of x
             u16 iy = fy / scale_factor; // Integer part of y
@@ -168,19 +162,17 @@ u8 bilinearInterpolate(u8 v00, u8 v10, u8 v01, u8 v11,
 
 void upscalePowerOf2(const CRGB *input, CRGB *output, u8 inputWidth,
                      u8 inputHeight, const XYMap& xyMap) FL_NO_EXCEPT {
-    u8 width = xyMap.getWidth();
-    u8 height = xyMap.getHeight();
-    if (width != xyMap.getWidth() || height != xyMap.getHeight()) {
-        // xyMap has width and height that do not fit in an u16.
+    if (xyMap.getWidth() > 255 || xyMap.getHeight() > 255) {
         return;
     }
+    const u8 width = xyMap.getWidth();
+    const u8 height = xyMap.getHeight();
     u16 n = xyMap.getTotal();
 
     for (u8 y = 0; y < height; y++) {
+        const u16 fy = detail::scaleCoordinateQ8(y, inputHeight - 1, height - 1);
         for (u8 x = 0; x < width; x++) {
-            // The 8.8 result fits in u16, but its numerator needs up to 24 bits.
-            u16 fx = ((u32)x * (inputWidth - 1) * 256) / (width - 1);
-            u16 fy = ((u32)y * (inputHeight - 1) * 256) / (height - 1);
+            const u16 fx = detail::scaleCoordinateQ8(x, inputWidth - 1, width - 1);
 
             u8 ix = fx >> 8; // Integer part
             u8 iy = fy >> 8;
@@ -271,9 +263,9 @@ void upscaleArbitraryFloat(const CRGB *input, CRGB *output, u16 inputWidth,
     for (u16 y = 0; y < outputHeight; y++) {
         for (u16 x = 0; x < outputWidth; x++) {
             // Map output pixel to input grid position
-            float fx =
+            const float fx = outputWidth == 1 ? 0.0f :
                 static_cast<float>(x) * (inputWidth - 1) / (outputWidth - 1);
-            float fy =
+            const float fy = outputHeight == 1 ? 0.0f :
                 static_cast<float>(y) * (inputHeight - 1) / (outputHeight - 1);
 
             u16 ix = static_cast<u16>(fx);
@@ -313,20 +305,19 @@ void upscaleArbitraryFloat(const CRGB *input, CRGB *output, u16 inputWidth,
 // Floating-point version for power-of-two grid sizes
 void upscaleFloat(const CRGB *input, CRGB *output, u8 inputWidth,
                   u8 inputHeight, const XYMap& xyMap) FL_NO_EXCEPT {
-    u8 outputWidth = xyMap.getWidth();
-    u8 outputHeight = xyMap.getHeight();
-    if (outputWidth != xyMap.getWidth() || outputHeight != xyMap.getHeight()) {
-        // xyMap has width and height that do not fit in a u8.
+    if (xyMap.getWidth() > 255 || xyMap.getHeight() > 255) {
         return;
     }
+    const u8 outputWidth = xyMap.getWidth();
+    const u8 outputHeight = xyMap.getHeight();
     u16 n = xyMap.getTotal();
 
     for (u8 y = 0; y < outputHeight; y++) {
         for (u8 x = 0; x < outputWidth; x++) {
             // Map output pixel to input grid position
-            float fx =
+            const float fx = outputWidth == 1 ? 0.0f :
                 static_cast<float>(x) * (inputWidth - 1) / (outputWidth - 1);
-            float fy =
+            const float fy = outputHeight == 1 ? 0.0f :
                 static_cast<float>(y) * (inputHeight - 1) / (outputHeight - 1);
 
             u8 ix = static_cast<u8>(fx);
