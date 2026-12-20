@@ -173,7 +173,8 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 blend_u8_16(simd_u8x16 a, simd_u8x16 b, 
     // result = a + ((b - a) * amount) / 256
     for (int i = 0; i < 16; ++i) {
         i16 diff = static_cast<i16>(b.data[i]) - static_cast<i16>(a.data[i]);
-        i16 scaled = (diff * amount) >> 8;
+        // The product spans +/-65025, beyond a 16-bit int on AVR.
+        const i32 scaled = (static_cast<i32>(diff) * amount) >> 8;
         result.data[i] = static_cast<u8>(a.data[i] + scaled);
     }
     return result;

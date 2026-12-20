@@ -54,6 +54,8 @@ namespace {
 namespace host = fl::simd::platforms;
 #if !FL_SIMD_BACKEND_IS_FALLBACK
 namespace fallback = fl::simd::platforms_fallback;
+#else
+namespace fallback = host;
 #endif
 
 #if !FL_SIMD_BACKEND_IS_FALLBACK
@@ -257,6 +259,24 @@ FL_TEST_CASE("SIMD contract: narrow_u16x16_to_u8 clamps its lanes as unsigned") 
     host::store_u8_32(out, host::narrow_u16x16_to_u8(big, big));
     for (int i = 0; i < 32; ++i) {
         FL_CHECK_EQ(int(out[i]), 255);
+    }
+}
+
+FL_TEST_CASE("Fallback blend keeps both extreme directions for every amount") {
+    const fallback::simd_u8x16 zero{};
+    fallback::simd_u8x16 full{};
+    for (auto &lane : full.data) {
+        lane = 255;
+    }
+    for (fl::u32 amount = 0; amount < 256; ++amount) {
+        const auto s = static_cast<fl::u8>(amount);
+        const auto up = fallback::blend_u8_16(zero, full, s);
+        const auto down = fallback::blend_u8_16(full, zero, s);
+        // Nonnegative weighted sums give floor rounding without signed shifts.
+        for (int lane = 0; lane < 16; ++lane) {
+            FL_CHECK_EQ(up.data[lane], 255 * amount / 256);
+            FL_CHECK_EQ(down.data[lane], 255 * (256 - amount) / 256);
+        }
     }
 }
 
