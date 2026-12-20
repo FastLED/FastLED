@@ -48,7 +48,7 @@ FL_ALWAYS_INLINE u8 scale8_LEAVING_R1_DIRTY(u8 i,
 #if (FASTLED_SCALE8_FIXED == 1)
     return (((u16)i) * ((u16)(scale) + 1)) >> 8;
 #else
-    return ((int)i * (int)(scale)) >> 8;
+    return ((u16)i * (u16)(scale)) >> 8;
 #endif
 }
 
@@ -59,7 +59,7 @@ FL_ALWAYS_INLINE void nscale8_LEAVING_R1_DIRTY(u8 &i,
 #if (FASTLED_SCALE8_FIXED == 1)
     i = (((u16)i) * ((u16)(scale) + 1)) >> 8;
 #else
-    i = ((int)i * (int)(scale)) >> 8;
+    i = ((u16)i * (u16)(scale)) >> 8;
 #endif
 }
 
