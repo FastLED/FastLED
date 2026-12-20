@@ -120,6 +120,31 @@ FL_TEST_CASE("downscale 11x11 to 2x2") {
     }
 }
 
+FL_TEST_CASE("downscale - final source pixels on both axes") {
+    CRGB src[9216];
+    CRGB dst[2048];
+    // 512 * 128 overflows a 16-bit product; 9216 * 2048 * 256
+    // overflows even a 32-bit Q8 numerator. Neither uses downscaleHalf.
+    for (int n : {512, 9216}) {
+        const int m = n == 512 ? 128 : 2048;
+        // The last four white pixels cover 4/4 or 4/4.5 of the final bin.
+        const int expected = n == 512 ? 255 : 227;
+        for (int i = 0; i < n; ++i) {
+            src[i] = i >= n - 4 ? CRGB(255, 255, 255) : CRGB(0, 0, 0);
+        }
+        for (bool vertical : {false, true}) {
+            const auto srcMap = fl::XYMap::constructRectangularGrid(
+                vertical ? 1 : n, vertical ? n : 1);
+            const auto dstMap = fl::XYMap::constructRectangularGrid(
+                vertical ? 1 : m, vertical ? m : 1);
+            dst[m - 1] = CRGB(0, 0, 0);
+            downscale(src, srcMap, dst, dstMap);
+            FL_CHECK(dst[m - 2] == CRGB(0, 0, 0));
+            FL_CHECK(dst[m - 1] == CRGB(expected, expected, expected));
+        }
+    }
+}
+
 // Grouped tests
 #include "tests/unit/fl/gfx/splat.hpp"
 FL_TEST_FILE(FL_FILEPATH) {
