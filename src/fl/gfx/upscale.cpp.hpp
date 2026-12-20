@@ -64,10 +64,9 @@ void upscaleRectangularPowerOf2(const CRGB *input, CRGB *output, u8 inputWidth,
                                 u8 inputHeight, u8 outputWidth, u8 outputHeight) FL_NO_EXCEPT {
     for (u8 y = 0; y < outputHeight; y++) {
         for (u8 x = 0; x < outputWidth; x++) {
-            // Use 8-bit fixed-point arithmetic with 8 fractional bits
-            // (scale factor of 256)
-            u16 fx = ((u16)x * (inputWidth - 1) * 256) / (outputWidth - 1);
-            u16 fy = ((u16)y * (inputHeight - 1) * 256) / (outputHeight - 1);
+            // The 8.8 result fits in u16, but its numerator needs up to 24 bits.
+            u16 fx = ((u32)x * (inputWidth - 1) * 256) / (outputWidth - 1);
+            u16 fy = ((u32)y * (inputHeight - 1) * 256) / (outputHeight - 1);
 
             u8 ix = fx >> 8; // Integer part
             u8 iy = fy >> 8;
@@ -179,11 +178,9 @@ void upscalePowerOf2(const CRGB *input, CRGB *output, u8 inputWidth,
 
     for (u8 y = 0; y < height; y++) {
         for (u8 x = 0; x < width; x++) {
-            // Use 8-bit fixed-point arithmetic with 8 fractional bits
-            // (scale factor of 256)
-            u16 fx = ((u16)x * (inputWidth - 1) * 256) / (width - 1);
-            u16 fy =
-                ((u16)y * (inputHeight - 1) * 256) / (height - 1);
+            // The 8.8 result fits in u16, but its numerator needs up to 24 bits.
+            u16 fx = ((u32)x * (inputWidth - 1) * 256) / (width - 1);
+            u16 fy = ((u32)y * (inputHeight - 1) * 256) / (height - 1);
 
             u8 ix = fx >> 8; // Integer part
             u8 iy = fy >> 8;
