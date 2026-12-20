@@ -224,11 +224,12 @@ u8 bilinearInterpolatePowerOf2(u8 v00, u8 v10, u8 v01,
     u16 dx_inv = 256 - dx; // 0 to 256
     u16 dy_inv = 256 - dy; // 0 to 256
 
-    // Scale down weights to fit into u16
-    u16 w00 = (dx_inv * dy_inv) >> 8; // Max value 256
-    u16 w10 = (dx * dy_inv) >> 8;
-    u16 w01 = (dx_inv * dy) >> 8;
-    u16 w11 = (dx * dy) >> 8;
+    // Widen before multiplying: 256 * 256 needs 17 bits, and dx * dy
+    // can overflow a signed 16-bit int after integer promotion.
+    u16 w00 = (static_cast<u32>(dx_inv) * dy_inv) >> 8;
+    u16 w10 = (static_cast<u32>(dx) * dy_inv) >> 8;
+    u16 w01 = (static_cast<u32>(dx_inv) * dy) >> 8;
+    u16 w11 = (static_cast<u32>(dx) * dy) >> 8;
 
     // Sum of weights should be approximately 256
     u16 weight_sum = w00 + w10 + w01 + w11;
