@@ -85,6 +85,16 @@ FL_TEST_CASE("Color adjustment preserves exact correction and temperature roundi
     }
 }
 
+FL_TEST_CASE("hsv2rgb_raw - brightness floor across signed 16-bit boundary") {
+    const fl::u8 saturation[] = {0, 126, 127};
+    const fl::u8 expected[] = {254, 128, 127};
+    for (unsigned i = 0; i < 3; ++i) {
+        CRGB rgb;
+        hsv2rgb_raw(CHSV(0, saturation[i], 255), rgb);
+        FL_CHECK_EQ(rgb.b, expected[i]);
+    }
+}
+
 FL_TEST_CASE("Simple") {
     static CRGB leds[NUM_LEDS];  // Use static to avoid global constructor warning
     FastLED.addLeds<APA102, DATA_PIN, CLOCK_PIN, BGR>(leds, NUM_LEDS);

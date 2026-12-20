@@ -63,7 +63,8 @@ FL_NO_EXCEPT {
     // The brightness floor is minimum number that all of
     // R, G, and B will be set to.
     fl::u8 invsat = APPLY_DIMMING( 255 - saturation);  // cppcheck-suppress selfAssignment
-    fl::u8 brightness_floor = (value * invsat) / 256;
+    // Keep the product unsigned on targets with 16-bit int (up to 65025).
+    fl::u8 brightness_floor = (static_cast<fl::u16>(value) * invsat) / 256;
 
     // The color amplitude is the maximum amount of R, G, and B
     // that will be added on top of the brightness_floor to
