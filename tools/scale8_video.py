@@ -5,6 +5,11 @@ With the project environment and host c++ on PATH:
     uv run --no-sync python tools/scale8_video.py --direct # #5585 only
     uv run --no-sync python tools/scale8_video.py --signed-baseline # negative control
 
+The source guards preprocess isolated headers with host c++, SCALE8_C=1
+and FASTLED_SCALE8_FIXED=1. This does not verify target dispatch or macros
+from included headers. Run the inactive-definition negative controls with:
+    uv run --no-sync python -m unittest tools.test_scale8_video
+
 Both paths cast the channel to unsigned int. The usual arithmetic conversions
 convert the int scale operand to unsigned int before multiplication. The ATtiny
 selector includes math/scale8_attiny.h, not its sibling math/scale8.h.
@@ -30,6 +35,7 @@ The per-step check still applies to each current byte, not a snapshot contract.
 """
 
 import argparse
+import re
 from pathlib import Path
 from time import perf_counter
 
@@ -64,8 +70,15 @@ def check_direct_source(source: str, channels: str) -> None:
         f"{assignments} #elif SCALE8_AVRASM == 1"
     )
     normalized = " ".join(source.split())
-    # Preserve signature macros by omitting includes. Use the host C++
-    # preprocessor only to select the modelled branch, not to infer board flags.
+    body = expected.replace("#if SCALE8_C == 1 ", "").replace(
+        "#elif SCALE8_AVRASM == 1", "}"
+    )
+    if normalized.count(expected) != 1 or active_source(source).count(body) != 1:
+        raise ValueError(f"Recheck the direct C model for {name}: source changed")
+
+
+def active_source(source: str) -> str:
+    """Select the modelled branch, omitting includes to preserve signature macros."""
     isolated = "\n".join(
         line
         for line in source.splitlines()
@@ -87,11 +100,18 @@ def check_direct_source(source: str, channels: str) -> None:
         stdout=PIPE,
         check=True,
     ).stdout
-    body = expected.replace("#if SCALE8_C == 1 ", "").replace(
-        "#elif SCALE8_AVRASM == 1", "}"
+    # Preprocessing retains literals. Mask them before whitespace folding so a
+    # quoted copy cannot stand in for a missing function (including raw strings).
+    code = re.sub(
+        r"\b[0-9][\w.]*('[\w.]+)+|"  # Numeric digit separators, not quotes.
+        r'R"([^\s()\\]{0,16})\(.*?\)\2"|'
+        r'"(?:\\.|[^"\\])*"|'
+        r"'(?:\\.|[^'\\])*'",
+        "<literal>",
+        active,
+        flags=re.DOTALL,
     )
-    if normalized.count(expected) != 1 or " ".join(active.split()).count(body) != 1:
-        raise ValueError(f"Recheck the direct C model for {name}: source changed")
+    return " ".join(code.split())
 
 
 def check_source(source: str, prefix: str, name: str) -> None:
@@ -103,8 +123,10 @@ def check_source(source: str, prefix: str, name: str) -> None:
     else:
         signature = f"u8 {name}(u8 i, fract8 scale)"
         body = f"u8 j = {expression}; return j;"
-    expected = f"{prefix} {signature} FL_NO_EXCEPT {{ {body} }}"
-    if " ".join(source.split()).count(expected) != 1:
+    declaration = f"{prefix} {signature} FL_NO_EXCEPT"
+    expected = f"{declaration} {{ {body} }}"
+    active = active_source(source)
+    if active.count(declaration) != 1 or expected not in active:
         raise ValueError(f"Recheck the arithmetic model for {name}: source changed")
 
 
