@@ -50,6 +50,29 @@ FL_TEST_CASE("Test transition ramp") {
     FL_REQUIRE(ramp.update8(410) == 0);
 }
 
+FL_TEST_CASE("TimeRamp - byte output expands across the full range") {
+    struct CountingRamp : fl::TimeRamp {
+        CountingRamp() : fl::TimeRamp(255, 10, 10) {}
+        fl::u8 update8(fl::u32 now) FL_NO_EXCEPT override {
+            ++calls;
+            return fl::TimeRamp::update8(now);
+        }
+        unsigned calls = 0;
+    } ramp;
+    FL_CHECK_FALSE(ramp.isActive(0));
+    FL_CHECK_EQ(ramp.update16(0), 0);
+    FL_CHECK_EQ(ramp.updatef(0), 0.0f);
+
+    ramp.trigger(100);
+    for (fl::u32 byte = 0; byte <= 255; ++byte) {
+        ramp.calls = 0;
+        FL_CHECK_EQ(ramp.update16(100 + byte), byte * 257u);
+        FL_CHECK_EQ(ramp.calls, 1u);
+        FL_CHECK_EQ(ramp.updatef(100 + byte), static_cast<float>(byte) / 255.0f);
+        FL_CHECK_EQ(ramp.calls, 2u);
+    }
+}
+
 FL_TEST_CASE("time alpha - long intervals do not overflow") {
     FL_CHECK_EQ(fl::time_alpha16(65537, 0, 100000), 42949);
     FL_CHECK_EQ(fl::time_alpha16(65538, 0, 100000), 42950);

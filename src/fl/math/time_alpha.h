@@ -38,7 +38,7 @@ class TimeAlpha {
     virtual void trigger(u32 now) FL_NO_EXCEPT = 0;
     virtual u8 update8(u32 now) FL_NO_EXCEPT = 0;
     virtual u16 update16(u32 now) FL_NO_EXCEPT {
-        return static_cast<u16>(update8(now) << 8) + 0xFF;
+        return static_cast<u16>(update8(now) * 257u);
     }
     virtual float updatef(u32 now) FL_NO_EXCEPT {
         return static_cast<float>(update16(now)) / 65535.0f;
