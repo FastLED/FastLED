@@ -5,6 +5,7 @@
 #include "FastLED.h"
 #include "fl/math/intmap.h"
 #include "fl/math/lut.h"
+#include "fl/stl/limits.h"
 #include "fl/stl/stdint.h"
 #include "test.h"
 
@@ -178,6 +179,38 @@ FL_TEST_CASE("LUT interpolation preserves fractional values") {
     fl::LUT<float> lut(2, values);
     FL_CHECK_EQ(lut.interp8(128), 128.25f);
     FL_CHECK_EQ(lut.interp16(257), 1.25f);
+
+    values[0] = -128.0f;
+    values[1] = 127.0f;
+    FL_CHECK_EQ(lut.interp8(128), 0.0f);
+    FL_CHECK_EQ(lut.interp16(128 * 257u), 0.0f);
+}
+
+FL_TEST_CASE("LUT float interpolation stays finite at extreme values") {
+    const float maxFloat = fl::numeric_limits<float>::max();
+    float pairs[][2] = {{0.0f, maxFloat}, {maxFloat, 0.0f},
+                        {-maxFloat, maxFloat}, {maxFloat, -maxFloat},
+                        {maxFloat, maxFloat * 0.5f}};
+    for (auto &values : pairs) {
+        fl::LUT<float> lut(2, values);
+        FL_CHECK_EQ(lut.interp8(0), values[0]);
+        FL_CHECK_EQ(lut.interp8(255), values[1]);
+        FL_CHECK_EQ(lut.interp16(0), values[0]);
+        FL_CHECK_EQ(lut.interp16(65535), values[1]);
+
+        const auto check = [&](double result, double weight) {
+            const double a = values[0];
+            const double b = values[1];
+            const double expected = a * (1.0 - weight) + b * weight;
+            const double tolerance = double(maxFloat) * 1e-6;
+            FL_CHECK_GE(result, a < b ? a : b);
+            FL_CHECK_LE(result, a < b ? b : a);
+            FL_CHECK_GE(result, expected - tolerance);
+            FL_CHECK_LE(result, expected + tolerance);
+        };
+        check(lut.interp8(128), 128.0 / 255.0);
+        check(lut.interp16(32768), 32768.0 / 65535.0);
+    }
 }
 
 } // FL_TEST_FILE

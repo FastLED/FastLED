@@ -12,6 +12,7 @@ LUT - Look up table implementation for various types.
 
 #include "fl/stl/int.h"
 #include "fl/math/geometry.h"
+#include "fl/stl/limits.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/type_traits.h"
 namespace fl {
@@ -134,6 +135,22 @@ template <typename T> class LUT {
     template <typename Blend, typename Scale>
     static u8 interpolate(u8 a, u8 b, Blend blend, Scale scale) FL_NO_EXCEPT {
         return static_cast<u8>(interpolate(u16(a), u16(b), blend, scale));
+    }
+
+    template <typename Blend, typename Scale>
+    static float interpolate(float a, float b, Blend blend, Scale scale) FL_NO_EXCEPT {
+        // Preserve ordinary rounding (including exact zero crossings) when
+        // doubling the magnitude and multiplying by any u16 blend is safe.
+        constexpr float limit = numeric_limits<float>::max() / 131072.0f;
+        if (a >= -limit && a <= limit && b >= -limit && b <= limit)
+            return a + (b - a) * blend / scale;
+
+        // Normalize before multiplying. Across zero even the delta can
+        // overflow, so weight the endpoints separately in that case.
+        const float weight = static_cast<float>(blend) / scale;
+        if ((a < 0.0f) != (b < 0.0f))
+            return a * (1.0f - weight) + b * weight;
+        return a + (b - a) * weight;
     }
 
     template <typename Blend, typename Scale>
