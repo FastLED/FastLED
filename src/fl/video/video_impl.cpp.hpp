@@ -137,10 +137,11 @@ bool VideoImpl::draw(fl::u32 now, fl::span<CRGB> leds) FL_NO_EXCEPT {
                     mFrameInterpolator->getFrameTracker();
                 fl::u32 micros_per_frame =
                     frame_tracker.microsecondsPerFrame();
-                fl::u32 millis_left =
-                    (frames_remaining * micros_per_frame) / 1000;
+                // A 32-bit microsecond count wraps after about 72 minutes.
+                const fl::u64 millis_left =
+                    (static_cast<fl::u64>(frames_remaining) * micros_per_frame) / 1000;
                 if (millis_left < mFadeOutTime) {
-                    brightness = millis_left * 255 / mFadeOutTime;
+                    brightness = static_cast<fl::u32>(millis_left * 255 / mFadeOutTime);
                 }
             }
         }

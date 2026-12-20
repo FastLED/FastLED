@@ -745,6 +745,26 @@ FL_TEST_CASE("Video duration") {
     FL_CHECK_EQ(1000, uint32_t(duration_f + 0.5));
 }
 
+FL_TEST_CASE("video fadeout uses the full remaining frame duration") {
+    // At 10 fps, 42,950 frames exceed UINT32_MAX microseconds.
+    const auto checkFade = [](size_t frames, fl::u32 fadeMs, int expected) {
+        fl::Video video(1, 10, 2);
+        video.setFade(0, fadeMs);
+        auto file = fl::make_shared<FakeFilebuf>();
+        file->data.resize(frames * 3, 255);
+        video.begin(file);
+        CRGB pixel[1];
+        FL_REQUIRE(video.draw(0, pixel));
+        FL_REQUIRE(video.draw(100, pixel));
+        FL_CHECK_EQ(int(pixel[0].r), expected);
+    };
+    // Playback has read three frames including the interpolation lookahead.
+    checkFade(42955, 1000, 255);
+    checkFade(13, 1000, 255);
+    checkFade(8, 1000, 127);
+    checkFade(8, 0, 255);
+}
+
 FL_TEST_CASE("video with end frame fadeout") {
     fl::Video video(LEDS_PER_FRAME, FPS);
     video.setFade(0, 1000);
