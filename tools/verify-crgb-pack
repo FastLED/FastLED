@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# From repo root: bash tools/verify-crgb-pack [trusted-local-fbuild-directory [example]]
+# Defaults to Blink then generic metadata. Explicit examples require an exact record.
+# Host enumeration only. Target probes below do not execute firmware.
+set -euo pipefail
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+cat > "$work/check.cpp" <<'CPP'
+#include <fl/gfx/crgb.h>
+
+static_assert(__CHAR_BIT__ == 8 && sizeof(fl::u8) == 1 && sizeof(fl::u32) == 4,
+              "channel and packed widths");
+static_assert(fl::u8(-1) == 255 && fl::u32(-1) == 4294967295UL, "unsigned types");
+
+#ifdef TARGET_INT_BYTES
+static_assert(sizeof(int) == TARGET_INT_BYTES, "int model");
+static_assert(fl::CRGB(0, 0, 0).as_uint32_t() == 0xff000000UL, "opaque black");
+static_assert(fl::CRGB(255, 255, 255).as_uint32_t() == 0xffffffffUL, "white");
+static_assert(fl::CRGB(128, 254, 1).as_uint32_t() == 0xff80fe01UL, "order");
+#else
+#include <stdio.h>
+int main() {
+    for (unsigned long rgb = 0; rgb < 16777216UL; ++rgb) {
+        const fl::CRGB pixel(fl::u8(rgb / 65536), fl::u8(rgb / 256 % 256),
+                             fl::u8(rgb % 256));
+        const unsigned long actual = pixel.as_uint32_t();
+        const unsigned long expected = 4278190080UL + rgb; // opaque base + 24-bit ordinal
+        if (actual != expected) {
+            printf("rgb=%06lx expected=%08lx actual=%08lx\n", rgb, expected, actual);
+            return 1;
+        }
+    }
+}
+#endif
+CPP
+
+host=${CXX:-g++}
+flags=(-std=c++17 -O1 -fsanitize=undefined -fno-sanitize-recover=all)
+mkdir -p "$work/fl/gfx"
+perl -pe 's/\(u32\{g\} << 8\)/(u32{g} << 7)/' src/fl/gfx/crgb.h > "$work/fl/gfx/crgb.h"
+"$host" "${flags[@]}" -I"$work" -Isrc "$work/check.cpp" -o "$work/control"
+status=0
+witness=$("$work/control") || status=$?
+if [[ $status != 1 || $witness != 'rgb=000100 expected=ff000100 actual=ff000080' ]]; then
+    printf 'unknown: expected green shift control failure, got %s (%s)\n' "$status" "$witness" >&2
+    exit 1
+fi
+printf 'control: %s\n' "$witness"
+if command -v sha256sum >/dev/null; then
+    sha256sum src/fl/gfx/crgb.h
+else
+    shasum -a 256 src/fl/gfx/crgb.h
+fi
+host_triple=$("$host" -dumpmachine)
+host_version=$("$host" --version)
+[[ -n $host_triple && -n $host_version ]]
+printf 'host %s %s\n' "$host_triple" "${host_version%%$'\n'*}"
+"$host" "${flags[@]}" -Isrc "$work/check.cpp" -o "$work/original"
+"$work/original"
+printf 'host: all 16777216 RGB triples matched 0xffRRGGBB\n'
+
+# Use only the compiler and architecture flag from each fbuild record.
+# No board defines, SDK headers, optimization, linking or assembly validation.
+for board in uno esp32dev; do
+    directory=${1:-.build/fbuild}/$board
+    info=$directory/build_info_Blink.json
+    if [[ -n ${2:-} ]]; then
+        info=$directory/build_info_$2.json
+    elif [[ ! -f $info ]]; then
+        info=$directory/build_info.json
+    fi
+    printf 'record: %s\n' "$info"
+    compiler=$(jq -er --arg b "$board" '.[$b].cxx_path' "$info")
+    triple=$("$compiler" -dumpmachine)
+    case "$board:$triple" in
+        uno:avr) width=2; flag=-mmcu=atmega328p ;;
+        esp32dev:xtensa-esp-elf) width=4; flag=-mlongcalls ;;
+        *) printf 'unknown: %s target %s\n' "$board" "$triple" >&2; exit 1 ;;
+    esac
+    version=$("$compiler" -dumpfullversion)
+    [[ -n $version ]]
+    jq -e --arg b "$board" --arg f "$flag" \
+        '.[$b].cxx_flags | type == "array" and any(.[]; . == $f)' "$info" >/dev/null
+    "$compiler" "$flag" -std=c++17 -Isrc -DTARGET_INT_BYTES="$width" -x c++ -fsyntax-only "$work/check.cpp"
+    printf '%s %s GCC %s %s: widths and three constexpr examples passed\n' \
+        "$board" "$triple" "$version" "$flag"
+done
