@@ -103,6 +103,16 @@ FL_TEST_CASE("fl::map_range - u16 specialization") {
     }
 }
 
+FL_TEST_CASE("fl::map_range - narrow unsigned extrapolation and reversal") {
+    FL_CHECK_EQ((map_range<u8, u8>(255, 0, 1, 0, 255)), 255);
+    FL_CHECK_EQ((map_range<u8, u8>(200, 0, 255, 0, 255)), 200);
+    FL_CHECK_EQ((map_range<u8, u8>(200, 0, 255, 255, 0)), 55);
+    FL_CHECK_EQ((map_range<u16, u16>(10, 50, 100, 0, 65535)), 0);
+    FL_CHECK_EQ((map_range<u16, u16>(500, 0, 1000, 65535, 0)), 32768);
+    FL_CHECK_EQ((map_range<u16, u16>(60000, 65535, 0, 0, 65535)), 5535);
+    FL_CHECK_EQ((map_range<u16, u16>(65535, 0, 1, 65535, 0)), 0);
+}
+
 FL_TEST_CASE("fl::map_range - edge cases") {
     FL_SUBCASE("exact min boundary") {
         // When value equals in_min, should return out_min exactly
