@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# From repo root: bash tools/verify-crgb-pack [trusted-local-fbuild-directory]
+# From repo root: bash tools/verify-crgb-pack [trusted-local-fbuild-directory [example]]
+# Defaults to Blink then generic metadata. Explicit examples require an exact record.
 # Host enumeration only. Target probes below do not execute firmware.
 set -euo pipefail
 work=$(mktemp -d)
@@ -46,8 +47,15 @@ if [[ $status != 1 || $witness != 'rgb=000100 expected=ff000100 actual=ff000080'
     exit 1
 fi
 printf 'control: %s\n' "$witness"
-sha256sum src/fl/gfx/crgb.h
-printf 'host %s %s\n' "$("$host" -dumpmachine)" "$("$host" -dumpfullversion)"
+if command -v sha256sum >/dev/null; then
+    sha256sum src/fl/gfx/crgb.h
+else
+    shasum -a 256 src/fl/gfx/crgb.h
+fi
+host_triple=$("$host" -dumpmachine)
+host_version=$("$host" --version)
+[[ -n $host_triple && -n $host_version ]]
+printf 'host %s %s\n' "$host_triple" "${host_version%%$'\n'*}"
 "$host" "${flags[@]}" -Isrc "$work/check.cpp" -o "$work/original"
 "$work/original"
 printf 'host: all 16777216 RGB triples matched 0xffRRGGBB\n'
@@ -55,7 +63,14 @@ printf 'host: all 16777216 RGB triples matched 0xffRRGGBB\n'
 # Use only the compiler and architecture flag from each fbuild record.
 # No board defines, SDK headers, optimization, linking or assembly validation.
 for board in uno esp32dev; do
-    info=${1:-.build/fbuild}/$board/build_info.json
+    directory=${1:-.build/fbuild}/$board
+    info=$directory/build_info_Blink.json
+    if [[ -n ${2:-} ]]; then
+        info=$directory/build_info_$2.json
+    elif [[ ! -f $info ]]; then
+        info=$directory/build_info.json
+    fi
+    printf 'record: %s\n' "$info"
     compiler=$(jq -er --arg b "$board" '.[$b].cxx_path' "$info")
     triple=$("$compiler" -dumpmachine)
     case "$board:$triple" in
@@ -63,8 +78,11 @@ for board in uno esp32dev; do
         esp32dev:xtensa-esp-elf) width=4; flag=-mlongcalls ;;
         *) printf 'unknown: %s target %s\n' "$board" "$triple" >&2; exit 1 ;;
     esac
-    jq -e --arg b "$board" --arg f "$flag" '.[$b].cxx_flags | index($f) != null' "$info" >/dev/null
+    version=$("$compiler" -dumpfullversion)
+    [[ -n $version ]]
+    jq -e --arg b "$board" --arg f "$flag" \
+        '.[$b].cxx_flags | type == "array" and any(.[]; . == $f)' "$info" >/dev/null
     "$compiler" "$flag" -std=c++17 -Isrc -DTARGET_INT_BYTES="$width" -x c++ -fsyntax-only "$work/check.cpp"
     printf '%s %s GCC %s %s: widths and three constexpr examples passed\n' \
-        "$board" "$triple" "$("$compiler" -dumpfullversion)" "$flag"
+        "$board" "$triple" "$version" "$flag"
 done
