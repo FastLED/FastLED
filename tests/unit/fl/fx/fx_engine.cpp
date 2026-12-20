@@ -122,6 +122,32 @@ FL_TEST_CASE("test_fx_engine") {
 
 
 
+FL_TEST_CASE("Transition handles rollover and large durations") {
+    fl::Transition transition;
+    transition.start(0xffffff00u, 512);
+    FL_CHECK_TRUE(transition.isTransitioning(0xffffff00u));
+    FL_CHECK_EQ(transition.getProgress(0xffffff00u), 0);
+    FL_CHECK_TRUE(transition.isTransitioning(0));
+    FL_CHECK_EQ(transition.getProgress(0), 127);
+    FL_CHECK_FALSE(transition.isTransitioning(0x100u));
+    FL_CHECK_EQ(transition.getProgress(0x100u), 255);
+
+    transition.start(10, 1000);
+    FL_CHECK_EQ(transition.getProgress(0xffffffffu), 0);
+    FL_CHECK_FALSE(transition.isTransitioning(0xffffffffu));
+
+    transition.start(100, 0x80000000u);
+    FL_CHECK_EQ(transition.getProgress(99), 0);
+    FL_CHECK_FALSE(transition.isTransitioning(99));
+    FL_CHECK_EQ(transition.getProgress(0x80000064u), 255);
+
+    transition.start(100, 40000000u);
+    FL_CHECK_TRUE(transition.isTransitioning(20000100u));
+    FL_CHECK_EQ(transition.getProgress(20000100u), 127);
+    FL_CHECK_FALSE(transition.isTransitioning(40000100u));
+    FL_CHECK_EQ(transition.getProgress(40000100u), 255);
+}
+
 FL_TEST_CASE("test_transition") {
 
     FL_SUBCASE("Initial state") {
