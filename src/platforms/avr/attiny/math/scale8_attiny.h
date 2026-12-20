@@ -38,6 +38,8 @@ inline u8 scale8(u8 i, fract8 scale) FL_NO_EXCEPT {
         "  breq DONE_%=                 \n\t"
         "  clr %[work]                  \n\t"
 #endif
+        // A skipped ADD must rotate in zero. BRCC ensures this on later passes.
+        "  clc                          \n\t"
         "LOOP_%=:                       \n\t"
         "  sbrc %[scale], 0             \n\t"
         "  add %[work], %[i]            \n\t"
@@ -46,9 +48,10 @@ inline u8 scale8(u8 i, fract8 scale) FL_NO_EXCEPT {
         "  lsr %[cnt]                   \n\t"
         "brcc LOOP_%=                   \n\t"
         "DONE_%=:                       \n\t"
-        : [work] "+r"(work), [cnt] "+r"(cnt)
-        : [scale] "r"(scale), [i] "r"(i)
-        :);
+        // The loop modifies all three before its last read of i, even for scale8(i, i).
+        : [work] "+&r"(work), [cnt] "+&r"(cnt), [scale] "+&r"(scale)
+        : [i] "r"(i)
+        : "cc");
     return work;
 }
 
