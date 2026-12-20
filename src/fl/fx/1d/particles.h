@@ -9,6 +9,15 @@ namespace fl {
 
 FASTLED_SHARED_PTR(Particles1d);
 
+namespace detail {
+constexpr u16 kDefaultParticleLifetimeMs = 4000;
+
+// draw is in [0, 999]. Widen before multiplying on 16-bit targets.
+inline u32 particleLifetimeMs(u16 average, u16 draw) FL_NO_EXCEPT {
+    return static_cast<u32>(average) * (500 + draw) / 1000;
+}
+} // namespace detail
+
 /// @brief Power-based particle system for 1D LED strips creating organic light effects
 ///
 /// ## Core Concept: Power-Based Lifecycle
@@ -113,7 +122,7 @@ class Particles1d : public Fx1d {
         float getPower(u32 now) const FL_NO_EXCEPT;
 
         /// @brief Spawn with random position, velocity, color, and lifetime
-        void spawn(u16 numLeds) FL_NO_EXCEPT;
+        void spawn(u16 numLeds, u16 averageLifetimeMs) FL_NO_EXCEPT;
 
         /// @brief Spawn with specific parameters
         /// @param pos Initial position
@@ -130,7 +139,7 @@ class Particles1d : public Fx1d {
     };
 
     u8 mFadeRate;                    ///< Fade amount per frame (0-255, higher = shorter trails)
-    u16 mLifetimeMs = 4000;          ///< Average particle lifetime in milliseconds
+    u16 mLifetimeMs = detail::kDefaultParticleLifetimeMs;
     u8 mOverdrawCount;               ///< Number of update/draw cycles per frame (higher = smoother trails, more CPU)
     float mSpeedMultiplier;          ///< Global speed multiplier (1.0 = normal, >1.0 = faster, <1.0 = slower)
     bool mCyclical;                  ///< Wrap mode: true = wrap around, false = stop at edges
