@@ -20,6 +20,25 @@ FL_STATIC_ASSERT(fl::is_same<decltype(delay(fl::u32{1}, false)), void>::value,
               "Two-argument delay(ms, run_async) should resolve to fl::delay");
 }  // namespace delay_lookup_regression
 
+FL_TEST_CASE("Async delay preserves millisecond budgets across microsecond overflow") {
+  const fl::u32 requests[] = {0, 17, 4294967, 4294968, 536870912, 0xffffffffu};
+  for (fl::u32 ms : requests) {
+    FL_CAPTURE(ms);
+    fl::u64 total = 0;
+    fl::u32 calls = 0;
+    fl::detail::run_async_delay(ms, [&](fl::u32 us) {
+      FL_CHECK_GT(us, 0u);
+      FL_CHECK_LE(us, 0x7fffffffu);
+      total += us;
+      ++calls;
+    });
+    FL_CHECK_EQ(total, static_cast<fl::u64>(ms) * 1000);
+    if (ms <= 17) {
+      FL_CHECK_EQ(calls, ms == 0 ? 0u : 1u);
+    }
+  }
+}
+
 // ============================================================================
 // Test Suite: Compile-time Template Delays
 // ============================================================================

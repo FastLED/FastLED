@@ -83,6 +83,18 @@ template<cycle_t CYCLES> inline void delaycycles_min1() FL_NO_EXCEPT {
 
 namespace detail {
 
+template <typename Run>
+inline void run_async_delay(u32 ms, Run run) FL_NO_EXCEPT {
+  // Keep each microsecond budget below half a u32 clock period so the
+  // executor has ample time to observe expiration before elapsed wraps.
+  constexpr u32 max_chunk_ms = 30UL * 60 * 1000;
+  while (ms > 0) {
+    const u32 chunk_ms = ms < max_chunk_ms ? ms : max_chunk_ms;
+    run(chunk_ms * 1000);
+    ms -= chunk_ms;
+  }
+}
+
 /// Internal delay implementation used by the public fl::delay wrapper
 /// @param ms Milliseconds to delay
 /// @param run_async If true, pump async tasks during delay (only on platforms with SKETCH_HAS_LARGE_MEMORY==1)

@@ -186,7 +186,7 @@ void delay_impl(u32 ms, bool run_async) FL_NO_EXCEPT {
 #endif
 
   if (run_async && ms > 0) {
-    task::run(ms * 1000);
+    run_async_delay(ms, [](u32 us) { task::run(us); });
   } else {
     fl::platforms::delay(ms);  // Use platform layer for raw delay
   }
