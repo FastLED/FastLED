@@ -57,11 +57,28 @@ enforces its own 2048-byte encoding-storage ceiling at compile time). The
 regression guard is `tests/data/esp32c6_bloat_budget.json`, run with
 `bash bloat esp32c6 --build --budget tests/data/esp32c6_bloat_budget.json`.
 
-### #4766 — esp32dev no-Serial scorecard: esp32dev Blink (`examples/Blink`,
-Serial-free since #4759) on Arduino-ESP32 3.3.11 / IDF 5.5.5 / Xtensa GCC
-14.2.0. Current master on fbuild 2.5.45 (2026-10-30) measures 287671 B image
-flash / 34091 B attributed RAM, under the budget below. The budget baseline
-image flash is 313231 B. Attributed RAM for that ELF is 32618 B on
+### #4766 / #4870 / #4707 — classic ESP32 no-Serial Blink
+
+Stock `examples/Blink` at `76e8f751ce`, default profile, fbuild 2.5.59.
+Both reports link the indicated transmitter and neither contains
+`ClocklessBlockingGeneric`. Static DRAM is `.dram0.data` + `.dram0.bss`.
+
+| Board | Arduino / IDF / Xtensa GCC | TX symbol | Image flash | Attributed RAM | Static DRAM |
+|---|---|---|---:|---:|---:|
+| esp32dev | 3.3.11 / 5.5.5 / 15.2.0 | `rmt_transmit` (RMT5) | 287239 | 19011 | 23872 |
+| esp32dev_idf44 | 2.0.3 / 4.4.1 / 8.4.0 patch3 | `rmt_write_sample` (async RMT4) | 244381 | 9374 | 17408 |
+
+Both budgets allow 512 B per guarded metric. That covers the 148 B image
+spread in the matched esp32dev recovery series below and small layout changes,
+but rejects 1 KiB growth. Repeated local builds were identical. These are
+compile-only controls, not reproductions of the Lolin D32 sketch.
+
+```bash
+bash bloat esp32dev --build --budget tests/data/esp32dev_bloat_budget.json
+bash bloat esp32dev_idf44 --build --budget tests/data/esp32dev_idf44_bloat_budget.json
+```
+
+Historical esp32dev baseline: 313231 B image flash. Attributed RAM for that ELF is 32618 B on
 fbuild 2.5.37 and 34734 B on fbuild 2.5.39; the increase is fbuild#1663
 attributing weak vtable owners (#4813 / PR #4814), not a code regression, and
 the image size is identical. #4738 saved 452 B image flash / 148 B attributed
@@ -69,9 +86,6 @@ RAM versus 313683 / 34637. The published 310428 / 25892 B are board flash/RAM
 from fbuild, not bloat-report image flash / attributed RAM, so they are not
 comparable. 3.10.3 and 3.10.6 esp32dev numbers are not recorded with the
 no-Serial sketch here; never reuse their old Serial-enabled measurements.
-`total_ram` is attributed RAM. The regression guard is
-`tests/data/esp32dev_bloat_budget.json`, run with
-`bash bloat esp32dev --build --budget tests/data/esp32dev_bloat_budget.json`.
 
 ### #4767 — esp32s3 no-Serial scorecard: esp32s3 Blink (`examples/Blink`,
 Serial-free since #4759) on Arduino-ESP32 3.3.11 / IDF 5.5.5 / Xtensa GCC

@@ -54,21 +54,24 @@ No runtime heap saving or physical-device waveform result is claimed.
 The existing legacy ESP32 Blink target provides an in-repository regression
 control without requiring the external sketch or a new workflow:
 
-This budget currently measures the generic fallback selected by the missing
-legacy capability macro. It catches the FFT dependency regression, but is not
-an RMT runtime or memory-budget validation.
+Stock Blink at `76e8f751ce` links the async RMT4 driver (`Rmt4AsyncDriver::show`,
+`rmt_write_sample`), not `ClocklessBlockingGeneric`. With fbuild 2.5.59 it
+measures 244,381 B image flash, 9,374 B attributed RAM and 17,408 B physical
+static RAM. The budget checks the first two, not driver selection or runtime
+behavior.
 
 ```bash
 bash bloat esp32dev_idf44 --build --budget tests/data/esp32dev_idf44_bloat_budget.json
 ```
 
 This target uses Arduino ESP32 2.0.3 / IDF 4.4.1 and GCC 8.4 patch3.
-Before/after board flash is 473,598 / 232,250 bytes; static RAM is
+In the original **generic fallback** FFT comparison, before/after board
+flash was 473,598 / 232,250 bytes; static RAM was
 24,292 / 17,248 bytes. The bloat report separately measures allocated
 `image_flash` at 473,613 / 232,265 bytes and attributed `total_ram` at
 33,005 / 21,511 bytes. Attributed RAM includes symbol aliases and must not be
-reported as physical static RAM. The budget rejects the saved original
-report and accepts the fixed report.
+reported as physical static RAM. The budget at the time rejected the saved
+original report and accepted the fixed report.
 
 SDK builds of the existing production `Audio` example on legacy
 `esp32dev_idf44` and modern `esp32dev` validate actual audio-pipeline callers.
