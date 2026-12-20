@@ -135,8 +135,8 @@ void fill_gradient(T *targetArray, u16 startpos, CHSV startcolor,
     saccum87 satdistance87;
     saccum87 valdistance87;
 
-    satdistance87 = (endcolor.sat - startcolor.sat) << 7;
-    valdistance87 = (endcolor.val - startcolor.val) << 7;
+    satdistance87 = (endcolor.sat - startcolor.sat) * 128;
+    valdistance87 = (endcolor.val - startcolor.val) * 128;
 
     fl::u8 huedelta8 = endcolor.hue - startcolor.hue;
 
@@ -165,11 +165,11 @@ void fill_gradient(T *targetArray, u16 startpos, CHSV startcolor,
     u16 pixeldistance = endpos - startpos;
     i16 divisor = pixeldistance ? pixeldistance : 1;
 
+    // Divide signed, then double in the unsigned accumulator width to wrap safely.
 #if FASTLED_USE_32_BIT_GRADIENT_FILL
-    // Use higher precision 32 bit math for new micros.
-    i32 huedelta823 = (huedistance87 * 65536) / divisor;
-    i32 satdelta823 = (satdistance87 * 65536) / divisor;
-    i32 valdelta823 = (valdistance87 * 65536) / divisor;
+    u32 huedelta823 = static_cast<u32>((huedistance87 * 65536) / divisor);
+    u32 satdelta823 = static_cast<u32>((satdistance87 * 65536) / divisor);
+    u32 valdelta823 = static_cast<u32>((valdistance87 * 65536) / divisor);
 
     huedelta823 *= 2;
     satdelta823 *= 2;
@@ -184,10 +184,9 @@ void fill_gradient(T *targetArray, u16 startpos, CHSV startcolor,
         val824 += valdelta823;
     }
 #else
-    // Use 8-bit math for older micros.
-    saccum87 huedelta87 = huedistance87 / divisor;
-    saccum87 satdelta87 = satdistance87 / divisor;
-    saccum87 valdelta87 = valdistance87 / divisor;
+    u16 huedelta87 = static_cast<u16>(huedistance87 / divisor);
+    u16 satdelta87 = static_cast<u16>(satdistance87 / divisor);
+    u16 valdelta87 = static_cast<u16>(valdistance87 / divisor);
 
     huedelta87 *= 2;
     satdelta87 *= 2;

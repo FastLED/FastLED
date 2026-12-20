@@ -63,6 +63,37 @@ CRGB downconvert(const fl::CRGB16 &rgb) {
 
 FL_TEST_FILE(FL_FILEPATH) {
 
+FL_TEST_CASE("HSV gradient uses signed division and modular steps") {
+#if FASTLED_USE_32_BIT_GRADIENT_FILL
+    const int fractionBits = 24;
+#else
+    const int fractionBits = 8;
+#endif
+    const fl::i64 unit = fl::i64(1) << fractionBits;
+    for (int difference : {127, 128, 129, 255}) {
+        for (int descending = 0; descending < 2; ++descending) {
+            const fl::u8 start = descending ? difference : 0;
+            const fl::u8 end = descending ? 0 : difference;
+            const auto direction = descending ? BACKWARD_HUES : FORWARD_HUES;
+            for (int distance : {1, 7}) {
+                // Keep hue endpoints chromatic: black/white suppress hue changes.
+                CHSV hues[8], levels[8];
+                fill_gradient(hues, 0, CHSV(start, 255, 255), distance,
+                              CHSV(end, 255, 255), direction);
+                fill_gradient(levels, 0, CHSV(0, start, start), distance,
+                              CHSV(0, end, end), direction);
+                const fl::i64 step = (end - start) * (unit / 2) / distance * 2;
+                for (int i = 0; i <= distance; ++i) {
+                    const fl::u8 expected = static_cast<fl::u8>(
+                        (start * unit + step * i) >> fractionBits);
+                    check_hsv_eq(hues[i], CHSV(expected, 255, 255));
+                    check_hsv_eq(levels[i], CHSV(0, expected, expected));
+                }
+            }
+        }
+    }
+}
+
 FL_TEST_CASE("RGB gradient uses signed division and modular steps") {
     const int differences[] = {127, 128, 129, 255};
     for (int difference : differences) {
