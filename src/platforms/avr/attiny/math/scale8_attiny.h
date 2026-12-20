@@ -107,7 +107,7 @@ inline u16 scale16by8(u16 i, fract8 scale) FL_NO_EXCEPT {
     return result;
 #else
     u16 result;
-    result = (i * scale) / 256;
+    result = (u32(i) * scale) / 256;
     return result;
 #endif
 }
