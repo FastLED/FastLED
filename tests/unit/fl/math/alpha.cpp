@@ -185,6 +185,15 @@ FL_TEST_CASE("alpha16 basics") {
     test_alpha_basics<alpha16, unsigned short, 65535>();
 }
 
+FL_TEST_CASE("alpha16 signed scaling at full opacity") {
+    constexpr alpha16 full(65535);
+    constexpr long long wide = 1LL << 47;
+    FL_STATIC_ASSERT(full.scale_signed(wide) == wide, "full opacity preserves wide inputs");
+    FL_CHECK_EQ(full.scale_signed(255), 255);
+    FL_CHECK_EQ(full.scale_signed(-1234), -1234);
+    FL_CHECK_EQ(alpha16(65534).scale_signed(255), 254);
+}
+
 FL_TEST_CASE("alpha16 float clamp") {
     test_alpha_float_clamp<alpha16, unsigned short, 65535>();
 }

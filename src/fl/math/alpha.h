@@ -121,9 +121,10 @@ struct alpha16 {
     /// Zero:     scale_signed(x) == 0 when raw == 0 and |x| < 65536
     template <typename T>
     constexpr T scale_signed(T v) const FL_NO_EXCEPT {
-        return static_cast<T>(
+        // At full opacity even a 64-bit product can overflow.
+        return value == 65535 ? v : static_cast<T>(
             (static_cast<long long>(v) *
-             static_cast<long long>(static_cast<unsigned int>(value) + 1u)) >> 16);
+             (static_cast<long long>(value) + 1)) >> 16);
     }
 
   private:
