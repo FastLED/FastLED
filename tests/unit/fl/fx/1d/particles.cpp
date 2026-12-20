@@ -15,7 +15,12 @@ FL_TEST_CASE("Particles1d uses the configured lifetime for new and reused slots"
         return false;
     };
 
-    FL_SUBCASE("default lifetime is at least two seconds") {
+    FL_SUBCASE("default lifetime spans 2000 to 5996 ms") {
+        for (fl::u16 draw = 0; draw < 1000; ++draw) {
+            FL_CHECK_EQ(fl::detail::particleLifetimeMs(
+                            fl::detail::kDefaultParticleLifetimeMs, draw),
+                        2000u + 4u * draw);
+        }
         fx.spawnRandomParticle();
         FL_CHECK(visibleAfter500ms());
     }

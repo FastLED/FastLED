@@ -98,7 +98,7 @@ void Particles1d::Particle::spawn(u16 numLeds, u16 averageLifetimeMs) FL_NO_EXCE
     float speed = 0.02f + (random16(1000) / 1000.0f) * 0.13f;
     baseVel = random8(2) ? speed : -speed;
     baseColor = CHSV(random8(), random8(), 120 + random8(81));
-    lifetime = static_cast<u32>(averageLifetimeMs) * (500 + random16(1000)) / 1000;
+    lifetime = detail::particleLifetimeMs(averageLifetimeMs, random16(1000));
     birthTime = fl::millis();
     active = true;
 }
