@@ -155,7 +155,9 @@ struct BinaryDither {
             // Computed in a local and stored once; re-reading `e[i]` after
             // the `d[i]` store cost 36 B on AVR (#4672).
             const u8 s = scale[i];
-            u8 range = s ? (256 / s) + 1 : 0;
+            // Both operands are nonnegative. Avoid AVR's signed division
+            // helper while retaining the byte wrap from 257 to 1 at s == 1.
+            u8 range = s ? (256u / s) + 1 : 0;
             d[i] = offset(q, range);
             if (range) { --range; }
             e[i] = range;
