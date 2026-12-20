@@ -19,10 +19,24 @@ namespace fl {
 // must therefore not put side effects in assertion conditions
 // (already best practice). See #2923 / #2886.
 #if FASTLED_LOG_RUNTIME_ENABLED
+namespace fl {
+namespace detail {
+// Share stream construction and prefix insertion across assertion sites.
+// Keep the stream alive through println and retain an lvalue for operator<<.
+struct EspAssertMessage {
+    fl::sstream stream;
+    FL_NO_INLINE EspAssertMessage() FL_NO_EXCEPT {
+        stream << "FASTLED ASSERT FAILED: ";
+    }
+    fl::sstream &body() FL_NO_EXCEPT { return stream; }
+};
+} // namespace detail
+} // namespace fl
 #define FASTLED_ASSERT(x, MSG)                                                 \
     do {                                                                       \
         if (!(x)) {                                                            \
-            fl::println((fl::sstream() << "FASTLED ASSERT FAILED: " << MSG).c_str());  \
+            fl::println((fl::detail::EspAssertMessage().body() << MSG)         \
+                            .c_str());                                         \
         }                                                                      \
     } while (0)
 #else
