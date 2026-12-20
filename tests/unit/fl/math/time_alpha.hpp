@@ -6,6 +6,48 @@
 #include "test.h"
 
 
+FL_TEST_CASE("TimeRamp preserves normalized alpha at every byte level") {
+    fl::TimeRamp ramp(255, 1, 255);
+    FL_CHECK_EQ(ramp.update16(0), 0);
+    FL_CHECK_EQ(ramp.updatef(0), 0.0f);
+    ramp.trigger(1);
+    for (fl::u32 level = 0; level <= 255; ++level) {
+        FL_REQUIRE_EQ(ramp.update16(1 + level), level * 257u);
+        FL_REQUIRE_EQ(ramp.updatef(1 + level), level / 255.0f);
+    }
+    FL_CHECK_EQ(ramp.updatef(512), 0.0f);
+}
+
+FL_TEST_CASE("Long time alpha ramps cross the 32-bit product boundary") {
+    FL_CHECK_EQ(fl::time_alpha16(65537, 0, 100000), 42949);
+    FL_CHECK_EQ(fl::time_alpha16(65538, 0, 100000), 42950);
+    FL_CHECK_EQ(fl::time_alpha16(100000, 0, 100000), 65535);
+    FL_CHECK_EQ(fl::time_alpha8(16843009, 0, 18000000), 238);
+    FL_CHECK_EQ(fl::time_alpha8(16843010, 0, 18000000), 238);
+    FL_CHECK_EQ(fl::time_alpha8(18000000, 0, 18000000), 255);
+    FL_CHECK_EQ(fl::time_alpha16(0xfffffffeu, 1, 0xffffffffu), 65534);
+}
+
+FL_TEST_CASE("A zero-duration transition steps to full alpha at its start") {
+    fl::TimeClampedTransition transition(0);
+    FL_CHECK_FALSE(transition.isActive(0));
+    FL_CHECK_EQ(transition.update8(0), 0);
+    transition.trigger(0);
+    FL_CHECK(transition.isActive(0));
+    FL_CHECK_EQ(transition.update8(0), 255);
+    FL_CHECK_EQ(transition.updatef(0), 1.0f);
+    FL_CHECK_FALSE(transition.isActive(1));
+    transition.set_max_clamp(0.5f);
+    FL_CHECK_EQ(transition.updatef(1), 0.5f);
+    transition.set_max_clamp(-1.0f);
+    transition.trigger(12);
+    FL_CHECK_EQ(transition.update8(11), 0);
+    FL_CHECK_EQ(transition.update8(12), 255);
+    FL_CHECK_EQ(transition.updatef(12), 1.0f);
+    FL_CHECK_EQ(transition.updatef(13), 1.0f);
+    FL_CHECK_EQ(fl::time_alpha16(12, 12, 12), 65535);
+}
+
 FL_TEST_CASE("Test transition ramp") {
     // total latch = 100 ms, ramp‑up = 10 ms, ramp‑down = 10 ms
     fl::TimeRamp ramp(10, 100, 10);

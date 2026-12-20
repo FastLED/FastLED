@@ -26,6 +26,9 @@ inline float time_alphaf(u32 now, u32 start, u32 end) FL_NO_EXCEPT {
     if (now < start) {
         return 0.0f;
     }
+    if (start == end) {
+        return 1.0f; // Instantaneous transition.
+    }
     u32 elapsed = now - start;
     u32 total = end - start;
     float out = static_cast<float>(elapsed) / static_cast<float>(total);
@@ -38,7 +41,7 @@ class TimeAlpha {
     virtual void trigger(u32 now) FL_NO_EXCEPT = 0;
     virtual u8 update8(u32 now) FL_NO_EXCEPT = 0;
     virtual u16 update16(u32 now) FL_NO_EXCEPT {
-        return static_cast<u16>(update8(now) << 8) + 0xFF;
+        return static_cast<u16>(update8(now) * 257u); // 65535 / 255
     }
     virtual float updatef(u32 now) FL_NO_EXCEPT {
         return static_cast<float>(update16(now)) / 65535.0f;
@@ -118,12 +121,11 @@ class TimeClampedTransition : public TimeAlpha {
 
     void trigger(u32 now) FL_NO_EXCEPT override {
         mStart = now;
-        mEnd = now + mDuration;
+        mTriggered = true;
     }
 
     bool isActive(u32 now) const FL_NO_EXCEPT override {
-        bool not_started = (mEnd == 0) && (mStart == 0);
-        if (not_started) {
+        if (!mTriggered) {
             // if we have not started, we are not active
             return false;
         }
@@ -131,7 +133,7 @@ class TimeClampedTransition : public TimeAlpha {
             // if the time is before the start, we are not active
             return false;
         }
-        if (now > mEnd) {
+        if (now > mStart + mDuration) {
             // if the time is after the finished rising, we are not active
             return false;
         }
@@ -139,21 +141,19 @@ class TimeClampedTransition : public TimeAlpha {
     }
 
     u8 update8(u32 now) FL_NO_EXCEPT override {
-        bool not_started = (mEnd == 0) && (mStart == 0);
-        if (not_started) {
+        if (!mTriggered) {
             // if we have not started, we are not active
             return 0;
         }
-        u8 out = time_alpha8(now, mStart, mEnd);
+        u8 out = time_alpha8(now, mStart, mStart + mDuration);
         return out;
     }
 
     float updatef(u32 now) FL_NO_EXCEPT override {
-        bool not_started = (mEnd == 0) && (mStart == 0);
-        if (not_started) {
+        if (!mTriggered) {
             return 0;
         }
-        float out = time_alphaf(now, mStart, mEnd);
+        float out = time_alphaf(now, mStart, mStart + mDuration);
         if (mMaxClamp > 0.f) {
             out = fl::min(out, mMaxClamp);
         }
@@ -165,7 +165,7 @@ class TimeClampedTransition : public TimeAlpha {
   private:
     u32 mStart = 0;
     u32 mDuration = 0;
-    u32 mEnd = 0;
+    bool mTriggered = false; // Both timestamps can legitimately be zero.
     float mMaxClamp = -1.f; // default disabled.
 };
 

@@ -6,36 +6,29 @@
 
 namespace fl {
 
-u8 time_alpha8(u32 now, u32 start, u32 end) FL_NO_EXCEPT {
+template <u32 Max>
+static u32 scaled_time_alpha(u32 now, u32 start, u32 end) FL_NO_EXCEPT {
     if (now < start) {
         return 0;
     }
-    if (now > end) {
-        return 255;
+    if (now >= end) {
+        return Max;
     }
-    u32 elapsed = now - start;
-    u32 total = end - start;
-    u32 out = (elapsed * 255) / total;
-    if (out > 255) {
-        out = 255;
+    const u32 elapsed = now - start;
+    const u32 total = end - start;
+    // Keep short ramps on the narrow path, especially on AVR.
+    if (elapsed <= 0xffffffffu / Max) {
+        return elapsed * Max / total;
     }
-    return static_cast<u8>(out);
+    return static_cast<u32>(static_cast<u64>(elapsed) * Max / total);
+}
+
+u8 time_alpha8(u32 now, u32 start, u32 end) FL_NO_EXCEPT {
+    return static_cast<u8>(scaled_time_alpha<255>(now, start, end));
 }
 
 u16 time_alpha16(u32 now, u32 start, u32 end) FL_NO_EXCEPT {
-    if (now < start) {
-        return 0;
-    }
-    if (now > end) {
-        return 65535;
-    }
-    u32 elapsed = now - start;
-    u32 total = end - start;
-    u32 out = (elapsed * 65535) / total;
-    if (out > 65535) {
-        out = 65535;
-    }
-    return static_cast<u16>(out);
+    return static_cast<u16>(scaled_time_alpha<65535>(now, start, end));
 }
 
 TimeRamp::TimeRamp(u32 risingTime, u32 latchMs, u32 fallingTime) FL_NO_EXCEPT
