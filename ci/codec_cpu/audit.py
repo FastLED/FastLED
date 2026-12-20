@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from running_process import RunningProcess
+from running_process import PIPE, CompletedProcess, RunningProcess
 from typeguard import typechecked
 
 from ci.meson.native_launchers import resolve_soldr_clang
@@ -65,6 +65,8 @@ class TargetTools:
     compiler: Path
     objdump: Path
     flags: list[str]
+    version: str
+    objdump_version: str
 
 
 @typechecked
@@ -1356,39 +1358,73 @@ def aggregate_kernel_disassembly(text: str, needles: tuple[str, ...]) -> dict[st
     return totals
 
 
-def _package_tool(package: str, executable: str) -> Path:
+def _tool_version(tool: Path, option: str) -> str:
+    result: CompletedProcess[str] = RunningProcess.run(
+        [str(tool), option],
+        stdout=PIPE,
+        stderr=PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if result.returncode or not result.stdout.strip():
+        raise RuntimeError(f"{tool} {option} failed")
+    return result.stdout.strip().splitlines()[0]
+
+
+def _codegen_tools(prefix: str, flags: list[str]) -> TargetTools:
     suffix = ".exe" if os.name == "nt" else ""
-    names = (executable + suffix, executable)
-    for name in names:
-        located = shutil.which(name)
-        if located:
-            return Path(located)
-    # fbuild caches toolchains under ~/.fbuild/<profile>/cache/toolchains/
-    # <package>[-suffix]/<hash>/<version>/.../bin/. `package` is the prefix of
-    # the toolchain directory there (toolchain-xtensa-esp-elf,
-    # toolchain-gccarmnoneeabi-teensy, ...).
-    for toolchain_root in sorted(Path.home().glob(".fbuild/*/cache/toolchains")):
-        for name in names:
-            for candidate in sorted(toolchain_root.glob(f"{package}*/**/bin/{name}")):
-                if candidate.is_file():
-                    return candidate
+    driver = f"{prefix}-g++{suffix}"
+    disassembler = f"{prefix}-objdump{suffix}"
+    # Match the ESP baseline policy in mp3_cpu_audit.yml. ARM has no major pin.
+    esp = prefix != "arm-none-eabi"
+    paths = [Path(p).absolute() / driver for p in os.get_exec_path() if p]
+    cache = os.environ.get("FBUILD_CACHE_DIR")
+    roots = (
+        [Path(cache).absolute() / "toolchains"]
+        if cache
+        else list(Path.home().glob(".fbuild/*/cache/toolchains"))
+    )
+    # Match CI's sorted search of the explicit cache, including hashed packages.
+    # Otherwise prefer PATH to incidental installs in other fbuild profiles.
+    cached = sorted(path for root in roots for path in root.rglob(driver))
+    if esp:
+        paths.sort()
+    candidates = cached + paths if cache else paths + cached
+    rejected: list[str] = []
+    for compiler in dict.fromkeys(candidates):
+        if not compiler.is_file():
+            continue
+        objdump = compiler.with_name(disassembler)
+        try:
+            version = _tool_version(
+                compiler, "-dumpfullversion" if esp else "--version"
+            )
+            if esp and version.split(".")[0] != "14":
+                rejected.append(f"{compiler}: GCC {version}")
+                continue
+            objdump_version = _tool_version(objdump, "--version")
+        except (OSError, RuntimeError) as exc:
+            rejected.append(f"{compiler.parent}: {exc}")
+            continue
+        return TargetTools(compiler, objdump, flags, version, objdump_version)
+    policy = "GCC 14" if esp else "GCC"
     raise RuntimeError(
-        f"missing tool {executable} from fbuild toolchain {package}; run an "
-        f"ESP32 build first (`bash compile <board> --examples Blink`)"
+        f"Need {driver} ({policy}) and sibling {disassembler} in PATH or "
+        f"FBUILD_CACHE_DIR/toolchains; {'; '.join(rejected) or 'no compiler found'}"
     )
 
 
 def _target_tools(target: str) -> TargetTools:
     if target == "xtensa-esp32":
         prefix = "xtensa-esp32-elf"
-        package = "toolchain-xtensa-esp"
         flags: list[str] = [
             "-DFL_CODEC_CPU_CODEGEN_ESP_TYPES",
             "-D__thumb__",
         ]
     elif target == "riscv32-esp":
         prefix = "riscv32-esp-elf"
-        package = "toolchain-riscv32-esp"
         flags = [
             "-march=rv32imc_zicsr",
             "-mabi=ilp32",
@@ -1397,19 +1433,19 @@ def _target_tools(target: str) -> TargetTools:
         ]
     elif target in ("cortex-m0plus", "cortex-m4"):
         prefix = "arm-none-eabi"
-        package = "toolchain-gccarmnoneeabi"
         cpu = "cortex-m0plus" if target == "cortex-m0plus" else "cortex-m4"
         flags = [f"-mcpu={cpu}", "-mthumb", "-DARDUINO_ARCH_NRF52"]
     else:
         raise RuntimeError(f"unknown CPU audit target: {target}")
-    return TargetTools(
-        compiler=_package_tool(package, f"{prefix}-g++"),
-        objdump=_package_tool(package, f"{prefix}-objdump"),
-        flags=flags,
-    )
+    return _codegen_tools(prefix, flags)
 
 
-def run_codegen_audit() -> dict[str, dict[str, dict[str, dict[str, int]]]]:
+CodegenReport = dict[
+    str, dict[str, dict[str, dict[str, int] | dict[str, str | list[str]]]]
+]
+
+
+def run_codegen_audit() -> CodegenReport:
     BUILD.mkdir(parents=True, exist_ok=True)
     sources = {
         "minimp3-float": Path(__file__).with_name("minimp3_codegen.cpp"),
@@ -1425,9 +1461,7 @@ def run_codegen_audit() -> dict[str, dict[str, dict[str, dict[str, int]]]]:
             "polyphase": ("mp3d_synth_pair",),
         },
     }
-    report: dict[str, dict[str, dict[str, dict[str, int]]]] = {
-        backend: {} for backend in BACKENDS
-    }
+    report: CodegenReport = {backend: {} for backend in BACKENDS}
     for target in TARGETS:
         tools = _target_tools(target)
         for backend, source in sources.items():
@@ -1443,12 +1477,19 @@ def run_codegen_audit() -> dict[str, dict[str, dict[str, dict[str, int]]]]:
                     "-ffp-contract=off",
                 )
             ]
+            flags = [*cross_flags, "-ffunction-sections", *tools.flags]
+            provenance: dict[str, str | list[str]] = {
+                "compiler": str(tools.compiler),
+                "version": tools.version,
+                "objdump": str(tools.objdump),
+                "objdump_version": tools.objdump_version,
+                "flags": flags,
+            }
+            print(f"CODEGEN_TOOLCHAIN:{backend}:{target}:{json.dumps(provenance)}")
             RunningProcess.run(
                 [
                     str(tools.compiler),
-                    *cross_flags,
-                    "-ffunction-sections",
-                    *tools.flags,
+                    *flags,
                     "-c",
                     str(source),
                     "-o",
@@ -1464,7 +1505,7 @@ def run_codegen_audit() -> dict[str, dict[str, dict[str, dict[str, int]]]]:
                 encoding="utf-8",
                 errors="replace",
             )
-            report[backend][target] = {}
+            report[backend][target] = {"toolchain": provenance}
             for kernel in KERNELS:
                 metrics = aggregate_kernel_disassembly(
                     result.stdout, kernel_needles[backend][kernel]
