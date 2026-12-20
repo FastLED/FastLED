@@ -89,12 +89,9 @@ LIB8STATIC void nscale8x3(u8 &r, u8 &g, u8 &b, fract8 scale) FL_NO_EXCEPT {
 #endif
 }
 
-/// Scale three one-byte values by a fourth one, which is treated as
-/// the numerator of a fraction whose demominator is 256.
-///
-/// In other words, it computes r,g,b * (scale / 256), ensuring
-/// that non-zero values passed in remain non-zero, no matter how low the scale
-/// argument.
+/// Apply scale8_video() to three one-byte values.
+/// Each result is nonzero if and only if both the input channel and scale
+/// are nonzero. A scale of zero clears all three channels.
 ///
 /// @warning This function always modifies its arguments in place!
 /// @param r first value to scale
@@ -146,12 +143,9 @@ LIB8STATIC void nscale8x2(u8 &i, u8 &j, fract8 scale) FL_NO_EXCEPT {
 #endif
 }
 
-/// Scale two one-byte values by a third one, which is treated as
-/// the numerator of a fraction whose demominator is 256.
-///
-/// In other words, it computes i,j * (scale / 256), ensuring
-/// that non-zero values passed in remain non zero, no matter how low the scale
-/// argument.
+/// Apply scale8_video() to two one-byte values.
+/// Each result is nonzero if and only if both the input channel and scale
+/// are nonzero. A scale of zero clears both channels.
 ///
 /// @warning This function always modifies its arguments in place!
 /// @param i first value to scale
