@@ -28,11 +28,8 @@
 ///   - andnot_u8_16    (BIC x4)
 ///   - add_u16_8       (UADD16 x4)
 ///
-/// Everything else (scale, blend, narrow/widen, u32 ops, f32 ops) falls
-/// through to scalar reference implementations identical to the noop
-/// backend. Future work (tracked in #2628) layers on UQADD16, SMUAD-based
-/// scale_u8_16, USAT16-based narrow_u16_to_u8, and a SEL+USUB8-based
-/// min/max.
+/// Scale and blend use UXTB16 to split packed bytes for multiplication.
+/// Narrowing uses UQSUB16 to clamp unsigned halfwords before packing.
 ///
 /// We deliberately use GCC inline assembly rather than CMSIS intrinsic
 /// macros so this header is self-contained — it does not depend on the
@@ -151,13 +148,12 @@ FASTLED_FORCE_INLINE FL_IRAM u32 fl_dsp_pkhtb_asr16(u32 hi, u32 lo) FL_NO_EXCEPT
     return r;
 }
 
-// USAT16 #8: saturate each 16-bit halfword to unsigned [0, 255].
-// Replaces the per-lane `(value > 255 ? 255 : value)` conditional and
-// the compiler can't always vectorise that conditional cleanly.
-FASTLED_FORCE_INLINE FL_IRAM u32 fl_dsp_usat16_8(u32 a) FL_NO_EXCEPT {
-    u32 r;
-    __asm__ volatile ("usat16 %0, #8, %1" : "=r"(r) : "r"(a));
-    return r;
+// USAT16 takes signed inputs. Instead subtract each unsigned lane's
+// excess over 255. Neither lane can borrow from its neighbor.
+FASTLED_FORCE_INLINE FL_IRAM u32 fl_dsp_clamp_u16x2_to_byte(u32 a) FL_NO_EXCEPT {
+    u32 excess;
+    __asm__ volatile ("uqsub16 %0, %1, %2" : "=r"(excess) : "r"(a), "r"(0x00FF00FFu));
+    return a - excess;
 }
 
 // USUB8 + SEL combo: select per-byte minimum. USUB8 modulo-subtracts and
@@ -210,18 +206,15 @@ FASTLED_FORCE_INLINE FL_IRAM u32 fl_dsp_scale_u8x4(u32 a, u8 scale) FL_NO_EXCEPT
 }
 
 // Lerp 4 bytes between `a` and `b` by an 8-bit amount: per-byte
-// result = a + ((b - a) * amount) >> 8. Done as the additive identity
-// pos_diff = max(b-a,0), neg_diff = max(a-b,0) -- always mutually
-// exclusive per lane -- then `a + scale(pos_diff,amount) - scale(neg_diff,amount)`.
-// Saturating add/sub guards the LSB rounding overshoot that the noop
-// reference's signed-shift formulation has differently; bench tolerance
-// in AutoResearchSimd.h's blend test allows ±2 LSB which this satisfies.
+// floor((a * (256 - amount) + b * amount) / 256). The weights sum
+// to 256, so each packed halfword tops out at 255 * 256 without carry.
+// Truncate only after adding: subtracting a truncated negative difference
+// would round descending blends up instead of down.
 FASTLED_FORCE_INLINE FL_IRAM u32 fl_dsp_blend_u8x4(u32 a, u32 b, u8 amount) FL_NO_EXCEPT {
-    u32 pos_diff = fl_dsp_uqsub8(b, a);
-    u32 neg_diff = fl_dsp_uqsub8(a, b);
-    u32 scaled_pos = fl_dsp_scale_u8x4(pos_diff, amount);
-    u32 scaled_neg = fl_dsp_scale_u8x4(neg_diff, amount);
-    return fl_dsp_uqsub8(fl_dsp_uqadd8(a, scaled_pos), scaled_neg);
+    const u32 inverse = 256u - amount;
+    const u32 even = fl_dsp_uxtb16(a) * inverse + fl_dsp_uxtb16(b) * amount;
+    const u32 odd = fl_dsp_uxtb16_ror8(a) * inverse + fl_dsp_uxtb16_ror8(b) * amount;
+    return ((even >> 8) & 0x00FF00FFu) | (odd & 0xFF00FF00u);
 }
 
 // Multiply 2 halfword pairs: low 16 of each lane's product.
@@ -368,21 +361,17 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 scale_u8_16(simd_u8x16 vec, u8 scale) FL
     return r;
 }
 
-/// Per-byte lerp via the additive identity `a + scale(pos_diff,amount) -
-/// scale(neg_diff,amount)` where pos_diff and neg_diff are produced by
-/// UQSUB8. Mutually exclusive per lane, so the add/sub composes correctly.
-/// Bit-exact against noop at amount=0; ±1 LSB of noop in mid-amount range
-/// due to two-complement signed-shift vs unsigned-mul rounding asymmetry
-/// (test tolerance allows ±2 LSB in AutoResearchSimd.h).
+/// Per-byte lerp with floor rounding and a divisor of 256, like noop.
 FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 blend_u8_16(simd_u8x16 a, simd_u8x16 b, u8 amount) FL_NO_EXCEPT {
     simd_u8x16 r;
-    const u32* pa = reinterpret_cast<const u32*>(a.data);  // ok reinterpret cast
-    const u32* pb = reinterpret_cast<const u32*>(b.data);  // ok reinterpret cast
-    u32* pr = reinterpret_cast<u32*>(r.data);              // ok reinterpret cast
+    u32 pa[4], pb[4], pr[4];
+    FL_BUILTIN_MEMCPY(pa, a.data, sizeof(pa));
+    FL_BUILTIN_MEMCPY(pb, b.data, sizeof(pb));
     pr[0] = fl_dsp_blend_u8x4(pa[0], pb[0], amount);
     pr[1] = fl_dsp_blend_u8x4(pa[1], pb[1], amount);
     pr[2] = fl_dsp_blend_u8x4(pa[2], pb[2], amount);
     pr[3] = fl_dsp_blend_u8x4(pa[3], pb[3], amount);
+    FL_BUILTIN_MEMCPY(r.data, pr, sizeof(pr));
     return r;
 }
 
@@ -538,40 +527,40 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u16x8 widen_hi_u8_to_u16(simd_u8x16 vec) FL_NO
 }
 
 /// Narrow 16 halfwords to 16 bytes with unsigned-saturate-to-255.
-/// USAT16 #8 clamps each halfword to [0, 255] in one DSP op; we then
+/// Clamp unsigned halfwords to [0, 255] with UQSUB16, then
 /// repack 4 halfword-LSBs into 1 byte-packed u32 per output word.
 FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 narrow_u16_to_u8(simd_u16x8 lo, simd_u16x8 hi) FL_NO_EXCEPT {
     simd_u8x16 r;
-    const u32* plo = reinterpret_cast<const u32*>(lo.data);  // ok reinterpret cast
-    const u32* phi = reinterpret_cast<const u32*>(hi.data);  // ok reinterpret cast
-    u32* pr = reinterpret_cast<u32*>(r.data);                // ok reinterpret cast
+    u32 plo[4], phi[4], pr[4];
+    FL_BUILTIN_MEMCPY(plo, lo.data, sizeof(plo));
+    FL_BUILTIN_MEMCPY(phi, hi.data, sizeof(phi));
 
-    // Each USAT16 saturates 2 halfwords -> 2 bytes (in low byte of each
-    // halfword). 2 sat-words feed 4 output bytes, packed via mask+shift.
+    // Two clamped words feed four output bytes, packed via mask+shift.
     {
-        u32 s0 = fl_dsp_usat16_8(plo[0]);  // (0:b1, 0:b0)
-        u32 s1 = fl_dsp_usat16_8(plo[1]);  // (0:b3, 0:b2)
+        u32 s0 = fl_dsp_clamp_u16x2_to_byte(plo[0]);  // (0:b1, 0:b0)
+        u32 s1 = fl_dsp_clamp_u16x2_to_byte(plo[1]);  // (0:b3, 0:b2)
         pr[0] = (s0 & 0xFF) | ((s0 >> 8) & 0xFF00)
               | ((s1 & 0xFF) << 16) | ((s1 & 0xFF0000) << 8);
     }
     {
-        u32 s2 = fl_dsp_usat16_8(plo[2]);
-        u32 s3 = fl_dsp_usat16_8(plo[3]);
+        u32 s2 = fl_dsp_clamp_u16x2_to_byte(plo[2]);
+        u32 s3 = fl_dsp_clamp_u16x2_to_byte(plo[3]);
         pr[1] = (s2 & 0xFF) | ((s2 >> 8) & 0xFF00)
               | ((s3 & 0xFF) << 16) | ((s3 & 0xFF0000) << 8);
     }
     {
-        u32 s4 = fl_dsp_usat16_8(phi[0]);
-        u32 s5 = fl_dsp_usat16_8(phi[1]);
+        u32 s4 = fl_dsp_clamp_u16x2_to_byte(phi[0]);
+        u32 s5 = fl_dsp_clamp_u16x2_to_byte(phi[1]);
         pr[2] = (s4 & 0xFF) | ((s4 >> 8) & 0xFF00)
               | ((s5 & 0xFF) << 16) | ((s5 & 0xFF0000) << 8);
     }
     {
-        u32 s6 = fl_dsp_usat16_8(phi[2]);
-        u32 s7 = fl_dsp_usat16_8(phi[3]);
+        u32 s6 = fl_dsp_clamp_u16x2_to_byte(phi[2]);
+        u32 s7 = fl_dsp_clamp_u16x2_to_byte(phi[3]);
         pr[3] = (s6 & 0xFF) | ((s6 >> 8) & 0xFF00)
               | ((s7 & 0xFF) << 16) | ((s7 & 0xFF0000) << 8);
     }
+    FL_BUILTIN_MEMCPY(r.data, pr, sizeof(pr));
     return r;
 }
 
