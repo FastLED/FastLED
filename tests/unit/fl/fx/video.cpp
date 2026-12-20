@@ -724,6 +724,23 @@ FL_TEST_CASE("video with file handle") {
     }
 }
 
+FL_TEST_CASE("video fade-in stays monotonic across the 32-bit product limit") {
+    fl::Video video(1, 1, 2);
+    video.setFade(18000000, 0); // Five hours at one frame per second.
+    auto file = fl::make_shared<FakeFilebuf>();
+    file->data.resize(18003 * 3, 255);
+    video.begin(file);
+    CRGB pixel[1];
+    const auto check = [&](fl::u32 now, int expected) {
+        FL_REQUIRE(video.draw(now, pixel));
+        FL_CHECK_EQ(int(pixel[0].r), expected);
+    };
+    check(0, 0);
+    check(16843008, 238);
+    check(16843010, 238);
+    check(18000000, 255);
+}
+
 FL_TEST_CASE("Video duration") {
     fl::Video video(LEDS_PER_FRAME, FPS);
     FakeFilebufPtr fileHandle = fl::make_shared<FakeFilebuf>();

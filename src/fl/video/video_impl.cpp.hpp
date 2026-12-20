@@ -125,7 +125,8 @@ bool VideoImpl::draw(fl::u32 now, fl::span<CRGB> leds) FL_NO_EXCEPT {
             if (mFadeInTime == 0) {
                 brightness = 255;
             } else {
-                brightness = time * 255 / mFadeInTime;
+                brightness = static_cast<fl::u32>(
+                    static_cast<fl::u64>(time) * 255 / mFadeInTime);
             }
         } else if (mFadeOutTime) {
             i32 frames_remaining = mStream->framesRemaining();
