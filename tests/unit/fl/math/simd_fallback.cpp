@@ -264,14 +264,19 @@ FL_TEST_CASE("SIMD contract: narrow_u16x16_to_u8 clamps its lanes as unsigned") 
 
 FL_TEST_CASE("Fallback blend keeps both extreme directions for every amount") {
     const fallback::simd_u8x16 zero{};
-    const fallback::simd_u8x16 full{{255}};
+    fallback::simd_u8x16 full{};
+    for (auto &lane : full.data) {
+        lane = 255;
+    }
     for (fl::u32 amount = 0; amount < 256; ++amount) {
         const auto s = static_cast<fl::u8>(amount);
         const auto up = fallback::blend_u8_16(zero, full, s);
         const auto down = fallback::blend_u8_16(full, zero, s);
         // Nonnegative weighted sums give floor rounding without signed shifts.
-        FL_CHECK_EQ(up.data[0], 255 * amount / 256);
-        FL_CHECK_EQ(down.data[0], 255 * (256 - amount) / 256);
+        for (int lane = 0; lane < 16; ++lane) {
+            FL_CHECK_EQ(up.data[lane], 255 * amount / 256);
+            FL_CHECK_EQ(down.data[lane], 255 * (256 - amount) / 256);
+        }
     }
 }
 
