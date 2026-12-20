@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Run from the repository root with trusted local fbuild outputs only.
+set -euo pipefail
+source_file=src/power_mgt.cpp.hpp
+ratio=$(grep -A16 '^fl::u32 power_ratio_of_255(' "$source_file")
+expected=ebc4bac1d68a1ecb8535df0ec026e38b7e9ab68f223b21fd64f993ba9336f147
+if [[ $(sha256sum <<< "$ratio" | cut -d' ' -f1) != "$expected" ]]; then
+    printf 'unknown: review the source-to-model mapping before updating the digest\n' >&2
+    exit 1
+fi
+
+probe() {
+    {
+        printf '%s\n' 'namespace fl { using u32=__UINT32_TYPE__; using u8=__UINT8_TYPE__; }' \
+            '#define FL_NO_EXCEPT' 'constexpr' "$1" \
+            "static_assert(sizeof(int)==$width && __CHAR_BIT__==8, \"int model\");" \
+            'static_assert(sizeof(fl::u32)==4 && sizeof(fl::u8)==1, "widths");' \
+            'template<class A,class B> constexpr bool same=false;' \
+            'template<class A> constexpr bool same<A,A> = true;' \
+            'static_assert(same<decltype(+fl::u8{}), int>, "counter promotion");' \
+            'static_assert(same<decltype(fl::u32{} - 1), fl::u32>, "ratio promotion");' \
+            'static_assert(power_ratio_of_255(3,3)==255, "equal saturation");' \
+            'static_assert(power_ratio_of_255(4,3)==255, "above saturation");' \
+            'static_assert(power_ratio_of_255(1,3)==85, "ratio witness");'
+    } | "$compiler" "${flags[@]}" -x c++ -std=c++14 -fsyntax-only -
+}
+
+for board in uno esp32dev; do
+    info=.build/fbuild/$board/build_info.json
+    compiler=$(jq -er --arg b "$board" '.[$b].cxx_path' "$info")
+    case "$board:$("$compiler" -dumpmachine)" in
+        uno:avr) width=2; flags=(-mmcu=atmega328p) ;;
+        esp32dev:xtensa-esp-elf) width=4; flags=(-mlongcalls) ;;
+        *) printf 'unknown: unexpected compiler target for %s\n' "$board" >&2; exit 1 ;;
+    esac
+    jq -e --arg b "$board" --arg flag "${flags[0]}" '.[$b].cxx_flags | index($flag) != null' "$info" >/dev/null
+    printf '%s GCC %s\n' "$board" "$("$compiler" -dumpversion)"
+    probe "$ratio"
+    if result=$(probe "${ratio/return r >= num/return r > num}" 2>&1) || [[ $result != *'static assertion failed: ratio witness'* ]]; then
+        printf 'unexpected mutation result: %s\n' "$result" >&2
+        exit 1
+    fi
+    printf '1/3: original passed; strict comparison rejected\n'
+done
+uv run --no-project --with z3-solver==4.13.4.0 python tools/power_ratio.py
