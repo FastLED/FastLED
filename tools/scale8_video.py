@@ -1,8 +1,8 @@
-"""Opt-in #5575 arithmetic experiment, not a compiler or hardware test.
+"""Opt-in #5575/#5580 arithmetic experiment, not a compiler or hardware test.
 
-From the repository root, run in order:
-    uv run --no-project python tools/scale8_video.py             # RED (exit 1)
-    uv run --no-project python tools/scale8_video.py --unsigned  # GREEN (exit 0)
+With the project environment and host c++ on PATH, run in order:
+    uv run --no-sync python tools/scale8_video.py             # RED (exit 1)
+    uv run --no-sync python tools/scale8_video.py --unsigned  # GREEN (exit 0)
 
 Reproduce the target probes with CXX set to avr-g++ 7.3.0 (MCU=-mmcu=attiny85)
 or riscv32-esp-elf-g++ 15.2.0 (MCU empty):
@@ -11,16 +11,24 @@ or riscv32-esp-elf-g++ 15.2.0 (MCU empty):
 
 Both preprocessed records had CHAR_BIT=8, u8=unsigned char, fract8=u8,
 FASTLED_SCALE8_FIXED=1 and SCALE8_C=1. The latter selects direct channel
-expressions in nscale8x{2,3}_video, NOT calls to the in-place helper. Those
-expressions are outside this three-helper experiment. Header and int width
-are listed below. Both compilers reported -fwrapv and -ftrapv disabled; AVR
-also reported -fstrict-overflow enabled. These are standalone probes, not
-complete Arduino build records; extra board flags and emitted code are unknown.
+expressions in nscale8x{2,3}_video, NOT calls to the in-place helper. Both
+compilers reported -fwrapv and -ftrapv disabled; AVR also reported
+-fstrict-overflow enabled. Actual Arduino build dispatch and flags, emitted
+instructions and size deltas remain unknown.
+
+For distinct references each checked assignment reads only its own byte and
+by-value scale. Exhausting each projection therefore covers all input tuples.
+Counts are per expression, not calls: after signed overflow no later statement
+is guaranteed. Aliased references instead compose sequential updates (e.g.
+x2(x,x,128) with x=100 writes 51 then 26), not independent original inputs.
+The per-step check still applies to each current byte, not a snapshot contract.
 """
 
 import argparse
 from pathlib import Path
 from time import perf_counter
+
+from running_process import PIPE, RunningProcess
 
 
 PLATFORMS = Path(__file__).resolve().parents[1] / "src" / "platforms"
@@ -33,7 +41,52 @@ HELPERS = (
     "scale8_video_LEAVING_R1_DIRTY",
     "nscale8_video_LEAVING_R1_DIRTY",
 )
-PROBES = ((0, 255), (255, 0), (255, 128), (255, 129), (255, 255))
+DIRECT = ("ij", "rgb")
+PROBES = ((0, 0), (0, 255), (1, 1), (255, 0), (255, 128), (255, 129), (255, 255))
+
+
+def check_direct_source(source: str, channels: str) -> None:
+    """Pin the C branch, including channel identity, write order and shared bias."""
+    name = f"nscale8x{len(channels)}_video"
+    refs = ", ".join(f"u8 &{c}" for c in channels)
+    assignments = " ".join(
+        f"{c} = ({c} == 0) ? 0 : (((int){c} * (int)(scale)) >> 8) + nonzeroscale;"
+        for c in channels
+    )
+    expected = (
+        f"LIB8STATIC void {name}({refs}, fract8 scale) FL_NO_EXCEPT {{ "
+        "#if SCALE8_C == 1 u8 nonzeroscale = (scale != 0) ? 1 : 0; "
+        f"{assignments} #elif SCALE8_AVRASM == 1"
+    )
+    normalized = " ".join(source.split())
+    # Preserve signature macros by omitting includes. Use the host C++
+    # preprocessor only to select the modelled branch, not to infer board flags.
+    isolated = "\n".join(
+        line
+        for line in source.splitlines()
+        if not line.startswith(("#include", "#pragma"))
+    )
+    active = RunningProcess.run(
+        [
+            "c++",
+            "-E",
+            "-P",
+            "-x",
+            "c++",
+            "-DSCALE8_C=1",
+            "-DFASTLED_SCALE8_FIXED=1",
+            "-",
+        ],
+        input=isolated,
+        encoding="utf-8",
+        stdout=PIPE,
+        check=True,
+    ).stdout
+    body = expected.replace("#if SCALE8_C == 1 ", "").replace(
+        "#elif SCALE8_AVRASM == 1", "}"
+    )
+    if normalized.count(expected) != 1 or " ".join(active.split()).count(body) != 1:
+        raise ValueError(f"Recheck the direct C model for {name}: source changed")
 
 
 def check_source(source: str, prefix: str, name: str) -> None:
@@ -50,21 +103,29 @@ def check_source(source: str, prefix: str, name: str) -> None:
         raise ValueError(f"Recheck the arithmetic model for {name}: source changed")
 
 
-def check_pairs(bits: int, unsigned: bool) -> bool:
+def check_pairs(bits: int, unsigned: bool, *, direct: bool = False) -> bool:
     """The casts force int multiplication; candidate replaces both with unsigned int."""
     modulus = 1 << bits
     maximum = modulus - 1 if unsigned else modulus // 2 - 1
     overflows = defined_errors = wrap_errors = 0
     for i in range(256):
         for scale in range(256):
-            oracle = (i * scale) // 256 + int(i != 0 and scale != 0)
-            product = i * scale
-            overflow = product > maximum
-            overflows += overflow
-            # Overflow has NO standard signed result. Separately model two's
-            # complement wrap, arithmetic shift, then conversion to u8.
-            intermediate = product - modulus if overflow else product
-            byte = ((intermediate >> 8) + (1 if i and scale else 0)) & 255
+            # Independent wide specification: zero or one above the quotient.
+            wide = i * scale
+            oracle = 0 if wide == 0 else wide // 256 + 1
+            if direct and i == 0:
+                # The ternary skips both multiplication and bias.
+                overflow = False
+                byte = 0
+            else:
+                product = i * scale
+                overflow = product > maximum
+                overflows += overflow
+                # Overflow has NO standard signed result. Separately model two's
+                # complement wrap, arithmetic shift, then conversion to u8.
+                intermediate = product - modulus if overflow else product
+                bias = int(scale != 0) if direct else int(bool(i and scale))
+                byte = ((intermediate >> 8) + bias) & 255
             if overflow:
                 wrap_errors += byte != oracle
             else:
@@ -88,6 +149,9 @@ def main() -> int:
     unsigned: bool = parser.parse_args().unsigned
     start = perf_counter()
     passed = True
+    direct_source = (PLATFORMS / "scale8.h").read_text(encoding="utf-8")
+    for channels in DIRECT:
+        check_direct_source(direct_source, channels)
     for header, prefix, bits in TARGETS:
         source = (PLATFORMS / header).read_text(encoding="utf-8")
         for name in HELPERS:
@@ -100,6 +164,16 @@ def main() -> int:
             )
             if not check_pairs(bits, unsigned):
                 passed = False
+        for channels in DIRECT:
+            for channel in channels:
+                print(
+                    "scale8.h",
+                    f"nscale8x{len(channels)}_video.{channel}",
+                    bits,
+                    "unsigned candidate" if unsigned else "signed baseline",
+                )
+                if not check_pairs(bits, unsigned, direct=True):
+                    passed = False
     print(f"Elapsed: {perf_counter() - start:.3f}s")
     return 0 if passed else 1
 
