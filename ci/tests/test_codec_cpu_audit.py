@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
 import pytest
+
+from ci.codec_cpu.audit import _target_tools
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +18,50 @@ assert SPEC and SPEC.loader
 AUDIT = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = AUDIT
 SPEC.loader.exec_module(AUDIT)
+
+
+def _riscv_pair(directory: Path, version: str) -> None:
+    directory.mkdir(parents=True)
+    for name in ("g++", "objdump"):
+        tool = directory / f"riscv32-esp-elf-{name}"
+        tool.write_text(f"#!/bin/sh\nprintf '%s\\n' '{version}'\n", encoding="utf-8")
+        tool.chmod(0o755)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable fixtures")
+def test_codegen_selects_baseline_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "cache"
+    old = tmp_path / "old"
+    good = cache / "toolchains" / "opaque-hash" / "tools"
+    alternate = tmp_path / "alternate"
+    _riscv_pair(old, "13.2.0")
+    _riscv_pair(good, "14.2.0")
+    _riscv_pair(alternate, "14.1.0")
+    for paths in ((old, good), (good, old), (old,), (alternate,)):
+        monkeypatch.setenv(
+            "FBUILD_CACHE_DIR", str(tmp_path / "empty" if good in paths else cache)
+        )
+        monkeypatch.setenv("PATH", os.pathsep.join(map(str, paths)))
+        tools = _target_tools("riscv32-esp")
+        assert tools.compiler == good / "riscv32-esp-elf-g++"
+        assert tools.objdump == good / "riscv32-esp-elf-objdump"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable fixtures")
+def test_codegen_rejects_split_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("FBUILD_CACHE_DIR", str(tmp_path / "empty"))
+    old, partial = tmp_path / "old", tmp_path / "partial"
+    _riscv_pair(old, "13.2.0")
+    _riscv_pair(partial, "14.2.0")
+    (partial / "riscv32-esp-elf-objdump").unlink()
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, (partial, old))))
+    with pytest.raises(RuntimeError, match="riscv32-esp.*GCC 14.*objdump"):
+        _target_tools("riscv32-esp")
 
 
 def test_checked_in_cpu_trend_is_complete() -> None:
