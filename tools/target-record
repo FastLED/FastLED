@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# bash tools/target-record uno|esp32dev > local.json
+# Local Linux research only. TRUSTED fbuild artifacts: runs named compilers.
+# The raw database is a command record, not a signed execution receipt. Check
+# locally before sharing: arbitrary -D values may contain private information.
+set -euo pipefail
+board=${1:?expected uno or esp32dev}
+case $board in
+    uno) triple=avr; format=elf32-avr; flag=-mmcu=atmega328p ;;
+    esp32dev) triple=xtensa-esp-elf; format=elf32-xtensa-le; flag=-mlongcalls ;;
+    *) exit 2 ;;
+esac
+root=$PWD/.build/fbuild/$board
+build=$root/.fbuild/build/release
+src=$root/src/main.cpp
+meta=$root/build_info.json
+entry() {
+    jq -ce --arg src "$src" '
+        map(select(.file == $src)) |
+        if length != 1 then error("expected one main.cpp command") else .[0] end' "$1"
+}
+raw=$(entry "$build/compile_commands.raw.json")
+analysis=$(entry "$build/compile_commands.json")
+cxx=$(jq -er '.arguments[0]' <<< "$raw")
+obj=$(jq -er '.output' <<< "$raw")
+info=$(jq -ce --arg b "$board" '.[$b]' "$meta")
+dump=$(jq -er '.objdump_path' <<< "$info")
+# build_info can name gcc while the raw C++ driver is its g++ sibling.
+declared=$(jq -er '.cxx_path' <<< "$info")
+if [[ $cxx != *-g++ || ( $declared != "$cxx" && $declared != "${cxx%-g++}-gcc" ) ||
+      ${cxx%-g++}-objdump != "$dump" || $("$cxx" -dumpmachine) != "$triple" ]]; then
+    printf 'unknown: inconsistent compiler, target or binutils\n' >&2
+    exit 1
+fi
+header=$("$dump" -f "$obj")
+[[ $header == *"file format $format"* ]] || { printf 'wrong object format\n' >&2; exit 1; }
+version=$("$dump" --version)
+gcc=$("$cxx" -dumpfullversion)
+source_hash=$(sha256sum < "$src")
+object_hash=$(sha256sum < "$obj")
+# Keep argument order including -D, -I, SDK version paths, -O and LTO. No
+# flags from the analysis database or verifier probe enter the raw command.
+jq -n --argjson info "$info" --argjson raw "$raw" --argjson analysis "$analysis" \
+    --arg flag "$flag" --arg home "$HOME" --arg repo "$PWD" --arg triple "$triple" \
+    --arg gcc "$gcc" --arg binutils "${version%%$'\n'*}" \
+    --arg source "${source_hash%% *}" \
+    --arg object "${object_hash%% *}" --arg format "$format" '
+    def portable: split($repo) | join("<repo>") | split($home) | join("<home>");
+    if ($raw.arguments | index($flag)) == null or ($info.cxx_flags | index($flag)) == null
+    then error("target flag missing") else
+    {board: $info.board, triple: $triple, format: $format,
+     compiler: $gcc, binutils: $binutils,
+     source: "src/main.cpp", source_sha256: $source, object_sha256: $object,
+     build_revision: null, transitive_source_identity: null,
+     command: ($raw.arguments | map(portable)),
+     analysis_driver: ($analysis.arguments[0] | portable),
+     analysis_omits: (($raw.arguments - $analysis.arguments) | map(portable))}
+    end'
