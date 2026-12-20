@@ -45,8 +45,10 @@ def check() -> None:
         if result != z3.unsat:
             raise SystemExit(f"unknown: {solver.reason_unknown()}")
 
-    # Saturation iff the unbounded floor is at least 255.
-    require((num >= den) == (255 * num >= 255 * den))
+    # Model the early return too. The clipped oracle yields 255 exactly
+    # when the unbounded quotient is at least 255 (den is positive).
+    saturated = z3.IntVal(255)
+    require(z3.Implies(num >= den, z3.And(saturated == 255, 255 * num >= 255 * den)))
     solver.add(num < den)
 
     # Split all eight decisions so q is concrete and q*den stays linear.

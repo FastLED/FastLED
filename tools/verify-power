@@ -19,6 +19,8 @@ probe() {
             'template<class A> constexpr bool same<A,A> = true;' \
             'static_assert(same<decltype(+fl::u8{}), int>, "counter promotion");' \
             'static_assert(same<decltype(fl::u32{} - 1), fl::u32>, "ratio promotion");' \
+            'static_assert(power_ratio_of_255(3,3)==255, "equal saturation");' \
+            'static_assert(power_ratio_of_255(4,3)==255, "above saturation");' \
             'static_assert(power_ratio_of_255(1,3)==85, "ratio witness");'
     } | "$compiler" "${flags[@]}" -x c++ -std=c++14 -fsyntax-only -
 }
