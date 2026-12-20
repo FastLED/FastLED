@@ -51,7 +51,7 @@ jq -n --argjson info "$info" --argjson raw "$raw" --argjson analysis "$analysis"
         .[($prefix | length):] as $path |
         if $path == $repo or ($path | startswith($repo + "/")) then
             $prefix + "<repo>" + $path[($repo | length):]
-        elif $path == $home or ($path | startswith($home + "/")) then
+        elif $home != "" and ($path == $home or ($path | startswith($home + "/"))) then
             $prefix + "<home>" + $path[($home | length):]
         else . end;
     # Consume each matching option once, keeping separated operands together.
