@@ -1,8 +1,12 @@
 """Opt-in #5575/#5580 arithmetic experiment, not a compiler or hardware test.
 
-With the project environment and host c++ on PATH, run in order:
-    uv run --no-sync python tools/scale8_video.py             # RED (exit 1)
-    uv run --no-sync python tools/scale8_video.py --unsigned  # GREEN (exit 0)
+With the project environment and host c++ on PATH:
+    uv run --no-sync python tools/scale8_video.py --direct    # #5585 GREEN
+    uv run --no-sync python tools/scale8_video.py             # scalar RED
+    uv run --no-sync python tools/scale8_video.py --unsigned  # scalar candidate
+
+The direct paths now cast the channel to unsigned int. The usual arithmetic
+conversions convert the int scale operand to unsigned int before multiplication.
 
 Reproduce the target probes with CXX set to avr-g++ 7.3.0 (MCU=-mmcu=attiny85)
 or riscv32-esp-elf-g++ 15.2.0 (MCU empty):
@@ -50,7 +54,7 @@ def check_direct_source(source: str, channels: str) -> None:
     name = f"nscale8x{len(channels)}_video"
     refs = ", ".join(f"u8 &{c}" for c in channels)
     assignments = " ".join(
-        f"{c} = ({c} == 0) ? 0 : (((int){c} * (int)(scale)) >> 8) + nonzeroscale;"
+        f"{c} = ({c} == 0) ? 0 : (((unsigned){c} * (int)(scale)) >> 8) + nonzeroscale;"
         for c in channels
     )
     expected = (
@@ -104,7 +108,7 @@ def check_source(source: str, prefix: str, name: str) -> None:
 
 
 def check_pairs(bits: int, unsigned: bool, *, direct: bool = False) -> bool:
-    """The casts force int multiplication; candidate replaces both with unsigned int."""
+    """Check the promoted product type and compare each output to a wide oracle."""
     modulus = 1 << bits
     maximum = modulus - 1 if unsigned else modulus // 2 - 1
     overflows = defined_errors = wrap_errors = 0
@@ -144,35 +148,38 @@ def main() -> int:
     parser.add_argument(
         "--unsigned",
         action="store_true",
-        help="model unsigned int casts instead of int",
+        help="model unsigned int casts instead of int for scalar helpers",
     )
-    unsigned: bool = parser.parse_args().unsigned
+    parser.add_argument("--direct", action="store_true", help="skip scalar helpers")
+    args = parser.parse_args()
+    unsigned: bool = args.unsigned
     start = perf_counter()
     passed = True
     direct_source = (PLATFORMS / "scale8.h").read_text(encoding="utf-8")
     for channels in DIRECT:
         check_direct_source(direct_source, channels)
     for header, prefix, bits in TARGETS:
-        source = (PLATFORMS / header).read_text(encoding="utf-8")
-        for name in HELPERS:
-            check_source(source, prefix, name)
-            print(
-                header,
-                name,
-                bits,
-                "unsigned candidate" if unsigned else "signed baseline",
-            )
-            if not check_pairs(bits, unsigned):
-                passed = False
+        if not args.direct:
+            source = (PLATFORMS / header).read_text(encoding="utf-8")
+            for name in HELPERS:
+                check_source(source, prefix, name)
+                print(
+                    header,
+                    name,
+                    bits,
+                    "unsigned candidate" if unsigned else "signed baseline",
+                )
+                if not check_pairs(bits, unsigned):
+                    passed = False
         for channels in DIRECT:
             for channel in channels:
                 print(
                     "scale8.h",
                     f"nscale8x{len(channels)}_video.{channel}",
                     bits,
-                    "unsigned candidate" if unsigned else "signed baseline",
+                    "unsigned source",
                 )
-                if not check_pairs(bits, unsigned, direct=True):
+                if not check_pairs(bits, unsigned=True, direct=True):
                     passed = False
     print(f"Elapsed: {perf_counter() - start:.3f}s")
     return 0 if passed else 1
