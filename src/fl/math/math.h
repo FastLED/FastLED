@@ -207,19 +207,10 @@ inline u8 map_range_math<u8, u8>::map(u8 value, u8 in_min, u8 in_max,
     if (value == in_max) {
         return out_max;
     }
-    i16 v16 = value;
-    i16 in_min16 = in_min;
-    i16 in_max16 = in_max;
-    i16 out_min16 = out_min;
-    i16 out_max16 = out_max;
-    i16 out16 = fl::map_range<i16, i16>(v16, in_min16, in_max16,
-                                                  out_min16, out_max16);
-    if (out16 < 0) {
-        out16 = 0;
-    } else if (out16 > 255) {
-        out16 = 255;
-    }
-    return static_cast<u8>(out16);
+    // A signed byte-delta product can reach +/-65025, even on 16-bit int.
+    const i32 result = fl::map_range<i32, i32>(value, in_min, in_max,
+                                               out_min, out_max);
+    return static_cast<u8>(fl::clamp(result, i32(0), i32(255)));
 }
 
 inline u16 map_range_math<u16, u16>::map(u16 value, u16 in_min, u16 in_max,
@@ -230,17 +221,20 @@ inline u16 map_range_math<u16, u16>::map(u16 value, u16 in_min, u16 in_max,
     if (value == in_max) {
         return out_max;
     }
-    u32 v32 = value;
-    u32 in_min32 = in_min;
-    u32 in_max32 = in_max;
-    u32 out_min32 = out_min;
-    u32 out_max32 = out_max;
-    u32 out32 = fl::map_range<u32, u32>(v32, in_min32, in_max32,
-                                                  out_min32, out_max32);
-    if (out32 > 65535) {
-        out32 = 65535;
+    if (in_min == in_max) {
+        return out_min;
     }
-    return static_cast<u16>(out32);
+    // Keep the sign separate: 65535 squared fits u32 but not i32. Divide
+    // magnitudes to truncate toward zero, then saturate before adding.
+    const u32 distance = value < in_min ? in_min - value : value - in_min;
+    const u32 span = in_max < in_min ? in_min - in_max : in_max - in_min;
+    const u32 range = out_max < out_min ? out_min - out_max : out_max - out_min;
+    const u32 step = distance * range / span;
+    const bool before = (value < in_min) != (in_max < in_min);
+    if (before != (out_max < out_min)) {
+        return step > out_min ? 0 : static_cast<u16>(out_min - step);
+    }
+    return step > 65535u - out_min ? 65535 : static_cast<u16>(out_min + step);
 }
 
 } // namespace map_range_detail
