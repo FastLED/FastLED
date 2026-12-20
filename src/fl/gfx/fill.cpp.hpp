@@ -129,9 +129,10 @@ void fill_gradient_RGB(CRGB *leds, u16 startpos, CRGB startcolor,
     u16 pixeldistance = endpos - startpos;
     i16 divisor = pixeldistance ? pixeldistance : 1;
 
-    saccum87 rdelta87 = rdistance87 / divisor;
-    saccum87 gdelta87 = gdistance87 / divisor;
-    saccum87 bdelta87 = bdistance87 / divisor;
+    // Divide signed, then double modulo 65536 to avoid signed overflow on AVR.
+    u16 rdelta87 = static_cast<u16>(rdistance87 / divisor);
+    u16 gdelta87 = static_cast<u16>(gdistance87 / divisor);
+    u16 bdelta87 = static_cast<u16>(bdistance87 / divisor);
 
     rdelta87 *= 2;
     gdelta87 *= 2;
