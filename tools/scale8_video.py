@@ -35,6 +35,7 @@ The per-step check still applies to each current byte, not a snapshot contract.
 """
 
 import argparse
+import re
 from pathlib import Path
 from time import perf_counter
 
@@ -99,7 +100,18 @@ def active_source(source: str) -> str:
         stdout=PIPE,
         check=True,
     ).stdout
-    return " ".join(active.split())
+    # Preprocessing retains literals. Mask them before whitespace folding so a
+    # quoted copy cannot stand in for a missing function (including raw strings).
+    code = re.sub(
+        r"\b[0-9][\w.]*('[\w.]+)+|"  # Numeric digit separators, not quotes.
+        r'R"([^\s()\\]{0,16})\(.*?\)\2"|'
+        r'"(?:\\.|[^"\\])*"|'
+        r"'(?:\\.|[^'\\])*'",
+        "<literal>",
+        active,
+        flags=re.DOTALL,
+    )
+    return " ".join(code.split())
 
 
 def check_source(source: str, prefix: str, name: str) -> None:
