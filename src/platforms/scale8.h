@@ -50,8 +50,9 @@ namespace fl {
 // are now defined in platforms/avr/scale8.h, platforms/avr/scale8_attiny.h, or platforms/shared/scale8.h
 
 constexpr CRGB nscale8x3_constexpr(u8 r, u8 g, u8 b, fract8 scale) FL_NO_EXCEPT {
-    return CRGB(((int)r * (int)(scale)) >> 8, ((int)g * (int)(scale)) >> 8,
-                ((int)b * (int)(scale)) >> 8);
+    // Byte products can reach 65025, beyond signed int on AVR.
+    return CRGB((u16(r) * scale) >> 8, (u16(g) * scale) >> 8,
+                (u16(b) * scale) >> 8);
 }
 
 /// @} ScalingDirty
