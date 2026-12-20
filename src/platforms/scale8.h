@@ -75,9 +75,9 @@ LIB8STATIC void nscale8x3(u8 &r, u8 &g, u8 &b, fract8 scale) FL_NO_EXCEPT {
     g = (((u16)g) * scale_fixed) >> 8;
     b = (((u16)b) * scale_fixed) >> 8;
 #else
-    r = ((int)r * (int)(scale)) >> 8;
-    g = ((int)g * (int)(scale)) >> 8;
-    b = ((int)b * (int)(scale)) >> 8;
+    r = (u16(r) * scale) >> 8;
+    g = (u16(g) * scale) >> 8;
+    b = (u16(b) * scale) >> 8;
 #endif
 #elif SCALE8_AVRASM == 1
     r = scale8_LEAVING_R1_DIRTY(r, scale);
