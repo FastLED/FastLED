@@ -45,7 +45,26 @@ jq -n --argjson info "$info" --argjson raw "$raw" --argjson analysis "$analysis"
     --arg gcc "$gcc" --arg binutils "${version%%$'\n'*}" \
     --arg source "${source_hash%% *}" \
     --arg object "${object_hash%% *}" --arg format "$format" '
-    def portable: split($repo) | join("<repo>") | split($home) | join("<home>");
+    # Only rewrite a complete root at the start of a path or option value.
+    def portable:
+        match("^(?:-[^/=]+=|-Wl,-Map,|-isystem|-iquote|-include|-imacros|-I|-L|-B|-o|-MF|-MT|-MQ)?").string as $prefix |
+        .[($prefix | length):] as $path |
+        if $path == $repo or ($path | startswith($repo + "/")) then
+            $prefix + "<repo>" + $path[($repo | length):]
+        elif $path == $home or ($path | startswith($home + "/")) then
+            $prefix + "<home>" + $path[($home | length):]
+        else . end;
+    # Consume each matching option once, keeping separated operands together.
+    def units:
+        reduce .[] as $arg ([];
+            if (.[-1] | length) == 1 and
+               (.[-1][0] | test("^-(I|L|B|D|U|o|isystem|iquote|include|imacros|MF|MT|MQ|x)$"))
+            then .[-1] += [$arg] else . + [[$arg]] end);
+    def omissions:
+        ($analysis.arguments | units) as $available |
+        reduce ($raw.arguments | units[]) as $unit ({left: $available, missing: []};
+            (.left | index([$unit])) as $i |
+            if $i == null then .missing += $unit else del(.left[$i]) end) | .missing;
     if ($raw.arguments | index($flag)) == null or ($info.cxx_flags | index($flag)) == null
     then error("target flag missing") else
     {board: $info.board, triple: $triple, format: $format,
@@ -54,5 +73,5 @@ jq -n --argjson info "$info" --argjson raw "$raw" --argjson analysis "$analysis"
      build_revision: null, transitive_source_identity: null,
      command: ($raw.arguments | map(portable)),
      analysis_driver: ($analysis.arguments[0] | portable),
-     analysis_omits: (($raw.arguments - $analysis.arguments) | map(portable))}
+     analysis_omits: (omissions | map(portable))}
     end'
