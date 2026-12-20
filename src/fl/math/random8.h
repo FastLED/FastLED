@@ -69,7 +69,7 @@ LIB8STATIC fl::u16 random16() FL_NO_EXCEPT {
 /// @param lim the upper bound for the result, exclusive
 LIB8STATIC fl::u8 random8(fl::u8 lim) FL_NO_EXCEPT {
     fl::u8 r = random8();
-    r = (r * lim) >> 8;
+    r = (static_cast<fl::u16>(r) * lim) >> 8;
     return r;
 }
 

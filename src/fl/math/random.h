@@ -88,7 +88,7 @@ private:
 
     u8 random8_nolock(u8 n) FL_NO_EXCEPT {
         u8 r = random8_nolock();
-        r = (r * n) >> 8;
+        r = (static_cast<u16>(r) * n) >> 8;
         return r;
     }
 
