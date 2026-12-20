@@ -1,8 +1,8 @@
 """Opt-in #5575/#5580 arithmetic experiment, not a compiler or hardware test.
 
-From the repository root, run in order:
-    uv run --no-project python tools/scale8_video.py             # RED (exit 1)
-    uv run --no-project python tools/scale8_video.py --unsigned  # GREEN (exit 0)
+With the project environment and host c++ on PATH, run in order:
+    uv run --no-sync python tools/scale8_video.py             # RED (exit 1)
+    uv run --no-sync python tools/scale8_video.py --unsigned  # GREEN (exit 0)
 
 Reproduce the target probes with CXX set to avr-g++ 7.3.0 (MCU=-mmcu=attiny85)
 or riscv32-esp-elf-g++ 15.2.0 (MCU empty):
@@ -27,6 +27,8 @@ The per-step check still applies to each current byte, not a snapshot contract.
 import argparse
 from pathlib import Path
 from time import perf_counter
+
+from running_process import PIPE, RunningProcess
 
 
 PLATFORMS = Path(__file__).resolve().parents[1] / "src" / "platforms"
@@ -57,9 +59,33 @@ def check_direct_source(source: str, channels: str) -> None:
         f"{assignments} #elif SCALE8_AVRASM == 1"
     )
     normalized = " ".join(source.split())
-    _, _, other_branches = normalized.partition(expected)
-    _, _, after_guard = other_branches.partition("#endif")
-    if normalized.count(expected) != 1 or not after_guard.startswith(" }"):
+    # Preserve signature macros by omitting includes. Use the host C++
+    # preprocessor only to select the modelled branch, not to infer board flags.
+    isolated = "\n".join(
+        line
+        for line in source.splitlines()
+        if not line.startswith(("#include", "#pragma"))
+    )
+    active = RunningProcess.run(
+        [
+            "c++",
+            "-E",
+            "-P",
+            "-x",
+            "c++",
+            "-DSCALE8_C=1",
+            "-DFASTLED_SCALE8_FIXED=1",
+            "-",
+        ],
+        input=isolated,
+        encoding="utf-8",
+        stdout=PIPE,
+        check=True,
+    ).stdout
+    body = expected.replace("#if SCALE8_C == 1 ", "").replace(
+        "#elif SCALE8_AVRASM == 1", "}"
+    )
+    if normalized.count(expected) != 1 or " ".join(active.split()).count(body) != 1:
         raise ValueError(f"Recheck the direct C model for {name}: source changed")
 
 
