@@ -41,7 +41,7 @@ object_hash=$(sha256sum < "$obj")
 # Keep argument order including -D, -I, SDK version paths, -O and LTO. No
 # flags from the analysis database or verifier probe enter the raw command.
 jq -n --argjson info "$info" --argjson raw "$raw" --argjson analysis "$analysis" \
-    --arg flag "$flag" --arg home "$HOME" --arg repo "$PWD" --arg triple "$triple" \
+    --arg flag "$flag" --arg home "${HOME:-}" --arg repo "$PWD" --arg triple "$triple" \
     --arg gcc "$gcc" --arg binutils "${version%%$'\n'*}" \
     --arg source "${source_hash%% *}" \
     --arg object "${object_hash%% *}" --arg format "$format" '
