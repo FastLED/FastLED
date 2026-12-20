@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Local Linux experiment (#5572), trusted, stationary fbuild release trees only.
+# bash tools/library-record {uno|esp32dev} [path/to/.build/fbuild]
+# fbuild v2.5.59 pipeline/compile.rs: generate_compile_db takes core and
+# sketch sources. A cache hit reusing that export adds no library invocation.
+# Neither .cmdhash nor project watch stamps record argv + original TU inputs.
+set -euo pipefail
+export LC_ALL=C
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+board=${1:-}
+build=.fbuild/build/release
+case $board in
+    uno) archive=$build/libframework.a ;;
+    esp32dev) archive=$build/lib/FastLED/libFastLED.a ;;
+    *) fail 'expected uno or esp32dev' ;;
+esac
+root=$(realpath -e "${2:-.build/fbuild}/$board")
+cd "$root"
+impl=lib/FastLED/power_mgt.cpp.hpp
+tu=lib/FastLED/fl/build/src.cpp
+
+# Match by device and inode so aliases cannot conceal a second inclusion.
+# Only accept the observed single-rule GCC format, not arbitrary Make syntax.
+shopt -s globstar nullglob dotglob
+deps=("$build"/lib/FastLED/**/*.d)
+((${#deps[@]})) || fail 'no library depfiles'
+object=$(perl -we '
+    use strict;
+    sub identity {
+        my @s = stat $_[0] or die "cannot stat $_[0]: $!\n";
+        return "$s[0]:$s[1]";
+    }
+    my $impl = identity(shift);
+    my $tu = identity(shift);
+    my @matches;
+    for my $path (@ARGV) {
+        open my $fh, "<", $path or die "$path: $!";
+        local $/;
+        my $rule = <$fh>;
+        $rule =~ s/\\\n/ /g;
+        $rule =~ /^([^\s:\\]+\.o):[ \t]+([^:\n\\]+)$/ or die "unsupported depfile $path\n";
+        my ($obj, $inputs) = ($1, $2);
+        my @ids = map { identity($_) } split " ", $inputs;
+        next unless grep { $_ eq $impl } @ids;
+        die "unexpected translation unit in $path\n" unless $ids[0] eq $tu;
+        push @matches, $obj;
+    }
+    die "expected one implementation rule, found ", scalar @matches, "\n" unless @matches == 1;
+    print $matches[0];
+' "$impl" "$tu" "${deps[@]}")
+object=$(realpath -e --relative-to=. -- "$object")
+[[ $object == "$build"/lib/FastLED/* && -s $object ]] || fail 'missing library object'
+member=${object##*/}
+listing=$(ar t "$archive")
+[[ $(grep -Fxc -- "$member" <<< "$listing") == 1 ]] || fail 'missing or ambiguous archive member'
+ar p "$archive" "$member" | cmp -s "$object" - || fail 'archive disagrees with loose object'
+
+# Mutate only the observed comparison inside the ratio function in memory.
+digest() { sha256sum | cut -d' ' -f1; }
+original=$(digest < "$impl")
+mutant=$(perl -pe '
+    if (/^fl::u32 power_ratio_of_255\(.*\{$/ .. /^\}$/) {
+        $count += s/^    return r >= num \? q : q - 1;$/    return r > num ? q : q - 1;/;
+    }
+    END { die "expected one ratio comparison\n" unless $count == 1 }
+' "$impl" | digest)
+[[ $original != "$mutant" ]] || fail 'mutation no longer applies'
+
+# Count file records, not commands inferred from the sketch or analysis DB.
+tu_path=$(realpath -e "$tu")
+count=$(jq -rs '
+    def path: type == "string" and length > 0 and (test("[\u0000\r\n]") | not);
+    if length != 1 or (.[0] | type != "array" or length == 0)
+    then error("expected one nonempty compilation database") else .[0][] end |
+    if (.file | path) and (.directory | path and startswith("/")) and
+       ((.arguments | type == "array" and length > 0 and all(.[]; type == "string")) or
+        (.command | type == "string" and length > 0))
+    then if .file | startswith("/") then .file else .directory + "/" + .file end
+    else error("invalid compilation database path") end
+' "$build/compile_commands.raw.json" | xargs -r -d '\n' realpath -m -- | \
+    jq -Rn --arg tu "$tu_path" '[inputs | select(. == $tu)] | length')
+object_hash=$(digest < "$object")
+wrapper_hash=$(digest < src/main.cpp)
+printf '%s: %s -> %s -> %s(%s)\n' "$board" "$tu" "$object" "$archive" "$member"
+printf 'current object and archive member: %s\n' "$object_hash"
+printf 'current wrapper (both cases): %s\n' "$wrapper_hash"
+printf 'current implementation: %s\nin-memory mutant: %s\n' "$original" "$mutant"
+printf 'raw DB entries for library TU: %s\n' "$count"
+printf 'build-time input bytes, exact invocation and cache status: unknown\n'
