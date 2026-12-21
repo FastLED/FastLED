@@ -8,7 +8,7 @@
 /// Key Features:
 /// - Double-buffer policy for TX channels (2× SOC_RMT_MEM_WORDS_PER_CHANNEL)
 /// - Configurable RX buffer allocation
-/// - DMA channels bypass on-chip memory accounting
+/// - DMA buffer sizes are independent of channel reservations
 /// - Fail-fast on memory exhaustion
 /// - Singleton pattern for centralized coordination
 
@@ -50,20 +50,10 @@ enum class RmtMemoryError : u8 {
 ///
 /// Allocation Policy:
 /// - TX channels: Always double-buffer (2× SOC_RMT_MEM_WORDS_PER_CHANNEL)
-/// - RX channels: User-specified symbol count
-/// - DMA channels: Bypass on-chip memory (allocated from DRAM instead)
+/// - RX channels: Whole hardware blocks; DMA reserves one block for the
+///   channel while its descriptor buffer lives in DRAM.
 ///
-/// **IMPORTANT: DMA Channels Bypass On-Chip Memory**
-/// ====================================================
-/// When a channel uses DMA (with_dma = true), it does NOT consume RMT on-chip
-/// memory. Instead, DMA uses DRAM buffers. The mem_block_symbols parameter
-/// controls the DMA buffer size (not on-chip RMT memory).
-///
-/// This means:
-/// - DMA TX/RX channels: Use DRAM, do NOT count against pools below
-/// - Non-DMA channels: Use on-chip RMT memory from dedicated pools
-///
-/// Platform Limits - **NON-DMA ONLY**:
+/// Platform limits:
 ///
 /// **Global Pool Platforms** (ESP32, ESP32-S2):
 /// - ESP32: 8 flexible channels × 64 words = 512 words (SHARED global pool)
@@ -128,6 +118,7 @@ public:
     /// RmtMemoryManager mgr_esp32(512, 0, true);
     /// @endcode
     RmtMemoryManager(size_t total_tx, size_t total_rx, bool is_global) FL_NO_EXCEPT;
+    ~RmtMemoryManager() = default;
 
     /// @brief Get platform-specific TX memory limit
     /// @return Number of TX words available on this platform
@@ -163,12 +154,12 @@ public:
     /// @brief Allocate memory for RX channel with user-specified size
     /// @param channel_id RMT channel ID (0-7 for ESP32, 0-3 for S3, 0-1 for C3/C6/H2)
     /// @param symbols Number of symbols to allocate (1 symbol = 4 bytes = 1 word)
-    /// @param use_dma Whether this channel uses DMA (bypasses on-chip memory, default false)
+    /// @param use_dma Whether this channel uses DMA (default false)
     /// @return Number of words allocated, or error if insufficient memory
     ///
     /// **DMA vs Non-DMA Memory Usage:**
-    /// - DMA: Returns 0 (uses DRAM buffer, bypasses RMT on-chip memory entirely)
-    /// - Non-DMA: Allocates 'symbols' words from RX memory pool
+    /// - DMA: One physical channel block regardless of DRAM buffer size.
+    /// - Non-DMA: Rounds symbols up to whole hardware blocks.
     ///
     /// When with_dma=true in rmt_rx_channel_config_t, mem_block_symbols controls
     /// the DRAM buffer size, NOT on-chip RMT memory.
@@ -382,7 +373,6 @@ public:
 
 private:
     RmtMemoryManager() FL_NO_EXCEPT;
-    ~RmtMemoryManager() = default;
 
     // Prevent copying
     RmtMemoryManager(const RmtMemoryManager&) = delete;

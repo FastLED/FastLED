@@ -23,9 +23,11 @@ FL_EXTERN_C_END
 // IDF 6 moved channel capabilities from soc_caps.h to the RMT HAL.
 #if defined(SOC_RMT_TX_CANDIDATES_PER_GROUP)
 #define FL_RMT_TX_CHANNELS_PER_GROUP SOC_RMT_TX_CANDIDATES_PER_GROUP
+#define FL_RMT_RX_CHANNELS_PER_GROUP SOC_RMT_RX_CANDIDATES_PER_GROUP
 #else
 #include "hal/rmt_ll.h" // IWYU pragma: keep
 #define FL_RMT_TX_CHANNELS_PER_GROUP RMT_LL_TX_CANDIDATES_PER_INST
+#define FL_RMT_RX_CHANNELS_PER_GROUP RMT_LL_RX_CANDIDATES_PER_INST
 #endif
 
 namespace fl {
@@ -95,37 +97,10 @@ FL_NO_INLINE FL_COLD void emitAllocTxFailureDiagnostic(
 /// - ESP32/S2: Global pool (single shared memory for TX and RX)
 /// - ESP32-S3/C3/C6/H2: Dedicated pools (separate TX and RX memory)
 void RmtMemoryManager::initPlatformLimits(size_t& total_tx, size_t& total_rx) FL_NO_EXCEPT {
-#if defined(FL_IS_ESP_32DEV)
-    // ESP32: 8 flexible channels × 64 words = 512 words SHARED global pool
-    total_tx = 8 * SOC_RMT_MEM_WORDS_PER_CHANNEL;  // 512 words (global pool)
-    total_rx = 0;  // Not used for global pool
-    FL_DBG("RMT Memory (ESP32): " << total_tx << " words GLOBAL POOL (shared TX/RX)");
-
-#elif defined(FL_IS_ESP_32S2)
-    // ESP32-S2: 4 flexible channels × 64 words = 256 words SHARED global pool
-    total_tx = 4 * SOC_RMT_MEM_WORDS_PER_CHANNEL;  // 256 words (global pool)
-    total_rx = 0;  // Not used for global pool
-    FL_DBG("RMT Memory (ESP32-S2): " << total_tx << " words GLOBAL POOL (shared TX/RX)");
-
-#elif defined(FL_IS_ESP_32S3)
-    // ESP32-S3: 4 dedicated TX + 4 dedicated RX channels × 48 words
-    total_tx = 4 * SOC_RMT_MEM_WORDS_PER_CHANNEL;  // 192 words (dedicated TX pool)
-    total_rx = 4 * SOC_RMT_MEM_WORDS_PER_CHANNEL;  // 192 words (dedicated RX pool)
-    FL_DBG("RMT Memory (ESP32-S3): TX=" << total_tx << " words, RX=" << total_rx << " words (DEDICATED pools)");
-
-#elif defined(FL_IS_ESP_32C3) || defined(FL_IS_ESP_32C6) || \
-      defined(CONFIG_IDF_TARGET_ESP32H2) || defined(CONFIG_IDF_TARGET_ESP32C5)
-    // ESP32-C3/C6/H2/C5: 2 dedicated TX + 2 dedicated RX channels × 48 words
-    total_tx = 2 * SOC_RMT_MEM_WORDS_PER_CHANNEL;  // 96 words (dedicated TX pool)
-    total_rx = 2 * SOC_RMT_MEM_WORDS_PER_CHANNEL;  // 96 words (dedicated RX pool)
-    FL_DBG("RMT Memory (ESP32-C3/C6/H2): TX=" << total_tx << " words, RX=" << total_rx << " words (DEDICATED pools)");
-
-#else
-    // Unknown platform - assume dedicated pools (conservative)
-    total_tx = 2 * SOC_RMT_MEM_WORDS_PER_CHANNEL;  // Assume 2 TX channels
-    total_rx = 2 * SOC_RMT_MEM_WORDS_PER_CHANNEL;  // Assume 2 RX channels
-    FL_WARN("RMT Memory (Unknown platform): TX=" << total_tx << " words, RX=" << total_rx << " words (assumed DEDICATED)");
-#endif
+    total_tx = FL_RMT_TX_CHANNELS_PER_GROUP * SOC_RMT_MEM_WORDS_PER_CHANNEL;
+    // Flexible channels share a single pool; never count it twice.
+    total_rx = isPlatformGlobalPool() ? 0 :
+        FL_RMT_RX_CHANNELS_PER_GROUP * SOC_RMT_MEM_WORDS_PER_CHANNEL;
 }
 
 // ============================================================================
@@ -540,15 +515,10 @@ result<size_t, RmtMemoryError> RmtMemoryManager::allocateRx(u8 channel_id, size_
             RmtMemoryError::ALLOCATION_LEDGER_FULL);
     }
 
-    // DMA channels bypass on-chip memory (use DRAM instead)
-    if (use_dma) {
-        recordAllocation(ChannelAllocation(channel_id, 0, false, true));
-        FL_LOG_RMT("RMT RX channel " << (static_cast<int>(channel_id)) << " allocated (DMA, bypasses on-chip memory, uses DRAM buffer)");
-        return result<size_t, RmtMemoryError>::success(0);
-    }
-
-    // RX symbols = words (1 symbol = 1 word = 4 bytes)
-    size_t words_needed = symbols;
+    // IDF reserves the physical RX channel even in DMA mode. Only its
+    // descriptor buffer lives in DRAM, so do not round the DMA buffer size.
+    const size_t words_needed = use_dma ? SOC_RMT_MEM_WORDS_PER_CHANNEL :
+        detail::rmtRxWords(symbols, SOC_RMT_MEM_WORDS_PER_CHANNEL);
 
     // Try to allocate from appropriate pool
     if (!tryAllocateWords(words_needed, false)) {
@@ -576,7 +546,7 @@ result<size_t, RmtMemoryError> RmtMemoryManager::allocateRx(u8 channel_id, size_
         return result<size_t, RmtMemoryError>::failure(RmtMemoryError::INSUFFICIENT_RX_MEMORY);
     }
 
-    recordAllocation(ChannelAllocation(channel_id, words_needed, false, false));
+    recordAllocation(ChannelAllocation(channel_id, words_needed, false, use_dma));
 
     FL_LOG_RMT("RMT RX channel " << (static_cast<int>(channel_id)) << " allocated: " << words_needed << " words (" << symbols << " symbols)");
 
@@ -707,7 +677,9 @@ bool RmtMemoryManager::canAllocateTx(bool use_dma, bool networkActive) const FL_
 }
 
 bool RmtMemoryManager::canAllocateRx(size_t symbols) const FL_NO_EXCEPT {
-    return hasAllocationCapacity() && symbols <= getAvailableWords(false);
+    return hasAllocationCapacity() &&
+           detail::rmtRxWords(symbols, SOC_RMT_MEM_WORDS_PER_CHANNEL) <=
+               getAvailableWords(false);
 }
 
 size_t RmtMemoryManager::getAllocatedWords(u8 channel_id, bool is_tx) const FL_NO_EXCEPT {
