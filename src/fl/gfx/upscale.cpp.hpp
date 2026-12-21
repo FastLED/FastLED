@@ -28,11 +28,11 @@ void upscaleRectangular(const CRGB *input, CRGB *output, u16 inputWidth,
 
     for (u16 y = 0; y < outputHeight; y++) {
         for (u16 x = 0; x < outputWidth; x++) {
-            // Calculate the corresponding position in the input grid
-            u32 fx = ((u32)x * (inputWidth - 1) * scale_factor) /
-                          upscaleDivisor(outputWidth);
-            u32 fy = ((u32)y * (inputHeight - 1) * scale_factor) /
-                          upscaleDivisor(outputHeight);
+            // The 16.8 coordinate fits in u32, but its numerator needs up to 40 bits.
+            u32 fx = (u64(x) * (inputWidth - 1) * scale_factor) /
+                     upscaleDivisor(outputWidth);
+            u32 fy = (u64(y) * (inputHeight - 1) * scale_factor) /
+                     upscaleDivisor(outputHeight);
 
             u16 ix = fx / scale_factor; // Integer part of x
             u16 iy = fy / scale_factor; // Integer part of y
@@ -116,11 +116,11 @@ void upscaleArbitrary(const CRGB *input, CRGB *output, u16 inputWidth,
 
     for (u16 y = 0; y < outputHeight; y++) {
         for (u16 x = 0; x < outputWidth; x++) {
-            // Calculate the corresponding position in the input grid
-            u32 fx = ((u32)x * (inputWidth - 1) * scale_factor) /
-                          upscaleDivisor(outputWidth);
-            u32 fy = ((u32)y * (inputHeight - 1) * scale_factor) /
-                          upscaleDivisor(outputHeight);
+            // The 16.8 coordinate fits in u32, but its numerator needs up to 40 bits.
+            u32 fx = (u64(x) * (inputWidth - 1) * scale_factor) /
+                     upscaleDivisor(outputWidth);
+            u32 fy = (u64(y) * (inputHeight - 1) * scale_factor) /
+                     upscaleDivisor(outputHeight);
 
             u16 ix = fx / scale_factor; // Integer part of x
             u16 iy = fy / scale_factor; // Integer part of y
