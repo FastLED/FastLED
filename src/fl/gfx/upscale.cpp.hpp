@@ -11,6 +11,11 @@
 
 namespace fl {
 
+// A singleton axis has only coordinate zero, so a divisor of one maps it to zero.
+static inline u16 upscaleDivisor(u16 size) FL_NO_EXCEPT {
+    return size > 1 ? size - 1 : 1;
+}
+
 u8 bilinearInterpolate(u8 v00, u8 v10, u8 v01, u8 v11,
                             u16 dx, u16 dy) FL_NO_EXCEPT;
 
@@ -25,9 +30,9 @@ void upscaleRectangular(const CRGB *input, CRGB *output, u16 inputWidth,
         for (u16 x = 0; x < outputWidth; x++) {
             // Calculate the corresponding position in the input grid
             u32 fx = ((u32)x * (inputWidth - 1) * scale_factor) /
-                          (outputWidth - 1);
+                          upscaleDivisor(outputWidth);
             u32 fy = ((u32)y * (inputHeight - 1) * scale_factor) /
-                          (outputHeight - 1);
+                          upscaleDivisor(outputHeight);
 
             u16 ix = fx / scale_factor; // Integer part of x
             u16 iy = fy / scale_factor; // Integer part of y
@@ -65,8 +70,8 @@ void upscaleRectangularPowerOf2(const CRGB *input, CRGB *output, u8 inputWidth,
     for (u8 y = 0; y < outputHeight; y++) {
         for (u8 x = 0; x < outputWidth; x++) {
             // The 8.8 result fits in u16, but its numerator needs up to 24 bits.
-            u16 fx = ((u32)x * (inputWidth - 1) * 256) / (outputWidth - 1);
-            u16 fy = ((u32)y * (inputHeight - 1) * 256) / (outputHeight - 1);
+            u16 fx = ((u32)x * (inputWidth - 1) * 256) / upscaleDivisor(outputWidth);
+            u16 fy = ((u32)y * (inputHeight - 1) * 256) / upscaleDivisor(outputHeight);
 
             u8 ix = fx >> 8; // Integer part
             u8 iy = fy >> 8;
@@ -113,9 +118,9 @@ void upscaleArbitrary(const CRGB *input, CRGB *output, u16 inputWidth,
         for (u16 x = 0; x < outputWidth; x++) {
             // Calculate the corresponding position in the input grid
             u32 fx = ((u32)x * (inputWidth - 1) * scale_factor) /
-                          (outputWidth - 1);
+                          upscaleDivisor(outputWidth);
             u32 fy = ((u32)y * (inputHeight - 1) * scale_factor) /
-                          (outputHeight - 1);
+                          upscaleDivisor(outputHeight);
 
             u16 ix = fx / scale_factor; // Integer part of x
             u16 iy = fy / scale_factor; // Integer part of y
@@ -179,8 +184,8 @@ void upscalePowerOf2(const CRGB *input, CRGB *output, u8 inputWidth,
     for (u8 y = 0; y < height; y++) {
         for (u8 x = 0; x < width; x++) {
             // The 8.8 result fits in u16, but its numerator needs up to 24 bits.
-            u16 fx = ((u32)x * (inputWidth - 1) * 256) / (width - 1);
-            u16 fy = ((u32)y * (inputHeight - 1) * 256) / (height - 1);
+            u16 fx = ((u32)x * (inputWidth - 1) * 256) / upscaleDivisor(width);
+            u16 fy = ((u32)y * (inputHeight - 1) * 256) / upscaleDivisor(height);
 
             u8 ix = fx >> 8; // Integer part
             u8 iy = fy >> 8;
@@ -272,9 +277,9 @@ void upscaleArbitraryFloat(const CRGB *input, CRGB *output, u16 inputWidth,
         for (u16 x = 0; x < outputWidth; x++) {
             // Map output pixel to input grid position
             float fx =
-                static_cast<float>(x) * (inputWidth - 1) / (outputWidth - 1);
+                static_cast<float>(x) * (inputWidth - 1) / upscaleDivisor(outputWidth);
             float fy =
-                static_cast<float>(y) * (inputHeight - 1) / (outputHeight - 1);
+                static_cast<float>(y) * (inputHeight - 1) / upscaleDivisor(outputHeight);
 
             u16 ix = static_cast<u16>(fx);
             u16 iy = static_cast<u16>(fy);
@@ -325,9 +330,9 @@ void upscaleFloat(const CRGB *input, CRGB *output, u8 inputWidth,
         for (u8 x = 0; x < outputWidth; x++) {
             // Map output pixel to input grid position
             float fx =
-                static_cast<float>(x) * (inputWidth - 1) / (outputWidth - 1);
+                static_cast<float>(x) * (inputWidth - 1) / upscaleDivisor(outputWidth);
             float fy =
-                static_cast<float>(y) * (inputHeight - 1) / (outputHeight - 1);
+                static_cast<float>(y) * (inputHeight - 1) / upscaleDivisor(outputHeight);
 
             u8 ix = static_cast<u8>(fx);
             u8 iy = static_cast<u8>(fy);

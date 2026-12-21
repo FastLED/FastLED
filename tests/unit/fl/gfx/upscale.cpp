@@ -54,4 +54,36 @@ FL_TEST_CASE("power-of-two upscale preserves exact pixels in both layouts") {
     }
 }
 
+FL_TEST_CASE("upscale maps singleton output axes to input coordinate zero") {
+    const CRGB input[] = {CRGB::Red, CRGB::Blue, CRGB::Green,
+                          CRGB::Blue, CRGB::White, CRGB::Blue};
+    for (int vertical = 0; vertical < 2; ++vertical) {
+        for (int length = 2; length <= 3; ++length) {
+            // Cover a singleton input and collapsing a two-pixel axis.
+            const u16 shortSide = length - 1;
+            const u16 inputWidth = vertical ? shortSide : length;
+            const u16 inputHeight = vertical ? length : shortSide;
+            const u16 outputWidth = vertical ? 1 : 4;
+            const u16 outputHeight = vertical ? 4 : 1;
+            for (int serpentine = 0; serpentine < 2; ++serpentine) {
+                XYMap map(outputWidth, outputHeight, serpentine != 0);
+                for (int method = 0; method < 3; ++method) {
+                    CRGB output[4] = {};
+                    if (method == 0) {
+                        upscale(input, output, inputWidth, inputHeight, map);
+                    } else if (method == 1) {
+                        upscaleFloat(input, output, inputWidth, inputHeight, map);
+                    } else {
+                        upscaleArbitraryFloat(input, output, inputWidth, inputHeight, map);
+                    }
+                    FL_CHECK_EQ(output[map.mapToIndex(0, 0)], input[0]);
+                    const int lastInput = vertical ? (length - 1) * inputWidth : length - 1;
+                    FL_CHECK_EQ(output[map.mapToIndex(outputWidth - 1, outputHeight - 1)],
+                                input[lastInput]);
+                }
+            }
+        }
+    }
+}
+
 } // anonymous namespace
