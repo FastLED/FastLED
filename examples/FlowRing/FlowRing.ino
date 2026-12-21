@@ -1,6 +1,25 @@
 // FL_AGENT_ALLOW_NEW_EXAMPLE
 // @filter: (memory is large)
 
+// fbuild:ini begin
+// [env:xiao]
+// board = seeed_xiao_esp32c6
+// platform = https://github.com/pioarduino/platform-espressif32/releases/download/55.03.35/platform-espressif32.zip
+// framework = arduino
+// board_build.partitions = min_spiffs.csv
+// build_flags =
+//     -DARDUINO_USB_MODE=1
+//     -DARDUINO_USB_CDC_ON_BOOT=1
+//     -DARDUINO_LOOP_STACK_SIZE=16384
+//     -DNUM_LEDS=512
+//     -DFLOWRING_LINK=1
+//     -fno-exceptions
+// lib_ldf_mode = chain
+// [env:check]
+// extends = env:xiao
+// build_flags = ${env:xiao.build_flags} -DFLOWRING_CHECK=1
+// fbuild:ini end
+
 /// @file    FlowRing.ino
 /// @brief   Ten slow, flowing colour-wave moods for a 25 ft LED ring, with
 ///          sound reactivity that swells instead of flashes.
@@ -82,6 +101,24 @@ FASTLED_TITLE("FlowRing");
 #if FLOWRING_KITCHEN
 #include "fl/audio/input.h"
 #include "fl/system/pin.h"
+#include "motion.h"
+fl::shared_ptr<fl::audio::IInput> kitchenMic;
+#if FLOWRING_LINK
+#include "fl/net/link.h"
+#if defined(ARDUINO_XIAO_ESP32C6)
+#include <Arduino.h> // WIFI_ENABLE and WIFI_ANT_CONFIG from the XIAO variant
+constexpr bool availableForFlowRing(int pin) {
+    return pin != WIFI_ENABLE && pin != WIFI_ANT_CONFIG;
+}
+FL_STATIC_ASSERT(availableForFlowRing(PIN_DATA) &&
+                 availableForFlowRing(FLOWRING_PIR_PIN) &&
+                 availableForFlowRing(FLOWRING_I2S_WS) &&
+                 availableForFlowRing(FLOWRING_I2S_BCLK) &&
+                 availableForFlowRing(FLOWRING_I2S_SD),
+                 "Reserve XIAO GPIO3 and GPIO14 for Wi-Fi antenna control");
+#endif
+fl::net::Link kitchenLink;
+#endif
 #if FLOWRING_CHECK
 FL_STATIC_ASSERT(NUM_LEDS >= 4, "FlowRing checkout needs at least four pixels");
 #endif
@@ -166,7 +203,7 @@ void setup() {
     // 8-bit output again would re-quantize it to fewer levels, and its own
     // temporal dither would beat against ours, so both are neutral here.
 #if FLOWRING_KITCHEN
-    fl::pinMode(FLOWRING_PIR_PIN, fl::PinMode::Input);
+    fl::pinMode(FLOWRING_PIR_PIN, fl::PinMode::InputPulldown);
     auto &strip = FastLED.addLeds<WS2812B, PIN_DATA, GRB, fl::Bus::RMT>(leds, NUM_LEDS);
 #else
     auto &strip = FastLED.addLeds<WS2812, PIN_DATA>(leds, NUM_LEDS);
@@ -175,19 +212,38 @@ void setup() {
     FastLED.setBrightness(255);
     FastLED.setDither(DISABLE_DITHER);
 
+#if FLOWRING_KITCHEN
+    FastLED.clear(true); // clear any colors latched before the controller rebooted
+#if FLOWRING_LINK
+#if defined(ARDUINO_XIAO_ESP32C6)
+    // Select the built-in antenna even when the core links a weak, empty
+    // initVariant() instead of the XIAO board's antenna setup.
+    fl::pinMode(WIFI_ENABLE, fl::PinMode::Output);
+    fl::digitalWrite(WIFI_ENABLE, fl::PinValue::Low);
+    fl::pinMode(WIFI_ANT_CONFIG, fl::PinMode::Output);
+    fl::digitalWrite(WIFI_ANT_CONFIG, FLOWRING_EXTERNAL_ANTENNA
+                                          ? fl::PinValue::High : fl::PinValue::Low);
+#endif
+    if (!kitchenLink.beginWiFi(nullptr, nullptr))
+        Serial.println("FlowRing: Link startup failed; local lighting still active");
+#endif
+#endif
     flowring::buildConcepts(NUM_LEDS);
 
 #if FLOWRING_KITCHEN
 #if FASTLED_HAS_AUDIO_INPUT
     const auto channel = FLOWRING_MIC_RIGHT ? fl::audio::AudioChannel::Right
                                             : fl::audio::AudioChannel::Left;
-    gProcessor = FastLED.add(fl::audio::Config::CreateInmp441(
+    kitchenMic = fl::audio::IInput::create(fl::audio::Config::CreateInmp441(
         FLOWRING_I2S_WS, FLOWRING_I2S_SD, FLOWRING_I2S_BCLK, channel, 16000));
-    gAutoPump = static_cast<bool>(gProcessor);
-    if (gAutoPump)
+    if (kitchenMic) {
+        kitchenMic->start();
+        gProcessor = fl::make_shared<fl::audio::Processor>();
         gProcessor->setSampleRate(16000);
+        gProcessor->setMicProfile(fl::audio::MicProfile::INMP441);
+    }
 #endif
-    if (!gAutoPump)
+    if (!kitchenMic)
         Serial.println("FlowRing: I2S microphone unavailable");
 #else
     // Prefer FastLED's auto-pumped audio; fall back to pumping by hand.
@@ -248,30 +304,66 @@ void loop() {
 
     flowring::SwellTuning &tune = gSwell->tuning;
 #if FLOWRING_KITCHEN
-    // Keep the PIR independent of the lighting policy. Never substitute the
-    // simulated song for a quiet or disconnected kitchen microphone.
+#if FLOWRING_LINK
+    kitchenLink.poll();
+#endif
     const bool motion = fl::digitalRead(FLOWRING_PIR_PIN) == fl::PinValue::High;
+    static flowring::MotionLight light;
+    const float motionGain = light.update(now, motion);
     static int previous = -1;
     static fl::u32 lastReport = 0;
     static float peak = 0;
-    const float level = gAutoPump ? gProcessor->getEqVolume() : 0.0f;
-    if (level > peak)
-        peak = level;
+    // Drain the mic even in darkness, but bound work so rendering and PIR
+    // sampling cannot starve if the processor falls behind the input.
+    static fl::u32 samples = 0;
+    static fl::u32 lastBlock = 0;
+    for (int i = 0; kitchenMic && i < 4; ++i) {
+        auto sample = kitchenMic->read();
+        if (!sample.isValid())
+            break;
+        ++samples;
+        lastBlock = now;
+        const float level = sample.rms();
+        if (level > peak)
+            peak = level;
+        gProcessor->update(sample);
+    }
     if (motion != previous || now - lastReport >= 500) {
-        Serial.print("PIR=");
+        Serial.print("ms=");
+        Serial.print(now);
+        Serial.print(" PIR=");
         Serial.print(int(motion));
-        Serial.print(gAutoPump ? " mic=I2S level=" : " mic=unavailable level=");
+        Serial.print(" gain=");
+        Serial.print(motionGain, 4);
+#if FLOWRING_LINK
+        Serial.print(" wifi=");
+        Serial.print(int(kitchenLink.isConnected()));
+        Serial.print(" claimed=");
+        Serial.print(int(kitchenLink.isClaimed()));
+        Serial.print(" link=");
+        Serial.print(int(kitchenLink.status()));
+#endif
+        Serial.print(" blocks=");
+        Serial.print(samples);
+        Serial.print(" mic=");
+        if (!kitchenMic)
+            Serial.print("unavailable");
+        else if (!samples || now - lastBlock > 1000)
+            Serial.print(now < 1000 ? "starting" : "stalled");
+        else
+            Serial.print("I2S");
+        Serial.print(" level=");
         Serial.println(peak, 4);
         peak = 0;
         previous = motion;
         lastReport = now;
     }
 #if FLOWRING_CHECK
-    fill_solid(leds, 4, (now / 500) % 2 ? CRGB::Black : CRGB::Red);
+    fill_solid(leds, 4, (now / 500) % 2 ? CRGB::Black : CRGB(fl::u8(255 * motionGain), 0, 0));
     FastLED.show();
     return;
 #endif
-    tune.source = gAutoPump ? flowring::SoundSource::Live : flowring::SoundSource::Off;
+    tune.source = kitchenMic ? flowring::SoundSource::Live : flowring::SoundSource::Off;
 #else
     if (!gAutoPump) {
         fl::audio::Sample sample = audio.next();
@@ -310,8 +402,13 @@ void loop() {
 
     // The one and only 8.8 -> 8-bit conversion.
     static fl::u8 sFrame = 0;
+    float gain = brightness.value() / 255.0f;
+#if FLOWRING_KITCHEN
+    // Still render and show black frames so the live audio pump never stops.
+    gain *= motionGain;
+#endif
     flowring::quantizeFrame(fl::span<const flowring::CRGB16>(gFrame, NUM_LEDS),
-                            leds, brightness.value() / 255.0f,
+                            leds, gain,
                             CRGB(TypicalLEDStrip), dither.value(), sFrame++);
 
     if (printSound.value()) {

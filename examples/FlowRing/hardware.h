@@ -37,6 +37,18 @@
 #endif
 #endif
 
+// Opt in only on an OTA-partitioned board provisioned for FastLED Link.
+#ifndef FLOWRING_LINK
+#define FLOWRING_LINK 0
+#endif
+
+#if FLOWRING_LINK && !FLOWRING_KITCHEN
+#error "Link updates require FLOWRING_KITCHEN=1."
+#endif
+#ifndef FLOWRING_EXTERNAL_ANTENNA
+#define FLOWRING_EXTERNAL_ANTENNA 0 // XIAO: set to 1 only with an antenna attached
+#endif
+
 #ifndef FLOWRING_CHECK
 #define FLOWRING_CHECK 0 // 1: blink four red pixels instead of rendering moods
 #endif

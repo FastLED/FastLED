@@ -19,9 +19,12 @@ response.
 
 The XIAO ESP32-C6 board profile selects the kitchen wiring automatically.
 In normal mode the INMP441 feeds FlowRing's sound envelopes instead of the
-simulated song. The PIR reports motion over serial; it does **not** switch
-or dim the lights. The optional checkout mode reproduces the four-pixel red
-blink while you check the sensors. Other boards and the browser keep the
+simulated song. Audio keeps running in darkness but cannot wake the lights.
+The strip starts black until the PIR reads HIGH. Each HIGH refreshes a
+five-minute hold; after the last HIGH, the lights hold for five minutes,
+then fade smoothly to black over five seconds. New motion cancels the fade.
+The PIR module's own HIGH time is additional. The optional checkout mode
+applies the same gate to the four-pixel red blink. Other boards and the browser keep the
 original FlowRing behavior unless you opt in.
 
 ### Parts and power
@@ -70,12 +73,15 @@ in `FlowRing.ino`. Use actual GPIO numbers, not the digits after D. For
 example, to move only the PIR to XIAO D2, use `#define FLOWRING_PIR_PIN 2`.
 Use distinct, available pins and check your board's pinout. On another
 RMT- and I²S-capable ESP32, set `FLOWRING_KITCHEN=1` and override the five
-pins as needed. Set it to `0` to use the original sketch on the XIAO.
+pins as needed. With Link enabled on the XIAO, reserve GPIO3 and GPIO14
+for the antenna switch. The built-in antenna is selected by default; set
+`FLOWRING_EXTERNAL_ANTENNA=1` only if an external antenna is connected.
+To use the original sketch, disable both `FLOWRING_KITCHEN` and `FLOWRING_LINK`.
 
 **Arduino IDE:** Install the Espressif ESP32 board package (3.3.5 used for
 the build) and this FastLED checkout as an Arduino library. Open
 `FlowRing.ino` with its sibling files, select **XIAO_ESP32C6**, USB CDC on
-boot, a 4 MB flash layout with a 3 MB app (Huge APP), and the board's USB
+boot, a 4 MB flash layout with two OTA slots (Minimal SPIFFS), and the board's USB
 port. Start with `#define FLOWRING_CHECK 1` and `#define NUM_LEDS 512`
 above the hardware include. Replace 512 with your strip's addressable count
 (at least four); it is the bench frame length, not a measured strip length.
@@ -84,33 +90,21 @@ for the full effect. Keep your actual `NUM_LEDS` setting in both builds.
 
 **fbuild from the FastLED repository root** (Bash, Git and `uv` installed):
 The following creates a separate build folder with the local library, so it
-does not overwrite your project configuration. Replace `512` below with your
-actual addressable pixel count **before either build**, so even the checkout
-frame clears the entire strip. Recopy the sketch after edits.
+does not overwrite your project configuration. Set `-DNUM_LEDS=512` in the
+comment block at the top of `FlowRing.ino` to your actual addressable count
+**before either build**. The extraction step below is required: it converts
+that comment block into the ini file fbuild reads. Repeat it after changing
+flags, and recopy the sources after editing.
 
 ```bash
 project=$(mktemp -d)
 mkdir -p "$project/lib/FastLED" "$project/src"
 cp -R src library.json library.properties "$project/lib/FastLED/"
 cp examples/FlowRing/*.{ino,h,cpp} "$project/src/"
-cat > "$project/platformio.ini" <<'EOF'
-[env:xiao]
-board = seeed_xiao_esp32c6
-platform = https://github.com/pioarduino/platform-espressif32/releases/download/55.03.35/platform-espressif32.zip
-framework = arduino
-board_build.partitions = huge_app.csv
-build_flags =
-    -DARDUINO_USB_MODE=1
-    -DARDUINO_USB_CDC_ON_BOOT=1
-    -DARDUINO_LOOP_STACK_SIZE=16384
-    -DNUM_LEDS=512
-    -fno-exceptions
-lib_ldf_mode = chain
-
-[env:check]
-extends = env:xiao
-build_flags = ${env:xiao.build_flags} -DFLOWRING_CHECK=1
-EOF
+sed -n '/^\/\/ fbuild:ini begin$/,/^\/\/ fbuild:ini end$/{
+  /fbuild:ini/d
+  s|^// ||p
+}' examples/FlowRing/FlowRing.ino > "$project/platformio.ini"
 uv run fbuild build "$project" -e check
 uv run fbuild port scan
 ```
@@ -127,18 +121,43 @@ uv run fbuild monitor "$project" -e check -p "$port"
 
 ### Verify each subsystem
 
-1. At 115200 baud, check that only pixels 1–4 blink red, half a second on
+1. Trigger motion. At 115200 baud, check that only pixels 1–4 blink red, half a second on
    and half a second off. If dark, check DIN, common ground, OE and power.
 2. Step away until `PIR=0`, cross the lens, and look for `PIR=1` followed
    by `PIR=0` after the module's hold time. Check the delay/retrigger setting
    if it stays high.
 3. Compare `level` in a quiet room with several claps. It is the highest
-   processed level observed since the last report, not calibrated dB.
+   RMS level observed since the last report, not calibrated dB. `blocks`
+   should keep increasing even after `gain` reaches zero.
    `mic=I2S` alone does not prove sound capture. For a flat signal check the
    slot strap, WS versus BCLK, SD and mic power.
 4. Close the monitor. For the full ring, run `uv run fbuild build "$project" -e xiao`
    and `uv run fbuild deploy "$project" -e xiao -p "$port"`. The normal
    effect responds gradually to sound rather than flashing on each clap.
+
+### FastLED Link updates
+
+The inline recipe sets `-DFLOWRING_LINK=1`. For Arduino IDE builds, add
+`#define FLOWRING_LINK 1` before `hardware.h` instead. Use a USB deployment
+first to install the two-slot `min_spiffs.csv` layout; do not use Huge APP
+for OTA. Wi-Fi and device pairing must already be provisioned in the ESP32's
+nonvolatile storage. The sketch uses those saved settings; it never needs
+a password or pairing code in the source. Logging into fbuild authenticates
+the computer, not the controller.
+
+Confirm `wifi=1 claimed=1` in the serial monitor and check the controller
+name at [FastLED Link](https://fastled.dev/link). Close the monitor, then:
+
+```bash
+uv run fbuild login
+uv run fbuild link list
+uv run fbuild build "$project" -e xiao
+uv run fbuild deploy "$project" -e xiao --ota YOUR_CONTROLLER_NAME
+```
+
+Confirm the new image boots and reconnects. Keep Link enabled in later
+images for subsequent updates. `wifi=0` means the board has not acquired
+an address. With no network, local motion and audio continue working.
 
 ## Sizing for your rope
 
