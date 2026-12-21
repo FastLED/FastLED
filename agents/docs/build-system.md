@@ -6,7 +6,20 @@
 
 ### Default Compilation Target: WASM
 
-**WASM is the default compilation target for verifying examples.** Only compile for specific hardware platforms (esp32dev, uno, esp32s3, etc.) when the user explicitly requests it.
+**WASM is the default compilation target for verifying examples.** Use host tests for portable logic. Reuse existing build results for the same revision and configuration.
+
+### Targeted board builds
+
+For a fix, review, or merge, run one local board build without asking when **both** conditions hold.
+
+1. The request, linked issue or PR, or affected implementation identifies a specific board or chip and configuration.
+2. The result matters to the task and neither host tests nor WASM can verify it, for example because the code uses target-only assembly or registers.
+
+Choose one board, one configuration, and the smallest sketch that exercises the changed path. Use `bash compile <board> --examples <example>`. After a failure, diagnose it before rebuilding the same target to verify a concrete fix.
+
+For example, reviewing #5541 calls for a 16 MHz Mega build with `SK6812` and `.setRgbw()` because only that target compiles the new AVR writer. A portable RGB conversion change covered by host tests needs no board build.
+
+Stop after that check. Do not start a build for every file or commit. Additional boards, variants, example sweeps (`smoke` or `all`), and speculative builds need an explicit request. This exception covers local compilation only. It gives no permission to add CI labels, flash a device, or publish a sketch.
 
 ### Board Build Backend: fbuild
 
@@ -47,7 +60,7 @@ Rules:
 bash test                            # Run all tests
 bash test <test_name>                # Run specific test
 bash compile wasm --examples Blink   # Compile for WASM (default target)
-bash compile <platform> --examples X # Only when user requests specific platform
+bash compile <board> --examples X    # Targeted check above or explicit request
 bash lint                            # Run linting
 bash autoresearch --parlio               # Hardware validation
 
