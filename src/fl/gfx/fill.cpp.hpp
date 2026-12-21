@@ -131,8 +131,10 @@ void fill_gradient_RGB(CRGB *leds, u16 startpos, CRGB startcolor,
     accum88 r88 = startcolor.r << 8;
     accum88 g88 = startcolor.g << 8;
     accum88 b88 = startcolor.b << 8;
-    for (u16 i = startpos; i <= endpos; ++i) {
+    for (u16 i = startpos;; ++i) {
         leds[i] = CRGB(r88 >> 8, g88 >> 8, b88 >> 8);
+        if (i == endpos)
+            break; // Stop before incrementing the maximum u16 index.
         r88 += rdelta87;
         g88 += gdelta87;
         b88 += bdelta87;
@@ -141,13 +143,17 @@ void fill_gradient_RGB(CRGB *leds, u16 startpos, CRGB startcolor,
 
 void fill_gradient_RGB(CRGB *leds, u16 numLeds, const CRGB &c1,
                        const CRGB &c2) FL_NO_EXCEPT {
+    if (numLeds == 0)
+        return;
     u16 last = numLeds - 1;
     fill_gradient_RGB(leds, 0, c1, last, c2);
 }
 
 void fill_gradient_RGB(CRGB *leds, u16 numLeds, const CRGB &c1,
                        const CRGB &c2, const CRGB &c3) FL_NO_EXCEPT {
-    u16 half = (numLeds / 2);
+    if (numLeds == 0)
+        return;
+    u16 half = numLeds / 2;
     u16 last = numLeds - 1;
     fill_gradient_RGB(leds, 0, c1, half, c2);
     fill_gradient_RGB(leds, half, c2, last, c3);
@@ -155,8 +161,10 @@ void fill_gradient_RGB(CRGB *leds, u16 numLeds, const CRGB &c1,
 
 void fill_gradient_RGB(CRGB *leds, u16 numLeds, const CRGB &c1,
                        const CRGB &c2, const CRGB &c3, const CRGB &c4) FL_NO_EXCEPT {
-    u16 onethird = (numLeds / 3);
-    u16 twothirds = ((numLeds * 2) / 3);
+    if (numLeds == 0)
+        return;
+    u16 onethird = numLeds / 3;
+    u16 twothirds = (static_cast<u32>(numLeds) * 2) / 3;
     u16 last = numLeds - 1;
     fill_gradient_RGB(leds, 0, c1, onethird, c2);
     fill_gradient_RGB(leds, onethird, c2, twothirds, c3);

@@ -64,6 +64,25 @@ CRGB downconvert(const fl::CRGB16 &rgb) {
 
 FL_TEST_FILE(FL_FILEPATH) {
 
+FL_TEST_CASE("RGB gradients stop at the inclusive endpoint and skip empty ranges") {
+    fl::vector<CRGB> pixels(65536, CRGB::Blue);
+    const CRGB a = CRGB::Red;
+    const CRGB b = CRGB::White;
+    fill_gradient_RGB(pixels.data(), 65535, b, 65534, a);
+    check_rgb_eq(pixels[65534], a);
+    check_rgb_eq(pixels[65535], b);
+    check_rgb_eq(pixels[0], CRGB::Blue);
+    fill_gradient_RGB(pixels.data(), 0, a, b);
+    check_rgb_eq(pixels[0], CRGB::Blue);
+    fill_gradient_RGB(pixels.data(), 0, a, b, a);
+    check_rgb_eq(pixels[0], CRGB::Blue);
+    fill_gradient_RGB(pixels.data(), 0, a, b, a, b);
+    check_rgb_eq(pixels[0], CRGB::Blue);
+    fill_gradient_RGB(pixels.data(), 1, a, b);
+    check_rgb_eq(pixels[0], a);
+    check_rgb_eq(pixels[1], CRGB::Blue);
+}
+
 FL_TEST_CASE("Circular rainbow handles large pixel counts in both directions") {
     for (int count : {65536, 65537}) {
         fl::vector<CHSV> hsv(count);
