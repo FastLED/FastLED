@@ -117,7 +117,10 @@ void fill_gradient_RGB(CRGB *leds, u16 startpos, CRGB startcolor,
     bdistance87 = (endcolor.b - startcolor.b) * 128;
 
     u16 pixeldistance = endpos - startpos;
-    i16 divisor = pixeldistance ? pixeldistance : 1;
+    // Q8.7 distances have magnitude <= 32640. Any larger divisor gives
+    // the same zero step, so keep signed division 16-bit on AVR.
+    const i16 divisor = pixeldistance > 32767 ? 32767 :
+                        (pixeldistance ? static_cast<i16>(pixeldistance) : 1);
 
     // Divide signed, then double modulo 65536 to avoid signed overflow on AVR.
     u16 rdelta87 = static_cast<u16>(rdistance87 / divisor);
@@ -164,7 +167,8 @@ void fill_gradient_RGB(CRGB *leds, u16 numLeds, const CRGB &c1,
     if (numLeds == 0)
         return;
     u16 onethird = numLeds / 3;
-    u16 twothirds = (static_cast<u32>(numLeds) * 2) / 3;
+    // floor(2*n/3) without doubling n or widening the division on AVR.
+    u16 twothirds = onethird * 2 + (numLeds % 3 == 2);
     u16 last = numLeds - 1;
     fill_gradient_RGB(leds, 0, c1, onethird, c2);
     fill_gradient_RGB(leds, onethird, c2, twothirds, c3);

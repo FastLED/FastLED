@@ -81,6 +81,12 @@ FL_TEST_CASE("RGB gradients stop at the inclusive endpoint and skip empty ranges
     fill_gradient_RGB(pixels.data(), 1, a, b);
     check_rgb_eq(pixels[0], a);
     check_rgb_eq(pixels[1], CRGB::Blue);
+
+    // A long positive distance must not become a small negative divisor.
+    fill_gradient_RGB(pixels.data(), 0, a, 65534, b);
+    check_rgb_eq(pixels[1], a);
+    fill_gradient_RGB(pixels.data(), 0, b, 65534, a);
+    check_rgb_eq(pixels[1], b);
 }
 
 FL_TEST_CASE("Circular rainbow handles large pixel counts in both directions") {
