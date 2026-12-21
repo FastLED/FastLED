@@ -11,6 +11,22 @@
 
 namespace fl {
 
+// A singleton axis has only coordinate zero, so a divisor of one maps it to zero.
+static inline u16 upscaleDivisor(u16 size) FL_NO_EXCEPT {
+    return size > 1 ? size - 1 : 1;
+}
+
+// Compute floor(position * (inputSize - 1) * 256 / divisor) without
+// a 64-bit multiply or divide. Only wide grids need the extra division.
+static u32 upscaleCoordinate(u16 position, u16 inputSize, u16 outputSize) FL_NO_EXCEPT {
+    const u32 product = static_cast<u32>(position) * (inputSize - 1);
+    const u16 divisor = upscaleDivisor(outputSize);
+    if (product <= 0xffffffu)
+        return (product << 8) / divisor;
+    // The remainder is smaller than the 16-bit divisor, so its shift fits.
+    return ((product / divisor) << 8) + (((product % divisor) << 8) / divisor);
+}
+
 u8 bilinearInterpolate(u8 v00, u8 v10, u8 v01, u8 v11,
                             u16 dx, u16 dy) FL_NO_EXCEPT;
 
@@ -19,15 +35,15 @@ u8 bilinearInterpolatePowerOf2(u8 v00, u8 v10, u8 v01,
 
 void upscaleRectangular(const CRGB *input, CRGB *output, u16 inputWidth,
                         u16 inputHeight, u16 outputWidth, u16 outputHeight) FL_NO_EXCEPT {
+    if (!upscale_detail::fitsGrid(inputWidth, inputHeight) ||
+        !upscale_detail::fitsGrid(outputWidth, outputHeight))
+        return;
     const u16 scale_factor = 256; // Using 8 bits for the fractional part
 
     for (u16 y = 0; y < outputHeight; y++) {
+        const u32 fy = upscaleCoordinate(y, inputHeight, outputHeight);
         for (u16 x = 0; x < outputWidth; x++) {
-            // Calculate the corresponding position in the input grid
-            u32 fx = ((u32)x * (inputWidth - 1) * scale_factor) /
-                          (outputWidth - 1);
-            u32 fy = ((u32)y * (inputHeight - 1) * scale_factor) /
-                          (outputHeight - 1);
+            const u32 fx = upscaleCoordinate(x, inputWidth, outputWidth);
 
             u16 ix = fx / scale_factor; // Integer part of x
             u16 iy = fy / scale_factor; // Integer part of y
@@ -62,11 +78,14 @@ void upscaleRectangular(const CRGB *input, CRGB *output, u16 inputWidth,
 
 void upscaleRectangularPowerOf2(const CRGB *input, CRGB *output, u8 inputWidth,
                                 u8 inputHeight, u8 outputWidth, u8 outputHeight) FL_NO_EXCEPT {
+    if (!upscale_detail::fitsGrid(inputWidth, inputHeight) ||
+        !upscale_detail::fitsGrid(outputWidth, outputHeight))
+        return;
     for (u8 y = 0; y < outputHeight; y++) {
         for (u8 x = 0; x < outputWidth; x++) {
             // The 8.8 result fits in u16, but its numerator needs up to 24 bits.
-            u16 fx = ((u32)x * (inputWidth - 1) * 256) / (outputWidth - 1);
-            u16 fy = ((u32)y * (inputHeight - 1) * 256) / (outputHeight - 1);
+            u16 fx = ((u32)x * (inputWidth - 1) * 256) / upscaleDivisor(outputWidth);
+            u16 fy = ((u32)y * (inputHeight - 1) * 256) / upscaleDivisor(outputHeight);
 
             u8 ix = fx >> 8; // Integer part
             u8 iy = fy >> 8;
@@ -104,18 +123,18 @@ void upscaleRectangularPowerOf2(const CRGB *input, CRGB *output, u8 inputWidth,
 
 void upscaleArbitrary(const CRGB *input, CRGB *output, u16 inputWidth,
                       u16 inputHeight, const XYMap& xyMap) FL_NO_EXCEPT {
+    if (!upscale_detail::fitsGrid(inputWidth, inputHeight) ||
+        !upscale_detail::fitsGrid(xyMap.getWidth(), xyMap.getHeight()))
+        return;
     u16 n = xyMap.getTotal();
     u16 outputWidth = xyMap.getWidth();
     u16 outputHeight = xyMap.getHeight();
     const u16 scale_factor = 256; // Using 8 bits for the fractional part
 
     for (u16 y = 0; y < outputHeight; y++) {
+        const u32 fy = upscaleCoordinate(y, inputHeight, outputHeight);
         for (u16 x = 0; x < outputWidth; x++) {
-            // Calculate the corresponding position in the input grid
-            u32 fx = ((u32)x * (inputWidth - 1) * scale_factor) /
-                          (outputWidth - 1);
-            u32 fy = ((u32)y * (inputHeight - 1) * scale_factor) /
-                          (outputHeight - 1);
+            const u32 fx = upscaleCoordinate(x, inputWidth, outputWidth);
 
             u16 ix = fx / scale_factor; // Integer part of x
             u16 iy = fy / scale_factor; // Integer part of y
@@ -174,13 +193,16 @@ void upscalePowerOf2(const CRGB *input, CRGB *output, u8 inputWidth,
         // xyMap has width and height that do not fit in an u16.
         return;
     }
+    if (!upscale_detail::fitsGrid(inputWidth, inputHeight) ||
+        !upscale_detail::fitsGrid(xyMap.getWidth(), xyMap.getHeight()))
+        return;
     u16 n = xyMap.getTotal();
 
     for (u8 y = 0; y < height; y++) {
         for (u8 x = 0; x < width; x++) {
             // The 8.8 result fits in u16, but its numerator needs up to 24 bits.
-            u16 fx = ((u32)x * (inputWidth - 1) * 256) / (width - 1);
-            u16 fy = ((u32)y * (inputHeight - 1) * 256) / (height - 1);
+            u16 fx = ((u32)x * (inputWidth - 1) * 256) / upscaleDivisor(width);
+            u16 fy = ((u32)y * (inputHeight - 1) * 256) / upscaleDivisor(height);
 
             u8 ix = fx >> 8; // Integer part
             u8 iy = fy >> 8;
@@ -264,6 +286,9 @@ u8 upscaleFloat(u8 v00, u8 v10, u8 v01,
 // Floating-point version for arbitrary grid sizes
 void upscaleArbitraryFloat(const CRGB *input, CRGB *output, u16 inputWidth,
                            u16 inputHeight, const XYMap& xyMap) FL_NO_EXCEPT {
+    if (!upscale_detail::fitsGrid(inputWidth, inputHeight) ||
+        !upscale_detail::fitsGrid(xyMap.getWidth(), xyMap.getHeight()))
+        return;
     u16 n = xyMap.getTotal();
     u16 outputWidth = xyMap.getWidth();
     u16 outputHeight = xyMap.getHeight();
@@ -272,9 +297,9 @@ void upscaleArbitraryFloat(const CRGB *input, CRGB *output, u16 inputWidth,
         for (u16 x = 0; x < outputWidth; x++) {
             // Map output pixel to input grid position
             float fx =
-                static_cast<float>(x) * (inputWidth - 1) / (outputWidth - 1);
+                static_cast<float>(x) * (inputWidth - 1) / upscaleDivisor(outputWidth);
             float fy =
-                static_cast<float>(y) * (inputHeight - 1) / (outputHeight - 1);
+                static_cast<float>(y) * (inputHeight - 1) / upscaleDivisor(outputHeight);
 
             u16 ix = static_cast<u16>(fx);
             u16 iy = static_cast<u16>(fy);
@@ -319,15 +344,18 @@ void upscaleFloat(const CRGB *input, CRGB *output, u8 inputWidth,
         // xyMap has width and height that do not fit in a u8.
         return;
     }
+    if (!upscale_detail::fitsGrid(inputWidth, inputHeight) ||
+        !upscale_detail::fitsGrid(xyMap.getWidth(), xyMap.getHeight()))
+        return;
     u16 n = xyMap.getTotal();
 
     for (u8 y = 0; y < outputHeight; y++) {
         for (u8 x = 0; x < outputWidth; x++) {
             // Map output pixel to input grid position
             float fx =
-                static_cast<float>(x) * (inputWidth - 1) / (outputWidth - 1);
+                static_cast<float>(x) * (inputWidth - 1) / upscaleDivisor(outputWidth);
             float fy =
-                static_cast<float>(y) * (inputHeight - 1) / (outputHeight - 1);
+                static_cast<float>(y) * (inputHeight - 1) / upscaleDivisor(outputHeight);
 
             u8 ix = static_cast<u8>(fx);
             u8 iy = static_cast<u8>(fy);

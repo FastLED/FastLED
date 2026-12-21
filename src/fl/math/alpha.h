@@ -118,16 +118,21 @@ struct alpha16 {
     /// Scale a signed integer by this alpha (UNORM16 semantics).
     /// result = (v * (raw + 1)) >> 16
     /// Identity: scale_signed(x) == x when raw == 65535
-    /// Zero:     scale_signed(x) == 0 when raw == 0 and |x| < 65536
+    /// Negative results round down, including when raw == 0.
     template <typename T>
     constexpr T scale_signed(T v) const FL_NO_EXCEPT {
-        // At full opacity even a 64-bit product can overflow.
         return value == 65535 ? v : static_cast<T>(
-            (static_cast<long long>(v) *
-             (static_cast<long long>(value) + 1)) >> 16);
+            sizeof(T) <= 4 ? (static_cast<long long>(v) * (value + 1LL)) >> 16
+                           : scale_wide(v, value + 1LL));
     }
 
   private:
+    // Split before multiplying. Arithmetic shift gives the floor quotient
+    // and the low bits supply the nonnegative remainder, even for LLONG_MIN.
+    static constexpr long long scale_wide(long long v, long long factor) FL_NO_EXCEPT {
+        return (v >> 16) * factor + (((v & 0xffffLL) * factor) >> 16);
+    }
+
     static constexpr unsigned short _clamp(float f) FL_NO_EXCEPT {
         return static_cast<unsigned short>(
             f <= 0.0f ? 0 : (f >= 1.0f ? 65535 : static_cast<unsigned short>(f * 65535.0f + 0.5f)));

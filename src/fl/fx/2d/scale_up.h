@@ -74,6 +74,8 @@ class ScaleUp : public Fx2d {
     ScaleUp(const XYMap& xymap, Fx2dPtr fx) FL_NO_EXCEPT;
 
     /// @brief Render the effect by drawing delegate at low-res and scaling up
+    /// draw() and expand() leave the destination unchanged for empty grids,
+    /// grids over 65535 pixels, or spans too short for the specified dimensions.
     /// @param context Drawing context containing the target XYMap and frame buffer
     void draw(DrawContext context) FL_NO_EXCEPT override;
 

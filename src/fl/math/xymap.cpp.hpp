@@ -109,7 +109,8 @@ void XYMap::convertToLookUpTable() FL_NO_EXCEPT {
     u16 *data = mLookUpTable->getDataMutable();
     for (u16 y = 0; y < height; y++) {
         for (u16 x = 0; x < width; x++) {
-            data[y * width + x] = mapToIndex(x, y);
+            // Store the local index; mapToIndex adds the offset on lookup.
+            data[y * width + x] = static_cast<u16>(mapToIndex(x, y) - mOffset);
         }
     }
     type = kLookUpTable;

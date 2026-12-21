@@ -40,18 +40,22 @@ ScaleUp::ScaleUp(const XYMap& xymap, Fx2dPtr fx) FL_NO_EXCEPT : Fx2d(xymap), mDe
 }
 
 void ScaleUp::draw(DrawContext context) FL_NO_EXCEPT {
-    if (mSurface.empty()) {
+    const u16 in_w = mDelegate->getWidth();
+    const u16 in_h = mDelegate->getHeight();
+    const u16 out_w = getWidth();
+    const u16 out_h = getHeight();
+    if (!upscale_detail::fitsGrid(out_w, out_h, context.leds.size()) ||
+        !upscale_detail::fitsGrid(in_w, in_h, mDelegate->getNumLeds()))
+        return;
+
+    if (mSurface.size() != mDelegate->getNumLeds())
         mSurface.resize(mDelegate->getNumLeds());
-    }
+    if (mSurface.size() != mDelegate->getNumLeds())
+        return;
     DrawContext delegateContext = context;
     delegateContext.leds = fl::span<CRGB>(mSurface);
     mDelegate->draw(delegateContext);
 
-    u16 in_w = mDelegate->getWidth();
-    u16 in_h = mDelegate->getHeight();
-    u16 out_w = getWidth();
-    u16 out_h = getHeight();
-    ;
     if (in_w == out_w && in_h == out_h) {
         noExpand(fl::span<const CRGB>(mSurface), context.leds, in_w, in_h);
     } else {
@@ -61,6 +65,13 @@ void ScaleUp::draw(DrawContext context) FL_NO_EXCEPT {
 
 void ScaleUp::expand(fl::span<const CRGB> input, fl::span<CRGB> output, u16 width,
                      u16 height, const XYMap& mXyMap) FL_NO_EXCEPT {
+    if (!upscale_detail::fitsGrid(width, height, input.size()) ||
+        !upscale_detail::fitsGrid(mXyMap.getWidth(), mXyMap.getHeight(), output.size()))
+        return;
+#if FASTLED_SCALE_UP == FASTLED_SCALE_UP_ALWAYS_POWER_OF_2 || FASTLED_SCALE_UP == FASTLED_SCALE_UP_FORCE_FLOATING_POINT
+    if (width > 255 || height > 255)
+        return;
+#endif
 #if FASTLED_SCALE_UP == FASTLED_SCALE_UP_ALWAYS_POWER_OF_2
     fl::upscalePowerOf2(input.data(), output.data(), static_cast<u8>(width), static_cast<u8>(height), mXyMap);
 #elif FASTLED_SCALE_UP == FASTLED_SCALE_UP_HIGH_PRECISION
