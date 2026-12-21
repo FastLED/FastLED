@@ -33,7 +33,13 @@
 ///    .wav. With no audio the sketch plays a built-in simulated song so the
 ///    sound response is always visible ("Sound Source" -> Auto).
 
+/// XIAO ESP32-C6 kitchen build: see README.md for the parts and wiring.
+/// Override pins in hardware.h or via -D. Start with FLOWRING_CHECK=1
+/// to blink four red pixels and monitor the PIR and microphone at 115200.
+#include "hardware.h"
+#if !FLOWRING_KITCHEN
 #define FASTLED_ESP32_USE_CLOCKLESS_SPI
+#endif
 
 // FastLED.h must be included first to trigger precompiled headers for
 // FastLED's build system.
@@ -73,8 +79,12 @@ FASTLED_TITLE("FlowRing");
 #define NUM_LEDS static_cast<int>(RING_FEET * 0.3048f * PIXELS_PER_METER)
 #endif
 
-#ifndef PIN_DATA
-#define PIN_DATA FL_PIN_CLOCKLESS_1
+#if FLOWRING_KITCHEN
+#include "fl/audio/input.h"
+#include "fl/system/pin.h"
+#if FLOWRING_CHECK
+FL_STATIC_ASSERT(NUM_LEDS >= 4, "FlowRing checkout needs at least four pixels");
+#endif
 #endif
 
 // Physical layout for the preview, in centimetres.
@@ -155,20 +165,38 @@ void setup() {
     // quantizeFrame() (TypicalLEDStrip below). Letting FastLED scale the
     // 8-bit output again would re-quantize it to fewer levels, and its own
     // temporal dither would beat against ours, so both are neutral here.
-    FastLED.addLeds<WS2812, PIN_DATA>(leds, NUM_LEDS)
-        .setCorrection(UncorrectedColor)
-        .setScreenMap(makeDisplayMap());
+#if FLOWRING_KITCHEN
+    fl::pinMode(FLOWRING_PIR_PIN, fl::PinMode::Input);
+    auto &strip = FastLED.addLeds<WS2812B, PIN_DATA, GRB, fl::Bus::RMT>(leds, NUM_LEDS);
+#else
+    auto &strip = FastLED.addLeds<WS2812, PIN_DATA>(leds, NUM_LEDS);
+#endif
+    strip.setCorrection(UncorrectedColor).setScreenMap(makeDisplayMap());
     FastLED.setBrightness(255);
     FastLED.setDither(DISABLE_DITHER);
 
     flowring::buildConcepts(NUM_LEDS);
 
+#if FLOWRING_KITCHEN
+#if FASTLED_HAS_AUDIO_INPUT
+    const auto channel = FLOWRING_MIC_RIGHT ? fl::audio::AudioChannel::Right
+                                            : fl::audio::AudioChannel::Left;
+    gProcessor = FastLED.add(fl::audio::Config::CreateInmp441(
+        FLOWRING_I2S_WS, FLOWRING_I2S_SD, FLOWRING_I2S_BCLK, channel, 16000));
+    gAutoPump = static_cast<bool>(gProcessor);
+    if (gAutoPump)
+        gProcessor->setSampleRate(16000);
+#endif
+    if (!gAutoPump)
+        Serial.println("FlowRing: I2S microphone unavailable");
+#else
     // Prefer FastLED's auto-pumped audio; fall back to pumping by hand.
     auto input = audio.audioInput();
     if (input) {
         gProcessor = FastLED.add(input);
         gAutoPump = static_cast<bool>(gProcessor);
     }
+#endif
     if (!gProcessor) {
         gProcessor = fl::make_shared<fl::audio::Processor>();
         gAutoPump = false;
@@ -218,14 +246,40 @@ void loop() {
         dtMs = 100.0f; // a stall plays out as one slow frame, not a jump
     gLastMs = now;
 
+    flowring::SwellTuning &tune = gSwell->tuning;
+#if FLOWRING_KITCHEN
+    // Keep the PIR independent of the lighting policy. Never substitute the
+    // simulated song for a quiet or disconnected kitchen microphone.
+    const bool motion = fl::digitalRead(FLOWRING_PIR_PIN) == fl::PinValue::High;
+    static int previous = -1;
+    static fl::u32 lastReport = 0;
+    static float peak = 0;
+    const float level = gAutoPump ? gProcessor->getEqVolume() : 0.0f;
+    if (level > peak)
+        peak = level;
+    if (motion != previous || now - lastReport >= 500) {
+        Serial.print("PIR=");
+        Serial.print(int(motion));
+        Serial.print(gAutoPump ? " mic=I2S level=" : " mic=unavailable level=");
+        Serial.println(peak, 4);
+        peak = 0;
+        previous = motion;
+        lastReport = now;
+    }
+#if FLOWRING_CHECK
+    fill_solid(leds, 4, (now / 500) % 2 ? CRGB::Black : CRGB::Red);
+    FastLED.show();
+    return;
+#endif
+    tune.source = gAutoPump ? flowring::SoundSource::Live : flowring::SoundSource::Off;
+#else
     if (!gAutoPump) {
         fl::audio::Sample sample = audio.next();
         if (sample.isValid())
             gProcessor->update(sample);
     }
-
-    flowring::SwellTuning &tune = gSwell->tuning;
     tune.source = static_cast<flowring::SoundSource>(soundSource.as_int());
+#endif
     tune.reactivity = reactivity.value();
     tune.attackMs = attackMs.value();
     tune.releaseMs = releaseMs.value();

@@ -15,6 +15,131 @@ a `.wav`. With no audio, **Sound Source → Auto** plays a built-in simulated
 song (92 BPM, a 24 s verse/chorus arc), so you can always see the sound
 response.
 
+## Build the kitchen lights (XIAO ESP32-C6)
+
+The XIAO ESP32-C6 board profile selects the kitchen wiring automatically.
+In normal mode the INMP441 feeds FlowRing's sound envelopes instead of the
+simulated song. The PIR reports motion over serial; it does **not** switch
+or dim the lights. The optional checkout mode reproduces the four-pixel red
+blink while you check the sensors. Other boards and the browser keep the
+original FlowRing behavior unless you opt in.
+
+### Parts and power
+
+- Seeed Studio XIAO ESP32-C6, USB-C **data** cable and jumper wires.
+- 5 V WS2812B strip, a regulated 5 V supply sized for your strip, fusing and
+  wire rated for the current. Use the strip's specified worst-case current
+  per pixel times your actual pixel count, not the four-pixel test load.
+- 74AHCT125 or equivalent 3.3 V to 5 V data buffer, 330 Ω series resistor,
+  0.1 µF bypass capacitor for the buffer and a 1,000 µF capacitor rated at
+  least 6.3 V across the strip supply near its input. Observe polarity.
+- INMP441 I²S breakout and active-high PIR module with **3.3 V-safe OUT**.
+
+Disconnect power before wiring. Power the XIAO over USB and the strip
+from its own 5 V supply, **not** through the XIAO. Tie all grounds together.
+Keep the external +5 V off the USB rail and GPIOs. For long strips use
+fused power injection along the run as required by the strip manufacturer.
+
+### Wiring
+
+| XIAO label | GPIO | Connect to | Override |
+|---|---:|---|---|
+| D3 | 21 | LED data buffer input | `PIN_DATA` |
+| D10 | 18 | PIR OUT, input only | `FLOWRING_PIR_PIN` |
+| D4 | 22 | INMP441 WS / LRCLK | `FLOWRING_I2S_WS` |
+| D5 | 23 | INMP441 SCK / BCLK | `FLOWRING_I2S_BCLK` |
+| D8 | 19 | INMP441 SD (data **out** of mic) | `FLOWRING_I2S_SD` |
+| 3V3 | — | INMP441 VDD and L/R (right slot) | `FLOWRING_MIC_RIGHT=1` |
+| GND | — | Mic GND, PIR GND, buffer GND, strip GND and supply negative | — |
+
+1. Connect the buffer VCC to strip +5 V, bypass VCC to GND, and tie the
+   selected 74AHCT125 channel's active-low OE to GND. Run its output through
+   the resistor to strip **DIN**, following the strip arrows. Do not feed DOUT.
+   Tie unused OE pins high and unused data inputs to GND; leave their outputs open.
+2. Power the PIR per its module datasheet. If OUT can exceed 3.3 V, level
+   shift it first. Keep the lens unobstructed and allow time for warm-up.
+3. Keep mic wires short. Do not leave L/R floating: for a left-slot module
+   tie it to GND and set `FLOWRING_MIC_RIGHT=0`. L/R is a strap, not WS.
+   The sketch requests 16 kHz, with two 32-bit slots (1.024 MHz BCLK).
+
+### Configure and build
+
+Use `hardware.h` for the defaults. Every pin can be changed independently
+by a compiler `-D` flag or a `#define` **before** `#include "hardware.h"`
+in `FlowRing.ino`. Use actual GPIO numbers, not the digits after D. For
+example, to move only the PIR to XIAO D2, use `#define FLOWRING_PIR_PIN 2`.
+Use distinct, available pins and check your board's pinout. On another
+RMT- and I²S-capable ESP32, set `FLOWRING_KITCHEN=1` and override the five
+pins as needed. Set it to `0` to use the original sketch on the XIAO.
+
+**Arduino IDE:** Install the Espressif ESP32 board package (3.3.5 used for
+the build) and this FastLED checkout as an Arduino library. Open
+`FlowRing.ino` with its sibling files, select **XIAO_ESP32C6**, USB CDC on
+boot, a 4 MB flash layout with a 3 MB app (Huge APP), and the board's USB
+port. Start with `#define FLOWRING_CHECK 1` and `#define NUM_LEDS 512`
+above the hardware include. Replace 512 with your strip's addressable count
+(at least four); it is the bench frame length, not a measured strip length.
+Verify before uploading. Remove `FLOWRING_CHECK` or set it to 0 and rebuild
+for the full effect. Keep your actual `NUM_LEDS` setting in both builds.
+
+**fbuild from the FastLED repository root** (Bash, Git and `uv` installed):
+The following creates a separate build folder with the local library, so it
+does not overwrite your project configuration. Replace `512` below with your
+actual addressable pixel count **before either build**, so even the checkout
+frame clears the entire strip. Recopy the sketch after edits.
+
+```bash
+project=$(mktemp -d)
+mkdir -p "$project/lib/FastLED" "$project/src"
+cp -R src library.json library.properties "$project/lib/FastLED/"
+cp examples/FlowRing/*.{ino,h,cpp} "$project/src/"
+cat > "$project/platformio.ini" <<'EOF'
+[env:xiao]
+board = seeed_xiao_esp32c6
+platform = https://github.com/pioarduino/platform-espressif32/releases/download/55.03.35/platform-espressif32.zip
+framework = arduino
+board_build.partitions = huge_app.csv
+build_flags =
+    -DARDUINO_USB_MODE=1
+    -DARDUINO_USB_CDC_ON_BOOT=1
+    -DARDUINO_LOOP_STACK_SIZE=16384
+    -DNUM_LEDS=512
+    -fno-exceptions
+lib_ldf_mode = chain
+
+[env:check]
+extends = env:xiao
+build_flags = ${env:xiao.build_flags} -DFLOWRING_CHECK=1
+EOF
+uv run fbuild build "$project" -e check
+uv run fbuild port scan
+```
+
+Select the XIAO by its USB serial, especially if several ESP boards are
+attached. The next commands **replace the board firmware**. Substitute the
+serial reported by the scan, and close other serial monitors first.
+
+```bash
+port='ser=REPLACE_WITH_USB_SERIAL'
+uv run fbuild deploy "$project" -e check -p "$port"
+uv run fbuild monitor "$project" -e check -p "$port"
+```
+
+### Verify each subsystem
+
+1. At 115200 baud, check that only pixels 1–4 blink red, half a second on
+   and half a second off. If dark, check DIN, common ground, OE and power.
+2. Step away until `PIR=0`, cross the lens, and look for `PIR=1` followed
+   by `PIR=0` after the module's hold time. Check the delay/retrigger setting
+   if it stays high.
+3. Compare `level` in a quiet room with several claps. It is the highest
+   processed level observed since the last report, not calibrated dB.
+   `mic=I2S` alone does not prove sound capture. For a flat signal check the
+   slot strap, WS versus BCLK, SD and mic power.
+4. Close the monitor. For the full ring, run `uv run fbuild build "$project" -e xiao`
+   and `uv run fbuild deploy "$project" -e xiao -p "$port"`. The normal
+   effect responds gradually to sound rather than flashing on each clap.
+
 ## Sizing for your rope
 
 Set `RING_FEET` and `PIXELS_PER_METER` at the top of `FlowRing.ino`.
@@ -113,6 +238,7 @@ Measured on Tidepool's green channel at brightness 160 with
 ## Files
 
 * `FlowRing.ino`: UI, audio wiring, mood selection, showcase and crossfade.
+* `hardware.h`: kitchen profile, pin overrides, microphone channel and checkout mode.
 * `swell.h/.cpp`: slow-attack sound model, plus the simulated song.
 * `concepts.h/.cpp`: the ten renderers.
 * `hd.h`: 8.8 colour helpers and the single dithered 8-bit conversion.
