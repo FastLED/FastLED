@@ -49,12 +49,17 @@ public:
 
 private:
     void rebuildPinConfig(fl::span<const ChannelDataPtr> channels) FL_NO_EXCEPT;
+    void ensurePinOutput(int pin) FL_NO_EXCEPT;
 
     // Pin management: maps pin numbers to slot indices and back.
     // mSlotForPin: indexed by pin number (0-255), value is slot index (0-7) or -1.
     // mPinForSlot: indexed by slot (0-7), value is pin number or -1.
+    // mConfiguredOutputPins: 256-bit bitset of pins already configured via
+    // fl::pinMode(pin, PinMode::Output) so repeated show() frames do not
+    // re-invoke gpio_config() (FastLED #5556).
     int mSlotForPin[256];
     int mPinForSlot[8];
+    u32 mConfiguredOutputPins[8];
     int mNumActiveSlots;
     u8 mActiveSlotMask;  // bitmask of active slots for fast all-HIGH writes
     DigitalMultiWrite8 mMultiWriter;

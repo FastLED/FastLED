@@ -112,5 +112,17 @@ void setPinEdgeCallback(int pin, PinEdgeCallback cb) FL_NO_EXCEPT;
 /// @param pin GPIO pin number
 void clearPinEdgeCallback(int pin) FL_NO_EXCEPT;
 
+/// @brief Callback invoked whenever fl::platforms::pinMode() is called on host builds
+using PinModeCallback = fl::function<void(int pin, int mode)>;
+
+/// @brief Record a pinMode() call from fl::platforms::pinMode()
+void recordPinMode(int pin, int mode) FL_NO_EXCEPT;
+
+/// @brief Register a global callback for stub pinMode() calls
+void setPinModeCallback(PinModeCallback cb) FL_NO_EXCEPT;
+
+/// @brief Clear the global stub pinMode() callback
+void clearPinModeCallback() FL_NO_EXCEPT;
+
 }  // namespace stub
 }  // namespace fl

@@ -19,8 +19,8 @@ namespace platforms {
 // Pin mode control
 // ============================================================================
 
-inline void (pinMode)(int /*pin*/, PinMode /*mode*/) {
-    // No physical pins on host builds
+inline void (pinMode)(int pin, PinMode mode) FL_NO_EXCEPT {
+    fl::stub::recordPinMode(pin, static_cast<fl::i32>(mode));
 }
 
 // ============================================================================
