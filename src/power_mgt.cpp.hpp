@@ -515,8 +515,20 @@ typedef fl::u32 (*rgbw_power_fn)(fl::span<const CRGB>, const fl::Rgbw&);
 // FL_LINT_ALLOW_GLOBAL(one zero-initialized pointer in .bss; a Singleton would add its init code to every limiter sketch)
 static rgbw_power_fn gRgbwPowerEstimate = nullptr;
 
+// The same conversion for the one colour showColor() latches (#1039), set
+// with the estimate above so it links only where that does.
+static void rgbw_color_codes(const fl::Rgbw& rgbw, const CRGB& color,
+                             fl::u8 (&codes)[4]) FL_NO_EXCEPT {
+    fl::rgb_2_rgbw(rgbw, color.r, color.g, color.b, 255, 255, 255,
+                   &codes[0], &codes[1], &codes[2], &codes[3]);
+}
+typedef void (*rgbw_color_codes_fn)(const fl::Rgbw&, const CRGB&, fl::u8 (&)[4]);
+// FL_LINT_ALLOW_GLOBAL(one zero-initialized pointer in .bss, set with gRgbwPowerEstimate)
+static rgbw_color_codes_fn gRgbwColorCodes = nullptr;
+
 void fl::detail::enable_rgbw_power_estimate() FL_NO_EXCEPT {
     gRgbwPowerEstimate = static_cast<rgbw_power_fn>(&calculate_unscaled_power_mW);
+    gRgbwColorCodes = &rgbw_color_codes;
 }
 
 fl::u32 controller_unscaled_power_mW(const fl::CLEDController& controller) FL_NO_EXCEPT {
@@ -548,6 +560,61 @@ fl::u32 controller_unscaled_power_mW(const fl::CLEDController& controller) FL_NO
                                       : calculate_unscaled_power_mW(leds);
 }
 
+// controller_unscaled_power_mW() of a buffer holding `color` on every LED,
+// which is what showColor() latches (#1039), without that buffer. The
+// estimators sum each emitter's codes over the buffer and shift once, so the
+// sum here is one pixel's code times the count, shifted once: the same mW.
+static fl::u32 color_unscaled_power_mW(const fl::CLEDController& controller,
+                                       const CRGB& color) FL_NO_EXCEPT {
+    const fl::u32 count = static_cast<fl::u32>(controller.size());
+#if FL_COLOR_PIPELINE_SHARED
+    const fl::shared_ptr<fl::StreamingPipelineQ16> pipeline = fl::channelColorPipeline(controller);
+    const fl::ColorPipelineHooks& hooks = fl::colorPipelineHooks();
+    if (pipeline && hooks.unscaledPowerMilliwatts != nullptr) {
+        // The hook charges its solved codes 32 pixels at a time
+        // (colorPipelineUnscaledPowerMilliwatts), so the copies are charged
+        // in the same chunks.
+        enum { kChunk = 32 };
+        CRGB copies[kChunk];
+        for (fl::size i = 0; i < kChunk; ++i) {
+            copies[i] = color;
+        }
+        const fl::u8 emitters = controller.getRgbww().active()
+                                    ? 5 : (controller.getRgbw().active() ? 4 : 3);
+        fl::u32 total = 0;
+        if (count >= kChunk) {
+            total = (count / kChunk) * hooks.unscaledPowerMilliwatts(
+                *pipeline, fl::span<const CRGB>(copies, kChunk), emitters,
+                &calculate_unscaled_emitter_power_mW);
+        }
+        if (count % kChunk != 0) {
+            total += hooks.unscaledPowerMilliwatts(
+                *pipeline, fl::span<const CRGB>(copies, count % kChunk), emitters,
+                &calculate_unscaled_emitter_power_mW);
+        }
+        return total;
+    }
+#endif
+    // As controller_unscaled_power_mW(): through the RGBW conversion when one
+    // is stored and declared, otherwise the source triple.
+    fl::u8 codes[4] = {color.r, color.g, color.b, 0};
+    fl::u8 white_mW = 0;
+    const fl::Rgbw* rgbw = controller.rgbwConfig();
+    if (rgbw && gRgbwColorCodes && rgbw->active() && gWhiteEmitterPower().mW != 0) {
+        gRgbwColorCodes(*rgbw, color, codes);
+        white_mW = gWhiteEmitterPower().mW;
+    }
+    const PowerModelRGB& model = gPowerModel();
+    const fl::u8 weights[4] = {model.red_mW, model.green_mW, model.blue_mW, white_mW};
+    fl::u32 total = fixed_power_mW(count);
+    for (fl::u8 i = 0; i < 4; ++i) {
+        fl::u32 sum = static_cast<fl::u32>(map_power_value(codes[i])) * count;
+        sum *= weights[i];
+        total += sum >> 8;
+    }
+    return total;
+}
+
 // Two output codes: the most one `BINARY_DITHER` offset can lift a lit channel
 // once scaled. `d <= 256/s` scales back to at most one code, and the
 // FASTLED_SCALE8_FIXED form `(x * (s + 1)) >> 8` can carry one more; an
@@ -567,6 +634,15 @@ fl::u32 controller_dither_reserve_mW(const fl::CLEDController& controller) {
     FL_UNUSED(controller);
     return 0;
 }
+
+static fl::u32 controller_dither_reserve_mW(const fl::CLEDController& controller,
+                                            fl::span<const CRGB> leds,
+                                            fl::u32 repeat) FL_NO_EXCEPT {
+    FL_UNUSED(controller);
+    FL_UNUSED(leds);
+    FL_UNUSED(repeat);
+    return 0;
+}
 #else
 // Wide enough for the reserve's worst case without 64-bit libgcc helpers on
 // targets where it provably fits: with a 16-bit `fl::size` at most 65535
@@ -582,13 +658,15 @@ FL_STATIC_ASSERT(sizeof(fl::size) > 2 ||
               "dither reserve must fit 32 bits on 16-bit-size targets");
 #endif
 
-fl::u32 dither_reserve_mW(fl::span<const CRGB> leds) FL_NO_EXCEPT {
+// Each pixel of `leds` counted `repeat` times: 1 for a buffer, the LED count
+// for the one colour showColor() latches (#1039).
+static fl::u32 dither_reserve_mW(fl::span<const CRGB> leds, fl::u32 repeat) FL_NO_EXCEPT {
     fl::u32 lit_r = 0, lit_g = 0, lit_b = 0;
     for (fl::size i = 0; i < leds.size(); ++i) {
         // A zero channel is never dithered: `dither()` returns 0 for it.
-        lit_r += leds[i].r != 0 ? 1u : 0u;
-        lit_g += leds[i].g != 0 ? 1u : 0u;
-        lit_b += leds[i].b != 0 ? 1u : 0u;
+        lit_r += leds[i].r != 0 ? repeat : 0u;
+        lit_g += leds[i].g != 0 ? repeat : 0u;
+        lit_b += leds[i].b != 0 ? repeat : 0u;
     }
     const PowerModelRGB& model = gPowerModel();
     const dither_acc_t per_code =
@@ -604,7 +682,14 @@ fl::u32 dither_reserve_mW(fl::span<const CRGB> leds) FL_NO_EXCEPT {
     return reserve > 0xFFFFFFFFu ? 0xFFFFFFFFu : static_cast<fl::u32>(reserve);
 }
 
-fl::u32 controller_dither_reserve_mW(const fl::CLEDController& controller) FL_NO_EXCEPT {
+fl::u32 dither_reserve_mW(fl::span<const CRGB> leds) FL_NO_EXCEPT {
+    return dither_reserve_mW(leds, 1);
+}
+
+// The controller's reserve for a frame of `leds`, each pixel `repeat` times.
+static fl::u32 controller_dither_reserve_mW(const fl::CLEDController& controller,
+                                            fl::span<const CRGB> leds,
+                                            fl::u32 repeat) FL_NO_EXCEPT {
     if (controller.getDither() != BINARY_DITHER) {
         return 0;
     }
@@ -616,11 +701,9 @@ fl::u32 controller_dither_reserve_mW(const fl::CLEDController& controller) FL_NO
     // channel the source left dark, so every channel of every lit pixel is
     // reserved one code.
     if (fl::channelColorPipeline(controller)) {
-        const fl::span<const CRGB> leds(controller.leds(),
-                                        static_cast<fl::size>(controller.size()));
         fl::u32 lit = 0;
         for (fl::size i = 0; i < leds.size(); ++i) {
-            lit += (leds[i].r | leds[i].g | leds[i].b) != 0 ? 1u : 0u;
+            lit += (leds[i].r | leds[i].g | leds[i].b) != 0 ? repeat : 0u;
         }
         const fl::u8 emitters = controller.getRgbww().active()
                                     ? 5 : (controller.getRgbw().active() ? 4 : 3);
@@ -643,8 +726,15 @@ fl::u32 controller_dither_reserve_mW(const fl::CLEDController& controller) FL_NO
         return 0;
     }
 #endif
-    return dither_reserve_mW(fl::span<const CRGB>(
-        controller.leds(), static_cast<fl::size>(controller.size())));
+    return dither_reserve_mW(leds, repeat);
+}
+
+fl::u32 controller_dither_reserve_mW(const fl::CLEDController& controller) FL_NO_EXCEPT {
+    return controller_dither_reserve_mW(
+        controller,
+        fl::span<const CRGB>(controller.leds(),
+                             static_cast<fl::size>(controller.size())),
+        1);
 }
 #endif  // FL_PLATFORM_HAS_TINY_MEMORY
 
@@ -902,8 +992,7 @@ fl::u8 managedShowBrightness(fl::u8 requested_brightness,
 
 const fl::FramePowerDispatch* fl::framePowerDispatch() FL_NO_EXCEPT {
     static const FramePowerDispatch dispatch = {
-        &calculateFramePowerPlan, &managedShowBrightness,
-        &calculate_max_brightness_for_power_mW};
+        &calculateFramePowerPlan, &managedShowBrightness};
 #if FASTLED_HAS_ENGINE_EVENTS
     fl::EngineEvents::addListener(&framePowerEndListener(), 1000000);
 #endif
@@ -983,6 +1072,37 @@ FL_NO_EXCEPT {
     }
 #endif
 
+    return recommended_brightness;
+}
+
+// The list walk above, for showColor(): every LED of every controller shows
+// `color`, so that is the frame charged, by the same estimate and the same
+// dither reserve, not the controllers' own buffers (#1039).
+fl::u8 calculate_max_brightness_for_color_power_mW(const CRGB& color, fl::u8 target_brightness, fl::u32 max_power_mW)
+FL_NO_EXCEPT {
+    fl::u32 fixed_mW = gMCU_mW;
+    fl::u32 controllable_mW = 0;
+
+    for (CLEDController *pCur = CLEDController::head(); pCur; pCur = pCur->next()) {
+        const fl::u32 count = pCur->size();
+        const fl::u32 unscaled_mW = color_unscaled_power_mW(*pCur, color);
+        const fl::u32 dark_mW = fixed_power_mW(count);
+        fixed_mW += dark_mW + controller_dither_reserve_mW(
+                                  *pCur, fl::span<const CRGB>(&color, 1), count);
+        controllable_mW += unscaled_mW > dark_mW ? unscaled_mW - dark_mW : 0;
+    }
+
+    const fl::u8 recommended_brightness = brightness_within_budget(
+        fixed_mW, controllable_mW, target_brightness, max_power_mW);
+#if POWER_LED > 0
+    if( gMaxPowerIndicatorLEDPinNumber ) {
+        if (recommended_brightness < target_brightness) {
+            Pin(gMaxPowerIndicatorLEDPinNumber).hi(); // turn the LED on
+        } else {
+            Pin(gMaxPowerIndicatorLEDPinNumber).lo(); // turn the LED off
+        }
+    }
+#endif
     return recommended_brightness;
 }
 

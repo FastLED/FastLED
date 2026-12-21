@@ -143,13 +143,38 @@ FL_TEST_CASE("[#4499] mixed RGB and managed wide frame stays within shared power
     FL_CHECK_FALSE(fl::powerFrameHooks().frameFluxActive);
 
     // showColor() encodes a constant, not the controller source pixels used
-    // by the managed prepass. Keep its existing byte-limiter semantics and
-    // never leave a source-frame Q16 flux active after presentation.
+    // by the managed prepass. It keeps the byte limiter, charged for the
+    // constant it shows rather than for the buffers (#1039), and never
+    // leaves a source-frame Q16 flux active after presentation.
     const u8 color_brightness =
-        calculate_max_brightness_for_power_mW(255, budget_mW);
+        calculate_max_brightness_for_color_power_mW(CRGB::Black, 255, budget_mW);
     FastLED.showColor(CRGB::Black, 255);
     FL_CHECK_EQ(FastLED.getLastShowBrightness(), color_brightness);
     FL_CHECK_FALSE(fl::powerFrameHooks().frameFluxActive);
+
+    // A lit constant is charged what the byte limiter charges once every
+    // buffer holds it, managed channels through their solved drives.
+    {
+        CRGB saved[3][kCount];
+        CRGB* buffers[3] = {legacy_leds, rgbw_leds, rgbww_leds};
+        const CRGB lit(200, 120, 40);
+        for (int b = 0; b < 3; ++b) {
+            for (int i = 0; i < kCount; ++i) {
+                saved[b][i] = buffers[b][i];
+                buffers[b][i] = lit;
+            }
+        }
+        const u8 filled_brightness =
+            calculate_max_brightness_for_power_mW(255, budget_mW);
+        FL_REQUIRE_LT(int(filled_brightness), 255);
+        FL_CHECK_EQ(calculate_max_brightness_for_color_power_mW(lit, 255, budget_mW),
+                    filled_brightness);
+        for (int b = 0; b < 3; ++b) {
+            for (int i = 0; i < kCount; ++i) {
+                buffers[b][i] = saved[b][i];
+            }
+        }
+    }
 
     // An unlimited Q16 plan must preserve the legacy channel's requested
     // byte exactly, even at brightness 1. A true limit rounds it down.
