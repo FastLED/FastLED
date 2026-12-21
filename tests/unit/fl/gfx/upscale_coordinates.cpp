@@ -3,6 +3,46 @@
 #include "fl/math/xymap.h"
 #include "test.h"
 #include "fl/stl/stdint.h"
+#include "fl/fx/2d/redsquare.h"
+#include "fl/fx/2d/scale_up.h"
+#include "fl/stl/vector.h"
+#include "fl/stl/shared_ptr.h"
+
+FL_TEST_CASE("ScaleUp checks actual span capacity and grid area before drawing") {
+    const auto small = fl::XYMap::constructRectangularGrid(2, 2);
+    auto effect = fl::make_shared<fl::RedSquare>(small);
+    fl::ScaleUp scale(small, effect);
+    CRGB input[4] = {CRGB::Red, CRGB::Red, CRGB::Red, CRGB::Red};
+    fl::vector<CRGB> pixels(65536, CRGB::Blue);
+    const fl::span<CRGB> shortOutput(pixels.data(), 3);
+    scale.draw(fl::Fx::DrawContext(0, shortOutput));
+    FL_CHECK_EQ(pixels[0], CRGB::Blue);
+    scale.expand(fl::span<const CRGB>(input, 3), pixels, 2, 2, small);
+    FL_CHECK_EQ(pixels[0], CRGB::Blue);
+    scale.expand(input, shortOutput, 2, 2, small);
+    FL_CHECK_EQ(pixels[0], CRGB::Blue);
+
+    scale.expand(input, pixels, 0, 2, small);
+    FL_CHECK_EQ(pixels[0], CRGB::Blue);
+    CRGB destination[4] = {};
+    scale.expand(fl::span<const CRGB>(pixels), destination, 256, 256, small);
+    FL_CHECK_EQ(destination[0], CRGB::Black);
+
+    const auto tooLarge = fl::XYMap::constructRectangularGrid(256, 256);
+    fl::ScaleUp oversized(tooLarge, effect);
+    oversized.draw(fl::Fx::DrawContext(0, fl::span<CRGB>(pixels)));
+    FL_CHECK_EQ(pixels[0], CRGB::Blue);
+    scale.expand(input, pixels, 2, 2, tooLarge);
+    FL_CHECK_EQ(pixels[0], CRGB::Blue);
+    fl::upscale(input, pixels.data(), 2, 2, tooLarge);
+    FL_CHECK_EQ(pixels[0], CRGB::Blue);
+
+    const auto largest = fl::XYMap::constructRectangularGrid(255, 257);
+    scale.expand(input, pixels, 2, 2, largest);
+    FL_CHECK_EQ(pixels[0], CRGB::Red);
+    FL_CHECK_EQ(pixels[65534], CRGB::Red);
+    FL_CHECK_EQ(pixels[65535], CRGB::Blue);
+}
 
 FL_TEST_CASE("upscale preserves the last row and column in both layouts") {
     // Each axis is a separate ramp. At 31 * 15 * 256 the numerator no

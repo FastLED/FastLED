@@ -24,6 +24,9 @@ u8 bilinearInterpolatePowerOf2(u8 v00, u8 v10, u8 v01,
 
 void upscaleRectangular(const CRGB *input, CRGB *output, u16 inputWidth,
                         u16 inputHeight, u16 outputWidth, u16 outputHeight) FL_NO_EXCEPT {
+    if (!upscale_detail::fitsGrid(inputWidth, inputHeight) ||
+        !upscale_detail::fitsGrid(outputWidth, outputHeight))
+        return;
     const u16 scale_factor = 256; // Using 8 bits for the fractional part
 
     for (u16 y = 0; y < outputHeight; y++) {
@@ -67,6 +70,9 @@ void upscaleRectangular(const CRGB *input, CRGB *output, u16 inputWidth,
 
 void upscaleRectangularPowerOf2(const CRGB *input, CRGB *output, u8 inputWidth,
                                 u8 inputHeight, u8 outputWidth, u8 outputHeight) FL_NO_EXCEPT {
+    if (!upscale_detail::fitsGrid(inputWidth, inputHeight) ||
+        !upscale_detail::fitsGrid(outputWidth, outputHeight))
+        return;
     for (u8 y = 0; y < outputHeight; y++) {
         for (u8 x = 0; x < outputWidth; x++) {
             // The 8.8 result fits in u16, but its numerator needs up to 24 bits.
@@ -109,6 +115,9 @@ void upscaleRectangularPowerOf2(const CRGB *input, CRGB *output, u8 inputWidth,
 
 void upscaleArbitrary(const CRGB *input, CRGB *output, u16 inputWidth,
                       u16 inputHeight, const XYMap& xyMap) FL_NO_EXCEPT {
+    if (!upscale_detail::fitsGrid(inputWidth, inputHeight) ||
+        !upscale_detail::fitsGrid(xyMap.getWidth(), xyMap.getHeight()))
+        return;
     u16 n = xyMap.getTotal();
     u16 outputWidth = xyMap.getWidth();
     u16 outputHeight = xyMap.getHeight();
@@ -179,6 +188,9 @@ void upscalePowerOf2(const CRGB *input, CRGB *output, u8 inputWidth,
         // xyMap has width and height that do not fit in an u16.
         return;
     }
+    if (!upscale_detail::fitsGrid(inputWidth, inputHeight) ||
+        !upscale_detail::fitsGrid(xyMap.getWidth(), xyMap.getHeight()))
+        return;
     u16 n = xyMap.getTotal();
 
     for (u8 y = 0; y < height; y++) {
@@ -269,6 +281,9 @@ u8 upscaleFloat(u8 v00, u8 v10, u8 v01,
 // Floating-point version for arbitrary grid sizes
 void upscaleArbitraryFloat(const CRGB *input, CRGB *output, u16 inputWidth,
                            u16 inputHeight, const XYMap& xyMap) FL_NO_EXCEPT {
+    if (!upscale_detail::fitsGrid(inputWidth, inputHeight) ||
+        !upscale_detail::fitsGrid(xyMap.getWidth(), xyMap.getHeight()))
+        return;
     u16 n = xyMap.getTotal();
     u16 outputWidth = xyMap.getWidth();
     u16 outputHeight = xyMap.getHeight();
@@ -324,6 +339,9 @@ void upscaleFloat(const CRGB *input, CRGB *output, u8 inputWidth,
         // xyMap has width and height that do not fit in a u8.
         return;
     }
+    if (!upscale_detail::fitsGrid(inputWidth, inputHeight) ||
+        !upscale_detail::fitsGrid(xyMap.getWidth(), xyMap.getHeight()))
+        return;
     u16 n = xyMap.getTotal();
 
     for (u8 y = 0; y < outputHeight; y++) {

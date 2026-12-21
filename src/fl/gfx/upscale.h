@@ -11,6 +11,15 @@
 
 namespace fl {
 
+// Raw-pointer callers must supply storage for both complete grids. The
+// kernels use 16-bit counts and skip empty or unrepresentable grids.
+namespace upscale_detail {
+inline bool fitsGrid(u16 width, u16 height, size capacity = 65535u) FL_NO_EXCEPT {
+    const u32 count = static_cast<u32>(width) * height;
+    return count != 0 && count <= 65535u && count <= capacity;
+}
+} // namespace upscale_detail
+
 /// @brief Performs bilinear interpolation for upscaling an image.
 /// @param output The output grid to write into the interpolated values.
 /// @param input The input grid to read from.
