@@ -16,6 +16,17 @@ static inline u16 upscaleDivisor(u16 size) FL_NO_EXCEPT {
     return size > 1 ? size - 1 : 1;
 }
 
+// Compute floor(position * (inputSize - 1) * 256 / divisor) without
+// a 64-bit multiply or divide. Only wide grids need the extra division.
+static u32 upscaleCoordinate(u16 position, u16 inputSize, u16 outputSize) FL_NO_EXCEPT {
+    const u32 product = static_cast<u32>(position) * (inputSize - 1);
+    const u16 divisor = upscaleDivisor(outputSize);
+    if (product <= 0xffffffu)
+        return (product << 8) / divisor;
+    // The remainder is smaller than the 16-bit divisor, so its shift fits.
+    return ((product / divisor) << 8) + (((product % divisor) << 8) / divisor);
+}
+
 u8 bilinearInterpolate(u8 v00, u8 v10, u8 v01, u8 v11,
                             u16 dx, u16 dy) FL_NO_EXCEPT;
 
@@ -30,12 +41,9 @@ void upscaleRectangular(const CRGB *input, CRGB *output, u16 inputWidth,
     const u16 scale_factor = 256; // Using 8 bits for the fractional part
 
     for (u16 y = 0; y < outputHeight; y++) {
+        const u32 fy = upscaleCoordinate(y, inputHeight, outputHeight);
         for (u16 x = 0; x < outputWidth; x++) {
-            // The 16.8 coordinate fits in u32, but its numerator needs up to 40 bits.
-            u32 fx = (u64(x) * (inputWidth - 1) * scale_factor) /
-                     upscaleDivisor(outputWidth);
-            u32 fy = (u64(y) * (inputHeight - 1) * scale_factor) /
-                     upscaleDivisor(outputHeight);
+            const u32 fx = upscaleCoordinate(x, inputWidth, outputWidth);
 
             u16 ix = fx / scale_factor; // Integer part of x
             u16 iy = fy / scale_factor; // Integer part of y
@@ -124,12 +132,9 @@ void upscaleArbitrary(const CRGB *input, CRGB *output, u16 inputWidth,
     const u16 scale_factor = 256; // Using 8 bits for the fractional part
 
     for (u16 y = 0; y < outputHeight; y++) {
+        const u32 fy = upscaleCoordinate(y, inputHeight, outputHeight);
         for (u16 x = 0; x < outputWidth; x++) {
-            // The 16.8 coordinate fits in u32, but its numerator needs up to 40 bits.
-            u32 fx = (u64(x) * (inputWidth - 1) * scale_factor) /
-                     upscaleDivisor(outputWidth);
-            u32 fy = (u64(y) * (inputHeight - 1) * scale_factor) /
-                     upscaleDivisor(outputHeight);
+            const u32 fx = upscaleCoordinate(x, inputWidth, outputWidth);
 
             u16 ix = fx / scale_factor; // Integer part of x
             u16 iy = fy / scale_factor; // Integer part of y
