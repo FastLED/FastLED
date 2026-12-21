@@ -7,7 +7,9 @@
 #endif
 #include "FastLED.h"  // ok include: this file implements CFastLED, declared in FastLED.h
 #include "fl/system/engine_events.h"
+#include "fl/stl/bit_cast.h"
 #include "fl/stl/compiler_control.h"
+#include "fl/stl/static_assert.h"
 #include "fl/channels/all_drivers.h"
 #include "fl/channels/channel.h"
 #include "fl/channels/driver_bindings.h"
@@ -310,14 +312,28 @@ void CFastLED::clear(ClearFlags flags) FL_NO_EXCEPT {
 	FL_ASSERT(flags == ClearFlags::NONE, "Unhandled flags in FastLED.clear()");
 }
 
-// This is bad code. But it produces the smallest binaries for reasons
-// beyond mortal comprehensions.
-// Instead of iterating through the link list for onBeginFrame(), beginShowLeds()
-// and endShowLeds(): store the pointers in an array and iterate through that.
-//
-// static uninitialized gControllersData produces the smallest binary on attiny85.
-// FL_LINT_ALLOW_GLOBAL(intentional ATtiny85 code-size optimization — moving to Singleton<T> reverses the size win documented above)
-static void* gControllersData[MAX_CLED_CONTROLLERS];
+namespace {
+#ifdef FL_IS_AVR
+// On AVR, CLEDController::beginShowLeds/endShowLeds are non-virtual.
+// The only token they exchange is the u8 dither mode, encoded as a pointer.
+struct ControllerShowState {
+	fl::u8 dither;
+	void operator=(void* token) FL_NO_EXCEPT {
+		dither = static_cast<fl::u8>(fl::ptr_to_int(token));
+	}
+	operator void*() const FL_NO_EXCEPT {
+		return fl::int_to_ptr<void>(dither);
+	}
+};
+FL_STATIC_ASSERT(sizeof(ControllerShowState) == 1, "AVR show state must fit in one byte per controller");
+#else
+// Virtual overrides may return arbitrary pointers on other platforms.
+using ControllerShowState = void*;
+#endif
+} // namespace
+
+// FL_LINT_ALLOW_GLOBAL(intentional ATtiny85 code-size optimization — moving to Singleton<T> reverses the size win)
+static ControllerShowState gControllersData[MAX_CLED_CONTROLLERS];
 
 // Refresh-rate throttle shared by show() and showColor().
 //

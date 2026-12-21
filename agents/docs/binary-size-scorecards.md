@@ -8,6 +8,17 @@ board's own entry only; the table is for citations, not for orientation.
 [Rules for quoting a number](binary-size-analysis.md#rules-for-quoting-a-number)
 apply to every figure here.
 
+### #4735 — AVR dither state and unsigned division
+
+Matched stock Blink builds against `13d7357adc` with fbuild 2.5.59 and
+AVR GCC 7.3.0-atmel3.6.1-arduino7 (`bash compile nano --examples Blink --no-filter`,
+then the same for `uno` and `attiny85`). Flash / physical SRAM in bytes:
+Nano and Uno 3644 / 118 -> 3582 / 110; ATtiny85 2460 / 120 -> 2450 / 112.
+`bash bloat` attributed RAM fell from 134 to 126 on Uno and 136 to 128 on
+ATtiny85. On Nano, `gControllersData` shrank from 16 to 8 bytes and the
+40-byte signed division helper disappeared. These measurements do not cover
+the reporter's power-limited Nano sketch.
+
 ### #4788 — removed 32 B physical RAM from matched Uno Blink (168 -> 136; flash
 3762 -> 3730; 3.10.3 is 131 / 3784): 8 controller slots on Uno instead of 16
 (16 B), `setSpiBus` virtual only on ESP32 and the fixed-white policy as a bit

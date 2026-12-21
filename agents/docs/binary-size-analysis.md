@@ -50,8 +50,8 @@ Provenance (fbuild version, toolchain, what changed) is in
 
 | Board | Issue | Image flash | Attributed RAM | Budget |
 |---|---|---:|---:|---|
-| `uno` | #4788 / #4764 | 3600 B | not recorded | `tests/data/uno_blink_bloat_budget.json` |
-| `attiny85` | #4765 | 2460 B | 136 B | `tests/data/attiny85_bloat_budget.json` |
+| `uno` | #4735 / #4788 / #4764 | 3582 B | 126 B | `tests/data/uno_blink_bloat_budget.json` |
+| `attiny85` | #4735 / #4765 | 2450 B | 128 B | `tests/data/attiny85_bloat_budget.json` |
 | `esp32c6` | #4762 | 354042 B | 17877 B | `tests/data/esp32c6_bloat_budget.json` |
 | `esp32dev` | #4766 / #4707 | 287239 B | 19011 B | `tests/data/esp32dev_bloat_budget.json` |
 | `esp32dev_idf44` | #4870 / #4707 | 244381 B | 9374 B | `tests/data/esp32dev_idf44_bloat_budget.json` |
@@ -63,7 +63,7 @@ Provenance (fbuild version, toolchain, what changed) is in
 | `rp2040` | #4770 | 103212 B | 8624 B | `tests/data/rp2040_bloat_budget.json` |
 
 Do not substitute board totals or budget ceilings for bloat metrics. Uno's
-118 B is physical RAM. Classic ESP32: `76e8f751ce`; other ESP: 2026-11-03.
+110 B is physical RAM. Classic ESP32: `76e8f751ce`; other ESP: 2026-11-03.
 See the [matched recovery scorecard](binary-size-scorecards.md#esp-flash-recovery-after-5003).
 
 ## Rules for quoting a number
