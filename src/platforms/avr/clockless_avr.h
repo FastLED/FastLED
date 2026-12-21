@@ -17,6 +17,16 @@
 #include "platforms/is_platform.h"
 #include "fl/stl/noexcept.h"
 
+#if defined(FL_IS_AVR) && !defined(FL_IS_AVR_ATTINY) && \
+    ((FASTLED_ALLOW_INTERRUPTS == 0) && defined(NO_CORRECTION) && (NO_CORRECTION == 1) && !(defined(NO_CLOCK_CORRECTION)))
+// we hit this if you were trying to turn off clock correction without also trying to enable interrupts.
+#	pragma message "In older versions of FastLED defining NO_CORRECTION 1 would mistakenly turn off color correction as well as clock correction."
+#	pragma message "define NO_CLOCK_CORRECTION 1 to fix this warning."
+#	define NO_CLOCK_CORRECTION 1
+#endif
+
+#include "platforms/avr/clockless_rgbw_avr.h"
+
 FL_DISABLE_WARNING_PUSH
 FL_DISABLE_WARNING_DEPRECATED_REGISTER
 
@@ -201,14 +211,6 @@ template<> FASTLED_FORCE_INLINE void _dc<20>(FASTLED_REGISTER u8 & loopvar) { _d
 //
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-#if ((FASTLED_ALLOW_INTERRUPTS == 0) && defined(NO_CORRECTION) && (NO_CORRECTION == 1) && !(defined(NO_CLOCK_CORRECTION)))
-// we hit this if you were trying to turn off clock correction without also trying to enable interrupts.
-#	pragma message "In older versions of FastLED defining NO_CORRECTION 1 would mistakenly turn off color correction as well as clock correction."
-#	pragma message "define NO_CLOCK_CORRECTION 1 to fix this warning."
-#	define NO_CLOCK_CORRECTION 1
-#endif
-
-
 inline u8& avr_time_accumulator() FL_NO_EXCEPT {
 	static u8 gTimeErrorAccum256ths = 0;
 	return gTimeErrorAccum256ths;
@@ -248,6 +250,17 @@ public:
 
 protected:
 	virtual void showPixels(PixelController<RGB_ORDER> & pixels) FL_NO_EXCEPT {
+		using RgbwWriter = ClocklessRgbwAvr<DATA_PIN, TIMING, RGB_ORDER, XTRA0, FLIP>;
+		if (const Rgbw *rgbw = RgbwWriter::config(*this)) {
+			mWait.wait();
+			const u8 savedSreg = SREG;
+			// Interrupt handlers must not stretch the conversion gap into a reset.
+			cli();
+			RgbwWriter::show(pixels, *rgbw, avr_time_accumulator());
+			SREG = savedSreg;
+			mWait.mark();
+			return;
+		}
 
 		mWait.wait();
 #if (!defined(FASTLED_ALLOW_INTERRUPTS) || FASTLED_ALLOW_INTERRUPTS == 0)
