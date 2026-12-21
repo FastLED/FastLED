@@ -4,7 +4,7 @@
 
 **ALWAYS use bash wrapper scripts. DO NOT run low-level build tools or Python scripts directly.**
 
-**WASM is the default compilation target.** Only use hardware platforms when the user explicitly requests it.
+**WASM is the default compilation target.** When the task identifies one board and configuration and neither host tests nor WASM can exercise the affected code, use the [targeted board build rule](build-system.md#targeted-board-builds) for one local build without asking. Wider builds require an explicit request.
 
 ```bash
 # ✅ CORRECT - Use bash wrapper scripts
@@ -12,7 +12,7 @@ bash test                           # Run all tests (C++ unit tier, examples, Py
 bash test <test_name>               # Build and run specific test
 bash test --integration             # Run the C++ integration tier (tests/integration/)
 bash compile wasm --examples Blink  # Compile for WASM (default target)
-bash compile <platform> --examples X # Only when user requests specific platform
+bash compile <board> --examples X   # One targeted check or an explicit request
 bash lint                           # Run linting
 bash autoresearch --parlio              # Hardware validation
 
