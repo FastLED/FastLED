@@ -4,9 +4,18 @@
 
 #include "fl/stl/noexcept.h"
 #include "fl/stl/stdint.h"
+#include "fl/stl/stddef.h"
 
 namespace fl {
 namespace detail {
+
+// Non-DMA ESP-IDF receivers occupy whole blocks. Saturate oversized
+// requests rather than wrapping them into a successful small allocation.
+constexpr size_t rmtRxWords(size_t symbols, size_t blockWords) FL_NO_EXCEPT {
+    return symbols > size_t(-1) - (blockWords - 1)
+               ? size_t(-1)
+               : ((symbols + blockWords - 1) / blockWords) * blockWords;
+}
 
 /// Remove one matching RMT allocation from a fixed or dynamic ledger.
 /// Returns the removed record so the owner can release its accounting too.

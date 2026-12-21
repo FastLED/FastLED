@@ -13,12 +13,23 @@
 #endif
 
 #include "test.h"
+#include "FastLED.h"
 #include "platforms/esp/32/drivers/rmt/rmt_5/config.h"
 #include "platforms/esp/32/drivers/rmt/rmt_5/rmt_allocation_ledger.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
 using namespace fl;
+
+FL_TEST_CASE("RMT RX - symbol requests occupy whole blocks") {
+    FL_CHECK_EQ(fl::detail::rmtRxWords(0, 48), 0u);
+    FL_CHECK_EQ(fl::detail::rmtRxWords(size_t(-1), 48), size_t(-1));
+    FL_CHECK_EQ(fl::detail::rmtRxWords(48, 48), 48u);
+    FL_CHECK_EQ(fl::detail::rmtRxWords(64, 48), 96u);
+    FL_CHECK_EQ(fl::detail::rmtRxWords(96, 48), 96u);
+    FL_CHECK_EQ(fl::detail::rmtRxWords(64, 64), 64u);
+    FL_CHECK_EQ(fl::detail::rmtRxWords(65, 64), 128u);
+}
 
 FL_TEST_CASE("RMT fixed allocation ledger rejects overflow and resets") {
     fl::vector_fixed<int, 2> ledger;
@@ -218,6 +229,27 @@ FL_TEST_CASE("RMT static ledger bounds setup allocation and reset accounting") {
 #endif
 
 #if !FL_RMT_STATIC_ALLOCATION
+#if defined(FL_IS_ESP_32C6)
+FL_TEST_CASE("RMT RX - C6 reserves whole hardware blocks") {
+    RmtMemoryManager partial(96, 80, false);
+    FL_CHECK_FALSE(partial.canAllocateRx(64));
+    FL_CHECK_FALSE(partial.allocateRx(0, 64, false).ok());
+    FL_CHECK_EQ(partial.availableRxWords(), 80u);
+
+    RmtMemoryManager mgr(96, 96, false);
+    FL_CHECK_FALSE(mgr.allocateRx(0, 97, false).ok());
+    FL_CHECK_EQ(mgr.getAllocationCount(), 0u);
+    FL_CHECK_EQ(mgr.availableRxWords(), 96u);
+
+    auto allocation = mgr.allocateRx(0, 64, false);
+    FL_REQUIRE_TRUE(allocation.ok());
+    FL_CHECK_EQ(allocation.value(), 96u);
+    FL_CHECK_EQ(mgr.getAllocatedRxWords(), 96u);
+    FL_CHECK_EQ(mgr.availableRxWords(), 0u);
+    mgr.free(0, false);
+    FL_CHECK_EQ(mgr.availableRxWords(), 96u);
+}
+#endif
 // ============================================================================
 // Test Suite 1: Basic Allocation Tests
 // ============================================================================
@@ -280,37 +312,27 @@ FL_TEST_CASE("RMT Memory Manager: Non-DMA TX channel consumes on-chip memory") {
     }
 }
 
-FL_TEST_CASE("RMT Memory Manager: DMA RX channel bypasses on-chip memory") {
-    RmtMemoryManager mgr(192, 192, false);  // ESP32-S3 mock
-
-    FL_SUBCASE("DMA RX allocation returns 0 words") {
-        auto result = mgr.allocateRx(0, 1024, true);  // use_dma=true
-
-        FL_CHECK(result.ok());
-        FL_CHECK_EQ(result.value(), 0);  // DMA uses DRAM
-    }
-
-    FL_SUBCASE("Memory accounting unchanged after DMA RX allocation") {
-        auto result = mgr.allocateRx(0, 1024, true);
-        FL_CHECK(result.ok());
-
-        FL_CHECK_EQ(mgr.getAllocatedRxWords(), 0);
-        FL_CHECK_EQ(mgr.availableRxWords(), 192);
-        FL_CHECK_EQ(mgr.getAllocationCount(), 1);
-    }
+FL_TEST_CASE("RMT DMA RX occupies one channel block, not the DRAM buffer size") {
+    RmtMemoryManager mgr(192, 192, false);
+    auto result = mgr.allocateRx(0, 1024, true);
+    FL_REQUIRE(result.ok());
+    FL_CHECK_EQ(result.value(), SOC_RMT_MEM_WORDS_PER_CHANNEL);
+    FL_CHECK_EQ(mgr.availableRxWords(), 192u - SOC_RMT_MEM_WORDS_PER_CHANNEL);
+    mgr.free(0, false);
+    FL_CHECK_EQ(mgr.availableRxWords(), 192u);
 }
 
 FL_TEST_CASE("RMT Memory Manager: Non-DMA RX channel consumes on-chip memory") {
     RmtMemoryManager mgr(192, 192, false);  // ESP32-S3 mock
 
     FL_SUBCASE("Non-DMA RX allocation with specified symbols") {
-        auto result = mgr.allocateRx(0, 64, false);  // 64 symbols = 64 words
+        auto result = mgr.allocateRx(0, 64, false);
+        const size_t words = fl::detail::rmtRxWords(64, SOC_RMT_MEM_WORDS_PER_CHANNEL);
 
-        FL_CHECK(result.ok());
-        FL_CHECK_EQ(result.value(), 64);
-
-        FL_CHECK_EQ(mgr.getAllocatedRxWords(), 64);
-        FL_CHECK_EQ(mgr.availableRxWords(), 128);  // 192 - 64
+        FL_REQUIRE_TRUE(result.ok());
+        FL_CHECK_EQ(result.value(), words);
+        FL_CHECK_EQ(mgr.getAllocatedRxWords(), words);
+        FL_CHECK_EQ(mgr.availableRxWords(), 192u - words);
     }
 }
 
@@ -557,7 +579,7 @@ FL_TEST_CASE("ESP32: Global pool (512 words)") {
 
     FL_SUBCASE("Multiple allocations from global pool") {
         auto tx1 = mgr.allocateTx(0, false, false);  // 96 words
-        auto rx1 = mgr.allocateRx(1, 64, false);      // 64 words
+        auto rx1 = mgr.allocateRx(1, 64, false);
         auto tx2 = mgr.allocateTx(2, false, false);  // 96 words
 
         FL_CHECK(tx1.ok());
@@ -566,7 +588,7 @@ FL_TEST_CASE("ESP32: Global pool (512 words)") {
 
         // All allocations consume from same pool
         size_t total = tx1.value() + rx1.value() + tx2.value();
-        FL_CHECK_EQ(total, 256);  // 96 + 64 + 96
+        FL_CHECK_EQ(mgr.availableRxWords(), 512u - total);
     }
 }
 
@@ -673,11 +695,13 @@ FL_TEST_CASE("Edge case: Query methods") {
 FL_TEST_CASE("Edge case: getAllocatedWords query") {
     RmtMemoryManager mgr(192, 192, false);
 
-    mgr.allocateTx(0, false, false);  // 96 words
-    mgr.allocateRx(1, 64, false);     // 64 words
+    auto tx = mgr.allocateTx(0, false, false);
+    FL_REQUIRE(tx.ok());
+    mgr.allocateRx(1, 64, false);
 
-    FL_CHECK_EQ(mgr.getAllocatedWords(0, true), 96);   // TX channel 0
-    FL_CHECK_EQ(mgr.getAllocatedWords(1, false), 64);  // RX channel 1
+    FL_CHECK_EQ(mgr.getAllocatedWords(0, true), tx.value());   // TX channel 0
+    FL_CHECK_EQ(mgr.getAllocatedWords(1, false),
+                fl::detail::rmtRxWords(64, SOC_RMT_MEM_WORDS_PER_CHANNEL));
     FL_CHECK_EQ(mgr.getAllocatedWords(2, true), 0);    // Not allocated
 }
 

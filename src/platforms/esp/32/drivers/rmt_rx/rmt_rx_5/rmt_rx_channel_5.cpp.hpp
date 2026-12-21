@@ -84,20 +84,18 @@ FL_STATIC_ASSERT(fl::is_trivially_copyable<rmt_symbol_word_t>::value,
 
 namespace {
 
-// Non-DMA RX channel size in RMT symbols (= hardware memory words).
-//
-// FastLED#3569 — classic ESP32 has no RX ping-pong, so `rmt_receive`
-// rejects `en_partial_rx` and a receive is strictly one-shot into the
-// channel's on-chip RAM: whatever doesn't fit is lost. One 64-word
-// block captures only ~2.6 WS2812B LEDs. Claim 4 of the chip's 8
-// blocks (256 symbols ≈ 10 LEDs) so bench loopback tests can verify a
-// realistic frame; the remaining 4 blocks cover RMT TX. Ping-pong
-// chips (S3/C3/C6/...) keep the single 64-word block — partial-rx
-// refills it continuously, so more blocks buy nothing.
+// Reserve one physical block until begin() knows the capture mode.
+constexpr u32 kRxBlockWords = SOC_RMT_MEM_WORDS_PER_CHANNEL;
 #if defined(CONFIG_IDF_TARGET_ESP32)
-constexpr u32 kNonDmaRxSymbols = 256;
+// One-shot RX: keep four blocks for capture and four for TX (#3569).
+constexpr u32 kNonDmaRxSymbols = 4 * kRxBlockWords;
+#elif defined(CONFIG_IDF_TARGET_ESP32S2)
+// S2 has a shared pool and historically uses one physical block.
+constexpr u32 kNonDmaRxSymbols = kRxBlockWords;
 #else
-constexpr u32 kNonDmaRxSymbols = 64;
+// Preserve the two-block hardware window on C6/S3 and other dedicated
+// RX pools. Ping-pong drains half the window at a time.
+constexpr u32 kNonDmaRxSymbols = 2 * kRxBlockWords;
 #endif
 
 // DMA RX pool size (FastLED#3591). Drives BOTH the internal DMA
@@ -667,21 +665,11 @@ class RmtRxChannelImpl : public RmtRxChannel {
         // RX begin() is called). On ESP32-S3, TX DMA must be disabled when RX is
         // active due to shared DMA channel.
         //
-        // We use a minimum allocation (64 symbols) here just to mark RX as active.
-        // The actual allocation size may be adjusted in begin() if needed.
+        // Only reserve one block here so idle receivers do not starve TX.
         auto &memMgr = RmtMemoryManager::instance();
         mMemoryChannelId = static_cast<u8>(128 + (mPin & 0x7F));
-        // Pre-register with the MINIMUM claim (one 64-word block) — this
-        // only marks RX as active for TX-side decisions. Claiming more
-        // here would tax every sketch that constructs an RX channel
-        // (on classic ESP32's 512-word global pool it would halve what
-        // TX strips can allocate); begin() upgrades the claim to
-        // kNonDmaRxSymbols when the capture actually starts, with a
-        // graceful fallback if TX got there first (FastLED#3569).
-        constexpr u32 kMinRxSymbols = 64;
-        // Status-code variant (#2856 item 3.5) â€” call site only needs success/fail.
         size_t alloc_words = 0;
-        if (memMgr.tryAllocateRx(mMemoryChannelId, kMinRxSymbols, false, alloc_words)) {
+        if (memMgr.tryAllocateRx(mMemoryChannelId, kRxBlockWords, false, alloc_words)) {
             mMemoryRegistered = true;
             FL_LOG_RX("RMT RX pre-registered with memory manager in constructor (channel_id="
                       << static_cast<int>(mMemoryChannelId) << ")");
@@ -783,12 +771,12 @@ class RmtRxChannelImpl : public RmtRxChannel {
             mChannel = nullptr;
             if (mDmaAllocated) {
                 auto &memMgr = RmtMemoryManager::instance();
-                memMgr.freeDMA(mMemoryChannelId, false);
+                memMgr.rollbackDMA(mMemoryChannelId, false);
                 mDmaAllocated = false;
             }
             if (mMemoryRegistered) {
                 auto &memMgr = RmtMemoryManager::instance();
-                memMgr.free(mMemoryChannelId, false);
+                memMgr.rollbackAllocation(mMemoryChannelId, false);
                 mMemoryRegistered = false;
             }
             if (mDmaCapableBuffer) {
@@ -907,7 +895,7 @@ class RmtRxChannelImpl : public RmtRxChannel {
         rx_config.clk_src = RMT_CLK_SRC_DEFAULT;
         rx_config.resolution_hz = mResolutionHz;
         // mem_block_symbols:
-        //   Non-DMA: hardware RMT memory block, small (~64 symbols hard cap).
+        //   Non-DMA: whole hardware blocks, independent of the user buffer.
         //   DMA:     sizes ESP-IDF's DMA descriptor chain. Per rmt_rx.c:210-211:
         //     num_dma_nodes = max(2, mem_block_symbols * 4 / 4095 + 1)
         //   and the per-rmt_receive() user-buffer cap is num_dma_nodes * 4092
@@ -950,63 +938,14 @@ class RmtRxChannelImpl : public RmtRxChannel {
             FL_WARN("[RMT RX] Internal loopback enabled (io_loop_back=1) on GPIO " << (static_cast<int>(mPin)));
         }
 
-        // Note: RX channel is already registered with RmtMemoryManager in constructor
-        // to ensure TX channels can detect RX presence before they are created.
-        // The registration happens early so that TX channels disable DMA when RX is active
-        // (ESP32-S3 has shared DMA channel between TX and RX).
-        if (!mMemoryRegistered) {
-            FL_WARN("RMT RX was not pre-registered in constructor - registering now");
-            auto &memMgr = RmtMemoryManager::instance();
-            mMemoryChannelId = static_cast<u8>(128 + (mPin & 0x7F));
-            // Pass use_dma=true when DMA mode is on so the memory manager
-            // bypasses the on-chip RX pool (DMA uses DRAM). Without this,
-            // larger mem_block_symbols values (e.g., 1024 for DMA) would
-            // exceed ESP32-S3's 192-word dedicated RX pool and fail.
-            // Status-code variant (#2856 item 3.5).
-            size_t rx_alloc_words = 0;
-            if (!memMgr.tryAllocateRx(mMemoryChannelId,
-                                       mUseDma ? rx_config.mem_block_symbols : 64,
-                                       mUseDma, rx_alloc_words)) {
-                FL_WARN("RMT RX memory allocation failed for channel " << (static_cast<int>(mMemoryChannelId)));
-                return false;
-            }
-            mMemoryRegistered = true;
-        }
-
-        // FastLED#3569 — upgrade the minimum (64-word) pre-registration to
-        // the capture-sized claim now that a capture is actually starting.
-        // On chips without RX ping-pong (classic ESP32) a receive is
-        // one-shot into the channel's on-chip RAM, so extra blocks mean
-        // deeper capture (256 symbols ≈ 10 WS2812B LEDs). If TX channels
-        // already hold the extra blocks, fall back to the single-block
-        // 64-symbol window instead of failing the capture outright.
-        if (!mUseDma && kNonDmaRxSymbols > 64 && mMemoryRegistered) {
-            auto &memMgr = RmtMemoryManager::instance();
-            memMgr.free(mMemoryChannelId, false);
-            size_t rx_alloc_words = 0;
-            if (memMgr.tryAllocateRx(mMemoryChannelId, kNonDmaRxSymbols, false,
-                                      rx_alloc_words)) {
-                // Upgraded — rx_config.mem_block_symbols already asks for
-                // kNonDmaRxSymbols.
-            } else if (memMgr.tryAllocateRx(mMemoryChannelId, 64, false,
-                                             rx_alloc_words)) {
-                FL_WARN("[RMT RX] " << (static_cast<int>(kNonDmaRxSymbols)) << "-symbol claim unavailable — falling back to 64-symbol capture window");
-                rx_config.mem_block_symbols = 64;
-            } else {
-                FL_WARN("RMT RX memory allocation failed for channel " << (static_cast<int>(mMemoryChannelId)));
-                mMemoryRegistered = false;
-                return false;
-            }
-        }
-
+        auto &manager = RmtMemoryManager::instance();
         // ESP32-S3 has a single shared DMA slot between RMT TX and RX. Acquire
         // it here when DMA mode is requested. If the slot is already held by a
         // TX channel, fall back to non-DMA mode automatically so capture still
         // works (just with the shorter 4096-symbol cap).
         if (mUseDma) {
-            auto &memMgr = RmtMemoryManager::instance();
-            if (!memMgr.allocateDMA(mMemoryChannelId, false)) {
-                FL_WARN("[RMT RX] Shared DMA slot unavailable â€” falling back to non-DMA mode");
+            if (!manager.allocateDMA(mMemoryChannelId, false)) {
+                FL_WARN("[RMT RX] Shared DMA slot unavailable; falling back to non-DMA mode");
                 mUseDma = false;
                 rx_config.flags.with_dma = 0;
                 rx_config.mem_block_symbols = kNonDmaRxSymbols;
@@ -1018,17 +957,53 @@ class RmtRxChannelImpl : public RmtRxChannel {
             }
         }
 
+        // Replace the provisional claim only after resolving DMA fallback.
+        // Rollback also works with the static ledger, where free() is a no-op.
+        if (mMemoryRegistered) {
+            manager.rollbackAllocation(mMemoryChannelId, false);
+        }
+        size_t allocated = 0;
+        mMemoryRegistered = manager.tryAllocateRx(
+            mMemoryChannelId, rx_config.mem_block_symbols, mUseDma, allocated);
+        if (!mMemoryRegistered && !mUseDma && kNonDmaRxSymbols > kRxBlockWords) {
+            // TX or another receiver may already own the extra blocks.
+            rx_config.mem_block_symbols = kRxBlockWords;
+            mMemoryRegistered = manager.tryAllocateRx(
+                mMemoryChannelId, kRxBlockWords, false, allocated);
+            if (mMemoryRegistered) {
+                FL_WARN("RMT RX capture reduced from " << kNonDmaRxSymbols
+                        << " to " << kRxBlockWords << " hardware symbols");
+            }
+        }
+        // Failed setup must not leave a stale DMA slot or a phantom RX claim
+        // when begin() retries with a different mode.
+        auto rollback = [&]() {
+            if (mDmaCapableBuffer) {
+                heap_caps_free(mDmaCapableBuffer);
+                mDmaCapableBuffer = nullptr;
+                mDmaCapableBufferSize = 0;
+            }
+            if (mMemoryRegistered) {
+                manager.rollbackAllocation(mMemoryChannelId, false);
+                mMemoryRegistered = false;
+            }
+            if (mDmaAllocated) {
+                manager.rollbackDMA(mMemoryChannelId, false);
+                mDmaAllocated = false;
+            }
+        };
+        if (!mMemoryRegistered) {
+            FL_WARN("RMT RX memory allocation failed");
+            rollback();
+            return false;
+        }
+
         // Create RX channel
         esp_err_t err = rmt_new_rx_channel(&rx_config, &mChannel);
         if (err != ESP_OK) {
             FL_WARN("Failed to create RX channel: " << (static_cast<int>(err)) << " (" << esp_err_to_name(err) << ")");
             mDebug->begin_dbg[3] = 2; // stage: rmt_new_rx_channel failed
-            // Unregister from memory manager on failure
-            if (mMemoryRegistered) {
-                auto &memMgr = RmtMemoryManager::instance();
-                memMgr.free(mMemoryChannelId, false);
-                mMemoryRegistered = false;
-            }
+            rollback();
             return false;
         }
 
@@ -1043,6 +1018,7 @@ class RmtRxChannelImpl : public RmtRxChannel {
             FL_WARN("Failed to register RX callbacks: " << (static_cast<int>(err)));
             rmt_del_channel(mChannel);
             mChannel = nullptr;
+            rollback();
             return false;
         }
 
@@ -1056,6 +1032,7 @@ class RmtRxChannelImpl : public RmtRxChannel {
             mDebug->begin_dbg[3] = 3; // stage: enable failed
             rmt_del_channel(mChannel);
             mChannel = nullptr;
+            rollback();
             return false;
         }
 
@@ -1069,6 +1046,7 @@ class RmtRxChannelImpl : public RmtRxChannel {
                 rmt_disable(mChannel);
                 rmt_del_channel(mChannel);
                 mChannel = nullptr;
+                rollback();
                 return false;
             }
         }
@@ -1081,19 +1059,7 @@ class RmtRxChannelImpl : public RmtRxChannel {
             rmt_disable(mChannel);
             rmt_del_channel(mChannel);
             mChannel = nullptr;
-            // Release the DMA slot we acquired earlier â€” otherwise the slot
-            // leaks and subsequent begin() retries report "Shared DMA slot
-            // unavailable" until the RxDevice is destroyed.
-            if (mDmaAllocated) {
-                auto &memMgr = RmtMemoryManager::instance();
-                memMgr.freeDMA(mMemoryChannelId, false);
-                mDmaAllocated = false;
-            }
-            if (mMemoryRegistered) {
-                auto &memMgr = RmtMemoryManager::instance();
-                memMgr.free(mMemoryChannelId, false);
-                mMemoryRegistered = false;
-            }
+            rollback();
             return false;
         }
 
@@ -1483,7 +1449,14 @@ class RmtRxChannelImpl : public RmtRxChannel {
         // ESP32-S3, which ESP-IDF rejects with "user buffer not in the internal
         // RAM". See issue #2254.
 #if SOC_RMT_SUPPORT_RX_PINGPONG
+#if defined(FL_IS_ESP_32C6) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
+        // IDF invokes the partial-RX callback inside the refill ISR. On C6
+        // a 4096-symbol copy lost a hardware window in a 512-pixel WS2812
+        // capture (#5662). Bound each copy, not the accumulation buffer.
+        constexpr size_t NONDMA_BUFFER_SIZE = 8 * kRxBlockWords;
+#else
         constexpr size_t NONDMA_BUFFER_SIZE = 4096;
+#endif
 #else
         // One-shot chips (no RX ping-pong): a receive can never deliver
         // more than the channel's hardware block, so a 4096-symbol
