@@ -4,7 +4,7 @@
 
 **ALWAYS use bash wrapper scripts. DO NOT run low-level build tools or Python scripts directly.**
 
-**WASM is the default compilation target.** When neither host tests nor WASM can exercise a specific target identified by the task, use the [targeted board build rule](build-system.md#targeted-board-builds) for one local build without asking. Wider builds require an explicit request.
+**WASM is the default compilation target.** When the task identifies one board and configuration and neither host tests nor WASM can exercise the affected code, use the [targeted board build rule](build-system.md#targeted-board-builds) for one local build without asking. Wider builds require an explicit request.
 
 ```bash
 # ✅ CORRECT - Use bash wrapper scripts

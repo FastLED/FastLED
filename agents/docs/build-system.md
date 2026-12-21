@@ -12,10 +12,10 @@
 
 For a fix, review, or merge, run one local board build without asking when **both** conditions hold.
 
-1. The request, linked issue or PR, or affected implementation identifies a specific board or chip and configuration.
+1. The request, linked issue or PR, or affected implementation unambiguously identifies one board and configuration. A chip shared by several boards is insufficient. If the board is unclear, report the gap or ask which board to use.
 2. The result matters to the task and neither host tests nor WASM can verify it, for example because the code uses target-only assembly or registers.
 
-Choose one board, one configuration, and the smallest sketch that exercises the changed path. Use `bash compile <board> --examples <example>`. After a failure, diagnose it before rebuilding the same target to verify a concrete fix.
+Use that board and configuration with the smallest sketch that exercises the changed path. Use `bash compile <board> --examples <example>`. After a failure, diagnose it before rebuilding the same target to verify a concrete fix.
 
 Check the build log or firmware for evidence that the selected sketch compiled and included the affected path. A filter can skip every sketch and still return success. If that happens, select one compatible sketch on the same target or report the coverage gap.
 

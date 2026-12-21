@@ -54,7 +54,7 @@
 - `bash test` / `bash test --cpp` / `bash test TestName` — Run tests
 - `bash lint` — Code formatting/linting
 - `bash compile wasm --examples Blink` — Compile example (WASM is default target)
-- `bash compile <board> --examples <example>` — Use one [targeted board build](agents/docs/build-system.md#targeted-board-builds) without asking when the task identifies a specific target and neither host tests nor WASM can exercise the affected code. Otherwise wait for an explicit request.
+- `bash compile <board> --examples <example>` — Use one [targeted board build](agents/docs/build-system.md#targeted-board-builds) without asking when the task identifies one board and configuration and neither host tests nor WASM can exercise the affected code. Otherwise wait for an explicit request.
 - `bash autoresearch --parlio` — Live device testing (must specify driver)
 - `bash profile <function>` — Performance profiling
 - `bash bloat <board>` — Per-symbol flash/RAM bloat report (see `agents/docs/binary-size-analysis.md`)
