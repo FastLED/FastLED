@@ -1,5 +1,6 @@
 #include "FastLED.h"
 #include "test.h"
+#include "fl/stl/vector.h"
 
 namespace {
 
@@ -62,6 +63,124 @@ CRGB downconvert(const fl::CRGB16 &rgb) {
 } // namespace
 
 FL_TEST_FILE(FL_FILEPATH) {
+
+FL_TEST_CASE("RGB gradients stop at the inclusive endpoint and skip empty ranges") {
+    fl::vector<CRGB> pixels(65536, CRGB::Blue);
+    const CRGB a = CRGB::Red;
+    const CRGB b = CRGB::White;
+    fill_gradient_RGB(pixels.data(), 65535, b, 65534, a);
+    check_rgb_eq(pixels[65534], a);
+    check_rgb_eq(pixels[65535], b);
+    check_rgb_eq(pixels[0], CRGB::Blue);
+    fill_gradient_RGB(pixels.data(), 0, a, b);
+    check_rgb_eq(pixels[0], CRGB::Blue);
+    fill_gradient_RGB(pixels.data(), 0, a, b, a);
+    check_rgb_eq(pixels[0], CRGB::Blue);
+    fill_gradient_RGB(pixels.data(), 0, a, b, a, b);
+    check_rgb_eq(pixels[0], CRGB::Blue);
+    fill_gradient_RGB(pixels.data(), 1, a, b);
+    check_rgb_eq(pixels[0], a);
+    check_rgb_eq(pixels[1], CRGB::Blue);
+
+    // A long positive distance must not become a small negative divisor.
+    fill_gradient_RGB(pixels.data(), 0, a, 65534, b);
+    check_rgb_eq(pixels[1], a);
+    fill_gradient_RGB(pixels.data(), 0, b, 65534, a);
+    check_rgb_eq(pixels[1], b);
+}
+
+FL_TEST_CASE("Circular rainbow handles large pixel counts in both directions") {
+    for (int count : {65536, 65537}) {
+        fl::vector<CHSV> hsv(count);
+        fl::vector<CRGB> rgb(count);
+        for (int reversed = 0; reversed < 2; ++reversed) {
+            fill_rainbow_circular(hsv.data(), count, 0, reversed);
+            fill_rainbow_circular(rgb.data(), count, 0, reversed);
+            for (int i : {0, count / 4, count / 2, 3 * count / 4, count - 1}) {
+                const fl::u16 phase = static_cast<fl::u16>(
+                    static_cast<fl::u64>(i) * 65536u / count);
+                const fl::u16 offset = reversed ? static_cast<fl::u16>(-phase) : phase;
+                const CHSV expected(static_cast<fl::u8>(offset >> 8), 240, 255);
+                check_hsv_eq(hsv[i], expected);
+                check_rgb_eq(rgb[i], CRGB(expected));
+                rgb[i] = CRGB::Black; // The span call must rewrite each sample.
+            }
+            fill_rainbow_circular(fl::span<CRGB>(rgb), 0, reversed);
+            for (int i : {0, count / 4, count / 2, 3 * count / 4, count - 1}) {
+                check_rgb_eq(rgb[i], CRGB(hsv[i]));
+            }
+        }
+    }
+}
+
+FL_TEST_CASE("Circular rainbow preserves zero and 65535 pixel behavior") {
+    CHSV untouched(12, 34, 56);
+    fill_rainbow_circular(&untouched, 0, 0, false);
+    check_hsv_eq(untouched, CHSV(12, 34, 56));
+    fl::vector<CHSV> hsv(65535);
+    for (int reversed = 0; reversed < 2; ++reversed) {
+        fill_rainbow_circular(hsv.data(), 65535, 0, reversed);
+        for (int i : {0, 16383, 32767, 49151, 65534}) {
+            const fl::u16 offset = static_cast<fl::u16>(reversed ? -i : i);
+            check_hsv_eq(hsv[i], CHSV(static_cast<fl::u8>(offset >> 8), 240, 255));
+        }
+    }
+}
+
+FL_TEST_CASE("HSV gradient uses signed division and modular steps") {
+#if FASTLED_USE_32_BIT_GRADIENT_FILL
+    const int fractionBits = 24;
+#else
+    const int fractionBits = 8;
+#endif
+    const fl::i64 unit = fl::i64(1) << fractionBits;
+    for (int difference : {127, 128, 129, 255}) {
+        for (int descending = 0; descending < 2; ++descending) {
+            const fl::u8 start = descending ? difference : 0;
+            const fl::u8 end = descending ? 0 : difference;
+            const auto direction = descending ? BACKWARD_HUES : FORWARD_HUES;
+            for (int distance : {1, 7}) {
+                // Keep hue endpoints chromatic: black/white suppress hue changes.
+                CHSV hues[8], levels[8];
+                fill_gradient(hues, 0, CHSV(start, 255, 255), distance,
+                              CHSV(end, 255, 255), direction);
+                fill_gradient(levels, 0, CHSV(0, start, start), distance,
+                              CHSV(0, end, end), direction);
+                const fl::i64 step = (end - start) * (unit / 2) / distance * 2;
+                for (int i = 0; i <= distance; ++i) {
+                    const fl::u8 expected = static_cast<fl::u8>(
+                        (start * unit + step * i) >> fractionBits);
+                    check_hsv_eq(hues[i], CHSV(expected, 255, 255));
+                    check_hsv_eq(levels[i], CHSV(0, expected, expected));
+                }
+            }
+        }
+    }
+}
+
+FL_TEST_CASE("RGB gradient uses signed division and modular steps") {
+    const int differences[] = {127, 128, 129, 255};
+    for (int difference : differences) {
+        for (int descending = 0; descending < 2; ++descending) {
+            const fl::u8 start = descending ? difference : 0;
+            const fl::u8 end = descending ? 0 : difference;
+            for (int distance : {1, 3}) {
+                CRGB pixels[4];
+                fill_gradient_RGB(pixels, 0, CRGB(start, start, start),
+                                  distance, CRGB(end, end, end));
+                const fl::i32 step = ((fl::i32(end) - start) * 128 / distance) * 2;
+                for (int i = 0; i <= distance; ++i) {
+                    const fl::u16 value = static_cast<fl::u16>(
+                        fl::i32(start) * 256 + step * i);
+                    const fl::u8 expected = value >> 8;
+                    FL_CHECK_EQ(pixels[i].r, expected);
+                    FL_CHECK_EQ(pixels[i].g, expected);
+                    FL_CHECK_EQ(pixels[i].b, expected);
+                }
+            }
+        }
+    }
+}
 
 FL_TEST_CASE("palette mapping preserves destination at zero opacity") {
     CRGBPalette16 palette(CRGB(200, 100, 50));

@@ -63,7 +63,8 @@ FL_NO_EXCEPT {
     // The brightness floor is minimum number that all of
     // R, G, and B will be set to.
     fl::u8 invsat = APPLY_DIMMING( 255 - saturation);  // cppcheck-suppress selfAssignment
-    fl::u8 brightness_floor = (value * invsat) / 256;
+    // Keep the product unsigned on targets with 16-bit int (up to 65025).
+    fl::u8 brightness_floor = (static_cast<fl::u16>(value) * invsat) / 256;
 
     // The color amplitude is the maximum amount of R, G, and B
     // that will be added on top of the brightness_floor to
@@ -513,7 +514,8 @@ void hsv2rgb_fullspectrum( const CHSV& hsv, CRGB& rgb) FL_NO_EXCEPT {
     return fl::max(kZero, fl::min(kOne, fl::min(k, k2)));
   };
 
-  const fl::u32 chroma = hsv.v * hsv.s / 255;
+  // The byte product can reach 65025, beyond signed int on AVR.
+  const fl::u32 chroma = static_cast<fl::u16>(hsv.v) * hsv.s / 255;
   rgb.r = hsv.v - ((chroma * f(5, hsv.h)) >> 8);
   rgb.g = hsv.v - ((chroma * f(3, hsv.h)) >> 8);
   rgb.b = hsv.v - ((chroma * f(1, hsv.h)) >> 8);
