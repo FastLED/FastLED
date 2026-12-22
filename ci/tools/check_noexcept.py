@@ -24,6 +24,7 @@ import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 from running_process import PIPE, RunningProcess, TimeoutExpired
 
@@ -165,7 +166,7 @@ def _xcrun_macos_sdk_path() -> str:
         return ""
     if result.returncode != 0:
         return ""
-    sdk_path = (result.stdout or "").strip()
+    sdk_path = cast(str, result.stdout or "").strip()
     if not sdk_path or not Path(sdk_path).is_dir():
         return ""
     return sdk_path
