@@ -163,7 +163,7 @@ public:
     bool setBaudRate(u32) FL_NO_EXCEPT { return true; }
 
     bool isBuffered() const FL_NO_EXCEPT { return mBuffered; }
-    bool isReady() const FL_NO_EXCEPT { return isBuffered(); }
+    bool isReady() const FL_NO_EXCEPT { return isBuffered() && isConnected(); }
     void setTxTimeoutMs(u32 timeoutMs) FL_NO_EXCEPT { mTxState.setTimeoutMs(timeoutMs); }
     u32 txTimeoutMs() const FL_NO_EXCEPT { return mTxState.timeoutMs(); }
     bool isTxStalled() const FL_NO_EXCEPT { return mTxState.isStalled(); }

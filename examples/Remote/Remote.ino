@@ -55,8 +55,9 @@ fl::string readSerialJson();
 
 void setup() {
     Serial.begin(115200);
-    while (!Serial) {
-        ; // Wait for serial port to connect (needed for some boards)
+    const uint32_t serialWaitStart = millis();
+    while (!Serial && (millis() - serialWaitStart) < 2000) {
+        delay(1);
     }
 
     FastLED.addLeds<WS2812, DATA_PIN, GRB>(leds, NUM_LEDS);
