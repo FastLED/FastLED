@@ -6,8 +6,7 @@
 #ifdef FL_IS_ESP32
 
 #include "usb_serial_jtag_esp32.h"
-#include "fl/log/log.h"  // FL_WARN
-#include "fl/stl/assert.h"
+#include "fl/stl/compiler_control.h"
 #include "fl/stl/noexcept.h"
 #include "platforms/esp/esp_version.h"
 #include "platforms/esp/32/detail/console_config.h"
@@ -62,7 +61,8 @@ UsbSerialJtagEsp32::UsbSerialJtagEsp32(const UsbSerialJtagConfig& config) FL_NO_
     , mInitOutcome(InitOutcome::kNotInitialized)
     , mInitError(0)
     , mRxCacheRead(0)
-    , mRxCacheCount(0) {
+    , mRxCacheCount(0)
+    , mTxState(config.txTimeoutMs, false) {
 
     // Initialize driver
     initDriver();
@@ -86,7 +86,8 @@ UsbSerialJtagEsp32::UsbSerialJtagEsp32(UsbSerialJtagEsp32&& other) FL_NO_EXCEPT
     , mInitOutcome(other.mInitOutcome)
     , mInitError(other.mInitError)
     , mRxCacheRead(other.mRxCacheRead)
-    , mRxCacheCount(other.mRxCacheCount) {
+    , mRxCacheCount(other.mRxCacheCount)
+    , mTxState(other.mTxState) {
     for (size_t i = 0; i < kRxCacheSize; ++i) {
         mRxCache[i] = other.mRxCache[i];
     }
@@ -97,6 +98,7 @@ UsbSerialJtagEsp32::UsbSerialJtagEsp32(UsbSerialJtagEsp32&& other) FL_NO_EXCEPT
     other.mPeekByte = 0;
     other.mRxCacheRead = 0;
     other.mRxCacheCount = 0;
+    other.mTxState.setStalled(false);
 }
 
 UsbSerialJtagEsp32& UsbSerialJtagEsp32::operator=(UsbSerialJtagEsp32&& other) FL_NO_EXCEPT {
@@ -118,6 +120,7 @@ UsbSerialJtagEsp32& UsbSerialJtagEsp32::operator=(UsbSerialJtagEsp32&& other) FL
         mInitError = other.mInitError;
         mRxCacheRead = other.mRxCacheRead;
         mRxCacheCount = other.mRxCacheCount;
+        mTxState = other.mTxState;
         for (size_t i = 0; i < kRxCacheSize; ++i) {
             mRxCache[i] = other.mRxCache[i];
         }
@@ -129,6 +132,7 @@ UsbSerialJtagEsp32& UsbSerialJtagEsp32::operator=(UsbSerialJtagEsp32&& other) FL
         other.mPeekByte = 0;
         other.mRxCacheRead = 0;
         other.mRxCacheCount = 0;
+        other.mTxState.setStalled(false);
     }
     return *this;
 }
@@ -207,41 +211,37 @@ bool UsbSerialJtagEsp32::initDriver() FL_NO_EXCEPT {
 #endif
 }
 
+#ifdef FL_HAS_USB_SERIAL_JTAG
+static inline TickType_t usjMsToTicks(u32 ms) FL_NO_EXCEPT {
+    if (ms == 0) {
+        return 0;
+    }
+    constexpr u64 kMaxTicks = static_cast<u64>(portMAX_DELAY / 2);
+    const u64 period = static_cast<u64>(portTICK_PERIOD_MS > 0 ? portTICK_PERIOD_MS : 1);
+    const u64 ticks = (static_cast<u64>(ms) + period - 1) / period;
+    if (ticks > kMaxTicks) {
+        return static_cast<TickType_t>(kMaxTicks);
+    }
+    return ticks > 0 ? static_cast<TickType_t>(ticks) : 1;
+}
+
+static inline u32 usjNowMs() FL_NO_EXCEPT {
+    const u64 period = static_cast<u64>(portTICK_PERIOD_MS > 0 ? portTICK_PERIOD_MS : 1);
+    return static_cast<u32>(static_cast<u64>(xTaskGetTickCount()) * period);
+}
+#endif
+
 void UsbSerialJtagEsp32::write(const char* str) FL_NO_EXCEPT {
     if (!str)
         return;
 
-#ifdef FL_HAS_USB_SERIAL_JTAG
-    if (mBuffered) {
-        size_t len = 0;
-        const char* p = str;
-        while (*p++) len++;
-
-        // Write in chunks to handle data larger than the TX ring buffer.
-        // timeout=0 non-blocking fails silently for large payloads; use a small
-        // per-chunk timeout so the driver can drain between writes.
-        size_t remaining = len;
-        const char* src = str;
-        while (remaining > 0) {
-            size_t chunk = remaining < 512 ? remaining : 512;
-            int written = usb_serial_jtag_write_bytes(src, chunk, pdMS_TO_TICKS(100));
-            if (written > 0) {
-                src += (size_t)written;
-                remaining -= (size_t)written;
-            } else if (written < 0) {
-                FL_WARN("USB-Serial JTAG write failed: err=" << written);
-                break;
-            }
-            // written == 0: buffer full, will retry after timeout
-        }
+    size_t len = 0;
+    const char* p = str;
+    while (*p++) len++;
+    if (len == 0)
         return;
-    }
-#endif
 
-    // Fallback to ROM UART (direct FIFO writes, blocks if full)
-    while (*str) {
-        esp_rom_output_tx_one_char(*str++);
-    }
+    write(reinterpret_cast<const u8*>(str), len);  // ok reinterpret cast - byte transport boundary
 }
 
 size_t UsbSerialJtagEsp32::write(const u8* buffer, size_t size) FL_NO_EXCEPT {
@@ -250,23 +250,22 @@ size_t UsbSerialJtagEsp32::write(const u8* buffer, size_t size) FL_NO_EXCEPT {
 
 #ifdef FL_HAS_USB_SERIAL_JTAG
     if (mBuffered) {
-        // Write in chunks to handle data larger than the TX ring buffer.
-        size_t total_written = 0;
-        const u8* src = buffer;
-        size_t remaining = size;
-        while (remaining > 0) {
-            size_t chunk = remaining < 512 ? remaining : 512;
-            int written = usb_serial_jtag_write_bytes(src, chunk, pdMS_TO_TICKS(100));
-            if (written > 0) {
-                src += (size_t)written;
-                remaining -= (size_t)written;
-                total_written += (size_t)written;
-            } else if (written < 0) {
-                break;  // Error
-            }
-            // written == 0: retry after timeout
-        }
-        return total_written;
+        const u32 startMs = usjNowMs();
+        const u32 budgetMs = mTxState.timeoutMs();
+        // On ESP-IDF >= 5.3, usb_serial_jtag_write_bytes() returns 0 on FIFO
+        // timeout, enabling 0-ms fast-drop backoff until the host drains.
+        // On ESP-IDF < 5.3, the SDK ignores xRingbufferSend() timeouts and
+        // returns `chunk` without distinguishing drops from enqueues; we
+        // preserve the SDK's positive return value (never risking duplicate
+        // retries) while still enforcing the bounded single-deadline budget.
+        return detail::writeUsbBounded(
+            mTxState, fl::span<const u8>(buffer, size), 512, startMs, budgetMs,
+            [this]() FL_NO_EXCEPT { return isConnected(); },
+            []() FL_NO_EXCEPT { return usjNowMs(); },
+            [](const u8* src, size_t chunk, u32 waitMs) FL_NO_EXCEPT -> i32 {
+                return static_cast<i32>(
+                    usb_serial_jtag_write_bytes(src, chunk, usjMsToTicks(waitMs)));
+            });
     }
 #endif
 
@@ -281,42 +280,12 @@ void UsbSerialJtagEsp32::writeln(const char* str) FL_NO_EXCEPT {
     if (!str)
         return;
 
-#ifdef FL_HAS_USB_SERIAL_JTAG
-    if (mBuffered) {
-        // Write all bytes in chunks to handle payloads larger than the TX ring buffer.
-        // USB JTAG TX buffer defaults to 4096 bytes but JSON responses can be larger.
-        // Using timeout=0 (non-blocking) fails silently for large payloads; a small
-        // per-chunk timeout allows the driver to drain data between writes.
-        size_t len = 0;
-        const char* p = str;
-        while (*p++) len++;
-
-        size_t remaining = len;
-        const char* src = str;
-        while (remaining > 0) {
-            size_t chunk = remaining < 512 ? remaining : 512;
-            int written = usb_serial_jtag_write_bytes(src, chunk, pdMS_TO_TICKS(100));
-            if (written > 0) {
-                src += (size_t)written;
-                remaining -= (size_t)written;
-            } else if (written < 0) {
-                FL_WARN("USB-Serial JTAG writeln failed: err=" << written);
-                break;
-            }
-            // written == 0: buffer full after timeout, retry
-        }
-
-        // Write newline (with timeout)
-        usb_serial_jtag_write_bytes("\n", 1, pdMS_TO_TICKS(100));
+    write(str);
+    if (mBuffered && mTxState.isStalled()) {
         return;
     }
-#endif
-
-    // Fallback to ROM UART
-    while (*str) {
-        esp_rom_output_tx_one_char(*str++);
-    }
-    esp_rom_output_tx_one_char('\n');
+    const u8 nl = '\n';
+    write(&nl, 1);
 }
 
 int UsbSerialJtagEsp32::available() FL_NO_EXCEPT {
@@ -396,24 +365,37 @@ void UsbSerialJtagEsp32::fillRxCache() FL_NO_EXCEPT {
 bool UsbSerialJtagEsp32::flush(u32 timeoutMs) FL_NO_EXCEPT {
 #ifdef FL_HAS_USB_SERIAL_JTAG
     if (!mBuffered) {
-        return false;  // Driver not installed, cannot flush
+        return false;
+    }
+    if (!isConnected()) {
+        mTxState.setStalled(false);
+        return false;
+    }
+    if (mTxState.isStalled()) {
+        return false;
     }
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0)
     // Wait for TX buffer to empty (all data transmitted)
-    // Convert milliseconds to FreeRTOS ticks
-    TickType_t timeout_ticks = timeoutMs / portTICK_PERIOD_MS;
-    esp_err_t err = usb_serial_jtag_wait_tx_done(timeout_ticks);
-
-    return (err == ESP_OK);
+    const TickType_t timeout_ticks = usjMsToTicks(timeoutMs);
+    const esp_err_t err = usb_serial_jtag_wait_tx_done(timeout_ticks);
+    if (err != ESP_OK) {
+        if (!isConnected()) {
+            mTxState.setStalled(false);
+        } else if (err == ESP_ERR_TIMEOUT && timeoutMs > 0) {
+            mTxState.setStalled(true);
+        }
+        return false;
+    }
+    return true;
 #else
     // ESP-IDF < 5.4.0: usb_serial_jtag_wait_tx_done() not available
-    // Just add a delay to allow transmission to complete
-    (void)timeoutMs;  // Unused in this fallback
-    vTaskDelay(10 / portTICK_PERIOD_MS);  // 10ms delay for transmission
+    (void)timeoutMs;
+    vTaskDelay(usjMsToTicks(10));
     return true;
 #endif
 #else
+    (void)timeoutMs;
     return false;
 #endif
 }

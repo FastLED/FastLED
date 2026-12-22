@@ -356,26 +356,63 @@ int UsbCdcEsp32::read() FL_NO_EXCEPT {
     return mInitialized && tud_cdc_n_read(native_cdc_detail::kInterface, &value, 1) == 1 ? value : -1;
 }
 
-size_t UsbCdcEsp32::write(const u8* buffer, size_t size) FL_NO_EXCEPT {
-    if (!buffer || !size || !isConnected()) return 0;
-    const TickType_t start = xTaskGetTickCount();
-    const TickType_t timeout = pdMS_TO_TICKS(1000);
-    auto mutex = static_cast<SemaphoreHandle_t>(mTxMutex);
-    if (xSemaphoreTake(mutex, timeout) != pdTRUE) return 0;
-    auto unlock = fl::make_scope_exit([mutex]() { xSemaphoreGive(mutex); });
-    size_t written = 0;
-    while (written < size && isConnected()) {
-        const u32 available = tud_cdc_n_write_available(native_cdc_detail::kInterface);
-        const size_t remaining = size - written;
-        const u32 length = remaining < available ? static_cast<u32>(remaining) : available;
-        if (length) {
-            written += tud_cdc_n_write(native_cdc_detail::kInterface, buffer + written, length);
-        }
-        tud_cdc_n_write_flush(native_cdc_detail::kInterface);
-        if (written == size || xTaskGetTickCount() - start >= timeout) break;
-        vTaskDelay(1);
+static inline TickType_t cdcMsToTicks(u32 ms) FL_NO_EXCEPT {
+    if (ms == 0) {
+        return 0;
     }
-    return written;
+    constexpr u64 kMaxTicks = static_cast<u64>(portMAX_DELAY / 2);
+    const u64 period = static_cast<u64>(portTICK_PERIOD_MS > 0 ? portTICK_PERIOD_MS : 1);
+    const u64 ticks = (static_cast<u64>(ms) + period - 1) / period;
+    if (ticks > kMaxTicks) {
+        return static_cast<TickType_t>(kMaxTicks);
+    }
+    return ticks > 0 ? static_cast<TickType_t>(ticks) : 1;
+}
+
+static inline u32 cdcNowMs() FL_NO_EXCEPT {
+    const u64 period = static_cast<u64>(portTICK_PERIOD_MS > 0 ? portTICK_PERIOD_MS : 1);
+    return static_cast<u32>(static_cast<u64>(xTaskGetTickCount()) * period);
+}
+
+size_t UsbCdcEsp32::write(const u8* buffer, size_t size) FL_NO_EXCEPT {
+    if (!buffer || !size) return 0;
+    if (!isConnected()) {
+        mTxState.setStalled(false);
+        return 0;
+    }
+    const u32 startMs = cdcNowMs();
+    const u32 budgetMs = mTxState.timeoutMs();
+    const TickType_t lockTimeout = mTxState.isStalled() ? 0 : cdcMsToTicks(budgetMs);
+    auto mutex = static_cast<SemaphoreHandle_t>(mTxMutex);
+    if (xSemaphoreTake(mutex, lockTimeout) != pdTRUE) return 0;
+    auto unlock = fl::make_scope_exit([mutex]() { xSemaphoreGive(mutex); });
+
+    return detail::writeUsbBounded(
+        mTxState, fl::span<const u8>(buffer, size), CFG_TUD_CDC_TX_BUFSIZE, startMs, budgetMs,
+        [this]() FL_NO_EXCEPT { return isConnected(); },
+        []() FL_NO_EXCEPT { return cdcNowMs(); },
+        [this](const u8* src, size_t chunk, u32 waitMs) FL_NO_EXCEPT -> i32 {
+            const TickType_t start = xTaskGetTickCount();
+            const TickType_t budget = cdcMsToTicks(waitMs);
+            for (;;) {
+                if (!isConnected()) return 0;
+                const u32 avail = tud_cdc_n_write_available(native_cdc_detail::kInterface);
+                if (avail > 0) {
+                    const u32 length = chunk < avail ? static_cast<u32>(chunk) : avail;
+                    const u32 n = tud_cdc_n_write(native_cdc_detail::kInterface, src, length);
+                    tud_cdc_n_write_flush(native_cdc_detail::kInterface);
+                    if (n > 0) {
+                        return static_cast<i32>(n);
+                    }
+                } else {
+                    tud_cdc_n_write_flush(native_cdc_detail::kInterface);
+                }
+                if (budget == 0 || (xTaskGetTickCount() - start) >= budget) {
+                    return 0;
+                }
+                vTaskDelay(1);
+            }
+        });
 }
 
 void UsbCdcEsp32::write(const char* str) FL_NO_EXCEPT {
@@ -387,19 +424,38 @@ void UsbCdcEsp32::write(const char* str) FL_NO_EXCEPT {
 
 void UsbCdcEsp32::writeln(const char* str) FL_NO_EXCEPT {
     write(str);
+    if (mTxState.isStalled()) return;
     write("\n");
 }
 
 bool UsbCdcEsp32::flush(u32 timeoutMs) FL_NO_EXCEPT {
-    if (!isConnected()) return false;
+    if (!isConnected()) {
+        mTxState.setStalled(false);
+        return false;
+    }
+    if (mTxState.isStalled()) return false;
     const TickType_t start = xTaskGetTickCount();
-    const TickType_t timeout = pdMS_TO_TICKS(timeoutMs);
+    const TickType_t timeout = cdcMsToTicks(timeoutMs);
     auto mutex = static_cast<SemaphoreHandle_t>(mTxMutex);
     if (xSemaphoreTake(mutex, timeout) != pdTRUE) return false;
     auto unlock = fl::make_scope_exit([mutex]() { xSemaphoreGive(mutex); });
+    if (!isConnected()) {
+        mTxState.setStalled(false);
+        return false;
+    }
+    if (mTxState.isStalled()) return false;
     while (tud_cdc_n_write_available(native_cdc_detail::kInterface) < CFG_TUD_CDC_TX_BUFSIZE) {
         tud_cdc_n_write_flush(native_cdc_detail::kInterface);
-        if (!isConnected() || xTaskGetTickCount() - start >= timeout) return false;
+        if (!isConnected()) {
+            mTxState.setStalled(false);
+            return false;
+        }
+        if (timeout == 0 || xTaskGetTickCount() - start >= timeout) {
+            if (timeout > 0) {
+                mTxState.setStalled(true);
+            }
+            return false;
+        }
         vTaskDelay(1);
     }
     return isConnected();
