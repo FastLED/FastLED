@@ -47,10 +47,28 @@
 #include "fl/stl/static_assert.h"
 #include "fl/stl/type_traits.h"
 
+#if defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#define FL_NEOPIXELBUS_ESP32_USE_RMT 1
+#elif defined(FL_IS_ESP32)
+// NeoPixelBus 2.8.x's NeoEsp32RmtMethod uses ESP-IDF's deprecated legacy
+// driver/rmt.h, which is unavailable on ESP32-C6/H2 and triggers IDF 5.x's
+// boot-time check_rmt_legacy_driver_conflict() abort when linked alongside
+// FastLED's RMT5 / Arduino-ESP32 3.x driver_ng. Use RMT on IDF 4.x and
+// NeoEsp32BitBang on IDF 5.x / C6 / H2.
+#if (defined(ESP_IDF_VERSION_MAJOR) && (ESP_IDF_VERSION_MAJOR >= 5)) || \
+    defined(CONFIG_IDF_TARGET_ESP32C6) || defined(CONFIG_IDF_TARGET_ESP32H2)
+#define FL_NEOPIXELBUS_ESP32_USE_RMT 0
+#else
+#define FL_NEOPIXELBUS_ESP32_USE_RMT 1
+#endif
+#else
+#define FL_NEOPIXELBUS_ESP32_USE_RMT 0
+#endif
+
 namespace fl {
 
 namespace detail {
-#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#if FL_NEOPIXELBUS_ESP32_USE_RMT
 inline u32& neoPixelBusEsp32ChannelMask() FL_NO_EXCEPT {
     static u32 sUsedChannels = 0;
     return sUsedChannels;
@@ -102,9 +120,12 @@ struct NeoPixelBusMethodSelector {
         NeoPixelBusTimingClass<TIMING>::kIsSupported,
         "NeoPixelBus adapter only supports 800 kHz (1100-1400 ns) and 400 kHz (2200-2800 ns) clockless timings");
 
-#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#if FL_NEOPIXELBUS_ESP32_USE_RMT
     using DefaultMethod = typename fl::conditional<
         kIs400Kbps, NeoEsp32RmtN400KbpsMethod, NeoEsp32RmtN800KbpsMethod>::type;
+#elif defined(FL_IS_ESP32)
+    using DefaultMethod = typename fl::conditional<
+        kIs400Kbps, NeoEsp32BitBang400KbpsMethod, NeoEsp32BitBang800KbpsMethod>::type;
 #elif defined(FL_IS_ESP8266)
     using DefaultMethod = typename fl::conditional<
         kIs400Kbps, NeoEsp8266Uart1400KbpsMethod, NeoEsp8266Uart1800KbpsMethod>::type;
@@ -156,7 +177,7 @@ public:
 private:
     fl::unique_ptr<BusType> mPixelBus;
     fl::unique_ptr<RgbwBusType> mRgbwPixelBus;
-#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#if FL_NEOPIXELBUS_ESP32_USE_RMT
     i32 mEsp32RmtChannel;
 #endif
     bool mInitialized;
@@ -166,7 +187,7 @@ public:
     NeoPixelBusLikeClocklessT() FL_NO_EXCEPT
         : mPixelBus(nullptr),
           mRgbwPixelBus(nullptr),
-#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#if FL_NEOPIXELBUS_ESP32_USE_RMT
           mEsp32RmtChannel(-1),
 #endif
           mInitialized(false) {}
@@ -175,7 +196,7 @@ public:
     virtual ~NeoPixelBusLikeClocklessT() {
         mPixelBus.reset();
         mRgbwPixelBus.reset();
-#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#if FL_NEOPIXELBUS_ESP32_USE_RMT
         if (mEsp32RmtChannel >= 0) {
             detail::releaseNeoPixelBusEsp32RmtChannel(mEsp32RmtChannel);
             mEsp32RmtChannel = -1;
@@ -187,7 +208,7 @@ public:
     /// Creates the NeoPixelBus instance with appropriate color feature and method
     virtual void init() FL_NO_EXCEPT override {
         if (!mInitialized) {
-#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#if FL_NEOPIXELBUS_ESP32_USE_RMT
             if (mEsp32RmtChannel < 0) {
                 mEsp32RmtChannel = detail::allocateNeoPixelBusEsp32RmtChannel();
                 if (mEsp32RmtChannel < 0) {
@@ -313,7 +334,7 @@ protected:
     /// @param pixelCount number of pixels (0 for default)
     /// @return unique pointer to the created bus
     virtual fl::unique_ptr<BusType> createPixelBus(u16 pixelCount = 0) FL_NO_EXCEPT {
-#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#if FL_NEOPIXELBUS_ESP32_USE_RMT
         if (mEsp32RmtChannel < 0) {
             return nullptr;
         }
@@ -326,7 +347,7 @@ protected:
 
     /// Create the 4-channel RGBW NeoPixelBus instance (for WS2814 / setRgbw())
     virtual fl::unique_ptr<RgbwBusType> createRgbwPixelBus(u16 pixelCount = 0) FL_NO_EXCEPT {
-#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#if FL_NEOPIXELBUS_ESP32_USE_RMT
         if (mEsp32RmtChannel < 0) {
             return nullptr;
         }
@@ -450,13 +471,13 @@ public:
 
 private:
     fl::unique_ptr<BusType> mPixelBus;
-#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#if FL_NEOPIXELBUS_ESP32_USE_RMT
     i32 mEsp32RmtChannel;
 #endif
     bool mInitialized;
 
     fl::unique_ptr<BusType> createRgbwBus(u16 pixelCount) FL_NO_EXCEPT {
-#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#if FL_NEOPIXELBUS_ESP32_USE_RMT
         if (mEsp32RmtChannel < 0) {
             return nullptr;
         }
@@ -471,7 +492,7 @@ public:
     /// Constructor - creates uninitialized controller
     NeoPixelBusRGBWController() FL_NO_EXCEPT
         : mPixelBus(nullptr),
-#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#if FL_NEOPIXELBUS_ESP32_USE_RMT
           mEsp32RmtChannel(-1),
 #endif
           mInitialized(false) {}
@@ -479,7 +500,7 @@ public:
     /// Destructor - automatic cleanup via unique_ptr
     virtual ~NeoPixelBusRGBWController() {
         mPixelBus.reset();
-#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#if FL_NEOPIXELBUS_ESP32_USE_RMT
         if (mEsp32RmtChannel >= 0) {
             detail::releaseNeoPixelBusEsp32RmtChannel(mEsp32RmtChannel);
             mEsp32RmtChannel = -1;
@@ -490,7 +511,7 @@ public:
     /// Initialize the controller
     virtual void init() FL_NO_EXCEPT override {
         if (!mInitialized) {
-#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
+#if FL_NEOPIXELBUS_ESP32_USE_RMT
             if (mEsp32RmtChannel < 0) {
                 mEsp32RmtChannel = detail::allocateNeoPixelBusEsp32RmtChannel();
                 if (mEsp32RmtChannel < 0) {
