@@ -1,5 +1,6 @@
 """Regression coverage for bare-IDF flag stripping and the shrinking ratchet."""
 
+import json
 from pathlib import Path
 
 from ci.bare_idf_probe import (
@@ -127,3 +128,30 @@ def test_find_esp32_gnu_compiler_in_fbuild_cache_dir(tmp_path: Path) -> None:
         home_dir=empty_home,
     )
     assert selected == esp32_gxx
+
+
+def test_find_esp32_gnu_compiler_prefers_raw_compiledb(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "forge-cache"
+    gxx_a = cache_dir / "toolchains" / "a" / "bin" / "xtensa-esp32-elf-g++"
+    gxx_b = cache_dir / "toolchains" / "b" / "bin" / "xtensa-esp32-elf-g++"
+    for gxx in (gxx_a, gxx_b):
+        gxx.parent.mkdir(parents=True)
+        gxx.write_text("", encoding="utf-8")
+
+    build_dir = tmp_path / "build"
+    build_dir.mkdir()
+    compiledb = build_dir / "compile_commands.json"
+    compiledb.write_text("[]", encoding="utf-8")
+    raw_db = build_dir / "compile_commands.raw.json"
+    raw_db.write_text(
+        json.dumps([{"file": "main.cpp", "arguments": [str(gxx_b), "-c", "main.cpp"]}]),
+        encoding="utf-8",
+    )
+
+    selected = find_esp32_gnu_compiler(
+        ["clang++", "-I/framework/include"],
+        cache_dir=cache_dir,
+        home_dir=tmp_path / "empty-home",
+        database=compiledb,
+    )
+    assert selected == gxx_b
