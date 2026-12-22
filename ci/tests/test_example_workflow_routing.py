@@ -313,3 +313,20 @@ def test_ci_labels_admin_jobs_and_memory_report_routing() -> None:
     )
     measure = _as_dict(_as_dict(memory_report.get("jobs")).get("measure"))
     assert measure.get("uses") == "./.github/workflows/memory_report_measure.yml"
+
+
+def test_board_cache_restore_is_scoped_to_artifact_inputs() -> None:
+    template = (WORKFLOWS / "build_template.yml").read_text(encoding="utf-8")
+    # fbuild's partial restore keys retain cache-version but drop cache-key-extra.
+    version = re.search(r"^ +cache-version: (.+)$", template, re.MULTILINE)
+    assert version is not None
+    assert "hashFiles(" in version[1]
+    for source in ("ci/boards.py", "platformio.ini", "library.json", "pyproject.toml"):
+        assert f"'{source}'" in version[1]
+    assert "cache-key-extra: ${{ steps.fbuild_board.outputs.name }}" in template
+
+
+def test_board_jobs_leave_cached_installs_to_fbuild() -> None:
+    template = (WORKFLOWS / "build_template.yml").read_text(encoding="utf-8")
+    assert "/fbuild-cache/toolchains" not in template
+    assert "/fbuild-cache/platforms" not in template

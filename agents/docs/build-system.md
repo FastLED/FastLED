@@ -31,6 +31,19 @@ All board compiles use `fbuild`. Do not add board allowlists or legacy-backend f
 
 `bash compile <board> smoke` remains available for local focused validation: it builds `tests/unit/platforms/_standard/SMOKE_SKETCHES.txt` plus every example the PR changes (diffed against `GITHUB_BASE_REF`, or `FASTLED_SMOKE_BASE_REF` locally). Routine PR and master events skip the costly board workflows. An internal PR with `ci-full` or a matching `ci-platform:` label runs each selected board's full example set, including esp32s3, teensy41, and uno. Use `bash ci-labels list --json` to choose a label. The smoke manifest still records sketches that uniquely caught real defects; do not remove an entry without replacement evidence.
 
+### Immutable fbuild artifacts (#4715)
+
+Treat each installed source tree, SDK and tool as immutable. A different
+content hash requires a different installation path. Stage new content in
+a fresh directory, verify its digest, then publish it atomically. Never
+overlay a download onto a published install or repair it in place.
+
+FastLED owns the board inputs. Keep their digest in the setup action's
+`cache-version`, since fallback restores omit `cache-key-extra`. This scopes
+the CI archive. Inside it, fbuild owns artifact identity, validation and
+eviction, including on runners with a shared cache. Fix broken installs in
+fbuild instead of deleting directories from a consuming workflow.
+
 ### 🚨 Deployment (flash / upload) is fbuild's job — ALWAYS
 
 **FastLED code MUST NOT invoke flash tools directly.** No `pyocd`, `lpc21isp`, `esptool`, `avrdude`, `bossac`, `stm32flash`, `openocd load`, `dfu-util`, `teensy_loader_cli`, `JLinkExe`, or equivalents anywhere under `ci/`, `tests/`, `examples/`, or `src/`. The only permitted deployment entrypoint from FastLED code is `fbuild deploy`.
