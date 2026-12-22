@@ -272,17 +272,28 @@ protected:
 /// @see https://github.com/Makuna/NeoPixelBus
 template <int DATA_PIN, typename TIMING, EOrder RGB_ORDER = GRB,
           int XTRA0 = 0, bool FLIP = false, int WAIT_TIME = 0>
-class ClocklessController : public NeoPixelBusLikeClocklessT<DATA_PIN, TIMING, RGB_ORDER, XTRA0, FLIP, WAIT_TIME> {
+class NeoPixelBusClocklessController
+    : public NeoPixelBusLikeClocklessT<DATA_PIN, TIMING, RGB_ORDER, XTRA0, FLIP, WAIT_TIME> {
 public:
     /// Constructor - creates uninitialized controller
-    ClocklessController() = default;
-    
+    NeoPixelBusClocklessController() = default;
+
     /// Destructor - automatic cleanup via base class
-    ~ClocklessController() = default;
+    ~NeoPixelBusClocklessController() = default;
 
     // The base class NeoPixelBusLikeClocklessT provides all the default functionality
     // This class can be extended to add WS2812-specific customizations if needed
 };
+
+#if defined(FL_NEOPIXELBUS_SELECT_DEFAULT_CLOCKLESS) || !defined(FL_CLOCKLESS_CONTROLLER_DEFINED)
+template <int DATA_PIN, typename TIMING, EOrder RGB_ORDER = GRB,
+          int XTRA0 = 0, bool FLIP = false, int WAIT_TIME = 0>
+using ClocklessController =
+    NeoPixelBusClocklessController<DATA_PIN, TIMING, RGB_ORDER, XTRA0, FLIP, WAIT_TIME>;
+#ifndef FL_CLOCKLESS_CONTROLLER_DEFINED
+#define FL_CLOCKLESS_CONTROLLER_DEFINED 1
+#endif
+#endif
 
 /// RGBW variant controller using NeoPixelBus with white channel support
 /// 
