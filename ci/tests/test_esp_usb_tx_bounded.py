@@ -348,6 +348,114 @@ int main() {
     assert run_rc == 0, run_out
 
 
+@pytest.mark.parametrize("idf_major,idf_minor", [(5, 5), (5, 1)])
+def test_usj_flush_floor_tick_conversion_at_100hz(
+    tmp_path: Path, idf_major: int, idf_minor: int
+) -> None:
+    """At 100 Hz (portTICK_PERIOD_MS == 10), flush() must never round above its cap."""
+    compiler = _compiler()
+    _write_fake_idf_usj_headers(tmp_path, idf_major, idf_minor)
+    (tmp_path / "freertos" / "FreeRTOS.h").write_text(
+        "#pragma once\n"
+        "typedef unsigned int TickType_t;\n"
+        "#define portTICK_PERIOD_MS 10u\n"
+        "#define pdMS_TO_TICKS(ms) ((TickType_t)((ms) / 10u))\n"
+        "#define pdTRUE 1\n"
+        "#define pdPASS 1\n"
+        "#define portMAX_DELAY 0xffffffffu\n"
+    )
+    harness = tmp_path / "flush_100hz.cpp"
+    harness.write_text(
+        """
+#include <cstdio>
+#include "platforms/esp/32/drivers/usb_serial_jtag_esp32_idf.hpp"
+
+namespace fl { void println(const char*) FL_NO_EXCEPT {} }
+
+namespace {
+struct State {
+    TickType_t now = 100;
+    TickType_t last_wait = 9999;
+    int wait_calls = 0;
+    int delay_calls = 0;
+} g;
+}  // namespace
+
+#undef esp_rom_output_tx_one_char
+extern "C" {
+int esp_rom_output_tx_one_char(unsigned char) { return 0; }
+int esp_rom_uart_tx_one_char(unsigned char) { return 0; }
+void vTaskDelay(TickType_t ticks) { ++g.delay_calls; g.now += ticks; }
+TickType_t xTaskGetTickCount(void) { return g.now; }
+esp_err_t usb_serial_jtag_driver_install(const usb_serial_jtag_driver_config_t*) { return ESP_OK; }
+esp_err_t usb_serial_jtag_driver_uninstall(void) { return ESP_OK; }
+bool usb_serial_jtag_is_driver_installed(void) { return true; }
+bool usb_serial_jtag_is_connected(void) { return true; }
+int usb_serial_jtag_read_bytes(void*, unsigned int, TickType_t) { return 0; }
+int usb_serial_jtag_write_bytes(const void*, __SIZE_TYPE__ n, TickType_t) { return static_cast<int>(n); }
+esp_err_t usb_serial_jtag_wait_tx_done(TickType_t ticks) {
+    ++g.wait_calls;
+    g.last_wait = ticks;
+    g.now += ticks;
+    return ESP_ERR_TIMEOUT;
+}
+}  // extern "C"
+
+#define CHECK(c, m) do { if (!(c)) { std::fprintf(stderr, "FAIL: %s\\n", m); return 1; } } while (0)
+
+int main() {
+    fl::UsbSerialJtagEsp32 usj;
+    CHECK(usj.isBuffered(), "buffered");
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0)
+    // 5ms < 10ms tick -> 0 ticks (does not exceed 5ms cap or latch stalled)
+    usj.setTxTimeoutMs(5);
+    CHECK(!usj.flush(1000), "5ms flush times out cleanly");
+    CHECK(g.last_wait == 0, "5ms at 100Hz floors to 0 ticks");
+    // Not stalled after 0-tick flush: next 15ms flush still invokes wait_tx_done with 1 tick (10ms <= 15ms)
+    usj.setTxTimeoutMs(15);
+    CHECK(!usj.flush(1000), "15ms flush times out cleanly");
+    CHECK(g.last_wait == 1, "15ms at 100Hz floors to 1 tick (10ms <= 15ms)");
+#else
+    // IDF < 5.4: 5ms sub-tick budget skips vTaskDelay and returns false (did not wait)
+    usj.setTxTimeoutMs(5);
+    g.delay_calls = 0;
+    CHECK(!usj.flush(1000), "IDF < 5.4 sub-tick budget returns false without oversleeping");
+    CHECK(g.delay_calls == 0, "IDF < 5.4 sub-tick budget skips vTaskDelay");
+    // 0ms explicit budget skips vTaskDelay and returns true
+    usj.setTxTimeoutMs(0);
+    CHECK(usj.flush(1000), "IDF < 5.4 zero budget returns true");
+    CHECK(g.delay_calls == 0, "IDF < 5.4 zero budget skips vTaskDelay");
+    // 15ms budget caps to 10ms = 1 tick and returns true
+    usj.setTxTimeoutMs(15);
+    const TickType_t t0 = g.now;
+    CHECK(usj.flush(1000), "IDF < 5.4 15ms budget sleeps 1 tick");
+    CHECK(g.now - t0 == 1, "IDF < 5.4 15ms sleeps exactly 1 tick (10ms)");
+#endif
+    return 0;
+}
+"""
+    )
+    exe_suffix = ".exe" if sys.platform == "win32" else ""
+    exe = tmp_path / f"flush_100hz{exe_suffix}"
+    rc, out = _run_cmd(
+        [
+            compiler,
+            "-std=c++17",
+            "-DFASTLED_ESP_FORCE_USB_SERIAL_JTAG=1",
+            "-DESP32=1",
+            f"-I{tmp_path}",
+            f"-I{SRC}",
+            str(harness),
+            "-o",
+            str(exe),
+        ],
+        timeout=30,
+    )
+    assert rc == 0, out
+    run_rc, run_out = _run_cmd([str(exe)], timeout=10)
+    assert run_rc == 0, run_out
+
+
 def _write_fake_tinyusb_headers(root: Path) -> None:
     (root / "sdkconfig.h").write_text("#define CONFIG_IDF_TARGET_ESP32S3 1\n")
     (root / "esp_err.h").write_text(

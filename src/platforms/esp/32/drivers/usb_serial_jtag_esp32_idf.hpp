@@ -225,6 +225,16 @@ static inline TickType_t usjMsToTicks(u32 ms) FL_NO_EXCEPT {
     return ticks > 0 ? static_cast<TickType_t>(ticks) : 1;
 }
 
+static inline TickType_t usjFlushMsToTicks(u32 ms) FL_NO_EXCEPT {
+    constexpr u64 kMaxTicks = static_cast<u64>(portMAX_DELAY / 2);
+    const u64 period = static_cast<u64>(portTICK_PERIOD_MS > 0 ? portTICK_PERIOD_MS : 1);
+    const u64 ticks = static_cast<u64>(ms) / period;
+    if (ticks > kMaxTicks) {
+        return static_cast<TickType_t>(kMaxTicks);
+    }
+    return static_cast<TickType_t>(ticks);
+}
+
 static inline u32 usjNowMs() FL_NO_EXCEPT {
     const u64 period = static_cast<u64>(portTICK_PERIOD_MS > 0 ? portTICK_PERIOD_MS : 1);
     return static_cast<u32>(static_cast<u64>(xTaskGetTickCount()) * period);
@@ -380,12 +390,13 @@ bool UsbSerialJtagEsp32::flush(u32 timeoutMs) FL_NO_EXCEPT {
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0)
     // Wait for TX buffer to empty (all data transmitted), bounded by mTxState.timeoutMs()
-    const TickType_t timeout_ticks = usjMsToTicks(effectiveTimeoutMs);
+    // Floor-convert ticks so flush never rounds above the configured cap.
+    const TickType_t timeout_ticks = usjFlushMsToTicks(effectiveTimeoutMs);
     const esp_err_t err = usb_serial_jtag_wait_tx_done(timeout_ticks);
     if (err != ESP_OK) {
         if (!isConnected()) {
             mTxState.setStalled(false);
-        } else if (err == ESP_ERR_TIMEOUT && effectiveTimeoutMs > 0) {
+        } else if (err == ESP_ERR_TIMEOUT && timeout_ticks > 0) {
             mTxState.setStalled(true);
         }
         return false;
@@ -394,10 +405,12 @@ bool UsbSerialJtagEsp32::flush(u32 timeoutMs) FL_NO_EXCEPT {
 #else
     // ESP-IDF < 5.4.0: usb_serial_jtag_wait_tx_done() not available
     const u32 delayMs = effectiveTimeoutMs < 10 ? effectiveTimeoutMs : 10;
-    if (delayMs > 0) {
-        vTaskDelay(usjMsToTicks(delayMs));
+    const TickType_t delay_ticks = usjFlushMsToTicks(delayMs);
+    if (delay_ticks > 0) {
+        vTaskDelay(delay_ticks);
+        return true;
     }
-    return true;
+    return effectiveTimeoutMs == 0;
 #endif
 #else
     (void)timeoutMs;
