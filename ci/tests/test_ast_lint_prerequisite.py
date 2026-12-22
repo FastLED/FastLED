@@ -215,10 +215,18 @@ def test_combined_lint_reports_every_noexcept_hit(
     assert not array_results.has_violations()
 
 
+@pytest.fixture(autouse=True)
+def _clear_macos_sdk_cache():
+    check_noexcept._xcrun_macos_sdk_path.cache_clear()
+    yield
+    check_noexcept._xcrun_macos_sdk_path.cache_clear()
+
+
 @pytest.mark.parametrize("combined", [False, True])
 def test_zero_exit_compiler_error_is_fatal(
     monkeypatch: pytest.MonkeyPatch, combined: bool
 ) -> None:
+    monkeypatch.setattr(check_noexcept, "_macos_sdk_path", lambda: "")
     monkeypatch.setattr(
         check_noexcept.RunningProcess,
         "run",
@@ -457,6 +465,14 @@ def test_ast_compiler_args_append_macos_sdk_sysroot(
     assert check_noexcept._compiler_args(
         ["-std=c++17", "-isysroot", "/custom/sdk"]
     ) == ["-std=c++17", "-isysroot", "/custom/sdk"]
+    monkeypatch.delenv("SDKROOT", raising=False)
+    monkeypatch.setattr(check_noexcept.shutil, "which", lambda name: "/usr/bin/xcrun")
+    monkeypatch.setattr(
+        check_noexcept.RunningProcess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="0 matches.\n"),
+    )
+    assert check_noexcept._compiler_args(["-std=c++17"]) == ["-std=c++17"]
 
 
 def test_windows_sleep_branch_accepts_real_noexcept() -> None:

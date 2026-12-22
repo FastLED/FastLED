@@ -162,7 +162,10 @@ def _xcrun_macos_sdk_path() -> str:
     )
     if result.returncode != 0:
         return ""
-    return (result.stdout or "").strip()
+    sdk_path = (result.stdout or "").strip()
+    if not sdk_path or not Path(sdk_path).is_dir():
+        return ""
+    return sdk_path
 
 
 def _macos_sdk_path() -> str:
