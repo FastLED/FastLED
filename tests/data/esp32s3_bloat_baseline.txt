@@ -543,4 +543,10 @@
 # invalidation hooks in pinMode() (#5668 / PR #5672) dead-strip unused PWM
 # teardown and bitbang pin-cache storage from Blink; hosted Blink run
 # 50953547905 measured 319315 B image flash and 22655 B attributed RAM.
-319315
+# +28 B vs the previous baseline. Consolidate pin.cpp.hpp lazy hook globals
+# into one fl::Singleton<pin_runtime::PinHooks> (PR #5673) so all global hooks
+# come alive together with zero raw globals / FL_LINT_ALLOW_GLOBAL suppressions
+# while preserving linker symbol elision of PwmStateData and OutputPinCache.
+# Hosted Blink run 50973953608 measured 319343 B image flash and 22663 B
+# attributed RAM (budget ceilings 320503 B flash / 40016 B RAM unchanged).
+319343
