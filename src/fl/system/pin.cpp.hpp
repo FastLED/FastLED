@@ -100,10 +100,15 @@ struct PwmStateData {
     PwmPinState channels[MAX_PWM_CHANNELS];
     fl::isr::handle isr_handle;
     decltype(&fl::isr::detach_handler) detach_isr;
+    void (*release_pin)(int) FL_NO_EXCEPT;
     bool isr_active;
 
-    PwmStateData() FL_NO_EXCEPT : detach_isr(nullptr), isr_active(false) {}
+    PwmStateData() FL_NO_EXCEPT
+        : detach_isr(nullptr), release_pin(nullptr), isr_active(false) {}
 };
+
+// Forward declaration for lazy release_pin registration in state().
+void releasePin(int pin) FL_NO_EXCEPT;
 
 // Set the first time state() runs, which happens only on the paths that
 // allocate a channel (setPwmFrequency) or service one (the ISR). The
@@ -118,6 +123,7 @@ PwmStateData* g_state = nullptr;
 // Access singleton state (creates it on first use)
 inline PwmStateData& state() FL_NO_EXCEPT {
     PwmStateData& st = fl::Singleton<PwmStateData>::instance();
+    st.release_pin = &releasePin;
     g_state = &st;
     return st;
 }
@@ -240,6 +246,13 @@ void releaseChannel(PwmPinState* ch) FL_NO_EXCEPT {
     }
 
     maybeShutdownIsr();
+}
+
+void releasePin(int pin) FL_NO_EXCEPT {
+    PwmPinState* ch = findByPin(pin);
+    if (ch) {
+        releaseChannel(ch);
+    }
 }
 
 }  // namespace pwm_state
@@ -406,45 +419,46 @@ int pwmEnd(int pin) FL_NO_EXCEPT {
 // ============================================================================
 
 namespace detail {
-namespace {
-u32* outputPinCache() FL_NO_EXCEPT {
-    static u32 sOutputPins[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    return sOutputPins;
-}
-}  // namespace
+// Populated lazily by ensurePinModeOutput() so sketches that never use
+// BitBangChannelDriver do not link sOutputPins or invalidatePinOutputCache
+// into pinMode(). Same pattern as pwm_state::g_state above.
+// FL_LINT_ALLOW_GLOBAL(constant-initialized null pointer; see above)
+u32* g_output_pins = nullptr;
+// FL_LINT_ALLOW_GLOBAL(constant-initialized null pointer; see above)
+void (*g_invalidate_output_pin)(int) FL_NO_EXCEPT = nullptr;
 
 void invalidatePinOutputCache(int pin) FL_NO_EXCEPT {
-    if (pin < 0 || pin >= 256) {
+    u32* bits = g_output_pins;
+    if (!bits || pin < 0 || pin >= 256) {
         return;
     }
-    outputPinCache()[pin >> 5] &= ~(u32(1) << (pin & 31));
+    bits[pin >> 5] &= ~(u32(1) << (pin & 31));
 }
 
 void ensurePinModeOutput(int pin) FL_NO_EXCEPT {
     if (pin < 0 || pin >= 256) {
         return;
     }
-    u32* bits = outputPinCache();
+    static u32 sOutputPins[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    g_output_pins = sOutputPins;
+    g_invalidate_output_pin = &invalidatePinOutputCache;
     const u32 mask = u32(1) << (pin & 31);
-    if ((bits[pin >> 5] & mask) != 0) {
+    if ((sOutputPins[pin >> 5] & mask) != 0) {
         return;
     }
     (fl::pinMode)(pin, PinMode::Output);
-    bits[pin >> 5] |= mask;
+    sOutputPins[pin >> 5] |= mask;
 }
 }  // namespace detail
 
 void (pinMode)(int pin, PinMode mode) FL_NO_EXCEPT {
-    // Release any active PWM channel on this pin
-    // When pinMode is called, the pin's function is being changed,
-    // so any existing PWM configuration should be cleared
-    pwm_state::PwmPinState* ch = pwm_state::findByPin(pin);
-    if (ch) {
-        pwm_state::releaseChannel(ch);
+    // Release any active PWM channel on this pin (only if PWM was ever used).
+    if (pwm_state::g_state) {
+        pwm_state::g_state->release_pin(pin);
     }
 
-    if (mode != PinMode::Output) {
-        detail::invalidatePinOutputCache(pin);
+    if (mode != PinMode::Output && detail::g_invalidate_output_pin) {
+        detail::g_invalidate_output_pin(pin);
     }
 
     (platforms::pinMode)(pin, mode);
