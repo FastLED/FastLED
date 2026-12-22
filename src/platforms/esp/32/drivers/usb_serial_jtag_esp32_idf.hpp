@@ -403,7 +403,10 @@ bool UsbSerialJtagEsp32::flush(u32 timeoutMs) FL_NO_EXCEPT {
     }
     return true;
 #else
-    // ESP-IDF < 5.4.0: usb_serial_jtag_wait_tx_done() not available
+    // ESP-IDF < 5.4.0 exposes neither usb_serial_jtag_wait_tx_done() nor any
+    // TX-ringbuffer occupancy query; return true on a best-effort basis once
+    // the bounded delay (at most 10 ms, floored to whole ticks) has elapsed,
+    // or when the caller explicitly requested a 0 ms budget.
     const u32 delayMs = effectiveTimeoutMs < 10 ? effectiveTimeoutMs : 10;
     const TickType_t delay_ticks = usjFlushMsToTicks(delayMs);
     if (delay_ticks > 0) {

@@ -138,10 +138,13 @@ public:
 
     /**
      * @brief Flush TX buffer and wait for transmission to complete
-     * @param timeoutMs Maximum time to wait (milliseconds)
-     * @return true if flushed successfully, false if timeout
+     * @param timeoutMs Maximum time to wait (milliseconds), clamped to the
+     *                  configured TX timeout (`getTxTimeoutMs()`)
+     * @return true if flushed successfully (or, on ESP-IDF < 5.4 where the SDK
+     *         exposes no TX-drain or occupancy API, after the bounded
+     *         best-effort delay elapses); false if disconnected, stalled,
+     *         timed out, or a sub-tick budget could not wait on IDF < 5.4
      *
-     * Blocks until all buffered data is transmitted.
      * Only works in buffered mode.
      */
     bool flush(u32 timeoutMs = 1000) FL_NO_EXCEPT;
