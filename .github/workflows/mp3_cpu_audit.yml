@@ -44,10 +44,13 @@ jobs:
     if: >-
       vars.FORGE_POOL_LEASE_CLASS != ''
       && vars.FORGE_POOL_LABELS != ''
+      && vars.FORGE_POOL_MODE != 'hosted'
       && (github.event_name == 'workflow_dispatch'
           || github.event_name == 'merge_group'
           || (github.event_name == 'push'
-              && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+              && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+          || (github.event_name == 'pull_request'
+              && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 2
     permissions:
@@ -57,12 +60,23 @@ jobs:
     steps:
       - name: Select pool or hosted
         id: select
+        if: >-
+          vars.FORGE_POOL_LABELS != ''
+          && vars.FORGE_POOL_LEASE_CLASS != ''
+          && vars.FORGE_POOL_MODE != 'hosted'
+          && github.event_name != 'pull_request_target'
+          && (github.event_name != 'pull_request'
+              || github.event.pull_request.head.repo.full_name == github.repository)
         continue-on-error: true
-        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        uses: forge-ci/ci.yml/actions/pool-select@837ae7f3ed55d1aaa74044601a62842845400d67
         with:
           source: lease
           labels: ${{ vars.FORGE_POOL_LABELS }}
-          fallback: ubuntu-24.04
+          onboarded-labels: ${{ vars.FORGE_POOL_LABELS }}
+          # Forge-CI first: a declined lease falls back to the Dell pool
+          # (dynamic JIT), not hosted. Forks and FORGE_POOL_MODE=hosted
+          # skip this step; the job output default keeps them hosted.
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
           lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
           lease-job: mp3-cpu-audit
 
