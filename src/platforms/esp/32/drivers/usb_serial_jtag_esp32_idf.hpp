@@ -62,8 +62,7 @@ UsbSerialJtagEsp32::UsbSerialJtagEsp32(const UsbSerialJtagConfig& config) FL_NO_
     , mInitError(0)
     , mRxCacheRead(0)
     , mRxCacheCount(0)
-    , mTxState(config.txTimeoutMs, false)
-    , mLegacyStallMs(0) {
+    , mTxState(config.txTimeoutMs, false) {
 
     // Initialize driver
     initDriver();
@@ -88,8 +87,7 @@ UsbSerialJtagEsp32::UsbSerialJtagEsp32(UsbSerialJtagEsp32&& other) FL_NO_EXCEPT
     , mInitError(other.mInitError)
     , mRxCacheRead(other.mRxCacheRead)
     , mRxCacheCount(other.mRxCacheCount)
-    , mTxState(other.mTxState)
-    , mLegacyStallMs(other.mLegacyStallMs.load()) {
+    , mTxState(other.mTxState) {
     for (size_t i = 0; i < kRxCacheSize; ++i) {
         mRxCache[i] = other.mRxCache[i];
     }
@@ -123,7 +121,6 @@ UsbSerialJtagEsp32& UsbSerialJtagEsp32::operator=(UsbSerialJtagEsp32&& other) FL
         mRxCacheRead = other.mRxCacheRead;
         mRxCacheCount = other.mRxCacheCount;
         mTxState = other.mTxState;
-        mLegacyStallMs.store(other.mLegacyStallMs.load());
         for (size_t i = 0; i < kRxCacheSize; ++i) {
             mRxCache[i] = other.mRxCache[i];
         }
@@ -255,50 +252,12 @@ size_t UsbSerialJtagEsp32::write(const u8* buffer, size_t size) FL_NO_EXCEPT {
     if (mBuffered) {
         const u32 startMs = usjNowMs();
         const u32 budgetMs = mTxState.timeoutMs();
-#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 3, 0)
-        // ESP-IDF < 5.3 usb_serial_jtag_write_bytes() ignores xRingbufferSend()
-        // timeouts and returns `chunk` even when dropped. During a 1000 ms
-        // cooldown after a detected timeout, perform non-blocking 0-tick writes
-        // without clearing `stalled`; after 1000 ms, probe once with `budgetMs`.
-        constexpr u32 kLegacyStallCooldownMs = 1000;
-        if (mTxState.isStalled()) {
-            if ((startMs - mLegacyStallMs.load()) < kLegacyStallCooldownMs) {
-                size_t total = 0;
-                const u8* src = buffer;
-                size_t rem = size;
-                while (rem > 0) {
-                    const size_t chunk = rem < 512 ? rem : 512;
-                    const i32 res = static_cast<i32>(
-                        usb_serial_jtag_write_bytes(src, chunk, 0));
-                    if (res <= 0) {
-                        break;
-                    }
-                    const size_t n = static_cast<size_t>(res);
-                    const size_t adv = n < chunk ? n : chunk;
-                    src += adv;
-                    rem -= adv;
-                    total += adv;
-                }
-                return total;
-            }
-            mTxState.setStalled(false);
-        }
-        const size_t written = detail::writeUsbBounded(
-            mTxState, fl::span<const u8>(buffer, size), 512, startMs, budgetMs,
-            [this]() FL_NO_EXCEPT { return isConnected(); },
-            []() FL_NO_EXCEPT { return usjNowMs(); },
-            [this](const u8* src, size_t chunk, u32 waitMs) FL_NO_EXCEPT -> i32 {
-                const u32 callStart = usjNowMs();
-                const i32 res = static_cast<i32>(
-                    usb_serial_jtag_write_bytes(src, chunk, usjMsToTicks(waitMs)));
-                if (waitMs > 0 && res > 0 && (usjNowMs() - callStart) >= waitMs) {
-                    mLegacyStallMs.store(usjNowMs());
-                    return 0;
-                }
-                return res;
-            });
-        return written;
-#else
+        // On ESP-IDF >= 5.3, usb_serial_jtag_write_bytes() returns 0 on FIFO
+        // timeout, enabling 0-ms fast-drop backoff until the host drains.
+        // On ESP-IDF < 5.3, the SDK ignores xRingbufferSend() timeouts and
+        // returns `chunk` without distinguishing drops from enqueues; we
+        // preserve the SDK's positive return value (never risking duplicate
+        // retries) while still enforcing the bounded single-deadline budget.
         return detail::writeUsbBounded(
             mTxState, fl::span<const u8>(buffer, size), 512, startMs, budgetMs,
             [this]() FL_NO_EXCEPT { return isConnected(); },
@@ -307,7 +266,6 @@ size_t UsbSerialJtagEsp32::write(const u8* buffer, size_t size) FL_NO_EXCEPT {
                 return static_cast<i32>(
                     usb_serial_jtag_write_bytes(src, chunk, usjMsToTicks(waitMs)));
             });
-#endif
     }
 #endif
 

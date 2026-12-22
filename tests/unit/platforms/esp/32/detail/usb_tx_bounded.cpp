@@ -197,6 +197,20 @@ FL_TEST_CASE("usb_tx_bounded: concurrent progress prevents stale stall latch (#5
         });
     FL_CHECK_EQ(n, 0u);
     FL_CHECK(!state.isStalled());
+
+    // Direct CAS invariant: latch with stale generation fails, latch with current generation succeeds.
+    const fl::u32 g0 = state.writeGen();
+    const fl::u32 g1 = state.recordProgress();
+    FL_CHECK_NE(g0, g1);
+    FL_CHECK(!state.latchStalledIfUnchanged(g0));
+    FL_CHECK(!state.isStalled());
+    FL_CHECK(state.latchStalledIfUnchanged(g1));
+    FL_CHECK(state.isStalled());
+    // Re-latching same generation remains true; subsequent progress clears it atomically.
+    FL_CHECK(state.latchStalledIfUnchanged(g1));
+    const fl::u32 g2 = state.recordProgress();
+    FL_CHECK_NE(g1, g2);
+    FL_CHECK(!state.isStalled());
 }
 
 FL_TEST_CASE("usb_tx_bounded: driver error exits cleanly without spinning (#5678)") {

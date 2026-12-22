@@ -222,6 +222,7 @@ int main() {
     g.total_wait_ticks = 0;
     const fl::u8 payload[64] = {'A'};
     size_t w1 = usj.write(payload, sizeof(payload));
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
     CHECK(w1 == 0, "stalled write should return 0");
     CHECK(g.write_calls == 1, "stalled write should not spin");
     CHECK(g.total_wait_ticks <= 20, "first stall should be bounded to <= 20ms");
@@ -237,12 +238,22 @@ int main() {
     g.flush_calls = 0;
     CHECK(!usj.flush(1000), "flush while stalled should return false");
     CHECK(g.flush_calls == 0, "flush while stalled must not block in wait_tx_done");
+#else
+    // ESP-IDF < 5.3 returns requested size even on FIFO timeout; verify we
+    // preserve the positive result without spinning and still bound wait <= 20ms
+    // (including across a multi-chunk payload).
+    CHECK(w1 == sizeof(payload), "IDF < 5.3 preserves SDK positive return");
+    CHECK(g.write_calls == 1, "IDF < 5.3 write must not spin");
+    CHECK(g.total_wait_ticks <= 20, "IDF < 5.3 write wait must be bounded to <= 20ms");
+
+    g.write_calls = 0;
+    g.total_wait_ticks = 0;
+    fl::u8 multi[1200] = {};
+    usj.write(multi, sizeof(multi));
+    CHECK(g.total_wait_ticks <= 20, "IDF < 5.3 multi-chunk write shares one <= 20ms deadline");
+#endif
 
     // 4. Host reconnects / drains FIFO: next write must self-heal and send >512B intact.
-#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 3, 0)
-    // Advance past the 1000ms legacy stall cooldown so IDF 5.1 probes again.
-    g.now_ticks += 1000;
-#endif
     g.tx_capacity = 2048;
     g.write_calls = 0;
     g.total_wait_ticks = 0;

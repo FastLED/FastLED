@@ -17,46 +17,71 @@ namespace detail {
 constexpr u32 kDefaultUsbTxTimeoutMs = 20;
 
 /// Thread-safe TX stall-tracking state shared by ESP32 USB console backends.
+///
+/// Packs `stalled` (bit 0) and a monotonic write generation (bits 1..31) into
+/// a single atomic word so `recordProgress()` and `latchStalledIfUnchanged()`
+/// are race-free via CAS with zero TOCTOU window across concurrent tasks.
 struct UsbTxState {
+    static constexpr u32 kStalledBit = 1u;
+    static constexpr u32 kGenStep = 2u;
+
     fl::atomic<u32> mTimeoutMs;
-    fl::atomic<bool> mStalled;
-    fl::atomic<u32> mWriteGen;
+    fl::atomic<u32> mPackedState;  // bit 0 = stalled, bits 1..31 = generation
 
     explicit UsbTxState(u32 initialTimeoutMs = kDefaultUsbTxTimeoutMs,
                         bool initialStalled = false) FL_NO_EXCEPT
-        : mTimeoutMs(initialTimeoutMs), mStalled(initialStalled), mWriteGen(0) {}
+        : mTimeoutMs(initialTimeoutMs),
+          mPackedState(initialStalled ? kStalledBit : 0u) {}
 
     UsbTxState(const UsbTxState& other) FL_NO_EXCEPT
         : mTimeoutMs(other.timeoutMs()),
-          mStalled(other.isStalled()),
-          mWriteGen(other.writeGen()) {}
+          mPackedState(other.mPackedState.load()) {}
 
     UsbTxState& operator=(const UsbTxState& other) FL_NO_EXCEPT {
         if (this != &other) {
             mTimeoutMs.store(other.timeoutMs());
-            mStalled.store(other.isStalled());
-            mWriteGen.store(other.writeGen());
+            mPackedState.store(other.mPackedState.load());
         }
         return *this;
     }
 
     u32 timeoutMs() const FL_NO_EXCEPT { return mTimeoutMs.load(); }
     void setTimeoutMs(u32 ms) FL_NO_EXCEPT { mTimeoutMs.store(ms); }
-    bool isStalled() const FL_NO_EXCEPT { return mStalled.load(); }
-    void setStalled(bool value) FL_NO_EXCEPT { mStalled.store(value); }
-    u32 writeGen() const FL_NO_EXCEPT { return mWriteGen.load(); }
+    bool isStalled() const FL_NO_EXCEPT { return (mPackedState.load() & kStalledBit) != 0u; }
 
-    /// Record accepted TX progress, clearing stalled and advancing generation.
-    u32 recordProgress() FL_NO_EXCEPT {
-        mStalled.store(false);
-        return mWriteGen.fetch_add(1) + 1;
+    void setStalled(bool value) FL_NO_EXCEPT {
+        u32 cur = mPackedState.load();
+        for (;;) {
+            const u32 next = value ? (cur | kStalledBit) : (cur & ~kStalledBit);
+            if (mPackedState.compare_exchange_weak(cur, next)) {
+                return;
+            }
+        }
     }
 
-    /// Latch stalled only if no concurrent write accepted bytes since `gen`.
-    void latchStalledIfUnchanged(u32 gen) FL_NO_EXCEPT {
-        if (mWriteGen.load() == gen) {
-            mStalled.store(true);
+    /// Snapshot the current write generation (with stalled bit masked off).
+    u32 writeGen() const FL_NO_EXCEPT { return mPackedState.load() & ~kStalledBit; }
+
+    /// Atomically clear stalled and advance generation; returns new generation.
+    u32 recordProgress() FL_NO_EXCEPT {
+        u32 cur = mPackedState.load();
+        for (;;) {
+            const u32 nextGen = (cur & ~kStalledBit) + kGenStep;
+            if (mPackedState.compare_exchange_weak(cur, nextGen)) {
+                return nextGen;
+            }
         }
+    }
+
+    /// Atomically latch stalled iff no concurrent write advanced generation
+    /// past `expectedGen`.
+    bool latchStalledIfUnchanged(u32 expectedGen) FL_NO_EXCEPT {
+        u32 expected = expectedGen;
+        if (mPackedState.compare_exchange_strong(expected, expectedGen | kStalledBit)) {
+            return true;
+        }
+        // Already stalled at the same generation counts as latched.
+        return expected == (expectedGen | kStalledBit);
     }
 };
 
@@ -79,7 +104,8 @@ struct UsbTxState {
 ///   - If `budgetMs > 0`: tracks one overall deadline from `startMs` across all
 ///     chunks (including any prior mutex wait accounted for by `startMs`).
 ///     When the deadline expires with remaining bytes or `writeChunk` returns 0,
-///     latches stalled iff still connected and no concurrent write succeeded.
+///     latches stalled via atomic CAS iff still connected and no concurrent
+///     write succeeded.
 template <typename IsConnectedFn, typename NowMsFn, typename WriteChunkFn>
 inline size_t writeUsbBounded(UsbTxState& state,
                               fl::span<const u8> data,
