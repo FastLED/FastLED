@@ -12,7 +12,7 @@ NeoPixelBus integration providing a FastLED‑compatible clockless controller im
 
 ## Behavior and constraints
 - Recreates the bus if pixel count changes (to match FastLED buffer size).
-- `CanShow()` checked before sending; avoids overlapping updates.
+- Calls `Show()` directly so NeoPixelBus waits out its reset latch rather than dropping the first frame immediately after `Begin()`.
 - Supports both 3-channel RGB strips and 4-channel RGBW strips (`WS2814` / `setRgbw()` via `NeoRgbwFeature`, plus `NeoPixelBusRGBWController`).
 
 ## Defaults per platform

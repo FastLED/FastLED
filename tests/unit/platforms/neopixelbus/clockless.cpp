@@ -48,6 +48,7 @@ struct FakeEsp32BitBang400KbpsMethod {
 struct FakeBusStats {
     fl::i32 beginCount = 0;
     fl::i32 showCount = 0;
+    bool canShowAfterBegin = true;
 };
 
 static FakeBusStats& fakeBusStats() {
@@ -73,7 +74,7 @@ public:
 
     void Begin() { ++fakeBusStats().beginCount; }
 
-    bool CanShow() const { return true; }
+    bool CanShow() const { return fakeBusStats().canShowAfterBegin; }
 
     void Show() { ++fakeBusStats().showCount; }
 
@@ -266,5 +267,31 @@ FL_TEST_CASE("NeoPixelBusClocklessController supports multiple concurrent strips
     FL_CHECK_EQ(strip0.getPixelBus()->pin(), 4u);
     FL_CHECK_EQ(strip1.getPixelBus()->pin(), 5u);
     FL_CHECK_EQ(strip2.getPixelBus()->pin(), 18u);
+    FL_CHECK_EQ(fakeBusStats().showCount, 3);
+}
+
+FL_TEST_CASE("NeoPixelBus controllers do not drop frames when CanShow() is initially false after Begin()") {
+    resetFakeBusStats();
+    // Simulate NeoEspBitBangMethodBase setting its 50 us reset latch in Begin()
+    fakeBusStats().canShowAfterBegin = false;
+    CRGB leds[2] = {CRGB::Red, CRGB::Green};
+
+    InspectableNeoPixelBusController<4, fl::TIMING_WS2812_800KHZ, GRB> rgbCtrl;
+    rgbCtrl.init();
+    PixelController<GRB> pRgb(leds, 2, ColorAdjustment::noAdjustment(), DISABLE_DITHER);
+    rgbCtrl.showPixels(pRgb);
+    FL_CHECK_EQ(fakeBusStats().showCount, 1);
+
+    InspectableNeoPixelBusController<5, fl::TIMING_WS2814, GRB> ws2814Ctrl;
+    ws2814Ctrl.setRgbw(fl::RgbwDefault());
+    ws2814Ctrl.init();
+    PixelController<GRB> pWs2814(leds, 2, ColorAdjustment::noAdjustment(), DISABLE_DITHER);
+    ws2814Ctrl.showPixels(pWs2814);
+    FL_CHECK_EQ(fakeBusStats().showCount, 2);
+
+    fl::NeoPixelBusRGBWController<18, fl::TIMING_WS2812_800KHZ, GRB> rgbwCtrl;
+    rgbwCtrl.init();
+    PixelController<GRB> pRgbw(leds, 2, ColorAdjustment::noAdjustment(), DISABLE_DITHER);
+    rgbwCtrl.showPixels(pRgbw);
     FL_CHECK_EQ(fakeBusStats().showCount, 3);
 }

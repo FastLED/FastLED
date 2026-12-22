@@ -202,9 +202,10 @@ public:
             convertAndSetRgbwPixels(pixels, rgbw);
             afterConversion(pixels);
 
-            if (mRgbwPixelBus->CanShow()) {
-                mRgbwPixelBus->Show();
-            }
+            // Call Show() directly so NeoPixelBus waits out its post-Begin()
+            // reset latch instead of silently dropping the first frame when
+            // CanShow() is temporarily false.
+            mRgbwPixelBus->Show();
 
             afterShow(pixels);
             return;
@@ -236,11 +237,10 @@ public:
         // Allow derived classes to perform post-conversion operations
         afterConversion(pixels);
         
-        // Check if we can show (not busy)
-        if (mPixelBus->CanShow()) {
-            // Output to LEDs via NeoPixelBus library
-            mPixelBus->Show();
-        }
+        // Output to LEDs via NeoPixelBus library (Show() waits out any
+        // active reset latch rather than dropping frames when CanShow() is
+        // temporarily false right after Begin()).
+        mPixelBus->Show();
         
         // Allow derived classes to perform post-show operations
         afterShow(pixels);
@@ -436,9 +436,9 @@ public:
         convertAndSetPixels(pixels);
         afterConversion(pixels);
         
-        if (mPixelBus->CanShow()) {
-            mPixelBus->Show();
-        }
+        // Call Show() directly so NeoPixelBus waits out its post-Begin()
+        // reset latch instead of silently dropping frames.
+        mPixelBus->Show();
         
         afterShow(pixels);
     }
