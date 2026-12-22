@@ -51,15 +51,9 @@ FL_EXTERN_C_END
 // ESP-IDF Includes (Platform-Specific)
 //=============================================================================
 
-#if FASTLED_RMT_WIFI_CAPABLE_PLATFORM
+#if FASTLED_RMT_WIFI_CAPABLE_PLATFORM || FASTLED_RMT_ETHERNET_CAPABLE_PLATFORM
 FL_EXTERN_C_BEGIN
 #include "esp_err.h"
-#include "esp_netif.h"
-FL_EXTERN_C_END
-#endif
-
-#if FASTLED_RMT_ETHERNET_CAPABLE_PLATFORM
-FL_EXTERN_C_BEGIN
 #include "esp_netif.h"
 FL_EXTERN_C_END
 #endif
@@ -73,12 +67,13 @@ namespace fl {
 
 
 //=============================================================================
-// WiFi Detection (WiFi-capable platforms only)
+// Shared esp_netif Weak Symbols & Serialized TCPIP Scan Helpers
 //=============================================================================
 
-#if FASTLED_RMT_WIFI_CAPABLE_PLATFORM
+#if FASTLED_RMT_WIFI_CAPABLE_PLATFORM || FASTLED_RMT_ETHERNET_CAPABLE_PLATFORM
 
-// Weak symbol declarations for the esp_netif functions used to detect Wi-Fi.
+// Weak symbol declarations for the esp_netif functions used to detect Wi-Fi
+// and Ethernet.
 //
 // Wi-Fi is detected through esp_netif, never through esp_wifi_* (#4791). On
 // classic ESP32 Arduino the core's Bluetooth/PHY init already extracts
@@ -90,8 +85,10 @@ namespace fl {
 // nothing in sketches without networking.
 FL_EXTERN_C_BEGIN
 
+FL_LINK_WEAK size_t esp_netif_get_nr_of_ifs(void);
+FL_LINK_WEAK esp_err_t esp_netif_tcpip_exec(esp_netif_callback_fn fn, void* ctx);
+FL_LINK_WEAK esp_netif_t* esp_netif_next_unsafe(esp_netif_t* netif);
 FL_LINK_WEAK esp_netif_t* esp_netif_get_handle_from_ifkey(const char* if_key);
-FL_LINK_WEAK esp_netif_t* esp_netif_next(esp_netif_t* netif);
 FL_LINK_WEAK const char* esp_netif_get_desc(esp_netif_t* esp_netif);
 FL_LINK_WEAK const char* esp_netif_get_ifkey(esp_netif_t* esp_netif);
 FL_LINK_WEAK bool esp_netif_is_netif_up(esp_netif_t* esp_netif);
@@ -100,6 +97,17 @@ FL_LINK_WEAK esp_err_t esp_netif_get_ip_info(esp_netif_t* esp_netif, esp_netif_i
 FL_EXTERN_C_END
 
 namespace {
+
+bool noNetifsRegistered() FL_NO_EXCEPT {
+    return esp_netif_get_nr_of_ifs != nullptr && esp_netif_get_nr_of_ifs() == 0;
+}
+
+bool isEthernetDesc(const char* desc) FL_NO_EXCEPT {
+    return desc != nullptr && (fl::strstr(desc, "eth") != nullptr ||
+                               fl::strstr(desc, "ETH") != nullptr);
+}
+
+#if FASTLED_RMT_WIFI_CAPABLE_PLATFORM
 esp_netif_t* wifiNetif(const char* key) FL_NO_EXCEPT {
     if (esp_netif_get_handle_from_ifkey == nullptr) {
         return nullptr;  // esp_netif component not linked
@@ -107,57 +115,128 @@ esp_netif_t* wifiNetif(const char* key) FL_NO_EXCEPT {
     return esp_netif_get_handle_from_ifkey(key);
 }
 
-/// Any interface that is not Ethernet: covers Wi-Fi on a custom (non-default)
-/// netif. May also count PPP/Thread interfaces, which is harmless because
-/// callers only use this to pick the network-safe configuration.
-bool anyNonEthernetNetif() FL_NO_EXCEPT {
-    if (esp_netif_next == nullptr || esp_netif_get_desc == nullptr) {
-        return false;
+/// Serialized scan executed inside esp_netif_tcpip_exec() so interface
+/// enumeration and all key/description reads cannot race with concurrent
+/// interface destruction (ESP-IDF v5.5 esp_netif_next_unsafe contract).
+esp_err_t scanNonEthernetNetifInTcpip(void* ctx) FL_NO_EXCEPT {
+    bool* found = static_cast<bool*>(ctx);
+    *found = false;
+    if (esp_netif_next_unsafe == nullptr || esp_netif_get_desc == nullptr) {
+        return ESP_OK;
     }
-    for (esp_netif_t* n = esp_netif_next(nullptr); n != nullptr;
-         n = esp_netif_next(n)) {
+    for (esp_netif_t* n = esp_netif_next_unsafe(nullptr); n != nullptr;
+         n = esp_netif_next_unsafe(n)) {
         if (esp_netif_get_ifkey != nullptr) {
             const char* key = esp_netif_get_ifkey(n);
             if (key != nullptr && (fl::strcmp(key, "WIFI_STA_DEF") == 0 ||
                                    fl::strcmp(key, "WIFI_AP_DEF") == 0)) {
-                return true;
+                *found = true;
+                return ESP_OK;
             }
         }
-        const char* desc = esp_netif_get_desc(n);
-        if (desc == nullptr || (fl::strstr(desc, "eth") == nullptr &&
-                                fl::strstr(desc, "ETH") == nullptr)) {
-            return true;
+        if (!isEthernetDesc(esp_netif_get_desc(n))) {
+            *found = true;
+            return ESP_OK;
         }
     }
-    return false;
+    return ESP_OK;
 }
+
+esp_err_t checkWifiConnectedInTcpip(void* ctx) FL_NO_EXCEPT {
+    bool* connected = static_cast<bool*>(ctx);
+    *connected = false;
+    esp_netif_t* sta = wifiNetif("WIFI_STA_DEF");
+    if (sta == nullptr || esp_netif_is_netif_up == nullptr ||
+        esp_netif_get_ip_info == nullptr || !esp_netif_is_netif_up(sta)) {
+        return ESP_OK;
+    }
+    esp_netif_ip_info_t ip_info;
+    *connected = esp_netif_get_ip_info(sta, &ip_info) == ESP_OK &&
+                 ip_info.ip.addr != 0;
+    return ESP_OK;
+}
+#endif  // FASTLED_RMT_WIFI_CAPABLE_PLATFORM
+
+#if FASTLED_RMT_ETHERNET_CAPABLE_PLATFORM
+struct EthernetCheckCtx {
+    bool require_ip;
+    bool result;
+};
+
+esp_err_t checkEthernetInTcpip(void* ctx) FL_NO_EXCEPT {
+    auto* state = static_cast<EthernetCheckCtx*>(ctx);
+    state->result = false;
+    if (esp_netif_next_unsafe == nullptr || esp_netif_get_desc == nullptr) {
+        return ESP_OK;
+    }
+    for (esp_netif_t* n = esp_netif_next_unsafe(nullptr); n != nullptr;
+         n = esp_netif_next_unsafe(n)) {
+        if (!isEthernetDesc(esp_netif_get_desc(n))) {
+            continue;
+        }
+        if (!state->require_ip) {
+            if (esp_netif_is_netif_up != nullptr && esp_netif_is_netif_up(n)) {
+                state->result = true;
+                return ESP_OK;
+            }
+        } else {
+            esp_netif_ip_info_t ip_info;
+            if (esp_netif_get_ip_info != nullptr &&
+                esp_netif_get_ip_info(n, &ip_info) == ESP_OK &&
+                ip_info.ip.addr != 0) {
+                state->result = true;
+                return ESP_OK;
+            }
+        }
+    }
+    return ESP_OK;
+}
+#endif  // FASTLED_RMT_ETHERNET_CAPABLE_PLATFORM
+
 }  // namespace
+
+#endif  // FASTLED_RMT_WIFI_CAPABLE_PLATFORM || FASTLED_RMT_ETHERNET_CAPABLE_PLATFORM
+
+//=============================================================================
+// WiFi Detection (WiFi-capable platforms only)
+//=============================================================================
+
+#if FASTLED_RMT_WIFI_CAPABLE_PLATFORM
 
 bool NetworkDetector::isWiFiActive() FL_NO_EXCEPT {
     // A default Wi-Fi STA or AP interface exists once Wi-Fi has been
     // initialized (Arduino WiFi, fl::wifi and IDF default handlers all create
     // one); custom Wi-Fi netifs are caught by the non-Ethernet scan.
-    // When esp_netif_next is linked, one non-Ethernet scan subsumes the
-    // default STA/AP lookups and avoids 3 separate netif list locks per frame.
     // Conservative by design: reporting "active" only selects the
     // network-safe RMT configuration. Limitation: raw esp_wifi_start() with
     // no netif at all (e.g. bare-IDF ESP-NOW) is not detected.
-    if (esp_netif_next != nullptr && esp_netif_get_desc != nullptr) {
-        return anyNonEthernetNetif();
+    if (noNetifsRegistered()) {
+        return false;
+    }
+    if (esp_netif_tcpip_exec != nullptr && esp_netif_next_unsafe != nullptr &&
+        esp_netif_get_desc != nullptr) {
+        bool found = false;
+        return esp_netif_tcpip_exec(scanNonEthernetNetifInTcpip, &found) ==
+                   ESP_OK &&
+               found;
     }
     return wifiNetif("WIFI_STA_DEF") != nullptr ||
            wifiNetif("WIFI_AP_DEF") != nullptr;
 }
 
 bool NetworkDetector::isWiFiConnected() FL_NO_EXCEPT {
-    esp_netif_t* sta = wifiNetif("WIFI_STA_DEF");
-    if (sta == nullptr || esp_netif_is_netif_up == nullptr ||
-        esp_netif_get_ip_info == nullptr || !esp_netif_is_netif_up(sta)) {
+    if (noNetifsRegistered()) {
         return false;
     }
-    esp_netif_ip_info_t ip_info;
-    return esp_netif_get_ip_info(sta, &ip_info) == ESP_OK &&
-           ip_info.ip.addr != 0;
+    if (esp_netif_tcpip_exec != nullptr) {
+        bool connected = false;
+        return esp_netif_tcpip_exec(checkWifiConnectedInTcpip, &connected) ==
+                   ESP_OK &&
+               connected;
+    }
+    bool connected = false;
+    checkWifiConnectedInTcpip(&connected);
+    return connected;
 }
 
 #else  // !FASTLED_RMT_WIFI_CAPABLE_PLATFORM
@@ -179,78 +258,22 @@ bool NetworkDetector::isWiFiConnected() FL_NO_EXCEPT {
 
 #if FASTLED_RMT_ETHERNET_CAPABLE_PLATFORM
 
-// Weak symbol declarations for esp_netif functions
-FL_EXTERN_C_BEGIN
-
-FL_LINK_WEAK esp_netif_t* esp_netif_next(esp_netif_t* netif);
-FL_LINK_WEAK const char* esp_netif_get_desc(esp_netif_t* esp_netif);
-FL_LINK_WEAK bool esp_netif_is_netif_up(esp_netif_t* esp_netif);
-FL_LINK_WEAK esp_err_t esp_netif_get_ip_info(esp_netif_t* esp_netif, esp_netif_ip_info_t* ip_info);
-
-FL_EXTERN_C_END
-
-namespace {
-    /// @brief Helper function to find Ethernet interface
-    /// @return Pointer to Ethernet netif, or nullptr if not found
-    esp_netif_t* findEthernetInterface() FL_NO_EXCEPT {
-        if (esp_netif_next == nullptr || esp_netif_get_desc == nullptr) {
-            return nullptr;  // esp_netif component not linked
-        }
-
-        // Enumerate all network interfaces
-        esp_netif_t* netif = esp_netif_next(nullptr);  // Get first interface
-        while (netif != nullptr) {
-            const char* desc = esp_netif_get_desc(netif);
-            if (desc != nullptr) {
-                // Check if this is an Ethernet interface
-                // Typical descriptions: "eth", "ethernet", "ETH_DEF"
-                if (fl::strstr(desc, "eth") != nullptr ||
-                    fl::strstr(desc, "ETH") != nullptr) {
-                    return netif;
-                }
-            }
-            netif = esp_netif_next(netif);  // Next interface
-        }
-
-        return nullptr;  // No Ethernet interface found
-    }
-}
-
 bool NetworkDetector::isEthernetActive() FL_NO_EXCEPT {
-    esp_netif_t* eth_netif = findEthernetInterface();
-    if (eth_netif == nullptr) {
-        return false;  // No Ethernet interface
+    if (noNetifsRegistered() || esp_netif_tcpip_exec == nullptr) {
+        return false;
     }
-
-    // Check if interface is up (weak symbol check)
-    if (esp_netif_is_netif_up == nullptr) {
-        return false;  // Function not linked
-    }
-
-    return esp_netif_is_netif_up(eth_netif);
+    EthernetCheckCtx state{false, false};
+    return esp_netif_tcpip_exec(checkEthernetInTcpip, &state) == ESP_OK &&
+           state.result;
 }
 
 bool NetworkDetector::isEthernetConnected() FL_NO_EXCEPT {
-    esp_netif_t* eth_netif = findEthernetInterface();
-    if (eth_netif == nullptr) {
-        return false;  // No Ethernet interface
+    if (noNetifsRegistered() || esp_netif_tcpip_exec == nullptr) {
+        return false;
     }
-
-    // Check if esp_netif_get_ip_info is linked
-    if (esp_netif_get_ip_info == nullptr) {
-        return false;  // Function not linked
-    }
-
-    // Get IP info to check if we have a valid IP address
-    esp_netif_ip_info_t ip_info;
-    esp_err_t err = esp_netif_get_ip_info(eth_netif, &ip_info);
-
-    if (err != ESP_OK) {
-        return false;  // Failed to get IP info
-    }
-
-    // Check if we have a non-zero IP address (not 0.0.0.0)
-    return (ip_info.ip.addr != 0);
+    EthernetCheckCtx state{true, false};
+    return esp_netif_tcpip_exec(checkEthernetInTcpip, &state) == ESP_OK &&
+           state.result;
 }
 
 #else  // !FASTLED_RMT_ETHERNET_CAPABLE_PLATFORM
