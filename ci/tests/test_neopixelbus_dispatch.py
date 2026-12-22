@@ -41,3 +41,14 @@ def test_neopixelbus_uses_distinct_controller_name_without_clockless_collision()
     assert "class ClocklessController" not in source
     assert "using ClocklessController =" not in source
     assert "#define FL_CLOCKLESS_CONTROLLER_DEFINED 1" in source
+    # Wire order is already applied by PixelController<RGB_ORDER> — must use
+    # identity wire pass-through (NeoRgbFeature / NeoRgbwFeature) to avoid double permutation.
+    assert "using Type = NeoRgbFeature;" in source
+    assert "NeoGrbFeature" not in source
+    assert "NeoGrbwFeature" not in source
+    assert "NeoPixelBus<NeoRgbwFeature, Method>" in source
+    # ESP32 must use dynamic RMT channels and select 400/800 kHz from TIMING.
+    assert "NeoEsp32RmtN800KbpsMethod" in source
+    assert "NeoEsp32RmtN400KbpsMethod" in source
+    assert "NeoEsp32Rmt0800KbpsMethod" not in source
+    assert "allocateNeoPixelBusEsp32RmtChannel" in source

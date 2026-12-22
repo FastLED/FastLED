@@ -6,8 +6,8 @@ NeoPixelBus integration providing a FastLED‑compatible clockless controller im
 - `clockless.h`: Adapter layer. Provides `NeoPixelBusClocklessController` and `NeoPixelBusLikeClocklessT` templates that translate FastLED pixel data to NeoPixelBus (`Begin/Show`, method selection per platform, color feature mapping), wired into `fl::ClocklessControllerImpl` when `FASTLED_USE_NEOPIXEL_BUS=1` is defined before `FastLED.h`. Includes an RGBW variant (`NeoPixelBusRGBWController`).
 
 ## Method and color selection
-- Method auto‑selection: `NeoPixelBusMethodSelector<DATA_PIN>::DefaultMethod` picks a default per platform (e.g., `NeoEsp32Rmt0800KbpsMethod` on ESP32, `NeoAvr800KbpsMethod` on AVR, etc.).
-- Color feature mapping: `NeoPixelBusColorFeature<RGB_ORDER>` maps FastLED’s `EOrder` to NeoPixelBus features (`NeoGrbFeature`, `NeoRgbFeature`, ...).
+- Method auto‑selection: `NeoPixelBusMethodSelector<DATA_PIN, TIMING>::DefaultMethod` selects 800 kHz or 400 kHz methods from the chipset timing period (on ESP32, dynamic `NeoEsp32RmtN800KbpsMethod` / `NeoEsp32RmtN400KbpsMethod` allocating a distinct RMT channel per controller up to `NeoBusChannel_COUNT`), and rejects unsupported bit rates at compile time.
+- Color feature mapping: FastLED's `PixelController<RGB_ORDER>` already orders pixel bytes into wire order, so `NeoPixelBusColorFeature<RGB_ORDER>` uses identity wire pass-through (`NeoRgbFeature`, and `NeoRgbwFeature` for RGBW) to avoid permuting RGB order twice.
 
 ## Behavior and constraints
 - Recreates the bus if pixel count changes (to match FastLED buffer size).
