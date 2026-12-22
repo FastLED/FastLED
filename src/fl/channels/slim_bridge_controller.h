@@ -84,39 +84,16 @@ void encode_ws2812_rgb_direct(PixelControllerT& pixels, Buffer& encoded,
         encoded.clear();
         return;
     }
-    // Hoist controller state into locals so writes through u8* out cannot
-    // force strict-aliasing reloads of PixelController fields each pixel.
-    constexpr int k0 = RGB_BYTE0(PixelControllerT::kColorOrder);
-    constexpr int k1 = RGB_BYTE1(PixelControllerT::kColorOrder);
-    constexpr int k2 = RGB_BYTE2(PixelControllerT::kColorOrder);
-    const u8* src = pixels.mData;
-    const int adv = pixels.mAdvance;
-    const u8 s0 = pixels.mColorAdjustment.premixed.raw[k0];
-    const u8 s1 = pixels.mColorAdjustment.premixed.raw[k1];
-    const u8 s2 = pixels.mColorAdjustment.premixed.raw[k2];
-    u8 d0 = pixels.d[k0];
-    u8 d1 = pixels.d[k1];
-    u8 d2 = pixels.d[k2];
-    const u8 e0 = pixels.e[k0];
-    const u8 e1 = pixels.e[k1];
-    const u8 e2 = pixels.e[k2];
-    u8* out = encoded.data();
+    // Mark the output pointer restrict so high-register targets (RISC-V,
+    // Xtensa) can hoist PixelController fields without strict-aliasing reloads,
+    // while 8-register Thumb-1 targets (Cortex-M0+ / RP2040) avoid stack spills.
+    u8* FL_RESTRICT_PARAM out = encoded.data();
     u8* const end = out + expectedSize;
-    for (; out != end; out += 3, src += adv) {
-        out[0] = fl::scale8(fl::Dither::apply(src[k0], d0), s0);
-        out[1] = fl::scale8(fl::Dither::apply(src[k1], d1), s1);
-        out[2] = fl::scale8(fl::Dither::apply(src[k2], d2), s2);
-        if (fl::Dither::kEnabled) {
-            d0 = static_cast<u8>(e0 - d0);
-            d1 = static_cast<u8>(e1 - d1);
-            d2 = static_cast<u8>(e2 - d2);
-        }
+    for (; out != end; out += 3) {
+        pixels.loadAndScaleRGB(&out[0], &out[1], &out[2]);
+        pixels.stepDithering();
+        pixels.advanceData();
     }
-    pixels.mData = src;
-    pixels.mLenRemaining -= pixels.size();
-    pixels.d[k0] = d0;
-    pixels.d[k1] = d1;
-    pixels.d[k2] = d2;
 }
 
 /// RGBW / RGBWW WS2812 encode straight from the concrete PixelController
@@ -127,17 +104,17 @@ void encode_ws2812_rgb_direct(PixelControllerT& pixels, Buffer& encoded,
 /// PixelIterator::writeWS2812WhiteChannel. Leaves `encoded` empty (the
 /// caller drops the frame) on a size mismatch or a missing conversion.
 template <typename PixelControllerT, typename Buffer>
-void encode_ws2812_white_direct(PixelControllerT& pixels, const Rgbw& rgbw,
-                                const Rgbww& rgbww, Buffer& encoded,
+void encode_ws2812_white_direct(PixelControllerT& pixels, const Rgbw* rgbw,
+                                const Rgbww* rgbww, Buffer& encoded,
                                 fl::size expectedSize) FL_NO_EXCEPT {
-    const bool ww = rgbww.active();
+    const bool ww = rgbww && rgbww->active();
     const fl::size bytes = ww ? 5u : 4u;
     const detail::RgbwConvertBulkFn convertW =
         ww ? nullptr : detail::rgbw_conversion_bulk();
     const detail::RgbwwConvertBulkFn convertWW =
         ww ? detail::rgbww_conversion_bulk() : nullptr;
     encoded.resize(expectedSize);
-    if ((ww ? convertWW == nullptr : (!rgbw.active() || convertW == nullptr)) ||
+    if ((ww ? convertWW == nullptr : (!(rgbw && rgbw->active()) || convertW == nullptr)) ||
         encoded.size() != expectedSize ||
         expectedSize != static_cast<fl::size>(pixels.size()) * bytes ||
         !pixels.has(pixels.size())) {
@@ -166,13 +143,20 @@ void encode_ws2812_white_direct(PixelControllerT& pixels, const Rgbw& rgbw,
             pixels.advanceData();
         }
         if (ww) {
-            convertWW(rgbww, raw, n, premix, order, out);
+            convertWW(*rgbww, raw, n, premix, order, out);
         } else {
-            convertW(rgbw, raw, n, premix, order, out);
+            convertW(*rgbw, raw, n, premix, order, out);
         }
         out += static_cast<fl::size>(n) * bytes;
         left -= n;
     }
+}
+
+template <typename PixelControllerT, typename Buffer>
+void encode_ws2812_white_direct(PixelControllerT& pixels, const Rgbw& rgbw,
+                                const Rgbww& rgbww, Buffer& encoded,
+                                fl::size expectedSize) FL_NO_EXCEPT {
+    encode_ws2812_white_direct(pixels, &rgbw, &rgbww, encoded, expectedSize);
 }
 } // namespace detail
 
@@ -391,9 +375,8 @@ protected:
             detail::encode_ws2812_rgb_direct(pixels, encoded, expectedSize);
         } else {
             encoded.clear();
-            detail::encode_ws2812_white_direct(pixels, this->getRgbw(),
-                                               this->getRgbww(), encoded,
-                                               expectedSize);
+            detail::encode_ws2812_white_direct(pixels, rgbwCfg, rgbwwCfg,
+                                               encoded, expectedSize);
         }
         if (encoded.size() != expectedSize) {
             encoded.clear();

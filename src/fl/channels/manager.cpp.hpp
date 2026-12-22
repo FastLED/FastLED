@@ -20,17 +20,18 @@
 namespace fl {
 
 ChannelManager& ChannelManager::registry() FL_NO_EXCEPT {
-    auto &manager = Singleton<ChannelManager>::instance();
-    // The optional thunk is retained only when the registry itself is used.
-    // Local manager instances must not replace the singleton completion hook.
-    static bool sHooked = false;
-    if (!sHooked) {
-        sHooked = true;
-        detail::setManagedCompletionWait([](u32 timeoutMs) {
-            return Singleton<ChannelManager>::instance().waitForReady(timeoutMs);
-        });
-    }
-    return manager;
+    struct RegistryHolder {
+        ChannelManager manager;
+        RegistryHolder() FL_NO_EXCEPT {
+            // The optional thunk is retained only when the registry itself is
+            // used. Local manager instances must not replace the singleton
+            // completion hook.
+            detail::setManagedCompletionWait([](u32 timeoutMs) {
+                return ChannelManager::registry().waitForReady(timeoutMs);
+            });
+        }
+    };
+    return Singleton<RegistryHolder>::instance().manager;
 }
 
 ChannelManager& ChannelManager::instance() FL_NO_EXCEPT {

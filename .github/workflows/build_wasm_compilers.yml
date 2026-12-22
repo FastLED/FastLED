@@ -145,13 +145,26 @@ jobs:
       with:
         python-version: '3.10'
 
-    - name: Install UV and clang-tool-chain
-      run: pip install uv clang-tool-chain --upgrade
+    # Keep setup-uv restores and pruning out of the shared Forge cache.
+    - name: Isolate uv on self-hosted runners
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      run: echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >> "$GITHUB_ENV"
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v7
+      with:
+        save-cache: ${{ runner.environment != 'self-hosted' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+        enable-cache: ${{ runner.environment != 'self-hosted' }}
+        cache-dependency-glob: "**/pyproject.toml"
+
+    - name: Sync project environment
+      run: uv sync
 
     - name: Verify clang-tool-chain installation
       run: |
-        which clang-tool-chain-emcc || (echo "clang-tool-chain-emcc not found in PATH" && exit 1)
-        clang-tool-chain-emcc --version
+        uv run which clang-tool-chain-emcc || (echo "clang-tool-chain-emcc not found in uv venv" && exit 1)
+        uv run clang-tool-chain-emcc --version
 
     - name: Compile WASM example using native toolchain
       run: uv run ci/wasm_compile.py examples/wasm

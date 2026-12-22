@@ -35,9 +35,11 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 import unittest
 import warnings
 from pathlib import Path
+from unittest import mock
 
 from running_process import PIPE, RunningProcess
 
@@ -107,12 +109,20 @@ def _avr_nm() -> str | None:
     found = shutil.which("avr-nm")
     if found is not None:
         return found
-    cache = Path.home() / ".fbuild"
-    if not cache.is_dir():
-        return None
-    for candidate in cache.rglob("avr-nm"):
-        if candidate.is_file():
-            return str(candidate)
+    roots: list[Path] = []
+    cache_env = os.environ.get("FBUILD_CACHE_DIR", "").strip()
+    if cache_env:
+        roots.append(Path(cache_env))
+    roots.append(Path.home() / ".fbuild")
+    seen: set[Path] = set()
+    for cache in roots:
+        if cache in seen or not cache.is_dir():
+            continue
+        seen.add(cache)
+        for name in ("avr-nm", "avr-nm.exe"):
+            for candidate in cache.rglob(name):
+                if candidate.is_file():
+                    return str(candidate)
     return None
 
 
@@ -214,6 +224,23 @@ class TestTinyLinksNoFloat(unittest.TestCase):
                 "survive --gc-sections."
             ),
         )
+
+
+class TestAvrNmDiscovery(unittest.TestCase):
+    def test_finds_avr_nm_under_fbuild_cache_dir(self: "TestAvrNmDiscovery") -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "forge-cache"
+            nm_path = cache_dir / "toolchains" / "avr-gcc" / "bin" / "avr-nm"
+            nm_path.parent.mkdir(parents=True)
+            nm_path.write_text("", encoding="utf-8")
+            empty_home = Path(tmp) / "home"
+            empty_home.mkdir()
+            with (
+                mock.patch.object(shutil, "which", return_value=None),
+                mock.patch.dict(os.environ, {"FBUILD_CACHE_DIR": str(cache_dir)}),
+                mock.patch.object(Path, "home", return_value=empty_home),
+            ):
+                self.assertEqual(_avr_nm(), str(nm_path))
 
 
 if __name__ == "__main__":
