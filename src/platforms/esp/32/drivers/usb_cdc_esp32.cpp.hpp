@@ -369,6 +369,16 @@ static inline TickType_t cdcMsToTicks(u32 ms) FL_NO_EXCEPT {
     return ticks > 0 ? static_cast<TickType_t>(ticks) : 1;
 }
 
+static inline TickType_t cdcFlushMsToTicks(u32 ms) FL_NO_EXCEPT {
+    constexpr u64 kMaxTicks = static_cast<u64>(portMAX_DELAY / 2);
+    const u64 period = static_cast<u64>(portTICK_PERIOD_MS > 0 ? portTICK_PERIOD_MS : 1);
+    const u64 ticks = static_cast<u64>(ms) / period;
+    if (ticks > kMaxTicks) {
+        return static_cast<TickType_t>(kMaxTicks);
+    }
+    return static_cast<TickType_t>(ticks);
+}
+
 static inline u32 cdcNowMs() FL_NO_EXCEPT {
     const u64 period = static_cast<u64>(portTICK_PERIOD_MS > 0 ? portTICK_PERIOD_MS : 1);
     return static_cast<u32>(static_cast<u64>(xTaskGetTickCount()) * period);
@@ -438,8 +448,9 @@ bool UsbCdcEsp32::flush(u32 timeoutMs) FL_NO_EXCEPT {
         return false;
     }
     if (mTxState.isStalled()) return false;
+    const u32 effectiveTimeoutMs = detail::clampUsbFlushTimeoutMs(mTxState, timeoutMs);
     const TickType_t start = xTaskGetTickCount();
-    const TickType_t timeout = cdcMsToTicks(timeoutMs);
+    const TickType_t timeout = cdcFlushMsToTicks(effectiveTimeoutMs);
     auto mutex = static_cast<SemaphoreHandle_t>(mTxMutex);
     if (xSemaphoreTake(mutex, timeout) != pdTRUE) return false;
     auto unlock = fl::make_scope_exit([mutex]() { xSemaphoreGive(mutex); });

@@ -225,6 +225,16 @@ static inline TickType_t usjMsToTicks(u32 ms) FL_NO_EXCEPT {
     return ticks > 0 ? static_cast<TickType_t>(ticks) : 1;
 }
 
+static inline TickType_t usjFlushMsToTicks(u32 ms) FL_NO_EXCEPT {
+    constexpr u64 kMaxTicks = static_cast<u64>(portMAX_DELAY / 2);
+    const u64 period = static_cast<u64>(portTICK_PERIOD_MS > 0 ? portTICK_PERIOD_MS : 1);
+    const u64 ticks = static_cast<u64>(ms) / period;
+    if (ticks > kMaxTicks) {
+        return static_cast<TickType_t>(kMaxTicks);
+    }
+    return static_cast<TickType_t>(ticks);
+}
+
 static inline u32 usjNowMs() FL_NO_EXCEPT {
     const u64 period = static_cast<u64>(portTICK_PERIOD_MS > 0 ? portTICK_PERIOD_MS : 1);
     return static_cast<u32>(static_cast<u64>(xTaskGetTickCount()) * period);
@@ -376,24 +386,34 @@ bool UsbSerialJtagEsp32::flush(u32 timeoutMs) FL_NO_EXCEPT {
         return false;
     }
 
+    const u32 effectiveTimeoutMs = detail::clampUsbFlushTimeoutMs(mTxState, timeoutMs);
+
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0)
-    // Wait for TX buffer to empty (all data transmitted)
-    const TickType_t timeout_ticks = usjMsToTicks(timeoutMs);
+    // Wait for TX buffer to empty (all data transmitted), bounded by mTxState.timeoutMs()
+    // Floor-convert ticks so flush never rounds above the configured cap.
+    const TickType_t timeout_ticks = usjFlushMsToTicks(effectiveTimeoutMs);
     const esp_err_t err = usb_serial_jtag_wait_tx_done(timeout_ticks);
     if (err != ESP_OK) {
         if (!isConnected()) {
             mTxState.setStalled(false);
-        } else if (err == ESP_ERR_TIMEOUT && timeoutMs > 0) {
+        } else if (err == ESP_ERR_TIMEOUT && timeout_ticks > 0) {
             mTxState.setStalled(true);
         }
         return false;
     }
     return true;
 #else
-    // ESP-IDF < 5.4.0: usb_serial_jtag_wait_tx_done() not available
-    (void)timeoutMs;
-    vTaskDelay(usjMsToTicks(10));
-    return true;
+    // ESP-IDF < 5.4.0 exposes neither usb_serial_jtag_wait_tx_done() nor any
+    // TX-ringbuffer occupancy query; return true on a best-effort basis once
+    // the bounded delay (at most 10 ms, floored to whole ticks) has elapsed,
+    // or when the caller explicitly requested a 0 ms budget.
+    const u32 delayMs = effectiveTimeoutMs < 10 ? effectiveTimeoutMs : 10;
+    const TickType_t delay_ticks = usjFlushMsToTicks(delayMs);
+    if (delay_ticks > 0) {
+        vTaskDelay(delay_ticks);
+        return true;
+    }
+    return effectiveTimeoutMs == 0;
 #endif
 #else
     (void)timeoutMs;
