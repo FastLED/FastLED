@@ -559,4 +559,11 @@
 # flash (+476 B vs the old pin) and 22668 B attributed RAM. Accept this
 # cost to prevent headless USB hangs. Empty-line recovery adds 0 B.
 # Hosted run 51018755493 agrees. Keep both hard budgets unchanged.
-320211
+# +72 B vs the previous baseline. Serialize NetworkDetector esp_netif
+# interface scans through esp_netif_tcpip_exec() + esp_netif_next_unsafe()
+# with an O(1) esp_netif_get_nr_of_ifs() == 0 fast path (PR #5695) to prevent
+# concurrent esp_netif_destroy() use-after-free while keeping 0 esp_netif
+# symbols linked into non-network sketches. Hosted Blink run 51128026070
+# measured 320283 B image flash (220 B below unchanged 320503 B ceiling)
+# and unchanged 22668 B attributed RAM.
+320283
