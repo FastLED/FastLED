@@ -543,4 +543,14 @@
 # invalidation hooks in pinMode() (#5668 / PR #5672) dead-strip unused PWM
 # teardown and bitbang pin-cache storage from Blink; hosted Blink run
 # 50953547905 measured 319315 B image flash and 22655 B attributed RAM.
-319315
+# +420 B vs the previous baseline. RMT5 legacy show() hot-path optimization
+# (#5356 / PR #5676): adds dual-core same-core ISR handoff fast path
+# (isIsrHandoffComplete + same-core waitAllDone exit without 10 us sleep),
+# register-hoisted encode_ws2812_rgb_direct(), deferred millis() in
+# waitForState(), zero-copy rgbwConfig()/rgbwwConfig(), and single-scan
+# esp_netif_get_ifkey() Wi-Fi detection. Cuts ESP32-C6 legacy RMT show() from
+# 8,917 -> 6,414 instr/show (-28.1%) and 136.2 -> 100.1 us (-26.5%) while
+# removing waitAllDone(100) + 10 us delay on dual-core ESP32-S3. Hosted Blink
+# run 50983431399 measured 319735 B image flash (768 B below unchanged
+# 320503 B ceiling) and 22656 B attributed RAM.
+319735

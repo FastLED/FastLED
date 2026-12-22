@@ -107,6 +107,9 @@ public:
     }
 
     static fl::size calculateMemoryBlocks(bool active) FL_NO_EXCEPT { return active ? 3 : 2; }
+    bool hasDistinctNetworkBlockStrategy() const FL_NO_EXCEPT {
+        return calculateMemoryBlocks(false) != calculateMemoryBlocks(true);
+    }
 
     fl::size rollbackAllocationCount() const FL_NO_EXCEPT {
         return mRollbackAllocationCount;

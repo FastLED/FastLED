@@ -242,6 +242,12 @@ public:
     /// otherwise RgbwwInvalid::value().
     Rgbww getRgbww() const FL_NO_EXCEPT { return mLegacySettings.rgbww(); }
 
+    /// @return The stored Rgbww configuration, or nullptr when the channel
+    /// holds none (zero-copy counterpart to getRgbww(), like rgbwConfig()).
+    const Rgbww* rgbwwConfig() const FL_NO_EXCEPT {
+        return mLegacySettings.mWhiteCfg.ptr<Rgbww>();
+    }
+
     /// Initialize the LED controller
     virtual void init() FL_NO_EXCEPT = 0;
 
@@ -395,7 +401,14 @@ public:
     /// Set the dithering mode for this controller to use
     /// @param ditherMode the dithering mode to set
     /// @returns a reference to the controller
-    inline CLEDController & setDither(fl::u8 ditherMode = BINARY_DITHER) FL_NO_EXCEPT { mLegacySettings.mDitherMode = ditherMode; settingsChanged(SettingsChange::Dither); return *this; }
+    inline CLEDController & setDither(fl::u8 ditherMode = BINARY_DITHER) FL_NO_EXCEPT {
+        if (mLegacySettings.mDitherMode == ditherMode) {
+            return *this;
+        }
+        mLegacySettings.mDitherMode = ditherMode;
+        settingsChanged(SettingsChange::Dither);
+        return *this;
+    }
 
     CLEDController& setScreenMap(const fl::XYMap& map, float diameter = -1.f) FL_NO_EXCEPT {
         // EngineEvents::onCanvasUiSet(this, map);

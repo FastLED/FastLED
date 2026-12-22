@@ -88,6 +88,7 @@ public:
     bool transmit(void* channel_handle, void* encoder_handle,
                   const u8* buffer, size_t buffer_size) FL_NO_EXCEPT override = 0;
     bool waitAllDone(void* channel_handle, u32 timeout_ms) FL_NO_EXCEPT override = 0;
+    bool isIsrHandoffComplete(void* channel_handle) FL_NO_EXCEPT override = 0;
     void* createEncoder(const ChipsetTiming& timing,
                         u32 resolution_hz) FL_NO_EXCEPT override = 0;
     void deleteEncoder(void* encoder_handle) FL_NO_EXCEPT override = 0;

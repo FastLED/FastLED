@@ -157,7 +157,9 @@ struct BinaryDither {
             const u8 s = scale[i];
             // Both operands are nonnegative. Avoid AVR's signed division
             // helper while retaining the byte wrap from 257 to 1 at s == 1.
-            u8 range = s ? (256u / s) + 1 : 0;
+            // Fast-path s >= 129 (256 / s == 1, so range == 2) to skip 32-bit
+            // division on every frame at brightness >= 50% (#5356).
+            u8 range = (s >= 129) ? 2 : (s ? static_cast<u8>((256u / s) + 1) : 0);
             d[i] = offset(q, range);
             if (range) { --range; }
             e[i] = range;

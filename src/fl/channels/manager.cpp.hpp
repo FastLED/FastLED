@@ -23,9 +23,13 @@ ChannelManager& ChannelManager::registry() FL_NO_EXCEPT {
     auto &manager = Singleton<ChannelManager>::instance();
     // The optional thunk is retained only when the registry itself is used.
     // Local manager instances must not replace the singleton completion hook.
-    detail::setManagedCompletionWait([](u32 timeoutMs) {
-        return Singleton<ChannelManager>::instance().waitForReady(timeoutMs);
-    });
+    static bool sHooked = false;
+    if (!sHooked) {
+        sHooked = true;
+        detail::setManagedCompletionWait([](u32 timeoutMs) {
+            return Singleton<ChannelManager>::instance().waitForReady(timeoutMs);
+        });
+    }
     return manager;
 }
 
@@ -503,13 +507,13 @@ bool ChannelManager::waitForState(bool allowDraining, u32 timeoutMs) FL_NO_EXCEP
         return state == IChannelDriver::DriverState::READY ||
                (allowDraining && state == IChannelDriver::DriverState::DRAINING);
     };
-    const u32 startTime = timeoutMs > 0 ? millis() : 0;
-
     // Tier 1: instant non-blocking check (avoid micros() / millis() cost on
     // the common already-ready path).
     if (condition()) {
         return true;
     }
+
+    const u32 startTime = timeoutMs > 0 ? millis() : 0;
 
     // Tier 2: bounded microsecond spin (#2818). Catches short DMA tails
     // (APA102 small strips, WS2812B <=8 LEDs) without paying the >=1-tick
