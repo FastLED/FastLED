@@ -188,6 +188,12 @@ bool flush(u32 timeoutMs = 1000) FL_NO_EXCEPT;
 // Returns true if serial is initialized and available
 bool serial_ready() FL_NO_EXCEPT;
 
+// Wait up to timeoutMs milliseconds for serial port readiness (e.g. USB-CDC
+// host attachment). Returns true as soon as serial_ready() becomes true, or
+// false if timeoutMs elapses so headless sketches continue booting instead of
+// hanging forever (FastLED #5677/#5680).
+bool serial_wait(u32 timeoutMs = 2000) FL_NO_EXCEPT;
+
 // =============================================================================
 // Timing Functions
 // =============================================================================
@@ -203,6 +209,7 @@ using available_handler_t = fl::function<int()>;
 using read_handler_t = fl::function<int()>;
 using flush_handler_t = fl::function<bool(u32)>;
 using write_bytes_handler_t = fl::function<size_t(const u8*, size_t)>;
+using serial_ready_handler_t = fl::function<bool()>;
 
 // Inject function handlers for testing
 void inject_print_handler(const print_handler_t& handler) FL_NO_EXCEPT;
@@ -211,6 +218,7 @@ void inject_available_handler(const available_handler_t& handler) FL_NO_EXCEPT;
 void inject_read_handler(const read_handler_t& handler) FL_NO_EXCEPT;
 void inject_flush_handler(const flush_handler_t& handler) FL_NO_EXCEPT;
 void inject_write_bytes_handler(const write_bytes_handler_t& handler) FL_NO_EXCEPT;
+void inject_serial_ready_handler(const serial_ready_handler_t& handler) FL_NO_EXCEPT;
 
 // Clear all injected handlers (restores default behavior)
 void clear_io_handlers() FL_NO_EXCEPT;
@@ -222,6 +230,7 @@ void clear_available_handler() FL_NO_EXCEPT;
 void clear_read_handler() FL_NO_EXCEPT;
 void clear_flush_handler() FL_NO_EXCEPT;
 void clear_write_bytes_handler() FL_NO_EXCEPT;
+void clear_serial_ready_handler() FL_NO_EXCEPT;
 
 #endif // FASTLED_TESTING
 

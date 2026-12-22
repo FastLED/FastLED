@@ -721,6 +721,34 @@ fn regex_raw_array_declaration() -> &'static Regex {
     })
 }
 
+/// Inner condition of a bare unbounded `while (...)` serial wait (#5680),
+/// after outer balanced parentheses around the `while` condition have been
+/// stripped. Matches only when the entire condition is `!Serial` /
+/// `!fl::serial_ready()` (with optional balanced grouping parens around the
+/// operand) and no timeout bound (`&&`, `<`, etc.).
+fn regex_bare_serial_wait_cond() -> &'static Regex {
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    VALUE.get_or_init(|| {
+        Regex::new(
+            r"^\s*!\s*(?:(?:fl|)::)?(?:Serial|fl_serial|serial_ready\s*\(\s*\))\s*$",
+        )
+        .unwrap()
+    })
+}
+
+/// Start of a `while (` statement header.
+fn regex_while_head() -> &'static Regex {
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    VALUE.get_or_init(|| Regex::new(r"\bwhile\s*\(").unwrap())
+}
+
+/// Suppression marker for `ExampleSerialWaitChecker`: requires a reason after
+/// `-` or `:` (e.g. `// ok serial-wait - interactive bench`).
+fn regex_ok_serial_wait() -> &'static Regex {
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    VALUE.get_or_init(|| Regex::new(r"(?i)\bok\s+serial-wait\s*[-:]\s*\S").unwrap())
+}
+
 #[cfg(test)]
 mod noexcept_special_regex_tests {
     use super::{regex_has_destructor_noexcept_special, regex_has_noexcept_special};

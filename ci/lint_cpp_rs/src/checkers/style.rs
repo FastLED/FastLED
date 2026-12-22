@@ -450,6 +450,224 @@ impl FileContentChecker for ExampleSerialChecker {
     }
 }
 
+struct ExampleSerialWaitChecker;
+
+impl FileContentChecker for ExampleSerialWaitChecker {
+    fn name(&self) -> &'static str {
+        "ExampleSerialWaitChecker"
+    }
+
+    fn should_process_file(&self, file_path: &str, project_root: &Path) -> bool {
+        if !ends_with_any(file_path, &[".ino", ".cpp", ".h", ".hpp", ".cpp.hpp"]) {
+            return false;
+        }
+        let normalized = normalize_path(file_path);
+        is_under_project_subpath(&normalized, project_root, "examples")
+    }
+
+    fn check_file_content(&self, file_content: &FileContent) -> Vec<(usize, String)> {
+        if !file_content.content.contains("while") {
+            return Vec::new();
+        }
+        let mut violations = Vec::new();
+        let mut comment_state = CommentScanState::default();
+        let mut line_start_states: Vec<CommentScanState> =
+            Vec::with_capacity(file_content.lines.len());
+        let mut line_offsets: Vec<usize> = Vec::with_capacity(file_content.lines.len());
+        let mut masked_source = String::with_capacity(file_content.content.len());
+
+        for line in &file_content.lines {
+            line_start_states.push(comment_state.clone());
+            line_offsets.push(masked_source.len());
+            let masked = mask_macro_prefix_literals_and_comments(line, &mut comment_state);
+            masked_source.push_str(&masked);
+            masked_source.push('\n');
+        }
+
+        for m in regex_while_head().find_iter(&masked_source) {
+            let open_paren = m.end() - 1;
+            let Some(close_paren) = find_serial_wait_matching_paren(&masked_source, open_paren) else {
+                continue;
+            };
+            let raw_cond = &masked_source[open_paren + 1..close_paren];
+            if !is_bare_serial_wait_condition(raw_cond) {
+                continue;
+            }
+            let start_line_idx = line_offsets
+                .partition_point(|&offset| offset <= m.start())
+                .saturating_sub(1);
+            let end_line_idx = line_offsets
+                .partition_point(|&offset| offset <= close_paren)
+                .saturating_sub(1);
+            let suppressed = (start_line_idx..=end_line_idx).any(|idx| {
+                serial_wait_suppressed_by_line_comment(
+                    &file_content.lines[idx],
+                    &line_start_states[idx],
+                )
+            });
+            if suppressed {
+                continue;
+            }
+            let stripped = file_content.lines[start_line_idx].trim();
+            violations.push((
+                start_line_idx + 1,
+                format!(
+                    "Unbounded serial wait `{stripped}` hangs forever on power-only USB (USB-CDC on boot, FastLED #5677/#5680).\n      Use `fl::serial_wait(2000);` or a bounded timeout (e.g. `while (!Serial && millis() < 3000)`) instead.\n      If an unbounded wait is genuinely required, suppress with `// ok serial-wait - <reason>` on the same line."
+                ),
+            ));
+        }
+
+        violations
+    }
+}
+
+fn find_serial_wait_matching_paren(source: &str, open_paren: usize) -> Option<usize> {
+    let mut depth: usize = 0;
+    for (offset, ch) in source[open_paren..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open_paren + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn strip_enclosing_parens(mut expr: &str) -> &str {
+    loop {
+        let trimmed = expr.trim();
+        if trimmed.starts_with('(')
+            && trimmed.ends_with(')')
+            && find_serial_wait_matching_paren(trimmed, 0) == Some(trimmed.len() - 1)
+        {
+            expr = &trimmed[1..trimmed.len() - 1];
+        } else {
+            return trimmed;
+        }
+    }
+}
+
+fn is_bare_serial_wait_condition(raw_cond: &str) -> bool {
+    let outer = strip_enclosing_parens(raw_cond);
+    if regex_bare_serial_wait_cond().is_match(outer) {
+        return true;
+    }
+    if let Some(after_bang) = outer.strip_prefix('!') {
+        let inner = strip_enclosing_parens(after_bang);
+        let reconstructed = format!("!{inner}");
+        return regex_bare_serial_wait_cond().is_match(&reconstructed);
+    }
+    false
+}
+
+fn serial_wait_suppressed_by_line_comment(line: &str, start_state: &CommentScanState) -> bool {
+    let mut search_from = 0;
+    while let Some(rel) = line[search_from..].find("//") {
+        let idx = search_from + rel;
+        let probe = format!("{}\u{1}", &line[..idx]);
+        let mut state = start_state.clone();
+        let masked = mask_macro_prefix_literals_and_comments(&probe, &mut state);
+        if masked.ends_with('\u{1}') && regex_ok_serial_wait().is_match(&line[idx..]) {
+            return true;
+        }
+        search_from = idx + 2;
+    }
+    false
+}
+
+#[cfg(test)]
+mod example_serial_wait_tests {
+    use super::*;
+
+    fn check(path: &str, content: &str) -> Vec<usize> {
+        let fc = FileContent {
+            path: normalize_path(path),
+            content: content.to_string(),
+            lines: content.lines().map(str::to_string).collect(),
+        };
+        ExampleSerialWaitChecker
+            .check_file_content(&fc)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect()
+    }
+
+    #[test]
+    fn flags_bare_unbounded_serial_wait_forms() {
+        let src = "\
+while (!Serial);\n\
+while (!Serial) {}\n\
+while (!Serial) {\n\
+    delay(10);\n\
+}\n\
+while (!::Serial);\n\
+while (!fl::Serial) {}\n\
+while (!fl::fl_serial);\n\
+while (!fl::serial_ready());\n\
+while (!fl::serial_ready()) { delay(1); }\n\
+while ((!Serial));\n\
+while (!(Serial));\n\
+while (!(fl::serial_ready()));\n\
+while (\n\
+    !Serial\n\
+);\n";
+        assert_eq!(
+            check("examples/Demo/Demo.ino", src),
+            vec![1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        );
+    }
+
+    #[test]
+    fn allows_bounded_waits_and_other_serial_loops() {
+        let src = "\
+fl::serial_wait(2000);\n\
+fl::Serial.wait(2000);\n\
+while (!Serial && millis() < 3000) {}\n\
+while ((!Serial) && millis() < 3000) {}\n\
+while ((!(Serial)) && millis() < 3000) {}\n\
+while (!Serial && (millis() - start) < timeout) {}\n\
+while (!fl::serial_ready() && (millis() - t0) < 2000) { delay(10); }\n\
+while (!Serial.available()) { delay(1); }\n\
+// while (!Serial);\n\
+/* while (!Serial) {} */\n\
+const char* msg = \"while (!Serial);\";\n\
+while (!Serial); // ok serial-wait - interactive bench fixture\n\
+while (!fl::serial_ready()) {} // ok serial-wait: waits for host debugger\n\
+while (\n\
+    !Serial\n\
+); // ok serial-wait - multiline suppressed\n";
+        assert!(check("examples/Demo/Demo.ino", src).is_empty());
+    }
+
+    #[test]
+    fn bare_suppression_without_reason_still_flags() {
+        let src = "\
+while (!Serial); // ok serial-wait\n\
+while (!Serial); // ok serial-wait -\n\
+while (!Serial); /* // ok serial-wait - fake */\n\
+while (!Serial); const char* s = \"// ok serial-wait - fake\";\n";
+        assert_eq!(check("examples/Demo/Demo.ino", src), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn scope_is_restricted_to_examples() {
+        let root = Path::new("/repo");
+        assert!(ExampleSerialWaitChecker.should_process_file("/repo/examples/Remote/Remote.ino", root));
+        assert!(ExampleSerialWaitChecker.should_process_file("examples/Demo/helper.h", root));
+        assert!(ExampleSerialWaitChecker.should_process_file(
+            r"C:\repo\examples\Remote\Remote.ino",
+            Path::new(r"C:\repo")
+        ));
+        assert!(!ExampleSerialWaitChecker.should_process_file("/repo/src/platforms/arduino/io_arduino.hpp", root));
+        assert!(!ExampleSerialWaitChecker.should_process_file("/repo/tests/unit/fl/stl/cstdio.cpp", root));
+    }
+}
+
 struct AutoResearchRuntimeOutputChecker;
 
 impl FileContentChecker for AutoResearchRuntimeOutputChecker {

@@ -183,7 +183,10 @@ bool ParlioPeripheralESPImpl::initialize(const ParlioPeripheralConfig& config) F
         ? PARLIO_BIT_PACK_ORDER_LSB
         : PARLIO_BIT_PACK_ORDER_MSB;
     esp_config.sample_edge = PARLIO_SAMPLE_EDGE_POS;
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 2)
+    // Older PARLIO drivers select the DMA burst internally.
     esp_config.dma_burst_size = 64;  // Match ESP32-P4 cache line size (64 bytes)
+#endif
 
     // Assign GPIO pins
     FL_LOG_PARLIO("PARLIO_PERIPH: GPIO pins:");
@@ -428,8 +431,12 @@ u8* ParlioPeripheralESPImpl::allocateDmaBuffer(size_t size) FL_NO_EXCEPT {
         // ESP32-P4 PSRAM does not carry MALLOC_CAP_DMA in ESP-IDF 5.5+; PARLIO
         // AXI-DMA streams directly from 64-byte cache-aligned PSRAM with msync.
         constexpr u32 psram_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_CACHE_ALIGNED | MALLOC_CAP_8BIT;
-#else
+#elif defined(MALLOC_CAP_CACHE_ALIGNED)
         constexpr u32 psram_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_CACHE_ALIGNED | MALLOC_CAP_8BIT;
+#else
+        // IDF 5.1 has no cache alignment capability. The aligned allocator
+        // below still enforces 64-byte alignment and the DMA requirement.
+        constexpr u32 psram_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
 #endif
         buffer = static_cast<u8*>(
             heap_caps_aligned_calloc(64, aligned_size, 1, psram_caps)

@@ -55,9 +55,7 @@ static fl::Remote* pRemote = nullptr;
 
 void setup() {
     Serial.begin(115200);
-    while (!Serial) {
-        ; // Wait for serial port to connect (needed for some boards)
-    }
+    fl::serial_wait(2000);  // Wait up to 2s for serial host without hanging headless
 
     Serial.println("\n==============================================");
     Serial.println("   HTTP RPC SERVER - Streaming Example");

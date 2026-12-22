@@ -11,6 +11,7 @@
 #include "fl/stl/string.h"
 #include "fl/stl/strstream.h"
 #include "fl/stl/vector.h"
+#include "fl/system/serial.h"
 #include "test.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
@@ -521,6 +522,112 @@ FL_TEST_CASE("fl::readStringUntil times out after inactivity") {
     fl::sstream buffer;
     bool success = fl::readStringUntil(buffer, '\n', '\r', fl::optional<fl::u32>(100));
     FL_CHECK_FALSE(success);
+
+    fl::clear_io_handlers();
+    fl::clear_time_provider();
+}
+
+// FastLED #5680: bounded fl::serial_wait() and fl::fl_serial.wait()
+FL_TEST_CASE("fl::serial_wait returns true immediately when already ready") {
+    fl::MockTimeProvider mock(1000);
+    fl::inject_time_provider([&mock]() { return mock(); });
+    int polls = 0;
+    fl::inject_serial_ready_handler([&]() {
+        ++polls;
+        return true;
+    });
+
+    FL_CHECK(fl::serial_wait(2000));
+    FL_CHECK_EQ(polls, 1);
+    FL_CHECK_EQ(fl::millis(), 1000u);
+
+    fl::clear_io_handlers();
+    fl::clear_time_provider();
+}
+
+FL_TEST_CASE("fl::serial_wait returns false immediately for timeout 0 when not ready") {
+    fl::MockTimeProvider mock(1000);
+    fl::inject_time_provider([&mock]() { return mock(); });
+    int polls = 0;
+    fl::inject_serial_ready_handler([&]() {
+        ++polls;
+        return false;
+    });
+
+    FL_CHECK_FALSE(fl::serial_wait(0));
+    FL_CHECK_EQ(polls, 1);
+
+    fl::clear_io_handlers();
+    fl::clear_time_provider();
+}
+
+FL_TEST_CASE("fl::serial_wait returns true once host attaches before timeout") {
+    fl::MockTimeProvider mock(1000);
+    fl::inject_time_provider([&mock]() { return mock(); });
+    int polls = 0;
+    fl::inject_serial_ready_handler([&]() {
+        ++polls;
+        if (polls >= 3) {
+            return true;
+        }
+        mock.advance(10);
+        return false;
+    });
+
+    FL_CHECK(fl::serial_wait(100));
+    FL_CHECK_EQ(polls, 3);
+
+    fl::clear_io_handlers();
+    fl::clear_time_provider();
+}
+
+FL_TEST_CASE("fl::serial_wait returns false when timeout elapses without host") {
+    fl::MockTimeProvider mock(1000);
+    fl::inject_time_provider([&mock]() { return mock(); });
+    fl::inject_serial_ready_handler([&]() {
+        mock.advance(10);
+        return false;
+    });
+
+    FL_CHECK_FALSE(fl::serial_wait(50));
+    FL_CHECK_GE(fl::millis() - 1000u, 50u);
+
+    fl::clear_io_handlers();
+    fl::clear_time_provider();
+}
+
+FL_TEST_CASE("fl::serial_wait handles u32 millis() wrap-around") {
+    fl::MockTimeProvider mock(0xFFFFFFF0u);
+    fl::inject_time_provider([&mock]() { return mock(); });
+    int polls = 0;
+    fl::inject_serial_ready_handler([&]() {
+        ++polls;
+        mock.advance(10);
+        return false;
+    });
+
+    FL_CHECK_FALSE(fl::serial_wait(50));
+    FL_CHECK_GE(static_cast<fl::u32>(fl::millis() - 0xFFFFFFF0u), 50u);
+
+    fl::clear_serial_ready_handler();
+    // Default host serial_ready() is true, so default-timeout serial_wait() returns true.
+    FL_CHECK(fl::serial_wait());
+
+    fl::clear_io_handlers();
+    fl::clear_time_provider();
+}
+
+FL_TEST_CASE("fl::fl_serial.wait delegates to fl::serial_wait") {
+    fl::MockTimeProvider mock(1000);
+    fl::inject_time_provider([&mock]() { return mock(); });
+    fl::inject_serial_ready_handler([&]() { return true; });
+    FL_CHECK(fl::fl_serial.wait(100));
+
+    fl::inject_serial_ready_handler([&]() {
+        mock.advance(25);
+        return false;
+    });
+    FL_CHECK_FALSE(fl::fl_serial.wait(50));
 
     fl::clear_io_handlers();
     fl::clear_time_provider();
