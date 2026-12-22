@@ -100,6 +100,11 @@ FL_NO_INLINE void FxEngine::pollAudioProcessor(fl::u32 now) FL_NO_EXCEPT {
     // Without this, draw() would read stale levels from the previous frame.
     fl::task::Scheduler::instance().update();
 
+    // A scheduled task may clear the audio processor via setAudio({}).
+    if (!mAudioProcessor) {
+        return;
+    }
+
     // Poll the wired audio processor for one frame per draw cycle.
     AudioFrame af;
     af.bass = mAudioProcessor->getBassLevel();
