@@ -229,3 +229,19 @@ FL_TEST_CASE("usb_tx_bounded: driver error exits cleanly without spinning (#5678
     FL_CHECK_EQ(tx.calls, 1);
     FL_CHECK(!state.isStalled());
 }
+
+FL_TEST_CASE("usb_tx_bounded: flush timeout clamps to configured TX timeout (#5681)") {
+    fl::detail::UsbTxState state{};
+    // Default TX timeout is 20ms; default UART-style fl::flush(1000) clamps to 20ms.
+    FL_CHECK_EQ(fl::detail::clampUsbFlushTimeoutMs(state, 1000), fl::detail::kDefaultUsbTxTimeoutMs);
+    // Explicit shorter caller timeout (including 0) is preserved.
+    FL_CHECK_EQ(fl::detail::clampUsbFlushTimeoutMs(state, 5), 5u);
+    FL_CHECK_EQ(fl::detail::clampUsbFlushTimeoutMs(state, 0), 0u);
+    // Custom higher TX timeout is honored up to the requested flush timeout.
+    state.setTimeoutMs(75);
+    FL_CHECK_EQ(fl::detail::clampUsbFlushTimeoutMs(state, 1000), 75u);
+    FL_CHECK_EQ(fl::detail::clampUsbFlushTimeoutMs(state, 40), 40u);
+    // Zero-block mode clamps flush to 0ms as well.
+    state.setTimeoutMs(0);
+    FL_CHECK_EQ(fl::detail::clampUsbFlushTimeoutMs(state, 1000), 0u);
+}

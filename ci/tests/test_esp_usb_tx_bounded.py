@@ -265,6 +265,39 @@ int main() {
     CHECK(g.captured_len == 700, "self-healed writeln must deliver full 699B + newline");
     CHECK(g.captured[699] == '\\n', "newline must be delivered");
 
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0)
+    // 4b. Unstalled flush(1000) when host stops draining (ringbuffer had space
+    // for write() so mTxStalled is still false) must clamp to mTxState.timeoutMs()
+    // (20ms default), NOT block for the 1000ms UART default (#5681 hardware find).
+    g.connected = true;
+    g.flush_calls = 0;
+    g.total_wait_ticks = 0;
+    CHECK(!usj.flush(1000), "unstalled flush on closed monitor returns false");
+    CHECK(g.flush_calls == 1, "unstalled flush invokes wait_tx_done once");
+    CHECK(g.total_wait_ticks <= 20, "unstalled flush(1000) must clamp to <= 20ms TX timeout");
+    // Second flush immediately sees mTxStalled == true and skips wait_tx_done in 0ms.
+    g.flush_calls = 0;
+    g.total_wait_ticks = 0;
+    CHECK(!usj.flush(1000), "stalled flush returns false immediately");
+    CHECK(g.flush_calls == 0, "stalled flush must skip wait_tx_done");
+    // Re-heal before disconnected test.
+    g.tx_capacity = 64;
+    CHECK(usj.write(payload, 4) == 4, "re-heal write succeeds");
+#else
+    // IDF < 5.4 flush() clamps vTaskDelay to min(effectiveTimeoutMs, 10) and skips when 0.
+    g.now_ticks = 1000;
+    CHECK(usj.flush(1000), "IDF < 5.4 flush(1000) returns true");
+    CHECK(g.now_ticks - 1000 == 10, "IDF < 5.4 flush(1000) caps delay at 10ms");
+    g.now_ticks = 1000;
+    CHECK(usj.flush(4), "IDF < 5.4 flush(4) returns true");
+    CHECK(g.now_ticks - 1000 == 4, "IDF < 5.4 flush(4) honors shorter timeout");
+    usj.setTxTimeoutMs(0);
+    g.now_ticks = 1000;
+    CHECK(usj.flush(1000), "IDF < 5.4 zero-timeout flush returns true");
+    CHECK(g.now_ticks == 1000, "IDF < 5.4 zero-timeout flush skips vTaskDelay");
+    usj.setTxTimeoutMs(20);
+#endif
+
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
     // 5. Disconnected USB: 0 write calls and 0 flush calls.
     g.connected = false;
@@ -496,6 +529,13 @@ int main() {
     cdc.writeln("recovered");
     CHECK(g.captured_len == 10, "self-healed CDC writeln must deliver 10 bytes");
     CHECK(std::memcmp(g.captured, "recovered\\n", 10) == 0, "payload must match");
+
+    // 5. Unstalled flush(1000) when ringbuffer partially filled (tx_avail < BUFSIZE)
+    // must clamp to configured TX timeout (20ms), NOT block 1000ms (#5681).
+    g.tx_avail = 128; // < CFG_TUD_CDC_TX_BUFSIZE (512), host stopped draining
+    t0 = g.now_ticks;
+    CHECK(!cdc.flush(1000), "unstalled CDC flush on stopped host returns false");
+    CHECK(g.now_ticks - t0 <= 20, "unstalled CDC flush(1000) must clamp to <= 20ms");
 
     return 0;
 }

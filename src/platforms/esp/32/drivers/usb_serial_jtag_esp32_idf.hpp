@@ -375,14 +375,16 @@ bool UsbSerialJtagEsp32::flush(u32 timeoutMs) FL_NO_EXCEPT {
         return false;
     }
 
+    const u32 effectiveTimeoutMs = detail::clampUsbFlushTimeoutMs(mTxState, timeoutMs);
+
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0)
-    // Wait for TX buffer to empty (all data transmitted)
-    const TickType_t timeout_ticks = usjMsToTicks(timeoutMs);
+    // Wait for TX buffer to empty (all data transmitted), bounded by mTxState.timeoutMs()
+    const TickType_t timeout_ticks = usjMsToTicks(effectiveTimeoutMs);
     const esp_err_t err = usb_serial_jtag_wait_tx_done(timeout_ticks);
     if (err != ESP_OK) {
         if (!isConnected()) {
             mTxState.setStalled(false);
-        } else if (err == ESP_ERR_TIMEOUT && timeoutMs > 0) {
+        } else if (err == ESP_ERR_TIMEOUT && effectiveTimeoutMs > 0) {
             mTxState.setStalled(true);
         }
         return false;
@@ -390,8 +392,10 @@ bool UsbSerialJtagEsp32::flush(u32 timeoutMs) FL_NO_EXCEPT {
     return true;
 #else
     // ESP-IDF < 5.4.0: usb_serial_jtag_wait_tx_done() not available
-    (void)timeoutMs;
-    vTaskDelay(usjMsToTicks(10));
+    const u32 delayMs = effectiveTimeoutMs < 10 ? effectiveTimeoutMs : 10;
+    if (delayMs > 0) {
+        vTaskDelay(usjMsToTicks(delayMs));
+    }
     return true;
 #endif
 #else

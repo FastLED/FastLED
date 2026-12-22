@@ -181,5 +181,14 @@ inline size_t writeUsbBounded(UsbTxState& state,
     return totalWritten;
 }
 
+/// Clamp a requested USB flush timeout against the configured TX timeout
+/// budget so default `fl::flush()` (1000 ms UART default) cannot bypass
+/// the bounded USB-CDC / USB-Serial-JTAG stall ceiling (default 20 ms).
+inline u32 clampUsbFlushTimeoutMs(const UsbTxState& state,
+                                  u32 requestedTimeoutMs) FL_NO_EXCEPT {
+    const u32 txTimeoutMs = state.timeoutMs();
+    return requestedTimeoutMs < txTimeoutMs ? requestedTimeoutMs : txTimeoutMs;
+}
+
 }  // namespace detail
 }  // namespace fl

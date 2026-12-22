@@ -434,8 +434,9 @@ bool UsbCdcEsp32::flush(u32 timeoutMs) FL_NO_EXCEPT {
         return false;
     }
     if (mTxState.isStalled()) return false;
+    const u32 effectiveTimeoutMs = detail::clampUsbFlushTimeoutMs(mTxState, timeoutMs);
     const TickType_t start = xTaskGetTickCount();
-    const TickType_t timeout = cdcMsToTicks(timeoutMs);
+    const TickType_t timeout = cdcMsToTicks(effectiveTimeoutMs);
     auto mutex = static_cast<SemaphoreHandle_t>(mTxMutex);
     if (xSemaphoreTake(mutex, timeout) != pdTRUE) return false;
     auto unlock = fl::make_scope_exit([mutex]() { xSemaphoreGive(mutex); });
