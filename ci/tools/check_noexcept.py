@@ -161,7 +161,7 @@ def _xcrun_macos_sdk_path() -> str:
             errors="replace",
             timeout=30,
         )
-    except (OSError, TimeoutExpired):
+    except (OSError, RuntimeError, TimeoutExpired):
         return ""
     if result.returncode != 0:
         return ""
