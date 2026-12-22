@@ -344,7 +344,9 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         } else {
             return;
         }
-        if ((hasChannelInUse() || !mPendingChannels.empty()) && !waitForReady()) {
+        if ((hasChannelInUse() || !mPendingChannels.empty() ||
+             !mTransmittingChannels.empty()) &&
+            !waitForReady()) {
             // Preserve the active frame until its completion callback arrives.
             mEnqueuedChannels.clear();
             return;

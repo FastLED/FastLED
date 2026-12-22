@@ -93,6 +93,7 @@ FL_EXTERN_C_BEGIN
 FL_LINK_WEAK esp_netif_t* esp_netif_get_handle_from_ifkey(const char* if_key);
 FL_LINK_WEAK esp_netif_t* esp_netif_next(esp_netif_t* netif);
 FL_LINK_WEAK const char* esp_netif_get_desc(esp_netif_t* esp_netif);
+FL_LINK_WEAK const char* esp_netif_get_ifkey(esp_netif_t* esp_netif);
 FL_LINK_WEAK bool esp_netif_is_netif_up(esp_netif_t* esp_netif);
 FL_LINK_WEAK esp_err_t esp_netif_get_ip_info(esp_netif_t* esp_netif, esp_netif_ip_info_t* ip_info);
 
@@ -115,6 +116,13 @@ bool anyNonEthernetNetif() FL_NO_EXCEPT {
     }
     for (esp_netif_t* n = esp_netif_next(nullptr); n != nullptr;
          n = esp_netif_next(n)) {
+        if (esp_netif_get_ifkey != nullptr) {
+            const char* key = esp_netif_get_ifkey(n);
+            if (key != nullptr && (fl::strcmp(key, "WIFI_STA_DEF") == 0 ||
+                                   fl::strcmp(key, "WIFI_AP_DEF") == 0)) {
+                return true;
+            }
+        }
         const char* desc = esp_netif_get_desc(n);
         if (desc == nullptr || (fl::strstr(desc, "eth") == nullptr &&
                                 fl::strstr(desc, "ETH") == nullptr)) {
