@@ -55,10 +55,14 @@ namespace fl {
 // unsupported so NeoPixelBusMethodSelector rejects them at compile time.
 template<typename TIMING>
 struct NeoPixelBusTimingClass {
-    static constexpr u32 kBitPeriodNs = TIMING::T1 + TIMING::T2 + TIMING::T3;
-    static constexpr bool kIs800Kbps = (kBitPeriodNs >= 1100 && kBitPeriodNs <= 1400);
-    static constexpr bool kIs400Kbps = (kBitPeriodNs >= 2200 && kBitPeriodNs <= 2800);
-    static constexpr bool kIsSupported = kIs800Kbps || kIs400Kbps;
+    enum : u32 {
+        kBitPeriodNs = TIMING::T1 + TIMING::T2 + TIMING::T3
+    };
+    enum : bool {
+        kIs800Kbps = (kBitPeriodNs >= 1100 && kBitPeriodNs <= 1400),
+        kIs400Kbps = (kBitPeriodNs >= 2200 && kBitPeriodNs <= 2800),
+        kIsSupported = (kIs800Kbps || kIs400Kbps)
+    };
 };
 
 // Method selection keyed on TIMING bit period (800 kHz vs 400 kHz).
@@ -73,9 +77,13 @@ struct NeoPixelBusTimingClass {
 // - works on ESP32-C6 and ESP32-H2 where NeoPixelBus omits NeoEsp32RmtMethod.
 template<int DATA_PIN, typename TIMING = TIMING_WS2812_800KHZ>
 struct NeoPixelBusMethodSelector {
-    static constexpr u32 kBitPeriodNs = NeoPixelBusTimingClass<TIMING>::kBitPeriodNs;
-    static constexpr bool kIs800Kbps = NeoPixelBusTimingClass<TIMING>::kIs800Kbps;
-    static constexpr bool kIs400Kbps = NeoPixelBusTimingClass<TIMING>::kIs400Kbps;
+    enum : u32 {
+        kBitPeriodNs = NeoPixelBusTimingClass<TIMING>::kBitPeriodNs
+    };
+    enum : bool {
+        kIs800Kbps = NeoPixelBusTimingClass<TIMING>::kIs800Kbps,
+        kIs400Kbps = NeoPixelBusTimingClass<TIMING>::kIs400Kbps
+    };
     FL_STATIC_ASSERT(
         NeoPixelBusTimingClass<TIMING>::kIsSupported,
         "NeoPixelBus adapter only supports 800 kHz (1100-1400 ns) and 400 kHz (2200-2800 ns) clockless timings");

@@ -539,4 +539,8 @@
 # the unchanged 40016 B RAM ceiling).
 # -544 B vs the previous baseline. Shared ESP assertion stream setup
 # (#5562); hosted Blink run 50554834406 measured 319491 B image flash.
-319491
+# -176 B vs the previous baseline. Lazy release_pin and output-pin-cache
+# invalidation hooks in pinMode() (#5668 / PR #5672) dead-strip unused PWM
+# teardown and bitbang pin-cache storage from Blink; hosted Blink run
+# 50953547905 measured 319315 B image flash and 22655 B attributed RAM.
+319315

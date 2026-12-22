@@ -3,6 +3,7 @@
 #include "fl/fx/video.h"
 #include "fl/audio/audio_processor.h"
 #include "fl/task/scheduler.h"
+#include "fl/stl/compiler_control.h"
 #include "fl/stl/noexcept.h"
 
 namespace fl {
@@ -93,6 +94,40 @@ FxPtr FxEngine::getFx(int id) FL_NO_EXCEPT {
     return FxPtr();
 }
 
+FL_NO_INLINE void FxEngine::pollAudioProcessor(fl::u32 now) FL_NO_EXCEPT {
+    // Bump the task scheduler so the audio auto-pump task runs NOW,
+    // feeding any pending I2S samples into the Processor before we read levels.
+    // Without this, draw() would read stale levels from the previous frame.
+    fl::task::Scheduler::instance().update();
+
+    // A scheduled task may clear the audio processor via setAudio({}).
+    if (!mAudioProcessor) {
+        return;
+    }
+
+    // Poll the wired audio processor for one frame per draw cycle.
+    AudioFrame af;
+    af.bass = mAudioProcessor->getBassLevel();
+    af.mid = mAudioProcessor->getMidLevel();
+    af.treble = mAudioProcessor->getTrebleLevel();
+    af.volume = mAudioProcessor->getEnergy();
+    af.beat = mAudioProcessor->isVibeBassSpike();
+    af.timestamp = now;
+    mAudioFront.push_back(af);
+}
+
+FL_NO_INLINE bool FxEngine::applyPendingTransition(fl::u32 now) FL_NO_EXCEPT {
+    FxPtr fx;
+    bool ok = mEffects.get(mCurrId, &fx);
+    if (!ok) {
+        // something went wrong.
+        return false;
+    }
+    mCompositor.startTransition(now, mDuration, fx);
+    mDurationSet = false;
+    return true;
+}
+
 bool FxEngine::draw(fl::u32 now, fl::span<CRGB> finalBuffer) FL_NO_EXCEPT {
     mTimeFunction.update(now);
     fl::u32 warpedTime = mTimeFunction.time();
@@ -101,49 +136,25 @@ bool FxEngine::draw(fl::u32 now, fl::span<CRGB> finalBuffer) FL_NO_EXCEPT {
     mAudioFront.swap(mAudioBack);
     mAudioBack.clear();
 
-    // Bump the task scheduler so the audio auto-pump task runs NOW,
-    // feeding any pending I2S samples into the Processor before we read levels.
-    // Without this, draw() would read stale levels from the previous frame.
     if (mAudioProcessor) {
-        fl::task::Scheduler::instance().update();
+        pollAudioProcessor(now);
     }
-
-    // If an audio processor is wired, poll it for one frame per draw cycle.
-    if (mAudioProcessor) {
-        AudioFrame af;
-        af.bass = mAudioProcessor->getBassLevel();
-        af.mid = mAudioProcessor->getMidLevel();
-        af.treble = mAudioProcessor->getTrebleLevel();
-        af.volume = mAudioProcessor->getEnergy();
-        af.beat = mAudioProcessor->isVibeBassSpike();
-        af.timestamp = now;
-        mAudioFront.push_back(af);
-    }
-
-    // Build AudioBatch on the stack — shared across both compositor layers.
-    // Passes Processor pointer for lazy access to vibe/equalizer/percussion.
-    fl::span<const AudioFrame> audioSpan(mAudioFront);
-    AudioBatch audioBatch(audioSpan, mAudioProcessor.get());
-    const AudioBatch *audioPtr =
-        (mAudioFront.empty() && !mAudioProcessor) ? nullptr : &audioBatch;
 
     if (mEffects.empty()) {
         return false;
     }
-    if (mDurationSet) {
-        FxPtr fx;
-        bool ok = mEffects.get(mCurrId, &fx);
-        if (!ok) {
-            // something went wrong.
-            return false;
-        }
-        mCompositor.startTransition(now, mDuration, fx);
-        mDurationSet = false;
+    if (mDurationSet && !applyPendingTransition(now)) {
+        return false;
     }
-    if (!mEffects.empty()) {
-        float speed = mTimeFunction.scale();
-        mCompositor.draw(now, warpedTime, finalBuffer, speed, audioPtr);
-    }
+
+    // Build AudioBatch on the stack only after transition setup completes so
+    // it does not overlap with transition locals on AVR's stack.
+    fl::span<const AudioFrame> audioSpan(mAudioFront);
+    AudioBatch audioBatch(audioSpan, mAudioProcessor.get());
+    const AudioBatch *audioPtr =
+        (mAudioFront.empty() && !mAudioProcessor) ? nullptr : &audioBatch;
+    float speed = mTimeFunction.scale();
+    mCompositor.draw(now, warpedTime, finalBuffer, speed, audioPtr);
     return true;
 }
 

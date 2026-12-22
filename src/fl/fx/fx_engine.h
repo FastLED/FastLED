@@ -130,6 +130,9 @@ class FxEngine {
     float getSpeed() const FL_NO_EXCEPT { return mTimeFunction.scale(); }
 
   private:
+    void pollAudioProcessor(fl::u32 now) FL_NO_EXCEPT;
+    bool applyPendingTransition(fl::u32 now) FL_NO_EXCEPT;
+
     int mCounter = 0;
     TimeWarp mTimeFunction;   // FxEngine controls the clock, to allow
                               // "time-bending" effects.
