@@ -444,6 +444,21 @@ def test_ast_compiler_args_preserve_non_windows_profile(
     assert check_noexcept._compiler_args(["-std=c++11"]) == ["-std=c++11"]
 
 
+def test_ast_compiler_args_append_macos_sdk_sysroot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(check_noexcept.sys, "platform", "darwin")
+    monkeypatch.setenv("SDKROOT", "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk")
+    assert check_noexcept._compiler_args(["-std=c++17"]) == [
+        "-std=c++17",
+        "-isysroot",
+        "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+    ]
+    assert check_noexcept._compiler_args(
+        ["-std=c++17", "-isysroot", "/custom/sdk"]
+    ) == ["-std=c++17", "-isysroot", "/custom/sdk"]
+
+
 def test_windows_sleep_branch_accepts_real_noexcept() -> None:
     # Validate the real Windows call bodies with host numeric types. Selecting
     # Windows before those types would mix LLP64 declarations with a Linux SDK.

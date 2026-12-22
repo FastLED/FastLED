@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import functools
 import os
 import re
 import shutil
@@ -144,9 +145,43 @@ _COMPILER_ARGS = [
 ]
 
 
+@functools.lru_cache(maxsize=1)
+def _xcrun_macos_sdk_path() -> str:
+    """Resolve the active macOS SDK path via xcrun once per process."""
+    xcrun = shutil.which("xcrun")
+    if not xcrun:
+        return ""
+    result = RunningProcess.run(
+        [xcrun, "--show-sdk-path"],
+        stdout=PIPE,
+        stderr=PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    if result.returncode != 0:
+        return ""
+    return (result.stdout or "").strip()
+
+
+def _macos_sdk_path() -> str:
+    """Return the macOS SDK path from SDKROOT or xcrun."""
+    env_sdk = os.environ.get("SDKROOT", "").strip()
+    if env_sdk:
+        return env_sdk
+    return _xcrun_macos_sdk_path()
+
+
 def _compiler_args(base_args: list[str] | None = None) -> list[str]:
-    """Match the native Windows GNU header profile for AST parsing (#4773)."""
+    """Match the host platform header profile for AST parsing (#4773)."""
     args = list(_COMPILER_ARGS if base_args is None else base_args)
+    if sys.platform == "darwin":
+        if "-isysroot" not in args:
+            sdk_path = _macos_sdk_path()
+            if sdk_path:
+                args.extend(["-isysroot", sdk_path])
+        return args
     if sys.platform != "win32":
         return args
     try:
