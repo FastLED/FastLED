@@ -215,10 +215,18 @@ def test_combined_lint_reports_every_noexcept_hit(
     assert not array_results.has_violations()
 
 
+@pytest.fixture(autouse=True)
+def _clear_macos_sdk_cache():
+    check_noexcept._xcrun_macos_sdk_path.cache_clear()
+    yield
+    check_noexcept._xcrun_macos_sdk_path.cache_clear()
+
+
 @pytest.mark.parametrize("combined", [False, True])
 def test_zero_exit_compiler_error_is_fatal(
     monkeypatch: pytest.MonkeyPatch, combined: bool
 ) -> None:
+    monkeypatch.setattr(check_noexcept, "_macos_sdk_path", lambda: "")
     monkeypatch.setattr(
         check_noexcept.RunningProcess,
         "run",
@@ -442,6 +450,43 @@ def test_ast_compiler_args_preserve_non_windows_profile(
     monkeypatch.setattr(check_noexcept.sys, "platform", "linux")
     assert check_noexcept._compiler_args() == check_noexcept._COMPILER_ARGS
     assert check_noexcept._compiler_args(["-std=c++11"]) == ["-std=c++11"]
+
+
+def test_ast_compiler_args_append_macos_sdk_sysroot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(check_noexcept.sys, "platform", "darwin")
+    monkeypatch.setenv("SDKROOT", "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk")
+    assert check_noexcept._compiler_args(["-std=c++17"]) == [
+        "-std=c++17",
+        "-isysroot",
+        "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+    ]
+    assert check_noexcept._compiler_args(
+        ["-std=c++17", "-isysroot", "/custom/sdk"]
+    ) == ["-std=c++17", "-isysroot", "/custom/sdk"]
+    monkeypatch.delenv("SDKROOT", raising=False)
+    monkeypatch.setattr(check_noexcept.shutil, "which", lambda name: "/usr/bin/xcrun")
+    monkeypatch.setattr(
+        check_noexcept.RunningProcess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="0 matches.\n"),
+    )
+    assert check_noexcept._compiler_args(["-std=c++17"]) == ["-std=c++17"]
+    check_noexcept._xcrun_macos_sdk_path.cache_clear()
+
+    def raise_timeout(*args, **kwargs):
+        raise check_noexcept.TimeoutExpired(cmd=["xcrun"], timeout=30)
+
+    monkeypatch.setattr(check_noexcept.RunningProcess, "run", raise_timeout)
+    assert check_noexcept._compiler_args(["-std=c++17"]) == ["-std=c++17"]
+    check_noexcept._xcrun_macos_sdk_path.cache_clear()
+
+    def raise_launch_error(*args, **kwargs):
+        raise RuntimeError("spawn failed")
+
+    monkeypatch.setattr(check_noexcept.RunningProcess, "run", raise_launch_error)
+    assert check_noexcept._compiler_args(["-std=c++17"]) == ["-std=c++17"]
 
 
 def test_windows_sleep_branch_accepts_real_noexcept() -> None:

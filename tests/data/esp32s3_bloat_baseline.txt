@@ -559,4 +559,8 @@
 # flash (+476 B vs the old pin) and 22668 B attributed RAM. Accept this
 # cost to prevent headless USB hangs. Empty-line recovery adds 0 B.
 # Hosted run 51018755493 agrees. Keep both hard budgets unchanged.
-320211
+# Lazy PinHooks singleton (#5673). Matched GCC 14.2 Blink on master
+# c48a7c3e16 and this PR: 320203 -> 320231 B image flash (+28 B),
+# 22668 -> 22676 B attributed RAM (+8 B). Accept the small cost to
+# initialize the hooks on first use. Hard ceilings unchanged.
+320231
