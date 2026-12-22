@@ -10,6 +10,8 @@ struct MockTransport {
     int capacity = 0;
     int errorCode = 0;
     int calls = 0;
+    fl::u32 nowMs = 100;
+    fl::u32 perCallCostMs = 0;
     bool disconnectDuringWrite = false;
     fl::vector<fl::u32> waitHistory;
     fl::string captured;
@@ -25,6 +27,7 @@ struct MockTransport {
             return errorCode;
         }
         if (capacity <= 0) {
+            nowMs += waitMs;
             return 0;
         }
         int n = static_cast<int>(len);
@@ -33,6 +36,7 @@ struct MockTransport {
         }
         captured.append(reinterpret_cast<const char*>(src), static_cast<size_t>(n));
         capacity -= n;
+        nowMs += perCallCostMs;
         return n;
     }
 };
@@ -47,7 +51,9 @@ FL_TEST_CASE("usb_tx_bounded: disconnected drops immediately without calling dri
     const fl::u8 data[16] = {'x'};
     const size_t n = fl::detail::writeUsbBounded(
         state, fl::span<const fl::u8>(data, sizeof(data)), 512,
+        tx.nowMs, state.timeoutMs(),
         [&]() { return tx.connected; },
+        [&]() { return tx.nowMs; },
         [&](const fl::u8* s, size_t l, fl::u32 w) { return tx.write(s, l, w); });
     FL_CHECK_EQ(n, 0u);
     FL_CHECK_EQ(tx.calls, 0);
@@ -62,7 +68,9 @@ FL_TEST_CASE("usb_tx_bounded: disconnect mid-write does not latch stalled (#5678
     const fl::u8 data[16] = {'d'};
     const size_t n = fl::detail::writeUsbBounded(
         state, fl::span<const fl::u8>(data, sizeof(data)), 512,
+        tx.nowMs, state.timeoutMs(),
         [&]() { return tx.connected; },
+        [&]() { return tx.nowMs; },
         [&](const fl::u8* s, size_t l, fl::u32 w) { return tx.write(s, l, w); });
     FL_CHECK_EQ(n, 0u);
     FL_CHECK_EQ(tx.calls, 1);
@@ -79,7 +87,9 @@ FL_TEST_CASE("usb_tx_bounded: stalled write bounds wait, fast-drops, then self-h
     const char* msg = "0123456789abcdefghij";
     const size_t n1 = fl::detail::writeUsbBounded(
         state, fl::span<const fl::u8>(reinterpret_cast<const fl::u8*>(msg), 20), 512,
+        tx.nowMs, state.timeoutMs(),
         [&]() { return tx.connected; },
+        [&]() { return tx.nowMs; },
         [&](const fl::u8* s, size_t l, fl::u32 w) { return tx.write(s, l, w); });
     FL_CHECK_EQ(n1, 10u);
     FL_CHECK(state.isStalled());
@@ -92,7 +102,9 @@ FL_TEST_CASE("usb_tx_bounded: stalled write bounds wait, fast-drops, then self-h
     tx.waitHistory.clear();
     const size_t n2 = fl::detail::writeUsbBounded(
         state, fl::span<const fl::u8>(reinterpret_cast<const fl::u8*>(msg), 20), 512,
+        tx.nowMs, state.timeoutMs(),
         [&]() { return tx.connected; },
+        [&]() { return tx.nowMs; },
         [&](const fl::u8* s, size_t l, fl::u32 w) { return tx.write(s, l, w); });
     FL_CHECK_EQ(n2, 0u);
     FL_CHECK(state.isStalled());
@@ -109,7 +121,9 @@ FL_TEST_CASE("usb_tx_bounded: stalled write bounds wait, fast-drops, then self-h
         state,
         fl::span<const fl::u8>(reinterpret_cast<const fl::u8*>(big.c_str()), big.size()),
         512,
+        tx.nowMs, state.timeoutMs(),
         [&]() { return tx.connected; },
+        [&]() { return tx.nowMs; },
         [&](const fl::u8* s, size_t l, fl::u32 w) { return tx.write(s, l, w); });
     FL_CHECK_EQ(n3, 700u);
     FL_CHECK(!state.isStalled());
@@ -117,6 +131,32 @@ FL_TEST_CASE("usb_tx_bounded: stalled write bounds wait, fast-drops, then self-h
     FL_CHECK_EQ(tx.waitHistory[0], 0u);   // probe succeeds
     FL_CHECK_EQ(tx.waitHistory[1], 20u);  // normal budget restored
     FL_CHECK_EQ(tx.captured, big);
+}
+
+FL_TEST_CASE("usb_tx_bounded: single overall deadline bounds slow partial chunks (#5678)") {
+    fl::detail::UsbTxState state(20, false);
+    MockTransport tx;
+    tx.connected = true;
+    tx.capacity = 1000;
+    tx.perCallCostMs = 15;  // each chunk burns 15ms of the 20ms overall deadline
+
+    fl::string data(1500, 'S');
+    const fl::u32 t0 = tx.nowMs;
+    const size_t n = fl::detail::writeUsbBounded(
+        state,
+        fl::span<const fl::u8>(reinterpret_cast<const fl::u8*>(data.c_str()), data.size()),
+        500,
+        t0, state.timeoutMs(),
+        [&]() { return tx.connected; },
+        [&]() { return tx.nowMs; },
+        [&](const fl::u8* s, size_t l, fl::u32 w) { return tx.write(s, l, w); });
+    // Chunk 1 gets 20ms (takes 15ms), chunk 2 gets remaining 5ms (takes 15ms -> elapsed=30 >= 20),
+    // chunk 3 sees deadline expired and latches stalled without issuing another blocking call.
+    FL_CHECK_EQ(n, 1000u);
+    FL_CHECK(state.isStalled());
+    FL_REQUIRE_EQ(tx.waitHistory.size(), 2u);
+    FL_CHECK_EQ(tx.waitHistory[0], 20u);
+    FL_CHECK_EQ(tx.waitHistory[1], 5u);
 }
 
 FL_TEST_CASE("usb_tx_bounded: driver error exits cleanly without spinning (#5678)") {
@@ -127,7 +167,9 @@ FL_TEST_CASE("usb_tx_bounded: driver error exits cleanly without spinning (#5678
     const fl::u8 data[8] = {'e'};
     const size_t n = fl::detail::writeUsbBounded(
         state, fl::span<const fl::u8>(data, sizeof(data)), 512,
+        tx.nowMs, state.timeoutMs(),
         [&]() { return tx.connected; },
+        [&]() { return tx.nowMs; },
         [&](const fl::u8* s, size_t l, fl::u32 w) { return tx.write(s, l, w); });
     FL_CHECK_EQ(n, 0u);
     FL_CHECK_EQ(tx.calls, 1);

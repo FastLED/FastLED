@@ -369,20 +369,28 @@ static inline TickType_t cdcMsToTicks(u32 ms) FL_NO_EXCEPT {
     return ticks > 0 ? static_cast<TickType_t>(ticks) : 1;
 }
 
+static inline u32 cdcNowMs() FL_NO_EXCEPT {
+    const u64 period = static_cast<u64>(portTICK_PERIOD_MS > 0 ? portTICK_PERIOD_MS : 1);
+    return static_cast<u32>(static_cast<u64>(xTaskGetTickCount()) * period);
+}
+
 size_t UsbCdcEsp32::write(const u8* buffer, size_t size) FL_NO_EXCEPT {
     if (!buffer || !size) return 0;
     if (!isConnected()) {
         mTxState.setStalled(false);
         return 0;
     }
-    const TickType_t lockTimeout = mTxState.isStalled() ? 0 : cdcMsToTicks(mTxState.timeoutMs());
+    const u32 startMs = cdcNowMs();
+    const u32 budgetMs = mTxState.timeoutMs();
+    const TickType_t lockTimeout = mTxState.isStalled() ? 0 : cdcMsToTicks(budgetMs);
     auto mutex = static_cast<SemaphoreHandle_t>(mTxMutex);
     if (xSemaphoreTake(mutex, lockTimeout) != pdTRUE) return 0;
     auto unlock = fl::make_scope_exit([mutex]() { xSemaphoreGive(mutex); });
 
     return detail::writeUsbBounded(
-        mTxState, fl::span<const u8>(buffer, size), CFG_TUD_CDC_TX_BUFSIZE,
+        mTxState, fl::span<const u8>(buffer, size), CFG_TUD_CDC_TX_BUFSIZE, startMs, budgetMs,
         [this]() FL_NO_EXCEPT { return isConnected(); },
+        []() FL_NO_EXCEPT { return cdcNowMs(); },
         [this](const u8* src, size_t chunk, u32 waitMs) FL_NO_EXCEPT -> i32 {
             const TickType_t start = xTaskGetTickCount();
             const TickType_t budget = cdcMsToTicks(waitMs);

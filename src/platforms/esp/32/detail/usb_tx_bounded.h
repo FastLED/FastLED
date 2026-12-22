@@ -11,9 +11,9 @@
 namespace fl {
 namespace detail {
 
-/// Default per-chunk no-progress timeout (ms) for ESP32 USB-Serial-JTAG and
-/// TinyUSB CDC writes. At 12 Mbps USB FS, 20 ms drains >1 KB when a host is
-/// reading while bounding worst-case stall before fast-drop engages.
+/// Default total operation timeout (ms) for ESP32 USB-Serial-JTAG and TinyUSB
+/// CDC writes. At 12 Mbps USB FS plus the 4 KB TX ring, 20 ms drains multi-KB
+/// frames when a host is reading while strictly bounding worst-case stall.
 constexpr u32 kDefaultUsbTxTimeoutMs = 20;
 
 /// Thread-safe TX stall-tracking state shared by ESP32 USB console backends.
@@ -42,23 +42,31 @@ struct UsbTxState {
     void setStalled(bool value) FL_NO_EXCEPT { mStalled.store(value); }
 };
 
-/// Bounded, self-healing chunked USB TX loop.
+/// Bounded, self-healing chunked USB TX loop with a single operation deadline.
 ///
 /// Contract for `writeChunk(const u8* src, size_t chunkLen, u32 waitMs)`:
 ///   - Must block at most `waitMs` waiting for TX space (0 = non-blocking).
 ///   - Returns >0 (bytes accepted), 0 (timeout / FIFO full), or <0 (driver error).
 ///
+/// Contract for `nowMs()`:
+///   - Monotonic millisecond clock (wrap-safe via unsigned subtraction).
+///
 /// Behavior:
 ///   - If `!isConnected()`: clears `state` stalled flag and returns 0 immediately.
 ///   - If `state.isStalled()`: probes with `waitMs = 0` so headless loops pay 0 ms;
 ///     clears stalled automatically as soon as any bytes are accepted.
-///   - Otherwise waits up to `state.timeoutMs()` per chunk; on `0` return,
-///     latches stalled iff still connected and stops immediately (never spins).
-template <typename IsConnectedFn, typename WriteChunkFn>
+///   - Tracks one overall deadline from `startMs` (`budgetMs` total across all
+///     chunks, including any prior mutex wait accounted for by `startMs`).
+///     When the deadline expires with remaining bytes or `writeChunk` returns 0,
+///     latches stalled iff still connected and stops immediately.
+template <typename IsConnectedFn, typename NowMsFn, typename WriteChunkFn>
 inline size_t writeUsbBounded(UsbTxState& state,
                               fl::span<const u8> data,
                               size_t maxChunk,
+                              u32 startMs,
+                              u32 budgetMs,
                               IsConnectedFn&& isConnected,
+                              NowMsFn&& nowMs,
                               WriteChunkFn&& writeChunk) FL_NO_EXCEPT {
     if (data.empty()) {
         return 0;
@@ -78,8 +86,23 @@ inline size_t writeUsbBounded(UsbTxState& state,
             state.setStalled(false);
             break;
         }
+
+        u32 waitMs = 0;
+        if (!state.isStalled()) {
+            const u32 elapsed = nowMs() - startMs;
+            if (elapsed >= budgetMs) {
+                if (totalWritten > 0) {
+                    // Overall deadline expired across slow partial chunks.
+                    state.setStalled(isConnected());
+                    break;
+                }
+                waitMs = 0;
+            } else {
+                waitMs = budgetMs - elapsed;
+            }
+        }
+
         const size_t chunk = remaining < chunkLimit ? remaining : chunkLimit;
-        const u32 waitMs = state.isStalled() ? 0u : state.timeoutMs();
         const i32 written = writeChunk(src, chunk, waitMs);
         if (written > 0) {
             state.setStalled(false);

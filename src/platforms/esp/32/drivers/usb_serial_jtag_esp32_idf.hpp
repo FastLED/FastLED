@@ -224,6 +224,11 @@ static inline TickType_t usjMsToTicks(u32 ms) FL_NO_EXCEPT {
     }
     return ticks > 0 ? static_cast<TickType_t>(ticks) : 1;
 }
+
+static inline u32 usjNowMs() FL_NO_EXCEPT {
+    const u64 period = static_cast<u64>(portTICK_PERIOD_MS > 0 ? portTICK_PERIOD_MS : 1);
+    return static_cast<u32>(static_cast<u64>(xTaskGetTickCount()) * period);
+}
 #endif
 
 void UsbSerialJtagEsp32::write(const char* str) FL_NO_EXCEPT {
@@ -245,9 +250,12 @@ size_t UsbSerialJtagEsp32::write(const u8* buffer, size_t size) FL_NO_EXCEPT {
 
 #ifdef FL_HAS_USB_SERIAL_JTAG
     if (mBuffered) {
+        const u32 startMs = usjNowMs();
+        const u32 budgetMs = mTxState.timeoutMs();
         return detail::writeUsbBounded(
-            mTxState, fl::span<const u8>(buffer, size), 512,
+            mTxState, fl::span<const u8>(buffer, size), 512, startMs, budgetMs,
             [this]() FL_NO_EXCEPT { return isConnected(); },
+            []() FL_NO_EXCEPT { return usjNowMs(); },
             [](const u8* src, size_t chunk, u32 waitMs) FL_NO_EXCEPT -> i32 {
                 return static_cast<i32>(usb_serial_jtag_write_bytes(src, chunk, usjMsToTicks(waitMs)));
             });
