@@ -52,13 +52,15 @@ permissions:
 
 jobs:
   # Self-hosted forge pool (forge-ci/gh-runner docs/pool.md): when the repo
-  # variable FORGE_POOL_LABELS holds a JSON label array, trusted events (push
-  # to master, merge_group, workflow_dispatch, schedule) ask pool-select right
-  # before the build whether the Ubuntu 24.04 pool has an idle runner. The
-  # build runs hosted when the pool has no idle runner or the probe fails.
-  # Pull requests stay hosted (fork safety and volume).
-  # Unset FORGE_POOL_LABELS to stop routing at once; unset the org variable
-  # FORGE_QUICK_LABELS to run the selector itself on hosted runners (RUN-004).
+  # variable FORGE_POOL_LABELS holds a JSON label array and FORGE_POOL_MODE is
+  # not 'hosted', trusted events (push to default branch, merge_group,
+  # workflow_dispatch, schedule, and same-repository pull requests) ask
+  # pool-select for a Signal lease and fall back to FORGE_POOL_LABELS (dynamic
+  # JIT Dell pool) if the lease is declined. Fork pull requests and
+  # pull_request_target never run the selector and stay hosted.
+  # Set FORGE_POOL_MODE=hosted or unset FORGE_POOL_LABELS to stop routing at
+  # once; unset the org variable FORGE_QUICK_LABELS to run the selector itself
+  # on hosted runners (RUN-004).
   pool:
     name: Select runner
     if: >-
@@ -66,11 +68,14 @@ jobs:
       && startsWith(inputs.runs-on, 'ubuntu')
       && vars.FORGE_POOL_LEASE_CLASS != ''
       && vars.FORGE_POOL_LABELS != ''
+      && vars.FORGE_POOL_MODE != 'hosted'
       && (github.event_name == 'merge_group'
           || github.event_name == 'workflow_dispatch'
           || github.event_name == 'schedule'
           || (github.event_name == 'push'
-              && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+              && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+          || (github.event_name == 'pull_request'
+              && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 2
     permissions:
@@ -80,12 +85,23 @@ jobs:
     steps:
       - name: Select pool or hosted
         id: select
+        if: >-
+          vars.FORGE_POOL_LABELS != ''
+          && vars.FORGE_POOL_LEASE_CLASS != ''
+          && vars.FORGE_POOL_MODE != 'hosted'
+          && github.event_name != 'pull_request_target'
+          && (github.event_name != 'pull_request'
+              || github.event.pull_request.head.repo.full_name == github.repository)
         continue-on-error: true
-        uses: forge-ci/ci.yml/actions/pool-select@52f6ada3ed0cb8622e31f1a16d506fb853b731b0
+        uses: forge-ci/ci.yml/actions/pool-select@837ae7f3ed55d1aaa74044601a62842845400d67
         with:
           source: lease
           labels: ${{ vars.FORGE_POOL_LABELS }}
-          fallback: ${{ inputs.runs-on }}
+          onboarded-labels: ${{ vars.FORGE_POOL_LABELS }}
+          # Forge-CI first: a declined lease falls back to the Dell pool
+          # (dynamic JIT), not hosted. Forks and FORGE_POOL_MODE=hosted
+          # skip this step; the job output default keeps them hosted.
+          fallback: ${{ vars.FORGE_POOL_LABELS }}
           lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
           lease-job: build-${{ inputs.args || inputs.platform || 'default' }}
 
