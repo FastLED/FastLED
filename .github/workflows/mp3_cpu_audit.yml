@@ -115,8 +115,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y llvm valgrind
           for governor in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-            if [ -e "$governor" ]; then
-              echo performance | sudo tee "$governor"
+            if [ -e "$governor" ] && [ "$(cat "$governor" 2>/dev/null || true)" != "performance" ]; then
+              echo performance | sudo tee "$governor" >/dev/null 2>&1 || true
             fi
           done
 
