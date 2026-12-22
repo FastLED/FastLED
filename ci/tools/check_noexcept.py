@@ -21,6 +21,7 @@ import functools
 import os
 import re
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -151,15 +152,18 @@ def _xcrun_macos_sdk_path() -> str:
     xcrun = shutil.which("xcrun")
     if not xcrun:
         return ""
-    result = RunningProcess.run(
-        [xcrun, "--show-sdk-path"],
-        stdout=PIPE,
-        stderr=PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-    )
+    try:
+        result = RunningProcess.run(
+            [xcrun, "--show-sdk-path"],
+            stdout=PIPE,
+            stderr=PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
     if result.returncode != 0:
         return ""
     sdk_path = (result.stdout or "").strip()

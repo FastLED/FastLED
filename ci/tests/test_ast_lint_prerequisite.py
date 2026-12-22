@@ -473,6 +473,13 @@ def test_ast_compiler_args_append_macos_sdk_sysroot(
         lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="0 matches.\n"),
     )
     assert check_noexcept._compiler_args(["-std=c++17"]) == ["-std=c++17"]
+    check_noexcept._xcrun_macos_sdk_path.cache_clear()
+
+    def raise_timeout(*args, **kwargs):
+        raise check_noexcept.subprocess.TimeoutExpired(cmd=["xcrun"], timeout=30)
+
+    monkeypatch.setattr(check_noexcept.RunningProcess, "run", raise_timeout)
+    assert check_noexcept._compiler_args(["-std=c++17"]) == ["-std=c++17"]
 
 
 def test_windows_sleep_branch_accepts_real_noexcept() -> None:
