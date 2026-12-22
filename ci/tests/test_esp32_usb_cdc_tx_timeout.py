@@ -67,10 +67,14 @@ def _write_fake_arduino_sdk(
     (sdk / "freertos").mkdir(parents=True, exist_ok=True)
     (sdk / "esp_private").mkdir(parents=True, exist_ok=True)
 
-    # Emulate ESP-IDF's ESP_SYSTEM_INIT_FN registry (IDF 4.4 vs IDF 5.x/6.x):
-    # real ESP-IDF runs these in start_cpu0_default() AFTER __init_array global
+    # Emulate ESP-IDF's ESP_SYSTEM_INIT_FN registry across all 3 SDK generations:
+    #   - Arduino 3.1+ / 4.x (IDF 5.3+ / 6.x): 4-arg staged form returning esp_err_t
+    #   - Arduino 3.0.x (IDF 5.1 / 5.2):       3-arg priority form returning esp_err_t
+    #   - Arduino 2.0.x (IDF 4.4):             2-arg void form
+    # Real ESP-IDF runs these in start_cpu0_default() AFTER __init_array global
     # constructors (including USBCDC USBSerial(0)) and BEFORE app_main().
-    if major >= 3:
+    if (major, minor) >= (3, 1):
+        idf_ver = (6, 0, 0) if major >= 4 else (5, 5, 0)
         startup_hdr = (
             "#pragma once\n"
             "typedef int esp_err_t;\n"
@@ -85,7 +89,22 @@ def _write_fake_arduino_sdk(
             "    } __fl_reg_inst_##f; \\\n"
             "    static esp_err_t __esp_sys_init_fn_##f(void)\n"
         )
+    elif major == 3 and minor == 0:
+        idf_ver = (5, 1, 4)
+        startup_hdr = (
+            "#pragma once\n"
+            "typedef int esp_err_t;\n"
+            "#define ESP_OK 0\n"
+            'extern "C" void fl_test_register_sys_init_fn(esp_err_t (*fn)(void), int stage);\n'
+            "#define ESP_SYSTEM_INIT_FN(f, c, priority, ...) \\\n"
+            "    static esp_err_t __esp_sys_init_fn_##f(void); \\\n"
+            "    static struct __fl_reg_##f { \\\n"
+            "        __fl_reg_##f() { fl_test_register_sys_init_fn(__esp_sys_init_fn_##f, 1); } \\\n"
+            "    } __fl_reg_inst_##f; \\\n"
+            "    static esp_err_t __esp_sys_init_fn_##f(void)\n"
+        )
     else:
+        idf_ver = (4, 4, 7)
         startup_hdr = (
             "#pragma once\n"
             'extern "C" void fl_test_register_sys_init_fn_v4(void (*fn)(void));\n'
@@ -97,6 +116,15 @@ def _write_fake_arduino_sdk(
             "    static void __esp_sys_init_fn_##f(void)\n"
         )
     (sdk / "esp_private/startup_internal.h").write_text(startup_hdr, encoding="utf-8")
+    (sdk / "esp_idf_version.h").write_text(
+        "#pragma once\n"
+        "#define ESP_IDF_VERSION_VAL(ma, mi, pa) (((ma) << 16) | ((mi) << 8) | (pa))\n"
+        f"#define ESP_IDF_VERSION_MAJOR {idf_ver[0]}\n"
+        f"#define ESP_IDF_VERSION_MINOR {idf_ver[1]}\n"
+        f"#define ESP_IDF_VERSION_PATCH {idf_ver[2]}\n"
+        f"#define ESP_IDF_VERSION ESP_IDF_VERSION_VAL({idf_ver[0]}, {idf_ver[1]}, {idf_ver[2]})\n",
+        encoding="utf-8",
+    )
 
     (sdk / "sdkconfig.h").write_text(
         f"#pragma once\n"
@@ -594,6 +622,28 @@ void loop() { exit(0); }
         expect_cdc_linked=False,
     )
     assert "idf6_blink=1" in out_blink.splitlines(), out_blink
+
+
+@pytest.mark.parametrize("usb_mode", [1, 0])
+def test_arduino_3_0_idf51_startup_fn_auto_caps(tmp_path: Path, usb_mode: int) -> None:
+    """Arduino-ESP32 3.0.7 (IDF 5.1): 3-arg prioritized ESP_SYSTEM_INIT_FN caps HWCDC & USBCDC."""
+    out = _build_and_run_arduino_case(
+        tmp_path,
+        major=3,
+        minor=0,
+        patch=7,
+        usb_mode=usb_mode,
+        usb_cdc_on_boot=1,
+        sketch_body="""
+void setup() {
+    Serial.begin(115200);
+    printf("idf51_timeout=%u\\n", (unsigned)Serial.getTxTimeoutMsForTest());
+}
+void loop() { exit(0); }
+""",
+        expect_cdc_linked=True,
+    )
+    assert "idf51_timeout=20" in out.splitlines(), out
 
 
 @pytest.mark.parametrize("usb_mode", [1, 0])

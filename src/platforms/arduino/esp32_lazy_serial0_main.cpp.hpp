@@ -33,6 +33,9 @@
 #if FL_HAS_INCLUDE(<esp_arduino_version.h>)
 #include <esp_arduino_version.h>  // ok include
 #endif
+#if FL_HAS_INCLUDE(<esp_idf_version.h>)
+#include <esp_idf_version.h>  // ok include
+#endif
 #if FL_HAS_INCLUDE(<soc/soc_caps.h>)
 #include <soc/soc_caps.h>  // ok include
 #endif
@@ -180,6 +183,7 @@ extern "C" void fl_esp32_arduino_cap_usb_cdc_tx_timeout(fl::u32 timeout_ms) FL_N
 // HWCDC/USBCDC into sketches that do not use Serial.
 #if defined(ESP_SYSTEM_INIT_FN)
 #if defined(ESP_SYSTEM_INIT_STAGE_SECONDARY)
+// ESP-IDF 5.3+ / 6.x: staged 4-arg form, returns esp_err_t.
 ESP_SYSTEM_INIT_FN(fl_usb_cdc_tx_timeout, SECONDARY, 1u, 200) {
     fl_esp32_arduino_cap_usb_cdc_tx_timeout(
         fl_esp32_usb_cdc_tx_timeout_ms
@@ -187,7 +191,18 @@ ESP_SYSTEM_INIT_FN(fl_usb_cdc_tx_timeout, SECONDARY, 1u, 200) {
             : static_cast<fl::u32>(FL_ESP32_USB_CDC_TX_TIMEOUT_MS));
     return ESP_OK;
 }
+#elif defined(ESP_IDF_VERSION) && defined(ESP_IDF_VERSION_VAL) && \
+    ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+// ESP-IDF 5.0-5.2 (Arduino-ESP32 3.0.x): 3-arg prioritized form, returns esp_err_t.
+ESP_SYSTEM_INIT_FN(fl_usb_cdc_tx_timeout, 1u, 200) {
+    fl_esp32_arduino_cap_usb_cdc_tx_timeout(
+        fl_esp32_usb_cdc_tx_timeout_ms
+            ? fl_esp32_usb_cdc_tx_timeout_ms()
+            : static_cast<fl::u32>(FL_ESP32_USB_CDC_TX_TIMEOUT_MS));
+    return ESP_OK;
+}
 #else
+// ESP-IDF 4.4 (Arduino-ESP32 2.0.x): 2-arg form, returns void.
 ESP_SYSTEM_INIT_FN(fl_usb_cdc_tx_timeout, 1u) {
     fl_esp32_arduino_cap_usb_cdc_tx_timeout(
         fl_esp32_usb_cdc_tx_timeout_ms
