@@ -141,6 +141,9 @@ def test_forge_pool_routing_contract() -> None:
             health_run = str(health_steps[0].get("run") or "")
             assert "https://signal.forge-ci.com/v1/pool" in health_run, loc
             assert 'IN("drain", "drained", "draining")' in health_run, loc
+            assert "$e.stale == false" in health_run, loc
+            assert "$e.age_s <= $max_age" in health_run, loc
+            assert "compact_pool=" in health_run, loc
             for step in pool_steps:
                 assert step.get("uses") == EXPECTED_POOL_SELECT, loc
                 step_if = str(step.get("if") or "")
@@ -219,18 +222,23 @@ def test_forge_health_probe_jq_semantics() -> None:
         hosts: object,
         *,
         state: str = "ok",
-        stale: bool = False,
+        stale: object = False,
+        age_s: object = 5.0,
+        max_age_s: object = 30,
+        include_stale: bool = True,
     ) -> dict[str, object]:
+        org_entry: dict[str, object] = {
+            "state": state,
+            "age_s": age_s,
+            "dispatcher": {"state": "ok", "hosts": hosts},
+        }
+        if include_stale:
+            org_entry["stale"] = stale
         return {
             "schema": "forge-ci.pool-status",
             "version": 1,
-            "orgs": {
-                "FastLED": {
-                    "state": state,
-                    "stale": stale,
-                    "dispatcher": {"state": "ok", "hosts": hosts},
-                }
-            },
+            "max_age_s": max_age_s,
+            "orgs": {"FastLED": org_entry},
         }
 
     # Healthy undrained host -> stay on Forge CI
@@ -263,9 +271,13 @@ def test_forge_health_probe_jq_semantics() -> None:
     assert should_overflow(
         wrap([{"labels": ["self-hosted", "forge-pool"], "age_s": 5, "hold": None}])
     )
-    # Unknown / error / stale / malformed Signal response -> stay Forge-CI first
+    # Unknown / error / stale / old-age / non-boolean stale / malformed -> stay Forge-CI first
     assert not should_overflow(wrap([], state="error"))
     assert not should_overflow(wrap([], stale=True))
+    assert not should_overflow(wrap([], stale="true"))
+    assert not should_overflow(wrap([], include_stale=False))
+    assert not should_overflow(wrap([], age_s=3600, max_age_s=30))
+    assert not should_overflow(wrap([], age_s=15, max_age_s=10))
     assert not should_overflow(wrap([{"labels": "not-a-list", "age_s": 5}]))
 
 

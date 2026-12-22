@@ -68,11 +68,15 @@ jobs:
           # fresh (age_s <= 180), undrained Dell dispatchers for this pool.
           # Unknown or transient Signal errors keep Forge-CI first.
           status="$(curl --fail --silent --max-time 3 "https://signal.forge-ci.com/v1/pool?org=${FORGE_ORG}" 2>/dev/null || true)"
+          compact_pool="$(jq -ce 'select(type == "array")' <<<"$FORGE_POOL_LABELS" 2>/dev/null || printf '%s' "$FORGE_POOL_LABELS" | tr -d '\r\n')"
+          compact_hosted="$(printf '%s' "$HOSTED_FALLBACK" | tr -d '\r\n')"
           if [ -n "$status" ] && jq -e --arg org "$FORGE_ORG" --argjson wanted "$FORGE_POOL_LABELS" '
             .schema == "forge-ci.pool-status" and .version == 1
             and (.orgs | type) == "object"
-            and ((.orgs | to_entries | map(select((.key | ascii_downcase) == ($org | ascii_downcase))) | .[0].value) as $e
-              | ($e != null and $e.state == "ok" and ($e.stale != true)
+            and ((if (.max_age_s | type) == "number" and .max_age_s >= 0 and .max_age_s < 30 then .max_age_s else 30 end) as $max_age
+              | (.orgs | to_entries | map(select((.key | ascii_downcase) == ($org | ascii_downcase))) | .[0].value) as $e
+              | ($e != null and $e.state == "ok" and $e.stale == false
+                 and ($e.age_s | type) == "number" and $e.age_s >= 0 and $e.age_s <= $max_age
                  and ($e.dispatcher | type) == "object" and ($e.dispatcher.hosts | type) == "array"
                  and all($e.dispatcher.hosts[];
                        type == "object"
@@ -86,10 +90,10 @@ jobs:
                              | ascii_downcase | IN("drain", "drained", "draining") | not)
                       )] | length) == 0)
           ' <<<"$status" >/dev/null 2>&1; then
-            echo "::notice::No online, undrained Dell dispatcher matches FORGE_POOL_LABELS; overflowing to ${HOSTED_FALLBACK}"
-            echo "fallback=${HOSTED_FALLBACK}" >> "$GITHUB_OUTPUT"
+            echo "::notice::No online, undrained Dell dispatcher matches FORGE_POOL_LABELS; overflowing to ${compact_hosted}"
+            echo "fallback=${compact_hosted}" >> "$GITHUB_OUTPUT"
           else
-            echo "fallback=${FORGE_POOL_LABELS}" >> "$GITHUB_OUTPUT"
+            echo "fallback=${compact_pool}" >> "$GITHUB_OUTPUT"
           fi
       - id: reserve
         if: >-
