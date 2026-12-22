@@ -220,20 +220,11 @@ jobs:
         uses: FastLED/fbuild/.github/actions/setup@main
         with:
           fbuild-version: ${{ inputs.fbuild_version }}
-          # `ci/boards.py` holds the pinned platform SHAs (e.g. `_NXPLPC_PLATFORM`
-          # for LPC804/845). When one of those pins changes the framework
-          # tarball fbuild is expected to download changes too, and the
-          # per-board cache from the previous SHA holds a stale
-          # tarball + expected sha256 — fbuild then reports
-          # `sha256 mismatch for ...` on cache restore even though the pin
-          # is now correct. Hash `ci/boards.py` here so pin bumps bust the
-          # per-board cache. See FastLED/FastLED#3543 for the LPC-transfer
-          # incident that surfaced this gap.
-          cache-key-extra: ${{ steps.fbuild_board.outputs.name }}-${{ hashFiles('platformio.ini', 'library.json', 'pyproject.toml', 'uv.lock', 'ci/boards.py') }}
-          # Binary install cache is intentionally board-independent — every
-          # job in this repo's board matrix shares the same fbuild binary,
-          # so key the install cache solely on the fbuild pin in pyproject.
-          # The action ignores this input on older revisions (no-op).
+          # Partial restores drop cache-key-extra. Keep the input digest in
+          # every restore prefix so a pin change cannot resurrect old LPC
+          # archives (#3543). fbuild validates its own tools (fbuild#1655).
+          cache-version: v2-${{ hashFiles('platformio.ini', 'library.json', 'pyproject.toml', 'uv.lock', 'ci/boards.py') }}
+          cache-key-extra: ${{ steps.fbuild_board.outputs.name }}
           install-cache-key-extra: ${{ hashFiles('pyproject.toml') }}
           # PR-context board jobs RESTORE but never SAVE. A PR's cache is
           # written under `refs/pull/<N>/merge`, a scope no other run can
@@ -249,53 +240,6 @@ jobs:
           # entry via restore-keys) while contributing zero new entries.
           # Pushes to master keep the default `save: 'true'`.
           save: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
-
-      # Purge stale platform tarballs whose sha256 no longer matches what
-      # the current pin resolves to. The fbuild-cache restore-keys fall
-      # back to os+arch+fbuild-hash prefix (see FastLED/fbuild's
-      # setup/action.yml), so an LPC board can inherit the framework
-      # tarball an unrelated board cached weeks ago against a pre-repo-
-      # transfer URL. Result: fbuild sees the on-disk file, computes its
-      # sha256, and compares against the OLD expected sha256 stored in
-      # cache metadata — mismatch, hard fail before the compile can even
-      # run. Deleting only the platform-tarball subtree is targeted:
-      # unrelated caches (toolchain, cook artifacts, per-board build
-      # artifacts) are untouched. Deleted entries are lazily re-populated
-      # by the very next fbuild call. Non-LPC boards never had this
-      # subtree and skip the delete transparently. See
-      # FastLED/FastLED#3543 + #3547 for the LPC-transfer incident and
-      # cache-key gap that motivated this.
-      # A restored fbuild cache can hold esptool tool venvs whose bin/python
-      # launcher no longer resolves on this runner (dangling interpreter
-      # symlink), so `esptool.py elf2image` fails with exit 127 / ENOENT on a
-      # random ESP job (FastLED/fbuild#1655). fbuild treats the directory as
-      # installed and never revalidates it. Remove any esptool install whose
-      # launcher can't start; fbuild re-downloads it on first use. Drop this
-      # step once fbuild validates cached tool venvs itself.
-      - name: Purge broken esptool venvs from restored fbuild cache
-        shell: bash
-        run: |
-          set -euo pipefail
-          root="${RUNNER_TEMP}/fbuild-cache/toolchains"
-          [ -d "$root" ] || exit 0
-          while IFS= read -r tooldir; do
-            py="$tooldir/bin/python"
-            if [ ! -e "$py" ] || ! "$py" -c "" >/dev/null 2>&1; then
-              install_root="$(dirname "$(dirname "$tooldir")")"
-              echo "purging broken esptool venv: $install_root"
-              rm -rf "$install_root"
-            fi
-          done < <(find "$root" -type d -path "*/.fbuild-tools/esptool" 2>/dev/null)
-
-      - name: Purge stale platform tarballs from restored fbuild cache
-        shell: bash
-        run: |
-          set -euo pipefail
-          purge_root="${RUNNER_TEMP}/fbuild-cache/platforms/FastLED-framework-arduino-lpc8xx"
-          if [ -d "$purge_root" ]; then
-            echo "purging stale $purge_root"
-            rm -rf "$purge_root"
-          fi
 
       - name: Build FastLED examples with "./compile --no-interactive  ${{ inputs.args }}"
         id: build_examples
