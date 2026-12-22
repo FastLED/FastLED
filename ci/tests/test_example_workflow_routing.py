@@ -1,9 +1,14 @@
 """Keep the live example smoke gate separate from the full nightly sweep."""
 
+import json
+import re
+import shutil
 from pathlib import Path
 from typing import cast
 
+import pytest
 import yaml
+from running_process import RunningProcess
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -131,6 +136,11 @@ def test_forge_pool_routing_contract() -> None:
                     "github.event.pull_request.head.repo.full_name == github.repository"
                     in job_if
                 ), loc
+            health_steps = [s for s in steps if s.get("id") == "health"]
+            assert len(health_steps) == 1, f"{loc}: missing Signal health probe step"
+            health_run = str(health_steps[0].get("run") or "")
+            assert "https://signal.forge-ci.com/v1/pool" in health_run, loc
+            assert 'IN("drain", "drained", "draining")' in health_run, loc
             for step in pool_steps:
                 assert step.get("uses") == EXPECTED_POOL_SELECT, loc
                 step_if = str(step.get("if") or "")
@@ -146,9 +156,148 @@ def test_forge_pool_routing_contract() -> None:
                 assert (
                     inputs.get("onboarded-labels") == "${{ vars.FORGE_POOL_LABELS }}"
                 ), loc
-                assert inputs.get("fallback") == "${{ vars.FORGE_POOL_LABELS }}", loc
+                assert (
+                    inputs.get("fallback")
+                    == "${{ steps.health.outputs.fallback || vars.FORGE_POOL_LABELS }}"
+                ), loc
                 assert (
                     inputs.get("lease-class") == "${{ vars.FORGE_POOL_LEASE_CLASS }}"
                 ), loc
                 assert inputs.get("lease-job"), loc
-    assert checked >= 25, f"expected >=25 Forge selector jobs, found {checked}"
+    assert checked >= 28, f"expected >=28 Forge selector jobs, found {checked}"
+
+
+def test_forge_health_probe_jq_semantics() -> None:
+    """Verify the inline Signal /v1/pool jq filter overflows to hosted only on
+    definitive Dell outage/drain and preserves Forge-CI-first otherwise."""
+    jq_bin = shutil.which("jq")
+    if jq_bin is None:
+        pytest.skip("jq not installed")
+
+    unit_text = (WORKFLOWS / "unit_test_linux.yml").read_text(encoding="utf-8")
+    unit_doc = _as_dict(cast(object, yaml.load(unit_text, Loader=yaml.BaseLoader)))
+    reserve_job = _as_dict(_as_dict(unit_doc.get("jobs")).get("reserve-runner"))
+    health_step = next(
+        s
+        for s in (_as_dict(x) for x in _as_list(reserve_job.get("steps")))
+        if s.get("id") == "health"
+    )
+    run_script = str(health_step.get("run") or "")
+    match = re.search(
+        r"jq -e --arg org \"\$FORGE_ORG\" --argjson wanted \"\$FORGE_POOL_LABELS\" '\n(.*?)\n'",
+        run_script,
+        re.DOTALL,
+    )
+    assert match is not None, "could not extract jq filter from health step"
+    jq_filter = match.group(1)
+
+    wanted = '["self-hosted","forge-pool","ubuntu-2404"]'
+    base_labels = ["self-hosted", "forge-pool", "ubuntu-2404", "linux", "x64"]
+
+    def should_overflow(payload: dict[str, object]) -> bool:
+        proc = RunningProcess.run(
+            [
+                jq_bin,
+                "-e",
+                "--arg",
+                "org",
+                "FastLED",
+                "--argjson",
+                "wanted",
+                wanted,
+                jq_filter,
+            ],
+            input=json.dumps(payload),
+            capture_output=True,
+            encoding="utf-8",
+            timeout=10,
+            check=False,
+        )
+        return proc.returncode == 0
+
+    def wrap(
+        hosts: object,
+        *,
+        state: str = "ok",
+        stale: bool = False,
+    ) -> dict[str, object]:
+        return {
+            "schema": "forge-ci.pool-status",
+            "version": 1,
+            "orgs": {
+                "FastLED": {
+                    "state": state,
+                    "stale": stale,
+                    "dispatcher": {"state": "ok", "hosts": hosts},
+                }
+            },
+        }
+
+    # Healthy undrained host -> stay on Forge CI
+    assert not should_overflow(
+        wrap([{"labels": base_labels, "age_s": 12.0, "hold": None}])
+    )
+    # Mixed: one drained + one healthy -> stay on Forge CI
+    assert not should_overflow(
+        wrap(
+            [
+                {"labels": base_labels, "age_s": 10, "hold": {"reason": "drain"}},
+                {"labels": base_labels, "age_s": 15, "hold": None},
+            ]
+        )
+    )
+    # All hosts drained / draining -> overflow to hosted
+    assert should_overflow(
+        wrap(
+            [
+                {"labels": base_labels, "age_s": 10, "hold": {"reason": "draining"}},
+                {"labels": base_labels, "age_s": 12, "hold": {"reason": "DRAINED"}},
+            ]
+        )
+    )
+    # Zero hosts -> overflow to hosted
+    assert should_overflow(wrap([]))
+    # All hosts stale (>180s) -> overflow to hosted
+    assert should_overflow(wrap([{"labels": base_labels, "age_s": 250, "hold": None}]))
+    # No host carries ubuntu-2404 -> overflow to hosted
+    assert should_overflow(
+        wrap([{"labels": ["self-hosted", "forge-pool"], "age_s": 5, "hold": None}])
+    )
+    # Unknown / error / stale / malformed Signal response -> stay Forge-CI first
+    assert not should_overflow(wrap([], state="error"))
+    assert not should_overflow(wrap([], stale=True))
+    assert not should_overflow(wrap([{"labels": "not-a-list", "age_s": 5}]))
+
+
+def test_ci_labels_admin_jobs_and_memory_report_routing() -> None:
+    ci_labels = _as_dict(
+        cast(
+            object,
+            yaml.load(
+                (WORKFLOWS / "ci-labels.yml").read_text(encoding="utf-8"),
+                Loader=yaml.BaseLoader,
+            ),
+        )
+    )
+    ci_jobs = _as_dict(ci_labels.get("jobs"))
+    for job_id in ("consume-ci-full", "ci-summary"):
+        job = _as_dict(ci_jobs.get(job_id))
+        runs_on = str(job.get("runs-on") or "")
+        assert "vars.FORGE_QUICK_LABELS" in runs_on, job_id
+        assert (
+            "github.event.pull_request.head.repo.full_name == github.repository"
+            in runs_on
+        ), job_id
+        assert int(str(job.get("timeout-minutes") or "99")) <= 2, job_id
+
+    memory_report = _as_dict(
+        cast(
+            object,
+            yaml.load(
+                (WORKFLOWS / "memory_report.yml").read_text(encoding="utf-8"),
+                Loader=yaml.BaseLoader,
+            ),
+        )
+    )
+    measure = _as_dict(_as_dict(memory_report.get("jobs")).get("measure"))
+    assert measure.get("uses") == "./.github/workflows/memory_report_measure.yml"

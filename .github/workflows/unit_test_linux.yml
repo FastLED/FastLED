@@ -55,6 +55,49 @@ jobs:
     outputs:
       runs-on: ${{ steps.reserve.outputs.runs-on || '' }}
     steps:
+      - name: Check Dell pool availability
+        id: health
+        if: >-
+          vars.FORGE_POOL_LABELS != ''
+          && vars.FORGE_POOL_LEASE_CLASS != ''
+          && vars.FORGE_POOL_MODE != 'hosted'
+          && github.event_name != 'pull_request_target'
+          && (github.event_name != 'pull_request'
+              || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        env:
+          FORGE_ORG: ${{ github.repository_owner }}
+          FORGE_POOL_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+          HOSTED_FALLBACK: ubuntu-24.04
+        run: |
+          set -uo pipefail
+          # Overflow to hosted if Signal definitively reports zero online,
+          # fresh (age_s <= 180), undrained Dell dispatchers for this pool.
+          # Unknown or transient Signal errors keep Forge-CI first.
+          status="$(curl --fail --silent --max-time 3 "https://signal.forge-ci.com/v1/pool?org=${FORGE_ORG}" 2>/dev/null || true)"
+          if [ -n "$status" ] && jq -e --arg org "$FORGE_ORG" --argjson wanted "$FORGE_POOL_LABELS" '
+            .schema == "forge-ci.pool-status" and .version == 1
+            and (.orgs | type) == "object"
+            and ((.orgs | to_entries | map(select((.key | ascii_downcase) == ($org | ascii_downcase))) | .[0].value) as $e
+              | ($e != null and $e.state == "ok" and ($e.stale != true)
+                 and ($e.dispatcher | type) == "object" and ($e.dispatcher.hosts | type) == "array"
+                 and all($e.dispatcher.hosts[];
+                       type == "object"
+                       and (.labels | type) == "array" and all(.labels[]; type == "string")
+                       and (.age_s | type) == "number" and .age_s >= 0))
+              and ([$e.dispatcher.hosts[]
+                    | select(
+                        (($wanted | map(ascii_downcase)) - (.labels | map(ascii_downcase)) | length) == 0
+                        and .age_s <= 180
+                        and ((if (.hold | type) == "object" and (.hold.reason | type) == "string" then .hold.reason else "" end)
+                             | ascii_downcase | IN("drain", "drained", "draining") | not)
+                      )] | length) == 0)
+          ' <<<"$status" >/dev/null 2>&1; then
+            echo "::notice::No online, undrained Dell dispatcher matches FORGE_POOL_LABELS; overflowing to ${HOSTED_FALLBACK}"
+            echo "fallback=${HOSTED_FALLBACK}" >> "$GITHUB_OUTPUT"
+          else
+            echo "fallback=${FORGE_POOL_LABELS}" >> "$GITHUB_OUTPUT"
+          fi
       - id: reserve
         if: >-
           vars.FORGE_POOL_LABELS != ''
@@ -72,7 +115,7 @@ jobs:
           # Forge-CI first: a declined lease falls back to the Dell pool
           # (dynamic JIT), not hosted. Forks and FORGE_POOL_MODE=hosted
           # skip this step; the job output default keeps them hosted.
-          fallback: ${{ vars.FORGE_POOL_LABELS }}
+          fallback: ${{ steps.health.outputs.fallback || vars.FORGE_POOL_LABELS }}
           lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
           lease-job: test
 

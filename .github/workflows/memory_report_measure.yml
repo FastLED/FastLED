@@ -1,0 +1,150 @@
+name: memory_report_measure
+
+# Reusable per-board measurement worker for memory_report.yml so each matrix
+# board gets its own Forge CI Signal lease/JIT runner selection (one lease per
+# heavy job) with automatic hosted fallback on fleet drain/outage.
+
+on:
+  workflow_call:
+    inputs:
+      board:
+        type: string
+        required: true
+      head-sha:
+        type: string
+        required: true
+      base-sha:
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  pool:
+    name: Select runner
+    if: >-
+      vars.FORGE_POOL_LEASE_CLASS != ''
+      && vars.FORGE_POOL_LABELS != ''
+      && vars.FORGE_POOL_MODE != 'hosted'
+      && (github.event_name == 'workflow_dispatch'
+          || (github.event_name == 'pull_request'
+              && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions:
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.select.outputs.runs-on || '"ubuntu-24.04"' }}
+    steps:
+      - name: Check Dell pool availability
+        id: health
+        if: >-
+          vars.FORGE_POOL_LABELS != ''
+          && vars.FORGE_POOL_LEASE_CLASS != ''
+          && vars.FORGE_POOL_MODE != 'hosted'
+          && github.event_name != 'pull_request_target'
+          && (github.event_name != 'pull_request'
+              || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        env:
+          FORGE_ORG: ${{ github.repository_owner }}
+          FORGE_POOL_LABELS: ${{ vars.FORGE_POOL_LABELS }}
+          HOSTED_FALLBACK: ubuntu-24.04
+        run: |
+          set -uo pipefail
+          # Overflow to hosted if Signal definitively reports zero online,
+          # fresh (age_s <= 180), undrained Dell dispatchers for this pool.
+          # Unknown or transient Signal errors keep Forge-CI first.
+          status="$(curl --fail --silent --max-time 3 "https://signal.forge-ci.com/v1/pool?org=${FORGE_ORG}" 2>/dev/null || true)"
+          if [ -n "$status" ] && jq -e --arg org "$FORGE_ORG" --argjson wanted "$FORGE_POOL_LABELS" '
+            .schema == "forge-ci.pool-status" and .version == 1
+            and (.orgs | type) == "object"
+            and ((.orgs | to_entries | map(select((.key | ascii_downcase) == ($org | ascii_downcase))) | .[0].value) as $e
+              | ($e != null and $e.state == "ok" and ($e.stale != true)
+                 and ($e.dispatcher | type) == "object" and ($e.dispatcher.hosts | type) == "array"
+                 and all($e.dispatcher.hosts[];
+                       type == "object"
+                       and (.labels | type) == "array" and all(.labels[]; type == "string")
+                       and (.age_s | type) == "number" and .age_s >= 0))
+              and ([$e.dispatcher.hosts[]
+                    | select(
+                        (($wanted | map(ascii_downcase)) - (.labels | map(ascii_downcase)) | length) == 0
+                        and .age_s <= 180
+                        and ((if (.hold | type) == "object" and (.hold.reason | type) == "string" then .hold.reason else "" end)
+                             | ascii_downcase | IN("drain", "drained", "draining") | not)
+                      )] | length) == 0)
+          ' <<<"$status" >/dev/null 2>&1; then
+            echo "::notice::No online, undrained Dell dispatcher matches FORGE_POOL_LABELS; overflowing to ${HOSTED_FALLBACK}"
+            echo "fallback=${HOSTED_FALLBACK}" >> "$GITHUB_OUTPUT"
+          else
+            echo "fallback=${FORGE_POOL_LABELS}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Select pool or hosted
+        id: select
+        if: >-
+          vars.FORGE_POOL_LABELS != ''
+          && vars.FORGE_POOL_LEASE_CLASS != ''
+          && vars.FORGE_POOL_MODE != 'hosted'
+          && github.event_name != 'pull_request_target'
+          && (github.event_name != 'pull_request'
+              || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        uses: forge-ci/ci.yml/actions/pool-select@837ae7f3ed55d1aaa74044601a62842845400d67
+        with:
+          source: lease
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          onboarded-labels: ${{ vars.FORGE_POOL_LABELS }}
+          # Forge-CI first: a declined lease falls back to the Dell pool
+          # (dynamic JIT), or hosted if Signal reported no healthy Dell host.
+          fallback: ${{ steps.health.outputs.fallback || vars.FORGE_POOL_LABELS }}
+          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
+          lease-job: memory-report-${{ inputs.board }}
+
+  measure:
+    needs: pool
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+    runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') }}
+    timeout-minutes: 45
+    # Dell runners mount RUNNER_TEMP on an 8 GiB tmpfs (runnerTempMiB=8192).
+    env:
+      FBUILD_CACHE_INSTALLED_BUDGET: 5G
+      FBUILD_CACHE_ARCHIVE_BUDGET: 2G
+      FBUILD_CACHE_HIGH_WATERMARK: 6G
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.head-sha }}
+          fetch-depth: 0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          # [cache.pr] mode "none": restore on PRs, save only from master.
+          save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+
+      - name: Measure merge base and PR head
+        env:
+          BOARD: ${{ inputs.board }}
+          HEAD_SHA: ${{ inputs.head-sha }}
+          BASE_SHA: ${{ inputs.base-sha }}
+        run: |
+          set -euo pipefail
+          # The merge base may predate this script, so run the PR's copy.
+          cp ci/memory_report.py "$RUNNER_TEMP/memory_report.py"
+          mkdir -p out
+          if [ -n "$BASE_SHA" ]; then base="$(git merge-base "$HEAD_SHA" "$BASE_SHA")"; else base="$HEAD_SHA~1"; fi
+          git checkout --quiet "$base"
+          uv run python "$RUNNER_TEMP/memory_report.py" collect --out "out/base-$BOARD.json" "$BOARD"
+          git checkout --quiet "$HEAD_SHA"
+          uv run python "$RUNNER_TEMP/memory_report.py" collect --out "out/head-$BOARD.json" "$BOARD"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: memory-${{ inputs.board }}
+          path: out/*.json
