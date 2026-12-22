@@ -5,6 +5,7 @@
 #include "fl/stl/cstddef.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/stdint.h"
+#include "platforms/esp/32/detail/usb_tx_bounded.h"
 
 namespace fl {
 
@@ -28,11 +29,15 @@ public:
     bool isConnected() const FL_NO_EXCEPT;
     bool isReady() const FL_NO_EXCEPT { return isConnected(); }
     bool isBuffered() const FL_NO_EXCEPT { return mInitialized; }
+    void setTxTimeoutMs(u32 timeoutMs) FL_NO_EXCEPT { mTxState.setTimeoutMs(timeoutMs); }
+    u32 txTimeoutMs() const FL_NO_EXCEPT { return mTxState.timeoutMs(); }
+    bool isTxStalled() const FL_NO_EXCEPT { return mTxState.isStalled(); }
 
 private:
     // Opaque SDK semaphore handle; owned with the firmware-lifetime USB stack.
     void* mTxMutex = nullptr;
     bool mInitialized = false;
+    detail::UsbTxState mTxState{};
 };
 
 } // namespace fl

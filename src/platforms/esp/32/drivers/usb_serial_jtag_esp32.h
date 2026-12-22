@@ -8,6 +8,7 @@
 #include "fl/stl/stdint.h"
 #include "fl/stl/cstddef.h"
 #include "fl/stl/noexcept.h"
+#include "platforms/esp/32/detail/usb_tx_bounded.h"
 
 namespace fl {
 
@@ -19,6 +20,7 @@ namespace fl {
 struct UsbSerialJtagConfig {
     size_t txBufferSize = 4096;   // TX ring buffer (bytes)
     size_t rxBufferSize = 4096;   // RX ring buffer (bytes)
+    u32 txTimeoutMs = detail::kDefaultUsbTxTimeoutMs;  // Bounded write timeout (ms)
 
     /**
      * @brief Default configuration (4096-byte buffers)
@@ -162,6 +164,9 @@ public:
 
     bool isBuffered() const FL_NO_EXCEPT { return mBuffered; }
     bool isReady() const FL_NO_EXCEPT { return isBuffered(); }
+    void setTxTimeoutMs(u32 timeoutMs) FL_NO_EXCEPT { mTxState.setTimeoutMs(timeoutMs); }
+    u32 txTimeoutMs() const FL_NO_EXCEPT { return mTxState.timeoutMs(); }
+    bool isTxStalled() const FL_NO_EXCEPT { return mTxState.isStalled(); }
 
     /**
      * @brief Outcome of the constructor's driver-install attempt
@@ -197,6 +202,7 @@ private:
     u8 mRxCache[kRxCacheSize];    // bytes prefetched by available()
     size_t mRxCacheRead;          // read index into mRxCache
     size_t mRxCacheCount;         // number of valid cached bytes
+    detail::UsbTxState mTxState;  // bounded TX timeout + fast-drop stall state
 
     // Helper: Initialize USB-Serial JTAG driver (called by constructor)
     bool initDriver() FL_NO_EXCEPT;
