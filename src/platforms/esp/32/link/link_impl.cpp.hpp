@@ -1352,8 +1352,6 @@ struct WorkerContext {
     fl::atomic<u8> mStatus;
 };
 
-}  // namespace
-
 class ESP32Link : public ILink {
 public:
     explicit ESP32Link(fl::shared_ptr<CallbackSet> callbacks) FL_NO_EXCEPT
@@ -1598,6 +1596,8 @@ private:
     fl::shared_ptr<CallbackSet> mCallbacks;
     fl::shared_ptr<WorkerContext> mActiveWorker;
 };
+
+}  // namespace
 
 fl::shared_ptr<ILink> platform_create_link() FL_NO_EXCEPT {
     fl::shared_ptr<CallbackSet> callbacks = fl::make_shared<CallbackSet>();
