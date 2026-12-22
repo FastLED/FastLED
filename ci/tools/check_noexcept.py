@@ -21,12 +21,11 @@ import functools
 import os
 import re
 import shutil
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from running_process import PIPE, RunningProcess
+from running_process import PIPE, RunningProcess, TimeoutExpired
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -162,7 +161,7 @@ def _xcrun_macos_sdk_path() -> str:
             errors="replace",
             timeout=30,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, TimeoutExpired):
         return ""
     if result.returncode != 0:
         return ""

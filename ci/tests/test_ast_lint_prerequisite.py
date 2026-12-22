@@ -476,7 +476,7 @@ def test_ast_compiler_args_append_macos_sdk_sysroot(
     check_noexcept._xcrun_macos_sdk_path.cache_clear()
 
     def raise_timeout(*args, **kwargs):
-        raise check_noexcept.subprocess.TimeoutExpired(cmd=["xcrun"], timeout=30)
+        raise check_noexcept.TimeoutExpired(cmd=["xcrun"], timeout=30)
 
     monkeypatch.setattr(check_noexcept.RunningProcess, "run", raise_timeout)
     assert check_noexcept._compiler_args(["-std=c++17"]) == ["-std=c++17"]
