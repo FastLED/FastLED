@@ -25,6 +25,7 @@ on:
       - 'ci/memory_report.py'
       - 'ci/changed_targets.py'
       - '.github/workflows/memory_report.yml'
+      - '.github/workflows/memory_report_measure.yml'
 
 permissions:
   contents: read
@@ -80,44 +81,18 @@ jobs:
     needs: plan
     # Nothing to measure for WASM/stub-only changes.
     if: needs.plan.outputs.boards != '[]'
-    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         board: ${{ fromJSON(needs.plan.outputs.boards) }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v7
-        with:
-          # [cache.pr] mode "none": restore on PRs, save only from master.
-          save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
-
-      - name: Measure merge base and PR head
-        env:
-          BOARD: ${{ matrix.board }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
-        run: |
-          set -euo pipefail
-          # The merge base may predate this script, so run the PR's copy.
-          cp ci/memory_report.py "$RUNNER_TEMP/memory_report.py"
-          mkdir -p out
-          if [ -n "$BASE_SHA" ]; then base="$(git merge-base "$HEAD_SHA" "$BASE_SHA")"; else base="$HEAD_SHA~1"; fi
-          git checkout --quiet "$base"
-          uv run python "$RUNNER_TEMP/memory_report.py" collect --out "out/base-$BOARD.json" "$BOARD"
-          git checkout --quiet "$HEAD_SHA"
-          uv run python "$RUNNER_TEMP/memory_report.py" collect --out "out/head-$BOARD.json" "$BOARD"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: memory-${{ matrix.board }}
-          path: out/*.json
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/memory_report_measure.yml
+    with:
+      board: ${{ matrix.board }}
+      head-sha: ${{ github.event.pull_request.head.sha || github.sha }}
+      base-sha: ${{ github.event.pull_request.base.sha || '' }}
 
   comment:
     needs: [plan, measure]
