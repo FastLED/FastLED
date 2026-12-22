@@ -265,13 +265,19 @@ bool serial_wait(u32 timeoutMs) FL_NO_EXCEPT {
     if (timeoutMs == 0) {
         return false;
     }
-    while (static_cast<u32>(fl::millis() - start) < timeoutMs) {
-        fl::detail::delay_impl(1, false);
+    for (;;) {
+        const u32 elapsed = static_cast<u32>(fl::millis() - start);
+        if (elapsed >= timeoutMs) {
+            return false;
+        }
+        const u32 remaining = timeoutMs - elapsed;
+        // Sleep up to 10 ms per poll so even CONFIG_FREERTOS_HZ=100 (10 ms
+        // tick) yields a full tick instead of spinning on vTaskDelay(0).
+        fl::detail::delay_impl(remaining < 10 ? remaining : 10, false);
         if (serial_ready()) {
             return true;
         }
     }
-    return false;
 }
 
 // =============================================================================
