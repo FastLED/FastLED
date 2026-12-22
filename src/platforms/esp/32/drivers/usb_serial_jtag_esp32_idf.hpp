@@ -280,9 +280,10 @@ void UsbSerialJtagEsp32::writeln(const char* str) FL_NO_EXCEPT {
     if (!str)
         return;
 
-    write(str);
-    if (mBuffered && mTxState.isStalled()) {
-        return;
+    // For an empty line the newline itself is the nonblocking recovery probe.
+    if (*str) {
+        write(str);
+        if (mBuffered && mTxState.isStalled()) return;
     }
     const u8 nl = '\n';
     write(&nl, 1);

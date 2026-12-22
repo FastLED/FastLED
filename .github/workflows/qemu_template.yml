@@ -134,11 +134,6 @@ jobs:
     needs: pool
     if: ${{ !cancelled() }}
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') }}
-    # Prevent fbuild's 5% disk budget from evicting active toolchains on Dell's 8 GiB RUNNER_TEMP tmpfs.
-    env:
-      FBUILD_CACHE_INSTALLED_BUDGET: 5G
-      FBUILD_CACHE_ARCHIVE_BUDGET: 2G
-      FBUILD_CACHE_HIGH_WATERMARK: 6G
 
     steps:
       - name: Checkout
@@ -192,6 +187,10 @@ jobs:
           BOARD: ${{ inputs.platform }}
           BUILD_DIR: .build/fbuild/${{ inputs.platform }}
           SUCCESS_PATTERN: ${{ inputs.success_pattern }}
+          # The runner discards this private cache at job end. Keep toolchains
+          # intact throughout compilation and emulation (FastLED/fbuild#2556).
+          FBUILD_CACHE_DIR: ${{ runner.temp }}/fbuild-qemu
+          FBUILD_DISABLE_BACKGROUND_GC: "1"
         run: |
           set -o pipefail
           uv run fbuild test-emu \
