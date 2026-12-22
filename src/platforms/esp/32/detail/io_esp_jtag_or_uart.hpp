@@ -117,6 +117,15 @@ public:
         return mDriver.flush(timeoutMs);
     }
 
+    // Configure bounded TX timeout (ms) on native USB consoles; no-op on UART.
+    void setTxTimeoutMs(u32 timeoutMs) FL_NO_EXCEPT {
+#if FL_ESP_IO_USE_TINYUSB_CDC || FL_ESP_IO_USE_USB_SERIAL_JTAG
+        mDriver.setTxTimeoutMs(timeoutMs);
+#else
+        (void)timeoutMs;
+#endif
+    }
+
     // Check if serial is ready
     bool isReady() const FL_NO_EXCEPT {
         return mDriver.isReady();
