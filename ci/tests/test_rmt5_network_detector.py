@@ -241,7 +241,7 @@ def test_rmt5_network_detector_tcpip_serialization(
     src.write_text(f'#include "{SOURCE}"\n' + HARNESS, encoding="utf-8")
     exe = tmp_path / "netif_test.exe"
 
-    compile_res = RunningProcess.run(
+    RunningProcess.run(
         [
             compiler,
             "-std=c++17",
@@ -255,20 +255,16 @@ def test_rmt5_network_detector_tcpip_serialization(
             "-o",
             str(exe),
         ],
-        capture_output=True,
         encoding="utf-8",
         errors="replace",
-        check=False,
+        check=True,
         timeout=60,
     )
-    assert compile_res.returncode == 0, compile_res.stdout or ""
 
-    run_res = RunningProcess.run(
+    RunningProcess.run(
         [str(exe)],
-        capture_output=True,
         encoding="utf-8",
         errors="replace",
-        check=False,
+        check=True,
         timeout=30,
     )
-    assert run_res.returncode == 0, run_res.stdout or ""

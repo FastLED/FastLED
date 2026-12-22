@@ -563,10 +563,11 @@
 # c48a7c3e16 and this PR: 320203 -> 320231 B image flash (+28 B),
 # 22668 -> 22676 B attributed RAM (+8 B). Accept the small cost to
 # initialize the hooks on first use. Hard ceilings unchanged.
-# +72 B vs the previous baseline. Serialize NetworkDetector esp_netif
+# +80 B vs the previous baseline. Serialize NetworkDetector esp_netif
 # interface scans through esp_netif_tcpip_exec() + esp_netif_next_unsafe()
 # with an O(1) esp_netif_get_nr_of_ifs() == 0 fast path (PR #5695) to prevent
 # concurrent esp_netif_destroy() use-after-free while keeping 0 esp_netif
-# symbols linked into non-network sketches. Rebased onto #5673 (320231 + 72 B =
-# 320303 B, 200 B below unchanged 320503 B ceiling; RAM unchanged at 22676 B).
-320303
+# symbols linked into non-network sketches. Hosted Blink run 51133031208
+# measured 320311 B image flash (192 B below unchanged 320503 B ceiling)
+# and unchanged 22676 B attributed RAM.
+320311
