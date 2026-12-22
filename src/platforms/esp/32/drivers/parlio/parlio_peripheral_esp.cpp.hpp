@@ -183,7 +183,7 @@ bool ParlioPeripheralESPImpl::initialize(const ParlioPeripheralConfig& config) F
         ? PARLIO_BIT_PACK_ORDER_LSB
         : PARLIO_BIT_PACK_ORDER_MSB;
     esp_config.sample_edge = PARLIO_SAMPLE_EDGE_POS;
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 2)
     // Older PARLIO drivers select the DMA burst internally.
     esp_config.dma_burst_size = 64;  // Match ESP32-P4 cache line size (64 bytes)
 #endif
