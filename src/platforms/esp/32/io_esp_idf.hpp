@@ -148,6 +148,14 @@ bool flush(u32 timeoutMs = 1000) FL_NO_EXCEPT {
     return nativeConsole().flush(timeoutMs);
 }
 
+void serial_set_tx_timeout_ms(u32 timeoutMs) FL_NO_EXCEPT {
+#if FL_ESP_IO_USE_TINYUSB_CDC || FL_ESP_IO_USE_USB_SERIAL_JTAG
+    nativeConsole().setTxTimeoutMs(timeoutMs);
+#else
+    (void)timeoutMs;
+#endif
+}
+
 size_t write_bytes(const u8* buffer, size_t size) FL_NO_EXCEPT {
     return nativeConsole().writeBytes(buffer, size);
 }

@@ -23,6 +23,12 @@
 
 namespace fl {
 
+#if defined(FL_IS_ESP32)
+namespace platforms {
+void serial_set_tx_timeout_ms(u32 timeoutMs) FL_NO_EXCEPT;
+}  // namespace platforms
+#endif
+
 /// Configure platform Serial RX/TX ring buffer sizes before `fl::serial_begin()`.
 /// Supported on ESP32 Arduino targets (except ESP32-S2 USBCDC); no-op elsewhere.
 inline void serial_set_buffer_sizes(size_t rxBytes, size_t txBytes) FL_NO_EXCEPT {
@@ -35,12 +41,15 @@ inline void serial_set_buffer_sizes(size_t rxBytes, size_t txBytes) FL_NO_EXCEPT
 #endif
 }
 
-/// Configure USB-CDC TX blocking timeout (milliseconds) on targets that support it.
-/// Setting 0 makes writes drop instead of stalling when headless; setting >0
-/// prevents truncation of long frames once a host is attached. No-op elsewhere.
+/// Configure USB-CDC / USB-Serial-JTAG TX blocking timeout (milliseconds) on
+/// targets that support it. Setting 0 makes writes drop instead of stalling
+/// when headless; setting >0 prevents truncation of long frames once a host is
+/// attached. No-op elsewhere.
 inline void serial_set_tx_timeout_ms(u32 timeoutMs) FL_NO_EXCEPT {
 #if defined(ARDUINO) && defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
     ::Serial.setTxTimeoutMs(timeoutMs);  // ok serial - platform wrapper in fl/system
+#elif defined(FL_IS_ESP32)
+    fl::platforms::serial_set_tx_timeout_ms(timeoutMs);
 #else
     (void)timeoutMs;
 #endif

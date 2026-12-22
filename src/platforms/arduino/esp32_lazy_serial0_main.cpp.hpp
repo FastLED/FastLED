@@ -15,12 +15,31 @@
 
 // ok no namespace fl
 
+#include "platforms/esp/is_esp.h"  // ok platform headers
 #include "platforms/esp/32/esp32_lazy_serial0_gate.h"
+#include "platforms/esp/32/esp32_usb_cdc_tx_timeout.h"
 
-#if FL_ESP32_ARDUINO_LAZY_SERIAL0
+#if (defined(FL_IS_ESP32) && defined(ARDUINO_ARCH_ESP32) && \
+     defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT) || \
+    FL_ESP32_ARDUINO_LAZY_SERIAL0
 #include "fl/stl/compiler_control.h"
+#include "fl/stl/has_include.h"
 #include "fl/stl/int.h"
 #include "fl/stl/noexcept.h"
+// IWYU pragma: begin_keep
+#if FL_HAS_INCLUDE(<sdkconfig.h>)
+#include <sdkconfig.h>  // ok include
+#endif
+#if FL_HAS_INCLUDE(<esp_arduino_version.h>)
+#include <esp_arduino_version.h>  // ok include
+#endif
+#if FL_HAS_INCLUDE(<soc/soc_caps.h>)
+#include <soc/soc_caps.h>  // ok include
+#endif
+// IWYU pragma: end_keep
+#endif
+
+#if FL_ESP32_ARDUINO_LAZY_SERIAL0
 // IWYU pragma: begin_keep
 #include <esp32-hal.h>          // ok include
 #include <chip-debug-report.h>  // ok include
@@ -28,6 +47,127 @@
 #include <soc/rtc.h>            // ok include
 #include <soc/uart_pins.h>      // ok include
 // IWYU pragma: end_keep
+#endif
+
+#if defined(FL_IS_ESP32) && defined(ARDUINO_ARCH_ESP32) && \
+    defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT
+
+#if defined(ESP_ARDUINO_VERSION) && defined(ESP_ARDUINO_VERSION_VAL) && \
+    ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+#define FL_ESP32_USB_CDC_ARDUINO_3X 1
+#else
+#define FL_ESP32_USB_CDC_ARDUINO_3X 0
+#endif
+
+#if defined(ARDUINO_USB_MODE) && ARDUINO_USB_MODE && \
+    ((defined(SOC_USB_SERIAL_JTAG_SUPPORTED) && SOC_USB_SERIAL_JTAG_SUPPORTED) || \
+     defined(CONFIG_IDF_TARGET_ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32S3))
+#define FL_ESP32_USB_CDC_CAP_HWCDC 1
+#else
+#define FL_ESP32_USB_CDC_CAP_HWCDC 0
+#endif
+
+#if (!defined(ARDUINO_USB_MODE) || !ARDUINO_USB_MODE) && \
+    ((defined(CONFIG_TINYUSB_CDC_ENABLED) && CONFIG_TINYUSB_CDC_ENABLED) || \
+     (defined(SOC_USB_OTG_SUPPORTED) && SOC_USB_OTG_SUPPORTED))
+#define FL_ESP32_USB_CDC_CAP_USBCDC 1
+#else
+#define FL_ESP32_USB_CDC_CAP_USBCDC 0
+#endif
+
+// Distinct weak declarations with exact Itanium C++ ABI mangling for both
+// uint32_t representations (`unsigned` vs `unsigned long` across toolchains).
+// Overload resolution on `__UINT32_TYPE__` selects ONLY the active ABI symbol
+// so the unused spelling is never emitted into the object file.
+using flAbiUInt = unsigned;
+using flAbiULong = unsigned long;
+#if FL_ESP32_USB_CDC_CAP_HWCDC
+#if FL_ESP32_USB_CDC_ARDUINO_3X
+#define FL_ESP32_HAS_WEAK_HWCDC_OBJ 1
+extern "C" FL_LINK_WEAK char flHwcdcSerialObject __asm__("HWCDCSerial");
+#else
+extern "C" FL_LINK_WEAK char flLegacyHwcdcSerialObject __asm__("Serial");
+#endif
+extern "C" FL_LINK_WEAK void flHwcdcSetTxTimeoutMsUInt(void* self, flAbiUInt timeout)
+    __asm__("_ZN5HWCDC14setTxTimeoutMsEj");
+extern "C" FL_LINK_WEAK void flHwcdcSetTxTimeoutMsULong(void* self, flAbiULong timeout)
+    __asm__("_ZN5HWCDC14setTxTimeoutMsEm");
+#endif
+
+#if FL_ESP32_USB_CDC_CAP_USBCDC
+#if FL_ESP32_USB_CDC_ARDUINO_3X
+extern "C" FL_LINK_WEAK char flUsbCdcSerialObject __asm__("USBSerial");
+#else
+extern "C" FL_LINK_WEAK char flLegacyUsbCdcSerialObject __asm__("Serial");
+#endif
+extern "C" FL_LINK_WEAK void flUsbCdcSetTxTimeoutMsUInt(void* self, flAbiUInt timeout)
+    __asm__("_ZN6USBCDC14setTxTimeoutMsEj");
+extern "C" FL_LINK_WEAK void flUsbCdcSetTxTimeoutMsULong(void* self, flAbiULong timeout)
+    __asm__("_ZN6USBCDC14setTxTimeoutMsEm");
+#endif
+
+namespace {
+
+using flSdkUint32 = __UINT32_TYPE__;
+
+#if FL_ESP32_USB_CDC_CAP_HWCDC
+inline void flInvokeHwcdcSetTxTimeoutMs(void* self, flAbiUInt timeout) FL_NO_EXCEPT {
+    if (flHwcdcSetTxTimeoutMsUInt) {
+        flHwcdcSetTxTimeoutMsUInt(self, timeout);
+    }
+}
+inline void flInvokeHwcdcSetTxTimeoutMs(void* self, flAbiULong timeout) FL_NO_EXCEPT {
+    if (flHwcdcSetTxTimeoutMsULong) {
+        flHwcdcSetTxTimeoutMsULong(self, timeout);
+    }
+}
+#endif
+
+#if FL_ESP32_USB_CDC_CAP_USBCDC
+inline void flInvokeUsbCdcSetTxTimeoutMs(void* self, flAbiUInt timeout) FL_NO_EXCEPT {
+    if (flUsbCdcSetTxTimeoutMsUInt) {
+        flUsbCdcSetTxTimeoutMsUInt(self, timeout);
+    }
+}
+inline void flInvokeUsbCdcSetTxTimeoutMs(void* self, flAbiULong timeout) FL_NO_EXCEPT {
+    if (flUsbCdcSetTxTimeoutMsULong) {
+        flUsbCdcSetTxTimeoutMsULong(self, timeout);
+    }
+}
+#endif
+
+}  // namespace
+
+extern "C" void fl_esp32_arduino_cap_usb_cdc_tx_timeout(fl::u32 timeout_ms) FL_NO_EXCEPT {
+    const flSdkUint32 sdkTimeout = static_cast<flSdkUint32>(timeout_ms);
+#if FL_ESP32_USB_CDC_CAP_HWCDC
+#if FL_ESP32_USB_CDC_ARDUINO_3X
+    if (&flHwcdcSerialObject) {
+        flInvokeHwcdcSetTxTimeoutMs(&flHwcdcSerialObject, sdkTimeout);
+    }
+#else
+    if (&flLegacyHwcdcSerialObject) {
+        flInvokeHwcdcSetTxTimeoutMs(&flLegacyHwcdcSerialObject, sdkTimeout);
+    }
+#endif
+#elif FL_ESP32_USB_CDC_CAP_USBCDC
+#if FL_ESP32_USB_CDC_ARDUINO_3X
+    if (&flUsbCdcSerialObject) {
+        flInvokeUsbCdcSetTxTimeoutMs(&flUsbCdcSerialObject, sdkTimeout);
+    }
+#else
+    if (&flLegacyUsbCdcSerialObject) {
+        flInvokeUsbCdcSetTxTimeoutMs(&flLegacyUsbCdcSerialObject, sdkTimeout);
+    }
+#endif
+#else
+    (void)sdkTimeout;
+#endif
+}
+
+#endif  // defined(FL_IS_ESP32) && defined(ARDUINO_ARCH_ESP32) && ARDUINO_USB_CDC_ON_BOOT
+
+#if FL_ESP32_ARDUINO_LAZY_SERIAL0
 
 #ifndef ARDUINO_LOOP_STACK_SIZE
 #ifndef CONFIG_ARDUINO_LOOP_STACK_SIZE
@@ -74,8 +214,11 @@ extern "C" FL_LINK_WEAK bool uartSetPins(fl::u8 uart_num, fl::i8 rxPin, fl::i8 t
 #define FL_ESP32_LAZY_SERIAL0_HWCDC 1
 FL_LINK_WEAK void HWCDCSerialEvent(void);
 // Distinct name, same symbol: HWCDC.h may already declare the real object here.
+#if !defined(FL_ESP32_HAS_WEAK_HWCDC_OBJ)
 extern "C" FL_LINK_WEAK char flHwcdcSerialObject __asm__("HWCDCSerial");
+#endif
 extern "C" FL_LINK_WEAK int flHwcdcAvailable(void* self) __asm__("_ZN5HWCDC9availableEv");
+extern "C" FL_LINK_WEAK fl::u32 fl_esp32_usb_cdc_tx_timeout_ms(void) FL_NO_EXCEPT;
 #else
 #define FL_ESP32_LAZY_SERIAL0_HWCDC 0
 #endif
@@ -125,6 +268,14 @@ void flLoopTask(void*) FL_NO_EXCEPT {
     if (serialEventRun && uartSetPins) {
         (uartSetPins)(0, SOC_RX0, SOC_TX0, -1, -1);
     }
+#if FL_ESP32_LAZY_SERIAL0_HWCDC
+    // Cap HWCDC TX timeout before setup() when the sketch linked HWCDCSerial;
+    // HWCDC::begin() preserves tx_timeout_ms, and setup() can still override.
+    fl_esp32_arduino_cap_usb_cdc_tx_timeout(
+        fl_esp32_usb_cdc_tx_timeout_ms
+            ? fl_esp32_usb_cdc_tx_timeout_ms()
+            : static_cast<fl::u32>(FL_ESP32_USB_CDC_TX_TIMEOUT_MS));
+#endif
     setup();
 #if ARDUHAL_LOG_LEVEL >= ARDUHAL_LOG_LEVEL_DEBUG
     printAfterSetupInfo();
