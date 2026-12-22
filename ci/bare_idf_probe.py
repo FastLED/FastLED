@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import re
 import shlex
 import sys
@@ -160,6 +161,54 @@ def compile_database() -> Path:
     return databases[0]
 
 
+def find_esp32_gnu_compiler(
+    arguments: list[str],
+    cache_dir: Path | None = None,
+    home_dir: Path | None = None,
+) -> Path:
+    """Resolve the installed ESP32 Xtensa GNU C++ compiler from fbuild caches."""
+    resolved_cache = cache_dir
+    if resolved_cache is None:
+        cache_env = os.environ.get("FBUILD_CACHE_DIR", "").strip()
+        if cache_env:
+            resolved_cache = Path(cache_env)
+    resolved_home = home_dir if home_dir is not None else Path.home()
+
+    toolchain_roots: list[Path] = []
+    if resolved_cache is not None and resolved_cache.is_dir():
+        tc_dir = resolved_cache / "toolchains"
+        if tc_dir.is_dir():
+            toolchain_roots.append(tc_dir)
+        else:
+            toolchain_roots.append(resolved_cache)
+    fbuild_home = resolved_home / ".fbuild"
+    if fbuild_home.is_dir():
+        toolchain_roots.extend(sorted(fbuild_home.glob("*/cache/toolchains")))
+
+    seen: set[Path] = set()
+    matches: list[Path] = []
+    for root in toolchain_roots:
+        for pattern in ("**/bin/xtensa-esp32-elf-g++", "**/bin/xtensa-esp-elf-g++"):
+            for candidate in sorted(root.glob(pattern)):
+                if candidate.is_file() and candidate not in seen:
+                    seen.add(candidate)
+                    matches.append(candidate)
+
+    if not matches:
+        raise ValueError("No ESP32 GNU compiler found; pass --compiler")
+    referenced = [
+        path
+        for path in matches
+        if any(str(path.parent.parent) in flag for flag in arguments)
+    ]
+    selected = referenced or matches
+    if len(selected) != 1:
+        raise ValueError(
+            "Multiple ESP32 GNU toolchains cached; pass --compiler explicitly"
+        )
+    return selected[0]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiledb", type=Path)
@@ -184,22 +233,7 @@ def main() -> int:
     if compiler.name in ("clang++", "clang"):
         # fbuild emits clang-style databases even when using GCC. Resolve the
         # installed esp32 GNU toolchain instead of invoking host clang.
-        matches = sorted(
-            Path.home().glob(".fbuild/*/cache/toolchains/**/bin/xtensa-esp32-elf-g++")
-        )
-        if not matches:
-            raise ValueError("No ESP32 GNU compiler found; pass --compiler")
-        referenced = [
-            path
-            for path in matches
-            if any(str(path.parent.parent) in flag for flag in arguments)
-        ]
-        selected = referenced or matches
-        if len(selected) != 1:
-            raise ValueError(
-                "Multiple ESP32 GNU toolchains cached; pass --compiler explicitly"
-            )
-        compiler = selected[0]
+        compiler = find_esp32_gnu_compiler(arguments)
     flags = bare_flags(arguments, entry["file"])
     sources = sorted((ROOT / "src").glob("*.cpp")) + sorted(
         (ROOT / "src/fl/build").glob("*.cpp")

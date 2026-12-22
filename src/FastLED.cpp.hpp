@@ -355,11 +355,8 @@ static ControllerShowState gControllersData[MAX_CLED_CONTROLLERS];
 //     but stop taking it once less than the spin budget remains, so the final
 //     stretch is spun out instead of overshooting past our deadline.
 static fl::u32 throttleToMaxRefreshRate(fl::u32 minMicros) FL_NO_EXCEPT {
-	if (!minMicros) {
-		return fl::micros();
-	}
 	fl::u32 now = fl::micros();
-	if ((now - lastshow) >= minMicros) {
+	if (!minMicros) {
 		return now;
 	}
 #if SKETCH_HAS_LARGE_MEMORY

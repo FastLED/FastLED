@@ -2,7 +2,13 @@
 
 from pathlib import Path
 
-from ci.bare_idf_probe import arduino_include, bare_flags, compare_allowlist, entries
+from ci.bare_idf_probe import (
+    arduino_include,
+    bare_flags,
+    compare_allowlist,
+    entries,
+    find_esp32_gnu_compiler,
+)
 
 
 def test_strip_arduino_and_outputs() -> None:
@@ -84,3 +90,40 @@ def test_resolved_entry_must_be_removed() -> None:
 
 def test_existing_failure_is_allowed() -> None:
     assert compare_allowlist({"old.cpp"}, {"old.cpp"}, {"old.cpp"})
+
+
+def test_find_esp32_gnu_compiler_in_fbuild_cache_dir(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "forge-cache"
+    esp32_gxx = (
+        cache_dir
+        / "toolchains"
+        / "toolchain-xtensa-esp-elf"
+        / "14.2.0+esp32"
+        / "xtensa-esp-elf"
+        / "bin"
+        / "xtensa-esp-elf-g++"
+    )
+    esp32_gxx.parent.mkdir(parents=True)
+    esp32_gxx.write_text("", encoding="utf-8")
+
+    s3_gxx = (
+        cache_dir
+        / "toolchains"
+        / "toolchain-xtensa-esp-elf"
+        / "14.2.0+esp32s3"
+        / "xtensa-esp-elf"
+        / "bin"
+        / "xtensa-esp-elf-g++"
+    )
+    s3_gxx.parent.mkdir(parents=True)
+    s3_gxx.write_text("", encoding="utf-8")
+
+    empty_home = tmp_path / "home"
+    empty_home.mkdir()
+
+    selected = find_esp32_gnu_compiler(
+        ["clang++", f"-isystem{esp32_gxx.parent.parent}/include"],
+        cache_dir=cache_dir,
+        home_dir=empty_home,
+    )
+    assert selected == esp32_gxx

@@ -570,4 +570,11 @@
 # symbols linked into non-network sketches. Hosted Blink run 51133031208
 # measured 320311 B image flash (192 B below unchanged 320503 B ceiling)
 # and unchanged 22676 B attributed RAM.
-320311
+# -220 B vs the previous baseline (claim saving). Eliminate static bool sHooked
+# via RegistryHolder in ChannelManager::registry() (-1 B RAM on teensy40/41,
+# rp2040, esp32s3), use FL_RESTRICT_PARAM in encode_ws2812_rgb_direct(), pass
+# zero-copy Rgbw*/Rgbww* to encode_ws2812_white_direct(), and remove duplicate
+# micros() check in throttleToMaxRefreshRate(). Local esp32s3 Blink measures
+# 320091 B image flash and 22675 B attributed RAM (rp2040 101804/7600,
+# teensy40 46080/21449). Re-pin to exact hosted measurement if it differs.
+320091
