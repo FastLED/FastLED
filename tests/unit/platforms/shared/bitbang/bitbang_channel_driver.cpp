@@ -364,6 +364,8 @@ FL_TEST_CASE("SPI: repeated show configures data and clock pins once (#5556)") {
         }
     };
 
+    fl::detail::invalidatePinOutputCache(6);
+    fl::detail::invalidatePinOutputCache(7);
     BitBangChannelDriver driver;
     PinModeTrace trace;
     SpiTrace spiTrace(7, {6});
@@ -380,6 +382,9 @@ FL_TEST_CASE("SPI: repeated show configures data and clock pins once (#5556)") {
 }
 
 FL_TEST_CASE("pinMode configured once across shared clock and pin switches (#5556)") {
+    for (int p = 60; p <= 63; ++p) {
+        fl::detail::invalidatePinOutputCache(p);
+    }
     fl::vector<int> configuredPins;
     fl::stub::setPinModeCallback([&configuredPins](int pin, int mode) FL_NO_EXCEPT {
         if (mode == static_cast<fl::i32>(fl::PinMode::Output)) {
@@ -422,7 +427,9 @@ FL_TEST_CASE("pinMode configured once across shared clock and pin switches (#555
     checkLane(spiTrace, 0, {0xA5}, 1);
 }
 
-FL_TEST_CASE("pinMode re-acquired after external non-Output mode change (#5556)") {
+FL_TEST_CASE("pinMode cache invalidates per-pin on Input or PWM acquisition (#5556)") {
+    fl::detail::invalidatePinOutputCache(16);
+    fl::detail::invalidatePinOutputCache(17);
     fl::vector<int> outputPins;
     fl::stub::setPinModeCallback([&outputPins](int pin, int mode) FL_NO_EXCEPT {
         if (mode == static_cast<fl::i32>(fl::PinMode::Output)) {
@@ -449,18 +456,35 @@ FL_TEST_CASE("pinMode re-acquired after external non-Output mode change (#5556)"
     FL_CHECK_EQ(countOutput(16), 1);
     FL_CHECK_EQ(countOutput(17), 1);
 
-    // External caller switches clock pin back to Input -> next show must re-acquire Output.
+    // Changing an unrelated pin must NOT invalidate cached pins 16 and 17.
+    (fl::pinMode)(99, fl::PinMode::Input);
+    driver.enqueue(ch);
+    driver.show();
+    FL_CHECK_EQ(countOutput(16), 1);
+    FL_CHECK_EQ(countOutput(17), 1);
+
+    // Switching clock pin 17 to Input invalidates ONLY pin 17.
     (fl::pinMode)(17, fl::PinMode::Input);
     driver.enqueue(ch);
     driver.show();
-    // Subsequent steady-state frame stays cached again.
+    driver.enqueue(ch);
+    driver.show();
+    FL_CHECK_EQ(countOutput(16), 1);
+    FL_CHECK_EQ(countOutput(17), 2);
+
+    // Acquiring PWM on pin 17 invalidates ONLY pin 17; next show() re-acquires Output.
+    FL_CHECK_EQ(fl::setPwmFrequency(17, 500), 0);
+    (fl::analogWrite)(17, 128);
+    const int count17AfterPwm = countOutput(17);
+    driver.enqueue(ch);
+    driver.show();
     driver.enqueue(ch);
     driver.show();
 
     fl::stub::clearPinModeCallback();
 
-    FL_CHECK_EQ(countOutput(16), 2);
-    FL_CHECK_EQ(countOutput(17), 2);
+    FL_CHECK_EQ(countOutput(16), 1);
+    FL_CHECK_EQ(countOutput(17), count17AfterPwm + 1);
 }
 
 } // FL_TEST_SUITE

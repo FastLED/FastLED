@@ -249,6 +249,7 @@ void releaseChannel(PwmPinState* ch) FL_NO_EXCEPT {
 // ============================================================================
 
 void (analogWrite)(int pin, u16 val) FL_NO_EXCEPT {
+    detail::invalidatePinOutputCache(pin);
     pwm_state::PwmPinState* ch = pwm_state::findByPin(pin);
 
     if (ch && ch->backend == pwm_state::PwmBackend::IsrSoftware) {
@@ -271,6 +272,7 @@ void (analogWrite)(int pin, u16 val) FL_NO_EXCEPT {
 }
 
 void setPwm16(int pin, u16 val) FL_NO_EXCEPT {
+    detail::invalidatePinOutputCache(pin);
     pwm_state::PwmPinState* ch = pwm_state::findByPin(pin);
 
     if (ch && ch->backend == pwm_state::PwmBackend::IsrSoftware) {
@@ -335,6 +337,7 @@ int setPwmFrequency(int pin, u32 frequency_hz) FL_NO_EXCEPT {
         ch->frequency_hz = frequency_hz;
         ch->backend = pwm_state::PwmBackend::Native;
         ch->duty_cycle = 0;
+        detail::invalidatePinOutputCache(pin);
         return 0;
     }
 
@@ -374,6 +377,7 @@ int setPwmFrequency(int pin, u32 frequency_hz) FL_NO_EXCEPT {
         ch->pin_state = false;
     }
 
+    detail::invalidatePinOutputCache(pin);
     return 0;
 }
 
@@ -403,14 +407,30 @@ int pwmEnd(int pin) FL_NO_EXCEPT {
 
 namespace detail {
 namespace {
-u32& nonOutputPinModeGenerationRef() FL_NO_EXCEPT {
-    static u32 sGeneration = 0;
-    return sGeneration;
+u32* outputPinCache() FL_NO_EXCEPT {
+    static u32 sOutputPins[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    return sOutputPins;
 }
 }  // namespace
 
-u32 pinModeNonOutputGeneration() FL_NO_EXCEPT {
-    return nonOutputPinModeGenerationRef();
+void invalidatePinOutputCache(int pin) FL_NO_EXCEPT {
+    if (pin < 0 || pin >= 256) {
+        return;
+    }
+    outputPinCache()[pin >> 5] &= ~(u32(1) << (pin & 31));
+}
+
+void ensurePinModeOutput(int pin) FL_NO_EXCEPT {
+    if (pin < 0 || pin >= 256) {
+        return;
+    }
+    u32* bits = outputPinCache();
+    const u32 mask = u32(1) << (pin & 31);
+    if ((bits[pin >> 5] & mask) != 0) {
+        return;
+    }
+    (fl::pinMode)(pin, PinMode::Output);
+    bits[pin >> 5] |= mask;
 }
 }  // namespace detail
 
@@ -424,7 +444,7 @@ void (pinMode)(int pin, PinMode mode) FL_NO_EXCEPT {
     }
 
     if (mode != PinMode::Output) {
-        ++detail::nonOutputPinModeGenerationRef();
+        detail::invalidatePinOutputCache(pin);
     }
 
     (platforms::pinMode)(pin, mode);

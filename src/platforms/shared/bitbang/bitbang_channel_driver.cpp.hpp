@@ -15,15 +15,12 @@
 namespace fl {
 
 BitBangChannelDriver::BitBangChannelDriver()
- FL_NO_EXCEPT : mPinModeGen(detail::pinModeNonOutputGeneration()),
-                mNumActiveSlots(0),
-                mActiveSlotMask(0) {
+ FL_NO_EXCEPT : mNumActiveSlots(0), mActiveSlotMask(0) {
     for (int i = 0; i < 256; ++i) {
         mSlotForPin[i] = -1;
     }
     for (int i = 0; i < 8; ++i) {
         mPinForSlot[i] = -1;
-        mConfiguredOutputPins[i] = 0;
     }
 }
 
@@ -52,27 +49,8 @@ IChannelDriver::Capabilities BitBangChannelDriver::getCapabilities() const FL_NO
     return Capabilities(true, true);
 }
 
-void BitBangChannelDriver::ensurePinOutput(int pin) FL_NO_EXCEPT {
-    if (pin < 0 || pin >= 256) {
-        return;
-    }
-    const u32 bit = u32(1) << (pin & 31);
-    if ((mConfiguredOutputPins[pin >> 5] & bit) == 0) {
-        (fl::pinMode)(pin, PinMode::Output);
-        mConfiguredOutputPins[pin >> 5] |= bit;
-    }
-}
-
 void BitBangChannelDriver::rebuildPinConfig(
     fl::span<const ChannelDataPtr> channels) FL_NO_EXCEPT {
-    const u32 currentPinModeGen = detail::pinModeNonOutputGeneration();
-    if (currentPinModeGen != mPinModeGen) {
-        for (int i = 0; i < 8; ++i) {
-            mConfiguredOutputPins[i] = 0;
-        }
-        mPinModeGen = currentPinModeGen;
-    }
-
     int newPinForSlot[8];
     for (int i = 0; i < 8; ++i) {
         newPinForSlot[i] = -1;
@@ -111,7 +89,7 @@ void BitBangChannelDriver::rebuildPinConfig(
         newPinForSlot[slot] = pin;
         newActiveSlotMask = static_cast<u8>(newActiveSlotMask | (1u << slot));
 
-        ensurePinOutput(pin);
+        detail::ensurePinModeOutput(pin);
     }
 
     // Also set up clock pins for SPI channels (configure output mode once, park LOW)
@@ -121,7 +99,7 @@ void BitBangChannelDriver::rebuildPinConfig(
 
         const auto* spiCfg = ch->getChipset().ptr<SpiChipsetConfig>();
         if (spiCfg && spiCfg->clockPin >= 0) {
-            ensurePinOutput(spiCfg->clockPin);
+            detail::ensurePinModeOutput(spiCfg->clockPin);
             (fl::digitalWrite)(spiCfg->clockPin, PinValue::Low);
         }
     }

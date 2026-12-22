@@ -84,9 +84,14 @@ enum class AdcRange {
 void (pinMode)(int pin, PinMode mode) FL_NO_EXCEPT;
 
 namespace detail {
-/// Monotonic counter bumped whenever fl::pinMode() configures a pin to a
-/// non-Output mode, allowing output-caching drivers to re-acquire output mode.
-u32 pinModeNonOutputGeneration() FL_NO_EXCEPT;
+/// Configure `pin` as PinMode::Output if it is not already tracked as an
+/// active GPIO output. Invalidated per-pin whenever fl::pinMode() switches the
+/// pin to a non-Output mode or PWM/analog output acquires the pin (#5556).
+void ensurePinModeOutput(int pin) FL_NO_EXCEPT;
+
+/// Clear the per-pin output cache entry for `pin` so the next
+/// ensurePinModeOutput(pin) call re-runs fl::pinMode(pin, PinMode::Output).
+void invalidatePinOutputCache(int pin) FL_NO_EXCEPT;
 }  // namespace detail
 
 /// Write digital value to pin
