@@ -73,6 +73,11 @@ static write_bytes_handler_t& get_write_bytes_handler() FL_NO_EXCEPT {
     static write_bytes_handler_t handler;
     return handler;
 }
+
+static serial_ready_handler_t& get_serial_ready_handler() FL_NO_EXCEPT {
+    static serial_ready_handler_t handler;
+    return handler;
+}
 #endif
 
 void print(const char* str) FL_NO_EXCEPT {
@@ -244,7 +249,29 @@ void serial_begin(u32 baudRate) FL_NO_EXCEPT {
 #endif
 
 bool serial_ready() FL_NO_EXCEPT {
+#ifdef FASTLED_TESTING
+    if (get_serial_ready_handler()) {
+        return get_serial_ready_handler()();
+    }
+#endif
     return platforms::serial_ready();
+}
+
+bool serial_wait(u32 timeoutMs) FL_NO_EXCEPT {
+    if (serial_ready()) {
+        return true;
+    }
+    if (timeoutMs == 0) {
+        return false;
+    }
+    const u32 start = fl::millis();
+    while (static_cast<u32>(fl::millis() - start) < timeoutMs) {
+        fl::detail::delay_impl(1, false);
+        if (serial_ready()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // =============================================================================
@@ -280,6 +307,10 @@ void inject_write_bytes_handler(const write_bytes_handler_t& handler) FL_NO_EXCE
     get_write_bytes_handler() = handler;
 }
 
+void inject_serial_ready_handler(const serial_ready_handler_t& handler) FL_NO_EXCEPT {
+    get_serial_ready_handler() = handler;
+}
+
 // Clear all injected handlers (restores default behavior)
 void clear_io_handlers() FL_NO_EXCEPT {
     get_print_handler() = print_handler_t{};
@@ -288,6 +319,7 @@ void clear_io_handlers() FL_NO_EXCEPT {
     get_read_handler() = read_handler_t{};
     get_flush_handler() = flush_handler_t{};
     get_write_bytes_handler() = write_bytes_handler_t{};
+    get_serial_ready_handler() = serial_ready_handler_t{};
 }
 
 // Clear individual handlers
@@ -315,6 +347,10 @@ void clear_write_bytes_handler() FL_NO_EXCEPT {
     get_write_bytes_handler() = write_bytes_handler_t{};
 }
 
+void clear_serial_ready_handler() FL_NO_EXCEPT {
+    get_serial_ready_handler() = serial_ready_handler_t{};
+}
+
 // Force early initialization of function-level statics to avoid
 // static initialization order issues on macOS. The fl::function
 // objects may allocate memory during construction, and if the first
@@ -328,6 +364,7 @@ namespace cstdio_init {
         (void)get_read_handler();
         (void)get_flush_handler();
         (void)get_write_bytes_handler();
+        (void)get_serial_ready_handler();
     }
 }
 
