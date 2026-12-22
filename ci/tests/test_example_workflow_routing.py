@@ -330,3 +330,26 @@ def test_board_jobs_leave_cached_installs_to_fbuild() -> None:
     template = (WORKFLOWS / "build_template.yml").read_text(encoding="utf-8")
     assert "/fbuild-cache/toolchains" not in template
     assert "/fbuild-cache/platforms" not in template
+
+
+@pytest.mark.parametrize("suite", ["unit", "example"])
+def test_self_hosted_native_jobs_isolate_uv_before_setup(suite: str) -> None:
+    workflow = (WORKFLOWS / f"template_{suite}_test.yml").read_text(encoding="utf-8")
+    data = _as_dict(cast(object, yaml.load(workflow, Loader=yaml.BaseLoader)))
+    job = _as_dict(_as_dict(data["jobs"])["build"])
+    steps = [_as_dict(step) for step in _as_list(job["steps"])]
+    setup = next(
+        i
+        for i, step in enumerate(steps)
+        if "astral-sh/setup-uv@" in str(step.get("uses"))
+    )
+    assert any(
+        step.get("if") == "runner.environment == 'self-hosted'"
+        and 'echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >> "$GITHUB_ENV"'
+        in str(step.get("run"))
+        for step in steps[:setup]
+    )
+    # Never import potentially incomplete archives from the shared cache.
+    assert _as_dict(steps[setup]["with"])["enable-cache"] == (
+        "${{ runner.environment != 'self-hosted' }}"
+    )
