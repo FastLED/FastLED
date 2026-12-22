@@ -423,8 +423,12 @@ void UsbCdcEsp32::write(const char* str) FL_NO_EXCEPT {
 }
 
 void UsbCdcEsp32::writeln(const char* str) FL_NO_EXCEPT {
-    write(str);
-    if (mTxState.isStalled()) return;
+    if (!str) return;
+    // For an empty line the newline itself is the nonblocking recovery probe.
+    if (*str) {
+        write(str);
+        if (mTxState.isStalled()) return;
+    }
     write("\n");
 }
 

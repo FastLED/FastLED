@@ -253,6 +253,17 @@ int main() {
     CHECK(g.total_wait_ticks <= 20, "IDF < 5.3 multi-chunk write shares one <= 20ms deadline");
 #endif
 
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
+    // Empty lines must probe with zero wait and recover when the host drains.
+    g.captured_len = 0;
+    g.tx_capacity = 2048;
+    usj.writeln("");
+    CHECK(g.last_wait_ticks == 0, "empty-line recovery must use a zero-wait probe");
+    CHECK(g.captured_len == 1 && g.captured[0] == '\\n', "empty line must recover");
+    g.tx_capacity = 0;
+    usj.write("stall again");
+#endif
+
     // 4. Host reconnects / drains FIFO: next write must self-heal and send >512B intact.
     g.tx_capacity = 2048;
     g.write_calls = 0;
@@ -489,6 +500,17 @@ int main() {
     t0 = g.now_ticks;
     CHECK(!cdc.flush(1000), "flush while stalled must return false");
     CHECK(g.now_ticks - t0 == 0, "flush while stalled must take 0ms");
+
+    // Empty lines must probe with zero wait and recover when the host drains.
+    g.captured_len = 0;
+    t0 = g.now_ticks;
+    cdc.writeln("");
+    CHECK(g.now_ticks == t0 && g.captured_len == 0, "full CDC FIFO must drop empty lines immediately");
+    g.tx_avail = 1024;
+    cdc.writeln("");
+    CHECK(g.captured_len == 1 && g.captured[0] == '\\n', "empty line must recover");
+    g.tx_avail = 0;
+    cdc.write("stall again");
 
     // 4. Host drains again -> automatic self-heal delivers full payload.
     g.tx_avail = 1024;

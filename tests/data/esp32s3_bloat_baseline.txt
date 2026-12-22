@@ -553,4 +553,10 @@
 # removing waitAllDone(100) + 10 us delay on dual-core ESP32-S3. Hosted Blink
 # run 50983431399 measured 319735 B image flash (768 B below unchanged
 # 320503 B ceiling) and 22656 B attributed RAM.
-319735
+# Bounded USB transmission and Arduino startup timeout (#5682, #5684).
+# The previous pin predates those protections. Matched GCC 14.2 Blink
+# measurements at master 9d8c30e534 and #5688 both give 320211 B image
+# flash (+476 B vs the old pin) and 22668 B attributed RAM. Accept this
+# cost to prevent headless USB hangs. Empty-line recovery adds 0 B.
+# Hosted run 51018755493 agrees. Keep both hard budgets unchanged.
+320211
