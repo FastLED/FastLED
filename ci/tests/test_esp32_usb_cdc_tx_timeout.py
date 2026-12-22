@@ -383,7 +383,10 @@ def _build_and_run_arduino_case(
         '#include "fl/system/serial_config.h"\n'
         f"{sketch_body}\n"
         'extern "C" void fl_test_run_sys_init_fns(void);\n'
+        # The lazy header already defines app_main with FL_NO_EXCEPT.
+        "#if !FL_ESP32_ARDUINO_LAZY_SERIAL0\n"
         'extern "C" void app_main(void);\n'
+        "#endif\n"
         "int main(void) {\n"
         "    fl_test_run_sys_init_fns();\n"
         "    app_main();\n"
