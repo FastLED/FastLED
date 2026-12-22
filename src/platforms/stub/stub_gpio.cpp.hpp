@@ -23,6 +23,12 @@ static fl::flat_map<int, PinEdgeCallback>& pinCallbackMap() FL_NO_EXCEPT {
     return *m;
 }
 
+/// Global pinMode callback storage (heap-allocated to avoid static destructor ordering issues)
+static PinModeCallback& pinModeCallbackSlot() FL_NO_EXCEPT {
+    static PinModeCallback* cb = new PinModeCallback();  // ok bare allocation
+    return *cb;
+}
+
 /// Per-pin state: current HIGH/LOW value
 static fl::flat_map<int, int>& pinStateMap() FL_NO_EXCEPT {
     // Heap-allocated and never freed: avoids static destructor ordering issues
@@ -185,6 +191,21 @@ void clearPinEdgeCallback(int pin) FL_NO_EXCEPT {
     if (it != m.end()) {
         it->second = PinEdgeCallback{};  // null the function
     }
+}
+
+void recordPinMode(int pin, int mode) FL_NO_EXCEPT {
+    auto& cb = pinModeCallbackSlot();
+    if (cb) {
+        cb(pin, mode);
+    }
+}
+
+void setPinModeCallback(PinModeCallback cb) FL_NO_EXCEPT {
+    pinModeCallbackSlot() = fl::move(cb);
+}
+
+void clearPinModeCallback() FL_NO_EXCEPT {
+    pinModeCallbackSlot() = PinModeCallback{};
 }
 
 }  // namespace stub

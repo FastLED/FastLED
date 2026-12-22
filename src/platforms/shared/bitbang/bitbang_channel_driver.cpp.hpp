@@ -51,15 +51,12 @@ IChannelDriver::Capabilities BitBangChannelDriver::getCapabilities() const FL_NO
 
 void BitBangChannelDriver::rebuildPinConfig(
     fl::span<const ChannelDataPtr> channels) FL_NO_EXCEPT {
-    // Clear previous mapping
-    for (int i = 0; i < 256; ++i) {
-        mSlotForPin[i] = -1;
-    }
+    int newPinForSlot[8];
     for (int i = 0; i < 8; ++i) {
-        mPinForSlot[i] = -1;
+        newPinForSlot[i] = -1;
     }
-    mNumActiveSlots = 0;
-    mActiveSlotMask = 0;
+    int newNumActiveSlots = 0;
+    u8 newActiveSlotMask = 0;
 
     // Discover unique data pins
     for (fl::size i = 0; i < channels.size(); ++i) {
@@ -72,39 +69,69 @@ void BitBangChannelDriver::rebuildPinConfig(
             continue;
         }
 
-        if (mSlotForPin[pin] >= 0) {
-            continue;  // already mapped
+        bool alreadyMapped = false;
+        for (int s = 0; s < newNumActiveSlots; ++s) {
+            if (newPinForSlot[s] == pin) {
+                alreadyMapped = true;
+                break;
+            }
+        }
+        if (alreadyMapped) {
+            continue;
         }
 
-        if (mNumActiveSlots >= 8) {
+        if (newNumActiveSlots >= 8) {
             FL_WARN("BitBangChannelDriver: more than 8 unique data pins, pin " << pin << " will be skipped");
             continue;
         }
 
-        int slot = mNumActiveSlots++;
-        mSlotForPin[pin] = slot;
-        mPinForSlot[slot] = pin;
-        mActiveSlotMask |= (1 << slot);
+        int slot = newNumActiveSlots++;
+        newPinForSlot[slot] = pin;
+        newActiveSlotMask = static_cast<u8>(newActiveSlotMask | (1u << slot));
 
-        (fl::pinMode)(pin, PinMode::Output);
+        detail::ensurePinModeOutput(pin);
     }
 
-    // Also set up clock pins for SPI channels
+    // Also set up clock pins for SPI channels (configure output mode once, park LOW)
     for (fl::size i = 0; i < channels.size(); ++i) {
         const auto& ch = channels[i];
         if (!ch || !ch->isSpi()) continue;
 
         const auto* spiCfg = ch->getChipset().ptr<SpiChipsetConfig>();
         if (spiCfg && spiCfg->clockPin >= 0) {
-            (fl::pinMode)(spiCfg->clockPin, PinMode::Output);
+            detail::ensurePinModeOutput(spiCfg->clockPin);
             (fl::digitalWrite)(spiCfg->clockPin, PinValue::Low);
         }
     }
 
-    // Configure the DigitalMultiWrite8 for the active slots
+    // Only rebuild slot lookup tables and DigitalMultiWrite8 when active data pins change
+    bool slotsChanged = (newNumActiveSlots != mNumActiveSlots);
+    if (!slotsChanged) {
+        for (int i = 0; i < 8; ++i) {
+            if (newPinForSlot[i] != mPinForSlot[i]) {
+                slotsChanged = true;
+                break;
+            }
+        }
+    }
+    if (!slotsChanged) {
+        return;
+    }
+
+    for (int i = 0; i < mNumActiveSlots; ++i) {
+        if (mPinForSlot[i] >= 0) {
+            mSlotForPin[mPinForSlot[i]] = -1;
+        }
+    }
+    mNumActiveSlots = newNumActiveSlots;
+    mActiveSlotMask = newActiveSlotMask;
     Pins8 pins8;
     for (int i = 0; i < 8; ++i) {
-        pins8.pins[i] = mPinForSlot[i];
+        mPinForSlot[i] = newPinForSlot[i];
+        pins8.pins[i] = newPinForSlot[i];
+        if (newPinForSlot[i] >= 0) {
+            mSlotForPin[newPinForSlot[i]] = i;
+        }
     }
     mMultiWriter.init(pins8);
 }

@@ -341,4 +341,150 @@ FL_TEST_CASE("SPI: a shared clock runs at the slowest requested rate in either o
     }
 }
 
+// #5556: Repeated show() calls for the same SK9822/SPI or clockless pins must
+// configure each pin via fl::pinMode() once, not on every frame (ESP-IDF 6.1.1
+// warns "gpio: conflict found for GPIO[N]" on repeated gpio_config() calls).
+FL_TEST_CASE("SPI: repeated show configures data and clock pins once (#5556)") {
+    struct PinModeTrace {
+        fl::vector<int> pins;
+        PinModeTrace() {
+            fl::stub::setPinModeCallback([this](int pin, int mode) FL_NO_EXCEPT {
+                if (mode == static_cast<fl::i32>(fl::PinMode::Output)) {
+                    pins.push_back(pin);
+                }
+            });
+        }
+        ~PinModeTrace() { fl::stub::clearPinModeCallback(); }
+        int count(int pin) const {
+            int n = 0;
+            for (int p : pins) {
+                if (p == pin) ++n;
+            }
+            return n;
+        }
+    };
+
+    fl::detail::invalidatePinOutputCache(6);
+    fl::detail::invalidatePinOutputCache(7);
+    BitBangChannelDriver driver;
+    PinModeTrace trace;
+    SpiTrace spiTrace(7, {6});
+
+    auto ch = makeSpiVec(6, 7, {0x00, 0xE1, 0xAA, 0x55});
+    for (int frame = 0; frame < 4; ++frame) {
+        driver.enqueue(ch);
+        driver.show();
+    }
+
+    FL_CHECK_EQ(trace.count(6), 1);
+    FL_CHECK_EQ(trace.count(7), 1);
+    FL_CHECK_EQ(spiTrace.sampled[0].size(), 4U * 4U * 8U);
+}
+
+FL_TEST_CASE("pinMode configured once across shared clock and pin switches (#5556)") {
+    for (int p = 60; p <= 63; ++p) {
+        fl::detail::invalidatePinOutputCache(p);
+    }
+    fl::vector<int> configuredPins;
+    fl::stub::setPinModeCallback([&configuredPins](int pin, int mode) FL_NO_EXCEPT {
+        if (mode == static_cast<fl::i32>(fl::PinMode::Output)) {
+            configuredPins.push_back(pin);
+        }
+    });
+
+    auto countPin = [&configuredPins](int pin) {
+        int n = 0;
+        for (int p : configuredPins) {
+            if (p == pin) ++n;
+        }
+        return n;
+    };
+
+    BitBangChannelDriver driver;
+    auto stripA = makeSpiVec(60, 62, {0xA5});
+    auto stripB = makeSpiVec(61, 62, {0x5A});
+
+    // Two SPI channels sharing clock pin 62.
+    driver.enqueue(stripA);
+    driver.enqueue(stripB);
+    driver.show();
+
+    // Switch to a different clockless pin, then return to stripA.
+    u8 clBytes[] = {0xFF};
+    driver.enqueue(makeClockless(63, clBytes, 1));
+    driver.show();
+
+    SpiTrace spiTrace(62, {60});
+    driver.enqueue(stripA);
+    driver.show();
+
+    fl::stub::clearPinModeCallback();
+
+    FL_CHECK_EQ(countPin(60), 1);
+    FL_CHECK_EQ(countPin(61), 1);
+    FL_CHECK_EQ(countPin(62), 1);
+    FL_CHECK_EQ(countPin(63), 1);
+    checkLane(spiTrace, 0, {0xA5}, 1);
+}
+
+FL_TEST_CASE("pinMode cache invalidates per-pin on Input or PWM acquisition (#5556)") {
+    fl::detail::invalidatePinOutputCache(16);
+    fl::detail::invalidatePinOutputCache(17);
+    fl::vector<int> outputPins;
+    fl::stub::setPinModeCallback([&outputPins](int pin, int mode) FL_NO_EXCEPT {
+        if (mode == static_cast<fl::i32>(fl::PinMode::Output)) {
+            outputPins.push_back(pin);
+        }
+    });
+
+    auto countOutput = [&outputPins](int pin) {
+        int n = 0;
+        for (int p : outputPins) {
+            if (p == pin) ++n;
+        }
+        return n;
+    };
+
+    BitBangChannelDriver driver;
+    auto ch = makeSpiVec(16, 17, {0x5A});
+
+    // Frame 1 configures data (16) and clock (17) once; frame 2 skips re-config.
+    driver.enqueue(ch);
+    driver.show();
+    driver.enqueue(ch);
+    driver.show();
+    FL_CHECK_EQ(countOutput(16), 1);
+    FL_CHECK_EQ(countOutput(17), 1);
+
+    // Changing an unrelated pin must NOT invalidate cached pins 16 and 17.
+    (fl::pinMode)(99, fl::PinMode::Input);
+    driver.enqueue(ch);
+    driver.show();
+    FL_CHECK_EQ(countOutput(16), 1);
+    FL_CHECK_EQ(countOutput(17), 1);
+
+    // Switching clock pin 17 to Input invalidates ONLY pin 17.
+    (fl::pinMode)(17, fl::PinMode::Input);
+    driver.enqueue(ch);
+    driver.show();
+    driver.enqueue(ch);
+    driver.show();
+    FL_CHECK_EQ(countOutput(16), 1);
+    FL_CHECK_EQ(countOutput(17), 2);
+
+    // Acquiring PWM on pin 17 invalidates ONLY pin 17; next show() re-acquires Output.
+    FL_CHECK_EQ(fl::setPwmFrequency(17, 500), 0);
+    (fl::analogWrite)(17, 128);
+    const int count17AfterPwm = countOutput(17);
+    driver.enqueue(ch);
+    driver.show();
+    driver.enqueue(ch);
+    driver.show();
+
+    fl::stub::clearPinModeCallback();
+
+    FL_CHECK_EQ(countOutput(16), 1);
+    FL_CHECK_EQ(countOutput(17), count17AfterPwm + 1);
+}
+
 } // FL_TEST_SUITE
