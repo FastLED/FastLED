@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 IMPL = ROOT / "src/platforms/arduino/esp32_lazy_serial0_main.cpp.hpp"
 WEAKENED = re.compile(
-    r"\b(HWCDCSerial|uartSetPins|HWCDCSerialEvent|serialEventRun|Serial0|"
+    r"\b(HWCDCSerial|USBSerial|uartSetPins|HWCDCSerialEvent|serialEventRun|Serial0|"
     r"getArduinoLoopTaskStackSize|getArduinoSetupWaitTime_ms|"
     r"shouldPrintChipDebugReport)\b|(?<![\w:])Serial\s*\."
 )
@@ -102,3 +102,16 @@ def test_sketch_only_files_stay_out_of_unity_build() -> None:
     text = "\n".join(path.read_text() for path in builds)
     for path in SKETCH_ONLY:
         assert path.name not in text
+
+
+def test_sketch_usb_cdc_timeout_header_honors_library_marker() -> None:
+    """Sketch-side timeout getter and anchor stay out of library objects."""
+    code = _code((ROOT / "src/platforms/esp/32/esp32_usb_cdc_tx_timeout.h").read_text())
+    marker = "!defined(FL_BUILDING_FASTLED_LIBRARY)"
+    assert code.count(marker) == 1
+    guard = code.index(marker)
+    inner_endif = code.index("#endif", guard)
+    outer_endif = code.index("#endif", inner_endif + len("#endif"))
+    assert guard < code.index("fl_esp32_usb_cdc_tx_timeout_ms(void)") < outer_endif
+    assert guard < code.index("fl_esp32_usb_cdc_tx_timeout_anchor") < outer_endif
+    assert "void init(" not in code
