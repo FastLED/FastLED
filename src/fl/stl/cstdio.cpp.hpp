@@ -258,13 +258,13 @@ bool serial_ready() FL_NO_EXCEPT {
 }
 
 bool serial_wait(u32 timeoutMs) FL_NO_EXCEPT {
+    const u32 start = fl::millis();
     if (serial_ready()) {
         return true;
     }
     if (timeoutMs == 0) {
         return false;
     }
-    const u32 start = fl::millis();
     while (static_cast<u32>(fl::millis() - start) < timeoutMs) {
         fl::detail::delay_impl(1, false);
         if (serial_ready()) {

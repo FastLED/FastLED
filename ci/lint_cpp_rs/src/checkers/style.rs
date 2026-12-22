@@ -471,19 +471,46 @@ impl FileContentChecker for ExampleSerialWaitChecker {
         }
         let mut violations = Vec::new();
         let mut comment_state = CommentScanState::default();
+        let mut line_start_states: Vec<CommentScanState> =
+            Vec::with_capacity(file_content.lines.len());
+        let mut line_offsets: Vec<usize> = Vec::with_capacity(file_content.lines.len());
+        let mut masked_source = String::with_capacity(file_content.content.len());
 
-        for (index, line) in file_content.lines.iter().enumerate() {
-            let line_start_state = comment_state.clone();
+        for line in &file_content.lines {
+            line_start_states.push(comment_state.clone());
+            line_offsets.push(masked_source.len());
             let masked = mask_macro_prefix_literals_and_comments(line, &mut comment_state);
-            if !masked.contains("while") || !regex_bare_serial_wait().is_match(&masked) {
+            masked_source.push_str(&masked);
+            masked_source.push('\n');
+        }
+
+        for m in regex_while_head().find_iter(&masked_source) {
+            let open_paren = m.end() - 1;
+            let Some(close_paren) = find_serial_wait_matching_paren(&masked_source, open_paren) else {
+                continue;
+            };
+            let raw_cond = &masked_source[open_paren + 1..close_paren];
+            if !is_bare_serial_wait_condition(raw_cond) {
                 continue;
             }
-            if serial_wait_suppressed_by_line_comment(line, &line_start_state) {
+            let start_line_idx = line_offsets
+                .partition_point(|&offset| offset <= m.start())
+                .saturating_sub(1);
+            let end_line_idx = line_offsets
+                .partition_point(|&offset| offset <= close_paren)
+                .saturating_sub(1);
+            let suppressed = (start_line_idx..=end_line_idx).any(|idx| {
+                serial_wait_suppressed_by_line_comment(
+                    &file_content.lines[idx],
+                    &line_start_states[idx],
+                )
+            });
+            if suppressed {
                 continue;
             }
-            let stripped = line.trim();
+            let stripped = file_content.lines[start_line_idx].trim();
             violations.push((
-                index + 1,
+                start_line_idx + 1,
                 format!(
                     "Unbounded serial wait `{stripped}` hangs forever on power-only USB (USB-CDC on boot, FastLED #5677/#5680).\n      Use `fl::serial_wait(2000);` or a bounded timeout (e.g. `while (!Serial && millis() < 3000)`) instead.\n      If an unbounded wait is genuinely required, suppress with `// ok serial-wait - <reason>` on the same line."
                 ),
@@ -492,6 +519,50 @@ impl FileContentChecker for ExampleSerialWaitChecker {
 
         violations
     }
+}
+
+fn find_serial_wait_matching_paren(source: &str, open_paren: usize) -> Option<usize> {
+    let mut depth: usize = 0;
+    for (offset, ch) in source[open_paren..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open_paren + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn strip_enclosing_parens(mut expr: &str) -> &str {
+    loop {
+        let trimmed = expr.trim();
+        if trimmed.starts_with('(')
+            && trimmed.ends_with(')')
+            && find_serial_wait_matching_paren(trimmed, 0) == Some(trimmed.len() - 1)
+        {
+            expr = &trimmed[1..trimmed.len() - 1];
+        } else {
+            return trimmed;
+        }
+    }
+}
+
+fn is_bare_serial_wait_condition(raw_cond: &str) -> bool {
+    let outer = strip_enclosing_parens(raw_cond);
+    if regex_bare_serial_wait_cond().is_match(outer) {
+        return true;
+    }
+    if let Some(after_bang) = outer.strip_prefix('!') {
+        let inner = strip_enclosing_parens(after_bang);
+        let reconstructed = format!("!{inner}");
+        return regex_bare_serial_wait_cond().is_match(&reconstructed);
+    }
+    false
 }
 
 fn serial_wait_suppressed_by_line_comment(line: &str, start_state: &CommentScanState) -> bool {
@@ -541,8 +612,14 @@ while (!fl::serial_ready());\n\
 while (!fl::serial_ready()) { delay(1); }\n\
 while ((!Serial));\n\
 while (!(Serial));\n\
-while (!(fl::serial_ready()));\n";
-        assert_eq!(check("examples/Demo/Demo.ino", src), vec![1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13]);
+while (!(fl::serial_ready()));\n\
+while (\n\
+    !Serial\n\
+);\n";
+        assert_eq!(
+            check("examples/Demo/Demo.ino", src),
+            vec![1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        );
     }
 
     #[test]
@@ -551,6 +628,8 @@ while (!(fl::serial_ready()));\n";
 fl::serial_wait(2000);\n\
 fl::Serial.wait(2000);\n\
 while (!Serial && millis() < 3000) {}\n\
+while ((!Serial) && millis() < 3000) {}\n\
+while ((!(Serial)) && millis() < 3000) {}\n\
 while (!Serial && (millis() - start) < timeout) {}\n\
 while (!fl::serial_ready() && (millis() - t0) < 2000) { delay(10); }\n\
 while (!Serial.available()) { delay(1); }\n\
@@ -558,7 +637,10 @@ while (!Serial.available()) { delay(1); }\n\
 /* while (!Serial) {} */\n\
 const char* msg = \"while (!Serial);\";\n\
 while (!Serial); // ok serial-wait - interactive bench fixture\n\
-while (!fl::serial_ready()) {} // ok serial-wait: waits for host debugger\n";
+while (!fl::serial_ready()) {} // ok serial-wait: waits for host debugger\n\
+while (\n\
+    !Serial\n\
+); // ok serial-wait - multiline suppressed\n";
         assert!(check("examples/Demo/Demo.ino", src).is_empty());
     }
 

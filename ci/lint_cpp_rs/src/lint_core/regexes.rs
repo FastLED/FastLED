@@ -721,17 +721,25 @@ fn regex_raw_array_declaration() -> &'static Regex {
     })
 }
 
-/// Bare unbounded `while (!Serial)` / `while (!fl::serial_ready())` loop in
-/// examples (#5680). Matches only when the entire `while (...)` condition is
-/// the negated readiness expression with no timeout bound (`&&`, `<`, etc.).
-fn regex_bare_serial_wait() -> &'static Regex {
+/// Inner condition of a bare unbounded `while (...)` serial wait (#5680),
+/// after outer balanced parentheses around the `while` condition have been
+/// stripped. Matches only when the entire condition is `!Serial` /
+/// `!fl::serial_ready()` (with optional balanced grouping parens around the
+/// operand) and no timeout bound (`&&`, `<`, etc.).
+fn regex_bare_serial_wait_cond() -> &'static Regex {
     static VALUE: OnceLock<Regex> = OnceLock::new();
     VALUE.get_or_init(|| {
         Regex::new(
-            r"\bwhile\s*\(\s*\(*\s*!\s*\(*\s*(?:(?:fl|)::)?(?:Serial|fl_serial|serial_ready\s*\(\s*\))\s*\)*\s*\)",
+            r"^\s*!\s*(?:(?:fl|)::)?(?:Serial|fl_serial|serial_ready\s*\(\s*\))\s*$",
         )
         .unwrap()
     })
+}
+
+/// Start of a `while (` statement header.
+fn regex_while_head() -> &'static Regex {
+    static VALUE: OnceLock<Regex> = OnceLock::new();
+    VALUE.get_or_init(|| Regex::new(r"\bwhile\s*\(").unwrap())
 }
 
 /// Suppression marker for `ExampleSerialWaitChecker`: requires a reason after
