@@ -22,6 +22,7 @@
 /// @see fl/remote/remote.h for full API documentation
 
 #include <FastLED.h>
+#include "fl/stl/cstdio.h"
 #include "fl/remote/remote.h"  // opt-in: no longer pulled in by FastLED.h
 
 #define NUM_LEDS 10
@@ -55,9 +56,7 @@ fl::string readSerialJson();
 
 void setup() {
     Serial.begin(115200);
-    while (!Serial) {
-        ; // Wait for serial port to connect (needed for some boards)
-    }
+    fl::serial_wait();
 
     FastLED.addLeds<WS2812, DATA_PIN, GRB>(leds, NUM_LEDS);
 

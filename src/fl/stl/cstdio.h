@@ -188,6 +188,24 @@ bool flush(u32 timeoutMs = 1000) FL_NO_EXCEPT;
 // Returns true if serial is initialized and available
 bool serial_ready() FL_NO_EXCEPT;
 
+/// Wait for platform serial readiness, returning false on timeout.
+/// Zero checks once. A platform readiness probe may itself debounce DTR.
+bool serial_wait(u32 timeoutMs = 2000) FL_NO_EXCEPT;
+
+namespace detail {
+template <typename Ready, typename Clock, typename Pause>
+bool serial_wait_until(u32 timeoutMs, Ready ready, Clock now, Pause pause) FL_NO_EXCEPT {
+    const u32 start = now();
+    while (!ready()) {
+        if (static_cast<u32>(now() - start) >= timeoutMs) {
+            return false;
+        }
+        pause();
+    }
+    return true;
+}
+} // namespace detail
+
 // =============================================================================
 // Timing Functions
 // =============================================================================

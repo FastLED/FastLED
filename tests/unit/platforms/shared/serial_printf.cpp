@@ -119,3 +119,19 @@ FL_TEST_CASE("Serial.printf captured output") {
 
     fl::clear_io_handlers();
 }
+
+FL_TEST_CASE("serial_wait bounds headless startup") {
+    FL_CHECK(fl::serial_wait(0));
+    FL_CHECK(fl::fl_serial.wait());
+    fl::u32 now = 0xfffffffeu;
+    auto clock = [&]() { return now; };
+    auto pause = [&]() { ++now; };
+    auto offline = []() { return false; };
+    FL_CHECK_FALSE(fl::detail::serial_wait_until(0, offline, clock, pause));
+    FL_CHECK_EQ(now, 0xfffffffeu);
+    FL_CHECK_FALSE(fl::detail::serial_wait_until(3, offline, clock, pause));
+    FL_CHECK_EQ(now, 1u);
+    auto attached = [&]() { return now == 3; };
+    FL_CHECK(fl::detail::serial_wait_until(10, attached, clock, pause));
+    FL_CHECK_EQ(now, 3u);
+}

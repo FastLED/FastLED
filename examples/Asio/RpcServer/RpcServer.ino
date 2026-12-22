@@ -33,6 +33,7 @@
 /// @see fl/stl/asio/http/PROTOCOL.md for protocol specification
 
 #include <FastLED.h>
+#include "fl/stl/cstdio.h"
 #include "fl/remote/remote.h"
 #include "fl/remote/rpc/response_send.h"
 #include "fl/net/http/stream_server.h"
@@ -55,9 +56,7 @@ static fl::Remote* pRemote = nullptr;
 
 void setup() {
     Serial.begin(115200);
-    while (!Serial) {
-        ; // Wait for serial port to connect (needed for some boards)
-    }
+    fl::serial_wait();
 
     Serial.println("\n==============================================");
     Serial.println("   HTTP RPC SERVER - Streaming Example");

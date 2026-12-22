@@ -10,6 +10,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn bare_serial_wait() {
+        let path = "examples/Remote/Remote.ino";
+        let input = file(path, r#"while (!Serial);
+while (!Serial) {}
+while (!fl::serial_ready()) { delay(1); }
+while (!Serial && millis() < 3000) {}
+fl::serial_wait(2000);
+// while (!Serial);
+puts("while (!Serial);");
+while (!Serial); // ok serial-wait - dedicated serial console
+while (!Serial); // ok serial-wait -
+while (
+    !::Serial) {}
+"#);
+        let lines: Vec<_> = ExampleSerialChecker
+            .check_file_content(&input)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect();
+        assert_eq!(lines, vec![1, 2, 3, 9, 10]);
+        assert!(ExampleSerialChecker.should_process_file(path, Path::new(".")));
+    }
+
     fn test_main_lines(content: &str) -> Vec<usize> {
         TestMainChecker
             .check_file_content(&file("tests/unit/fl/x.cpp", content))

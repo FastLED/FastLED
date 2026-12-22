@@ -397,11 +397,34 @@ impl FileContentChecker for ExampleSerialChecker {
         if !ends_with_any(file_path, &[".cpp", ".h", ".hpp", ".ino"]) {
             return false;
         }
-        normalize_path(file_path).contains("examples/AutoResearch/")
+        is_under_dir(file_path, "examples")
     }
 
     fn check_file_content(&self, file_content: &FileContent) -> Vec<(usize, String)> {
         let mut violations = Vec::new();
+        if file_content.content.contains("while") {
+            static BARE_WAIT: OnceLock<Regex> = OnceLock::new();
+            let wait = BARE_WAIT.get_or_init(|| {
+                Regex::new(r"\bwhile\s*\(\s*!\s*(?:::)?(?:Serial|fl::serial_ready\s*\(\s*\))\s*\)").unwrap()
+            });
+            let code = blank_comments_and_strings(&file_content.content, false).join("\n");
+            let raw = blank_comments_and_strings(&file_content.content, true);
+            for hit in wait.find_iter(&code) {
+                let line = code[..hit.start()].matches('\n').count();
+                let suppressed = raw[line]
+                    .split_once("//")
+                    .and_then(|(_, comment)| comment.trim().strip_prefix("ok serial-wait -"))
+                    .is_some_and(|reason| !reason.trim().is_empty());
+                if !suppressed {
+                    violations.push((line + 1, "Unbounded serial wait can hang headless boot. Use fl::serial_wait() or document why with // ok serial-wait - <reason>.".into()));
+                }
+            }
+        }
+
+        // Only AutoResearch enforces the raw Serial method policy.
+        if !is_under_dir(&file_content.path, "examples/AutoResearch") {
+            return violations;
+        }
         let mut in_multiline_comment = false;
 
         for (index, line) in file_content.lines.iter().enumerate() {

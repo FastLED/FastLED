@@ -52,6 +52,11 @@ public:
      */
     void begin(u32 baudRate = 115200) FL_NO_EXCEPT { fl::serial_begin(baudRate); }
 
+    /// Wait up to timeoutMs for the platform serial port to become ready.
+    bool wait(u32 timeoutMs = 2000) FL_NO_EXCEPT {
+        return fl::serial_wait(timeoutMs);
+    }
+
     /**
      * @brief Close serial communication
      *

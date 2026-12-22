@@ -247,6 +247,12 @@ bool serial_ready() FL_NO_EXCEPT {
     return platforms::serial_ready();
 }
 
+bool serial_wait(u32 timeoutMs) FL_NO_EXCEPT {
+    return detail::serial_wait_until(
+        timeoutMs, fl::serial_ready, []() { return fl::millis(); },
+        []() { detail::delay_impl(1, false); });
+}
+
 // =============================================================================
 // Timing Functions
 // =============================================================================
