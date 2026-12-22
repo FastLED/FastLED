@@ -139,11 +139,14 @@ public:
     /**
      * @brief Flush TX buffer and wait for transmission to complete
      * @param timeoutMs Maximum time to wait (milliseconds), clamped to the
-     *                  configured TX timeout (`getTxTimeoutMs()`)
-     * @return true if flushed successfully (or, on ESP-IDF < 5.4 where the SDK
-     *         exposes no TX-drain or occupancy API, after the bounded
-     *         best-effort delay elapses); false if disconnected, stalled,
-     *         timed out, or a sub-tick budget could not wait on IDF < 5.4
+     *                  configured TX timeout (`txTimeoutMs()`)
+     * @return On ESP-IDF >= 5.4: true if TX drained, false if unbuffered,
+     *         disconnected, stalled, or timed out. On ESP-IDF < 5.4 (where the
+     *         SDK exposes no TX-drain or occupancy API): true if the effective
+     *         timeout is 0 ms (no delay) or after the bounded best-effort
+     *         delay (at most 10 ms) elapses; false if unbuffered, stalled,
+     *         disconnected (IDF 5.3 only; IDF < 5.3 `isConnected()` always
+     *         returns true), or a nonzero sub-tick budget could not sleep.
      *
      * Only works in buffered mode.
      */
