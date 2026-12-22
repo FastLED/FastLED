@@ -3,7 +3,7 @@
 NeoPixelBus integration providing a FastLED‑compatible clockless controller implemented on top of the NeoPixelBus library.
 
 ## Files (quick pass)
-- `clockless.h`: Adapter layer. Provides `NeoPixelBusClocklessController` and `NeoPixelBusLikeClocklessT` templates that translate FastLED pixel data to NeoPixelBus (`Begin/Show`, method selection per platform, color feature mapping), and aliases `fl::ClocklessController` when selected via `FASTLED_USE_NEOPIXEL_BUS=1` before `FastLED.h`. Includes an RGBW variant (`NeoPixelBusRGBWController`).
+- `clockless.h`: Adapter layer. Provides `NeoPixelBusClocklessController` and `NeoPixelBusLikeClocklessT` templates that translate FastLED pixel data to NeoPixelBus (`Begin/Show`, method selection per platform, color feature mapping), wired into `fl::ClocklessControllerImpl` when `FASTLED_USE_NEOPIXEL_BUS=1` is defined before `FastLED.h`. Includes an RGBW variant (`NeoPixelBusRGBWController`).
 
 ## Method and color selection
 - Method auto‑selection: `NeoPixelBusMethodSelector<DATA_PIN>::DefaultMethod` picks a default per platform (e.g., `NeoEsp32Rmt0800KbpsMethod` on ESP32, `NeoAvr800KbpsMethod` on AVR, etc.).
@@ -38,5 +38,5 @@ Note: Actual defaults may change with NeoPixelBus releases; `NeoPixelBusMethodSe
 - **`FASTLED_USE_NEOPIXEL_BUS`**: Default `0` (unless building docs). When `1`, enables the NeoPixelBus adapter; requires `NeoPixelBus.h`. If the header is missing, the adapter disables itself with an error.
 
 Supported include orders:
-- **Replace the default clockless driver:** `#define FASTLED_USE_NEOPIXEL_BUS 1` before `#include <FastLED.h>` (with or without a prior `#include <NeoPixelBus.h>` or subsequent `#include "platforms/neopixelbus/clockless.h"`). `fl::ClocklessController` aliases `fl::NeoPixelBusClocklessController`.
+- **Replace the default clockless driver:** `#define FASTLED_USE_NEOPIXEL_BUS 1` before `#include <FastLED.h>` (with or without a prior `#include <NeoPixelBus.h>` or subsequent `#include "platforms/neopixelbus/clockless.h"`). `fl::ClocklessControllerImpl` dispatches chipset controllers (`WS2812`, `NEOPIXEL`, etc.) to `fl::NeoPixelBusClocklessController`.
 - **Use explicitly alongside FastLED's default driver:** `#include <FastLED.h>` without `FASTLED_USE_NEOPIXEL_BUS`, then `#define FASTLED_USE_NEOPIXEL_BUS 1` and `#include "platforms/neopixelbus/clockless.h"`, and instantiate `fl::NeoPixelBusClocklessController` or `fl::NeoPixelBusRGBWController` directly.

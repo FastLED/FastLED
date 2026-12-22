@@ -15,7 +15,10 @@ namespace fl {
   // - ClocklessBlocking as generic fallback
   //
   // Platform-specific drivers are defined in chipsets.h as ClocklessController
-#ifdef FASTLED_CLOCKLESS_STUB_DEFINED
+#if defined(FASTLED_USE_NEOPIXEL_BUS) && FASTLED_USE_NEOPIXEL_BUS
+  template <int DATA_PIN, typename TIMING, EOrder RGB_ORDER = RGB, int XTRA0 = 0, bool FLIP = false, int WAIT_TIME = 280>
+  using ClocklessControllerImpl = NeoPixelBusClocklessController<DATA_PIN, TIMING, RGB_ORDER, XTRA0, FLIP, WAIT_TIME>;
+#elif defined(FASTLED_CLOCKLESS_STUB_DEFINED)
   template <int DATA_PIN, typename TIMING, EOrder RGB_ORDER = RGB, int XTRA0 = 0, bool FLIP = false, int WAIT_TIME = 280>
   using ClocklessControllerImpl = ClocklessBlockController<DATA_PIN, TIMING, RGB_ORDER, XTRA0, FLIP, WAIT_TIME>;
 #else

@@ -25,11 +25,7 @@
 // define concrete implementations that specialize the abstract base templates
 // defined earlier in the include hierarchy.
 // ============================================================================
-#if defined(FASTLED_USE_NEOPIXEL_BUS) && FASTLED_USE_NEOPIXEL_BUS
-  #define FL_NEOPIXELBUS_SELECT_DEFAULT_CLOCKLESS 1
-  #include "platforms/neopixelbus/clockless.h"
-  #undef FL_NEOPIXELBUS_SELECT_DEFAULT_CLOCKLESS
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
   #include "platforms/wasm/clockless.h"
 #elif defined(FASTLED_STUB_IMPL) && !defined(__EMSCRIPTEN__)
   #include "platforms/stub/clockless_stub.h"

@@ -29,6 +29,11 @@
 #include "platforms/avr/led_timing_legacy_avr.h"  // ok platform headers
 #endif
 
+// Optional NeoPixelBus clockless adapter (enabled only when FASTLED_USE_NEOPIXEL_BUS=1)
+#if defined(FASTLED_USE_NEOPIXEL_BUS) && FASTLED_USE_NEOPIXEL_BUS
+#include "platforms/neopixelbus/clockless.h"  // ok platform headers
+#endif
+
 // Platform-specific clockless controller dispatch
 // Includes the appropriate clockless controller implementation for the target platform
 #include "platforms/clockless.h"
