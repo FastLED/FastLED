@@ -212,6 +212,16 @@ public:
     explicit operator bool() const FL_NO_EXCEPT;
 
     /**
+     * @brief Wait up to timeoutMs for the serial port to become ready.
+     * @param timeoutMs Maximum wait duration in milliseconds (default: 2000ms)
+     * @return true if ready before the timeout, false if timeout elapsed
+     *
+     * Bounded replacement for `while (!Serial);` so headless USB-CDC devices
+     * continue booting when no host terminal is attached.
+     */
+    bool wait(u32 timeoutMs = 2000) FL_NO_EXCEPT { return fl::serial_wait(timeoutMs); }
+
+    /**
      * @brief Set timeout for read operations
      * @param timeoutMs Timeout in milliseconds (default: 1000ms)
      *
