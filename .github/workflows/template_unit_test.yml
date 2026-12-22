@@ -148,6 +148,15 @@ jobs:
             clang-query --version
             exit 0
           fi
+          # Prefer clang-tool-chain's prebuilt clang-query (linux/win/darwin,
+          # x86_64 + arm64) so Intel macOS does not time out building LLVM
+          # from source via Homebrew.
+          if query_bin="$(uv run python -c 'from clang_tool_chain.execution.clang_extra import find_clang_extra_tool; print(find_clang_extra_tool("clang-query"))')" &&
+             "$query_bin" --version; then
+            query_dir="$(uv run python -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).parent)' "$query_bin")"
+            echo "$query_dir" >> "$GITHUB_PATH"
+            exit 0
+          fi
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             query_bin="$(find /usr/bin -maxdepth 1 -name 'clang-query-*' | sort -V | tail -n 1)"
             if [[ -z "$query_bin" ]]; then
