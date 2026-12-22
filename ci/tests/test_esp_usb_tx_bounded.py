@@ -258,6 +258,7 @@ int main() {
     g.captured_len = 0;
     g.tx_capacity = 2048;
     usj.writeln("");
+    CHECK(g.last_wait_ticks == 0, "empty-line recovery must use a zero-wait probe");
     CHECK(g.captured_len == 1 && g.captured[0] == '\\n', "empty line must recover");
     g.tx_capacity = 0;
     usj.write("stall again");
@@ -502,6 +503,9 @@ int main() {
 
     // Empty lines must probe with zero wait and recover when the host drains.
     g.captured_len = 0;
+    t0 = g.now_ticks;
+    cdc.writeln("");
+    CHECK(g.now_ticks == t0 && g.captured_len == 0, "full CDC FIFO must drop empty lines immediately");
     g.tx_avail = 1024;
     cdc.writeln("");
     CHECK(g.captured_len == 1 && g.captured[0] == '\\n', "empty line must recover");
