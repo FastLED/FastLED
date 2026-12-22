@@ -8,13 +8,17 @@
 #include "fl/stl/span.h"
 #include "fl/stl/stdint.h"
 
+#ifndef FL_ESP32_USB_CDC_TX_TIMEOUT_MS
+#define FL_ESP32_USB_CDC_TX_TIMEOUT_MS 20
+#endif
+
 namespace fl {
 namespace detail {
 
 /// Default total operation timeout (ms) for ESP32 USB-Serial-JTAG and TinyUSB
 /// CDC writes. At 12 Mbps USB FS plus the 4 KB TX ring, 20 ms drains multi-KB
 /// frames when a host is reading while strictly bounding worst-case stall.
-constexpr u32 kDefaultUsbTxTimeoutMs = 20;
+constexpr u32 kDefaultUsbTxTimeoutMs = static_cast<u32>(FL_ESP32_USB_CDC_TX_TIMEOUT_MS);
 
 /// Thread-safe TX stall-tracking state shared by ESP32 USB console backends.
 ///
