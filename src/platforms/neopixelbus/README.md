@@ -6,32 +6,30 @@ NeoPixelBus integration providing a FastLED‑compatible clockless controller im
 - `clockless.h`: Adapter layer. Provides `NeoPixelBusClocklessController` and `NeoPixelBusLikeClocklessT` templates that translate FastLED pixel data to NeoPixelBus (`Begin/Show`, method selection per platform, color feature mapping), wired into `fl::ClocklessControllerImpl` when `FASTLED_USE_NEOPIXEL_BUS=1` is defined before `FastLED.h`. Includes an RGBW variant (`NeoPixelBusRGBWController`).
 
 ## Method and color selection
-- Method auto‑selection: `NeoPixelBusMethodSelector<DATA_PIN, TIMING>::DefaultMethod` selects 800 kHz or 400 kHz methods from the chipset timing period (on ESP32, dynamic `NeoEsp32RmtN800KbpsMethod` / `NeoEsp32RmtN400KbpsMethod` allocating a distinct RMT channel per controller up to `NeoBusChannel_COUNT`), and rejects unsupported bit rates at compile time.
-- Color feature mapping: FastLED's `PixelController<RGB_ORDER>` already orders pixel bytes into wire order, so `NeoPixelBusColorFeature<RGB_ORDER>` uses identity wire pass-through (`NeoRgbFeature`, and `NeoRgbwFeature` for RGBW) to avoid permuting RGB order twice.
+- Method auto‑selection: `NeoPixelBusMethodSelector<DATA_PIN, TIMING>::DefaultMethod` selects 800 kHz (`1100–1400 ns` bit period) or 400 kHz (`2200–2800 ns` bit period) methods from `TIMING` (on ESP32, dynamic `NeoEsp32RmtN800KbpsMethod` / `NeoEsp32RmtN400KbpsMethod` allocating a distinct RMT channel per controller up to `NeoBusChannel_COUNT`), and rejects out-of-band timings (such as `TIMING_UCS1912` or 1600 kHz chipsets) at compile time.
+- Color feature mapping: FastLED's `PixelController<RGB_ORDER>` already orders pixel bytes into wire order, so `NeoPixelBusColorFeature<RGB_ORDER>` uses identity wire pass-through (`NeoRgbFeature`, and `NeoRgbwFeature` when `getRgbw().active()` or using `NeoPixelBusRGBWController`) to avoid permuting RGB order twice.
 
 ## Behavior and constraints
 - Recreates the bus if pixel count changes (to match FastLED buffer size).
 - `CanShow()` checked before sending; avoids overlapping updates.
-- RGBW variant extracts a basic white channel (min(R,G,B)) before sending.
-
-## Notes
-- Good option when you want NeoPixelBus’s platform backends or advanced features, while keeping FastLED’s API on top.
+- Supports both 3-channel RGB strips and 4-channel RGBW strips (`WS2814` / `setRgbw()` via `NeoRgbwFeature`, plus `NeoPixelBusRGBWController`).
+- On ESP32, each initialized controller reserves one lifetime `NeoBusChannel` slot up to `NeoBusChannel_COUNT` (released on destruction). On ESP-IDF 5.x, mixing NeoPixelBus's legacy RMT driver with FastLED's default RMT5 driver in the same binary may trigger IDF's legacy-RMT conflict check unless only one RMT backend is active or configured accordingly.
 
 ## Defaults per platform
 
 Method selection examples (subject to NeoPixelBus version/platform):
 
-- ESP32: `NeoEsp32Rmt0800KbpsMethod` for GRB @ 800 Kbps (WS2812‑class)
-- ESP8266: `NeoEsp8266BitBang800KbpsMethod` or UART‑based variants depending on pin
-- AVR: `NeoAvr800KbpsMethod`
+- ESP32: `NeoEsp32RmtN800KbpsMethod` / `NeoEsp32RmtN400KbpsMethod` (dynamic channel allocation)
+- ESP8266: `NeoEsp8266Uart1800KbpsMethod` / `NeoEsp8266Uart1400KbpsMethod`
+- AVR: `NeoAvr800KbpsMethod` / `NeoAvr400KbpsMethod`
+- ARM: `NeoArm800KbpsMethod` / `NeoArm400KbpsMethod`
 
 RGB order mapping:
 
-- FastLED `RGB` → NeoPixelBus `NeoRgbFeature`
-- FastLED `GRB` → NeoPixelBus `NeoGrbFeature`
-- FastLED `RGBW` (emulated white) → NeoPixelBus `NeoGrbwFeature` path in the RGBW controller
+- All FastLED `RGB_ORDER` values (`RGB`, `GRB`, `BRG`, etc.) → `NeoRgbFeature` (identity pass-through; FastLED performs the channel permutation once in `PixelController<RGB_ORDER>`)
+- RGBW (`setRgbw()` / `WS2814` / `NeoPixelBusRGBWController`) → `NeoRgbwFeature` (identity 4-byte wire pass-through)
 
-Note: Actual defaults may change with NeoPixelBus releases; `NeoPixelBusMethodSelector<DATA_PIN>::DefaultMethod` is the source of truth at compile time.
+Note: Actual defaults may change with NeoPixelBus releases; `NeoPixelBusMethodSelector<DATA_PIN, TIMING>::DefaultMethod` is the source of truth at compile time.
 
 ## Optional feature defines
 
