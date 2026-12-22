@@ -47,8 +47,9 @@ def test_neopixelbus_uses_distinct_controller_name_without_clockless_collision()
     assert "NeoGrbFeature" not in source
     assert "NeoGrbwFeature" not in source
     assert "NeoPixelBus<NeoRgbwFeature, Method>" in source
-    # ESP32 must use dynamic RMT channels and select 400/800 kHz from TIMING.
-    assert "NeoEsp32RmtN800KbpsMethod" in source
-    assert "NeoEsp32RmtN400KbpsMethod" in source
+    # ESP32 selects bit-bang 400/800 kHz methods to avoid fixed RMT0 collisions,
+    # RMT4 side-by-side contention, and IDF 5.x legacy-RMT boot conflicts.
+    assert "NeoEsp32BitBang800KbpsMethod" in source
+    assert "NeoEsp32BitBang400KbpsMethod" in source
     assert "NeoEsp32Rmt0800KbpsMethod" not in source
-    assert "allocateNeoPixelBusEsp32RmtChannel" in source
+    assert "NeoPixelBusTimingClass" in source

@@ -4,8 +4,7 @@
 //      rejection of out-of-band timings like TIMING_UCS1912 / 1600 kHz).
 //   2. Wire byte ordering across RGB / GRB / BRG (no double color permutation).
 //   3. 4-channel RGBW output when getRgbw().active() (e.g., WS2814 / setRgbw).
-//   4. Multi-strip ESP32 RMT channel allocation (distinct channels per strip,
-//      exhaustion refusal, and release on destruction).
+//   4. Multi-strip concurrent initialization and transmission on distinct pins.
 
 #include "test.h"
 
@@ -38,38 +37,26 @@ struct FakeNeoRgbwFeature {
     static constexpr fl::u8 kBytesPerPixel = 4;
 };
 
-enum FakeNeoBusChannel {
-    NeoBusChannel0 = 0,
-    NeoBusChannel1 = 1,
-    NeoBusChannel2 = 2,
-    NeoBusChannel3 = 3,
-    NeoBusChannel_COUNT = 4
-};
-
-struct FakeEsp32RmtN800KbpsMethod {
+struct FakeEsp32BitBang800KbpsMethod {
     static constexpr fl::u32 kKbps = 800;
 };
 
-struct FakeEsp32RmtN400KbpsMethod {
+struct FakeEsp32BitBang400KbpsMethod {
     static constexpr fl::u32 kKbps = 400;
 };
 
-// Track active hardware channels to simulate ESP-IDF 4.4's
-// rmt_driver_install() rejecting duplicate installs on the same channel.
-struct FakeRmtDriverState {
-    fl::u32 installedMask = 0;
-    fl::i32 collisionCount = 0;
+struct FakeBusStats {
     fl::i32 beginCount = 0;
     fl::i32 showCount = 0;
 };
 
-static FakeRmtDriverState& fakeRmtState() {
-    static FakeRmtDriverState sState;
-    return sState;
+static FakeBusStats& fakeBusStats() {
+    static FakeBusStats sStats;
+    return sStats;
 }
 
-static void resetFakeRmtState() {
-    fakeRmtState() = FakeRmtDriverState{};
+static void resetFakeBusStats() {
+    fakeBusStats() = FakeBusStats{};
 }
 
 template <typename T_COLOR_FEATURE, typename T_METHOD>
@@ -79,35 +66,16 @@ public:
     using Method = T_METHOD;
     using ColorObject = typename T_COLOR_FEATURE::ColorObject;
 
-    FakeNeoPixelBus(fl::u16 countPixels, fl::u8 pin, FakeNeoBusChannel channel)
+    FakeNeoPixelBus(fl::u16 countPixels, fl::u8 pin)
         : mCount(countPixels),
           mPin(pin),
-          mChannel(channel),
-          mBegun(false),
           mPixels(countPixels) {}
 
-    ~FakeNeoPixelBus() {
-        if (mBegun) {
-            const fl::u32 bit = fl::u32(1) << static_cast<fl::i32>(mChannel);
-            fakeRmtState().installedMask &= ~bit;
-        }
-    }
-
-    void Begin() {
-        const fl::u32 bit = fl::u32(1) << static_cast<fl::i32>(mChannel);
-        if (!mBegun) {
-            if ((fakeRmtState().installedMask & bit) != 0) {
-                ++fakeRmtState().collisionCount;
-            }
-            fakeRmtState().installedMask |= bit;
-            mBegun = true;
-        }
-        ++fakeRmtState().beginCount;
-    }
+    void Begin() { ++fakeBusStats().beginCount; }
 
     bool CanShow() const { return true; }
 
-    void Show() { ++fakeRmtState().showCount; }
+    void Show() { ++fakeBusStats().showCount; }
 
     fl::u16 PixelCount() const { return mCount; }
 
@@ -122,13 +90,10 @@ public:
     }
 
     fl::u8 pin() const { return mPin; }
-    FakeNeoBusChannel channel() const { return mChannel; }
 
 private:
     fl::u16 mCount;
     fl::u8 mPin;
-    FakeNeoBusChannel mChannel;
-    bool mBegun;
     fl::vector<ColorObject> mPixels;
 };
 
@@ -136,15 +101,14 @@ using RgbColor = FakeRgbColor;
 using RgbwColor = FakeRgbwColor;
 using NeoRgbFeature = FakeNeoRgbFeature;
 using NeoRgbwFeature = FakeNeoRgbwFeature;
-using NeoBusChannel = FakeNeoBusChannel;
-using NeoEsp32RmtN800KbpsMethod = FakeEsp32RmtN800KbpsMethod;
-using NeoEsp32RmtN400KbpsMethod = FakeEsp32RmtN400KbpsMethod;
+using NeoEsp32BitBang800KbpsMethod = FakeEsp32BitBang800KbpsMethod;
+using NeoEsp32BitBang400KbpsMethod = FakeEsp32BitBang400KbpsMethod;
 template <typename F, typename M>
 using NeoPixelBus = FakeNeoPixelBus<F, M>;
 
 #define FASTLED_USE_NEOPIXEL_BUS 1
 #define FL_NEOPIXELBUS_HEADER_PROVIDED 1
-#define FL_NEOPIXELBUS_TEST_ESP32_CHANNELS 1
+#define FL_NEOPIXELBUS_TEST_ESP32 1
 #include "platforms/neopixelbus/clockless.h"
 
 namespace {
@@ -158,11 +122,6 @@ public:
     using Base::getRgbwPixelBus;
     using Base::isInitialized;
 };
-
-void resetTestState() {
-    resetFakeRmtState();
-    fl::detail::neoPixelBusEsp32ChannelMask() = 0;
-}
 
 }  // namespace
 
@@ -184,7 +143,7 @@ FL_TEST_CASE("NeoPixelBusTimingClass selects 800/400 kHz and rejects out-of-band
     FL_CHECK_FALSE(fl::NeoPixelBusTimingClass<fl::TIMING_DP1903_400KHZ>::kIsSupported);
     FL_CHECK_FALSE(fl::NeoPixelBusTimingClass<fl::TIMING_WS2815>::kIsSupported);
 
-    // Verify method selector maps 800 kHz vs 400 kHz to the matching NeoPixelBus method
+    // Verify method selector maps 800 kHz vs 400 kHz to the matching ESP32 bit-bang method
     using Method800 = fl::NeoPixelBusMethodSelector<5, fl::TIMING_WS2812_800KHZ>::DefaultMethod;
     using Method400 = fl::NeoPixelBusMethodSelector<6, fl::TIMING_WS2811_400KHZ>::DefaultMethod;
     FL_CHECK_EQ(Method800::kKbps, 800u);
@@ -192,7 +151,7 @@ FL_TEST_CASE("NeoPixelBusTimingClass selects 800/400 kHz and rejects out-of-band
 }
 
 FL_TEST_CASE("NeoPixelBusClocklessController preserves single color-order permutation on wire") {
-    resetTestState();
+    resetFakeBusStats();
     CRGB leds[2] = {CRGB(0xAA, 0xBB, 0xCC), CRGB(0xFF, 0x00, 0x00)};
 
     // GRB strip: red CRGB(0xFF, 0, 0) must emit wire bytes (G=0, R=0xFF, B=0)
@@ -252,7 +211,7 @@ FL_TEST_CASE("NeoPixelBusClocklessController preserves single color-order permut
 }
 
 FL_TEST_CASE("NeoPixelBusClocklessController emits 4-byte RGBW frames when getRgbw() is active") {
-    resetTestState();
+    resetFakeBusStats();
     CRGB leds[2] = {CRGB(0xFF, 0x00, 0x00), CRGB(0xFF, 0xFF, 0xFF)};
 
     InspectableNeoPixelBusController<5, fl::TIMING_WS2814, GRB> ctrl;
@@ -268,7 +227,6 @@ FL_TEST_CASE("NeoPixelBusClocklessController emits 4-byte RGBW frames when getRg
     auto* rgbwBus = ctrl.getRgbwPixelBus();
     FL_REQUIRE(rgbwBus != nullptr);
     FL_CHECK_EQ(rgbwBus->PixelCount(), 2u);
-    FL_CHECK_EQ(fakeRmtState().collisionCount, 0);
 
     // Pure red on GRB+W strip: wire bytes (G=0, R=255, B=0, W=0)
     const RgbwColor red = rgbwBus->GetPixelColor(0);
@@ -282,53 +240,31 @@ FL_TEST_CASE("NeoPixelBusClocklessController emits 4-byte RGBW frames when getRg
     FL_CHECK_GT(white.W, 0u);
 }
 
-FL_TEST_CASE("NeoPixelBusClocklessController allocates distinct ESP32 RMT channels per strip") {
-    resetTestState();
+FL_TEST_CASE("NeoPixelBusClocklessController supports multiple concurrent strips on distinct pins") {
+    resetFakeBusStats();
     CRGB leds[2] = {CRGB::Red, CRGB::Blue};
 
-    {
-        InspectableNeoPixelBusController<5, fl::TIMING_WS2812_800KHZ, GRB> strip0;
-        InspectableNeoPixelBusController<18, fl::TIMING_WS2812_800KHZ, GRB> strip1;
-        InspectableNeoPixelBusController<19, fl::TIMING_WS2811_400KHZ, RGB> strip2;
-        InspectableNeoPixelBusController<21, fl::TIMING_WS2812_800KHZ, GRB> strip3;
-        InspectableNeoPixelBusController<22, fl::TIMING_WS2812_800KHZ, GRB> overflowStrip;
+    InspectableNeoPixelBusController<4, fl::TIMING_WS2812_800KHZ, GRB> strip0;
+    InspectableNeoPixelBusController<5, fl::TIMING_WS2812_800KHZ, RGB> strip1;
+    InspectableNeoPixelBusController<18, fl::TIMING_WS2811_400KHZ, RGB> strip2;
 
-        strip0.init();
-        strip1.init();
-        strip2.init();
-        strip3.init();
-        overflowStrip.init();
+    strip0.init();
+    strip1.init();
+    strip2.init();
 
-        FL_REQUIRE(strip0.isInitialized());
-        FL_REQUIRE(strip1.isInitialized());
-        FL_REQUIRE(strip2.isInitialized());
-        FL_REQUIRE(strip3.isInitialized());
-        // 5th strip exceeds NeoBusChannel_COUNT (4): must refuse init cleanly
-        FL_CHECK_FALSE(overflowStrip.isInitialized());
+    FL_REQUIRE(strip0.isInitialized());
+    FL_REQUIRE(strip1.isInitialized());
+    FL_REQUIRE(strip2.isInitialized());
 
-        FL_CHECK_EQ(strip0.getPixelBus()->channel(), NeoBusChannel0);
-        FL_CHECK_EQ(strip1.getPixelBus()->channel(), NeoBusChannel1);
-        FL_CHECK_EQ(strip2.getPixelBus()->channel(), NeoBusChannel2);
-        FL_CHECK_EQ(strip3.getPixelBus()->channel(), NeoBusChannel3);
-        FL_CHECK_EQ(fakeRmtState().collisionCount, 0);
+    PixelController<GRB> p0(leds, 2, ColorAdjustment::noAdjustment(), DISABLE_DITHER);
+    PixelController<RGB> p1(leds, 2, ColorAdjustment::noAdjustment(), DISABLE_DITHER);
+    PixelController<RGB> p2(leds, 2, ColorAdjustment::noAdjustment(), DISABLE_DITHER);
+    strip0.showPixels(p0);
+    strip1.showPixels(p1);
+    strip2.showPixels(p2);
 
-        // Both strips resize and transmit concurrently without colliding on RMT0
-        PixelController<GRB> p0(leds, 2, ColorAdjustment::noAdjustment(), DISABLE_DITHER);
-        PixelController<GRB> p1(leds, 2, ColorAdjustment::noAdjustment(), DISABLE_DITHER);
-        strip0.showPixels(p0);
-        strip1.showPixels(p1);
-        FL_CHECK_EQ(fakeRmtState().collisionCount, 0);
-        FL_CHECK_EQ(fakeRmtState().showCount, 2);
-    }
-
-    // All 4 channels must be released when controllers are destroyed
-    FL_CHECK_EQ(fl::detail::neoPixelBusEsp32ChannelMask(), 0u);
-    FL_CHECK_EQ(fakeRmtState().installedMask, 0u);
-
-    // Subsequent controller reuses channel 0 cleanly
-    InspectableNeoPixelBusController<5, fl::TIMING_WS2812_800KHZ, GRB> reused;
-    reused.init();
-    FL_REQUIRE(reused.isInitialized());
-    FL_CHECK_EQ(reused.getPixelBus()->channel(), NeoBusChannel0);
-    FL_CHECK_EQ(fakeRmtState().collisionCount, 0);
+    FL_CHECK_EQ(strip0.getPixelBus()->pin(), 4u);
+    FL_CHECK_EQ(strip1.getPixelBus()->pin(), 5u);
+    FL_CHECK_EQ(strip2.getPixelBus()->pin(), 18u);
+    FL_CHECK_EQ(fakeBusStats().showCount, 3);
 }

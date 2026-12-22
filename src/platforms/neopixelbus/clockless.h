@@ -47,54 +47,7 @@
 #include "fl/stl/static_assert.h"
 #include "fl/stl/type_traits.h"
 
-#if defined(FL_NEOPIXELBUS_TEST_ESP32_CHANNELS)
-#define FL_NEOPIXELBUS_ESP32_USE_RMT 1
-#elif defined(FL_IS_ESP32)
-// NeoPixelBus 2.8.x's NeoEsp32RmtMethod uses ESP-IDF's deprecated legacy
-// driver/rmt.h, which is unavailable on ESP32-C6/H2 and triggers IDF 5.x's
-// boot-time check_rmt_legacy_driver_conflict() abort when linked alongside
-// FastLED's RMT5 / Arduino-ESP32 3.x driver_ng. Use RMT on IDF 4.x and
-// NeoEsp32BitBang on IDF 5.x / C6 / H2.
-#if (defined(ESP_IDF_VERSION_MAJOR) && (ESP_IDF_VERSION_MAJOR >= 5)) || \
-    defined(CONFIG_IDF_TARGET_ESP32C6) || defined(CONFIG_IDF_TARGET_ESP32H2)
-#define FL_NEOPIXELBUS_ESP32_USE_RMT 0
-#else
-#define FL_NEOPIXELBUS_ESP32_USE_RMT 1
-#endif
-#else
-#define FL_NEOPIXELBUS_ESP32_USE_RMT 0
-#endif
-
 namespace fl {
-
-namespace detail {
-#if FL_NEOPIXELBUS_ESP32_USE_RMT
-inline u32& neoPixelBusEsp32ChannelMask() FL_NO_EXCEPT {
-    static u32 sUsedChannels = 0;
-    return sUsedChannels;
-}
-
-inline i32 allocateNeoPixelBusEsp32RmtChannel() FL_NO_EXCEPT {
-    u32& mask = neoPixelBusEsp32ChannelMask();
-    const i32 count = static_cast<i32>(NeoBusChannel_COUNT);
-    for (i32 ch = 0; ch < count && ch < 32; ++ch) {
-        const u32 bit = u32(1) << ch;
-        if ((mask & bit) == 0) {
-            mask |= bit;
-            return ch;
-        }
-    }
-    return -1;
-}
-
-inline void releaseNeoPixelBusEsp32RmtChannel(i32 ch) FL_NO_EXCEPT {
-    if (ch < 0 || ch >= 32) {
-        return;
-    }
-    neoPixelBusEsp32ChannelMask() &= ~(u32(1) << ch);
-}
-#endif
-}  // namespace detail
 
 // Timing classifier for NeoPixelBus fixed-bitrate methods (800 kHz = 1250 ns
 // nominal, 400 kHz = 2500 ns nominal, ±12% tolerance). Out-of-band timings
@@ -111,6 +64,13 @@ struct NeoPixelBusTimingClass {
 // Method selection keyed on TIMING bit period (800 kHz vs 400 kHz).
 // Rejects unsupported clockless bit rates at compile time rather than
 // silently running them at 800 kHz.
+//
+// On ESP32, select NeoEsp32BitBang{800,400}KbpsMethod across all IDF versions
+// and chip variants (ESP32/S2/S3/C3/C6/H2):
+// - avoids NeoPixelBus's legacy driver/rmt.h boot abort with IDF 5.x driver_ng;
+// - avoids RMT channel collisions across multiple NeoPixelBus strips and with
+//   FastLED's native RMT4/RMT5 drivers when used side-by-side;
+// - works on ESP32-C6 and ESP32-H2 where NeoPixelBus omits NeoEsp32RmtMethod.
 template<int DATA_PIN, typename TIMING = TIMING_WS2812_800KHZ>
 struct NeoPixelBusMethodSelector {
     static constexpr u32 kBitPeriodNs = NeoPixelBusTimingClass<TIMING>::kBitPeriodNs;
@@ -120,10 +80,7 @@ struct NeoPixelBusMethodSelector {
         NeoPixelBusTimingClass<TIMING>::kIsSupported,
         "NeoPixelBus adapter only supports 800 kHz (1100-1400 ns) and 400 kHz (2200-2800 ns) clockless timings");
 
-#if FL_NEOPIXELBUS_ESP32_USE_RMT
-    using DefaultMethod = typename fl::conditional<
-        kIs400Kbps, NeoEsp32RmtN400KbpsMethod, NeoEsp32RmtN800KbpsMethod>::type;
-#elif defined(FL_IS_ESP32)
+#if defined(FL_IS_ESP32) || defined(FL_NEOPIXELBUS_TEST_ESP32)
     using DefaultMethod = typename fl::conditional<
         kIs400Kbps, NeoEsp32BitBang400KbpsMethod, NeoEsp32BitBang800KbpsMethod>::type;
 #elif defined(FL_IS_ESP8266)
@@ -177,9 +134,6 @@ public:
 private:
     fl::unique_ptr<BusType> mPixelBus;
     fl::unique_ptr<RgbwBusType> mRgbwPixelBus;
-#if FL_NEOPIXELBUS_ESP32_USE_RMT
-    i32 mEsp32RmtChannel;
-#endif
     bool mInitialized;
 
 public:
@@ -187,36 +141,15 @@ public:
     NeoPixelBusLikeClocklessT() FL_NO_EXCEPT
         : mPixelBus(nullptr),
           mRgbwPixelBus(nullptr),
-#if FL_NEOPIXELBUS_ESP32_USE_RMT
-          mEsp32RmtChannel(-1),
-#endif
           mInitialized(false) {}
 
     /// Destructor - automatic cleanup via unique_ptr
-    virtual ~NeoPixelBusLikeClocklessT() {
-        mPixelBus.reset();
-        mRgbwPixelBus.reset();
-#if FL_NEOPIXELBUS_ESP32_USE_RMT
-        if (mEsp32RmtChannel >= 0) {
-            detail::releaseNeoPixelBusEsp32RmtChannel(mEsp32RmtChannel);
-            mEsp32RmtChannel = -1;
-        }
-#endif
-    }
+    virtual ~NeoPixelBusLikeClocklessT() = default;
 
     /// Initialize the controller
     /// Creates the NeoPixelBus instance with appropriate color feature and method
     virtual void init() FL_NO_EXCEPT override {
         if (!mInitialized) {
-#if FL_NEOPIXELBUS_ESP32_USE_RMT
-            if (mEsp32RmtChannel < 0) {
-                mEsp32RmtChannel = detail::allocateNeoPixelBusEsp32RmtChannel();
-                if (mEsp32RmtChannel < 0) {
-                    FL_WARN("No free ESP32 RMT channels available for NeoPixelBus controller on pin " << DATA_PIN);
-                    return;
-                }
-            }
-#endif
             if (this->getRgbw().active()) {
                 mRgbwPixelBus = createRgbwPixelBus();
                 if (!mRgbwPixelBus) {
@@ -334,28 +267,12 @@ protected:
     /// @param pixelCount number of pixels (0 for default)
     /// @return unique pointer to the created bus
     virtual fl::unique_ptr<BusType> createPixelBus(u16 pixelCount = 0) FL_NO_EXCEPT {
-#if FL_NEOPIXELBUS_ESP32_USE_RMT
-        if (mEsp32RmtChannel < 0) {
-            return nullptr;
-        }
-        return fl::make_unique<BusType>(
-            pixelCount, DATA_PIN, static_cast<NeoBusChannel>(mEsp32RmtChannel));
-#else
         return fl::make_unique<BusType>(pixelCount, DATA_PIN);
-#endif
     }
 
     /// Create the 4-channel RGBW NeoPixelBus instance (for WS2814 / setRgbw())
     virtual fl::unique_ptr<RgbwBusType> createRgbwPixelBus(u16 pixelCount = 0) FL_NO_EXCEPT {
-#if FL_NEOPIXELBUS_ESP32_USE_RMT
-        if (mEsp32RmtChannel < 0) {
-            return nullptr;
-        }
-        return fl::make_unique<RgbwBusType>(
-            pixelCount, DATA_PIN, static_cast<NeoBusChannel>(mEsp32RmtChannel));
-#else
         return fl::make_unique<RgbwBusType>(pixelCount, DATA_PIN);
-#endif
     }
     
     /// Called after successful initialization
@@ -471,56 +388,21 @@ public:
 
 private:
     fl::unique_ptr<BusType> mPixelBus;
-#if FL_NEOPIXELBUS_ESP32_USE_RMT
-    i32 mEsp32RmtChannel;
-#endif
     bool mInitialized;
-
-    fl::unique_ptr<BusType> createRgbwBus(u16 pixelCount) FL_NO_EXCEPT {
-#if FL_NEOPIXELBUS_ESP32_USE_RMT
-        if (mEsp32RmtChannel < 0) {
-            return nullptr;
-        }
-        return fl::make_unique<BusType>(
-            pixelCount, DATA_PIN, static_cast<NeoBusChannel>(mEsp32RmtChannel));
-#else
-        return fl::make_unique<BusType>(pixelCount, DATA_PIN);
-#endif
-    }
 
 public:
     /// Constructor - creates uninitialized controller
     NeoPixelBusRGBWController() FL_NO_EXCEPT
         : mPixelBus(nullptr),
-#if FL_NEOPIXELBUS_ESP32_USE_RMT
-          mEsp32RmtChannel(-1),
-#endif
           mInitialized(false) {}
 
     /// Destructor - automatic cleanup via unique_ptr
-    virtual ~NeoPixelBusRGBWController() {
-        mPixelBus.reset();
-#if FL_NEOPIXELBUS_ESP32_USE_RMT
-        if (mEsp32RmtChannel >= 0) {
-            detail::releaseNeoPixelBusEsp32RmtChannel(mEsp32RmtChannel);
-            mEsp32RmtChannel = -1;
-        }
-#endif
-    }
+    virtual ~NeoPixelBusRGBWController() = default;
 
     /// Initialize the controller
     virtual void init() FL_NO_EXCEPT override {
         if (!mInitialized) {
-#if FL_NEOPIXELBUS_ESP32_USE_RMT
-            if (mEsp32RmtChannel < 0) {
-                mEsp32RmtChannel = detail::allocateNeoPixelBusEsp32RmtChannel();
-                if (mEsp32RmtChannel < 0) {
-                    FL_WARN("No free ESP32 RMT channels available for RGBW NeoPixelBus controller on pin " << DATA_PIN);
-                    return;
-                }
-            }
-#endif
-            mPixelBus = createRgbwBus(0);
+            mPixelBus = fl::make_unique<BusType>(0, DATA_PIN);
             if (!mPixelBus) {
                 FL_WARN("Failed to create RGBW NeoPixelBus instance");
                 return;
@@ -542,7 +424,7 @@ public:
         // Update strip length if needed
         if (mPixelBus->PixelCount() != pixels.size()) {
             mPixelBus.reset();
-            mPixelBus = createRgbwBus(pixels.size());
+            mPixelBus = fl::make_unique<BusType>(pixels.size(), DATA_PIN);
             if (!mPixelBus) {
                 FL_WARN("Failed to recreate RGBW NeoPixelBus with new size");
                 return;
