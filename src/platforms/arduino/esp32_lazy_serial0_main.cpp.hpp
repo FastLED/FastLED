@@ -36,6 +36,11 @@
 #if FL_HAS_INCLUDE(<soc/soc_caps.h>)
 #include <soc/soc_caps.h>  // ok include
 #endif
+#if defined(FL_IS_ESP32) && defined(ARDUINO_ARCH_ESP32) && \
+    defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT && \
+    FL_HAS_INCLUDE(<esp_private/startup_internal.h>)
+#include <esp_private/startup_internal.h>  // ok include
+#endif
 // IWYU pragma: end_keep
 #endif
 
@@ -138,6 +143,8 @@ inline void flInvokeUsbCdcSetTxTimeoutMs(void* self, flAbiULong timeout) FL_NO_E
 
 }  // namespace
 
+extern "C" FL_LINK_WEAK fl::u32 fl_esp32_usb_cdc_tx_timeout_ms(void) FL_NO_EXCEPT;
+
 extern "C" void fl_esp32_arduino_cap_usb_cdc_tx_timeout(fl::u32 timeout_ms) FL_NO_EXCEPT {
     const flSdkUint32 sdkTimeout = static_cast<flSdkUint32>(timeout_ms);
 #if FL_ESP32_USB_CDC_CAP_HWCDC
@@ -164,6 +171,31 @@ extern "C" void fl_esp32_arduino_cap_usb_cdc_tx_timeout(fl::u32 timeout_ms) FL_N
     (void)sdkTimeout;
 #endif
 }
+
+// Register an ESP-IDF system startup hook that runs AFTER all C++ global
+// constructors (including USBCDC USBSerial(0)) and BEFORE app_main()/setup().
+// This covers Arduino-ESP32 2.0.x (IDF 4.4), 3.x (IDF 5.x, both HWCDC and
+// USBCDC), 4.0+ (IDF 6.x), FL_ESP32_STOCK_ARDUINO_MAIN=1, and user-defined
+// init()/app_main() without colliding with any sketch symbol or pulling
+// HWCDC/USBCDC into sketches that do not use Serial.
+#if defined(ESP_SYSTEM_INIT_FN)
+#if defined(ESP_SYSTEM_INIT_STAGE_SECONDARY)
+ESP_SYSTEM_INIT_FN(fl_usb_cdc_tx_timeout, SECONDARY, 1u, 200) {
+    fl_esp32_arduino_cap_usb_cdc_tx_timeout(
+        fl_esp32_usb_cdc_tx_timeout_ms
+            ? fl_esp32_usb_cdc_tx_timeout_ms()
+            : static_cast<fl::u32>(FL_ESP32_USB_CDC_TX_TIMEOUT_MS));
+    return ESP_OK;
+}
+#else
+ESP_SYSTEM_INIT_FN(fl_usb_cdc_tx_timeout, 1u) {
+    fl_esp32_arduino_cap_usb_cdc_tx_timeout(
+        fl_esp32_usb_cdc_tx_timeout_ms
+            ? fl_esp32_usb_cdc_tx_timeout_ms()
+            : static_cast<fl::u32>(FL_ESP32_USB_CDC_TX_TIMEOUT_MS));
+}
+#endif
+#endif
 
 #endif  // defined(FL_IS_ESP32) && defined(ARDUINO_ARCH_ESP32) && ARDUINO_USB_CDC_ON_BOOT
 
@@ -218,7 +250,6 @@ FL_LINK_WEAK void HWCDCSerialEvent(void);
 extern "C" FL_LINK_WEAK char flHwcdcSerialObject __asm__("HWCDCSerial");
 #endif
 extern "C" FL_LINK_WEAK int flHwcdcAvailable(void* self) __asm__("_ZN5HWCDC9availableEv");
-extern "C" FL_LINK_WEAK fl::u32 fl_esp32_usb_cdc_tx_timeout_ms(void) FL_NO_EXCEPT;
 #else
 #define FL_ESP32_LAZY_SERIAL0_HWCDC 0
 #endif

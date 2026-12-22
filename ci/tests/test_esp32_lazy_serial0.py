@@ -105,7 +105,7 @@ def test_sketch_only_files_stay_out_of_unity_build() -> None:
 
 
 def test_sketch_usb_cdc_timeout_header_honors_library_marker() -> None:
-    """Sketch-side weak init() / timeout getter stay out of library objects."""
+    """Sketch-side timeout getter and anchor stay out of library objects."""
     code = _code((ROOT / "src/platforms/esp/32/esp32_usb_cdc_tx_timeout.h").read_text())
     marker = "!defined(FL_BUILDING_FASTLED_LIBRARY)"
     assert code.count(marker) == 1
@@ -113,4 +113,5 @@ def test_sketch_usb_cdc_timeout_header_honors_library_marker() -> None:
     inner_endif = code.index("#endif", guard)
     outer_endif = code.index("#endif", inner_endif + len("#endif"))
     assert guard < code.index("fl_esp32_usb_cdc_tx_timeout_ms(void)") < outer_endif
-    assert guard < code.index("void init(void)") < outer_endif
+    assert guard < code.index("fl_esp32_usb_cdc_tx_timeout_anchor") < outer_endif
+    assert "void init(" not in code

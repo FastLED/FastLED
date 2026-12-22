@@ -65,6 +65,38 @@ def _write_fake_arduino_sdk(
     """Create minimal Arduino-ESP32 + ESP-IDF headers in `sdk`."""
     (sdk / "soc").mkdir(parents=True, exist_ok=True)
     (sdk / "freertos").mkdir(parents=True, exist_ok=True)
+    (sdk / "esp_private").mkdir(parents=True, exist_ok=True)
+
+    # Emulate ESP-IDF's ESP_SYSTEM_INIT_FN registry (IDF 4.4 vs IDF 5.x/6.x):
+    # real ESP-IDF runs these in start_cpu0_default() AFTER __init_array global
+    # constructors (including USBCDC USBSerial(0)) and BEFORE app_main().
+    if major >= 3:
+        startup_hdr = (
+            "#pragma once\n"
+            "typedef int esp_err_t;\n"
+            "#define ESP_OK 0\n"
+            "#define ESP_SYSTEM_INIT_STAGE_CORE 0\n"
+            "#define ESP_SYSTEM_INIT_STAGE_SECONDARY 1\n"
+            'extern "C" void fl_test_register_sys_init_fn(esp_err_t (*fn)(void), int stage);\n'
+            "#define ESP_SYSTEM_INIT_FN(f, stage_, c, priority, ...) \\\n"
+            "    static esp_err_t __esp_sys_init_fn_##f(void); \\\n"
+            "    static struct __fl_reg_##f { \\\n"
+            "        __fl_reg_##f() { fl_test_register_sys_init_fn(__esp_sys_init_fn_##f, ESP_SYSTEM_INIT_STAGE_##stage_); } \\\n"
+            "    } __fl_reg_inst_##f; \\\n"
+            "    static esp_err_t __esp_sys_init_fn_##f(void)\n"
+        )
+    else:
+        startup_hdr = (
+            "#pragma once\n"
+            'extern "C" void fl_test_register_sys_init_fn_v4(void (*fn)(void));\n'
+            "#define ESP_SYSTEM_INIT_FN(f, c, ...) \\\n"
+            "    static void __esp_sys_init_fn_##f(void); \\\n"
+            "    static struct __fl_reg_##f { \\\n"
+            "        __fl_reg_##f() { fl_test_register_sys_init_fn_v4(__esp_sys_init_fn_##f); } \\\n"
+            "    } __fl_reg_inst_##f; \\\n"
+            "    static void __esp_sys_init_fn_##f(void)\n"
+        )
+    (sdk / "esp_private/startup_internal.h").write_text(startup_hdr, encoding="utf-8")
 
     (sdk / "sdkconfig.h").write_text(
         f"#pragma once\n"
@@ -252,7 +284,25 @@ def _build_and_run_arduino_case(
         "#include <esp32-hal.h>\n"
         "#include <chip-debug-report.h>\n"
         "#include <esp_task_wdt.h>\n"
+        "static int (*g_sys_init_v5[8])(void);\n"
+        "static int g_sys_init_v5_count = 0;\n"
+        "static void (*g_sys_init_v4[8])(void);\n"
+        "static int g_sys_init_v4_count = 0;\n"
         'extern "C" {\n'
+        "void fl_test_register_sys_init_fn(int (*fn)(void), int stage) {\n"
+        "    if (stage == 1 && g_sys_init_v5_count < 8) {\n"
+        "        g_sys_init_v5[g_sys_init_v5_count++] = fn;\n"
+        "    }\n"
+        "}\n"
+        "void fl_test_register_sys_init_fn_v4(void (*fn)(void)) {\n"
+        "    if (g_sys_init_v4_count < 8) {\n"
+        "        g_sys_init_v4[g_sys_init_v4_count++] = fn;\n"
+        "    }\n"
+        "}\n"
+        "void fl_test_run_sys_init_fns(void) {\n"
+        "    for (int i = 0; i < g_sys_init_v5_count; ++i) { g_sys_init_v5[i](); }\n"
+        "    for (int i = 0; i < g_sys_init_v4_count; ++i) { g_sys_init_v4[i](); }\n"
+        "}\n"
         "void init(void) __attribute__((weak));\n"
         "void init(void) {}\n"
         "void initVariant(void) __attribute__((weak));\n"
@@ -304,8 +354,10 @@ def _build_and_run_arduino_case(
         '#include "platforms/esp/32/esp32_usb_cdc_tx_timeout.h"\n'
         '#include "fl/system/serial_config.h"\n'
         f"{sketch_body}\n"
+        'extern "C" void fl_test_run_sys_init_fns(void);\n'
         'extern "C" void app_main(void);\n'
         "int main(void) {\n"
+        "    fl_test_run_sys_init_fns();\n"
         "    app_main();\n"
         "    return 0;\n"
         "}\n",
@@ -588,8 +640,8 @@ void loop() { exit(0); }
     assert "stock_timeout=20" in out.splitlines(), out
 
 
-def test_user_init_opt_out_allows_same_tu_init(tmp_path: Path) -> None:
-    """FL_ESP32_USER_INIT=1 suppresses FastLED's weak init() so sketch init() compiles."""
+def test_same_tu_user_init_compiles_and_runs_alongside_auto_cap(tmp_path: Path) -> None:
+    """A sketch defining its own init() in the same TU compiles with NO opt-out macro and still gets the 20 ms cap."""
     out = _build_and_run_arduino_case(
         tmp_path,
         major=4,
@@ -597,7 +649,6 @@ def test_user_init_opt_out_allows_same_tu_init(tmp_path: Path) -> None:
         patch=0,
         usb_mode=1,
         usb_cdc_on_boot=1,
-        sketch_defines=["#define FL_ESP32_USER_INIT 1"],
         sketch_body="""
 extern "C" void init(void) {
     printf("user_init_ran=1\\n");
@@ -608,12 +659,11 @@ void setup() {
 }
 void loop() { exit(0); }
 """,
-        expect_cdc_linked=False,
-        expect_cap_symbol=False,
+        expect_cdc_linked=True,
     )
     lines = out.splitlines()
     assert "user_init_ran=1" in lines, out
-    assert "timeout=100" in lines, out
+    assert "timeout=20" in lines, out
 
 
 def test_multi_tu_sketch_links_without_duplicate_weak_symbols(tmp_path: Path) -> None:
