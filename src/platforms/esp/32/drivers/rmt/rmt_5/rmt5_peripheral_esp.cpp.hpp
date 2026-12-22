@@ -217,6 +217,7 @@ public:
     bool transmit(void* channel_handle, void* encoder_handle,
                   const u8* buffer, size_t buffer_size) FL_NO_EXCEPT override;
     bool waitAllDone(void* channel_handle, u32 timeout_ms) FL_NO_EXCEPT override;
+    bool isIsrHandoffComplete(void* channel_handle) FL_NO_EXCEPT override;
     void* createEncoder(const ChipsetTiming& timing,
                         u32 resolution_hz) FL_NO_EXCEPT override;
     void deleteEncoder(void* encoder_handle) FL_NO_EXCEPT override;
@@ -468,6 +469,35 @@ bool Rmt5PeripheralESPImpl::transmit(void* channel_handle, void* encoder_handle,
     return true;
 }
 
+bool Rmt5PeripheralESPImpl::isIsrHandoffComplete(void* channel_handle) FL_NO_EXCEPT {
+#if defined(CONFIG_FREERTOS_UNICORE)
+    (void)channel_handle;
+    return true;
+#else
+    if (channel_handle == nullptr) {
+        return false;
+    }
+    TxCallbackContext* tx_ctx = findCallbackContext(channel_handle);
+    if (tx_ctx == nullptr) {
+        return false;
+    }
+    const u32 done_target = tx_ctx->tx_seq.load(fl::memory_order_acquire);
+    if (!seqReached(tx_ctx->cb_done_seq.load(fl::memory_order_acquire), done_target)) {
+        return false;
+    }
+    const i32 core = tx_ctx->isr_core.load(fl::memory_order_acquire);
+    if (core != static_cast<i32>(xPortGetCoreID())) {
+        return false;
+    }
+    // Same-core tasks cannot preempt a Level-3 RMT ISR, so observing
+    // cb_done_seq >= done_target on isr_core guarantees rmt_isr_handle_tx_done()
+    // has already completed its post-callback queue hand-off and returned.
+    advanceMonotonic(tx_ctx->tx_done_seq, done_target);
+    advanceMonotonic(tx_ctx->quiesce_ack, done_target);
+    return true;
+#endif
+}
+
 bool Rmt5PeripheralESPImpl::waitAllDone(void* channel_handle, u32 timeout_ms) FL_NO_EXCEPT {
     if (channel_handle == nullptr) {
         FL_WARN("Rmt5PeripheralESP: channel_handle is nullptr");
@@ -521,8 +551,15 @@ bool Rmt5PeripheralESPImpl::waitAllDone(void* channel_handle, u32 timeout_ms) FL
             }
             done_target = tx_ctx->tx_seq.load(fl::memory_order_acquire);
         }
+        const i32 core = tx_ctx->isr_core.load(fl::memory_order_acquire);
+        if (core == static_cast<i32>(xPortGetCoreID())) {
+            // Same-core tasks cannot preempt a Level-3 ISR, so the ISR has
+            // returned without needing a cross-core barrier epoch or IPC.
+            advanceMonotonic(tx_ctx->tx_done_seq, done_target);
+            advanceMonotonic(tx_ctx->quiesce_ack, done_target);
+            return true;
+        }
         if (!seqReached(tx_ctx->tx_done_seq.load(fl::memory_order_acquire), done_target)) {
-            const int core = tx_ctx->isr_core.load(fl::memory_order_acquire);
             if (core < 0 || static_cast<size_t>(core) >= kMaxQuiesceCores) {
                 return false;
             }
@@ -538,13 +575,6 @@ bool Rmt5PeripheralESPImpl::waitAllDone(void* channel_handle, u32 timeout_ms) FL
         return false;
     }
 #endif
-
-    if (timeout_ms > 0) {
-        // Brief delay to ensure RMT hardware has fully completed output
-        // The rmt_tx_wait_all_done() returns when the TX queue is empty,
-        // but there may be a small window before the last bits propagate to GPIO.
-        fl::delayMicroseconds(10);
-    }
 
     return true;
 }

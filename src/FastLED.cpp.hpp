@@ -83,10 +83,6 @@ fl::u8 get_brightness() FL_NO_EXCEPT;
 #if !FL_PLATFORM_HAS_TINY_MEMORY
 // FL_LINT_ALLOW_GLOBAL(shared dither phase is required once per logical frame)
 fl::u8 fl::detail::gDitherFrame;
-
-fl::u8 fl::detail::ditherFrame() FL_NO_EXCEPT {
-    return gDitherFrame;
-}
 #endif
 
 /// Pointer to the matrix object when using the Smart Matrix Library
@@ -358,17 +354,21 @@ static ControllerShowState gControllersData[MAX_CLED_CONTROLLERS];
 //   - Radio up: keep the deep yield -- WiFi/lwIP/BT genuinely need the CPU --
 //     but stop taking it once less than the spin budget remains, so the final
 //     stretch is spun out instead of overshooting past our deadline.
-static void throttleToMaxRefreshRate(fl::u32 minMicros) FL_NO_EXCEPT {
+static fl::u32 throttleToMaxRefreshRate(fl::u32 minMicros) FL_NO_EXCEPT {
 	if (!minMicros) {
-		return;
+		return fl::micros();
+	}
+	fl::u32 now = fl::micros();
+	if ((now - lastshow) >= minMicros) {
+		return now;
 	}
 #if SKETCH_HAS_LARGE_MEMORY
 	const fl::u32 spinBudget = fl::detail::getWaitSpinBudgetUs();
 #endif
 	while (true) {
-		const fl::u32 elapsed = fl::micros() - lastshow;
+		const fl::u32 elapsed = now - lastshow;
 		if (elapsed >= minMicros) {
-			return;
+			return now;
 		}
 #if SKETCH_HAS_LARGE_MEMORY
 		const fl::u32 remaining = minMicros - elapsed;
@@ -383,6 +383,7 @@ static void throttleToMaxRefreshRate(fl::u32 minMicros) FL_NO_EXCEPT {
 			fl::task::yield_system(0);
 		}
 #endif
+		now = fl::micros();
 	}
 }
 
@@ -397,8 +398,7 @@ bool CFastLED::isPowerLimited() const FL_NO_EXCEPT {
 FL_KEEP_ALIVE void CFastLED::show(fl::u8 scale) FL_NO_EXCEPT {
 	FL_SCOPED_TRACE;
 	onBeginFrame();
-	throttleToMaxRefreshRate(mMaxRefreshHz ? 1000000UL / mMaxRefreshHz : 0);
-	lastshow = fl::micros();
+	lastshow = throttleToMaxRefreshRate(mMaxRefreshHz ? 1000000UL / mMaxRefreshHz : 0);
 
 	mLastRequestedScale = scale;
 	// If we have a function for computing power, use it!
@@ -476,8 +476,7 @@ CLEDController & CFastLED::operator[](int x) FL_NO_EXCEPT {
 
 void CFastLED::showColor(const CRGB & color, fl::u8 scale) FL_NO_EXCEPT {
 	onBeginFrame();
-	throttleToMaxRefreshRate(mMaxRefreshHz ? 1000000UL / mMaxRefreshHz : 0);
-	lastshow = fl::micros();
+	lastshow = throttleToMaxRefreshRate(mMaxRefreshHz ? 1000000UL / mMaxRefreshHz : 0);
 
 	mLastRequestedScale = scale;
 	// If we have a function for computing power, use it!

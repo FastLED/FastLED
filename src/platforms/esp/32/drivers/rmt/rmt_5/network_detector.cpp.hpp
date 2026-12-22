@@ -129,11 +129,16 @@ bool NetworkDetector::isWiFiActive() FL_NO_EXCEPT {
     // A default Wi-Fi STA or AP interface exists once Wi-Fi has been
     // initialized (Arduino WiFi, fl::wifi and IDF default handlers all create
     // one); custom Wi-Fi netifs are caught by the non-Ethernet scan.
+    // When esp_netif_next is linked, one non-Ethernet scan subsumes the
+    // default STA/AP lookups and avoids 3 separate netif list locks per frame.
     // Conservative by design: reporting "active" only selects the
     // network-safe RMT configuration. Limitation: raw esp_wifi_start() with
     // no netif at all (e.g. bare-IDF ESP-NOW) is not detected.
+    if (esp_netif_next != nullptr && esp_netif_get_desc != nullptr) {
+        return anyNonEthernetNetif();
+    }
     return wifiNetif("WIFI_STA_DEF") != nullptr ||
-           wifiNetif("WIFI_AP_DEF") != nullptr || anyNonEthernetNetif();
+           wifiNetif("WIFI_AP_DEF") != nullptr;
 }
 
 bool NetworkDetector::isWiFiConnected() FL_NO_EXCEPT {

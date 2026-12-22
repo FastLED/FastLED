@@ -73,22 +73,50 @@ void encode_ws2812_rgb_direct(PixelControllerT& pixels, Buffer& encoded,
     // The caller sizes expectedSize as pixels.size() * 3. fl::vector::resize()
     // leaves the size unchanged when it cannot grow, so never write past what
     // was actually allocated: an empty buffer makes the caller drop the frame.
-    // size() is the original length; has() bounds the loop by the pixels that
-    // remain, so an already-advanced controller is never read past its end.
-    encoded.resize(expectedSize);
+    // Skip resize() when the buffer is already the exact steady-state size so
+    // we do not memset() every byte right before overwriting it (#5356).
+    if (encoded.size() != expectedSize) {
+        encoded.resize(expectedSize);
+    }
     if (encoded.size() != expectedSize ||
         expectedSize != static_cast<fl::size>(pixels.size()) * 3u ||
         !pixels.has(pixels.size())) {
         encoded.clear();
         return;
     }
+    // Hoist controller state into locals so writes through u8* out cannot
+    // force strict-aliasing reloads of PixelController fields each pixel.
+    constexpr int k0 = RGB_BYTE0(PixelControllerT::kColorOrder);
+    constexpr int k1 = RGB_BYTE1(PixelControllerT::kColorOrder);
+    constexpr int k2 = RGB_BYTE2(PixelControllerT::kColorOrder);
+    const u8* src = pixels.mData;
+    const int adv = pixels.mAdvance;
+    const u8 s0 = pixels.mColorAdjustment.premixed.raw[k0];
+    const u8 s1 = pixels.mColorAdjustment.premixed.raw[k1];
+    const u8 s2 = pixels.mColorAdjustment.premixed.raw[k2];
+    u8 d0 = pixels.d[k0];
+    u8 d1 = pixels.d[k1];
+    u8 d2 = pixels.d[k2];
+    const u8 e0 = pixels.e[k0];
+    const u8 e1 = pixels.e[k1];
+    const u8 e2 = pixels.e[k2];
     u8* out = encoded.data();
     u8* const end = out + expectedSize;
-    for (; out != end; out += 3) {
-        pixels.loadAndScaleRGB(out, out + 1, out + 2);
-        pixels.stepDithering();
-        pixels.advanceData();
+    for (; out != end; out += 3, src += adv) {
+        out[0] = fl::scale8(fl::Dither::apply(src[k0], d0), s0);
+        out[1] = fl::scale8(fl::Dither::apply(src[k1], d1), s1);
+        out[2] = fl::scale8(fl::Dither::apply(src[k2], d2), s2);
+        if (fl::Dither::kEnabled) {
+            d0 = static_cast<u8>(e0 - d0);
+            d1 = static_cast<u8>(e1 - d1);
+            d2 = static_cast<u8>(e2 - d2);
+        }
     }
+    pixels.mData = src;
+    pixels.mLenRemaining -= pixels.size();
+    pixels.d[k0] = d0;
+    pixels.d[k1] = d1;
+    pixels.d[k2] = d2;
 }
 
 /// RGBW / RGBWW WS2812 encode straight from the concrete PixelController
@@ -317,11 +345,15 @@ protected:
             return;
         }
 
-        // (A5) Publish the pixel byte layout so the driver (and any
-        // downstream padding/diagnostic code) knows the encoded stride.
-        if (this->getRgbww().active()) {
+        // (A5) Publish the pixel byte layout without copying Rgbw/Rgbww
+        // (avoids shared_ptr refcount churn on the steady-state RGB hot path).
+        const Rgbww* const rgbwwCfg = this->rgbwwConfig();
+        const Rgbw* const rgbwCfg = this->rgbwConfig();
+        const bool hasRgbww = rgbwwCfg && rgbwwCfg->active();
+        const bool hasRgbw = !hasRgbww && rgbwCfg && rgbwCfg->active();
+        if (hasRgbww) {
             mData->setPixelFormat(ChannelPixelFormat::RGBWW);
-        } else if (this->getRgbw().active()) {
+        } else if (hasRgbw) {
             mData->setPixelFormat(ChannelPixelFormat::RGBW);
         } else {
             mData->setPixelFormat(ChannelPixelFormat::RGB);
@@ -337,26 +369,28 @@ protected:
         }
         const fl::size expectedSize = static_cast<fl::size>(pixelCount) * bytesPerPixel;
         auto &encoded = mData->getData();
-        // Reserve the complete snapshot before clearing the old one. Byte-wise
+        // Reserve the complete snapshot before modifying the old one. Byte-wise
         // geometric growth could fail partway through encoding and enqueue a
         // silently truncated frame; exact reservation also bounds peak heap.
-        encoded.reserve(expectedSize);
         if (encoded.capacity() < expectedSize) {
-            detail::reject_legacy_frame<DriverTraits>(0);
-            FL_WARN_ONCE("SlimBridgeController: cannot allocate encoded frame - dropping frame");
-            return;
+            encoded.reserve(expectedSize);
+            if (encoded.capacity() < expectedSize) {
+                detail::reject_legacy_frame<DriverTraits>(0);
+                FL_WARN_ONCE("SlimBridgeController: cannot allocate encoded frame - dropping frame");
+                return;
+            }
         }
 
         // Observe accepted frames only after allocation succeeds (e.g. feeding
         // ActiveStripTracker for stub/WASM channels).
         onBeforeEncode(pixels);
 
-        // (A3) Re-encode into the same buffer every frame -- clear() keeps
-        // capacity, so steady-state operation is allocation-free.
-        encoded.clear();
-        if (mData->getPixelFormat() == ChannelPixelFormat::RGB) {
+        // (A3) Re-encode into the same buffer every frame -- steady-state RGB
+        // overwrites all expectedSize bytes directly without zero-fill (#5356).
+        if (!hasRgbww && !hasRgbw) {
             detail::encode_ws2812_rgb_direct(pixels, encoded, expectedSize);
         } else {
+            encoded.clear();
             detail::encode_ws2812_white_direct(pixels, this->getRgbw(),
                                                this->getRgbww(), encoded,
                                                expectedSize);

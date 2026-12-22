@@ -319,6 +319,7 @@ public:
     virtual bool disableChannel(void*) noexcept=0;
     virtual bool transmit(void*, void*, const u8*, size_t) noexcept=0;
     virtual bool waitAllDone(void*, u32) noexcept=0;
+    virtual bool isIsrHandoffComplete(void*) noexcept=0;
     virtual void* createEncoder(const ChipsetTiming&, u32) noexcept=0;
     virtual void deleteEncoder(void*) noexcept=0;
     virtual bool resetEncoder(void*) noexcept=0;
@@ -488,6 +489,68 @@ int main(int argc, char**) {
         REQUIRE(peripheral.deleteChannel(handle));
         return 0;
     }
+    if (argc==8) {
+        // Same-core ISR handoff fast path (#5356): when the ISR ran on the
+        // same core as poll() and covered all submitted TXs, isIsrHandoffComplete()
+        // returns true and advances tx_done_seq/quiesce_ack without rmt_tx_wait_all_done
+        // or cross-core IPC. Pipelined incomplete TXs and cross-core ISRs still return false.
+        rmt_encoder_t dummy_enc{};
+        const fl::u8 payload[1] = {0x55};
+        fake_current_core.store(1);
+        REQUIRE(peripheral.registerTxCallback(handle, onDone, &first));
+
+        // Submit 1 TX on core 1; before callback fires, handoff is not complete.
+        REQUIRE(peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
+        REQUIRE(!peripheral.isIsrHandoffComplete(handle));
+
+        // Callback runs on same core (1): isIsrHandoffComplete() succeeds with
+        // 0 rmt_tx_wait_all_done calls, 0 IPC calls, and 0 worker kicks.
+        last_wait_timeout_ms = -1;
+        REQUIRE(fire(handle, event));
+        REQUIRE(peripheral.isIsrHandoffComplete(handle));
+        REQUIRE(last_wait_timeout_ms == -1);
+        REQUIRE(fake_ipc_calls.load() == 0);
+        REQUIRE(fake_worker_kicks.load() == 0);
+
+        // Subsequent disable, rebind (IDF >= 5.5), and transmit all see quiesced state.
+        REQUIRE(peripheral.disableChannel(handle));
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5,5,0)
+        REQUIRE(peripheral.rebindTxPin(handle, 5) ==
+                fl::detail::IRMT5Peripheral::PinRebindResult::Rebound);
+#endif
+        // Pipelined TXs: 2 submits, 1 callback -> still incomplete until 2nd fires.
+        REQUIRE(peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
+        REQUIRE(peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
+        REQUIRE(fire(handle, event));
+        REQUIRE(!peripheral.isIsrHandoffComplete(handle));
+        REQUIRE(fire(handle, event));
+        REQUIRE(peripheral.isIsrHandoffComplete(handle));
+
+        // Cross-core ISR (core 0) polled from core 1 must return false so caller
+        // falls back to waitAllDone() + cross-core quiesce.
+        REQUIRE(peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
+        fake_current_core.store(0);
+        REQUIRE(fire(handle, event));
+        fake_current_core.store(1);
+        REQUIRE(!peripheral.isIsrHandoffComplete(handle));
+
+        // Same-core waitAllDone() must not burn a hardcoded delay or schedule IPC.
+#if !FL_RMT5_HAS_NONBLOCKING_IPC
+        (void)peripheral.waitAllDone(handle, 0);
+        release_fake_workers();
+#endif
+        REQUIRE(peripheral.waitAllDone(handle, 5));
+        REQUIRE(peripheral.transmit(handle, &dummy_enc, payload, sizeof(payload)));
+        REQUIRE(fire(handle, event));
+        const int64_t t_before_wait = fake_time_us.load();
+        const int ipc_before = fake_ipc_calls.load();
+        REQUIRE(peripheral.waitAllDone(handle, 100));
+        REQUIRE(fake_time_us.load() == t_before_wait);
+        REQUIRE(fake_ipc_calls.load() == ipc_before);
+
+        REQUIRE(peripheral.deleteChannel(handle));
+        return 0;
+    }
     REQUIRE(peripheral.registerTxCallback(handle, onDone, &first));
     REQUIRE(fire(handle, event));
     REQUIRE(first.calls==1 && first.channel==handle && first.event==&event);
@@ -653,6 +716,7 @@ def callback_binary(
         "multiple-channels",
         "wait-timeout",
         "cross-core-quiesce",
+        "same-core-handoff",
     ],
 )
 def test_rmt5_peripheral(callback_binary: Path, scenario: str) -> None:
@@ -664,6 +728,7 @@ def test_rmt5_peripheral(callback_binary: Path, scenario: str) -> None:
         "multiple-channels",
         "wait-timeout",
         "cross-core-quiesce",
+        "same-core-handoff",
     ].index(scenario)
     result = RunningProcess.run(
         [str(callback_binary), *(["scenario"] * count)],

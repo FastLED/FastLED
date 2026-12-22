@@ -262,6 +262,15 @@ public:
     /// - Hardware error occurs during transmission
     virtual bool waitAllDone(void* channel_handle, u32 timeout_ms) FL_NO_EXCEPT = 0;
 
+    /// @brief True when observing the TX-done callback guarantees the RMT ISR
+    /// has already finished its post-callback hand-off without needing
+    /// rmt_tx_wait_all_done() (#5356, #5364). Always true on single-core chips
+    /// and host mocks; on dual-core chips true when the ISR ran on the same
+    /// core as the caller and covered the latest submitted transaction.
+    virtual bool isIsrHandoffComplete(void* /*channel_handle*/) FL_NO_EXCEPT {
+        return true;
+    }
+
     //=========================================================================
     // Encoder Management
     //=========================================================================

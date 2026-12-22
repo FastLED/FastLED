@@ -297,6 +297,13 @@ public:
     /// Triple-buffering would require 144 words (3 × 48), which exceeds capacity.
     static size_t calculateMemoryBlocks(bool networkActive) FL_NO_EXCEPT;
 
+    /// @brief True when idle and network-active modes request different RMT
+    /// memory block counts. When false, polling network state every frame
+    /// cannot trigger any channel reconfiguration (#5356).
+    bool hasDistinctNetworkBlockStrategy() const FL_NO_EXCEPT {
+        return mIdleBlocks != mNetworkBlocks;
+    }
+
     /// @brief Configure custom memory block strategy
     /// @param idleBlocks Number of memory blocks when network is inactive (idle state)
     /// @param networkBlocks Number of memory blocks when network is active

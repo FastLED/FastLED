@@ -31,12 +31,13 @@ bool IChannelDriver::waitForState(bool allowDraining, u32 timeoutMs) FL_NO_EXCEP
         return state == IChannelDriver::DriverState::READY ||
                (allowDraining && state == IChannelDriver::DriverState::DRAINING);
     };
-    const u32 startTime = timeoutMs > 0 ? millis() : 0;
-
-    // Tier 1: instant non-blocking check.
+    // Tier 1: instant non-blocking check (avoid millis() cost on the common
+    // already-ready path).
     if (condition()) {
         return true;
     }
+
+    const u32 startTime = timeoutMs > 0 ? millis() : 0;
 
     // Tier 2: bounded microsecond spin (#2818). Catches short DMA tails
     // without paying the >=1-tick floor below. Budget runtime-tunable via

@@ -319,23 +319,32 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     }
 
     void enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT override {
-        mEnqueuedChannels.push_back(channelData);
+        mEnqueuedChannels.push_back(fl::move(channelData));
     }
 
     void show() FL_NO_EXCEPT override {
         FL_SCOPED_TRACE;
         // Callers can populate queued data up until show().
-        auto end = fl::remove_if(mEnqueuedChannels.begin(), mEnqueuedChannels.end(),
-                                 [](const ChannelDataPtr& channel) FL_NO_EXCEPT {
-                                     return channel->getSize() == 0;
-                                 });
-        while (end != mEnqueuedChannels.end()) {
-            mEnqueuedChannels.pop_back();
-        }
-        if (mEnqueuedChannels.empty()) {
+        if (mEnqueuedChannels.size() == 1) {
+            if (mEnqueuedChannels[0]->getSize() == 0) {
+                mEnqueuedChannels.pop_back();
+                return;
+            }
+        } else if (!mEnqueuedChannels.empty()) {
+            auto end = fl::remove_if(mEnqueuedChannels.begin(), mEnqueuedChannels.end(),
+                                     [](const ChannelDataPtr& channel) FL_NO_EXCEPT {
+                                         return channel->getSize() == 0;
+                                     });
+            while (end != mEnqueuedChannels.end()) {
+                mEnqueuedChannels.pop_back();
+            }
+            if (mEnqueuedChannels.empty()) {
+                return;
+            }
+        } else {
             return;
         }
-        if (!waitForReady()) {
+        if ((hasChannelInUse() || !mPendingChannels.empty()) && !waitForReady()) {
             // Preserve the active frame until its completion callback arrives.
             mEnqueuedChannels.clear();
             return;
@@ -382,6 +391,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
                 FL_LOG_RMT("Channel on pin " << ch.pin << " completed transmission");
 
                 if (!kIsrHandoffComplete &&
+                    !mPeripheral.isIsrHandoffComplete(ch.channel) &&
                     !mPeripheral.waitAllDone(ch.channel, 100)) {
                     // ISR handoff did not finish within timeout; keep ch.inUse
                     // set so it stays unavailable for disable, rebind, or
@@ -1510,6 +1520,10 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     /// @brief Reconfigure channels for network state change (destroy/recreate
     /// as needed)
     void reconfigureForNetwork() FL_NO_EXCEPT {
+        if (!mNetworkReconfigurationPending &&
+            !RmtMemoryManager::instance().hasDistinctNetworkBlockStrategy()) {
+            return;
+        }
         auto& networkTracker = NetworkStateTracker::instance();
         if (!networkTracker.hasChanged() && !mNetworkReconfigurationPending) {
             return;

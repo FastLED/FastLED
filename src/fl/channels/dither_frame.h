@@ -13,7 +13,9 @@ namespace detail {
 extern u8 gDitherFrame;
 
 /// Return the temporal-dither phase shared by all controllers in this frame.
-u8 ditherFrame() FL_NO_EXCEPT;
+FL_ALWAYS_INLINE u8 ditherFrame() FL_NO_EXCEPT {
+    return gDitherFrame;
+}
 
 /// Advance temporal dithering once per logical frame, not once per controller.
 FL_ALWAYS_INLINE void advanceDitherFrame() FL_NO_EXCEPT {
