@@ -73,3 +73,10 @@ def test_retired_merged_bin_flag_is_rejected() -> None:
 
     with pytest.raises(SystemExit):
         parser.parse(["esp32dev", "Blink", "--merged-bin"])
+
+
+def test_qemu_build_owns_its_toolchain_until_emulation_finishes() -> None:
+    template = (WORKFLOWS / "qemu_template.yml").read_text(encoding="utf-8")
+    step = template.split("id: test_emu", 1)[1].split("run: |", 1)[0]
+    assert "FBUILD_CACHE_DIR: ${{ runner.temp }}/fbuild-qemu" in step
+    assert 'FBUILD_DISABLE_BACKGROUND_GC: "1"' in step
