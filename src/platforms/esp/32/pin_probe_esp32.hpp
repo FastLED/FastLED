@@ -142,17 +142,6 @@ inline u64 memoryPinMask() FL_NO_EXCEPT {
         }
     }
 #endif
-#if defined(FL_IS_ESP_32C5)
-    // ESP32-C5 DS pin overview: GPIO19 is VDD_SPI, the flash power supply by
-    // default; driving it browns out the flash. Kept out of the library mask
-    // pending maintainer decision (FastPin<19> users, #4724).
-    mask |= pinMaskBit(19);
-#elif defined(FL_IS_ESP_32C6)
-    // ESP32-C6 DS "Restrictions for GPIOs": GPIO27 is VDD_SPI, the flash power
-    // supply by default; driving it browns out the flash. Kept out of the
-    // library mask pending maintainer decision (FastPin<27> users, #4724).
-    mask |= pinMaskBit(27);
-#endif
     return mask;
 }
 
