@@ -422,4 +422,45 @@ FL_TEST_CASE("pinMode configured once across shared clock and pin switches (#555
     checkLane(spiTrace, 0, {0xA5}, 1);
 }
 
+FL_TEST_CASE("pinMode re-acquired after external non-Output mode change (#5556)") {
+    fl::vector<int> outputPins;
+    fl::stub::setPinModeCallback([&outputPins](int pin, int mode) FL_NO_EXCEPT {
+        if (mode == static_cast<fl::i32>(fl::PinMode::Output)) {
+            outputPins.push_back(pin);
+        }
+    });
+
+    auto countOutput = [&outputPins](int pin) {
+        int n = 0;
+        for (int p : outputPins) {
+            if (p == pin) ++n;
+        }
+        return n;
+    };
+
+    BitBangChannelDriver driver;
+    auto ch = makeSpiVec(16, 17, {0x5A});
+
+    // Frame 1 configures data (16) and clock (17) once; frame 2 skips re-config.
+    driver.enqueue(ch);
+    driver.show();
+    driver.enqueue(ch);
+    driver.show();
+    FL_CHECK_EQ(countOutput(16), 1);
+    FL_CHECK_EQ(countOutput(17), 1);
+
+    // External caller switches clock pin back to Input -> next show must re-acquire Output.
+    (fl::pinMode)(17, fl::PinMode::Input);
+    driver.enqueue(ch);
+    driver.show();
+    // Subsequent steady-state frame stays cached again.
+    driver.enqueue(ch);
+    driver.show();
+
+    fl::stub::clearPinModeCallback();
+
+    FL_CHECK_EQ(countOutput(16), 2);
+    FL_CHECK_EQ(countOutput(17), 2);
+}
+
 } // FL_TEST_SUITE

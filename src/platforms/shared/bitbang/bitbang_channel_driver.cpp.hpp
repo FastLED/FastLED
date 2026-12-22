@@ -15,7 +15,9 @@
 namespace fl {
 
 BitBangChannelDriver::BitBangChannelDriver()
- FL_NO_EXCEPT : mNumActiveSlots(0), mActiveSlotMask(0) {
+ FL_NO_EXCEPT : mPinModeGen(detail::pinModeNonOutputGeneration()),
+                mNumActiveSlots(0),
+                mActiveSlotMask(0) {
     for (int i = 0; i < 256; ++i) {
         mSlotForPin[i] = -1;
     }
@@ -54,7 +56,7 @@ void BitBangChannelDriver::ensurePinOutput(int pin) FL_NO_EXCEPT {
     if (pin < 0 || pin >= 256) {
         return;
     }
-    const u32 bit = 1u << (pin & 31);
+    const u32 bit = u32(1) << (pin & 31);
     if ((mConfiguredOutputPins[pin >> 5] & bit) == 0) {
         (fl::pinMode)(pin, PinMode::Output);
         mConfiguredOutputPins[pin >> 5] |= bit;
@@ -63,6 +65,14 @@ void BitBangChannelDriver::ensurePinOutput(int pin) FL_NO_EXCEPT {
 
 void BitBangChannelDriver::rebuildPinConfig(
     fl::span<const ChannelDataPtr> channels) FL_NO_EXCEPT {
+    const u32 currentPinModeGen = detail::pinModeNonOutputGeneration();
+    if (currentPinModeGen != mPinModeGen) {
+        for (int i = 0; i < 8; ++i) {
+            mConfiguredOutputPins[i] = 0;
+        }
+        mPinModeGen = currentPinModeGen;
+    }
+
     int newPinForSlot[8];
     for (int i = 0; i < 8; ++i) {
         newPinForSlot[i] = -1;

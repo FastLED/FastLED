@@ -83,6 +83,12 @@ enum class AdcRange {
 /// @param mode Pin mode configuration
 void (pinMode)(int pin, PinMode mode) FL_NO_EXCEPT;
 
+namespace detail {
+/// Monotonic counter bumped whenever fl::pinMode() configures a pin to a
+/// non-Output mode, allowing output-caching drivers to re-acquire output mode.
+u32 pinModeNonOutputGeneration() FL_NO_EXCEPT;
+}  // namespace detail
+
 /// Write digital value to pin
 /// @param pin Pin number (platform-specific numbering)
 /// @param val Pin value (Low or High)

@@ -60,6 +60,7 @@ private:
     int mSlotForPin[256];
     int mPinForSlot[8];
     u32 mConfiguredOutputPins[8];
+    u32 mPinModeGen;
     int mNumActiveSlots;
     u8 mActiveSlotMask;  // bitmask of active slots for fast all-HIGH writes
     DigitalMultiWrite8 mMultiWriter;

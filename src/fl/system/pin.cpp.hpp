@@ -401,6 +401,19 @@ int pwmEnd(int pin) FL_NO_EXCEPT {
 // pinMode - releases PWM when pin mode changes
 // ============================================================================
 
+namespace detail {
+namespace {
+u32& nonOutputPinModeGenerationRef() FL_NO_EXCEPT {
+    static u32 sGeneration = 0;
+    return sGeneration;
+}
+}  // namespace
+
+u32 pinModeNonOutputGeneration() FL_NO_EXCEPT {
+    return nonOutputPinModeGenerationRef();
+}
+}  // namespace detail
+
 void (pinMode)(int pin, PinMode mode) FL_NO_EXCEPT {
     // Release any active PWM channel on this pin
     // When pinMode is called, the pin's function is being changed,
@@ -408,6 +421,10 @@ void (pinMode)(int pin, PinMode mode) FL_NO_EXCEPT {
     pwm_state::PwmPinState* ch = pwm_state::findByPin(pin);
     if (ch) {
         pwm_state::releaseChannel(ch);
+    }
+
+    if (mode != PinMode::Output) {
+        ++detail::nonOutputPinModeGenerationRef();
     }
 
     (platforms::pinMode)(pin, mode);
