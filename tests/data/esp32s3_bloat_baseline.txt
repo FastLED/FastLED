@@ -553,9 +553,9 @@
 # removing waitAllDone(100) + 10 us delay on dual-core ESP32-S3. Hosted Blink
 # run 50983431399 measured 319735 B image flash (768 B below unchanged
 # 320503 B ceiling) and 22656 B attributed RAM.
-# +636 B for bounded headless USB writes (#5682). Local ESP32-S3 Blink
-# on master bd35b175ba measured 320371 B image flash and 22668 B RAM.
-# +28 B for the PinHooks singleton (#5673), keeping PWM and output-pin
-# cache storage lazy. Same IDF 5.5.5 build with both changes measured
-# 320399 B image flash, 104 B below the unchanged 320503 B ceiling.
-320399
+# +516 B for bounded headless USB writes (#5682) and the lazy PinHooks
+# singleton (#5673). Hosted Blink run 51007991596 (GCC 14.2) measured
+# 320251 B image flash and 22676 B RAM, 252 B under the flash ceiling.
+# Local GCC 15.2 measured 320371 B before PinHooks and 320399 B after
+# (+28 B). The ratchet tracks the hosted compiler. Budgets unchanged.
+320251
