@@ -203,6 +203,7 @@ private:
     size_t mRxCacheRead;          // read index into mRxCache
     size_t mRxCacheCount;         // number of valid cached bytes
     detail::UsbTxState mTxState;  // bounded TX timeout + fast-drop stall state
+    fl::atomic<u32> mLegacyStallMs; // cooldown timestamp for IDF < 5.3 stall detection
 
     // Helper: Initialize USB-Serial JTAG driver (called by constructor)
     bool initDriver() FL_NO_EXCEPT;

@@ -20,18 +20,22 @@ constexpr u32 kDefaultUsbTxTimeoutMs = 20;
 struct UsbTxState {
     fl::atomic<u32> mTimeoutMs;
     fl::atomic<bool> mStalled;
+    fl::atomic<u32> mWriteGen;
 
     explicit UsbTxState(u32 initialTimeoutMs = kDefaultUsbTxTimeoutMs,
                         bool initialStalled = false) FL_NO_EXCEPT
-        : mTimeoutMs(initialTimeoutMs), mStalled(initialStalled) {}
+        : mTimeoutMs(initialTimeoutMs), mStalled(initialStalled), mWriteGen(0) {}
 
     UsbTxState(const UsbTxState& other) FL_NO_EXCEPT
-        : mTimeoutMs(other.timeoutMs()), mStalled(other.isStalled()) {}
+        : mTimeoutMs(other.timeoutMs()),
+          mStalled(other.isStalled()),
+          mWriteGen(other.writeGen()) {}
 
     UsbTxState& operator=(const UsbTxState& other) FL_NO_EXCEPT {
         if (this != &other) {
             mTimeoutMs.store(other.timeoutMs());
             mStalled.store(other.isStalled());
+            mWriteGen.store(other.writeGen());
         }
         return *this;
     }
@@ -40,6 +44,20 @@ struct UsbTxState {
     void setTimeoutMs(u32 ms) FL_NO_EXCEPT { mTimeoutMs.store(ms); }
     bool isStalled() const FL_NO_EXCEPT { return mStalled.load(); }
     void setStalled(bool value) FL_NO_EXCEPT { mStalled.store(value); }
+    u32 writeGen() const FL_NO_EXCEPT { return mWriteGen.load(); }
+
+    /// Record accepted TX progress, clearing stalled and advancing generation.
+    u32 recordProgress() FL_NO_EXCEPT {
+        mStalled.store(false);
+        return mWriteGen.fetch_add(1) + 1;
+    }
+
+    /// Latch stalled only if no concurrent write accepted bytes since `gen`.
+    void latchStalledIfUnchanged(u32 gen) FL_NO_EXCEPT {
+        if (mWriteGen.load() == gen) {
+            mStalled.store(true);
+        }
+    }
 };
 
 /// Bounded, self-healing chunked USB TX loop with a single operation deadline.
@@ -55,10 +73,13 @@ struct UsbTxState {
 ///   - If `!isConnected()`: clears `state` stalled flag and returns 0 immediately.
 ///   - If `state.isStalled()`: probes with `waitMs = 0` so headless loops pay 0 ms;
 ///     clears stalled automatically as soon as any bytes are accepted.
-///   - Tracks one overall deadline from `startMs` (`budgetMs` total across all
-///     chunks, including any prior mutex wait accounted for by `startMs`).
+///   - If `budgetMs == 0`: continues non-blocking chunks (`waitMs = 0`) until
+///     completion or a zero/error return without prematurely truncating multi-chunk
+///     writes.
+///   - If `budgetMs > 0`: tracks one overall deadline from `startMs` across all
+///     chunks (including any prior mutex wait accounted for by `startMs`).
 ///     When the deadline expires with remaining bytes or `writeChunk` returns 0,
-///     latches stalled iff still connected and stops immediately.
+///     latches stalled iff still connected and no concurrent write succeeded.
 template <typename IsConnectedFn, typename NowMsFn, typename WriteChunkFn>
 inline size_t writeUsbBounded(UsbTxState& state,
                               fl::span<const u8> data,
@@ -80,6 +101,7 @@ inline size_t writeUsbBounded(UsbTxState& state,
     const u8* src = data.data();
     size_t remaining = data.size();
     const size_t chunkLimit = maxChunk > 0 ? maxChunk : remaining;
+    u32 observedGen = state.writeGen();
 
     while (remaining > 0) {
         if (!isConnected()) {
@@ -88,12 +110,15 @@ inline size_t writeUsbBounded(UsbTxState& state,
         }
 
         u32 waitMs = 0;
-        if (!state.isStalled()) {
+        if (!state.isStalled() && budgetMs > 0) {
             const u32 elapsed = nowMs() - startMs;
             if (elapsed >= budgetMs) {
                 if (totalWritten > 0) {
-                    // Overall deadline expired across slow partial chunks.
-                    state.setStalled(isConnected());
+                    if (isConnected()) {
+                        state.latchStalledIfUnchanged(observedGen);
+                    } else {
+                        state.setStalled(false);
+                    }
                     break;
                 }
                 waitMs = 0;
@@ -105,14 +130,18 @@ inline size_t writeUsbBounded(UsbTxState& state,
         const size_t chunk = remaining < chunkLimit ? remaining : chunkLimit;
         const i32 written = writeChunk(src, chunk, waitMs);
         if (written > 0) {
-            state.setStalled(false);
+            observedGen = state.recordProgress();
             const size_t n = static_cast<size_t>(written);
             const size_t advance = n < chunk ? n : chunk;
             src += advance;
             remaining -= advance;
             totalWritten += advance;
         } else if (written == 0) {
-            state.setStalled(isConnected());
+            if (isConnected()) {
+                state.latchStalledIfUnchanged(observedGen);
+            } else {
+                state.setStalled(false);
+            }
             break;
         } else {
             break;

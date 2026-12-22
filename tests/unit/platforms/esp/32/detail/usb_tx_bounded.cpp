@@ -159,6 +159,46 @@ FL_TEST_CASE("usb_tx_bounded: single overall deadline bounds slow partial chunks
     FL_CHECK_EQ(tx.waitHistory[1], 5u);
 }
 
+FL_TEST_CASE("usb_tx_bounded: zero timeout preserves multi-chunk writes when capacity exists (#5678)") {
+    fl::detail::UsbTxState state(0, false);
+    MockTransport tx;
+    tx.connected = true;
+    tx.capacity = 2048;
+
+    fl::string big(700, 'Z');
+    const size_t n = fl::detail::writeUsbBounded(
+        state,
+        fl::span<const fl::u8>(reinterpret_cast<const fl::u8*>(big.c_str()), big.size()),
+        512,
+        tx.nowMs, state.timeoutMs(),
+        [&]() { return tx.connected; },
+        [&]() { return tx.nowMs; },
+        [&](const fl::u8* s, size_t l, fl::u32 w) { return tx.write(s, l, w); });
+    FL_CHECK_EQ(n, 700u);
+    FL_CHECK(!state.isStalled());
+    FL_REQUIRE_EQ(tx.waitHistory.size(), 2u);
+    FL_CHECK_EQ(tx.waitHistory[0], 0u);
+    FL_CHECK_EQ(tx.waitHistory[1], 0u);
+    FL_CHECK_EQ(tx.captured, big);
+}
+
+FL_TEST_CASE("usb_tx_bounded: concurrent progress prevents stale stall latch (#5678)") {
+    fl::detail::UsbTxState state(20, false);
+    const fl::u8 data[8] = {'c'};
+    const size_t n = fl::detail::writeUsbBounded(
+        state, fl::span<const fl::u8>(data, sizeof(data)), 512,
+        100u, 20u,
+        []() { return true; },
+        []() { return 120u; },
+        [&](const fl::u8*, size_t, fl::u32) -> fl::i32 {
+            // Simulate a concurrent task accepting bytes while this write timed out.
+            state.recordProgress();
+            return 0;
+        });
+    FL_CHECK_EQ(n, 0u);
+    FL_CHECK(!state.isStalled());
+}
+
 FL_TEST_CASE("usb_tx_bounded: driver error exits cleanly without spinning (#5678)") {
     fl::detail::UsbTxState state{};
     MockTransport tx;

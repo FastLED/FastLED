@@ -185,7 +185,13 @@ int usb_serial_jtag_write_bytes(const void* src, __SIZE_TYPE__ size, TickType_t 
     if (g.tx_capacity <= 0) {
         g.total_wait_ticks += ticks_to_wait;
         g.now_ticks += ticks_to_wait;
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 3, 0)
+        // Real ESP-IDF 5.1 usb_serial_jtag_write_bytes() returned `size` even
+        // when xRingbufferSend() timed out.
+        return static_cast<int>(size);
+#else
         return 0;
+#endif
     }
     int n = static_cast<int>(size);
     if (n > g.tx_capacity) n = g.tx_capacity;
@@ -233,6 +239,10 @@ int main() {
     CHECK(g.flush_calls == 0, "flush while stalled must not block in wait_tx_done");
 
     // 4. Host reconnects / drains FIFO: next write must self-heal and send >512B intact.
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 3, 0)
+    // Advance past the 1000ms legacy stall cooldown so IDF 5.1 probes again.
+    g.now_ticks += 1000;
+#endif
     g.tx_capacity = 2048;
     g.write_calls = 0;
     g.total_wait_ticks = 0;
