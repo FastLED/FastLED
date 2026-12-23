@@ -7,17 +7,6 @@ from pathlib import Path
 from ci.util.timestamp_print import ts_print as _ts_print
 
 
-_LD_SO_PRELOAD = Path("/etc/ld.so.preload")
-
-
-def _has_system_preload() -> bool:
-    """Return True when /etc/ld.so.preload injects a library (e.g. libeatmydata)."""
-    try:
-        return bool(_LD_SO_PRELOAD.read_text(encoding="utf-8").strip())
-    except OSError:
-        return False
-
-
 def _split_asan_options(asan_options: str) -> list[str]:
     """Split ASAN_OPTIONS on unquoted ':' or whitespace delimiters."""
     tokens: list[str] = []
@@ -76,16 +65,6 @@ def setup_sanitizer_env(source_dir: Path, verbose: bool) -> None:
             "detect_leaks",
             "0",
             replace=True,
-        )
-    elif sys.platform.startswith("linux") and _has_system_preload():
-        # Container runners that preload libeatmydata via /etc/ld.so.preload
-        # place it ahead of libclang_rt.asan.so in the dynamic linker list,
-        # triggering ASan's startup link-order abort under -shared-libasan.
-        sanitizer_env["ASAN_OPTIONS"] = _merge_asan_option(
-            sanitizer_env.get("ASAN_OPTIONS", ""),
-            "verify_asan_link_order",
-            "0",
-            replace=False,
         )
 
     os.environ.update(sanitizer_env)

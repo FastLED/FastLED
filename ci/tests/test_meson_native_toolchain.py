@@ -395,8 +395,10 @@ class TestMesonNativeToolchain(unittest.TestCase):
         self.assertNotIn("detect_leaks=1", options)
         self.assertNotIn("suppressions=", lsan_options)
 
-    def test_linux_system_preload_disables_asan_link_order_check(self) -> None:
+    def test_linux_keeps_default_asan_link_order_check(self) -> None:
         import clang_tool_chain
+
+        from ci.meson import sanitizer_env
 
         prepared = {
             "ASAN_OPTIONS": "fast_unwind_on_malloc=0:symbolize=1:detect_leaks=1",
@@ -404,37 +406,19 @@ class TestMesonNativeToolchain(unittest.TestCase):
         with (
             TemporaryDirectory() as temp_dir,
             patch("ci.meson.sanitizer_env.sys.platform", "linux"),
-            patch("ci.meson.sanitizer_env._has_system_preload", return_value=True),
             patch.dict(
                 clang_tool_chain.__dict__,
                 {"prepare_sanitizer_environment": lambda **_kwargs: dict(prepared)},
             ),
             patch.dict(os.environ, {}, clear=True),
         ):
+            self.assertFalse(hasattr(sanitizer_env, "_LD_SO_PRELOAD"))
+            self.assertFalse(hasattr(sanitizer_env, "_has_system_preload"))
             setup_sanitizer_env(Path(temp_dir), verbose=False)
             options = os.environ["ASAN_OPTIONS"].split(":")
 
-        self.assertIn("verify_asan_link_order=0", options)
         self.assertIn("detect_leaks=1", options)
-
-        explicit = {
-            "ASAN_OPTIONS": "symbolize=1 verify_asan_link_order=1",
-        }
-        with (
-            TemporaryDirectory() as temp_dir,
-            patch("ci.meson.sanitizer_env.sys.platform", "linux"),
-            patch("ci.meson.sanitizer_env._has_system_preload", return_value=True),
-            patch.dict(
-                clang_tool_chain.__dict__,
-                {"prepare_sanitizer_environment": lambda **_kwargs: dict(explicit)},
-            ),
-            patch.dict(os.environ, {}, clear=True),
-        ):
-            setup_sanitizer_env(Path(temp_dir), verbose=False)
-            explicit_options = os.environ["ASAN_OPTIONS"]
-
-        self.assertIn("verify_asan_link_order=1", explicit_options)
-        self.assertNotIn("verify_asan_link_order=0", explicit_options)
+        self.assertNotIn("verify_asan_link_order=0", options)
 
     def test_unit_and_example_runners_share_sanitizer_setup(self) -> None:
         project_root = Path(__file__).parents[2]
