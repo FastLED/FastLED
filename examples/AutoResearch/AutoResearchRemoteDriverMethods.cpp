@@ -1594,7 +1594,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
             (saved_wifi_mode == WIFI_MODE_STA ||
              saved_wifi_mode == WIFI_MODE_APSTA)) {
             had_preexisting_sta = true;
-            restored_wifi_mode = true;
+            wifi_ready = true;
         }
         bool started_scans = false;
         bool load_task_stopped_cleanly = true;
@@ -1614,9 +1614,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
             size_t mSavedNet;
             int mForceBlocks;
             u8 mSavedBrightness;
-            bool mWasApActive;
+            bool mStartedNetHere;
 #if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - Wi-Fi teardown state only on Wi-Fi-capable ESP32 chips
-            bool mHadPreexistingSta;
             bool* mRestoredWifiMode;
             wifi_mode_t* mSavedWifiMode; // ok platform specific - ESP-IDF Wi-Fi mode enum
             bool* mStartedScans;
@@ -1632,8 +1631,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
                     (void)esp_wifi_clear_ap_list(); // ok platform specific - release ESP-IDF Wi-Fi scan AP records to avoid driver heap leak
                     *mStartedScans = false;
                 }
-                if (*mRestoredWifiMode && (mWasApActive || mHadPreexistingSta)) {
-                    (void)esp_wifi_set_mode(*mSavedWifiMode); // ok platform specific - restore caller's pre-existing Wi-Fi mode without dropping STA
+                if (*mRestoredWifiMode && !mStartedNetHere) {
+                    (void)esp_wifi_set_mode(*mSavedWifiMode); // ok platform specific - restore caller's pre-existing Wi-Fi mode
                 }
 #endif
                 if (*mTxChannel) {
@@ -1645,17 +1644,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
                     mMemMgr->setMemoryBlockStrategy(mSavedIdle, mSavedNet);
                 }
                 FastLED.setBrightness(mSavedBrightness);
-#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - only tear down Wi-Fi driver if no pre-existing STA connection was active
-                const bool can_stop_net = !mWasApActive && !mHadPreexistingSta;
-#else
-                const bool can_stop_net = !mWasApActive;
-#endif
-                if (can_stop_net && getNetState().wifi_ap_active) {
+                if (mStartedNetHere && getNetState().wifi_ap_active) {
                     stopNet();
-                } else if (!mWasApActive && getNetState().wifi_ap_active) {
-                    // Preserved pre-existing STA session by restoring Wi-Fi mode
-                    // above instead of calling stopNet() (which stops STA too).
-                    getNetState().wifi_ap_active = false;
                 }
                 if (mSelf->mState->rx_factory) {
                     mSelf->mState->rx_channel =
@@ -1669,9 +1659,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
             saved_net,
             force_blocks,
             saved_brightness,
-            was_ap_active,
+            false,
 #if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - pass Wi-Fi teardown state on Wi-Fi-capable chips
-            had_preexisting_sta,
             &restored_wifi_mode,
             &saved_wifi_mode,
             &started_scans,
@@ -1681,9 +1670,13 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
             &rx_channel,
         };
 
-        if (start_wifi && !was_ap_active) {
+        // Start AutoResearch SoftAP + HTTP server only when no Wi-Fi session
+        // (neither SoftAP nor STA) is already active; if STA is already up,
+        // reuse it directly so cleanup never disrupts STA or leaks an HTTP server.
+        if (start_wifi && !wifi_ready) {
             (void)startNetServer();
             wifi_ready = getNetState().wifi_ap_active;
+            cleanup.mStartedNetHere = wifi_ready;
             if (!wifi_ready) {
                 response.set("success", false);
                 response.set("error", "WifiStartFailed");
@@ -1693,15 +1686,20 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         }
 #if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - APSTA active scan stress only on Wi-Fi-capable ESP32 chips
         if (start_wifi && wifi_scan && wifi_ready) {
-            if (!restored_wifi_mode &&
-                esp_wifi_get_mode(&saved_wifi_mode) == ESP_OK) { // ok platform specific - save current Wi-Fi mode before enabling APSTA
-                restored_wifi_mode = (saved_wifi_mode != WIFI_MODE_APSTA);
-            }
-            // Enable APSTA so non-blocking active channel scans exercise real
-            // Wi-Fi PHY/MAC interrupts alongside SoftAP beacons.
-            if (esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK) { // ok platform specific - APSTA enables active RF scans during RMT5 bench
-                (void)esp_wifi_start(); // ok platform specific - ensure STA interface is started for scan
+            if (had_preexisting_sta) {
+                // STA interface is already enabled (WIFI_MODE_STA or APSTA);
+                // run scans directly without altering the caller's Wi-Fi mode.
                 started_scans = true;
+            } else {
+                if (esp_wifi_get_mode(&saved_wifi_mode) == ESP_OK) { // ok platform specific - save current Wi-Fi mode before enabling APSTA
+                    restored_wifi_mode = (saved_wifi_mode != WIFI_MODE_APSTA);
+                }
+                // Enable APSTA so non-blocking active channel scans exercise real
+                // Wi-Fi PHY/MAC interrupts alongside SoftAP beacons.
+                if (esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK) { // ok platform specific - APSTA enables active RF scans during RMT5 bench
+                    (void)esp_wifi_start(); // ok platform specific - ensure STA interface is started for scan
+                    started_scans = true;
+                }
             }
         }
 #endif
@@ -1781,6 +1779,11 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
             int mStallUs = 0;
         };
         auto load_ctx = fl::make_shared<WifiLoadCtx>();
+        if (!load_ctx) {
+            response.set("success", false);
+            response.set("error", "LoadCtxAllocFailed");
+            return response;
+        }
 #if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - only schedule Wi-Fi RF scans on Wi-Fi-capable ESP32 chips
         load_ctx->mDoScan = start_wifi && wifi_scan && started_scans;
 #endif
@@ -1827,6 +1830,11 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
                 vTaskDelete(nullptr); // ok platform specific - self-delete worker task
             };
             auto ctx_arg = fl::make_unique<fl::shared_ptr<WifiLoadCtx>>(load_ctx);
+            if (!ctx_arg) {
+                response.set("success", false);
+                response.set("error", "LoadCtxAllocFailed");
+                return response;
+            }
             TaskHandle_t load_task = nullptr; // ok platform specific - FreeRTOS handle for concurrent Wi-Fi/jitter probe task
             // Pin to rmt_core so portENTER_CRITICAL masks interrupts on the
             // same core running the RMT TX refill ISR on dual-core chips.
