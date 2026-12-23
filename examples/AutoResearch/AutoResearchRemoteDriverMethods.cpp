@@ -45,6 +45,8 @@
 #include "fl/chipsets/spi.h"
 #include "fl/channels/config.h"
 #include "fl/stl/span.h"
+#include "fl/stl/cstring.h"
+#include "fl/stl/shared_ptr.h"
 #include "fl/stl/singleton.h"
 #include <Arduino.h>
 #if defined(FL_IS_ESP32) // ok platform specific - fl::thread is synchronous on ESP32; this ABI regression requires competing FreeRTOS tasks
@@ -54,6 +56,15 @@
 #endif
 #if defined(FL_IS_ESP32) // ok platform specific - the explicit ESP32 SPI host probe needs this chip's peripheral count
 #include "platforms/esp/32/drivers/spi/spi_hw_base.h" // ok platform specific - FASTLED_ESP32_HAS_SPI3 rejects one-host chips
+#include "platforms/esp/32/feature_flags/enabled.h" // ok platform specific - gate #5707 RMT5 Wi-Fi bench on FASTLED_RMT5
+#if FASTLED_RMT5 // ok platform specific - RMT5 memory manager and network detector exist only on ESP32 RMT5 targets
+#include "platforms/esp/32/drivers/rmt/rmt_5/network_detector.h" // ok platform specific - report active Wi-Fi/BT state during #5707 bench
+#include "platforms/esp/32/drivers/rmt/rmt_5/rmt_memory_manager.h" // ok platform specific - inspect and A/B test RMT5 TX word allocation (#5707)
+#include "esp_rom_sys.h" // ok platform specific - calibrated microsecond critical-section jitter probe for #5707 RMT5 margin bench
+#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - Wi-Fi RF scan stress applies only to Wi-Fi-capable ESP32 chips
+#include "esp_wifi.h" // ok platform specific - trigger active Wi-Fi channel scans during #5707 RMT5 coexistence bench
+#endif
+#endif
 #endif
 
 // #3428: FlexIO2 SPI mode bring-up smoke test (`flexioSpiSelfTest` RPC).
@@ -1514,6 +1525,489 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         fl::objectfled_spi_deinit();
 
         response.set("success", true);
+        return response;
+#endif
+    });
+
+    // =========================================================================
+    // Register "rmtWifiStress" — ESP32 RMT5 Wi-Fi + sustained loopback bench (#5707)
+    // =========================================================================
+    // Measures actual RmtMemoryManager TX word allocation and byte-level RMT5
+    // TX->RX loopback integrity over sustained frames under active Wi-Fi
+    // SoftAP + RF channel scan load. Passing forceBlocks=1 reproduces the
+    // pre-#5706 1x (48-word / 30 us half-buffer) baseline on ESP32-C3/C6/H2;
+    // forceBlocks=0 exercises the default automatic strip-count-aware planner.
+    // Note: ChannelEngineRMT pools allocated HW channels by pin across calls,
+    // so A/B runs that switch forceBlocks should reset the board between runs.
+    remote.bind("rmtWifiStress", [this](const fl::json& args) -> fl::json {
+        fl::json response = fl::json::object();
+#if !defined(FL_IS_ESP32) || !FASTLED_RMT5 // ok platform specific - RMT5 Wi-Fi bench targets ESP32 RMT5 hardware only
+        (void)this;
+        (void)args;
+        response.set("success", false);
+        response.set("error", "UnsupportedPlatform");
+        response.set("message", "rmtWifiStress requires ESP32 with RMT5.");
+        return response;
+#else
+        const fl::json cfg =
+            (args.is_array() && args.size() >= 1 && args[0].is_object())
+                ? args[0]
+                : args;
+        const int tx_pin = cfg["txPin"].as_int().value_or(mState->pin_tx);
+        const int rx_pin = cfg["rxPin"].as_int().value_or(mState->pin_rx);
+        const int led_count = cfg["ledCount"].as_int().value_or(512);
+        const int frames = cfg["frames"].as_int().value_or(200);
+        const bool start_wifi = cfg["startWifi"].as_bool().value_or(true);
+        const bool wifi_scan = cfg["wifiScan"].as_bool().value_or(true);
+        const int critical_us = cfg["criticalUs"].as_int().value_or(0);
+        const int force_blocks = cfg["forceBlocks"].as_int().value_or(0);
+        const int verify_every = cfg["verifyEvery"].as_int().value_or(1);
+
+        if (tx_pin < 0 || rx_pin < 0 || led_count <= 0 || led_count > 1024 ||
+            frames <= 0 || verify_every <= 0 || critical_us < 0 ||
+            critical_us > 200 || force_blocks < 0) {
+            response.set("success", false);
+            response.set("error", "InvalidArgs");
+            return response;
+        }
+
+        // Release standing RX channel for the duration of the stress run so
+        // the dedicated RX pool and heap are available for full-frame capture.
+        mState->rx_channel.reset();
+
+        // Ensure deterministic byte-exact wire output (no brightness scaling;
+        // per-channel dither is disabled via ChannelOptions::mDitherMode).
+        const u8 saved_brightness = FastLED.getBrightness();
+        FastLED.setBrightness(255);
+
+        auto& mem_mgr = fl::RmtMemoryManager::instance();
+        size_t saved_idle = 2;
+        size_t saved_net = 3;
+        mem_mgr.getMemoryBlockStrategy(saved_idle, saved_net);
+        const bool was_ap_active = getNetState().wifi_ap_active;
+        bool wifi_ready = was_ap_active;
+#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - Wi-Fi mode restoration only on Wi-Fi-capable ESP32 chips
+        bool restored_wifi_mode = false;
+        bool had_preexisting_sta = false;
+        wifi_mode_t saved_wifi_mode = WIFI_MODE_NULL; // ok platform specific - preserve pre-existing Wi-Fi mode before RPC modifies Wi-Fi
+        if (esp_wifi_get_mode(&saved_wifi_mode) == ESP_OK && // ok platform specific - detect pre-existing STA session before starting AP
+            (saved_wifi_mode == WIFI_MODE_STA ||
+             saved_wifi_mode == WIFI_MODE_APSTA)) {
+            had_preexisting_sta = true;
+            wifi_ready = true;
+        }
+        bool started_scans = false;
+        bool load_task_stopped_cleanly = true;
+#endif
+        fl::vector<CRGB> leds_buf(static_cast<size_t>(led_count));
+        fl::ChannelPtr tx_channel;
+        fl::RxChannelPtr rx_channel;
+
+        // Unconditional RAII teardown so every early return and normal exit
+        // leaves FastLED, RMT5 memory strategy, Wi-Fi, and AutoResearch's
+        // standing RX channel cleanly restored (and removes tx_channel before
+        // leds_buf is destroyed).
+        struct StressCleanup {
+            AutoResearchRemoteControl* mSelf;
+            fl::RmtMemoryManager* mMemMgr;
+            size_t mSavedIdle;
+            size_t mSavedNet;
+            int mForceBlocks;
+            u8 mSavedBrightness;
+            bool mStartedNetHere;
+#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - Wi-Fi teardown state only on Wi-Fi-capable ESP32 chips
+            bool* mRestoredWifiMode;
+            wifi_mode_t* mSavedWifiMode; // ok platform specific - ESP-IDF Wi-Fi mode enum
+            bool* mStartedScans;
+            bool* mLoadTaskStoppedCleanly;
+#endif
+            fl::ChannelPtr* mTxChannel;
+            fl::RxChannelPtr* mRxChannel;
+
+            ~StressCleanup() {
+#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - stop any in-flight RF scan, release AP records, and restore Wi-Fi mode on ESP32
+                if (*mStartedScans && *mLoadTaskStoppedCleanly) {
+                    (void)esp_wifi_scan_stop(); // ok platform specific - stop any pending async Wi-Fi scan before exiting RPC
+                    (void)esp_wifi_clear_ap_list(); // ok platform specific - release ESP-IDF Wi-Fi scan AP records to avoid driver heap leak
+                    *mStartedScans = false;
+                }
+                if (*mRestoredWifiMode && !mStartedNetHere) {
+                    (void)esp_wifi_set_mode(*mSavedWifiMode); // ok platform specific - restore caller's pre-existing Wi-Fi mode
+                }
+#endif
+                if (*mTxChannel) {
+                    FastLED.remove(*mTxChannel);
+                    mTxChannel->reset();
+                }
+                mRxChannel->reset();
+                if (mForceBlocks > 0) {
+                    mMemMgr->setMemoryBlockStrategy(mSavedIdle, mSavedNet);
+                }
+                FastLED.setBrightness(mSavedBrightness);
+                if (mStartedNetHere && getNetState().wifi_ap_active) {
+                    stopNet();
+                }
+                if (mSelf->mState->rx_factory) {
+                    mSelf->mState->rx_channel =
+                        mSelf->mState->rx_factory(mSelf->mState->pin_rx);
+                }
+            }
+        } cleanup{
+            this,
+            &mem_mgr,
+            saved_idle,
+            saved_net,
+            force_blocks,
+            saved_brightness,
+            false,
+#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - pass Wi-Fi teardown state on Wi-Fi-capable chips
+            &restored_wifi_mode,
+            &saved_wifi_mode,
+            &started_scans,
+            &load_task_stopped_cleanly,
+#endif
+            &tx_channel,
+            &rx_channel,
+        };
+
+        // Start AutoResearch SoftAP + HTTP server only when no Wi-Fi session
+        // (neither SoftAP nor STA) is already active; if STA is already up,
+        // reuse it directly so cleanup never disrupts STA or leaks an HTTP server.
+        if (start_wifi && !wifi_ready) {
+            (void)startNetServer();
+            wifi_ready = getNetState().wifi_ap_active;
+            cleanup.mStartedNetHere = wifi_ready;
+            if (!wifi_ready) {
+                response.set("success", false);
+                response.set("error", "WifiStartFailed");
+                return response;
+            }
+            fl::delay(100);
+        }
+#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - APSTA active scan stress only on Wi-Fi-capable ESP32 chips
+        if (start_wifi && wifi_scan && wifi_ready) {
+            if (had_preexisting_sta) {
+                // STA interface is already enabled (WIFI_MODE_STA or APSTA);
+                // run scans directly without altering the caller's Wi-Fi mode.
+                started_scans = true;
+            } else {
+                if (esp_wifi_get_mode(&saved_wifi_mode) == ESP_OK) { // ok platform specific - save current Wi-Fi mode before enabling APSTA
+                    restored_wifi_mode = (saved_wifi_mode != WIFI_MODE_APSTA);
+                }
+                // Enable APSTA so non-blocking active channel scans exercise real
+                // Wi-Fi PHY/MAC interrupts alongside SoftAP beacons.
+                if (esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK) { // ok platform specific - APSTA enables active RF scans during RMT5 bench
+                    (void)esp_wifi_start(); // ok platform specific - ensure STA interface is started for scan
+                    started_scans = true;
+                }
+            }
+        }
+#endif
+
+        if (force_blocks > 0) {
+            mem_mgr.setMemoryBlockStrategy(
+                static_cast<size_t>(force_blocks),
+                static_cast<size_t>(force_blocks));
+        }
+
+        fl::vector<u8> expected(static_cast<size_t>(led_count) * 3u);
+        for (int i = 0; i < led_count; ++i) {
+            // Mix low, mid, and alternating bit patterns so stretched 0->1
+            // underruns show up immediately as inflated bytes / white flashes.
+            // Force bit 0 = 1 on every blue byte (including the final wire
+            // byte) so RMT5 RX's zero-padded partial-byte decoder can never
+            // falsely match a truncated final byte.
+            const u8 g = static_cast<u8>((i * 7 + 13) & 0x3F);
+            const u8 r = static_cast<u8>(((i * 11 + 5) & 0x3F) ^ 0x15);
+            const u8 b = static_cast<u8>(((i * 3 + 19) & 0x3F) | 0x01u);
+            leds_buf[i] = CRGB(r, g, b);
+            // Match GRB wire order used by tx_cfg below.
+            expected[static_cast<size_t>(i) * 3u + 0u] = g;
+            expected[static_cast<size_t>(i) * 3u + 1u] = r;
+            expected[static_cast<size_t>(i) * 3u + 2u] = b;
+        }
+
+        fl::vector<u8> decoded(expected.size() + 16u, 0u);
+        fl::RxChannelConfig rx_cfg(rx_pin, fl::RxBackend::RMT);
+        rx_cfg.hz = 40000000;
+        rx_cfg.edge_capacity = fl::validation::captureEdgeCapacity(
+            decoded.size(), expected.size(), fl::RxBackend::RMT);
+        rx_cfg.use_dma = false;
+        rx_cfg.io_loop_back = false;
+        rx_channel = fl::RxChannel::create(rx_cfg);
+        if (!rx_channel) {
+            response.set("success", false);
+            response.set("error", "RxCreateFailed");
+            return response;
+        }
+
+        fl::ChannelOptions opts;
+        opts.mBus = fl::Bus::RMT;
+        opts.mDitherMode = DISABLE_DITHER;
+        auto resolved_timing = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
+        fl::ChannelConfig tx_cfg(
+            tx_pin,
+            resolved_timing,
+            leds_buf,
+            GRB,
+            opts);
+        tx_channel = FastLED.add(tx_cfg);
+        if (!tx_channel) {
+            response.set("success", false);
+            response.set("error", "TxAddFailed");
+            return response;
+        }
+
+        // Warm up TX channel before arming RX (avoids initial GPIO glitch
+        // on frame 0 and allocates the RMT TX channel immediately).
+        FastLED.show();
+        FastLED.wait(1000);
+        const size_t allocated_tx_words = mem_mgr.getAllocatedTxWords();
+
+        // Optional concurrent background load task:
+        //  - active non-blocking Wi-Fi RF scans (no fl::json cross-task use)
+        //  - optional calibrated critical-section latency probe (critical_us)
+        //    to directly verify RMT5's 30 us (1x/48w) vs 60 us (2x/96w) margin.
+        // Shared ownership guarantees the worker never dereferences a freed
+        // stack frame even if shutdown times out.
+        struct WifiLoadCtx {
+            fl::atomic<bool> mStop{false};
+            fl::atomic<bool> mDone{false};
+            fl::atomic<int> mScans{0};
+            fl::atomic<int> mStalls{0};
+            bool mDoScan = false;
+            int mStallUs = 0;
+        };
+        auto load_ctx = fl::make_shared<WifiLoadCtx>();
+        if (!load_ctx) {
+            response.set("success", false);
+            response.set("error", "LoadCtxAllocFailed");
+            return response;
+        }
+#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - only schedule Wi-Fi RF scans on Wi-Fi-capable ESP32 chips
+        load_ctx->mDoScan = start_wifi && wifi_scan && started_scans;
+#endif
+        load_ctx->mStallUs = critical_us;
+        const BaseType_t rmt_core = xPortGetCoreID(); // ok platform specific - RMT TX ISR was registered on this core during warm-up show()
+        bool load_task_started = false;
+        bool load_task_timed_out = false;
+        if (load_ctx->mDoScan || load_ctx->mStallUs > 0) {
+            auto worker = [](void* arg) {
+                fl::unique_ptr<fl::shared_ptr<WifiLoadCtx>> ctx_holder(
+                    static_cast<fl::shared_ptr<WifiLoadCtx>*>(arg));
+                fl::shared_ptr<WifiLoadCtx> ctx = *ctx_holder;
+                ctx_holder.reset();
+                static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED; // ok platform specific - FreeRTOS critical-section spinlock for calibrated jitter probe
+                const TickType_t delay_ticks = // ok platform specific - clamp to >= 1 tick so 100 Hz tick kernels never starve loopTask
+                    pdMS_TO_TICKS(5) > 0 ? pdMS_TO_TICKS(5) : 1; // ok platform specific - FreeRTOS tick conversion
+#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - scan throttle timestamp used only when Wi-Fi is supported
+                u32 last_scan_ms = 0;
+#endif
+                while (!ctx->mStop.load(fl::memory_order_acquire)) {
+#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - active Wi-Fi channel scan during RMT5 TX
+                    if (ctx->mDoScan && fl::millis() - last_scan_ms >= 350u) {
+                        wifi_scan_config_t sc{}; // ok platform specific - ESP-IDF Wi-Fi scan configuration struct
+                        sc.show_hidden = true;
+                        sc.scan_type = WIFI_SCAN_TYPE_ACTIVE; // ok platform specific - ESP-IDF active RF scan mode
+                        sc.scan_time.active.min = 10;
+                        sc.scan_time.active.max = 25;
+                        if (esp_wifi_scan_start(&sc, false) == ESP_OK) { // ok platform specific - non-blocking RF scan during RMT TX
+                            ctx->mScans.fetch_add(1);
+                        }
+                        last_scan_ms = fl::millis();
+                    }
+#endif
+                    if (ctx->mStallUs > 0) {
+                        portENTER_CRITICAL(&s_mux); // ok platform specific - simulate calibrated Wi-Fi/flash critical-section ISR delay
+                        esp_rom_delay_us(static_cast<u32>(ctx->mStallUs)); // ok platform specific - exact microsecond stall
+                        portEXIT_CRITICAL(&s_mux); // ok platform specific - exit calibrated critical section
+                        ctx->mStalls.fetch_add(1);
+                    }
+                    vTaskDelay(delay_ticks); // ok platform specific - yield cleanly to loopTask/RMT
+                }
+                ctx->mDone.store(true, fl::memory_order_release);
+                ctx.reset();
+                vTaskDelete(nullptr); // ok platform specific - self-delete worker task
+            };
+            auto ctx_arg = fl::make_unique<fl::shared_ptr<WifiLoadCtx>>(load_ctx);
+            if (!ctx_arg) {
+                response.set("success", false);
+                response.set("error", "LoadCtxAllocFailed");
+                return response;
+            }
+            TaskHandle_t load_task = nullptr; // ok platform specific - FreeRTOS handle for concurrent Wi-Fi/jitter probe task
+            // Pin to rmt_core so portENTER_CRITICAL masks interrupts on the
+            // same core running the RMT TX refill ISR on dual-core chips.
+            if (xTaskCreatePinnedToCore(worker, "rmt_wifi_load", 4096, ctx_arg.get(), 2, &load_task, rmt_core) != pdPASS) { // ok platform specific - launch pinned Wi-Fi/jitter probe task
+                response.set("success", false);
+                response.set("error", "TaskCreateFailed");
+                return response;
+            }
+            (void)ctx_arg.release();
+            load_task_started = true;
+        }
+
+        const fl::ChipsetTiming ws2812_timing =
+            fl::to_runtime_timing<fl::TIMING_WS2812B_V5>();
+        const fl::ChipsetTiming4Phase rx_timing =
+            fl::make4PhaseTiming(ws2812_timing);
+        const u32 wait_ms =
+            static_cast<u32>((static_cast<u64>(led_count) * 35u) / 1000u + 25u);
+
+        int frames_verified = 0;
+        int frames_passed = 0;
+        int frames_failed = 0;
+        int total_mismatched_bytes = 0;
+        int captured_mismatched_bytes = 0;
+        int white_flash_bytes = 0;
+        int first_fail_frame = -1;
+        int first_fail_byte = -1;
+        int first_expected = -1;
+        int first_actual = -1;
+        int rx_begin_failures = 0;
+        size_t min_decoded_bytes = expected.size();
+        size_t max_decoded_bytes = 0;
+        u64 total_show_us = 0;
+        u32 max_show_us = 0;
+
+        const u32 t0_ms = fl::millis();
+        for (int f = 0; f < frames; ++f) {
+            const bool do_verify = (f % verify_every) == 0;
+            bool rx_armed = false;
+            if (do_verify) {
+                rx_armed = rx_channel->begin(rx_cfg);
+                if (!rx_armed) {
+                    ++rx_begin_failures;
+                }
+            }
+
+            const u32 s0 = fl::micros();
+            FastLED.show();
+            FastLED.wait(1000);
+            const u32 show_us = fl::micros() - s0;
+            total_show_us += show_us;
+            if (show_us > max_show_us) {
+                max_show_us = show_us;
+            }
+
+            if (do_verify && rx_armed) {
+                ++frames_verified;
+                rx_channel->wait(wait_ms);
+                fl::memset(decoded.data(), 0, decoded.size());
+                auto dec = rx_channel->decode(rx_timing, decoded);
+                const size_t got = dec ? static_cast<size_t>(dec.value()) : 0u;
+                if (got < min_decoded_bytes) min_decoded_bytes = got;
+                if (got > max_decoded_bytes) max_decoded_bytes = got;
+                int frame_bad = 0;
+                const size_t cmp = got < expected.size() ? got : expected.size();
+                for (size_t i = 0; i < cmp; ++i) {
+                    if (decoded[i] != expected[i]) {
+                        ++frame_bad;
+                        ++captured_mismatched_bytes;
+                        if (decoded[i] >= 0xC0u && expected[i] < 0x40u) {
+                            ++white_flash_bytes;
+                        }
+                        if (first_fail_frame < 0) {
+                            first_fail_frame = f;
+                            first_fail_byte = static_cast<int>(i);
+                            first_expected = expected[i];
+                            first_actual = decoded[i];
+                        }
+                    }
+                }
+                if (got < expected.size()) {
+                    frame_bad += static_cast<int>(expected.size() - got);
+                    if (first_fail_frame < 0) {
+                        first_fail_frame = f;
+                        first_fail_byte = static_cast<int>(got);
+                        first_expected = expected[got];
+                        first_actual = -1;
+                    }
+                } else if (got > expected.size()) {
+                    const size_t extra = got - expected.size();
+                    frame_bad += static_cast<int>(extra);
+                    captured_mismatched_bytes += static_cast<int>(extra);
+                    if (first_fail_frame < 0) {
+                        first_fail_frame = f;
+                        first_fail_byte = static_cast<int>(expected.size());
+                        first_expected = -1;
+                        first_actual = decoded[expected.size()];
+                    }
+                }
+                total_mismatched_bytes += frame_bad;
+                if (frame_bad == 0) {
+                    ++frames_passed;
+                } else {
+                    ++frames_failed;
+                }
+            }
+            FastLED.watchdog().feed();
+        }
+        const u32 elapsed_ms = fl::millis() - t0_ms;
+
+        if (load_task_started) {
+            load_ctx->mStop.store(true, fl::memory_order_release);
+            const u32 stop_t0 = fl::millis();
+            while (!load_ctx->mDone.load(fl::memory_order_acquire) &&
+                   fl::millis() - stop_t0 < 5000u) {
+                fl::delay(10);
+                FastLED.watchdog().feed();
+            }
+            load_task_timed_out = !load_ctx->mDone.load(fl::memory_order_acquire);
+#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - only clear AP scan list once worker has stopped
+            load_task_stopped_cleanly = !load_task_timed_out;
+            if (started_scans && load_task_stopped_cleanly) {
+                (void)esp_wifi_scan_stop(); // ok platform specific - stop any in-flight scan before clearing records
+                (void)esp_wifi_clear_ap_list(); // ok platform specific - free driver-held AP scan records before sampling freeHeapAfter
+                started_scans = false;
+            }
+#endif
+        }
+
+        const bool net_active = fl::NetworkDetector::isAnyNetworkActive();
+        const size_t total_tx_words = mem_mgr.getTotalTxWords();
+        const size_t alloc_rx_words = mem_mgr.getAllocatedRxWords();
+        const size_t free_heap = fl::getFreeHeap().free_sram;
+
+        const double fps =
+            elapsed_ms > 0 ? (static_cast<double>(frames) * 1000.0 / elapsed_ms)
+                           : 0.0;
+        response.set("success", frames_failed == 0 && rx_begin_failures == 0 &&
+                                    frames_verified > 0 && !load_task_timed_out);
+        response.set("txPin", tx_pin);
+        response.set("rxPin", rx_pin);
+        response.set("ledCount", led_count);
+        response.set("framesRequested", frames);
+        response.set("framesVerified", frames_verified);
+        response.set("framesPassed", frames_passed);
+        response.set("framesFailed", frames_failed);
+        response.set("rxBeginFailures", rx_begin_failures);
+        response.set("loadTaskCore", static_cast<int>(rmt_core));
+        response.set("loadTaskTimedOut", load_task_timed_out);
+        response.set("minDecodedBytes",
+                     static_cast<int64_t>(frames_verified > 0 ? min_decoded_bytes : 0u));
+        response.set("maxDecodedBytes", static_cast<int64_t>(max_decoded_bytes));
+        response.set("wifiScansStarted", load_ctx->mScans.load(fl::memory_order_relaxed));
+        response.set("criticalStalls", load_ctx->mStalls.load(fl::memory_order_relaxed));
+        response.set("criticalUs", critical_us);
+        response.set("totalMismatchedBytes", total_mismatched_bytes);
+        response.set("capturedMismatchedBytes", captured_mismatched_bytes);
+        response.set("whiteFlashBytes", white_flash_bytes);
+        response.set("firstFailFrame", first_fail_frame);
+        response.set("firstFailByte", first_fail_byte);
+        response.set("firstExpected", first_expected);
+        response.set("firstActual", first_actual);
+        response.set("networkActive", net_active);
+        response.set("forceBlocks", force_blocks);
+        response.set("allocatedTxWords", static_cast<int64_t>(allocated_tx_words));
+        response.set("totalTxWords", static_cast<int64_t>(total_tx_words));
+        response.set("allocatedRxWords", static_cast<int64_t>(alloc_rx_words));
+        response.set("elapsedMs", static_cast<int64_t>(elapsed_ms));
+        response.set("achievedFps", fps);
+        response.set("avgShowUs",
+                     static_cast<int64_t>(frames > 0 ? total_show_us / frames : 0));
+        response.set("maxShowUs", static_cast<int64_t>(max_show_us));
+        response.set("freeHeapAfter", static_cast<int64_t>(free_heap));
         return response;
 #endif
     });
