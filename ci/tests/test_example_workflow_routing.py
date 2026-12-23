@@ -11,6 +11,12 @@ import yaml
 from running_process import RunningProcess
 
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
+
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 EXPECTED_POOL_SELECT = (
@@ -393,3 +399,13 @@ def test_fbuild_setup_restores_only_exact_wheel_installs(name: str) -> None:
     prefix = str(setup.get("cache-version", ""))
     assert "hashFiles(" in prefix and "'pyproject.toml'" in prefix
     assert "hashFiles(" not in str(setup.get("cache-key-extra", ""))
+
+    policy = _as_dict(
+        cast(object, tomllib.loads((ROOT / "ci.toml").read_text(encoding="utf-8")))
+    )
+    families = _as_dict(_as_dict(policy["cache"])["family"])
+    build_prefix = _as_dict(families["fbuild"])["prefix"]
+    assert isinstance(build_prefix, str)
+    for namespace in ("v1-", "v2-", prefix):
+        assert f"fbuild-{namespace}".startswith(build_prefix)
+    assert not "fbuild-install-".startswith(build_prefix)
