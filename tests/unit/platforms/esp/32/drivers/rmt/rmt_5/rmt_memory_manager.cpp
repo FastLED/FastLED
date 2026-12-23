@@ -141,6 +141,67 @@ FL_TEST_CASE("RMT fixed ledger rollback releases only its matching DMA slot") {
     FL_CHECK_FALSE(allocation.is_tx);
 }
 
+FL_TEST_CASE("RMT TX block planner - ESP32-C3/C6/H2/C5 gives single strip 2x blocks (#5706)") {
+    // 96 TX words total = 2 channels x 48 words (no DMA).
+    // 1 strip gets full 2x (96 words = 60 us half-buffer) idle and under Wi-Fi.
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(2, 2, 48, 96, 1), 2u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 2, 48, 96, 1), 2u);
+    // 2 strips must shrink to 1x (48 words each) so both coexist (#1873).
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(2, 2, 48, 96, 2), 1u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 2, 48, 96, 2), 1u);
+    // 2nd strip with 48 words left gets 1x.
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 2, 48, 48, 1), 1u);
+    // 3+ strips multiplexed onto 2 HW channels also use 1x.
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(2, 2, 48, 96, 3), 1u);
+}
+
+FL_TEST_CASE("RMT TX block planner - ESP32-S3 on-chip scales smoothly with strip count (#5706)") {
+    // 192 TX words total = 4 channels x 48 words.
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(2, 4, 48, 192, 1), 2u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 4, 48, 192, 1), 3u);
+    // 2 non-DMA strips under Wi-Fi step down gracefully 3 -> 2 (not cliff to 1).
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 4, 48, 192, 2), 2u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(2, 4, 48, 192, 2), 2u);
+    // 3 or 4 non-DMA strips use 1x so all fit.
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(2, 4, 48, 192, 3), 1u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 4, 48, 192, 4), 1u);
+    // 1 DMA channel (48w descriptor on S3 -> 144w left) + 1 non-DMA strip gets 3x under Wi-Fi.
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 4, 48, 144, 1), 3u);
+}
+
+FL_TEST_CASE("RMT TX block planner - ESP32-S2 and classic ESP32 honor Wi-Fi buffering (#5706)") {
+    // ESP32-S2: 256 words = 4 x 64 words.
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(2, 4, 64, 256, 1), 2u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 4, 64, 256, 1), 3u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 4, 64, 256, 2), 2u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 4, 64, 256, 3), 1u);
+
+    // Classic ESP32: 512 words = 8 x 64 words.
+    // 1-2 strips under Wi-Fi get full 3x (192w); 3-4 step down to 2x (128w); 5-8 use 1x (64w).
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 8, 64, 512, 1), 3u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 8, 64, 512, 2), 3u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 8, 64, 512, 3), 2u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 8, 64, 512, 4), 2u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(2, 8, 64, 512, 4), 2u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(2, 8, 64, 512, 5), 1u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 8, 64, 512, 8), 1u);
+}
+
+FL_TEST_CASE("RMT TX block planner - edge cases and non-aligned reservations (#5706)") {
+    // Zero inputs stay safe and return >= 1 block.
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(0, 2, 48, 96, 1), 1u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(2, 0, 48, 96, 1), 1u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(2, 2, 0, 96, 1), 1u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(2, 2, 48, 0, 1), 1u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(2, 2, 48, 96, 0), 2u);
+    // Requested blocks above platform max clamp to platform max.
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(10, 4, 48, 192, 1), 4u);
+    // Non-block-multiple external reservation (32 words reserved on 192w S3 -> 160w free):
+    // floor(160 / 48) = 3 blocks fit for 1 strip, 1 block each for 2 strips.
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 4, 48, 160, 1), 3u);
+    FL_CHECK_EQ(fl::detail::rmtTxMemoryBlocks(3, 4, 48, 160, 2), 1u);
+}
+
 } // FL_TEST_FILE
 
 #ifdef ESP32

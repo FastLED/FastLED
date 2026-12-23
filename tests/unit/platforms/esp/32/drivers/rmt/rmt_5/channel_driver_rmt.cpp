@@ -26,6 +26,7 @@
 #include "fl/channels/config.h"
 #include "fl/channels/driver.h"
 #include "fl/stl/chrono.h"
+#include "fl/stl/scope_exit.h"
 #include "fl/stl/vector.h"
 #include "test.h"
 
@@ -92,10 +93,15 @@ ChannelDataPtr createChannelData(int pin, size_t num_leds, const uint8_t* rgb_da
     return ChannelData::create(pin, timing, fl::move(encoded));
 }
 
-/// @brief Reset mock peripheral state between tests
+/// @brief Reset mock peripheral and stub singleton state between tests
 void resetMock() {
     auto& mock = Rmt5PeripheralMock::instance();
     mock.reset();
+    auto& memMgr = RmtMemoryManager::instance();
+    memMgr.resetPool();
+    auto& network = NetworkStateTracker::instance();
+    network.setActive(false);
+    network.hasChanged();
 }
 
 } // anonymous namespace
@@ -1379,6 +1385,190 @@ FL_TEST_CASE("RMT5 driver - idle DMA channel is not reused while RX is active") 
     FL_CHECK(history[0].used_dma);
     FL_CHECK_FALSE(history[1].used_dma);
     FL_CHECK_EQ(mock.getPinRebindCount(), 0u);
+}
+
+FL_TEST_CASE("RMT5 driver - ESP32-C6 single strip gets 2x (96 words) and shrinks on 2nd strip (#5706)") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& network = fl::detail::NetworkStateTracker::instance();
+    auto& memMgr = RmtMemoryManager::instance();
+    auto cleanup = fl::make_scope_exit([&] {
+        network.setActive(false);
+        network.hasChanged();
+        memMgr.resetPool();
+    });
+    memMgr.configurePool(96, 48, 2);  // ESP32-C6: 2 x 48-word TX pool, no DMA
+    network.setActive(true);
+    network.hasChanged();
+
+    auto driver = ChannelEngineRMT::create();
+    auto stripA = createChannelData(21, 10);
+    auto stripB = createChannelData(22, 10);
+
+    // Frame 1: single strip with Wi-Fi active must receive full 2x (96 symbols).
+    driver->enqueue(stripA);
+    driver->show();
+    {
+        const auto& history = mock.getTransmissionHistory();
+        FL_REQUIRE_EQ(history.size(), 1u);
+        FL_CHECK_EQ(history[0].mem_block_symbols, 96u);
+    }
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    // Frame 2: dynamic growth to 2 strips shrinks channel 0 to 48 symbols
+    // and allocates channel 1 at 48 symbols so both coexist without exhaustion.
+    driver->enqueue(stripA);
+    driver->enqueue(stripB);
+    driver->show();
+    {
+        const auto& history = mock.getTransmissionHistory();
+        FL_CHECK_EQ(history.size(), 3u);
+        if (history.size() >= 3u) {
+            FL_CHECK_EQ(history[1].mem_block_symbols, 48u);
+            FL_CHECK_EQ(history[2].mem_block_symbols, 48u);
+        }
+    }
+    for (int id = 1; id <= 6; ++id) {
+        mock.simulateTransmitDone(reinterpret_cast<void*>(static_cast<intptr_t>(id)));
+    }
+    FL_CHECK(driver->poll() == DriverState::READY);
+    driver.reset();
+}
+
+FL_TEST_CASE("RMT5 driver - ESP32-S3 single on-chip strip upgrades 2x -> 3x on Wi-Fi (#5706)") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& network = fl::detail::NetworkStateTracker::instance();
+    auto& memMgr = RmtMemoryManager::instance();
+    auto cleanup = fl::make_scope_exit([&] {
+        network.setActive(false);
+        network.hasChanged();
+        memMgr.resetPool();
+    });
+    memMgr.configurePool(192, 48, 4);  // ESP32-S3 on-chip: 4 x 48-word TX pool
+    network.setActive(false);
+    network.hasChanged();
+
+    auto driver = ChannelEngineRMT::create();
+    auto stripA = createChannelData(18, 10);
+
+    // Frame 1: idle -> 2x (96 symbols).
+    driver->enqueue(stripA);
+    driver->show();
+    {
+        const auto& history = mock.getTransmissionHistory();
+        FL_CHECK_EQ(history.size(), 1u);
+        if (!history.empty()) {
+            FL_CHECK_EQ(history[0].mem_block_symbols, 96u);
+        }
+    }
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    // Frame 2: Wi-Fi activates -> single strip upgrades to 3x (144 symbols).
+    network.setActive(true);
+    driver->enqueue(stripA);
+    driver->show();
+    {
+        const auto& history = mock.getTransmissionHistory();
+        FL_CHECK_EQ(history.size(), 2u);
+        if (history.size() >= 2u) {
+            FL_CHECK_EQ(history[1].mem_block_symbols, 144u);
+        }
+    }
+    for (int id = 1; id <= 4; ++id) {
+        mock.simulateTransmitDone(reinterpret_cast<void*>(static_cast<intptr_t>(id)));
+    }
+    FL_CHECK(driver->poll() == DriverState::READY);
+    driver.reset();
+}
+
+FL_TEST_CASE("RMT5 driver - ESP32-C6 two strips from frame 1 share 96 words at 48 each (#5706)") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& network = fl::detail::NetworkStateTracker::instance();
+    auto& memMgr = RmtMemoryManager::instance();
+    auto cleanup = fl::make_scope_exit([&] {
+        network.setActive(false);
+        network.hasChanged();
+        memMgr.resetPool();
+    });
+    memMgr.configurePool(96, 48, 2);  // ESP32-C6: 2 x 48-word TX pool
+    network.setActive(true);
+    network.hasChanged();
+
+    auto driver = ChannelEngineRMT::create();
+    auto stripA = createChannelData(21, 10);
+    auto stripB = createChannelData(22, 10);
+
+    driver->enqueue(stripA);
+    driver->enqueue(stripB);
+    driver->show();
+    {
+        const auto& history = mock.getTransmissionHistory();
+        FL_REQUIRE_EQ(history.size(), 2u);
+        FL_CHECK_EQ(history[0].mem_block_symbols, 48u);
+        FL_CHECK_EQ(history[1].mem_block_symbols, 48u);
+    }
+    for (int id = 1; id <= 4; ++id) {
+        mock.simulateTransmitDone(reinterpret_cast<void*>(static_cast<intptr_t>(id)));
+    }
+    FL_CHECK(driver->poll() == DriverState::READY);
+    driver.reset();
+}
+
+FL_TEST_CASE("RMT5 driver - Tight 384-word pool upgrades 2 strips 2x -> 3x via Phase 2 batch free (#5706)") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& network = fl::detail::NetworkStateTracker::instance();
+    auto& memMgr = RmtMemoryManager::instance();
+    auto cleanup = fl::make_scope_exit([&] {
+        network.setActive(false);
+        network.hasChanged();
+        memMgr.resetPool();
+    });
+    // Exact 6 x 64w = 384w pool: upgrading 2 strips from 2x (128w) to 3x (192w)
+    // requires BOTH surviving Phase 1 AND Phase 2 batch-freeing before recreate
+    // (freeing only channel 0 leaves 256w, which cannot hold 2 x 192w).
+    memMgr.configurePool(384, 64, 6);
+    network.setActive(false);
+    network.hasChanged();
+
+    auto driver = ChannelEngineRMT::create();
+    auto stripA = createChannelData(18, 10);
+    auto stripB = createChannelData(19, 10);
+
+    driver->enqueue(stripA);
+    driver->enqueue(stripB);
+    driver->show();
+    {
+        const auto& history = mock.getTransmissionHistory();
+        FL_REQUIRE_EQ(history.size(), 2u);
+        FL_CHECK_EQ(history[0].mem_block_symbols, 128u);
+        FL_CHECK_EQ(history[1].mem_block_symbols, 128u);
+        FL_CHECK_EQ(mock.getChannelCount(), 2u);
+    }
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    mock.simulateTransmitDone(reinterpret_cast<void*>(2));
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    network.setActive(true);
+    driver->enqueue(stripA);
+    driver->enqueue(stripB);
+    driver->show();
+    {
+        const auto& history = mock.getTransmissionHistory();
+        FL_REQUIRE_EQ(history.size(), 4u);
+        FL_CHECK_EQ(history[2].mem_block_symbols, 192u);
+        FL_CHECK_EQ(history[3].mem_block_symbols, 192u);
+        FL_CHECK_EQ(mock.getChannelCount(), 2u);
+    }
+    for (int id = 1; id <= 6; ++id) {
+        mock.simulateTransmitDone(reinterpret_cast<void*>(static_cast<intptr_t>(id)));
+    }
+    FL_CHECK(driver->poll() == DriverState::READY);
+    driver.reset();
 }
 
 #endif // FASTLED_STUB_IMPL

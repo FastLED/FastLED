@@ -21,6 +21,7 @@
 #include "fl/stl/span.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/singleton.h"
+#include "platforms/esp/32/drivers/rmt/rmt_5/rmt_allocation_ledger.h"
 
 // Platform constants for stub builds
 #define FASTLED_RMT5_CLOCK_HZ 40000000  // 40 MHz (stub value)
@@ -106,16 +107,66 @@ public:
         return fl::SingletonShared<RmtMemoryManager>::instance();
     }
 
-    static fl::size calculateMemoryBlocks(bool active) FL_NO_EXCEPT { return active ? 3 : 2; }
+    static fl::size calculateMemoryBlocks(bool active,
+                                          fl::size desiredChannels = 1) FL_NO_EXCEPT {
+        const auto& mgr = instance();
+        return mgr.calculateMemoryBlocksForPool(active, desiredChannels,
+                                                mgr.availableTxWords());
+    }
+    fl::size calculateMemoryBlocksForPool(bool active,
+                                          fl::size desiredChannels,
+                                          fl::size poolWords) const FL_NO_EXCEPT {
+        if (!mPoolEnabled) {
+            return active ? 3 : 2;
+        }
+        const fl::size requested = active ? 3 : 2;
+        return rmtTxMemoryBlocks(requested, mPoolMaxChannels,
+                                 mPoolWordsPerBlock, poolWords,
+                                 desiredChannels);
+    }
     bool hasDistinctNetworkBlockStrategy() const FL_NO_EXCEPT {
-        return calculateMemoryBlocks(false) != calculateMemoryBlocks(true);
+        if (!mPoolEnabled) {
+            return calculateMemoryBlocks(false) != calculateMemoryBlocks(true);
+        }
+        return true;
+    }
+
+    void configurePool(fl::size totalWords, fl::size wordsPerBlock,
+                       fl::size maxChannels) FL_NO_EXCEPT {
+        mPoolEnabled = true;
+        mPoolTotalWords = totalWords;
+        mPoolWordsPerBlock = wordsPerBlock;
+        mPoolMaxChannels = maxChannels;
+        mPoolAllocations.clear();
+    }
+
+    void resetPool() FL_NO_EXCEPT {
+        mPoolEnabled = false;
+        mPoolTotalWords = 0;
+        mPoolWordsPerBlock = SOC_RMT_MEM_WORDS_PER_CHANNEL;
+        mPoolMaxChannels = 0;
+        mPoolAllocations.clear();
+    }
+
+    fl::size getAllocatedWords(u8 channel_id, bool is_tx) const FL_NO_EXCEPT {
+        if (!is_tx || !mPoolEnabled) {
+            return 0;
+        }
+        for (const auto& entry : mPoolAllocations) {
+            if (entry.channel_id == channel_id) {
+                return entry.words;
+            }
+        }
+        return 0;
     }
 
     fl::size rollbackAllocationCount() const FL_NO_EXCEPT {
         return mRollbackAllocationCount;
     }
 
-    AllocationResult allocateTx(u8, bool, bool) FL_NO_EXCEPT { return AllocationResult{}; }
+    AllocationResult allocateTx(u8, bool, bool, fl::size = 1) FL_NO_EXCEPT {
+        return AllocationResult{};
+    }
     u8 lastTxAllocationId() const FL_NO_EXCEPT;
 
     void setTxAllocationWords(fl::size words) FL_NO_EXCEPT;
@@ -123,17 +174,44 @@ public:
     u8 lastRecoveryAllocationId() const FL_NO_EXCEPT;
     fl::size lastRecoveryAllocationWords() const FL_NO_EXCEPT;
 
-    bool tryAllocateTx(u8 channel_id, bool, bool, fl::size& out_words) FL_NO_EXCEPT {
+    bool tryAllocateTx(u8 channel_id, bool use_dma, bool networkActive,
+                       fl::size& out_words,
+                       fl::size desiredChannels = 1) FL_NO_EXCEPT {
         mLastTxAllocationId = channel_id;
-        out_words = mTxAllocationWords;
+        if (!mPoolEnabled) {
+            out_words = mTxAllocationWords;
+            return true;
+        }
+        if (use_dma) {
+            out_words = 0;
+            return true;
+        }
+        for (const auto& entry : mPoolAllocations) {
+            if (entry.channel_id == channel_id) {
+                return false;
+            }
+        }
+        const fl::size blocks =
+            calculateMemoryBlocks(networkActive, desiredChannels);
+        const fl::size words = blocks * mPoolWordsPerBlock;
+        if (words > availableTxWords()) {
+            return false;
+        }
+        mPoolAllocations.push_back({channel_id, words});
+        out_words = words;
         return true;
     }
     bool tryAllocateRx(u8, fl::size, bool, fl::size& out_words) FL_NO_EXCEPT {
         out_words = 64;
         return true;
     }
-    void free(u8, bool) FL_NO_EXCEPT {}  // ok bare allocation
-    void rollbackAllocation(u8, bool) FL_NO_EXCEPT { ++mRollbackAllocationCount; }
+    void free(u8 channel_id, bool is_tx) FL_NO_EXCEPT {  // ok bare allocation
+        releasePoolEntry(channel_id, is_tx);
+    }
+    void rollbackAllocation(u8 channel_id, bool is_tx) FL_NO_EXCEPT {
+        ++mRollbackAllocationCount;
+        releasePoolEntry(channel_id, is_tx);
+    }
     void recordRecoveryAllocation(u8 channel_id, fl::size words, bool) FL_NO_EXCEPT;
     /// @brief Test hook: pretend the chip has RMT DMA hardware
     ///
@@ -148,7 +226,26 @@ public:
     bool allocateDMA(u8, bool) FL_NO_EXCEPT { return mDMAHardwareAvailable; }
     void freeDMA(u8, bool) FL_NO_EXCEPT {}
     void rollbackDMA(u8, bool) FL_NO_EXCEPT {}
-    fl::size availableTxWords() FL_NO_EXCEPT { return 256; }
+    fl::size availableTxWords() const FL_NO_EXCEPT {
+        if (!mPoolEnabled) {
+            return 256;
+        }
+        fl::size used = 0;
+        for (const auto& entry : mPoolAllocations) {
+            used += entry.words;
+        }
+        return mPoolTotalWords > used ? (mPoolTotalWords - used) : 0;
+    }
+    fl::size totalFreeableTxWords() const FL_NO_EXCEPT {
+        return mPoolEnabled ? mPoolTotalWords : 256;
+    }
+    fl::size wordsPerBlock() const FL_NO_EXCEPT {
+        return mPoolEnabled ? mPoolWordsPerBlock : SOC_RMT_MEM_WORDS_PER_CHANNEL;
+    }
+    fl::size maxPlatformBlocks() const FL_NO_EXCEPT {
+        return mPoolEnabled && mPoolMaxChannels > 0 ? mPoolMaxChannels : 4;
+    }
+    bool hasManagedPool() const FL_NO_EXCEPT { return mPoolEnabled; }
     int getDMAChannelsInUse() FL_NO_EXCEPT { return 0; }
     void setActiveRxChannels(bool active) FL_NO_EXCEPT {
         mActiveRxChannels = active;
@@ -156,6 +253,21 @@ public:
     bool hasActiveRxChannels() const FL_NO_EXCEPT { return mActiveRxChannels; }
 
 private:
+    struct PoolEntry {
+        u8 channel_id;
+        fl::size words;
+    };
+    void releasePoolEntry(u8 channel_id, bool is_tx) FL_NO_EXCEPT {
+        if (!is_tx || !mPoolEnabled) {
+            return;
+        }
+        for (fl::size i = 0; i < mPoolAllocations.size(); ++i) {
+            if (mPoolAllocations[i].channel_id == channel_id) {
+                mPoolAllocations.erase(mPoolAllocations.begin() + i);
+                return;
+            }
+        }
+    }
     fl::size mRollbackAllocationCount = 0;
     fl::size mRecoveryAllocationCount = 0;
     fl::size mLastRecoveryAllocationWords = 0;
@@ -164,6 +276,11 @@ private:
     u8 mLastRecoveryAllocationId = 0;
     bool mDMAHardwareAvailable = false;
     bool mActiveRxChannels = false;
+    bool mPoolEnabled = false;
+    fl::size mPoolTotalWords = 0;
+    fl::size mPoolWordsPerBlock = SOC_RMT_MEM_WORDS_PER_CHANNEL;
+    fl::size mPoolMaxChannels = 0;
+    fl::vector<PoolEntry> mPoolAllocations;
 };
 
 //=============================================================================

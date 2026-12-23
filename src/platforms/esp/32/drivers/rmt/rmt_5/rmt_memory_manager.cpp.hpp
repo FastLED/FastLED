@@ -199,148 +199,65 @@ bool RmtMemoryManager::isPlatformGlobalPool() FL_NO_EXCEPT {
 #endif
 }
 
-size_t RmtMemoryManager::calculateMemoryBlocks(bool networkActive) FL_NO_EXCEPT {
-#if FL_RMT_STATIC_ALLOCATION
-    // Static-allocation mode: skip the runtime planner entirely.
-    // User has asserted single fixed strip / no network / boot-time init.
-    // See #2773 item 2.5.
-    (void)networkActive;
-    return FASTLED_RMT_MEM_BLOCKS;
-#else
-    // Read memory block strategy from singleton instance
-    auto& mgr = instance();
-    size_t idleBlocks = mgr.mIdleBlocks;
-    size_t networkBlocks = mgr.mNetworkBlocks;
+size_t RmtMemoryManager::wordsPerBlock() const FL_NO_EXCEPT {
+    return SOC_RMT_MEM_WORDS_PER_CHANNEL;
+}
 
-    // Calculate platform maximum blocks based on available TX channels
-    size_t max_blocks = FL_RMT_TX_CHANNELS_PER_GROUP;
+size_t RmtMemoryManager::maxPlatformBlocks() const FL_NO_EXCEPT {
+    const size_t derived = mLedger.total_tx_words / SOC_RMT_MEM_WORDS_PER_CHANNEL;
+    return derived > 0 ? derived : static_cast<size_t>(FL_RMT_TX_CHANNELS_PER_GROUP);
+}
 
-    // Select strategy based on network activity
-    size_t requested_blocks = networkActive ? networkBlocks : idleBlocks;
-
-    // ITERATION 3 FIX: Adaptive allocation based on available TX memory
-    // Problem: ESP32-S3 has only 192 words total TX memory (4 × 48-word blocks)
-    // With 2 blocks/channel (96 words), only 2 channels fit before exhaustion.
-    // Solution: Detect memory pressure and reduce to 1 block/channel when needed.
-    //
-    // Memory pressure detection:
-    // - Count already-allocated TX channels (not RX, which uses separate pool)
-    // - Calculate remaining TX memory after this allocation
-    // - If insufficient to fit min(FL_RMT_TX_CHANNELS_PER_GROUP, 4) channels
-    //   at the requested rate, switch to single-buffering. The clamp at 4
-    //   avoids unnecessary fallback on classic ESP32/S2 (8 TX channels) while
-    //   still triggering correctly on S3/C3/C6/H2 where #1873 lives.
-    //
-    // Example ESP32-S3 (192 words total):
-    // - Channel 0: 96 words (2 blocks) → 96 remaining → only 2 channels fit ✗
-    // - With adaptive: Channel 0: 48 words → 144 remaining → 4 channels fit ✓
-    size_t total_memory = mgr.mLedger.total_tx_words;
-    size_t allocated_memory = mgr.mLedger.allocated_tx_words;
-    size_t available_memory = (total_memory > allocated_memory) ? (total_memory - allocated_memory) : 0;
-
-    // Count ONLY TX channels (RX channels use separate pool on S3/C3/C6)
-    size_t allocated_tx_channels = 0;
-    for (const auto& alloc : mgr.mLedger.allocations) {
-        if (alloc.is_tx) {
-            allocated_tx_channels++;
+size_t RmtMemoryManager::totalFreeableTxWords() const FL_NO_EXCEPT {
+    size_t on_chip_tx = 0;
+    for (const auto& alloc : mLedger.allocations) {
+        if (alloc.is_tx && !alloc.is_dma) {
+            on_chip_tx += alloc.words;
         }
     }
+    const size_t total_reserved =
+        mIsGlobalPool ? (mLedger.reserved_tx_words + mLedger.reserved_rx_words)
+                      : mLedger.reserved_tx_words;
+    const size_t pool_after_reserve =
+        mLedger.total_tx_words > total_reserved
+            ? (mLedger.total_tx_words - total_reserved)
+            : 0;
+    const size_t pinned =
+        mLedger.allocated_tx_words > on_chip_tx
+            ? (mLedger.allocated_tx_words - on_chip_tx)
+            : 0;
+    return pool_after_reserve > pinned ? (pool_after_reserve - pinned) : 0;
+}
 
-    // Adaptive logic: Maximize TX channel count by detecting memory constraints
-    // Platform constraints:
-    //   ESP32-S3: 192 words TX memory = 4 channels × 48 words (single-buffer)
-    //                                or 2 channels × 96 words (double-buffer)
-    //   ESP32-C3/C6/H2: 96 words TX memory = 2 channels × 48 words (single-buffer ONLY)
-    //                                      (cannot fit 2 channels with double-buffer)
-    //
-    // Strategy: Use single-buffering (1 block) when needed to maximize channel count.
-    // Threshold: If available memory can't fit FL_RMT_TX_CHANNELS_PER_GROUP channels
-    //            at the requested rate, fall back to 1 block per channel.
-    //
-    // CRITICAL for ESP32-C3/C6/H2 (GitHub issue #1873):
-    //   These platforms have only 2 TX channels with 96 words shared between them.
-    //   With default 2× buffering (96 words each), the FIRST channel consumes ALL
-    //   TX memory, causing ESP-IDF to fail on second rmt_new_tx_channel() with
-    //   ESP_ERR_NOT_FOUND ("no free tx channels"). The adaptive logic below detects
-    //   this memory pressure and switches to 1× buffering, enabling two strips to
-    //   coexist. Combined with the worker-pool in ChannelEngineRMT, more than 2
-    //   strips can be serialized through the same HW channels.
-    //
-    // Example ESP32-S3 scenarios (max=4 TX channels):
-    // - First TX allocation (192 available, 2 blocks requested = 96 words):
-    //   192 / 96 = 2 channels → NOT enough for 4+ channels → use 1 block
-    // - After 1 TX channel allocated (144 available, 2 blocks requested = 96 words):
-    //   144 / 96 = 1.5 channels → NOT enough for 3+ more channels → use 1 block
-    //
-    // Example ESP32-C3 scenarios (max=2 TX channels):
-    // - First TX allocation (96 available, 2 blocks requested = 96 words):
-    //   96 / 96 = 1 channel → NOT enough for 2 channels → use 1 block (48 words)
-    // - After 1 TX channel allocated (48 available, 2 blocks requested = 96 words):
-    //   48 / 96 = 0 channels → NOT enough for 1 more channel → use 1 block (48 words)
-    size_t words_per_block = SOC_RMT_MEM_WORDS_PER_CHANNEL;
-    size_t requested_words = requested_blocks * words_per_block;
-
-    // Calculate how many TX channels we could fit at the requested rate
-    size_t channels_at_requested_rate = (requested_words > 0) ? (available_memory / requested_words) : 0;
-
-    // Memory pressure threshold: trigger single-buffering fallback when we
-    // can't fit this many TX channels at the requested rate.
-    //
-    // Clamped at 4 so we don't demote classic ESP32/S2 (8 TX channels,
-    // 512 words) on the first allocation — there, 2× buffering fits 4 strips
-    // comfortably and falling back to 1× would change observable behaviour
-    // without fixing any real bug. Platforms with ≤4 TX channels
-    // (ESP32-S3, C3, C6, H2) use their own FL_RMT_TX_CHANNELS_PER_GROUP,
-    // which is what drives the #1873 fix on C3/C6/H2.
-    //
-    //   ESP32 / ESP32-S2:     min(8, 4) = 4 → pressure if <4 fit (unchanged)
-    //   ESP32-S3:             min(4, 4) = 4 → pressure if <4 fit (unchanged)
-    //   ESP32-C3 / C6 / H2:   min(2, 4) = 2 → pressure if <2 fit (fixes #1873)
-    constexpr size_t kMemoryPressureThreshold =
-        (FL_RMT_TX_CHANNELS_PER_GROUP < 4)
-            ? static_cast<size_t>(FL_RMT_TX_CHANNELS_PER_GROUP)
-            : static_cast<size_t>(4);
-    bool memory_pressure =
-        (requested_blocks > 1 &&
-         channels_at_requested_rate < kMemoryPressureThreshold);
-
-    if (memory_pressure) {
-        FL_LOG_RMT("Adaptive RMT allocation: Memory pressure detected");
-        FL_LOG_RMT("  Total TX: " << total_memory << " words, Allocated TX: " << allocated_memory << " words (" << allocated_tx_channels << " TX channels)");
-        FL_LOG_RMT("  Available: " << available_memory << " words");
-        FL_LOG_RMT("  Requested: " << requested_blocks << " blocks (" << requested_words << " words)");
-        FL_LOG_RMT("  → At this rate, only " << channels_at_requested_rate << " TX channel(s) would fit");
-        FL_LOG_RMT("  → Reducing to 1 block (" << words_per_block << " words) for better channel density");
-        requested_blocks = 1;
-    }
-
-    // Platform constraint enforcement
-#if FL_RMT_TX_CHANNELS_PER_GROUP < 3
-    // Insufficient TX memory for triple-buffering (C3/C6/H2/C5: 2 TX channels)
-    // Force cap to 2 blocks regardless of strategy
-    if (requested_blocks > 2) {
-        FL_LOG_RMT("Platform limited to 2× buffering (FL_RMT_TX_CHANNELS_PER_GROUP=" << FL_RMT_TX_CHANNELS_PER_GROUP << "), capping from " << requested_blocks << " to 2 blocks");
-        requested_blocks = 2;
-    }
+size_t RmtMemoryManager::calculateMemoryBlocksForPool(
+    bool networkActive, size_t desiredChannels, size_t poolWords) const FL_NO_EXCEPT {
+#if FL_RMT_STATIC_ALLOCATION
+    (void)networkActive;
+    (void)desiredChannels;
+    (void)poolWords;
+    return FASTLED_RMT_MEM_BLOCKS;
 #else
-    // Sufficient TX memory for network-aware allocation
-    // Validate requested blocks do not exceed platform maximum
-    if (requested_blocks > max_blocks) {
-        FL_LOG_RMT("Requested " << requested_blocks << " blocks exceeds platform max " << max_blocks << " (FL_RMT_TX_CHANNELS_PER_GROUP), capping to " << max_blocks);
-        requested_blocks = max_blocks;
-    }
-#endif
-
-    // Ensure minimum 1 block
-    if (requested_blocks == 0) {
-        FL_WARN("Zero blocks requested, clamping to minimum 1 block");
-        requested_blocks = 1;
-    }
-
-    FL_DBG("calculateMemoryBlocks(networkActive=" << networkActive << "): using " << requested_blocks << " blocks (idle=" << idleBlocks << ", network=" << networkBlocks << ", max=" << max_blocks << ", allocated_tx_channels=" << allocated_tx_channels << ")");
-
-    return requested_blocks;
+    const size_t requested_blocks = networkActive ? mNetworkBlocks : mIdleBlocks;
+    const size_t max_blocks = maxPlatformBlocks();
+    const size_t blocks = detail::rmtTxMemoryBlocks(
+        requested_blocks, max_blocks, SOC_RMT_MEM_WORDS_PER_CHANNEL,
+        poolWords, desiredChannels);
+    FL_DBG("calculateMemoryBlocks(networkActive=" << networkActive
+           << ", desiredChannels=" << desiredChannels
+           << "): using " << blocks
+           << " blocks (idle=" << mIdleBlocks
+           << ", network=" << mNetworkBlocks
+           << ", max=" << max_blocks
+           << ", poolWords=" << poolWords << ")");
+    return blocks;
 #endif // FL_RMT_STATIC_ALLOCATION
+}
+
+size_t RmtMemoryManager::calculateMemoryBlocks(
+    bool networkActive, size_t desiredChannels) FL_NO_EXCEPT {
+    const auto& mgr = instance();
+    return mgr.calculateMemoryBlocksForPool(
+        networkActive, desiredChannels, mgr.availableTxWords());
 }
 
 void RmtMemoryManager::setMemoryBlockStrategy(size_t idleBlocks, size_t networkBlocks) FL_NO_EXCEPT {
@@ -381,7 +298,8 @@ void RmtMemoryManager::getMemoryBlockStrategy(size_t& idleBlocks, size_t& networ
     networkBlocks = mNetworkBlocks;
 }
 
-result<size_t, RmtMemoryError> RmtMemoryManager::allocateTx(u8 channel_id, bool use_dma, bool networkActive) FL_NO_EXCEPT {
+result<size_t, RmtMemoryError> RmtMemoryManager::allocateTx(
+    u8 channel_id, bool use_dma, bool networkActive, size_t desiredChannels) FL_NO_EXCEPT {
     // Check if channel already allocated
     if (findAllocation(channel_id, true) != nullptr) {
         FL_WARN("RMT TX channel " << (static_cast<int>(channel_id)) << " already allocated");
@@ -422,8 +340,9 @@ result<size_t, RmtMemoryError> RmtMemoryManager::allocateTx(u8 channel_id, bool 
 #endif
     }
 
-    // Calculate adaptive buffer size based on network state
-    size_t mem_blocks = calculateMemoryBlocks(networkActive);
+    // Calculate adaptive buffer size based on network state and strip count
+    size_t mem_blocks = calculateMemoryBlocksForPool(
+        networkActive, desiredChannels, getAvailableWords(true));
     size_t words_needed = mem_blocks * SOC_RMT_MEM_WORDS_PER_CHANNEL;
 
     // Try to allocate from appropriate pool. The failure path (single-buffer
@@ -554,8 +473,9 @@ result<size_t, RmtMemoryError> RmtMemoryManager::allocateRx(u8 channel_id, size_
 }
 
 bool RmtMemoryManager::tryAllocateTx(u8 channel_id, bool use_dma, bool networkActive,
-                                      size_t& out_words) FL_NO_EXCEPT {
-    auto r = allocateTx(channel_id, use_dma, networkActive);
+                                      size_t& out_words,
+                                      size_t desiredChannels) FL_NO_EXCEPT {
+    auto r = allocateTx(channel_id, use_dma, networkActive, desiredChannels);
     if (r.ok()) {
         out_words = r.value();
         return true;
@@ -664,14 +584,16 @@ size_t RmtMemoryManager::availableRxWords() const FL_NO_EXCEPT {
     return getAvailableWords(false);
 }
 
-bool RmtMemoryManager::canAllocateTx(bool use_dma, bool networkActive) const FL_NO_EXCEPT {
+bool RmtMemoryManager::canAllocateTx(bool use_dma, bool networkActive,
+                                      size_t desiredChannels) const FL_NO_EXCEPT {
     if (!hasAllocationCapacity()) {
         return false;
     }
     if (use_dma) {
         return true;  // DMA always succeeds (bypasses on-chip memory)
     }
-    size_t mem_blocks = calculateMemoryBlocks(networkActive);
+    size_t mem_blocks = calculateMemoryBlocksForPool(
+        networkActive, desiredChannels, getAvailableWords(true));
     size_t words_needed = mem_blocks * SOC_RMT_MEM_WORDS_PER_CHANNEL;
     return words_needed <= getAvailableWords(true);
 }

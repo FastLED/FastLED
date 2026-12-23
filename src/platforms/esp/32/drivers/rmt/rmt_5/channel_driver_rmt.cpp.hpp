@@ -583,8 +583,20 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         }
         FL_LOG_RMT("ChannelEngineRMT::beginTransmission() is running");
 
+#if !FL_RMT_STATIC_ALLOCATION
+        if (channelData.size() > mActiveStripCount) {
+            mActiveStripCount = channelData.size();
+            if (!mChannels.empty()) {
+                mStripCountReconfigurationPending = true;
+            }
+        }
+        if (mStripCountReconfigurationPending) {
+            reconfigureForStripCount();
+        }
+#endif
+
         // Network-aware channel reconfiguration (once per frame)
-        #if FASTLED_RMT_NETWORK_REDUCE_CHANNELS
+        #if FASTLED_RMT_NETWORK_REDUCE_CHANNELS && !FL_RMT_STATIC_ALLOCATION
             reconfigureForNetwork();
         #endif
 
@@ -1003,11 +1015,17 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         }
 
         // STEP 2: Create non-DMA channel (either DMA not attempted, failed, or
-        // disabled) Allocate memory from memory manager (double-buffer policy).
+        // disabled) Allocate memory from memory manager (strip-count-aware).
         // Status-code variant avoids result<> ABI at call site (#2856 item 3.5).
+#if FL_RMT_STATIC_ALLOCATION
+        constexpr size_t desiredOnChip = 1;
+#else
+        const size_t desiredOnChip = remainingOnChipChannelsToAllocate();
+#endif
         fl::size mem_block_symbols = 0;
         if (!memMgr.tryAllocateTx(state->memoryChannelId, false,
-                                   networkActive, mem_block_symbols)) {
+                                   networkActive, mem_block_symbols,
+                                   desiredOnChip)) {
             // Memory allocation failed - this can happen when:
             // 1. External RMT users (USB CDC, etc.) consume memory
             // 2. Too many non-DMA channels requested
@@ -1020,8 +1038,8 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
                 RmtChannelWarning::TX_ALLOCATION_FAILED,
                 static_cast<int>(state->memoryChannelId),
                 memMgr.availableTxWords(),
-                RmtMemoryManager::calculateMemoryBlocks(networkActive) *
-                    SOC_RMT_MEM_WORDS_PER_CHANNEL,
+                RmtMemoryManager::calculateMemoryBlocks(networkActive, desiredOnChip) *
+                    memMgr.wordsPerBlock(),
                 memMgr.getDMAChannelsInUse());
 #endif
             return false;
@@ -1519,6 +1537,86 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         memMgr.rollbackAllocation(state.memoryChannelId, true);
     }
 
+#if !FL_RMT_STATIC_ALLOCATION
+    size_t desiredOnChipChannels() const FL_NO_EXCEPT {
+        const size_t dma =
+            (mDMAChannelsInUse > 0 &&
+             !RmtMemoryManager::instance().hasActiveRxChannels())
+                ? static_cast<size_t>(mDMAChannelsInUse)
+                : 0;
+        return mActiveStripCount > dma ? (mActiveStripCount - dma) : 1;
+    }
+
+    size_t remainingOnChipChannelsToAllocate() const FL_NO_EXCEPT {
+        const size_t totalNeeded = desiredOnChipChannels();
+        size_t existingOnChip = 0;
+        for (const auto& ch : mChannels) {
+            if (ch.channel && !ch.useDMA) {
+                ++existingOnChip;
+            }
+        }
+        return totalNeeded > existingOnChip ? (totalNeeded - existingOnChip) : 1;
+    }
+
+    /// @brief Shrink oversized idle on-chip channels when active strip count grows
+    /// so new strips can coexist on memory-constrained platforms (#5706, #1873).
+    FL_NO_INLINE FL_COLD void reconfigureForStripCount() FL_NO_EXCEPT {
+        if (!mStripCountReconfigurationPending) {
+            return;
+        }
+        auto& memMgr = RmtMemoryManager::instance();
+        const bool networkActive = NetworkStateTracker::instance().isActive();
+        const size_t desiredOnChip = desiredOnChipChannels();
+        const size_t targetBlocks = memMgr.calculateMemoryBlocksForPool(
+            networkActive, desiredOnChip, memMgr.totalFreeableTxWords());
+        const size_t targetWords = targetBlocks * memMgr.wordsPerBlock();
+
+        fl::vector_inlined<size_t, 16> toRecreate;
+        bool deferredBusy = false;
+        for (size_t i = 0; i < mChannels.size(); ++i) {
+            ChannelState& state = mChannels[i];
+            if (!state.channel || state.useDMA) {
+                continue;
+            }
+            const size_t currentWords =
+                memMgr.getAllocatedWords(state.memoryChannelId, true);
+            if (currentWords <= targetWords) {
+                continue;
+            }
+            if (state.inUse || !mPeripheral.waitAllDone(state.channel, 100) ||
+                !deleteHwChannel(&state)) {
+                deferredBusy = true;
+                continue;
+            }
+            state.channel = nullptr;
+            if (state.encoder) {
+                mPeripheral.deleteEncoder(state.encoder);
+                state.encoder = nullptr;
+            }
+            memMgr.rollbackAllocation(state.memoryChannelId, true);
+            toRecreate.push_back(i);
+        }
+
+        mStripCountReconfigurationPending = deferredBusy;
+
+        for (size_t idx : toRecreate) {
+            ChannelState& state = mChannels[idx];
+            if (createChannel(&state, state.pin, state.timing, 0)) {
+                if (!registerChannelCallback(&state)) {
+                    handleReconfigureCallbackFailure(state, idx);
+                }
+            } else {
+#if FL_HAS_WARN
+                emitRmtChannelWarning(
+                    RmtChannelWarning::RECONFIGURE_CHANNEL_FAILED,
+                    static_cast<int>(idx));
+#endif
+            }
+        }
+    }
+#endif
+
+#if FASTLED_RMT_NETWORK_REDUCE_CHANNELS && !FL_RMT_STATIC_ALLOCATION
     /// @brief Reconfigure channels for network state change (destroy/recreate
     /// as needed)
     void reconfigureForNetwork() FL_NO_EXCEPT {
@@ -1531,18 +1629,36 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             return;
         }
 
+        auto& memMgr = RmtMemoryManager::instance();
         const bool networkActive = networkTracker.isActive();
-        // The live ledger can report equal sizes under pressure. Finish a
-        // pending reconfiguration even if those estimates now match.
+        const size_t desiredOnChip = desiredOnChipChannels();
+        const size_t freeableWords = memMgr.totalFreeableTxWords();
+        const size_t nextBlocks = memMgr.calculateMemoryBlocksForPool(
+            networkActive, desiredOnChip, freeableWords);
+        // Compare on the post-release TX pool so existing allocations do not
+        // hide an upgrade (e.g. 2x -> 3x on S3/ESP32 when Wi-Fi activates).
         if (!mNetworkReconfigurationPending &&
-            RmtMemoryManager::calculateMemoryBlocks(!networkActive) ==
-                RmtMemoryManager::calculateMemoryBlocks(networkActive)) {
+            memMgr.calculateMemoryBlocksForPool(!networkActive, desiredOnChip,
+                                                freeableWords) == nextBlocks) {
             return;
         }
 
-        auto& memMgr = RmtMemoryManager::instance();
-        // Calculate target channel count for new Network state
+        // Calculate target channel count for new Network state. When a managed
+        // pool is present (all real ESP32 targets and pool-configured host
+        // tests), derive the fit count from the actual pool and strategy so
+        // Phase 1 never over-evicts channels that fit in Phase 2 (#5706).
         size_t targetChannels = calculateTargetChannelCount(networkActive);
+        if (memMgr.hasManagedPool()) {
+            const size_t wpb = memMgr.wordsPerBlock();
+            const size_t onChipFit =
+                (wpb > 0 && nextBlocks > 0)
+                    ? (freeableWords / wpb) / nextBlocks
+                    : 1;
+            const size_t dma = mDMAChannelsInUse > 0
+                                   ? static_cast<size_t>(mDMAChannelsInUse)
+                                   : 0;
+            targetChannels = dma + (onChipFit > 0 ? onChipFit : 1);
+        }
         FL_DBG("Target channel count: " << targetChannels << " (current: " << mChannels.size() << ")");
 
         // PHASE 1: Free on-chip memory for larger network-mode buffers.
@@ -1553,10 +1669,9 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         }
         mNetworkReconfigurationPending = false;
 
-        // PHASE 2: Reconfigure remaining idle channels with new memory allocation
-        // This ensures existing channels use Network-appropriate memory (2x vs 3x blocks)
-        size_t reconfigured = 0;
-
+        // PHASE 2: Free all idle on-chip channels needing resize first so
+        // multi-channel recreations see the full released pool (#5706).
+        fl::vector_inlined<size_t, 16> toRecreate;
         for (size_t i = 0; i < mChannels.size(); ++i) {
             ChannelState& state = mChannels[i];
 
@@ -1580,6 +1695,12 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             // Free memory allocation
             memMgr.rollbackAllocation(state.memoryChannelId,
                                       true);  // true = TX channel
+            toRecreate.push_back(i);
+        }
+
+        size_t reconfigured = 0;
+        for (size_t i : toRecreate) {
+            ChannelState& state = mChannels[i];
 
             // Recreate channel with Network-appropriate memory allocation
             // Note: createChannel() will call memMgr.allocateTx() with current Network state
@@ -1602,6 +1723,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 
         FL_DBG("Network reconfiguration complete - " << reconfigured << " channels reconfigured");
     }
+#endif
 
     /// @brief ISR callback for transmission completion
     static bool IRAM_ATTR transmitDoneCallback(
@@ -1648,6 +1770,14 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 
     /// @brief Retry resizing channels after the network edge was consumed.
     bool mNetworkReconfigurationPending = false;
+
+#if !FL_RMT_STATIC_ALLOCATION
+    /// @brief High-water mark of simultaneously submitted strips (#5706).
+    size_t mActiveStripCount = 1;
+
+    /// @brief Retry shrinking oversized on-chip channels after strip count grows.
+    bool mStripCountReconfigurationPending = false;
+#endif
 
     /// @brief Progressive retry: Memory reduction offset (symbols to reduce per retry)
     /// When RMT allocation fails, progressively reduce memory allocation by this amount

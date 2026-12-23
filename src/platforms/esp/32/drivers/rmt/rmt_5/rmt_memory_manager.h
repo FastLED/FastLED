@@ -149,7 +149,9 @@ public:
     ///
     /// When with_dma=true in rmt_tx_channel_config_t, mem_block_symbols controls
     /// the DRAM buffer size, NOT on-chip RMT memory.
-    result<size_t, RmtMemoryError> allocateTx(u8 channel_id, bool use_dma, bool networkActive = false) FL_NO_EXCEPT;
+    result<size_t, RmtMemoryError> allocateTx(u8 channel_id, bool use_dma,
+                                              bool networkActive = false,
+                                              size_t desiredChannels = 1) FL_NO_EXCEPT;
 
     /// @brief Allocate memory for RX channel with user-specified size
     /// @param channel_id RMT channel ID (0-7 for ESP32, 0-3 for S3, 0-1 for C3/C6/H2)
@@ -174,7 +176,8 @@ public:
     /// to distinguish CHANNEL_ALREADY_ALLOCATED vs INSUFFICIENT_TX_MEMORY.
     /// See #2856 item 3.5.
     bool tryAllocateTx(u8 channel_id, bool use_dma, bool networkActive,
-                       size_t& out_words) FL_NO_EXCEPT;
+                       size_t& out_words,
+                       size_t desiredChannels = 1) FL_NO_EXCEPT;
 
     /// @brief Status-code variant of allocateRx. See tryAllocateTx for rationale.
     bool tryAllocateRx(u8 channel_id, size_t symbols, bool use_dma,
@@ -212,7 +215,8 @@ public:
     /// @param use_dma Whether DMA would be used (always succeeds)
     /// @param networkActive Whether any network is currently active (affects buffer size)
     /// @return true if allocation would succeed, false otherwise
-    bool canAllocateTx(bool use_dma, bool networkActive = false) const FL_NO_EXCEPT;
+    bool canAllocateTx(bool use_dma, bool networkActive = false,
+                       size_t desiredChannels = 1) const FL_NO_EXCEPT;
 
     /// @brief Check if RX allocation would succeed
     /// @param symbols Number of symbols requested
@@ -284,24 +288,39 @@ public:
     /// @param rx_words Output: Reserved RX words
     void getReservedMemory(size_t& tx_words, size_t& rx_words) const FL_NO_EXCEPT;
 
-    /// @brief Calculate adaptive memory blocks based on network state
+    /// @brief Calculate adaptive memory blocks based on network state and strip count
     /// @param networkActive Whether any network (WiFi, Ethernet, or Bluetooth) is currently active
-    /// @return Number of memory blocks to allocate (2 or 3)
-    ///
-    /// **Memory Block Strategy:**
-    /// - Network OFF: Return FASTLED_RMT_MEM_BLOCKS (default 2)
-    /// - Network ON: Return FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE (default 3)
-    /// - C3/C6/H2/C5 platforms: Always return 2 (insufficient memory for 3×)
-    ///
-    /// C3/C6/H2/C5 platforms have only 96 words (2 channels × 48 words) of TX memory.
-    /// Triple-buffering would require 144 words (3 × 48), which exceeds capacity.
-    static size_t calculateMemoryBlocks(bool networkActive) FL_NO_EXCEPT;
+    /// @param desiredChannels Number of on-chip TX channels needing space in the remaining pool
+    /// @return Number of memory blocks to allocate in [1, maxPlatformBlocks()]
+    static size_t calculateMemoryBlocks(bool networkActive,
+                                        size_t desiredChannels = 1) FL_NO_EXCEPT;
+
+    /// @brief Calculate memory blocks against an explicit pool size (e.g. post-release TX pool)
+    size_t calculateMemoryBlocksForPool(bool networkActive,
+                                        size_t desiredChannels,
+                                        size_t poolWords) const FL_NO_EXCEPT;
+
+    /// @brief TX words available after releasing all currently allocated on-chip TX channels
+    size_t totalFreeableTxWords() const FL_NO_EXCEPT;
+
+    /// @brief Hardware words per RMT memory block on this platform
+    size_t wordsPerBlock() const FL_NO_EXCEPT;
+
+    /// @brief Maximum hardware TX memory blocks supported by this pool
+    size_t maxPlatformBlocks() const FL_NO_EXCEPT;
+
+    /// @brief Always true on real ESP32 RMT5 (stub defaults to false until configurePool())
+    static constexpr bool hasManagedPool() FL_NO_EXCEPT { return true; }
 
     /// @brief True when idle and network-active modes request different RMT
     /// memory block counts. When false, polling network state every frame
     /// cannot trigger any channel reconfiguration (#5356).
     bool hasDistinctNetworkBlockStrategy() const FL_NO_EXCEPT {
+#if FL_RMT_STATIC_ALLOCATION
+        return false;
+#else
         return mIdleBlocks != mNetworkBlocks;
+#endif
     }
 
     /// @brief Configure custom memory block strategy
