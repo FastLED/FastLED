@@ -218,6 +218,14 @@ def _run_cold_warm(bench: RpcBench, args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
         results[count_instructions] = result
+    if results[True].get("cache_flush_supported") != results[False].get(
+        "cache_flush_supported"
+    ):
+        print(
+            "ERROR: cache flush status differs between instruction and cycle runs",
+            file=sys.stderr,
+        )
+        return 1
     print(
         f"CPU {results[False].get('cpu_mhz')} MHz, "
         f"leds={results[False].get('num_leds')}, api={args.api}, "

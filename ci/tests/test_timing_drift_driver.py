@@ -7,11 +7,15 @@ investigation. These pin the arithmetic.
 
 from __future__ import annotations
 
+import argparse
+from unittest.mock import Mock, patch
+
 import pytest
 
 from ci.autoresearch.test_timing_drift import (
     THEORETICAL_MS,
     WS2812_35_LED_WIRE_US,
+    _run_cold_warm,
     _summarize_sequences,
     _summarize_show,
     summarize_cold_warm,
@@ -115,3 +119,19 @@ def test_cold_warm_table_pairs_instruction_and_cycle_runs() -> None:
     lines = summarize_cold_warm(instr, cycles)
     assert lines[2] == "| cold | 10000 | 40000 | 0.25 | 250.0 |"
     assert lines[3] == "| warm | 10000 | 20000 | 0.50 | 125.0 |"
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_reject_mixed_cache_eviction_results(
+    first: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An IPC row would combine samples from two different cache conditions."""
+    args = argparse.Namespace(pin=1, num_leds=35, api="legacy", repeats=1, order="grb")
+    pair = {"success": True, "mode": "coldWarm", "cold_count": 1, "warm_count": 1}
+    replies = [dict(pair, cache_flush_supported=ok) for ok in (first, not first)]
+    with patch("ci.autoresearch.test_timing_drift._call", side_effect=replies):
+        status = _run_cold_warm(Mock(), args)
+    captured = capsys.readouterr()
+    assert status == 1
+    assert "cache flush" in captured.err
+    assert "IPC" not in captured.out
