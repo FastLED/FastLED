@@ -427,6 +427,9 @@ bool Rmt5PeripheralESPImpl::disableChannel(void* channel_handle) FL_NO_EXCEPT {
 // Transmission Methods
 //=============================================================================
 
+#if defined(FL_IS_ESP_32S3) && !defined(FASTLED_STUB_IMPL)
+IRAM_ATTR
+#endif
 bool Rmt5PeripheralESPImpl::transmit(void* channel_handle, void* encoder_handle,
                                       const u8* buffer, size_t buffer_size) FL_NO_EXCEPT {
     if (channel_handle == nullptr || encoder_handle == nullptr || buffer == nullptr) {

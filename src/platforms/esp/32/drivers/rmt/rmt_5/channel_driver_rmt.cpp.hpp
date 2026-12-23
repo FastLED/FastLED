@@ -322,146 +322,9 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         mEnqueuedChannels.push_back(fl::move(channelData));
     }
 
-    void show() FL_NO_EXCEPT override {
-        FL_SCOPED_TRACE;
-        // Callers can populate queued data up until show().
-        if (mEnqueuedChannels.size() == 1) {
-            if (mEnqueuedChannels[0]->getSize() == 0) {
-                mEnqueuedChannels.pop_back();
-                return;
-            }
-        } else if (!mEnqueuedChannels.empty()) {
-            auto end = fl::remove_if(mEnqueuedChannels.begin(), mEnqueuedChannels.end(),
-                                     [](const ChannelDataPtr& channel) FL_NO_EXCEPT {
-                                         return channel->getSize() == 0;
-                                     });
-            while (end != mEnqueuedChannels.end()) {
-                mEnqueuedChannels.pop_back();
-            }
-            if (mEnqueuedChannels.empty()) {
-                return;
-            }
-        } else {
-            return;
-        }
-        if ((hasChannelInUse() || !mPendingChannels.empty() ||
-             !mTransmittingChannels.empty()) &&
-            !waitForReady()) {
-            // Preserve the active frame until its completion callback arrives.
-            mEnqueuedChannels.clear();
-            return;
-        }
+    void show() FL_NO_EXCEPT override;
 
-        // Mark all channels as in use before transmission
-        for (auto &channel : mEnqueuedChannels) {
-            channel->setInUse(true);
-        }
-
-        // Create a const span from the enqueued channels and pass to
-        // beginTransmission
-        fl::span<const ChannelDataPtr> channelSpan(mEnqueuedChannels.data(),
-                                                   mEnqueuedChannels.size());
-        beginTransmission(channelSpan);
-
-        // Move enqueued channels to transmitting list (async operation started)
-        // Don't clear mInUse flags yet - poll() will do that when transmission
-        // completes
-        mTransmittingChannels = fl::move(mEnqueuedChannels);
-    }
-
-    DriverState poll() FL_NO_EXCEPT override {
-        // Check hardware status
-        bool anyActive = false;
-        int activeCount = 0;
-#ifdef FASTLED_LOG_RMT_ENABLED
-        int completedCount = 0;
-#endif
-
-        // Check each channel for completion
-        for (auto &ch : mChannels) {
-            if (!ch.inUse) {
-                continue;
-            }
-
-            activeCount++;
-            anyActive = true;
-
-            if (ch.transmissionComplete.load(fl::memory_order_acquire)) {
-#ifdef FASTLED_LOG_RMT_ENABLED
-                completedCount++;
-#endif
-                FL_LOG_RMT("Channel on pin " << ch.pin << " completed transmission");
-
-                if (!kIsrHandoffComplete &&
-                    !mPeripheral.isIsrHandoffComplete(ch.channel) &&
-                    !mPeripheral.waitAllDone(ch.channel, 100)) {
-                    // ISR handoff did not finish within timeout; keep ch.inUse
-                    // set so it stays unavailable for disable, rebind, or
-                    // resubmission until a subsequent poll() succeeds.
-                    continue;
-                }
-
-                // Without power management the channel stays enabled: the
-                // next frame on this pin reuses it, and a disable/enable pair
-                // per frame cost ~45 us of show() latency (#5359).
-                // deleteHwChannel() disables it before deletion. With
-                // CONFIG_PM_ENABLE, rmt_enable() holds a PM lock (no light
-                // sleep, APB max), so release it once the frame is done.
-#if defined(CONFIG_PM_ENABLE)
-                if (ch.channel && ch.enabled) {
-                    if (mPeripheral.disableChannel(ch.channel)) {
-                        ch.enabled = false;
-                    } else {
-                        FL_LOG_RMT("Failed to disable channel");
-                    }
-                }
-#endif
-
-                // Release channel back to pool
-                FL_LOG_RMT("Releasing channel " << ch.pin);
-                // On dual-core chips waitAllDone() above already completed the
-                // SDK drain and cross-core ISR handoff barrier; on single-core
-                // chips the ISR has returned before this task runs (#5364).
-                releaseChannel(&ch, /*hardwareDone=*/true);
-
-                // Decrement activeCount since we just released this channel
-                activeCount--;
-
-                // Try to start pending channels
-                processPendingChannels();
-            } else {
-                FL_LOG_RMT("Channel on pin " << ch.pin << " still transmitting (inUse=true, complete=false)");
-            }
-        }
-
-        // Check if any pending channels remain
-        bool anyPending = false;
-        if (!mPendingChannels.empty()) {
-            anyActive = true;
-            anyPending = true;
-            FL_LOG_RMT("Pending channels: " << mPendingChannels.size());
-        } else if (activeCount > 0 || hasChannelInUse()) {
-            // hasChannelInUse(): a release above may have started a pending
-            // strip on an already-visited channel, which activeCount missed.
-            anyActive = true;
-            FL_LOG_RMT("No pending channels, but " << activeCount << " active channels (" << completedCount << " completed)");
-        } else {
-            // No active channels and no pending channels
-            anyActive = false;
-        }
-
-        // When transmission completes (READY), clear the "in use" flags and
-        // release the transmitted channels.
-        DriverState state = transmissionState(anyActive, anyPending);
-        if (state == DriverState::READY) {
-            for (auto &channel : mTransmittingChannels) {
-                channel->setInUse(false);
-            }
-            mTransmittingChannels.clear();
-        }
-
-        return state;
-    }
+    DriverState poll() FL_NO_EXCEPT override;
 
     void setPollNeededCallback(PollNeededCallback callback) FL_NO_EXCEPT override {
         mPollNeededCallback.set(callback);
@@ -576,72 +439,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 
     /// @brief Begin LED data transmission for all channels (internal)
     /// @param channelData Span of channel data to transmit
-    void beginTransmission(fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT {
-        if (channelData.size() == 0) {
-            FL_LOG_RMT("beginTransmission: No channels to transmit");
-            return;
-        }
-        FL_LOG_RMT("ChannelEngineRMT::beginTransmission() is running");
-
-#if !FL_RMT_STATIC_ALLOCATION
-        if (channelData.size() > mActiveStripCount) {
-            mActiveStripCount = channelData.size();
-            if (!mChannels.empty()) {
-                mStripCountReconfigurationPending = true;
-            }
-        }
-        if (mStripCountReconfigurationPending) {
-            reconfigureForStripCount();
-        }
-#endif
-
-        // Network-aware channel reconfiguration (once per frame)
-        #if FASTLED_RMT_NETWORK_REDUCE_CHANNELS && !FL_RMT_STATIC_ALLOCATION
-            reconfigureForNetwork();
-        #endif
-
-        // Reset allocation failure flag at start of each frame to allow retry
-        if (mAllocationFailed) {
-            FL_LOG_RMT("Resetting allocation failure flag (retry at start of frame)");
-            mAllocationFailed = false;
-        }
-
-        // A lone strip needs no sorting or temporary shared_ptr owners (#5382).
-        if (channelData.size() == 1 && mPendingChannels.empty()) {
-            const auto& data = channelData[0];
-            const auto result = transmitChannel(data);
-            if (result == TransmissionResult::STARTED) {
-                return;
-            }
-            if (!hasChannelInUse()) {
-                // A failed submission has no completion callback to retry it.
-                mAllocationFailed = false;
-                return;
-            }
-            mPendingChannels.push_back({data});
-            return;
-        }
-
-        // Sort: smallest strips first (helps async parallelism).
-        // Container is bounded at 16 by construction (fl::vector_inlined<T, 16>),
-        // so use sort_small to avoid instantiating quicksort_impl in the
-        // ClocklessIdf5 transitive closure - see #2907.
-        fl::vector_inlined<ChannelDataPtr, 16> sorted;
-        for (const auto& data : channelData) {
-            sorted.push_back(data);
-        }
-        fl::sort_small(sorted.begin(), sorted.end(), [](const ChannelDataPtr& a, const ChannelDataPtr& b) FL_NO_EXCEPT {
-            return a->getSize() > b->getSize();  // Reverse order for back-to-front processing
-        });
-
-        // Queue all channels as pending first. Timing remains in ChannelData.
-        for (const auto& data : sorted) {
-            mPendingChannels.push_back({data});
-        }
-
-        // Start as many transmissions as HW channels allow
-        processPendingChannels();
-    }
+    void beginTransmission(fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT;
 
     /// @brief Acquire a channel for given pin and timing
     /// @param dataSize Size of LED data in bytes (0 = use default buffer size)
@@ -1322,111 +1120,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     enum class TransmissionResult { STARTED, NO_CHANNEL, RETRY };
 
     // Share hardware acquisition, submission, and cleanup for direct and queued strips.
-    FL_NO_INLINE TransmissionResult transmitChannel(const ChannelDataPtr& data) FL_NO_EXCEPT {
-        const fl::size dataSize = data->getSize();
-        const auto& timingCfg = data->getTiming();
-        ChipsetTiming timing = {
-            timingCfg.t1_ns, timingCfg.t2_ns, timingCfg.t3_ns,
-            timingCfg.reset_us, timingCfg.name
-        };
-        ChannelState* channel = acquireChannel(data->getPin(), timing, dataSize);
-        if (!channel) {
-            return TransmissionResult::NO_CHANNEL;
-        }
-
-        // Verify channel has encoder (should always be true if createChannel succeeded)
-        if (!channel->encoder) {
-#if FL_HAS_WARN
-            emitPendingChannelLog(PendingChannelLog::MISSING_ENCODER,
-                                  channel->pin, dataSize, channel->useDMA);
-#endif
-            releaseChannel(channel);
-            return TransmissionResult::RETRY;
-        }
-
-        // Start transmission
-        channel->reset_us = timingCfg.reset_us;
-        channel->transmissionComplete.store(false, fl::memory_order_release);
-
-        // Acquire buffer from pool (PSRAM -> DRAM/DMA transfer)
-        // Note: dataSize already retrieved earlier for channel acquisition
-        fl::span<u8> pooledBuffer = channel->useDMA ?
-            mBufferPool.acquireDMA(dataSize) :
-            mBufferPool.acquireInternal(dataSize);
-
-        if (pooledBuffer.empty()) {
-#if FL_HAS_WARN
-            emitPendingChannelLog(PendingChannelLog::BUFFER_ACQUIRE_FAILED,
-                                  channel->pin, dataSize, channel->useDMA);
-#endif
-            releaseChannel(channel);
-            return TransmissionResult::RETRY;
-        }
-
-        // Copy data from PSRAM to pooled buffer using writeWithPadding
-        // Note: writeWithPadding uses zero padding since RMT can handle any byte array size
-        data->writeWithPadding(pooledBuffer);
-
-        // Store pooled buffer in channel state for release on completion
-        channel->pooledBuffer = pooledBuffer;
-
-        bool enable_success = channel->enabled;
-        if (!enable_success) {
-            // An unregistered channel is retained if its deletion failed.
-            enable_success = (channel->owner || registerChannelCallback(channel)) &&
-                             mPeripheral.enableChannel(channel->channel);
-            channel->enabled = enable_success;
-        }
-        if (!enable_success) {
-#if FL_HAS_RMT_LOG
-            emitPendingChannelLog(PendingChannelLog::ENABLE_FAILED,
-                                  channel->pin, dataSize, channel->useDMA);
-#endif
-            releaseFailedPendingChannel(channel, false);
-            return TransmissionResult::RETRY;
-        }
-
-        // Explicitly reset encoder before each transmission to ensure clean state
-        if (!mPeripheral.resetEncoder(channel->encoder)) {
-#if FL_HAS_RMT_LOG
-            emitPendingChannelLog(PendingChannelLog::RESET_FAILED,
-                                  channel->pin, dataSize, channel->useDMA);
-#endif
-            releaseFailedPendingChannel(channel, true);
-            return TransmissionResult::RETRY;
-        }
-
-        // CRITICAL: Synchronize cache before DMA transmission
-        // This ensures CPU writes to the LED buffer are flushed to SRAM
-        // before RMT DMA reads the data. Without this, DMA may read stale
-        // cache data, causing LED color corruption on ESP32-S3/C3/C6/H2.
-        // NOTE: Only call syncCache() for DMA buffers.
-        // Non-DMA buffers use internal SRAM (no cache coherency issues).
-        if (channel->useDMA) {
-            mPeripheral.syncCache(pooledBuffer.data(), pooledBuffer.size());
-        }
-
-        // Pass pooled buffer (DRAM/DMA) instead of PSRAM pointer
-        bool tx_success = mPeripheral.transmit(channel->channel, channel->encoder,
-                                                pooledBuffer.data(),
-                                                pooledBuffer.size());
-        if (!tx_success) {
-#if FL_HAS_WARN
-            emitPendingChannelLog(PendingChannelLog::TRANSMIT_FAILED,
-                                  static_cast<int>(channel->pin), dataSize,
-                                  channel->useDMA);
-#endif
-            releaseFailedPendingChannel(channel, true);
-            return TransmissionResult::RETRY;
-        }
-
-#if FL_HAS_RMT_LOG
-        emitPendingChannelLog(PendingChannelLog::STARTED, channel->pin,
-                              data->getSize(), channel->useDMA);
-#endif
-
-        return TransmissionResult::STARTED;
-    }
+    FL_NO_INLINE TransmissionResult transmitChannel(const ChannelDataPtr& data) FL_NO_EXCEPT;
 
     /// @brief Process pending channels that couldn't be started earlier
     void processPendingChannels() FL_NO_EXCEPT {
@@ -1794,11 +1488,344 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 // Internal Transmission Logic
 //=============================================================================
 
+// On S3 keep the per-frame submission and polling path in instruction RAM
+// to reduce flash fetch stalls (#5356). Define these outside the class so
+// Xtensa GCC can place literals before each function. They still call flash
+// code and must run in task context with the cache enabled.
+#if defined(FL_IS_ESP_32S3) && !defined(FASTLED_STUB_IMPL)
+IRAM_ATTR
+#endif
+void ChannelEngineRMTImpl::show() FL_NO_EXCEPT {
+    FL_SCOPED_TRACE;
+    // Callers can populate queued data up until show().
+    if (mEnqueuedChannels.size() == 1) {
+        if (mEnqueuedChannels[0]->getSize() == 0) {
+            mEnqueuedChannels.pop_back();
+            return;
+        }
+    } else if (!mEnqueuedChannels.empty()) {
+        auto end = fl::remove_if(mEnqueuedChannels.begin(), mEnqueuedChannels.end(),
+                                 [](const ChannelDataPtr& channel) FL_NO_EXCEPT {
+                                     return channel->getSize() == 0;
+                                 });
+        while (end != mEnqueuedChannels.end()) {
+            mEnqueuedChannels.pop_back();
+        }
+        if (mEnqueuedChannels.empty()) {
+            return;
+        }
+    } else {
+        return;
+    }
+    if ((hasChannelInUse() || !mPendingChannels.empty() ||
+         !mTransmittingChannels.empty()) &&
+        !waitForReady()) {
+        // Preserve the active frame until its completion callback arrives.
+        mEnqueuedChannels.clear();
+        return;
+    }
+
+    // Mark all channels as in use before transmission
+    for (auto &channel : mEnqueuedChannels) {
+        channel->setInUse(true);
+    }
+
+    // Create a const span from the enqueued channels and pass to
+    // beginTransmission
+    fl::span<const ChannelDataPtr> channelSpan(mEnqueuedChannels.data(),
+                                               mEnqueuedChannels.size());
+    beginTransmission(channelSpan);
+
+    // Move enqueued channels to transmitting list (async operation started)
+    // Don't clear mInUse flags yet - poll() will do that when transmission
+    // completes
+    mTransmittingChannels = fl::move(mEnqueuedChannels);
+}
+
+#if defined(FL_IS_ESP_32S3) && !defined(FASTLED_STUB_IMPL)
+IRAM_ATTR
+#endif
+ChannelEngineRMTImpl::DriverState ChannelEngineRMTImpl::poll() FL_NO_EXCEPT {
+    // Check hardware status
+    bool anyActive = false;
+    int activeCount = 0;
+#ifdef FASTLED_LOG_RMT_ENABLED
+    int completedCount = 0;
+#endif
+
+    // Check each channel for completion
+    for (auto &ch : mChannels) {
+        if (!ch.inUse) {
+            continue;
+        }
+
+        activeCount++;
+        anyActive = true;
+
+        if (ch.transmissionComplete.load(fl::memory_order_acquire)) {
+#ifdef FASTLED_LOG_RMT_ENABLED
+            completedCount++;
+#endif
+            FL_LOG_RMT("Channel on pin " << ch.pin << " completed transmission");
+
+            if (!kIsrHandoffComplete &&
+                !mPeripheral.isIsrHandoffComplete(ch.channel) &&
+                !mPeripheral.waitAllDone(ch.channel, 100)) {
+                // ISR handoff did not finish within timeout; keep ch.inUse
+                // set so it stays unavailable for disable, rebind, or
+                // resubmission until a subsequent poll() succeeds.
+                continue;
+            }
+
+            // Without power management the channel stays enabled: the
+            // next frame on this pin reuses it, and a disable/enable pair
+            // per frame cost ~45 us of show() latency (#5359).
+            // deleteHwChannel() disables it before deletion. With
+            // CONFIG_PM_ENABLE, rmt_enable() holds a PM lock (no light
+            // sleep, APB max), so release it once the frame is done.
+#if defined(CONFIG_PM_ENABLE)
+            if (ch.channel && ch.enabled) {
+                if (mPeripheral.disableChannel(ch.channel)) {
+                    ch.enabled = false;
+                } else {
+                    FL_LOG_RMT("Failed to disable channel");
+                }
+            }
+#endif
+
+            // Release channel back to pool
+            FL_LOG_RMT("Releasing channel " << ch.pin);
+            // On dual-core chips waitAllDone() above already completed the
+            // SDK drain and cross-core ISR handoff barrier; on single-core
+            // chips the ISR has returned before this task runs (#5364).
+            releaseChannel(&ch, /*hardwareDone=*/true);
+
+            // Decrement activeCount since we just released this channel
+            activeCount--;
+
+            // Try to start pending channels
+            processPendingChannels();
+        } else {
+            FL_LOG_RMT("Channel on pin " << ch.pin << " still transmitting (inUse=true, complete=false)");
+        }
+    }
+
+    // Check if any pending channels remain
+    bool anyPending = false;
+    if (!mPendingChannels.empty()) {
+        anyActive = true;
+        anyPending = true;
+        FL_LOG_RMT("Pending channels: " << mPendingChannels.size());
+    } else if (activeCount > 0 || hasChannelInUse()) {
+        // hasChannelInUse(): a release above may have started a pending
+        // strip on an already-visited channel, which activeCount missed.
+        anyActive = true;
+        FL_LOG_RMT("No pending channels, but " << activeCount << " active channels (" << completedCount << " completed)");
+    } else {
+        // No active channels and no pending channels
+        anyActive = false;
+    }
+
+    // When transmission completes (READY), clear the "in use" flags and
+    // release the transmitted channels.
+    DriverState state = transmissionState(anyActive, anyPending);
+    if (state == DriverState::READY) {
+        for (auto &channel : mTransmittingChannels) {
+            channel->setInUse(false);
+        }
+        mTransmittingChannels.clear();
+    }
+
+    return state;
+}
+
+#if defined(FL_IS_ESP_32S3) && !defined(FASTLED_STUB_IMPL)
+IRAM_ATTR
+#endif
+void ChannelEngineRMTImpl::beginTransmission(fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT {
+    if (channelData.size() == 0) {
+        FL_LOG_RMT("beginTransmission: No channels to transmit");
+        return;
+    }
+    FL_LOG_RMT("ChannelEngineRMT::beginTransmission() is running");
+
+#if !FL_RMT_STATIC_ALLOCATION
+    if (channelData.size() > mActiveStripCount) {
+        mActiveStripCount = channelData.size();
+        if (!mChannels.empty()) {
+            mStripCountReconfigurationPending = true;
+        }
+    }
+    if (mStripCountReconfigurationPending) {
+        reconfigureForStripCount();
+    }
+#endif
+
+    // Network-aware channel reconfiguration (once per frame)
+    #if FASTLED_RMT_NETWORK_REDUCE_CHANNELS && !FL_RMT_STATIC_ALLOCATION
+        reconfigureForNetwork();
+    #endif
+
+    // Reset allocation failure flag at start of each frame to allow retry
+    if (mAllocationFailed) {
+        FL_LOG_RMT("Resetting allocation failure flag (retry at start of frame)");
+        mAllocationFailed = false;
+    }
+
+    // A lone strip needs no sorting or temporary shared_ptr owners (#5382).
+    if (channelData.size() == 1 && mPendingChannels.empty()) {
+        const auto& data = channelData[0];
+        const auto result = transmitChannel(data);
+        if (result == TransmissionResult::STARTED) {
+            return;
+        }
+        if (!hasChannelInUse()) {
+            // A failed submission has no completion callback to retry it.
+            mAllocationFailed = false;
+            return;
+        }
+        mPendingChannels.push_back({data});
+        return;
+    }
+
+    // Sort: smallest strips first (helps async parallelism).
+    // Container is bounded at 16 by construction (fl::vector_inlined<T, 16>),
+    // so use sort_small to avoid instantiating quicksort_impl in the
+    // ClocklessIdf5 transitive closure - see #2907.
+    fl::vector_inlined<ChannelDataPtr, 16> sorted;
+    for (const auto& data : channelData) {
+        sorted.push_back(data);
+    }
+    fl::sort_small(sorted.begin(), sorted.end(), [](const ChannelDataPtr& a, const ChannelDataPtr& b) FL_NO_EXCEPT {
+        return a->getSize() > b->getSize();  // Reverse order for back-to-front processing
+    });
+
+    // Queue all channels as pending first. Timing remains in ChannelData.
+    for (const auto& data : sorted) {
+        mPendingChannels.push_back({data});
+    }
+
+    // Start as many transmissions as HW channels allow
+    processPendingChannels();
+}
+
+#if defined(FL_IS_ESP_32S3) && !defined(FASTLED_STUB_IMPL)
+IRAM_ATTR
+#endif
+ChannelEngineRMTImpl::TransmissionResult ChannelEngineRMTImpl::transmitChannel(
+    const ChannelDataPtr& data) FL_NO_EXCEPT {
+    const fl::size dataSize = data->getSize();
+    const auto& timingCfg = data->getTiming();
+    ChipsetTiming timing = {
+        timingCfg.t1_ns, timingCfg.t2_ns, timingCfg.t3_ns,
+        timingCfg.reset_us, timingCfg.name
+    };
+    ChannelState* channel = acquireChannel(data->getPin(), timing, dataSize);
+    if (!channel) {
+        return TransmissionResult::NO_CHANNEL;
+    }
+
+    // Verify channel has encoder (should always be true if createChannel succeeded)
+    if (!channel->encoder) {
+#if FL_HAS_WARN
+        emitPendingChannelLog(PendingChannelLog::MISSING_ENCODER,
+                              channel->pin, dataSize, channel->useDMA);
+#endif
+        releaseChannel(channel);
+        return TransmissionResult::RETRY;
+    }
+
+    // Start transmission
+    channel->reset_us = timingCfg.reset_us;
+    channel->transmissionComplete.store(false, fl::memory_order_release);
+
+    // Acquire buffer from pool (PSRAM -> DRAM/DMA transfer)
+    // Note: dataSize already retrieved earlier for channel acquisition
+    fl::span<u8> pooledBuffer = channel->useDMA ?
+        mBufferPool.acquireDMA(dataSize) :
+        mBufferPool.acquireInternal(dataSize);
+
+    if (pooledBuffer.empty()) {
+#if FL_HAS_WARN
+        emitPendingChannelLog(PendingChannelLog::BUFFER_ACQUIRE_FAILED,
+                              channel->pin, dataSize, channel->useDMA);
+#endif
+        releaseChannel(channel);
+        return TransmissionResult::RETRY;
+    }
+
+    // Copy data from PSRAM to pooled buffer using writeWithPadding
+    // Note: writeWithPadding uses zero padding since RMT can handle any byte array size
+    data->writeWithPadding(pooledBuffer);
+
+    // Store pooled buffer in channel state for release on completion
+    channel->pooledBuffer = pooledBuffer;
+
+    bool enable_success = channel->enabled;
+    if (!enable_success) {
+        // An unregistered channel is retained if its deletion failed.
+        enable_success = (channel->owner || registerChannelCallback(channel)) &&
+                         mPeripheral.enableChannel(channel->channel);
+        channel->enabled = enable_success;
+    }
+    if (!enable_success) {
+#if FL_HAS_RMT_LOG
+        emitPendingChannelLog(PendingChannelLog::ENABLE_FAILED,
+                              channel->pin, dataSize, channel->useDMA);
+#endif
+        releaseFailedPendingChannel(channel, false);
+        return TransmissionResult::RETRY;
+    }
+
+    // Explicitly reset encoder before each transmission to ensure clean state
+    if (!mPeripheral.resetEncoder(channel->encoder)) {
+#if FL_HAS_RMT_LOG
+        emitPendingChannelLog(PendingChannelLog::RESET_FAILED,
+                              channel->pin, dataSize, channel->useDMA);
+#endif
+        releaseFailedPendingChannel(channel, true);
+        return TransmissionResult::RETRY;
+    }
+
+    // CRITICAL: Synchronize cache before DMA transmission
+    // This ensures CPU writes to the LED buffer are flushed to SRAM
+    // before RMT DMA reads the data. Without this, DMA may read stale
+    // cache data, causing LED color corruption on ESP32-S3/C3/C6/H2.
+    // NOTE: Only call syncCache() for DMA buffers.
+    // Non-DMA buffers use internal SRAM (no cache coherency issues).
+    if (channel->useDMA) {
+        mPeripheral.syncCache(pooledBuffer.data(), pooledBuffer.size());
+    }
+
+    // Pass pooled buffer (DRAM/DMA) instead of PSRAM pointer
+    bool tx_success = mPeripheral.transmit(channel->channel, channel->encoder,
+                                            pooledBuffer.data(),
+                                            pooledBuffer.size());
+    if (!tx_success) {
+#if FL_HAS_WARN
+        emitPendingChannelLog(PendingChannelLog::TRANSMIT_FAILED,
+                              static_cast<int>(channel->pin), dataSize,
+                              channel->useDMA);
+#endif
+        releaseFailedPendingChannel(channel, true);
+        return TransmissionResult::RETRY;
+    }
+
+#if FL_HAS_RMT_LOG
+    emitPendingChannelLog(PendingChannelLog::STARTED, channel->pin,
+                          data->getSize(), channel->useDMA);
+#endif
+
+    return TransmissionResult::STARTED;
+}
 
 //=============================================================================
 // Channel Management
 //=============================================================================
 
+#if defined(FL_IS_ESP_32S3) && !defined(FASTLED_STUB_IMPL)
+IRAM_ATTR
+#endif
 ChannelEngineRMTImpl::ChannelState *ChannelEngineRMTImpl::acquireChannel(
     int pin, const ChipsetTiming &timing, fl::size dataSize) FL_NO_EXCEPT {
     if (static_cast<u32>(pin) < mChannelForPin.size()) {
