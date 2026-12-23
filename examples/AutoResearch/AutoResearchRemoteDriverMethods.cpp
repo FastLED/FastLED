@@ -1588,8 +1588,16 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         bool wifi_ready = was_ap_active;
 #if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - Wi-Fi mode restoration only on Wi-Fi-capable ESP32 chips
         bool restored_wifi_mode = false;
-        wifi_mode_t saved_wifi_mode = WIFI_MODE_NULL; // ok platform specific - preserve pre-existing Wi-Fi mode when caller already started SoftAP
+        bool had_preexisting_sta = false;
+        wifi_mode_t saved_wifi_mode = WIFI_MODE_NULL; // ok platform specific - preserve pre-existing Wi-Fi mode before RPC modifies Wi-Fi
+        if (esp_wifi_get_mode(&saved_wifi_mode) == ESP_OK && // ok platform specific - detect pre-existing STA session before starting AP
+            (saved_wifi_mode == WIFI_MODE_STA ||
+             saved_wifi_mode == WIFI_MODE_APSTA)) {
+            had_preexisting_sta = true;
+            restored_wifi_mode = true;
+        }
         bool started_scans = false;
+        bool load_task_stopped_cleanly = true;
 #endif
         fl::vector<CRGB> leds_buf(static_cast<size_t>(led_count));
         fl::ChannelPtr tx_channel;
@@ -1608,20 +1616,24 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
             u8 mSavedBrightness;
             bool mWasApActive;
 #if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - Wi-Fi teardown state only on Wi-Fi-capable ESP32 chips
+            bool mHadPreexistingSta;
             bool* mRestoredWifiMode;
             wifi_mode_t* mSavedWifiMode; // ok platform specific - ESP-IDF Wi-Fi mode enum
             bool* mStartedScans;
+            bool* mLoadTaskStoppedCleanly;
 #endif
             fl::ChannelPtr* mTxChannel;
             fl::RxChannelPtr* mRxChannel;
 
             ~StressCleanup() {
-#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - stop any in-flight RF scan and restore Wi-Fi mode on ESP32
-                if (*mStartedScans) {
+#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - stop any in-flight RF scan, release AP records, and restore Wi-Fi mode on ESP32
+                if (*mStartedScans && *mLoadTaskStoppedCleanly) {
                     (void)esp_wifi_scan_stop(); // ok platform specific - stop any pending async Wi-Fi scan before exiting RPC
+                    (void)esp_wifi_clear_ap_list(); // ok platform specific - release ESP-IDF Wi-Fi scan AP records to avoid driver heap leak
+                    *mStartedScans = false;
                 }
-                if (*mRestoredWifiMode && mWasApActive) {
-                    (void)esp_wifi_set_mode(*mSavedWifiMode); // ok platform specific - restore caller's pre-existing Wi-Fi mode
+                if (*mRestoredWifiMode && (mWasApActive || mHadPreexistingSta)) {
+                    (void)esp_wifi_set_mode(*mSavedWifiMode); // ok platform specific - restore caller's pre-existing Wi-Fi mode without dropping STA
                 }
 #endif
                 if (*mTxChannel) {
@@ -1633,8 +1645,17 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
                     mMemMgr->setMemoryBlockStrategy(mSavedIdle, mSavedNet);
                 }
                 FastLED.setBrightness(mSavedBrightness);
-                if (!mWasApActive && getNetState().wifi_ap_active) {
+#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - only tear down Wi-Fi driver if no pre-existing STA connection was active
+                const bool can_stop_net = !mWasApActive && !mHadPreexistingSta;
+#else
+                const bool can_stop_net = !mWasApActive;
+#endif
+                if (can_stop_net && getNetState().wifi_ap_active) {
                     stopNet();
+                } else if (!mWasApActive && getNetState().wifi_ap_active) {
+                    // Preserved pre-existing STA session by restoring Wi-Fi mode
+                    // above instead of calling stopNet() (which stops STA too).
+                    getNetState().wifi_ap_active = false;
                 }
                 if (mSelf->mState->rx_factory) {
                     mSelf->mState->rx_channel =
@@ -1650,9 +1671,11 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
             saved_brightness,
             was_ap_active,
 #if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - pass Wi-Fi teardown state on Wi-Fi-capable chips
+            had_preexisting_sta,
             &restored_wifi_mode,
             &saved_wifi_mode,
             &started_scans,
+            &load_task_stopped_cleanly,
 #endif
             &tx_channel,
             &rx_channel,
@@ -1670,7 +1693,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         }
 #if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - APSTA active scan stress only on Wi-Fi-capable ESP32 chips
         if (start_wifi && wifi_scan && wifi_ready) {
-            if (esp_wifi_get_mode(&saved_wifi_mode) == ESP_OK) { // ok platform specific - save current Wi-Fi mode before enabling APSTA
+            if (!restored_wifi_mode &&
+                esp_wifi_get_mode(&saved_wifi_mode) == ESP_OK) { // ok platform specific - save current Wi-Fi mode before enabling APSTA
                 restored_wifi_mode = (saved_wifi_mode != WIFI_MODE_APSTA);
             }
             // Enable APSTA so non-blocking active channel scans exercise real
@@ -1692,9 +1716,12 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         for (int i = 0; i < led_count; ++i) {
             // Mix low, mid, and alternating bit patterns so stretched 0->1
             // underruns show up immediately as inflated bytes / white flashes.
+            // Force bit 0 = 1 on every blue byte (including the final wire
+            // byte) so RMT5 RX's zero-padded partial-byte decoder can never
+            // falsely match a truncated final byte.
             const u8 g = static_cast<u8>((i * 7 + 13) & 0x3F);
             const u8 r = static_cast<u8>(((i * 11 + 5) & 0x3F) ^ 0x15);
-            const u8 b = static_cast<u8>((i * 3 + 19) & 0x3F);
+            const u8 b = static_cast<u8>(((i * 3 + 19) & 0x3F) | 0x01u);
             leds_buf[i] = CRGB(r, g, b);
             // Match GRB wire order used by tx_cfg below.
             expected[static_cast<size_t>(i) * 3u + 0u] = g;
@@ -1758,6 +1785,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         load_ctx->mDoScan = start_wifi && wifi_scan && started_scans;
 #endif
         load_ctx->mStallUs = critical_us;
+        const BaseType_t rmt_core = xPortGetCoreID(); // ok platform specific - RMT TX ISR was registered on this core during warm-up show()
         bool load_task_started = false;
         bool load_task_timed_out = false;
         if (load_ctx->mDoScan || load_ctx->mStallUs > 0) {
@@ -1800,7 +1828,9 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
             };
             auto ctx_arg = fl::make_unique<fl::shared_ptr<WifiLoadCtx>>(load_ctx);
             TaskHandle_t load_task = nullptr; // ok platform specific - FreeRTOS handle for concurrent Wi-Fi/jitter probe task
-            if (xTaskCreate(worker, "rmt_wifi_load", 4096, ctx_arg.get(), 2, &load_task) != pdPASS) { // ok platform specific - launch concurrent Wi-Fi/jitter probe task
+            // Pin to rmt_core so portENTER_CRITICAL masks interrupts on the
+            // same core running the RMT TX refill ISR on dual-core chips.
+            if (xTaskCreatePinnedToCore(worker, "rmt_wifi_load", 4096, ctx_arg.get(), 2, &load_task, rmt_core) != pdPASS) { // ok platform specific - launch pinned Wi-Fi/jitter probe task
                 response.set("success", false);
                 response.set("error", "TaskCreateFailed");
                 return response;
@@ -1885,6 +1915,16 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
                         first_expected = expected[got];
                         first_actual = -1;
                     }
+                } else if (got > expected.size()) {
+                    const size_t extra = got - expected.size();
+                    frame_bad += static_cast<int>(extra);
+                    captured_mismatched_bytes += static_cast<int>(extra);
+                    if (first_fail_frame < 0) {
+                        first_fail_frame = f;
+                        first_fail_byte = static_cast<int>(expected.size());
+                        first_expected = -1;
+                        first_actual = decoded[expected.size()];
+                    }
                 }
                 total_mismatched_bytes += frame_bad;
                 if (frame_bad == 0) {
@@ -1906,6 +1946,14 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
                 FastLED.watchdog().feed();
             }
             load_task_timed_out = !load_ctx->mDone.load(fl::memory_order_acquire);
+#if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - only clear AP scan list once worker has stopped
+            load_task_stopped_cleanly = !load_task_timed_out;
+            if (started_scans && load_task_stopped_cleanly) {
+                (void)esp_wifi_scan_stop(); // ok platform specific - stop any in-flight scan before clearing records
+                (void)esp_wifi_clear_ap_list(); // ok platform specific - free driver-held AP scan records before sampling freeHeapAfter
+                started_scans = false;
+            }
+#endif
         }
 
         const bool net_active = fl::NetworkDetector::isAnyNetworkActive();
@@ -1926,6 +1974,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         response.set("framesPassed", frames_passed);
         response.set("framesFailed", frames_failed);
         response.set("rxBeginFailures", rx_begin_failures);
+        response.set("loadTaskCore", static_cast<int>(rmt_core));
         response.set("loadTaskTimedOut", load_task_timed_out);
         response.set("minDecodedBytes",
                      static_cast<int64_t>(frames_verified > 0 ? min_decoded_bytes : 0u));
