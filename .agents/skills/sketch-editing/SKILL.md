@@ -1,6 +1,6 @@
 ---
 name: sketch-editing
-description: Create or edit a FastLED sketch (an .ino and its sibling files under examples/ or a user sketch folder) with a live web-compiler preview. Use whenever a task writes or changes a sketch, designs effects or animations, or iterates on how a sketch looks. Mandate - no sketch is uploaded (committed to a shared branch, pushed, put in a PR, merged, or flashed to a board) without an explicit request from the developer.
+description: Create or edit a FastLED sketch (an .ino and its sibling files under examples/ or a user sketch folder) with a live web-compiler preview, MCU frame-time/instruction-budget discipline, WS2812 low-end colour quality, and physical-scale flow pacing. Use whenever a task writes or changes a sketch, designs effects or animations, or iterates on how a sketch looks or performs. Mandate - no sketch is uploaded (committed to a shared branch, pushed, put in a PR, merged, or flashed to a board) without an explicit request from the developer.
 ---
 
 # Sketch editing
@@ -81,6 +81,11 @@ runs `uv sync` and will otherwise downgrade the CLI.
 Do not switch branches while the preview runs. Checking out a branch that
 lacks the sketch deletes the folder under the watcher.
 
+> **WASM preview blind spot:** The browser preview runs on a GHz desktop CPU
+> with hardware FPU and SIMD, so a 30M-instruction software-float loop still
+> renders at 60 FPS in the browser while collapsing to **4 FPS** on an
+> ESP32-C6. Never infer microcontroller FPS from the web preview alone.
+
 ### 2. Sketch rules
 
 - New sketches under `examples/` need the `// FL_AGENT_ALLOW_NEW_EXAMPLE`
@@ -95,19 +100,119 @@ lacks the sketch deletes the folder under the watcher.
   use them as identifiers.
 - Follow `agents/examples.md` and `agents/docs/cpp-standards.md`.
 
-### 3. Colour quality
+### 3. Frame-time & instruction-budget discipline (MCU reality)
 
-Slow, dim animations show every 8-bit rounding as stair steps. Do the colour
-maths in 8.8 fixed point (`fl::CRGB16`, `ColorFromPaletteHD`) and convert to
-8-bit once, at the end, folding brightness and colour correction into that
-one step. `examples/FlowRing/hd.h` is a worked example.
+A human graphics programmer budgets frame time before writing a single inner
+loop. Always compute the **wire-time floor** and **target MCU instruction
+budget** up front:
 
-### 4. Verify before reporting
+1. **LED wire-time ceiling:**
+   - WS2812B / SK6812 (`800 kHz`): `wire_us ≈ N_leds × 30 µs + 300 µs`.
+     - 100 LEDs → `3.3 ms` (~300 FPS max)
+     - 300 LEDs → `9.3 ms` (~107 FPS max)
+     - 512 LEDs → **`15.66 ms`** (**~63.5 FPS** max)
+   - With async DMA/RMT (`FastLED.show()`), the CPU renders frame `k+1` while
+     RMT shifts frame `k` onto the wire. If `render + quantize < wire_us`,
+     the sketch runs at **full wire-speed FPS for free**. Once CPU work
+     exceeds `wire_us`, frame rate drops linearly and animations stutter.
+
+2. **Target MCU compute budget (know whether the chip has an FPU):**
+   - **ESP32-C3 / C6 / H2 (RISC-V RV32IMAC, 160 MHz, NO hardware FPU):**
+     ~0.75 IPC → **`~120,000` retired instructions per millisecond**.
+     Every `float`/`double` op and `sinf`/`cosf`/`expf`/`fmodf`/`floorf` is
+     emulated in software (~200–2,500+ instructions per call!).
+     - Budget for 512 WS2812B LEDs (`15 ms`): **`<= 1.8M` instructions/frame**
+       total (`<= 3,500` instr/LED). Target **`< 1.0M` instr/frame** so
+       crossfades rendering two effects simultaneously still hit 60+ FPS.
+   - **ESP32-S3 / ESP32 (Xtensa LX6/LX7, 240 MHz, single-precision FPU):**
+     Hardware `float`, software `double` — still avoid `double` and heavy
+     `expf`/`atan2f` in per-pixel loops.
+   - **AVR / ATtiny (16 MHz, 8-bit):** Pure 8/16-bit integer only.
+
+3. **Inner-loop audit checklist (measured on ESP32-C6, 512 LEDs, FlowRing):**
+   - **No software trig/transcendentals per pixel:** Replacing `4× fl::sin()`
+     + `hdPal(float)` per pixel in Tidepool with `sin16()` + `hdPalRaw()` cut
+     retired instructions from **`7.33M → 378k`** (**19.4×**, `17 → 63.3 FPS`).
+     Replacing `3× fl::exp()` in Spectral Halo with a 53-entry integer LUT
+     cut **`6.48M → 445k`** (**14.6×**, `18.8 → 63.3 FPS`). Replacing
+     `fl::cos`/`fl::sin`/`fl::fmod` inside 3D ring noise with `cos16`/`sin16`
+     + hoisted `zQ16` cut Aurora Veil **`7.81M → 1.16M`** (**6.8×**, `15.9 → 63.4 FPS`).
+   - **No per-pixel float-to-fixed conversions:** Hoist `hdGainRaw()` outside
+     the LED loop, use integer `hdPalRaw`/`hdAddRaw`/`hdLerpRaw`, and
+     precompute static 2D→1D bilinear weights (`GridTap`) once in `setup()`
+     (`-693k` instr / `-5.5 ms` per 2D mode on C6).
+   - **Size 2D engines to the features actually sampled:** Never run a
+     `32×32` (`1,024`-cell) or `64×64` (`4,096`-cell `SUPER_SAMPLE_2X`)
+     float solver when sampling a 1D strip/ring! A `32×32` `FluidSim` at 12
+     iterations burned **`30.72M` instr (`232 ms` = `4.3 FPS`)**; right-sizing
+     to `8×8` / `3` iterations cut it **15×** to **`2.04M` instr (`54 FPS`)**.
+     Right-sizing `Animartrix` (`32×32 → 10×10`/`12×12`) cut `Moonlit Water`
+     **13.8×** (`17.95M → 1.30M`, `7.2 → 63.3 FPS`). Right-sizing `WaveFx`
+     (`SUPER_SAMPLE_2X` `32×32 → 20×20` 1×) cut `5.09M → 790k` (`22.4 → 63.3 FPS`).
+   - **Account for crossfades (2× CPU):** If the sketch crossfades two modes,
+     budget for both rendering in the same frame (e.g. `0+1` dropped from
+     `14.93M` / `8.5 FPS` to `1.60M` / `63.3 FPS`).
+   - **Verify on hardware with CSR instruction counting:** When targeting
+     ESP32-C3/C6/H2, follow `/esp-perf-counters` (`PCER=0x7E0`, `PCMR=0x7E1`,
+     `PCCR=0x7E2`; never `minstret`/`mcycle`). Judge per-change wins on
+     **retired instruction count**, not wall time (for example, unrolling
+     `quantizeFrame` under `-Os` *added* `+3.3k` instructions and was
+     rejected immediately by CSR count).
+
+### 4. Colour quality & WS2812 low-end compression
+
+Slow, dim animations expose every 8-bit quantization error:
+
+- **Compute in 8.8 fixed point, quantize once:** Keep palette lookups,
+  blends, and fades in `fl::CRGB16` / `ColorFromPaletteHD` and convert to
+  8-bit `CRGB` once at the end, folding brightness and colour correction into
+  that single pass.
+- **Respect WS2812B's terrible low-end compression:** WS2812B uses linear
+  8-bit PWM (`0..255`), while human vision is roughly power-law (`γ ≈ 2.2`).
+  The bottom 8 PWM steps (`0..7`) cover roughly the **entire bottom 30–35% of
+  perceived brightness** — `0 → 1` is a glaring jump and `1..7` band visibly.
+- **Do not disable dithering at `kDitherFloor = 8` once FPS is healthy:**
+  High dither floors (`>= 8`) only existed to hide flicker when a sketch ran
+  at 4–17 FPS. Once the sketch hits **55–63+ FPS**, lower the dither floor
+  to **`1`** so levels `1..7` get smooth 60+ Hz temporal/spatial dithering
+  (reducing `4.5` from stuck `5` to smooth `4.53` average) while keeping `0`
+  pure dark so black pixels never sparkle.
+- **Use an integer perceptual gamma LUT (`gamma22_88`) in 8.8:** When effects
+  author perceived lightness (e.g. breathing fades or smooth envelopes),
+  apply a small piecewise-linear 8.8 gamma-2.2 LUT (33 entries = 66 bytes,
+  zero floats) *before* brightness scaling and dithering so precision goes
+  into the dark end instead of saturating perceived brightness by PWM ~60.
+
+### 5. Time & flow management (physical-scale pacing)
+
+AI-generated effects chronically feel sluggish or "frozen" on real strips for
+two compounding reasons: (1) a 25 ft installation compressed into a 10 cm
+browser preview makes glacial motion look calm, and (2) agents unconsciously
+slow `pace()` down to mask choppy 10 FPS stepping instead of fixing FPS.
+
+- **Design in physical velocity, not abstract radians:** Convert strip length
+  and ring circumference into real speed:
+  - Calm architectural ambient flow: **`0.5–1.5 ft/s` (`15–45 cm/s`)**,
+    roughly **15–40 s** for a primary wave to travel a 25 ft ring (never
+    `t * 0.004` turns/s = `250 s`/cycle = `1.2 in/s`, which reads as static).
+  - Breathing / bloom swells: **3.5–5.5 s** full cycle with gamma-curved ease.
+  - Keep `pace()` near `>= 1.0` once FPS is `>= 50`; never dial speed down to
+    compensate for a slow render loop.
+- **Decouple motion from frame rate:** Integrate phase from `dtMs` (clamped
+  to e.g. `<= 100 ms` so stalls do not teleport) so a 60 FPS device and a
+  30 FPS device move at the same physical speed.
+- **Keep audio/network non-blocking:** Bound microphone reads per frame, keep
+  `FastLED Link` / OTA polling every frame, and never insert `delay()` or
+  unbounded `while (!Serial)` loops (use `fl::serial_wait(2000)`).
+
+### 6. Verify before reporting
 
 - `bash test --examples <Sketch> --full` builds and runs it on the host.
 - `bash lint`.
+- **Audit frame budget** for the target MCU (instruction budget + wire time
+  + crossfade 2× budget + WS2812 low-end behavior + physical travel speed).
 - Look at it. A screenshot of the live preview, or the developer's own eyes
-  on the hot-reloading tab, is the evidence that it looks right. A passing
-  build is not.
+  on the hot-reloading tab / target strip, is the evidence that it looks
+  right. A passing build is not.
 
 Then report and ask, as above.
