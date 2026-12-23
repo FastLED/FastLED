@@ -146,9 +146,8 @@ jobs:
         uses: FastLED/fbuild/.github/actions/setup@main
         with:
           save: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
-          fbuild-version: latest
-          install-cache-key-extra: ${{ hashFiles('pyproject.toml') }}
-          cache-key-extra: kitchensink-${{ hashFiles('ci/kitchensink/platformio.ini', 'library.json') }}
+          fbuild-version: "2.5.60"
+          cache-version: v3-kitchensink-${{ hashFiles('ci/kitchensink/platformio.ini', 'library.json', 'pyproject.toml') }}
 
       # The kitchensink project pulls AsyncTCP, ESPAsyncWebServer, ArduinoJson,
       # OTA and mDNS alongside FastLED (symlinked in through src_dir) so the
