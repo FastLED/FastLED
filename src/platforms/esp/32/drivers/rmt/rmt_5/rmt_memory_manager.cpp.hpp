@@ -215,9 +215,12 @@ size_t RmtMemoryManager::totalFreeableTxWords() const FL_NO_EXCEPT {
             on_chip_tx += alloc.words;
         }
     }
+    const size_t total_reserved =
+        mIsGlobalPool ? (mLedger.reserved_tx_words + mLedger.reserved_rx_words)
+                      : mLedger.reserved_tx_words;
     const size_t pool_after_reserve =
-        mLedger.total_tx_words > mLedger.reserved_tx_words
-            ? (mLedger.total_tx_words - mLedger.reserved_tx_words)
+        mLedger.total_tx_words > total_reserved
+            ? (mLedger.total_tx_words - total_reserved)
             : 0;
     const size_t pinned =
         mLedger.allocated_tx_words > on_chip_tx
