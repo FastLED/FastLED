@@ -143,6 +143,7 @@ public:
         ChipsetTiming timing;              ///< LED chipset timing
         u32 resolution_hz;            ///< Channel clock resolution
         bool used_dma;                     ///< Whether DMA was enabled
+        size_t mem_block_symbols = 0;      ///< Channel RMT mem_block_symbols
         u64 timestamp_us;             ///< Simulated timestamp (microseconds)
     };
 

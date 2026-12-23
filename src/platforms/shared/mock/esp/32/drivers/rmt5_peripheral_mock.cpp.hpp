@@ -213,10 +213,14 @@ fl::size RmtMemoryManager::lastRecoveryAllocationWords() const FL_NO_EXCEPT {
     return mLastRecoveryAllocationWords;
 }
 
-void RmtMemoryManager::recordRecoveryAllocation(u8 channel_id, fl::size words, bool) FL_NO_EXCEPT {
+void RmtMemoryManager::recordRecoveryAllocation(u8 channel_id, fl::size words, bool is_tx) FL_NO_EXCEPT {
     ++mRecoveryAllocationCount;
     mLastRecoveryAllocationId = channel_id;
     mLastRecoveryAllocationWords = words;
+    if (is_tx && mPoolEnabled) {
+        releasePoolEntry(channel_id, true);
+        mPoolAllocations.push_back({channel_id, words});
+    }
 }
 
 //=============================================================================
@@ -450,6 +454,7 @@ bool Rmt5PeripheralMockImpl::transmit(void* channel_handle, void* encoder_handle
     record.timing = encoder->timing;
     record.resolution_hz = encoder->resolution_hz;
     record.used_dma = channel->config.with_dma;
+    record.mem_block_symbols = channel->config.mem_block_symbols;
 
     #ifdef ARDUINO
     record.timestamp_us = fl::micros();

@@ -17,6 +17,39 @@ constexpr size_t rmtRxWords(size_t symbols, size_t blockWords) FL_NO_EXCEPT {
                : ((symbols + blockWords - 1) / blockWords) * blockWords;
 }
 
+/// Compute TX memory blocks for the next on-chip RMT5 channel.
+///
+/// Allocates up to requestedBlocks (clamped to [1, maxPlatformBlocks]),
+/// stepping down gracefully (e.g. 3 -> 2 -> 1) only when needed so
+/// `desiredChannels` on-chip strips fit within `availableWords`.
+/// A single-strip sketch on ESP32-C3/C6/H2/C5 (96 words = 2 x 48) gets
+/// full 2x buffering (96 words = 60 us half-buffer) idle and under Wi-Fi,
+/// while 2+ strips automatically shrink to 1x (48 words each, #1873).
+inline size_t rmtTxMemoryBlocks(size_t requestedBlocks,
+                                size_t maxPlatformBlocks,
+                                size_t wordsPerBlock,
+                                size_t availableWords,
+                                size_t desiredChannels) FL_NO_EXCEPT {
+    const size_t maxBlocks = maxPlatformBlocks > 0 ? maxPlatformBlocks : 1;
+    size_t blocks = requestedBlocks == 0
+                        ? 1
+                        : (requestedBlocks > maxBlocks ? maxBlocks
+                                                       : requestedBlocks);
+    if (wordsPerBlock == 0 || blocks <= 1) {
+        return 1;
+    }
+    const size_t targetChannels =
+        desiredChannels == 0
+            ? 1
+            : (desiredChannels > maxBlocks ? maxBlocks : desiredChannels);
+    const size_t maxBlocksForTarget =
+        (availableWords / wordsPerBlock) / targetChannels;
+    if (maxBlocksForTarget < blocks) {
+        blocks = maxBlocksForTarget;
+    }
+    return blocks == 0 ? 1 : blocks;
+}
+
 /// Remove one matching RMT allocation from a fixed or dynamic ledger.
 /// Returns the removed record so the owner can release its accounting too.
 template <typename AllocationContainer, typename Allocation>
