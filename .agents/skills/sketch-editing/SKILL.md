@@ -171,33 +171,90 @@ Slow, dim animations expose every 8-bit quantization error:
   8-bit PWM (`0..255`), while human vision is roughly power-law (`γ ≈ 2.2`).
   The bottom 8 PWM steps (`0..7`) cover roughly the **entire bottom 30–35% of
   perceived brightness** — `0 → 1` is a glaring jump and `1..7` band visibly.
-- **Do not disable dithering at `kDitherFloor = 8` once FPS is healthy:**
-  High dither floors (`>= 8`) only existed to hide flicker when a sketch ran
-  at 4–17 FPS. Once the sketch hits **55–63+ FPS**, lower the dither floor
-  to **`1`** so levels `1..7` get smooth 60+ Hz temporal/spatial dithering
-  (reducing `4.5` from stuck `5` to smooth `4.53` average) while keeping `0`
-  pure dark so black pixels never sparkle.
-- **Use an integer perceptual gamma LUT (`gamma22_88`) in 8.8:** When effects
-  author perceived lightness (e.g. breathing fades or smooth envelopes),
-  apply a small piecewise-linear 8.8 gamma-2.2 LUT (33 entries = 66 bytes,
-  zero floats) *before* brightness scaling and dithering so precision goes
-  into the dark end instead of saturating perceived brightness by PWM ~60.
+- **Use two-tier dithering (not a flat floor of `8`, and not blind temporal
+  dither at `1`):**
+  - High dither floors (`>= 8`) only existed to hide flicker at 4–17 FPS and
+    leave visible staircase banding on PWM `1..7`.
+  - Conversely, **temporal** dithering on PWM `1..5` causes `3.8–7.6%/frame`
+    perceptual luminance jumps (`1 → 2` is too big a step in `Y^(1/2.2)`),
+    producing visible low-end shimmer even at 63 FPS.
+  - **Two-tier rule (once FPS `>= 50`):**
+    1. `q == 0` → solid dark `0` (zero sparkle on black).
+    2. `1 <= q < 6` → **spatial-only** ordered dither (threshold keyed by
+       pixel index `i` only — `0%` temporal shimmer, blends smoothly through
+       a diffuser).
+    3. `q >= 6` → **spatiotemporal** 60+ Hz ordered dither (single-LSB step
+       is `< 1.6%` perceived luminance, invisible at 60 FPS).
+- **Use an integer perceptual gamma LUT in 8.8:** Apply a small
+  piecewise-linear 8.8 LUT (33 entries = 66 bytes, zero floats — e.g.
+  `γ ≈ 1.35` for already-gamma-authored palettes or `γ ≈ 2.2` for linear
+  envelopes) *before* brightness scaling and dithering so precision goes into
+  the dark end instead of saturating perceived brightness by PWM ~60.
 
-### 5. Time & flow management (physical-scale pacing)
+### 5. Time, flow management & the Perceptual Flow Comfort Metric
 
-AI-generated effects chronically feel sluggish or "frozen" on real strips for
-two compounding reasons: (1) a 25 ft installation compressed into a 10 cm
-browser preview makes glacial motion look calm, and (2) agents unconsciously
-slow `pace()` down to mask choppy 10 FPS stepping instead of fixing FPS.
+AI-generated effects chronically swing between two extremes: **frozen /
+sluggish** (glacial phase rates + low FPS hidden inside a tiny browser
+preview) and **jarring / frantic / blinky** (over-correcting speeds or
+shrinking a 2D simulation grid without re-scaling cell velocity). Never guess
+how an animation "feels" — **measure its perceptual flow metrics on the
+actual physical strip dimensions** before flashing.
 
-- **Design in physical velocity, not abstract radians:** Convert strip length
-  and ring circumference into real speed:
-  - Calm architectural ambient flow: **`0.5–1.5 ft/s` (`15–45 cm/s`)**,
-    roughly **15–40 s** for a primary wave to travel a 25 ft ring (never
-    `t * 0.004` turns/s = `250 s`/cycle = `1.2 in/s`, which reads as static).
-  - Breathing / bloom swells: **3.5–5.5 s** full cycle with gamma-curved ease.
-  - Keep `pace()` near `>= 1.0` once FPS is `>= 50`; never dial speed down to
-    compensate for a slow render loop.
+#### Target comfort band (measured on physical strip length & LED pitch)
+
+Capture 6–10 seconds of both **smooth pre-dither RGB** and **quantized wire
+RGB** at the measured target-MCU FPS, evaluate perceptual lightness
+`L = Y^(1/2.2)` and perceptual RGB `(R, G, B)^(1/2.2)` over the visible LEDs
+(e.g. `302` LEDs for a `16.5 ft` strip at `60 LEDs/m`, `0.656 in/LED`):
+
+| Metric | How to measure | Too slow / frozen | **Serene flowing target** | Too fast / blinky / jarring |
+| --- | --- | --- | --- | --- |
+| **FPS** | Target-MCU measured frame rate | `< 30 FPS` (stutters) | **`>= 50 FPS`** | — |
+| **`dL/dt` p50 / p95** | Perceptual lightness rate (`%/s`) over `0.10 s` stride | `p50 < 1.5` & `p95 < 8` | **`p50 1–10 %/s`**, **`p95 <= 40 %/s`** | `p50 > 14` or `p95 > 45 %/s` |
+| **`dC/dt` p50** | Perceptual RGB RMS velocity (`%/s`) over `0.10 s` stride | `< 2.0 %/s` | **`2–16 %/s`** | `> 18 %/s` |
+| **`RevHz`** | Direction reversals/s (`1.5%` lightness deadband) | `< 0.01 Hz` | **`0.02–0.35 Hz`** (3–50 s waves) | `> 0.45 Hz` (blinky / ringing) |
+| **`v_phys`** | 1D cross-correlation optical flow (`0.35 s` lag) × `in/LED` | `< 1.0 in/s` (unless swirling) | **`1.5–8.0 in/s`** (`4–20 cm/s`) | `> 9.0 in/s` (zips end-to-end) |
+| **`WJmp99`** | 99th-pct single-frame **wire** lightness jump (`%/frame`) | — | **`<= 2.2 %/frame`** (`<= 1.6%` ideal) | `> 2.5 %/frame` (shimmer or stutter) |
+| **`MeanL`** | Mean perceptual lightness across visible LEDs | `< 15%` (crushed dark) | **`16–65%`** | `> 80%` (washed out) |
+
+> **Calibration anchor (16.5 ft / 302 LED FlowRing on ESP32-C6):**
+> - *Original ("way too slow"):* `4.3–24.3 FPS`, `WJmp99 = 5.7–7.5%`
+>   stutter on FluidSim, `dL50 = 0.0–1.1%/s` on Tidepool/Aurora/Heartbeat.
+> - *First 63 FPS pass ("way too fast"):* `Polar Drift` hit `v_phys = 57 in/s`
+>   (`RevHz = 2.55 Hz`), `Moonlit Water` hit `103.8 in/s` (`RevHz = 2.69 Hz`).
+> - *Calibrated serene flow (10/10 `FLOWING`):* `54–63.4 FPS`, `WJmp99 =
+>   0.44–1.59%`, `RevHz = 0.02–0.20 Hz`, `v_phys = 0.0–5.7 in/s`, `MeanL =
+>   16.5–50.7%`.
+
+#### Three speed traps to avoid
+
+1. **Compound speed-multiplier trap:** Raising global `flowSpeed`, per-mode
+   `pace()`, inner phase constants, and audio drive together multiplies
+   velocity by `3×–6×`. Tune **one** lever at a time and re-measure.
+2. **2D-grid-shrink velocity & stability trap:** Shrinking `FluidSim`
+   (`32×32 → 8×8`, `4×` smaller) or `WaveFx` (`64×64 → 20×20`, `3.2×`
+   smaller) multiplies physical velocity proportionally because solver
+   `speed`/`jetSpeed` is in **grid cells/second**, not ring turns/second.
+   Lowering `WaveFx::Args::dampening` on a small grid also triggers
+   numerical ringing (`RevHz = 2.0 Hz`, `WJmp99 = 13.9%`). Scale solver
+   speed down with grid size and keep `dampening` well-damped (`>= 1.5`).
+3. **Fast built-in library clocks:** Presets such as `fl::Animartrix`
+   `POLAR_WAVES` and `WATER` have fast internal clocks; they typically need
+   `pace ≈ 0.20` (not `1.0+`) to glide calmly at `3–6 in/s` on a real strip.
+
+#### Fast host verification loop (before touching hardware)
+
+You do not need to flash a board on every tuning pass:
+
+1. Compile a tiny host frame dumper against the existing native FastLED
+   shared library (`bash test` builds
+   `.build/meson-quick/ci/meson/native/fastled.so`) using matching flags
+   (`-fno-rtti -fno-exceptions -DFASTLED_STUB_IMPL=0`).
+2. Step each mode at its **measured MCU FPS** (not a made-up 60 FPS!) for
+   6–10 s after a warmup window, writing `(smooth_rgb, wire_rgb)` frames.
+3. Score every mode against the table above and iterate in ~2 s/pass until
+   every mode passes `FLOWING`, then build and verify on hardware.
+
 - **Decouple motion from frame rate:** Integrate phase from `dtMs` (clamped
   to e.g. `<= 100 ms` so stalls do not teleport) so a 60 FPS device and a
   30 FPS device move at the same physical speed.
@@ -209,8 +266,9 @@ slow `pace()` down to mask choppy 10 FPS stepping instead of fixing FPS.
 
 - `bash test --examples <Sketch> --full` builds and runs it on the host.
 - `bash lint`.
-- **Audit frame budget** for the target MCU (instruction budget + wire time
-  + crossfade 2× budget + WS2812 low-end behavior + physical travel speed).
+- **Audit frame budget & perceptual flow** for the target MCU and physical
+  strip length (instruction budget + wire time + crossfade 2× budget +
+  WS2812 two-tier dithering + `dL/dt`, `dC/dt`, `RevHz`, `v_phys`, `WJmp99`).
 - Look at it. A screenshot of the live preview, or the developer's own eyes
   on the hot-reloading tab / target strip, is the evidence that it looks
   right. A passing build is not.
