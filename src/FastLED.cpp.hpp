@@ -392,6 +392,11 @@ bool CFastLED::isPowerLimited() const FL_NO_EXCEPT {
 	return mLastShownScale < mLastRequestedScale;
 }
 
+#if defined(FL_IS_ESP_32S3) && FASTLED_RMT5
+// Keep the dispatch loop resident with RMT5 submission on S3 (#5356).
+// This is task code and still requires the flash cache enabled.
+IRAM_ATTR
+#endif
 FL_KEEP_ALIVE void CFastLED::show(fl::u8 scale) FL_NO_EXCEPT {
 	FL_SCOPED_TRACE;
 	onBeginFrame();

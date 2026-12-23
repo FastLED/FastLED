@@ -577,4 +577,7 @@
 # micros() check in throttleToMaxRefreshRate(). Local esp32s3 Blink measures
 # 320091 B image flash and 22675 B attributed RAM (rp2040 101804/7600,
 # teensy40 46080/21449). Re-pin to exact hosted measurement if it differs.
-320091
+# #5356 S3 RMT5 instruction-fetch stalls. Master afc60334ec measured 320895 B
+# (+804 B since the last pin). Placing show and submission in IRAM adds 320 B
+# to Blink and drops the 35-pixel mean from 92.3 to 63.1 us (3.10.3: 76.1 us).
+321215
