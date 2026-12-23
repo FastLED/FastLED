@@ -32,7 +32,7 @@ on:
       fbuild_version:
         type: string
         required: false
-        default: "latest"
+        default: "2.5.60"
       prefer_setup_fbuild:
         description: Use the fbuild binary installed by the setup action instead of the uv dependency.
         type: boolean
@@ -220,12 +220,13 @@ jobs:
         uses: FastLED/fbuild/.github/actions/setup@main
         with:
           fbuild-version: ${{ inputs.fbuild_version }}
+          # A floating install would upgrade a restored wheel in place (#4715).
+          cache: ${{ inputs.fbuild_version != 'latest' }}
           # Partial restores drop cache-key-extra. Keep the input digest in
           # every restore prefix so a pin change cannot resurrect old LPC
           # archives (#3543). fbuild validates its own tools (fbuild#1655).
-          cache-version: v2-${{ hashFiles('platformio.ini', 'library.json', 'pyproject.toml', 'uv.lock', 'ci/boards.py') }}
+          cache-version: v3-${{ hashFiles('platformio.ini', 'library.json', 'pyproject.toml', 'uv.lock', 'ci/boards.py') }}
           cache-key-extra: ${{ steps.fbuild_board.outputs.name }}
-          install-cache-key-extra: ${{ hashFiles('pyproject.toml') }}
           # PR-context board jobs RESTORE but never SAVE. A PR's cache is
           # written under `refs/pull/<N>/merge`, a scope no other run can
           # ever read (master pushes key off `refs/heads/master`), so every

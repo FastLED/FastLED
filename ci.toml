@@ -70,8 +70,9 @@ pr = { mode = "none", families = [], trim = "on-close" }
 # 6144MB and the budget to 15GB. Per-job isolation of these entries (a
 # per-job cache-version in the workflows) would shrink them; that needs owner
 # approval and is not part of this change.
+# Match all build-key generations under one quota, excluding fbuild-install-.
 [cache.family]
-fbuild = { prefix = "fbuild-v1-", max = "6144MB", per = "none", lockfile = true, evict = "lru" }
+fbuild = { prefix = "fbuild-v", max = "6144MB", per = "none", lockfile = true, evict = "lru" }
 fbuild-install = { prefix = "fbuild-install-", max = "256MB", per = "none", lockfile = true, evict = "lru" }
 uv = { prefix = "setup-uv-", max = "256MB", per = "none", lockfile = true, evict = "lru" }
 rust-lint = { prefix = "rust-lint-", max = "512MB", per = "none", lockfile = true, evict = "lru" }

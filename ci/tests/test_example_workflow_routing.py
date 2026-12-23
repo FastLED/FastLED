@@ -11,6 +11,12 @@ import yaml
 from running_process import RunningProcess
 
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
+
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 EXPECTED_POOL_SELECT = (
@@ -353,3 +359,53 @@ def test_self_hosted_native_jobs_isolate_uv_before_setup(suite: str) -> None:
     assert _as_dict(steps[setup]["with"])["enable-cache"] == (
         "${{ runner.environment != 'self-hosted' }}"
     )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "build_template",
+        "build_clone_and_compile",
+        "build_esp_extra_libs",
+        "mp3_cpu_audit",
+    ],
+)
+def test_fbuild_setup_restores_only_exact_wheel_installs(name: str) -> None:
+    manifest = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    floor = re.search(r'"fbuild>=(\d+\.\d+\.\d+)"', manifest)
+    assert floor is not None
+    workflow = (WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8")
+    data = _as_dict(cast(object, yaml.load(workflow, Loader=yaml.BaseLoader)))
+    installs = [
+        _as_dict(step["with"])
+        for job in _as_dict(data["jobs"]).values()
+        for item in _as_list(_as_dict(job).get("steps", []))
+        if str((step := _as_dict(item)).get("uses")).startswith(
+            "FastLED/fbuild/.github/actions/setup@"
+        )
+    ]
+    assert len(installs) == 1
+    setup = installs[0]
+    # latest always reinstalls. A variable suffix also forces pip --upgrade
+    # after a prefix match because setup drops that suffix on restore.
+    version = setup["fbuild-version"]
+    if version == "${{ inputs.fbuild_version }}":
+        call = _as_dict(_as_dict(data["on"])["workflow_call"])
+        version = _as_dict(_as_dict(call["inputs"])["fbuild_version"])["default"]
+        assert setup["cache"] == "${{ inputs.fbuild_version != 'latest' }}"
+    assert version == floor[1]
+    assert not setup.get("install-cache-key-extra")
+    # The action also drops cache-key-extra when restoring build artifacts.
+    prefix = str(setup.get("cache-version", ""))
+    assert "hashFiles(" in prefix and "'pyproject.toml'" in prefix
+    assert "hashFiles(" not in str(setup.get("cache-key-extra", ""))
+
+    policy = _as_dict(
+        cast(object, tomllib.loads((ROOT / "ci.toml").read_text(encoding="utf-8")))
+    )
+    families = _as_dict(_as_dict(policy["cache"])["family"])
+    build_prefix = _as_dict(families["fbuild"])["prefix"]
+    assert isinstance(build_prefix, str)
+    for namespace in ("v1-", "v2-", prefix):
+        assert f"fbuild-{namespace}".startswith(build_prefix)
+    assert not "fbuild-install-".startswith(build_prefix)
