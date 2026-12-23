@@ -38,13 +38,18 @@
 
 #include <Arduino.h>  // millis(), micros(), delay()
 
-// Cold-vs-warm mode (#5422): the ROM call that empties the flash cache. On the
-// C3/C6/H2 the one L1 cache serves both code and rodata fetched from flash.
-// These lines are a one-off measurement probe for the RISC-V ESP flash-XIP
-// cache (the same chips fl::InstructionCounter supports); no core API exists
-// or is warranted for evicting a cache, and other targets report
-// cache_flush_supported=false.
-#if defined(FL_IS_ESP_32C6) // ok platform specific - #5422 flash-cache probe; cache eviction has no core API and is meaningful only on flash-XIP RISC-V ESP
+// The RISC-V targets share a cache for flash code and rodata. S3 has
+// separate caches. Invalidate only its executable mapping via ESP-IDF.
+#if defined(FL_IS_ESP_32S3) && FL_HAS_INCLUDE("esp_cache.h") // ok platform specific - no core API for S3 I-cache eviction (#5356)
+#include "esp_cache.h" // ok platform headers; ok platform specific - only IDF exposes S3 instruction invalidation
+#endif
+#if defined(FL_IS_ESP_32S3) && defined(ESP_CACHE_MSYNC_FLAG_TYPE_INST) && defined(CONFIG_ESP32S3_INSTRUCTION_CACHE_LINE_SIZE) // ok platform specific - older IDF releases lack instruction msync
+extern "C" {
+extern char _text_start[];
+extern char _text_end[];
+}
+#define FL_TIMING_DRIFT_HAS_CACHE_FLUSH 1
+#elif defined(FL_IS_ESP_32C6) // ok platform specific - #5422 flash-cache probe; cache eviction has no core API and is meaningful only on flash-XIP RISC-V ESP
 #include "esp32c6/rom/cache.h"  // ok platform headers; ok platform specific - ROM Cache_Invalidate_ICache_All() for the #5422 probe, no core equivalent
 #define FL_TIMING_DRIFT_HAS_CACHE_FLUSH 1
 #elif defined(FL_IS_ESP_32C3) // ok platform specific - #5422 flash-cache probe; cache eviction has no core API and is meaningful only on flash-XIP RISC-V ESP
@@ -128,7 +133,7 @@ struct ColdWarmSide {
 
 struct ColdWarmResult {
     bool valid_pin;
-    bool supported;          // false where no cache flush exists (cold == warm)
+    bool supported;          // true only if every eviction succeeded
     int pin;
     int num_leds;
     int repeats;
@@ -270,11 +275,16 @@ inline void measureShows(DriftResult& r, CRGB* leds, int num_leds, int iteration
     FastLED.setMaxRefreshRate(0);
 }
 
-/// Empty the flash cache so the next show() fetches its code and rodata from
-/// flash. Interrupts stay off for the ROM call so no handler fetches through
-/// a half-invalidated cache.
+/// Invalidate before timing. On S3 the SDK handles synchronization and
+/// requires the address and length to be aligned for memory-to-cache sync.
 inline bool evictFlashCache() {
-#if FL_TIMING_DRIFT_HAS_CACHE_FLUSH
+#if FL_TIMING_DRIFT_HAS_CACHE_FLUSH && defined(FL_IS_ESP_32S3) // ok platform specific - core has no split-cache eviction API
+    constexpr uintptr_t mask = CONFIG_ESP32S3_INSTRUCTION_CACHE_LINE_SIZE - 1;
+    const uintptr_t start = reinterpret_cast<uintptr_t>(_text_start) & ~mask;
+    const uintptr_t end = (reinterpret_cast<uintptr_t>(_text_end) + mask) & ~mask;
+    return esp_cache_msync(reinterpret_cast<void*>(start), end - start, // ok platform specific - only IDF exposes S3 instruction invalidation
+                           ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_TYPE_INST) == ESP_OK;
+#elif FL_TIMING_DRIFT_HAS_CACHE_FLUSH
     fl::isr::critical_section cs;
     Cache_Invalidate_ICache_All();  // ok platform specific - ROM cache flush for the #5422 probe, no core equivalent
     return true;
@@ -340,7 +350,9 @@ inline void measureColdWarm(ColdWarmResult& r, CRGB* leds, int num_leds, int rep
             r.ready_timeouts++;
             continue;
         }
-        evictFlashCache();
+        if (!evictFlashCache()) {
+            r.supported = false;
+        }
         ColdWarmSide cold{0, 0, 0, 0, 0xFFFFFFFFu, 0};
         timeOneShow(cold, r.cpu_mhz, countInstructions);
         if (!waitForDriversReady()) {
