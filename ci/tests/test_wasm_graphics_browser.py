@@ -421,3 +421,53 @@ def test_sparse_layout_stays_within_texture_budget(
         span,
     )
     assert result == {"size": [2048, 2048], "corners": [255, 255]}
+
+
+def test_stopped_audio_source_cannot_report_late(graphics_page: Page) -> None:
+    result: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """async () => {
+        const { FastLEDAudioEngine } = await import('/src/engine/audioEngine.ts');
+        const { engineStore } = await import('/src/engine/store.ts');
+        let packets = 0;
+        const engine = new FastLEDAudioEngine(() => { packets += 1; });
+        const script = {connect() {}, disconnect() {}};
+        const ctx = {currentTime: 0, destination: {}, createScriptProcessor: () => script,
+            createMediaElementSource: () => ({connect() {}, disconnect() {}})};
+        const play = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = async () => {};
+        await engine.playElement(ctx, 'data:audio/wav,', 'old.wav', engine.opGen);
+        HTMLMediaElement.prototype.play = play;
+        const element = engine.audioElement;
+        const loud = {inputBuffer: {getChannelData: () => new Float32Array(8).fill(0.5)},
+            outputBuffer: {getChannelData: () => new Float32Array(8)}};
+        script.onaudioprocess(loud);
+        const live = packets;
+        engine.stop();
+        script.onaudioprocess(loud);
+        element.dispatchEvent(new Event('play'));
+        return {live, late: packets - live, playing: engineStore.getSnapshot().audio.playing};
+    }"""
+    )
+    assert result == {"live": 1, "late": 0, "playing": False}
+
+
+def test_skipped_sketch_track_loads_once_the_player_is_free(
+    graphics_page: Page,
+) -> None:
+    result: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """async () => {
+        const { FastLEDRuntime } = await import('/src/engine/runtime.ts');
+        const runtime = new FastLEDRuntime();
+        const loaded = [];
+        const audio = {inUse: true, loadUrl: async (url) => { loaded.push(url); }};
+        Object.defineProperty(runtime, 'audio', {value: audio});
+        const elements = [{id: 1, name: 'a', type: 'audio', url: '/a.wav'}];
+        runtime.autoLoadAudio(elements);
+        const whileBusy = loaded.length;
+        audio.inUse = false;
+        runtime.autoLoadAudio(elements);
+        runtime.autoLoadAudio(elements);
+        return {whileBusy, loaded};
+    }"""
+    )
+    assert result == {"whileBusy": 0, "loaded": ["/a.wav"]}

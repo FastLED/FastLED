@@ -380,11 +380,9 @@ export class FastLEDRuntime {
       console.error(`Startup failed: ${message}`);
       engineStore.appendConsole('debug', 'error', `Startup failed: ${message}`);
       engineStore.setStatus('error', message);
-      if (!this.assetsInstalled) {
-        // Nothing can start this sketch any more. A worker left alive would keep
-        // the transferred canvas and a half-filled filesystem.
-        this.releaseWorker('Startup failed');
-      }
+      // A worker left alive would keep the transferred canvas, and could still
+      // finish setup() behind the error message.
+      this.releaseWorker('Startup failed');
     } finally {
       this.attaching = false;
     }
@@ -518,13 +516,13 @@ export class FastLEDRuntime {
       if (element?.type !== 'audio' || !element.url) continue;
       const key = String(element.id);
       if (this.autoLoadedAudioUrls.get(key) === element.url) continue;
-      this.autoLoadedAudioUrls.set(key, element.url);
       // C++ takes one PCM stream for the whole sketch, so only one source can
       // play. The first track, or whatever the user picked, keeps it.
       if (this.audio.inUse) {
         engineStore.appendConsole('debug', 'warn', `Audio is already in use; not loading ${element.url}`);
         continue;
       }
+      this.autoLoadedAudioUrls.set(key, element.url);
       void this.audio.loadUrl(element.url);
     }
   }

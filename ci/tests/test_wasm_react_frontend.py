@@ -571,6 +571,24 @@ def test_rejected_file_install_releases_the_worker(
     assert page.evaluate("() => window.fastLEDRuntime.worker === null")
 
 
+def test_failed_setup_releases_the_worker(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _serve_controls(page, mock_server_url)
+    body = _mock_wasm_js(True).replace(
+        "moduleConfig.print('FlowRing setup complete');",
+        "throw new Error('setup exploded');",
+    )
+    page.route(
+        "**/fastled.js",
+        lambda route: route.fulfill(body=body, content_type="text/javascript"),
+    )
+    page.goto(f"{mock_server_url}/")
+    expect(page.get_by_role("alert")).to_contain_text("setup exploded")
+    assert page.evaluate("() => window.fastLEDRuntime.worker === null")
+
+
 def test_failed_initialization_releases_the_worker(
     fresh_page: Page, mock_server_url: str
 ) -> None:

@@ -17,7 +17,7 @@ export class FastLEDAudioEngine {
   private audioContext: AudioContext | null = null;
   private workletLoaded = false;
   private opGen = 0;
-  /** True from when a source is requested until stop(). */
+  /** True from when a source is requested until it fails or stop() is called. */
   public inUse = false;
   private workletNode: AudioWorkletNode | null = null;
   private scriptNode: ScriptProcessorNode | null = null;
@@ -59,6 +59,8 @@ export class FastLEDAudioEngine {
     gen: number,
   ): Promise<void> {
     const handlePacket = (samples: Int16Array, rms: number, timestampMs: number): void => {
+      // Packets already queued when the source was stopped still arrive.
+      if (gen !== this.opGen) return;
       this.sink(samples, timestampMs);
       const now = performance.now();
       if (now - this.lastLevelEmit >= 80) {
@@ -209,6 +211,7 @@ export class FastLEDAudioEngine {
   private reportFileError(error: unknown, gen: number): void {
     if (gen !== this.opGen) return;
     const blocked = error instanceof DOMException && error.name === 'NotAllowedError';
+    this.inUse = blocked;
     const message = error instanceof Error ? error.message : String(error);
     engineStore.updateAudio({
       error: blocked ? 'The browser blocked autoplay. Press Play to start.' : `Audio file failed: ${message}`,
@@ -235,24 +238,26 @@ export class FastLEDAudioEngine {
     document.body.appendChild(audio);
     this.audioElement = audio;
 
-    audio.addEventListener('loadedmetadata', () => {
+    // Media events queued before stop() must not reach the next source's state.
+    const on = (type: string, handler: () => void): void => {
+      audio.addEventListener(type, () => {
+        if (gen === this.opGen) handler();
+      });
+    };
+    on('loadedmetadata', () => {
       engineStore.updateAudio({ duration: Number.isFinite(audio.duration) ? audio.duration : 0 });
     });
-    audio.addEventListener('timeupdate', () => {
+    on('timeupdate', () => {
       engineStore.updateAudio({ currentTime: audio.currentTime });
     });
-    audio.addEventListener('play', () => {
+    on('play', () => {
       engineStore.updateAudio({ playing: true, error: ctx ? null : NO_CORS_NOTICE });
     });
-    audio.addEventListener('pause', () => {
+    on('pause', () => {
       engineStore.updateAudio({ playing: false, level: 0 });
     });
 
-    audio.addEventListener('error', () => {
-      if (gen === this.opGen) {
-        onLoadError?.();
-      }
-    });
+    on('error', () => onLoadError?.());
 
     if (ctx) {
       const source = ctx.createMediaElementSource(audio);
