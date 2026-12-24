@@ -586,5 +586,6 @@
 # hosted pin + 148.
 # #5712 (2026-12-24): +144 B caps on-chip RMT channels at what the chip's
 # word pool holds while a network is active, so frames multiplex instead of
-# failing allocation. Pin = previous pin + 144.
-321507
+# failing allocation. Merged master builds 321483 locally; hosted runs 28 B
+# larger, so pin = 321511.
+321511
