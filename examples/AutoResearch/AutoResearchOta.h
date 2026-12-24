@@ -26,7 +26,6 @@ class json;
 
 /// @brief State for OTA autoresearch
 struct AutoResearchOtaState {
-    bool wifi_ap_active = false;
     bool ota_active = false;
 };
 
