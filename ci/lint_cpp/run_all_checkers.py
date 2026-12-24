@@ -393,13 +393,18 @@ def format_and_print_results(
 def _require_ast_tool() -> str:
     """Verify clang-query before consulting cached AST results.
 
-    Returns its version text, which is part of the cache key.
+    Returns its version and compiler arguments, which are part of the cache
+    key. On macOS the arguments carry the SDK path.
 
     A cached successful run must not make a required CI lint green when the
     tool is no longer available.  Checking the actual command also catches
     uv's fallback wrapper when its inner binary cannot be spawned.
     """
-    from ci.tools.check_noexcept import NoexceptCheckError, _find_clang_query
+    from ci.tools.check_noexcept import (
+        NoexceptCheckError,
+        _compiler_args,
+        _find_clang_query,
+    )
 
     command = _find_clang_query()
     if not command:
@@ -427,7 +432,7 @@ def _require_ast_tool() -> str:
         raise NoexceptCheckError(
             f"clang-query could not start: {diagnostic or f'exit {result.returncode}'}"
         )
-    return str(result.stdout)
+    return "\0".join((cast(str, result.stdout), *_compiler_args()))
 
 
 def run_noexcept_ast_check(file_path: str | None = None) -> CheckerResults:
@@ -451,7 +456,7 @@ def run_noexcept_ast_check(file_path: str | None = None) -> CheckerResults:
             # Outside owned src scopes — nothing to check for this file.
             return CheckerResults()
 
-    tool_version = _require_ast_tool()
+    tool_identity = _require_ast_tool()
 
     def _run() -> CheckerResults:
         results = CheckerResults()
@@ -478,7 +483,7 @@ def run_noexcept_ast_check(file_path: str | None = None) -> CheckerResults:
     return cached_ast_check(
         name="noexcept_ast",
         scope=scope,
-        tool_version=tool_version,
+        tool_identity=tool_identity,
         tool_sources=[
             PROJECT_ROOT / "ci" / "lint_cpp" / "run_all_checkers.py",
             PROJECT_ROOT / "ci" / "tools" / "check_noexcept.py",
@@ -517,7 +522,7 @@ def run_combined_ast_check() -> tuple[CheckerResults, CheckerResults]:
     )
     from ci.tools.check_ast_combined import find_combined_hits
 
-    tool_version = _require_ast_tool()
+    tool_identity = _require_ast_tool()
 
     def _shape() -> tuple[CheckerResults, CheckerResults]:
         noexcept_results = CheckerResults()
@@ -567,7 +572,7 @@ def run_combined_ast_check() -> tuple[CheckerResults, CheckerResults]:
     noexcept_cached = cached_ast_check(
         name="noexcept_ast",
         scope="all",
-        tool_version=tool_version,
+        tool_identity=tool_identity,
         tool_sources=tool_sources,
         baseline_path=None,
         runner=_runner_noexcept,
@@ -575,7 +580,7 @@ def run_combined_ast_check() -> tuple[CheckerResults, CheckerResults]:
     array_param_cached = cached_ast_check(
         name="array_param_ast",
         scope="all",
-        tool_version=tool_version,
+        tool_identity=tool_identity,
         tool_sources=tool_sources,
         baseline_path=PROJECT_ROOT / ARRAY_BASELINE if ARRAY_BASELINE else None,
         runner=_runner_array_param,
@@ -607,7 +612,7 @@ def run_array_param_ast_check(file_path: str | None = None) -> CheckerResults:
         else:
             return CheckerResults()
 
-    tool_version = _require_ast_tool()
+    tool_identity = _require_ast_tool()
 
     def _run() -> CheckerResults:
         results = CheckerResults()
@@ -630,7 +635,7 @@ def run_array_param_ast_check(file_path: str | None = None) -> CheckerResults:
     return cached_ast_check(
         name="array_param_ast",
         scope=scope,
-        tool_version=tool_version,
+        tool_identity=tool_identity,
         tool_sources=[
             PROJECT_ROOT / "ci" / "lint_cpp" / "run_all_checkers.py",
             PROJECT_ROOT / "ci" / "tools" / "check_array_params.py",

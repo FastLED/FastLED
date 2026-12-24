@@ -77,12 +77,12 @@ def daemon(monkeypatch: pytest.MonkeyPatch) -> _FakeDaemon:
 
 
 def _cached(
-    runner: Callable[[], CheckerResults], tool_version: str = "1"
+    runner: Callable[[], CheckerResults], tool_identity: str = "1"
 ) -> CheckerResults:
     return ast_cache.cached_ast_check(
         name="probe",
         scope="all",
-        tool_version=tool_version,
+        tool_identity=tool_identity,
         tool_sources=[],
         baseline_path=None,
         runner=runner,
@@ -148,7 +148,7 @@ def test_cached_violations_replay_until_the_tool_changes(daemon: _FakeDaemon) ->
     assert second.violations == first.violations
     assert second.has_violations()
 
-    _cached(runner, tool_version="2")
+    _cached(runner, tool_identity="2")
     assert runs == ["run", "run"]
 
 
@@ -170,6 +170,35 @@ def test_unavailable_daemon_runs_the_check_uncached(
     monkeypatch.setattr(daemon, "start", refuse)
     assert _cached(_one_violation).has_violations()
     assert "without the AST cache: no daemon" in capsys.readouterr().err
+
+
+def test_translation_units_are_cache_inputs() -> None:
+    inputs = {path.name for path in ast_cache._iter_translation_units()}
+    used = {
+        Path(tu).name
+        for tu, _ in check_noexcept._scope_tus("all")
+        if tu.startswith("ci/")
+    }
+    assert used
+    assert used <= inputs
+
+
+def test_compiler_arguments_are_part_of_the_tool_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(check_noexcept, "_find_clang_query", lambda: ["clang-query"])
+    monkeypatch.setattr(
+        run_all_checkers.RunningProcess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="21", stderr=""),
+    )
+    identities: set[str] = set()
+    for sdk in ("/sdk/a", "/sdk/b"):
+        monkeypatch.setattr(
+            check_noexcept, "_compiler_args", lambda sdk=sdk: ["-isysroot", sdk]
+        )
+        identities.add(run_all_checkers._require_ast_tool())
+    assert len(identities) == 2
 
 
 def test_real_daemon_invalidates_on_source_edits(

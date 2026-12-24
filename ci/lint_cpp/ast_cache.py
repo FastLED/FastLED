@@ -2,8 +2,9 @@
 
 `check_noexcept` and `check_array_params` re-parse the source tree on every
 clang-query run, which costs 10-17 seconds even when nothing changed. Their
-result depends only on the sources, the tool's own Python, the baseline and
-the clang-query version, so `zccache.exec_cached` stores the violations keyed
+result depends only on the sources, the translation units that include them,
+the tool's own Python, the baseline, and the clang-query version and arguments,
+so `zccache.exec_cached` stores the violations keyed
 on the content of those inputs.
 """
 
@@ -39,6 +40,11 @@ def _iter_source_files() -> Iterable[Path]:
             yield path
 
 
+def _iter_translation_units() -> Iterable[Path]:
+    """The checked-in TUs that pull src/ headers into clang-query."""
+    return (PROJECT_ROOT / "ci" / "tools").glob("_*_tu.cpp")
+
+
 def _serialize_results(results: CheckerResults) -> bytes:
     payload = [
         {
@@ -70,7 +76,7 @@ def _deserialize_results(data: bytes) -> CheckerResults | None:
 def cached_ast_check(
     name: str,
     scope: str,
-    tool_version: str,
+    tool_identity: str,
     tool_sources: list[Path],
     baseline_path: Path | None,
     runner: Callable[[], CheckerResults],
@@ -82,7 +88,7 @@ def cached_ast_check(
     still runs, uncached, with a warning: losing the cache must neither skip
     nor fail a required check.
     """
-    inputs = [*_iter_source_files(), *tool_sources]
+    inputs = [*_iter_source_files(), *_iter_translation_units(), *tool_sources]
     if baseline_path is not None and baseline_path.is_file():
         inputs.append(baseline_path)
 
@@ -101,7 +107,7 @@ def cached_ast_check(
             name=name,
             input_files=sorted(inputs),
             input_env={},
-            extra_key="\0".join((_SCHEMA, scope, tool_version)).encode("utf-8"),
+            extra_key="\0".join((_SCHEMA, scope, tool_identity)).encode("utf-8"),
             runner=run,
         )
     except RuntimeError as exc:
