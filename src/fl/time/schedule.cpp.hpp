@@ -128,9 +128,9 @@ DayContribution evalDay(i64 utc_epoch, const SolarDay& day,
             in_dawn = true;
         }
     } else if (!is_primary_day) {
-        // For SUNSET_ONLY as a neighbor day, only its dusk spillover past
-        // midnight contributes (not daylight hours on the wrong day).
-        if (utc_epoch < w.mDuskStart) {
+        // For SUNSET_ONLY as a neighbor day, keep its daylight active from its
+        // solar noon through its (possibly midnight-shifted) dusk ramp.
+        if (utc_epoch < day.mSolarNoonUtc) {
             return out;
         }
     }
@@ -147,9 +147,9 @@ DayContribution evalDay(i64 utc_epoch, const SolarDay& day,
             in_dusk = true;
         }
     } else if (!is_primary_day) {
-        // For SUNRISE_ONLY as a neighbor day, only its dawn spillover before
-        // midnight contributes.
-        if (utc_epoch >= w.mDawnEnd) {
+        // For SUNRISE_ONLY as a neighbor day, keep its daylight active from its
+        // (possibly pre-midnight-shifted) dawn ramp up to its solar noon.
+        if (utc_epoch >= day.mSolarNoonUtc) {
             return out;
         }
     }
@@ -229,10 +229,16 @@ void DuskToDawn::ensureDayCached(i64 utc_epoch) FL_NO_EXCEPT {
         localSolarDayIndex(utc_epoch, mConfig.mLocation.mLongitude);
     if (!mHasCache || day_idx != mCachedDayIndex) {
         // Anchor all three cached days on the cached day's mean local solar
-        // noon (depends solely on day_idx, never on which second warmed cache).
+        // noon (depends solely on day_idx, clamped within solar epoch bounds).
         const i64 lon_off = static_cast<i64>(
             static_cast<double>(mConfig.mLocation.mLongitude) * 240.0);
-        const i64 day_center = day_idx * kSecondsPerDay + 43200LL - lon_off;
+        i64 day_center = day_idx * kSecondsPerDay + 43200LL - lon_off;
+        if (day_center > kMaxSolarUtcEpoch) {
+            day_center = kMaxSolarUtcEpoch;
+        }
+        if (day_center < kMinSolarUtcEpoch) {
+            day_center = kMinSolarUtcEpoch;
+        }
         mCachedDay =
             fl::solarDay(day_center, mConfig.mLocation, mConfig.mTwilight);
         mPrevDay = (day_center >= kMinSolarUtcEpoch + kSecondsPerDay)

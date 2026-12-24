@@ -245,19 +245,16 @@ SolarDay solarDay(i64 utc_epoch, GeoLocation loc, Twilight tw) FL_NO_EXCEPT {
 
     const double cos_ha_off = time_detail::computeCosHourAngle(
         lat_rad, noon_eph.mDeclRad, time_detail::kOfficialZenithDeg);
-    if (cos_ha_off < -1.0) {
-        out.mStatus = SolarStatus::POLAR_DAY;
-        return out;
-    }
-    if (cos_ha_off > 1.0) {
-        out.mStatus = SolarStatus::POLAR_NIGHT;
-        return out;
-    }
 
+    // Do not early-return on noon-only declination: on polar-cusp days,
+    // declination drift between midnight and noon can create a genuine sunrise
+    // or sunset even when noon's cos_ha is slightly outside [-1, +1].
     const double ha_off_sec0 =
-        time_detail::radToDeg(
-            fl::acos(time_detail::clampDouble(cos_ha_off, -1.0, 1.0))) *
-        240.0;
+        cos_ha_off < -1.0
+            ? 43200.0
+            : (cos_ha_off > 1.0
+                   ? 0.0
+                   : time_detail::radToDeg(fl::acos(cos_ha_off)) * 240.0);
 
     // Mean local solar day bounds (continuous across localSolarDayIndex flips).
     const double day_begin_rel = -lon_offset_sec;
