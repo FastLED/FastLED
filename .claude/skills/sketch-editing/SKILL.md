@@ -1,6 +1,6 @@
 ---
 name: sketch-editing
-description: Create or edit a FastLED sketch (an .ino and its sibling files under examples/ or a user sketch folder) with a live web-compiler preview. Use whenever a task writes or changes a sketch, designs effects or animations, or iterates on how a sketch looks. Mandate - no sketch is uploaded (committed to a shared branch, pushed, put in a PR, merged, or flashed to a board) without an explicit request from the developer.
+description: Create or edit a FastLED sketch (an .ino and its sibling files under examples/ or a user sketch folder) with a live web-compiler preview, MCU frame-time/instruction-budget discipline, WS2812 low-end colour quality, physical-scale flow pacing, and autonomous Wi-Fi OTA / dusk-to-dawn installation patterns. Use whenever a task writes or changes a sketch, designs effects or animations, or iterates on how a sketch looks or performs. Mandate - no sketch is uploaded (committed to a shared branch, pushed, put in a PR, merged, or flashed to a board) without an explicit request from the developer.
 ---
 
 # Sketch editing
@@ -60,6 +60,17 @@ If you uploaded a sketch without a request, say so at once and plainly. Do
 not revert, force-push or close anything to hide it — those are uploads
 too. Ask the developer what they want.
 
+## Focused reference guides & tooling
+
+Load the matching reference guide before deep visual, performance, or
+hardware-deployment work (keeps routine edits lean):
+
+| When you are doing... | Read / run |
+| --- | --- |
+| Designing effects, tuning FPS, fixing WS2812 low-end banding, calibrating strip speed, or triaging white flashes | `references/perf-and-perceptual-flow.md` |
+| Auditing rendered frame smoothness, physical speed, wire shimmer, and single-frame flash impulses on host | `uv run python .agents/skills/sketch-editing/scripts/flow_analyzer.py <dump.bin> --leds-per-meter <N> --strict` (add `--visible-leds <M>` only when visible LEDs are a leading prefix `[0..M)`, or crop the dump first) |
+| Building a wall-powered, headless, Wi-Fi OTA (`fl::net::Link`), or dusk-to-dawn (`fl::net::WorldClock` + `fl::DuskToDawn`) installation | `references/autonomous-installations.md` |
+
 ## Workflow
 
 ### 1. Start the live preview as soon as the folder exists
@@ -81,6 +92,12 @@ runs `uv sync` and will otherwise downgrade the CLI.
 Do not switch branches while the preview runs. Checking out a branch that
 lacks the sketch deletes the folder under the watcher.
 
+> **WASM preview blind spot:** The browser preview runs on a multi-GHz desktop
+> CPU with hardware FPU and SIMD, so a 30M-instruction software-float loop
+> renders at 60 FPS in Chrome while collapsing to **4 FPS** on an ESP32-C6.
+> Never infer microcontroller FPS or physical strip velocity from the web
+> preview alone — read `references/perf-and-perceptual-flow.md`.
+
 ### 2. Sketch rules
 
 - New sketches under `examples/` need the `// FL_AGENT_ALLOW_NEW_EXAMPLE`
@@ -93,21 +110,37 @@ lacks the sketch deletes the folder under the watcher.
   anonymous-namespace names collide across files. Use a named namespace.
 - `concept`, `requires` and other C++20 keywords break the WASM build; do not
   use them as identifiers.
+- Never write bare `while (!Serial)` (use `fl::serial_wait(2000)` so headless
+  wall-powered devices never wedge); never insert blocking `delay()` inside
+  animation loops.
 - Follow `agents/examples.md` and `agents/docs/cpp-standards.md`.
 
-### 3. Colour quality
+### 3. Colour quality & motion basics
 
-Slow, dim animations show every 8-bit rounding as stair steps. Do the colour
-maths in 8.8 fixed point (`fl::CRGB16`, `ColorFromPaletteHD`) and convert to
-8-bit once, at the end, folding brightness and colour correction into that
-one step. `examples/FlowRing/hd.h` is a worked example.
+- **Compute in 8.8 fixed point, quantize once:** Do palette lookups, blends,
+  and fades in `fl::CRGB16` / `ColorFromPaletteHD` and convert to 8-bit `CRGB`
+  once at the end, folding brightness and colour correction into that single
+  pass (`examples/FlowRing/hd.h` is a worked example).
+- **Decouple motion from frame rate:** Integrate phase from `dtMs`, capping
+  only exceptional stalls well above the strip's normal frame period (e.g.
+  `max(100 ms, 2 * max(wire_time_ms, render_time_ms))`) so both long strips
+  and CPU-bound frames preserve real-time speed while stalls do not teleport.
+- For WS2812 low-end two-tier dithering, MCU instruction budgets, perceptual
+  flow comfort bands, and `MaxStep1f` (`--max-step-1f`) flash-impulse checks,
+  read `references/perf-and-perceptual-flow.md`.
 
 ### 4. Verify before reporting
 
 - `bash test --examples <Sketch> --full` builds and runs it on the host.
 - `bash lint`.
+- For serene/ambient flowing effects on target MCUs, audit frame budget and
+  perceptual flow (`uv run python .agents/skills/sketch-editing/scripts/flow_analyzer.py <dump.bin> --leds-per-meter <N> --strict`, passing the real strip density and adding `--visible-leds <M>` only when visible LEDs form a leading prefix of the dump); for
+  intentionally static, beat-flash, or strobe effects, check the metrics that
+  fit the design (e.g. FPS, `WJmp99`, or `--no-impulse-gate`). For standalone
+  appliances, complete the headless/OTA checklist in
+  `references/autonomous-installations.md`.
 - Look at it. A screenshot of the live preview, or the developer's own eyes
-  on the hot-reloading tab, is the evidence that it looks right. A passing
-  build is not.
+  on the hot-reloading tab / target strip, is the evidence that it looks
+  right. A passing build is not.
 
 Then report and ask, as above.
