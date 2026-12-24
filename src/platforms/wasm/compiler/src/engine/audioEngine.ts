@@ -27,7 +27,7 @@ export class FastLEDAudioEngine {
     this.sink = sink;
   }
 
-  private async ensureAudioContext(): Promise<AudioContext> {
+  private getAudioContext(): AudioContext {
     if (!this.audioContext) {
       const Ctor =
         window.AudioContext ??
@@ -37,10 +37,15 @@ export class FastLEDAudioEngine {
       }
       this.audioContext = new Ctor();
     }
-    if (this.audioContext.state === 'suspended') {
-      await this.audioContext.resume();
-    }
     return this.audioContext;
+  }
+
+  private async ensureAudioContext(): Promise<AudioContext> {
+    const ctx = this.getAudioContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    return ctx;
   }
 
   private async attachProcessor(
@@ -142,52 +147,131 @@ export class FastLEDAudioEngine {
       if (gen !== this.opGen) return;
       const url = URL.createObjectURL(file);
       this.objectUrl = url;
+      await this.playElement(ctx, url, file.name, gen);
+    } catch (error) {
+      this.reportFileError(error, gen);
+    }
+  }
 
-      const audio = new Audio(url);
-      audio.loop = true;
+  /** Load a track named by the sketch. Runs without a user gesture. */
+  async loadUrl(url: string): Promise<void> {
+    this.stop();
+    const gen = this.opGen;
+    console.log(`Auto-loading audio from URL: ${url}`);
+    try {
+      const target = new URL(url, window.location.href);
+      const name = target.pathname.split('/').pop() || url;
+      const ctx = this.getAudioContext();
+      // Without a user gesture resume() can stay pending until one happens, so
+      // do not wait for it: the player must still appear, with a Play button.
+      void ctx.resume().catch(() => {});
+      await this.playElement(ctx, target.href, name, gen, () => {
+        if (target.origin !== window.location.origin) {
+          void this.playUrlWithoutCors(target.href, name);
+        }
+      });
+      if (gen === this.opGen) {
+        console.log('Audio auto-load from URL complete');
+      }
+    } catch (error) {
+      this.reportFileError(error, gen);
+    }
+  }
+
+  /**
+   * Browsers give WebAudio only silence for media served without CORS headers,
+   * so play such a track directly and say why the sketch cannot hear it.
+   */
+  private async playUrlWithoutCors(url: string, name: string): Promise<void> {
+    this.stop();
+    const gen = this.opGen;
+    try {
+      await this.playElement(null, url, name, gen);
+      if (gen === this.opGen) {
+        engineStore.updateAudio({
+          error: 'This server does not send CORS headers, so the sketch cannot react to the track.',
+        });
+      }
+    } catch (error) {
+      if (this.audioElement?.error) {
+        // On a cross-origin-isolated page (needed for WASM threads) the browser
+        // blocks such media outright, with no detail in the media error.
+        error = new Error('the track could not be loaded; its server must allow cross-origin use (CORS).');
+      }
+      this.reportFileError(error, gen);
+    }
+  }
+
+  private reportFileError(error: unknown, gen: number): void {
+    if (gen !== this.opGen) return;
+    const blocked = error instanceof DOMException && error.name === 'NotAllowedError';
+    const message = error instanceof Error ? error.message : String(error);
+    engineStore.updateAudio({
+      error: blocked ? 'The browser blocked autoplay. Press Play to start.' : `Audio file failed: ${message}`,
+      playing: false,
+    });
+  }
+
+  /** Play `url`, routed through WebAudio to the sketch when `ctx` is given. */
+  private async playElement(
+    ctx: AudioContext | null,
+    url: string,
+    name: string,
+    gen: number,
+    onLoadError?: () => void,
+  ): Promise<void> {
+    const audio = new Audio();
+    audio.loop = true;
+    if (ctx) {
       audio.crossOrigin = 'anonymous';
-      this.audioElement = audio;
+    }
+    audio.src = url;
+    audio.className = 'audio-player';
+    audio.hidden = true;
+    document.body.appendChild(audio);
+    this.audioElement = audio;
 
-      audio.addEventListener('loadedmetadata', () => {
-        engineStore.updateAudio({ duration: Number.isFinite(audio.duration) ? audio.duration : 0 });
-      });
-      audio.addEventListener('timeupdate', () => {
-        engineStore.updateAudio({ currentTime: audio.currentTime });
-      });
-      audio.addEventListener('play', () => {
-        engineStore.updateAudio({ playing: true });
-      });
-      audio.addEventListener('pause', () => {
-        engineStore.updateAudio({ playing: false, level: 0 });
-      });
+    audio.addEventListener('loadedmetadata', () => {
+      engineStore.updateAudio({ duration: Number.isFinite(audio.duration) ? audio.duration : 0 });
+    });
+    audio.addEventListener('timeupdate', () => {
+      engineStore.updateAudio({ currentTime: audio.currentTime });
+    });
+    audio.addEventListener('play', () => {
+      engineStore.updateAudio({ playing: true, error: null });
+    });
+    audio.addEventListener('pause', () => {
+      engineStore.updateAudio({ playing: false, level: 0 });
+    });
 
+    audio.addEventListener('error', () => {
+      if (gen === this.opGen) {
+        onLoadError?.();
+      }
+    });
+
+    if (ctx) {
       const source = ctx.createMediaElementSource(audio);
       this.sourceNode = source;
       await this.attachProcessor(ctx, source, true);
-      if (gen !== this.opGen) {
-        this.disconnectNodes();
-        audio.pause();
-        audio.src = '';
-        URL.revokeObjectURL(url);
-        return;
-      }
-
-      engineStore.updateAudio({
-        source: 'file',
-        fileName: file.name,
-        playing: false,
-        currentTime: 0,
-        duration: Number.isFinite(audio.duration) ? audio.duration : 0,
-        level: 0,
-        error: null,
-      });
-
-      await audio.play();
-    } catch (error) {
-      if (gen !== this.opGen) return;
-      const message = error instanceof Error ? error.message : String(error);
-      engineStore.updateAudio({ error: `Audio file failed: ${message}`, playing: false });
     }
+    if (gen !== this.opGen) {
+      // stop() already released this element and its object URL.
+      this.disconnectNodes();
+      return;
+    }
+
+    engineStore.updateAudio({
+      source: 'file',
+      fileName: name,
+      playing: false,
+      currentTime: 0,
+      duration: Number.isFinite(audio.duration) ? audio.duration : 0,
+      level: 0,
+      error: null,
+    });
+
+    await audio.play();
   }
 
   toggleFilePlayback(): void {
@@ -195,6 +279,7 @@ export class FastLEDAudioEngine {
       return;
     }
     if (this.audioElement.paused) {
+      void this.audioContext?.resume().catch(() => {});
       void this.audioElement.play().catch((error) => {
         const message = error instanceof Error ? error.message : String(error);
         engineStore.updateAudio({ error: `Playback failed: ${message}` });
@@ -258,11 +343,9 @@ export class FastLEDAudioEngine {
     } catch (error) {
       if (gen !== this.opGen) return;
       const message = error instanceof Error ? error.message : String(error);
+      // Release any track granted before the failure so the device goes inactive.
+      this.stop();
       engineStore.updateAudio({
-        source: 'none',
-        playing: false,
-        fileName: null,
-        level: 0,
         error: `Microphone unavailable: ${message}`,
       });
     }
@@ -274,6 +357,7 @@ export class FastLEDAudioEngine {
     if (this.audioElement) {
       this.audioElement.pause();
       this.audioElement.src = '';
+      this.audioElement.remove();
       this.audioElement = null;
     }
     if (this.objectUrl) {

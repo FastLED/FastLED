@@ -244,6 +244,16 @@ function extractFrameData(): FrameDataWithMap | null {
   return frame;
 }
 
+const loggedAudioStages = new Set<string>();
+
+/** Mark each audio pipeline stage once; ci/wasm_audio_drag_drop_test.py waits for these. */
+function logAudioOnce(stage: string): void {
+  if (!loggedAudioStages.has(stage)) {
+    loggedAudioStages.add(stage);
+    console.log(stage);
+  }
+}
+
 function flushAudioSamples(): void {
   const wasm = state.wasm;
   if (!wasm || state.audioQueue.length === 0) {
@@ -262,6 +272,7 @@ function flushAudioSamples(): void {
         ptr,
       );
       wasm.ccall('pushAudioSamples', null, ['number', 'number', 'number'], [ptr, packet.samples.length, packet.timestamp]);
+      logAudioOnce('First audio sample flushed to WASM');
     } catch {
       // Sketch may not export pushAudioSamples.
     } finally {
@@ -365,6 +376,9 @@ function postFrameToMainThread(frameData: FrameDataWithMap): void {
       transfer.push(strip.pixel_data.buffer);
     }
   }
+  // screenMaps below carries layout changes; structured clone would otherwise
+  // copy the whole map with every frame and look like a new layout.
+  delete frameData.screenMap;
   const payload = {
     frameData,
     frameNumber: state.frameCount,
@@ -707,6 +721,7 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
             state.audioQueue.shift();
           }
           state.audioQueue.push({ samples: new Int16Array(buf, 0, count), timestamp });
+          logAudioOnce('First audio sample buffered');
         }
         break;
       }

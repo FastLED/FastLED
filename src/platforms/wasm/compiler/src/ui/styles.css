@@ -879,7 +879,8 @@ dialog.fl-dialog::backdrop {
   margin-right: auto;
 }
 
-#terminal-status {
+#terminal-status,
+#terminal-focus-hint {
   font-size: 12px;
   color: var(--fl-text-muted);
   min-height: 16px;

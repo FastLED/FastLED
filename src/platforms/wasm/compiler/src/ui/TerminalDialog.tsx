@@ -104,7 +104,7 @@ function createFallbackTerminal(): XtermFactoryResult {
       pre.style.outline = 'none';
       pre.addEventListener('keydown', (event) => {
         if (!dataHandler) return;
-        const seq = SPECIAL_KEYS[event.key];
+        const seq = event.key === 'Tab' && event.shiftKey ? '\x1b[Z' : SPECIAL_KEYS[event.key];
         if (seq !== undefined && !event.ctrlKey && !event.altKey && !event.metaKey) {
           event.preventDefault();
           dataHandler(seq);
@@ -177,6 +177,7 @@ export interface TerminalDialogProps {
 export function TerminalDialog({ open, onClose }: TerminalDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const copyRef = useRef<HTMLButtonElement | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const termRef = useRef<XtermFactoryResult | null>(null);
   const queueRef = useRef<object[]>([]);
@@ -409,6 +410,15 @@ export function TerminalDialog({ open, onClose }: TerminalDialogProps) {
         // Escape belongs to shell applications (vim, agents), not dialog dismissal.
         event.preventDefault();
       }}
+      onKeyDownCapture={(event) => {
+        // The shell owns Tab, Shift+Tab and Escape, so keyboard users need one
+        // reserved chord to leave it. Capture runs before xterm sees the key.
+        if (event.key === 'F6' && event.shiftKey && containerRef.current?.contains(event.target as Node)) {
+          event.preventDefault();
+          event.stopPropagation();
+          copyRef.current?.focus();
+        }
+      }}
       onClose={() => {
         onClose();
         document.getElementById('terminal-open')?.focus();
@@ -416,7 +426,13 @@ export function TerminalDialog({ open, onClose }: TerminalDialogProps) {
     >
       <div className="terminal-toolbar">
         <strong id="terminal-title">Terminal</strong>
-        <button id="terminal-copy" type="button" className="fl-btn" onClick={() => void handleCopy()}>
+        <button
+          id="terminal-copy"
+          ref={copyRef}
+          type="button"
+          className="fl-btn"
+          onClick={() => void handleCopy()}
+        >
           Copy
         </button>
         <button
@@ -446,7 +462,14 @@ export function TerminalDialog({ open, onClose }: TerminalDialogProps) {
       <span id="terminal-status" role="status" aria-live="polite">
         {status}
       </span>
-      <div id="terminal-container" ref={containerRef} aria-label="Interactive shell" />
+      <span id="terminal-focus-hint">Press Shift+F6 to move from the shell to these buttons.</span>
+      <div
+        id="terminal-container"
+        ref={containerRef}
+        role="group"
+        aria-label="Interactive shell"
+        aria-describedby="terminal-focus-hint"
+      />
     </dialog>
   );
 }

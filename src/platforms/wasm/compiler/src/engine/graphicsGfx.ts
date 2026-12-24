@@ -193,7 +193,7 @@ export class GraphicsManagerGfx implements RendererBackend {
   private readonly paneSize: number;
   private readonly diameter: number;
   private screenMaps: ScreenMapDict = {};
-  private lastScreenMapSig = '';
+  private appliedLayout = '';
   public core: GfxCoreInstance | null = null;
   private _autoBloom: boolean;
 
@@ -217,32 +217,27 @@ export class GraphicsManagerGfx implements RendererBackend {
     if (!screenMapsData || Object.keys(screenMapsData).length === 0) {
       return;
     }
-    // Avoid rebuilding GPU screenmap buffers on every frame when the worker
-    // re-attaches an unchanged screenMap snapshot.
-    const keys = Object.keys(screenMapsData).sort();
-    const parts: string[] = [];
-    for (const k of keys) {
-      const entry = screenMapsData[k];
-      const strip = entry?.strips?.[k] ?? entry;
-      const xs = strip?.map?.x ?? strip?.x;
-      const ys = strip?.map?.y ?? strip?.y;
-      const len = xs ? xs.length : 0;
-      const x0 = len > 0 ? xs![0] : 0;
-      const y0 = ys && ys.length > 0 ? ys[0] : 0;
-      const xN = len > 0 ? xs![len - 1] : 0;
-      const yN = ys && ys.length > 0 ? ys[ys.length - 1] : 0;
-      parts.push(`${k}:${len}:${x0},${y0},${xN},${yN}:${strip?.diameter ?? ''}`);
-    }
-    const sig = parts.join('|');
-    if (sig === this.lastScreenMapSig && this.core) {
+    // The worker re-attaches the same map object to every frame, and replaces it
+    // (never mutates it) on a layout update, so identity is the per-frame check.
+    if (screenMapsData === this.screenMaps) {
       return;
     }
-    this.lastScreenMapSig = sig;
     this.screenMaps = screenMapsData;
     if (this.core) {
-      this.core.setScreenmap(toGfxScreenmap(this.screenMaps));
-      clearInlineCanvasSizing(this.canvas);
+      this.applyScreenmap(this.core);
     }
+  }
+
+  /** Rebuild GPU geometry, unless a new map object describes the same layout. */
+  private applyScreenmap(core: GfxCoreInstance): void {
+    const screenmap = toGfxScreenmap(this.screenMaps);
+    const layout = JSON.stringify(screenmap);
+    if (layout === this.appliedLayout) {
+      return;
+    }
+    core.setScreenmap(screenmap);
+    this.appliedLayout = layout;
+    clearInlineCanvasSizing(this.canvas);
   }
 
   updateCanvas(frameData: FrameDataWithMap): void {
@@ -256,13 +251,15 @@ export class GraphicsManagerGfx implements RendererBackend {
       if (Object.keys(this.screenMaps).length === 0) {
         return;
       }
+      const screenmap = toGfxScreenmap(this.screenMaps);
       this.core = createGfxCore({
         canvas: this.canvas as unknown as HTMLCanvasElement,
-        screenmap: toGfxScreenmap(this.screenMaps) as never,
+        screenmap: screenmap as never,
         paneSize: this.paneSize,
         diameter: this.diameter,
         bloom: this._autoBloom ? { mode: 'auto' } : { mode: 'off' },
       }) as unknown as GfxCoreInstance;
+      this.appliedLayout = JSON.stringify(screenmap);
       clearInlineCanvasSizing(this.canvas);
     }
 

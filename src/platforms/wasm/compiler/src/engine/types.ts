@@ -124,6 +124,8 @@ export interface DropdownUIElement extends BaseUIElement {
 
 export interface AudioUIElement extends BaseUIElement {
   type: 'audio';
+  /** Set when the sketch supplies the track: `fl::UIAudio(name, url)`. */
+  url?: string;
 }
 
 export type UIElement =

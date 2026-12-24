@@ -125,6 +125,16 @@ if [ -n "$AVR_TS_FILES" ]; then
     LINT_TARGETS+=("$PROJECT_ROOT/ci/docker_utils/avr8js/*.ts")
 fi
 
+# The WASM frontend is type-checked in full; a file-level opt-out would hide errors.
+if [ -n "$WASM_TS_FILES" ]; then
+    NOCHECK_FILES=$(echo "$WASM_TS_FILES" | sed "s|^|$PROJECT_ROOT/|" | xargs -d '\n' grep -lE '^[[:space:]]*//[[:space:]]*@ts-nocheck' || true)
+    if [ -n "$NOCHECK_FILES" ]; then
+        echo -e "${RED}ERROR: @ts-nocheck is not allowed in the WASM frontend:${NC}"
+        echo "$NOCHECK_FILES"
+        exit 1
+    fi
+fi
+
 # Copy eslintrc from compiler directory so ESLint can resolve the TS parser
 # (ESLint resolves parser modules relative to the config file location)
 cp "$PROJECT_ROOT/src/platforms/wasm/compiler/.eslintrc.cjs" ".eslintrc.cjs" 2>/dev/null || true

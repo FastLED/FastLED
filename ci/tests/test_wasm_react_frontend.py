@@ -1,9 +1,11 @@
 """Browser layout and interaction regressions for the React WASM frontend (#5729)."""
 
+import hashlib
 import json
 import os
+import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
@@ -13,12 +15,15 @@ from playwright.sync_api import (
     ConsoleMessage,
     Page,
     Response,
+    Route,
+    WebSocketRoute,
+    expect,
     sync_playwright,
 )
 from playwright.sync_api import Error as PlaywrightError
 
 from ci.esbuild_frontend import build_dist
-from ci.util.json_types import as_object, get_bool, load_json
+from ci.util.json_types import as_object, get_bool, get_str, load_json
 
 
 pytestmark = pytest.mark.slow
@@ -71,6 +76,21 @@ async function fastled(moduleConfig = {{}}) {{
       return p;
     }},
     _free() {{}},
+    lengthBytesUTF8: (str) => new TextEncoder().encode(str).length,
+    stringToUTF8(str, ptr) {{
+      const bytes = new TextEncoder().encode(str);
+      HEAPU8.set(bytes, ptr);
+      HEAPU8[ptr + bytes.length] = 0;
+    }},
+    ccall(name, _ret, _types, args) {{
+      if (name === 'jsAppendFile') {{
+        const [pathPtr, dataPtr, len] = args;
+        const path = new TextDecoder().decode(HEAPU8.subarray(pathPtr, HEAPU8.indexOf(0, pathPtr)));
+        const text = new TextDecoder().decode(HEAPU8.subarray(dataPtr, dataPtr + len));
+        moduleConfig.print(`vfs ${{path}}=${{text}}`);
+      }}
+      return 1;
+    }},
     getValue(ptr) {{
       return HEAP32[ptr >> 2];
     }},
@@ -128,6 +148,9 @@ async function fastled(moduleConfig = {{}}) {{
           HEAP32[sizePtr >> 2] = 12;
           return ptr;
         }};
+      }}
+      if (name === 'processUiInput') {{
+        return (json) => moduleConfig.print(`ui ${{json}}`);
       }}
       if (name === 'getScreenMapData' || name === 'getUiUpdateData') {{
         return () => 0;
@@ -227,7 +250,7 @@ def browser_page() -> Iterator[Page]:
             env={
                 key: value
                 for key, value in os.environ.items()
-                if key != "WAYLAND_DISPLAY"
+                if key not in ("DISPLAY", "WAYLAND_DISPLAY")
             },
         )
         context = browser.new_context(viewport={"width": 1440, "height": 900})
@@ -376,3 +399,227 @@ def test_react_frontend_interactions(browser_page: Page, mock_server_url: str) -
     page.wait_for_selector("#myCanvas")
     page.wait_for_timeout(300)
     assert page.locator("#ui-controls").count() == 0
+
+
+OUTPUT = "#output"
+# The worker shares its thread with software rendering, so a busy host answers late.
+expect.set_options(timeout=30_000)
+
+
+@pytest.fixture
+def fresh_page(browser_page: Page) -> Iterator[Page]:
+    """A page with its own routes and clock, in the shared browser."""
+    browser = browser_page.context.browser
+    assert browser is not None
+    # Both pages would share one software GPU, and a second sketch animating there
+    # starves this page of the animation frames that flush slider updates.
+    browser_page.goto("about:blank")
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    yield page
+    page.close()
+
+
+def _serve_controls(page: Page, url: str) -> None:
+    page.request.get(f"{url}/_mode/controls")
+
+
+def _fulfill(body: bytes) -> Callable[[Route], None]:
+    def handler(route: Route) -> None:
+        route.fulfill(
+            body=body,
+            content_type="application/octet-stream",
+            headers={"Access-Control-Allow-Origin": "*"},
+        )
+
+    return handler
+
+
+def test_controls_dispatch_expected_updates(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    """#5733: every control type sends its exact value to processUiInput()."""
+    page = fresh_page
+    _serve_controls(page, mock_server_url)
+    page.goto(f"{mock_server_url}/")
+    page.get_by_label("Palette").select_option("1")
+    expect(page.locator(OUTPUT)).to_contain_text('ui {"3":1}')
+    page.get_by_role("slider", name="Brightness").fill("200")
+    expect(page.locator(OUTPUT)).to_contain_text('ui {"1":200}')
+    page.get_by_label("Reverse").check(force=True)
+    expect(page.locator(OUTPUT)).to_contain_text('ui {"4":true}')
+    page.get_by_role("button", name="Pulse").click()
+    expect(page.locator(OUTPUT)).to_contain_text('ui {"5":true}')
+    expect(page.locator(OUTPUT)).to_contain_text('ui {"5":false}')
+
+
+def test_linked_assets_are_verified_before_the_sketch_sees_them(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _serve_controls(page, mock_server_url)
+    good = b"good"
+    digest = hashlib.sha256(good).hexdigest()
+    page.route("http://assets.test/good", _fulfill(good))
+    page.route("http://assets.test/tampered", _fulfill(b"evil"))
+    page.route(
+        "**/asset_manifest.json",
+        lambda route: route.fulfill(
+            json={
+                "data/ok.bin": {"url": "http://assets.test/good", "sha256": digest},
+                "data/rescued.bin": {
+                    "url": "http://assets.test/tampered",
+                    "fallback": "http://assets.test/good",
+                    "sha256": digest,
+                },
+                "data/bad.bin": {
+                    "url": "http://assets.test/tampered",
+                    "sha256": digest,
+                },
+                "data/short.bin": {"url": "http://assets.test/good", "size": 99},
+            }
+        ),
+    )
+    page.goto(f"{mock_server_url}/")
+    expect(page.locator(OUTPUT)).to_contain_text("FlowRing setup complete")
+    text = page.locator(OUTPUT).text_content() or ""
+    before_setup = text.split("FlowRing setup complete")[0]
+    assert sorted(re.findall(r"vfs (\S+)", before_setup)) == [
+        "data/ok.bin=good",
+        "data/rescued.bin=good",
+    ]
+    assert "vfs" not in text.split("FlowRing setup complete")[1]
+
+
+def test_stalled_asset_times_out_and_play_cannot_skip_it(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _serve_controls(page, mock_server_url)
+    page.clock.install()
+    stalled: list[Route] = []
+    page.route("http://assets.test/stalled", stalled.append)
+    page.route("http://assets.test/good", _fulfill(b"good"))
+    page.route(
+        "**/asset_manifest.json",
+        lambda route: route.fulfill(
+            json={
+                "data/a.bin": {
+                    "url": "http://assets.test/stalled",
+                    "fallback": "http://assets.test/good",
+                }
+            }
+        ),
+    )
+    with page.expect_request("http://assets.test/stalled"):
+        page.goto(f"{mock_server_url}/")
+
+    # The worker answers by now, but its files are not installed yet.
+    page.get_by_role("button", name="Play").click()
+    page.wait_for_timeout(300)
+    assert "setup complete" not in (page.locator(OUTPUT).text_content() or "")
+
+    page.clock.fast_forward(31_000)
+    expect(page.locator(OUTPUT)).to_contain_text("FlowRing setup complete")
+    text = page.locator(OUTPUT).text_content() or ""
+    assert text.index("vfs data/a.bin=good") < text.index("FlowRing setup complete")
+
+
+def test_failed_initialization_releases_the_worker(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.route("**/fastled.js", lambda route: route.fulfill(status=500, body="no"))
+    page.goto(f"{mock_server_url}/")
+    expect(page.get_by_role("alert")).to_contain_text("HTTP 500")
+    assert page.evaluate("() => window.fastLEDRuntime.worker === null")
+    assert page.workers == []
+
+
+def test_restored_page_keeps_running(fresh_page: Page, mock_server_url: str) -> None:
+    page = fresh_page
+    _serve_controls(page, mock_server_url)
+    page.goto(f"{mock_server_url}/")
+    expect(page.get_by_role("button", name="Pause")).to_be_visible()
+    alive = """(persisted) => {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted}));
+        return window.fastLEDRuntime.isWorkerActive;
+    }"""
+    assert page.evaluate(alive, True)
+    assert not page.evaluate(alive, False)
+
+
+def _wav() -> bytes:
+    samples = b"\x00\x10" * 8000
+    fmt = (
+        b"WAVEfmt \x10\0\0\0\x01\0\x01\0"
+        + (8000).to_bytes(4, "little")
+        + (16000).to_bytes(4, "little")
+        + b"\x02\0\x10\0data"
+        + len(samples).to_bytes(4, "little")
+    )
+    body = fmt + samples
+    return b"RIFF" + len(body).to_bytes(4, "little") + body
+
+
+@pytest.mark.parametrize("cors", [True, False])
+def test_sketch_audio_url_loads_without_a_gesture(
+    fresh_page: Page, mock_server_url: str, cors: bool
+) -> None:
+    page = fresh_page
+    _serve_controls(page, mock_server_url)
+
+    def serve_song(route: Route) -> None:
+        # Playwright adds CORS headers to fulfilled requests by itself, so model a
+        # server without them by failing the CORS-mode request as a browser would.
+        if not cors and "origin" in route.request.headers:
+            route.abort()
+            return
+        route.fulfill(body=_wav(), content_type="audio/wav")
+
+    page.route("http://assets.test/song.wav", serve_song)
+    body = _mock_wasm_js(True).replace(
+        "{ id: 5,",
+        "{ id: 9, name: 'Audio', type: 'audio', url: 'http://assets.test/song.wav' }, { id: 5,",
+    )
+    page.route(
+        "**/fastled.js",
+        lambda route: route.fulfill(body=body, content_type="text/javascript"),
+    )
+    page.goto(f"{mock_server_url}/")
+    page.wait_for_function(
+        """(cors) => {
+        const audio = document.querySelector('audio.audio-player');
+        return audio && audio.src.endsWith('/song.wav') && audio.loop &&
+            audio.readyState >= 1 && (audio.crossOrigin === 'anonymous') === cors;
+    }""",
+        arg=cors,
+    )
+    # Playing or blocked by autoplay policy, the user can control the track.
+    expect(page.get_by_text("song.wav")).to_be_visible()
+
+
+def test_terminal_keyboard_focus_release(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _serve_controls(page, mock_server_url)
+    sent: list[str] = []
+
+    def shell(ws: WebSocketRoute) -> None:
+        ws.on_message(lambda message: sent.append(str(message)))
+
+    page.route_web_socket("**/terminal/ws", shell)
+    page.goto(f"{mock_server_url}/?terminal=1")
+    page.click("#terminal-open")
+    expect(page.locator("#terminal-status")).to_contain_text("Connected")
+    for key in ("Tab", "Shift+Tab", "Escape"):
+        page.keyboard.press(key)
+    page.wait_for_timeout(100)
+    messages = [as_object(load_json(m)) for m in sent]
+    inputs = [get_str(m, "data") for m in messages if m.get("type") == "input"]
+    assert inputs == ["\t", "\x1b[Z", "\x1b"]
+    page.keyboard.press("Shift+F6")
+    expect(page.locator("#terminal-copy")).to_be_focused()
+    page.locator("#terminal-close").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#terminal-dialog")).not_to_be_visible()
