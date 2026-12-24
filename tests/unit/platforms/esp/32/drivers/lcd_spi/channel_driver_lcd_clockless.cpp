@@ -29,6 +29,7 @@ void resetMockState() {
 /// Ring buffers a driver currently holds, counted at the peripheral boundary.
 struct BufferTally {
     size_t live = 0;
+    size_t allocations = 0; // Never goes down.
     size_t lastBytes = 0;
 };
 
@@ -62,6 +63,7 @@ fl::shared_ptr<ILcdSpiPeripheral> createMockPeripheral(
                 LcdSpiPeripheralMock::instance().allocateBuffer(size_bytes);
             if (mTally && buffer) {
                 mTally->live++;
+                mTally->allocations++;
                 mTally->lastBytes = size_bytes;
             }
             return buffer;
@@ -379,6 +381,8 @@ FL_TEST_CASE("ChannelDriverLcdClockless - ring slots follow the chunk count") {
             FL_CHECK_EQ(mock.getTransmitHistory().size(), leds[i]);
             FL_CHECK_EQ(tally.live, slots[i]);
         }
+        // Kept slots stay in place instead of being replaced.
+        FL_CHECK_EQ(tally.allocations, 3);
     }
     FL_CHECK_EQ(tally.live, 0);
 }
