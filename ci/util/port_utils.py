@@ -134,6 +134,40 @@ def find_port_by_serial(
         time.sleep(0.25)
 
 
+SERIAL_SELECTOR_PREFIX = "SER="
+# A board that was just reset needs a moment to enumerate again.
+SERIAL_SELECTOR_WAIT_S = 5.0
+
+
+def resolve_port_selector(selector: str) -> str:
+    """Turn a ``SER=<usb serial>`` selector into the node carrying it now.
+
+    Any other value is a port and is returned unchanged. Node names such as
+    ``/dev/ttyACM1`` follow enumeration order, so on a bench with two boards a
+    stored one can come to mean the other board. The spelling matches
+    ``fbuild deploy -p SER=<serial>``.
+
+    Raises:
+        ValueError: no attached port carries that serial.
+    """
+    if not selector.upper().startswith(SERIAL_SELECTOR_PREFIX):
+        return selector
+    serial_number = selector[len(SERIAL_SELECTOR_PREFIX) :].strip()
+    if serial_number:
+        port = find_port_by_serial(serial_number, wait_s=SERIAL_SELECTOR_WAIT_S)
+        if port is not None:
+            return port
+    attached = ", ".join(
+        f"{p.device}={p.serial_number}"
+        for p in serial.tools.list_ports.comports()
+        if p.serial_number
+    )
+    raise ValueError(
+        f"no attached port has USB serial {serial_number!r} "
+        f"(attached: {attached or 'none'})"
+    )
+
+
 def auto_detect_upload_port(
     expected_environment: str | None,
     *,

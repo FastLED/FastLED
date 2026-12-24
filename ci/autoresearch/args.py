@@ -5,6 +5,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from ci.util.port_utils import resolve_port_selector
+
 
 MEMORY_BENCH_CONFLICT_FLAGS = (
     "parlio",
@@ -68,6 +70,14 @@ MEMORY_BENCH_CONFLICT_FLAGS = (
     "tx_pin",
     "rx_pin",
 )
+
+
+def _port_argument(value: str) -> str:
+    """argparse type for port options; keeps the selector's own error text."""
+    try:
+        return resolve_port_selector(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def _parse_power_budgets(value: str) -> list[int]:
@@ -635,7 +645,11 @@ See Also:
         )
         net_group.add_argument(
             "--peer-upload-port",
-            help="Explicit serial port for the --net-peer companion board",
+            type=_port_argument,
+            help=(
+                "Port of the --net-peer companion board, as a node path or "
+                "SER=<usb serial>"
+            ),
         )
 
         # OTA autoresearch mode
@@ -765,7 +779,12 @@ See Also:
         parser.add_argument(
             "--upload-port",
             "-p",
-            help="Serial port to use for upload and monitoring (e.g., /dev/ttyUSB0, COM3)",
+            type=_port_argument,
+            help=(
+                "Port to use for upload and monitoring: a node path "
+                "(/dev/ttyUSB0, COM3) or SER=<usb serial>, which still finds "
+                "the board after it is renumbered"
+            ),
         )
         parser.add_argument(
             "--timeout",
