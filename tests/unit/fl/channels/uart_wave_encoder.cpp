@@ -392,6 +392,14 @@ FL_TEST_CASE("Wave10 - Encoding with SK6812 LUT") {
 // Test Suite: canRepresentTiming Predicate
 //=============================================================================
 
+// The two UART ceilings an RP2350 can have: clk_peri/16 with clk_peri at
+// 48 MHz, and the driver's own cap when clk_peri is 150 MHz (FastLED#3899).
+FL_TEST_CASE("UART encoder - WS2812B needs more than a 48 MHz peripheral clock") {
+    const auto ws2812 = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
+    FL_CHECK_FALSE(fl::canRepresentTimingForMaxBaud(ws2812, 48000000u / 16u));
+    FL_CHECK(fl::canRepresentTimingForMaxBaud(ws2812, 6250000u));
+}
+
 FL_TEST_CASE("Wave10 - canRepresentTiming accepts valid chipsets") {
     FL_SUBCASE("WS2812 (800kHz)") {
         ChipsetTimingConfig timing(250, 625, 375, 280);

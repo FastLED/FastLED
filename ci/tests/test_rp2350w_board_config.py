@@ -102,6 +102,14 @@ def test_rp2350w_ble_disconnect_clears_pending_notification_state() -> None:
     assert "notification_callback_pending = false" in destroy
 
 
+def test_rp2350_boards_run_at_the_rated_clock() -> None:
+    """Any other clk_sys makes the core move clk_peri to 48 MHz, which puts
+    WS2812B out of the UART driver's reach (FastLED#3899)."""
+    for name in ("rp2350", "rp2350w"):
+        ini = create_board(name).to_project_ini()
+        assert "board_build.f_cpu = 150000000L" in ini, name
+
+
 def test_rp2350_and_rp2350w_keep_distinct_board_profiles() -> None:
     pico_2 = create_board("rp2350")
     pico_2_w = create_board("rp2350w")
