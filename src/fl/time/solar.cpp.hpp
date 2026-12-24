@@ -122,24 +122,6 @@ SolarEphemeris computeEphemeris(i64 base_utc, double rel_sec) FL_NO_EXCEPT {
     return out;
 }
 
-// Compute cos(hour_angle) for a given latitude, declination, and zenith angle.
-// Returns < -1.0 for polar day (never sets), > +1.0 for polar night (never rises).
-double computeCosHourAngle(double lat_rad, double decl_rad,
-                           double zenith_deg) FL_NO_EXCEPT {
-    const double cos_lat = fl::cos(lat_rad);
-    const double cos_decl = fl::cos(decl_rad);
-    const double denom = cos_lat * cos_decl;
-    if (denom <= 1e-12 && denom >= -1e-12) {
-        // Exact geographic pole: elevation equals +/- declination.
-        const double elev_deg =
-            radToDeg(lat_rad >= 0.0 ? decl_rad : -decl_rad);
-        return elev_deg >= (90.0 - zenith_deg) ? -2.0 : 2.0;
-    }
-    return (fl::cos(degToRad(zenith_deg)) -
-            fl::sin(lat_rad) * fl::sin(decl_rad)) /
-           denom;
-}
-
 inline i64 roundToI64(double v) FL_NO_EXCEPT {
     return static_cast<i64>(v >= 0.0 ? (v + 0.5) : (v - 0.5));
 }
@@ -243,94 +225,88 @@ SolarDay solarDay(i64 utc_epoch, GeoLocation loc, Twilight tw) FL_NO_EXCEPT {
     out.mSolarNoonUtc =
         day_start_utc + time_detail::roundToI64(refined_noon_rel);
 
-    const double cos_ha_off = time_detail::computeCosHourAngle(
-        lat_rad, noon_eph.mDeclRad, time_detail::kOfficialZenithDeg);
-
-    // Do not early-return on noon-only declination: on polar-cusp days,
-    // declination drift between midnight and noon can create a genuine sunrise
-    // or sunset even when noon's cos_ha is slightly outside [-1, +1].
-    const double ha_off_sec0 =
-        cos_ha_off < -1.0
-            ? 43200.0
-            : (cos_ha_off > 1.0
-                   ? 0.0
-                   : time_detail::radToDeg(fl::acos(cos_ha_off)) * 240.0);
-
     // Mean local solar day bounds (continuous across localSolarDayIndex flips).
     const double day_begin_rel = -lon_offset_sec;
     const double day_end_rel = 86400.0 - lon_offset_sec;
+    const double sin_lat = fl::sin(lat_rad);
+    const double cos_lat = fl::cos(lat_rad);
 
-    struct RefinedEvent {
-        i64 mUtc = 0;
-        bool mFound = false;
-        bool mPolarDay = false;
-    };
-
-    // One-pass refinement at the actual sunrise/sunset epochs eliminates
-    // solstice/equinox declination drift (< 30s accuracy vs NOAA).
-    auto refineEvent = [&](double guess_rel, double zenith_deg, bool is_sunset,
-                           double fallback_rel) -> RefinedEvent {
-        RefinedEvent res;
+    // Evaluate sin(solar_elevation) - cos(zenith_deg) at offset `rel` seconds
+    // from day_start_utc. Positive => sun above threshold; negative => below.
+    auto altDiff = [&](double rel, double cos_zenith_thresh) -> double {
         const time_detail::SolarEphemeris e =
-            time_detail::computeEphemeris(day_start_utc, guess_rel);
-        const double ch =
-            time_detail::computeCosHourAngle(lat_rad, e.mDeclRad, zenith_deg);
-        if (ch < -1.0) {
-            res.mUtc = day_start_utc +
-                       time_detail::roundToI64(is_sunset ? day_end_rel
-                                                         : day_begin_rel);
-            res.mFound = false;
-            res.mPolarDay = true;
-            return res;
-        }
-        if (ch > 1.0) {
-            res.mUtc = day_start_utc + time_detail::roundToI64(fallback_rel);
-            res.mFound = false;
-            res.mPolarDay = false;
-            return res;
-        }
-        const double ha_sec = time_detail::radToDeg(fl::acos(ch)) * 240.0;
-        const double event_noon_rel = approx_noon_rel - e.mEqTimeMin * 60.0;
-        res.mUtc = day_start_utc +
-                   time_detail::roundToI64(event_noon_rel +
-                                           (is_sunset ? ha_sec : -ha_sec));
-        res.mFound = true;
-        return res;
+            time_detail::computeEphemeris(day_start_utc, rel);
+        const double ha_deg =
+            (rel + lon_offset_sec + e.mEqTimeMin * 60.0) / 240.0 - 180.0;
+        const double ha_rad =
+            time_detail::degToRad(time_detail::normalizeDeg360(ha_deg));
+        const double sin_alt =
+            sin_lat * fl::sin(e.mDeclRad) +
+            cos_lat * fl::cos(e.mDeclRad) * fl::cos(ha_rad);
+        return sin_alt - cos_zenith_thresh;
     };
 
-    const RefinedEvent rise = refineEvent(refined_noon_rel - ha_off_sec0,
-                                          time_detail::kOfficialZenithDeg,
-                                          false, refined_noon_rel);
-    const RefinedEvent set = refineEvent(refined_noon_rel + ha_off_sec0,
-                                         time_detail::kOfficialZenithDeg,
-                                         true, refined_noon_rel);
+    // Unconditionally convergent bisection (18 steps => ~0.16 s resolution
+    // across a 12-hour half-day, exact even at 89.9 deg polar-equinox cusps).
+    auto bisectCrossing = [&](double lo, double hi, bool rising,
+                              double cos_zenith_thresh) -> i64 {
+        for (int iter = 0; iter < 18; ++iter) {
+            const double mid = 0.5 * (lo + hi);
+            const double f = altDiff(mid, cos_zenith_thresh);
+            if (rising ? (f < 0.0) : (f >= 0.0)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        return day_start_utc + time_detail::roundToI64(0.5 * (lo + hi));
+    };
 
-    const bool have_rise = rise.mFound && rise.mUtc < out.mSolarNoonUtc;
-    const bool have_set = set.mFound && out.mSolarNoonUtc < set.mUtc;
+    const double cos_off =
+        fl::cos(time_detail::degToRad(time_detail::kOfficialZenithDeg));
+    const double f_begin = altDiff(day_begin_rel, cos_off);
+    const double f_noon = altDiff(refined_noon_rel, cos_off);
+    const double f_end = altDiff(day_end_rel, cos_off);
+
+    const bool have_rise = (f_begin < 0.0 && f_noon >= 0.0);
+    const bool have_set = (f_noon >= 0.0 && f_end < 0.0);
 
     if (!have_rise && !have_set) {
-        out.mStatus = (rise.mPolarDay && set.mPolarDay)
-                          ? SolarStatus::POLAR_DAY
-                          : SolarStatus::POLAR_NIGHT;
+        out.mStatus = (f_noon >= 0.0) ? SolarStatus::POLAR_DAY
+                                      : SolarStatus::POLAR_NIGHT;
         return out;
     }
 
+    if (have_rise) {
+        out.mSunriseUtc =
+            bisectCrossing(day_begin_rel, refined_noon_rel, true, cos_off);
+    }
+    if (have_set) {
+        out.mSunsetUtc =
+            bisectCrossing(refined_noon_rel, day_end_rel, false, cos_off);
+    }
+
     if (have_rise && have_set) {
+        if (!(out.mSunriseUtc < out.mSolarNoonUtc &&
+              out.mSolarNoonUtc < out.mSunsetUtc)) {
+            out.mStatus = SolarStatus::POLAR_NIGHT;
+            out.mSunriseUtc = 0;
+            out.mSunsetUtc = 0;
+            return out;
+        }
         out.mStatus = SolarStatus::NORMAL;
-        out.mSunriseUtc = rise.mUtc;
-        out.mSunsetUtc = set.mUtc;
-    } else if (!have_rise && rise.mPolarDay && have_set) {
+    } else if (!have_rise && f_begin >= 0.0 && have_set) {
         // Exiting midnight sun: already above horizon at local solar midnight,
         // genuine sunset occurs before end of day. Do not publish a fake sunrise.
         out.mStatus = SolarStatus::SUNSET_ONLY;
-        out.mSunsetUtc = set.mUtc;
-    } else if (have_rise && !have_set && set.mPolarDay) {
+    } else if (have_rise && !have_set && f_end >= 0.0) {
         // Entering midnight sun: genuine sunrise occurs, sun remains above
         // horizon through local solar midnight. Do not publish a fake sunset.
         out.mStatus = SolarStatus::SUNRISE_ONLY;
-        out.mSunriseUtc = rise.mUtc;
     } else {
         out.mStatus = SolarStatus::POLAR_NIGHT;
+        out.mSunriseUtc = 0;
+        out.mSunsetUtc = 0;
         return out;
     }
 
@@ -339,42 +315,38 @@ SolarDay solarDay(i64 utc_epoch, GeoLocation loc, Twilight tw) FL_NO_EXCEPT {
         out.mTwilightStartUtc = have_rise ? out.mSunriseUtc : 0;
         out.mTwilightEndUtc = have_set ? out.mSunsetUtc : 0;
     } else {
-        const double cos_ha_tw =
-            time_detail::computeCosHourAngle(lat_rad, noon_eph.mDeclRad, tw_zenith);
-        if (cos_ha_tw < -1.0) {
-            // High-latitude "white night": anchor to mean local solar day bounds
-            // so transitions across localSolarDayIndex boundaries stay continuous.
-            if (have_rise) {
+        const double cos_tw = fl::cos(time_detail::degToRad(tw_zenith));
+        if (have_rise) {
+            const double f_tw_begin = altDiff(day_begin_rel, cos_tw);
+            if (f_tw_begin >= 0.0) {
+                // High-latitude "white night": twilight stays above threshold
+                // through local solar midnight.
                 out.mTwilightStartUtc =
                     day_start_utc + time_detail::roundToI64(day_begin_rel);
+            } else {
+                const double rise_rel =
+                    static_cast<double>(out.mSunriseUtc - day_start_utc);
+                out.mTwilightStartUtc =
+                    bisectCrossing(day_begin_rel, rise_rel, true, cos_tw);
             }
-            if (have_set) {
+            if (out.mTwilightStartUtc > out.mSunriseUtc) {
+                out.mTwilightStartUtc = out.mSunriseUtc;
+            }
+        }
+        if (have_set) {
+            const double f_tw_end = altDiff(day_end_rel, cos_tw);
+            if (f_tw_end >= 0.0) {
                 out.mTwilightEndUtc =
                     day_start_utc + time_detail::roundToI64(day_end_rel);
+            } else {
+                const double set_rel =
+                    static_cast<double>(out.mSunsetUtc - day_start_utc);
+                out.mTwilightEndUtc =
+                    bisectCrossing(set_rel, day_end_rel, false, cos_tw);
             }
-        } else {
-            const double ha_tw_sec0 =
-                time_detail::radToDeg(
-                    fl::acos(time_detail::clampDouble(cos_ha_tw, -1.0, 1.0))) *
-                240.0;
-            if (have_rise) {
-                const RefinedEvent tw_start = refineEvent(
-                    refined_noon_rel - ha_tw_sec0, tw_zenith, false,
-                    static_cast<double>(out.mSunriseUtc - day_start_utc));
-                out.mTwilightStartUtc = tw_start.mUtc;
+            if (out.mTwilightEndUtc < out.mSunsetUtc) {
+                out.mTwilightEndUtc = out.mSunsetUtc;
             }
-            if (have_set) {
-                const RefinedEvent tw_end = refineEvent(
-                    refined_noon_rel + ha_tw_sec0, tw_zenith, true,
-                    static_cast<double>(out.mSunsetUtc - day_start_utc));
-                out.mTwilightEndUtc = tw_end.mUtc;
-            }
-        }
-        if (have_rise && out.mTwilightStartUtc > out.mSunriseUtc) {
-            out.mTwilightStartUtc = out.mSunriseUtc;
-        }
-        if (have_set && out.mTwilightEndUtc < out.mSunsetUtc) {
-            out.mTwilightEndUtc = out.mSunsetUtc;
         }
     }
 

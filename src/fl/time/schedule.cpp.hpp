@@ -228,27 +228,28 @@ void DuskToDawn::ensureDayCached(i64 utc_epoch) FL_NO_EXCEPT {
     const i64 day_idx =
         localSolarDayIndex(utc_epoch, mConfig.mLocation.mLongitude);
     if (!mHasCache || day_idx != mCachedDayIndex) {
-        // Anchor all three cached days on the cached day's mean local solar
-        // noon (depends solely on day_idx, clamped within solar epoch bounds).
+        // Anchor each of {K-1, K, K+1} on its own mean local solar noon,
+        // clamped into [kMinSolarUtcEpoch, kMaxSolarUtcEpoch] so neighbor days
+        // that still overlap the valid range are never prematurely skipped.
         const i64 lon_off = static_cast<i64>(
             static_cast<double>(mConfig.mLocation.mLongitude) * 240.0);
-        i64 day_center = day_idx * kSecondsPerDay + 43200LL - lon_off;
-        if (day_center > kMaxSolarUtcEpoch) {
-            day_center = kMaxSolarUtcEpoch;
-        }
-        if (day_center < kMinSolarUtcEpoch) {
-            day_center = kMinSolarUtcEpoch;
-        }
-        mCachedDay =
-            fl::solarDay(day_center, mConfig.mLocation, mConfig.mTwilight);
-        mPrevDay = (day_center >= kMinSolarUtcEpoch + kSecondsPerDay)
-                       ? fl::solarDay(day_center - kSecondsPerDay,
-                                      mConfig.mLocation, mConfig.mTwilight)
-                       : SolarDay();
-        mNextDay = (day_center <= kMaxSolarUtcEpoch - kSecondsPerDay)
-                       ? fl::solarDay(day_center + kSecondsPerDay,
-                                      mConfig.mLocation, mConfig.mTwilight)
-                       : SolarDay();
+        auto fetchDay = [&](i64 target_idx) -> SolarDay {
+            i64 center = target_idx * kSecondsPerDay + 43200LL - lon_off;
+            if (center > kMaxSolarUtcEpoch) {
+                center = kMaxSolarUtcEpoch;
+            }
+            if (center < kMinSolarUtcEpoch) {
+                center = kMinSolarUtcEpoch;
+            }
+            if (localSolarDayIndex(center, mConfig.mLocation.mLongitude) !=
+                target_idx) {
+                return SolarDay();
+            }
+            return fl::solarDay(center, mConfig.mLocation, mConfig.mTwilight);
+        };
+        mCachedDay = fetchDay(day_idx);
+        mPrevDay = fetchDay(day_idx - 1);
+        mNextDay = fetchDay(day_idx + 1);
         mCachedDayIndex = day_idx;
         mHasCache = true;
     }

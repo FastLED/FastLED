@@ -467,4 +467,16 @@ FL_TEST_CASE("fl::time — edge cases (NaN, poles, white nights, OFFICIAL bounda
         FL_CHECK_EQ(sched.phase(cusp.mSunsetUtc + 60), SolarPhase::NIGHT);
         FL_CHECK_EQ(sched.gain(cusp.mSunsetUtc + 60), 1.0f);
     }
+
+    // 12. Near-pole autumn equinox sunset (lat 89.9 N, lon 0, 2026-09-24)
+    //     bisection converges within 0.05 deg of the official -0.833 deg horizon.
+    {
+        const GeoLocation near_pole(89.9f, 0.0f);
+        const SolarDay d =
+            solarDay(makeUtc(2026, 9, 24, 12, 0, 0), near_pole, Twilight::OFFICIAL);
+        FL_CHECK(d.mStatus == SolarStatus::SUNSET_ONLY || d.mStatus == SolarStatus::NORMAL);
+        FL_CHECK(d.mSunsetUtc > d.mSolarNoonUtc);
+        const SolarPosition at_set = solarPosition(d.mSunsetUtc, near_pole);
+        FL_CHECK_CLOSE(at_set.mElevationDeg, -0.833f, 0.05f);
+    }
 }
