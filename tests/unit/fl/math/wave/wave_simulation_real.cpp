@@ -7,7 +7,9 @@
 //   2) promotes the inner-loop multiply to i64 before the >>15 shift.
 // These tests cover both halves of the fix.
 
+#include "fl/math/wave/wave_row_kernel.h"
 #include "fl/math/wave/wave_simulation_real.h"
+#include "fl/stl/vector.h"
 #include "test.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
@@ -256,6 +258,151 @@ FL_TEST_CASE("WaveSimulation2D_Real PSRAM opt-in constructor builds and runs") {
         }
     }
     FL_CHECK(any_nonzero);
+}
+
+
+FL_TEST_CASE("Wave row kernel: selected backend is bit-identical to scalar") {
+    // Widths cover every vector remainder; the cell values cover the full
+    // Q15 range, so both saturation bounds are hit.
+    u32 seed = 0x3106;
+    auto nextCell = [&seed]() -> i16 {
+        seed = seed * 1664525u + 1013904223u;
+        const u32 r = seed >> 16;
+        // One cell in four is an extreme value.
+        if ((r & 3) == 0) return (r & 4) ? 32767 : -32768;
+        return static_cast<i16>(r);
+    };
+    const i16 courants[] = {0, 1, 5242, 16383};
+    const i16 decays[] = {16383, 32255, 32767};
+    const i16 floors[] = {0, -32768};
+    int mismatches = 0;
+    int saturated_high = 0;
+    int saturated_low = 0;
+    for (fl::size width = 1; width <= 67; ++width) {
+        const fl::size cells = width + 2;
+        fl::vector<i16> above(cells), curr(cells), below(cells), prev(cells);
+        for (i16 courant : courants) {
+            for (i16 decay : decays) {
+                for (i16 floor_q15 : floors) {
+                    for (int nine = 0; nine < 2; ++nine) {
+                        for (fl::size i = 0; i < cells; ++i) {
+                            above[i] = nextCell();
+                            curr[i] = nextCell();
+                            below[i] = nextCell();
+                            prev[i] = nextCell();
+                        }
+                        fl::vector<i16> expected = prev;
+                        fl::vector<i16> actual = prev;
+                        wave_detail::WaveRow2D row = {
+                            above, curr, below, expected,
+                            courant, decay, floor_q15, nine == 1};
+                        wave_detail::updateWaveRowScalar(row);
+                        row.next = actual;
+                        wave_detail::updateWaveRow(row);
+                        for (fl::size i = 0; i < cells; ++i) {
+                            mismatches += expected[i] != actual[i];
+                            saturated_high += expected[i] == 32767;
+                            saturated_low += expected[i] == -32768;
+                        }
+                        // The halo cells belong to the caller.
+                        FL_REQUIRE_EQ(actual[0], prev[0]);
+                        FL_REQUIRE_EQ(actual[cells - 1], prev[cells - 1]);
+                    }
+                }
+            }
+        }
+    }
+    FL_CHECK_EQ(mismatches, 0);
+    FL_CHECK_GT(saturated_high, 0);
+    FL_CHECK_GT(saturated_low, 0);
+}
+
+FL_TEST_CASE("Wave row kernel: worst-case Laplacians match scalar") {
+    // Checkerboards drive |laplacian| to its maximum, where the 32-bit split
+    // multiply has the least headroom.
+    const fl::size cells = 34;
+    fl::vector<i16> hot(cells), cold(cells);
+    for (fl::size i = 0; i < cells; ++i) {
+        hot[i] = (i & 1) ? 32767 : -32768;
+        cold[i] = (i & 1) ? -32768 : 32767;
+    }
+    for (int nine = 0; nine < 2; ++nine) {
+        for (int phase = 0; phase < 4; ++phase) {
+            const fl::vector<i16>& outer = (phase & 1) ? hot : cold;
+            const fl::vector<i16>& prev = (phase & 2) ? hot : cold;
+            fl::vector<i16> expected = prev;
+            fl::vector<i16> actual = prev;
+            wave_detail::WaveRow2D row = {outer, hot, outer, expected, 16383,
+                                          32767, -32768, nine == 1};
+            wave_detail::updateWaveRowScalar(row);
+            row.next = actual;
+            wave_detail::updateWaveRow(row);
+            for (fl::size i = 0; i < cells; ++i) {
+                FL_CHECK_EQ(expected[i], actual[i]);
+            }
+        }
+    }
+}
+
+FL_TEST_CASE("WaveSimulation2D_Real::update matches a scalar reference grid") {
+    // Drives the whole update(): halo handling, grid swap and row kernel.
+    const u32 W = 21;
+    const u32 H = 9;
+    const fl::size stride = W + 2;
+    for (int mode = 0; mode < 8; ++mode) {
+        const bool nine = (mode & 1) != 0;
+        const bool half_duplex = (mode & 2) != 0;
+        const bool cylindrical = (mode & 4) != 0;
+        WaveSimulation2D_Real sim(W, H, 0.3f, 5.0f);
+        sim.setStencil(nine ? LaplacianStencil::NinePointIsotropic
+                            : LaplacianStencil::FivePoint);
+        sim.setHalfDuplex(half_duplex);
+        sim.setXCylindrical(cylindrical);
+        fl::vector<i16> curr(stride * (H + 2)), next(stride * (H + 2));
+        u32 seed = 7;
+        for (u32 y = 0; y < H; ++y) {
+            for (u32 x = 0; x < W; ++x) {
+                seed = seed * 1664525u + 1013904223u;
+                const i16 v = static_cast<i16>(seed >> 16);
+                sim.seti16(x, y, v);
+                curr[(y + 1) * stride + x + 1] = v;
+            }
+        }
+        for (int step = 0; step < 12; ++step) {
+            for (fl::size j = 0; j < H + 2; ++j) {
+                i16* r = curr.data() + j * stride;
+                r[0] = cylindrical ? r[W] : r[1];
+                r[W + 1] = cylindrical ? r[1] : r[W];
+            }
+            for (fl::size i = 0; i < stride; ++i) {
+                curr[i] = curr[stride + i];
+                curr[(H + 1) * stride + i] = curr[H * stride + i];
+            }
+            for (fl::size j = 1; j <= H; ++j) {
+                const i16* r = curr.data() + j * stride;
+                const wave_detail::WaveRow2D row = {
+                    fl::span<const i16>(r - stride, stride),
+                    fl::span<const i16>(r, stride),
+                    fl::span<const i16>(r + stride, stride),
+                    fl::span<i16>(next.data() + j * stride, stride),
+                    wave_detail::float_to_fixed(0.3f),
+                    wave_detail::compute_damp_decay_q15(5),
+                    static_cast<i16>(half_duplex ? 0 : -32768),
+                    nine};
+                wave_detail::updateWaveRowScalar(row);
+            }
+            fl::swap(curr, next);
+            sim.update();
+        }
+        int mismatches = 0;
+        for (u32 y = 0; y < H; ++y) {
+            for (u32 x = 0; x < W; ++x) {
+                mismatches +=
+                    sim.geti16(x, y) != curr[(y + 1) * stride + x + 1];
+            }
+        }
+        FL_CHECK_EQ(mismatches, 0);
+    }
 }
 
 }  // FL_TEST_FILE
