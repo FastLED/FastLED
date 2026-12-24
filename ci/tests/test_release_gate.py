@@ -435,7 +435,19 @@ def test_finish_closes_a_leftover_duplicate(github: FakeGitHub) -> None:
     assert {issue["state"] for issue in github.issues.values()} == {"closed"}
 
 
-def test_record_opened_while_its_twin_finished_is_not_resumed(
+def test_unreadable_record_stops_start_but_not_finish(github: FakeGitHub) -> None:
+    attempt = release_gate.start(SHA)
+    broken = {**github.issues[attempt.issue], "number": 101, "body": "edited"}
+    github.issues[101] = broken
+    with pytest.raises(ValueError, match="#101 has no release directive"):
+        release_gate.start(SHA)
+    github.tags["1.2.3"] = SHA
+    release_gate.finish(attempt, "https://example.invalid/r")
+    assert github.issues[attempt.issue]["state"] == "closed"
+    assert github.issues[101]["state"] == "open"
+
+
+def test_record_opened_while_its_twin_finished_does_not_block(
     github: FakeGitHub,
 ) -> None:
     attempt = release_gate.start(SHA)
@@ -444,8 +456,9 @@ def test_record_opened_while_its_twin_finished_is_not_resumed(
     release_gate.finish(attempt, "https://example.invalid/r")
     # Another start creates its record after finish looked, then dies.
     github.issues[101] = leftover
-    with pytest.raises(ValueError, match="#101 has no candidate branch"):
-        release_gate.start(SHA)
+    github.master, github.versions[OTHER] = OTHER, "1.2.4"
+    following = release_gate.start(OTHER)
+    assert following.sha == OTHER
     assert github.issues[101]["state"] == "closed"
 
 

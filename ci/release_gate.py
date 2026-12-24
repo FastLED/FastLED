@@ -26,6 +26,7 @@ import itertools
 import json
 import os
 import re
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -275,23 +276,32 @@ def load_attempt(number: int, sha: str, *, allow_closed: bool = False) -> Attemp
     return attempt
 
 
-def open_attempts() -> list[Attempt]:
+def open_attempts(*, skip_unreadable: bool = False) -> list[Attempt]:
     issues = api("GET", f"issues?labels={LABEL}&state=open&per_page=100")
-    return [_parse_attempt(issue) for issue in objects(issues)]
+    attempts: list[Attempt] = []
+    for issue in objects(issues):
+        try:
+            attempts.append(_parse_attempt(issue))
+        except ValueError as exc:
+            if not skip_unreadable:
+                raise
+            print(f"warning: ignored an open attempt: {exc}", file=sys.stderr)
+    return attempts
 
 
 def start(sha: str) -> Attempt:
     """Pin master's head as the candidate, or resume its open attempt."""
     if not SHA.fullmatch(sha):
         raise ValueError("candidate must be a full lowercase commit SHA")
-    existing = open_attempts()
-    if existing:
-        attempt = settle(existing, sha)
+    existing: list[Attempt] = []
+    for attempt in open_attempts():
         if ref_sha(f"heads/{attempt.branch}") is None:
             # finish deletes the branch, so this record outlived its release.
             close(attempt, "not_planned")
-            raise ValueError(f"#{attempt.issue} has no candidate branch; closed it")
-        return attempt
+        else:
+            existing.append(attempt)
+    if existing:
+        return settle(existing, sha)
     if master_sha() != sha:
         raise ValueError("start requires the candidate SHA to be current master HEAD")
     version = version_at(sha)
@@ -429,8 +439,13 @@ def tag(attempt: Attempt) -> None:
 def finish(attempt: Attempt, url: str) -> None:
     if ref_sha(f"tags/{attempt.version}") != attempt.sha:
         raise ValueError(f"no tag {attempt.version} at the candidate yet")
-    others = [other for other in open_attempts() if other.issue != attempt.issue]
-    close_duplicates(attempt, [other for other in others if other.sha == attempt.sha])
+    # The release is already public, so an unrelated broken record must not stop this.
+    twins = [
+        other
+        for other in open_attempts(skip_unreadable=True)
+        if other.sha == attempt.sha and other.issue != attempt.issue
+    ]
+    close_duplicates(attempt, twins)
     comment(attempt, f"Released {attempt.version} at {attempt.sha}: {url}")
     close(attempt, "completed")
     if ref_sha(f"heads/{attempt.branch}") is not None:
