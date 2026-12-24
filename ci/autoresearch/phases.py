@@ -1546,6 +1546,7 @@ def _parse_args_and_build_commands(args: Args) -> RunContext | int:
         net_peer_mode=net_peer_mode,
         ota_mode=ota_mode,
         ble_mode=ble_mode,
+        ble_lifecycle=args.ble_lifecycle,
         decode_mode=decode_mode,
         gpio_only_mode=gpio_only_mode,
         parallel_mode=parallel_mode,
@@ -2942,6 +2943,7 @@ async def _run_tests_or_special_mode(ctx: RunContext, qctx: QuietContext) -> int
             upload_port=upload_port,
             serial_iface=serial_iface,
             timeout=ctx.timeout_seconds,
+            lifecycle=ctx.ble_lifecycle,
         )
 
     # SIMD test mode

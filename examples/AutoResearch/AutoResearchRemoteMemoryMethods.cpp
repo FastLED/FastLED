@@ -274,6 +274,11 @@ fl::json spiBench(const fl::json& args) {
         FastLED.show();
         completed = FastLED.wait(1000);
         const fl::u32 elapsed = fl::micros() - started;
+#if !FASTLED_SPI_USES_CHANNEL_API
+        // ESP32SPIOutput queues the frame and wait() does not track it, so hold
+        // the receiver's CS for the full 6 MHz wire time plus 2 ms.
+        fl::delayMicroseconds(static_cast<fl::u32>(frame_bytes * 8 / 6 + 2000));
+#endif
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0) // ok platform specific - scoped heap-watermark APIs are available in this validated IDF range, with no neutral equivalent.
         const fl::size low_internal = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); // ok platform specific - read the scoped internal-byte heap watermark using the pre-transfer capability mask.
         const fl::size low_dma = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA); // ok platform specific - read the scoped internal-DMA heap watermark using the pre-transfer capability mask.
@@ -319,6 +324,7 @@ fl::json spiBench(const fl::json& args) {
     }
     result.set("success", completed && mismatches == 0 && heap_steady == heap_end);
     result.set("chipset", chipset);
+    result.set("directSpi", FASTLED_SPI_USES_CHANNEL_API == 0);
     result.set("pixels", pixels);
     result.set("frames", static_cast<int64_t>(timings.size()));
     result.set("frameBytes", static_cast<int64_t>(frame_bytes));

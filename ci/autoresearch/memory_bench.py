@@ -6,6 +6,7 @@ import json
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 from running_process import RunningProcess
 
@@ -42,6 +43,27 @@ def _deployed_elf(project: Path) -> Path:
     if not elf.is_file():
         raise FileNotFoundError(f"Deployed release ELF is missing: {elf}")
     return elf
+
+
+def memory_bench_defines(args: Args) -> list[str]:
+    """Return the compile defines that select one bench firmware."""
+    mode = 3 if args.spi_streaming else (1 if args.driver_binding == "typed" else 2)
+    defines = [f"FL_AUTORESEARCH_MEMORY_BENCH={mode}"]
+    if args.spi_direct:
+        # addLeds() then uses APA102Controller over ESP32SPIOutput. Its default
+        # 4096-byte buffer would truncate the bench's 4132-byte frame.
+        defines += [
+            "FASTLED_SPI_USES_CHANNEL_API=0",
+            "FL_ESP32_SPI_DMA_BUFFER_BYTES=8192",
+        ]
+    return defines
+
+
+def bench_chipsets(args: Args) -> tuple[str, ...]:
+    """Return the chipsets to run; the direct SK9822 end frame is not all-ones."""
+    if not args.spi_streaming:
+        return ("clockless",)
+    return ("apa102",) if args.spi_direct else ("apa102", "sk9822")
 
 
 def spi_memory_within_budget(result: Mapping[str, object]) -> bool:
@@ -102,7 +124,7 @@ async def run_memory_bench(args: Args) -> int:
         environment,
         root,
         args.verbose,
-        extra_defines=[f"FL_AUTORESEARCH_MEMORY_BENCH={mode}"],
+        extra_defines=memory_bench_defines(args),
     )
     print(
         "SOURCES: " + json.dumps(_source_provenance(project), sort_keys=True),
@@ -135,7 +157,7 @@ async def run_memory_bench(args: Args) -> int:
     )
     # A controller remains registered for the firmware lifetime. Rebooting
     # between chipsets avoids a second controller contaminating either result.
-    chipsets = ("apa102", "sk9822") if args.spi_streaming else ("clockless",)
+    chipsets = bench_chipsets(args)
     for index, chipset in enumerate(chipsets):
         if index:
             await reset_board(environment, port)
@@ -158,7 +180,15 @@ async def run_memory_bench(args: Args) -> int:
         if result.get("mode") != mode:
             print("Memory benchmark firmware mode mismatch", file=sys.stderr)
             return 1
-        if args.spi_streaming and not spi_memory_within_budget(result.data):
+        if args.spi_streaming and result.get("directSpi") is not args.spi_direct:
+            print("Firmware captured the wrong SPI backend", file=sys.stderr)
+            return 1
+        # The direct backend keeps whole-frame buffers by design.
+        if (
+            args.spi_streaming
+            and not args.spi_direct
+            and not spi_memory_within_budget(cast(Mapping[str, object], result.data))
+        ):
             print(
                 "SPI DMA watermark must be measured and at most one third of frame bytes",
                 file=sys.stderr,
