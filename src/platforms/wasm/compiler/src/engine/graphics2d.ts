@@ -77,7 +77,6 @@ function computeGroupBounds(group: ScreenMapGroup): ScreenMapBounds | null {
 }
 
 const MAX_GRID_TEXELS = 2048 * 2048;
-const MAX_BACKING_SIDE = 4096;
 
 export class GraphicsManager2D implements RendererBackend {
   private readonly canvas: HTMLCanvasElement | OffscreenCanvas;
@@ -107,8 +106,16 @@ export class GraphicsManager2D implements RendererBackend {
       return;
     }
     this.gl = gl;
-    // Texture sides are rounded up to a power of two, so the limit must be one.
-    this.maxGridSide = 2 ** Math.floor(Math.log2(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number));
+    // The grid sizes both the texture and the canvas. Texture sides are rounded
+    // up to a power of two, so the limit must be one.
+    const viewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array;
+    const maxSide = Math.min(
+      gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
+      gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number,
+      viewport[0],
+      viewport[1],
+    );
+    this.maxGridSide = 2 ** Math.floor(Math.log2(maxSide));
 
     const vs = this.compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
     const fs = this.compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
@@ -227,7 +234,7 @@ export class GraphicsManager2D implements RendererBackend {
     // Keep backing buffer crisp at 512px scale while NEVER touching canvas.style.
     // Larger grids get one pixel per cell so NEAREST sampling skips no LED.
     const aspect = gridW / Math.max(1, gridH);
-    const backingBase = Math.max(512, Math.min(MAX_BACKING_SIDE, Math.max(gridW, gridH)));
+    const backingBase = Math.max(512, gridW, gridH);
     this.canvas.width = aspect >= 1 ? backingBase : Math.max(64, Math.round(backingBase * aspect));
     this.canvas.height = aspect >= 1 ? Math.max(64, Math.round(backingBase / aspect)) : backingBase;
 

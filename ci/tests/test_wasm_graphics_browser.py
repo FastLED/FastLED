@@ -239,7 +239,7 @@ def test_default_renderer_fits_extreme_aspect_ratio(
     )
 
 
-@pytest.mark.parametrize("led_count", [257, 1025, 3000])
+@pytest.mark.parametrize("led_count", [257, 1025, 4097])
 def test_long_strip_keeps_every_led_distinct(
     graphics_page: Page, led_count: int
 ) -> None:
