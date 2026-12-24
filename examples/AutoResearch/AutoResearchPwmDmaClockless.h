@@ -44,7 +44,7 @@
 
 #include <FastLED.h>
 
-#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_LPC_PWM_DMA)
+#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_LPC_PWM_DMA)  // ok platform specific - bench for an LPC-only DMA/SCT driver
 
 #include "fl/channels/data.h"
 #include "fl/channels/bus.h"

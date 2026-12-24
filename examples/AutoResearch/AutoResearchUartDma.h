@@ -29,7 +29,7 @@
 
 #include <FastLED.h>
 
-#if defined(FL_IS_ARM_LPC_845) && FASTLED_LPC_UART_DMA
+#if defined(FL_IS_ARM_LPC_845) && FASTLED_LPC_UART_DMA  // ok platform specific - bench for an LPC-only DMA/SCT driver
 
 #if defined(FL_LPC_UART_DMA_CLOCKLESS_TEST)
 #include "fl/channels/bus.h"

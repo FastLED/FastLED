@@ -1584,7 +1584,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         size_t saved_idle = 2;
         size_t saved_net = 3;
         mem_mgr.getMemoryBlockStrategy(saved_idle, saved_net);
-        const bool was_ap_active = getNetState().wifi_ap_active;
+        const bool was_ap_active =
+            getNetState().ap_owner != AutoResearchApOwner::NONE;
         bool wifi_ready = was_ap_active;
 #if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - Wi-Fi mode restoration only on Wi-Fi-capable ESP32 chips
         bool restored_wifi_mode = false;
@@ -1644,7 +1645,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
                     mMemMgr->setMemoryBlockStrategy(mSavedIdle, mSavedNet);
                 }
                 FastLED.setBrightness(mSavedBrightness);
-                if (mStartedNetHere && getNetState().wifi_ap_active) {
+                if (mStartedNetHere &&
+                    getNetState().ap_owner == AutoResearchApOwner::NET) {
                     stopNet();
                 }
                 if (mSelf->mState->rx_factory) {
@@ -1675,7 +1677,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         // reuse it directly so cleanup never disrupts STA or leaks an HTTP server.
         if (start_wifi && !wifi_ready) {
             (void)startNetServer();
-            wifi_ready = getNetState().wifi_ap_active;
+            wifi_ready = getNetState().ap_owner == AutoResearchApOwner::NET;
             cleanup.mStartedNetHere = wifi_ready;
             if (!wifi_ready) {
                 response.set("success", false);
