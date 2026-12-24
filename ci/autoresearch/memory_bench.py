@@ -59,13 +59,6 @@ def memory_bench_defines(args: Args) -> list[str]:
     return defines
 
 
-def bench_chipsets(args: Args) -> tuple[str, ...]:
-    """Return the chipsets to run; the direct SK9822 end frame is not all-ones."""
-    if not args.spi_streaming:
-        return ("clockless",)
-    return ("apa102",) if args.spi_direct else ("apa102", "sk9822")
-
-
 def spi_memory_within_budget(result: Mapping[str, object]) -> bool:
     """Require measured transient DMA storage at most one third of a full frame."""
     frame_bytes = result.get("frameBytes")
@@ -157,7 +150,7 @@ async def run_memory_bench(args: Args) -> int:
     )
     # A controller remains registered for the firmware lifetime. Rebooting
     # between chipsets avoids a second controller contaminating either result.
-    chipsets = bench_chipsets(args)
+    chipsets = ("apa102", "sk9822") if args.spi_streaming else ("clockless",)
     for index, chipset in enumerate(chipsets):
         if index:
             await reset_board(environment, port)

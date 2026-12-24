@@ -499,7 +499,7 @@ See Also:
         parser.add_argument(
             "--spi-direct",
             action="store_true",
-            help="With --spi-streaming: capture ESP32SPIOutput (channel API off, APA102 only) instead of the channel driver",
+            help="With --spi-streaming: capture ESP32SPIOutput (channel API off) instead of the channel driver",
         )
         parser.add_argument(
             "--define",

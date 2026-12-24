@@ -187,12 +187,10 @@ def test_direct_spi_mode_selects_esp32_spi_output() -> None:
         "FASTLED_SPI_USES_CHANNEL_API=0",
         "FL_ESP32_SPI_DMA_BUFFER_BYTES=8192",
     ]
-    assert memory_bench.bench_chipsets(args) == ("apa102",)
     channel = Args.parse_args(["esp32s3", "--spi-streaming"])
     assert memory_bench.memory_bench_defines(channel) == [
         "FL_AUTORESEARCH_MEMORY_BENCH=3"
     ]
-    assert memory_bench.bench_chipsets(channel) == ("apa102", "sk9822")
 
 
 def test_direct_spi_requires_spi_streaming() -> None:
