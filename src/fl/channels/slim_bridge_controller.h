@@ -233,6 +233,91 @@ struct SlimBridgeShowPolicy<true, true> : SlimBridgeShowPolicy<true, false> {
     }
 };
 
+namespace detail {
+/// What one legacy frame needs between the driver gates and the encoder.
+struct SlimBridgeFrame {
+    fl::shared_ptr<IChannelDriver> fallback; ///< Keeps a rerouted driver alive.
+    IChannelDriver* driver = nullptr;
+    const Rgbw* rgbw = nullptr;
+    const Rgbww* rgbww = nullptr;
+    fl::size expectedSize = 0;
+    bool white = false;
+};
+
+/// Everything showPixels() does before encoding. Nothing here depends on the
+/// pin, chipset or color order, so every strip on a driver shares one copy
+/// instead of each addLeds<>() instantiation carrying its own (#3248).
+/// Returns false when the frame must be dropped.
+template <typename DriverTraits, typename Policy>
+FL_NO_INLINE bool begin_slim_bridge_frame(SlimBridgeFrame& frame,
+                                          const ChannelDataPtr& data,
+                                          int pixelCount) FL_NO_EXCEPT {
+    // (A1) Respect runtime driver enable/disable: ChannelManager is the
+    // single source of truth. A disabled driver is never enqueued to (the
+    // #2517 silent-drop failure mode); the frame goes to an enabled driver
+    // that can handle it instead, with a warning naming the fix.
+    IChannelDriver& wanted = DriverTraits::instance();
+    if (!Policy::enabled(wanted)) {
+#if FL_HAS_WARN
+        static u32 sFallbackWarnMs[2] = {0, 0};
+        frame.fallback = Policy::fallback(wanted, data, fl::span<u32, 2>(sFallbackWarnMs));
+#else
+        u32 unusedWarnMs[2] = {0, 0};
+        frame.fallback = Policy::fallback(wanted, data, fl::span<u32, 2>(unusedWarnMs));
+#endif
+        if (!frame.fallback) {
+            return false;
+        }
+    }
+    IChannelDriver& driver = frame.fallback ? *frame.fallback : wanted;
+    frame.driver = &driver;
+
+    // Runtime routing can select a different driver while the previous
+    // frame still owns this buffer. READY alone cannot release it.
+    if (data->isInUse() &&
+        (!driver.waitForReady() || data->isInUse())) {
+        detail::warn_slim_bridge_drop(detail::SlimBridgeDropReason::BufferInUse);
+        return false;
+    }
+
+    // (A5) Publish the pixel byte layout without copying Rgbw/Rgbww
+    // (avoids shared_ptr refcount churn on the steady-state RGB hot path).
+    const bool hasRgbww = frame.rgbww && frame.rgbww->active();
+    const bool hasRgbw = !hasRgbww && frame.rgbw && frame.rgbw->active();
+    if (hasRgbww) {
+        data->setPixelFormat(ChannelPixelFormat::RGBWW);
+    } else if (hasRgbw) {
+        data->setPixelFormat(ChannelPixelFormat::RGBW);
+    } else {
+        data->setPixelFormat(ChannelPixelFormat::RGB);
+    }
+
+    frame.white = hasRgbww || hasRgbw;
+
+    const fl::size bytesPerPixel = channelPixelFormatBytesPerPixel(data->getPixelFormat());
+    if (pixelCount < 0 || bytesPerPixel == 0 ||
+        static_cast<fl::size>(pixelCount) > static_cast<fl::size>(-1) / bytesPerPixel) {
+        detail::reject_legacy_frame<DriverTraits>(0);
+        detail::warn_slim_bridge_drop(detail::SlimBridgeDropReason::InvalidFrameSize);
+        return false;
+    }
+    frame.expectedSize = static_cast<fl::size>(pixelCount) * bytesPerPixel;
+    auto &encoded = data->getData();
+    // Reserve the complete snapshot before modifying the old one. Byte-wise
+    // geometric growth could fail partway through encoding and enqueue a
+    // silently truncated frame; exact reservation also bounds peak heap.
+    if (encoded.capacity() < frame.expectedSize) {
+        encoded.reserve(frame.expectedSize);
+        if (encoded.capacity() < frame.expectedSize) {
+            detail::reject_legacy_frame<DriverTraits>(0);
+            detail::warn_slim_bridge_drop(detail::SlimBridgeDropReason::AllocationFailed);
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace detail
+
 /// @brief Shared legacy `addLeds<>()` bridge controller over an `IChannelDriver`.
 ///
 /// This is the driver-agnostic "slim bridge": a `CPixelLEDController` that
@@ -323,68 +408,11 @@ public:
 
 protected:
     void showPixels(PixelController<RGB_ORDER>& pixels) FL_NO_EXCEPT override {
-        // (A1) Respect runtime driver enable/disable: ChannelManager is the
-        // single source of truth. A disabled driver is never enqueued to (the
-        // #2517 silent-drop failure mode); the frame goes to an enabled driver
-        // that can handle it instead, with a warning naming the fix.
-        fl::shared_ptr<IChannelDriver> fallback;
-        IChannelDriver& wanted = DriverTraits::instance();
-        if (!Policy::enabled(wanted)) {
-#if FL_HAS_WARN
-            static u32 sFallbackWarnMs[2] = {0, 0};
-            fallback = Policy::fallback(wanted, mData, fl::span<u32, 2>(sFallbackWarnMs));
-#else
-            u32 unusedWarnMs[2] = {0, 0};
-            fallback = Policy::fallback(wanted, mData, fl::span<u32, 2>(unusedWarnMs));
-#endif
-            if (!fallback) {
-                return;
-            }
-        }
-        IChannelDriver& driver = fallback ? *fallback : wanted;
-
-        // Runtime routing can select a different driver while the previous
-        // frame still owns this buffer. READY alone cannot release it.
-        if (mData->isInUse() &&
-            (!driver.waitForReady() || mData->isInUse())) {
-            detail::warn_slim_bridge_drop(detail::SlimBridgeDropReason::BufferInUse);
+        detail::SlimBridgeFrame frame;
+        frame.rgbw = this->rgbwConfig();
+        frame.rgbww = this->rgbwwConfig();
+        if (!detail::begin_slim_bridge_frame<DriverTraits, Policy>(frame, mData, pixels.size())) {
             return;
-        }
-
-        // (A5) Publish the pixel byte layout without copying Rgbw/Rgbww
-        // (avoids shared_ptr refcount churn on the steady-state RGB hot path).
-        const Rgbww* const rgbwwCfg = this->rgbwwConfig();
-        const Rgbw* const rgbwCfg = this->rgbwConfig();
-        const bool hasRgbww = rgbwwCfg && rgbwwCfg->active();
-        const bool hasRgbw = !hasRgbww && rgbwCfg && rgbwCfg->active();
-        if (hasRgbww) {
-            mData->setPixelFormat(ChannelPixelFormat::RGBWW);
-        } else if (hasRgbw) {
-            mData->setPixelFormat(ChannelPixelFormat::RGBW);
-        } else {
-            mData->setPixelFormat(ChannelPixelFormat::RGB);
-        }
-
-        const int pixelCount = pixels.size();
-        const fl::size bytesPerPixel = channelPixelFormatBytesPerPixel(mData->getPixelFormat());
-        if (pixelCount < 0 || bytesPerPixel == 0 ||
-            static_cast<fl::size>(pixelCount) > static_cast<fl::size>(-1) / bytesPerPixel) {
-            detail::reject_legacy_frame<DriverTraits>(0);
-            detail::warn_slim_bridge_drop(detail::SlimBridgeDropReason::InvalidFrameSize);
-            return;
-        }
-        const fl::size expectedSize = static_cast<fl::size>(pixelCount) * bytesPerPixel;
-        auto &encoded = mData->getData();
-        // Reserve the complete snapshot before modifying the old one. Byte-wise
-        // geometric growth could fail partway through encoding and enqueue a
-        // silently truncated frame; exact reservation also bounds peak heap.
-        if (encoded.capacity() < expectedSize) {
-            encoded.reserve(expectedSize);
-            if (encoded.capacity() < expectedSize) {
-                detail::reject_legacy_frame<DriverTraits>(0);
-                detail::warn_slim_bridge_drop(detail::SlimBridgeDropReason::AllocationFailed);
-                return;
-            }
         }
 
         // Observe accepted frames only after allocation succeeds (e.g. feeding
@@ -393,22 +421,23 @@ protected:
 
         // (A3) Re-encode into the same buffer every frame -- steady-state RGB
         // overwrites all expectedSize bytes directly without zero-fill (#5356).
-        if (!hasRgbww && !hasRgbw) {
-            detail::encode_ws2812_rgb_direct(pixels, encoded, expectedSize);
+        auto& encoded = mData->getData();
+        if (!frame.white) {
+            detail::encode_ws2812_rgb_direct(pixels, encoded, frame.expectedSize);
         } else {
             encoded.clear();
-            detail::encode_ws2812_white_direct(pixels, rgbwCfg, rgbwwCfg,
-                                               encoded, expectedSize);
+            detail::encode_ws2812_white_direct(pixels, frame.rgbw, frame.rgbww,
+                                               encoded, frame.expectedSize);
         }
-        if (encoded.size() != expectedSize) {
+        if (encoded.size() != frame.expectedSize) {
             encoded.clear();
             detail::reject_legacy_frame<DriverTraits>(0);
             detail::warn_slim_bridge_drop(detail::SlimBridgeDropReason::IncompleteEncode);
             return;
         }
 
-        driver.enqueue(mData);
-        Policy::afterEnqueue(driver);
+        frame.driver->enqueue(mData);
+        Policy::afterEnqueue(*frame.driver);
     }
 
     /// Called once per accepted frame, after the enabled/ready gates pass and BEFORE the
