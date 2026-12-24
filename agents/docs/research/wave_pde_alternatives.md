@@ -9,6 +9,10 @@ Survey numerical-methods + real-time-graphics literature for techniques that imp
 
 ---
 
+> **Correction (2026-12): §B1 is already shipped and is not O(h⁴).** The "compact-4" weights `(1, 4, -20)/6` recommended in §B1 are the same numbers as the `NinePointIsotropic` stencil from #3104 (`1/6` diagonals, `2/3` neighbours, `-10/3` centre), so there is no third stencil to add. Applied to a plane wave, that stencil converges at order 2.0 for h = 0.4 to 0.05 at 0°, 22.5° and 45°; its leading error is `(h²/12)·∇⁴u`. The O(h⁴) result in the literature needs a correction term as well: a modified right-hand side for Poisson problems, or an implicit or wider scheme for the wave equation. With the explicit leapfrog step the combined leading error is `c²·(h²/12)·(1 - C²)·∇⁴u`, which cannot be cancelled inside the CFL bound by re-weighting nine cells. Read every "compact O(h⁴)" row below with this in mind.
+>
+> With that candidate gone, the row kernel was kept and vectorised (#3106). See [Host SIMD measurements](#host-simd-measurements-3106).
+
 ## Executive summary
 
 | Family | Best candidate | Δ visual @ 1× grid vs SS-4× baseline | Δ cost vs 1× scalar baseline | Embed score (worst → best of 5 platforms) |
@@ -282,13 +286,30 @@ The following were investigated and ruled out. Documenting these explicitly save
 
 If the project agrees with this report, file the following as focused sub-issues (the way #3098 spawned #3092–#3097):
 
-1. **`perf(wave): add compact O(h⁴) Laplacian as a third stencil option`** — §B1 above. Drop-in addition to the `LaplacianStencil` enum from #3104. Pairs with disabling super-sample as the default for medium-size grids. **Highest-priority — smallest diff, biggest visual / cycle gain.**
+1. ~~**`perf(wave): add compact O(h⁴) Laplacian as a third stencil option`**~~ (void: same weights as `NinePointIsotropic`, see the correction at the top) — §B1 above. Drop-in addition to the `LaplacianStencil` enum from #3104. Pairs with disabling super-sample as the default for medium-size grids. **Highest-priority — smallest diff, biggest visual / cycle gain.**
 2. **`feat(wave): add output Gaussian blur as an alternative to super-sampling`** — §A1 above. Two new UI controls: `OutputBlur` (off / 1 / 2 passes) and `SuperSample` (default `NONE` once this lands). Big educational win for users who currently default to SS-4× without knowing why.
 3. **`feat(fx): add WaveProceduralFx — sum-of-Gerstner-wavelets ripple synthesizer`** — §F1 above. New `Fx2d` class, no PDE. **Largest design footprint but highest end-user value, especially on AVR.**
 4. **`perf(wave): tile-level active-region tracking in WaveSimulation2D update`** — §G1 above. Extends the existing `useChangeGrid` infrastructure. Win is biggest on ESP32-S3 with PSRAM-backed large grids.
 5. **`perf(wave): Q7 grid storage option for memory-constrained targets`** — §H1 above. Templated `Storage = i16 | i8` parameter on the inner classes.
 
-**SIMD work (#3106 / #3107 / #3108) should remain on hold** — items 1, 2, and 4 above all reduce the kernel's hot-path cycle cost by more than SIMD typically delivers, and the algorithmic wins compose with later SIMD work. Pick the algorithm before tuning the constant factor.
+**SIMD work:** this survey originally asked for #3106 / #3107 / #3108 to stay on hold behind items 1, 2 and 4. Item 1 is void and item 2 landed in #3145. The host backend (#3106) has landed; #3107 (ESP32-S3 PIE) and #3108 (Teensy 4 DSP) still need on-device measurements.
+
+## Host SIMD measurements (#3106)
+
+One 64×64 step of the row kernel (the loop in `tests/profile/wave2d_row.cpp`, boundary handling excluded), best of 9 trials, clang, x86-64 with AVX2. "Scalar" is `updateWaveRowScalar()` built with the same flags. Output is bit-identical in every row.
+
+| Build flags | Stencil | Scalar | `updateWaveRow()` | Speedup |
+|---|---|---|---|---|
+| `-O3 -march=native`, auto-vectoriser off (AVX2) | 5-point | 13.9 µs | 1.8 µs | 7.6× |
+| `-O3 -march=native`, auto-vectoriser off (AVX2) | 9-point | 25.4 µs | 2.7 µs | 9.4× |
+| `-O2` (SSE2) | 5-point | 14.6 µs | 4.0 µs | 3.7× |
+| `-O2` (SSE2) | 9-point | 23.6 µs | 6.5 µs | 3.6× |
+| `-Os` (SSE2) | 5-point | 14.4 µs | 4.6 µs | 3.2× |
+| `-Os` (SSE2) | 9-point | 30.9 µs | 8.4 µs | 3.7× |
+
+With the auto-vectoriser on and AVX2 enabled, clang vectorises the scalar loop too and the gain is about 2×. The AArch64 NEON backend was checked for parity under qemu (400,000 random rows) but not timed on hardware. WASM builds do not enable `simd128`, so they run the scalar row.
+
+`bash profile wave2d_row --no-generate` runs the same comparison in the release profile build.
 
 ---
 
