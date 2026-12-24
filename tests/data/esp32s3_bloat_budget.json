@@ -2,7 +2,7 @@
   "board": "esp32s3",
   "example": "Blink",
   "profile": "default",
-  "image_flash": 321279,
+  "image_flash": 321427,
   "total_ram": 40016,
-  "reference": "ESP32-S3 RMT5 (#5356), Arduino 3.3.11 / IDF 5.5.5. Blink measures 321215 B (+320 B over afc60334ec) with 64 B allowed for link-layout variation. Attributed RAM ceiling unchanged."
+  "reference": "ESP32-S3 Blink, Arduino 3.3.11 / IDF 5.5.5. The #5713 netif scan cache adds 148 B over the 321215 B #5356 pin; 64 B allowed for link-layout variation. Attributed RAM ceiling unchanged."
 }
