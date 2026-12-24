@@ -121,7 +121,11 @@ class ChannelDriverLcdClockless : public IChannelDriver {
                        size_t byteCount) FL_NO_EXCEPT;
 
     void freeRingBuffers() FL_NO_EXCEPT;
-    bool allocateRingBuffers(size_t slotCapacityBytes) FL_NO_EXCEPT;
+    /// Ensure ring slots [0, slotCount) hold `slotCapacityBytes` each. Slots
+    /// are only ever added at a given size, so frames can alternate lengths
+    /// without reallocating.
+    bool allocateRingBuffers(size_t slotCapacityBytes,
+                             size_t slotCount) FL_NO_EXCEPT;
     bool submitChunk(size_t chunkIndex, bool waitForSlot) FL_NO_EXCEPT;
     void processWorkerQueue() FL_NO_EXCEPT;
     bool ensureWorkerTask() FL_NO_EXCEPT;
