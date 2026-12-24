@@ -171,7 +171,8 @@ void ChannelDriverPARLIOImpl::show() FL_NO_EXCEPT {
             bool found = false;
             for (size_t j = 0; j < mChipsetGroups.size(); j++) {
                 // Compare timing configurations
-                if (mChipsetGroups[j].mTiming == timing) {
+                if (mChipsetGroups[j].mTiming == timing &&
+                    mChipsetGroups[j].mTiming.allow_wave3 == timing.allow_wave3) {
                     mChipsetGroups[j].mChannels.push_back(channel);
                     found = true;
                     break;

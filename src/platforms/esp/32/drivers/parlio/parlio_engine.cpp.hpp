@@ -343,6 +343,7 @@ ParlioEngine::ParlioEngine() FL_NO_EXCEPT
       mTimingT1Ns(0),
       mTimingT2Ns(0),
       mTimingT3Ns(0),
+      mAllowWave3(true),
       mResetUs(0),
       mUseWave3(false),
       mClockFreqHz(8000000),
@@ -1409,7 +1410,8 @@ bool ParlioEngine::initialize(size_t dataWidth,
                           mPins.size() == pins.size() &&
                           mTimingT1Ns == timing.t1_ns &&
                           mTimingT2Ns == timing.t2_ns &&
-                          mTimingT3Ns == timing.t3_ns);
+                          mTimingT3Ns == timing.t3_ns &&
+                          mAllowWave3 == timing.allow_wave3);
     if (mInitialized && mPeripheral && mPeripheral->isInitialized() && config_matches) {
         // Config matches but check if ring buffers need reallocation for larger LED count
         bool ring_reallocated = false;
@@ -1546,6 +1548,7 @@ bool ParlioEngine::initialize(size_t dataWidth,
     mTimingT1Ns = timing.t1_ns;
     mTimingT2Ns = timing.t2_ns;
     mTimingT3Ns = timing.t3_ns;
+    mAllowWave3 = timing.allow_wave3;
     mResetUs = timing.reset_us;
 
     // Validate data width
@@ -1575,7 +1578,7 @@ bool ParlioEngine::initialize(size_t dataWidth,
     chipsetTiming.name = "PARLIO";
 
     // Check if wave3 encoding is eligible for this chipset timing
-    mUseWave3 = canUseWave3(chipsetTiming);
+    mUseWave3 = mAllowWave3 && canUseWave3(chipsetTiming);
     if (mUseWave3) {
         mClockFreqHz = wave3ClockFrequencyHz(chipsetTiming);
         ::new (static_cast<void*>(&mWaveLookup.wave3)) fl::Wave3BitExpansionLut;

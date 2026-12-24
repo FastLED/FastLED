@@ -2950,6 +2950,24 @@ FL_TEST_CASE("PARLIO mode switches preserve the encoded waveform") {
     }
 }
 
+// WS2813 and WS2814 request the same T1/T2/T3, but only the WS2813 datasheet
+// accepts the pulses wave3 makes of it (FastLED#5764).
+FL_TEST_CASE("Wave3 integration - datasheet limits choose the encoding") {
+    resetMockHistory();
+    auto& engine = ParlioEngine::getInstance();
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::vector<int> pins = {1};
+
+    FL_REQUIRE(engine.initialize(1, pins, fl::makeTimingConfig<fl::TIMING_WS2813>(), 1));
+    FL_CHECK_EQ(mock.getConfig().clock_freq_hz, (u32)2343750); // 3 ticks per 1280 ns
+
+    FL_REQUIRE(engine.initialize(1, pins, fl::makeTimingConfig<fl::TIMING_WS2814>(), 1));
+    FL_CHECK_EQ(mock.getConfig().clock_freq_hz, (u32)6250000); // 8 ticks per 1280 ns
+
+    FL_REQUIRE(engine.initialize(1, pins, fl::makeTimingConfig<fl::TIMING_WS2813>(), 1));
+    FL_CHECK_EQ(mock.getConfig().clock_freq_hz, (u32)2343750);
+}
+
 FL_TEST_CASE("Wave3 corner case - mode switch wave3 to wave8") {
     resetMockHistory();
     auto& driver = ParlioEngine::getInstance();
