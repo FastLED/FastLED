@@ -60,7 +60,8 @@ void aligned_free_via_malloc(void *ptr) FL_NO_EXCEPT {
 
 void *libc_impl::aligned_alloc(fl::size_t alignment, fl::size_t size) FL_NO_EXCEPT {
 #if defined(FL_IS_AVR) || defined(FL_IS_ESP8266) || defined(FL_IS_ARM) || \
-    defined(FL_IS_APOLLO3) || defined(FL_IS_CI13XX)
+    defined(FL_IS_APOLLO3) || defined(FL_IS_CI13XX) || \
+    defined(FL_IS_WCH)
     // Many bare-metal toolchains (newlib-nano on STM32, nRF52, SAMD, RP2040,
     // Teensy, etc.) ship an aligned_alloc that internally calls
     // posix_memalign, which doesn't exist on bare-metal and causes an
@@ -81,7 +82,8 @@ void *libc_impl::aligned_alloc(fl::size_t alignment, fl::size_t size) FL_NO_EXCE
 
 void aligned_free(void *ptr) FL_NO_EXCEPT {
 #if defined(FL_IS_AVR) || defined(FL_IS_ESP8266) || defined(FL_IS_ARM) || \
-    defined(FL_IS_APOLLO3) || defined(FL_IS_CI13XX)
+    defined(FL_IS_APOLLO3) || defined(FL_IS_CI13XX) || \
+    defined(FL_IS_WCH)
     detail::aligned_free_via_malloc(ptr);
 #elif defined(FL_IS_WIN)
     ::_aligned_free(ptr);

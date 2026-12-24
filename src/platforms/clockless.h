@@ -33,6 +33,8 @@
   #include "platforms/esp/clockless.h"
 #elif defined(FASTLED_TEENSY4)
   #include "platforms/arm/teensy/teensy4_common/clockless.h"
+#elif defined(FL_IS_WCH)
+  #include "platforms/wch/clockless_wch_ch32.h"
 #elif defined(__AVR__)
   #include "platforms/avr/is_avr.h"
   #ifdef FL_IS_AVR_ATTINY

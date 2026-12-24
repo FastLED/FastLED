@@ -27,4 +27,5 @@
 #include "platforms/stub/_build.cpp.hpp"
 #include "platforms/teensy/_build.cpp.hpp"
 #include "platforms/wasm/_build.cpp.hpp"
+#include "platforms/wch/_build.cpp.hpp"
 #include "platforms/win/_build.cpp.hpp"
