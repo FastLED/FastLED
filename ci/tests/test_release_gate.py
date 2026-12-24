@@ -290,6 +290,18 @@ def test_simultaneous_starts_settle_on_the_oldest_record(
     assert github.branches == {winner.branch: SHA}
 
 
+def test_start_closes_a_duplicate_left_by_an_interrupted_start(
+    github: FakeGitHub,
+) -> None:
+    attempt = release_gate.start(SHA)
+    # Another start opened its record and died before it could settle.
+    github.issues[101] = {**github.issues[attempt.issue], "number": 101}
+    assert release_gate.start(SHA) == attempt
+    states = {number: issue["state"] for number, issue in github.issues.items()}
+    assert states == {attempt.issue: "open", 101: "closed"}
+    assert github.branches == {attempt.branch: SHA}
+
+
 def test_edited_version_is_refused(github: FakeGitHub) -> None:
     attempt = release_gate.start(SHA)
     edited = dataclasses.replace(attempt, version="1.2.9")

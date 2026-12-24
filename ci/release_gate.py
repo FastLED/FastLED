@@ -277,20 +277,16 @@ def load_attempt(number: int, sha: str, *, allow_closed: bool = False) -> Attemp
 
 def open_attempts() -> list[Attempt]:
     issues = api("GET", f"issues?labels={LABEL}&state=open&per_page=100")
-    return sorted(map(_parse_attempt, objects(issues)), key=lambda a: a.issue)
+    return [_parse_attempt(issue) for issue in objects(issues)]
 
 
 def start(sha: str) -> Attempt:
     """Pin master's head as the candidate, or resume its open attempt."""
     if not SHA.fullmatch(sha):
         raise ValueError("candidate must be a full lowercase commit SHA")
-    for attempt in open_attempts():
-        if attempt.sha != sha:
-            raise ValueError(
-                f"attempt #{attempt.issue} is still open for {attempt.sha}; "
-                "close it before starting another"
-            )
-        return attempt
+    existing = open_attempts()
+    if existing:
+        return settle(existing, sha)
     if master_sha() != sha:
         raise ValueError("start requires the candidate SHA to be current master HEAD")
     version = version_at(sha)
@@ -328,15 +324,27 @@ def start(sha: str) -> Attempt:
         },
     )
     mine = _parse_attempt(as_object(created))
-    # GitHub has no way to claim "the only open attempt" up front. If another
-    # start ran at the same time, the oldest record wins.
-    oldest = next(iter(open_attempts()), mine)
-    if oldest.issue >= mine.issue:
-        return mine
-    comment(mine, f"Superseded by #{oldest.issue}, which was opened first.")
-    close(mine, "not_planned")
+    others = [attempt for attempt in open_attempts() if attempt != mine]
+    return settle([mine, *others], sha)
+
+
+def settle(attempts: list[Attempt], sha: str) -> Attempt:
+    """Leave one open attempt for ``sha``: the oldest.
+
+    GitHub has no way to claim "the only open attempt" up front, so two starts
+    can each open a record. Every start ends here, so one that was interrupted
+    is cleaned up by the next.
+    """
+    oldest, *newer = sorted(attempts, key=lambda attempt: attempt.issue)
+    for attempt in newer:
+        if attempt.sha == sha:
+            comment(attempt, f"Superseded by #{oldest.issue}, which was opened first.")
+            close(attempt, "not_planned")
     if oldest.sha != sha:
-        raise ValueError(f"attempt #{oldest.issue} was opened first for {oldest.sha}")
+        raise ValueError(
+            f"attempt #{oldest.issue} is still open for {oldest.sha}; "
+            "close it before starting another"
+        )
     return oldest
 
 
