@@ -18,9 +18,15 @@
    `start` pins the commit on a `release-candidate/` branch and opens the issue that records the attempt. Other PRs can keep merging to `master` meanwhile, as long as none of them changes the version.
 5. Wait for those runs to finish. If some fail for reasons outside the code, run `dispatch-full` again: it dispatches only what has not passed. If the code needs a fix, close the issue, merge the fix, and start a new attempt from the new commit.
 6. Run the `release` workflow on `master` with that issue number and SHA, first with `dry_run` on, then off. It tags the commit, creates the GitHub release from the notes, and closes the issue. The Arduino index picks up the tag.
+
+   If a change under `.github/workflows/` merged after `start`, GitHub does not let the workflow create the tag and that step fails. Create it with the command below, which makes the same checks first, then run the workflow again. Your token needs the `workflow` scope.
+
+   ```bash
+   uv run python ci/release_gate.py tag --attempt <issue> --sha <sha>
+   ```
 7. `bash release status` until every row shows the new version, then announce it on the subreddit.
 
-**Never create or push a release tag by hand.** A tag that skips these steps publishes a commit nobody has proven. See [CI modes](docs/CI_MODES.md) for what the gate checks.
+**Never create or push a release tag any other way.** A tag that skips these steps publishes a commit nobody has proven. See [CI modes](docs/CI_MODES.md) for what the gate checks.
 
 ## Release helper script
 

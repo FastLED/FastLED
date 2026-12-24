@@ -136,7 +136,10 @@ jobs:
           gh release create "${{ steps.v.outputs.version }}" \
             --target "$CANDIDATE_SHA" \
             --title "FastLED ${{ steps.v.outputs.version }}" \
-            --notes-file "$RUNNER_TEMP/notes.md"
+            --notes-file "$RUNNER_TEMP/notes.md" || {
+            echo "::error::Could not tag the candidate. If .github/workflows changed on master since the attempt started, GitHub refuses this token: run 'release_gate.py tag' (see RELEASE.md), then run this workflow again."
+            exit 1
+          }
 
       - name: Create the GitHub release for an existing tag
         if: inputs.dry_run == false && steps.v.outputs.released == 'false' && steps.v.outputs.tagged == 'true'

@@ -8,6 +8,8 @@ The selector catalog is the source of truth for board and long-test workflows.
   dispatch-full          Run every required workflow that still needs to run.
   verify                 Require exact-SHA full CI evidence. Read-only.
   require-current        The candidate may still be released. Read-only.
+  tag                    Create the version tag at the candidate, after both
+                         checks above. Only needed when release.yml may not.
   record --note-file F   Add a comment to the record.
   finish --url URL       Record the published release and close the attempt.
 
@@ -365,6 +367,21 @@ def dispatch_full(attempt: Attempt) -> None:
         print("nothing to dispatch: every workflow has passed or is running")
 
 
+def tag(attempt: Attempt) -> None:
+    """Tag the candidate with the caller's token, behind the same checks.
+
+    GitHub does not let a workflow's own token tag a commit whose workflow
+    files differ from the default branch, which happens as soon as a workflow
+    change merges after ``start``.
+    """
+    _ = verify(attempt.sha)
+    require_current(attempt)
+    if ref_sha(f"tags/{attempt.version}") is None:
+        ref = f"refs/tags/{attempt.version}"
+        api("POST", "git/refs", {"ref": ref, "sha": attempt.sha})
+        comment(attempt, f"Tagged {attempt.sha} as {attempt.version}.")
+
+
 def finish(attempt: Attempt, url: str) -> None:
     if ref_sha(f"tags/{attempt.version}") != attempt.sha:
         raise ValueError(f"no tag {attempt.version} at the candidate yet")
@@ -397,6 +414,7 @@ def main() -> int:
             "dispatch-full",
             "verify",
             "require-current",
+            "tag",
             "record",
             "finish",
         ),
@@ -418,6 +436,8 @@ def main() -> int:
             dispatch_full(attempt)
         elif args.command == "require-current":
             require_current(attempt)
+        elif args.command == "tag":
+            tag(attempt)
         elif args.command == "record":
             if args.note_file is None:
                 parser.error("record needs --note-file")

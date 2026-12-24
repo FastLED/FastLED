@@ -181,7 +181,8 @@ class FakeGitHub:
                     )
                 return {"object": {"sha": refs[name], "type": "commit"}}
         if path == "git/refs":
-            self.branches[payload["ref"].removeprefix("refs/heads/")] = payload["sha"]
+            _, kind, name = payload["ref"].split("/", 2)
+            {"heads": self.branches, "tags": self.tags}[kind][name] = payload["sha"]
             return {}
         if method == "DELETE" and path.startswith("git/refs/heads/"):
             del self.branches[path.removeprefix("git/refs/heads/")]
@@ -331,6 +332,20 @@ def test_record_must_be_open_labeled_and_match(github: FakeGitHub) -> None:
     issue["labels"], issue["state"] = labels, "closed"
     with pytest.raises(ValueError, match="closed"):
         release_gate.load_attempt(attempt.issue, SHA)
+
+
+def test_tag_needs_full_evidence_and_is_created_once(github: FakeGitHub) -> None:
+    attempt = release_gate.start(SHA)
+    github.runs["a.yml"] = [_run("completed", "success")]
+    with pytest.raises(ValueError, match="missing exact-SHA.*b.yml"):
+        release_gate.tag(attempt)
+    assert github.tags == {}
+    github.runs["b.yml"] = [_run("completed", "success")]
+    release_gate.tag(attempt)
+    assert github.tags == {"1.2.3": SHA}
+    comments = len(github.comments)
+    release_gate.tag(attempt)
+    assert len(github.comments) == comments
 
 
 def test_finish_records_the_release_and_closes_the_attempt(github: FakeGitHub) -> None:

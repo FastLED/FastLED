@@ -99,6 +99,11 @@ example suites. `release.yml` refuses to tag unless:
 It repeats all but the job evidence check immediately before the tag step.
 That narrows, but cannot remove, the race with a push landing at that moment.
 
+**Workflow changes during an attempt.** GitHub does not let `release.yml`'s
+token tag a commit whose workflow files differ from `master`. If such a
+change merges mid-attempt, `release_gate.py tag` creates the tag with the
+maintainer's token after the same checks, and `release.yml` then publishes it.
+
 **Registry crawler.** The package registry can publish a version as soon as
 `library.json` on `master` shows it, before the tag exists. The tagged commit
 has to be on `master`, because `bash release check` compares against tags
