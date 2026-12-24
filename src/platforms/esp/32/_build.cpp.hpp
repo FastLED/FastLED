@@ -8,6 +8,7 @@
 
 // begin current directory includes
 #include "platforms/esp/32/condition_variable_esp32.cpp.hpp"
+#include "platforms/esp/32/fastled_root_certs.cpp.hpp"
 #include "platforms/esp/32/init_esp32.cpp.hpp"
 #include "platforms/esp/32/io_esp.cpp.hpp"
 #include "platforms/esp/32/lwip_hooks.cpp.hpp"
@@ -15,6 +16,7 @@
 #include "platforms/esp/32/ota_slot_lock.cpp.hpp"
 #include "platforms/esp/32/platform_time_esp32.cpp.hpp"
 #include "platforms/esp/32/semaphore_esp32.cpp.hpp"
+#include "platforms/esp/32/sntp_lock.cpp.hpp"
 #include "platforms/esp/32/watchdog_esp32.cpp.hpp"
 
 // begin sub directory includes

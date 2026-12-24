@@ -14,8 +14,9 @@
 ///   - fl::net::mqtt  — MQTT pub/sub
 ///   - fl::net::lora  — LoRa radio transport
 
-#include "fl/net/http.h"  // IWYU pragma: export
-#include "fl/net/link.h"  // IWYU pragma: export
-#include "fl/net/ota.h"   // IWYU pragma: export
-#include "fl/net/rpc.h"   // IWYU pragma: export
-#include "fl/net/ble.h"   // IWYU pragma: export
+#include "fl/net/http.h"         // IWYU pragma: export
+#include "fl/net/link.h"         // IWYU pragma: export
+#include "fl/net/ota.h"          // IWYU pragma: export
+#include "fl/net/rpc.h"          // IWYU pragma: export
+#include "fl/net/ble.h"          // IWYU pragma: export
+#include "fl/net/world_clock.h"  // IWYU pragma: export
