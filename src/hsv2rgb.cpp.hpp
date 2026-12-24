@@ -703,13 +703,15 @@ FL_NO_EXCEPT {
             // 122 instead of ~26. See issue #436.
             //
             // (255 - r) is the same measure of "how far r has fallen" but
-            // cannot go negative, and the sum (g - 85) + (255 - r) has a
-            // minimum of ~42 over this branch's own entry condition, so the
-            // wrap is structurally impossible rather than merely unlikely.
-            // Spans ~42..170, hence FIXFRAC8(32,170) to land the top of the
-            // range on HUE_YELLOW.
+            // cannot go negative. Over this branch's own entry condition,
+            // (g - 85) + (255 - r) spans 85..170. Subtracting the 85 entry
+            // offset makes the branch join the Red-Orange branch at
+            // HUE_ORANGE on the g = r/2 boundary, and scaling the 0..85 span
+            // to 31 keeps yellow on HUE_YELLOW after the final +1. Without the
+            // offset the branch began at hue 48 and jumped 16 units at g=128.
+            // See issue #1382.
             h = HUE_ORANGE;
-            h += scale8( qsub8((g - 85) + (255 - r), 4), FIXFRAC8(32,170));
+            h += scale8( qsub8((g - 85) + (255 - r), 85), FIXFRAC8(31,85));
         }
 
     } else if ( highest == g) {

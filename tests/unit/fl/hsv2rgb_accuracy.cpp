@@ -258,24 +258,27 @@ FL_TEST_CASE("rgb2hsv_approximate - scaling does not wrap channels (issue #1074)
 
 FL_TEST_CASE("rgb2hsv_approximate - hue stays in the red..yellow arc red -> yellow") {
     // Sweeping green up at full red walks hue from red toward yellow. The
-    // underflow made this jump out into the greens partway through (46 -> 115
-    // -> 121 -> 126 -> 35), which is what made the bug so visible in fades.
-    //
-    // KNOWN LIMITATION: there is still a small backwards step of about 5 at
-    // g=128, where the Red-Orange and Orange-Yellow branches meet. The branch
-    // boundary sits at g = r/2, which does not correspond to HUE_ORANGE, so
-    // the two branches are calibrated against different endpoints. Closing
-    // that gap means recalibrating both branches together rather than fixing
-    // one expression, so it is left for follow-up -- a 5-unit seam is not
-    // visible where a 70-unit jump into green very much was.
-    const int kKnownSeam = 8;
+    // original Orange->Yellow branch wrapped into the greens partway through
+    // (46 -> 115 -> 121 -> 126 -> 35), and the repaired branch still jumped
+    // from 32 to 48 across the g=128 boundary where Red-Orange meets
+    // Orange-Yellow. That boundary sits at g = r/2 and was not mapped to
+    // HUE_ORANGE, so the two branches were calibrated against different
+    // endpoints (issue #1382). Every adjacent green step must now stay in the
+    // arc and move by at most one hue unit.
     int previous = -1;
-    for (int g = 0; g <= 255; g += 15) {
+    for (int g = 0; g <= 255; g++) {
         CHSV hsv = rgb2hsv_approximate(CRGB(255, g, 0));
-        FL_WARN("rgb(255," << g << ",0) -> hue " << (int)hsv.hue);
-        // The real regression check: never leave the red..yellow arc.
-        FL_CHECK_LE((int)hsv.hue, (int)HUE_YELLOW + 4);
-        FL_CHECK_GE((int)hsv.hue, previous - kKnownSeam);
+        // Never leave the red..yellow arc.
+        FL_CHECK_LE((int)hsv.hue, (int)HUE_YELLOW);
+        if (previous >= 0) {
+            const int step = static_cast<int>(hsv.hue) - previous;
+            if (step < -1 || step > 1) {
+                FL_WARN("rgb(255," << g << ",0) -> hue " << (int)hsv.hue
+                                   << " jumped from " << previous);
+            }
+            FL_CHECK_GE(step, -1);
+            FL_CHECK_LE(step, 1);
+        }
         previous = static_cast<int>(hsv.hue);
     }
 }
