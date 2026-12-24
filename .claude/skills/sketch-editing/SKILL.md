@@ -68,7 +68,7 @@ hardware-deployment work (keeps routine edits lean):
 | When you are doing... | Read / run |
 | --- | --- |
 | Designing effects, tuning FPS, fixing WS2812 low-end banding, calibrating strip speed, or triaging white flashes | `references/perf-and-perceptual-flow.md` |
-| Auditing rendered frame smoothness, physical speed, wire shimmer, and single-frame flash impulses on host | `uv run python .agents/skills/sketch-editing/scripts/flow_analyzer.py <dump.bin> --leds-per-meter <N> --visible-leds <M> --strict` |
+| Auditing rendered frame smoothness, physical speed, wire shimmer, and single-frame flash impulses on host | `uv run python .agents/skills/sketch-editing/scripts/flow_analyzer.py <dump.bin> --leds-per-meter <N> --strict` (add `--visible-leds <M>` only when visible LEDs are a leading prefix `[0..M)`, or crop the dump first) |
 | Building a wall-powered, headless, Wi-Fi OTA (`fl::net::Link`), or dusk-to-dawn (`fl::net::WorldClock` + `fl::DuskToDawn`) installation | `references/autonomous-installations.md` |
 
 ## Workflow
@@ -134,7 +134,7 @@ lacks the sketch deletes the folder under the watcher.
 - `bash test --examples <Sketch> --full` builds and runs it on the host.
 - `bash lint`.
 - For serene/ambient flowing effects on target MCUs, audit frame budget and
-  perceptual flow (`scripts/flow_analyzer.py <dump.bin> --leds-per-meter <N> --visible-leds <M> --strict`, passing the real strip density); for
+  perceptual flow (`uv run python .agents/skills/sketch-editing/scripts/flow_analyzer.py <dump.bin> --leds-per-meter <N> --strict`, passing the real strip density and adding `--visible-leds <M>` only when visible LEDs form a leading prefix of the dump); for
   intentionally static, beat-flash, or strobe effects, check the metrics that
   fit the design (e.g. FPS, `WJmp99`, or `--no-impulse-gate`). For standalone
   appliances, complete the headless/OTA checklist in
