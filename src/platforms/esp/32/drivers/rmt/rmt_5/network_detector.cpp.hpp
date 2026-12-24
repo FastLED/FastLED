@@ -8,6 +8,8 @@
 
 #if FASTLED_RMT5
 
+#include "fl/stl/atomic.h"
+#include "fl/stl/chrono.h"
 #include "fl/stl/compiler_control.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/noexcept.h"
@@ -327,8 +329,62 @@ bool NetworkDetector::isBluetoothActive() FL_NO_EXCEPT {
 // Convenience Methods (All Platforms)
 //=============================================================================
 
+#if FASTLED_RMT_WIFI_CAPABLE_PLATFORM || FASTLED_RMT_ETHERNET_CAPABLE_PLATFORM
+namespace {
+
+// Last netif scan result (#5713). Every show() and every iteration of the
+// channel wait loops asks isAnyNetworkActive(), and each scan is a synchronous
+// RPC into the lwIP task. A changed netif count rescans at once; the interval
+// catches transitions that keep the count (Ethernet link up/down, or one
+// interface replacing another).
+//
+// Packed into one word so tasks on different cores never see a torn entry:
+//   bit 31     entry valid
+//   bit 30     network active
+//   bits 24-29 netif count (modulo 64)
+//   bits 0-23  scan time, millis()
+constexpr u32 kNetifRescanMs = 250;
+constexpr u32 kNetifCacheValid = 1u << 31;
+constexpr u32 kNetifCacheActive = 1u << 30;
+constexpr u32 kNetifCacheCountShift = 24;
+constexpr u32 kNetifCacheCountMask = 0x3f;
+constexpr u32 kNetifCacheTimeMask = 0xffffff;
+atomic_u32 gNetifCache(0);
+
+bool isAnyNetifActive() FL_NO_EXCEPT {
+    u32 count = 0;
+    if (esp_netif_get_nr_of_ifs != nullptr) {
+        const size_t registered = esp_netif_get_nr_of_ifs();
+        if (registered == 0) {
+            gNetifCache.store(0, memory_order_relaxed);  // scan the next interface
+            return false;
+        }
+        count = static_cast<u32>(registered) & kNetifCacheCountMask;
+    }
+    const u32 now = millis() & kNetifCacheTimeMask;
+    const u32 key = kNetifCacheValid | (count << kNetifCacheCountShift);
+    const u32 cached = gNetifCache.load(memory_order_relaxed);
+    if ((cached & ~(kNetifCacheActive | kNetifCacheTimeMask)) == key &&
+        ((now - cached) & kNetifCacheTimeMask) < kNetifRescanMs) {
+        return (cached & kNetifCacheActive) != 0;
+    }
+    const bool active = NetworkDetector::isWiFiActive() ||
+                        NetworkDetector::isEthernetActive();
+    gNetifCache.store(key | (active ? kNetifCacheActive : 0) | now,
+                      memory_order_relaxed);
+    return active;
+}
+
+}  // namespace
+#endif  // FASTLED_RMT_WIFI_CAPABLE_PLATFORM || FASTLED_RMT_ETHERNET_CAPABLE_PLATFORM
+
 bool NetworkDetector::isAnyNetworkActive() FL_NO_EXCEPT {
-    return isWiFiActive() || isEthernetActive() || isBluetoothActive();
+#if FASTLED_RMT_WIFI_CAPABLE_PLATFORM || FASTLED_RMT_ETHERNET_CAPABLE_PLATFORM
+    if (isAnyNetifActive()) {
+        return true;
+    }
+#endif
+    return isBluetoothActive();
 }
 
 bool NetworkDetector::isAnyNetworkConnected() FL_NO_EXCEPT {
