@@ -1,6 +1,7 @@
 """Required clang-query AST lint must fail closed, including with warm caches."""
 
 import sys
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -204,8 +205,11 @@ def test_compiler_arguments_are_part_of_the_tool_identity(
 def test_real_daemon_invalidates_on_source_edits(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    # The daemon's cache outlives this test, and CI runners share it between
+    # jobs, so an earlier run must not have seen the same content.
+    run_id = uuid.uuid4().hex
     source = tmp_path / "a.h"
-    source.write_text("int a;\n")
+    source.write_text(f"int a_{run_id};\n")
     monkeypatch.setattr(ast_cache, "_iter_source_files", lambda: tmp_path.glob("*.h"))
     runs: list[str] = []
 
@@ -217,7 +221,7 @@ def test_real_daemon_invalidates_on_source_edits(
     assert _cached(runner).has_violations()
     assert len(runs) == 1
 
-    source.write_text("int b;\n")
+    source.write_text(f"int b_{run_id};\n")
     _cached(runner)
     assert len(runs) == 2
 
