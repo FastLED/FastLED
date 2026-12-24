@@ -16,25 +16,9 @@
 ///
 /// @section threading Threading model
 ///
-/// Single producer, single consumer, like the RX ring in the same
-/// transport:
-///
-/// - **Producer** (application / RPC pump context) calls `push()` only.
-///   It writes `mSlots[mTail]` and then publishes it by advancing
-///   `mTail`.
-/// - **Consumer** (BTstack can-send-now callback) calls `chunkData()`,
-///   `chunkSize()`, `remaining()` and `advance()` only. It reads
-///   `mSlots[mHead]` and owns `mOffset` outright.
-///
-/// The two sides therefore never write the same variable, so no
-/// read-modify-write can be lost — which is why depth is *derived* from
-/// the two indices rather than kept in a shared counter. `mHead` and
-/// `mTail` are `volatile` so neither side caches the other's index, the
-/// same treatment the RX ring gives its own indices.
-///
-/// `clear()` is the one exception: it resets both sides at once and must
-/// only be called when the link is already down and no send callback can
-/// be in flight (from `onDisconnected` / `destroyTransport`).
+/// None of its own. The caller serializes every call, including those made
+/// from the GATT stack's callbacks; on RP2350W that is the CYW43
+/// async-context lock (see `platforms/arm/rp/ble_rp.cpp.hpp`).
 ///
 /// The queue is deliberately platform-independent — no BTstack, no NimBLE,
 /// no ATT types — so the ordering and chunking contract is covered by host
@@ -67,14 +51,13 @@ class BleNotifyQueue {
 
   private:
     /// One spare slot keeps "empty" and "full" distinguishable without a
-    /// shared count, which is what makes the ring safe across the two
-    /// contexts.
+    /// separate count.
     static constexpr size_t kSlots = kCapacity + 1;
 
     static size_t next(size_t index) { return (index + 1) % kSlots; }
 
   public:
-    /// Append a complete payload. Producer side.
+    /// Append a complete payload.
     ///
     /// @return false when the queue is full; the caller should report the
     ///         drop rather than silently losing the response.
@@ -93,7 +76,6 @@ class BleNotifyQueue {
         for (size_t i = 0; i < size; ++i) {
             slot.push_back(static_cast<u8>(data[i]));
         }
-        // Publish only after the slot is fully written.
         mTail = advanced;
         return true;
     }
@@ -137,7 +119,7 @@ class BleNotifyQueue {
         return left < max_payload ? left : max_payload;
     }
 
-    /// Record that @p sent bytes were accepted by the stack. Consumer side.
+    /// Record that @p sent bytes were accepted by the stack.
     ///
     /// Pops the front payload once it has been fully sent, so the next
     /// `chunkData()` describes the following response.
@@ -151,8 +133,6 @@ class BleNotifyQueue {
         if (mOffset >= size) {
             mSlots[head].clear();
             mOffset = 0;
-            // Release the slot last, so the producer cannot reuse it while
-            // it is still being cleared.
             mHead = next(head);
         }
     }
@@ -172,9 +152,6 @@ class BleNotifyQueue {
     }
 
     /// Drop every queued payload — used when the link goes away.
-    ///
-    /// Only safe while no send callback can be in flight; see the
-    /// threading note on this class.
     void clear() {
         for (size_t i = 0; i < kSlots; ++i) {
             mSlots[i].clear();
@@ -186,11 +163,9 @@ class BleNotifyQueue {
 
   private:
     fl::vector<u8> mSlots[kSlots];
-    /// Owned by the consumer; read by the producer to detect "full".
-    volatile size_t mHead = 0;
-    /// Owned by the producer; read by the consumer to detect "empty".
-    volatile size_t mTail = 0;
-    /// Bytes of `mSlots[mHead]` already accepted. Consumer-only.
+    size_t mHead = 0;
+    size_t mTail = 0;
+    /// Bytes of `mSlots[mHead]` already accepted.
     size_t mOffset = 0;
 };
 
