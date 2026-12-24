@@ -880,6 +880,11 @@ class ESP32WorldClock : public IWorldClock {
         rec.mTimestampUtc = now_utc >= fl::kMinValidUtcEpoch ? now_utc : 0;
         rec.mSsidHash = 0u;
 
+        // Serialize concurrent setLocation() calls so mManualSnapshot, active
+        // snapshot, NVS, and libc TZ are always committed in the same order.
+        // Lock order: mSetLocationLock -> mLock (released) -> mCommitMutex -> mMutex.
+        fl::lock_guard<fl::mutex> call_lock{mSetLocationLock};
+
         fl::shared_ptr<WorkerContext> ctx;
         {
             fl::lock_guard<fl::mutex> lock{mLock};
@@ -1083,6 +1088,7 @@ class ESP32WorldClock : public IWorldClock {
         return true;
     }
 
+    fl::mutex mSetLocationLock;
     mutable fl::mutex mLock;
     fl::shared_ptr<WorkerContext> mCtx;
     fl::net::world_clock::Snapshot mManualSnapshot;
