@@ -6,4 +6,10 @@ cd "$(dirname "$0")"
 # (zackees/soldr#805). Without sync, `uv run` falls back to the existing
 # .venv — fast. Manual `uv sync` is still required after `pyproject.toml`
 # / `uv.lock` changes.
+#
+# A fresh checkout has no .venv, and `uv run --no-sync` would create an empty
+# one and fail on the first import, so build it once here.
+if [ ! -d .venv ]; then
+    uv sync
+fi
 PYTHONPATH=. uv run --no-sync ci/lint.py "$@"
