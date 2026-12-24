@@ -1256,10 +1256,9 @@ struct WorkerContext {
                     break;
                 }
                 if (!sntp_started || (now - last_sntp_retry_ms) >= mSntpRetryMs) {
-                    const u32 now32 = static_cast<u32>(now);
-                    if (esp32_sntp::tryAcquire(now32, mSntpRetryMs)) {
+                    if (esp32_sntp::tryAcquire(mSntpRetryMs)) {
                         startSntp();
-                        esp32_sntp::release(now32, true);
+                        esp32_sntp::release(true);
                     }
                     sntp_started = true;
                     last_sntp_retry_ms = now;

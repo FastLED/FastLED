@@ -9,11 +9,19 @@
 
 #ifdef FL_IS_ESP32
 
+// IWYU pragma: begin_keep
+#include <esp_timer.h>
+// IWYU pragma: end_keep
+
 namespace fl {
 namespace platforms {
 namespace esp32_sntp {
 
 namespace {
+
+inline u32 nowMs32() FL_NO_EXCEPT {
+    return static_cast<u32>(static_cast<u64>(esp_timer_get_time() / 1000LL));
+}
 
 // Zero-initialized BSS state: zero static constructors, safe from reset,
 // 32-bit atomics only, dead-stripped to 0 bytes by --gc-sections when unused.
@@ -24,12 +32,12 @@ fl::net::SntpCooldownLock& lockState() FL_NO_EXCEPT {
 
 }  // namespace
 
-bool tryAcquire(u32 now_ms, u32 min_retry_ms) FL_NO_EXCEPT {
-    return lockState().tryAcquire(now_ms, min_retry_ms);
+bool tryAcquire(u32 min_retry_ms) FL_NO_EXCEPT {
+    return lockState().tryAcquireWithClock(nowMs32, min_retry_ms);
 }
 
-void release(u32 now_ms, bool did_start) FL_NO_EXCEPT {
-    lockState().release(now_ms, did_start);
+void release(bool did_start) FL_NO_EXCEPT {
+    lockState().release(did_start ? nowMs32() : 0u, did_start);
 }
 
 }  // namespace esp32_sntp

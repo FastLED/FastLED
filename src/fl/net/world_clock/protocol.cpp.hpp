@@ -25,65 +25,232 @@ inline bool isSafeAsciiText(char c) FL_NO_EXCEPT {
     return uc >= 0x20u && uc < 0x7Fu;
 }
 
-// Verify that [body, body+len) contains a complete, balanced JSON object `{...}`
-// (rejects truncated HTTP payloads and non-JSON HTML error pages).
+inline bool isHexDigit(char c) FL_NO_EXCEPT {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+           (c >= 'A' && c <= 'F');
+}
+
+constexpr int kMaxJsonDepth = 16;
+
+void skipWs(const char*& p, const char* end) FL_NO_EXCEPT {
+    while (p < end && isSpace(*p)) {
+        ++p;
+    }
+}
+
+bool consumeJsonString(const char*& p, const char* end) FL_NO_EXCEPT {
+    if (p >= end || *p != '"') {
+        return false;
+    }
+    ++p;
+    while (p < end) {
+        const u8 uc = static_cast<u8>(*p++);
+        if (uc == '"') {
+            return true;
+        }
+        if (uc < 0x20u) {
+            return false;  // Unescaped control character invalid in RFC 8259
+        }
+        if (uc == '\\') {
+            if (p >= end) {
+                return false;
+            }
+            const char esc = *p++;
+            if (esc == '"' || esc == '\\' || esc == '/' || esc == 'b' ||
+                esc == 'f' || esc == 'n' || esc == 'r' || esc == 't') {
+                continue;
+            }
+            if (esc == 'u') {
+                if (static_cast<size_t>(end - p) < 4u) {
+                    return false;
+                }
+                for (int i = 0; i < 4; ++i) {
+                    if (!isHexDigit(*p++)) {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
+bool consumeJsonNumber(const char*& p, const char* end) FL_NO_EXCEPT {
+    if (p < end && *p == '-') {
+        ++p;
+    }
+    if (p >= end) {
+        return false;
+    }
+    if (*p == '0') {
+        ++p;
+    } else if (*p >= '1' && *p <= '9') {
+        ++p;
+        while (p < end && isDigit(*p)) {
+            ++p;
+        }
+    } else {
+        return false;
+    }
+    if (p < end && *p == '.') {
+        ++p;
+        if (p >= end || !isDigit(*p)) {
+            return false;
+        }
+        while (p < end && isDigit(*p)) {
+            ++p;
+        }
+    }
+    if (p < end && (*p == 'e' || *p == 'E')) {
+        ++p;
+        if (p < end && (*p == '+' || *p == '-')) {
+            ++p;
+        }
+        if (p >= end || !isDigit(*p)) {
+            return false;
+        }
+        while (p < end && isDigit(*p)) {
+            ++p;
+        }
+    }
+    return true;
+}
+
+bool consumeJsonValue(const char*& p, const char* end, int depth) FL_NO_EXCEPT;
+
+bool consumeJsonObject(const char*& p, const char* end,
+                       int depth) FL_NO_EXCEPT {
+    if (depth > kMaxJsonDepth || p >= end || *p != '{') {
+        return false;
+    }
+    ++p;
+    skipWs(p, end);
+    if (p < end && *p == '}') {
+        ++p;
+        return true;
+    }
+    while (p < end) {
+        if (!consumeJsonString(p, end)) {
+            return false;
+        }
+        skipWs(p, end);
+        if (p >= end || *p != ':') {
+            return false;
+        }
+        ++p;
+        if (!consumeJsonValue(p, end, depth + 1)) {
+            return false;
+        }
+        skipWs(p, end);
+        if (p >= end) {
+            return false;
+        }
+        if (*p == '}') {
+            ++p;
+            return true;
+        }
+        if (*p != ',') {
+            return false;
+        }
+        ++p;
+        skipWs(p, end);
+    }
+    return false;
+}
+
+bool consumeJsonArray(const char*& p, const char* end,
+                      int depth) FL_NO_EXCEPT {
+    if (depth > kMaxJsonDepth || p >= end || *p != '[') {
+        return false;
+    }
+    ++p;
+    skipWs(p, end);
+    if (p < end && *p == ']') {
+        ++p;
+        return true;
+    }
+    while (p < end) {
+        if (!consumeJsonValue(p, end, depth + 1)) {
+            return false;
+        }
+        skipWs(p, end);
+        if (p >= end) {
+            return false;
+        }
+        if (*p == ']') {
+            ++p;
+            return true;
+        }
+        if (*p != ',') {
+            return false;
+        }
+        ++p;
+        skipWs(p, end);
+    }
+    return false;
+}
+
+bool consumeJsonValue(const char*& p, const char* end, int depth) FL_NO_EXCEPT {
+    if (depth > kMaxJsonDepth) {
+        return false;
+    }
+    skipWs(p, end);
+    if (p >= end) {
+        return false;
+    }
+    const char c = *p;
+    if (c == '"') {
+        return consumeJsonString(p, end);
+    }
+    if (c == '{') {
+        return consumeJsonObject(p, end, depth);
+    }
+    if (c == '[') {
+        return consumeJsonArray(p, end, depth);
+    }
+    if (c == '-' || isDigit(c)) {
+        return consumeJsonNumber(p, end);
+    }
+    const size_t rem = static_cast<size_t>(end - p);
+    if (rem >= 4u && fl::memcmp(p, "true", 4) == 0) {
+        p += 4;
+        return true;
+    }
+    if (rem >= 5u && fl::memcmp(p, "false", 5) == 0) {
+        p += 5;
+        return true;
+    }
+    if (rem >= 4u && fl::memcmp(p, "null", 4) == 0) {
+        p += 4;
+        return true;
+    }
+    return false;
+}
+
+// Strict allocation-free RFC 8259 validator for a complete outer JSON object
+// `{...}`: rejects missing/trailing commas, mismatched containers, malformed
+// numbers/strings/literals, truncated payloads, and non-JSON HTML error pages.
 bool hasCompleteOuterJsonObject(const char* body, size_t len) FL_NO_EXCEPT {
     if (!body || len < 2) {
         return false;
     }
     const char* p = body;
     const char* const end = body + len;
-    while (p < end && isSpace(*p)) {
-        ++p;
-    }
-    if (p >= end || *p != '{') {
+    skipWs(p, end);
+    if (!consumeJsonObject(p, end, 0)) {
         return false;
     }
-    int depth = 0;
-    bool in_str = false;
-    bool escaped = false;
-    bool saw_close = false;
-    while (p < end) {
-        const char c = *p++;
-        if (in_str) {
-            if (escaped) {
-                escaped = false;
-            } else if (c == '\\') {
-                escaped = true;
-            } else if (c == '"') {
-                in_str = false;
-            }
-            continue;
-        }
-        if (saw_close) {
-            if (!isSpace(c)) {
-                return false;
-            }
-            continue;
-        }
-        if (c == '"') {
-            in_str = true;
-        } else if (c == '{' || c == '[') {
-            ++depth;
-        } else if (c == '}' || c == ']') {
-            --depth;
-            if (depth < 0) {
-                return false;
-            }
-            if (depth == 0) {
-                if (c != '}') {
-                    return false;
-                }
-                saw_close = true;
-            }
-        }
-    }
-    return !in_str && depth == 0 && saw_close;
+    skipWs(p, end);
+    return p == end;
 }
 
 // Parse RFC 8259 decimal float (including optional e/E exponent) without libc locale.
-bool parseDecimalDouble(const char* p, const char* end,
-                        double& out) FL_NO_EXCEPT {
+// When `require_full_span` is true (quoted string values), only trailing whitespace
+// may remain before `end`.
+bool parseDecimalDouble(const char* p, const char* end, double& out,
+                        bool require_full_span = false) FL_NO_EXCEPT {
     while (p < end && isSpace(*p)) {
         ++p;
     }
@@ -150,14 +317,22 @@ bool parseDecimalDouble(const char* p, const char* end,
         }
         val = exp_neg ? (val / mult) : (val * mult);
     }
-    if (p < end && !isJsonValueTerminator(*p)) {
+    if (require_full_span) {
+        while (p < end && isSpace(*p)) {
+            ++p;
+        }
+        if (p != end) {
+            return false;
+        }
+    } else if (p < end && !isJsonValueTerminator(*p)) {
         return false;
     }
     out = neg ? -val : val;
     return true;
 }
 
-bool parseSignedInt32(const char* p, const char* end, i32& out) FL_NO_EXCEPT {
+bool parseSignedInt32(const char* p, const char* end, i32& out,
+                      bool require_full_span = false) FL_NO_EXCEPT {
     while (p < end && isSpace(*p)) {
         ++p;
     }
@@ -182,7 +357,14 @@ bool parseSignedInt32(const char* p, const char* end, i32& out) FL_NO_EXCEPT {
         }
         ++p;
     }
-    if (p < end && !isJsonValueTerminator(*p)) {
+    if (require_full_span) {
+        while (p < end && isSpace(*p)) {
+            ++p;
+        }
+        if (p != end) {
+            return false;
+        }
+    } else if (p < end && !isJsonValueTerminator(*p)) {
         return false;
     }
     const i64 signed_val = neg ? -acc : acc;
@@ -329,7 +511,7 @@ bool extractNumber(const char* body, size_t len, const char* key,
         if (q >= ve) {
             return false;
         }
-        return parseDecimalDouble(vs, q, out);
+        return parseDecimalDouble(vs, q, out, true);
     }
     return parseDecimalDouble(vs, ve, out);
 }
@@ -350,7 +532,7 @@ bool extractInt32(const char* body, size_t len, const char* key,
         if (q >= ve) {
             return false;
         }
-        return parseSignedInt32(vs, q, out);
+        return parseSignedInt32(vs, q, out, true);
     }
     return parseSignedInt32(vs, ve, out);
 }
@@ -573,7 +755,8 @@ bool formatFixedOffsetPosixTz(i32 utc_offset_sec, char* out,
                            : static_cast<i64>(utc_offset_sec));
     const u32 hours = abs_sec / 3600u;
     const u32 mins = (abs_sec % 3600u) / 60u;
-    if (hours == 0u && mins == 0u) {
+    const u32 secs = abs_sec % 60u;
+    if (abs_sec == 0u) {
         if (!appendChar(out, cap, pos, '0')) {
             out[0] = '\0';
             return false;
@@ -588,9 +771,16 @@ bool formatFixedOffsetPosixTz(i32 utc_offset_sec, char* out,
         out[0] = '\0';
         return false;
     }
-    if (mins > 0u) {
+    if (mins > 0u || secs > 0u) {
         if (!appendChar(out, cap, pos, ':') ||
             !appendU32(out, cap, pos, mins, true)) {
+            out[0] = '\0';
+            return false;
+        }
+    }
+    if (secs > 0u) {
+        if (!appendChar(out, cap, pos, ':') ||
+            !appendU32(out, cap, pos, secs, true)) {
             out[0] = '\0';
             return false;
         }

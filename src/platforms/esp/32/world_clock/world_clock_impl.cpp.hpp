@@ -409,7 +409,20 @@ FL_NO_INLINE bool fetchGeoUrl(const char* url, const char* root_cert_pem,
     return parsed;
 }
 
+inline bool isProtectedLocationSource(
+    fl::net::world_clock::Source src) FL_NO_EXCEPT {
+    return src == fl::net::world_clock::Source::MANUAL ||
+           src == fl::net::world_clock::Source::PROVISIONED;
+}
+
 struct WorkerContext {
+    // Lock ordering (strictly enforced to prevent deadlock):
+    //   1. Never hold ESP32WorldClock::mLock while acquiring mCommitMutex or mMutex.
+    //   2. Always acquire mCommitMutex BEFORE mMutex when both are needed.
+    // mCommitMutex serializes location commits (NVS write + libc TZ + snapshot)
+    // between the background worker and setLocation() without blocking fast
+    // poll()/location()/snapshot() readers on flash I/O.
+    fl::mutex mCommitMutex;
     fl::mutex mMutex;
     fl::net::world_clock::Snapshot mSnapshot;
     fl::net::world_clock::NvsRecord mCachedNvs;
@@ -511,12 +524,11 @@ void workerEntry(void* arg) FL_NO_EXCEPT {
                        static_cast<::time_t>(fl::kMinValidUtcEpoch)) {
                 const u64 now = nowMs();
                 if (!attempted || (now - last_attempt_ms) >= ctx->mSntpRetryMs) {
-                    const u32 now32 = static_cast<u32>(now);
-                    if (esp32_sntp::tryAcquire(now32, ctx->mSntpRetryMs)) {
+                    if (esp32_sntp::tryAcquire(ctx->mSntpRetryMs)) {
                         startSntpServers(cStrOrNull(ctx->mNtp0),
                                          cStrOrNull(ctx->mNtp1),
                                          cStrOrNull(ctx->mNtp2));
-                        esp32_sntp::release(now32, true);
+                        esp32_sntp::release(true);
                     }
                     attempted = true;
                     last_attempt_ms = now;
@@ -548,8 +560,7 @@ void workerEntry(void* arg) FL_NO_EXCEPT {
 
             const bool need_fetch =
                 force
-                    ? !(has_cached &&
-                        cached.mSource == fl::net::world_clock::Source::MANUAL)
+                    ? !(has_cached && isProtectedLocationSource(cached.mSource))
                     : (!has_cached ||
                        fl::net::world_clock::shouldRefreshGeoCache(
                            cached, now_utc, ssid_hash, ctx->mGeoRefreshSec));
@@ -598,31 +609,39 @@ void workerEntry(void* arg) FL_NO_EXCEPT {
                         now_utc >= fl::kMinValidUtcEpoch ? now_utc : 0;
                     rec.mSsidHash = ssid_hash;
 
-                    bool apply_discovered = false;
+                    // Serialize the full snapshot + NVS + libc TZ commit against
+                    // concurrent setLocation() calls so an in-flight IP_GEO lookup
+                    // can never overwrite a MANUAL or PROVISIONED record in NVS/TZ.
                     {
-                        fl::lock_guard<fl::mutex> lock{ctx->mMutex};
-                        if (!ctx->mStopRequested.load(
-                                fl::memory_order_acquire) &&
-                            (!ctx->mSnapshot.mLocationValid ||
-                             ctx->mSnapshot.mLocationSource !=
-                                 fl::net::world_clock::Source::MANUAL)) {
-                            ctx->mCachedNvs = rec;
-                            ctx->mHasNvsRecord = true;
-                            ctx->mSnapshot.mLocation = payload.mLocation;
-                            ctx->mSnapshot.mLocationValid = true;
-                            ctx->mSnapshot.mLocationSource =
-                                fl::net::world_clock::Source::IP_GEO;
-                            ctx->mSnapshot.mUtcOffsetSec = rec.mUtcOffsetSec;
-                            copyFixedStr(ctx->mSnapshot.mPosixTz,
-                                         sizeof(ctx->mSnapshot.mPosixTz),
-                                         rec.mPosixTz);
-                            apply_discovered = true;
+                        fl::lock_guard<fl::mutex> commit_lock{ctx->mCommitMutex};
+                        bool apply_discovered = false;
+                        {
+                            fl::lock_guard<fl::mutex> lock{ctx->mMutex};
+                            if (!ctx->mStopRequested.load(
+                                    fl::memory_order_acquire) &&
+                                (!ctx->mSnapshot.mLocationValid ||
+                                 !isProtectedLocationSource(
+                                     ctx->mSnapshot.mLocationSource))) {
+                                ctx->mCachedNvs = rec;
+                                ctx->mHasNvsRecord = true;
+                                ctx->mSnapshot.mLocation = payload.mLocation;
+                                ctx->mSnapshot.mLocationValid = true;
+                                ctx->mSnapshot.mLocationSource =
+                                    fl::net::world_clock::Source::IP_GEO;
+                                ctx->mSnapshot.mUtcOffsetSec = rec.mUtcOffsetSec;
+                                copyFixedStr(ctx->mSnapshot.mPosixTz,
+                                             sizeof(ctx->mSnapshot.mPosixTz),
+                                             rec.mPosixTz);
+                                apply_discovered = true;
+                            }
                         }
-                    }
-                    if (apply_discovered) {
-                        (void)saveNvsRecord(cStrOrNull(ctx->mNvsNamespace), rec);
-                        if (ctx->mApplyPosixTz) {
-                            applyPosixTzToLibc(rec.mPosixTz, rec.mUtcOffsetSec);
+                        if (apply_discovered) {
+                            (void)saveNvsRecord(cStrOrNull(ctx->mNvsNamespace),
+                                                rec);
+                            if (ctx->mApplyPosixTz) {
+                                applyPosixTzToLibc(rec.mPosixTz,
+                                                   rec.mUtcOffsetSec);
+                            }
                         }
                     }
                 } else if (!has_cached) {
@@ -632,7 +651,10 @@ void workerEntry(void* arg) FL_NO_EXCEPT {
         }
 
         // 4. Mark READY and check if another refreshLocation() arrived before
-        //    we exit (prevents dropped refresh races).
+        //    we exit (prevents dropped refresh races). Never call
+        //    vTaskDelete(nullptr) while holding any lock_guard (FreeRTOS task
+        //    deletion does not unwind stack destructors!).
+        bool finished = false;
         {
             fl::lock_guard<fl::mutex> lock{ctx->mMutex};
             if (ctx->mStopRequested.load(fl::memory_order_acquire)) {
@@ -647,14 +669,20 @@ void workerEntry(void* arg) FL_NO_EXCEPT {
                 ctx->mStatusPending = true;
                 ctx->mReadyPending = true;
             }
+            if (!ctx->mDiscoverLocation) {
+                ctx->mForceGeoRefresh.store(false, fl::memory_order_release);
+            }
             if (!ctx->mForceGeoRefresh.load(fl::memory_order_acquire)) {
                 // Clear mWorkerRunning under mMutex so refreshLocation() never
                 // observes a window where mWorkerRunning is true yet we exit.
                 ctx->mWorkerRunning.store(false, fl::memory_order_release);
-                ctx.reset();
-                vTaskDelete(nullptr);
-                return;
+                finished = true;
             }
+        }
+        if (finished) {
+            ctx.reset();
+            vTaskDelete(nullptr);
+            return;
         }
     }
 
@@ -868,33 +896,51 @@ class ESP32WorldClock : public IWorldClock {
 
         const char* ns = "fl_time";
         bool apply_tz = true;
+        bool persisted_ok = true;
         if (ctx) {
-            fl::lock_guard<fl::mutex> lock{ctx->mMutex};
-            ctx->mCachedNvs = rec;
-            ctx->mHasNvsRecord = true;
-            ctx->mSnapshot.mLocation = loc;
-            ctx->mSnapshot.mLocationValid = true;
-            ctx->mSnapshot.mLocationSource = fl::net::world_clock::Source::MANUAL;
-            ctx->mSnapshot.mUtcOffsetSec = utc_offset_sec;
-            copyFixedStr(ctx->mSnapshot.mPosixTz, sizeof(ctx->mSnapshot.mPosixTz),
-                         rec.mPosixTz);
-            if (cStrOrNull(ctx->mNvsNamespace)) {
-                ns = cStrOrNull(ctx->mNvsNamespace);
+            fl::lock_guard<fl::mutex> commit_lock{ctx->mCommitMutex};
+            {
+                fl::lock_guard<fl::mutex> lock{ctx->mMutex};
+                ctx->mCachedNvs = rec;
+                ctx->mHasNvsRecord = true;
+                ctx->mSnapshot.mLocation = loc;
+                ctx->mSnapshot.mLocationValid = true;
+                ctx->mSnapshot.mLocationSource =
+                    fl::net::world_clock::Source::MANUAL;
+                ctx->mSnapshot.mUtcOffsetSec = utc_offset_sec;
+                copyFixedStr(ctx->mSnapshot.mPosixTz,
+                             sizeof(ctx->mSnapshot.mPosixTz), rec.mPosixTz);
+                if (cStrOrNull(ctx->mNvsNamespace)) {
+                    ns = cStrOrNull(ctx->mNvsNamespace);
+                }
+                apply_tz = ctx->mApplyPosixTz;
             }
-            apply_tz = ctx->mApplyPosixTz;
+            if (apply_tz) {
+                applyPosixTzToLibc(rec.mPosixTz, rec.mUtcOffsetSec);
+            }
+            if (persist) {
+                persisted_ok = saveNvsRecord(ns, rec);
+                if (!persisted_ok) {
+                    FL_WARN("WorldClock: failed to persist manual location to NVS");
+                }
+            }
+        } else {
+            if (apply_tz) {
+                applyPosixTzToLibc(rec.mPosixTz, rec.mUtcOffsetSec);
+            }
+            if (persist) {
+                persisted_ok = saveNvsRecord(ns, rec);
+                if (!persisted_ok) {
+                    FL_WARN("WorldClock: failed to persist manual location to NVS");
+                }
+            }
         }
-        if (apply_tz) {
-            applyPosixTzToLibc(rec.mPosixTz, rec.mUtcOffsetSec);
-        }
-        if (persist) {
-            (void)saveNvsRecord(ns, rec);
-        }
-        return true;
+        return persisted_ok;
     }
 
     void refreshLocation() FL_NO_EXCEPT override {
         fl::lock_guard<fl::mutex> lock{mLock};
-        if (!mStarted || !mCtx ||
+        if (!mStarted || !mCtx || !mCtx->mDiscoverLocation ||
             mCtx->mStopRequested.load(fl::memory_order_acquire)) {
             return;
         }

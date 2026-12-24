@@ -112,6 +112,9 @@ class WorldClock {
 
     /// Explicitly set location (and optional POSIX TZ / UTC offset), taking
     /// Source::MANUAL precedence over automatic IP geolocation.
+    /// The in-memory override (and process TZ when enabled) is applied
+    /// immediately once arguments validate; returns true iff validation
+    /// succeeds and (when `persist` is true) durable NVS persistence succeeds.
     bool setLocation(fl::GeoLocation loc, const char* posix_tz = nullptr,
                      i32 utc_offset_sec = 0, bool persist = true) FL_NO_EXCEPT;
 

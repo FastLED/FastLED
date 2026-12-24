@@ -17,13 +17,15 @@ namespace platforms {
 namespace esp32_sntp {
 
 /// Try to claim exclusive ownership of SNTP initialization/restart.
+/// Samples the monotonic ESP timer strictly AFTER acquiring ownership so
+/// concurrent callers cannot bypass cooldown with stale pre-acquisition reads.
 /// Returns false if another caller is currently initializing SNTP or if fewer
 /// than `min_retry_ms` have elapsed since the previous SNTP start.
-bool tryAcquire(u32 now_ms, u32 min_retry_ms) FL_NO_EXCEPT;
+bool tryAcquire(u32 min_retry_ms) FL_NO_EXCEPT;
 
 /// Release SNTP initialization ownership. When `did_start` is true, records
-/// `now_ms` as the start time for cooldown enforcement.
-void release(u32 now_ms, bool did_start) FL_NO_EXCEPT;
+/// the current monotonic timestamp as the start time for cooldown enforcement.
+void release(bool did_start) FL_NO_EXCEPT;
 
 }  // namespace esp32_sntp
 }  // namespace platforms

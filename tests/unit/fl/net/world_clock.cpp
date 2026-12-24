@@ -125,6 +125,30 @@ FL_TEST_CASE("world_clock protocol: parseGeoResponse handles ipwho.is, geojs.io,
             "{\"lat\":37.3,\"lon\":-121.8,\"posix_tz\":\"UTC\\nBAD\"}";
         FL_REQUIRE(parseGeoResponse(bad_tz, fl::strlen(bad_tz), out));
         FL_CHECK_EQ(out.mPosixTz[0], '\0');
+
+        // Malformed JSON syntax (missing comma, trailing comma, mismatched
+        // containers, invalid tokens) must be rejected before accepting coords.
+        const char* missing_comma = "{\"lat\":37 \"lon\":-121}";
+        FL_CHECK_FALSE(parseGeoResponse(missing_comma, fl::strlen(missing_comma), out));
+        const char* trailing_comma = "{\"lat\":37,\"lon\":-121,}";
+        FL_CHECK_FALSE(parseGeoResponse(trailing_comma, fl::strlen(trailing_comma), out));
+        const char* mismatched = "{\"lat\":37,\"lon\":-121,\"arr\":[1,2}}";
+        FL_CHECK_FALSE(parseGeoResponse(mismatched, fl::strlen(mismatched), out));
+        const char* bad_token = "{\"lat\":37,\"lon\":-121,\"x\":bogus}";
+        FL_CHECK_FALSE(parseGeoResponse(bad_token, fl::strlen(bad_token), out));
+
+        // Quoted numeric values must consume the entire string (modulo whitespace).
+        const char* quoted_junk_lat = "{\"lat\":\"37 junk\",\"lon\":0}";
+        FL_CHECK_FALSE(parseGeoResponse(quoted_junk_lat, fl::strlen(quoted_junk_lat), out));
+        const char* quoted_junk_off =
+            "{\"lat\":37.33,\"lon\":-121.89,\"offset\":\"3600 junk\"}";
+        FL_REQUIRE(parseGeoResponse(quoted_junk_off, fl::strlen(quoted_junk_off), out));
+        FL_CHECK_FALSE(out.mHasUtcOffset);
+        const char* quoted_ws_ok =
+            "{\"latitude\":\" 37.5 \",\"longitude\":\" -121.25 \"}";
+        FL_REQUIRE(parseGeoResponse(quoted_ws_ok, fl::strlen(quoted_ws_ok), out));
+        FL_CHECK_CLOSE(out.mLocation.mLatitude, 37.5f, 0.001f);
+        FL_CHECK_CLOSE(out.mLocation.mLongitude, -121.25f, 0.001f);
     }
 }
 
@@ -163,7 +187,9 @@ FL_TEST_CASE("world_clock protocol: microdegree encoding, FNV-1a SSID hash, POSI
     FL_REQUIRE(formatFixedOffsetPosixTz(0, tz_buf, sizeof(tz_buf)));
     FL_CHECK_EQ(fl::string(tz_buf), fl::string("UTC0"));
     FL_REQUIRE(formatFixedOffsetPosixTz(30, tz_buf, sizeof(tz_buf)));
-    FL_CHECK_EQ(fl::string(tz_buf), fl::string("UTC0"));
+    FL_CHECK_EQ(fl::string(tz_buf), fl::string("UTC-0:00:30"));
+    FL_REQUIRE(formatFixedOffsetPosixTz(-3665, tz_buf, sizeof(tz_buf)));
+    FL_CHECK_EQ(fl::string(tz_buf), fl::string("UTC+1:01:05"));
 
     // Small buffer cleanly NUL-terminates and fails
     char tiny[3] = {'X', 'Y', 'Z'};
@@ -223,13 +249,26 @@ FL_TEST_CASE("world_clock: production SntpCooldownLock prevents concurrent SNTP 
     FL_CHECK_FALSE(gate.tryAcquire(0x00000010u, 30000u));
     // After 30000 ms across wrap boundary -> permitted
     FL_CHECK(gate.tryAcquire(0x00007530u, 30000u));
-    gate.release(0x00007530u, false);
+    gate.release(0x00007530u, true);
+
+    // Post-acquisition clock sampling prevents a stale earlier timestamp from
+    // underflowing (now_ms - last_ms) and bypassing cooldown.
+    u32 live_clock = 0x00007535u;  // 5 ms after last start
+    FL_CHECK_FALSE(gate.tryAcquireWithClock(
+        [&]() FL_NO_EXCEPT { return live_clock; }, 30000u));
+    live_clock = 0x0000EA60u;  // 30000 ms after last start
+    FL_CHECK(gate.tryAcquireWithClock(
+        [&]() FL_NO_EXCEPT { return live_clock; }, 30000u));
+    gate.release(live_clock, false);
 }
 
 FL_TEST_CASE("fl::net::WorldClock: host wrapper and manual location work cleanly") {
     fl::net::WorldClock wc;
     FL_CHECK_EQ(wc.status(), Status::IDLE);
     FL_CHECK_FALSE(wc.hasLocation());
+    // Host/unsupported NullWorldClock rejects begin()/beginWiFi() cleanly.
+    FL_CHECK_FALSE(wc.begin());
+    FL_CHECK_FALSE(wc.beginWiFi("ssid", "pass"));
 
     // Manual location override succeeds even without a network backend
     FL_CHECK(wc.setLocation(GeoLocation(37.3382f, -121.8863f),
