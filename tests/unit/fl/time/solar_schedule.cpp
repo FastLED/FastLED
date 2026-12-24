@@ -418,4 +418,42 @@ FL_TEST_CASE("fl::time — edge cases (NaN, poles, white nights, OFFICIAL bounda
         FL_CHECK_EQ(sched.phase(ramp_mid), SolarPhase::DUSK);
         FL_CHECK_CLOSE(sched.gain(ramp_mid), 0.5f, 0.02f);
     }
+
+    // 9. Adjacent-day overlapping dusk/next-dawn transitions stay continuous (no step jump)
+    {
+        DuskToDawnConfig cfg;
+        cfg.mLocation = GeoLocation(37.3382f, -121.8863f);
+        cfg.mRampDurationSec = 3600;
+        cfg.mCurve = RampCurve::LINEAR;
+        const SolarDay d = solarDay(makeUtc(2026, 12, 21, 20, 0, 0), cfg.mLocation);
+        const SolarDay next = solarDay(makeUtc(2026, 12, 22, 20, 0, 0), cfg.mLocation);
+        cfg.mDawnOffsetSec = static_cast<i32>(d.mSunsetUtc + 5400 - next.mSunriseUtc);
+        DuskToDawn sched(cfg);
+        const float before = sched.gain(d.mSunsetUtc + 1799);
+        const float at = sched.gain(d.mSunsetUtc + 1800);
+        FL_CHECK(fl::abs(at - before) < 0.01f);
+        FL_CHECK_CLOSE(at, 0.5f, 0.02f);
+    }
+
+    // 10. Upper solar UTC bound is enforced even when cache day index matches
+    {
+        DuskToDawnConfig cfg;
+        cfg.mLocation = GeoLocation(0.0f, -122.0f);
+        cfg.mDayGain = 0.0f;
+        cfg.mNightGain = 0.0f;
+        cfg.mFallbackGain = 1.0f;
+        DuskToDawn sched(cfg);
+        FL_CHECK_EQ(sched.gain(kMaxSolarUtcEpoch - 1), 0.0f);
+        FL_CHECK_EQ(sched.gain(kMaxSolarUtcEpoch + 1), 1.0f);
+        FL_CHECK_EQ(sched.solarDay(kMaxSolarUtcEpoch + 1).mStatus, SolarStatus::INVALID);
+    }
+
+    // 11. Polar-day cusp exit (lat 66.0 N, lon 0, 2026-06-30) keeps real sunset
+    {
+        const SolarDay cusp =
+            solarDay(makeUtc(2026, 6, 30, 12, 0, 0), GeoLocation(66.0f, 0.0f));
+        FL_CHECK_EQ(cusp.mStatus, SolarStatus::NORMAL);
+        FL_CHECK(cusp.mSunriseUtc < cusp.mSolarNoonUtc);
+        FL_CHECK(cusp.mSolarNoonUtc < cusp.mSunsetUtc);
+    }
 }

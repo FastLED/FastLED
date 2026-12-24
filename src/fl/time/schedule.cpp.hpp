@@ -67,53 +67,90 @@ TransitionWindows computeWindows(const SolarDay& day,
     return w;
 }
 
-// Compute normalized night-weight in [0.0, 1.0] smoothly even if offsets
-// cause dawn and dusk windows to overlap/invert or spill past local midnight
-// from the previous day's dusk or into the next day's dawn.
-float computeNightWeight(i64 utc_epoch, const TransitionWindows& w,
-                         const SolarDay& prev_day, const SolarDay& next_day,
-                         const DuskToDawnConfig& cfg) FL_NO_EXCEPT {
-    // Check if previous day's dusk ramp extends past local solar midnight.
-    if (prev_day.mStatus == SolarStatus::NORMAL) {
-        const TransitionWindows pw = computeWindows(prev_day, cfg);
-        if (utc_epoch >= pw.mDuskStart && utc_epoch < pw.mDuskEnd) {
-            const float span = static_cast<float>(pw.mDuskEnd - pw.mDuskStart);
-            const float u = static_cast<float>(utc_epoch - pw.mDuskStart) / span;
-            return applyCurve(u, cfg.mCurve);
-        }
+struct DayContribution {
+    float mDaylight = 0.0f;  // 0.0 = full night, 1.0 = full day
+    SolarPhase mPhase = SolarPhase::NIGHT;
+};
+
+// Evaluate a single SolarDay's continuous daylight envelope [0.0, 1.0].
+// Using min(dawn_up, dusk_down) guarantees continuity even when aggressive
+// offsets cause dawn and dusk to overlap or invert within the same day.
+DayContribution evalDay(i64 utc_epoch, const SolarDay& day,
+                        const DuskToDawnConfig& cfg) FL_NO_EXCEPT {
+    DayContribution out;
+    if (day.mStatus != SolarStatus::NORMAL) {
+        return out;
     }
 
-    // Check if next day's dawn ramp starts before local solar midnight.
-    if (next_day.mStatus == SolarStatus::NORMAL) {
-        const TransitionWindows nw = computeWindows(next_day, cfg);
-        if (utc_epoch >= nw.mDawnStart && utc_epoch < nw.mDawnEnd) {
-            const float span = static_cast<float>(nw.mDawnEnd - nw.mDawnStart);
-            const float u = static_cast<float>(utc_epoch - nw.mDawnStart) / span;
-            return 1.0f - applyCurve(u, cfg.mCurve);
-        }
-    }
-
-    // Dawn contribution: 1.0 before mDawnStart, ramping down to 0.0 at mDawnEnd.
-    float dawn_night = 0.0f;
+    const TransitionWindows w = computeWindows(day, cfg);
+    float dawn_up = 1.0f;
+    bool in_dawn = false;
     if (utc_epoch < w.mDawnStart) {
-        dawn_night = 1.0f;
+        dawn_up = 0.0f;
     } else if (utc_epoch < w.mDawnEnd) {
         const float span = static_cast<float>(w.mDawnEnd - w.mDawnStart);
         const float u = static_cast<float>(utc_epoch - w.mDawnStart) / span;
-        dawn_night = 1.0f - applyCurve(u, cfg.mCurve);
+        dawn_up = applyCurve(u, cfg.mCurve);
+        in_dawn = true;
     }
 
-    // Dusk contribution: 0.0 before mDuskStart, ramping up to 1.0 at mDuskEnd.
-    float dusk_night = 0.0f;
+    float dusk_down = 1.0f;
+    bool in_dusk = false;
     if (utc_epoch >= w.mDuskEnd) {
-        dusk_night = 1.0f;
+        dusk_down = 0.0f;
     } else if (utc_epoch >= w.mDuskStart) {
         const float span = static_cast<float>(w.mDuskEnd - w.mDuskStart);
         const float u = static_cast<float>(utc_epoch - w.mDuskStart) / span;
-        dusk_night = applyCurve(u, cfg.mCurve);
+        dusk_down = 1.0f - applyCurve(u, cfg.mCurve);
+        in_dusk = true;
     }
 
-    return dawn_night >= dusk_night ? dawn_night : dusk_night;
+    if (dawn_up <= dusk_down) {
+        out.mDaylight = dawn_up;
+        if (dawn_up <= 0.0f) {
+            out.mPhase = SolarPhase::NIGHT;
+        } else if (in_dawn) {
+            out.mPhase = SolarPhase::DAWN;
+        } else if (in_dusk) {
+            out.mPhase = SolarPhase::DUSK;
+        } else {
+            out.mPhase = SolarPhase::DAY;
+        }
+    } else {
+        out.mDaylight = dusk_down;
+        if (dusk_down <= 0.0f) {
+            out.mPhase = SolarPhase::NIGHT;
+        } else if (in_dusk) {
+            out.mPhase = SolarPhase::DUSK;
+        } else if (in_dawn) {
+            out.mPhase = SolarPhase::DAWN;
+        } else {
+            out.mPhase = SolarPhase::DAY;
+        }
+    }
+    return out;
+}
+
+// Blend {prev, cur, next} continuously via max(daylight) so overlapping
+// adjacent-day ramps (e.g. dusk extending past midnight or next dawn starting
+// before midnight) never produce step discontinuities.
+DayContribution evalCombined(i64 utc_epoch, const SolarDay& prev_day,
+                             const SolarDay& cur_day, const SolarDay& next_day,
+                             const DuskToDawnConfig& cfg) FL_NO_EXCEPT {
+    DayContribution best = evalDay(utc_epoch, cur_day, cfg);
+    const DayContribution prev_c = evalDay(utc_epoch, prev_day, cfg);
+    if (prev_c.mDaylight > best.mDaylight) {
+        best = prev_c;
+    }
+    const DayContribution next_c = evalDay(utc_epoch, next_day, cfg);
+    if (next_c.mDaylight > best.mDaylight) {
+        best = next_c;
+    }
+    return best;
+}
+
+inline bool isValidScheduleTime(i64 utc_epoch) FL_NO_EXCEPT {
+    return utc_epoch >= kMinValidUtcEpoch && utc_epoch <= kMaxSolarUtcEpoch;
 }
 
 }  // namespace
@@ -132,7 +169,7 @@ void DuskToDawn::setLocation(GeoLocation loc) FL_NO_EXCEPT {
 }
 
 void DuskToDawn::ensureDayCached(i64 utc_epoch) FL_NO_EXCEPT {
-    if (!mConfig.mLocation.isValid() || utc_epoch < kMinValidUtcEpoch) {
+    if (!mConfig.mLocation.isValid() || !isValidScheduleTime(utc_epoch)) {
         mCachedDay = SolarDay();
         mPrevDay = SolarDay();
         mNextDay = SolarDay();
@@ -147,11 +184,11 @@ void DuskToDawn::ensureDayCached(i64 utc_epoch) FL_NO_EXCEPT {
         // Neighboring days preserve smooth dusk/dawn ramps that cross local
         // solar midnight when positive dusk offsets or negative dawn offsets
         // are configured. Computed once per 24h solar day (O(1) per frame).
-        mPrevDay = (utc_epoch > kInt64Min + kSecondsPerDay)
+        mPrevDay = (utc_epoch >= kMinSolarUtcEpoch + kSecondsPerDay)
                        ? fl::solarDay(utc_epoch - kSecondsPerDay,
                                       mConfig.mLocation, mConfig.mTwilight)
                        : SolarDay();
-        mNextDay = (utc_epoch < kInt64Max - kSecondsPerDay)
+        mNextDay = (utc_epoch <= kMaxSolarUtcEpoch - kSecondsPerDay)
                        ? fl::solarDay(utc_epoch + kSecondsPerDay,
                                       mConfig.mLocation, mConfig.mTwilight)
                        : SolarDay();
@@ -166,7 +203,7 @@ const SolarDay& DuskToDawn::solarDay(i64 utc_epoch) FL_NO_EXCEPT {
 }
 
 SolarPhase DuskToDawn::phase(i64 utc_epoch) FL_NO_EXCEPT {
-    if (!mConfig.mLocation.isValid() || utc_epoch < kMinValidUtcEpoch) {
+    if (!mConfig.mLocation.isValid() || !isValidScheduleTime(utc_epoch)) {
         return SolarPhase::NIGHT;
     }
     ensureDayCached(utc_epoch);
@@ -178,40 +215,12 @@ SolarPhase DuskToDawn::phase(i64 utc_epoch) FL_NO_EXCEPT {
         return SolarPhase::NIGHT;
     }
 
-    if (mPrevDay.mStatus == SolarStatus::NORMAL) {
-        const TransitionWindows pw = computeWindows(mPrevDay, mConfig);
-        if (utc_epoch >= pw.mDuskStart && utc_epoch < pw.mDuskEnd) {
-            return SolarPhase::DUSK;
-        }
-    }
-    if (mNextDay.mStatus == SolarStatus::NORMAL) {
-        const TransitionWindows nw = computeWindows(mNextDay, mConfig);
-        if (utc_epoch >= nw.mDawnStart && utc_epoch < nw.mDawnEnd) {
-            return SolarPhase::DAWN;
-        }
-    }
-
-    const TransitionWindows w = computeWindows(mCachedDay, mConfig);
-    if (utc_epoch < w.mDawnStart || utc_epoch >= w.mDuskEnd) {
-        return SolarPhase::NIGHT;
-    }
-    const bool in_dawn = utc_epoch < w.mDawnEnd;
-    const bool in_dusk = utc_epoch >= w.mDuskStart;
-    if (in_dawn && in_dusk) {
-        const i64 mid = (w.mDawnEnd + w.mDuskStart) / 2;
-        return utc_epoch < mid ? SolarPhase::DAWN : SolarPhase::DUSK;
-    }
-    if (in_dawn) {
-        return SolarPhase::DAWN;
-    }
-    if (in_dusk) {
-        return SolarPhase::DUSK;
-    }
-    return SolarPhase::DAY;
+    return evalCombined(utc_epoch, mPrevDay, mCachedDay, mNextDay, mConfig)
+        .mPhase;
 }
 
 float DuskToDawn::gain(i64 utc_epoch) FL_NO_EXCEPT {
-    if (!mConfig.mLocation.isValid() || utc_epoch < kMinValidUtcEpoch) {
+    if (!mConfig.mLocation.isValid() || !isValidScheduleTime(utc_epoch)) {
         return clamp01(mConfig.mFallbackGain);
     }
     ensureDayCached(utc_epoch);
@@ -225,9 +234,9 @@ float DuskToDawn::gain(i64 utc_epoch) FL_NO_EXCEPT {
         return clamp01(mConfig.mNightGain);
     }
 
-    const TransitionWindows w = computeWindows(mCachedDay, mConfig);
-    const float night_weight =
-        computeNightWeight(utc_epoch, w, mPrevDay, mNextDay, mConfig);
+    const DayContribution c =
+        evalCombined(utc_epoch, mPrevDay, mCachedDay, mNextDay, mConfig);
+    const float night_weight = clamp01(1.0f - c.mDaylight);
     return lerpGain(mConfig.mDayGain, mConfig.mNightGain, night_weight);
 }
 

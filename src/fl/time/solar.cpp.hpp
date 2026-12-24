@@ -7,10 +7,6 @@ namespace time_detail {
 
 // J2000.0 epoch (2000-01-01 12:00:00 UTC) as Unix epoch seconds.
 constexpr i64 kJ2000UtcEpoch = 946728000LL;
-// Representable astronomical ephemeris range (+-10,000 years around 1970)
-// keeps all integer day*86400 and J2000 offset arithmetic strictly overflow-free.
-constexpr i64 kMinSolarUtcEpoch = -315576000000LL;
-constexpr i64 kMaxSolarUtcEpoch = 315576000000LL;
 constexpr double kOfficialZenithDeg = 90.833;
 
 constexpr double degToRad(double deg) FL_NO_EXCEPT {
@@ -168,8 +164,8 @@ i64 localSolarDayIndex(i64 utc_epoch, float longitude_deg) FL_NO_EXCEPT {
 SolarPosition solarPosition(i64 utc_epoch, GeoLocation loc) FL_NO_EXCEPT {
     SolarPosition pos;
     if (!loc.isValid() ||
-        utc_epoch < time_detail::kMinSolarUtcEpoch ||
-        utc_epoch > time_detail::kMaxSolarUtcEpoch) {
+        utc_epoch < kMinSolarUtcEpoch ||
+        utc_epoch > kMaxSolarUtcEpoch) {
         return pos;
     }
 
@@ -219,8 +215,8 @@ SolarPosition solarPosition(i64 utc_epoch, GeoLocation loc) FL_NO_EXCEPT {
 SolarDay solarDay(i64 utc_epoch, GeoLocation loc, Twilight tw) FL_NO_EXCEPT {
     SolarDay out;
     if (!loc.isValid() ||
-        utc_epoch < time_detail::kMinSolarUtcEpoch ||
-        utc_epoch > time_detail::kMaxSolarUtcEpoch) {
+        utc_epoch < kMinSolarUtcEpoch ||
+        utc_epoch > kMaxSolarUtcEpoch) {
         out.mStatus = SolarStatus::INVALID;
         return out;
     }
@@ -312,12 +308,18 @@ SolarDay solarDay(i64 utc_epoch, GeoLocation loc, Twilight tw) FL_NO_EXCEPT {
                                          time_detail::kOfficialZenithDeg,
                                          true, refined_noon_rel);
 
-    // Require genuine horizon crossings strictly ordered around solar noon.
-    // Near the polar cusp, declination drift between noon and horizon can
-    // eliminate a crossing; classify accurately instead of publishing noon.
-    if (!rise.mFound || !set.mFound ||
+    // Handle polar-cusp boundaries cleanly:
+    //  - If neither side crossed the horizon, classify as POLAR_DAY or POLAR_NIGHT.
+    //  - If one side stayed above horizon through local solar midnight (mPolarDay)
+    //    while the other side genuinely crossed (e.g. exiting/entering midnight sun),
+    //    keep the real crossing with the polar-day half anchored at the solar day bound
+    //    (preserving mSunriseUtc < mSolarNoonUtc < mSunsetUtc).
+    //  - If either side failed below horizon (polar-night cusp), classify as POLAR_NIGHT.
+    const bool rise_ok = rise.mFound || (rise.mPolarDay && set.mFound);
+    const bool set_ok = set.mFound || (set.mPolarDay && rise.mFound);
+    if (!rise_ok || !set_ok ||
         !(rise.mUtc < out.mSolarNoonUtc && out.mSolarNoonUtc < set.mUtc)) {
-        out.mStatus = (rise.mPolarDay || set.mPolarDay)
+        out.mStatus = (rise.mPolarDay && set.mPolarDay)
                           ? SolarStatus::POLAR_DAY
                           : SolarStatus::POLAR_NIGHT;
         return out;

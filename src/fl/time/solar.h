@@ -5,6 +5,11 @@
 
 namespace fl {
 
+/// Supported UTC epoch range for solar ephemeris (+-10,000 years around 1970).
+/// Keeps all integer day*86400 and J2000 offset arithmetic overflow-free.
+constexpr i64 kMinSolarUtcEpoch = -315576000000LL;
+constexpr i64 kMaxSolarUtcEpoch = 315576000000LL;
+
 /// Geographic coordinates in decimal degrees.
 struct GeoLocation {
     float mLatitude = 0.0f;   ///< Degrees north [-90, +90]
