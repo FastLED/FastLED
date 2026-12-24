@@ -17,7 +17,8 @@
 
 | Task | Read |
 |------|------|
-| Creating or editing a sketch (`.ino`), designing an effect, live preview | `sketch-editing` skill (`.agents/skills/sketch-editing/SKILL.md`). **Never push, PR, merge or flash a sketch without the developer's explicit request** |
+| Creating or editing a sketch (`.ino`), designing an effect, live preview, MCU perf / perceptual flow | `sketch-editing` skill (`.agents/skills/sketch-editing/SKILL.md`, plus `references/perf-and-perceptual-flow.md` & `scripts/flow_analyzer.py`). **Never push, PR, merge or flash a sketch without the developer's explicit request** |
+| Building a standalone / wall-powered / Wi-Fi OTA (`fl::net::Link`) / dusk-to-dawn (`fl::net::WorldClock` + `fl::DuskToDawn`) installation | `.agents/skills/sketch-editing/references/autonomous-installations.md` (gain-only gating, fail-open boot, `fl::serial_wait`, Remote-OTA anti-brick contract) |
 | Writing/editing C++ code | `agents/docs/cpp-standards.md` (older, longer guidance: `agents/docs/legacy-cursor-rules.md`, formerly `.cursorrules`) |
 | Adding or editing a skill, hook or other agent config | "Agent Configuration" below: edit `.agents/skills/` or the `HOOKS` table in `ci/agent_config.py`, then run `uv run python ci/agent_config.py` |
 | Verifying a peripheral exists on a chip before writing driver code | `agents/docs/peripheral-existence.md` (halt on phantom — do not fabricate missing `<Peripheral>_Type` in vendor headers) |

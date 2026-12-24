@@ -663,3 +663,22 @@
   sketches may override before including FastLED. Use fixed platform capabilities
   for layout, and feature flags for behavior. Test actual headers in separate
   translation units without a PCH to catch library/sketch size mismatches.
+
+## Autonomous ESP32 sketches, FreeRTOS tasks & perceptual flow (#5705, #5719, #5726)
+
+- FreeRTOS `vTaskDelete(nullptr)` does **not** unwind C++ stack destructors.
+  Never call it inside a `fl::lock_guard` / `fl::unique_lock` scope or while
+  holding local `fl::shared_ptr` handles — exit every lock scope and reset
+  smart pointers before deleting the task, or callers deadlock permanently.
+- `lwIP`'s `esp_sntp_setservername()` retains raw `const char*` pointers
+  without copying and reads them asynchronously from the TCPIP task. Always
+  back SNTP hostnames with persistent static storage that outlives service
+  instances.
+- A 99th-percentile frame-smoothness metric (`WJmp99`) is blind to localized
+  glitches affecting `<1%` of pixels (e.g. a 3-pixel `+211` LSB single-frame
+  ripple spike). Always pair percentile smoothness with a peak single-frame
+  channel-step check (`MaxStep1f <= 15` LSB/frame for serene moods).
+- When physical LEDs show random white flashes under Wi-Fi, isolate software
+  vs. hardware before guessing: audit the rendered frame buffer on host first
+  (`MaxStep1f`), then inspect RMT5 memory-block allocation / Wi-Fi ISR
+  contention on bench loopback (`FlowRing` had both bugs stacked together).
