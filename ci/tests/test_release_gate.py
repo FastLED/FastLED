@@ -427,6 +427,14 @@ def test_finish_records_the_release_and_closes_the_attempt(github: FakeGitHub) -
     assert github.branches == {}
 
 
+def test_finish_closes_a_leftover_duplicate(github: FakeGitHub) -> None:
+    attempt = release_gate.start(SHA)
+    github.issues[101] = {**github.issues[attempt.issue], "number": 101}
+    github.tags["1.2.3"] = SHA
+    release_gate.finish(attempt, "https://example.invalid/r")
+    assert {issue["state"] for issue in github.issues.values()} == {"closed"}
+
+
 def test_required_workflows_run_on_the_candidate_branch() -> None:
     """A dispatch on a branch other than master must still run its jobs."""
     workflows = Path(__file__).resolve().parents[2] / ".github/workflows"

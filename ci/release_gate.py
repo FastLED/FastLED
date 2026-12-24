@@ -336,16 +336,19 @@ def settle(attempts: list[Attempt], sha: str) -> Attempt:
     is cleaned up by the next.
     """
     oldest, *newer = sorted(attempts, key=lambda attempt: attempt.issue)
-    for attempt in newer:
-        if attempt.sha == sha:
-            comment(attempt, f"Superseded by #{oldest.issue}, which was opened first.")
-            close(attempt, "not_planned")
+    close_duplicates(oldest, [attempt for attempt in newer if attempt.sha == sha])
     if oldest.sha != sha:
         raise ValueError(
             f"attempt #{oldest.issue} is still open for {oldest.sha}; "
             "close it before starting another"
         )
     return oldest
+
+
+def close_duplicates(kept: Attempt, duplicates: list[Attempt]) -> None:
+    for attempt in duplicates:
+        comment(attempt, f"Superseded by #{kept.issue} for the same commit.")
+        close(attempt, "not_planned")
 
 
 def close(attempt: Attempt, reason: str) -> None:
@@ -421,6 +424,8 @@ def tag(attempt: Attempt) -> None:
 def finish(attempt: Attempt, url: str) -> None:
     if ref_sha(f"tags/{attempt.version}") != attempt.sha:
         raise ValueError(f"no tag {attempt.version} at the candidate yet")
+    others = [other for other in open_attempts() if other.issue != attempt.issue]
+    close_duplicates(attempt, [other for other in others if other.sha == attempt.sha])
     comment(attempt, f"Released {attempt.version} at {attempt.sha}: {url}")
     close(attempt, "completed")
     if ref_sha(f"heads/{attempt.branch}") is not None:
