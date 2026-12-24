@@ -61,9 +61,10 @@ inline bool needsPwmIsrFallback(int /*pin*/, u32 /*frequencyHz*/) FL_NO_EXCEPT {
     return false;
 }
 
-inline int setPwmFrequencyNative(int /*pin*/, u32 frequencyHz) FL_NO_EXCEPT {
-    ::analogWriteFrequency(frequencyHz);
-    return 0;
+inline int setPwmFrequencyNative(int /*pin*/, u32 /*frequencyHz*/) FL_NO_EXCEPT {
+    // The core keeps one frequency for all pins and applies it at the next
+    // analogWrite(), so a per-pin request cannot be honored.
+    return -4;
 }
 
 inline u32 getPwmFrequencyNative(int /*pin*/) FL_NO_EXCEPT { return 0; }

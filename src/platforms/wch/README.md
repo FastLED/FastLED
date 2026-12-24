@@ -9,7 +9,8 @@ issue: <https://github.com/FastLED/FastLED/issues/3755>.
 - Detection: `FL_IS_WCH`, `FL_IS_WCH_CH32V00X`, `FL_IS_WCH_CH32V003`.
 - `FastPin<>` for PA1, PA2, PC0-PC7 and PD0-PD7, by OpenWCH pin number or by
   name (`FastPin<PC4>`).
-- `fl::pinMode`, `fl::digitalWrite` and friends, through the Arduino core.
+- `fl::pinMode`, `fl::digitalWrite`, `fl::analogRead` and `fl::analogWrite`, through
+  the Arduino core.
 
 ## What does not
 
@@ -20,12 +21,32 @@ issue: <https://github.com/FastLED/FastLED/issues/3755>.
   through the generic software SPI. No hardware SPI driver exists.
 - `fl::delayNanoseconds` uses the generic, uncalibrated loop. It runs longer than
   asked, so do not time a protocol with it.
+- `fl::setPwmFrequency` returns -4. The Arduino core has one PWM frequency for all
+  pins, so a per-pin setting cannot be kept.
 - Other WCH parts (CH32V002/V004/V005/V006/V007, V10x, V20x, V30x, X035, L103) are not
   detected and stop at "This platform isn't recognized by FastLED".
 
 ## Building
 
-`bash compile ch32v003` uses fbuild, which supplies the OpenWCH Arduino core and
+Most bundled examples use a clockless chipset, `Blink` included, so they stop at the
+error above. Put a pin-only sketch in a directory of its own, for example
+`/tmp/WchToggle/WchToggle.ino`:
+
+```cpp
+#include <FastLED.h>
+
+void setup() { FastPin<PC4>::setOutput(); }
+void loop() {
+    FastPin<PC4>::toggle();
+    delay(500);
+}
+```
+
+```bash
+bash compile ch32v003 --examples /tmp/WchToggle
+```
+
+This uses fbuild, which supplies the OpenWCH Arduino core and
 xPack `riscv-none-elf-gcc` 14 with `-march=rv32ec_zicsr -mabi=ilp32e`.
 
 The Arduino core alone uses about 8.9 KB of flash and 1.2 KB of SRAM, so the part
