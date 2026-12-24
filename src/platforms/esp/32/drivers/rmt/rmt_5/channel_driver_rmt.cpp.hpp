@@ -645,18 +645,6 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         // Get memory manager reference
         auto &memMgr = RmtMemoryManager::instance();
 
-        // Allocate the encoder first so a failure cannot strand a hardware channel.
-        auto *encoder = mPeripheral.createEncoder(timing, FASTLED_RMT5_CLOCK_HZ);
-        if (!encoder) {
-#if FL_HAS_WARN
-            emitRmtChannelWarning(RmtChannelWarning::ENCODER_CREATION_FAILED);
-#endif
-            return false;
-        }
-        auto releaseEncoder = fl::make_scope_exit([this, encoder] {
-            mPeripheral.deleteEncoder(encoder);
-        });
-
         // Get current Network state for memory allocation.
         // Under FL_RMT_STATIC_ALLOCATION the user has asserted no
         // network during LED transmission, so this resolves to a compile-
@@ -728,8 +716,28 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             FL_LOG_RMT("TX Channel #" << ((mChannels.size() + 1)) << ": DMA not available, using non-DMA for pin " << (static_cast<int>(pin)));
         }
 
+        // Under Wi-Fi, a strip beyond the on-chip channel cap waits for a free
+        // channel instead of splitting the pool into smaller buffers (#5712).
+        const bool wantsDma = tryDMA && dataSize > 0;
+        if (!wantsDma && onChipChannelsAtCap(networkActive)) {
+            FL_LOG_RMT("On-chip channels at the network-mode cap; strip queued");
+            return false;
+        }
+
+        // Allocate the encoder first so a failure cannot strand a hardware channel.
+        auto *encoder = mPeripheral.createEncoder(timing, FASTLED_RMT5_CLOCK_HZ);
+        if (!encoder) {
+#if FL_HAS_WARN
+            emitRmtChannelWarning(RmtChannelWarning::ENCODER_CREATION_FAILED);
+#endif
+            return false;
+        }
+        auto releaseEncoder = fl::make_scope_exit([this, encoder] {
+            mPeripheral.deleteEncoder(encoder);
+        });
+
         // STEP 1: Try DMA channel creation (first channel only on ESP32-S3)
-        if (tryDMA && dataSize > 0) {
+        if (wantsDma) {
             // Allocate memory from memory manager (DMA bypasses on-chip memory).
             // Status-code variant avoids result<> ABI at call site (#2856 item 3.5).
             size_t dma_alloc_words = 0;
@@ -809,6 +817,9 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
                 emitRmtChannelWarning(
                     RmtChannelWarning::DMA_CHANNEL_CREATION_FAILED);
 #endif
+                if (onChipChannelsAtCap(networkActive)) {
+                    return false;
+                }
             }
         }
 
@@ -818,7 +829,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 #if FL_RMT_STATIC_ALLOCATION
         constexpr size_t desiredOnChip = 1;
 #else
-        const size_t desiredOnChip = remainingOnChipChannelsToAllocate();
+        const size_t desiredOnChip = remainingOnChipChannelsToAllocate(networkActive);
 #endif
         fl::size mem_block_symbols = 0;
         if (!memMgr.tryAllocateTx(state->memoryChannelId, false,
@@ -1232,26 +1243,69 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     }
 
 #if !FL_RMT_STATIC_ALLOCATION
-    size_t desiredOnChipChannels() const FL_NO_EXCEPT {
+    /// @brief On-chip channels that fit when each gets the full network-mode
+    /// buffer. Network jitter immunity wins over parallelism, so strips beyond
+    /// this count are time-multiplexed (#5712). Unlimited when the network is
+    /// off or FASTLED_RMT_NETWORK_REDUCE_CHANNELS=0.
+    size_t maxOnChipChannels(bool networkActive) const FL_NO_EXCEPT {
+#if FASTLED_RMT_NETWORK_REDUCE_CHANNELS
+        const auto& memMgr = RmtMemoryManager::instance();
+        const size_t wpb = memMgr.wordsPerBlock();
+        if (networkActive && memMgr.hasManagedPool() && wpb > 0) {
+            const size_t freeableWords = memMgr.totalFreeableTxWords();
+            const size_t blocks = memMgr.calculateMemoryBlocksForPool(
+                true, 1, freeableWords);
+            const size_t fit = freeableWords / (wpb * blocks);
+            return fit > 0 ? fit : 1;
+        }
+#else
+        (void)networkActive;
+#endif
+        return static_cast<size_t>(-1);
+    }
+
+    size_t desiredOnChipChannels(bool networkActive) const FL_NO_EXCEPT {
         const size_t dma =
             (mDMAChannelsInUse > 0 &&
              !RmtMemoryManager::instance().hasActiveRxChannels())
                 ? static_cast<size_t>(mDMAChannelsInUse)
                 : 0;
-        return mActiveStripCount > dma ? (mActiveStripCount - dma) : 1;
+        const size_t wanted =
+            mActiveStripCount > dma ? (mActiveStripCount - dma) : 1;
+        const size_t cap = maxOnChipChannels(networkActive);
+        return wanted < cap ? wanted : cap;
     }
 
-    size_t remainingOnChipChannelsToAllocate() const FL_NO_EXCEPT {
-        const size_t totalNeeded = desiredOnChipChannels();
-        size_t existingOnChip = 0;
+    size_t onChipChannelCount() const FL_NO_EXCEPT {
+        size_t count = 0;
         for (const auto& ch : mChannels) {
             if (ch.channel && !ch.useDMA) {
-                ++existingOnChip;
+                ++count;
             }
         }
+        return count;
+    }
+
+    size_t remainingOnChipChannelsToAllocate(bool networkActive) const FL_NO_EXCEPT {
+        const size_t totalNeeded = desiredOnChipChannels(networkActive);
+        const size_t existingOnChip = onChipChannelCount();
         return totalNeeded > existingOnChip ? (totalNeeded - existingOnChip) : 1;
     }
 
+#endif
+
+    /// @brief True when creating another on-chip channel would exceed the
+    /// network-mode channel cap.
+    bool onChipChannelsAtCap(bool networkActive) const FL_NO_EXCEPT {
+#if FL_RMT_STATIC_ALLOCATION
+        (void)networkActive;
+        return false;
+#else
+        return onChipChannelCount() >= maxOnChipChannels(networkActive);
+#endif
+    }
+
+#if !FL_RMT_STATIC_ALLOCATION
     /// @brief Shrink oversized idle on-chip channels when active strip count grows
     /// so new strips can coexist on memory-constrained platforms (#5706, #1873).
     FL_NO_INLINE FL_COLD void reconfigureForStripCount() FL_NO_EXCEPT {
@@ -1260,7 +1314,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
         }
         auto& memMgr = RmtMemoryManager::instance();
         const bool networkActive = NetworkStateTracker::instance().isActive();
-        const size_t desiredOnChip = desiredOnChipChannels();
+        const size_t desiredOnChip = desiredOnChipChannels(networkActive);
         const size_t targetBlocks = memMgr.calculateMemoryBlocksForPool(
             networkActive, desiredOnChip, memMgr.totalFreeableTxWords());
         const size_t targetWords = targetBlocks * memMgr.wordsPerBlock();
@@ -1325,15 +1379,16 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 
         auto& memMgr = RmtMemoryManager::instance();
         const bool networkActive = networkTracker.isActive();
-        const size_t desiredOnChip = desiredOnChipChannels();
+        const size_t desiredOnChip = desiredOnChipChannels(networkActive);
         const size_t freeableWords = memMgr.totalFreeableTxWords();
         const size_t nextBlocks = memMgr.calculateMemoryBlocksForPool(
             networkActive, desiredOnChip, freeableWords);
         // Compare on the post-release TX pool so existing allocations do not
         // hide an upgrade (e.g. 2x -> 3x on S3/ESP32 when Wi-Fi activates).
         if (!mNetworkReconfigurationPending &&
-            memMgr.calculateMemoryBlocksForPool(!networkActive, desiredOnChip,
-                                                freeableWords) == nextBlocks) {
+            memMgr.calculateMemoryBlocksForPool(
+                !networkActive, desiredOnChipChannels(!networkActive),
+                freeableWords) == nextBlocks) {
             return;
         }
 

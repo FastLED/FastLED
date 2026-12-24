@@ -657,12 +657,18 @@ public:
 
 **Channel Count Transitions**:
 
-| Platform | network OFF | network ON | Reduction |
+| Platform | network OFF (max) | network ON (max) | Beyond the limit |
 |----------|----------|---------|-----------|
-| ESP32 | 4 channels | 2 channels | -50% |
-| ESP32-S2 | 2 channels | 1 channel | -50% |
-| ESP32-S3 | 3 channels | 2 channels | -33% (1 DMA + 1 on-chip) |
-| ESP32-C3/C6/H2 | 1 channel | 1 channel | No reduction (already minimal) |
+| ESP32 | 8 channels | 2 channels (3×) | Extra strips take turns |
+| ESP32-S2 | 4 channels | 1 channel (3×) | Extra strips take turns |
+| ESP32-S3 | 1 DMA + 4 on-chip | 1 DMA + 1 on-chip (3×) | Extra strips take turns |
+| ESP32-C3/C6/H2/C5 | 2 channels | 1 channel (2×) | Extra strips take turns |
+
+Buffer depth wins over parallelism while the network is active, including when
+it is already up before the first `show()`. Strips beyond the limit are sent one
+after another on the surviving channels, so a multi-strip frame takes longer.
+Build with `-DFASTLED_RMT_NETWORK_REDUCE_CHANNELS=0` to keep every strip parallel
+on smaller buffers instead.
 
 **How It Works**:
 

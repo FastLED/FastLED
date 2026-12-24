@@ -584,4 +584,7 @@
 # (+148 B, +8 B RAM). show() and the channel wait loops no longer make a
 # synchronous lwIP call per query while an interface exists. Pin = previous
 # hosted pin + 148.
-321363
+# #5712 (2026-12-24): +144 B caps on-chip RMT channels at what the chip's
+# word pool holds while a network is active, so frames multiplex instead of
+# failing allocation. Pin = previous pin + 144.
+321507
