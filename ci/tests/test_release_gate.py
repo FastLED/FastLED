@@ -1,6 +1,7 @@
 """The release gate must fail closed before a tag can be created."""
 
 import base64
+import dataclasses
 import re
 import urllib.error
 from email.message import Message
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ci import release_gate
+from ci import check_released_sources, release, release_gate
 
 
 SHA = "a" * 40
@@ -270,6 +271,32 @@ def test_start_refuses_a_second_candidate_or_a_used_version(
         release_gate.start(OTHER)
 
 
+def test_simultaneous_starts_settle_on_the_oldest_record(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    winner = release_gate.start(SHA)
+    listed = [[], list(github.issues.values())]
+
+    def racing(method: str, path: str, payload: dict | None = None):
+        # The first listing was read before the other caller opened its issue.
+        if path.startswith("issues?") and len(listed) == 2:
+            return listed.pop(0)
+        return github(method, path, payload)
+
+    monkeypatch.setattr(release_gate, "api", racing)
+    assert release_gate.start(SHA) == winner
+    states = [issue["state"] for issue in github.issues.values()]
+    assert states == ["open", "closed"]
+    assert github.branches == {winner.branch: SHA}
+
+
+def test_edited_version_is_refused(github: FakeGitHub) -> None:
+    attempt = release_gate.start(SHA)
+    edited = dataclasses.replace(attempt, version="1.2.9")
+    with pytest.raises(ValueError, match="candidate is version 1.2.3, not 1.2.9"):
+        release_gate.require_current(edited)
+
+
 def test_merges_to_master_do_not_invalidate_the_candidate(github: FakeGitHub) -> None:
     attempt = release_gate.start(SHA)
     github.master, github.versions[OTHER] = OTHER, "1.2.3"
@@ -332,6 +359,34 @@ def test_record_must_be_open_labeled_and_match(github: FakeGitHub) -> None:
     issue["labels"], issue["state"] = labels, "closed"
     with pytest.raises(ValueError, match="closed"):
         release_gate.load_attempt(attempt.issue, SHA)
+    # The run that closed the record still adds its outcome.
+    assert release_gate.load_attempt(attempt.issue, SHA, allow_closed=True) == attempt
+
+
+def test_tag_runs_the_release_checks_first(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = release_gate.start(SHA)
+    for name in ("a.yml", "b.yml"):
+        github.runs[name] = [_run("completed", "success")]
+
+    def refuse(_sha: str) -> None:
+        raise ValueError("not a valid release")
+
+    monkeypatch.setattr(release_gate, "require_releasable", refuse)
+    with pytest.raises(ValueError, match="not a valid release"):
+        release_gate.tag(attempt)
+    assert github.tags == {}
+
+
+def test_removed_source_makes_a_candidate_unreleasable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(release, "_git", lambda *_args: SHA)
+    monkeypatch.setattr(release, "cmd_check", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(check_released_sources, "check", lambda _rev: 1)
+    with pytest.raises(ValueError, match="removes a released source"):
+        release_gate.require_releasable(SHA)
 
 
 def test_tag_needs_full_evidence_and_is_created_once(github: FakeGitHub) -> None:
@@ -410,4 +465,6 @@ def test_release_workflow_is_manual_and_gate_precedes_writes() -> None:
     finish = after_writes[after_writes.index("- name: Record the release") :]
     assert "if: inputs.dry_run == false" in finish
     assert "release_gate.py finish" in finish
-    assert "release_gate.py record" in after_writes
+    # Last, so that a failure to finish is part of the recorded outcome.
+    assert "release_gate.py record" in steps[-1]["run"]
+    assert steps[-1]["if"] == "always()"

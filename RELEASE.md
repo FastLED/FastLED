@@ -19,7 +19,7 @@
 5. Wait for those runs to finish. If some fail for reasons outside the code, run `dispatch-full` again: it dispatches only what has not passed. If the code needs a fix, close the issue, merge the fix, and start a new attempt from the new commit.
 6. Run the `release` workflow on `master` with that issue number and SHA, first with `dry_run` on, then off. It tags the commit, creates the GitHub release from the notes, and closes the issue. The Arduino index picks up the tag.
 
-   If a change under `.github/workflows/` merged after `start`, GitHub does not let the workflow create the tag and that step fails. Create it with the command below, which makes the same checks first, then run the workflow again. Your token needs the `workflow` scope.
+   If a change under `.github/workflows/` merged after `start`, GitHub does not let the workflow create the tag and that step fails. Create it with the command below, from a checkout of the candidate commit. It makes the same checks first. Then run the workflow again. Your token needs the `workflow` scope.
 
    ```bash
    uv run python ci/release_gate.py tag --attempt <issue> --sha <sha>

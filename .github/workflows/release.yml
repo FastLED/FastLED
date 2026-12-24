@@ -151,6 +151,18 @@ jobs:
             --title "FastLED ${{ steps.v.outputs.version }}" \
             --notes-file "$RUNNER_TEMP/notes.md"
 
+      - name: Record the release and close the attempt
+        if: inputs.dry_run == false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ inputs.attempt }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          uv run python ci/release_gate.py finish \
+            --attempt "$ATTEMPT" --sha "$CANDIDATE_SHA" \
+            --url "$(gh release view "$VERSION" --json url --jq .url)"
+
       - name: Record this run on the attempt
         if: always()
         env:
@@ -171,15 +183,3 @@ jobs:
           } > "$RUNNER_TEMP/note.md"
           uv run python ci/release_gate.py record \
             --attempt "$ATTEMPT" --sha "$CANDIDATE_SHA" --note-file "$RUNNER_TEMP/note.md"
-
-      - name: Record the release and close the attempt
-        if: inputs.dry_run == false
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ATTEMPT: ${{ inputs.attempt }}
-          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
-          VERSION: ${{ steps.v.outputs.version }}
-        run: |
-          uv run python ci/release_gate.py finish \
-            --attempt "$ATTEMPT" --sha "$CANDIDATE_SHA" \
-            --url "$(gh release view "$VERSION" --json url --jq .url)"

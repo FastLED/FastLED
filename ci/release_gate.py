@@ -8,8 +8,8 @@ The selector catalog is the source of truth for board and long-test workflows.
   dispatch-full          Run every required workflow that still needs to run.
   verify                 Require exact-SHA full CI evidence. Read-only.
   require-current        The candidate may still be released. Read-only.
-  tag                    Create the version tag at the candidate, after both
-                         checks above. Only needed when release.yml may not.
+  tag                    Create the version tag at the candidate, after every
+                         check release.yml makes. Only needed when release.yml may not.
   record --note-file F   Add a comment to the record.
   finish --url URL       Record the published release and close the attempt.
 
@@ -36,7 +36,7 @@ from typing import cast
 
 import yaml
 
-from ci import release
+from ci import check_released_sources, release
 from ci.ci_labels import board_jobs, test_jobs
 from ci.util.json_types import (
     JsonObject,
@@ -229,9 +229,12 @@ def require_releasable(sha: str) -> None:
     """The checkout is the candidate, and its version and notes are final."""
     root = release.PROJECT_ROOT
     if release._git(["rev-parse", "HEAD"], root).strip() != sha:
-        raise ValueError("run start from a checkout of the candidate commit")
+        raise ValueError("run this from a checkout of the candidate commit")
+    _ = release._git(["fetch", "--quiet", "--tags", "origin"], root)
     if release.cmd_check(root, releasing=True) != 0:
         raise ValueError("the candidate is not a valid release; see the FAIL lines")
+    if check_released_sources.check(sha) != 0:
+        raise ValueError("the candidate removes a released source; see above")
 
 
 def comment(attempt: Attempt, body: str) -> None:
@@ -258,13 +261,13 @@ def _parse_attempt(issue: JsonObject) -> Attempt:
     return attempt
 
 
-def load_attempt(number: int, sha: str) -> Attempt:
-    """The open attempt recorded in issue ``number``, for exactly ``sha``."""
+def load_attempt(number: int, sha: str, *, allow_closed: bool = False) -> Attempt:
+    """The attempt recorded in issue ``number``, for exactly ``sha``."""
     issue = as_object(api("GET", f"issues/{number}"))
     labels = [get_str(label, "name") for label in objects(issue.get("labels"))]
     if LABEL not in labels:
         raise ValueError(f"#{number} is not labeled {LABEL}")
-    if get_str(issue, "state") != "open":
+    if not allow_closed and get_str(issue, "state") != "open":
         raise ValueError(f"#{number} is closed; start a new attempt")
     attempt = _parse_attempt(issue)
     if attempt.sha != sha:
@@ -272,13 +275,16 @@ def load_attempt(number: int, sha: str) -> Attempt:
     return attempt
 
 
+def open_attempts() -> list[Attempt]:
+    issues = api("GET", f"issues?labels={LABEL}&state=open&per_page=100")
+    return sorted(map(_parse_attempt, objects(issues)), key=lambda a: a.issue)
+
+
 def start(sha: str) -> Attempt:
     """Pin master's head as the candidate, or resume its open attempt."""
     if not SHA.fullmatch(sha):
         raise ValueError("candidate must be a full lowercase commit SHA")
-    open_issues = api("GET", f"issues?labels={LABEL}&state=open&per_page=100")
-    for issue in objects(open_issues):
-        attempt = _parse_attempt(issue)
+    for attempt in open_attempts():
         if attempt.sha != sha:
             raise ValueError(
                 f"attempt #{attempt.issue} is still open for {attempt.sha}; "
@@ -321,7 +327,25 @@ def start(sha: str) -> Attempt:
             ),
         },
     )
-    return _parse_attempt(as_object(created))
+    mine = _parse_attempt(as_object(created))
+    # GitHub has no way to claim "the only open attempt" up front. If another
+    # start ran at the same time, the oldest record wins.
+    oldest = next(iter(open_attempts()), mine)
+    if oldest.issue >= mine.issue:
+        return mine
+    comment(mine, f"Superseded by #{oldest.issue}, which was opened first.")
+    close(mine, "not_planned")
+    if oldest.sha != sha:
+        raise ValueError(f"attempt #{oldest.issue} was opened first for {oldest.sha}")
+    return oldest
+
+
+def close(attempt: Attempt, reason: str) -> None:
+    api(
+        "PATCH",
+        f"issues/{attempt.issue}",
+        {"state": "closed", "state_reason": reason},
+    )
 
 
 def require_current(attempt: Attempt) -> None:
@@ -329,6 +353,9 @@ def require_current(attempt: Attempt) -> None:
     pinned = ref_sha(f"heads/{attempt.branch}")
     if pinned != attempt.sha:
         raise ValueError(f"{attempt.branch} moved from the candidate to {pinned}")
+    declared = version_at(attempt.sha)
+    if declared != attempt.version:
+        raise ValueError(f"candidate is version {declared}, not {attempt.version}")
     head = master_sha()
     if head != attempt.sha:
         compared = as_object(api("GET", f"compare/{attempt.sha}...{head}"))
@@ -377,6 +404,7 @@ def tag(attempt: Attempt) -> None:
     _ = verify(attempt.sha)
     require_current(attempt)
     if ref_sha(f"tags/{attempt.version}") is None:
+        require_releasable(attempt.sha)
         ref = f"refs/tags/{attempt.version}"
         api("POST", "git/refs", {"ref": ref, "sha": attempt.sha})
         comment(attempt, f"Tagged {attempt.sha} as {attempt.version}.")
@@ -386,11 +414,7 @@ def finish(attempt: Attempt, url: str) -> None:
     if ref_sha(f"tags/{attempt.version}") != attempt.sha:
         raise ValueError(f"no tag {attempt.version} at the candidate yet")
     comment(attempt, f"Released {attempt.version} at {attempt.sha}: {url}")
-    api(
-        "PATCH",
-        f"issues/{attempt.issue}",
-        {"state": "closed", "state_reason": "completed"},
-    )
+    close(attempt, "completed")
     if ref_sha(f"heads/{attempt.branch}") is not None:
         api("DELETE", f"git/refs/heads/{attempt.branch}")
 
@@ -431,7 +455,9 @@ def main() -> int:
             return 0
         if args.attempt is None:
             parser.error(f"{args.command} needs --attempt")
-        attempt = load_attempt(args.attempt, args.sha)
+        attempt = load_attempt(
+            args.attempt, args.sha, allow_closed=args.command == "record"
+        )
         if args.command == "dispatch-full":
             dispatch_full(attempt)
         elif args.command == "require-current":
