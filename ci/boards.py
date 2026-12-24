@@ -48,6 +48,7 @@ TINY_MEMORY_BOARDS: frozenset[str] = frozenset(
         "attiny1604",  # 1KB RAM (ATtinyxy4)
         "digispark-tiny",  # 512B RAM
         "atmega8a",  # 1KB RAM
+        "ch32v003",  # 2KB RAM, ~870B left after the Arduino core
     }
 )
 
@@ -1225,6 +1226,19 @@ NRFMICRO_NRF52840 = Board(
         "FASTLED_USE_COMPILE_TESTS=0",
     ],
     board_build_core="nRF5",
+)
+
+# WCH CH32V003: RV32EC, 48 MHz, 16 KB flash, 2 KB SRAM. Compile-only: there is no
+# LED driver yet (FastLED#3755). fbuild supplies the OpenWCH Arduino core and
+# xPack GCC 14; nothing here has run on silicon.
+CH32V003 = Board(
+    board_name="ch32v003",
+    real_board_name="genericCH32V003F4P6",
+    platform="ch32v",
+    framework="arduino",
+    # From the core's platform.txt; fbuild omits it, and without it any addLeds()
+    # fails to link on __dso_handle (FastLED/fbuild#2603).
+    build_flags=["-fno-use-cxa-atexit"],
 )
 
 RPI_PICO = Board(

@@ -7,11 +7,14 @@
 // ARM platform detection
 #include "platforms/arm/is_arm.h"
 #include "platforms/esp/is_esp.h"
+#include "platforms/wch/is_ch32.h"
 
 #if defined(FL_IS_ESP8266)
     #include "platforms/esp/int_8266.h"
 #elif defined(FL_IS_ESP32)
     #include "platforms/esp/int.h"
+#elif defined(FL_IS_WCH)
+    #include "platforms/wch/int.h"
 #elif defined(ARDUINO_ARCH_CI13XX)
     #include "platforms/ci13xx/int.h"
 #elif defined(__AVR__)

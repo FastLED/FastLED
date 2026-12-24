@@ -55,7 +55,7 @@
 // uses to skip the platform-default sanity assertion.
 
 // =============================================================================
-// Tier 1: tiny (<=1KB SRAM)
+// Tier 1: tiny (<=1KB SRAM left for FastLED and the sketch)
 // =============================================================================
 //
 // Detect BEFORE computing LARGE/HUGE so the invariant TINY=1 → LARGE=0,
@@ -70,7 +70,10 @@
   #endif
   #define FL_PLATFORM_HAS_TINY_MEMORY_OVERRIDDEN 1
 #else
-  #if defined(FL_IS_AVR_ATTINY_TINY_MEMORY) || defined(FL_IS_AVR_ATMEGA_TINY_MEMORY)
+  // CH32V003 has 2 KB SRAM and 16 KB flash, but its Arduino core takes about
+  // 1.2 KB and 8.9 KB of them before FastLED links (#3755).
+  #if defined(FL_IS_AVR_ATTINY_TINY_MEMORY) || defined(FL_IS_AVR_ATMEGA_TINY_MEMORY) \
+    || defined(FL_IS_WCH_CH32V003)
     #define FL_PLATFORM_HAS_TINY_MEMORY 1
   #else
     #define FL_PLATFORM_HAS_TINY_MEMORY 0
@@ -102,6 +105,7 @@
     || defined(ARDUINO_ARCH_RENESAS_UNO) \
     || defined(ARDUINO_BLUEPILL_F103C8) \
     || defined(FL_IS_ARM_LPC) \
+    || defined(FL_IS_WCH) \
     || defined(FL_IS_NRF51)
     #define FL_PLATFORM_HAS_LARGE_MEMORY 0
   #else
@@ -168,6 +172,7 @@
 //   - STM32G030/G031: 8 KB
 //   - STM32F1 low density (CMSIS STM32F101x6/F102x6: 4-6 KB, STM32F103x6:
 //     6-10 KB) and STM32F100 low/medium density (STM32F100xB: 4-8 KB)
+//   - CH32V003: 2 KB
 // Override with -DFL_PLATFORM_HAS_SMALL_STACK=0 or =1.
 #if defined(FL_PLATFORM_HAS_SMALL_STACK)
   #define FL_PLATFORM_HAS_SMALL_STACK_OVERRIDDEN 1
@@ -179,6 +184,7 @@
     || defined(FL_IS_TEENSY_LC) \
     || defined(FL_IS_ESP8266) \
     || defined(FL_IS_NRF51) \
+    || defined(FL_IS_WCH_CH32V003) \
     || defined(STM32G030xx) || defined(STM32G031xx) \
     || defined(STM32F101x6) || defined(STM32F102x6) \
     || defined(STM32F103x6) || defined(STM32F100xB)

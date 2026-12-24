@@ -100,6 +100,11 @@
 /// Chipintelli Platforms:
 /// - FL_IS_CI13XX: Chipintelli CI1302/CI1303/CI1306 RISC-V platform
 ///
+/// WCH Platforms:
+/// - FL_IS_WCH: WCH CH32 RISC-V platform
+/// - FL_IS_WCH_CH32V00X: CH32V003 series
+/// - FL_IS_WCH_CH32V003: CH32V003 (RV32EC, no hardware multiply)
+///
 /// WebAssembly Platforms:
 /// - FL_IS_WASM: WebAssembly platform (Emscripten)
 ///
@@ -163,6 +168,7 @@
 #include "platforms/posix/is_posix.h"
 #include "platforms/stub/is_stub.h"
 #include "platforms/wasm/is_wasm.h"
+#include "platforms/wch/is_ch32.h"
 #include "platforms/win/is_win.h"
 
 // ============================================================================
