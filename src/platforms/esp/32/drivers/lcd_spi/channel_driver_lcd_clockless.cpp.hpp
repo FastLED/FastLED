@@ -28,6 +28,7 @@
 #include "fl/channels/engine_worker_defaults.h"
 #include "fl/chipsets/led_timing.h"
 #include "fl/log/log.h"
+#include "fl/math/math.h"
 #include "fl/task/executor.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/align.h"
@@ -185,22 +186,23 @@ void ChannelDriverLcdClockless::freeRingBuffers() FL_NO_EXCEPT {
 }
 
 bool ChannelDriverLcdClockless::allocateRingBuffers(
-    size_t slotCapacityBytes) FL_NO_EXCEPT {
-    if (mRingCapacity >= slotCapacityBytes && mRingBuffers[0] != nullptr) {
-        return true;
+    size_t slotCapacityBytes, size_t slotCount) FL_NO_EXCEPT {
+    if (mRingCapacity < slotCapacityBytes) {
+        freeRingBuffers();
+        mRingCapacity = slotCapacityBytes;
     }
 
-    freeRingBuffers();
-
-    for (size_t i = 0; i < kRingBufferCount; i++) {
-        mRingBuffers[i] = mPeripheral->allocateBuffer(slotCapacityBytes);
+    for (size_t i = 0; i < slotCount; i++) {
+        if (mRingBuffers[i] != nullptr) {
+            continue;
+        }
+        mRingBuffers[i] = mPeripheral->allocateBuffer(mRingCapacity);
         if (mRingBuffers[i] == nullptr) {
             FL_WARN("ChannelDriverLcdClockless: ring buffer alloc failed");
             freeRingBuffers();
             return false;
         }
     }
-    mRingCapacity = slotCapacityBytes;
     return true;
 }
 
@@ -852,7 +854,10 @@ bool ChannelDriverLcdClockless::beginTransmission(
         mInitialized = true;
     }
 
-    if (!allocateRingBuffers(slotCapacityBytes)) {
+    // Chunk N uses slot N % kRingBufferCount, so a frame with fewer chunks than
+    // slots never touches the rest.
+    if (!allocateRingBuffers(slotCapacityBytes,
+                             fl::min(numChunks, kRingBufferCount))) {
         mStartError = StartError::BufferAllocation;
         return false;
     }
