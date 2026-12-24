@@ -1237,6 +1237,12 @@ RPI_PICO = Board(
     board_build_filesystem_size="0.5m",
 )
 
+# RP2350's rated clock and Arduino-Pico's default. fbuild's board records say
+# 133 MHz (rpipico2) and 125 MHz (rpipico2w). At anything but 150 MHz the core
+# retunes clk_sys at boot, which drops clk_peri from 150 to 48 MHz and caps the
+# UARTs at 3.0 Mbaud, below the 3.27 Mbaud WS2812B needs (#3899).
+RP2350_CLOCK_OPTIONS = {"f_cpu": "150000000L"}
+
 RPI_PICO2 = Board(
     board_name="rp2350",
     real_board_name="rpipico2",
@@ -1245,6 +1251,7 @@ RPI_PICO2 = Board(
     framework="arduino",
     board_build_core="earlephilhower",
     board_build_filesystem_size="0.5m",
+    board_build_options=RP2350_CLOCK_OPTIONS,
 )
 
 RPI_PICO2_W = Board(
@@ -1282,7 +1289,7 @@ RPI_PICO2_W = Board(
     board_build_filesystem_size="2m",
     # Arduino-Pico's default IPv4 profile excludes BTstack. Enable the Pico W
     # BLE-capable archive so FastLED's RP2350W transport can link.
-    board_build_options={"ipbtstack": "ipv4btcble"},
+    board_build_options={"ipbtstack": "ipv4btcble", **RP2350_CLOCK_OPTIONS},
     # BTstackLib is required for FastLED BLE. HTTPUpdate is required by the
     # device-to-device OTA AutoResearch flow and must be explicit for fbuild
     # to compile/link the Arduino-Pico core library.
