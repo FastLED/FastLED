@@ -31,6 +31,7 @@
 
 #include "platforms/arm/teensy/teensy4_common/drivers/flexio/flexio_spi_mode.h"
 #include "platforms/arm/teensy/teensy4_common/drivers/flexio/flexio_internal.h"
+#include "platforms/arm/teensy/teensy4_common/drivers/flexio/flexio_spi_timing.h"
 
 #include "fl/log/log.h"
 #include "fl/stl/cstring.h"
@@ -92,11 +93,6 @@ static volatile u32* SPI_FLEXIO2_TIMCTL = (volatile u32*)(kSpiFLEXIO2_BASE + 0x4
 static volatile u32* SPI_FLEXIO2_TIMCFG = (volatile u32*)(kSpiFLEXIO2_BASE + 0x480);
 static volatile u32* SPI_FLEXIO2_TIMCMP = (volatile u32*)(kSpiFLEXIO2_BASE + 0x500);
 
-// FlexIO2 base clock under the standard Teensy 4.x CCM setup
-// (PLL3_PFD3 / pred=2 / podf=2 = 120 MHz). Must match the divisor pair
-// programmed by flexio_clock_init() in flexio_driver.cpp.hpp.
-static constexpr u32 kFlexIO2BaseClockHz = 120000000u;
-
 // Clock-rate clamp window (see #3428 header doc).
 static constexpr u32 kSpiClockMinHz =    100000u;  // 100 kHz floor
 static constexpr u32 kSpiClockMaxHz = 25000000u;   // 25 MHz ceiling
@@ -108,6 +104,11 @@ static constexpr u32 kSpiClockMaxHz = 25000000u;   // 25 MHz ceiling
 static DMAChannel* sSpiDmaChannel = nullptr;  // FL_LINT_ALLOW_GLOBAL(DMA-ISR-shared driver state; single T4 peripheral instance)
 static volatile bool sSpiDmaComplete = true;  // FL_LINT_ALLOW_GLOBAL(DMA-ISR-shared driver state; single T4 peripheral instance)
 static bool sSpiInitialized = false;  // FL_LINT_ALLOW_GLOBAL(DMA-ISR-shared driver state; single T4 peripheral instance)
+// Set by show(), cleared once wait() has let the shifter empty. DMA completion
+// alone does not mean the wire is idle (#3433).
+static bool sSpiDrainPending = false;  // FL_LINT_ALLOW_GLOBAL(DMA-ISR-shared driver state; single T4 peripheral instance)
+static u32 sSpiBitClockHz = 0;    // FL_LINT_ALLOW_GLOBAL(DMA-ISR-shared driver state; single T4 peripheral instance)
+static u32 sSpiWaitTimeoutMs = 0; // FL_LINT_ALLOW_GLOBAL(DMA-ISR-shared driver state; single T4 peripheral instance)
 static FlexIOSPIPinInfo sSpiCurrentPins{};
 // Saved IOMUXC mux values so flexio_spi_deinit() can return the pads to a
 // safe ALT5 (GPIO) input without remembering the original alt function the
@@ -254,19 +255,14 @@ bool flexio_spi_init(const FlexIOSPIPinInfo& pin_info,
     // div=1 and emits 120/(2*2)=30 MHz, breaking the 25 MHz upper clamp.
     // Per coderabbitai review on PR #3431.
     // ------------------------------------------------------------------
-    const u32 div_denom = 2u * clock_hz;
-    u32 div_calc = (kFlexIO2BaseClockHz + div_denom - 1u) / div_denom;
-    if (div_calc == 0) div_calc = 1;
-    u32 baud_div_field = div_calc - 1u;
-    if (baud_div_field > 0xFFu) {
-        // Clamp -- effective min SCLK ~= 120 MHz / (2 * 256) = 234 kHz.
-        // For sub-234 kHz we would need to tweak CCM_CS1CDR dividers,
-        // but the engine layer only delivers >= 100 kHz so log + clamp
-        // instead of failing.
+    const u32 baud_div_field = flexio_spi_baud_div(clock_hz);
+    sSpiBitClockHz = flexio_spi_effective_clock_hz(baud_div_field);
+    if (baud_div_field == 0xFFu) {
+        // The divider field is full, so SCLK is ~234 kHz even if less was
+        // asked for. Going lower would need different CCM_CS1CDR dividers.
         // TODO(#3428): expose a CCM tweak path if a real <234 kHz target
         // shows up.
-        FL_LOG_FLEXIO("FlexIO_SPI: baud div overflow (" << ((unsigned)baud_div_field) << "); clamping to 255 -> effective ~234 kHz");
-        baud_div_field = 0xFFu;
+        FL_LOG_FLEXIO("FlexIO_SPI: baud divider at its 8-bit maximum; effective SCLK " << ((unsigned)sSpiBitClockHz) << " Hz");
     }
 
     // TIMCMP for 8-bit beats: high byte = (8 * 2) - 1 = 15 transitions,
@@ -387,11 +383,18 @@ bool flexio_spi_show(const u8* buffer, u32 num_bytes) FL_NO_EXCEPT {
         return false;
     }
 
+    if (num_bytes > kFlexIOSpiMaxFrameBytes) {
+        // A larger count would set the ELINK bit in CITER/BITER and send a
+        // corrupt frame.
+        FL_LOG_FLEXIO("FlexIO_SPI: num_bytes=" << ((unsigned)num_bytes) << " exceeds the eDMA major loop limit " << ((unsigned)kFlexIOSpiMaxFrameBytes) << "; rejecting");
+        return false;
+    }
+
     // Drain any prior transfer.
     flexio_spi_wait();
 
     // Quiesce: hard-disable DMA + clear flags before reprogramming the TCD.
-    // flexio_spi_wait() can return early via its 50 ms timeout; if it does,
+    // flexio_spi_wait() can return early via its timeout; if it does,
     // DMA is still live and modifying the TCD mid-transfer is UB on
     // i.MX RT eDMA. Mirrors flexio_show() in flexio_driver.cpp.hpp.
     sSpiDmaChannel->disable();
@@ -447,6 +450,8 @@ bool flexio_spi_show(const u8* buffer, u32 num_bytes) FL_NO_EXCEPT {
     sSpiDmaChannel->TCD->DLASTSGA = 0;
     sSpiDmaChannel->TCD->CSR = DMA_TCD_CSR_INTMAJOR | DMA_TCD_CSR_DREQ;
 
+    sSpiWaitTimeoutMs = flexio_spi_wait_timeout_ms(num_bytes, sSpiBitClockHz);
+    sSpiDrainPending = true;
     sSpiDmaComplete = false;
 
     // Arm the channel BEFORE enabling the FlexIO->DMA request line, so the
@@ -464,16 +469,14 @@ bool flexio_spi_show(const u8* buffer, u32 num_bytes) FL_NO_EXCEPT {
 
 void flexio_spi_wait() FL_NO_EXCEPT {
     using namespace detail::flexio_spi_internal;
-    if (sSpiDmaComplete) return;
+    if (!sSpiDrainPending) return;  // nothing launched since the last drain
+    sSpiDrainPending = false;
 
-    // Bounded 50 ms wait for the DMA major-loop completion.
-    // 25 MHz SCLK * 8 bits/byte means worst-case 320 ns/byte, so even a
-    // 4096-byte frame finishes in ~1.3 ms -- 50 ms is far more headroom
-    // than any plausible APA102 frame needs.
+    // Bounded wait for the DMA major-loop completion. show() sized the
+    // deadline from the frame length and the effective SCLK.
     const u32 start = millis();
-    const u32 timeout_ms = 50;
     while (!sSpiDmaComplete) {
-        if ((u32)(millis() - start) >= timeout_ms) {
+        if ((u32)(millis() - start) >= sSpiWaitTimeoutMs) {
             // Force-recover so the next show() is not blocked forever.
             // Matches the flexio_wait() FX-MED-4 recovery pattern.
             if (sSpiDmaChannel) {
@@ -483,25 +486,16 @@ void flexio_spi_wait() FL_NO_EXCEPT {
             }
             SPI_FLEXIO2_SHIFTSDEN = 0;
             sSpiDmaComplete = true;
-            FL_LOG_FLEXIO("FlexIO_SPI: wait timed out after " << ((unsigned)timeout_ms) << " ms -- recovering");
+            FL_LOG_FLEXIO("FlexIO_SPI: wait timed out after " << ((unsigned)sSpiWaitTimeoutMs) << " ms -- recovering");
             return;
         }
     }
 
-    // DMA major-loop complete, but the shifter may still be clocking out
-    // the last byte. Wait for TIMSTAT[0] (timer 0 reached compare) to
-    // confirm the wire has actually drained. Bounded 5 ms -- one
-    // 8-bit beat at the slowest supported 234 kHz takes ~34 us, so 5 ms
-    // = ~146 byte-times of slack.
-    const u32 drain_start = millis();
-    const u32 drain_timeout_ms = 5;
-    while (!(SPI_FLEXIO2_TIMSTAT & 0x1u)) {
-        if ((u32)(millis() - drain_start) >= drain_timeout_ms) {
-            FL_LOG_FLEXIO("FlexIO_SPI: shifter drain timeout after " << ((unsigned)drain_timeout_ms) << " ms");
-            break;
-        }
-    }
-    SPI_FLEXIO2_TIMSTAT = 0xFFu;  // W1C the timer status latch
+    // The DMA is done but the last two bytes can still be on their way out,
+    // even if the ISR fired before wait() was called. Time the drain instead
+    // of polling TIMSTAT[0]: that flag latches at the end of every beat, so it
+    // is already set by the frame's earlier bytes.
+    delayMicroseconds(flexio_spi_drain_us(sSpiBitClockHz));
 }
 
 // ============================================================================
@@ -549,6 +543,7 @@ void flexio_spi_deinit() FL_NO_EXCEPT {
 
     sSpiInitialized = false;
     sSpiDmaComplete = true;
+    sSpiDrainPending = false;
     sSpiCurrentPins = FlexIOSPIPinInfo{};
 }
 

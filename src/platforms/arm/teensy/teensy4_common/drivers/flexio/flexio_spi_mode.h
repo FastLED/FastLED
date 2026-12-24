@@ -42,11 +42,14 @@ bool flexio_spi_lookup_pins(u8 mosi_pin, u8 sclk_pin, FlexIOSPIPinInfo* info) FL
 bool flexio_spi_init(const FlexIOSPIPinInfo& pin_info, u32 clock_hz) FL_NO_EXCEPT;
 
 /// Begin a DMA-driven transmit of `num_bytes` from `buffer`. Returns false
-/// if not initialized or arguments invalid. Caller should `flexio_spi_wait()`
-/// before re-arming.
+/// if not initialized or arguments invalid, including frames longer than one
+/// eDMA major loop (kFlexIOSpiMaxFrameBytes, 32767 bytes).
+/// Caller should `flexio_spi_wait()` before re-arming.
 bool flexio_spi_show(const u8* buffer, u32 num_bytes) FL_NO_EXCEPT;
 
-/// Block until the in-flight DMA completes (50ms bounded timeout).
+/// Block until the last launched frame has left the wire: DMA completion plus
+/// the bytes still in the shifter. Bounded by a deadline derived from the frame
+/// length and effective SCLK (flexio_spi_timing.h).
 void flexio_spi_wait() FL_NO_EXCEPT;
 
 /// Tear down the SPI mode — disables FlexIO2, frees the DMA channel.

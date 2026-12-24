@@ -47,11 +47,14 @@ class SmokeCase:
 
 # Pin pairs chosen from kFlexIOPins. Defaults match the firmware
 # `flexioSpiSelfTest` defaults (MOSI=10, SCLK=12 — FlexIO2 pins 0, 1).
-# Three rates: 1 MHz (safe), 6 MHz (APA102 spec default), 12 MHz (SK9822 default).
+# Rates: 1 MHz (safe), 6 MHz (APA102 spec default), 12 MHz (SK9822 default) and
+# 250 kHz, near the ~234 kHz floor, where the wire time is long enough (2 ms) to
+# show a wait() that returns before the frame has left the wire (#3433).
 CASES = [
     SmokeCase("1 MHz @ 10/12 (4 bytes)", 10, 12, 1_000_000, 4),
     SmokeCase("6 MHz @ 10/12 (16 bytes)", 10, 12, 6_000_000, 16),
     SmokeCase("12 MHz @ 11/13 (64 bytes)", 11, 13, 12_000_000, 64),
+    SmokeCase("250 kHz @ 10/12 (64 bytes)", 10, 12, 250_000, 64),
 ]
 
 
@@ -95,10 +98,18 @@ def evaluate(case: SmokeCase, result: dict[str, Any]) -> tuple[bool, str]:
     if not isinstance(wait_value, int) or isinstance(wait_value, bool):
         return False, "FAILED — wait_ms missing or not an integer"
     wait_ms = wait_value
-    if wait_ms > 100:
-        return False, f"FAILED — wait_ms={wait_ms} exceeded 100 ms ceiling"
+    wire_ms = (case.num_bytes * 8 * 1000) // case.clock_hz
+    # millis() can tick one short of the elapsed time.
+    if wait_ms < wire_ms - 1:
+        return (
+            False,
+            f"FAILED — wait_ms={wait_ms} is shorter than the {wire_ms} ms frame",
+        )
+    # A driver timeout takes at least 50 ms + 2x the frame (flexio_spi_timing.h).
+    if wait_ms >= wire_ms + 50:
+        return False, f"FAILED — wait_ms={wait_ms} for a {wire_ms} ms frame (timed out)"
 
-    expected_ms = max(1, (case.num_bytes * 8 * 1000) // case.clock_hz + 1)
+    expected_ms = max(1, wire_ms + 1)
     msg = (
         f"PASS  — pins MOSI={result.get('mosi_pin')}->flex{result.get('mosi_flexio_pin')} "
         f"SCLK={result.get('sclk_pin')}->flex{result.get('sclk_flexio_pin')} "
