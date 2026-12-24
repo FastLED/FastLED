@@ -1763,6 +1763,25 @@ FL_TEST_CASE("ChannelDriverPARLIO - canHandle accepts clockless channel data") {
     FL_CHECK(parlioDriver.canHandle(channelData));
 }
 
+// Same T1/T2/T3, so one bus transfer. The chip that refuses wave3 decides.
+FL_TEST_CASE("ChannelDriverPARLIO - WS2813 and WS2814 lanes share one frame") {
+    resetMockFull();
+    fl::ChannelDriverPARLIO parlioDriver;
+    auto enqueue = [&](int pin, const fl::ChipsetTimingConfig& timing) {
+        fl::vector_psram<u8> bytes(12);
+        parlioDriver.enqueue(fl::ChannelData::create(pin, timing, fl::move(bytes)));
+    };
+    enqueue(1, fl::makeTimingConfig<fl::TIMING_WS2813>());
+    enqueue(2, fl::makeTimingConfig<fl::TIMING_WS2814>());
+    parlioDriver.show();
+    waitForDriverReady(parlioDriver);
+
+    auto& mock = ParlioPeripheralMock::instance();
+    FL_REQUIRE_EQ(mock.getTransmissionHistory().size(), 1);
+    FL_CHECK_EQ(mock.getConfig().data_width, 2);
+    FL_CHECK_EQ(mock.getConfig().clock_freq_hz, (u32)6250000); // wave8
+}
+
 FL_TEST_CASE("ChannelDriverPARLIO - capabilities support both clockless and SPI") {
     fl::ChannelDriverPARLIO parlioDriver;
     auto caps = parlioDriver.getCapabilities();
