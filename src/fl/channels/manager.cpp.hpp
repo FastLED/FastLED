@@ -501,6 +501,23 @@ fl::shared_ptr<IChannelDriver> ChannelManager::selectEnabledDriverForChannel(con
     return fl::shared_ptr<IChannelDriver>();
 }
 
+FL_NO_INLINE FL_COLD fl::shared_ptr<IChannelDriver>
+ChannelManager::selectEnabledFallbackWithWarn(const IChannelDriver& wanted, const ChannelDataPtr& data) const FL_NO_EXCEPT {
+    auto fallback = selectEnabledDriverForChannel(data);
+    if (!fallback) {
+        FL_WARN_EVERY(1000, "addLeds: driver '" << wanted.getName().c_str()
+                      << "' is not enabled and no enabled driver can take this strip - dropping frame. "
+                      "Fix: FastLED.setDriverEnabled(\"" << wanted.getName().c_str()
+                      << "\", true), or drop the setExclusiveDriver() that disabled it.");
+        return fallback;
+    }
+    FL_WARN_EVERY(1000, "addLeds: driver '" << wanted.getName().c_str()
+                  << "' is not enabled - falling back to '" << fallback->getName().c_str()
+                  << "'. Fix: FastLED.setDriverEnabled(\"" << wanted.getName().c_str()
+                  << "\", true), or name the enabled bus in addLeds<..., fl::Bus::X>().");
+    return fallback;
+}
+
 
 bool ChannelManager::waitForState(bool allowDraining, u32 timeoutMs) FL_NO_EXCEPT {
     const auto condition = [this, allowDraining]() {

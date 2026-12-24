@@ -265,6 +265,12 @@ public:
     /// Silent on miss; used for fallback when a requested driver is disabled.
     fl::shared_ptr<IChannelDriver> selectEnabledDriverForChannel(const ChannelDataPtr& data) const FL_NO_EXCEPT;
 
+    /// @brief Fallback lookup for legacy addLeds<> slim bridges when `wanted`
+    /// is disabled, emitting rate-limited remediation warnings out of line so
+    /// every SlimBridgeController template instantiation does not inline them.
+    FL_NO_INLINE FL_COLD fl::shared_ptr<IChannelDriver>
+    selectEnabledFallbackWithWarn(const IChannelDriver& wanted, const ChannelDataPtr& data) const FL_NO_EXCEPT;
+
     /// @brief Poll all registered drivers and return aggregate state
     /// @return Aggregate state (READY if all ready, BUSY if any busy, ERROR if any error)
     /// @note This is NOT an IChannelDriver override - it's a diagnostic/test helper

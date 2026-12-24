@@ -37,7 +37,7 @@ FL_NO_INLINE void log_emit_prefix(log_kind kind, const char* file,
     if (line < 0) {
         *--p = '-';
     }
-    fl::print(file);
+    fl::print(file ? fastled_file_offset(file) : "");
     fl::print("(");
     fl::print(p);
     fl::print("): ");
@@ -80,7 +80,7 @@ FL_NO_INLINE void log_emit(log_kind kind, const char* file, int line, fl::sstrea
     // body is in the caller's frame; the c_str() pointer we hand to
     // println below lives until the end of the FL_WARN expression.
     body.clear();
-    body << file << "(" << line << tag << user_payload.c_str();
+    body << (file ? fastled_file_offset(file) : "") << "(" << line << tag << user_payload.c_str();
     fl::println(body.c_str());
 }
 

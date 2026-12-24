@@ -94,6 +94,14 @@ FL_NO_INLINE FL_COLD void emitRmt5EncoderCreateFailure(
     FL_WARN("[RMT5_ENCODER] Failed to create " << encoder_kind << " encoder: " << esp_err_to_name(error));
 }
 
+FL_NO_INLINE FL_COLD void emitRmt5TransmitNullParam() FL_NO_EXCEPT {
+    FL_WARN("Rmt5PeripheralESP: Invalid parameter (nullptr)");
+}
+
+FL_NO_INLINE FL_COLD void emitRmt5TransmitFailure(esp_err_t error) FL_NO_EXCEPT {
+    FL_WARN("RMT5_PERIPH: rmt_transmit() FAILED: " << esp_err_to_name(error));
+}
+
 } // namespace
 #endif
 
@@ -433,7 +441,9 @@ IRAM_ATTR
 bool Rmt5PeripheralESPImpl::transmit(void* channel_handle, void* encoder_handle,
                                       const u8* buffer, size_t buffer_size) FL_NO_EXCEPT {
     if (channel_handle == nullptr || encoder_handle == nullptr || buffer == nullptr) {
-        FL_WARN("Rmt5PeripheralESP: Invalid parameter (nullptr)");
+#if FL_HAS_WARN
+        emitRmt5TransmitNullParam();
+#endif
         return false;
     }
 
@@ -460,7 +470,9 @@ bool Rmt5PeripheralESPImpl::transmit(void* channel_handle, void* encoder_handle,
 
     esp_err_t err = rmt_transmit(channel, encoder, buffer, buffer_size, &tx_config);
     if (err != ESP_OK) {
-        FL_WARN("RMT5_PERIPH: rmt_transmit() FAILED: " << esp_err_to_name(err));
+#if FL_HAS_WARN
+        emitRmt5TransmitFailure(err);
+#endif
 #if !defined(CONFIG_FREERTOS_UNICORE)
         if (tx_ctx != nullptr) {
             tx_ctx->tx_seq.fetch_sub(1u);
@@ -1132,7 +1144,7 @@ private:
         const u32 bit1LowTicks = static_cast<u32>((timing.T3 + half_ns_per_tick) / ns_per_tick);
         const u32 resetTicks = static_cast<u32>((timing.RESET * 1000ULL + half_ns_per_tick) / ns_per_tick);
 
-        FL_DBG("[RMT5_ENCODER] Timing config: resolution=" << resolution_hz << "Hz, ns_per_tick=" << ns_per_tick);
+        FL_DBG("[RMT5_ENCODER] Timing config: resolution=" << resolution_hz << "Hz, ns_per_tick=" << static_cast<u32>(ns_per_tick));
         FL_DBG("[RMT5_ENCODER] Bit0: high=" << bit0HighTicks << " ticks, low=" << bit0LowTicks << " ticks");
         FL_DBG("[RMT5_ENCODER] Bit1: high=" << bit1HighTicks << " ticks, low=" << bit1LowTicks << " ticks");
         FL_DBG("[RMT5_ENCODER] Reset: " << resetTicks << " ticks");

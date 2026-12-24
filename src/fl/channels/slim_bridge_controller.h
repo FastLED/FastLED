@@ -158,6 +158,22 @@ void encode_ws2812_white_direct(PixelControllerT& pixels, const Rgbw& rgbw,
                                 fl::size expectedSize) FL_NO_EXCEPT {
     encode_ws2812_white_direct(pixels, &rgbw, &rgbww, encoded, expectedSize);
 }
+
+enum class SlimBridgeDropReason : u8 {
+    BufferInUse = 0,
+    InvalidFrameSize = 1,
+    AllocationFailed = 2,
+    IncompleteEncode = 3,
+};
+
+#if FL_HAS_WARN
+FL_NO_INLINE FL_COLD void warn_slim_bridge_drop(u8 reason) FL_NO_EXCEPT;
+inline void warn_slim_bridge_drop(SlimBridgeDropReason reason) FL_NO_EXCEPT {
+    warn_slim_bridge_drop(static_cast<u8>(reason));
+}
+#else
+inline void warn_slim_bridge_drop(SlimBridgeDropReason) FL_NO_EXCEPT {}
+#endif
 } // namespace detail
 
 /// How a SlimBridgeController reaches its driver. Specialized (not an
@@ -175,8 +191,13 @@ struct SlimBridgeShowPolicy<false, BATCHED> {
         return ChannelManager::registry().isDriverEnabled(driver);
     }
     /// An enabled driver that can take `data`, in priority order.
-    static fl::shared_ptr<IChannelDriver> fallback(const ChannelDataPtr& data) FL_NO_EXCEPT {
+    static fl::shared_ptr<IChannelDriver> fallback(const IChannelDriver& wanted, const ChannelDataPtr& data) FL_NO_EXCEPT {
+#if FL_HAS_WARN
+        return ChannelManager::registry().selectEnabledFallbackWithWarn(wanted, data);
+#else
+        (void)wanted;
         return ChannelManager::registry().selectEnabledDriverForChannel(data);
+#endif
     }
     static void afterEnqueue(IChannelDriver&) FL_NO_EXCEPT {}
     template <typename DriverTraits>
@@ -190,7 +211,7 @@ struct SlimBridgeShowPolicy<true, false> {
     template <typename DriverTraits>
     static void attach() FL_NO_EXCEPT {}
     static bool enabled(IChannelDriver&) FL_NO_EXCEPT { return true; }
-    static fl::shared_ptr<IChannelDriver> fallback(const ChannelDataPtr&) FL_NO_EXCEPT { return {}; }
+    static fl::shared_ptr<IChannelDriver> fallback(const IChannelDriver&, const ChannelDataPtr&) FL_NO_EXCEPT { return {}; }
     static void afterEnqueue(IChannelDriver& driver) FL_NO_EXCEPT { driver.show(); }
     template <typename DriverTraits>
     static void endShow() FL_NO_EXCEPT {}
@@ -306,18 +327,10 @@ protected:
         fl::shared_ptr<IChannelDriver> fallback;
         IChannelDriver& wanted = DriverTraits::instance();
         if (!Policy::enabled(wanted)) {
-            fallback = Policy::fallback(mData);
+            fallback = Policy::fallback(wanted, mData);
             if (!fallback) {
-                FL_WARN_EVERY(1000, "addLeds: driver '" << wanted.getName().c_str()
-                              << "' is not enabled and no enabled driver can take this strip - dropping frame. "
-                              "Fix: FastLED.setDriverEnabled(\"" << wanted.getName().c_str()
-                              << "\", true), or drop the setExclusiveDriver() that disabled it.");
                 return;
             }
-            FL_WARN_EVERY(1000, "addLeds: driver '" << wanted.getName().c_str()
-                          << "' is not enabled - falling back to '" << fallback->getName().c_str()
-                          << "'. Fix: FastLED.setDriverEnabled(\"" << wanted.getName().c_str()
-                          << "\", true), or name the enabled bus in addLeds<..., fl::Bus::X>().");
         }
         IChannelDriver& driver = fallback ? *fallback : wanted;
 
@@ -325,7 +338,7 @@ protected:
         // frame still owns this buffer. READY alone cannot release it.
         if (mData->isInUse() &&
             (!driver.waitForReady() || mData->isInUse())) {
-            FL_WARN_ONCE("SlimBridgeController: previous frame still owns the buffer - dropping frame");
+            detail::warn_slim_bridge_drop(detail::SlimBridgeDropReason::BufferInUse);
             return;
         }
 
@@ -348,7 +361,7 @@ protected:
         if (pixelCount < 0 || bytesPerPixel == 0 ||
             static_cast<fl::size>(pixelCount) > static_cast<fl::size>(-1) / bytesPerPixel) {
             detail::reject_legacy_frame<DriverTraits>(0);
-            FL_WARN_ONCE("SlimBridgeController: invalid encoded frame size - dropping frame");
+            detail::warn_slim_bridge_drop(detail::SlimBridgeDropReason::InvalidFrameSize);
             return;
         }
         const fl::size expectedSize = static_cast<fl::size>(pixelCount) * bytesPerPixel;
@@ -360,7 +373,7 @@ protected:
             encoded.reserve(expectedSize);
             if (encoded.capacity() < expectedSize) {
                 detail::reject_legacy_frame<DriverTraits>(0);
-                FL_WARN_ONCE("SlimBridgeController: cannot allocate encoded frame - dropping frame");
+                detail::warn_slim_bridge_drop(detail::SlimBridgeDropReason::AllocationFailed);
                 return;
             }
         }
@@ -381,7 +394,7 @@ protected:
         if (encoded.size() != expectedSize) {
             encoded.clear();
             detail::reject_legacy_frame<DriverTraits>(0);
-            FL_WARN_ONCE("SlimBridgeController: incomplete encoded frame - dropping frame");
+            detail::warn_slim_bridge_drop(detail::SlimBridgeDropReason::IncompleteEncode);
             return;
         }
 

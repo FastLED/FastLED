@@ -28,6 +28,26 @@ bool ChannelFrameOutput::failed() const FL_NO_EXCEPT {
     return mFailed;
 }
 
+#if FL_HAS_WARN
+FL_NO_INLINE FL_COLD void warn_slim_bridge_drop(u8 reason) FL_NO_EXCEPT {
+    static const char* const kMessages[] = {
+        "SlimBridgeController: previous frame still owns the buffer - dropping frame",
+        "SlimBridgeController: invalid encoded frame size - dropping frame",
+        "SlimBridgeController: cannot allocate encoded frame - dropping frame",
+        "SlimBridgeController: incomplete encoded frame - dropping frame",
+    };
+    if (reason >= 4u) {
+        return;
+    }
+    static u8 sWarnedMask = 0;
+    const u8 bit = static_cast<u8>(1u << reason);
+    if ((sWarnedMask & bit) == 0u) {
+        sWarnedMask = static_cast<u8>(sWarnedMask | bit);
+        log_emit_literal(log_kind::WARN, __FILE__, int(__LINE__), kMessages[reason]);
+    }
+}
+#endif
+
 } // namespace detail
 
 ChannelDataPtr ChannelData::create(

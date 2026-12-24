@@ -519,6 +519,14 @@ FL_TEST_CASE("unified logging wrappers keep literals off the stream path") {
     FL_CHECK_EQ(error.find("sstream"), fl::string::npos);
     FL_CHECK_EQ(print.find("sstream"), fl::string::npos);
     FL_CHECK_EQ(async.find("sstream"), fl::string::npos);
+
+    // #2974: fastled_file_offset() runs once inside log_emit / log_emit_prefix
+    // rather than being emitted at every log call site.
+    FL_CHECK_EQ(warn.find("fastled_file_offset"), fl::string::npos);
+    FL_CHECK_EQ(error.find("fastled_file_offset"), fl::string::npos);
+    FL_CHECK_EQ(warn_if.find("fastled_file_offset"), fl::string::npos);
+    FL_CHECK_EQ(warn_once.find("fastled_file_offset"), fl::string::npos);
+    FL_CHECK_EQ(warn_every.find("fastled_file_offset"), fl::string::npos);
 }
 
 // #4709: printf-style log formatting is a compile error. A static_assert
@@ -645,4 +653,33 @@ FL_TEST_CASE("log_emit_prefix writes file(line): KIND: without printf") {
                                      "a.cpp(0): ERROR: "
                                      "b.cpp(-7): INFO: "
                                      "c.cpp(2147483647): INFO: "));
+}
+
+FL_TEST_CASE("log_emit and log_emit_literal normalize file paths centrally") {
+    static fl::string captured_print;
+    static fl::string captured_println;
+    captured_print.clear();
+    captured_println.clear();
+    fl::inject_print_handler([](const char* s) { captured_print += s; });
+    fl::inject_println_handler([](const char* s) {
+        captured_println += s;
+        captured_println += "\n";
+    });
+
+    fl::detail::log_emit_literal(
+        fl::detail::log_kind::WARN, "/workspace/repo/src/fl/foo.h", 12, "hello");
+    fl::detail::log_emit_literal(
+        fl::detail::log_kind::ERROR, nullptr, 3, "nullpath");
+
+    fl::sstream body;
+    body << "val=" << 7;
+    fl::detail::log_emit(
+        fl::detail::log_kind::INFO, "C:\\repo\\src\\fl\\bar.cpp", 99, body);
+
+    fl::clear_print_handler();
+    fl::clear_println_handler();
+
+    FL_CHECK_EQ(captured_print, fl::string("src/fl/foo.h(12): WARN: hello\n"
+                                           "(3): ERROR: nullpath\n"));
+    FL_CHECK_EQ(captured_println, fl::string("src\\fl\\bar.cpp(99): INFO: val=7\n"));
 }
