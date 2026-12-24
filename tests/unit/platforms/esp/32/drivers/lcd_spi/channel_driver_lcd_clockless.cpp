@@ -31,6 +31,7 @@ struct BufferTally {
     size_t live = 0;
     size_t allocations = 0; // Never goes down.
     size_t lastBytes = 0;
+    bool refuse = false; ///< Makes allocateBuffer() fail.
 };
 
 fl::shared_ptr<ILcdSpiPeripheral> createMockPeripheral(
@@ -57,6 +58,9 @@ fl::shared_ptr<ILcdSpiPeripheral> createMockPeripheral(
         u16 *allocateBuffer(size_t size_bytes) FL_NO_EXCEPT override {
             if (mFailAllocation) {
                 mFailAllocation = false;
+                return nullptr;
+            }
+            if (mTally && mTally->refuse) {
                 return nullptr;
             }
             u16 *buffer =
@@ -385,6 +389,32 @@ FL_TEST_CASE("ChannelDriverLcdClockless - ring slots follow the chunk count") {
         FL_CHECK_EQ(tally.allocations, 3);
     }
     FL_CHECK_EQ(tally.live, 0);
+}
+
+FL_TEST_CASE("ChannelDriverLcdClockless - failed ring growth keeps the used slot") {
+    resetMockState();
+    BufferTally tally;
+    ChannelDriverLcdClockless driver(createMockPeripheral(false, 0, &tally));
+    auto &mock = LcdSpiPeripheralMock::instance();
+    driver.setChunkInputBytesForTest(3);
+
+    driver.enqueue(createClocklessChannelData(5, 1));
+    driver.show();
+    mock.simulateTransmitComplete();
+    FL_CHECK(driver.poll() == IChannelDriver::DriverState::READY);
+
+    tally.refuse = true;
+    driver.enqueue(createClocklessChannelData(5, 3));
+    driver.show();
+    FL_CHECK(driver.poll() == IChannelDriver::DriverState::ERROR);
+    FL_CHECK_EQ(tally.live, 1);
+
+    // The short frame needs no memory, so it still goes out.
+    driver.enqueue(createClocklessChannelData(5, 1));
+    driver.show();
+    mock.simulateTransmitComplete();
+    FL_CHECK(driver.poll() == IChannelDriver::DriverState::READY);
+    FL_CHECK_EQ(mock.getTransmitCount(), 2);
 }
 
 //=============================================================================

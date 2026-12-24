@@ -129,14 +129,24 @@ bool ChannelDriverLcdSpi::allocateRingBuffers(
         mRingCapacity = slotCapacityBytes;
     }
 
-    for (size_t i = 0; i < slotCount; i++) {
-        if (mRingBuffers[i] != nullptr) {
-            continue;
-        }
+    size_t firstNew = 0;
+    while (firstNew < kRingBufferCount && mRingBuffers[firstNew] != nullptr) {
+        firstNew++;
+    }
+
+    for (size_t i = firstNew; i < slotCount; i++) {
         mRingBuffers[i] = mPeripheral->allocateBuffer(mRingCapacity);
         if (mRingBuffers[i] == nullptr) {
             FL_WARN("ChannelDriverLcdSpi: ring buffer alloc failed slot " << i);
-            freeRingBuffers();
+            // Give back only what this call added: the slots a shorter frame
+            // already used must survive a failed attempt to grow.
+            while (i > firstNew) {
+                mPeripheral->freeBuffer(mRingBuffers[--i]);
+                mRingBuffers[i] = nullptr;
+            }
+            if (firstNew == 0) {
+                mRingCapacity = 0;
+            }
             return false;
         }
     }
