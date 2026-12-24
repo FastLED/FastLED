@@ -39,6 +39,20 @@ class _Args(argparse.Namespace):
     critical_us: int = 0
 
 
+# show() calls the firmware makes after the measured frames to time them.
+PROBE_FRAMES = 200
+
+
+def rpc_timeout_s(frames: int, leds: int, strips: int) -> float:
+    """Deadline for one phase: Wi-Fi start-up plus a slow case for every frame.
+
+    Per frame, allow sending all strips in turn (35 us per LED), then the
+    firmware's capture wait, which is that same time again plus 25 ms.
+    """
+    frame_s = 2 * leds * strips * 35e-6 + 0.025
+    return 60.0 + (frames + PROBE_FRAMES) * frame_s
+
+
 def _call(bench: RpcBench, method: str, args: list[JsonObject]) -> JsonObject:
     return as_object(cast(JsonValue, bench.call(method, list(args))))
 
@@ -65,9 +79,12 @@ def main() -> int:
     parser.add_argument("--frames", type=int, default=400)
     parser.add_argument("--critical-us", type=int, default=0)
     args = parser.parse_args(namespace=_Args())
+    if (args.tx is None) != (args.rx is None):
+        parser.error("--tx and --rx must be given together")
 
     extra: list[JsonValue] = [int(pin) for pin in args.extra_pins.split(",") if pin]
-    bench = RpcBench(args.port, timeout=180.0)
+    timeout = rpc_timeout_s(args.frames, args.leds, len(extra) + 1)
+    bench = RpcBench(args.port, timeout=timeout)
     failed = False
     try:
         tx, rx = args.tx, args.rx
