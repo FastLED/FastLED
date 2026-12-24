@@ -99,8 +99,7 @@ def evaluate(case: SmokeCase, result: dict[str, Any]) -> tuple[bool, str]:
         return False, "FAILED — wait_ms missing or not an integer"
     wait_ms = wait_value
     wire_ms = (case.num_bytes * 8 * 1000) // case.clock_hz
-    # millis() can tick one short of the elapsed time.
-    if wait_ms < wire_ms - 1:
+    if wait_ms < wire_ms:
         return (
             False,
             f"FAILED — wait_ms={wait_ms} is shorter than the {wire_ms} ms frame",
