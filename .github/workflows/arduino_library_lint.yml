@@ -113,6 +113,9 @@ jobs:
   lint:
     needs: pool
     if: ${{ !cancelled() }}
+    # Only the runner-selection job above needs an OIDC token.
+    permissions:
+      contents: read
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') }}
     steps:
       - uses: actions/checkout@v7
@@ -123,4 +126,14 @@ jobs:
           library-manager: update
           compliance: strict
           project-type: library
+          report-file: arduino-lint-report.json
           verbose: true
+      # The action's own annotation is only "failed with exit code 1" (#5693).
+      - name: Install uv
+        if: failure()
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      - name: Name the failed rules
+        if: failure()
+        run: uv run --no-project python -m ci.report_arduino_lint arduino-lint-report.json

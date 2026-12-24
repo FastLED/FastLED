@@ -48,6 +48,8 @@ from typing import Any, Optional
 
 from running_process import RunningProcess
 
+from ci.util.github_env import report_failure
+
 
 class CompilePerfAnalyzer:
     def __init__(self, trace_json_path: str):
@@ -587,6 +589,10 @@ def compile_with_trace(
         if result.returncode != 0:
             print("Compilation failed:", file=sys.stderr)
             print(result.stdout, file=sys.stderr)
+            report_failure(
+                "header-perf",
+                f"{compiler} failed with exit code {result.returncode} on {source_file.name}",
+            )
             sys.exit(1)
 
         if not trace_file.exists():
@@ -602,6 +608,7 @@ def compile_with_trace(
     except RuntimeError as e:
         if "timeout" in str(e).lower():
             print("Compilation timed out after 60 seconds", file=sys.stderr)
+            report_failure("header-perf", "Compilation timed out after 60 seconds")
         sys.exit(1)
     except FileNotFoundError:
         print(f"Error: Compiler '{compiler}' not found", file=sys.stderr)
@@ -647,6 +654,7 @@ def check_thresholds(analyzer: CompilePerfAnalyzer, thresholds_file: Path) -> bo
         print("\n❌ ERRORS:", file=sys.stderr)
         for error in errors:
             print(f"  - {error}", file=sys.stderr)
+            report_failure("header-perf", error)
     else:
         print(
             f"\n✓ All threshold checks passed - Total compile time: {total_time:.1f}ms (threshold: {max_total}ms)",
