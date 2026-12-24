@@ -386,7 +386,7 @@ bool flexio_spi_show(const u8* buffer, u32 num_bytes) FL_NO_EXCEPT {
     if (num_bytes > kFlexIOSpiMaxFrameBytes) {
         // A larger count would set the ELINK bit in CITER/BITER and send a
         // corrupt frame.
-        FL_LOG_FLEXIO("FlexIO_SPI: num_bytes=" << ((unsigned)num_bytes) << " exceeds the eDMA major loop limit " << ((unsigned)kFlexIOSpiMaxFrameBytes) << "; rejecting");
+        FL_WARN_ONCE("FlexIO_SPI: num_bytes=" << ((unsigned)num_bytes) << " exceeds the eDMA major loop limit " << ((unsigned)kFlexIOSpiMaxFrameBytes) << "; frame dropped");
         return false;
     }
 
