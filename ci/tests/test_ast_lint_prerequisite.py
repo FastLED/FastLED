@@ -1,6 +1,7 @@
 """Required clang-query AST lint must fail closed, including with warm caches."""
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,6 +9,7 @@ import pytest
 
 from ci.lint_cpp import ast_cache, run_all_checkers
 from ci.tools import check_array_params, check_ast_combined, check_noexcept
+from ci.util.check_files import CheckerResults
 
 
 def test_subscript_operator_is_not_exempted_as_a_lambda() -> None:
@@ -42,17 +44,67 @@ def test_unspawnable_uv_ast_wrapper_is_fatal(monkeypatch: pytest.MonkeyPatch) ->
         run_all_checkers._require_ast_tool()
 
 
+class _FakeDaemon:
+    """In-process stand-in for zccache's daemon, keyed like the real one."""
+
+    def __init__(self) -> None:
+        self.entries: dict[tuple[str, bytes], bytes] = {}
+
+    def start(self) -> None:
+        pass
+
+    def exec_cached(
+        self,
+        name: str,
+        input_files: list[Path],
+        input_env: dict[str, str],
+        extra_key: bytes,
+        runner: Callable[[], bytes],
+    ) -> bytes:
+        key = (name, extra_key)
+        if key not in self.entries:
+            self.entries[key] = runner()
+        return self.entries[key]
+
+
+@pytest.fixture
+def daemon(monkeypatch: pytest.MonkeyPatch) -> _FakeDaemon:
+    fake = _FakeDaemon()
+    monkeypatch.setattr(ast_cache, "ZcCacheClient", lambda: fake)
+    monkeypatch.setattr(ast_cache, "exec_cached", fake.exec_cached)
+    monkeypatch.setattr(ast_cache, "_iter_source_files", lambda: [])
+    return fake
+
+
+def _cached(
+    runner: Callable[[], CheckerResults], tool_identity: str = "1"
+) -> CheckerResults:
+    return ast_cache.cached_ast_check(
+        name="probe",
+        scope="all",
+        tool_identity=tool_identity,
+        tool_sources=[],
+        baseline_path=None,
+        runner=runner,
+    )
+
+
+def _one_violation() -> CheckerResults:
+    results = CheckerResults()
+    results.add_violation("/repo/src/a.h", 7, "Missing FL_NO_EXCEPT: void f();")
+    return results
+
+
 def test_combined_ast_checks_tool_before_warm_cache(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, daemon: _FakeDaemon
 ) -> None:
     calls: list[str] = []
-    monkeypatch.setattr(ast_cache, "_CACHE_DIR", tmp_path)
-    monkeypatch.setattr(ast_cache, "_compute_fingerprint", lambda *args: "fixed")
 
-    def probe() -> None:
+    def probe() -> str:
         calls.append("probe")
         if len(calls) == 2:
             raise check_noexcept.NoexceptCheckError("clang-query missing")
+        return "1"
 
     monkeypatch.setattr(run_all_checkers, "_require_ast_tool", probe)
     monkeypatch.setattr(
@@ -62,8 +114,7 @@ def test_combined_ast_checks_tool_before_warm_cache(
     first = run_all_checkers.run_combined_ast_check()
     assert not first[0].has_violations()
     assert not first[1].has_violations()
-    assert (tmp_path / "noexcept_ast.fingerprint").exists()
-    assert (tmp_path / "array_param_ast.fingerprint").exists()
+    assert {name for name, _ in daemon.entries} == {"noexcept_ast", "array_param_ast"}
 
     with pytest.raises(check_noexcept.NoexceptCheckError, match="missing"):
         run_all_checkers.run_combined_ast_check()
@@ -71,11 +122,9 @@ def test_combined_ast_checks_tool_before_warm_cache(
 
 
 def test_combined_ast_error_is_not_cached(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, daemon: _FakeDaemon
 ) -> None:
-    monkeypatch.setattr(ast_cache, "_CACHE_DIR", tmp_path)
-    monkeypatch.setattr(ast_cache, "_compute_fingerprint", lambda *args: "fixed")
-    monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: None)
+    monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: "1")
 
     def fail(scope: str) -> tuple[list[object], list[object]]:
         raise check_noexcept.NoexceptCheckError("clang-query failed")
@@ -83,7 +132,98 @@ def test_combined_ast_error_is_not_cached(
     monkeypatch.setattr(check_ast_combined, "find_combined_hits", fail)
     with pytest.raises(check_noexcept.NoexceptCheckError, match="failed"):
         run_all_checkers.run_combined_ast_check()
-    assert not list(tmp_path.iterdir())
+    assert not daemon.entries
+
+
+def test_cached_violations_replay_until_the_tool_changes(daemon: _FakeDaemon) -> None:
+    runs: list[str] = []
+
+    def runner() -> CheckerResults:
+        runs.append("run")
+        return _one_violation()
+
+    first = _cached(runner)
+    second = _cached(runner)
+    assert runs == ["run"]
+    assert second.violations == first.violations
+    assert second.has_violations()
+
+    _cached(runner, tool_identity="2")
+    assert runs == ["run", "run"]
+
+
+def test_unreadable_cached_result_reruns_the_check(daemon: _FakeDaemon) -> None:
+    _cached(CheckerResults)
+    for key in daemon.entries:
+        daemon.entries[key] = b"{torn"
+    assert _cached(_one_violation).has_violations()
+
+
+def test_unavailable_daemon_runs_the_check_uncached(
+    monkeypatch: pytest.MonkeyPatch,
+    daemon: _FakeDaemon,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def refuse() -> None:
+        raise RuntimeError("no daemon")
+
+    monkeypatch.setattr(daemon, "start", refuse)
+    assert _cached(_one_violation).has_violations()
+    assert "without the AST cache: no daemon" in capsys.readouterr().err
+
+
+def test_translation_units_are_cache_inputs() -> None:
+    inputs = {path.name for path in ast_cache._iter_translation_units()}
+    used = {
+        Path(tu).name
+        for tu, _ in check_noexcept._scope_tus("all")
+        if tu.startswith("ci/")
+    }
+    assert used
+    assert used <= inputs
+
+
+def test_compiler_arguments_are_part_of_the_tool_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(check_noexcept, "_find_clang_query", lambda: ["clang-query"])
+    monkeypatch.setattr(
+        run_all_checkers.RunningProcess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="21", stderr=""),
+    )
+    identities: set[str] = set()
+    for sdk in ("/sdk/a", "/sdk/b"):
+        monkeypatch.setattr(
+            check_noexcept, "_compiler_args", lambda sdk=sdk: ["-isysroot", sdk]
+        )
+        identities.add(run_all_checkers._require_ast_tool())
+    assert len(identities) == 2
+
+
+def test_real_daemon_invalidates_on_source_edits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    source = tmp_path / "a.h"
+    source.write_text("int a;\n")
+    monkeypatch.setattr(ast_cache, "_iter_source_files", lambda: tmp_path.glob("*.h"))
+    runs: list[str] = []
+
+    def runner() -> CheckerResults:
+        runs.append("run")
+        return _one_violation()
+
+    assert _cached(runner).has_violations()
+    assert _cached(runner).has_violations()
+    assert len(runs) == 1
+
+    source.write_text("int b;\n")
+    _cached(runner)
+    assert len(runs) == 2
+
+    (tmp_path / "b.h").write_text("int c;\n")
+    _cached(runner)
+    assert len(runs) == 3
 
 
 @pytest.mark.parametrize(
@@ -93,7 +233,7 @@ def test_combined_ast_error_is_not_cached(
 def test_single_file_ast_error_is_fatal(
     monkeypatch: pytest.MonkeyPatch, check_name: str
 ) -> None:
-    monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: None)
+    monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: "1")
 
     def fail(scope: str) -> list[object]:
         raise check_noexcept.NoexceptCheckError("clang-query failed")
@@ -163,7 +303,7 @@ def test_single_file_lint_reports_historical_missing_signature(
 ) -> None:
     hit = _missing_hit()
     monkeypatch.setattr(check_noexcept, "find_missing_noexcept", lambda scope: [hit])
-    monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: None)
+    monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: "1")
     results = run_all_checkers.run_noexcept_ast_check(
         str(run_all_checkers.PROJECT_ROOT / hit.path)
     )
@@ -190,7 +330,7 @@ def test_single_file_lint_checks_root_source_scope(
         return [hit]
 
     monkeypatch.setattr(check_noexcept, "find_missing_noexcept", find)
-    monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: None)
+    monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: "1")
     results = run_all_checkers.run_noexcept_ast_check(
         str(run_all_checkers.PROJECT_ROOT / hit.path)
     )
@@ -202,7 +342,7 @@ def test_combined_lint_reports_every_noexcept_hit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     hit = _missing_hit()
-    monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: None)
+    monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: "1")
     monkeypatch.setattr(
         check_ast_combined, "find_combined_hits", lambda scope: ([hit], [])
     )
