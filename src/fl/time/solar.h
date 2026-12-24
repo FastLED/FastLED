@@ -37,10 +37,12 @@ enum class Twilight : u8 {
 
 /// Result status for a computed solar day.
 enum class SolarStatus : u8 {
-    INVALID = 0,      ///< Invalid coordinates or timestamp
-    NORMAL = 1,       ///< Sun both rises and sets on this solar day
-    POLAR_DAY = 2,    ///< Midnight sun (sun stays above horizon all day)
-    POLAR_NIGHT = 3,  ///< Polar night (sun stays below horizon all day)
+    INVALID = 0,       ///< Invalid coordinates or timestamp
+    NORMAL = 1,        ///< Sun both rises and sets on this solar day
+    POLAR_DAY = 2,     ///< Midnight sun (sun stays above horizon all day)
+    POLAR_NIGHT = 3,   ///< Polar night (sun stays below horizon all day)
+    SUNSET_ONLY = 4,   ///< Polar-day exit cusp: sun starts above horizon and sets
+    SUNRISE_ONLY = 5,  ///< Polar-day entry cusp: sun rises and stays above horizon
 };
 
 /// Instantaneous topocentric solar position.

@@ -26,9 +26,9 @@ struct DuskToDawnConfig {
     GeoLocation mLocation;
     Twilight mTwilight = Twilight::CIVIL;
     RampCurve mCurve = RampCurve::SMOOTHSTEP;
-    i32 mDuskOffsetSec = 0;      ///< Shift dusk transition earlier (<0) or later (>0)
-    i32 mDawnOffsetSec = 0;      ///< Shift dawn transition earlier (<0) or later (>0)
-    u32 mRampDurationSec = 0;    ///< 0 => use natural twilight window (sunset<->twilight)
+    i32 mDuskOffsetSec = 0;      ///< Shift dusk earlier (<0) or later (>0), clamped to [-43200, +43200]
+    i32 mDawnOffsetSec = 0;      ///< Shift dawn earlier (<0) or later (>0), clamped to [-43200, +43200]
+    u32 mRampDurationSec = 0;    ///< 0 => natural twilight window; otherwise clamped to <= 43200 s
     float mDayGain = 0.0f;       ///< Output gain during daytime [0.0, 1.0]
     float mNightGain = 1.0f;     ///< Output gain during nighttime [0.0, 1.0]
     float mFallbackGain = 1.0f;  ///< Fail-open gain when UTC or location is invalid

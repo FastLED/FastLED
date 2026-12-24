@@ -448,12 +448,23 @@ FL_TEST_CASE("fl::time — edge cases (NaN, poles, white nights, OFFICIAL bounda
         FL_CHECK_EQ(sched.solarDay(kMaxSolarUtcEpoch + 1).mStatus, SolarStatus::INVALID);
     }
 
-    // 11. Polar-day cusp exit (lat 66.0 N, lon 0, 2026-06-30) keeps real sunset
+    // 11. Polar-day cusp exit (lat 66.0 N, lon 0, 2026-06-30) reports SUNSET_ONLY
+    //     without publishing a fake sunrise, while DuskToDawn honors the real sunset.
     {
+        const GeoLocation arctic_edge(66.0f, 0.0f);
         const SolarDay cusp =
-            solarDay(makeUtc(2026, 6, 30, 12, 0, 0), GeoLocation(66.0f, 0.0f));
-        FL_CHECK_EQ(cusp.mStatus, SolarStatus::NORMAL);
-        FL_CHECK(cusp.mSunriseUtc < cusp.mSolarNoonUtc);
-        FL_CHECK(cusp.mSolarNoonUtc < cusp.mSunsetUtc);
+            solarDay(makeUtc(2026, 6, 30, 12, 0, 0), arctic_edge, Twilight::OFFICIAL);
+        FL_CHECK_EQ(cusp.mStatus, SolarStatus::SUNSET_ONLY);
+        FL_CHECK_EQ(cusp.mSunriseUtc, 0LL);
+        FL_CHECK(cusp.mSunsetUtc > cusp.mSolarNoonUtc);
+
+        DuskToDawnConfig cfg;
+        cfg.mLocation = arctic_edge;
+        cfg.mTwilight = Twilight::OFFICIAL;
+        DuskToDawn sched(cfg);
+        FL_CHECK_EQ(sched.phase(makeUtc(2026, 6, 30, 12, 0, 0)), SolarPhase::DAY);
+        FL_CHECK_EQ(sched.gain(makeUtc(2026, 6, 30, 12, 0, 0)), 0.0f);
+        FL_CHECK_EQ(sched.phase(cusp.mSunsetUtc + 60), SolarPhase::NIGHT);
+        FL_CHECK_EQ(sched.gain(cusp.mSunsetUtc + 60), 1.0f);
     }
 }
