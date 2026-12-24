@@ -32,7 +32,12 @@ i64 utcEpoch() FL_NO_EXCEPT {
                 now_ms >= st.mSeedUptimeMs
                     ? ((now_ms - st.mSeedUptimeMs) / 1000ULL)
                     : 0ULL;
-            return st.mSeedEpoch + static_cast<i64>(delta_sec);
+            const u64 max_i64 = static_cast<u64>(kInt64Max);
+            const u64 base = static_cast<u64>(st.mSeedEpoch);
+            if (delta_sec >= max_i64 - base) {
+                return kInt64Max;
+            }
+            return static_cast<i64>(base + delta_sec);
         }
     }
     return fl::platforms::utcEpoch();

@@ -6,9 +6,13 @@
 namespace fl {
 
 /// Read the current UTC wall-clock epoch in seconds since 1970-01-01 UTC.
-/// Uses any explicitly seeded epoch (advancing via monotonic micros64()), or
-/// falls back to the platform OS/SNTP wall clock (`fl::platforms::utcEpoch()`).
+/// Uses any explicitly seeded epoch (advancing via monotonic `fl::millis64()`),
+/// or falls back to the platform OS/SNTP wall clock (`fl::platforms::utcEpoch()`).
 /// Returns 0 if no valid wall clock is available yet.
+///
+/// @note On targets where `fl::millis64()` extends a 32-bit `millis()` counter,
+///       call `utcEpoch()` (or `fl::millis64()`) at least once every 49.7 days
+///       and re-seed periodically from SNTP/RTC for long-running bare-metal runs.
 i64 utcEpoch() FL_NO_EXCEPT;
 
 /// True when `utcEpoch() >= kMinValidUtcEpoch`.

@@ -70,6 +70,8 @@ class DuskToDawn {
     i64 mCachedDayIndex = 0;
     bool mHasCache = false;
     SolarDay mCachedDay;
+    SolarDay mPrevDay;
+    SolarDay mNextDay;
 };
 
 }  // namespace fl

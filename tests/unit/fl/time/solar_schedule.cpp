@@ -388,4 +388,34 @@ FL_TEST_CASE("fl::time — edge cases (NaN, poles, white nights, OFFICIAL bounda
             prev = cur;
         }
     }
+
+    // 7. Extreme i64 boundaries (INT64_MIN / INT64_MAX) never overflow
+    {
+        FL_CHECK_EQ(dayStartUtc(kInt64Min), kInt64Min);
+        const UtcDateTime dt_min = utcEpochToDateTime(kInt64Min);
+        FL_CHECK(dt_min.mHour < 24);
+        FL_CHECK_EQ(localSolarDayIndex(kInt64Max, 180.0f), daysSinceEpoch(kInt64Max));
+        FL_CHECK_EQ(localSolarDayIndex(kInt64Min, -180.0f), daysSinceEpoch(kInt64Min));
+        FL_CHECK_EQ(solarDay(kInt64Max, GeoLocation(37.0f, -121.0f)).mStatus,
+                    SolarStatus::INVALID);
+        FL_CHECK(seedUtcEpoch(kInt64Max));
+        FL_CHECK_EQ(utcEpoch(), kInt64Max);
+        clearSeededUtcEpoch();
+    }
+
+    // 8. Dusk ramp extending past local solar midnight remains continuous across day rollover
+    {
+        DuskToDawnConfig cfg;
+        cfg.mLocation = GeoLocation(37.3382f, -121.8863f);
+        cfg.mRampDurationSec = 3600;
+        cfg.mCurve = RampCurve::LINEAR;
+        // Dec 21 San Jose sunset ~16:54 PST -> +7h offset puts dusk ramp at 23:54..00:54 PST
+        // crossing local solar midnight (~00:07 PST = 08:07 UTC)!
+        cfg.mDuskOffsetSec = 7 * 3600;
+        DuskToDawn sched(cfg);
+        const SolarDay d = sched.solarDay(makeUtc(2026, 12, 21, 20, 0, 0));
+        const i64 ramp_mid = d.mSunsetUtc + cfg.mDuskOffsetSec + 1800; // after local midnight
+        FL_CHECK_EQ(sched.phase(ramp_mid), SolarPhase::DUSK);
+        FL_CHECK_CLOSE(sched.gain(ramp_mid), 0.5f, 0.02f);
+    }
 }

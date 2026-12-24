@@ -7,6 +7,10 @@ namespace time_detail {
 
 // J2000.0 epoch (2000-01-01 12:00:00 UTC) as Unix epoch seconds.
 constexpr i64 kJ2000UtcEpoch = 946728000LL;
+// Representable astronomical ephemeris range (+-10,000 years around 1970)
+// keeps all integer day*86400 and J2000 offset arithmetic strictly overflow-free.
+constexpr i64 kMinSolarUtcEpoch = -315576000000LL;
+constexpr i64 kMaxSolarUtcEpoch = 315576000000LL;
 constexpr double kOfficialZenithDeg = 90.833;
 
 constexpr double degToRad(double deg) FL_NO_EXCEPT {
@@ -152,19 +156,27 @@ i64 localSolarDayIndex(i64 utc_epoch, float longitude_deg) FL_NO_EXCEPT {
     }
     const i64 lon_offset_sec =
         time_detail::roundToI64(static_cast<double>(longitude_deg) * 240.0);
+    if (lon_offset_sec > 0 && utc_epoch > kInt64Max - lon_offset_sec) {
+        return daysSinceEpoch(kInt64Max);
+    }
+    if (lon_offset_sec < 0 && utc_epoch < kInt64Min - lon_offset_sec) {
+        return daysSinceEpoch(kInt64Min);
+    }
     return daysSinceEpoch(utc_epoch + lon_offset_sec);
 }
 
 SolarPosition solarPosition(i64 utc_epoch, GeoLocation loc) FL_NO_EXCEPT {
     SolarPosition pos;
-    if (!loc.isValid()) {
+    if (!loc.isValid() ||
+        utc_epoch < time_detail::kMinSolarUtcEpoch ||
+        utc_epoch > time_detail::kMaxSolarUtcEpoch) {
         return pos;
     }
 
     const time_detail::SolarEphemeris eph =
         time_detail::computeEphemeris(utc_epoch, 0.0);
     const double sec_of_day =
-        static_cast<double>(utc_epoch - dayStartUtc(utc_epoch));
+        static_cast<double>(secondsOfUtcDay(utc_epoch));
     double tst_min =
         fl::fmod(sec_of_day / 60.0 + eph.mEqTimeMin +
                      4.0 * static_cast<double>(loc.mLongitude),
@@ -206,7 +218,9 @@ SolarPosition solarPosition(i64 utc_epoch, GeoLocation loc) FL_NO_EXCEPT {
 
 SolarDay solarDay(i64 utc_epoch, GeoLocation loc, Twilight tw) FL_NO_EXCEPT {
     SolarDay out;
-    if (!loc.isValid()) {
+    if (!loc.isValid() ||
+        utc_epoch < time_detail::kMinSolarUtcEpoch ||
+        utc_epoch > time_detail::kMaxSolarUtcEpoch) {
         out.mStatus = SolarStatus::INVALID;
         return out;
     }
@@ -253,42 +267,64 @@ SolarDay solarDay(i64 utc_epoch, GeoLocation loc, Twilight tw) FL_NO_EXCEPT {
     const double day_begin_rel = -lon_offset_sec;
     const double day_end_rel = 86400.0 - lon_offset_sec;
 
+    struct RefinedEvent {
+        i64 mUtc = 0;
+        bool mFound = false;
+        bool mPolarDay = false;
+    };
+
     // One-pass refinement at the actual sunrise/sunset epochs eliminates
     // solstice/equinox declination drift (< 30s accuracy vs NOAA).
     auto refineEvent = [&](double guess_rel, double zenith_deg, bool is_sunset,
-                           double fallback_rel) -> i64 {
+                           double fallback_rel) -> RefinedEvent {
+        RefinedEvent res;
         const time_detail::SolarEphemeris e =
             time_detail::computeEphemeris(day_start_utc, guess_rel);
         const double ch =
             time_detail::computeCosHourAngle(lat_rad, e.mDeclRad, zenith_deg);
         if (ch < -1.0) {
-            return day_start_utc +
-                   time_detail::roundToI64(is_sunset ? day_end_rel
-                                                     : day_begin_rel);
+            res.mUtc = day_start_utc +
+                       time_detail::roundToI64(is_sunset ? day_end_rel
+                                                         : day_begin_rel);
+            res.mFound = false;
+            res.mPolarDay = true;
+            return res;
         }
         if (ch > 1.0) {
-            return day_start_utc + time_detail::roundToI64(fallback_rel);
+            res.mUtc = day_start_utc + time_detail::roundToI64(fallback_rel);
+            res.mFound = false;
+            res.mPolarDay = false;
+            return res;
         }
         const double ha_sec = time_detail::radToDeg(fl::acos(ch)) * 240.0;
         const double event_noon_rel = approx_noon_rel - e.mEqTimeMin * 60.0;
-        return day_start_utc +
-               time_detail::roundToI64(event_noon_rel +
-                                       (is_sunset ? ha_sec : -ha_sec));
+        res.mUtc = day_start_utc +
+                   time_detail::roundToI64(event_noon_rel +
+                                           (is_sunset ? ha_sec : -ha_sec));
+        res.mFound = true;
+        return res;
     };
 
-    out.mSunriseUtc = refineEvent(refined_noon_rel - ha_off_sec0,
-                                  time_detail::kOfficialZenithDeg, false,
-                                  refined_noon_rel);
-    out.mSunsetUtc = refineEvent(refined_noon_rel + ha_off_sec0,
-                                 time_detail::kOfficialZenithDeg, true,
-                                 refined_noon_rel);
+    const RefinedEvent rise = refineEvent(refined_noon_rel - ha_off_sec0,
+                                          time_detail::kOfficialZenithDeg,
+                                          false, refined_noon_rel);
+    const RefinedEvent set = refineEvent(refined_noon_rel + ha_off_sec0,
+                                         time_detail::kOfficialZenithDeg,
+                                         true, refined_noon_rel);
 
-    // Near the polar-night cusp, declination drift between noon and horizon
-    // can collapse sunrise/sunset together; downgrade cleanly to POLAR_NIGHT.
-    if (out.mSunriseUtc >= out.mSunsetUtc) {
-        out.mStatus = SolarStatus::POLAR_NIGHT;
+    // Require genuine horizon crossings strictly ordered around solar noon.
+    // Near the polar cusp, declination drift between noon and horizon can
+    // eliminate a crossing; classify accurately instead of publishing noon.
+    if (!rise.mFound || !set.mFound ||
+        !(rise.mUtc < out.mSolarNoonUtc && out.mSolarNoonUtc < set.mUtc)) {
+        out.mStatus = (rise.mPolarDay || set.mPolarDay)
+                          ? SolarStatus::POLAR_DAY
+                          : SolarStatus::POLAR_NIGHT;
         return out;
     }
+
+    out.mSunriseUtc = rise.mUtc;
+    out.mSunsetUtc = set.mUtc;
 
     const double tw_zenith = time_detail::twilightZenithDeg(tw);
     if (tw == Twilight::OFFICIAL) {
@@ -309,12 +345,14 @@ SolarDay solarDay(i64 utc_epoch, GeoLocation loc, Twilight tw) FL_NO_EXCEPT {
                 time_detail::radToDeg(
                     fl::acos(time_detail::clampDouble(cos_ha_tw, -1.0, 1.0))) *
                 240.0;
-            out.mTwilightStartUtc =
-                refineEvent(refined_noon_rel - ha_tw_sec0, tw_zenith, false,
-                            static_cast<double>(out.mSunriseUtc - day_start_utc));
-            out.mTwilightEndUtc =
-                refineEvent(refined_noon_rel + ha_tw_sec0, tw_zenith, true,
-                            static_cast<double>(out.mSunsetUtc - day_start_utc));
+            const RefinedEvent tw_start = refineEvent(
+                refined_noon_rel - ha_tw_sec0, tw_zenith, false,
+                static_cast<double>(out.mSunriseUtc - day_start_utc));
+            const RefinedEvent tw_end = refineEvent(
+                refined_noon_rel + ha_tw_sec0, tw_zenith, true,
+                static_cast<double>(out.mSunsetUtc - day_start_utc));
+            out.mTwilightStartUtc = tw_start.mUtc;
+            out.mTwilightEndUtc = tw_end.mUtc;
         }
         if (out.mTwilightStartUtc > out.mSunriseUtc) {
             out.mTwilightStartUtc = out.mSunriseUtc;

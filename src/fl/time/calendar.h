@@ -13,6 +13,10 @@ constexpr i64 kMinValidUtcEpoch = 1700000000LL;
 /// Seconds in one UTC calendar day.
 constexpr i64 kSecondsPerDay = 86400LL;
 
+/// Minimum and maximum i64 values without depending on <climits>.
+constexpr i64 kInt64Max = 9223372036854775807LL;
+constexpr i64 kInt64Min = (-kInt64Max - 1LL);
+
 /// Broken-down UTC calendar date and time.
 struct UtcDateTime {
     i32 mYear = 1970;
@@ -31,16 +35,27 @@ constexpr i64 daysSinceEpoch(i64 utc_epoch) FL_NO_EXCEPT {
                : (((utc_epoch + 1) / kSecondsPerDay) - 1);
 }
 
+/// Seconds elapsed since UTC midnight [0, 86399] without signed overflow.
+constexpr i64 secondsOfUtcDay(i64 utc_epoch) FL_NO_EXCEPT {
+    return utc_epoch >= 0
+               ? (utc_epoch % kSecondsPerDay)
+               : (((utc_epoch % kSecondsPerDay) + kSecondsPerDay) %
+                  kSecondsPerDay);
+}
+
 /// UTC midnight (00:00:00) timestamp for the UTC day containing utc_epoch.
+/// Saturates to INT64_MIN instead of overflowing on extreme negative inputs.
 constexpr i64 dayStartUtc(i64 utc_epoch) FL_NO_EXCEPT {
-    return daysSinceEpoch(utc_epoch) * kSecondsPerDay;
+    return (utc_epoch < kInt64Min + secondsOfUtcDay(utc_epoch))
+               ? kInt64Min
+               : (utc_epoch - secondsOfUtcDay(utc_epoch));
 }
 
 /// Convert Unix UTC epoch seconds to broken-down UTC date/time using
 /// Howard Hinnant's civil-from-days algorithm (64-bit safe, no libc gmtime).
 inline UtcDateTime utcEpochToDateTime(i64 utc_epoch) FL_NO_EXCEPT {
     const i64 z_days = daysSinceEpoch(utc_epoch);
-    const i64 sec_of_day = utc_epoch - z_days * kSecondsPerDay;
+    const i64 sec_of_day = secondsOfUtcDay(utc_epoch);
 
     const i64 z = z_days + 719468LL;
     const i64 era = (z >= 0 ? z : z - 146096LL) / 146097LL;
