@@ -63,8 +63,8 @@ class u16x16 {
 
     // ---- Fixed-point arithmetic --------------------------------------------
 
-#if defined(__riscv) && (__riscv_xlen == 32)
-    // RV32: Use mul+mulhu inline asm to avoid expensive 64-bit widening multiply.
+#if defined(__riscv_mul) && (__riscv_xlen == 32)
+    // RV32 with M or Zmmul: use mul+mulhu inline asm to avoid expensive 64-bit widening multiply.
     // Extracts bits [47:16] of the 64-bit product for Q16.16 unsigned fixed-point.
     FASTLED_FORCE_INLINE u16x16 operator*(u16x16 b) const {
         u32 lo, hi;
@@ -160,7 +160,7 @@ class u16x16 {
         return x < lo ? lo : (x > hi ? hi : x);
     }
 
-#if defined(__riscv) && (__riscv_xlen == 32)
+#if defined(__riscv_mul) && (__riscv_xlen == 32)
     static FASTLED_FORCE_INLINE u16x16 lerp(u16x16 a, u16x16 b, u16x16 t) {
 #else
     static constexpr FASTLED_FORCE_INLINE u16x16 lerp(u16x16 a, u16x16 b, u16x16 t) FL_NO_EXCEPT {

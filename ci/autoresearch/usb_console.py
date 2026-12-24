@@ -308,7 +308,7 @@ async def run_usb_console(args: Args) -> int:
         run_fbuild_deploy,
         project,
         environment=environment,
-        upload_port=args.upload_port,
+        upload_port=args.deploy_port,
         timeout=1800,
     )
     if not deployed.success:

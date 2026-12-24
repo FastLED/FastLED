@@ -73,33 +73,60 @@ def test_rp2350w_ble_transport_uses_btstack_with_singleton_state() -> None:
     # Outbound responses queue in a bounded FIFO and drain in ATT-MTU
     # chunks; a single shared buffer truncated an in-flight response when
     # a second one was produced mid-transfer (FastLED#3955).
-    assert "BleNotifyQueue notifications" in source
-    assert "notifications.chunkSize" in source
-    assert "notifications.advance" in source
-    assert 'notify failed: " << ' in source
+    assert "BleNotifySender<RpNotifyStack>" in source
 
 
-def test_rp2350w_ble_disconnect_clears_pending_notification_state() -> None:
-    """A dropped link must not leave the send-registration flags latched.
-
-    Otherwise a request that registered just before the drop blocks every
-    send on the next connection (FastLED#3955).
-    """
+def test_rp2350w_ble_transport_starts_advertising() -> None:
+    """BTstack.setup() configures advertising but never starts it, so without
+    this call no central can discover the board (FastLED#3861)."""
     source = RP_BLE_IMPL.read_text(encoding="utf-8")
-
-    disconnect = source[
-        source.index("static void onDisconnected(") : source.index(
-            "TransportState* createTransport("
+    create = source[
+        source.index("TransportState* createTransport(") : source.index(
+            "void destroyTransport("
         )
     ]
-    assert "notifications.clear()" in disconnect
-    assert "notification_scheduled = false" in disconnect
-    assert "notification_callback_pending = false" in disconnect
+    assert create.index("BTstack.setup(") < create.index("BTstack.startAdvertising()")
 
-    destroy = source[
-        source.index("void destroyTransport(") : source.index("StatusInfo queryStatus(")
+
+def test_rp2350w_ble_application_side_holds_the_bluetooth_lock() -> None:
+    """BTstack callbacks preempt the sketch, and fl::atomic is a plain value on
+    RP, so shared state is only safe under the CYW43 lock (FastLED#3861)."""
+    source = RP_BLE_IMPL.read_text(encoding="utf-8")
+    assert "volatile" not in source
+    entry_points = (
+        "TransportState* createTransport(",
+        "void destroyTransport(",
+        "StatusInfo queryStatus(",
+        "auto request_source =",
+        "auto response_sink =",
+    )
+    starts = [source.index(name) for name in entry_points] + [len(source)]
+    for name, start, end in zip(entry_points, starts, starts[1:]):
+        assert "BluetoothLock lock;" in source[start:end], name
+
+
+def test_rp2350w_ble_disconnect_reaches_the_sender_without_a_transport() -> None:
+    """The closing link can hold the send registration after destroyTransport();
+    skipping the event would latch it and block every later send (FastLED#3955).
+
+    The lifecycle itself is covered by tests/unit/fl/net/ble_notify_sender.cpp.
+    """
+    source = RP_BLE_IMPL.read_text(encoding="utf-8")
+    disconnect = source[
+        source.index("static void onDisconnected(") : source.index(
+            "static void setAdvertisedName("
+        )
     ]
-    assert "notification_callback_pending = false" in destroy
+    assert "sender.disconnect(device->getHandle())" in disconnect
+    assert "active" not in disconnect.replace("no active transport", "")
+
+
+def test_rp2350_boards_run_at_the_rated_clock() -> None:
+    """Any other clk_sys makes the core move clk_peri to 48 MHz, which puts
+    WS2812B out of the UART driver's reach (FastLED#3899)."""
+    for name in ("rp2350", "rp2350w"):
+        ini = create_board(name).to_project_ini()
+        assert "board_build.f_cpu = 150000000L" in ini, name
 
 
 def test_rp2350_and_rp2350w_keep_distinct_board_profiles() -> None:

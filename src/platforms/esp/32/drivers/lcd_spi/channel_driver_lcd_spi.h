@@ -92,7 +92,11 @@ class ChannelDriverLcdSpi : public IChannelDriver {
     void freeRingBuffers() FL_NO_EXCEPT;
 
     /// @brief Allocate ring buffers with given per-slot capacity
-    bool allocateRingBuffers(size_t slotCapacityBytes) FL_NO_EXCEPT;
+    /// Ensure ring slots [0, slotCount) hold `slotCapacityBytes` each. Slots
+    /// are only ever added at a given size, so frames can alternate lengths
+    /// without reallocating.
+    bool allocateRingBuffers(size_t slotCapacityBytes,
+                             size_t slotCount) FL_NO_EXCEPT;
 
     //=========================================================================
     // ISR callback — called when a DMA chunk completes

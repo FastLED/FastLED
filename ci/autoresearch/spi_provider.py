@@ -164,14 +164,14 @@ async def run_spi_provider(args: Args) -> int:
         run_fbuild_deploy,
         project,
         environment=environment,
-        upload_port=args.upload_port,
+        upload_port=args.deploy_port,
         timeout=1800,
     )
     if not deployed.success:
         print(deployed.output)
         return 1
     client = RpcClient(
-        args.upload_port,
+        deployed.port or args.upload_port,
         timeout=max(30.0, parse_timeout(args.timeout or "30")),
         verbose=args.verbose,
     )
