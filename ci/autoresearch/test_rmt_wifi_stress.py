@@ -81,6 +81,8 @@ def main() -> int:
     args = parser.parse_args(namespace=_Args())
     if (args.tx is None) != (args.rx is None):
         parser.error("--tx and --rx must be given together")
+    if not 1 <= args.leds <= 1024 or args.frames < 1:
+        parser.error("--leds must be 1-1024 and --frames at least 1")
 
     extra: list[JsonValue] = [int(pin) for pin in args.extra_pins.split(",") if pin]
     timeout = rpc_timeout_s(args.frames, args.leds, len(extra) + 1)
