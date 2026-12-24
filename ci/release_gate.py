@@ -286,7 +286,12 @@ def start(sha: str) -> Attempt:
         raise ValueError("candidate must be a full lowercase commit SHA")
     existing = open_attempts()
     if existing:
-        return settle(existing, sha)
+        attempt = settle(existing, sha)
+        if ref_sha(f"heads/{attempt.branch}") is None:
+            # finish deletes the branch, so this record outlived its release.
+            close(attempt, "not_planned")
+            raise ValueError(f"#{attempt.issue} has no candidate branch; closed it")
+        return attempt
     if master_sha() != sha:
         raise ValueError("start requires the candidate SHA to be current master HEAD")
     version = version_at(sha)

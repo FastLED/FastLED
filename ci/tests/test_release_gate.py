@@ -435,6 +435,20 @@ def test_finish_closes_a_leftover_duplicate(github: FakeGitHub) -> None:
     assert {issue["state"] for issue in github.issues.values()} == {"closed"}
 
 
+def test_record_opened_while_its_twin_finished_is_not_resumed(
+    github: FakeGitHub,
+) -> None:
+    attempt = release_gate.start(SHA)
+    leftover = {**github.issues[attempt.issue], "number": 101}
+    github.tags["1.2.3"] = SHA
+    release_gate.finish(attempt, "https://example.invalid/r")
+    # Another start creates its record after finish looked, then dies.
+    github.issues[101] = leftover
+    with pytest.raises(ValueError, match="#101 has no candidate branch"):
+        release_gate.start(SHA)
+    assert github.issues[101]["state"] == "closed"
+
+
 def test_required_workflows_run_on_the_candidate_branch() -> None:
     """A dispatch on a branch other than master must still run its jobs."""
     workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
