@@ -35,9 +35,9 @@
 
 #include "fl/stl/cstring.h"  // fl::memcpy / fl::memset
 
-#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
+#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)  // ok platform specific - bench for the ESP32-only PARLIO driver
 #include <Arduino.h>     // micros()
-#include <esp_heap_caps.h>
+#include <esp_heap_caps.h>  // ok platform specific - bench for the ESP32-only PARLIO driver
 #define FL_PARLIO_BENCH_ENABLED 1
 #else
 #define FL_PARLIO_BENCH_ENABLED 0

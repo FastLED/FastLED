@@ -16,15 +16,15 @@
 #include "fl/stl/move.h"
 #include "fl/stl/singleton.h"
 #include "fl/stl/vector.h"
-#include "platforms/arm/rp/is_rp.h"
+#include "platforms/arm/rp/is_rp.h"  // ok platform specific - bench for the RP2040/RP2350 PIO, UART and SPI drivers
 
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
-#include "platforms/arm/rp/rpcommon/rp_spi_bus_traits.h"
+#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - bench for the RP2040/RP2350 PIO, UART and SPI drivers
+#include "platforms/arm/rp/rpcommon/rp_spi_bus_traits.h"  // ok platform specific - bench for the RP2040/RP2350 PIO, UART and SPI drivers
 #endif
 
 namespace {
 
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
+#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - bench for the RP2040/RP2350 PIO, UART and SPI drivers
 
 bool parseInt(const fl::json& config, const char* key, int* value) {
     if (!config.contains(key) || !config[key].is_int()) return false;
@@ -222,7 +222,7 @@ fl::json runPublicApiLoopback(
 
 void AutoResearchRemoteControl::bindRpSpiMethods(fl::Remote& remote) {
     remote.bind("rpSpiLoopback", [this](const fl::json& args) -> fl::json {
-#if !defined(FL_IS_RP2040) && !defined(FL_IS_RP2350)
+#if !defined(FL_IS_RP2040) && !defined(FL_IS_RP2350)  // ok platform specific - bench for the RP2040/RP2350 PIO, UART and SPI drivers
         (void)this;
         (void)args;
         fl::json response = fl::json::object();
@@ -271,7 +271,7 @@ void AutoResearchRemoteControl::bindRpSpiMethods(fl::Remote& remote) {
 #endif
     });
     remote.bind("rpSpiPublicApiLoopback", [this](const fl::json& args) -> fl::json {
-#if !defined(FL_IS_RP2040) && !defined(FL_IS_RP2350)
+#if !defined(FL_IS_RP2040) && !defined(FL_IS_RP2350)  // ok platform specific - bench for the RP2040/RP2350 PIO, UART and SPI drivers
         (void)this;
         (void)args;
         fl::json response = fl::json::object();
