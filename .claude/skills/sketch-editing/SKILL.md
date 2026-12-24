@@ -68,7 +68,7 @@ hardware-deployment work (keeps routine edits lean):
 | When you are doing... | Read / run |
 | --- | --- |
 | Designing effects, tuning FPS, fixing WS2812 low-end banding, calibrating strip speed, or triaging white flashes | `references/perf-and-perceptual-flow.md` |
-| Auditing rendered frame smoothness, physical speed, wire shimmer, and single-frame flash impulses on host | `uv run python .agents/skills/sketch-editing/scripts/flow_analyzer.py <dump.bin> --strict` |
+| Auditing rendered frame smoothness, physical speed, wire shimmer, and single-frame flash impulses on host | `uv run python .agents/skills/sketch-editing/scripts/flow_analyzer.py <dump.bin> --leds-per-meter <N> --visible-leds <M> --strict` |
 | Building a wall-powered, headless, Wi-Fi OTA (`fl::net::Link`), or dusk-to-dawn (`fl::net::WorldClock` + `fl::DuskToDawn`) installation | `references/autonomous-installations.md` |
 
 ## Workflow
@@ -123,8 +123,8 @@ lacks the sketch deletes the folder under the watcher.
   pass (`examples/FlowRing/hd.h` is a worked example).
 - **Decouple motion from frame rate:** Integrate phase from `dtMs`, capping
   only exceptional stalls well above the strip's normal frame period (e.g.
-  `max(100 ms, 2 * wire_time_ms)`) so long strips preserve real-time speed
-  while stalls do not teleport.
+  `max(100 ms, 2 * max(wire_time_ms, render_time_ms))`) so both long strips
+  and CPU-bound frames preserve real-time speed while stalls do not teleport.
 - For WS2812 low-end two-tier dithering, MCU instruction budgets, perceptual
   flow comfort bands, and `MaxStep1f` (`--max-step-1f`) flash-impulse checks,
   read `references/perf-and-perceptual-flow.md`.
@@ -134,10 +134,11 @@ lacks the sketch deletes the folder under the watcher.
 - `bash test --examples <Sketch> --full` builds and runs it on the host.
 - `bash lint`.
 - For serene/ambient flowing effects on target MCUs, audit frame budget and
-  perceptual flow (`scripts/flow_analyzer.py --strict`); for intentionally
-  static, beat-flash, or strobe effects, check the metrics that fit the design
-  (e.g. FPS, `WJmp99`, or `--no-impulse-gate`). For standalone appliances,
-  complete the headless/OTA checklist in `references/autonomous-installations.md`.
+  perceptual flow (`scripts/flow_analyzer.py <dump.bin> --leds-per-meter <N> --visible-leds <M> --strict`, passing the real strip density); for
+  intentionally static, beat-flash, or strobe effects, check the metrics that
+  fit the design (e.g. FPS, `WJmp99`, or `--no-impulse-gate`). For standalone
+  appliances, complete the headless/OTA checklist in
+  `references/autonomous-installations.md`.
 - Look at it. A screenshot of the live preview, or the developer's own eyes
   on the hot-reloading tab / target strip, is the evidence that it looks
   right. A passing build is not.

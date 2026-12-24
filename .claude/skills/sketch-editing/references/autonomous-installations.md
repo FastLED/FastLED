@@ -126,7 +126,8 @@ you move it to a power-only wall adapter. Verify every item before deploying:
     assume Arduino's weak `initVariant()` runs).
 - **Non-blocking `loop()`:** Bound I2S microphone reads per frame (e.g.
   `<= 4` blocks), guard exceptional stalls with a `dtMs` cap above the strip's
-  normal frame period (e.g. `max(100 ms, 2 * wire_time_ms)`), and avoid `delay()`.
+  normal frame period (e.g. `max(100 ms, 2 * max(wire_time_ms, render_time_ms))`),
+  and avoid `delay()`.
 
 ---
 
