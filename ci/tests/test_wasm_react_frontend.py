@@ -28,6 +28,10 @@ from ci.util.json_types import as_object, get_bool, get_str, load_json
 
 pytestmark = pytest.mark.slow
 
+# Longer than the app's own 30 s limits, so a hung startup still fails the test
+# while a busy host does not.
+STARTUP_TIMEOUT_MS = 60_000
+
 
 def _mock_wasm_js(with_controls: bool) -> str:
     controls_block = (
@@ -88,6 +92,7 @@ async function fastled(moduleConfig = {{}}) {{
         const path = new TextDecoder().decode(HEAPU8.subarray(pathPtr, HEAPU8.indexOf(0, pathPtr)));
         const text = new TextDecoder().decode(HEAPU8.subarray(dataPtr, dataPtr + len));
         moduleConfig.print(`vfs ${{path}}=${{text}}`);
+        return path.includes('rejected') ? 0 : 1;
       }}
       return 1;
     }},
@@ -294,7 +299,9 @@ def test_react_frontend_layout_invariants(
         page.request.get(f"{mock_server_url}/_mode/controls")
         page.set_viewport_size({"width": width, "height": height})
         page.goto(f"{mock_server_url}/", wait_until="networkidle")
-        page.wait_for_selector("#ui-controls input[type='range']", timeout=10000)
+        page.wait_for_selector(
+            "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+        )
 
         raw_metrics: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
             """() => JSON.stringify((() => {
@@ -363,7 +370,9 @@ def test_react_frontend_interactions(browser_page: Page, mock_server_url: str) -
     page.request.get(f"{mock_server_url}/_mode/controls")
     page.set_viewport_size({"width": 1280, "height": 800})
     page.goto(f"{mock_server_url}/", wait_until="networkidle")
-    page.wait_for_selector("#ui-controls input[type='range']", timeout=10000)
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
 
     # Clicking canvas must NOT hijack into stdout drawer.
     page.click("#myCanvas")
@@ -403,7 +412,7 @@ def test_react_frontend_interactions(browser_page: Page, mock_server_url: str) -
 
 OUTPUT = "#output"
 # The worker shares its thread with software rendering, so a busy host answers late.
-expect.set_options(timeout=30_000)
+expect.set_options(timeout=STARTUP_TIMEOUT_MS)
 
 
 @pytest.fixture
@@ -524,6 +533,44 @@ def test_stalled_asset_times_out_and_play_cannot_skip_it(
     assert text.index("vfs data/a.bin=good") < text.index("FlowRing setup complete")
 
 
+def test_short_local_file_is_reported_not_installed(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _serve_controls(page, mock_server_url)
+    page.route("**/data/*.txt", _fulfill(b"abcd"))
+    page.route(
+        "**/files.json",
+        lambda route: route.fulfill(
+            json=[
+                {"path": "data/whole.txt", "size": 4},
+                {"path": "data/short.txt", "size": 9},
+            ]
+        ),
+    )
+    page.goto(f"{mock_server_url}/")
+    output = page.locator(OUTPUT)
+    expect(output).to_contain_text("FlowRing setup complete")
+    expect(output).to_contain_text("vfs data/whole.txt=abcd")
+    expect(output).to_contain_text("Asset 'data/short.txt' is unavailable")
+    expect(output).not_to_contain_text("vfs data/short.txt")
+
+
+def test_rejected_file_install_releases_the_worker(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _serve_controls(page, mock_server_url)
+    page.route("**/data/*.txt", _fulfill(b"abcd"))
+    page.route(
+        "**/files.json",
+        lambda route: route.fulfill(json=[{"path": "data/rejected.txt"}]),
+    )
+    page.goto(f"{mock_server_url}/")
+    expect(page.get_by_role("alert")).to_contain_text("rejected the file append")
+    assert page.evaluate("() => window.fastLEDRuntime.worker === null")
+
+
 def test_failed_initialization_releases_the_worker(
     fresh_page: Page, mock_server_url: str
 ) -> None:
@@ -579,7 +626,8 @@ def test_sketch_audio_url_loads_without_a_gesture(
     page.route("http://assets.test/song.wav", serve_song)
     body = _mock_wasm_js(True).replace(
         "{ id: 5,",
-        "{ id: 9, name: 'Audio', type: 'audio', url: 'http://assets.test/song.wav' }, { id: 5,",
+        "{ id: 9, name: 'Audio', type: 'audio', url: 'http://assets.test/song.wav' }, "
+        "{ id: 10, name: 'Second', type: 'audio', url: 'http://assets.test/other.wav' }, { id: 5,",
     )
     page.route(
         "**/fastled.js",
@@ -595,7 +643,19 @@ def test_sketch_audio_url_loads_without_a_gesture(
         arg=cors,
     )
     # Playing or blocked by autoplay policy, the user can control the track.
-    expect(page.get_by_text("song.wav")).to_be_visible()
+    control = page.get_by_role("region", name="Audio", exact=True)
+    expect(control.get_by_text("song.wav")).to_be_visible()
+    # The first track keeps the sketch's single audio stream.
+    assert page.locator("audio.audio-player").count() == 1
+    # Pausing and resuming must not hide why the sketch hears nothing.
+    page.evaluate(
+        """async () => {
+        const audio = document.querySelector('audio.audio-player');
+        audio.pause();
+        await audio.play();
+    }"""
+    )
+    expect(control.get_by_text("CORS headers")).to_have_count(0 if cors else 1)
 
 
 def test_terminal_keyboard_focus_release(

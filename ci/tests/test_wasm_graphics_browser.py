@@ -369,3 +369,55 @@ def test_failed_microphone_setup_releases_the_device(graphics_page: Page) -> Non
         "source": "none",
         "error": "Microphone unavailable: no source",
     }
+
+
+def test_superseded_audio_setup_leaves_the_replacement_connected(
+    graphics_page: Page,
+) -> None:
+    result: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """async () => {
+        const { FastLEDAudioEngine } = await import('/src/engine/audioEngine.ts');
+        const { engineStore } = await import('/src/engine/store.ts');
+        const loads = [];
+        const sources = [];
+        const track = {stop() {}};
+        Object.defineProperty(navigator, 'mediaDevices', {configurable: true,
+            value: {getUserMedia: async () => ({getTracks: () => [track]})}});
+        const node = () => ({connected: false,
+            connect() { this.connected = true; }, disconnect() { this.connected = false; }});
+        const engine = new FastLEDAudioEngine(() => {});
+        Object.defineProperty(engine, 'audioContext', {writable: true, value: {
+            state: 'running', close: async () => {}, destination: {},
+            audioWorklet: {addModule: () => new Promise((_, reject) => loads.push(reject))},
+            createScriptProcessor: node,
+            createMediaStreamSource: () => { const n = node(); sources.push(n); return n; }}});
+        const settled = () => new Promise((r) => setTimeout(r, 20));
+        const first = engine.startMicrophone(); await settled();
+        const second = engine.startMicrophone(); await settled();
+        loads[1](new Error('no worklet')); await second;
+        loads[0](new Error('no worklet')); await first;
+        return {connected: sources.map((s) => s.connected),
+            source: engineStore.getSnapshot().audio.source};
+    }"""
+    )
+    assert result == {"connected": [False, True], "source": "mic"}
+
+
+@pytest.mark.parametrize("span", [2047, 2048, 5000, 2**40])
+def test_sparse_layout_stays_within_texture_budget(
+    graphics_page: Page, span: int
+) -> None:
+    result: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """(span) => {
+        const manager = new GraphicsManager2D(new OffscreenCanvas(1, 1));
+        manager.updateScreenMap({0: {strips: {0: {map: {x: [0, span], y: [0, span]}}}}});
+        manager.updateCanvas([{strip_id: 0, pixel_data: [255, 0, 0, 0, 255, 0]}]);
+        const last = (2047 * manager.texWidth + 2047) * 4;
+        const result = {size: [manager.texWidth, manager.texHeight],
+            corners: [manager.texData[0], manager.texData[last + 1]]};
+        manager.gl.getExtension('WEBGL_lose_context').loseContext();
+        return result;
+    }""",
+        span,
+    )
+    assert result == {"size": [2048, 2048], "corners": [255, 255]}

@@ -8,6 +8,8 @@
 
 import { engineStore } from './store.ts';
 
+const NO_CORS_NOTICE = 'This server does not send CORS headers, so the sketch cannot react to the track.';
+
 export type SampleSink = (samples: Int16Array, timestampMs: number) => void;
 
 export class FastLEDAudioEngine {
@@ -15,6 +17,8 @@ export class FastLEDAudioEngine {
   private audioContext: AudioContext | null = null;
   private workletLoaded = false;
   private opGen = 0;
+  /** True from when a source is requested until stop(). */
+  public inUse = false;
   private workletNode: AudioWorkletNode | null = null;
   private scriptNode: ScriptProcessorNode | null = null;
   private sourceNode: MediaElementAudioSourceNode | MediaStreamAudioSourceNode | null = null;
@@ -52,9 +56,8 @@ export class FastLEDAudioEngine {
     ctx: AudioContext,
     source: AudioNode,
     connectToDestination: boolean,
+    gen: number,
   ): Promise<void> {
-    this.disconnectNodes();
-
     const handlePacket = (samples: Int16Array, rms: number, timestampMs: number): void => {
       this.sink(samples, timestampMs);
       const now = performance.now();
@@ -70,6 +73,8 @@ export class FastLEDAudioEngine {
           await ctx.audioWorklet.addModule('./audio_worklet_processor.js');
           this.workletLoaded = true;
         }
+        // The node fields belong to whichever source is current now.
+        if (gen !== this.opGen) return;
         const worklet = new AudioWorkletNode(ctx, 'fastled-audio-processor');
         worklet.port.onmessage = (event: MessageEvent) => {
           const msg = event.data as {
@@ -90,6 +95,7 @@ export class FastLEDAudioEngine {
       } catch {
         // Fall back cleanly to ScriptProcessorNode if AudioWorklet fails to load.
       }
+      if (gen !== this.opGen) return;
     }
 
     const script = ctx.createScriptProcessor(512, 1, 1);
@@ -142,6 +148,7 @@ export class FastLEDAudioEngine {
   async loadFile(file: File): Promise<void> {
     this.stop();
     const gen = this.opGen;
+    this.inUse = true;
     try {
       const ctx = await this.ensureAudioContext();
       if (gen !== this.opGen) return;
@@ -157,6 +164,7 @@ export class FastLEDAudioEngine {
   async loadUrl(url: string): Promise<void> {
     this.stop();
     const gen = this.opGen;
+    this.inUse = true;
     console.log(`Auto-loading audio from URL: ${url}`);
     try {
       const target = new URL(url, window.location.href);
@@ -185,13 +193,9 @@ export class FastLEDAudioEngine {
   private async playUrlWithoutCors(url: string, name: string): Promise<void> {
     this.stop();
     const gen = this.opGen;
+    this.inUse = true;
     try {
       await this.playElement(null, url, name, gen);
-      if (gen === this.opGen) {
-        engineStore.updateAudio({
-          error: 'This server does not send CORS headers, so the sketch cannot react to the track.',
-        });
-      }
     } catch (error) {
       if (this.audioElement?.error) {
         // On a cross-origin-isolated page (needed for WASM threads) the browser
@@ -238,7 +242,7 @@ export class FastLEDAudioEngine {
       engineStore.updateAudio({ currentTime: audio.currentTime });
     });
     audio.addEventListener('play', () => {
-      engineStore.updateAudio({ playing: true, error: null });
+      engineStore.updateAudio({ playing: true, error: ctx ? null : NO_CORS_NOTICE });
     });
     audio.addEventListener('pause', () => {
       engineStore.updateAudio({ playing: false, level: 0 });
@@ -253,13 +257,10 @@ export class FastLEDAudioEngine {
     if (ctx) {
       const source = ctx.createMediaElementSource(audio);
       this.sourceNode = source;
-      await this.attachProcessor(ctx, source, true);
+      await this.attachProcessor(ctx, source, true, gen);
     }
-    if (gen !== this.opGen) {
-      // stop() already released this element and its object URL.
-      this.disconnectNodes();
-      return;
-    }
+    // stop() already released a superseded element and its object URL.
+    if (gen !== this.opGen) return;
 
     engineStore.updateAudio({
       source: 'file',
@@ -300,6 +301,7 @@ export class FastLEDAudioEngine {
   async startMicrophone(): Promise<void> {
     this.stop();
     const gen = this.opGen;
+    this.inUse = true;
     try {
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
         throw new Error('Microphone capture requires navigator.mediaDevices.getUserMedia.');
@@ -322,14 +324,9 @@ export class FastLEDAudioEngine {
       this.mediaStream = stream;
       const source = ctx.createMediaStreamSource(stream);
       this.sourceNode = source;
-      await this.attachProcessor(ctx, source, false);
-      if (gen !== this.opGen) {
-        this.disconnectNodes();
-        for (const track of stream.getTracks()) {
-          track.stop();
-        }
-        return;
-      }
+      await this.attachProcessor(ctx, source, false, gen);
+      // stop() already released a superseded stream.
+      if (gen !== this.opGen) return;
 
       engineStore.updateAudio({
         source: 'mic',
@@ -353,6 +350,7 @@ export class FastLEDAudioEngine {
 
   stop(): void {
     this.opGen += 1;
+    this.inUse = false;
     this.disconnectNodes();
     if (this.audioElement) {
       this.audioElement.pause();

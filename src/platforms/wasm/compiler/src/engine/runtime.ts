@@ -131,7 +131,9 @@ async function fetchAsset(path: string, source: AssetSource): Promise<AssetManif
     reportAsset('log', `File fetched: ${path}, size: ${bytes.byteLength}`);
     return { path, size: bytes.byteLength, data: bytes };
   }
-  reportAsset('warn', `Asset '${path}' is unavailable; the sketch will see no such file`);
+  const missing = `Asset '${path}' is unavailable; the sketch will see no such file`;
+  console.error(missing);
+  engineStore.appendConsole('serial', 'error', missing);
   return null;
 }
 
@@ -161,7 +163,11 @@ async function loadAssetEntries(): Promise<AssetManifestEntry[]> {
       const cleanPath = item.path.replace(/^\/+/, '');
       if (!cleanPath) continue;
       if (!byPath.has(item.path)) {
-        byPath.set(item.path, { candidates: [`./${cleanPath}`] });
+        const source: AssetSource = { candidates: [`./${cleanPath}`] };
+        if (typeof item.size === 'number') {
+          source.size = item.size;
+        }
+        byPath.set(item.path, source);
       }
     }
   };
@@ -363,20 +369,21 @@ export class FastLEDRuntime {
       }
 
       this.assetsInstalled = true;
-      reportAsset('log', 'Starting sketch setup()');
       await this.sendMessageWithResponse({ type: 'start', payload: {} }, [], 20_000);
       if (this.disposed) return;
+      reportAsset('log', 'Sketch setup() completed');
       engineStore.setStatus('ready', null);
       engineStore.setRunning(true);
     } catch (error) {
       if (this.disposed) return;
       const message = error instanceof Error ? error.message : String(error);
+      console.error(`Startup failed: ${message}`);
       engineStore.appendConsole('debug', 'error', `Startup failed: ${message}`);
       engineStore.setStatus('error', message);
-      if (!this.isWorkerActive) {
-        // A worker that never initialized would otherwise keep the transferred
-        // canvas and finish booting after startup was abandoned.
-        this.releaseWorker('Worker initialization failed');
+      if (!this.assetsInstalled) {
+        // Nothing can start this sketch any more. A worker left alive would keep
+        // the transferred canvas and a half-filled filesystem.
+        this.releaseWorker('Startup failed');
       }
     } finally {
       this.attaching = false;
@@ -512,6 +519,12 @@ export class FastLEDRuntime {
       const key = String(element.id);
       if (this.autoLoadedAudioUrls.get(key) === element.url) continue;
       this.autoLoadedAudioUrls.set(key, element.url);
+      // C++ takes one PCM stream for the whole sketch, so only one source can
+      // play. The first track, or whatever the user picked, keeps it.
+      if (this.audio.inUse) {
+        engineStore.appendConsole('debug', 'warn', `Audio is already in use; not loading ${element.url}`);
+        continue;
+      }
       void this.audio.loadUrl(element.url);
     }
   }

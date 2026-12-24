@@ -261,15 +261,22 @@ export class GraphicsManager2D implements RendererBackend {
     const spanX = Math.max(0, bounds.absMax[0] - bounds.absMin[0]);
     const spanY = Math.max(0, bounds.absMax[1] - bounds.absMin[1]);
     // One texel per coordinate, so long strips keep every LED distinct. Shrink
-    // only past the GPU's texture side, or for sparse 2D layouts whose per-frame
-    // upload would be too large.
-    const maxSide = this.maxGridSide;
-    const maxSpan = Math.max(spanX, spanY);
-    const sideScale = maxSpan + 1 > maxSide ? (maxSide - 1) / maxSpan : 1;
-    const areaScale = Math.sqrt(MAX_GRID_TEXELS / ((spanX + 1) * (spanY + 1)));
-    const scale = Math.min(sideScale, areaScale, 1);
-    const gridW = Math.max(1, Math.min(maxSide, Math.ceil(spanX * scale) + 1));
-    const gridH = Math.max(1, Math.min(maxSide, Math.ceil(spanY * scale) + 1));
+    // only past the GPU's limits, or, by halving the longer texture side, for
+    // sparse 2D layouts whose per-frame upload would be too large.
+    let scale = Math.min(1, (this.maxGridSide - 1) / Math.max(1, spanX, spanY));
+    let gridW = 1;
+    let gridH = 1;
+    for (;;) {
+      // The epsilon keeps a rescaled span from rounding back up a whole cell.
+      gridW = Math.max(1, Math.ceil(spanX * scale - 1e-6) + 1);
+      gridH = Math.max(1, Math.ceil(spanY * scale - 1e-6) + 1);
+      const texW = nextPow2(gridW);
+      const texH = nextPow2(gridH);
+      if (texW * texH <= MAX_GRID_TEXELS) {
+        break;
+      }
+      scale = (Math.max(texW, texH) / 2 - 1) / (texW >= texH ? spanX : spanY);
+    }
     this.ensureTexture(gridW, gridH);
 
     const tex = this.texData;

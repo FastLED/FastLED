@@ -21,7 +21,8 @@ from ci.util.global_interrupt_handler import handle_keyboard_interrupt
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ASSET_PATH = "data/track.mp3"
-SETUP_LOG = "Starting sketch setup()"
+SETUP_LOG = "Sketch setup() completed"
+FAILURE_LOG = "Startup failed:"
 
 
 @dataclass
@@ -84,7 +85,7 @@ async def _run(example: str, headless: bool, timeout_s: int) -> int:
     def record_console(message: object) -> None:
         text = str(getattr(message, "text", message))
         logs.append(text)
-        if SETUP_LOG in text:
+        if SETUP_LOG in text or FAILURE_LOG in text:
             page_finished.set()
 
     def record_page_error(error: object) -> None:
@@ -118,9 +119,8 @@ async def _run(example: str, headless: bool, timeout_s: int) -> int:
         "asset complete before setup": (
             "embedded asset(s) loaded completely before setup()" in joined
         ),
-        "no incomplete asset": "is incomplete: declared" not in joined,
         "asset integrity verified": f"Asset '{ASSET_PATH}' sha256 verified" in joined,
-        "no asset integrity failure": "failed integrity check" not in joined,
+        "sketch started": FAILURE_LOG not in joined,
         "no uncaught page error": "pageerror:" not in joined,
     }
     complete_at = next(
