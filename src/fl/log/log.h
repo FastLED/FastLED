@@ -208,10 +208,9 @@ void log_emit_literal(log_kind kind, const char* file, int line,
 // the expression's type instead: a lone string literal remains a lightweight
 // log_literal, while a subsequent << materializes an sstream. This preserves
 // legacy stream syntax without charging literal call sites for an sstream.
-template <fl::size N>
 class log_literal {
 public:
-    explicit log_literal(const char (&text)[N]) FL_NO_EXCEPT : mText(text) {}
+    explicit log_literal(const char* text) FL_NO_EXCEPT : mText(text) {}
 
     const char* c_str() const FL_NO_EXCEPT { return mText; }
 
@@ -229,8 +228,8 @@ private:
 class log_seed {
 public:
     template <fl::size N>
-    log_literal<N> operator<<(const char (&text)[N]) const FL_NO_EXCEPT {
-        return log_literal<N>(text);
+    log_literal operator<<(const char (&text)[N]) const FL_NO_EXCEPT {
+        return log_literal(text);
     }
 
     template <typename T>
@@ -241,9 +240,8 @@ public:
     }
 };
 
-template <fl::size N>
 inline void log_emit_auto(log_kind kind, const char* file, int line,
-                          const log_literal<N>& body) FL_NO_EXCEPT {
+                          const log_literal& body) FL_NO_EXCEPT {
     // Treat a one-argument literal as data, not as a printf format string.
     // This preserves legacy FL_WARN("100% loaded") behavior while still
     // avoiding an sstream at the call site.
@@ -260,8 +258,7 @@ inline void log_emit_auto(log_kind kind, const char* file, int line,
     log_emit(kind, file, line, body);
 }
 
-template <fl::size N>
-inline void print_emit_auto(const log_literal<N>& body) FL_NO_EXCEPT {
+inline void print_emit_auto(const log_literal& body) FL_NO_EXCEPT {
     fl::println(body.c_str());
 }
 
@@ -273,9 +270,9 @@ inline void print_emit_auto(fl::sstream&& body) FL_NO_EXCEPT {
     fl::println(body.c_str());
 }
 
-template <typename Logger, fl::size N>
+template <typename Logger>
 inline void async_log_emit_auto(Logger& logger,
-                                const log_literal<N>& body) FL_NO_EXCEPT {
+                                const log_literal& body) FL_NO_EXCEPT {
     logger.push(body.c_str());
 }
 
@@ -346,9 +343,11 @@ inline void async_log_emit_auto(Logger& logger,
 // =============================================================================
 
 // Per-kind dispatch helpers - _FL_*_S = single-arg stream form; _FL_*_M = banned printf form.
+// Pass __FILE__ directly and run fastled_file_offset() once inside log_emit /
+// log_emit_prefix rather than emitting a call at every log site (#2974).
 #define _FL_ERROR_S(X) ::fl::detail::log_emit_auto( \
     ::fl::detail::log_kind::ERROR, \
-    ::fl::fastled_file_offset(__FILE__), int(__LINE__), \
+    __FILE__, int(__LINE__), \
     ::fl::detail::log_seed() << X)
 #define _FL_ERROR_M(...) _FL_LOG_PRINTF_BANNED(__VA_ARGS__)
 
@@ -382,7 +381,7 @@ inline void async_log_emit_auto(Logger& logger,
 // Per-kind dispatch helpers - _FL_WARN_S = single-arg stream form; _FL_WARN_M = banned printf form.
 #define _FL_WARN_S(X) ::fl::detail::log_emit_auto( \
     ::fl::detail::log_kind::WARN, \
-    ::fl::fastled_file_offset(__FILE__), int(__LINE__), \
+    __FILE__, int(__LINE__), \
     ::fl::detail::log_seed() << X)
 #define _FL_WARN_M(...) _FL_LOG_PRINTF_BANNED(__VA_ARGS__)
 
@@ -464,7 +463,7 @@ inline void async_log_emit_auto(Logger& logger,
 // Per-kind dispatch helpers - _FL_INFO_S = single-arg stream form; _FL_INFO_M = banned printf form.
 #define _FL_INFO_S(X) ::fl::detail::log_emit_auto( \
     ::fl::detail::log_kind::INFO, \
-    ::fl::fastled_file_offset(__FILE__), int(__LINE__), \
+    __FILE__, int(__LINE__), \
     ::fl::detail::log_seed() << X)
 #define _FL_INFO_M(...) _FL_LOG_PRINTF_BANNED(__VA_ARGS__)
 
@@ -534,7 +533,7 @@ inline void async_log_emit_auto(Logger& logger,
 #define FASTLED_HAS_DBG 1
 #define _FASTLED_DGB(X) ::fl::detail::log_emit_auto( \
     ::fl::detail::log_kind::INFO, \
-    ::fl::fastled_file_offset(__FILE__), int(__LINE__), \
+    __FILE__, int(__LINE__), \
     ::fl::detail::log_seed() << X)
 #define _FL_DBG_M(...) _FL_LOG_PRINTF_BANNED(__VA_ARGS__)
 #endif

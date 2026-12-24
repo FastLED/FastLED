@@ -944,4 +944,81 @@ FL_TEST_CASE("Direct RGB encode rejects an already-advanced controller #5357") {
     FL_CHECK(encoded.empty());
 }
 
+#if FL_HAS_WARN
+FL_TEST_CASE("SlimBridgeController out-of-line warning helpers preserve messages #2974") {
+    static fl::string captured_print;
+    static fl::string captured_println;
+    captured_print.clear();
+    captured_println.clear();
+    fl::inject_print_handler([](const char* s) { captured_print += s; });
+    fl::inject_println_handler([](const char* s) {
+        captured_println += s;
+        captured_println += "\n";
+    });
+    auto restore_handlers = fl::make_scope_exit([]() {
+        fl::clear_print_handler();
+        fl::clear_println_handler();
+    });
+
+    // Drop helper emits exact message once per reason and suppresses repeats.
+    fl::detail::warn_slim_bridge_drop(fl::detail::SlimBridgeDropReason::InvalidFrameSize);
+    const fl::size firstLen = captured_print.size();
+    FL_CHECK_NE(captured_print.find(
+                    "SlimBridgeController: invalid encoded frame size - dropping frame"),
+                fl::string::npos);
+    fl::detail::warn_slim_bridge_drop(fl::detail::SlimBridgeDropReason::InvalidFrameSize);
+    FL_CHECK_EQ(captured_print.size(), firstLen);
+
+    // Fallback helper emits remediation warning when preferred driver is disabled.
+    // Inject a deterministic clock >= 1000 ms so FL_WARN_EVERY(1000, ...) fires
+    // regardless of whether this test runs standalone or after earlier tests.
+    fl::u32 fakeTimeMs = 5000;
+    fl::inject_time_provider([&fakeTimeMs]() { return fakeTimeMs; });
+    auto restore_time = fl::make_scope_exit([]() { fl::clear_time_provider(); });
+
+    SlimBridgeFixture fixture;
+    ChannelManager& mgr = ChannelManager::registry();
+    ChipsetTimingConfig timing = makeTimingConfig<TIMING_WS2812_800KHZ>();
+    ChannelDataPtr data = ChannelData::create(4, timing, fl::vector_psram<u8>(), ChannelPixelFormat::RGB);
+    mgr.setDriverEnabled("SLIM_BRIDGE_MOCK", false);
+    auto restore_driver = fl::make_scope_exit([&]() {
+        mgr.setDriverEnabled("SLIM_BRIDGE_MOCK", true);
+    });
+    u32 warnStateA[2] = {0, 0};
+    u32 warnStateB[2] = {0, 0};
+    auto fallback = mgr.selectEnabledFallbackWithWarn(mockDriverInstance(), data, warnStateA);
+    FL_CHECK(static_cast<bool>(fallback));
+    FL_CHECK_NE(captured_println.find("addLeds: driver 'SLIM_BRIDGE_MOCK' is not enabled - falling back to '"),
+                fl::string::npos);
+
+    // Independent caller state does not get suppressed within the 1 s window.
+    captured_println.clear();
+    auto fallbackB = mgr.selectEnabledFallbackWithWarn(mockDriverInstance(), data, warnStateB);
+    FL_CHECK(static_cast<bool>(fallbackB));
+    FL_CHECK_NE(captured_println.find("addLeds: driver 'SLIM_BRIDGE_MOCK' is not enabled - falling back to '"),
+                fl::string::npos);
+
+    // Disable all remaining drivers too and verify the drop-frame warning text.
+    fl::vector<fl::string> alsoDisabled;
+    for (const fl::DriverInfo& info : mgr.getDriverInfos()) {
+        if (info.enabled) {
+            alsoDisabled.push_back(info.name);
+            mgr.setDriverEnabled(info.name.c_str(), false);
+        }
+    }
+    auto restore_all = fl::make_scope_exit([&]() {
+        for (const fl::string& name : alsoDisabled) {
+            mgr.setDriverEnabled(name.c_str(), true);
+        }
+    });
+    fakeTimeMs += 2000;
+    captured_println.clear();
+    auto noFallback = mgr.selectEnabledFallbackWithWarn(mockDriverInstance(), data, warnStateA);
+    FL_CHECK(!noFallback);
+    FL_CHECK_NE(captured_println.find(
+                    "addLeds: driver 'SLIM_BRIDGE_MOCK' is not enabled and no enabled driver can take this strip - dropping frame."),
+                fl::string::npos);
+}
+#endif
+
 }  // FL_TEST_FILE
