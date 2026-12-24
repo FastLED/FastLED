@@ -698,9 +698,10 @@ select:focus-visible {
 
 .fl-drawer-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   padding: 6px 12px;
   border-bottom: 1px solid var(--fl-border);
   background: var(--fl-surface-elevated);
@@ -708,8 +709,10 @@ select:focus-visible {
 
 .fl-drawer-tabs {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  min-width: 0;
 }
 
 .fl-drawer-tab {
@@ -732,9 +735,12 @@ select:focus-visible {
 
 .fl-drawer-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
   font-size: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .fl-drawer-body {

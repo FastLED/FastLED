@@ -185,7 +185,14 @@ def mock_server_url(built_dist: Path) -> Iterator[str]:
                 self._send(
                     200,
                     "application/json; charset=utf-8",
-                    json.dumps({"files": []}).encode("utf-8"),
+                    json.dumps({}).encode("utf-8"),
+                )
+                return
+            if req_path == "files.json":
+                self._send(
+                    200,
+                    "application/json; charset=utf-8",
+                    json.dumps([]).encode("utf-8"),
                 )
                 return
             target = (built_dist / req_path).resolve()

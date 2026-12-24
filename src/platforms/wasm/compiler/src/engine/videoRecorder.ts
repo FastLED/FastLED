@@ -37,7 +37,6 @@ function downloadBlob(blob: Blob, filename: string): void {
 export class VideoRecorderController {
   private recorder: MediaRecorder | null = null;
   private stream: MediaStream | null = null;
-  private chunks: Blob[] = [];
 
   isRecording(): boolean {
     return this.recorder !== null && this.recorder.state === 'recording';
@@ -55,13 +54,14 @@ export class VideoRecorderController {
       ...(mimeType ? { mimeType } : {}),
     };
     const recorder = new MediaRecorder(stream, options);
-    this.stream = stream;
+    const localChunks: Blob[] = [];
+    const localStream = stream;
+    this.stream = localStream;
     this.recorder = recorder;
-    this.chunks = [];
 
     recorder.ondataavailable = (event: BlobEvent) => {
       if (event.data && event.data.size > 0) {
-        this.chunks.push(event.data);
+        localChunks.push(event.data);
       }
     };
 
@@ -69,14 +69,18 @@ export class VideoRecorderController {
       const actualMime = recorder.mimeType || mimeType || 'video/webm';
       const ext = actualMime.includes('mp4') ? 'mp4' : 'webm';
       const safeName = title.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'fastled';
-      const blob = new Blob(this.chunks, { type: actualMime });
+      const blob = new Blob(localChunks, { type: actualMime });
       if (blob.size > 0) {
         downloadBlob(blob, `${safeName}-${Date.now()}.${ext}`);
       }
-      this.cleanupStream();
-      this.recorder = null;
-      this.chunks = [];
-      onStopped();
+      for (const track of localStream.getTracks()) {
+        track.stop();
+      }
+      if (this.recorder === recorder) {
+        this.stream = null;
+        this.recorder = null;
+        onStopped();
+      }
     };
 
     recorder.start(250);

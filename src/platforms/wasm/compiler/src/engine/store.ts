@@ -297,19 +297,26 @@ export class FastLEDEngineStore {
       }
 
       const key = String(raw.id);
+      const prev = byId.get(key);
       byId.set(key, raw);
 
       if (raw.type === 'slider' || raw.type === 'number' || raw.type === 'dropdown') {
-        if (!(key in nextValues)) {
+        const prevVal = prev && 'value' in prev ? prev.value : undefined;
+        if (!(key in nextValues) || prevVal !== raw.value) {
           nextValues[key] = raw.value;
         }
       } else if (raw.type === 'checkbox') {
-        if (!(key in nextValues)) {
-          nextValues[key] = Boolean(raw.value);
+        const prevVal = prev && prev.type === 'checkbox' ? Boolean(prev.value) : undefined;
+        const nextVal = Boolean(raw.value);
+        if (!(key in nextValues) || prevVal !== nextVal) {
+          nextValues[key] = nextVal;
         }
       } else if (raw.type === 'button') {
-        if (!(key in nextValues)) {
-          nextValues[key] = Boolean(raw.pressed ?? raw.value ?? false);
+        const prevVal =
+          prev && prev.type === 'button' ? Boolean(prev.pressed ?? prev.value ?? false) : undefined;
+        const nextVal = Boolean(raw.pressed ?? raw.value ?? false);
+        if (!(key in nextValues) || prevVal !== nextVal) {
+          nextValues[key] = nextVal;
         }
       }
     }

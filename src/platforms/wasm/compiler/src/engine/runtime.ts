@@ -70,42 +70,93 @@ async function fetchJsonOptional<T>(url: string): Promise<T | null> {
   }
 }
 
-async function loadAssetEntries(): Promise<AssetManifestEntry[]> {
-  // Both ci/wasm_build.py and FastLED/cli emit asset_manifest.json; reading it
-  // first avoids spurious 404 console errors when files.json is absent.
-  const manifest = await fetchJsonOptional<Array<{ path: string; size?: number }> | Record<string, unknown>>(
-    './asset_manifest.json',
-  );
-  let rawList: Array<{ path: string; size?: number }> = [];
-  if (Array.isArray(manifest)) {
-    rawList = manifest;
-  } else if (manifest && typeof manifest === 'object' && Array.isArray((manifest as { files?: unknown }).files)) {
-    rawList = (manifest as { files: Array<{ path: string; size?: number }> }).files;
-  } else if (manifest === null) {
-    const fallback = await fetchJsonOptional<Array<{ path: string; size?: number }>>('./files.json');
-    if (Array.isArray(fallback)) {
-      rawList = fallback;
+async function fetchBytesWithFallback(candidates: string[]): Promise<Uint8Array | null> {
+  for (const url of candidates) {
+    try {
+      const resp = await fetch(url);
+      if (resp.ok) {
+        return new Uint8Array(await resp.arrayBuffer());
+      }
+    } catch {
+      // Try next candidate URL.
     }
   }
-  if (rawList.length === 0) {
+  return null;
+}
+
+async function loadAssetEntries(): Promise<AssetManifestEntry[]> {
+  // ci/wasm_build.py emits files.json + asset_manifest.json, while FastLED/cli
+  // emits sketch_assets.json + asset_manifest.json (removing legacy files.json).
+  // Pick the host's local manifest filename so neither host logs a spurious 404.
+  const isCliHosted =
+    typeof window !== 'undefined' &&
+    typeof (window as Window & { __fastled_create_xterm?: unknown }).__fastled_create_xterm === 'function';
+  const localManifestUrl = isCliHosted ? './sketch_assets.json' : './files.json';
+  const [filesJson, assetManifest] = await Promise.all([
+    fetchJsonOptional<Array<{ path: string; size?: number }> | { files?: Array<{ path: string; size?: number }> }>(
+      localManifestUrl,
+    ),
+    fetchJsonOptional<
+      | Array<{ path: string; size?: number }>
+      | { files?: Array<{ path: string; size?: number }> }
+      | Record<string, { url?: string; fallback?: string; size?: number }>
+    >('./asset_manifest.json'),
+  ]);
+
+  const byPath = new Map<string, string[]>();
+  const addLocalList = (list: Array<{ path: string; size?: number }>): void => {
+    for (const item of list) {
+      if (!item || typeof item.path !== 'string') continue;
+      const cleanPath = item.path.replace(/^\/+/, '');
+      if (!cleanPath) continue;
+      if (!byPath.has(item.path)) {
+        byPath.set(item.path, [`./${cleanPath}`]);
+      }
+    }
+  };
+
+  if (Array.isArray(filesJson)) {
+    addLocalList(filesJson);
+  } else if (filesJson && typeof filesJson === 'object' && Array.isArray(filesJson.files)) {
+    addLocalList(filesJson.files);
+  }
+
+  if (Array.isArray(assetManifest)) {
+    addLocalList(assetManifest);
+  } else if (assetManifest && typeof assetManifest === 'object') {
+    if (Array.isArray((assetManifest as { files?: unknown }).files)) {
+      addLocalList((assetManifest as { files: Array<{ path: string; size?: number }> }).files);
+    } else {
+      for (const [assetPath, meta] of Object.entries(assetManifest)) {
+        if (!assetPath || !meta || typeof meta !== 'object') continue;
+        const entry = meta as { url?: unknown; fallback?: unknown };
+        const candidates: string[] = [];
+        if (typeof entry.url === 'string' && entry.url.trim()) {
+          candidates.push(entry.url.trim());
+        }
+        if (typeof entry.fallback === 'string' && entry.fallback.trim()) {
+          candidates.push(entry.fallback.trim());
+        }
+        const cleanPath = assetPath.replace(/^\/+/, '');
+        if (cleanPath) {
+          candidates.push(`./${cleanPath}`);
+        }
+        if (candidates.length > 0) {
+          byPath.set(assetPath, candidates);
+        }
+      }
+    }
+  }
+
+  if (byPath.size === 0) {
     return [];
   }
 
   const loaded: AssetManifestEntry[] = [];
-  for (const item of rawList) {
-    if (!item || typeof item.path !== 'string') {
-      continue;
-    }
-    try {
-      const cleanPath = item.path.replace(/^\/+/, '');
-      const resp = await fetch(`./${cleanPath}`);
-      if (!resp.ok) {
-        continue;
-      }
-      const bytes = new Uint8Array(await resp.arrayBuffer());
-      loaded.push({ path: item.path, size: bytes.byteLength, data: bytes });
-    } catch {
-      // Skip missing optional asset entries cleanly.
+  for (const [assetPath, candidates] of byPath.entries()) {
+    const bytes = await fetchBytesWithFallback(candidates);
+    if (bytes) {
+      loaded.push({ path: assetPath, size: bytes.byteLength, data: bytes });
     }
   }
   return loaded;
@@ -247,8 +298,16 @@ export class FastLEDRuntime {
         if (this.disposed) return;
       }
 
+      const currentState = engineStore.getSnapshot();
       if (this.renderOnMainThread) {
-        this.rebuildMainRenderer(state.gfxMode, state.autoBloom);
+        this.rebuildMainRenderer(currentState.gfxMode, currentState.autoBloom);
+      } else if (currentState.gfxMode !== state.gfxMode || currentState.autoBloom !== state.autoBloom) {
+        // Apply renderer or auto-bloom toggles made while worker startup was pending.
+        await this.sendMessageWithResponse({
+          type: 'set_gfx_mode',
+          payload: { mode: currentState.gfxMode, autoBloom: currentState.autoBloom },
+        });
+        if (this.disposed) return;
       }
 
       await this.sendMessageWithResponse({ type: 'start', payload: {} }, [], 20_000);

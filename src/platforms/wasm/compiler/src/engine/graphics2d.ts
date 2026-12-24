@@ -244,14 +244,15 @@ export class GraphicsManager2D implements RendererBackend {
       return;
     }
 
-    const spanX = Math.max(1, bounds.absMax[0] - bounds.absMin[0]);
-    const spanY = Math.max(1, bounds.absMax[1] - bounds.absMin[1]);
-    // Map coordinates cleanly onto a discrete grid up to 256px without creating
-    // sparse gaps on small grids (< 16 LEDs wide).
-    const maxDim = Math.max(spanX, spanY);
-    const scale = maxDim > 256 ? 256 / maxDim : 1;
-    const gridW = Math.max(1, Math.min(256, Math.ceil(spanX * scale) + 1));
-    const gridH = Math.max(1, Math.min(256, Math.ceil(spanY * scale) + 1));
+    const spanX = Math.max(0, bounds.absMax[0] - bounds.absMin[0]);
+    const spanY = Math.max(0, bounds.absMax[1] - bounds.absMin[1]);
+    // Map coordinates cleanly onto a discrete grid up to 1024px so strips >256
+    // LEDs keep distinct texels and 1D/single-LED layouts avoid empty rows.
+    const MAX_GRID = 1024;
+    const maxSpan = Math.max(spanX, spanY);
+    const scale = maxSpan + 1 > MAX_GRID ? (MAX_GRID - 1) / maxSpan : 1;
+    const gridW = Math.max(1, Math.min(MAX_GRID, Math.ceil(spanX * scale) + 1));
+    const gridH = Math.max(1, Math.min(MAX_GRID, Math.ceil(spanY * scale) + 1));
     this.ensureTexture(gridW, gridH);
 
     const tex = this.texData;

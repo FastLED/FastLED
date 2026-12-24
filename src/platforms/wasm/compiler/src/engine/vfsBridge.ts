@@ -20,7 +20,15 @@ export function jsAppendFileRaw(
   dataBytes: number,
   lenInt: number,
 ): void {
-  moduleInstance.ccall('jsAppendFile', 'number', ['number', 'number', 'number'], [pathCstr, dataBytes, lenInt]);
+  const ok = moduleInstance.ccall(
+    'jsAppendFile',
+    'number',
+    ['number', 'number', 'number'],
+    [pathCstr, dataBytes, lenInt],
+  );
+  if (!ok) {
+    throw new Error('WASM filesystem rejected the file append');
+  }
 }
 
 export function jsAppendFileUint8(moduleInstance: EmscriptenFsModule, path: string, blob: Uint8Array): void {

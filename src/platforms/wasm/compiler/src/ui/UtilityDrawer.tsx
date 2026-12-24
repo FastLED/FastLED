@@ -15,6 +15,8 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
   const [autoScroll, setAutoScroll] = useState(true);
   const [filter, setFilter] = useState('');
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const consoleTabRef = useRef<HTMLButtonElement | null>(null);
+  const inspectorTabRef = useRef<HTMLButtonElement | null>(null);
 
   const consoleText = useMemo(() => {
     const entries = showDebug
@@ -63,11 +65,18 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
           onKeyDown={(e) => {
             if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
               e.preventDefault();
-              onTabChange(tab === 'console' ? 'inspector' : 'console');
+              const next = tab === 'console' ? 'inspector' : 'console';
+              onTabChange(next);
+              if (next === 'console') {
+                consoleTabRef.current?.focus();
+              } else {
+                inspectorTabRef.current?.focus();
+              }
             }
           }}
         >
           <button
+            ref={consoleTabRef}
             id="fl-tab-console"
             type="button"
             role="tab"
@@ -80,6 +89,7 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
             Serial Console ({state.serialLines.length})
           </button>
           <button
+            ref={inspectorTabRef}
             id="fl-tab-inspector"
             type="button"
             role="tab"
@@ -141,7 +151,7 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
                 className="fl-select-input"
-                style={{ width: 160, height: 26 }}
+                style={{ width: 'min(160px, 100%)', minWidth: 96, flex: '1 1 110px', height: 26 }}
               />
               <button
                 type="button"

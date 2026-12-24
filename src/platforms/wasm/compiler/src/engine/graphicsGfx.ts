@@ -193,6 +193,7 @@ export class GraphicsManagerGfx implements RendererBackend {
   private readonly paneSize: number;
   private readonly diameter: number;
   private screenMaps: ScreenMapDict = {};
+  private lastScreenMapSig = '';
   public core: GfxCoreInstance | null = null;
   private _autoBloom: boolean;
 
@@ -216,6 +217,27 @@ export class GraphicsManagerGfx implements RendererBackend {
     if (!screenMapsData || Object.keys(screenMapsData).length === 0) {
       return;
     }
+    // Avoid rebuilding GPU screenmap buffers on every frame when the worker
+    // re-attaches an unchanged screenMap snapshot.
+    const keys = Object.keys(screenMapsData).sort();
+    const parts: string[] = [];
+    for (const k of keys) {
+      const entry = screenMapsData[k];
+      const strip = entry?.strips?.[k] ?? entry;
+      const xs = strip?.map?.x ?? strip?.x;
+      const ys = strip?.map?.y ?? strip?.y;
+      const len = xs ? xs.length : 0;
+      const x0 = len > 0 ? xs![0] : 0;
+      const y0 = ys && ys.length > 0 ? ys[0] : 0;
+      const xN = len > 0 ? xs![len - 1] : 0;
+      const yN = ys && ys.length > 0 ? ys[ys.length - 1] : 0;
+      parts.push(`${k}:${len}:${x0},${y0},${xN},${yN}:${strip?.diameter ?? ''}`);
+    }
+    const sig = parts.join('|');
+    if (sig === this.lastScreenMapSig && this.core) {
+      return;
+    }
+    this.lastScreenMapSig = sig;
     this.screenMaps = screenMapsData;
     if (this.core) {
       this.core.setScreenmap(toGfxScreenmap(this.screenMaps));

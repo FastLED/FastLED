@@ -177,7 +177,7 @@ export class FastLEDAudioEngine {
         fileName: file.name,
         playing: false,
         currentTime: 0,
-        duration: 0,
+        duration: Number.isFinite(audio.duration) ? audio.duration : 0,
         level: 0,
         error: null,
       });

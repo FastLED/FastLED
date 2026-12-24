@@ -64,6 +64,28 @@ function createFallbackTerminal(): XtermFactoryResult {
   let dataHandler: ((data: string) => void) | null = null;
   const decoder = new TextDecoder();
   let text = '';
+  let cachedLines: string[] | null = null;
+
+  const getLines = (): string[] => {
+    if (cachedLines === null) {
+      cachedLines = text.split('\n');
+    }
+    return cachedLines;
+  };
+
+  const SPECIAL_KEYS: Record<string, string> = {
+    Enter: '\r',
+    Backspace: '\x7f',
+    Tab: '\t',
+    Escape: '\x1b',
+    ArrowUp: '\x1b[A',
+    ArrowDown: '\x1b[B',
+    ArrowRight: '\x1b[C',
+    ArrowLeft: '\x1b[D',
+    Home: '\x1b[H',
+    End: '\x1b[F',
+    Delete: '\x1b[3~',
+  };
 
   const terminal: XtermLike = {
     cols: 100,
@@ -82,12 +104,10 @@ function createFallbackTerminal(): XtermFactoryResult {
       pre.style.outline = 'none';
       pre.addEventListener('keydown', (event) => {
         if (!dataHandler) return;
-        if (event.key === 'Enter') {
+        const seq = SPECIAL_KEYS[event.key];
+        if (seq !== undefined && !event.ctrlKey && !event.altKey && !event.metaKey) {
           event.preventDefault();
-          dataHandler('\r');
-        } else if (event.key === 'Backspace') {
-          event.preventDefault();
-          dataHandler('\x7f');
+          dataHandler(seq);
         } else if (event.ctrlKey && event.key.length === 1) {
           const code = event.key.toUpperCase().charCodeAt(0) - 64;
           if (code >= 1 && code <= 26) {
@@ -117,6 +137,7 @@ function createFallbackTerminal(): XtermFactoryResult {
       if (text.length > 200_000) {
         text = text.slice(-160_000);
       }
+      cachedLines = null;
       if (root) {
         root.textContent = text;
         root.scrollTop = root.scrollHeight;
@@ -135,10 +156,10 @@ function createFallbackTerminal(): XtermFactoryResult {
     buffer: {
       active: {
         get length() {
-          return text.split('\n').length;
+          return getLines().length;
         },
         getLine(index: number) {
-          const lines = text.split('\n');
+          const lines = getLines();
           return { translateToString: () => lines[index] ?? '' };
         },
       },

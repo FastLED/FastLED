@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import type { FastLEDRuntime } from '../engine/runtime.ts';
 import { engineStore } from '../engine/store.ts';
 import type {
@@ -58,7 +58,9 @@ const SliderControl = memo(function SliderControl({
   const raw = useControlValue(element.id, element.value);
   const value = typeof raw === 'number' ? raw : element.value;
   const inputId = `slider-${element.id}`;
-  const step = element.step && element.step > 0 ? element.step : 0.01;
+  const hasStep = typeof element.step === 'number' && element.step > 0;
+  const inputStep: number | 'any' = hasStep ? element.step! : 'any';
+  const displayStep = hasStep ? element.step! : 0.01;
   const span = element.max - element.min;
   const pct = span > 0 ? Math.max(0, Math.min(100, ((value - element.min) / span) * 100)) : 0;
   const sliderStyle = { '--fl-slider-pct': `${pct.toFixed(2)}%` } as CSSProperties;
@@ -69,7 +71,7 @@ const SliderControl = memo(function SliderControl({
         <label className="fl-control-label" htmlFor={inputId} title={element.name}>
           {element.name}
         </label>
-        <span className="fl-control-value">{formatSliderValue(value, step)}</span>
+        <span className="fl-control-value">{formatSliderValue(value, displayStep)}</span>
       </div>
       <input
         id={inputId}
@@ -78,7 +80,7 @@ const SliderControl = memo(function SliderControl({
         type="range"
         min={element.min}
         max={element.max}
-        step={step}
+        step={inputStep}
         value={value}
         onChange={(event) => runtime.setUiValue(element.id, Number.parseFloat(event.target.value))}
       />
@@ -373,16 +375,108 @@ const AudioInputControl = memo(function AudioInputControl({
   );
 });
 
+function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const tokenRe = /`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    if (match[1] !== undefined) {
+      nodes.push(<code key={`${keyPrefix}-c-${idx++}`}>{match[1]}</code>);
+    } else if (match[2] !== undefined && match[3] !== undefined) {
+      nodes.push(
+        <a
+          key={`${keyPrefix}-a-${idx++}`}
+          href={match[3]}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {match[2]}
+        </a>,
+      );
+    } else if (match[4] !== undefined) {
+      nodes.push(<strong key={`${keyPrefix}-b-${idx++}`}>{match[4]}</strong>);
+    } else if (match[5] !== undefined) {
+      nodes.push(<em key={`${keyPrefix}-i-${idx++}`}>{match[5]}</em>);
+    }
+    lastIndex = tokenRe.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes;
+}
+
 const HelpControl = memo(function HelpControl({ element }: { element: HelpUIElement }) {
   const raw = (element.markdownContent ?? element.text ?? '').trim();
-  const lines = raw.split(/\n+/).filter(Boolean);
-  return (
-    <div className="fl-help-body">
-      {lines.map((line, i) => (
-        <p key={`${element.id}-line-${i}`}>{line}</p>
-      ))}
-    </div>
-  );
+  const blocks: ReactNode[] = [];
+  const lines = raw.split('\n');
+  let i = 0;
+  let blockIdx = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+    if (trimmed.startsWith('```')) {
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      blocks.push(
+        <pre key={`${element.id}-pre-${blockIdx++}`}>
+          <code>{codeLines.join('\n')}</code>
+        </pre>,
+      );
+      continue;
+    }
+    const headingMatch = /^(#{1,3})\s+(.*)$/.exec(trimmed);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const content = renderInlineMarkdown(headingMatch[2], `${element.id}-h-${blockIdx}`);
+      if (level === 1) {
+        blocks.push(<h3 key={`${element.id}-h-${blockIdx++}`}>{content}</h3>);
+      } else if (level === 2) {
+        blocks.push(<h4 key={`${element.id}-h-${blockIdx++}`}>{content}</h4>);
+      } else {
+        blocks.push(<h5 key={`${element.id}-h-${blockIdx++}`}>{content}</h5>);
+      }
+      i += 1;
+      continue;
+    }
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const listItems: ReactNode[] = [];
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        const itemText = lines[i].trim().replace(/^[-*+]\s+/, '');
+        listItems.push(
+          <li key={`${element.id}-li-${i}`}>
+            {renderInlineMarkdown(itemText, `${element.id}-li-${i}`)}
+          </li>,
+        );
+        i += 1;
+      }
+      blocks.push(<ul key={`${element.id}-ul-${blockIdx++}`}>{listItems}</ul>);
+      continue;
+    }
+    blocks.push(
+      <p key={`${element.id}-p-${blockIdx++}`}>
+        {renderInlineMarkdown(trimmed, `${element.id}-p-${blockIdx}`)}
+      </p>,
+    );
+    i += 1;
+  }
+
+  return <div className="fl-help-body">{blocks}</div>;
 });
 
 interface ControlGroup {
