@@ -4,6 +4,7 @@
 /// @brief Pure ESP-IDF FastLED Link implementation (zero Arduino/cJSON/sprintf/crt_bundle bloat).
 
 #include "platforms/esp/32/ota_slot_lock.h"
+#include "platforms/esp/32/sntp_lock.h"
 #include "platforms/link.h"
 
 #ifdef FL_LINK_HAS_PLATFORM_IMPL
@@ -1255,7 +1256,10 @@ struct WorkerContext {
                     break;
                 }
                 if (!sntp_started || (now - last_sntp_retry_ms) >= mSntpRetryMs) {
-                    startSntp();
+                    if (esp32_sntp::tryAcquire(mSntpRetryMs)) {
+                        startSntp();
+                        esp32_sntp::release(true);
+                    }
                     sntp_started = true;
                     last_sntp_retry_ms = now;
                 }
