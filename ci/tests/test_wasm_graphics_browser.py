@@ -436,6 +436,9 @@ def test_stopped_audio_source_cannot_report_late(graphics_page: Page) -> None:
         const play = HTMLMediaElement.prototype.play;
         HTMLMediaElement.prototype.play = async () => {};
         await engine.playElement(ctx, 'data:audio/wav,', 'old.wav', engine.opGen);
+        let rejectPlay;
+        HTMLMediaElement.prototype.play = () => new Promise((_, reject) => { rejectPlay = reject; });
+        engine.toggleFilePlayback();
         HTMLMediaElement.prototype.play = play;
         const element = engine.audioElement;
         const loud = {inputBuffer: {getChannelData: () => new Float32Array(8).fill(0.5)},
@@ -445,10 +448,13 @@ def test_stopped_audio_source_cannot_report_late(graphics_page: Page) -> None:
         engine.stop();
         script.onaudioprocess(loud);
         element.dispatchEvent(new Event('play'));
-        return {live, late: packets - live, playing: engineStore.getSnapshot().audio.playing};
+        rejectPlay(new Error('stale'));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const {playing, error} = engineStore.getSnapshot().audio;
+        return {live, late: packets - live, playing, error};
     }"""
     )
-    assert result == {"live": 1, "late": 0, "playing": False}
+    assert result == {"live": 1, "late": 0, "playing": False, "error": None}
 
 
 def test_skipped_sketch_track_loads_once_the_player_is_free(

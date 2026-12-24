@@ -286,7 +286,9 @@ export class FastLEDAudioEngine {
     }
     if (this.audioElement.paused) {
       void this.audioContext?.resume().catch(() => {});
+      const gen = this.opGen;
       void this.audioElement.play().catch((error) => {
+        if (gen !== this.opGen) return;
         const message = error instanceof Error ? error.message : String(error);
         engineStore.updateAudio({ error: `Playback failed: ${message}` });
       });
