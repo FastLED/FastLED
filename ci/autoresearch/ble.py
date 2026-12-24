@@ -37,11 +37,18 @@ async def _close_quietly(ble_iface: BleInterface) -> None:
         pass
 
 
-def _pong_result(message: object) -> dict[str, object] | None:
-    """Return the `result` of a pong response, or None for anything else."""
+def _pong_result(message: object, request_id: int) -> dict[str, object] | None:
+    """Return the `result` of the pong that answers `request_id`, else None.
+
+    The id matters: a late notification, or the value the characteristic keeps
+    across a reconnect, can carry an earlier phase's pong.
+    """
     if not isinstance(message, dict):
         return None
-    result = cast("dict[str, object]", message).get("result")
+    response = cast("dict[str, object]", message)
+    if response.get("id") != request_id:
+        return None
+    result = response.get("result")
     if not isinstance(result, dict):
         return None
     pong = cast("dict[str, object]", result)
@@ -99,7 +106,7 @@ async def _ping_once(
     assembler = BleNotificationAssembler()
     async for fragment in ble_iface.read_lines(timeout=3.0):
         for value in cast("list[object]", assembler.push(fragment)):
-            result = _pong_result(value)
+            result = _pong_result(value, request_id)
             if result is not None:
                 print(
                     f"  {Fore.GREEN}PASS{Style.RESET_ALL} - "
@@ -119,14 +126,8 @@ async def _ping_once(
             payload = text
             if payload.startswith("REMOTE: "):
                 payload = payload[8:]
-            parsed = cast(object, json.loads(payload))
-            result = _pong_result(parsed)
-            # The characteristic keeps its last value, so an earlier phase's pong
-            # is still readable after a reconnect. Only this request's id counts.
-            if (
-                result is not None
-                and cast("dict[str, object]", parsed).get("id") == request_id
-            ):
+            result = _pong_result(cast(object, json.loads(payload)), request_id)
+            if result is not None:
                 print(
                     f"  {Fore.GREEN}PASS{Style.RESET_ALL} - "
                     f"Received pong via READ (transport={result.get('transport', '?')}, "

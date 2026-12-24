@@ -186,6 +186,17 @@ struct SpiWireReceiver {
     }
 };
 
+// Wait until a frame has left the pins. ESP32SPIOutput queues it and
+// FastLED.wait() does not track it, so allow the 6 MHz wire time plus 2 ms.
+// The channel driver is tracked by wait() and needs no hold.
+void holdForWire(fl::size frame_bytes) {
+#if FASTLED_SPI_USES_CHANNEL_API
+    (void)frame_bytes;
+#else
+    fl::delayMicroseconds(static_cast<fl::u32>(frame_bytes * 8 / 6 + 2000));
+#endif
+}
+
 fl::json spiBench(const fl::json& args) {
     fl::json result = fl::json::object();
     static bool already_run = false;
@@ -203,6 +214,7 @@ fl::json spiBench(const fl::json& args) {
         result.set("error", "InvalidBenchArguments");
         return result;
     }
+    const fl::size frame_bytes = 4 + 4 * pixels + 4 * (pixels / 32 + 1);
     already_run = true;
     // The registered legacy controller retains the array through firmware
     // lifetime. Static ownership avoids the common bench stack-pointer bug.
@@ -230,13 +242,13 @@ fl::json spiBench(const fl::json& args) {
     const fl::size prime_low = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); // ok platform specific - read the scoped internal-byte heap watermark using the pre-transfer capability mask.
     heap_caps_monitor_local_minimum_free_size_stop(); // ok platform specific - end the SDK-local watermark window before unrelated RPC result allocations.
 #endif
+    holdForWire(frame_bytes); // The receiver must not arm while the prime frame still clocks.
     const fl::size heap_prime = fl::getFreeHeap().free_sram;
     if (!prime_completed) {
         result.set("success", false);
         result.set("error", "PrimeFailed");
         return result;
     }
-    const fl::size frame_bytes = 4 + 4 * pixels + 4 * (pixels / 32 + 1);
     SpiWireReceiver& receiver = fl::Singleton<SpiWireReceiver>::instance();
     if (!receiver.begin(frame_bytes)) {
         result.set("success", false);
@@ -274,11 +286,7 @@ fl::json spiBench(const fl::json& args) {
         FastLED.show();
         completed = FastLED.wait(1000);
         const fl::u32 elapsed = fl::micros() - started;
-#if !FASTLED_SPI_USES_CHANNEL_API
-        // ESP32SPIOutput queues the frame and wait() does not track it, so hold
-        // the receiver's CS for the full 6 MHz wire time plus 2 ms.
-        fl::delayMicroseconds(static_cast<fl::u32>(frame_bytes * 8 / 6 + 2000));
-#endif
+        holdForWire(frame_bytes); // Keep the receiver's CS low until the frame ends.
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0) // ok platform specific - scoped heap-watermark APIs are available in this validated IDF range, with no neutral equivalent.
         const fl::size low_internal = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT); // ok platform specific - read the scoped internal-byte heap watermark using the pre-transfer capability mask.
         const fl::size low_dma = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA); // ok platform specific - read the scoped internal-DMA heap watermark using the pre-transfer capability mask.

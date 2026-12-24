@@ -52,6 +52,7 @@ class FakeGatt:
 class FakeBle:
     connects: ClassVar[int] = 0
     dead_after: ClassVar[int] = 99
+    replay_id: ClassVar[int | None] = None
 
     def __init__(self, **_kwargs: object) -> None:
         self._client = FakeGatt()
@@ -65,6 +66,10 @@ class FakeBle:
 
     async def write(self, data: str) -> None:
         if FakeBle.connects > FakeBle.dead_after:
+            if FakeBle.replay_id is not None:
+                self._pong = json.dumps(
+                    {"id": FakeBle.replay_id, "result": {"message": "pong"}}
+                )
             return
         request = cast(dict[str, object], json.loads(data))
         self._pong = json.dumps({"id": request["id"], "result": {"message": "pong"}})
@@ -82,6 +87,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeGatt.tx_value = b""
     FakeBle.connects = 0
     FakeBle.dead_after = 99
+    FakeBle.replay_id = None
     monkeypatch.setattr(ble, "RpcClient", FakeSerial)
     monkeypatch.setattr(ble, "BleInterface", FakeBle)
     monkeypatch.setattr(ble.asyncio, "sleep", _no_sleep)
@@ -105,6 +111,12 @@ def test_lifecycle_reconnects_then_restarts_without_reset() -> None:
 
 def test_stale_pong_does_not_pass_a_dead_reconnect() -> None:
     FakeBle.dead_after = 1
+    assert _run(lifecycle=True) == 1
+
+
+def test_late_notification_from_an_earlier_phase_is_not_a_pong() -> None:
+    FakeBle.dead_after = 1
+    FakeBle.replay_id = 1
     assert _run(lifecycle=True) == 1
 
 
