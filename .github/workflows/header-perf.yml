@@ -121,6 +121,7 @@ jobs:
           python-version: '3.10'
 
       - name: Install Clang
+        id: clang
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
             /etc/apt/sources.list.d/microsoft-prod.sources
@@ -190,6 +191,24 @@ jobs:
             });
 
       - name: Check performance thresholds
+        id: thresholds
         run: |
           # Exit with error if any header exceeds threshold
           uv run ci/perf/compile_perf.py --compiler=clang++-17 --check-thresholds
+
+      # A broken setup (apt, uv) fails before compile_perf.py can report, so
+      # name the step here too (#5693).
+      - name: Name the failed step
+        if: failure()
+        env:
+          CLANG_OUTCOME: ${{ steps.clang.outcome }}
+          THRESHOLDS_OUTCOME: ${{ steps.thresholds.outcome }}
+        run: |
+          if [ "$THRESHOLDS_OUTCOME" = failure ]; then
+            failed="Check performance thresholds"
+          elif [ "$CLANG_OUTCOME" = failure ]; then
+            failed="Install Clang"
+          else
+            failed="setup or report upload"
+          fi
+          echo "::error title=header-perf::Failed step: $failed"
