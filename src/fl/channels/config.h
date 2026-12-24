@@ -298,6 +298,19 @@ struct ChannelConfig : detail::ChannelConfigMembers {
 
 FASTLED_SHARED_PTR_STRUCT(ChannelConfig);
 
+namespace detail {
+/// Copy a clockless chipset field by field. GCC does not fold `encoder` through
+/// a whole-struct copy of a constant, which left `FastLED.add<Bus>()` linking
+/// every pixel encoder (#5753). A user-written copy constructor would also fold,
+/// but the type would no longer be trivially copyable.
+FASTLED_FORCE_INLINE ClocklessChipset copyChipset(const ClocklessChipset& c) FL_NO_EXCEPT {
+    return ClocklessChipset(c.pin, c.timing, c.encoder);
+}
+FASTLED_FORCE_INLINE const SpiChipsetConfig& copyChipset(const SpiChipsetConfig& c) FL_NO_EXCEPT {
+    return c;
+}
+} // namespace detail
+
 /// @brief Strongly-typed channel configuration with compile-time chipset family.
 ///
 /// `ChannelConfigOf<Chipset>` is the Phase 3b (issue #2428) templated form of
@@ -321,16 +334,16 @@ struct ChannelConfigOf : detail::ChannelConfigMembers {
     /// @brief Construct from a typed chipset, LEDs span, and optional metadata.
     ChannelConfigOf(const Chipset& chipset, fl::span<CRGB> leds,
                     EOrder rgbOrder = RGB) FL_NO_EXCEPT
-        : ChannelConfigMembers(leds, rgbOrder), chipset(chipset) {}
+        : ChannelConfigMembers(leds, rgbOrder), chipset(detail::copyChipset(chipset)) {}
     ChannelConfigOf(const Chipset& chipset, fl::span<CRGB> leds,
                     EOrder rgbOrder, const ChannelOptions& options) FL_NO_EXCEPT
-        : ChannelConfigMembers(leds, rgbOrder, options), chipset(chipset) {}
+        : ChannelConfigMembers(leds, rgbOrder, options), chipset(detail::copyChipset(chipset)) {}
     ChannelConfigOf(const fl::string& name, const Chipset& chipset,
                     fl::span<CRGB> leds, EOrder rgbOrder = RGB) FL_NO_EXCEPT
-        : ChannelConfigMembers(name, leds, rgbOrder), chipset(chipset) {}
+        : ChannelConfigMembers(name, leds, rgbOrder), chipset(detail::copyChipset(chipset)) {}
     ChannelConfigOf(const fl::string& name, const Chipset& chipset,
                     fl::span<CRGB> leds, EOrder rgbOrder, const ChannelOptions& options) FL_NO_EXCEPT
-        : ChannelConfigMembers(name, leds, rgbOrder, options), chipset(chipset) {}
+        : ChannelConfigMembers(name, leds, rgbOrder, options), chipset(detail::copyChipset(chipset)) {}
 
     /// @brief Implicit conversion to the type-erased `ChannelConfig` so the
     ///        existing non-template `Channel::create()` factory accepts a
