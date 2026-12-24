@@ -266,6 +266,14 @@ def test_oscillating_stream_flagged_blinky() -> None:
     m = mod.analyze_pair(frames, frames, n_leds=302, fps=60.0)
     assert "BLINKY" in m.verdict
 
+    # 5 Hz cycle whose period (12 frames at 60 FPS) is an exact multiple of the
+    # 6-frame 0.10 s stride: per-frame reversal tracking must NOT alias it away.
+    cycle = [80, 84, 87, 88, 87, 84, 80, 76, 73, 72, 73, 76]
+    aliased_frames = [bytes([cycle[i % len(cycle)]] * (302 * 3)) for i in range(180)]
+    m_5hz = mod.analyze_pair(aliased_frames, aliased_frames, n_leds=302, fps=60.0)
+    assert m_5hz.rev_hz >= 4.0
+    assert "BLINKY" in m_5hz.verdict
+
 
 def test_wire_shimmer_flagged_shimmer_stutter() -> None:
     mod = _load_analyzer()

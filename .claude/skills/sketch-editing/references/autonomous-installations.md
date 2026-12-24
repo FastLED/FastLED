@@ -25,7 +25,10 @@ fl::net::WorldClock deviceClock;
 fl::DuskToDawn duskToDawn;
 
 void setup() {
-    // 1. Reuse Wi-Fi credentials already persisted in NVS (never hardcode secrets).
+    // 1. Reuse Wi-Fi credentials & Link identity already provisioned in NVS.
+    //    First-time setup requires initial USB pairing/claim (e.g. via one-time
+    //    invite supplied at build/provision time — never hardcoded in source)
+    //    so NVS namespace "fl_link" holds the claimed identity before OTA use.
     deviceLink.beginWiFi(nullptr, nullptr);
 
     // 2. Configure astronomical dusk-to-dawn with smooth civil-twilight fade
@@ -57,6 +60,16 @@ void loop() {
     // Poll services unconditionally every frame (24/7, even in daytime darkness).
     deviceLink.poll();
     deviceClock.poll();
+
+    // If initial geolocation hit a transient outage before NVS caching, retry
+    // on a bounded backoff (e.g. every 5 min) while rendering continues normally.
+    static fl::u32 lastGeoRetryMs = 0;
+    if (!deviceClock.hasLocation() &&
+        deviceClock.status() == fl::net::world_clock::Status::ERROR &&
+        (millis() - lastGeoRetryMs) >= 300000UL) {
+        lastGeoRetryMs = millis();
+        deviceClock.refreshLocation();
+    }
 
     const float sunGain = duskToDawn.gain(deviceClock.utcEpoch());
     const float finalGain = baseBrightness * motionGain * sunGain;
@@ -112,7 +125,8 @@ you move it to a power-only wall adapter. Verify every item before deploying:
     pins and explicitly configure the antenna selector in `setup()` (do not
     assume Arduino's weak `initVariant()` runs).
 - **Non-blocking `loop()`:** Bound I2S microphone reads per frame (e.g.
-  `<= 4` blocks), clamp `dtMs <= 100.0f`, and avoid `delay()`.
+  `<= 4` blocks), guard exceptional stalls with a `dtMs` cap above the strip's
+  normal frame period (e.g. `max(100 ms, 2 * wire_time_ms)`), and avoid `delay()`.
 
 ---
 

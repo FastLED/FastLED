@@ -183,8 +183,10 @@ You do not need to flash a board on every tuning pass:
    uv run python .agents/skills/sketch-editing/scripts/flow_analyzer.py \
        /tmp/my_sketch.bin --leds-per-meter 60 --visible-leds 302 --strict
    ```
-4. Iterate until every mode passes `FLOWING` (exit code `0`), then verify on
-   hardware.
+4. For serene/ambient flowing moods, iterate until every mode passes `FLOWING`
+   (exit code `0`), then verify on hardware. For intentionally static, strobe,
+   or beat-flash modes, inspect the individual metrics relevant to the effect
+   (e.g., `FPS`, `WJmp99`, or `--no-impulse-gate`).
 
 ---
 

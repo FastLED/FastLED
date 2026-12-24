@@ -160,12 +160,13 @@ def analyze_pair(
     lum, prgb = to_lum_rgb(smooth_frames)
     wlum, _ = to_lum_rgb(wire_frames)
 
-    # Smooth flow metrics evaluated over ~0.10 s stride (clamped for short clips)
+    # Smooth flow metrics evaluated over ~0.10 s sliding window (step=1 avoids
+    # subsampling alias blind spots on higher-frequency oscillations)
     stride = min(n_frames - 1, max(1, int(round(0.10 * fps))))
     dt_s = stride * dt
     dl_rates: list[float] = []
     dc_rates: list[float] = []
-    for t in range(stride, n_frames, stride):
+    for t in range(stride, n_frames):
         lp, lc = lum[t - stride], lum[t]
         cp, cc = prgb[t - stride], prgb[t]
         for i in range(n_vis):
@@ -195,14 +196,16 @@ def analyze_pair(
     dc_rates.sort()
     wire_jumps.sort()
 
-    # Smooth direction reversals/sec (deadband 1.5% lightness)
+    # Smooth direction reversals/sec evaluated on every frame (1.5% lightness
+    # deadband ignores 1-LSB quantization while catching oscillations up to
+    # Nyquist fps/2 without stride-aliasing blind spots)
     total_revs = 0
     deadband = 0.015
     for i in range(0, n_vis, 3):
         direction = 0
         anchor = lum[0][i]
         revs = 0
-        for t in range(stride, n_frames, stride):
+        for t in range(1, n_frames):
             v = lum[t][i]
             if v - anchor > deadband:
                 if direction == -1:
