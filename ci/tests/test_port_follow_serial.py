@@ -51,6 +51,8 @@ def test_serial_selectors_follow_boards_that_swapped_nodes(
     monkeypatch.setattr(list_ports, "comports", lambda: _ports(*BENCH))
     args = Args.parse_args(argv)
     assert (args.upload_port, args.peer_upload_port) == ("/dev/ttyACM0", "/dev/ttyACM1")
+    assert args.deploy_port == "SER=2DCB876B587EA334"
+    assert args.peer_deploy_port == "SER=8C:BF:EA:CF:87:B4"
 
     swapped = (("/dev/ttyACM1", BENCH[0][1]), ("/dev/ttyACM0", BENCH[1][1]))
     monkeypatch.setattr(list_ports, "comports", lambda: _ports(*swapped))

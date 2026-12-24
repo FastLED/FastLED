@@ -139,10 +139,17 @@ SERIAL_SELECTOR_PREFIX = "SER="
 SERIAL_SELECTOR_WAIT_S = 5.0
 
 
-def resolve_port_selector(selector: str) -> str:
+def parse_serial_selector(selector: str | None) -> str | None:
+    """Return the serial in ``SER=<usb serial>``, or None for anything else."""
+    if selector is None or not selector.upper().startswith(SERIAL_SELECTOR_PREFIX):
+        return None
+    return selector[len(SERIAL_SELECTOR_PREFIX) :].strip()
+
+
+def resolve_port_selector(selector: str | None) -> str | None:
     """Turn a ``SER=<usb serial>`` selector into the node carrying it now.
 
-    Any other value is a port and is returned unchanged. Node names such as
+    Any other value, including None, is returned unchanged. Node names such as
     ``/dev/ttyACM1`` follow enumeration order, so on a bench with two boards a
     stored one can come to mean the other board. The spelling matches
     ``fbuild deploy -p SER=<serial>``.
@@ -150,9 +157,9 @@ def resolve_port_selector(selector: str) -> str:
     Raises:
         ValueError: no attached port carries that serial.
     """
-    if not selector.upper().startswith(SERIAL_SELECTOR_PREFIX):
+    serial_number = parse_serial_selector(selector)
+    if serial_number is None:
         return selector
-    serial_number = selector[len(SERIAL_SELECTOR_PREFIX) :].strip()
     if serial_number:
         port = find_port_by_serial(serial_number, wait_s=SERIAL_SELECTOR_WAIT_S)
         if port is not None:
