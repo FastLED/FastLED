@@ -1279,10 +1279,10 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         // a negative clock_hz wraps to a huge u32 that the SPI driver
         // would then clamp to the 25 MHz ceiling -- both silently produce
         // wrong-hardware behavior. Per coderabbitai review on PR #3431.
-        if (num_bytes <= 0 || num_bytes > 64) {
+        if (num_bytes <= 0 || num_bytes > 4096) {
             response.set("success", false);
             response.set("error", "InvalidArgs");
-            response.set("message", "num_bytes must be in [1, 64].");
+            response.set("message", "num_bytes must be in [1, 4096].");
             return response;
         }
         if (mosi_pin < 0 || mosi_pin > 255 ||
@@ -1333,7 +1333,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         // 3. Send a known pattern. 0xA5 = 1010 0101 — easy to read on a
         // scope to verify MSB-first ordering (high bit shifts out first).
         // Fill the rest with alternating 0xFF / 0x00 so the wire toggles.
-        fl::u8 buffer[64] = {0};
+        fl::vector<fl::u8> buffer;
+        buffer.resize(static_cast<fl::size>(num_bytes));
         for (int i = 0; i < num_bytes; ++i) {
             switch (i % 4) {
                 case 0: buffer[i] = 0xA5; break;
@@ -1344,7 +1345,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         }
 
         const fl::u32 show_start_ms = millis();
-        bool show_ok = fl::flexio_spi_show(buffer,
+        bool show_ok = fl::flexio_spi_show(buffer.data(),
                                             static_cast<fl::u32>(num_bytes));
         response.set("show_ok", show_ok);
         if (!show_ok) {

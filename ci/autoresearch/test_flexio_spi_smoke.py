@@ -55,6 +55,9 @@ CASES = [
     SmokeCase("6 MHz @ 10/12 (16 bytes)", 10, 12, 6_000_000, 16),
     SmokeCase("12 MHz @ 11/13 (64 bytes)", 11, 13, 12_000_000, 64),
     SmokeCase("250 kHz @ 10/12 (64 bytes)", 10, 12, 250_000, 64),
+    SmokeCase("250 kHz @ 10/12 (1024 bytes)", 10, 12, 250_000, 1024),
+    # 139 ms on the wire: the old fixed 50 ms deadline cut this frame off.
+    SmokeCase("234 kHz @ 10/12 (4096 bytes)", 10, 12, 234_375, 4096),
 ]
 
 
