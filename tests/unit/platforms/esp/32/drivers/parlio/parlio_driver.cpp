@@ -1378,6 +1378,43 @@ FL_TEST_CASE("ParlioEngine - max lanes configuration with data capture") {
     FL_CHECK(tx.bit_count > 0);
 }
 
+// On an ESP32-C6 the first tick of a 16-bit wide transfer stays on the pins
+// about 300 ns too long, so it must be idle-low, not the first LED bit.
+FL_TEST_CASE("ParlioEngine - 16-bit bus starts with an idle-low lead-in") {
+    // Lane bytes are all 0xFF, so without a lead-in the first tick is high.
+    auto leadingZeroBytes = [](size_t num_lanes, const ChipsetTimingConfig& timing) -> size_t {
+        resetMockHistory();
+        auto& driver = ParlioEngine::getInstance();
+        fl::vector<int> pins;
+        for (size_t i = 0; i < num_lanes; i++) {
+            pins.push_back(static_cast<int>(i) + 1);
+        }
+        const size_t lane_bytes = 3;
+        FL_REQUIRE(driver.initialize(num_lanes, pins, timing, 1));
+        fl::vector<uint8_t> scratch(num_lanes * lane_bytes, 0xFF);
+        FL_REQUIRE(driver.beginTransmission(scratch.data(), scratch.size(),
+                                            num_lanes, lane_bytes));
+        const auto& history = ParlioPeripheralMock::instance().getTransmissionHistory();
+        FL_REQUIRE(history.size() > 0);
+        const auto& sent = history[0].buffer_copy;
+        size_t zeros = 0;
+        while (zeros < sent.size() && sent[zeros] == 0) {
+            zeros++;
+        }
+        return zeros;
+    };
+
+    const ChipsetTimingConfig wave3 = getWS2812Timing();
+    const ChipsetTimingConfig wave8(225, 355, 645, 280, "WS2812B-V5");
+    // One wave unit per lane: 8 bits x 3 or 8 ticks, 2 bytes per tick.
+    FL_CHECK_EQ(leadingZeroBytes(16, wave3), 48);
+    FL_CHECK_EQ(leadingZeroBytes(16, wave8), 128);
+    // Narrower buses do not show the stretch and keep their layout.
+    FL_CHECK_EQ(leadingZeroBytes(8, wave3), 0);
+    FL_CHECK_EQ(leadingZeroBytes(8, wave8), 0);
+    FL_CHECK_EQ(leadingZeroBytes(1, wave8), 0);
+}
+
 FL_TEST_CASE("ParlioEngine - two channels with different lengths (padding test)") {
     resetMockHistory();
 
@@ -2101,7 +2138,7 @@ FL_TEST_CASE("ParlioBufferCalculator - boundaryPaddingBytes for all data widths"
 
     FL_SUBCASE("data_width = 16") {
         ParlioBufferCalculator calc{16};
-        FL_CHECK(calc.boundaryPaddingBytes() == 128);
+        FL_CHECK(calc.boundaryPaddingBytes() == 256); // 128 lead-in + 128 trailer
     }
 }
 
@@ -2197,7 +2234,7 @@ FL_TEST_CASE("ParlioBufferCalculator - dmaBufferSize basic calculations") {
 
     FL_SUBCASE("16 lanes, 1 LED per lane, no reset") {
         ParlioBufferCalculator calc{16};
-        FL_CHECK(calc.dmaBufferSize(48, 0) == 6272);
+        FL_CHECK(calc.dmaBufferSize(48, 0) == 6400);
     }
 }
 
@@ -2255,8 +2292,8 @@ FL_TEST_CASE("ParlioBufferCalculator - calculateRingBufferCapacity") {
                                                            FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES_PSRAM);
         // Full frame fits in one buffer using per-lane input bytes:
         // dmaBufferSize(768, 280) + 128
-        // = (48 + 768*48 + 84) + 128 = 36996 + 128 = 37124
-        FL_CHECK(capacity == 37124);
+        // = (48 + 48 + 768*48 + 84) + 128 = 37044 + 128 = 37172
+        FL_CHECK(capacity == 37172);
     }
 }
 

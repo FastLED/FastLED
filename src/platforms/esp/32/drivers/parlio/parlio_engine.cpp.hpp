@@ -869,9 +869,7 @@ ParlioEngine::populateDmaBuffer(u8* outputBuffer,
     bool is_first_byte = (startByte == 0);
 
     if (is_first_byte) {
-        // ITERATION 18: Testing zero padding to check for phase shift issues
-        constexpr size_t FRONT_PAD_BYTES = 0;  // NO front padding
-        size_t front_padding_total = FRONT_PAD_BYTES * mDataWidth;
+        const size_t front_padding_total = calc.frontPaddingBytes();
 
         // Boundary check
         if (outputIdx + front_padding_total > outputBufferCapacity) {
