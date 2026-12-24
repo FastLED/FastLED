@@ -139,6 +139,11 @@ fi
 
 # Run TypeScript Type Checking
 echo -e "${BLUE}Running TypeScript Type Checking...${NC}"
+cd "$PROJECT_ROOT"
+if [ ! -d "$COMPILER_DIR/node_modules/react" ] || [ ! -d "$COMPILER_DIR/node_modules/@fastled/gfx" ]; then
+    echo -e "${BLUE}Installing WASM compiler frontend dependencies for TypeScript type checking...${NC}"
+    uv run python -c "from ci.esbuild_frontend import ensure_frontend_dependencies; ensure_frontend_dependencies()" || exit 1
+fi
 cd "$COMPILER_DIR"
 
 if ! find_tsc; then
