@@ -1,82 +1,54 @@
-// @ts-nocheck
-/// <reference path="../../types.d.ts" />
-
-/* eslint-disable no-console */
-/* eslint-disable guard-for-in */
-/* eslint-disable no-restricted-syntax */
-
 /**
- * @fileoverview Graphics utility functions for FastLED
- * Provides screen mapping and coordinate calculation functions
+ * Strict TypeScript graphics utility functions for FastLED screen maps.
  */
 
-/**
- * @typedef {Object} StripData
- * @property {number} id
- * @property {number[]} leds
- * @property {Object} map
- * @property {number[]} map.x
- * @property {number[]} map.y
- * @property {number} [diameter]
- */
+import type { FrameDataWithMap, ScreenMapDict, ScreenMapGroup, ScreenMapStrip } from '../../src/engine/types.ts';
 
-/**
- * @typedef {Object} ScreenMapData
- * @property {number[]} [absMax] - Maximum coordinates array (computed on-demand)
- * @property {number[]} [absMin] - Minimum coordinates array (computed on-demand)
- * @property {{ [key: string]: any }} strips - Strip configuration data
- */
+export interface ScreenMapBoundsResult {
+  absMin: [number, number];
+  absMax: [number, number];
+}
 
-/**
- * @typedef {Array & {screenMap?: ScreenMapData}} FrameData
- */
+export interface LegacyScreenMap {
+  absMax?: [number, number];
+  absMin?: [number, number];
+  strips?: Record<string, ScreenMapStrip>;
+  _cachedBounds?: ScreenMapBoundsResult;
+}
 
-/**
- * Computes bounding box (absMin/absMax) from screenMap coordinate arrays
- * @param {ScreenMapData} screenMap - The screen mapping data with strips containing x/y arrays
- * @returns {{absMin: number[], absMax: number[]}} Bounding box with [minX, minY] and [maxX, maxY]
- */
-export function computeScreenMapBounds(screenMap) {
-  // Defensive programming: ensure screenMap exists and has expected structure
+export function computeScreenMapBounds(screenMap: LegacyScreenMap | ScreenMapGroup | null | undefined): ScreenMapBoundsResult {
   if (!screenMap || typeof screenMap !== 'object' || !screenMap.strips) {
     console.warn('computeScreenMapBounds: Invalid screenMap structure');
     return { absMin: [0, 0], absMax: [0, 0] };
   }
 
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
   let hasData = false;
 
-  // Iterate through all strips and find global min/max
-  for (const stripId in screenMap.strips) {
-    if (!Object.prototype.hasOwnProperty.call(screenMap.strips, stripId)) continue;
-    const strip = screenMap.strips[stripId];
-
-    if (!strip || !strip.map || !strip.map.x || !strip.map.y) {
+  for (const strip of Object.values(screenMap.strips)) {
+    const xArray = strip?.map?.x ?? strip?.x;
+    const yArray = strip?.map?.y ?? strip?.y;
+    if (!xArray || !yArray) {
       continue;
     }
 
-    const xArray = strip.map.x;
-    const yArray = strip.map.y;
     const len = Math.min(xArray.length, yArray.length);
-
-    for (let i = 0; i < len; i++) {
+    for (let i = 0; i < len; i += 1) {
       const x = xArray[i];
       const y = yArray[i];
-
       if (typeof x === 'number' && typeof y === 'number' && !Number.isNaN(x) && !Number.isNaN(y)) {
-        minX = Math.min(minX, x);
-        maxX = Math.max(maxX, x);
-        minY = Math.min(minY, y);
-        maxY = Math.max(maxY, y);
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
         hasData = true;
       }
     }
   }
 
-  // Return computed bounds or default [0,0] if no valid data
   if (!hasData) {
     return { absMin: [0, 0], absMax: [0, 0] };
   }
@@ -87,164 +59,72 @@ export function computeScreenMapBounds(screenMap) {
   };
 }
 
-/**
- * Determines if the LED layout represents a dense grid
- * @param {ScreenMapData} screenMap - The screen mapping data
- * @returns {boolean} - True if the layout is a dense grid (pixel density close to 1)
- */
-export function isDenseGrid(screenMap) {
-  // Defensive programming: ensure screenMap exists and has expected structure
-  if (!screenMap || typeof screenMap !== 'object') {
-    console.warn('isDenseGrid: screenMap is not a valid object');
+export function isDenseGrid(screenMap: LegacyScreenMap | null | undefined): boolean {
+  if (!screenMap || typeof screenMap !== 'object' || !screenMap.strips || typeof screenMap.strips !== 'object') {
     return false;
   }
 
-  if (!screenMap.strips || typeof screenMap.strips !== 'object') {
-    console.warn('isDenseGrid: screenMap.strips is not a valid object');
-    return false;
-  }
-
-  // Check if all pixel densities are undefined
-  let allPixelDensitiesUndefined = true;
-  for (const stripId in screenMap.strips) {
-    if (!Object.prototype.hasOwnProperty.call(screenMap.strips, stripId)) continue;
-    const strip = screenMap.strips[stripId];
+  let totalPixels = 0;
+  for (const strip of Object.values(screenMap.strips)) {
     if (!strip || typeof strip !== 'object') {
-      console.warn(`isDenseGrid: Invalid strip data for strip ${stripId}`);
       continue;
     }
-    allPixelDensitiesUndefined = allPixelDensitiesUndefined && (strip.diameter === undefined);
-    if (!allPixelDensitiesUndefined) {
-      break;
+    if (strip.diameter !== undefined) {
+      return false;
+    }
+    const xs = strip.map?.x ?? strip.x;
+    const ys = strip.map?.y ?? strip.y;
+    if (xs && ys) {
+      totalPixels += Math.min(xs.length, ys.length);
     }
   }
 
-  if (!allPixelDensitiesUndefined) {
-    return false;
-  }
-
-  // Calculate total pixels by iterating screenMap.strips directly
-  let totalPixels = 0;
-
-  for (const stripId in screenMap.strips) {
-    if (!Object.prototype.hasOwnProperty.call(screenMap.strips, stripId)) continue;
-    const stripMap = screenMap.strips[stripId];
-
-    if (stripMap && stripMap.map && stripMap.map.x && stripMap.map.y) {
-      const len = Math.min(stripMap.map.x.length, stripMap.map.y.length);
-      totalPixels += len;
-    }
-  }
-
-  // Compute bounds from x/y coordinate arrays
   const bounds = computeScreenMapBounds(screenMap);
   const width = 1 + (bounds.absMax[0] - bounds.absMin[0]);
   const height = 1 + (bounds.absMax[1] - bounds.absMin[1]);
   const screenArea = width * height;
-
-  // Avoid division by zero
   if (screenArea <= 0) {
-    console.warn('isDenseGrid: Invalid screen area calculation');
     return false;
   }
 
   const pixelDensity = totalPixels / screenArea;
-
-  // Return true if density is close to 1 (indicating a grid)
   return pixelDensity > 0.9 && pixelDensity < 1.1;
 }
 
-/**
- * Check if all pixel densities are undefined in the screen map
- * @param {FrameData} frameData - Frame data containing screen map
- * @returns {boolean} True if all pixel densities are undefined
- */
-function allPixelDensitiesUndefined(frameData) {
-  // Defensive programming: ensure frameData exists and has screenMap
+export function allPixelDensitiesUndefined(frameData: FrameDataWithMap | { screenMap?: LegacyScreenMap | ScreenMapDict } | null | undefined): boolean {
   if (!frameData || typeof frameData !== 'object') {
-    console.warn('allPixelDensitiesUndefined: frameData is not a valid object');
     return true;
   }
-
-  const { screenMap } = frameData;
+  const screenMap = (frameData as { screenMap?: LegacyScreenMap }).screenMap;
   if (!screenMap || !screenMap.strips || typeof screenMap.strips !== 'object') {
-    console.warn('allPixelDensitiesUndefined: screenMap or screenMap.strips not found');
     return true;
   }
-
-  let allPixelDensitiesUndefined = true;
-  for (const stripId in screenMap.strips) {
-    if (!Object.prototype.hasOwnProperty.call(screenMap.strips, stripId)) continue;
-    const strip = screenMap.strips[stripId];
-    if (!strip || typeof strip !== 'object') {
-      console.warn(`allPixelDensitiesUndefined: Invalid strip data for strip ${stripId}`);
-      continue;
-    }
-    allPixelDensitiesUndefined = allPixelDensitiesUndefined && (strip.diameter === undefined);
-    if (!allPixelDensitiesUndefined) {
-      break;
+  for (const strip of Object.values(screenMap.strips)) {
+    if (strip && strip.diameter !== undefined) {
+      return false;
     }
   }
-  return allPixelDensitiesUndefined;
+  return true;
 }
 
-/**
- * Check if screen map is a dense screen map (has valid position data)
- * @param {FrameData} frameData - Frame data containing screen map
- * @returns {boolean} True if screen map is dense
- */
-function isDenseScreenMap(frameData) {
-  if (!frameData || typeof frameData !== 'object') {
+export function isDenseScreenMap(frameData: unknown): boolean {
+  if (!Array.isArray(frameData)) {
     return false;
   }
-
   for (const strip of frameData) {
-    if (strip && strip.map && strip.map.x && strip.map.y) {
+    const map = (strip as { map?: { x?: number[]; y?: number[] } } | null)?.map;
+    if (map?.x && map?.y) {
       return true;
     }
   }
   return false;
 }
 
-/**
- * Create screen bounds calculation functions
- * @param {FrameData} frameData - Frame data containing screen map
- * @returns {Object} Object containing coordinate calculation functions
- */
-function createScreenBoundsCalculation(frameData) {
-  // Defensive programming: ensure frameData and screenMap exist
-  if (!frameData || typeof frameData !== 'object') {
-    console.warn('createScreenBoundsCalculation: frameData is not a valid object, returning default functions');
-    return {
-      calcXPosition: (x) => x,
-      calcYPosition: (y) => y,
-    };
-  }
-
-  const { screenMap } = frameData;
-  if (!screenMap || !screenMap.strips || typeof screenMap.strips !== 'object') {
-    console.warn('createScreenBoundsCalculation: Invalid frameData - missing screenMap or strips, returning default functions');
-    return {
-      calcXPosition: (x) => x,
-      calcYPosition: (y) => y,
-    };
-  }
-
+export function createScreenBoundsCalculation(
+  _frameData: unknown,
+): { calcXPosition: (x: number) => number; calcYPosition: (y: number) => number } {
   return {
-    /**
-     * Calculate X position
-     * @param {number} x - X coordinate
-     * @returns {number} Calculated X position
-     */
-    calcXPosition: (x) => x, // Placeholder implementation
-    /**
-     * Calculate Y position
-     * @param {number} y - Y coordinate
-     * @returns {number} Calculated Y position
-     */
-    calcYPosition: (y) => y // Placeholder implementation
-    ,
+    calcXPosition: (x: number) => x,
+    calcYPosition: (y: number) => y,
   };
 }
-
-export { allPixelDensitiesUndefined, createScreenBoundsCalculation, isDenseScreenMap };

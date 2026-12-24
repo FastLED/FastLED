@@ -56,13 +56,15 @@ if ! find_eslint; then
     exit 1
 fi
 
+# Ensure relative discovery paths always run from the repository root
+cd "$PROJECT_ROOT"
+
 # Check if files need linting using fingerprint cache (from project root)
 # Skip cache check if FASTLED_NO_FINGERPRINT is set
 if [ "${FASTLED_NO_FINGERPRINT:-0}" = "1" ]; then
     echo -e "${BLUE}Skipping cache check (--no-fingerprint flag set)${NC}"
 else
     echo -e "${BLUE}Checking if TypeScript files need linting...${NC}"
-    cd "$PROJECT_ROOT"
     if uv run python ci/js_lint_cache.py check; then
         echo -e "${BLUE}TypeScript files changed - proceeding with linting${NC}"
     else
@@ -72,7 +74,7 @@ else
 fi
 
 # Find TypeScript files in WASM compiler (exclude node_modules, dist, vendor)
-WASM_TS_FILES=$(find src/platforms/wasm/compiler -name "*.ts" -type f -not -path "*/node_modules/*" -not -path "*/dist/*" -not -path "*/vendor/*" -not -name "*.d.ts" 2>/dev/null)
+WASM_TS_FILES=$(find src/platforms/wasm/compiler \( -name "*.ts" -o -name "*.tsx" \) -type f -not -path "*/node_modules/*" -not -path "*/dist/*" -not -path "*/vendor/*" -not -name "*.d.ts" 2>/dev/null)
 # Find remaining JS files (audio worklet, etc.)
 WASM_JS_FILES=$(find src/platforms/wasm/compiler -name "*.js" -type f -not -path "*/node_modules/*" -not -path "*/dist/*" -not -path "*/vendor/*" 2>/dev/null)
 # Find TypeScript files in avr8js
@@ -109,6 +111,8 @@ LINT_TARGETS=()
 if [ -n "$WASM_TS_FILES" ]; then
     LINT_TARGETS+=("$PROJECT_ROOT/src/platforms/wasm/compiler/*.ts")
     LINT_TARGETS+=("$PROJECT_ROOT/src/platforms/wasm/compiler/modules/**/*.ts")
+    LINT_TARGETS+=("$PROJECT_ROOT/src/platforms/wasm/compiler/src/**/*.ts")
+    LINT_TARGETS+=("$PROJECT_ROOT/src/platforms/wasm/compiler/src/**/*.tsx")
 fi
 
 # Add WASM JavaScript files (audio worklet, etc.)
@@ -125,7 +129,7 @@ fi
 # (ESLint resolves parser modules relative to the config file location)
 cp "$PROJECT_ROOT/src/platforms/wasm/compiler/.eslintrc.cjs" ".eslintrc.cjs" 2>/dev/null || true
 
-if "$ESLINT_BIN" --no-eslintrc --no-inline-config -c .eslintrc.cjs "${LINT_TARGETS[@]}"; then
+if "$ESLINT_BIN" --no-eslintrc --no-inline-config --no-error-on-unmatched-pattern -c .eslintrc.cjs "${LINT_TARGETS[@]}"; then
     echo -e "${GREEN}ESLint completed successfully${NC}"
 else
     echo -e "${RED}ERROR: ESLint failed${NC}"

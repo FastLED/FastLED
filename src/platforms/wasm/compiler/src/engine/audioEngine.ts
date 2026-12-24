@@ -1,0 +1,309 @@
+/**
+ * Strict TypeScript WebAudio + AudioWorklet (with ScriptProcessor fallback)
+ * engine for FastLED audio-reactive sketches.
+ *
+ * Streams Int16 PCM buffers directly to the WASM worker without coupling to DOM
+ * elements. React UI controls subscribe to `engineStore.getSnapshot().audio`.
+ */
+
+import { engineStore } from './store.ts';
+
+export type SampleSink = (samples: Int16Array, timestampMs: number) => void;
+
+export class FastLEDAudioEngine {
+  private readonly sink: SampleSink;
+  private audioContext: AudioContext | null = null;
+  private workletLoaded = false;
+  private opGen = 0;
+  private workletNode: AudioWorkletNode | null = null;
+  private scriptNode: ScriptProcessorNode | null = null;
+  private sourceNode: MediaElementAudioSourceNode | MediaStreamAudioSourceNode | null = null;
+  private mediaStream: MediaStream | null = null;
+  private audioElement: HTMLAudioElement | null = null;
+  private objectUrl: string | null = null;
+  private lastLevelEmit = 0;
+
+  constructor(sink: SampleSink) {
+    this.sink = sink;
+  }
+
+  private async ensureAudioContext(): Promise<AudioContext> {
+    if (!this.audioContext) {
+      const Ctor =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctor) {
+        throw new Error('Web Audio API is not supported in this browser.');
+      }
+      this.audioContext = new Ctor();
+    }
+    if (this.audioContext.state === 'suspended') {
+      await this.audioContext.resume();
+    }
+    return this.audioContext;
+  }
+
+  private async attachProcessor(
+    ctx: AudioContext,
+    source: AudioNode,
+    connectToDestination: boolean,
+  ): Promise<void> {
+    this.disconnectNodes();
+
+    const handlePacket = (samples: Int16Array, rms: number, timestampMs: number): void => {
+      this.sink(samples, timestampMs);
+      const now = performance.now();
+      if (now - this.lastLevelEmit >= 80) {
+        this.lastLevelEmit = now;
+        engineStore.updateAudio({ level: Math.min(1, rms * 3.5) });
+      }
+    };
+
+    if (typeof AudioWorkletNode !== 'undefined' && ctx.audioWorklet) {
+      try {
+        if (!this.workletLoaded) {
+          await ctx.audioWorklet.addModule('./audio_worklet_processor.js');
+          this.workletLoaded = true;
+        }
+        const worklet = new AudioWorkletNode(ctx, 'fastled-audio-processor');
+        worklet.port.onmessage = (event: MessageEvent) => {
+          const msg = event.data as {
+            type?: string;
+            data?: { samples?: Int16Array; rms?: number; timestamp?: number };
+          };
+          if (msg?.type === 'audioData' && msg.data?.samples) {
+            handlePacket(msg.data.samples, msg.data.rms ?? 0, msg.data.timestamp ?? Date.now());
+          }
+        };
+        worklet.port.postMessage({ type: 'init', data: { sampleRate: ctx.sampleRate, bufferSize: 512 } });
+        source.connect(worklet);
+        if (connectToDestination) {
+          worklet.connect(ctx.destination);
+        }
+        this.workletNode = worklet;
+        return;
+      } catch {
+        // Fall back cleanly to ScriptProcessorNode if AudioWorklet fails to load.
+      }
+    }
+
+    const script = ctx.createScriptProcessor(512, 1, 1);
+    script.onaudioprocess = (event: AudioProcessingEvent) => {
+      const input = event.inputBuffer.getChannelData(0);
+      const output = event.outputBuffer.getChannelData(0);
+      if (connectToDestination) {
+        output.set(input);
+      } else {
+        output.fill(0);
+      }
+      let sum = 0;
+      const pcm = new Int16Array(input.length);
+      for (let i = 0; i < input.length; i += 1) {
+        const s = Math.max(-1, Math.min(1, input[i]));
+        sum += s * s;
+        pcm[i] = Math.round(s * 32767);
+      }
+      const rms = Math.sqrt(sum / Math.max(1, input.length));
+      if (rms > 0.001) {
+        handlePacket(pcm, rms, Math.floor(ctx.currentTime * 1000));
+      }
+    };
+    source.connect(script);
+    script.connect(ctx.destination);
+    this.scriptNode = script;
+  }
+
+  private disconnectNodes(): void {
+    try {
+      this.sourceNode?.disconnect();
+    } catch {
+      // Ignore already-disconnected errors.
+    }
+    try {
+      this.workletNode?.port.postMessage({ type: 'stop' });
+      this.workletNode?.disconnect();
+    } catch {
+      // Ignore cleanup errors.
+    }
+    try {
+      this.scriptNode?.disconnect();
+    } catch {
+      // Ignore cleanup errors.
+    }
+    this.workletNode = null;
+    this.scriptNode = null;
+  }
+
+  async loadFile(file: File): Promise<void> {
+    this.stop();
+    const gen = this.opGen;
+    try {
+      const ctx = await this.ensureAudioContext();
+      if (gen !== this.opGen) return;
+      const url = URL.createObjectURL(file);
+      this.objectUrl = url;
+
+      const audio = new Audio(url);
+      audio.loop = true;
+      audio.crossOrigin = 'anonymous';
+      this.audioElement = audio;
+
+      audio.addEventListener('loadedmetadata', () => {
+        engineStore.updateAudio({ duration: Number.isFinite(audio.duration) ? audio.duration : 0 });
+      });
+      audio.addEventListener('timeupdate', () => {
+        engineStore.updateAudio({ currentTime: audio.currentTime });
+      });
+      audio.addEventListener('play', () => {
+        engineStore.updateAudio({ playing: true });
+      });
+      audio.addEventListener('pause', () => {
+        engineStore.updateAudio({ playing: false, level: 0 });
+      });
+
+      const source = ctx.createMediaElementSource(audio);
+      this.sourceNode = source;
+      await this.attachProcessor(ctx, source, true);
+      if (gen !== this.opGen) {
+        this.disconnectNodes();
+        audio.pause();
+        audio.src = '';
+        URL.revokeObjectURL(url);
+        return;
+      }
+
+      engineStore.updateAudio({
+        source: 'file',
+        fileName: file.name,
+        playing: false,
+        currentTime: 0,
+        duration: 0,
+        level: 0,
+        error: null,
+      });
+
+      await audio.play();
+    } catch (error) {
+      if (gen !== this.opGen) return;
+      const message = error instanceof Error ? error.message : String(error);
+      engineStore.updateAudio({ error: `Audio file failed: ${message}`, playing: false });
+    }
+  }
+
+  toggleFilePlayback(): void {
+    if (!this.audioElement) {
+      return;
+    }
+    if (this.audioElement.paused) {
+      void this.audioElement.play().catch((error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        engineStore.updateAudio({ error: `Playback failed: ${message}` });
+      });
+    } else {
+      this.audioElement.pause();
+    }
+  }
+
+  seekFile(seconds: number): void {
+    if (!this.audioElement || !Number.isFinite(seconds)) {
+      return;
+    }
+    this.audioElement.currentTime = Math.max(0, Math.min(this.audioElement.duration || 0, seconds));
+    engineStore.updateAudio({ currentTime: this.audioElement.currentTime });
+  }
+
+  async startMicrophone(): Promise<void> {
+    this.stop();
+    const gen = this.opGen;
+    try {
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        throw new Error('Microphone capture requires navigator.mediaDevices.getUserMedia.');
+      }
+      const ctx = await this.ensureAudioContext();
+      if (gen !== this.opGen) return;
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      });
+      if (gen !== this.opGen) {
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        return;
+      }
+      this.mediaStream = stream;
+      const source = ctx.createMediaStreamSource(stream);
+      this.sourceNode = source;
+      await this.attachProcessor(ctx, source, false);
+      if (gen !== this.opGen) {
+        this.disconnectNodes();
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+        return;
+      }
+
+      engineStore.updateAudio({
+        source: 'mic',
+        fileName: 'Live Microphone',
+        playing: true,
+        currentTime: 0,
+        duration: 0,
+        level: 0,
+        error: null,
+      });
+    } catch (error) {
+      if (gen !== this.opGen) return;
+      const message = error instanceof Error ? error.message : String(error);
+      engineStore.updateAudio({
+        source: 'none',
+        playing: false,
+        fileName: null,
+        level: 0,
+        error: `Microphone unavailable: ${message}`,
+      });
+    }
+  }
+
+  stop(): void {
+    this.opGen += 1;
+    this.disconnectNodes();
+    if (this.audioElement) {
+      this.audioElement.pause();
+      this.audioElement.src = '';
+      this.audioElement = null;
+    }
+    if (this.objectUrl) {
+      URL.revokeObjectURL(this.objectUrl);
+      this.objectUrl = null;
+    }
+    if (this.mediaStream) {
+      for (const track of this.mediaStream.getTracks()) {
+        track.stop();
+      }
+      this.mediaStream = null;
+    }
+    this.sourceNode = null;
+    engineStore.updateAudio({
+      source: 'none',
+      playing: false,
+      fileName: null,
+      currentTime: 0,
+      duration: 0,
+      level: 0,
+      error: null,
+    });
+  }
+
+  dispose(): void {
+    this.stop();
+    this.workletLoaded = false;
+    if (this.audioContext) {
+      void this.audioContext.close().catch(() => {});
+      this.audioContext = null;
+    }
+  }
+}

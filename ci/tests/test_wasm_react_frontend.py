@@ -1,0 +1,371 @@
+"""Browser layout and interaction regressions for the React WASM frontend (#5729)."""
+
+import json
+import os
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+import pytest
+from playwright.sync_api import (
+    ConsoleMessage,
+    Page,
+    Response,
+    sync_playwright,
+)
+from playwright.sync_api import Error as PlaywrightError
+
+from ci.esbuild_frontend import build_dist
+from ci.util.json_types import as_object, get_bool, load_json
+
+
+pytestmark = pytest.mark.slow
+
+
+def _mock_wasm_js(with_controls: bool) -> str:
+    controls_block = (
+        """
+            if (typeof globalThis.FastLED_onUiElementsAdded === 'function') {
+              globalThis.FastLED_onUiElementsAdded([
+                { id: 1, name: 'Brightness', type: 'slider', value: 128, min: 0, max: 255, step: 1, group: 'Display' },
+                { id: 2, name: 'Flow Speed', type: 'slider', value: 42, min: 1, max: 100, step: 1, group: 'Display' },
+                { id: 3, name: 'Palette', type: 'dropdown', value: 0, options: ['Ocean', 'Heat', 'Rainbow'], group: 'Display' },
+                { id: 4, name: 'Reverse', type: 'checkbox', value: false, group: 'Display' },
+                { id: 5, name: 'Pulse', type: 'button', value: false, group: 'Actions' },
+                { id: 6, name: 'LED Count', type: 'number', value: 64, min: 1, max: 256, step: 1, group: 'Actions' },
+                { id: 7, name: 'About', type: 'help', markdownContent: 'Smoke test sketch', group: 'Actions' },
+              ]);
+            }
+        """
+        if with_controls
+        else ""
+    )
+    return f"""
+async function fastled(moduleConfig = {{}}) {{
+  const mem = new ArrayBuffer(65536);
+  const HEAPU8 = new Uint8Array(mem);
+  const HEAP32 = new Int32Array(mem);
+  let heapCursor = 64;
+  let controlsAdded = false;
+  let frame = 0;
+
+  function writeUtf8(str) {{
+    const bytes = new TextEncoder().encode(str);
+    const ptr = heapCursor;
+    heapCursor += bytes.length + 16;
+    if (heapCursor > 60000) heapCursor = 64;
+    HEAPU8.set(bytes, ptr);
+    HEAPU8[ptr + bytes.length] = 0;
+    return {{ ptr, len: bytes.length }};
+  }}
+
+  return {{
+    HEAPU8,
+    HEAP32,
+    _malloc(n) {{
+      const p = heapCursor;
+      heapCursor += ((n + 7) & ~7);
+      if (heapCursor > 60000) heapCursor = 64;
+      return p;
+    }},
+    _free() {{}},
+    getValue(ptr) {{
+      return HEAP32[ptr >> 2];
+    }},
+    UTF8ToString(ptr, len) {{
+      const slice = typeof len === 'number' ? HEAPU8.subarray(ptr, ptr + len) : HEAPU8.subarray(ptr);
+      return new TextDecoder().decode(slice);
+    }},
+    cwrap(name) {{
+      if (name === 'extern_setup') {{
+        return () => {{
+          if (moduleConfig.print) {{
+            moduleConfig.print('FlowRing setup complete');
+          }}
+          if (typeof globalThis.FastLED_onStripUpdate === 'function') {{
+            globalThis.FastLED_onStripUpdate({{
+              event: 'set_canvas_map',
+              strip_id: 0,
+              map: {{ x: [0, 1, 2, 3], y: [0, 0, 1, 1] }},
+              diameter: 0.5,
+            }});
+          }}
+          if (!controlsAdded) {{
+            controlsAdded = true;
+            {controls_block}
+          }}
+          return 0;
+        }};
+      }}
+      if (name === 'extern_loop') {{
+        return () => {{
+          frame += 1;
+          if (frame === 1 && moduleConfig.print) {{
+            moduleConfig.print('FlowRing frame 1');
+          }}
+          return 0;
+        }};
+      }}
+      if (name === 'getFrameData') {{
+        return (sizePtr) => {{
+          const {{ ptr, len }} = writeUtf8(JSON.stringify([{{ strip_id: 0, type: 'r8g8b8' }}]));
+          HEAP32[sizePtr >> 2] = len;
+          return ptr;
+        }};
+      }}
+      if (name === 'getStripPixelData') {{
+        return (_stripId, sizePtr) => {{
+          const ptr = heapCursor;
+          heapCursor += 32;
+          if (heapCursor > 60000) heapCursor = 64;
+          for (let i = 0; i < 12; i += 3) {{
+            HEAPU8[ptr + i] = 255;
+            HEAPU8[ptr + i + 1] = 80;
+            HEAPU8[ptr + i + 2] = 30;
+          }}
+          HEAP32[sizePtr >> 2] = 12;
+          return ptr;
+        }};
+      }}
+      if (name === 'getScreenMapData' || name === 'getUiUpdateData') {{
+        return () => 0;
+      }}
+      return () => 0;
+    }},
+  }};
+}}
+"""
+
+
+def _mime_type(path: Path) -> str:
+    return {
+        ".html": "text/html; charset=utf-8",
+        ".js": "text/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".woff2": "font/woff2",
+        ".ttf": "font/ttf",
+        ".svg": "image/svg+xml",
+    }.get(path.suffix, "application/octet-stream")
+
+
+@pytest.fixture(scope="module")
+def built_dist() -> Path:
+    return build_dist()
+
+
+@pytest.fixture(scope="module")
+def mock_server_url(built_dist: Path) -> Iterator[str]:
+    state = {"with_controls": True}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            del format, args
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            req_path = parsed.path.lstrip("/")
+            if req_path == "_mode/empty":
+                state["with_controls"] = False
+                self._send(200, "text/plain", b"ok")
+                return
+            if req_path == "_mode/controls":
+                state["with_controls"] = True
+                self._send(200, "text/plain", b"ok")
+                return
+            if not req_path:
+                req_path = "index.html"
+            if req_path == "fastled.js":
+                body = _mock_wasm_js(state["with_controls"]).encode("utf-8")
+                self._send(200, "text/javascript; charset=utf-8", body)
+                return
+            if req_path == "asset_manifest.json":
+                self._send(
+                    200,
+                    "application/json; charset=utf-8",
+                    json.dumps({"files": []}).encode("utf-8"),
+                )
+                return
+            target = (built_dist / req_path).resolve()
+            if target.is_file() and built_dist.resolve() in target.parents:
+                self._send(200, _mime_type(target), target.read_bytes())
+                return
+            self._send(404, "text/plain", f"missing: {req_path}".encode("utf-8"))
+
+        def _send(self, code: int, content_type: str, body: bytes) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture(scope="module")
+def browser_page() -> Iterator[Page]:
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+            env={
+                key: value
+                for key, value in os.environ.items()
+                if key != "WAYLAND_DISPLAY"
+            },
+        )
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = context.new_page()
+        yield page
+        context.close()
+        browser.close()
+
+
+@pytest.mark.parametrize(
+    ("width", "height"),
+    [(1440, 900), (1024, 768), (800, 600), (390, 844)],
+)
+def test_react_frontend_layout_invariants(
+    browser_page: Page, mock_server_url: str, width: int, height: int
+) -> None:
+    page = browser_page
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+    dup_three: list[str] = []
+    failed_urls: list[str] = []
+
+    def on_console(msg: ConsoleMessage) -> None:
+        text = msg.text
+        if "Multiple instances of Three.js" in text:
+            dup_three.append(text)
+        if msg.type == "error":
+            console_errors.append(text)
+
+    def on_pageerror(err: PlaywrightError) -> None:
+        page_errors.append(str(err))
+
+    def on_response(resp: Response) -> None:
+        if resp.status >= 400 and "screenmap.json" not in resp.url:
+            failed_urls.append(f"{resp.status} {resp.url}")
+
+    page.on("console", on_console)
+    page.on("pageerror", on_pageerror)
+    page.on("response", on_response)
+    try:
+        page.request.get(f"{mock_server_url}/_mode/controls")
+        page.set_viewport_size({"width": width, "height": height})
+        page.goto(f"{mock_server_url}/", wait_until="networkidle")
+        page.wait_for_selector("#ui-controls input[type='range']", timeout=10000)
+
+        raw_metrics: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+            """() => JSON.stringify((() => {
+            const overflowX = document.documentElement.scrollWidth - window.innerWidth;
+            const canvas = document.querySelector('#myCanvas');
+            const controls = document.querySelector('#ui-controls');
+            const canvasRect = canvas ? canvas.getBoundingClientRect() : null;
+            const controlsRect = controls ? controls.getBoundingClientRect() : null;
+            const overlaps = (a, b) =>
+              !!(a && b && a.width > 0 && b.width > 0 &&
+                 a.left < b.right - 1 && a.right > b.left + 1 &&
+                 a.top < b.bottom - 1 && a.bottom > b.top + 1);
+
+            let sliderOverlaps = 0;
+            const sliderRows = document.querySelectorAll('#ui-controls .slider-control');
+            for (const row of sliderRows) {
+              const header = row.querySelector('.fl-control-row')?.getBoundingClientRect();
+              const input = row.querySelector('input[type="range"]')?.getBoundingClientRect();
+              if (overlaps(header, input)) {
+                sliderOverlaps += 1;
+              }
+            }
+
+            const landmarks = document.querySelectorAll('header, nav, main, aside').length;
+            const ariaAttrs = document.querySelectorAll('[aria-label], [aria-pressed], [aria-expanded], [role]').length;
+            return {
+              overflowX,
+              canvasOverlapsControls: overlaps(canvasRect, controlsRect),
+              sliderCount: sliderRows.length,
+              sliderOverlaps,
+              landmarks,
+              ariaAttrs,
+            };
+        })())"""
+        )
+        assert isinstance(raw_metrics, str)
+        metrics = as_object(load_json(raw_metrics))
+        overflow_x = metrics.get("overflowX")
+        slider_count = metrics.get("sliderCount")
+        slider_overlaps = metrics.get("sliderOverlaps")
+        landmarks = metrics.get("landmarks")
+        aria_attrs = metrics.get("ariaAttrs")
+
+        assert isinstance(overflow_x, (int, float)) and overflow_x <= 0, (
+            f"horizontal overflow at {width}x{height}: {metrics}"
+        )
+        assert not get_bool(metrics, "canvasOverlapsControls"), (
+            f"canvas overlaps controls at {width}x{height}"
+        )
+        assert slider_count == 2
+        assert slider_overlaps == 0, f"slider label/track overlap at {width}x{height}"
+        assert isinstance(landmarks, int) and landmarks >= 4
+        assert isinstance(aria_attrs, int) and aria_attrs >= 10
+        assert dup_three == []
+        assert failed_urls == []
+        assert page_errors == []
+        assert console_errors == []
+    finally:
+        page.remove_listener("console", on_console)
+        page.remove_listener("pageerror", on_pageerror)
+        page.remove_listener("response", on_response)
+
+
+def test_react_frontend_interactions(browser_page: Page, mock_server_url: str) -> None:
+    page = browser_page
+    page.request.get(f"{mock_server_url}/_mode/controls")
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.goto(f"{mock_server_url}/", wait_until="networkidle")
+    page.wait_for_selector("#ui-controls input[type='range']", timeout=10000)
+
+    # Clicking canvas must NOT hijack into stdout drawer.
+    page.click("#myCanvas")
+    assert page.locator(".fl-drawer").count() == 0
+
+    # Live Tile <-> Bloom switch must not reload the page.
+    page.evaluate("() => { window.__stayAlive = true; }")
+    page.click("button:has-text('Tile')")
+    assert page.evaluate("() => window.__stayAlive === true")
+    page.click("button:has-text('Bloom')")
+    assert page.evaluate("() => window.__stayAlive === true")
+
+    # Video Settings dialog opens and persists FPS to localStorage.
+    page.click("button:has-text('Video')")
+    page.wait_for_selector("#video-settings-popup[open]")
+    page.select_option("#video-fps", "30")
+    page.click("#video-settings-apply")
+    persisted_fps: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "() => JSON.parse(localStorage.getItem('fastled.videoSettings.v1') || '{}').fps ?? null"
+    )
+    assert persisted_fps == 30
+
+    # Serial Console separates sketch stdout from engine debug logs.
+    page.click("button:has-text('Console')")
+    page.wait_for_selector("#output")
+    console_text = page.locator("#output").inner_text()
+    assert "FlowRing setup complete" in console_text
+    assert "[Worker" not in console_text
+
+    # No-UI sketch (e.g. Blink) renders clean centered canvas without empty aside.
+    page.request.get(f"{mock_server_url}/_mode/empty")
+    page.goto(f"{mock_server_url}/", wait_until="networkidle")
+    page.wait_for_selector("#myCanvas")
+    page.wait_for_timeout(300)
+    assert page.locator("#ui-controls").count() == 0

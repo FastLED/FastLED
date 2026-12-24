@@ -3,18 +3,57 @@
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import Page, Route, sync_playwright
+from running_process import RunningProcess
+
+from ci.esbuild_frontend import ensure_frontend_dependencies, install_esbuild
 
 
 COMPILER = Path(__file__).resolve().parents[2] / "src/platforms/wasm/compiler"
 pytestmark = pytest.mark.slow
 
 
+def _pretranspile_compiler_ts(esbuild_bin: Path) -> dict[str, str]:
+    """Transpile compiler TypeScript modules before launching Playwright.
+
+    Running a child process inside Playwright's synchronous route handler can
+    deadlock its greenlet event loop, so transpile eagerly into memory once.
+    """
+    transpiled: dict[str, str] = {}
+    for rel_dir in ("modules/graphics", "src/engine"):
+        base = COMPILER / rel_dir
+        if not base.is_dir():
+            continue
+        for file_path in sorted(base.rglob("*.ts")):
+            rel_key = file_path.relative_to(COMPILER).as_posix()
+            result = RunningProcess.run(
+                [
+                    str(esbuild_bin),
+                    str(file_path),
+                    "--format=esm",
+                    "--target=es2022",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            transpiled[rel_key] = cast(
+                str,
+                result.stdout,  # pyright: ignore[reportAny] -- RunningProcess stub types stdout as Any
+            )
+    return transpiled
+
+
 @pytest.fixture(scope="module")
 def graphics_page() -> Iterator[Page]:
+    ensure_frontend_dependencies()
+    esbuild_bin = install_esbuild()
+    transpiled_ts = _pretranspile_compiler_ts(esbuild_bin)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
             args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
@@ -38,9 +77,12 @@ def graphics_page() -> Iterator[Page]:
                     }}</script><canvas id='canvas'></canvas>""",
                 )
             else:
+                body = transpiled_ts.get(path)
+                if body is None:
+                    body = (COMPILER / path).read_text(encoding="utf-8")
                 route.fulfill(
                     content_type="text/javascript",
-                    body=(COMPILER / path).read_text(encoding="utf-8"),
+                    body=body,
                 )
 
         page.route("http://wasm.test/**", serve_source)
@@ -84,8 +126,10 @@ def test_diameter_renders_led(
 
 @pytest.mark.parametrize("offscreen", [False, True])
 def test_strips_share_coordinates(graphics_page: Page, offscreen: bool) -> None:
-    result = graphics_page.evaluate(
-        """(offscreen) => {
+    result = cast(
+        list[dict[str, object]],
+        graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+            """(offscreen) => {
         const canvas = offscreen ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
         const manager = new GraphicsManager({canvas});
         const positive = Array.from({length: 256}, (_, i) => i);
@@ -116,7 +160,8 @@ def test_strips_share_coordinates(graphics_page: Page, offscreen: bool) -> None:
         manager.gl.getExtension('WEBGL_lose_context').loseContext();
         return results;
     }""",
-        offscreen,
+            offscreen,
+        ),
     )
     for frame in result:
         assert frame == {

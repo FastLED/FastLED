@@ -1,294 +1,159 @@
-// @ts-nocheck
-/// <reference path="../../types.d.ts" />
-
 /**
- * FastLED Graphics Manager Module
+ * Strict TypeScript 2D WebGL Graphics Manager for FastLED WebAssembly.
  *
- * High-performance 2D graphics rendering system for FastLED WebAssembly applications.
- * Uses WebGL for hardware-accelerated pixel rendering and supports real-time LED strip visualization.
- *
- * @module GraphicsManager
+ * Uses WebGL NEAREST filtering for crisp pixel-perfect LED grid rendering and
+ * never mutates `canvas.style.width/height` (CSS owns display layout).
  */
 
-/* eslint-disable no-console */
-/* eslint-disable no-restricted-syntax */
-/* eslint-disable max-len */
-/* eslint-disable guard-for-in */
-/* eslint-disable camelcase */
-/* eslint-disable no-plusplus */
-/* eslint-disable no-continue */
+import type { FrameDataWithMap, ScreenMapDict, ScreenMapStrip, StripFrameData } from '../../src/engine/types.ts';
+import { computeScreenMapBounds, type LegacyScreenMap } from './graphics_utils.ts';
 
-import { computeScreenMapBounds } from './graphics_utils.ts';
-
-/**
- * @typedef {Object} StripData
- * @property {number} strip_id - Unique identifier for the LED strip
- * @property {Uint8Array} pixel_data - Raw pixel data (RGB values)
- * @property {number} length - Number of LEDs in the strip
- */
-
-/**
- * @typedef {Object} ScreenMapData
- * @property {number[]} [absMax] - Maximum coordinates array (computed on-demand)
- * @property {number[]} [absMin] - Minimum coordinates array (computed on-demand)
- * @property {{ [key: string]: any }} strips - Strip configuration data
- */
-
-/**
- * @typedef {Object} FrameData
- * @property {number} strip_id - Strip identifier
- * @property {Uint8Array} pixel_data - RGB pixel data (3 bytes per pixel)
- * @property {ScreenMapData} screenMap - Screen coordinate mapping data
- */
-
-/**
- * Creates and injects WebGL shaders into the document head
- * Ensures shaders are only created once by checking for existing elements
- */
-// Shader source code (used by both main thread and worker)
 const VERTEX_SHADER_SRC = `
-        attribute vec2 a_position;
-        attribute vec2 a_texCoord;
-        varying vec2 v_texCoord;
-        void main() {
-            gl_Position = vec4(a_position, 0, 1);
-            v_texCoord = a_texCoord;
-        }
-        `;
+attribute vec2 a_position;
+attribute vec2 a_texCoord;
+varying vec2 v_texCoord;
+void main() {
+  gl_Position = vec4(a_position, 0.0, 1.0);
+  v_texCoord = a_texCoord;
+}
+`;
 
 const FRAGMENT_SHADER_SRC = `
-        precision mediump float;
-        uniform sampler2D u_image;
-        varying vec2 v_texCoord;
-        void main() {
-            gl_FragColor = texture2D(u_image, v_texCoord);
-        }
-        `;
+precision mediump float;
+uniform sampler2D u_image;
+varying vec2 v_texCoord;
+void main() {
+  gl_FragColor = texture2D(u_image, v_texCoord);
+}
+`;
 
-function createShaders() {
-  const fragmentShaderId = 'fastled_FragmentShader';
-  const vertexShaderId = 'fastled_vertexShader';
-
-  // In worker context, document is not available - shaders will be used directly
-  if (typeof document === 'undefined') {
-    return { vertex: VERTEX_SHADER_SRC, fragment: FRAGMENT_SHADER_SRC };
-  }
-
-  // Main thread: inject shaders into DOM if not already present
-  if (document.getElementById(fragmentShaderId) && document.getElementById(vertexShaderId)) {
-    return { vertex: VERTEX_SHADER_SRC, fragment: FRAGMENT_SHADER_SRC };
-  }
-
-  const fragmentShader = document.createElement('script');
-  const vertexShader = document.createElement('script');
-  fragmentShader.id = fragmentShaderId;
-  vertexShader.id = vertexShaderId;
-  fragmentShader.type = 'x-shader/x-fragment';
-  vertexShader.type = 'x-shader/x-vertex';
-  fragmentShader.text = FRAGMENT_SHADER_SRC;
-  vertexShader.text = VERTEX_SHADER_SRC;
-  document.head.appendChild(fragmentShader);
-  document.head.appendChild(vertexShader);
-
-  return { vertex: VERTEX_SHADER_SRC, fragment: FRAGMENT_SHADER_SRC };
+export interface GraphicsManagerArgs {
+  canvasId?: string;
+  canvas?: HTMLCanvasElement | OffscreenCanvas;
+  usePixelatedRendering?: boolean;
 }
 
-/**
- * WebGL-based 2D graphics manager for FastLED visualization
- * Provides hardware-accelerated rendering of LED strips using WebGL shaders
- */
+interface CachedGlobalBounds {
+  minX: number;
+  minY: number;
+  gridWidth: number;
+  gridHeight: number;
+}
+
+function asBytes(raw: Uint8Array | number[] | undefined): Uint8Array | null {
+  if (!raw) {
+    return null;
+  }
+  if (raw instanceof Uint8Array) {
+    return raw;
+  }
+  if (Array.isArray(raw)) {
+    return Uint8Array.from(raw);
+  }
+  return null;
+}
+
 export class GraphicsManager {
-  /**
-   * Creates a new GraphicsManager instance
-   * @param {Object} graphicsArgs - Configuration options
-   * @param {string} [graphicsArgs.canvasId] - ID of the canvas element to render to (main thread)
-   * @param {HTMLCanvasElement|OffscreenCanvas} [graphicsArgs.canvas] - Canvas object directly (worker thread)
-   * @param {Object} [graphicsArgs.threeJsModules] - Three.js modules (unused but kept for consistency)
-   * @param {boolean} [graphicsArgs.usePixelatedRendering=true] - Whether to use pixelated rendering
-   */
-  constructor(graphicsArgs) {
+  public canvasId: string | HTMLCanvasElement | OffscreenCanvas | undefined;
+  public canvas: HTMLCanvasElement | OffscreenCanvas | null = null;
+  public gl: WebGLRenderingContext | null = null;
+  public program: WebGLProgram | null = null;
+  public positionBuffer: WebGLBuffer | null = null;
+  public texCoordBuffer: WebGLBuffer | null = null;
+  public texture: WebGLTexture | null = null;
+  public texData: Uint8Array | null = null;
+  public screenMaps: Record<string, LegacyScreenMap> = {};
+  public args: { usePixelatedRendering: boolean };
+  public texWidth = 0;
+  public texHeight = 0;
+  public gridWidth = 0;
+  public gridHeight = 0;
+
+  private _cachedGlobalBounds: CachedGlobalBounds | null = null;
+  private _boundsStale = true;
+
+  constructor(graphicsArgs: GraphicsManagerArgs) {
     const { canvasId, canvas, usePixelatedRendering = true } = graphicsArgs;
-
-    /** @type {string|HTMLCanvasElement|OffscreenCanvas} */
-    this.canvasId = canvas || canvasId;
-
-    /** @type {HTMLCanvasElement|OffscreenCanvas|null} */
-    this.canvas = null;
-
-    /** @type {WebGLRenderingContext|null} */
-    this.gl = null;
-
-    /** @type {WebGLProgram|null} */
-    this.program = null;
-
-    /** @type {WebGLBuffer|null} */
-    this.positionBuffer = null;
-
-    /** @type {WebGLBuffer|null} */
-    this.texCoordBuffer = null;
-
-    /** @type {WebGLTexture|null} */
-    this.texture = null;
-
-    /** @type {Uint8Array|null} */
-    this.texData = null;
-
-    /** @type {Object} Dictionary of screenmaps (stripId → screenmap object) */
-    this.screenMaps = {};
-
-    /** @type {Object} */
+    this.canvasId = canvas ?? canvasId;
     this.args = { usePixelatedRendering };
-
-    /** @type {number} */
-    this.texWidth = 0;
-
-    /** @type {number} */
-    this.texHeight = 0;
-
-    /** @type {number} LED grid width (before display scaling) */
-    this.gridWidth = 0;
-
-    /** @type {number} LED grid height (before display scaling) */
-    this.gridHeight = 0;
-
-    /** @type {Object|null} Cached global bounds across all screenmaps */
-    this._cachedGlobalBounds = null;
-
-    /** @type {boolean} Whether bounds need recomputation */
-    this._boundsStale = true;
-
     this.initialize();
   }
 
-  /**
-   * Initializes the WebGL context and sets up rendering resources
-   * @returns {boolean} True if initialization was successful
-   */
-  initialize() {
-    // Check if canvasId is actually a canvas object (OffscreenCanvas or HTMLCanvasElement)
-    // @ts-ignore - OffscreenCanvas type checking
+  initialize(): boolean {
     const isOffscreenCanvas = typeof OffscreenCanvas !== 'undefined' && this.canvasId instanceof OffscreenCanvas;
-    // @ts-ignore - HTMLCanvasElement type checking
     const isHTMLCanvas = typeof HTMLCanvasElement !== 'undefined' && this.canvasId instanceof HTMLCanvasElement;
 
     if (isOffscreenCanvas || isHTMLCanvas) {
-      // Worker context or direct canvas object: use canvas directly
-      this.canvas = /** @type {HTMLCanvasElement|OffscreenCanvas} */ (this.canvasId);
-    } else if (typeof this.canvasId === 'string') {
-      // Main thread: look up canvas by ID
-      this.canvas = /** @type {HTMLCanvasElement|OffscreenCanvas} */ (document.getElementById(this.canvasId));
-      if (!this.canvas) {
+      this.canvas = this.canvasId as HTMLCanvasElement | OffscreenCanvas;
+    } else if (typeof this.canvasId === 'string' && typeof document !== 'undefined') {
+      const el = document.getElementById(this.canvasId);
+      if (!(el instanceof HTMLCanvasElement)) {
         console.error(`Canvas with id ${this.canvasId} not found`);
         return false;
       }
+      this.canvas = el;
     } else {
       console.error('Invalid canvas parameter: must be string ID, HTMLCanvasElement, or OffscreenCanvas');
-      return false;
-    }
-
-    this.gl = this.canvas.getContext('webgl');
-    if (!this.gl) {
-      console.error('WebGL not supported');
       return false;
     }
 
     return this.initWebGL();
   }
 
-  /**
-   * Updates the screenMaps data when it changes (event-driven)
-   * Called directly from worker's handleScreenMapUpdate()
-   * @param {Object} screenMapsData - Dictionary of screenmaps (stripId → screenmap object)
-   */
-  updateScreenMap(screenMapsData) {
-    this.screenMaps = screenMapsData;
+  updateScreenMap(screenMapsData: ScreenMapDict | Record<string, LegacyScreenMap>): void {
+    this.screenMaps = screenMapsData as Record<string, LegacyScreenMap>;
     this._boundsStale = true;
 
-    // Pre-cache per-strip bounds to avoid recomputing in the render loop
     for (const screenMap of Object.values(this.screenMaps)) {
-      if (screenMap && screenMap.strips) {
+      if (screenMap?.strips) {
         screenMap._cachedBounds = computeScreenMapBounds(screenMap);
       }
     }
-
-    console.log('[GraphicsManager] ScreenMaps updated', {
-      screenMapCount: Object.keys(screenMapsData || {}).length
-    });
   }
 
-  /**
-   * Updates the display with new frame data from FastLED
-   * @param {StripData[]} frameData - Array of LED strip data to render
-   */
-  updateDisplay(frameData) {
+  updateDisplay(frameData: FrameDataWithMap): void {
     if (!this.gl || !this.canvas) {
       console.warn('Graphics manager not properly initialized');
       return;
     }
-
     this.clearTexture();
     this.processFrameData(frameData);
     this.render();
   }
 
-  /**
-   * Clears the texture data buffer - optimized for recording performance
-   */
-  clearTexture() {
-    if (this.texData) {
-      // Use faster TypedArray.fill(0) - already optimal
-      this.texData.fill(0);
-    }
+  clearTexture(): void {
+    this.texData?.fill(0);
   }
 
-  /**
-   * Processes frame data and updates texture
-   * @param {StripData[] & {screenMap?: ScreenMapData}} frameData - Array of LED strip data to render with optional screenMap
-   */
-  processFrameData(frameData) {
-    // Implementation delegated to updateCanvas for now
+  processFrameData(frameData: FrameDataWithMap): void {
     this.updateCanvas(frameData);
   }
 
-  /**
-   * Renders the current texture to the canvas
-   */
-  render() {
-    if (!this.gl || !this.program) {
+  render(): void {
+    const gl = this.gl;
+    if (!gl || !this.program) {
       return;
     }
 
-    const canvasWidth = this.gl.canvas.width;
-    const canvasHeight = this.gl.canvas.height;
+    gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(this.program);
 
-    // Set the viewport
-    this.gl.viewport(0, 0, canvasWidth, canvasHeight);
-    this.gl.clearColor(0, 0, 0, 1);
-    this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+    const positionLocation = gl.getAttribLocation(this.program, 'a_position');
+    gl.enableVertexAttribArray(positionLocation);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
+    gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
 
-    this.gl.useProgram(this.program);
+    const texCoordLocation = gl.getAttribLocation(this.program, 'a_texCoord');
+    gl.enableVertexAttribArray(texCoordLocation);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.texCoordBuffer);
+    gl.vertexAttribPointer(texCoordLocation, 2, gl.FLOAT, false, 0, 0);
 
-    // Bind position buffer
-    const positionLocation = this.gl.getAttribLocation(this.program, 'a_position');
-    this.gl.enableVertexAttribArray(positionLocation);
-    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.positionBuffer);
-    this.gl.vertexAttribPointer(positionLocation, 2, this.gl.FLOAT, false, 0, 0);
-
-    // Bind texture coordinate buffer
-    const texCoordLocation = this.gl.getAttribLocation(this.program, 'a_texCoord');
-    this.gl.enableVertexAttribArray(texCoordLocation);
-    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.texCoordBuffer);
-    this.gl.vertexAttribPointer(texCoordLocation, 2, this.gl.FLOAT, false, 0, 0);
-
-    // Draw
-    this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
-  /**
-   * Resets and cleans up WebGL resources
-   * Disposes of buffers, textures, and programs to free memory
-   */
-  reset() {
+  reset(): void {
     if (this.gl) {
       this.gl.deleteBuffer(this.positionBuffer);
       this.gl.deleteBuffer(this.texCoordBuffer);
@@ -300,145 +165,120 @@ export class GraphicsManager {
     this.gl = null;
   }
 
-  /**
-   * Initializes the WebGL rendering context and resources
-   * Sets up shaders, buffers, and textures for LED rendering
-   * @returns {boolean} True if initialization was successful
-   */
-  initWebGL() {
-    const shaders = createShaders();
+  dispose(): void {
+    this.reset();
+  }
 
-    // Use this.canvas which was already set up in initialize()
-    this.gl = this.canvas.getContext('webgl');
-    if (!this.gl) {
+  initWebGL(): boolean {
+    if (!this.canvas) {
+      return false;
+    }
+    const gl = this.canvas.getContext('webgl') as WebGLRenderingContext | null;
+    if (!gl) {
       console.error('WebGL not supported');
       return false;
     }
+    this.gl = gl;
 
-    // Create shaders using the source strings
-    const vertexShader = this.createShader(
-      this.gl.VERTEX_SHADER,
-      shaders.vertex,
-    );
-    const fragmentShader = this.createShader(
-      this.gl.FRAGMENT_SHADER,
-      shaders.fragment,
-    );
+    const vertexShader = this.createShader(gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
+    const fragmentShader = this.createShader(gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
+    if (!vertexShader || !fragmentShader) {
+      return false;
+    }
 
-    // Create program
     this.program = this.createProgram(vertexShader, fragmentShader);
+    if (!this.program) {
+      return false;
+    }
 
-    // Create buffers
-    this.positionBuffer = this.gl.createBuffer();
-    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.positionBuffer);
-    this.gl.bufferData(
-      this.gl.ARRAY_BUFFER,
-      new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
-      this.gl.STREAM_DRAW,
-    );
+    this.positionBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STREAM_DRAW);
 
-    this.texCoordBuffer = this.gl.createBuffer();
-    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.texCoordBuffer);
-    this.gl.bufferData(
-      this.gl.ARRAY_BUFFER,
-      new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
-      this.gl.STREAM_DRAW,
-    );
+    this.texCoordBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.texCoordBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STREAM_DRAW);
 
-    // Create texture
-    this.texture = this.gl.createTexture();
-    this.gl.bindTexture(this.gl.TEXTURE_2D, this.texture);
-    this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_S, this.gl.CLAMP_TO_EDGE);
-    this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_T, this.gl.CLAMP_TO_EDGE);
-    this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MIN_FILTER, this.gl.NEAREST);
-    this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MAG_FILTER, this.gl.NEAREST);
-
+    this.texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     return true;
   }
 
-  /**
-   * Creates and compiles a WebGL shader
-   * @param {number} type - Shader type (VERTEX_SHADER or FRAGMENT_SHADER)
-   * @param {string} source - GLSL shader source code
-   * @returns {WebGLShader|null} Compiled shader or null on error
-   */
-  createShader(type, source) {
-    const shader = this.gl.createShader(type);
-    this.gl.shaderSource(shader, source);
-    this.gl.compileShader(shader);
-    if (!this.gl.getShaderParameter(shader, this.gl.COMPILE_STATUS)) {
-      console.error('Shader compile error:', this.gl.getShaderInfoLog(shader));
-      this.gl.deleteShader(shader);
+  createShader(type: number, source: string): WebGLShader | null {
+    const gl = this.gl;
+    if (!gl) {
+      return null;
+    }
+    const shader = gl.createShader(type);
+    if (!shader) {
+      return null;
+    }
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      console.error('Shader compile error:', gl.getShaderInfoLog(shader));
+      gl.deleteShader(shader);
       return null;
     }
     return shader;
   }
 
-  /**
-   * Creates and links a WebGL program from vertex and fragment shaders
-   * @param {WebGLShader} vertexShader - Compiled vertex shader
-   * @param {WebGLShader} fragmentShader - Compiled fragment shader
-   * @returns {WebGLProgram|null} Linked program or null on error
-   */
-  createProgram(vertexShader, fragmentShader) {
-    const program = this.gl.createProgram();
-    this.gl.attachShader(program, vertexShader);
-    this.gl.attachShader(program, fragmentShader);
-    this.gl.linkProgram(program);
-    if (!this.gl.getProgramParameter(program, this.gl.LINK_STATUS)) {
-      console.error('Program link error:', this.gl.getProgramInfoLog(program));
+  createProgram(vertexShader: WebGLShader, fragmentShader: WebGLShader): WebGLProgram | null {
+    const gl = this.gl;
+    if (!gl) {
+      return null;
+    }
+    const program = gl.createProgram();
+    if (!program) {
+      return null;
+    }
+    gl.attachShader(program, vertexShader);
+    gl.attachShader(program, fragmentShader);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      console.error('Program link error:', gl.getProgramInfoLog(program));
+      gl.deleteProgram(program);
       return null;
     }
     return program;
   }
 
-  /**
-   * Updates the canvas with new LED frame data
-   * Processes strip data and renders LEDs to the WebGL texture
-   * @param {StripData[] & {screenMap?: ScreenMapData}} frameData - Array of frame data containing LED strip information with optional screenMap
-   */
-  updateCanvas(frameData) {
-    // Check if frameData is null or invalid
-    if (!frameData) {
-      console.warn('Received null frame data, skipping update');
+  updateCanvas(frameData: FrameDataWithMap | StripFrameData[]): void {
+    if (!Array.isArray(frameData) || frameData.length === 0) {
+      return;
+    }
+    if (!this.gl && !this.initWebGL()) {
+      return;
+    }
+    const gl = this.gl;
+    if (!gl || !this.program || !this.canvas) {
       return;
     }
 
-    if (!Array.isArray(frameData)) {
-      console.warn('Received non-array frame data:', frameData);
-      return;
-    }
-
-    if (frameData.length === 0) {
-      console.warn('Received empty frame data, skipping update');
-      return;
-    }
-
-    // ScreenMap is updated via push notifications (updateScreenMap() method)
-    // frameData now only contains pixel data, no screenMap property
-
-    if (!this.gl) this.initWebGL();
-
-    // Update canvas size based on composite screenMap dimensions
-    if (Object.keys(this.screenMaps).length > 0 && this.canvas) {
-      // Cache bounds computation - only recompute when screenmaps change
+    if (Object.keys(this.screenMaps).length > 0) {
       if (this._boundsStale || !this._cachedGlobalBounds) {
-        let globalMinX = Infinity, globalMinY = Infinity;
-        let globalMaxX = -Infinity, globalMaxY = -Infinity;
+        let globalMinX = Number.POSITIVE_INFINITY;
+        let globalMinY = Number.POSITIVE_INFINITY;
+        let globalMaxX = Number.NEGATIVE_INFINITY;
+        let globalMaxY = Number.NEGATIVE_INFINITY;
 
         for (const screenMap of Object.values(this.screenMaps)) {
-          const bounds = screenMap._cachedBounds || computeScreenMapBounds(screenMap);
+          const bounds = screenMap._cachedBounds ?? computeScreenMapBounds(screenMap);
           globalMinX = Math.min(globalMinX, bounds.absMin[0]);
           globalMinY = Math.min(globalMinY, bounds.absMin[1]);
           globalMaxX = Math.max(globalMaxX, bounds.absMax[0]);
           globalMaxY = Math.max(globalMaxY, bounds.absMax[1]);
         }
 
-        // +1 for inclusive bounds (LED at max position needs a full pixel)
         this._cachedGlobalBounds = {
-          minX: globalMinX, minY: globalMinY,
+          minX: globalMinX,
+          minY: globalMinY,
           gridWidth: globalMaxX - globalMinX + 1,
-          gridHeight: globalMaxY - globalMinY + 1
+          gridHeight: globalMaxY - globalMinY + 1,
         };
         this._boundsStale = false;
       }
@@ -446,199 +286,118 @@ export class GraphicsManager {
       this.gridWidth = this._cachedGlobalBounds.gridWidth;
       this.gridHeight = this._cachedGlobalBounds.gridHeight;
 
-      // Display upscaling: canvas should be at least MIN_CANVAS_DIM on its longest side.
-      // This ensures recorded videos have usable resolution (e.g., 64x64 grid -> 640x640 canvas).
-      // WebGL NEAREST filtering provides crisp pixel-perfect upscaling at zero GPU cost.
       const MIN_CANVAS_DIM = 640;
       const maxDim = Math.max(this.gridWidth, this.gridHeight);
       const displayScale = maxDim > 0 ? Math.max(1, Math.ceil(MIN_CANVAS_DIM / maxDim)) : 1;
       const displayWidth = this.gridWidth * displayScale;
       const displayHeight = this.gridHeight * displayScale;
 
-      // Only update canvas size if it's different from current size
       if (this.canvas.width !== displayWidth || this.canvas.height !== displayHeight) {
-        // Try to resize canvas, but skip if it's been transferred to worker
         try {
           this.canvas.width = displayWidth;
           this.canvas.height = displayHeight;
-        } catch (error) {
-          // Canvas has been transferred to offscreen worker - this is expected
-          console.log('Canvas resize skipped - canvas is controlled by worker');
+        } catch {
           return;
         }
-
-        // Update WebGL viewport to match new canvas size
-        if (this.gl) {
-          this.gl.viewport(0, 0, displayWidth, displayHeight);
-        }
+        gl.viewport(0, 0, displayWidth, displayHeight);
       }
     }
 
-    const canvasWidth = this.gl.canvas.width;
-    const canvasHeight = this.gl.canvas.height;
-
-    // Texture sized from LED grid dimensions, not canvas display dimensions.
-    // This keeps the texture small (e.g., 64x64) while the canvas can be much larger
-    // (e.g., 640x640). WebGL NEAREST filtering handles the crisp upscaling.
+    const canvasWidth = gl.canvas.width;
+    const canvasHeight = gl.canvas.height;
     const texBaseWidth = this.gridWidth || canvasWidth;
     const texBaseHeight = this.gridHeight || canvasHeight;
-    const newTexWidth = 2 ** Math.ceil(Math.log2(texBaseWidth));
-    const newTexHeight = 2 ** Math.ceil(Math.log2(texBaseHeight));
+    const newTexWidth = 2 ** Math.ceil(Math.log2(Math.max(1, texBaseWidth)));
+    const newTexHeight = 2 ** Math.ceil(Math.log2(Math.max(1, texBaseHeight)));
 
-    if (this.texWidth !== newTexWidth || this.texHeight !== newTexHeight) {
+    if (this.texWidth !== newTexWidth || this.texHeight !== newTexHeight || !this.texData) {
       this.texWidth = newTexWidth;
       this.texHeight = newTexHeight;
 
-      // Reallocate texture
-      this.gl.bindTexture(this.gl.TEXTURE_2D, this.texture);
-      this.gl.texImage2D(
-        this.gl.TEXTURE_2D,
-        0,
-        this.gl.RGB,
-        this.texWidth,
-        this.texHeight,
-        0,
-        this.gl.RGB,
-        this.gl.UNSIGNED_BYTE,
-        null,
-      );
-
-      // Reallocate texData buffer
+      gl.bindTexture(gl.TEXTURE_2D, this.texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, this.texWidth, this.texHeight, 0, gl.RGB, gl.UNSIGNED_BYTE, null);
       this.texData = new Uint8Array(this.texWidth * this.texHeight * 3);
-      console.log(`WebGL texture reallocated: ${this.texWidth}x${this.texHeight} (${(this.texData.length / 1024 / 1024).toFixed(1)}MB)`);
     }
 
-    if (Object.keys(this.screenMaps).length === 0) {
-      console.warn('No screenMaps found, skipping update');
+    if (Object.keys(this.screenMaps).length === 0 || !this._cachedGlobalBounds) {
       return;
     }
 
-    // Clear the texture data
-    this.texData.fill(0);
+    const texData = this.texData;
+    texData.fill(0);
 
-    for (let i = 0; i < frameData.length; i++) {
-      const strip = frameData[i];
+    const minX = this._cachedGlobalBounds.minX;
+    const minY = this._cachedGlobalBounds.minY;
+
+    for (const strip of frameData) {
       if (!strip) {
-        console.warn('Null strip encountered, skipping');
+        continue;
+      }
+      const data = asBytes(strip.pixel_data as Uint8Array | number[] | undefined);
+      if (!data) {
+        continue;
+      }
+      const stripKey = String(strip.strip_id);
+      const screenMap = this.screenMaps[stripKey];
+      const stripData: ScreenMapStrip | undefined = screenMap?.strips?.[stripKey];
+      const xArray = stripData?.map?.x ?? stripData?.x;
+      const yArray = stripData?.map?.y ?? stripData?.y;
+      if (!stripData || !xArray || !yArray) {
         continue;
       }
 
-      const data = strip.pixel_data;
-      if (!data || typeof data.length !== 'number') {
-        console.warn('Invalid pixel data for strip:', strip);
-        continue;
-      }
+      const pixelCount = Math.floor(data.length / 3);
+      const len = Math.min(xArray.length, yArray.length);
+      const rawDiameter = stripData.diameter;
+      const diameter = typeof rawDiameter === 'number' && Number.isFinite(rawDiameter) && rawDiameter > 0 ? rawDiameter : 1.0;
+      const radius = Math.floor(diameter / 2);
 
-      const { strip_id } = strip;
-
-      // Get screenmap for this specific strip
-      const screenMap = this.screenMaps[strip_id];
-      if (!screenMap) {
-        console.warn(`No screenMap found for strip ${strip_id}`);
-        continue;
-      }
-
-      // Look up strip data in its screenmap
-      if (!(strip_id in screenMap.strips)) {
-        console.warn(`Strip ${strip_id} not found in its screenMap`);
-        continue;
-      }
-
-      const stripData = screenMap.strips[strip_id];
-      const pixelCount = data.length / 3;
-      const { map } = stripData;
-      const min_x = this._cachedGlobalBounds.minX;
-      const min_y = this._cachedGlobalBounds.minY;
-      const x_array = map.x;
-      const y_array = map.y;
-      const len = Math.min(x_array.length, y_array.length);
-      // log("Writing data to canvas");
-      for (let i = 0; i < pixelCount; i++) { // eslint-disable-line
+      for (let i = 0; i < pixelCount; i += 1) {
         if (i >= len) {
-          console.warn(
-            `Strip ${strip_id}: Pixel ${i} is outside the screen map ${map.length}, skipping update`,
-          );
           continue;
         }
-        // let [x, y] = map[i];
-        let x = x_array[i];
-        let y = y_array[i];
-        x -= min_x;
-        y -= min_y;
-
-        // Can't access the texture with floating point.
-        x = x | 0;
-        y = y | 0;
-
-        // check to make sure that the pixel is within the grid
+        const x = (xArray[i] - minX) | 0;
+        const y = (yArray[i] - minY) | 0;
         if (x < 0 || x >= this.gridWidth || y < 0 || y >= this.gridHeight) {
-          console.warn(
-            `Strip ${strip_id}: Pixel ${i} is outside the canvas at ${x}, ${y}, skipping update`,
-          );
           continue;
         }
-        // log(x, y);
-        // ScreenMap serializes -1 when no diameter was set.
-        const diameter = Number.isFinite(stripData.diameter) && stripData.diameter > 0
-          ? stripData.diameter : 1.0;
-        const radius = Math.floor(diameter / 2);
 
-        // Draw a filled square for each LED
-        for (let dy = -radius; dy <= radius; dy++) {
-          for (let dx = -radius; dx <= radius; dx++) {
+        const srcIndex = i * 3;
+        const r = data[srcIndex] & 0xff;
+        const g = data[srcIndex + 1] & 0xff;
+        const b = data[srcIndex + 2] & 0xff;
+
+        for (let dy = -radius; dy <= radius; dy += 1) {
+          for (let dx = -radius; dx <= radius; dx += 1) {
             const px = x + dx;
             const py = y + dy;
-
-            // Check bounds
             if (px >= 0 && px < this.gridWidth && py >= 0 && py < this.gridHeight) {
-              const srcIndex = i * 3;
               const destIndex = (py * this.texWidth + px) * 3;
-              // Pixel data is already in 0-255 range, use directly
-              const r = data[srcIndex] & 0xFF; // eslint-disable-line
-              const g = data[srcIndex + 1] & 0xFF; // eslint-disable-line
-              const b = data[srcIndex + 2] & 0xFF; // eslint-disable-line
-              this.texData[destIndex] = r;
-              this.texData[destIndex + 1] = g;
-              this.texData[destIndex + 2] = b;
+              texData[destIndex] = r;
+              texData[destIndex + 1] = g;
+              texData[destIndex + 2] = b;
             }
           }
         }
       }
     }
 
-    // Update texture with new data
-    this.gl.bindTexture(this.gl.TEXTURE_2D, this.texture);
-    this.gl.texSubImage2D(
-      this.gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      this.texWidth,
-      this.texHeight,
-      this.gl.RGB,
-      this.gl.UNSIGNED_BYTE,
-      this.texData,
-    );
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.texWidth, this.texHeight, gl.RGB, gl.UNSIGNED_BYTE, texData);
 
-    // Set the viewport to the original canvas size
-    this.gl.viewport(0, 0, canvasWidth, canvasHeight);
-    this.gl.clearColor(0, 0, 0, 1);
-    this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+    gl.viewport(0, 0, canvasWidth, canvasHeight);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(this.program);
 
-    this.gl.useProgram(this.program);
+    const positionLocation = gl.getAttribLocation(this.program, 'a_position');
+    gl.enableVertexAttribArray(positionLocation);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
+    gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
 
-    const positionLocation = this.gl.getAttribLocation(this.program, 'a_position');
-    this.gl.enableVertexAttribArray(positionLocation);
-    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.positionBuffer);
-    this.gl.vertexAttribPointer(positionLocation, 2, this.gl.FLOAT, false, 0, 0);
+    const texCoordLocation = gl.getAttribLocation(this.program, 'a_texCoord');
+    gl.enableVertexAttribArray(texCoordLocation);
 
-    const texCoordLocation = this.gl.getAttribLocation(this.program, 'a_texCoord');
-    this.gl.enableVertexAttribArray(texCoordLocation);
-    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.texCoordBuffer);
-    this.gl.vertexAttribPointer(texCoordLocation, 2, this.gl.FLOAT, false, 0, 0);
-
-    // Map the LED grid portion of the texture to the full (upscaled) canvas.
-    // WebGL NEAREST filtering handles crisp pixel-perfect upscaling.
     const gridW = this.gridWidth || canvasWidth;
     const gridH = this.gridHeight || canvasHeight;
     const texCoords = new Float32Array([
@@ -651,9 +410,10 @@ export class GraphicsManager {
       gridW / this.texWidth,
       gridH / this.texHeight,
     ]);
-    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.texCoordBuffer);
-    this.gl.bufferData(this.gl.ARRAY_BUFFER, texCoords, this.gl.STREAM_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.texCoordBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, texCoords, gl.STREAM_DRAW);
+    gl.vertexAttribPointer(texCoordLocation, 2, gl.FLOAT, false, 0, 0);
 
-    this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 }

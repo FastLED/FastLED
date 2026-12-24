@@ -1,11 +1,10 @@
 {
   "compilerOptions": {
-    "strict": false,
-    "strictNullChecks": false,
-    "noImplicitAny": false,
+    "strict": true,
     "target": "ES2021",
     "module": "ES2022",
     "moduleResolution": "bundler",
+    "jsx": "react-jsx",
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
@@ -13,14 +12,18 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "lib": ["ES2021", "DOM", "DOM.Iterable"],
-    "allowJs": true,
-    "checkJs": false,
     "isolatedModules": true,
-    "resolveJsonModule": true
+    "resolveJsonModule": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
   },
   "include": [
-    "**/*.ts",
-    "**/*.d.ts"
+    "app.ts",
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "modules/**/*.ts",
+    "types/**/*.ts",
+    "*.d.ts"
   ],
   "exclude": [
     "node_modules",
