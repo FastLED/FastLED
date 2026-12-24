@@ -113,6 +113,9 @@ jobs:
   lint:
     needs: pool
     if: ${{ !cancelled() }}
+    # Only the runner-selection job above needs an OIDC token.
+    permissions:
+      contents: read
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') }}
     steps:
       - uses: actions/checkout@v7
