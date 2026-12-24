@@ -661,7 +661,7 @@ public:
 |----------|----------|---------|-----------|
 | ESP32 | 8 channels | 2 channels (3×) | Extra strips take turns |
 | ESP32-S2 | 4 channels | 1 channel (3×) | Extra strips take turns |
-| ESP32-S3 | 1 DMA + 4 on-chip | 1 DMA + 1 on-chip (3×) | Extra strips take turns |
+| ESP32-S3 | 4 on-chip, or 1 DMA + 3 on-chip | 1 on-chip (3×), or 1 DMA + 1 on-chip (3×) | Extra strips take turns |
 | ESP32-C3/C6/H2/C5 | 2 channels | 1 channel (2×) | Extra strips take turns |
 
 Buffer depth wins over parallelism while the network is active, including when
