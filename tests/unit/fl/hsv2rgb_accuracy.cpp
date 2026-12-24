@@ -283,6 +283,79 @@ FL_TEST_CASE("rgb2hsv_approximate - hue stays in the red..yellow arc red -> yell
     }
 }
 
+FL_TEST_CASE("rgb2hsv_approximate - Red-Orange / Orange-Yellow boundary and endpoints") {
+    // Pin the g = r/2 branch seam and both endpoints of the Orange-Yellow arc
+    // so neither an offset regression (32 -> 48 jump) nor an over-scaled yellow
+    // endpoint (65 > HUE_YELLOW) can slip back in.
+    const CHSV before_seam = rgb2hsv_approximate(CRGB(255, 127, 0));
+    const CHSV at_seam = rgb2hsv_approximate(CRGB(255, 128, 0));
+    const CHSV yellow = rgb2hsv_approximate(CRGB(255, 255, 0));
+    const CHSV yellow_green_edge = rgb2hsv_approximate(CRGB(254, 255, 0));
+
+    FL_CHECK_EQ(static_cast<int>(before_seam.hue), static_cast<int>(HUE_ORANGE));
+    FL_CHECK_EQ(static_cast<int>(at_seam.hue), static_cast<int>(HUE_ORANGE) + 1);
+    FL_CHECK_EQ(static_cast<int>(yellow.hue), static_cast<int>(HUE_YELLOW));
+    FL_CHECK_EQ(static_cast<int>(yellow_green_edge.hue), static_cast<int>(HUE_YELLOW));
+
+    // Mid-orange (issue #436 / #1382): must land in the lower half of the
+    // Orange..Yellow arc rather than jumping near yellow (hue 51 before fix).
+    const CHSV mid_orange = rgb2hsv_approximate(CRGB(255, 153, 0));
+    FL_CHECK_GT(static_cast<int>(mid_orange.hue), static_cast<int>(HUE_ORANGE));
+    FL_CHECK_LE(static_cast<int>(mid_orange.hue), static_cast<int>(HUE_ORANGE) + 12);
+}
+
+FL_TEST_CASE("rgb2hsv_approximate - red..yellow continuity across brightness and desaturation") {
+    // Low-to-full brightness sweeps exercise channel scale-up normalization
+    // (total < 255) and boundary rounding (normalized g = 84 in Orange-Yellow).
+    const int levels[] = {32, 64, 128, 192, 255};
+    for (int v : levels) {
+        const int max_step = (64 / v) + 1;
+        int previous = -1;
+        for (int g = 0; g <= v; ++g) {
+            const CHSV hsv = rgb2hsv_approximate(
+                CRGB(static_cast<u8>(v), static_cast<u8>(g), 0));
+            FL_CHECK_LE(static_cast<int>(hsv.hue), static_cast<int>(HUE_YELLOW));
+            if (previous >= 0) {
+                const int step = static_cast<int>(hsv.hue) - previous;
+                FL_CHECK_GE(step, -1);
+                FL_CHECK_LE(step, max_step);
+            }
+            previous = static_cast<int>(hsv.hue);
+        }
+        FL_CHECK_EQ(previous, static_cast<int>(HUE_YELLOW));
+    }
+
+    // Desaturated red..yellow sweeps exercise desaturation removal + scale-up
+    // across the g - b == (255 - b) / 2 branch boundary.
+    const int blue_floors[] = {32, 64, 128};
+    for (int b : blue_floors) {
+        int previous = -1;
+        for (int g = b; g <= 255; ++g) {
+            const CHSV hsv = rgb2hsv_approximate(
+                CRGB(255, static_cast<u8>(g), static_cast<u8>(b)));
+            FL_CHECK_LE(static_cast<int>(hsv.hue), static_cast<int>(HUE_YELLOW));
+            if (previous >= 0) {
+                const int step = static_cast<int>(hsv.hue) - previous;
+                FL_CHECK_GE(step, -1);
+                FL_CHECK_LE(step, 1);
+            }
+            previous = static_cast<int>(hsv.hue);
+        }
+        FL_CHECK_EQ(previous, static_cast<int>(HUE_YELLOW));
+    }
+
+    // Exhaustive pure orange..yellow half-plane (b = 0, r >= g >= r / 2, r >= 2):
+    // every color entering Orange-Yellow must stay within [HUE_ORANGE, HUE_YELLOW].
+    for (int r = 2; r <= 255; ++r) {
+        for (int g = (r + 1) / 2; g <= r; ++g) {
+            const CHSV hsv = rgb2hsv_approximate(
+                CRGB(static_cast<u8>(r), static_cast<u8>(g), 0));
+            FL_CHECK_GE(static_cast<int>(hsv.hue), static_cast<int>(HUE_ORANGE));
+            FL_CHECK_LE(static_cast<int>(hsv.hue), static_cast<int>(HUE_YELLOW));
+        }
+    }
+}
+
 FL_TEST_CASE("rgb2hsv_approximate - greys report zero saturation") {
     for (int level = 0; level <= 255; level += 51) {
         CHSV hsv = rgb2hsv_approximate(CRGB(level, level, level));
