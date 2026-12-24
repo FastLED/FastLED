@@ -268,8 +268,11 @@ public:
     /// @brief Fallback lookup for legacy addLeds<> slim bridges when `wanted`
     /// is disabled, emitting rate-limited remediation warnings out of line so
     /// every SlimBridgeController template instantiation does not inline them.
+    /// `lastWarnMs` holds the caller-scoped timestamps `[dropMs, fallbackMs]`
+    /// so independent bridge instantiations do not suppress one another.
     FL_NO_INLINE FL_COLD fl::shared_ptr<IChannelDriver>
-    selectEnabledFallbackWithWarn(const IChannelDriver& wanted, const ChannelDataPtr& data) const FL_NO_EXCEPT;
+    selectEnabledFallbackWithWarn(const IChannelDriver& wanted, const ChannelDataPtr& data,
+                                  fl::span<u32, 2> lastWarnMs) const FL_NO_EXCEPT;
 
     /// @brief Poll all registered drivers and return aggregate state
     /// @return Aggregate state (READY if all ready, BUSY if any busy, ERROR if any error)

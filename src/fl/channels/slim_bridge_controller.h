@@ -191,11 +191,14 @@ struct SlimBridgeShowPolicy<false, BATCHED> {
         return ChannelManager::registry().isDriverEnabled(driver);
     }
     /// An enabled driver that can take `data`, in priority order.
-    static fl::shared_ptr<IChannelDriver> fallback(const IChannelDriver& wanted, const ChannelDataPtr& data) FL_NO_EXCEPT {
+    static fl::shared_ptr<IChannelDriver> fallback(const IChannelDriver& wanted,
+                                                   const ChannelDataPtr& data,
+                                                   fl::span<u32, 2> lastWarnMs) FL_NO_EXCEPT {
 #if FL_HAS_WARN
-        return ChannelManager::registry().selectEnabledFallbackWithWarn(wanted, data);
+        return ChannelManager::registry().selectEnabledFallbackWithWarn(wanted, data, lastWarnMs);
 #else
         (void)wanted;
+        (void)lastWarnMs;
         return ChannelManager::registry().selectEnabledDriverForChannel(data);
 #endif
     }
@@ -211,7 +214,7 @@ struct SlimBridgeShowPolicy<true, false> {
     template <typename DriverTraits>
     static void attach() FL_NO_EXCEPT {}
     static bool enabled(IChannelDriver&) FL_NO_EXCEPT { return true; }
-    static fl::shared_ptr<IChannelDriver> fallback(const IChannelDriver&, const ChannelDataPtr&) FL_NO_EXCEPT { return {}; }
+    static fl::shared_ptr<IChannelDriver> fallback(const IChannelDriver&, const ChannelDataPtr&, fl::span<u32, 2>) FL_NO_EXCEPT { return {}; }
     static void afterEnqueue(IChannelDriver& driver) FL_NO_EXCEPT { driver.show(); }
     template <typename DriverTraits>
     static void endShow() FL_NO_EXCEPT {}
@@ -327,7 +330,13 @@ protected:
         fl::shared_ptr<IChannelDriver> fallback;
         IChannelDriver& wanted = DriverTraits::instance();
         if (!Policy::enabled(wanted)) {
-            fallback = Policy::fallback(wanted, mData);
+#if FL_HAS_WARN
+            static u32 sFallbackWarnMs[2] = {0, 0};
+            fallback = Policy::fallback(wanted, mData, fl::span<u32, 2>(sFallbackWarnMs));
+#else
+            u32 unusedWarnMs[2] = {0, 0};
+            fallback = Policy::fallback(wanted, mData, fl::span<u32, 2>(unusedWarnMs));
+#endif
             if (!fallback) {
                 return;
             }

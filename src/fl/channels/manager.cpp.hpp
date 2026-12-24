@@ -502,19 +502,33 @@ fl::shared_ptr<IChannelDriver> ChannelManager::selectEnabledDriverForChannel(con
 }
 
 FL_NO_INLINE FL_COLD fl::shared_ptr<IChannelDriver>
-ChannelManager::selectEnabledFallbackWithWarn(const IChannelDriver& wanted, const ChannelDataPtr& data) const FL_NO_EXCEPT {
+ChannelManager::selectEnabledFallbackWithWarn(const IChannelDriver& wanted,
+                                              const ChannelDataPtr& data,
+                                              fl::span<u32, 2> lastWarnMs) const FL_NO_EXCEPT {
     auto fallback = selectEnabledDriverForChannel(data);
+#if FL_HAS_WARN
+    const u32 now = fl::millis();
     if (!fallback) {
-        FL_WARN_EVERY(1000, "addLeds: driver '" << wanted.getName().c_str()
-                      << "' is not enabled and no enabled driver can take this strip - dropping frame. "
-                      "Fix: FastLED.setDriverEnabled(\"" << wanted.getName().c_str()
-                      << "\", true), or drop the setExclusiveDriver() that disabled it.");
+        if (now - lastWarnMs[0] >= 1000u) {
+            lastWarnMs[0] = now;
+            FL_WARN("addLeds: driver '" << wanted.getName().c_str()
+                    << "' is not enabled and no enabled driver can take this strip - dropping frame. "
+                    "Fix: FastLED.setDriverEnabled(\"" << wanted.getName().c_str()
+                    << "\", true), or drop the setExclusiveDriver() that disabled it.");
+        }
         return fallback;
     }
-    FL_WARN_EVERY(1000, "addLeds: driver '" << wanted.getName().c_str()
-                  << "' is not enabled - falling back to '" << fallback->getName().c_str()
-                  << "'. Fix: FastLED.setDriverEnabled(\"" << wanted.getName().c_str()
-                  << "\", true), or name the enabled bus in addLeds<..., fl::Bus::X>().");
+    if (now - lastWarnMs[1] >= 1000u) {
+        lastWarnMs[1] = now;
+        FL_WARN("addLeds: driver '" << wanted.getName().c_str()
+                << "' is not enabled - falling back to '" << fallback->getName().c_str()
+                << "'. Fix: FastLED.setDriverEnabled(\"" << wanted.getName().c_str()
+                << "\", true), or name the enabled bus in addLeds<..., fl::Bus::X>().");
+    }
+#else
+    (void)wanted;
+    (void)lastWarnMs;
+#endif
     return fallback;
 }
 

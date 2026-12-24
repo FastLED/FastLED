@@ -984,8 +984,17 @@ FL_TEST_CASE("SlimBridgeController out-of-line warning helpers preserve messages
     auto restore_driver = fl::make_scope_exit([&]() {
         mgr.setDriverEnabled("SLIM_BRIDGE_MOCK", true);
     });
-    auto fallback = mgr.selectEnabledFallbackWithWarn(mockDriverInstance(), data);
+    u32 warnStateA[2] = {0, 0};
+    u32 warnStateB[2] = {0, 0};
+    auto fallback = mgr.selectEnabledFallbackWithWarn(mockDriverInstance(), data, warnStateA);
     FL_CHECK(static_cast<bool>(fallback));
+    FL_CHECK_NE(captured_println.find("addLeds: driver 'SLIM_BRIDGE_MOCK' is not enabled - falling back to '"),
+                fl::string::npos);
+
+    // Independent caller state does not get suppressed within the 1 s window.
+    captured_println.clear();
+    auto fallbackB = mgr.selectEnabledFallbackWithWarn(mockDriverInstance(), data, warnStateB);
+    FL_CHECK(static_cast<bool>(fallbackB));
     FL_CHECK_NE(captured_println.find("addLeds: driver 'SLIM_BRIDGE_MOCK' is not enabled - falling back to '"),
                 fl::string::npos);
 
@@ -1004,7 +1013,7 @@ FL_TEST_CASE("SlimBridgeController out-of-line warning helpers preserve messages
     });
     fakeTimeMs += 2000;
     captured_println.clear();
-    auto noFallback = mgr.selectEnabledFallbackWithWarn(mockDriverInstance(), data);
+    auto noFallback = mgr.selectEnabledFallbackWithWarn(mockDriverInstance(), data, warnStateA);
     FL_CHECK(!noFallback);
     FL_CHECK_NE(captured_println.find(
                     "addLeds: driver 'SLIM_BRIDGE_MOCK' is not enabled and no enabled driver can take this strip - dropping frame."),
