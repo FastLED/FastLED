@@ -6,11 +6,8 @@
 #include "fl/system/sketch_macros.h"
 #include "fl/stl/int.h"
 
-// Note: fl/stl/cstdio.h intentionally NOT included directly — workaround
-// for zackees/zccache#619 (Windows PCH path-spelling drift defeats
-// `#pragma once` across the PCH boundary). istream.h only needs one
-// cstdio.h symbol — `fl::available()` — so forward-declare it here
-// and let consumers that need the full cstdio API include it themselves.
+// Only `fl::available()` is needed from fl/stl/cstdio.h, so forward-declare
+// it here and let consumers that need the full cstdio API include it.
 #include "fl/stl/noexcept.h"
 #include "fl/stl/compiler_control.h"  // IWYU pragma: keep - FL_UNUSED
 
