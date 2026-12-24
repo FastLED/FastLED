@@ -51,6 +51,7 @@ const UNITY_EXPECTED_BUILD_FILES: &[&str] = &[
     "fl/build/fl.fs.embedded+.cpp",
     "fl/build/fl.task+.cpp",
     "fl/build/fl.test+.cpp",
+    "fl/build/fl.time+.cpp",
     "fl/build/fl.ui+.cpp",
     "fl/build/fl.video+.cpp",
     "fl/build/fl.wdt+.cpp",

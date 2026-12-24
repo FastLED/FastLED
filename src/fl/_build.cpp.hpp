@@ -26,6 +26,7 @@
 #include "fl/system/_build.cpp.hpp"
 #include "fl/task/_build.cpp.hpp"
 #include "fl/test/_build.cpp.hpp"
+#include "fl/time/_build.cpp.hpp"
 #include "fl/ui/_build.cpp.hpp"
 #include "fl/video/_build.cpp.hpp"
 #include "fl/wdt/_build.cpp.hpp"
