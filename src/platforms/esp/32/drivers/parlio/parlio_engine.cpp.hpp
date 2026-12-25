@@ -114,6 +114,15 @@ namespace detail {
 #define FL_ESP_PARLIO_CLOCK_FREQ_HZ 8000000 // 8.0 MHz
 #endif // defined(FL_ESP_PARLIO_CLOCK_FREQ_HZ)
 
+// PARLIO ISR priority level
+// - Level 3 is the highest priority for C interrupt handlers on ESP32
+// - Level 4+ requires assembly handlers and is not supported by ESP-IDF PARLIO driver
+// - WiFi runs at level 4, so PARLIO ISRs may be preempted during WiFi activity
+// - Configurable via build flag: -DFL_ESP_PARLIO_ISR_PRIORITY=<level>
+#ifndef FL_ESP_PARLIO_ISR_PRIORITY
+#define FL_ESP_PARLIO_ISR_PRIORITY 3  // Priority level 3 (recommended max for C handlers)
+#endif
+
 // ESP32-C6 PARLIO hardware transaction queue depth limit
 // CRITICAL: This value CANNOT be changed - it is a hardware limitation
 // The ESP32-C6 PARLIO peripheral has a 3-state FSM (READY/PROGRESS/COMPLETE)
@@ -250,8 +259,9 @@ calculateBufferByteCount(const BufferPopulationParams& params) FL_NO_EXCEPT {
     size_t available_capacity = params.ringBufferCapacity - fixed_overhead;
     size_t max_input_bytes_per_buffer = available_capacity / expansionFactor;
 
-    // If all data fits in one buffer, use one: the line idles between two
-    // buffers until an ESP-IDF interrupt has started the next one.
+    // CRITICAL: If ALL data fits in one buffer, use single buffer to avoid DMA gap.
+    // The PARLIO peripheral has a ~20µs gap between DMA buffer transitions
+    // (hardware limitation) that corrupts WS2812 signal timing.
     // calculateRingBufferCapacity() already sizes buffers to hold full frames
     // when possible, so honor that by using effective_ring_count=1 here.
     if (max_input_bytes_per_buffer >= params.totalBytes) {

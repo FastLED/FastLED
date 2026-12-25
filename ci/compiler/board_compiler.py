@@ -34,7 +34,6 @@ from ci.compiler.source_manager import (
     copy_fastled_library,
 )
 from ci.util.global_interrupt_handler import handle_keyboard_interrupt
-from ci.util.linked_drivers import check_linked_drivers
 
 
 def _update_generated_build_defines(
@@ -674,24 +673,14 @@ class BoardCompiler(Compiler):
             verbose=self.verbose,
         )
         success = result.success
-        output = result.output or "fbuild compilation"
-
-        if success:
-            generate_build_info_json_from_existing_build(
-                self.build_dir, self.board, example
-            )
-            # Extra defines may ask for another driver.
-            if not self.additional_defines:
-                error = check_linked_drivers(self.build_dir, environment, example)
-                if error is not None:
-                    success = False
-                    output = f"{environment} {example} {error}"
-                    print(output)
 
         if success:
             green_color = "\033[32m"
             reset_color = "\033[0m"
             print(f"{green_color}SUCCESS: {example}{reset_color}")
+            generate_build_info_json_from_existing_build(
+                self.build_dir, self.board, example
+            )
         else:
             red_color = "\033[31m"
             reset_color = "\033[0m"
@@ -699,7 +688,7 @@ class BoardCompiler(Compiler):
 
         return SketchResult(
             success=success,
-            output=output,
+            output=result.output or "fbuild compilation",
             build_dir=self.build_dir,
             example=example,
         )

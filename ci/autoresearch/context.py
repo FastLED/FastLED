@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from colorama import Fore, Style
-
-from ci.autoresearch.parlio_wire import MAX_LOW_NS
 
 
 if TYPE_CHECKING:
@@ -358,18 +355,6 @@ def display_pattern_details(result: dict[str, Any]) -> None:
     elif agg_total_bytes > 0:
         print(f"    No byte-level corruption detected")
     print("-" * 62)
-
-
-def display_longest_low(result: Mapping[str, object]) -> None:
-    """Report idle time inside a PARLIO frame, which the decoder accepts up to 100 us."""
-    low_ns = result.get("longestLowNs")
-    if not isinstance(low_ns, int):
-        return
-    line = f"Longest LOW in a frame: {low_ns / 1000:.1f} us"
-    if low_ns > MAX_LOW_NS:
-        print(f"   {Fore.YELLOW}WARNING: {line}, sent in pieces{Style.RESET_ALL}")
-    else:
-        print(f"   {line}")
 
 
 def display_tight_timing(result: dict[str, Any]) -> None:

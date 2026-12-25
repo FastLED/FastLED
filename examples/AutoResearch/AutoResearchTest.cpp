@@ -421,33 +421,6 @@ void collectRawEdgeDiagnostics(fl::shared_ptr<fl::RxChannel> rx_channel,
     diagnostics->rawEdgeSample = sample.str();
 }
 
-// Longest LOW between two bits of the captured frame. A LOW of reset_ns ends the
-// frame, as it does for the decoder; the capture can hold the next frame too.
-uint32_t longestLowInFrame(const fl::shared_ptr<fl::RxChannel>& rx_channel,
-                           uint32_t reset_ns) {
-    fl::EdgeTime edges[128];
-    uint32_t longest = 0;
-    uint32_t low = 0;
-    bool in_frame = false; // the idle LOW before the first bit does not count
-    size_t offset = 0;
-    while (const size_t count = rx_channel->getRawEdgeTimes(edges, offset)) {
-        for (size_t i = 0; i < count; ++i) {
-            if (edges[i].high) {
-                if (low >= reset_ns) {
-                    return longest;
-                }
-                longest = fl::max(longest, low);
-                low = 0;
-                in_frame = true;
-            } else if (in_frame) {
-                low += edges[i].ns;
-            }
-        }
-        offset += count;
-    }
-    return longest;
-}
-
 // Resolve the UART wire geometry the RX decoder must match.
 //
 // Take the geometry the engine recorded when it transmitted, rather than
@@ -961,11 +934,6 @@ dumpRawEdgeTiming(rx_channel, timing, fl::EdgeRange(0, 32));
             decode_result.ok() ? -1 : static_cast<int>(decode_result.error());
         diagnostics->decodeBytes =
             decode_result.ok() ? static_cast<int>(decode_result.value()) : 0;
-        // The decoder accepts gaps up to gap_tolerance_ns, so report them.
-        if (decode_result.ok() && fl::strcmp(driver_name, "PARLIO") == 0) {
-            diagnostics->longestLowNs =
-                longestLowInFrame(rx_channel, rx_timing.reset_min_us * 1000);
-        }
     }
 
     if (!decode_result.ok()) {
@@ -1205,7 +1173,6 @@ void runMultiTest(const char* test_name,
     int total_passed = 0;
     int total_failed = 0;
     bool retained_success = false;
-    uint32_t longest_low_ns = 0;
 
     // Multi-lane limitation: Only test Lane 0
     size_t channels_to_test = config.tx_configs.size() > 1 ? 1 : config.tx_configs.size();
@@ -1570,8 +1537,6 @@ void runMultiTest(const char* test_name,
             ++total_failed;
         }
 
-        longest_low_ns = fl::max(longest_low_ns, result.longestLowNs);
-
         // The RPC response includes only failed pattern details. Keeping every
         // successful result during a long frame soak needlessly grows the
         // transient heap (and used to make the 16-frame RP PIO run wedge).
@@ -1584,11 +1549,6 @@ void runMultiTest(const char* test_name,
             run_results.push_back(fl::move(result));
         }
         FastLED.watchdog().feed();
-    }
-    // Most good frames were not kept, so give the first result the longest LOW
-    // of all of them.
-    if (!run_results.empty()) {
-        run_results[0].longestLowNs = longest_low_ns;
     }
 
     // Summary statistics
