@@ -55,11 +55,14 @@ class WaveCrgbMapDefault : public WaveCrgbMap {
                        fl::span<CRGB> leds) FL_NO_EXCEPT override {
         const fl::u32 width = waveSim.getWidth();
         const fl::u32 height = waveSim.getHeight();
+        u8 values[32];
         for (fl::u32 y = 0; y < height; y++) {
-            for (fl::u32 x = 0; x < width; x++) {
-                fl::u32 idx = xymap(x, y);
-                u8 value8 = waveSim.getu8(x, y);
-                leds[idx] = CRGB(value8, value8, value8);
+            for (fl::u32 x = 0; x < width; x += sizeof(values)) {
+                const fl::size n = fl::min<fl::size>(sizeof(values), width - x);
+                waveSim.getu8Row(x, y, fl::span<u8>(values, n));
+                for (fl::size i = 0; i < n; i++) {
+                    leds[xymap(x + i, y)] = CRGB(values[i], values[i], values[i]);
+                }
             }
         }
     }

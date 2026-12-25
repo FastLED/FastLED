@@ -77,6 +77,28 @@ at 64x64 the 9-point stencil costs 1.5 times the 5-point one here and 3.5 times
 on the ESP32-C6. For other build flags, without boundary handling, see
 [wave_pde_alternatives.md](wave_pde_alternatives.md#host-simd-measurements-3106).
 
+## Whole WaveFx frames
+
+`WaveFx::draw()` with the default grayscale map: update, read the grid, write the
+LEDs. "Cells" is one `getu8()` call per pixel, as before FastLED#3113; "rows" is
+`getu8Row()`, which `WaveFx` uses now. Both write the same LED data. The kernel is
+PIE on the ESP32-S3 (PSRAM board, default storage), scalar on the ESP32-C6 and
+AVX2 on the host. µs per frame:
+
+| Target | Panel | 1X, cells | 1X, rows | 2X, cells | 2X, rows |
+|---|---|---|---|---|---|
+| ESP32-C6 | 16x16 | 480 | 292 | 2,919 | 2,558 |
+| ESP32-C6 | 32x32 | 1,879 | 1,096 | 11,502 | 10,008 |
+| ESP32-C6 | 64x64 | 7,442 | 4,310 | 45,467 | 39,491 |
+| ESP32-S3 | 16x16 | 237 | 142 | 600 | 362 |
+| ESP32-S3 | 32x32 | 888 | 505 | 2,169 | 1,203 |
+| ESP32-S3 | 64x64 | 3,474 | 1,923 | 10,968 | 7,144 |
+| Host | 64x64 | 64.5 | 44.4 | 110.3 | 78.2 |
+
+At 1X the wave update is still the smaller part: 1.3 of 4.3 ms on the ESP32-C6
+and 0.25 of 1.9 ms on the ESP32-S3 at 64x64. The rest reads the grid, looks up
+the `XYMap` and writes the LEDs.
+
 ## Can the numbers be trusted?
 
 | Probe | Limit in #3113 | ESP32-C6 | ESP32-S3 |
@@ -107,3 +129,4 @@ Host: `bash profile wave2d_update --no-generate`.
 stencils. For one case, send the `wave2dPerf` RPC with `storage` set to
 `default`, `internal` or `psram`. It returns `out_of_memory` when the grids do
 not fit and `duration_budget_exceeded` when the run would block for more than 3 s.
+For whole frames, send `waveFxPerf` with `W`, `H`, `frames` and `super_sample`.

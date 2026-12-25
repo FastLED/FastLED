@@ -1,0 +1,126 @@
+// waveFxPerf RPC (#3113): one WaveFx frame with the shipped grid reader, which
+// goes row by row, against one WaveSimulation2D::getu8() call per pixel.
+
+#pragma once
+
+#include "FastLED.h"
+#include "fl/fx/2d/wave.h"
+#include "fl/math/wave/wave_perf_bench.h"
+#include "fl/math/xymap.h"
+#include "fl/stl/chrono.h"
+#include "fl/stl/json.h"
+#include "fl/stl/noexcept.h"
+#include "fl/stl/shared_ptr.h"
+#include "fl/stl/vector.h"
+
+namespace autoresearch {
+namespace wave_fx {
+
+constexpr int kWarmFrames = 5;
+
+// The mapping of WaveCrgbMapDefault before it read whole rows.
+class CellwiseMap : public fl::WaveCrgbMap {
+  public:
+    void mapWaveToLEDs(const fl::XYMap& xymap, fl::WaveSimulation2D& sim,
+                       fl::span<CRGB> leds) FL_NO_EXCEPT override {
+        const fl::u32 width = sim.getWidth();
+        const fl::u32 height = sim.getHeight();
+        for (fl::u32 y = 0; y < height; ++y) {
+            for (fl::u32 x = 0; x < width; ++x) {
+                const fl::u8 value = sim.getu8(x, y);
+                leds[xymap(x, y)] = CRGB(value, value, value);
+            }
+        }
+    }
+};
+
+inline fl::u32 drawFrames(fl::WaveFx& fx, fl::span<CRGB> leds, int frames) {
+    const fl::u32 start = fl::micros();
+    for (int i = 0; i < frames; ++i) {
+        fx.draw(fl::Fx::DrawContext(static_cast<fl::u32>(i) * 16u, leds));
+    }
+    return fl::micros() - start;
+}
+
+inline int intArg(const fl::json& cfg, const char* name, int fallback) {
+    return cfg.contains(name) && cfg[name].is_int()
+               ? static_cast<int>(cfg[name].as_int().value())
+               : fallback;
+}
+
+// Args: { W, H (4 to 64), frames (1 to 200), super_sample (1 or 2) }
+// "map" times leave out the simulation update.
+inline fl::json measure(const fl::json& args) {
+    fl::json cfg = fl::json::object();
+    if (args.is_array() && args.size() >= 1 && args[0].is_object()) {
+        cfg = args[0];
+    }
+    const int W = intArg(cfg, "W", 32);
+    const int H = intArg(cfg, "H", 32);
+    const int frames = intArg(cfg, "frames", 50);
+    const int factor = intArg(cfg, "super_sample", 1);
+    fl::json out = fl::json::object();
+    out.set("W", static_cast<int64_t>(W));
+    out.set("H", static_cast<int64_t>(H));
+    out.set("frames", static_cast<int64_t>(frames));
+    out.set("super_sample", static_cast<int64_t>(factor));
+    if (W < 4 || H < 4 || W > 64 || H > 64 || frames < 1 || frames > 200 ||
+        (factor != 1 && factor != 2)) {
+        out.set("success", false);
+        out.set("error", "out_of_range");
+        return out;
+    }
+
+    const fl::XYMap map = fl::XYMap::constructRectangularGrid(
+        static_cast<fl::u16>(W), static_cast<fl::u16>(H));
+    fl::WaveFxArgs fx_args;
+    fx_args.factor = factor == 2 ? fl::SuperSample::SUPER_SAMPLE_2X
+                                 : fl::SuperSample::SUPER_SAMPLE_NONE;
+    fx_args.dampening = 9.0f;
+    const char* const prefixes[] = {"rows", "cells"};
+    fl::vector<CRGB> leds[2];
+    for (int cellwise = 0; cellwise < 2; ++cellwise) {
+        leds[cellwise].resize(static_cast<fl::size>(W * H));
+        fx_args.crgbMap =
+            cellwise ? fl::WaveCrgbMapPtr(fl::make_shared<CellwiseMap>())
+                     : fl::WaveCrgbMapPtr();
+        fl::WaveFx fx(map, fx_args);
+        fx.setf(static_cast<fl::size>(W / 3), static_cast<fl::size>(H / 2), 1.0f);
+        // Warm-up, and spread the ripple. 64x64 at 2X takes 46 ms per frame on
+        // an ESP32-C6, so many frames would trip the task watchdog.
+        const fl::u32 warm_us = drawFrames(fx, leds[cellwise], kWarmFrames);
+        if (!cellwise &&
+            !fl::wave_perf::fitsTimeBudget(
+                warm_us, warm_us / kWarmFrames + 1,
+                static_cast<fl::u32>(4 * frames + kWarmFrames))) {
+            out.set("success", false);
+            out.set("error", "duration_budget_exceeded");
+            return out;
+        }
+        const fl::u32 draw_us = drawFrames(fx, leds[cellwise], frames);
+        fx.setAutoUpdate(false);
+        const fl::u32 map_us = drawFrames(fx, leds[cellwise], frames);
+        fl::string key = prefixes[cellwise];
+        out.set(key + "_draw_us", static_cast<double>(draw_us) / frames);
+        out.set(key + "_map_us", static_cast<double>(map_us) / frames);
+    }
+    int different = 0;
+    int lit = 0;
+    for (fl::size i = 0; i < leds[0].size(); ++i) {
+        different += leds[0][i] != leds[1][i];
+        lit += leds[0][i] != CRGB(0, 0, 0);
+    }
+    out.set("lit_pixels", static_cast<int64_t>(lit));
+    out.set("different_pixels", static_cast<int64_t>(different));
+    // Nothing lit: the grids did not fit in memory.
+    out.set("success", different == 0 && lit > 0);
+    if (different != 0) {
+        out.set("error", "output_differs");
+    } else if (lit == 0) {
+        out.set("error", "no_output");
+    }
+    return out;
+}
+
+}  // namespace wave_fx
+}  // namespace autoresearch

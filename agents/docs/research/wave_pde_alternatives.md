@@ -199,7 +199,7 @@ A score of **3 or above on every platform** is the bar for a default-on change. 
 > - **ESP32-C6:** the wavelet loop compiles to 12 instructions per pixel and wavelet, plus the ring tables. That is a count from the disassembly, not a run. The 1X step needs 40 per pixel, so it wins from four wavelets on, or earlier with the tables.
 > - **How many are needed:** with the FxWave2d settings at 60 fps, two to four ripples are visible on average. Many reach a wall while still visible, and each reflection needs one more wavelet. The example's fancy trigger also feeds four moving lines of cells in every frame, which a few wavelets cannot replace.
 > - **Against 2X super-sampling** (about 970 instructions per pixel on the C6) wavelets do win, but so does 1X with the output blur of #3145.
-> - **Not in the table:** `WaveFx` reads every pixel through `getu8()`, which takes 36 µs at 1X and 62 µs at 2X here, more than the update itself. With that included, up to four wavelets are faster than `WaveFx` at 1X. Reading the grid row by row would remove that cost without a new effect.
+> - **Not in the table:** drawing the result. `WaveFx` used to read every pixel through `getu8()`, which took 36 µs at 1X and 62 µs at 2X here, more than the update itself. It now reads whole rows; see "Whole WaveFx frames" in [wave2d_perf_baselines_2026q4.md](wave2d_perf_baselines_2026q4.md).
 > - **Memory** is what remains: the 1X grids for 16×16 take 1,296 bytes.
 
 - **Family:** procedural wavelet synthesis. `u(x, y, t) = Σᵢ Aᵢ · damp(t - tᵢ) · ripple(|p - cᵢ|, t - tᵢ, kᵢ)` for `N` active wavelets, each spawned at a "drop" location.
