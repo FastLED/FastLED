@@ -162,7 +162,16 @@ public:
     bool initialize(size_t dataWidth,
                    const fl::vector<int>& pins,
                    const ChipsetTimingConfig& timing,
-                   size_t maxLedsPerChannel) FL_NO_EXCEPT;
+                   size_t maxLedsPerChannel) FL_NO_EXCEPT {
+        return initializeForLaneBytes(dataWidth, pins, timing, maxLedsPerChannel * 3);
+    }
+
+    /// @brief Same as initialize(), sized by LED data bytes per lane, so that
+    /// RGBW lanes are not rounded to whole 3-byte LEDs.
+    bool initializeForLaneBytes(size_t dataWidth,
+                                const fl::vector<int>& pins, // fl-lint: int-template-ok GPIO numbers, as in initialize()
+                                const ChipsetTimingConfig& timing,
+                                size_t laneBytes) FL_NO_EXCEPT;
 
     /// @brief Initialize for SPI-over-PARLIO mode (2-bit: clock + data)
     /// @param pins GPIO pins: {clockPin, dataPin} (must have exactly 2 entries)
@@ -279,14 +288,20 @@ private:
     /// @brief Allocate and initialize all ring buffers (one-time)
     bool allocateRingBuffers() FL_NO_EXCEPT;
 
-    /// @brief Set mRingBufferCapacity (64-byte aligned) and mRingBufferCount
-    /// for a frame of maxLeds per lane under the given total DMA byte cap.
-    void sizeRingBuffers(const ParlioBufferCalculator& calc, size_t maxLeds,
-                         u32 resetUs, size_t totalCapBytes) FL_NO_EXCEPT;
+    /// @brief Set mRingBufferCapacity and mRingBufferCount for a frame of
+    /// laneBytes per lane under the given total DMA byte cap.
+    void sizeRingBuffers(const ParlioBufferCalculator& calc, size_t laneBytes,
+                         size_t totalCapBytes) FL_NO_EXCEPT;
 
-    /// @brief max_transfer_size for the TX unit: one ring buffer, capped at
-    /// the 65534-byte IDF ceiling. Valid after sizeRingBuffers().
-    size_t ringMaxTransferBytes() const FL_NO_EXCEPT;
+    /// @brief Set mRingBufferCapacity, aligned and within one transfer
+    void setRingBufferCapacity(size_t bytes) FL_NO_EXCEPT;
+
+    /// @brief Size and allocate the DMA buffers for a frame. Falls back to
+    /// the streaming ring when no block is free for the whole frame.
+    bool allocateRingFor(const ParlioBufferCalculator& calc, size_t laneBytes) FL_NO_EXCEPT;
+
+    /// @brief True if one allocated buffer holds a frame of laneBytes per lane
+    bool fitsOneRingBuffer(size_t laneBytes) const FL_NO_EXCEPT;
 
     /// @brief Allocate the remaining ring slots when a frame of laneBytes
     /// per lane will not fit in the single slot allocated for it.
@@ -345,7 +360,9 @@ private:
 
     // Ring buffer for DMA streaming (fixed 3-buffer architecture)
     fl::unique_ptr<ParlioRingBuffer3> mRingBuffer;
-    size_t mRingBufferCapacity;  // Capacity of each ring buffer (64-byte aligned)
+    // Usable bytes per ring buffer, at most one transfer. The allocation is
+    // rounded up to 64 bytes.
+    size_t mRingBufferCapacity;
     // Ring slots actually allocated: 1 when one buffer holds the whole frame
     // (slots 1-2 would never be written), else RING_BUFFER_COUNT.
     size_t mRingBufferCount;
@@ -360,9 +377,9 @@ private:
     // TX unit enable state tracking (prevents double-disable errors)
     bool mTxUnitEnabled;
 
-    // Maximum LEDs per channel used to size ring buffers
-    // Used to detect when ring buffers need reallocation (new test has more LEDs)
-    size_t mMaxLedsPerChannel;
+    // Lane bytes the ring buffers were last sized for. Unchanged means a
+    // failed one-transfer allocation is not retried every frame.
+    size_t mSizedLaneBytes;
 };
 
 } // namespace detail

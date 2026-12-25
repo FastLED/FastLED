@@ -815,7 +815,7 @@ FL_TEST_CASE("parlio_mock_untransposition") {
     mock.reset();
 
     fl::vector<int> pins = {1, 2};
-    fl::detail::ParlioPeripheralConfig config(pins, 8000000, 4, 2, fl::detail::ParlioBitPackOrder::FL_PARLIO_MSB);
+    fl::detail::ParlioPeripheralConfig config(pins, 8000000, 4, 16, fl::detail::ParlioBitPackOrder::FL_PARLIO_MSB);
     FL_REQUIRE(mock.initialize(config));
     FL_REQUIRE(mock.enable());
 
@@ -856,7 +856,7 @@ FL_TEST_CASE("parlio_mock_untransposition_complex_pattern") {
     mock.reset();
 
     fl::vector<int> pins = {1, 2};
-    fl::detail::ParlioPeripheralConfig config(pins, 8000000, 4, 2, fl::detail::ParlioBitPackOrder::FL_PARLIO_MSB);
+    fl::detail::ParlioPeripheralConfig config(pins, 8000000, 4, 16, fl::detail::ParlioBitPackOrder::FL_PARLIO_MSB);
     FL_REQUIRE(mock.initialize(config));
     FL_REQUIRE(mock.enable());
 
@@ -2405,7 +2405,7 @@ FL_TEST_CASE("ParlioBufferCalculator - dmaBufferSize edge cases") {
 FL_TEST_CASE("ParlioBufferCalculator - calculateRingBufferCapacity") {
     FL_SUBCASE("100 LEDs, single lane, 3 ring buffers, 80us reset") {
         ParlioBufferCalculator calc{1};
-        size_t capacity = calc.calculateRingBufferCapacity(100, 80, 3);
+        size_t capacity = calc.calculateRingBufferCapacity(100 * 3, 80, 3);
         // Full frame fits in one buffer: dmaBufferSize(300, 80) + 128
         // = (8 + 300*8 + 80) + 128 = 2488 + 128 = 2616
         FL_CHECK(capacity == 2616);
@@ -2413,7 +2413,7 @@ FL_TEST_CASE("ParlioBufferCalculator - calculateRingBufferCapacity") {
 
     FL_SUBCASE("10 LEDs, 4 lanes, 3 ring buffers, no reset") {
         ParlioBufferCalculator calc{4};
-        size_t capacity = calc.calculateRingBufferCapacity(10, 0, 3);
+        size_t capacity = calc.calculateRingBufferCapacity(10 * 3, 0, 3);
         // Full frame fits in one buffer: dmaBufferSize(30, 0) + 128
         // = (32 + 30*32 + 0) + 128 = 992 + 128 = 1120
         FL_CHECK(capacity == 1120);
@@ -2421,21 +2421,28 @@ FL_TEST_CASE("ParlioBufferCalculator - calculateRingBufferCapacity") {
 
     FL_SUBCASE("single LED, single lane, 3 ring buffers") {
         ParlioBufferCalculator calc{1};
-        size_t capacity = calc.calculateRingBufferCapacity(1, 0, 3);
+        size_t capacity = calc.calculateRingBufferCapacity(1 * 3, 0, 3);
         FL_CHECK(capacity == 160);
     }
 
-    FL_SUBCASE("3000 LEDs, single lane, 3 ring buffers, 280us reset") {
+    FL_SUBCASE("2700 LEDs, single lane, 3 ring buffers, 280us reset") {
         ParlioBufferCalculator calc{1};
-        size_t capacity = calc.calculateRingBufferCapacity(3000, 280, 3);
-        // Full frame fits in one buffer: dmaBufferSize(9000, 280) + 128
-        // = (8 + 9000*8 + 280) + 128 = 72288 + 128 = 72416
-        FL_CHECK(capacity == 72416);
+        size_t capacity = calc.calculateRingBufferCapacity(2700 * 3, 280, 3);
+        // Full frame fits in one buffer: dmaBufferSize(8100, 280) + 128
+        // = (8 + 8100*8 + 280) + 128 = 65088 + 128 = 65216
+        FL_CHECK_EQ(capacity, size_t(65216));
+    }
+
+    FL_SUBCASE("3000 LEDs, single lane: above one transfer, so 300-LED ring buffers") {
+        ParlioBufferCalculator calc{1};
+        size_t capacity = calc.calculateRingBufferCapacity(3000 * 3, 280, 3);
+        // dmaBufferSize(900, 280) + 128 = (8 + 900*8 + 280) + 128 = 7616
+        FL_CHECK_EQ(capacity, size_t(7616));
     }
 
     FL_SUBCASE("256 LEDs, 16-lane Wave3, 280us reset") {
         ParlioBufferCalculator calc(16, true, 2400000);
-        size_t capacity = calc.calculateRingBufferCapacity(256, 280, 3,
+        size_t capacity = calc.calculateRingBufferCapacity(256 * 3, 280, 3,
                                                            FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES_PSRAM);
         // Full frame fits in one buffer using per-lane input bytes:
         // dmaBufferSize(768, 280) + 128
@@ -2449,26 +2456,27 @@ FL_TEST_CASE("ParlioBufferCalculator - calculateRingBufferCapacity") {
 FL_TEST_CASE("ParlioBufferCalculator - ringBufferCount") {
     FL_SUBCASE("12 LEDs, single lane, WS2812 reset: one buffer") {
         ParlioBufferCalculator calc{1};
-        FL_CHECK(calc.ringBufferCount(12, 280, 3) == 1);
+        FL_CHECK(calc.ringBufferCount(12 * 3, 280, 3) == 1);
     }
 
-    FL_SUBCASE("3000 LEDs, single lane: still one buffer") {
+    FL_SUBCASE("single lane: one buffer up to the transfer limit") {
         ParlioBufferCalculator calc{1};
-        FL_CHECK(calc.ringBufferCount(3000, 280, 3) == 1);
+        FL_CHECK(calc.ringBufferCount(2700 * 3, 280, 3) == 1);
+        FL_CHECK(calc.ringBufferCount(3000 * 3, 280, 3) == 3);
     }
 
     FL_SUBCASE("frame larger than one buffer: full ring") {
         ParlioBufferCalculator calc{1};
         // 4000 LEDs: dmaBufferSize(12000, 280) + 128 = 96416 > 12 KB / 3.
-        FL_CHECK(calc.ringBufferCount(4000, 280, 3, 12UL * 1024UL) == 3);
+        FL_CHECK(calc.ringBufferCount(4000 * 3, 280, 3, 12UL * 1024UL) == 3);
         // Exactly at the fit boundary the capacity rule and the count agree.
         const size_t perBufferCap = (12UL * 1024UL) / 3;
         for (size_t leds = 1; leds < 400; ++leds) {
             const size_t full = calc.dmaBufferSize(leds * 3, 280) + 128;
             const size_t expected = (full <= perBufferCap) ? 1 : 3;
-            FL_CHECK(calc.ringBufferCount(leds, 280, 3, 12UL * 1024UL) == expected);
+            FL_CHECK(calc.ringBufferCount(leds * 3, 280, 3, 12UL * 1024UL) == expected);
             if (expected == 1) {
-                FL_CHECK(calc.calculateRingBufferCapacity(leds, 280, 3, 12UL * 1024UL) == full);
+                FL_CHECK(calc.calculateRingBufferCapacity(leds * 3, 280, 3, 12UL * 1024UL) == full);
             }
         }
     }
@@ -2504,8 +2512,7 @@ FL_TEST_CASE("ParlioEngine mock - grow from single buffer to streaming ring") {
     // 65534-byte ceiling (IDF sizes DMA descriptors from it).
     FL_CHECK(mock.getConfig().max_transfer_size < 1024);
     FL_CHECK(mock.getConfig().max_transfer_size % 64 == 0);
-    // Larger than FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES / 3 at 1 lane
-    // with either encoding, so it must stream through all three slots.
+    // Larger than one transfer at 1 lane with either encoding, so it must stream through all three slots.
     transmit(40000);
     FL_CHECK(mock.getTransmitCount() >= 3);
     FL_CHECK(mock.getConfig().max_transfer_size <= 65534);
@@ -2535,6 +2542,113 @@ FL_TEST_CASE("ParlioEngine mock - frame longer than sized ring still streams") {
         if (state == ParlioEngineState::DRAINING) delay(1);
     }
     FL_CHECK(state == ParlioEngineState::READY);
+}
+
+//=============================================================================
+// Long strips: one DMA transfer whenever the frame fits one (#5803)
+//=============================================================================
+
+namespace {
+
+struct FrameResult {
+    size_t transfers = 0;
+    size_t bytes = 0;
+    int errors = 0;
+};
+
+/// Send one WS2812B-V5 frame through the channel driver.
+static FrameResult sendFrame(fl::ChannelDriverPARLIO& driver, size_t lanes,
+                             size_t laneBytes) {
+    auto& mock = ParlioPeripheralMock::instance();
+    mock.clearTransmissionHistory();
+    const auto timing = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
+    for (size_t i = 0; i < lanes; ++i) {
+        driver.enqueue(fl::ChannelData::create(
+            static_cast<int>(i) + 1, timing, fl::vector_psram<u8>(laneBytes, 0xA5)));
+    }
+    driver.show();
+    FrameResult result;
+    for (int i = 0; i < 20; ++i) {
+        const auto state = driver.poll();
+        if (state == fl::IChannelDriver::DriverState::ERROR) ++result.errors;
+        if (state == fl::IChannelDriver::DriverState::READY) break;
+    }
+    for (const auto& record : mock.getTransmissionHistory()) {
+        ++result.transfers;
+        result.bytes += record.buffer_copy.size();
+    }
+    return result;
+}
+
+/// Bytes on the wire for a complete frame, however many transfers carry it.
+static size_t wireBytes(size_t width, size_t laneBytes) {
+    const u32 clockHz = ParlioPeripheralMock::instance().getConfig().clock_freq_hz;
+    return ParlioBufferCalculator(width, false, clockHz).dmaBufferSize(laneBytes, 280);
+}
+
+} // anonymous namespace
+
+FL_TEST_CASE("ChannelDriverPARLIO - a frame that fits one transfer is sent as one") {
+    struct Case { size_t lanes; size_t width; size_t laneBytes; bool oneTransfer; };
+    const Case cases[] = {
+        {1, 1, 300 * 3, true},    {1, 1, 308 * 3, true},   {1, 1, 512 * 3, true},
+        {1, 1, 1000 * 3, true},   {1, 1, 2720 * 3, true},  {1, 1, 2721 * 3, false},
+        {1, 1, 2040 * 4, true},   {1, 1, 2041 * 4, false},
+        {2, 2, 1360 * 3, true},   {2, 2, 1361 * 3, false},
+        {4, 4, 679 * 3, true},    {4, 4, 680 * 3, false},
+        {8, 8, 339 * 3, true},    {8, 8, 340 * 3, false},
+        // Lengths 170-225 (RGB) and 129-169 (RGBW) used to be refused outright.
+        {9, 16, 169 * 3, true},   {9, 16, 170 * 3, false}, {16, 16, 200 * 3, false},
+        {16, 16, 225 * 3, false}, {16, 16, 226 * 3, false},
+        {16, 16, 127 * 4, true},  {16, 16, 129 * 4, false}, {16, 16, 169 * 4, false},
+    };
+    for (const Case& c : cases) {
+        FL_CAPTURE(c.lanes);
+        FL_CAPTURE(c.laneBytes);
+        resetMockFull();
+        fl::ChannelDriverPARLIO driver;
+        const FrameResult frame = sendFrame(driver, c.lanes, c.laneBytes);
+        FL_CHECK_EQ(frame.errors, 0);
+        FL_CHECK_EQ(frame.bytes, wireBytes(c.width, c.laneBytes));
+        if (c.oneTransfer) {
+            FL_CHECK_EQ(frame.transfers, size_t(1));
+        } else {
+            FL_CHECK_GT(frame.transfers, size_t(1));
+        }
+    }
+}
+
+FL_TEST_CASE("ChannelDriverPARLIO - the ring sends the frame when one big buffer is not free") {
+    resetMockFull();
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::ChannelDriverPARLIO driver;
+    const size_t laneBytes = 1000 * 3; // 24 KB as one transfer
+
+    mock.setDmaAllocationLimit(16 * 1024);
+    for (int i = 0; i < 2; ++i) {
+        const FrameResult frame = sendFrame(driver, 1, laneBytes);
+        FL_CHECK_EQ(frame.errors, 0);
+        FL_CHECK_GT(frame.transfers, size_t(1));
+        FL_CHECK_EQ(frame.bytes, wireBytes(1, laneBytes));
+        FL_CHECK_EQ(mock.getActiveDmaAllocationCount(), size_t(3));
+    }
+
+    // No room for the ring either: report it, leak nothing, recover later.
+    mock.setDmaAllocationLimit(64);
+    FL_CHECK_EQ(sendFrame(driver, 1, 1500 * 3).errors, 1);
+    FL_CHECK_EQ(mock.getActiveDmaAllocationCount(), size_t(0));
+    mock.setDmaAllocationLimit(0);
+    FL_CHECK_EQ(sendFrame(driver, 1, laneBytes).transfers, size_t(1));
+}
+
+FL_TEST_CASE("ChannelDriverPARLIO - a strip shortened to one transfer leaves the ring") {
+    resetMockFull();
+    fl::ChannelDriverPARLIO driver;
+    FL_CHECK_GT(sendFrame(driver, 1, 3000 * 3).transfers, size_t(1));
+    FL_CHECK_EQ(sendFrame(driver, 1, 1000 * 3).transfers, size_t(1));
+    // A shorter frame reuses the larger buffer.
+    FL_CHECK_EQ(sendFrame(driver, 1, 100 * 3).transfers, size_t(1));
+    FL_CHECK_EQ(ParlioPeripheralMock::instance().getActiveDmaAllocationCount(), size_t(1));
 }
 
 FL_TEST_CASE("ParlioBufferCalculator - consistency across data widths") {

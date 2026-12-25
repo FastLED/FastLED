@@ -173,6 +173,10 @@ public:
     /// Force registerTxDoneCallback() to fail for negative testing.
     virtual void setRegisterCallbackFailure(bool should_fail) FL_NO_EXCEPT = 0;
 
+    /// Make allocateDmaBuffer() fail for requests above max_bytes, as a
+    /// fragmented heap does (0 = no limit).
+    virtual void setDmaAllocationLimit(size_t max_bytes) FL_NO_EXCEPT = 0;
+
     /// Number of currently live DMA buffers allocated via allocateDmaBuffer().
     virtual size_t getActiveDmaAllocationCount() const FL_NO_EXCEPT = 0;
 

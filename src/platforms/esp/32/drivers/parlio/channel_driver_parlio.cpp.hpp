@@ -30,11 +30,6 @@
 #include "fl/stl/assert.h"
 #include "fl/stl/noexcept.h"
 
-    // The test may have 3000 LEDs, but we use streaming buffers for large strips
-#ifndef FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL
-#define FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL 300
-#endif // defined(FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL)
-
 namespace fl {
 
 namespace {
@@ -396,14 +391,10 @@ bool ChannelDriverPARLIOImpl::beginTransmission(
         return false;
     }
 
-    // Calculate max LEDs for buffer sizing (cap at 300 to avoid excessive memory usage)
-
-    size_t actualLeds = maxChannelSize / 3;
-    size_t maxLeds = (actualLeds < FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL) ? actualLeds : FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL;
-
     // Initialize HAL if needed
-    if (!mDriver.initialize(data_width, pins, timing, maxLeds)) {
-        FL_WARN("PARLIO: HAL initialization failed (data_width=" << data_width << ", channels=" << channel_count << ", maxLeds=" << maxLeds << "). Try reducing FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL or FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES");
+    const size_t sizedLaneBytes = detail::parlioSizedLaneBytes(maxChannelSize);
+    if (!mDriver.initializeForLaneBytes(data_width, pins, timing, sizedLaneBytes)) {
+        FL_WARN("PARLIO: HAL initialization failed (data_width=" << data_width << ", channels=" << channel_count << ", bytes per lane=" << sizedLaneBytes << "). Try reducing FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL or FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES");
         return false;
     }
 

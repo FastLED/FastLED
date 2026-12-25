@@ -103,6 +103,7 @@ public:
     void setWaitFailure(bool should_fail) FL_NO_EXCEPT override;
     void setInitializeFailure(bool should_fail) FL_NO_EXCEPT override;
     void setRegisterCallbackFailure(bool should_fail) FL_NO_EXCEPT override;
+    void setDmaAllocationLimit(size_t max_bytes) FL_NO_EXCEPT override;
     size_t getActiveDmaAllocationCount() const FL_NO_EXCEPT override;
     const fl::vector<TransmissionRecord>& getTransmissionHistory() const FL_NO_EXCEPT override;
     void clearTransmissionHistory() FL_NO_EXCEPT override;
@@ -133,6 +134,7 @@ private:
     bool mShouldFailInitialize = false;
     bool mShouldFailRegisterCallback = false;
     size_t mActiveDmaAllocations = 0;
+    size_t mDmaAllocationLimit = 0;
 
     // Waveform capture
     fl::vector<TransmissionRecord> mHistory;
@@ -213,6 +215,11 @@ bool ParlioPeripheralMockImpl::initialize(const ParlioPeripheralConfig& config) 
         FL_WARN("ParlioPeripheralMock: Invalid data width: " << config.data_width);
         return false;
     }
+    // PARLIO_LL_TX_MAX_BYTES_PER_FRAME: parlio_new_tx_unit() rejects more.
+    if (config.max_transfer_size > 65535) {
+        FL_WARN("ParlioPeripheralMock: max_transfer_size too large: " << config.max_transfer_size);
+        return false;
+    }
     mConfig = config;
     mInitialized = true;
     return true;
@@ -268,6 +275,11 @@ bool ParlioPeripheralMockImpl::transmit(const u8* buffer, size_t bit_count, u16 
     }
 
     size_t byte_count = (bit_count + 7) / 8;
+
+    // ESP-IDF refuses a transfer larger than the unit was created for.
+    if (byte_count > mConfig.max_transfer_size) {
+        return false;
+    }
 
     // Capture transmission data
     TransmissionRecord record;
@@ -397,6 +409,9 @@ void ParlioPeripheralMockImpl::pumpDeferredCallbacks() FL_NO_EXCEPT {
 
 u8* ParlioPeripheralMockImpl::allocateDmaBuffer(size_t size) FL_NO_EXCEPT {
     size_t aligned_size = ((size + 63) / 64) * 64;
+    if (mDmaAllocationLimit != 0 && aligned_size > mDmaAllocationLimit) {
+        return nullptr;
+    }
     void* buffer = nullptr;
 
 #ifdef FL_IS_WIN
@@ -478,6 +493,10 @@ void ParlioPeripheralMockImpl::setRegisterCallbackFailure(bool should_fail) FL_N
     mShouldFailRegisterCallback = should_fail;
 }
 
+void ParlioPeripheralMockImpl::setDmaAllocationLimit(size_t max_bytes) FL_NO_EXCEPT {
+    mDmaAllocationLimit = max_bytes;
+}
+
 size_t ParlioPeripheralMockImpl::getActiveDmaAllocationCount() const FL_NO_EXCEPT {
     return mActiveDmaAllocations;
 }
@@ -542,6 +561,7 @@ void ParlioPeripheralMockImpl::reset() FL_NO_EXCEPT {
     mShouldFailWait = false;
     mShouldFailInitialize = false;
     mShouldFailRegisterCallback = false;
+    mDmaAllocationLimit = 0;
     mHistory.clear();
     mPerPinData.clear();
     mPendingTransmissions = 0;

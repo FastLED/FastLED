@@ -123,10 +123,6 @@ namespace detail {
 #define FL_ESP_PARLIO_ISR_PRIORITY 3  // Priority level 3 (recommended max for C handlers)
 #endif
 
-#ifndef FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL
-#define FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL 300 // Support up to 300 LEDs per channel (configurable)
-#endif // defined(FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL)
-
 // ESP32-C6 PARLIO hardware transaction queue depth limit
 // CRITICAL: This value CANNOT be changed - it is a hardware limitation
 // The ESP32-C6 PARLIO peripheral has a 3-state FSM (READY/PROGRESS/COMPLETE)
@@ -359,7 +355,7 @@ ParlioEngine::ParlioEngine() FL_NO_EXCEPT
       mLaneStride(0),
       mErrorOccurred(false),
       mTxUnitEnabled(false),
-      mMaxLedsPerChannel(0) {
+      mSizedLaneBytes(0) {
     FL_LOG_PARLIO("PARLIO_INIT: Constructor entered");
 }
 
@@ -1152,37 +1148,63 @@ bool ParlioEngine::hasRingSpace() const FL_NO_EXCEPT {
 }
 
 
-size_t ParlioEngine::ringMaxTransferBytes() const FL_NO_EXCEPT {
-    // The largest single transmit() is one ring buffer. IDF sizes the TX
-    // unit's DMA descriptor lists from max_transfer_size, so passing the
-    // 65534-byte ceiling for a small frame wastes ~400 B (FastLED#5161).
-    constexpr size_t kMaxTransferCeiling = 65534;
-    return mRingBufferCapacity < kMaxTransferCeiling ? mRingBufferCapacity
-                                                     : kMaxTransferCeiling;
-}
-
 void ParlioEngine::sizeRingBuffers(const ParlioBufferCalculator& calc,
-                                  size_t maxLeds, u32 resetUs,
+                                  size_t laneBytes,
                                   size_t totalCapBytes) FL_NO_EXCEPT {
     const size_t raw_capacity = calc.calculateRingBufferCapacity(
-        maxLeds, resetUs, ParlioRingBuffer3::RING_BUFFER_COUNT, totalCapBytes);
-    // Round up to 64-byte multiple: cache sync needs address AND size aligned.
-    mRingBufferCapacity = ((raw_capacity + 63) / 64) * 64;
+        laneBytes, mResetUs, ParlioRingBuffer3::RING_BUFFER_COUNT, totalCapBytes);
+    setRingBufferCapacity(raw_capacity);
     mRingBufferCount = calc.ringBufferCount(
-        maxLeds, resetUs, ParlioRingBuffer3::RING_BUFFER_COUNT, totalCapBytes);
+        laneBytes, mResetUs, ParlioRingBuffer3::RING_BUFFER_COUNT, totalCapBytes);
+}
+
+void ParlioEngine::setRingBufferCapacity(size_t bytes) FL_NO_EXCEPT {
+    // Round up to 64-byte multiple: cache sync needs address AND size aligned.
+    // The capacity is also the TX unit's max_transfer_size, so it stops at the
+    // transfer limit. allocateDmaBuffer() rounds the allocation up again.
+    const size_t aligned = ((bytes + 63) / 64) * 64;
+    mRingBufferCapacity = aligned < ParlioBufferCalculator::kMaxTransferBytes
+                              ? aligned
+                              : ParlioBufferCalculator::kMaxTransferBytes;
+}
+
+bool ParlioEngine::allocateRingFor(const ParlioBufferCalculator& calc,
+                                   size_t laneBytes) FL_NO_EXCEPT {
+    if (parlioDmaPsramAvailable()) {
+        sizeRingBuffers(calc, laneBytes, FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES_PSRAM);
+        if (allocateRingBuffers()) {
+            return true;
+        }
+    }
+    sizeRingBuffers(calc, laneBytes, FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES);
+    if (allocateRingBuffers()) {
+        return true;
+    }
+    if (mRingBufferCount != 1) {
+        return false;
+    }
+
+    // No free block holds the whole frame. Three smaller ones still get it
+    // out, at the cost of a gap at each hand-over.
+    const size_t wanted = mRingBufferCapacity;
+    setRingBufferCapacity(calc.streamingBufferCapacity(laneBytes, mResetUs));
+    mRingBufferCount = ParlioRingBuffer3::RING_BUFFER_COUNT;
+    if (!allocateRingBuffers()) {
+        return false;
+    }
+    FL_WARN_ONCE("PARLIO: no free DMA block of " << wanted << " bytes; frame sent in pieces, LEDs may glitch");
+    return true;
+}
+
+bool ParlioEngine::fitsOneRingBuffer(size_t laneBytes) const FL_NO_EXCEPT {
+    // Same fit test calculateBufferByteCount() applies at transmit time.
+    ParlioBufferCalculator calc{mDataWidth, mUseWave3, mClockFreqHz};
+    return calc.dmaBufferSize(laneBytes, mResetUs) <= mRingBufferCapacity;
 }
 
 bool ParlioEngine::ensureRingSlotsFor(size_t laneBytes) FL_NO_EXCEPT {
-    if (!mRingBuffer || mRingBufferCount >= ParlioRingBuffer3::RING_BUFFER_COUNT) {
-        return true;
-    }
-    // Same fit test calculateBufferByteCount() applies at transmit time.
-    ParlioBufferCalculator calc{mDataWidth, mUseWave3, mClockFreqHz};
-    const size_t overhead = calc.boundaryPaddingBytes() + calc.resetPaddingBytes(mResetUs);
-    const size_t maxInput = (mRingBufferCapacity > overhead)
-                                ? (mRingBufferCapacity - overhead) / calc.outputBytesPerInputByte()
-                                : 0;
-    if (laneBytes <= maxInput) {
+    if (!mRingBuffer || mRingBufferCount >= ParlioRingBuffer3::RING_BUFFER_COUNT ||
+        fitsOneRingBuffer(laneBytes)) {
         return true;
     }
     for (size_t i = mRingBufferCount; i < ParlioRingBuffer3::RING_BUFFER_COUNT; i++) {
@@ -1387,10 +1409,10 @@ ParlioEngine::populateNextDMABuffer() FL_NO_EXCEPT {
 // Public API Implementation
 //=============================================================================
 
-bool ParlioEngine::initialize(size_t dataWidth,
-                              const fl::vector<int>& pins,
-                              const ChipsetTimingConfig& timing,
-                              size_t maxLedsPerChannel) FL_NO_EXCEPT {
+bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
+                                          const fl::vector<int>& pins,
+                                          const ChipsetTimingConfig& timing,
+                                          size_t laneBytes) FL_NO_EXCEPT {
     FL_LOG_PARLIO("PARLIO_INIT: initialize() called - dataWidth=" << dataWidth << " pins=" << pins.size());
 
     // Get peripheral first (needed for both initial and re-initialization)
@@ -1411,36 +1433,23 @@ bool ParlioEngine::initialize(size_t dataWidth,
                           mTimingT3Ns == timing.t3_ns &&
                           mAllowWave3 == timing.allow_wave3);
     if (mInitialized && mPeripheral && mPeripheral->isInitialized() && config_matches) {
-        // Config matches but check if ring buffers need reallocation for larger LED count
+        // Config matches but check if this frame needs different ring buffers
         bool ring_reallocated = false;
-        if (maxLedsPerChannel > mMaxLedsPerChannel) {
-            FL_LOG_PARLIO("PARLIO_INIT: Config matches but maxLeds increased from " << mMaxLedsPerChannel << " to " << maxLedsPerChannel << " - reallocating ring buffers");
-
-            // Recalculate ring buffer capacity for larger LED count
+        if (laneBytes != mSizedLaneBytes && !fitsOneRingBuffer(laneBytes)) {
             ParlioBufferCalculator calc{mDataWidth, mUseWave3, mClockFreqHz};
-            const bool psram_cap_available = parlioDmaPsramAvailable();
             const size_t old_capacity = mRingBufferCapacity;
             const size_t old_count = mRingBufferCount;
-            sizeRingBuffers(calc, maxLedsPerChannel, mResetUs,
-                            psram_cap_available ? FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES_PSRAM
-                                                : FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES);
+            sizeRingBuffers(calc, laneBytes,
+                            parlioDmaPsramAvailable() ? FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES_PSRAM
+                                                      : FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES);
 
             // A frame that outgrows its single buffer needs the full ring even
             // when the streaming per-buffer capacity is smaller.
             if (mRingBufferCapacity > old_capacity || mRingBufferCount > old_count) {
-                // Release old ring buffers before allocating new ones
-                mRingBuffer.reset();
-                if (!allocateRingBuffers()) {
-                    if (psram_cap_available) {
-                        // PSRAM-sized allocation failed, retry with SRAM cap
-                        sizeRingBuffers(calc, maxLedsPerChannel, mResetUs,
-                                        FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES);
-                    }
-                    if (!psram_cap_available || !allocateRingBuffers()) {
-                        FL_LOG_PARLIO("PARLIO_INIT: FAILED to reallocate ring buffers");
-                        mInitialized = false;
-                        return false;
-                    }
+                if (!allocateRingFor(calc, laneBytes)) {
+                    FL_LOG_PARLIO("PARLIO_INIT: FAILED to reallocate ring buffers");
+                    mInitialized = false;
+                    return false;
                 }
                 ring_reallocated = true;
                 FL_LOG_PARLIO("PARLIO_INIT: Ring buffers reallocated (capacity=" << mRingBufferCapacity << ")");
@@ -1449,8 +1458,8 @@ bool ParlioEngine::initialize(size_t dataWidth,
                 mRingBufferCapacity = old_capacity;
                 mRingBufferCount = old_count;
             }
-            mMaxLedsPerChannel = maxLedsPerChannel;
         }
+        mSizedLaneBytes = laneBytes;
 
         // Steady state (#5351): same pins, same clockless mode, same ring
         // geometry -> the existing TX unit is already configured for this
@@ -1487,7 +1496,7 @@ bool ParlioEngine::initialize(size_t dataWidth,
             pins,
             mClockFreqHz,
             FL_ESP_PARLIO_HARDWARE_QUEUE_DEPTH,
-            ringMaxTransferBytes(),
+            mRingBufferCapacity,
             packing,
             parlioDmaPsramAvailable()
         );
@@ -1619,10 +1628,10 @@ bool ParlioEngine::initialize(size_t dataWidth,
     ParlioBufferCalculator calc{mDataWidth, mUseWave3, mClockFreqHz};
     // NEEDS REVIEW!!! are we potentially accessing memory outside of the cache??
     // Please invesatigate
-    // sizeRingBuffers() rounds up to a 64-byte multiple to ensure cache line
+    // Buffers are allocated in 64-byte multiples to ensure cache line
     // alignment. This addresses byte offset 318 error (2 bytes before cache
     // boundary 320). Cache sync requires both address AND size to be aligned.
-    sizeRingBuffers(calc, maxLedsPerChannel, mResetUs,
+    sizeRingBuffers(calc, laneBytes,
                     psram_cap_available ? FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES_PSRAM
                                         : FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES);
 
@@ -1630,7 +1639,7 @@ bool ParlioEngine::initialize(size_t dataWidth,
         pins,  // Uses actual pin vector (size = dataWidth)
         mClockFreqHz,
         FL_ESP_PARLIO_HARDWARE_QUEUE_DEPTH,
-        ringMaxTransferBytes(),
+        mRingBufferCapacity,
         packing,
         psram_cap_available  // prefer_psram only when DMA-capable PSRAM exists
     );
@@ -1664,21 +1673,12 @@ bool ParlioEngine::initialize(size_t dataWidth,
     }
     FL_LOG_PARLIO("PARLIO_INIT: ISR callback registered successfully");
 
-    // Allocate ring buffers - try PSRAM-sized first only when PSRAM exists.
     FL_LOG_PARLIO("PARLIO_INIT: Allocating ring buffers (capacity=" << mRingBufferCapacity << ")");
-    if (!allocateRingBuffers()) {
-        if (psram_cap_available) {
-            FL_LOG_PARLIO("PARLIO_INIT: PSRAM-sized allocation failed, retrying with SRAM cap");
-            sizeRingBuffers(calc, maxLedsPerChannel, mResetUs,
-                            FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES);
-        }
-
-        if (!psram_cap_available || !allocateRingBuffers()) {
-            FL_LOG_PARLIO("PARLIO_INIT: FAILED to allocate ring buffers");
-            mPeripheral->deinitialize(); // Clean up TX unit so re-init can succeed
-            mPeripheral = nullptr;
-            return false;
-        }
+    if (!allocateRingFor(calc, laneBytes)) {
+        FL_LOG_PARLIO("PARLIO_INIT: FAILED to allocate ring buffers");
+        mPeripheral->deinitialize(); // Clean up TX unit so re-init can succeed
+        mPeripheral = nullptr;
+        return false;
     }
     FL_LOG_PARLIO("PARLIO_INIT: Ring buffers allocated successfully (capacity=" << mRingBufferCapacity << ")");
 
@@ -1691,9 +1691,9 @@ bool ParlioEngine::initialize(size_t dataWidth,
     }
     mErrorOccurred = false;
 
-    mMaxLedsPerChannel = maxLedsPerChannel;
+    mSizedLaneBytes = laneBytes;
     mInitialized = true;
-    FL_LOG_PARLIO("PARLIO_INIT: Initialization COMPLETE - mInitialized=true, maxLeds=" << maxLedsPerChannel);
+    FL_LOG_PARLIO("PARLIO_INIT: Initialization COMPLETE - mInitialized=true, laneBytes=" << laneBytes);
     return true;
 }
 
@@ -1732,10 +1732,6 @@ bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
     // Set SPI-specific state before calling base initialize path
     mEncodingMode = EncodingMode::SPI;
     mSpiClockHz = spiClockHz;
-
-    // Convert max bytes to max LEDs for buffer sizing (3 bytes per "LED")
-    size_t maxLedsEquivalent = (maxBytesPerChannel + 2) / 3;
-    if (maxLedsEquivalent == 0) maxLedsEquivalent = 1;
 
     // Store data width and pins directly (bypass full initialize which does Wave8 LUT)
     mDataWidth = 2;
@@ -1790,7 +1786,7 @@ bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
     // Each input byte produces 4 DMA bytes
     ParlioBufferCalculator calc{mDataWidth};
     const bool psram_cap_available = parlioDmaPsramAvailable();
-    sizeRingBuffers(calc, maxLedsEquivalent, 0,
+    sizeRingBuffers(calc, maxBytesPerChannel,
                     psram_cap_available ? FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES_PSRAM
                                         : FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES);
     // SPI mode sizes with the wave8 calculator, not its own 4:1 expansion,
@@ -1799,7 +1795,7 @@ bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
 
     if (!allocateRingBuffers()) {
         if (psram_cap_available) {
-            sizeRingBuffers(calc, maxLedsEquivalent, 0,
+            sizeRingBuffers(calc, maxBytesPerChannel,
                             FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES);
             mRingBufferCount = ParlioRingBuffer3::RING_BUFFER_COUNT;
         }
@@ -1955,8 +1951,8 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
         mLaneStride = laneStride;
     }
 
-    // Ring sizing used a capped LED count (FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL,
-    // bytes/3 rounding), so a real frame can outgrow a single-slot ring.
+    // The ring may have been sized for a capped length
+    // (FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL), so a frame can outgrow one slot.
     if (!ensureRingSlotsFor(mLaneStride)) {
         FL_LOG_PARLIO("PARLIO: Failed to allocate streaming ring slots");
         mErrorOccurred = true;
