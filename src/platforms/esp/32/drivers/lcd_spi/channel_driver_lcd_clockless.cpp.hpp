@@ -28,6 +28,7 @@
 #include "fl/channels/engine_worker_defaults.h"
 #include "fl/chipsets/led_timing.h"
 #include "fl/log/log.h"
+#include "fl/math/math.h"
 #include "fl/task/executor.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/align.h"
@@ -185,22 +186,33 @@ void ChannelDriverLcdClockless::freeRingBuffers() FL_NO_EXCEPT {
 }
 
 bool ChannelDriverLcdClockless::allocateRingBuffers(
-    size_t slotCapacityBytes) FL_NO_EXCEPT {
-    if (mRingCapacity >= slotCapacityBytes && mRingBuffers[0] != nullptr) {
-        return true;
+    size_t slotCapacityBytes, size_t slotCount) FL_NO_EXCEPT {
+    if (mRingCapacity < slotCapacityBytes) {
+        freeRingBuffers();
+        mRingCapacity = slotCapacityBytes;
     }
 
-    freeRingBuffers();
+    size_t firstNew = 0;
+    while (firstNew < kRingBufferCount && mRingBuffers[firstNew] != nullptr) {
+        firstNew++;
+    }
 
-    for (size_t i = 0; i < kRingBufferCount; i++) {
-        mRingBuffers[i] = mPeripheral->allocateBuffer(slotCapacityBytes);
+    for (size_t i = firstNew; i < slotCount; i++) {
+        mRingBuffers[i] = mPeripheral->allocateBuffer(mRingCapacity);
         if (mRingBuffers[i] == nullptr) {
             FL_WARN("ChannelDriverLcdClockless: ring buffer alloc failed");
-            freeRingBuffers();
+            // Give back only what this call added: the slots a shorter frame
+            // already used must survive a failed attempt to grow.
+            while (i > firstNew) {
+                mPeripheral->freeBuffer(mRingBuffers[--i]);
+                mRingBuffers[i] = nullptr;
+            }
+            if (firstNew == 0) {
+                mRingCapacity = 0;
+            }
             return false;
         }
     }
-    mRingCapacity = slotCapacityBytes;
     return true;
 }
 
@@ -726,12 +738,14 @@ bool ChannelDriverLcdClockless::beginTransmission(
     size_t maxSize = 0;
     ChipsetTiming chipsetTiming = {};
     bool timingFound = false;
+    bool allowWave3 = true; // Every lane shares one encoding.
 
     for (const auto &channel : channels) {
         size_t sz = channel->getSize();
         if (sz > maxSize) {
             maxSize = sz;
         }
+        allowWave3 = allowWave3 && channel->getTiming().allow_wave3;
         if (!timingFound) {
             auto timingCfg = channel->getTiming();
             chipsetTiming.T1 = timingCfg.t1_ns;
@@ -751,7 +765,7 @@ bool ChannelDriverLcdClockless::beginTransmission(
     int numLanes = static_cast<int>(channels.size());
 
     // Auto-select wave3 or wave8 based on chipset timing
-    mUseWave3 = canUseWave3(chipsetTiming);
+    mUseWave3 = allowWave3 && canUseWave3(chipsetTiming);
     if (mUseWave3) {
         mClockHz = wave3ClockFrequencyHz(chipsetTiming);
         mWave3Lut = buildWave3ExpansionLUT(chipsetTiming);
@@ -852,7 +866,10 @@ bool ChannelDriverLcdClockless::beginTransmission(
         mInitialized = true;
     }
 
-    if (!allocateRingBuffers(slotCapacityBytes)) {
+    // Chunk N uses slot N % kRingBufferCount, so a frame with fewer chunks than
+    // slots never touches the rest.
+    if (!allocateRingBuffers(slotCapacityBytes,
+                             fl::min(numChunks, kRingBufferCount))) {
         mStartError = StartError::BufferAllocation;
         return false;
     }

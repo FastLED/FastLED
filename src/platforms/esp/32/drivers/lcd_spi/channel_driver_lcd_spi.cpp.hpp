@@ -25,6 +25,7 @@
 
 #include "platforms/esp/32/drivers/lcd_spi/channel_driver_lcd_spi.h"
 #include "fl/log/log.h"
+#include "fl/math/math.h"
 #include "fl/task/executor.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/noexcept.h"
@@ -122,22 +123,33 @@ void ChannelDriverLcdSpi::freeRingBuffers() FL_NO_EXCEPT {
 }
 
 bool ChannelDriverLcdSpi::allocateRingBuffers(
-    size_t slotCapacityBytes) FL_NO_EXCEPT {
-    if (mRingCapacity >= slotCapacityBytes && mRingBuffers[0] != nullptr) {
-        return true; // already big enough
+    size_t slotCapacityBytes, size_t slotCount) FL_NO_EXCEPT {
+    if (mRingCapacity < slotCapacityBytes) {
+        freeRingBuffers();
+        mRingCapacity = slotCapacityBytes;
     }
 
-    freeRingBuffers();
+    size_t firstNew = 0;
+    while (firstNew < kRingBufferCount && mRingBuffers[firstNew] != nullptr) {
+        firstNew++;
+    }
 
-    for (size_t i = 0; i < kRingBufferCount; i++) {
-        mRingBuffers[i] = mPeripheral->allocateBuffer(slotCapacityBytes);
+    for (size_t i = firstNew; i < slotCount; i++) {
+        mRingBuffers[i] = mPeripheral->allocateBuffer(mRingCapacity);
         if (mRingBuffers[i] == nullptr) {
             FL_WARN("ChannelDriverLcdSpi: ring buffer alloc failed slot " << i);
-            freeRingBuffers();
+            // Give back only what this call added: the slots a shorter frame
+            // already used must survive a failed attempt to grow.
+            while (i > firstNew) {
+                mPeripheral->freeBuffer(mRingBuffers[--i]);
+                mRingBuffers[i] = nullptr;
+            }
+            if (firstNew == 0) {
+                mRingCapacity = 0;
+            }
             return false;
         }
     }
-    mRingCapacity = slotCapacityBytes;
     return true;
 }
 
@@ -377,8 +389,11 @@ bool ChannelDriverLcdSpi::beginTransmission(
         mInitialized = true;
     }
 
-    // Allocate ring buffers (reused across frames)
-    if (!allocateRingBuffers(slotCapacityBytes)) {
+    // Allocate ring buffers (reused across frames). A frame with fewer chunks
+    // than slots never touches the rest.
+    const size_t numChunks = (maxSize + chunkInputBytes - 1) / chunkInputBytes;
+    if (!allocateRingBuffers(slotCapacityBytes,
+                             fl::min(numChunks, kRingBufferCount))) {
         return false;
     }
 

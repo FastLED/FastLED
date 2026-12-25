@@ -580,4 +580,12 @@
 # #5356 S3 RMT5 instruction-fetch stalls. Master afc60334ec measured 320895 B
 # (+804 B since the last pin). Placing show and submission in IRAM adds 320 B
 # to Blink and drops the 35-pixel mean from 92.3 to 63.1 us (3.10.3: 76.1 us).
-321215
+# #5713 netif scan cache. Matched local builds measure 321187 -> 321335 B
+# (+148 B, +8 B RAM). show() and the channel wait loops no longer make a
+# synchronous lwIP call per query while an interface exists. Pin = previous
+# hosted pin + 148.
+# #5764 per-chipset wave3 permission. Matched local builds measure
+# 321331 -> 321351 B (+20 B). ChipsetTimingConfig carries one more field, which
+# keeps WS2814 and others off an encoding their datasheets rule out. Pin =
+# previous hosted pin + 20.
+321383

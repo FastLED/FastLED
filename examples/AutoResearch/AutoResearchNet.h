@@ -22,9 +22,13 @@ namespace fl {
 class json;
 }
 
+/// @brief Which test currently owns the single `fl::net::wifi` SoftAP.
+/// Net and OTA use different SSIDs, so only one can hold it at a time.
+enum class AutoResearchApOwner : uint8_t { NONE, NET, OTA };
+
 /// @brief State for network autoresearch
 struct AutoResearchNetState {
-    bool wifi_ap_active = false;
+    AutoResearchApOwner ap_owner = AutoResearchApOwner::NONE;
     bool http_server_active = false;
     bool http_client_active = false;
     uint16_t server_port = AUTORESEARCH_NET_SERVER_PORT;

@@ -25,10 +25,20 @@ void resetMockState() {
     mock.reset();
 }
 
-fl::shared_ptr<ILcdSpiPeripheral> createMockPeripheral(bool reportIdle = false) {
+/// Ring buffers a driver currently holds, counted at the peripheral boundary.
+struct BufferTally {
+    size_t live = 0;
+    size_t allocations = 0; // Never goes down.
+    size_t lastBytes = 0;
+    bool refuse = false; ///< Makes allocateBuffer() fail.
+};
+
+fl::shared_ptr<ILcdSpiPeripheral> createMockPeripheral(
+    bool reportIdle = false, BufferTally *tally = nullptr) {
     class MockWrapper : public ILcdSpiPeripheral {
       public:
-        explicit MockWrapper(bool reportIdle) : mReportIdle(reportIdle) {}
+        MockWrapper(bool reportIdle, BufferTally *tally)
+            : mReportIdle(reportIdle), mTally(tally) {}
 
         bool initialize(const LcdSpiConfig &config) FL_NO_EXCEPT override {
             return LcdSpiPeripheralMock::instance().initialize(config);
@@ -40,9 +50,22 @@ fl::shared_ptr<ILcdSpiPeripheral> createMockPeripheral(bool reportIdle = false) 
             return LcdSpiPeripheralMock::instance().isInitialized();
         }
         u16 *allocateBuffer(size_t size_bytes) FL_NO_EXCEPT override {
-            return LcdSpiPeripheralMock::instance().allocateBuffer(size_bytes);
+            if (mTally && mTally->refuse) {
+                return nullptr;
+            }
+            u16 *buffer =
+                LcdSpiPeripheralMock::instance().allocateBuffer(size_bytes);
+            if (mTally && buffer) {
+                mTally->live++;
+                mTally->allocations++;
+                mTally->lastBytes = size_bytes;
+            }
+            return buffer;
         }
         void freeBuffer(u16 *buffer) FL_NO_EXCEPT override {
+            if (mTally && buffer) {
+                mTally->live--;
+            }
             LcdSpiPeripheralMock::instance().freeBuffer(buffer);
         }
         bool transmit(const u16 *buffer,
@@ -73,9 +96,10 @@ fl::shared_ptr<ILcdSpiPeripheral> createMockPeripheral(bool reportIdle = false) 
         }
       private:
         bool mReportIdle;
+        BufferTally *mTally;
     };
 
-    return fl::make_shared<MockWrapper>(reportIdle);
+    return fl::make_shared<MockWrapper>(reportIdle, tally);
 }
 
 ChannelDataPtr createSpiTestChannelData(int dataPin, int clockPin,
@@ -748,6 +772,62 @@ FL_TEST_CASE("ChannelDriverLcdSpi - single chunk with ISR callback") {
 
     // Verify: exactly 1 transmit (no ISR-initiated follow-up)
     FL_CHECK(mock.getTransmitCount() == 1);
+}
+
+FL_TEST_CASE("ChannelDriverLcdSpi - ring slots follow the chunk count") {
+    resetMockState();
+    BufferTally tally;
+    {
+        auto peripheral = createMockPeripheral(false, &tally);
+        ChannelDriverLcdSpi driver(peripheral);
+        auto &mock = LcdSpiPeripheralMock::instance();
+        driver.setChunkInputBytesForTest(4);
+
+        const size_t chunks[] = {1, 2, 3, 7, 1};
+        const size_t slots[] = {1, 2, 3, 3, 3};
+        for (size_t i = 0; i < 5; i++) {
+            mock.clearTransmitHistory();
+            fl::vector_psram<u8> d;
+            d.resize(chunks[i] * 4);
+            driver.enqueue(ChannelData::create(
+                SpiChipsetConfig{5, 18, SpiEncoder::apa102()}, fl::move(d)));
+            driver.show();
+            mock.simulateTransmitComplete();
+            FL_CHECK(driver.poll() == IChannelDriver::DriverState::READY);
+            FL_CHECK_EQ(mock.getTransmitHistory().size(), chunks[i]);
+            FL_CHECK_EQ(tally.live, slots[i]);
+        }
+        // Kept slots stay in place instead of being replaced.
+        FL_CHECK_EQ(tally.allocations, 3);
+    }
+    FL_CHECK_EQ(tally.live, 0);
+}
+
+FL_TEST_CASE("ChannelDriverLcdSpi - failed ring growth keeps the used slot") {
+    resetMockState();
+    BufferTally tally;
+    ChannelDriverLcdSpi driver(createMockPeripheral(false, &tally));
+    auto &mock = LcdSpiPeripheralMock::instance();
+    driver.setChunkInputBytesForTest(4);
+    auto showChunks = [&](size_t chunks) {
+        fl::vector_psram<u8> d;
+        d.resize(chunks * 4);
+        driver.enqueue(ChannelData::create(
+            SpiChipsetConfig{5, 18, SpiEncoder::apa102()}, fl::move(d)));
+        driver.show();
+        mock.simulateTransmitComplete();
+        FL_CHECK(driver.poll() == IChannelDriver::DriverState::READY);
+    };
+
+    showChunks(1);
+    tally.refuse = true;
+    showChunks(3); // Dropped: no memory for the two extra slots.
+    FL_CHECK_EQ(mock.getTransmitCount(), 1);
+    FL_CHECK_EQ(tally.live, 1);
+
+    // The short frame needs no memory, so it still goes out.
+    showChunks(1);
+    FL_CHECK_EQ(mock.getTransmitCount(), 2);
 }
 
 FL_TEST_CASE("ChannelDriverLcdSpi - multi-chunk streaming") {

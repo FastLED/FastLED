@@ -79,8 +79,12 @@ EspNetState& espNetState() {
 // ============================================================================
 
 static bool initWifiAP() {
-    if (getNetState().wifi_ap_active) {
+    if (getNetState().ap_owner == AutoResearchApOwner::NET) {
         return true;  // Already active
+    }
+    if (getNetState().ap_owner != AutoResearchApOwner::NONE) {
+        FL_WARN("[NET] WiFi AP is in use by the OTA test; call stopOta first");
+        return false;
     }
     // fl::net::wifi owns the netif / event-loop / driver bring-up and
     // configures a WPA2 AP with max 4 stations, matching the previous
@@ -91,7 +95,7 @@ static bool initWifiAP() {
         FL_WARN("[NET] fl::net::wifi::startAp failed");
         return false;
     }
-    getNetState().wifi_ap_active = true;
+    getNetState().ap_owner = AutoResearchApOwner::NET;
     FL_WARN("[NET] WiFi AP started: SSID=" << AUTORESEARCH_NET_SSID << " IP=" << AUTORESEARCH_NET_AP_IP);
     return true;
 }
@@ -680,9 +684,9 @@ fl::json stopNet() {
     }
 
     // Stop WiFi
-    if (getNetState().wifi_ap_active) {
+    if (getNetState().ap_owner == AutoResearchApOwner::NET) {
         fl::net::wifi::stop();
-        getNetState().wifi_ap_active = false;
+        getNetState().ap_owner = AutoResearchApOwner::NONE;
         FL_WARN("[NET] WiFi AP stopped");
     }
 
@@ -1323,7 +1327,7 @@ fl::json stopNet() {
         state.server.reset();
     }
     getNetState().http_server_active = false;
-    getNetState().wifi_ap_active = false;
+    getNetState().ap_owner = AutoResearchApOwner::NONE;
     fl::net::wifi::stop();
     response.set("success", true);
     return response;

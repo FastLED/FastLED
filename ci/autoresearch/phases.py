@@ -1797,7 +1797,8 @@ async def _run_build_deploy(ctx: RunContext, qctx: QuietContext) -> int | None:
 
     Returns None on success, int exit code on failure.
     """
-    args = ctx.args
+    # RunContext leaves this untyped to avoid an import cycle.
+    args: Args = ctx.args  # pyright: ignore[reportAny]
     build_dir = ctx.build_dir
     final_environment = ctx.final_environment
     build_environment = _build_environment_for_mode(ctx)
@@ -1843,16 +1844,14 @@ async def _run_build_deploy(ctx: RunContext, qctx: QuietContext) -> int | None:
     # USB-JTAG boards (ESP32-C3/C6/P4/S3 native USB) re-enumerate on the reset
     # after flashing, often under a new /dev name. Remember the USB serial so
     # the session can follow the board if fbuild does not report the new port.
-    pre_deploy_serial = (
-        get_port_serial_number(upload_port)
-        if upload_port and not upload_port.startswith("ser=")
-        else None
+    pre_deploy_serial = args.upload_serial or (
+        get_port_serial_number(upload_port) if upload_port else None
     )
 
     deploy_result = build_driver.deploy(
         build_dir,
         environment=build_environment,
-        upload_port=upload_port,
+        upload_port=args.deploy_port or upload_port,
         verbose=args.verbose,
         clean=args.clean,
         quiet=args.quiet,
@@ -1871,10 +1870,17 @@ async def _run_build_deploy(ctx: RunContext, qctx: QuietContext) -> int | None:
         deploy_success
         and upload_port
         and pre_deploy_serial
-        and not port_exists(upload_port)
+        and (
+            not port_exists(upload_port)
+            or (
+                args.upload_serial
+                and get_port_serial_number(upload_port) != args.upload_serial
+            )
+        )
     ):
-        # Only when the original node is gone: no wait in the common case,
-        # and never "follow" back onto the stale path.
+        # Only when the original node is gone or now belongs to another board:
+        # no wait in the common case, and never "follow" back onto the stale
+        # path.
         followed = find_port_by_serial(pre_deploy_serial, exclude=upload_port)
         if followed and followed != upload_port:
             print(
@@ -1929,7 +1935,7 @@ async def _run_build_deploy(ctx: RunContext, qctx: QuietContext) -> int | None:
         peer_result = build_driver.deploy(
             peer_build_dir,
             environment=peer_environment,
-            upload_port=peer_upload_port,
+            upload_port=args.peer_deploy_port,
             verbose=args.verbose,
             clean=args.clean,
             quiet=args.quiet,
@@ -1943,6 +1949,10 @@ async def _run_build_deploy(ctx: RunContext, qctx: QuietContext) -> int | None:
         if isinstance(peer_result, DeployResult) and peer_result.port:
             args.peer_upload_port = peer_result.port
             print(f"✅ fbuild returned companion application port: {peer_result.port}")
+        elif peer_success and args.peer_upload_serial:
+            followed_peer = find_port_by_serial(args.peer_upload_serial)
+            if followed_peer:
+                args.peer_upload_port = followed_peer
         if not peer_success:
             qctx.emit("BUILD+FLASH FAIL (--net-peer companion)")
             qctx.emit_log_path()

@@ -32,9 +32,9 @@
 
 #include "AutoResearchRpPioParallel.h"
 
-#include "platforms/arm/rp/is_rp.h"
+#include "platforms/arm/rp/is_rp.h"  // ok platform specific - bench for the RP2040/RP2350 PIO, UART and SPI drivers
 
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
+#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - bench for the RP2040/RP2350 PIO, UART and SPI drivers
 
 #include <Arduino.h>
 
@@ -67,7 +67,7 @@ constexpr uint32_t kShowTimeoutMs = 2000;
 PIO pioForIndex(int index) {
     if (index == 0) return pio0;
     if (index == 1) return pio1;
-#if defined(FL_IS_RP2350)
+#if defined(FL_IS_RP2350)  // ok platform specific - bench for the RP2040/RP2350 PIO, UART and SPI drivers
     if (index == 2) return pio2;
 #endif
     return nullptr;
