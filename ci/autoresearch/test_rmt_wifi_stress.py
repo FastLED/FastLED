@@ -102,12 +102,14 @@ def main() -> int:
     args = parser.parse_args(namespace=_Args())
     if (args.tx is None) != (args.rx is None):
         parser.error("--tx and --rx must be given together")
-    if args.extra_ws2813 and not args.extra_pins:
+    extra: list[JsonValue] = [
+        int(pin) for pin in args.extra_pins.split(",") if pin.strip()
+    ]
+    if args.extra_ws2813 and not extra:
         parser.error("--extra-ws2813 needs --extra-pins")
     if not 1 <= args.leds <= 1024 or not 1 <= args.frames <= 1_000_000:
         parser.error("--leds must be 1-1024 and --frames 1-1000000")
 
-    extra: list[JsonValue] = [int(pin) for pin in args.extra_pins.split(",") if pin]
     timeout = rpc_timeout_s(args.frames, args.leds, len(extra) + 1)
     bench = RpcBench(args.port, timeout=timeout)
     failed = False

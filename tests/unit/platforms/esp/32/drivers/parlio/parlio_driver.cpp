@@ -2843,6 +2843,78 @@ FL_TEST_CASE("ChannelDriverPARLIO - the ring sends the frame when one big buffer
     FL_CHECK_EQ(sendFrame(driver, 1, laneBytes).transfers, size_t(1));
 }
 
+// digitalWrite() or another driver on the same pin disconnects it from PARLIO.
+// The next frame used to be "sent" without a pulse on the wire.
+FL_TEST_CASE("ChannelDriverPARLIO - a pin that other code used is taken back") {
+    resetMockFull();
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::ChannelDriverPARLIO driver;
+    FL_CHECK_EQ(sendFrame(driver, 1, 300 * 3).errors, 0);
+    mock.takePins();
+    FL_CHECK_EQ(sendFrame(driver, 1, 300 * 3).errors, 0);
+    FL_CHECK(mock.ownsPins());
+}
+
+FL_TEST_CASE("ChannelDriverPARLIO - smaller pieces are used when the usual ones are not free") {
+    resetMockFull();
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::ChannelDriverPARLIO driver;
+    mock.setDmaAllocationLimit(5 * 1024); // the usual pieces take 7.7 KB
+    for (size_t leds : {1800, 3000}) {    // 3000 never fits one transfer
+        FL_CAPTURE(leds);
+        const FrameResult frame = sendFrame(driver, 1, leds * 3);
+        FL_CHECK_EQ(frame.errors, 0);
+        FL_CHECK_EQ(frame.bytes, wireBytes(1, leds * 3));
+        FL_CHECK_EQ(mock.getStarvedCount(), size_t(0));
+    }
+    mock.setDmaAllocationLimit(0);
+}
+
+FL_TEST_CASE("ChannelDriverPARLIO - a driver can be destroyed after a frame without memory") {
+    resetMockFull();
+    auto& mock = ParlioPeripheralMock::instance();
+    mock.setDmaAllocationLimit(1024); // pieces that short are not tried
+    {
+        fl::ChannelDriverPARLIO driver;
+        FL_CHECK_EQ(sendFrame(driver, 1, 2000 * 3).errors, 1);
+    }
+    mock.setDmaAllocationLimit(0);
+}
+
+// The line stays LOW from the end of a piece until the next one starts, so the
+// next one has to be queued already (#5805).
+FL_TEST_CASE("ChannelDriverPARLIO - the next piece is queued before the last one ends") {
+    resetMockFull();
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::ChannelDriverPARLIO driver;
+    mock.setDmaAllocationLimit(16 * 1024);
+    for (size_t leds : {1000, 1800, 2720}) {
+        FL_CAPTURE(leds);
+        const FrameResult frame = sendFrame(driver, 1, leds * 3);
+        FL_CHECK_EQ(frame.errors, 0);
+        FL_CHECK_GT(frame.transfers, size_t(3));
+        FL_CHECK_EQ(frame.bytes, wireBytes(1, leds * 3));
+        FL_CHECK_EQ(mock.getStarvedCount(), size_t(0));
+    }
+    mock.setDmaAllocationLimit(0);
+}
+
+FL_TEST_CASE("ChannelDriverPARLIO - a frame whose next piece is late ends with an error") {
+    resetMockFull();
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::ChannelDriverPARLIO driver;
+    mock.setDmaAllocationLimit(16 * 1024);
+    mock.setRefillStall(true);
+    const FrameResult late = sendFrame(driver, 1, 2720 * 3);
+    FL_CHECK_EQ(late.errors, 1);
+    FL_CHECK_EQ(late.transfers, size_t(3)); // nothing after the gap
+    mock.setRefillStall(false);
+    const FrameResult next = sendFrame(driver, 1, 2720 * 3);
+    FL_CHECK_EQ(next.errors, 0);
+    FL_CHECK_EQ(next.bytes, wireBytes(1, 2720 * 3));
+    mock.setDmaAllocationLimit(0);
+}
+
 // On an ESP32-C6 a frame of more than three ring buffers used to hang: poll()
 // encoded the next piece into the buffer the DMA was still sending. A frame of
 // exactly three was credited with the wrong piece's size, so it could hang too.

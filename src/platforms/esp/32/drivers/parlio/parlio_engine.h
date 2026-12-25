@@ -258,14 +258,16 @@ private:
                               const void* edata,
                               void* user_ctx) FL_NO_EXCEPT;
 
-    /// @brief Worker function for DMA buffer population (called from txDoneCallback)
-    /// ⚠️  CRITICAL ISR SAFETY RULES:
-    /// ⚠️  1. NO LOGGING (FL_LOG_PARLIO, FL_WARN, FL_DBG, printf, etc.)
-    /// ⚠️  2. NO BLOCKING operations (mutex, delay, heap alloc)
-    /// ⚠️  3. MINIMIZE execution time (<10µs ideal)
-    /// ⚠️  4. ONLY ISR-safe operations
+    /// @brief Encodes and queues further pieces while ring buffers are free.
+    /// Runs in the peripheral's refill task, not in the interrupt.
     /// @param user_data ParlioEngine instance pointer
-    static void FL_IRAM workerIsrCallback(void* user_data) FL_NO_EXCEPT;
+    static void refillCallback(void* user_data) FL_NO_EXCEPT;
+
+    /// @brief Hand the oldest encoded piece to the peripheral's queue. ISR-safe.
+    bool submitNextChunk() FL_NO_EXCEPT;
+
+    /// @brief Keep refillCallback() off the ring, and wait if it is running.
+    void stopRefill() FL_NO_EXCEPT;
 
 #ifdef FL_DEBUG
     /// @brief Debug task function for periodic ISR state logging
@@ -313,6 +315,8 @@ private:
     /// the streaming ring when no block is free for the whole frame.
     bool allocateRingFor(const ParlioBufferCalculator& calc, size_t laneBytes,
                          bool allowPieces) FL_NO_EXCEPT;
+
+    void warnNoMemory() const FL_NO_EXCEPT;
 
     /// @brief True if one allocated buffer holds a frame of laneBytes per lane
     bool fitsOneRingBuffer(size_t laneBytes) const FL_NO_EXCEPT;

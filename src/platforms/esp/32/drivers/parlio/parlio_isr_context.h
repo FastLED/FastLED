@@ -63,38 +63,42 @@ struct FL_ALIGNAS(64) ParlioIsrContext {
     fl::atomic_bool mStreamComplete;
     fl::atomic_bool mTransmitting;
     volatile size_t mCurrentByte;
-    volatile size_t mRingReadIdx;    // 0-2 (for 3-buffer ring)
-    volatile size_t mRingWriteIdx;   // 0-2 (for 3-buffer ring)
-    volatile size_t mRingCount;      // 0-3 (distinguishes full vs empty)
+    // Pieces of the frame so far. Piece n uses ring buffer n % 3, and
+    // completed <= submitted <= encoded <= completed + 3. Each counter has one
+    // writer at a time, so none of them needs a lock.
+    volatile u32 mChunksEncoded;     // task: beginTransmission(), then refill
+    volatile u32 mChunksSubmitted;   // same (FL_PARLIO_EAGER_QUEUE=0: ISR)
+    volatile u32 mChunksCompleted;   // ISR
     fl::atomic_bool mRingError;
     fl::atomic_bool mHardwareIdle;
-    volatile u32 mUnderrunCount;     // Ring emptied while source bytes remained
-    volatile size_t mNextByteOffset; // Next byte offset in source data (Worker function updates)
+    volatile u32 mUnderrunCount;     // Queue ran dry while source bytes remained
+    volatile size_t mNextByteOffset; // Next source byte to encode (task only)
+    fl::atomic_bool mRefillEnabled;  // refill callback may touch the ring
+    fl::atomic_bool mRefillBusy;     // refill callback is running
 
     // === Fields read after completion has been observed ===
     size_t mTotalBytes;
     size_t mNumLanes;
     u32 mIsrCount;
     u32 mBytesTransmitted;
-    u32 mChunksCompleted;
     fl::atomic_bool mTransmissionActive;
     u64 mEndTimeUs;
 
     // === Debug Counters (volatile for ISR access) ===
     volatile u32 mDebugTxDoneCount;       // Count of txDoneCallback invocations
-    volatile u32 mDebugWorkerIsrCount;    // Count of workerIsrCallback invocations
+    volatile u32 mDebugTotalTxDoneCount;  // Same, never reset
+    volatile u32 mDebugRefillCount;       // Count of refillCallback invocations
     volatile u64 mDebugLastTxDoneTime;    // esp_timer_get_time() at last txDone
-    volatile u64 mDebugLastWorkerIsrTime; // esp_timer_get_time() at last worker ISR
 
     ParlioIsrContext() FL_NO_EXCEPT
         : mStreamComplete(false), mTransmitting(false), mCurrentByte(0),
-          mRingReadIdx(0), mRingWriteIdx(0), mRingCount(0), mRingError(false),
-          mHardwareIdle(false), mUnderrunCount(0), mNextByteOffset(0),
-          mTotalBytes(0), mNumLanes(0), mIsrCount(0),
-          mBytesTransmitted(0), mChunksCompleted(0),
+          mChunksEncoded(0), mChunksSubmitted(0), mChunksCompleted(0),
+          mRingError(false), mHardwareIdle(false), mUnderrunCount(0),
+          mNextByteOffset(0), mRefillEnabled(false), mRefillBusy(false),
+          mTotalBytes(0), mNumLanes(0), mIsrCount(0), mBytesTransmitted(0),
           mTransmissionActive(false), mEndTimeUs(0),
-          mDebugTxDoneCount(0), mDebugWorkerIsrCount(0),
-          mDebugLastTxDoneTime(0), mDebugLastWorkerIsrTime(0) {
+          mDebugTxDoneCount(0), mDebugTotalTxDoneCount(0), mDebugRefillCount(0),
+          mDebugLastTxDoneTime(0) {
     }
 };
 

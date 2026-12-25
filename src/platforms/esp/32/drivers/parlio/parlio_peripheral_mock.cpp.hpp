@@ -88,6 +88,8 @@ public:
     bool transmit(const u8* buffer, size_t bit_count, u16 idle_value) FL_NO_EXCEPT override;
     bool waitAllDone(u32 timeout_ms) FL_NO_EXCEPT override;
     bool registerTxDoneCallback(void* callback, void* user_ctx) FL_NO_EXCEPT override;
+    bool setRefillCallback(void (*callback)(void*), void* user_ctx) FL_NO_EXCEPT override;
+    void requestRefill() FL_NO_EXCEPT override;
     u8* allocateDmaBuffer(size_t size) FL_NO_EXCEPT override;
     void freeDmaBuffer(u8* buffer) FL_NO_EXCEPT override;
     void delay(u32 ms) FL_NO_EXCEPT override;
@@ -105,6 +107,10 @@ public:
     void setRegisterCallbackFailure(bool should_fail) FL_NO_EXCEPT override;
     void setDmaAllocationLimit(size_t max_bytes) FL_NO_EXCEPT override;
     void setHoldTransfers(bool hold) FL_NO_EXCEPT override;
+    void setRefillStall(bool stall) FL_NO_EXCEPT override;
+    void takePins() FL_NO_EXCEPT override { mPinsTaken = true; }
+    bool ownsPins() const FL_NO_EXCEPT override { return !mPinsTaken; }
+    size_t getStarvedCount() const FL_NO_EXCEPT override;
     size_t getActiveDmaAllocationCount() const FL_NO_EXCEPT override;
     const fl::vector<TransmissionRecord>& getTransmissionHistory() const FL_NO_EXCEPT override;
     void clearTransmissionHistory() FL_NO_EXCEPT override;
@@ -142,6 +148,13 @@ private:
     };
     bool mHoldTransfers = false;
     fl::vector<HeldTransfer> mHeldTransfers;
+    void (*mRefillCallback)(void*) = nullptr; // set per frame, cleared by enable()
+    void* mRefillCtx = nullptr;
+    bool mRefillRequested = false;
+    bool mRefillStall = false;
+    bool mPinsTaken = false;
+    bool mQueueRanDry = false;
+    size_t mStarvedCount = 0;
 
     // Waveform capture
     fl::vector<TransmissionRecord> mHistory;
@@ -230,6 +243,7 @@ bool ParlioPeripheralMockImpl::initialize(const ParlioPeripheralConfig& config) 
     }
     mConfig = config;
     mInitialized = true;
+    mPinsTaken = false;
     return true;
 }
 
@@ -250,6 +264,9 @@ bool ParlioPeripheralMockImpl::enable() FL_NO_EXCEPT {
         FL_WARN("ParlioPeripheralMock: Cannot enable - not initialized");
         return false;
     }
+    mRefillCallback = nullptr;
+    mRefillRequested = false;
+    mQueueRanDry = false;
     mEnabled = true;
     return true;
 }
@@ -313,7 +330,13 @@ bool ParlioPeripheralMockImpl::transmit(const u8* buffer, size_t bit_count, u16 
     mTransmitting = true;
     mPendingTransmissions++;
 
-    if (mHoldTransfers) {
+    // A refilled frame cannot complete inside transmit(): the refill task has
+    // to get its turn between two transfers.
+    if (mHoldTransfers || mRefillCallback != nullptr) {
+        if (mQueueRanDry) {
+            mQueueRanDry = false;
+            ++mStarvedCount;
+        }
         mHeldTransfers.push_back({buffer, mHistory.size() - 1});
         return true;
     }
@@ -384,6 +407,16 @@ bool ParlioPeripheralMockImpl::registerTxDoneCallback(void* callback, void* user
     return true;
 }
 
+bool ParlioPeripheralMockImpl::setRefillCallback(void (*callback)(void*), void* user_ctx) FL_NO_EXCEPT {
+    mRefillCallback = callback;
+    mRefillCtx = user_ctx;
+    return true;
+}
+
+void ParlioPeripheralMockImpl::requestRefill() FL_NO_EXCEPT {
+    mRefillRequested = true;
+}
+
 void ParlioPeripheralMockImpl::fireCallback() FL_NO_EXCEPT {
     if (mPendingTransmissions > 0) {
         mPendingTransmissions--;
@@ -408,6 +441,7 @@ void ParlioPeripheralMockImpl::completeTransfer() FL_NO_EXCEPT {
             auto& copy = mHistory[held.history_index].buffer_copy;
             fl::memcpy(copy.data(), held.buffer, copy.size());
         }
+        mQueueRanDry = mHeldTransfers.empty();
     }
     fireCallback();
 }
@@ -477,6 +511,10 @@ void ParlioPeripheralMockImpl::delay(u32 ms) FL_NO_EXCEPT {
     if (!mHeldTransfers.empty()) {
         completeTransfer();
     }
+    if (mRefillRequested && !mRefillStall && mRefillCallback != nullptr) {
+        mRefillRequested = false;
+        mRefillCallback(mRefillCtx);
+    }
 }
 
 void ParlioPeripheralMockImpl::delayMicroseconds(u32 us) FL_NO_EXCEPT {
@@ -529,6 +567,14 @@ void ParlioPeripheralMockImpl::setDmaAllocationLimit(size_t max_bytes) FL_NO_EXC
 
 void ParlioPeripheralMockImpl::setHoldTransfers(bool hold) FL_NO_EXCEPT {
     mHoldTransfers = hold;
+}
+
+void ParlioPeripheralMockImpl::setRefillStall(bool stall) FL_NO_EXCEPT {
+    mRefillStall = stall;
+}
+
+size_t ParlioPeripheralMockImpl::getStarvedCount() const FL_NO_EXCEPT {
+    return mStarvedCount;
 }
 
 size_t ParlioPeripheralMockImpl::getActiveDmaAllocationCount() const FL_NO_EXCEPT {
@@ -601,6 +647,13 @@ void ParlioPeripheralMockImpl::reset() FL_NO_EXCEPT {
     mDmaAllocationLimit = 0;
     mHoldTransfers = false;
     mHeldTransfers.clear();
+    mRefillCallback = nullptr;
+    mRefillCtx = nullptr;
+    mRefillRequested = false;
+    mRefillStall = false;
+    mPinsTaken = false;
+    mQueueRanDry = false;
+    mStarvedCount = 0;
     mHistory.clear();
     mPerPinData.clear();
     mPendingTransmissions = 0;

@@ -112,6 +112,8 @@ public:
     bool transmit(const u8* buffer, size_t bit_count, u16 idle_value) FL_NO_EXCEPT override = 0;
     bool waitAllDone(u32 timeout_ms) FL_NO_EXCEPT override = 0;
     bool registerTxDoneCallback(void* callback, void* user_ctx) FL_NO_EXCEPT override = 0;
+    bool setRefillCallback(void (*callback)(void*), void* user_ctx) FL_NO_EXCEPT override = 0;
+    void requestRefill() FL_NO_EXCEPT override = 0;
     u8* allocateDmaBuffer(size_t size) FL_NO_EXCEPT override = 0;
     void freeDmaBuffer(u8* buffer) FL_NO_EXCEPT override = 0;
     void delay(u32 ms) FL_NO_EXCEPT override = 0;
@@ -184,6 +186,16 @@ public:
     virtual void setHoldTransfers(bool hold) FL_NO_EXCEPT = 0;
 
     /// Number of currently live DMA buffers allocated via allocateDmaBuffer().
+    /// @brief Ignore requestRefill(), as if the refill task never got to run
+    virtual void setRefillStall(bool stall) FL_NO_EXCEPT = 0;
+
+    /// @brief Act as if other code took a data pin; initialize() takes it back
+    virtual void takePins() FL_NO_EXCEPT = 0;
+
+    /// @brief How often a held transfer ended with none queued behind it
+    /// although the frame went on: the line idles until the next transmit().
+    virtual size_t getStarvedCount() const FL_NO_EXCEPT = 0;
+
     virtual size_t getActiveDmaAllocationCount() const FL_NO_EXCEPT = 0;
 
     //-------------------------------------------------------------------------
@@ -244,6 +256,7 @@ public:
 
     /// @brief Check if peripheral is initialized
     bool isInitialized() const FL_NO_EXCEPT override = 0;
+    bool ownsPins() const FL_NO_EXCEPT override = 0;
 
     /// @brief Check if peripheral is enabled
     virtual bool isEnabled() const FL_NO_EXCEPT = 0;
