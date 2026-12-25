@@ -1,4 +1,5 @@
 #include "fl/math/math.h"
+#include "fl/math/log_reduced.h"
 #include "fl/math/sqrt_newton.h"
 #include "fl/stl/limits.h"
 #include "fl/stl/chrono.h"
@@ -546,6 +547,44 @@ void checkSqrtNewton(T smallest, T largest, T tolerance, T subnormal) {
 FL_TEST_CASE("fl::sqrt without libm is accurate over the whole range") {
     checkSqrtNewton<float>(1.2e-38f, 3.4e38f, 3e-7f, 1.4e-45f);
     checkSqrtNewton<double>(2.3e-308, 1.7e308, 1e-15, 5e-324);
+}
+
+// fl::log on low-memory targets. The host build uses libm for fl::log.
+namespace {
+
+template <typename T>
+void checkLogValue(T value, T tolerance) {
+    const T exact = static_cast<T>(::log(static_cast<double>(value)));
+    const T error = fl::abs(fl::detail::log_natural_(value) - exact);
+    FL_CHECK_LE(error, tolerance * fl::abs(exact));
+}
+
+template <typename T>
+void checkLogNatural(T smallest, T largest, T tolerance, T subnormal) {
+    using fl::detail::log_natural_;
+    for (T value = smallest; value < largest / T(1.37); value *= T(1.37)) {
+        checkLogValue(value, tolerance);
+    }
+    // Close to 1 the result is small and its sign matters: fl::pow(0.985, x)
+    // must be below 1.
+    for (T value = T(0.5); value < T(2.1); value += T(0.0043)) {
+        checkLogValue(value, tolerance);
+    }
+    checkLogValue(subnormal, tolerance);
+    FL_CHECK_EQ(log_natural_(T(1)), T(0));
+    FL_CHECK_LT(log_natural_(T(0)), T(-1e29));
+    FL_CHECK_LT(log_natural_(T(-1)), T(-1e29));
+    const T infinity = fl::numeric_limits<T>::infinity();
+    FL_CHECK_EQ(log_natural_(infinity), infinity);
+    const T nan = log_natural_(fl::numeric_limits<T>::quiet_NaN());
+    FL_CHECK_TRUE(nan != nan);
+}
+
+} // namespace
+
+FL_TEST_CASE("fl::log without libm is accurate over the whole range") {
+    checkLogNatural<float>(1.2e-38f, 3.4e38f, 3e-7f, 1.4e-45f);
+    checkLogNatural<double>(2.3e-308, 1.7e308, 1e-15, 5e-324);
 }
 
 } // FL_TEST_FILE

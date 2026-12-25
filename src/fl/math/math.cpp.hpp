@@ -38,6 +38,7 @@
 #undef F
 #endif
 
+#include "fl/math/log_reduced.h"
 #include "fl/math/sqrt_newton.h"
 
 namespace fl {
@@ -266,33 +267,6 @@ inline F cos_reduce_(F x) FL_NO_EXCEPT {
     // cos(x) = sin(π/2 - x)
     const F kPiHalf = F(1.57079632679489661923);
     return sin_reduce_(kPiHalf - x);
-}
-
-// --- log via fraction extraction + polynomial -----------------------------
-//
-// log(x) = log(m * 2^e) = log(m) + e * log(2)   where m ∈ [1, 2)
-// Repeatedly multiply/divide by 2 to bring x into [1, 2), then evaluate
-// log(m) via a polynomial in (m-1) on [0, 1].
-template <typename F>
-inline F log_natural_(F value) FL_NO_EXCEPT {
-    if (value <= F(0)) return F(-1e30);  // -inf surrogate
-    int e = 0;
-    while (value >= F(2)) { value *= F(0.5); ++e; }
-    while (value < F(1))  { value *= F(2);   --e; }
-    // value ∈ [1, 2); evaluate log(value) via Taylor around 1: let u = value - 1.
-    // log(1+u) = u - u²/2 + u³/3 - u⁴/4 + ...
-    // Use enough terms for ~5-decimal accuracy on [0, 1].
-    const F u  = value - F(1);
-    const F u2 = u * u;
-    const F u3 = u2 * u;
-    const F u4 = u2 * u2;
-    const F u5 = u4 * u;
-    const F u6 = u4 * u2;
-    const F u7 = u6 * u;
-    F log_m = u - u2 * F(0.5) + u3 * F(1.0 / 3.0) - u4 * F(0.25)
-              + u5 * F(0.2) - u6 * F(1.0 / 6.0) + u7 * F(1.0 / 7.0);
-    const F kLn2 = F(0.69314718055994530942);
-    return log_m + F(e) * kLn2;
 }
 
 }  // namespace detail
