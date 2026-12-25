@@ -28,6 +28,12 @@ from typing import cast
 
 from running_process import PIPE, RunningProcess, TimeoutExpired
 
+from ci.meson.native_launchers import (
+    nixos_clang_config,
+    resolve_soldr_tool,
+    soldr_clang_requested,
+)
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -189,6 +195,9 @@ def _compiler_args(base_args: list[str] | None = None) -> list[str]:
             if sdk_path:
                 args.extend(["-isysroot", sdk_path])
         return args
+    if soldr_clang_requested():
+        config = nixos_clang_config()
+        return args if config is None else [*args, f"--config={config}"]
     if sys.platform != "win32":
         return args
     try:
@@ -258,7 +267,11 @@ def normalize_signature(signature: str) -> str:
 
 
 def _find_clang_query() -> list[str]:
-    """Find clang-query, preferring direct binaries but falling back to uv."""
+    """Find clang-query: soldr's on Linux, else an installed one, else uv's."""
+    bundled = resolve_soldr_tool("clang-query")
+    if bundled is not None:
+        return [bundled]
+
     system_path = Path("C:/Program Files/LLVM/bin/clang-query.exe")
     if system_path.exists():
         return [str(system_path)]

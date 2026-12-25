@@ -39,18 +39,18 @@ def test_plan_measures_only_the_changed_platform() -> None:
         "esp8266"
     ]
     assert plan(["src/platforms/arm/teensy/fastpin.h"], [], False) == ["teensy41"]
-    assert plan(["src/platforms/esp/32/rmt.h"], [], False) == ["esp32dev", "esp32s3"]
+    assert plan(["src/platforms/esp/32/rmt.h"], [], False) == ["esp32s3"]
 
 
-def test_plan_common_code_falls_back_to_avr() -> None:
-    assert plan(["src/fl/chipsets/apa102.h"], [], False) == ["attiny85"]
-    assert plan(["src/third_party/minimp3/minimp3.h"], [], False) == ["attiny85"]
+def test_plan_common_code_measures_the_one_shared_board() -> None:
+    assert plan(["src/fl/chipsets/apa102.h"], [], False) == ["uno"]
+    assert plan(["src/third_party/minimp3/minimp3.h"], [], False) == ["uno"]
     # Common plus a platform change measures both.
     assert plan(
         ["src/fl/chipsets/apa102.h", "src/platforms/esp/8266/fastpin_esp8266.h"],
         [],
         False,
-    ) == ["attiny85", "esp8266"]
+    ) == ["esp8266", "uno"]
 
 
 def test_plan_ignores_stub_and_wasm() -> None:
@@ -70,14 +70,14 @@ def test_plan_labels_are_additive() -> None:
     boards = plan(["src/platforms/esp/8266/fastpin_esp8266.h"], ["ci-full"], False)
     assert boards == sorted(ALL_BOARDS)
     assert plan(["src/fl/x.h"], ["ci-platform:teensy41"], False) == [
-        "attiny85",
         "teensy41",
+        "uno",
     ]
     assert plan(["src/fl/x.h"], ["ci-platform:esp*"], False) == [
-        "attiny85",
         "esp32dev",
         "esp32s3",
         "esp8266",
+        "uno",
     ]
     assert plan(["src/fl/x.h"], ["ci-test:bloat"], False) == sorted(ALL_BOARDS)
 

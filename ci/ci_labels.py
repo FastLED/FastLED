@@ -42,6 +42,9 @@ def board_jobs(root: Path = ROOT) -> dict[str, dict[str, str]]:
     """Map workflow/job to its canonical fbuild board ID."""
     result: dict[str, dict[str, str]] = {}
     for path in sorted((root / ".github" / "workflows").glob("*.yml")):
+        if path.name == "ci-labels.yml":
+            # Its `boards` job builds what ci/changed_targets.py picks.
+            continue
         data = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
         events = data.get("on", {}) if isinstance(data, dict) else {}
         if "push" not in events and "pull_request" not in events:

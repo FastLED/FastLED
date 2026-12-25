@@ -6,21 +6,6 @@ concurrency:
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - master
-    paths:
-      - 'src/**'
-      - 'examples/**'
-      - 'ci/**'
-      - '.github/workflows/build_esp_extra_libs.yml'
-      - 'CMakeLists.txt'
-      - 'platformio.ini'
-      - 'library.json'
-      - 'library.properties'
-      - 'pyproject.toml'
-      - 'uv.lock'
-
 
 permissions:
   contents: read        # Required to checkout code
@@ -129,8 +114,6 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install Python
         uses: actions/setup-python@v7

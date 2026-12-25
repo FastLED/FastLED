@@ -161,7 +161,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           # The gate compares the baseline against its merge-base version, so
           # a raise without a recorded reason can be caught. A shallow clone
           # has no merge base to read.
@@ -181,8 +180,6 @@ jobs:
         id: relevance
         env:
           LABELS: ${{ github.event_name == 'workflow_dispatch' && '[]' || toJSON(github.event.pull_request.labels.*.name) }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
           DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           set -euo pipefail
@@ -199,11 +196,10 @@ jobs:
             exit 0
           fi
           : > changed.txt
-          if [ -n "$BASE_SHA" ]; then
-            base="$(git merge-base "$HEAD_SHA" "$BASE_SHA")"
-            git diff --name-only "$base" "$HEAD_SHA" > changed.txt
-          elif git rev-parse --verify --quiet "$HEAD_SHA~1" >/dev/null; then
-            git diff --name-only "$HEAD_SHA~1" "$HEAD_SHA" > changed.txt
+          # A pull request checks out its merge commit; the first parent is the
+          # target branch, so this is the pull request's own change.
+          if git rev-parse --verify --quiet HEAD~1 >/dev/null; then
+            git diff --name-only HEAD~1 HEAD > changed.txt
           fi
           if uv run --no-project python ci/changed_targets.py --changed-file changed.txt --affects esp32; then
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -221,13 +217,13 @@ jobs:
         id: previous_baseline
         run: |
           set -euo pipefail
-          # For a pull request the comparison point is the merge base, not
-          # the target-branch tip: `base.sha` moves whenever master advances,
-          # so comparing against a newer tip would read someone else's change
-          # to the baseline as this PR's. A push has no merge to take, so its
-          # comparison point is the previous commit.
-          if [ -n "${{ github.event.pull_request.head.sha }}" ]; then
-            base="$(git merge-base "${{ github.event.pull_request.head.sha }}" "${{ github.event.pull_request.base.sha }}" || true)"
+          # For a pull request the comparison point is the first parent of its
+          # merge commit: the target branch this checkout was merged into, so
+          # someone else's change to the baseline never reads as this PR's. A
+          # push has no merge to take, so its comparison point is the previous
+          # commit.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            base="$(git rev-parse HEAD~1)"
           else
             base="${{ github.event.before }}"
           fi

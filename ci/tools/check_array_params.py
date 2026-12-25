@@ -26,6 +26,7 @@ from pathlib import Path
 
 from running_process import PIPE, RunningProcess
 
+from ci.meson.native_launchers import resolve_soldr_tool
 from ci.tools.check_noexcept import _compiler_args
 
 
@@ -223,7 +224,11 @@ def diff_against_baseline(
 
 
 def _find_clang_query() -> list[str]:
-    """Find clang-query, preferring direct binaries but falling back to uv."""
+    """Find clang-query: soldr's on Linux, else an installed one, else uv's."""
+    bundled = resolve_soldr_tool("clang-query")
+    if bundled is not None:
+        return [bundled]
+
     system_path = Path("C:/Program Files/LLVM/bin/clang-query.exe")
     if system_path.exists():
         return [str(system_path)]

@@ -119,8 +119,6 @@ jobs:
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: arduino/arduino-lint-action@v1
         with:
           library-manager: update

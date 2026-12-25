@@ -12,24 +12,9 @@ concurrency:
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - master
-    paths:
-      - 'src/**'
-      - 'examples/Blink/**'
-      - '.github/workflows/build_arduino_uno_q_zephyr.yml'
-      - 'library.properties'
-  # Safe on pull_request: arduino-cli compiles C++ only and runs no repo scripts.
-  # Same paths as push: the collisions this guards against (#4408, #4416) came
-  # from generic headers meeting Zephyr's macros, not from the STM32 platform
-  # directory, so any src/ change can break this target. One cached sketch.
-  pull_request:
-    paths:
-      - 'src/**'
-      - 'examples/Blink/**'
-      - '.github/workflows/build_arduino_uno_q_zephyr.yml'
-      - 'library.properties'
+  # Nightly (ci/nightly_boards.py) and manual runs only. The collisions this
+  # guards against (#4408, #4416) come from generic headers meeting Zephyr's
+  # macros, so any src/ change can cause one.
 
 permissions:
   contents: read

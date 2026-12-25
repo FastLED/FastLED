@@ -6,23 +6,9 @@ concurrency:
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - master
-    paths:
-      - 'src/**'
-      - 'examples/**'
-      - 'ci/**'
-      - '.github/workflows/build_clone_and_compile.yml'
-      - 'CMakeLists.txt'
-      - 'platformio.ini'
-      - 'library.json'
-      - 'library.properties'
-      - 'pyproject.toml'
-      - 'uv.lock'
   # pull_request_target: DISABLED - Security vulnerability through build pre-script execution
   # Running on pull_request_target allows execution of malicious Python code
-  # Workflow still runs on push to master for validation
+  # The nightly board matrix (ci/nightly_boards.py) dispatches it on master
 
 permissions:
   contents: read        # Required to checkout code
@@ -131,8 +117,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install Python
         uses: actions/setup-python@v7

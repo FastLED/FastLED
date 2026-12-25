@@ -128,6 +128,7 @@ public:
         size_t bit_count;                  ///< Number of bits transmitted
         u16 idle_value;               ///< Idle value used
         u64 timestamp_us;             ///< Simulated timestamp (microseconds)
+        ParlioPeripheralConfig config; ///< Unit settings at that time (width, pins, clock)
     };
 
     //-------------------------------------------------------------------------
@@ -172,6 +173,15 @@ public:
 
     /// Force registerTxDoneCallback() to fail for negative testing.
     virtual void setRegisterCallbackFailure(bool should_fail) FL_NO_EXCEPT = 0;
+
+    /// Make allocateDmaBuffer() fail for requests above max_bytes, as a
+    /// fragmented heap does (0 = no limit).
+    virtual void setDmaAllocationLimit(size_t max_bytes) FL_NO_EXCEPT = 0;
+
+    /// Keep each transfer running, as DMA does: every delay() completes one.
+    /// The transfer then records what its buffer holds when it completes, so a
+    /// write to a buffer the hardware is still reading shows up in the history.
+    virtual void setHoldTransfers(bool hold) FL_NO_EXCEPT = 0;
 
     /// Number of currently live DMA buffers allocated via allocateDmaBuffer().
     virtual size_t getActiveDmaAllocationCount() const FL_NO_EXCEPT = 0;

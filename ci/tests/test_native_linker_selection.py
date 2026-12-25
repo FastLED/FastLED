@@ -25,8 +25,8 @@ from ci.meson.meson_setup_phases import (
 
 @pytest.fixture(autouse=True)
 def _default_compiler_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep default-linker tests independent of the invoking CI job's opt-in."""
-    monkeypatch.delenv("FASTLED_NATIVE_CLANG", raising=False)
+    """Keep these tests on clang-tool-chain; soldr has its own test below."""
+    monkeypatch.setenv("FASTLED_NATIVE_CLANG", "clang-tool-chain")
 
 
 def _fake_bridge(tmp_path: Path, content: bytes = b"bridge") -> Path:

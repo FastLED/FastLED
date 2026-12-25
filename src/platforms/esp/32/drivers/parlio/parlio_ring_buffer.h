@@ -43,17 +43,16 @@
 ///    - Timer re-armed by next txDoneCallback
 ///
 /// ### Streaming Mode
-/// When LED data exceeds ring buffer capacity, the system uses **streaming mode**:
-/// - Ring buffers hold partial LED data (not full frame)
-/// - CPU/worker ISR refills buffers as hardware consumes them
-/// - Multiple iterations through ring required to complete frame
-/// - Enables arbitrarily large LED strips without OOM
-///
-/// Example (3000 LEDs with 256KB cap):
-/// - Ring buffer capacity: 85KB per buffer (capped)
-/// - LEDs per buffer: ~1040 LEDs
-/// - Iterations: 3 buffers × 1 pass = 3120 LEDs (full frame in one pass)
-/// - If cap reduced: Multiple passes required (streaming)
+/// A frame that fits one DMA transfer (65,534 bytes, about 2,720 RGB LEDs on
+/// one strip) uses a single buffer and no ring, if a free DMA block is large
+/// enough. Strips that do not fit together are sent in groups first
+/// (parlio_split_plan.h, not on an ESP32-P4). A frame that still does not fit
+/// uses **streaming mode**, so a shorter strip can end up here too when the
+/// memory is fragmented:
+/// - Each buffer holds up to 300 LEDs per strip, 100 on a 16-bit bus
+/// - The transfer-done interrupt starts the next buffer, so the line idles LOW
+///   for a moment between buffers
+/// - Above three buffers, that interrupt also encodes the next one
 ///
 /// ## Memory Management
 /// - Total cap: `FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES` (256KB default)

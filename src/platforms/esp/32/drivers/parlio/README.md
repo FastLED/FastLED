@@ -52,46 +52,47 @@ Unlike simple GPIO bit-banging, PARLIO requires pre-encoded timing waveforms. Th
 
 ### Buffer Management
 
-**Buffer Size Formula**:
-```
-buffer_size = (num_leds × bits_per_led × data_width + 7) / 8 bytes
-```
-
-Where:
-- **RGB mode**: 240 bits per LED (3 color components × 80-bit waveform each)
-- **RGBW mode**: 320 bits per LED (4 color components × 80-bit waveform each)
-- data_width = number of parallel strips (1, 2, 4, 8, or 16)
-- **Double buffering**: 2× buffer size (automatic, transparent to user)
-
-**Examples (RGB mode)**:
-- 1 LED, 1 strip: 30 bytes (240 bits)
-- 1 LED, 8 strips: 240 bytes (1920 bits)
-- 100 LEDs, 8 strips: 24,000 bytes
-- 1000 LEDs, 8 strips: 240,000 bytes (chunked into ~4 transfers)
-
-**Examples (RGBW mode)**:
-- 1 LED, 1 strip: 40 bytes (320 bits)
-- 1 LED, 8 strips: 320 bytes (2560 bits)
-- 100 LEDs, 8 strips: 32,000 bytes
-- 1000 LEDs, 8 strips: 320,000 bytes (chunked into ~5 transfers)
-
-**Note**: With double buffering (always enabled), actual memory usage is 2× these values
-
-### Chunked Transmission
-
-PARLIO hardware limits single DMA transfers to 65,535 bytes. The driver automatically chunks larger transfers:
+A frame is encoded into DMA memory before it is sent. With the 8-sample
+encoding that WS2812B-V5 uses, each data byte takes 8 bytes per bus line:
 
 ```
-Max LEDs per chunk (width=8) = 65,535 / 240 = 273 LEDs
+buffer_size = LEDs per strip x 3 (RGB) or 4 (RGBW) x 8 x bus width + padding
 ```
 
-For 1000 LEDs:
-- Chunk 0: 273 LEDs (65,520 bytes)
-- Chunk 1: 273 LEDs (65,520 bytes)
-- Chunk 2: 273 LEDs (65,520 bytes)
-- Chunk 3: 181 LEDs (43,440 bytes)
+The bus is 1, 2, 4, 8 or 16 lines wide: the number of strips, rounded up.
 
-Chunks are transmitted sequentially with seamless timing continuity.
+One DMA transfer carries at most 65,534 bytes. A frame that fits is sent as one
+transfer, without a pause inside it:
+
+| Strips | RGB LEDs per strip in one transfer |
+|---:|---:|
+| 1 | 2,720 |
+| 2 | 1,360 |
+| 3-4 | 679 |
+| 5-8 | 339 |
+| 9-16 | 169 |
+
+Strips that do not fit one transfer together are sent in groups, one after
+another (not on an ESP32-P4). The same happens when no DMA block of the needed
+size is free. The driver sorts the strips by length, picks the groups with the
+shortest total time, reuses one buffer for all of them, and logs once how many
+groups there are:
+
+| Strips | Sent as | Time on the wire |
+|---|---|---:|
+| 9 x 200 | 1 + 8 | 2x |
+| 4 x 1,000 | 2 + 2 | 2x |
+| 7 x 100 and 1 x 1,000 | 7, then 1 | 1.1x |
+
+Within a group, short strips are filled up with black LEDs. Put strips of the
+same length on the bus to waste neither time nor memory.
+
+Only one strip that is too long on its own is sent in pieces, from three smaller
+buffers, with a warning logged once. On an ESP32-P4, or with
+`FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL` set, up to 8 strips (16 on a P4) can also be
+sent that way. The line stays LOW between two pieces: 16-30 us with up to three
+pieces, but up to 650 us with more on an ESP32-C6. That is long enough for a
+WS2812B to latch, so LEDs can glitch (#5805).
 
 ## Hardware Support
 
@@ -372,21 +373,19 @@ Actual: ~100-120 FPS (including overhead)
 
 ### Memory Usage
 
-**RGB Mode (with double buffering)**:
-```
-Single LED (width=8): 240 bytes × 2 = 480 bytes
-100 LEDs (width=8): 24 KB × 2 = 48 KB
-1000 LEDs (width=8): 234 KB × 2 = 468 KB
-```
+DMA memory for WS2812B-V5 RGB strips:
 
-**RGBW Mode (with double buffering)**:
-```
-Single LED (width=8): 320 bytes × 2 = 640 bytes
-100 LEDs (width=8): 32 KB × 2 = 64 KB
-1000 LEDs (width=8): 312 KB × 2 = 624 KB
-```
+| Frame | DMA memory |
+|---|---:|
+| 1 x 300 LEDs | 7 KB |
+| 1 x 1,000 LEDs | 24 KB |
+| 1 x 2,720 LEDs | 65 KB |
+| 8 x 300 LEDs | 58 KB |
+| 1 strip in pieces | 23 KB |
 
-**Note**: Double buffering is always enabled for optimal performance. Memory usage is 2× compared to single-buffer implementations, but the performance benefit (+15-30% FPS) justifies the cost.
+The one-transfer buffer has to be one contiguous block. To cap it, set
+`FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL`; longer frames are then sent in pieces.
+If the block cannot be allocated, the strips are split into smaller groups first.
 
 ## Technical Details
 

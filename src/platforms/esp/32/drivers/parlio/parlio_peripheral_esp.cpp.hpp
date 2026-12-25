@@ -34,6 +34,8 @@ FL_EXTERN_C_BEGIN
 #include "esp_cache.h"      // For esp_cache_msync (DMA cache coherency)
 #include "esp_heap_caps.h"
 #include "esp_timer.h"      // For esp_timer_get_time()
+#include "soc/gpio_reg.h"  // IWYU pragma: keep
+#include "soc/soc.h"  // IWYU pragma: keep
 // IWYU pragma: begin_keep
 #include "freertos/FreeRTOS.h"
 // IWYU pragma: end_keep
@@ -251,14 +253,33 @@ bool ParlioPeripheralESPImpl::deinitialize() FL_NO_EXCEPT {
 // (FastLED#4669). Latch each pad across the delete so it keeps driving the
 // idle level, re-drive it low as a plain GPIO, then release the latch.
 // parlio_new_tx_unit() routes the pad back to PARLIO.
+//
+// parlio_del_tx_unit() also turns off the output of GPIO 0, whoever uses it:
+// ESP-IDF (5.5 and 6.0 checked) leaves the pin numbers of the unused clock and
+// valid signals at 0 and takes them for GPIO 0. A strip there that waits for
+// its group then floated for about 1 ms before its data. Put GPIO 0 back.
 bool ParlioPeripheralESPImpl::deleteTxUnitKeepingPinsDriven() FL_NO_EXCEPT {
+    bool restore_gpio0 = (REG_READ(GPIO_ENABLE_REG) & 1) != 0;
+    const u32 gpio0_signal = REG_READ(GPIO_FUNC0_OUT_SEL_CFG_REG);
     for (int pin : mDataPins) {
         if (pin >= 0) {
             gpio_hold_en(static_cast<gpio_num_t>(pin));
         }
+        if (pin == 0) {
+            restore_gpio0 = false; // handled with the data pins
+        }
+    }
+    if (restore_gpio0) {
+        gpio_hold_en(GPIO_NUM_0);
     }
 
     const esp_err_t err = parlio_del_tx_unit(mTxUnit);
+
+    if (restore_gpio0) {
+        REG_WRITE(GPIO_FUNC0_OUT_SEL_CFG_REG, gpio0_signal);
+        REG_WRITE(GPIO_ENABLE_W1TS_REG, 1);
+        gpio_hold_dis(GPIO_NUM_0);
+    }
 
     for (int& pin : mDataPins) {
         if (pin < 0) {

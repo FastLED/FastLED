@@ -2243,6 +2243,8 @@ async def _run_schema_and_pin_setup(ctx: RunContext) -> int | None:
         pass
     elif ctx.ble_mode:
         pass
+    elif os.environ.get("BENCH_LOG"):
+        pass
     elif ctx.pins_discovered:
         print("\n\u2705 Skipping GPIO pre-test (pins verified during discovery)")
     elif not await run_gpio_pretest(
@@ -5051,6 +5053,9 @@ async def _run_rpc_tests(ctx: RunContext, qctx: QuietContext) -> int:
             )
             await client.connect(boot_wait=1.0, drain_boot=True)
         print(f"{Fore.GREEN}\u2713 Connected{Style.RESET_ALL}")
+        if os.environ.get("BENCH_LOG"):
+            extend_autoresearch_watchdog_deadline(ctx, 5400.0)
+            return 0 if await run_wire_check(ctx, client, qctx) else 1
 
         if ctx.args.all and not await _prune_to_device_drivers(ctx, client, qctx):
             test_failed = True
