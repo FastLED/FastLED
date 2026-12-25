@@ -263,19 +263,25 @@ inline F cos_poly_quarterturn_(F x) FL_NO_EXCEPT {
 template <typename F>
 inline F reduce_angle_(F x) FL_NO_EXCEPT {
     const F kPi = F(3.14159265358979323846);
-    // Neighbouring floats are far more than a turn apart out here: use angle 0.
-    // Infinity and NaN give NaN.
-    if (!(x > F(-1.0e10) && x < F(1.0e10))) return x - x;
-    // Subtract the nearest multiple of 2π. 6.28125 has so few bits that
-    // turns * 6.28125 is exact below about 4e5; the rest of 2π follows. The
-    // second pass removes what rounding leaves of a larger angle.
-    for (int pass = 0; pass < 2 && (x > kPi || x < -kPi); ++pass) {
+    const F kTwoPi = F(6.28318530717958647692);
+    // Up to here, taking off one turn at a time is as accurate and, on an AVR,
+    // cheaper than the multiplications below.
+    const F kFewTurns = F(32);
+    // One round is enough for angles below about 4e5, where turns * 6.28125 is
+    // exact. The next round removes what rounding leaves of a larger angle.
+    while (!(x >= -kFewTurns && x <= kFewTurns)) {
+        // Neighbouring floats are far more than a turn apart out here: use
+        // angle 0. Infinity and NaN give NaN.
+        if (!(x > F(-1.0e10) && x < F(1.0e10))) return x - x;
+        // Subtract the nearest multiple of 2π = 6.28125 + the rest.
         const F t = x * F(0.15915494309189533577); // 1 / 2π
         const F turns = static_cast<F>(
             static_cast<i32>(x > F(0) ? t + F(0.5) : t - F(0.5)));
         x -= turns * F(6.28125);
         x -= turns * F(1.93530717958647692529e-3);
     }
+    while (x > kPi) x -= kTwoPi;
+    while (x < -kPi) x += kTwoPi;
     return x;
 }
 
