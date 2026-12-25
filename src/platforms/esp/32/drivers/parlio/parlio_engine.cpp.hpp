@@ -567,11 +567,11 @@ ParlioEngine::txDoneCallback(void* tx_unit,
     // Increment ISR call counter
     ctx->mIsrCount++;
 
-    // Account for bytes from the buffer that just completed transmission.
-    // Buffers go out in ring order from slot 0. mRingReadIdx is no guide: with
-    // eager queueing it is already past buffers that are still being sent.
+    // Account for bytes from the buffer that just completed transmission
+    // The buffer that completed is the one BEFORE the current read_idx
+    // (CPU or previous ISR call advanced read_idx after submitting)
     volatile size_t read_idx = ctx->mRingReadIdx;
-    size_t completed_buffer_idx = ctx->mChunksCompleted % ParlioRingBuffer3::RING_BUFFER_COUNT;
+    size_t completed_buffer_idx = (read_idx + ParlioRingBuffer3::RING_BUFFER_COUNT - 1) % ParlioRingBuffer3::RING_BUFFER_COUNT;
 
     // Track transmitted bytes (use tracked input byte count, NOT DMA buffer size)
     // CRITICAL FIX (Iteration 6): DMA buffer includes reset padding, but byte accounting
@@ -621,19 +621,14 @@ ParlioEngine::txDoneCallback(void* tx_unit,
             return false; // No tasks woken
         }
 
-        // Everything is encoded; the rest is in the peripheral's own queue.
-        if (ctx->mNextByteOffset >= ctx->mTotalBytes) {
-            return false;
-        }
-
+        // Ring empty but more data pending - call worker function directly
         ctx->mHardwareIdle.store(true, fl::memory_order_release);
         ctx->mUnderrunCount = ctx->mUnderrunCount + 1;
 
-        // The ring keeps one encoded buffer ahead, so this means that the
-        // worker could not encode one. Nothing would restart the frame: end it.
-        ctx->mRingError.store(true, fl::memory_order_release);
-        self->mErrorOccurred = true;
-        self->mPollNeededCallback.invoke();
+        // ONE-SHOT PATTERN: Call worker function directly to populate next buffer
+        // This eliminates the 50µs periodic timer overhead
+        workerIsrCallback(user_ctx);
+
         return false;
     }
 
@@ -645,8 +640,6 @@ ParlioEngine::txDoneCallback(void* tx_unit,
     // Invalid buffer - set error flag
     if (!buffer_ptr || buffer_size == 0) {
         ctx->mRingError.store(true, fl::memory_order_release);
-        self->mErrorOccurred = true; // no further interrupt will come
-        self->mPollNeededCallback.invoke();
         return false;
     }
 
@@ -682,8 +675,6 @@ ParlioEngine::txDoneCallback(void* tx_unit,
     } else {
         // Submission failed - set error flag for CPU to detect
         ctx->mRingError.store(true, fl::memory_order_release);
-        self->mErrorOccurred = true; // no further interrupt will come
-        self->mPollNeededCallback.invoke();
     }
 
     return false; // No high-priority task woken
@@ -1385,6 +1376,30 @@ ParlioEngine::populateNextDMABuffer() FL_NO_EXCEPT {
     mIsrContext->mNextByteOffset += byte_count;
     mIsrContext->mRingWriteIdx = (mIsrContext->mRingWriteIdx + 1) % ParlioRingBuffer3::RING_BUFFER_COUNT;
     mIsrContext->mRingCount = mIsrContext->mRingCount + 1;
+
+    // CRITICAL: Check if hardware went idle while we were populating
+    if (mIsrContext->mHardwareIdle.load(fl::memory_order_acquire)) {
+        // Get the buffer that was just populated (read_idx points to next buffer to transmit)
+        size_t buffer_idx = mIsrContext->mRingReadIdx;
+        u8 *buffer_ptr = mRingBuffer->ptrs[buffer_idx];  // Use cached pointer for optimization
+        size_t buffer_size = mRingBuffer->sizes[buffer_idx];
+
+        if (buffer_ptr && buffer_size > 0) {
+            // Submit buffer to hardware to restart transmission via peripheral interface
+            bool success = mPeripheral->transmit(buffer_ptr, buffer_size * 8, 0x0000);
+
+            if (success) {
+                // Successfully restarted - advance read index and decrement count
+                mIsrContext->mRingReadIdx = (mIsrContext->mRingReadIdx + 1) % ParlioRingBuffer3::RING_BUFFER_COUNT;
+                mIsrContext->mRingCount = mIsrContext->mRingCount - 1;
+                mIsrContext->mHardwareIdle.store(false, fl::memory_order_release);
+                mIsrContext->mTransmitting.store(true, fl::memory_order_release);
+            } else {
+                //FL_WARN("PARLIO CPU: Failed to restart hardware: " << err);
+                mErrorOccurred = true;
+            }
+        }
+    }
 
     // Return true if more bytes remain to be processed
     return mIsrContext->mNextByteOffset < mIsrContext->mTotalBytes;
@@ -2204,9 +2219,10 @@ ParlioEngineState ParlioEngine::poll() FL_NO_EXCEPT {
         return ParlioEngineState::READY;
     }
 
-    // txDoneCallback() alone refills the ring. Refilling here as well would
-    // write into the buffer the DMA is sending, which mRingCount does not
-    // include, and race the interrupt for the ring indices.
+    // Incremental ring buffer refill during transmission
+    while (hasRingSpace() && populateNextDMABuffer()) {
+        // Continue populating buffers
+    }
 
     // Transmission in progress (ISR-driven, async)
     return ParlioEngineState::DRAINING;
