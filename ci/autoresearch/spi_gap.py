@@ -128,7 +128,10 @@ def evaluate(case: GapCase, wifi: bool, result: JsonObject) -> GapVerdict:
         return GapVerdict(False, f"{label}: Wi-Fi was not in that state; reset first")
     scans = result.get("wifiScans")
     if wifi and not scans:
-        return GapVerdict(False, f"{label}: no Wi-Fi scan started")
+        return GapVerdict(
+            False,
+            f"{label}: no Wi-Fi scan started (esp_err {result.get('wifiScanError')})",
+        )
 
     frames = frame_gaps(case, result)
     gaps = sorted(g for g in frames if g is not None)

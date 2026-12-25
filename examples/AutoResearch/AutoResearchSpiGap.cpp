@@ -77,14 +77,18 @@ class SpiGapWifiLoad {
         sc.scan_type = WIFI_SCAN_TYPE_ACTIVE; // ok platform specific - active scan
         sc.scan_time.active.min = 10;
         sc.scan_time.active.max = 25;
-        if (esp_wifi_scan_start(&sc, false) == ESP_OK) { // ok platform specific - non-blocking scan
+        const esp_err_t err = esp_wifi_scan_start(&sc, false); // ok platform specific - non-blocking scan
+        if (err == ESP_OK) {
             ++mScans;
+        } else {
+            mLastScanError = static_cast<int>(err);
         }
         mLastScanMs = fl::millis();
 #endif
     }
 
     int scans() const { return mScans; }
+    int lastScanError() const { return mLastScanError; }
 
     ~SpiGapWifiLoad() {
 #if FL_SPI_GAP_WIFI
@@ -99,6 +103,7 @@ class SpiGapWifiLoad {
   private:
     bool mStarted = false;
     int mScans = 0;
+    int mLastScanError = 0;
     u32 mLastScanMs = 0;
 };
 
@@ -277,6 +282,7 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
         response.set("driver", restore.tx->getEngineName());
         response.set("networkActive", fl::NetworkDetector::isAnyNetworkActive());
         response.set("wifiScans", load.scans());
+        response.set("wifiScanError", load.lastScanError());
         response.set("armCostUs", static_cast<int64_t>(arm_cost_us));
         response.set("limitNs", static_cast<int64_t>(kGapLimitNs));
         response.set("maxShowUs", static_cast<int64_t>(max_show_us));
