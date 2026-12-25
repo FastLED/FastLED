@@ -34,7 +34,8 @@ All of these:
   failure before the nightly run. Read the reasons for skipped tests (`-rs`) and
   run each skipped test that covers your change before you attest; some need a tool
   or a setting that the reason names. Run the tests marked `slow` separately:
-  `uv run pytest ci/tests -m slow --runslow`, about 3 minutes.
+  `uv run pytest ci/tests -m slow --runslow`, about 3 minutes. Give that result as
+  `ci/tests slow: <passed>/<total>`.
 - No reviewer has requested changes, and no review thread is open.
 - No CI check has failed on that commit. The skill skips checks that are waiting,
   never ones that failed. If the log shows a runner or network fault, say so in
@@ -89,14 +90,14 @@ Commands: <the exact commands>
 Deploy: <result>
 Before: <failing result without the fix>
 After: <passed/total, with units>
-Host checks: <lint, and tests passed/total or why they were not needed; for changes in ci/ also ci/tests: 3214/3214>
+Host checks: <lint, and tests passed/total or why they were not needed; for changes in ci/ also ci/tests: 3214/3214; ci/tests slow: 111/111>
 Not covered: <chips, drivers and cases that were not run>
 ```
 
 Keep each field on one line and use it once, because the checker reads only that
 line. It checks the form, the commit and the `ci/tests` numbers, but not whether
 `Deploy` and `After` describe a success, so read them. To withdraw an attestation,
-add words to its title.
+change its title to `## Hardware attestation (withdrawn)`.
 
 Leave out serial numbers, user names and local paths. Report failed and repeated
 runs too. A result that only passes on a retry is a failure to investigate, not an

@@ -22,6 +22,7 @@ FIELDS = (
     "Not covered",
 )
 HEADING = "## Hardware attestation"
+TITLE = re.compile(r"#+ .*hardware attestation", re.IGNORECASE)
 # GitHub knows no role for anyone else, and answers that question with an error.
 MEMBERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 MAINTAINER_ROLES = {"admin", "maintain"}
@@ -168,16 +169,20 @@ def makes_test_outdated(master_path: str, paths: list[str]) -> bool:
 
 
 def python_suite_passed(host_checks: str) -> bool:
-    """Require `ci/tests: <passed>/<total>` with equal numbers in every such entry."""
-    runs = re.findall(r"\bci/tests: (\d+)/(\d+)\b", host_checks)
-    return bool(runs) and all(p == total and int(p) > 0 for p, total in runs)
+    """Require equal numbers for the normal run and for the separate slow run."""
+    for name in ("ci/tests", "ci/tests slow"):
+        runs = re.findall(rf"\b{name}: (\d+)/(\d+)\b", host_checks)
+        if not runs or any(p != total or int(p) == 0 for p, total in runs):
+            return False
+    return True
 
 
 def attestation_comments(pr: dict) -> list[tuple[str, str]]:
     """Return author and text of every attestation by a member, oldest first.
 
     A comment that somebody else edited is not its author's word. It keeps its place
-    without its text, so that an older attestation does not count again.
+    without its text, so that an older attestation does not count again. For the same
+    reason, any heading that names a hardware attestation is kept here.
     """
     return [
         (
@@ -187,7 +192,7 @@ def attestation_comments(pr: dict) -> list[tuple[str, str]]:
         for c in pr["comments"]["nodes"]
         if c["author"]
         and c["authorAssociation"] in MEMBERS
-        and c["body"].lstrip().startswith(HEADING)
+        and TITLE.match(c["body"].lstrip())
     ]
 
 
@@ -297,7 +302,7 @@ def problems(
     ):
         found.append(
             "the PR changes Python code in ci/, but 'Host checks' shows no complete, "
-            "passing run as 'ci/tests: <passed>/<total>'"
+            "passing runs as 'ci/tests: <passed>/<total>; ci/tests slow: <passed>/<total>'"
         )
     return found
 

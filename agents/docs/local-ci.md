@@ -99,17 +99,20 @@ review does not replace the directive either.
 One full round on the merged result replaces a round for each PR. It also finds
 conflicts between the PRs, which single runs cannot.
 
-1. In a spare worktree, start at `origin/master` and merge each PR head in the
-   order you mean to land them. Write down every full SHA.
+1. In a spare worktree, start at `origin/master` and add each PR head in the order
+   you mean to land them. Use `git merge --squash <head>` and a commit for each,
+   because GitHub squashes too, and stacked PRs can end up different otherwise.
+   Every PR must also work without the later ones, because the batch may stop
+   between two merges. Write down every full SHA.
 2. Run lint, `ci/tests`, `bash test --cpp` and the Windows cross build once on the
    result. Build the boards for the combined file list: write
    `git diff --name-only --no-renames origin/master <combined commit>` to a file and pass it to
    `uv run ci/changed_targets.py --changed-file <file> --boards`. That list counts
    AutoResearch as shared code, so add its builds from the table above if a PR
    changes it.
-3. A head that changed afterwards is not covered. To test whether the tree still
-   holds a head, run `git merge-tree --write-tree <combined commit> <head>`: the
-   first line must be the ID that `git rev-parse <combined commit>^{tree}` prints.
+3. A head that changed afterwards is not covered. Compare each PR's head with the SHA
+   that you wrote down. If it differs, `git diff <old head> <new head>` must be empty,
+   as it is when only a lint stamp was added.
 4. If a PR drops out, the tested tree is no longer the one that lands. Build and
    test the smaller tree.
 

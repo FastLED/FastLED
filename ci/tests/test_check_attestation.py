@@ -35,7 +35,7 @@ changed_on_master = cast(
 FIELDS = cast(tuple[str, ...], checker.FIELDS)
 
 HEAD = "a" * 40
-PYTHON_RUN = "lint passed; ci/tests: 10/10"
+PYTHON_RUN = "lint passed; ci/tests: 10/10; ci/tests slow: 3/3"
 
 
 def attestation(commit: str = HEAD, tree: str = "clean") -> str:
@@ -139,6 +139,29 @@ def test_an_edited_attestation_does_not_revive_the_older_one() -> None:
 )
 def test_a_withdrawn_or_contradictory_attestation_does_not_count(body: str) -> None:
     assert problems(comments(body)) != []
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "## Hardware attestation (withdrawn)",
+        "## Withdrawn hardware attestation",
+        "### Hardware Attestation",
+    ],
+)
+def test_a_retitled_attestation_does_not_revive_the_older_one(title: str) -> None:
+    newer = attestation().replace("## Hardware attestation", title, 1)
+    assert problems(comments(attestation(), newer)) != []
+
+
+@pytest.mark.parametrize(
+    "slow", ["", "; ci/tests slow: 2/3", "; ci/tests slow: 0/0", "; slow tests passed"]
+)
+def test_python_changes_need_a_run_of_the_slow_tests(slow: str) -> None:
+    files = [*DRIVER, {"filename": "ci/autoresearch/args.py"}]
+    body = attestation().replace("; ci/tests slow: 3/3", slow)
+    assert problems(files=files) == []
+    assert problems(comments(body), files=files) != []
 
 
 def test_an_author_may_correct_an_attestation() -> None:
