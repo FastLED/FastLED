@@ -8,6 +8,13 @@ on:
     branches: [master]
     types: [opened, synchronize, reopened, labeled, unlabeled]
   merge_group:
+  # Nightly board matrix (ci/nightly_boards.py): a few boards every half hour,
+  # then a report. It starts after 08:00, when the whole runner pool is up.
+  schedule:
+    - cron: '20,50 8-13 * * *'
+      timezone: America/Los_Angeles
+    - cron: '20 15 * * *'
+      timezone: America/Los_Angeles
 
 permissions:
   contents: read
@@ -17,7 +24,7 @@ permissions:
 # Label consumption gets its own group so a burst of label events cannot
 # cancel the removal before it runs (GEN-031 clauses 2 and 4).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name == 'ci-full' && 'consume' || 'validate' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name == 'ci-full' && 'consume' || github.event_name == 'schedule' && github.event.schedule || 'validate' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -49,8 +56,10 @@ jobs:
         run: gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label ci-full
 
   validate:
-    if: github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'schedule' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    outputs:
+      boards: ${{ steps.boards.outputs.boards }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -59,6 +68,34 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+      # One table (ci/changed_targets.py) decides for pull requests, the merge
+      # queue and master. GitHub compares a pull request with its merge base;
+      # the other two compare two trees, so no history is needed.
+      - name: Pick the boards this change builds
+        id: boards
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request)
+              # previous_filename: moving a file out of a platform changes it too.
+              gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+                --jq '.[] | .filename, (.previous_filename // empty)' > changed.txt
+              ;;
+            merge_group | push)
+              git fetch --quiet --depth=1 origin "$BASE_SHA"
+              git diff --name-only --no-renames "$BASE_SHA" HEAD > changed.txt
+              ;;
+            *) : > changed.txt ;;
+          esac
+          boards="$(uv run --no-project python ci/changed_targets.py --changed-file changed.txt --boards)"
+          echo "boards=$boards" >> "$GITHUB_OUTPUT"
+          echo "Boards for this change: $boards ($(wc -l < changed.txt) files)" >> "$GITHUB_STEP_SUMMARY"
+          rm changed.txt
       - name: Check registry and generated board gates
         run: bash ci-labels check
       - name: Check GitHub label catalog
@@ -89,6 +126,45 @@ jobs:
           uv tool run --python 3.12
           --from git+https://github.com/zackees/ci.yml@5ac6eed923bbc6c78c088b96e5ffcc977ad20701
           ci-lint cache budget --repo "$GITHUB_WORKSPACE" --default-branch master
+
+  # Every board this change builds; docs, tests and CI changes build none.
+  # The other platforms are built by the nightly matrix below.
+  boards:
+    needs: validate
+    if: needs.validate.outputs.boards != '' && needs.validate.outputs.boards != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        board: ${{ fromJSON(needs.validate.outputs.boards) }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      pull-requests: read
+    uses: ./.github/workflows/build_template.yml
+    with:
+      args: ${{ matrix.board }} --examples Blink
+
+  nightly-boards:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          save-cache: false
+      - name: Start or report the nightly board matrix
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_STEP: ${{ github.event.schedule == '20,50 8-13 * * *' && 'dispatch' || 'report' }}
+        run: uv run python -m ci.nightly_boards "$NIGHTLY_STEP"
 
   # Merge queue gate. The queue tests the exact merge result with the same
   # smoke inventory the standalone wrappers run on PRs; GitHub cannot require
@@ -308,8 +384,8 @@ jobs:
   # reviewing a fork PR's workflow changes remains a precondition of enqueueing.
   ci-summary:
     name: CI summary
-    if: always()
-    needs: [validate, queue-unit-linux, queue-unit-windows, queue-examples-linux, queue-coderabbit]
+    if: always() && github.event_name != 'schedule'
+    needs: [validate, boards, queue-unit-linux, queue-unit-windows, queue-examples-linux, queue-coderabbit]
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 2
     steps:
