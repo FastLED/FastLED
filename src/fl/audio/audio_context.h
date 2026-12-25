@@ -21,6 +21,9 @@ class Context {
 public:
     explicit Context(const Sample& sample) FL_NO_EXCEPT;
     ~Context() FL_NO_EXCEPT;
+    // A copy would share the cached transforms of the block.
+    Context(const Context&) FL_NO_EXCEPT = delete;
+    Context& operator=(const Context&) FL_NO_EXCEPT = delete;
 
     // ----- Basic Sample Access -----
     const Sample& getSample() const FL_NO_EXCEPT { return mSample; }
@@ -48,6 +51,10 @@ public:
     shared_ptr<const fft::Bins> getFFT16(fft::Mode mode = fft::Mode::LOG_REBIN,
                                        fft::Window window = fft::Window::BLACKMAN_HARRIS) FL_NO_EXCEPT;
 
+    // Energy per pitch class (C = 0), summed over the linear bins of getFFT(32)
+    // from 60 Hz up. Not normalized. Computed once per block.
+    span<const float, 12> getChroma() FL_NO_EXCEPT;
+
     // ----- fft::FFT History (for temporal analysis) -----
     void setFFTHistoryDepth(int depth) FL_NO_EXCEPT;
     const vector<fft::Bins>& getFFTHistory() const FL_NO_EXCEPT { return mFFTHistory; }
@@ -55,7 +62,10 @@ public:
     const fft::Bins* getHistoricalFFT(int framesBack) const FL_NO_EXCEPT;
 
     // ----- Sample Rate -----
-    void setSampleRate(int sampleRate) FL_NO_EXCEPT { mSampleRate = sampleRate; }
+    void setSampleRate(int sampleRate) FL_NO_EXCEPT {
+        mSampleRate = sampleRate;
+        mChromaValid = false;
+    }
     int getSampleRate() const FL_NO_EXCEPT { return mSampleRate; }
 
     // ----- Silence Flag -----
@@ -86,6 +96,10 @@ private:
     int mSampleRate = 44100;
     Sample mSample;
     fft::FFT mFFT; // fft::FFT engine (has its own kernel cache)
+    shared_ptr<fft::Spectra> mSpectra; // Transforms of mSample, shared by all getFFT() calls
+    float mChroma[12] = {};
+    bool mChromaValid = false;
+    vector<i8> mPitchClass; // Per linear bin of getFFT(32), -1 below 60 Hz
     vector<FFTCacheEntry> mFFTCache; // Strong cache: co-owned with callers
     flat_map<fl::size, int> mFFTCacheMap; // Maps args hash to index in mFFTCache
     vector<shared_ptr<fft::Bins>> mRecyclePool; // Recycled bins for zero-alloc reuse

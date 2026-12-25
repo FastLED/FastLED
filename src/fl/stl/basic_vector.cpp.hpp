@@ -162,6 +162,22 @@ void vector_basic::shrink_to_fit_impl() FL_NO_EXCEPT {
 
 // ======= PUSH / POP =======
 
+void vector_basic::assign_impl(const void* src, fl::size count) FL_NO_EXCEPT {
+    clear_impl();
+    if (count == 0) return;
+    if (!mOps) {
+        ensure_capacity(count);
+        if (mCapacity < count) return;  // allocation failed
+        fl::memmove(mArray, src, count * mElementSize);
+        mSize = count;
+        return;
+    }
+    const char* element = static_cast<const char*>(src);
+    for (fl::size i = 0; i < count; ++i) {
+        push_back_copy_impl(element + i * mElementSize);
+    }
+}
+
 void vector_basic::push_back_copy_impl(const void* element) FL_NO_EXCEPT {
     ensure_capacity(mSize + 1);
     if (mSize >= mCapacity) return;  // allocation failed

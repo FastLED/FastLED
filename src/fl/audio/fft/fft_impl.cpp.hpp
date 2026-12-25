@@ -54,6 +54,34 @@ namespace fl {
 namespace audio {
 namespace fft {
 
+// One transform of an audio block.
+struct Spectrum {
+    fl::vector<kiss_fft_cpx> fft; // bins 0 to N/2; only kept for CQ kernels
+    fl::vector<u16> mag;
+    int samples = 0;
+    Window window = Window::AUTO;
+    bool valid = false;
+
+    bool holds(int n, Window w) const FL_NO_EXCEPT {
+        return valid && samples == n && window == w;
+    }
+    void mark(int n, Window w) FL_NO_EXCEPT {
+        samples = n;
+        window = w;
+        valid = true;
+    }
+};
+
+struct Spectra {
+    Spectrum plain;    // CQ_NAIVE: no time-domain window
+    Spectrum windowed; // LOG_REBIN
+
+    void forget() FL_NO_EXCEPT {
+        plain.valid = false;
+        windowed.valid = false;
+    }
+};
+
     // Delegates to Args::resolve() — single source of truth.
 
 class Context {
@@ -117,13 +145,18 @@ class Context {
     // False when there is no FFT plan: out of memory, or an odd sample count.
     bool ready() const FL_NO_EXCEPT { return mFftrCfg != nullptr; }
 
-    void run(span<const i16> buffer, Bins *out) FL_NO_EXCEPT {
+    void run(span<const i16> buffer, Bins *out, Spectra *spectra) FL_NO_EXCEPT {
+        // Without a cache the transform goes to scratch and is never reused.
+        if (!spectra) {
+            spectra = &scratch().spectra;
+            spectra->forget();
+        }
         switch (mMode) {
         case Mode::LOG_REBIN:
-            runLogRebin(buffer, out);
+            runLogRebin(buffer, out, spectra->windowed);
             break;
         case Mode::CQ_NAIVE:
-            runNaive(buffer, out);
+            runNaive(buffer, out, spectra->plain);
             break;
         case Mode::CQ_OCTAVE:
             runOctaveWise(buffer, out);
@@ -175,6 +208,7 @@ class Context {
         fl::vector<float> cqSnapshot;
 #endif
         fl::vector<u16> coverageMaxQueue;  // band indices, < mTotalBands
+        Spectra spectra;                   // for runs without a shared one
     };
 
     static FftScratch &scratch() FL_NO_EXCEPT {
@@ -246,35 +280,45 @@ class Context {
                                    0, mTotalBands);
     }
 
-    void runLogRebin(span<const i16> buffer, Bins *out) FL_NO_EXCEPT {
+    // Magnitudes of a transform, FFT bins 0 to N/2.
+    static void computeMagnitudes(const kiss_fft_cpx *fft, int n,
+                                  fl::vector<u16> &mag) FL_NO_EXCEPT {
+        FftScratch &s = scratch();
+        s.re.resize(n);
+        s.im.resize(n);
+        mag.resize(n);
+        // Deinterleave AoS → SoA and batch-compute magnitudes
+        deinterleave(fft, s.re.data(), s.im.data(), n);
+        batchMag(s.re.data(), s.im.data(), mag.data(), n);
+    }
+
+    void runLogRebin(span<const i16> buffer, Bins *out,
+                     Spectrum &spectrum) FL_NO_EXCEPT {
         out->setParams(mFmin, mFmax, mSampleRate);
         const int N = mInputSamples;
         const int bands = mTotalBands;
-        const int numRawBins = N / 2 + 1;
 
         // Use thread-local scratch buffers to avoid stack overflow on
         // ESP32 tasks with limited stack (~4-8 KB).
         FftScratch &s = scratch();
-        s.windowed.resize(N);
-        s.fftOut.resize(N);
-        s.re.resize(numRawBins);
-        s.im.resize(numRawBins);
-        s.mag.resize(numRawBins);
         s.rawBinsI.resize(bands);
 
-        applyWindow(buffer.data(), mWindowBuf.data(), s.windowed.data(), N);
-        kiss_fftr(mFftrCfg, s.windowed.data(), s.fftOut.data());
-
-        // Deinterleave AoS → SoA and batch-compute magnitudes
-        deinterleave(s.fftOut.data(), s.re.data(), s.im.data(), numRawBins);
-        batchMag(s.re.data(), s.im.data(), s.mag.data(), numRawBins);
+        if (!spectrum.holds(N, mWindow)) {
+            s.windowed.resize(N);
+            s.fftOut.resize(N);
+            applyWindow(buffer.data(), mWindowBuf.data(), s.windowed.data(), N);
+            kiss_fftr(mFftrCfg, s.windowed.data(), s.fftOut.data());
+            computeMagnitudes(s.fftOut.data(), N / 2 + 1, spectrum.mag);
+            spectrum.mark(N, mWindow);
+        }
+        const u16 *mag = spectrum.mag.data();
 
         // Linear bins (same as other paths)
-        computeLinearBins(s.mag.data(), N, out);
+        computeLinearBins(mag, N, out);
 
         // Group FFT bins into log-spaced output bins (integer accumulation)
         fl::memset(s.rawBinsI.data(), 0, sizeof(u32) * bands);
-        logRebinRange(s.mag.data(), N, static_cast<float>(mSampleRate),
+        logRebinRange(mag, N, static_cast<float>(mSampleRate),
                       0, bands, s.rawBinsI.data(), mLogBinLut);
 
         // Store raw magnitudes (dB computed lazily by Bins::db())
@@ -304,27 +348,23 @@ class Context {
         // Adding time-domain Hanning would double-window and over-attenuate.
     }
 
-    void runNaive(span<const i16> buffer, Bins *out) FL_NO_EXCEPT {
+    void runNaive(span<const i16> buffer, Bins *out,
+                  Spectrum &spectrum) FL_NO_EXCEPT {
         out->setParams(mFmin, mFmax, mSampleRate);
         const int fftSize = mInputSamples;
-        const int numRawBins = fftSize / 2 + 1;
 
-        FftScratch &s = scratch();
-        s.fftOut.resize(fftSize);
-        s.re.resize(numRawBins);
-        s.im.resize(numRawBins);
-        s.mag.resize(numRawBins);
+        // No time-domain window here, so mWindow does not affect the transform.
+        if (!spectrum.holds(fftSize, Window::AUTO)) {
+            spectrum.fft.resize(fftSize / 2 + 1);
+            kiss_fftr(mFftrCfg, buffer.data(), spectrum.fft.data());
+            computeMagnitudes(spectrum.fft.data(), fftSize / 2 + 1, spectrum.mag);
+            spectrum.mark(fftSize, Window::AUTO);
+        }
 
-        kiss_fftr(mFftrCfg, buffer.data(), s.fftOut.data());
-
-        // Deinterleave AoS → SoA and batch-compute magnitudes
-        deinterleave(s.fftOut.data(), s.re.data(), s.im.data(), numRawBins);
-        batchMag(s.re.data(), s.im.data(), s.mag.data(), numRawBins);
-
-        computeLinearBins(s.mag.data(), fftSize, out);
+        computeLinearBins(spectrum.mag.data(), fftSize, out);
 
         FASTLED_STACK_ARRAY(kiss_fft_cpx, cq, mCqCfg.bands);
-        apply_kernels(s.fftOut.data(), cq, mKernels, mCqCfg);
+        apply_kernels(spectrum.fft.data(), cq, mKernels, mCqCfg);
 
         const int bands = mCqCfg.bands;
         fl::vector<float> &rawBins = out->raw_mut();
@@ -1235,6 +1275,16 @@ Impl::Impl(const Args &args) FL_NO_EXCEPT {
 
 Impl::~Impl() FL_NO_EXCEPT { mContext.reset(); }
 
+fl::shared_ptr<Spectra> Impl::makeSpectra() FL_NO_EXCEPT {
+    return fl::make_shared<Spectra>();
+}
+
+void FFT::forget(const fl::shared_ptr<Spectra> &spectra) FL_NO_EXCEPT {
+    if (spectra) {
+        spectra->forget();
+    }
+}
+
 fl::string Impl::info() const FL_NO_EXCEPT {
     if (mContext) {
         return mContext->info();
@@ -1261,7 +1311,8 @@ Impl::Result Impl::run(const Sample &sample, Bins *out) FL_NO_EXCEPT {
     return run(slice, out);
 }
 
-Impl::Result Impl::run(span<const i16> sample, Bins *out) FL_NO_EXCEPT {
+Impl::Result Impl::run(span<const i16> sample, Bins *out,
+                       Spectra *spectra) FL_NO_EXCEPT {
     if (!ready()) {
         return Impl::Result(false, "Impl context is not initialized");
     }
@@ -1269,7 +1320,7 @@ Impl::Result Impl::run(span<const i16> sample, Bins *out) FL_NO_EXCEPT {
         FL_WARN("Impl sample size mismatch");
         return Impl::Result(false, "Impl sample size mismatch");
     }
-    mContext->run(sample, out);
+    mContext->run(sample, out, spectra);
     return Impl::Result(true, "");
 }
 

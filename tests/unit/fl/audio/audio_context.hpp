@@ -8,6 +8,7 @@
 #include "fl/math/math.h"
 #include "fl/stl/span.h"
 #include "fl/stl/vector.h"
+#include "tests/unit/fl/audio/test_helpers.h"
 
 using namespace fl;
 
@@ -182,4 +183,76 @@ FL_TEST_CASE("audio::Context - silence flag") {
     // And re-populating works after setSample.
     ctx.setSilent(true);
     FL_CHECK(ctx.isSilent());
+}
+
+// getFFT() calls on one block share its transforms. Every band layout the
+// detectors ask for must still match a run of its own, in any order and after
+// the block changes.
+FL_TEST_CASE("audio::Context - shared transforms give the same bins") {
+    using audio::fft::Args;
+    using audio::fft::Mode;
+    using audio::fft::Window;
+    struct Layout {
+        int bands;
+        float fmin;
+        float fmax;
+        Mode mode;
+        Window window;
+    };
+    const Layout layouts[] = {
+        {16, 90.0f, 14080.0f, Mode::LOG_REBIN, Window::BLACKMAN_HARRIS},
+        {16, 30.0f, 14080.0f, Mode::CQ_NAIVE, Window::BLACKMAN_HARRIS},
+        {3, 20.0f, 11025.0f, Mode::AUTO, Window::BLACKMAN_HARRIS},
+        {64, 100.0f, 10000.0f, Mode::AUTO, Window::BLACKMAN_HARRIS},
+        {64, 200.0f, 3500.0f, Mode::AUTO, Window::BLACKMAN_HARRIS},
+        {32, 90.0f, 14080.0f, Mode::AUTO, Window::HANNING},
+        {16, 174.6f, 4698.3f, Mode::AUTO, Window::BLACKMAN_HARRIS},
+        {32, 90.0f, 14080.0f, Mode::AUTO, Window::BLACKMAN_HARRIS},
+        {16, 90.0f, 14080.0f, Mode::CQ_NAIVE, Window::BLACKMAN_HARRIS},
+        {64, 30.0f, 14080.0f, Mode::CQ_OCTAVE, Window::BLACKMAN_HARRIS},
+        {16, 90.0f, 5120.0f, Mode::AUTO, Window::BLACKMAN_HARRIS},
+    };
+    auto context = fl::make_shared<audio::Context>(makeSineAudioSample(440.0f, 0));
+    for (int block = 0; block < 4; ++block) {
+        // The third block is shorter: the transform length changes too.
+        const audio::Sample sample =
+            fl::audio::test::makeSample(200.0f * (block * 3 + 1), block * 12, 12000.0f,
+                                        block == 2 ? 256 : 512);
+        context->setSample(sample);
+        for (const Layout& l : layouts) {
+            auto shared = context->getFFT(l.bands, l.fmin, l.fmax, l.mode, l.window);
+            audio::fft::Bins alone(l.bands);
+            audio::fft::FFT().run(sample.pcm(), &alone,
+                                  Args(sample.size(), l.bands, l.fmin, l.fmax,
+                                       44100, l.mode, l.window));
+            FL_REQUIRE_EQ(shared->raw().size(), alone.raw().size());
+            FL_REQUIRE_EQ(shared->linear().size(), alone.linear().size());
+            for (fl::size i = 0; i < alone.raw().size(); ++i) {
+                FL_CHECK_EQ(shared->raw()[i], alone.raw()[i]);
+            }
+            for (fl::size i = 0; i < alone.linear().size(); ++i) {
+                FL_CHECK_EQ(shared->linear()[i], alone.linear()[i]);
+            }
+        }
+    }
+}
+
+FL_TEST_CASE("audio::Context - chroma follows the block") {
+    audio::Context context(makeSineAudioSample(440.0f, 0));
+    for (float freq : {3000.0f, 6000.0f, 1000.0f}) {
+        context.setSample(makeSineAudioSample(freq, 0));
+        auto fft = context.getFFT(32);
+        float expected[12] = {};
+        const float width = (fft->linearFmax() - fft->linearFmin()) / 32.0f;
+        for (int i = 0; i < 32; ++i) {
+            const float f = fft->linearFmin() + (i + 0.5f) * width;
+            const float note = 69.0f + 12.0f * (fl::logf(f / 440.0f) / fl::logf(2.0f));
+            expected[static_cast<int>(note + 0.5f) % 12] += fft->linear()[i];
+        }
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int i = 0; i < 12; ++i) {
+                FL_CHECK_EQ(context.getChroma()[i], expected[i]);
+            }
+        }
+    }
 }
