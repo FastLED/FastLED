@@ -389,6 +389,7 @@ void AutoResearchRemoteControl::registerFunctions(fl::shared_ptr<AutoResearchSta
     // each file stays under 1 K LOC.
     bindSystemMethods(*mRemote);
     bindDriverMethods(*mRemote);
+    bindSpiGapMethods(*mRemote);
     bindParlioWireMethods(*mRemote);
     bindPinMethods(*mRemote);
     bindMathMethods(*mRemote);
