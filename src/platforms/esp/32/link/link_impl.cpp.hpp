@@ -745,11 +745,8 @@ struct WorkerContext {
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
             return false;
         }
-        esp_netif_t* sta_netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-        if (!sta_netif) {
-            sta_netif = esp_netif_create_default_wifi_sta();
-        }
-        if (!sta_netif) {
+        if (!esp_netif_get_handle_from_ifkey("WIFI_STA_DEF") &&
+            !esp_netif_create_default_wifi_sta()) {
             return false;
         }
         wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -768,7 +765,7 @@ struct WorkerContext {
             }
         }
         if (hostname && hostname[0] != '\0') {
-            esp_netif_set_hostname(sta_netif, hostname);
+            (void)setNetifHostname("WIFI_STA_DEF", hostname);
         }
         if (ssid && ssid[0] != '\0') {
             wifi_config_t wifi_cfg = {};

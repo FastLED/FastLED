@@ -3,11 +3,11 @@
 // IWYU pragma: private
 
 /// @file netif_ip.h
-/// @brief Read an interface's IPv4 state without racing its destruction.
+/// @brief Use a network interface by key without racing its destruction.
 ///
 /// Turning Wi-Fi off frees its interfaces, possibly while another task is
-/// reading one. From ESP-IDF 5.2 an interface is freed inside the lwIP task, so
-/// a lookup and read done together in that task cannot see freed memory (#5712).
+/// using one. From ESP-IDF 5.2 an interface is freed inside the lwIP task, so a
+/// lookup and use done together in that task cannot touch freed memory (#5712).
 
 #include "platforms/esp/is_esp.h"
 
@@ -64,6 +64,30 @@ inline esp_err_t readNetifIpInTcpip(void* arg) FL_NO_EXCEPT {
     return ESP_OK;
 }
 
+struct NetifHostnameUpdate {
+    const char* if_key;
+    const char* hostname;
+};
+
+inline esp_err_t setNetifHostnameInTcpip(void* arg) FL_NO_EXCEPT {
+    NetifHostnameUpdate* update = static_cast<NetifHostnameUpdate*>(arg);
+    esp_netif_t* netif = esp_netif_get_handle_from_ifkey(update->if_key);
+    return netif != nullptr ? esp_netif_set_hostname(netif, update->hostname)
+                            : ESP_ERR_NOT_FOUND;
+}
+
+/// The lwIP task only exists once some interface does.
+inline esp_err_t runWithNetifs(esp_err_t (*fn)(void*), void* ctx) FL_NO_EXCEPT {
+    if (esp_netif_get_nr_of_ifs() == 0) {
+        return ESP_ERR_NOT_FOUND;
+    }
+#if FL_NETIF_DESTROY_IS_SERIALIZED
+    return esp_netif_tcpip_exec(fn, ctx);
+#else
+    return fn(ctx);
+#endif
+}
+
 } // namespace detail
 
 /// @param if_key e.g. "WIFI_STA_DEF"; nullptr reads the default interface
@@ -72,15 +96,14 @@ inline esp_err_t readNetifIpInTcpip(void* arg) FL_NO_EXCEPT {
 inline NetifIp readNetifIp(const char* if_key) FL_NO_EXCEPT {
     detail::NetifIpQuery query = {};
     query.if_key = if_key;
-    // The lwIP task only exists once some interface does.
-    if (esp_netif_get_nr_of_ifs() > 0) {
-#if FL_NETIF_DESTROY_IS_SERIALIZED
-        (void)esp_netif_tcpip_exec(detail::readNetifIpInTcpip, &query);
-#else
-        (void)detail::readNetifIpInTcpip(&query);
-#endif
-    }
+    (void)detail::runWithNetifs(detail::readNetifIpInTcpip, &query);
     return query.result;
+}
+
+inline esp_err_t setNetifHostname(const char* if_key,
+                                  const char* hostname) FL_NO_EXCEPT {
+    detail::NetifHostnameUpdate update = {if_key, hostname};
+    return detail::runWithNetifs(detail::setNetifHostnameInTcpip, &update);
 }
 
 inline bool netifHasUsableIp(const char* if_key) FL_NO_EXCEPT {
