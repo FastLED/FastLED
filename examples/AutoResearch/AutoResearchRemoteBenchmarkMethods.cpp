@@ -540,7 +540,7 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
             response.set("error", bench.error);
             return response;
         }
-        // Which heap the grids really came from (update() runs only).
+        // Which heap the grids really came from, whatever "storage" asked for.
         response.set("grid_sram_bytes", static_cast<int64_t>(bench.grid_sram_bytes));
         response.set("grid_psram_bytes", static_cast<int64_t>(bench.grid_psram_bytes));
         response.set("total_us", static_cast<int64_t>(bench.total_us));

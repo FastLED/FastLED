@@ -21,6 +21,7 @@ for the broader motivation. The RPC binder for these helpers lives in
 #include "fl/stl/unique_ptr.h"
 #include "fl/system/heap.h"
 #include "fl/system/instruction_counter.h"
+#include "platforms/cpu_frequency.h"
 
 namespace fl {
 
@@ -60,8 +61,10 @@ enum class GridStorage : u8 { Default, Internal, Psram };
 // after 5 s.
 constexpr u32 kMaxBenchUs = 3000000;
 
-inline bool fitsTimeBudget(u32 us_per_pass, u32 passes) FL_NO_EXCEPT {
-    return static_cast<u64>(us_per_pass) * passes <= kMaxBenchUs;
+// `spent_us`: what the bench has used so far, set-up and warm-up included.
+inline bool fitsTimeBudget(u32 spent_us, u32 us_per_pass,
+                           u32 passes) FL_NO_EXCEPT {
+    return spent_us + static_cast<u64>(us_per_pass) * passes <= kMaxBenchUs;
 }
 
 // Bench config range gates. Tight enough to refuse pathological RPC
@@ -111,6 +114,68 @@ inline fl::unique_ptr<WaveSimulation2D_Real> makeBenchSim(
     return sim;
 }
 
+// makeBenchSim(), and record in `r` which heap the grids came from. PSRAM is a
+// wish: without enough of it the grids go to internal RAM.
+inline fl::unique_ptr<WaveSimulation2D_Real> makeMeasuredSim(
+    u32 W, u32 H, LaplacianStencil stencil, GridStorage storage,
+    WavePerfResult& r) FL_NO_EXCEPT {
+    const HeapInfo before = getFreeHeap();
+    auto sim = makeBenchSim(W, H, stencil, storage);
+    if (!sim) {
+        r.error = "out_of_memory";
+        return sim;
+    }
+    const HeapInfo after = getFreeHeap();
+    if (before.free_sram > after.free_sram) {
+        r.grid_sram_bytes = static_cast<u32>(before.free_sram - after.free_sram);
+    }
+    if (before.free_psram > after.free_psram) {
+        r.grid_psram_bytes = static_cast<u32>(before.free_psram - after.free_psram);
+    }
+    return sim;
+}
+
+// Smallest cycle and instruction count of one update() in `rounds` tries: an
+// interrupt only ever adds. One counter serves both events, so each takes its
+// own update.
+inline void countUpdate(WaveSimulation2D_Real& sim, u32 rounds,
+                        WavePerfResult& r) FL_NO_EXCEPT {
+    if (!InstructionCounter::kSupported) {
+        return;
+    }
+    const u32 cycles_per_us = cpuFrequencyHz() / 1000000u;
+    // Instructions of a window with 0 or 1 updates in it. stop() needs the
+    // length of the window, and reading the clock is counted too.
+    const auto window = [&](u32 updates) -> u32 {
+        const u32 t0 = fl::micros();
+        InstructionCounter counter;
+        counter.start();
+        for (u32 i = 0; i < updates; ++i) {
+            sim.update();
+        }
+        const u32 elapsed_us = fl::micros() - t0;
+        return counter.stop(elapsed_us * cycles_per_us);
+    };
+    u32 empty = 0;
+    for (u32 i = 0; i < rounds; ++i) {
+        const u32 start = InstructionCounter::readCycles();
+        sim.update();
+        const u32 cycles = InstructionCounter::readCycles() - start;
+        const u32 one = window(1);
+        const u32 none = window(0);
+        if (i == 0 || cycles < r.cycles_per_update) {
+            r.cycles_per_update = cycles;
+        }
+        if (i == 0 || one < r.instructions_per_update) {
+            r.instructions_per_update = one;
+        }
+        if (i == 0 || none < empty) {
+            empty = none;
+        }
+    }
+    r.instructions_per_update -= empty;
+}
+
 // Single-shot: time `iterations` calls to update() and report
 // per-cell-per-update cost.
 inline WavePerfResult runWavePerf(
@@ -121,23 +186,17 @@ inline WavePerfResult runWavePerf(
         r.error = "out_of_range";
         return r;
     }
-    const HeapInfo before = getFreeHeap();
-    auto sim = makeBenchSim(W, H, stencil, storage);
+    const u32 begin = fl::micros();
+    auto sim = makeMeasuredSim(W, H, stencil, storage, r);
     if (!sim) {
-        r.error = "out_of_memory";
         return r;
     }
-    const HeapInfo after = getFreeHeap();
-    if (before.free_sram > after.free_sram) {
-        r.grid_sram_bytes = static_cast<u32>(before.free_sram - after.free_sram);
-    }
-    if (before.free_psram > after.free_psram) {
-        r.grid_psram_bytes = static_cast<u32>(before.free_psram - after.free_psram);
-    }
+    constexpr u32 kCountRounds = 8;  // two updates each
     const u32 trial = fl::micros();
     sim->update();
-    // 16: the updates counted below.
-    if (!fitsTimeBudget(fl::micros() - trial, iterations + 16)) {
+    const u32 now = fl::micros();
+    if (!fitsTimeBudget(now - begin, now - trial,
+                        iterations + 2 * kCountRounds)) {
         r.error = "duration_budget_exceeded";
         return r;
     }
@@ -146,24 +205,7 @@ inline WavePerfResult runWavePerf(
         sim->update();
     }
     const u32 t1 = fl::micros();
-    // Counted apart from the timed loop; one counter serves both events, so
-    // each takes its own update. An interrupt adds to either count, so the
-    // smallest of a few updates is the update itself.
-    for (u32 i = 0; i < 8 && InstructionCounter::kSupported; ++i) {
-        const u32 start = InstructionCounter::readCycles();
-        sim->update();
-        const u32 cycles = InstructionCounter::readCycles() - start;
-        InstructionCounter counter;
-        counter.start();
-        sim->update();
-        const u32 instructions = counter.stop(cycles);
-        if (i == 0 || cycles < r.cycles_per_update) {
-            r.cycles_per_update = cycles;
-        }
-        if (i == 0 || instructions < r.instructions_per_update) {
-            r.instructions_per_update = instructions;
-        }
-    }
+    countUpdate(*sim, kCountRounds, r);
     r.success = true;
     r.total_us = t1 - t0;
     const double cells_per_update = static_cast<double>(W) * H;
@@ -187,9 +229,9 @@ inline WavePerfResult runWavePerfLoadsOnly(
         r.error = "out_of_range";
         return r;
     }
-    auto sim = makeBenchSim(W, H, stencil, storage);
+    const u32 begin = fl::micros();
+    auto sim = makeMeasuredSim(W, H, stencil, storage, r);
     if (!sim) {
-        r.error = "out_of_memory";
         return r;
     }
     volatile fl::i32 sink = 0;
@@ -203,9 +245,12 @@ inline WavePerfResult runWavePerfLoadsOnly(
             }
         }
         sink += acc;
-        if (i == 0 && !fitsTimeBudget(fl::micros() - t0, iterations)) {
-            r.error = "duration_budget_exceeded";
-            return r;
+        if (i == 0) {
+            const u32 now = fl::micros();
+            if (!fitsTimeBudget(now - begin, now - t0, iterations - 1)) {
+                r.error = "duration_budget_exceeded";
+                return r;
+            }
         }
     }
     const u32 t1 = fl::micros();
@@ -236,6 +281,7 @@ inline WavePerfRepeatResult runWavePerfRepeat(
     }
     // Single sim reused across repeats — the warm-up cost is paid once
     // and each repeat measures steady-state cost.
+    const u32 begin = fl::micros();
     auto sim = makeBenchSim(W, H, stencil);
     if (!sim) {
         r.error = "out_of_memory";
@@ -243,7 +289,8 @@ inline WavePerfRepeatResult runWavePerfRepeat(
     }
     const u32 trial = fl::micros();
     sim->update();
-    if (!fitsTimeBudget(fl::micros() - trial, iterations * repeats)) {
+    const u32 now = fl::micros();
+    if (!fitsTimeBudget(now - begin, now - trial, iterations * repeats)) {
         r.error = "duration_budget_exceeded";
         return r;
     }

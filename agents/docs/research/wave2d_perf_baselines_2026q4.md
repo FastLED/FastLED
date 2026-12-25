@@ -10,16 +10,16 @@ from predictable branches.
 
 ## ESP32-C6, 160 MHz, scalar kernel, internal RAM
 
-Three runs per row agreed within 0.1%, and their instruction counts were equal.
+Repeated runs agreed within 0.1%, and their instruction counts were equal.
 
 | Grid | Stencil | µs per update | µs per cell | Instructions per update | Instructions per cell | IPC |
 |---|---|---|---|---|---|---|
-| 16x16 | 5-point | 93.0 | 0.363 | 11,966 | 46.7 | 0.81 |
-| 16x16 | 9-point | 298.7 | 1.167 | 32,574 | 127.2 | 0.69 |
-| 32x32 | 5-point | 339.7 | 0.332 | 43,262 | 42.2 | 0.80 |
-| 32x32 | 9-point | 1,162.1 | 1.135 | 126,241 | 123.3 | 0.68 |
-| 64x64 | 5-point | 1,297.1 | 0.317 | 164,769 | 40.2 | 0.80 |
-| 64x64 | 9-point | 4,585.3 | 1.119 | 496,138 | 121.1 | 0.68 |
+| 16x16 | 5-point | 93.5 | 0.365 | 12,031 | 47.0 | 0.81 |
+| 16x16 | 9-point | 299.3 | 1.169 | 32,639 | 127.5 | 0.69 |
+| 32x32 | 5-point | 340.7 | 0.333 | 43,375 | 42.4 | 0.80 |
+| 32x32 | 9-point | 1,163.1 | 1.136 | 126,354 | 123.4 | 0.68 |
+| 64x64 | 5-point | 1,299.1 | 0.317 | 164,978 | 40.3 | 0.80 |
+| 64x64 | 9-point | 4,587.4 | 1.120 | 496,347 | 121.2 | 0.68 |
 
 The 9-point stencil needs three times the instructions of the 5-point one.
 

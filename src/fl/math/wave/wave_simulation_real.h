@@ -166,9 +166,13 @@ class WaveSimulation2D_Real {
 
     ~WaveSimulation2D_Real() FL_NO_EXCEPT = default;
 
+    // A copy whose grids do not fit in memory is not valid(), see below.
+    WaveSimulation2D_Real(const WaveSimulation2D_Real& other) FL_NO_EXCEPT;
+    WaveSimulation2D_Real& operator=(const WaveSimulation2D_Real& other) FL_NO_EXCEPT;
+
     // False if the grids could not be allocated. The simulation then has size
     // 0x0: every cell is out of range and update() does nothing.
-    bool valid() const FL_NO_EXCEPT { return width > 0 && height > 0; }
+    bool valid() const FL_NO_EXCEPT;
 
     // Set the simulation speed (Courant squared). Clamped to [0.0, 0.5] — see
     // constructor for rationale.
@@ -246,6 +250,9 @@ class WaveSimulation2D_Real {
   private:
     WaveSimulation2D_Real(memory_resource* grids, u32 W, u32 H, float speed,
                           float dampening) FL_NO_EXCEPT;
+
+    // Go to size 0x0 unless both grids hold `cells` cells.
+    void requireCells(fl::size cells) FL_NO_EXCEPT;
 
     u32 width;  // Width of the inner grid.
     u32 height; // Height of the inner grid.

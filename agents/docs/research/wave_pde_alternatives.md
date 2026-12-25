@@ -230,20 +230,20 @@ A score of **3 or above on every platform** is the bar for a default-on change. 
   - General AMR theory: Berger & Oliger, [*Adaptive mesh refinement for hyperbolic partial differential equations*](https://www.sciencedirect.com/science/article/abs/pii/0021999184900731), 1984 — foundational, but assumes a tree structure heavier than we need.
   - For tile-level activity: the existing FastLED `mUseChangeGrid` optimization in `wave_simulation.h` is already exactly this pattern; needs only an "all-zero tile" fast path.
 - **Risk:** false-negatives if the activity test undercounts cells just below the activity threshold. Need a 2-cell-wide active boundary halo.
-- **Verdict:** **strong recommend for ESP32-S3 with large grids** — the platform where the PDE cost actually hurts. Smaller wins on AVR. Pair with §F (procedural) if the user's demand is "many simultaneous ripples on a big grid".
+- **Verdict:** **not recommended.** The survey first recommended it for ESP32-S3 with large grids, but the measurement above showed no clear win at the demos' settings. For many simultaneous ripples on a big grid, see §F (procedural).
 
 ## §H — Fixed-point / low-precision
 
 ### H1. Q7 / Q8 storage with Q15 inner-loop arithmetic (MEASURED, NOT RECOMMENDED)
 
-> **Measured 2026-12 (FastLED#3113):** Q7 halves the grid memory, but every way of rounding shows. In a model of four scenes, truncation ended half-duplex ripples early. Rounding to nearest left a residue in three scenes and random dither in all four, still visible 10 to 15 seconds after the last drop. On an x86 host the scalar row was only 1.06x to 1.17x faster. Not measured on an ESP32-S3 with the grids in PSRAM, where halving the traffic could help at 128x128 and above; internal RAM helps more there (see the baselines).
+> **Measured 2026-12 (FastLED#3113):** Q7 halves the grid memory, but every way of rounding shows. In a model of four scenes, truncation ended half-duplex ripples early. Rounding to nearest left a residue in three scenes and random dither in all four, still visible 10 to 15 seconds after the last drop. On an x86 host the scalar row was only 1.06x to 1.17x faster. Not measured on an ESP32-S3 with the grids in PSRAM, where halving the traffic could help at 128x128 and above. At 128x128 internal RAM helps more; 200x200 no longer fits there (see the baselines).
 
 - **Family:** halve grid memory by storing cells as `i8` (Q7) instead of `i16` (Q15), promote to Q15 during the multiply.
 - **Visual quality:** noticeable amplitude quantization at the dim end of the spectrum (gradient palettes show "stepping"). Mitigatable with floor-dithering.
 - **Cost:** **half the memory traffic** on the grid (the dominant cost on PSRAM-backed ESP32 grids). ~1.5× speedup on ESP32 PSRAM, ~1.1× elsewhere.
 - **RAM overhead:** halves it.
 - **Embed score:** AVR 5 (genuinely matters here) · M0 4 · M4 4 · ESP32 5 · Host 4.
-- **Verdict:** **opt-in recommend for AVR / ESP32-PSRAM.** Add a `WaveSimulation2D_Real8` parallel class or a templated `Storage` parameter. Worth a focused sub-issue.
+- **Verdict:** **not recommended.** The survey first suggested an opt-in for AVR and ESP32 with PSRAM, but the rounding errors measured above are visible.
 
 ### H2. Posit numbers — NOT INVESTIGATED
 

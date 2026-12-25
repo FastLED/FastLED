@@ -196,14 +196,64 @@ WaveSimulation2D_Real::WaveSimulation2D_Real(memory_resource* grids,
       // Dampening exponent; e.g., 6 means a factor of 2^6 = 64.
       mDampening(static_cast<int>(dampening)),
       mDampDecayQ15(wave_detail::compute_damp_decay_q15(static_cast<int>(dampening))) {
-    const fl::size cells = static_cast<fl::size>(W + 2) * (H + 2);
-    grid1.resize(cells);
-    grid2.resize(cells);
-    if (grid1.size() != cells || grid2.size() != cells) {
-        FL_WARN("WaveSimulation2D: no memory for a " << W << "x" << H << " grid");
+    // W + 2, H + 2 and the size in bytes must not wrap around.
+    constexpr u32 kMaxSide = 0xFFFFFFFFu - 2;
+    constexpr fl::size kMaxCells = static_cast<fl::size>(-1) / sizeof(i16);
+    fl::size cells = 0;
+    if (W <= kMaxSide && H <= kMaxSide && H + 2 <= kMaxCells / (W + 2)) {
+        cells = static_cast<fl::size>(W + 2) * (H + 2);
+        grid1.resize(cells);
+        grid2.resize(cells);
+    }
+    requireCells(cells);
+}
+
+void WaveSimulation2D_Real::requireCells(fl::size cells) FL_NO_EXCEPT {
+    if (cells == 0 || grid1.size() != cells || grid2.size() != cells) {
+        FL_WARN("WaveSimulation2D: no memory for a " << width << "x" << height
+                                                     << " grid");
         width = 0;
         height = 0;
     }
+}
+
+WaveSimulation2D_Real::WaveSimulation2D_Real(
+    const WaveSimulation2D_Real& other) FL_NO_EXCEPT
+    : width(other.width), height(other.height), stride(other.stride),
+      grid1(other.grid1), grid2(other.grid2), whichGrid(other.whichGrid),
+      mCourantSq(other.mCourantSq), mDampening(other.mDampening),
+      mDampDecayQ15(other.mDampDecayQ15), mHalfDuplex(other.mHalfDuplex),
+      mXCylindrical(other.mXCylindrical), mStencil(other.mStencil) {
+    if (other.valid()) {
+        requireCells(other.grid1.size());
+    }
+}
+
+WaveSimulation2D_Real& WaveSimulation2D_Real::operator=(
+    const WaveSimulation2D_Real& other) FL_NO_EXCEPT {
+    if (this == &other) {
+        return *this;
+    }
+    width = other.width;
+    height = other.height;
+    stride = other.stride;
+    grid1 = other.grid1;
+    grid2 = other.grid2;
+    whichGrid = other.whichGrid;
+    mCourantSq = other.mCourantSq;
+    mDampening = other.mDampening;
+    mDampDecayQ15 = other.mDampDecayQ15;
+    mHalfDuplex = other.mHalfDuplex;
+    mXCylindrical = other.mXCylindrical;
+    mStencil = other.mStencil;
+    if (other.valid()) {
+        requireCells(other.grid1.size());
+    }
+    return *this;
+}
+
+bool WaveSimulation2D_Real::valid() const FL_NO_EXCEPT {
+    return width > 0 && height > 0;
 }
 
 WaveSimulation2D_Real::WaveSimulation2D_Real(u32 W, u32 H,
