@@ -466,6 +466,113 @@ def test_listener_can_end_the_replay_it_hears(sketch: Page, action: str) -> None
     ) == [10]
 
 
+def test_listener_can_seek_back_from_the_change_it_hears(sketch: Page) -> None:
+    page = sketch
+    _load(page, Update(1, "1", 10, 128))
+    page.evaluate("""() => {
+          window.fastLEDEvents.on('ui:changed', ({ value }) => {
+            if (value !== 10) return;
+            window.pauseUIPlayback();
+            window.seekUIPlayback(0);
+          });
+          window.startUIPlayback();
+        }""")
+    _wait_for_changes(page, 2)
+    assert _received(page) == [("1", 10), ("1", 128)]
+    expect(page.get_by_role("slider", name="Brightness")).to_have_value("128")
+
+
+@pytest.mark.parametrize("action", ["startUIPlayback()", "seekUIPlayback(30000)"])
+def test_stop_also_ends_the_restoring_of_controls(sketch: Page, action: str) -> None:
+    page = sketch
+    _load(page, Update(60000, "1", 5, 128), Update(60000, "4", True, False))
+    assert page.evaluate(
+        """(action) => {
+          window.fastLEDWorkerManager.setUiValue('1', 200, true);
+          window.fastLEDWorkerManager.setUiValue('4', true, true);
+          const heard = [];
+          window.fastLEDEvents.on('ui:changed', ({ elementId }) => {
+            heard.push(elementId);
+            window.stopUIPlayback();
+          });
+          new Function(`window.${action}`)();
+          return [heard, window.getUIPlaybackStatus().currentTimestamp];
+        }""",
+        action,
+    ) == [["1"], 0]
+
+
+def test_replay_restores_a_control_added_without_a_value(sketch: Page) -> None:
+    page = sketch
+    page.evaluate("""() => {
+          window.fastLEDWorkerManager.setUiValue('1', 200, true);
+          window.loadUIRecordingForPlayback({
+            recording: { version: '1.0', metadata: {} },
+            events: [
+              { timestamp: 0, type: 'add', elementId: '1', data: {} },
+              { timestamp: 60000, type: 'update', elementId: '1', data: { value: 5, previousValue: 128 } },
+            ],
+          });
+          window.startUIPlayback();
+        }""")
+    _wait_for_changes(page, 2)
+    assert _received(page) == [("1", 200), ("1", 128)]
+
+
+def test_overdue_changes_share_one_timer(sketch: Page) -> None:
+    """Browsers hold back chains of short timers, which slowed fast replays."""
+    page = sketch
+    _load(page, *(Update(i, "1", i % 2, 128) for i in range(1, 201)))
+    assert page.evaluate("""async () => {
+          const original = window.setTimeout;
+          let count = 0;
+          window.setTimeout = (...args) => { count += 1; return original(...args); };
+          window.startUIPlayback();
+          const start = performance.now();
+          while (performance.now() - start < 300); // All 200 changes are now overdue
+          await new Promise((done) => {
+            const check = () => (window.getUIPlaybackStatus().isPlaying ? original(check, 10) : done());
+            check();
+          });
+          window.setTimeout = original;
+          return count < 100;
+        }""")
+    _wait_for_changes(page, 200)
+
+
+def test_recording_does_not_start_when_the_controls_fill_it(sketch: Page) -> None:
+    page = sketch
+    assert page.evaluate("""() => {
+          console.log = () => {};
+          const elements = Array.from({ length: 10050 }, (_, i) => ({ type: 'none', id: 1000 + i, name: 'x' }));
+          const data = { type: 'ui_elements_add', payload: { elements } };
+          window.fastLEDWorkerManager.worker.dispatchEvent(new MessageEvent('message', { data }));
+          window.startUIRecording();
+          const { isRecording, eventCount } = window.getUIRecordingStatus();
+          return [isRecording, eventCount];
+        }""") == [False, 10000]
+
+
+def test_replay_wins_over_a_file_still_being_read(sketch: Page, tmp_path: Path) -> None:
+    page = sketch
+    file = tmp_path / "old.json"
+    file.write_text(json.dumps(LEGACY_RECORDING), encoding="utf-8")
+    _load(page, Update(60000, "1", 5, 128))
+    page.evaluate("""() => {
+          const read = File.prototype.text;
+          const gate = new Promise((open) => { window.finishReading = open; });
+          File.prototype.text = async function () { await gate; return read.call(this); };
+        }""")
+    page.get_by_label("Action recording file").set_input_files(file)
+    assert page.evaluate("""async () => {
+          window.startUIPlayback();
+          window.finishReading();
+          await new Promise((done) => setTimeout(done, 300));
+          const { isPlaying, totalDuration } = window.getUIPlaybackStatus();
+          return [isPlaying, totalDuration];
+        }""") == [True, 60000]
+
+
 def test_unreadable_file_is_reported(sketch: Page, tmp_path: Path) -> None:
     page = sketch
     file = tmp_path / "old.json"

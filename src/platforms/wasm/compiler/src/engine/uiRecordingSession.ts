@@ -77,7 +77,7 @@ class UIRecordingSession {
     }
     this.fileLoads += 1;
     const id = this.recorder.start(metadata);
-    this.publish();
+    this.publishRecording();
     return id;
   }
 
@@ -92,7 +92,7 @@ class UIRecordingSession {
     this.fileLoads += 1;
     this.recorder.clear();
     this.player.unload();
-    this.publish();
+    this.publishRecording();
   }
 
   exportRecording(): string | null {
@@ -140,7 +140,9 @@ class UIRecordingSession {
     if (this.recorder.isRecording) {
       this.stopRecording();
     }
-    return this.player.start();
+    const started = this.player.start();
+    if (started) this.fileLoads += 1;
+    return started;
   }
 
   pausePlayback(): void {

@@ -326,6 +326,8 @@ export class UIPlayer {
   /** Position in the recording, in recording time, as of `anchoredAt`. */
   private position = 0;
   private anchoredAt = 0;
+  /** Changes when a listener stops, seeks or loads while controls are being restored. */
+  private restoreId = 0;
 
   constructor(
     private readonly surface: ControlSurface,
@@ -388,6 +390,7 @@ export class UIPlayer {
 
   stop(): void {
     this.cancelTimer();
+    this.restoreId += 1;
     this.index = 0;
     this.position = 0;
     if (this.state === 'stopped') return;
@@ -418,9 +421,7 @@ export class UIPlayer {
       }
       if (value !== undefined) values.set(event.elementId, value);
     });
-    for (const [elementId, value] of values) {
-      this.restore(elementId, value, 'SEEK', true);
-    }
+    if (!this.restoreAll(values, 'SEEK')) return;
     this.position = target;
     this.anchoredAt = performance.now();
     this.log('log', `[UIPlayback] Seeked to ${target}ms (event ${this.index})`);
@@ -480,13 +481,28 @@ export class UIPlayer {
   /** Puts back controls whose first event is a change: old files may lack their `add`. */
   private restoreInitialValues(): void {
     const seen = new Set<string>();
+    const values = new Map<string, unknown>();
     for (const event of this.recording?.events ?? []) {
       if (seen.has(event.elementId)) continue;
-      seen.add(event.elementId);
       if (event.type === 'update') {
-        this.restore(event.elementId, event.data.previousValue, 'INITIAL', true);
+        seen.add(event.elementId);
+        values.set(event.elementId, event.data.previousValue);
+      } else if (event.type === 'add' && isUIValue(event.data.elementConfig?.value)) {
+        seen.add(event.elementId);
       }
     }
+    this.restoreAll(values, 'INITIAL');
+  }
+
+  /** Returns false if a listener stopped, moved or replaced the replay meanwhile. */
+  private restoreAll(values: ReadonlyMap<string, unknown>, reason: string): boolean {
+    this.restoreId += 1;
+    const id = this.restoreId;
+    for (const [elementId, value] of values) {
+      this.restore(elementId, value, reason, true);
+      if (id !== this.restoreId) return false;
+    }
+    return true;
   }
 
   private schedule(): void {
@@ -506,12 +522,19 @@ export class UIPlayer {
     }
     this.timer = setTimeout(() => {
       this.timer = null;
-      if (next && delay <= MAX_TIMER_DELAY) {
-        this.index += 1;
-        this.execute(next);
-      }
+      this.applyDueEvents();
       this.schedule();
     }, Math.min(delay, MAX_TIMER_DELAY));
+  }
+
+  /** All at once: browsers hold back a chain of short timers. */
+  private applyDueEvents(): void {
+    while (this.state === 'playing') {
+      const next = this.recording?.events[this.index];
+      if (!next || next.timestamp > this.now()) return;
+      this.index += 1;
+      this.execute(next);
+    }
   }
 
   private execute(event: UIRecordingEvent): void {
