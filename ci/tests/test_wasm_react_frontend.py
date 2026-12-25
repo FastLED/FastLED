@@ -895,6 +895,46 @@ def test_log_modes_persist_and_show_live_output(
     assert _stored_log_mode(page) == "hidden"
 
 
+def test_regex_log_search_cannot_freeze_the_page(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    page.locator(DOCK_BUTTON).click()
+    rows = page.locator(f"{DOCK_LOG} .fl-log-row")
+    search = page.get_by_label("Search logs")
+    _emit(page, "stdout", "alpha 12")
+    _emit(page, "stdout", "beta x")
+    _emit(page, "stdout", "literal (a|a)*$ text")
+    _emit(page, "stdout", "a" * 40 + "!")
+
+    # An ordinary pattern filters as a regular expression.
+    page.get_by_role("button", name="Regular expression search").click()
+    search.fill("^alpha \\d+$")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("alpha 12")
+    expect(search).to_have_attribute("aria-invalid", "false")
+    # Lines that arrive later get a verdict too.
+    _emit(page, "stdout", "alpha 13")
+    expect(rows).to_have_count(2)
+
+    # This one would run for minutes on the forty a's. It is given up on,
+    # the page keeps working meanwhile, and the search goes on as plain text.
+    search.fill("(a|a)*$")
+    page.get_by_role("button", name="Pause").click()
+    expect(page.get_by_role("button", name="Play")).to_be_visible()
+    expect(search).to_have_attribute("aria-invalid", "true", timeout=20_000)
+    expect(search).to_have_attribute("title", re.compile("took too long"))
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("literal (a|a)*$ text")
+
+    # A new pattern gets a new start.
+    search.fill("^beta")
+    expect(search).to_have_attribute("aria-invalid", "false")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("beta x")
+
+
 @pytest.mark.parametrize(
     ("width", "height"),
     [(1440, 900), (1024, 768), (800, 600), (390, 844)],

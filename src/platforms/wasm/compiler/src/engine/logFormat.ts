@@ -12,11 +12,14 @@ export interface LogMatcher {
 }
 
 /**
- * The search runs on the UI thread against every log line, so a pattern that
- * backtracks exponentially would freeze the page. JavaScript has no
- * non-backtracking engine; the worst shape, a repeated group that itself
- * contains a repetition, is refused. Other slow patterns are not caught
- * (#5797). A pattern that is accepted always sees the whole line.
+ * `buildLogMatcher` matches on the UI thread. The log views use it for plain
+ * text, and for regular expressions only where no worker can be started:
+ * `RegexSearch` otherwise runs them off the UI thread with a deadline.
+ *
+ * On the UI thread a pattern that backtracks exponentially would freeze the
+ * page, so the worst shape, a repeated group that itself contains a
+ * repetition, is refused here. That is a heuristic; other slow patterns get
+ * through. A pattern that is accepted always sees the whole line.
  */
 const NESTED_QUANTIFIER_RE = /\([^()]*[+*}][^()]*\)\s*(?:[+*]|\{\d)/;
 
@@ -38,6 +41,14 @@ export function buildLogMatcher(query: string, regex: boolean): LogMatcher {
   } catch (error) {
     return { test: literal, error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/** What a regular expression that ran out of time is replaced with. */
+export function timedOutLogMatcher(query: string): LogMatcher {
+  return {
+    test: buildLogMatcher(query, false).test,
+    error: 'This pattern took too long on a log line; matching it as plain text',
+  };
 }
 
 function passesFilter(entry: ConsoleEntry, filter: LogFilter): boolean {
