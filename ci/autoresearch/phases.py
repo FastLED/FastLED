@@ -39,6 +39,7 @@ from ci.autoresearch.gpio import (
 from ci.autoresearch.parlio_wire import run_wire_check
 from ci.autoresearch.power_check import check_power_frames, display_power_frames
 from ci.autoresearch.show_latency import resolve_gate, run_show_latency_gate
+from ci.autoresearch.spi_gap import run_spi_gap
 from ci.autoresearch.usb_power import absent_port_error, warn_selective_suspend
 from ci.debug_attached import run_cpp_lint
 from ci.rpc_client import (
@@ -5389,6 +5390,23 @@ async def _run_rpc_tests(ctx: RunContext, qctx: QuietContext) -> int:
                 qctx.emit("FAILURE class=timeout method=timingDriftTest")
                 gate_ok = False
             if not gate_ok:
+                test_failed = True
+                stop_word_found = "ERROR"
+
+        # FastLED#2304: idle time between the SPI driver's DMA chunks.
+        if ctx.args.spi_gap and not test_failed and stop_word_found == "OK":
+            extend_autoresearch_watchdog_deadline(ctx, 240.0)
+            try:
+                gap_ok = await run_spi_gap(
+                    ctx, client, qctx, ctx.args.wifi_load is True
+                )
+            except (RpcCrashError, RpcTimeoutError) as exc:
+                print(
+                    f"{Fore.RED}\u274c SPI gap bench: {type(exc).__name__}{Style.RESET_ALL}"
+                )
+                qctx.emit("FAILURE class=crash-or-timeout method=spiGapBench")
+                gap_ok = False
+            if not gap_ok:
                 test_failed = True
                 stop_word_found = "ERROR"
 
