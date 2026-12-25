@@ -149,13 +149,13 @@ def test_concurrent_png_captures_each_get_a_picture(sketch: Page) -> None:
     )
 
 
-def _saved_picture_is_lit(page: Page) -> bool:
+def _expect_lit_saved_picture(page: Page) -> None:
     """Press Save PNG and look for a lit pixel in the downloaded file."""
     # Software rendering of the 2048 x 2048 canvas takes seconds on a busy host.
     with page.expect_download(timeout=60000) as download:
         page.get_by_role("button", name="Save PNG").click()
     png = base64.b64encode(download.value.path().read_bytes()).decode()
-    return page.evaluate(
+    assert page.evaluate(
         """async (png) => {
           const file = await fetch('data:image/png;base64,' + png);
           const picture = await createImageBitmap(await file.blob());
@@ -174,11 +174,11 @@ def _saved_picture_is_lit(page: Page) -> bool:
 @pytest.mark.parametrize("renderer", ["Bloom", "Tile"])
 def test_saved_png_of_a_paused_sketch_is_not_black(sketch: Page, renderer: str) -> None:
     sketch.get_by_role("button", name=renderer, exact=True).click()
-    drawn = sketch.evaluate("globalThis.fastLEDFrameCount")
-    sketch.wait_for_function(f"globalThis.fastLEDFrameCount > {drawn} + 3")
+    sketch.evaluate("window.drawnBefore = globalThis.fastLEDFrameCount")
+    sketch.wait_for_function("globalThis.fastLEDFrameCount > window.drawnBefore + 3")
     sketch.get_by_role("button", name="Pause", exact=True).click()
     sketch.wait_for_timeout(500)
-    assert _saved_picture_is_lit(sketch)
+    _expect_lit_saved_picture(sketch)
 
 
 def test_saved_png_is_not_black_when_the_page_draws(sketch: Page) -> None:
@@ -189,7 +189,7 @@ def test_saved_png_is_not_black_when_the_page_draws(sketch: Page) -> None:
         "globalThis.fastLEDFrameCount > 3 && window.fastLEDRuntime.renderOnMainThread"
     )
     sketch.wait_for_timeout(500)
-    assert _saved_picture_is_lit(sketch)
+    _expect_lit_saved_picture(sketch)
 
 
 def test_png_capture_finishes_when_playback_stops(sketch: Page) -> None:
