@@ -74,6 +74,7 @@ FL_TEST_CASE("fl::thread - move semantics") {
     FL_REQUIRE(executed.load());
 }
 
+namespace {
 // Tells the test that a detached thread is over. As a thread_local, its
 // destructor runs after the thread's function and arguments are gone.
 struct SignalOnThreadExit {
@@ -84,6 +85,7 @@ struct SignalOnThreadExit {
         }
     }
 };
+} // anonymous namespace
 
 FL_TEST_CASE("fl::thread - detach") {
     fl::atomic<bool> started(false);
