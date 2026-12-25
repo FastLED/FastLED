@@ -128,6 +128,13 @@ jobs:
           project-type: library
           report-file: arduino-lint-report.json
           verbose: true
+      # One uv cache per host is shared by all jobs there, and has lost files under
+      # running jobs. Keep ours next to the checkout, off the small RUNNER_TEMP.
+      - name: Isolate uv on self-hosted runners
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "UV_CACHE_DIR=$(dirname "$GITHUB_WORKSPACE")/uv-cache" >> "$GITHUB_ENV"
+
       # The action's own annotation is only "failed with exit code 1" (#5693).
       - name: Install uv
         if: failure()

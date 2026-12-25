@@ -167,6 +167,13 @@ jobs:
           # has no merge base to read.
           fetch-depth: 0
 
+      # One uv cache per host is shared by all jobs there, and has lost files under
+      # running jobs. Keep ours next to the checkout, off the small RUNNER_TEMP.
+      - name: Isolate uv on self-hosted runners
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "UV_CACHE_DIR=$(dirname "$GITHUB_WORKSPACE")/uv-cache" >> "$GITHUB_ENV"
+
       # Same path classification as the memory report (ci/changed_targets.py):
       # an ESP8266-only or stub/WASM-only push cannot move the ESP32-S3 image,
       # so the gate reports success without building. An explicit label always
@@ -175,7 +182,7 @@ jobs:
         uses: astral-sh/setup-uv@v7
         with:
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
-          enable-cache: true
+          enable-cache: ${{ runner.environment != 'self-hosted' }}
 
       - name: Decide whether this change can affect ESP32-S3
         id: relevance

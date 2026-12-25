@@ -361,6 +361,39 @@ def test_self_hosted_native_jobs_isolate_uv_before_setup(suite: str) -> None:
     )
 
 
+def test_every_self_hosted_job_uses_a_private_uv_cache() -> None:
+    # The runners' UV_CACHE_DIR is one directory per host, shared by all jobs.
+    # Restores and prunes by one job leave others with missing files, such as
+    # `No module named 'packaging.utils'` while building fpvgcc.
+    checked: list[str] = []
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        data = _as_dict(
+            cast(object, yaml.load(path.read_text("utf-8"), Loader=yaml.BaseLoader))
+        )
+        for name, raw in _as_dict(data["jobs"]).items():
+            job = _as_dict(raw)
+            runs_on = str(job.get("runs-on", ""))
+            if "${{" not in runs_on and "self-hosted" not in runs_on:
+                continue  # always GitHub-hosted, or a reusable-workflow call
+            steps = [_as_dict(step) for step in _as_list(job["steps"])]
+            for i, step in enumerate(steps):
+                if "astral-sh/setup-uv@" not in str(step.get("uses")):
+                    continue
+                where = f"{path.name}:{name}"
+                assert any(
+                    earlier.get("if") == "runner.environment == 'self-hosted'"
+                    and "UV_CACHE_DIR=" in str(earlier.get("run"))
+                    for earlier in steps[:i]
+                ), f"{where} uses the shared uv cache"
+                options = _as_dict(step.get("with", {}))
+                assert options.get("enable-cache") != "true", (
+                    f"{where} restores a uv cache on self-hosted runners"
+                )
+                checked.append(where)
+    assert "memory_report_measure.yml:measure" in checked
+    assert "build_template.yml:build" in checked
+
+
 @pytest.mark.parametrize(
     "name",
     [
