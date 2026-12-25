@@ -82,10 +82,6 @@ const state: {
   audioQueue: BufferedAudioPacket[];
   isCapturingFrames: boolean;
   captureInFlight: boolean;
-  pendingCaptures: Array<{
-    resolve: (result: CapturePngResult) => void;
-    reject: (err: Error) => void;
-  }>;
 } = {
   initialized: false,
   running: false,
@@ -118,7 +114,6 @@ const state: {
   audioQueue: [],
   isCapturingFrames: false,
   captureInFlight: false,
-  pendingCaptures: [],
 };
 
 function workerLog(level: 'LOG' | 'WARN' | 'ERROR', module: string, message: string): void {
@@ -501,10 +496,7 @@ function stopLoop(): void {
   }
 }
 
-/** Before the first layout nothing is drawn; then the capture takes the canvas as it is. */
-const MAX_CAPTURE_WAIT_FRAMES = 60;
-
-async function captureCanvasPngNow(): Promise<CapturePngResult> {
+async function captureCanvasPng(): Promise<CapturePngResult> {
   if (!state.canvas) {
     throw new Error('Worker has no OffscreenCanvas to capture');
   }
@@ -550,51 +542,6 @@ async function captureCanvasPngNow(): Promise<CapturePngResult> {
       varied,
     },
   };
-}
-
-/** Frames the renderer has drawn, or null for a canvas that keeps its picture. */
-function framesDrawn(): number | null {
-  return state.renderer instanceof GraphicsManagerGfx ? state.renderer.framesDrawn : null;
-}
-
-/**
- * Captures in the animation frame that draws. The WebGL renderer draws by itself, also while
- * the sketch is paused, but not in every animation frame, and the canvas is blank again once
- * the browser has shown the result.
- */
-function captureNextDrawnFrame(): void {
-  const before = framesDrawn();
-  let framesLeft = MAX_CAPTURE_WAIT_FRAMES;
-  const check = (): void => {
-    framesLeft -= 1;
-    if (before !== null && framesDrawn() === before && framesLeft > 0) {
-      requestAnimationFrame(check);
-      return;
-    }
-    const batch = state.pendingCaptures.splice(0, state.pendingCaptures.length);
-    void captureCanvasPngNow()
-      .then((res) => {
-        // Each reply transfers its bytes, which detaches them for the others.
-        for (const req of batch) req.resolve({ ...res, bytes: res.bytes.slice(0) });
-      })
-      .catch((err: unknown) => {
-        const e = err instanceof Error ? err : new Error(String(err));
-        for (const req of batch) req.reject(e);
-      });
-  };
-  requestAnimationFrame(check);
-}
-
-function captureCanvasPng(): Promise<CapturePngResult> {
-  if (!state.canvas) {
-    return Promise.reject(new Error('Worker has no OffscreenCanvas to capture'));
-  }
-  return new Promise<CapturePngResult>((resolve, reject) => {
-    state.pendingCaptures.push({ resolve, reject });
-    if (state.pendingCaptures.length === 1) {
-      captureNextDrawnFrame();
-    }
-  });
 }
 
 self.onmessage = async (event: MessageEvent<WorkerMessage>) => {

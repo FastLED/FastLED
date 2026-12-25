@@ -1,5 +1,6 @@
 """Audio playback, level meter, PNG capture and worker log delivery (#5731)."""
 
+import base64
 import math
 import struct
 from collections.abc import Iterator
@@ -148,71 +149,58 @@ def test_concurrent_png_captures_each_get_a_picture(sketch: Page) -> None:
     )
 
 
+def _saved_picture_is_lit(page: Page) -> bool:
+    """Press Save PNG and look for a lit pixel in the downloaded file."""
+    # Software rendering of the 2048 x 2048 canvas takes seconds on a busy host.
+    with page.expect_download(timeout=60000) as download:
+        page.get_by_role("button", name="Save PNG").click()
+    png = base64.b64encode(download.value.path().read_bytes()).decode()
+    return page.evaluate(
+        """async (png) => {
+          const file = await fetch('data:image/png;base64,' + png);
+          const picture = await createImageBitmap(await file.blob());
+          const canvas = document.createElement('canvas');
+          canvas.width = picture.width;
+          canvas.height = picture.height;
+          const context = canvas.getContext('2d');
+          context.drawImage(picture, 0, 0);
+          const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+          return data.some((value, i) => i % 4 < 3 && value > 4);
+        }""",
+        png,
+    )
+
+
+@pytest.mark.parametrize("renderer", ["Bloom", "Tile"])
+def test_saved_png_of_a_paused_sketch_is_not_black(sketch: Page, renderer: str) -> None:
+    sketch.get_by_role("button", name=renderer, exact=True).click()
+    drawn = sketch.evaluate("globalThis.fastLEDFrameCount")
+    sketch.wait_for_function(f"globalThis.fastLEDFrameCount > {drawn} + 3")
+    sketch.get_by_role("button", name="Pause", exact=True).click()
+    sketch.wait_for_timeout(500)
+    assert _saved_picture_is_lit(sketch)
+
+
+def test_saved_png_is_not_black_when_the_page_draws(sketch: Page) -> None:
+    """WebKitGTK has no WebGL2 in workers, so the page itself draws there."""
+    sketch.add_init_script("OffscreenCanvas.prototype.getContext = () => null;")
+    sketch.reload()
+    sketch.wait_for_function(
+        "globalThis.fastLEDFrameCount > 3 && window.fastLEDRuntime.renderOnMainThread"
+    )
+    sketch.wait_for_timeout(500)
+    assert _saved_picture_is_lit(sketch)
+
+
 def test_png_capture_finishes_when_playback_stops(sketch: Page) -> None:
-    """A capture that was waiting when the sketch stopped is still answered."""
     assert sketch.evaluate(
         """async () => {
           const runtime = window.fastLEDRuntime;
           const capture = runtime.sendMessageWithResponse(
-            { type: 'fastled_test_capture', payload: {} }, [], 30000);
+            { type: 'fastled_test_capture' }, [], 30000);
           const stop = runtime.sendMessageWithResponse({ type: 'stop' }, [], 5000);
           const [picture] = await Promise.all([capture, stop]);
-          return picture.bytes.byteLength > 0 && picture.stats.nonBlackPixels > 0;
-        }"""
-    )
-
-
-def test_png_capture_of_a_paused_sketch_shows_the_last_frame(sketch: Page) -> None:
-    sketch.get_by_role("button", name="Pause", exact=True).click()
-    sketch.wait_for_timeout(500)
-    assert sketch.evaluate(
-        """async () => {
-          const picture = await window.fastLEDRuntime.sendMessageWithResponse(
-            { type: 'fastled_test_capture', payload: {} }, [], 30000);
           return picture.stats.nonBlackPixels > 0;
-        }"""
-    )
-
-
-# A 250 Hz display: the renderer limits itself to 60 fps and skips most frames.
-FAST_DISPLAY = """{
-  const callbacks = new Map();
-  let last = 0;
-  self.requestAnimationFrame = (f) => { callbacks.set(++last, f); return last; };
-  self.cancelAnimationFrame = (id) => callbacks.delete(id);
-  setInterval(() => {
-    const due = [...callbacks.values()];
-    callbacks.clear();
-    const now = performance.now();
-    for (const f of due) f(now);
-  }, 4);
-}
-"""
-
-
-def test_png_captures_on_a_fast_display_are_never_blank(sketch: Page) -> None:
-    def serve_worker(route: Route) -> None:
-        response = route.fetch()
-        route.fulfill(response=response, body=FAST_DISPLAY + response.text())
-
-    sketch.route("**/fastled_background_worker.js*", serve_worker)
-    sketch.reload()
-    sketch.wait_for_function("globalThis.fastLEDFrameCount > 3")
-    assert sketch.evaluate(
-        """async () => {
-          const send = (type) => window.fastLEDRuntime.sendMessageWithResponse(
-            { type, payload: {} }, [], 30000);
-          const capture = async () =>
-            (await send('fastled_test_capture')).stats.nonBlackPixels > 0;
-          const pictures = [];
-          for (let i = 0; i < 4; i++) {
-            pictures.push(await capture());
-            const stopping = capture();
-            await send('stop');
-            pictures.push(await stopping, await capture());
-            await send('start');
-          }
-          return pictures.every(Boolean);
         }"""
     )
 

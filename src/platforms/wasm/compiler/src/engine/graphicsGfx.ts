@@ -258,6 +258,8 @@ export class GraphicsManagerGfx implements RendererBackend {
         paneSize: this.paneSize,
         diameter: this.diameter,
         bloom: this._autoBloom ? { mode: 'auto' } : { mode: 'off' },
+        // Save PNG reads the canvas at any time, also while the sketch is paused.
+        preserveDrawingBuffer: true,
       }) as unknown as GfxCoreInstance;
       this.appliedLayout = JSON.stringify(screenmap);
       clearInlineCanvasSizing(this.canvas);
@@ -268,10 +270,6 @@ export class GraphicsManagerGfx implements RendererBackend {
       return;
     }
     this.core.pushFrame(frame);
-  }
-
-  get framesDrawn(): number {
-    return this.core?.getStats().framesRendered ?? 0;
   }
 
   dispose(): void {
