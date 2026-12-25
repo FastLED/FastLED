@@ -184,8 +184,14 @@ void JsonUiManager::updateUiComponents(const char* jsonStr) FL_NO_EXCEPT {
         mPendingJsonUpdate = fl::json::object();
         mHasPendingUpdate = true;
     }
-    for (const auto &key : incoming.keys()) {
-        const fl::json value = incoming[key];
+    for (const auto &idOrName : incoming.keys()) {
+        const fl::json value = incoming[idOrName];
+        // One key per control, however the message names it.
+        fl::string key = idOrName;
+        if (auto component = findUiComponent(idOrName.c_str())) {
+            key.clear();
+            key.append(component->id());
+        }
         if (mPendingJsonUpdate.contains(key)) {
             const fl::json previous = mPendingJsonUpdate[key];
             if (previous.is_bool() && (previous | false) && !(value | false)) {

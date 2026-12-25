@@ -358,6 +358,16 @@ FL_TEST_CASE("control updates within one frame are merged") {
     FL_CHECK(checkbox.value());
     FL_CHECK_EQ(slider.value(), 42.0f);
 
+    // A control may be addressed by name or by id; the last message still wins.
+    send("{\"merge_slider\":10}");
+    sendUiChange(send, slider.id(), "43");
+    fl::processJsonUiPendingUpdates();
+    FL_CHECK_EQ(slider.value(), 43.0f);
+    sendUiChange(send, slider.id(), "10");
+    send("{\"merge_slider\":44}");
+    fl::processJsonUiPendingUpdates();
+    FL_CHECK_EQ(slider.value(), 44.0f);
+
     // Turned on and off again in one frame: it ends up off.
     sendUiChange(send, checkbox.id(), "false");
     fl::processJsonUiPendingUpdates();
