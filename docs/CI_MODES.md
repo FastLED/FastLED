@@ -52,29 +52,39 @@ Add a `ci-platform:<board>` label when a change is likely to do that.
 
 Ordinary PR and `master` events skip the per-board and size workflows,
 plus QEMU, WASM, AVR8JS, and ESP32-S3 bloat checks.
-They run a named Linux/Windows native unit smoke inventory from
-`ci/native_ci.py`, the small Python color/CI guard smoke inventory on Linux,
-and Linux `CompileTests` examples. The Windows example suite and full native
-unit/Python breadth move to `ci-full`; nothing is deleted. Run
+They run a named native unit smoke inventory from `ci/native_ci.py`, the small
+Python color/CI guard smoke inventory, and the `CompileTests` examples, all on
+Linux. Full native unit/Python breadth moves to `ci-full`. Run
 `bash ci-native cpp` or `bash ci-native py` to inspect the exact smoke list.
 The three C++ smoke targets share one Meson build and its `fastled.so`, while
 the standalone Linux example lane still builds separately; further sharing
 requires measured benefit and memory safety.
+
+**Windows.** CI has no Windows machines. `ci/cross_build.py` compiles and links
+the FastLED library, the test runner, the unit tests and the example test for
+Windows x64 on the Linux runner, with soldr's clang and mingw-w64. Routine and
+merge queue runs build the smoke inventory; full runs (`--full`) build every
+unit test and example. It also applies the parsed C++ lint rules (such as
+`FL_NO_EXCEPT`) to the Windows branches of the sources. A source or link break
+on Windows still fails the PR.
+The binaries are never run, so CI does not catch a test that compiles for
+Windows but fails there: wrong paths, file locking, threads, sockets, timing,
+or a crash. Run `bash test` on a Windows machine to find those.
+
 An internal PR labeled `ci-full` runs all 109 jobs in 90 selected workflows.
-It also re-runs complete native Linux/Windows/hosted Intel+Apple Silicon
-macOS unit suites, the full Linux Python suite, and Linux/Windows/macOS
-example suites on the same merge result. `labeled`/`unlabeled` retrigger these
+It also re-runs complete native Linux and hosted Intel+Apple Silicon macOS unit
+suites, the full Linux Python suite, and Linux/macOS example suites, and
+compiles all of it for Windows, on the same merge result. `labeled`/`unlabeled` retrigger these
 native wrappers without requiring another commit.
 Two host-only labels sit between the routine smoke run and `ci-full`:
-`ci-platforms-unit-test` runs the complete native unit suites on Linux,
-Windows and hosted Intel + Apple Silicon macOS, the full Linux Python suite,
-and the Windows/macOS example suites, but no board, size, QEMU, AVR8JS, bloat
+`ci-platforms-unit-test` runs the complete native unit suites on Linux and
+hosted Intel + Apple Silicon macOS, the full Linux Python suite, the macOS
+example suite and the full Windows compile, but no board, size, QEMU, AVR8JS, bloat
 or WASM job. `ci-platforms-wasm` runs only the WASM tests (an alias of
 `ci-test:wasm`). Both combine with any other label.
 `workflow_dispatch` still runs an individual board workflow when explicitly
-requested. Selected board/test and native unit/example workflows use the PR
-head commit for checkout, and labeled
-and unlabeled events recompute the selection without a new commit.
+requested. Selected board/test and native unit/example workflows check out the
+PR's merge commit, and labeled and unlabeled events recompute the selection without a new commit.
 
 Run `bash ci-labels list --json` to see every exact `ci-platform:<board>`,
 approved prefix label, and `ci-test:` family. `bash ci-labels expand 'ci-platform:esp*'` shows its
@@ -91,8 +101,8 @@ jobs.
 
 `master` merges through a GitHub merge queue. `CI summary` in `ci-labels.yml`
 is the one required check: on PRs it covers label and catalog validation, and on
-`merge_group` it also covers Linux/Windows native smoke and Linux `CompileTests`
-against the exact merge result. Fork PRs skip `validate`, so a green `CI summary`
+`merge_group` it also covers the Linux native smoke run, its Windows compile, and
+Linux `CompileTests` against the exact merge result. Fork PRs skip `validate`, so a green `CI summary`
 on a fork PR does not confirm label or catalog validation. Add labels before
 enqueueing to get broader PR coverage; labels do not expand the queue run.
 
@@ -136,8 +146,8 @@ attempt can be open at a time. Running `start` again for the same commit
 resumes it, and closing the issue abandons it.
 
 The sweep covers every workflow in the board/test selector catalog plus the
-complete Linux, Windows, and hosted Intel and Apple Silicon macOS unit and
-example suites. `release.yml` refuses to tag unless:
+complete Linux and hosted Intel and Apple Silicon macOS unit and example
+suites; the Linux unit job also compiles all of it for Windows. `release.yml` refuses to tag unless:
 
 - the issue is open, labeled, and names the candidate SHA it was given;
 - every required job succeeded in a dispatch run on exactly that SHA;

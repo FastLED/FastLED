@@ -260,13 +260,6 @@ jobs:
       full-suite: false
       reserved-runs-on: ${{ needs.reserve-unit-linux.outputs.runs-on }}
 
-  queue-unit-windows:
-    if: github.event_name == 'merge_group'
-    uses: ./.github/workflows/template_unit_test.yml
-    with:
-      os: windows-latest
-      full-suite: false
-
   reserve-examples-linux:
     name: Reserve queue example test runner
     if: >-
@@ -384,7 +377,7 @@ jobs:
   ci-summary:
     name: CI summary
     if: always() && github.event_name != 'schedule'
-    needs: [validate, boards, queue-unit-linux, queue-unit-windows, queue-examples-linux, queue-coderabbit]
+    needs: [validate, boards, queue-unit-linux, queue-examples-linux, queue-coderabbit]
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 2
     steps:

@@ -34,7 +34,8 @@ def test_catalog_includes_board_tests_and_hosted_macos() -> None:
         in required["qemu_esp32c3_test.yml"]
     )
     assert "unit_test_linux.yml" in required
-    assert "unit_test_windows.yml" in required
+    # The Linux job compiles for Windows as well; no Windows job exists.
+    assert not [name for name in required if "windows" in name]
 
 
 def test_reusable_workflow_requires_all_validation_jobs(
