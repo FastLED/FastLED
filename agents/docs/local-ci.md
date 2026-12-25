@@ -13,7 +13,7 @@ load. Treat them as proportions, not promises.
 |---|---|
 | `bash lint` | 27 s |
 | `bash test --cpp` after a change to shared headers | 248 s: 237 s compiling and linking, 8 s running 387 tests and 98 examples |
-| `uv run pytest ci/tests`, one process | over 574 s (stopped reading at about 55%) |
+| `uv run pytest ci/tests`, one process | 756 s |
 | The same with `-n 8 --dist loadgroup` | 149 s |
 | Build and deploy of one ESP32 AutoResearch image | 96 s |
 
