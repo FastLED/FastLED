@@ -9,36 +9,36 @@ export interface CanvasViewportProps {
   onToggleRecord: () => void;
 }
 
+/** Puts the canvas frame, overlays included, into fullscreen, or takes it out. */
+export function toggleCanvasFullscreen(): void {
+  if (document.fullscreenElement) {
+    void document.exitFullscreen().catch(() => {});
+    return;
+  }
+  const frame = document.querySelector('.fl-canvas-frame');
+  if (frame && typeof frame.requestFullscreen === 'function') {
+    void frame.requestFullscreen().catch(() => {});
+  }
+}
+
 export function CanvasViewport({ state, onCanvasReady, onToggleRecord }: CanvasViewportProps) {
   countRender('CanvasViewport');
-  const frameRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const mountedRef = useRef(false);
 
+  // A sketch reset replaces the canvas element (see the key below), and each
+  // new element is handed to the runtime once. The runtime ignores a repeat
+  // call for a canvas it already has.
   useEffect(() => {
-    if (mountedRef.current || !canvasRef.current) {
-      return;
+    if (canvasRef.current) {
+      onCanvasReady(canvasRef.current);
     }
-    mountedRef.current = true;
-    onCanvasReady(canvasRef.current);
-  }, [onCanvasReady]);
-
-  const handleFullscreen = () => {
-    const el = frameRef.current;
-    if (!el) {
-      return;
-    }
-    if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => {});
-    } else if (typeof el.requestFullscreen === 'function') {
-      void el.requestFullscreen().catch(() => {});
-    }
-  };
+  }, [onCanvasReady, state.canvasEpoch]);
 
   return (
     <main className="fl-canvas-main" aria-label="LED simulation viewport">
-      <div className="fl-canvas-frame" ref={frameRef}>
+      <div className="fl-canvas-frame">
         <canvas
+          key={state.canvasEpoch}
           id="myCanvas"
           ref={canvasRef}
           width={640}
@@ -71,7 +71,7 @@ export function CanvasViewport({ state, onCanvasReady, onToggleRecord }: CanvasV
             className="fl-hud-btn"
             aria-label="Toggle fullscreen"
             title="Toggle fullscreen"
-            onClick={handleFullscreen}
+            onClick={toggleCanvasFullscreen}
           >
             <svg
               width="16"
