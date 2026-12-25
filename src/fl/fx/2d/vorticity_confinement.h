@@ -140,6 +140,21 @@ template <typename Ops> class VorticityConfinement {
     }
     float strength() const FL_NO_EXCEPT { return mStrength; }
 
+    /// Largest share x in [0, 1] of the force f with
+    /// |u + x f|^2 - |u|^2 = 2 x along + x^2 square <= budget.
+    static float affordableShare(float budget, float along,
+                                 float square) FL_NO_EXCEPT {
+        if (!(budget > 0.0f) || !(square > 0.0f)) {
+            return 0.0f;
+        }
+        // Divided by the budget first so that the squares cannot overflow.
+        const float c = along / budget;
+        const float a = square / budget;
+        const float root = fl::sqrtf(c * c + a);
+        const float share = c > 0.0f ? 1.0f / (c + root) : (root - c) / a;
+        return share < 1.0f ? share : (share >= 1.0f ? 1.0f : 0.0f);
+    }
+
   protected:
     template <typename Solver>
     void beforeAdvect(const Solver &s, float dt) FL_NO_EXCEPT {
@@ -234,21 +249,6 @@ template <typename Ops> class VorticityConfinement {
         }
         s.setBnd(1, s.mU);
         s.setBnd(2, s.mV);
-    }
-
-    /// Largest share x in [0, 1] of the force f with
-    /// |u + x f|^2 - |u|^2 = 2 x along + x^2 square <= budget.
-    static float affordableShare(float budget, float along,
-                                 float square) FL_NO_EXCEPT {
-        if (!(budget > 0.0f) || !(square > 0.0f)) {
-            return 0.0f;
-        }
-        // Divided by the budget first so that the squares cannot overflow.
-        const float c = along / budget;
-        const float a = square / budget;
-        const float root = fl::sqrtf(c * c + a);
-        const float share = c > 0.0f ? 1.0f / (c + root) : (root - c) / a;
-        return share < 1.0f ? share : (share >= 1.0f ? 1.0f : 0.0f);
     }
 
     float mStrength = 5.0f;

@@ -255,4 +255,40 @@ FL_TEST_CASE("FluidSim vorticity - a refused force leaves no trace") {
     checkRefusedForceLeavesNoTrace<FluidFixedOps>();
 }
 
+FL_TEST_CASE("FluidSim vorticity - the share never exceeds the energy budget") {
+    using Confinement = VorticityConfinement<FluidFloatOps>;
+    const float budget = 1.0e-3f;
+    for (float ratio = 1.0e-6f; ratio < 1.0e12f; ratio *= 7.0f) {
+        const float square = budget * ratio;
+        // |along| is at most |u| |f|: from against the flow to with it.
+        const float slopes[] = {-10.0f, -1.0f, -0.01f, 0.0f, 0.01f, 1.0f};
+        for (float slope : slopes) {
+            const float along = slope * budget * fl::sqrtf(ratio);
+            const float x =
+                Confinement::affordableShare(budget, along, square);
+            FL_REQUIRE_GT(x, 0.0f);
+            FL_REQUIRE_LE(x, 1.0f);
+            const float added = 2.0f * x * along + x * x * square;
+            FL_CHECK_LT(added, 1.001f * budget);
+            // Below full strength it uses the whole budget.
+            if (x < 1.0f) {
+                FL_CHECK_GT(added, 0.999f * budget);
+            }
+        }
+    }
+}
+
+FL_TEST_CASE("FluidSim vorticity - force does not depend on gradient length") {
+    const fl::detail::VorticityMath<FluidFloatOps> math(100, 0.5f);
+    for (float length = 1.0e-3f; length < 1.0e4f; length *= 3.0f) {
+        float fu = 0.0f;
+        float fv = 0.0f;
+        math.force(2.0f, 0.6f * length, 0.8f * length, fu, fv);
+        // gain * w = 1, except for the softening near length 0.
+        const float expected = length / (length + 1.0e-4f);
+        FL_CHECK_LT(fl::abs(fu - 0.8f * expected), 1.0e-5f);
+        FL_CHECK_LT(fl::abs(fv + 0.6f * expected), 1.0e-5f);
+    }
+}
+
 } // FL_TEST_FILE
