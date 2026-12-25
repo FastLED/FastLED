@@ -47,7 +47,7 @@ def test_a_correct_single_transfer_passes() -> None:
         {"success": False, "error": "CaptureSetupFailed"},
     ],
 )
-def test_a_bad_single_transfer_fails(changes: dict[str, str | int | bool]) -> None:
+def test_a_bad_single_transfer_fails(changes: JsonObject) -> None:
     assert not evaluate(ONE, _result(**changes)).ok
 
 

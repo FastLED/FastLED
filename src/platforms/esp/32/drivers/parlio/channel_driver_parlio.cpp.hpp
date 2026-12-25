@@ -19,6 +19,7 @@
 
 #include "platforms/esp/32/drivers/parlio/channel_driver_parlio.h"
 #include "platforms/esp/32/drivers/parlio/parlio_split_plan.h"
+#include "platforms/esp/is_esp.h"
 #include "fl/channels/config.h"
 #include "fl/chipsets/chipset_timing_config.h"
 #include "fl/system/delay.h"
