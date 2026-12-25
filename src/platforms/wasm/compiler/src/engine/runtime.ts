@@ -240,6 +240,7 @@ export class FastLEDRuntime {
   /** True once every sketch file is in the WASM filesystem, so setup() may run. */
   private assetsInstalled = false;
   private lastWorkerError = '';
+  private lastDebugLine = '';
   private readonly autoLoadedAudioUrls = new Map<string, string>();
   private queuedUiChanges: Record<string, UIValue> = {};
   private uiFlushRafId: number | null = null;
@@ -289,9 +290,11 @@ export class FastLEDRuntime {
         type: 'module',
         name: 'fastled-background-worker',
       });
+      fastLEDEvents.emit('worker:created', {});
       this.worker.onmessage = (event: MessageEvent<WorkerResponseMessage>) => this.handleWorkerMessage(event);
       this.worker.onerror = (event: ErrorEvent) => {
         const msg = event.message || 'FastLED worker error';
+        console.error(msg);
         engineStore.appendConsole('debug', 'error', msg);
         engineStore.setStatus('error', msg);
       };
@@ -449,7 +452,14 @@ export class FastLEDRuntime {
         const level = levelRaw === 'error' ? 'error' : levelRaw === 'warn' ? 'warn' : 'log';
         const mod = String(data.payload?.module ?? 'WORKER');
         const msg = String(data.payload?.message ?? '');
-        engineStore.appendConsole('debug', level, `[${mod}] ${msg}`);
+        const line = `[${mod}] ${msg}`;
+        engineStore.appendConsole('debug', level, line);
+        // Frame loop failures also arrive as 'error', which reports them. Others
+        // may repeat for every message the worker handles.
+        if (mod !== 'FRAME_LOOP' && line !== this.lastDebugLine) {
+          this.lastDebugLine = line;
+          console[level](line);
+        }
         break;
       }
       case 'strip_added': {
@@ -637,6 +647,7 @@ export class FastLEDRuntime {
 
   setUiValue(id: string | number, value: UIValue, immediate = false): void {
     const key = String(id);
+    const previousValue = engineStore.getUiValue(key);
     engineStore.setUiValue(id, value);
     this.queuedUiChanges[key] = value;
     if (immediate) {
@@ -648,6 +659,8 @@ export class FastLEDRuntime {
     } else if (this.uiFlushRafId === null) {
       this.uiFlushRafId = window.requestAnimationFrame(this.flushQueuedUiChanges);
     }
+    // Last, because a listener may change this control again.
+    fastLEDEvents.emit('ui:changed', { elementId: key, value, previousValue });
   }
 
   async setGfxMode(mode: GfxMode): Promise<void> {

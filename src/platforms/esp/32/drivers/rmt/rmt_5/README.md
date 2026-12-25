@@ -680,7 +680,7 @@ Build with `-DFASTLED_RMT_NETWORK_REDUCE_CHANNELS=0` to keep every strip paralle
 **How It Works**:
 
 1. **Detection**: network state is checked at the start of `beginTransmission()`
-2. **State change**: `reconfigureForNetwork()` destroys idle on-chip channels and recreates them at the new size and count. Busy channels are retried on a later frame.
+2. **State change**: `reconfigureForNetwork()` destroys idle on-chip channels and recreates them at the new size and count. Busy channels are retried on a later frame. The channels a frame needs are created before its first strip starts, because creating one can delay a strip that is already sending.
 3. **Network off again**: the parallel channels come back. After `fl::net::wifi::stop()` this needs ESP-IDF 5.2 or later.
 
 #### 4. Interrupt Priority Configuration

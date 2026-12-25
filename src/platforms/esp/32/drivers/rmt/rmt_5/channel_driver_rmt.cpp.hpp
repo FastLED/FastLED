@@ -1131,7 +1131,27 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     enum class TransmissionResult { STARTED, NO_CHANNEL, RETRY };
 
     // Share hardware acquisition, submission, and cleanup for direct and queued strips.
-    FL_NO_INLINE TransmissionResult transmitChannel(const ChannelDataPtr& data) FL_NO_EXCEPT;
+    // With acquireOnly, stop once the strip has a channel.
+    FL_NO_INLINE TransmissionResult transmitChannel(const ChannelDataPtr& data,
+                                                    bool acquireOnly = false) FL_NO_EXCEPT;
+
+    /// @brief Create the hardware channels this frame needs before any strip
+    /// starts. Creating one can hold off the refill interrupt of a strip that
+    /// is already sending, which then repeats a block of old data (#5712).
+    FL_NO_INLINE FL_COLD void createMissingChannels(
+        fl::span<const ChannelDataPtr> strips) FL_NO_EXCEPT {
+        if (hasChannelInUse()) {
+            return;  // Retry on a frame where nothing is sending.
+        }
+        mCreateChannelsFirst = false;
+        for (const auto& data : strips) {
+            // Strips that get no channel here take turns.
+            (void)transmitChannel(data, /*acquireOnly=*/true);
+        }
+        for (auto& ch : mChannels) {
+            ch.inUse = false;
+        }
+    }
 
     /// @brief Process pending channels that couldn't be started earlier
     void processPendingChannels() FL_NO_EXCEPT {
@@ -1420,6 +1440,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             return;
         }
         mNetworkReconfigurationPending = false;
+        mCreateChannelsFirst = true;
 
         // PHASE 2: Free all idle on-chip channels needing resize first so
         // multi-channel recreations see the full released pool (#5706).
@@ -1519,6 +1540,9 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 
     /// @brief Track allocation failures to avoid hammering the driver
     bool mAllocationFailed;
+
+    /// @brief Channels were added or rebuilt: see createMissingChannels().
+    bool mCreateChannelsFirst = true;
 
     /// @brief Retry resizing channels after the network edge was consumed.
     bool mNetworkReconfigurationPending = false;
@@ -1710,6 +1734,7 @@ void ChannelEngineRMTImpl::beginTransmission(fl::span<const ChannelDataPtr> chan
 #if !FL_RMT_STATIC_ALLOCATION
     if (channelData.size() > mActiveStripCount) {
         mActiveStripCount = channelData.size();
+        mCreateChannelsFirst = true;
         if (!mChannels.empty()) {
             mStripCountReconfigurationPending = true;
         }
@@ -1758,6 +1783,10 @@ void ChannelEngineRMTImpl::beginTransmission(fl::span<const ChannelDataPtr> chan
         return a->getSize() > b->getSize();  // Reverse order for back-to-front processing
     });
 
+    if (mCreateChannelsFirst) {
+        createMissingChannels(sorted);
+    }
+
     // Queue all channels as pending first. Timing remains in ChannelData.
     for (const auto& data : sorted) {
         mPendingChannels.push_back({data});
@@ -1771,7 +1800,7 @@ void ChannelEngineRMTImpl::beginTransmission(fl::span<const ChannelDataPtr> chan
 IRAM_ATTR
 #endif
 ChannelEngineRMTImpl::TransmissionResult ChannelEngineRMTImpl::transmitChannel(
-    const ChannelDataPtr& data) FL_NO_EXCEPT {
+    const ChannelDataPtr& data, bool acquireOnly) FL_NO_EXCEPT {
     const fl::size dataSize = data->getSize();
     const auto& timingCfg = data->getTiming();
     ChipsetTiming timing = {
@@ -1781,6 +1810,9 @@ ChannelEngineRMTImpl::TransmissionResult ChannelEngineRMTImpl::transmitChannel(
     ChannelState* channel = acquireChannel(data->getPin(), timing, dataSize);
     if (!channel) {
         return TransmissionResult::NO_CHANNEL;
+    }
+    if (acquireOnly) {
+        return TransmissionResult::STARTED;
     }
 
     // Verify channel has encoder (should always be true if createChannel succeeded)

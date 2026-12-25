@@ -591,4 +591,7 @@
 # #5712 Wi-Fi channel cap. Matched local builds measure 321279 -> 321423 B
 # (+144 B). With Wi-Fi up, only the on-chip channels that fit full buffers are
 # created and other strips take turns. Pin = previous hosted pin + 144.
-321527
+# #5712 Create every channel before the first strip starts. Matched local builds
+# measure 321423 -> 321567 B (+144 B). Without it the first frame after Wi-Fi
+# goes off sends a 48-word block twice. Pin = previous hosted pin + 144.
+321671

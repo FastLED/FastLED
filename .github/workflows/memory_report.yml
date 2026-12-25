@@ -1,12 +1,11 @@
 name: memory_report
 
 # Posts one sticky PR comment comparing Blink's image flash and RAM per target
-# against the PR's merge base (#4920). Report only; the size gates stay in
+# against its target branch (#4920). Report only; the size gates stay in
 # check_uno_size.yml and bloat_regression_esp32s3.yml.
 #
-# Which targets run follows the changed files (ci/changed_targets.py):
-# platform-only changes measure that platform, common code measures the cheap
-# AVR target, and WASM/stub-only changes measure nothing. The labels
+# Which targets run follows the changed files (ci/changed_targets.py): the
+# boards the change builds, one for shared code, none for WASM/stub. The labels
 # `ci-full`, `ci-test:bloat` and `ci-platform:<board>` remain additive.
 
 concurrency:
@@ -43,8 +42,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
+          fetch-depth: 2  # The merge commit and its parents.
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
@@ -56,17 +54,14 @@ jobs:
         id: pick
         env:
           LABELS: ${{ github.event_name == 'workflow_dispatch' && '[]' || toJSON(github.event.pull_request.labels.*.name) }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
           DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           set -euo pipefail
           : > changed.txt
-          if [ -n "$BASE_SHA" ]; then
-            base="$(git merge-base "$HEAD_SHA" "$BASE_SHA")"
-            git diff --name-only "$base" "$HEAD_SHA" > changed.txt
-          elif git rev-parse --verify --quiet "$HEAD_SHA~1" >/dev/null; then
-            git diff --name-only "$HEAD_SHA~1" "$HEAD_SHA" > changed.txt
+          # A pull request checks out its merge commit; the first parent is the
+          # target branch, so this is the pull request's own change.
+          if git rev-parse --verify --quiet HEAD~1 >/dev/null; then
+            git diff --name-only HEAD~1 HEAD > changed.txt
           fi
           labels="$(jq -r 'join(",")' <<<"$LABELS")"
           if [ "$DISPATCH" = "true" ]; then
@@ -91,14 +86,13 @@ jobs:
     uses: ./.github/workflows/memory_report_measure.yml
     with:
       board: ${{ matrix.board }}
-      head-sha: ${{ github.event.pull_request.head.sha || github.sha }}
-      base-sha: ${{ github.event.pull_request.base.sha || '' }}
 
   comment:
     needs: [plan, measure]
     # Still run when nothing was measured, so the sticky comment reports the
     # skip instead of leaving the previous push's numbers in place.
-    if: always() && needs.plan.result == 'success'
+    # Not after a cancelled run: its boards were never built, which is no failure.
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -107,7 +101,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v7
@@ -138,8 +131,8 @@ jobs:
               echo '<!-- fastled-memory-report -->'
               echo '### Memory usage'
               echo
-              echo 'No measurement: this change only touches platform code that is'
-              echo 'not a size target (stub/WASM).'
+              echo 'No measurement: this change builds no board that is a size target'
+              echo '(ci/changed_targets.py). The nightly run covers the others.'
             } > body.md
           elif [ "${#bases[@]}" -eq 0 ] || [ "${#heads[@]}" -eq 0 ]; then
             {
