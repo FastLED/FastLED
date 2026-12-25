@@ -3,12 +3,12 @@
 import io
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 import yaml
+from running_process import RunningProcess
 
 from ci.native_ci import CPP_SMOKE, PY_SMOKE, main
 
@@ -141,11 +141,13 @@ def run_smoke_step(
         "FASTLED_BUILD_MODE": "debug",
     }
     # The flags GitHub uses for `shell: bash`.
-    result = subprocess.run(
+    result = RunningProcess.run(
         ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script],
         cwd=tmp_path,
         env=env,
         capture_output=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=60,
     )
     return result.returncode, log.read_text().splitlines() if log.exists() else []
