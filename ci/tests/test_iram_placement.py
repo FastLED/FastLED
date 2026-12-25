@@ -5,7 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from ci.util.iram_placement import find_iram_placement_errors, read_elf32_symbols
+from ci.util.iram_placement import (
+    check_elf,
+    find_iram_placement_errors,
+    read_elf32_symbols,
+)
 
 
 CHUNK_DONE = "_ZN2fl25ChannelDriverLcdClockless12isrChunkDoneEPvPKvS1_"
@@ -27,11 +31,13 @@ def test_function_in_flash_fails() -> None:
 @pytest.mark.parametrize(
     "symbol",
     [
-        # Names taken from linked images.
+        # Names taken from linked images and object files.
         "_ZN2fl25ChannelDriverLcdClockless19notifyWorkerFromIsrEv",
         "_ZN2fl3isr9platformsL22timer_isr_wrapper_idf3EPv",
         "_ZN2fl3isr9platformsL23timer_isr_callback_idf4EPv",
-        "_Z30fastled_riscv_official_handlerPv",
+        "fastled_riscv_official_handler",
+        "fastled_riscv_rmt_experimental_handler",
+        "fastled_riscv_official_handler.part.0",
     ],
 )
 def test_real_symbol_names_are_recognised(symbol: str) -> None:
@@ -71,6 +77,25 @@ def test_read_elf32_symbols(tmp_path: Path) -> None:
     elf = tmp_path / "firmware.elf"
     elf.write_bytes(header + names + symtab + sections)
     assert read_elf32_symbols(elf) == {"_iram_start": 0x40374000}
+
+
+def test_unrelated_symbol_is_ignored() -> None:
+    symbols = {**IRAM, "my_fastled_riscv_official_handler_table": 0x42010000}
+    assert find_iram_placement_errors(symbols, "esp32c3", "Blink") == []
+
+
+def test_missing_elf_fails_only_where_required() -> None:
+    assert check_elf(None, "uno", "Blink") == []
+    assert len(check_elf(None, "esp32s3", "AutoResearch")) == 1
+
+
+def test_unreadable_elf_is_reported_not_raised(tmp_path: Path) -> None:
+    elf = tmp_path / "firmware.elf"
+    assert len(check_elf(elf, "esp32s3", "Blink")) == 1
+    elf.write_bytes(b"\x7fELF\x01\x01")
+    assert len(check_elf(elf, "esp32s3", "Blink")) == 1
+    elf.write_bytes(b"\x7fELF\x02\x01")
+    assert check_elf(elf, "native", "Blink") == []
 
 
 def test_read_elf32_symbols_rejects_other_files(tmp_path: Path) -> None:

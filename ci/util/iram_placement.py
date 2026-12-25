@@ -20,10 +20,13 @@ class IramFunction:
     # function was renamed or dropped, and the check has stopped covering it.
     required_in: tuple[tuple[str, str], ...] = ()
 
-    @property
-    def mangled(self) -> str:
-        """The name as it appears inside a mangled symbol."""
-        return "".join(f"{len(part)}{part}" for part in self.name.split("::"))
+    def matches(self, symbol: str) -> bool:
+        """True for this function's symbol and for compiler clones of it."""
+        # extern "C" keeps the plain name; a clone adds a suffix such as ".part.0".
+        if symbol.split(".")[0] == self.name:
+            return True
+        mangled = "".join(f"{len(part)}{part}" for part in self.name.split("::"))
+        return re.search(rf"(?<!\d){mangled}(?![0-9a-z_])", symbol) is not None
 
 
 IRAM_FUNCTIONS: tuple[IramFunction, ...] = (
@@ -36,7 +39,7 @@ IRAM_FUNCTIONS: tuple[IramFunction, ...] = (
     # fl::isr timers on ESP-IDF 3 and 4
     IramFunction("timer_isr_wrapper_idf3"),
     IramFunction("timer_isr_callback_idf4"),
-    # Public RISC-V handlers (ESP32-C3/C6)
+    # Public RISC-V handlers (ESP32-C3/C6), extern "C"
     IramFunction("fastled_riscv_official_handler"),
     IramFunction("fastled_riscv_experimental_handler"),
     IramFunction("fastled_riscv_rmt_official_handler"),
@@ -47,10 +50,15 @@ IRAM_FUNCTIONS: tuple[IramFunction, ...] = (
 
 
 def read_elf32_symbols(elf: Path) -> dict[str, int]:
-    """Return name -> address for each symbol of a little-endian ELF32 file."""
+    """Return name -> address for each symbol of a little-endian ELF32 file.
+
+    Other ELF classes return nothing: no ESP32 image uses them.
+    """
     data = elf.read_bytes()
-    if data[:6] != b"\x7fELF\x01\x01":
-        raise ValueError(f"{elf} is not a little-endian ELF32 file")
+    if data[:4] != b"\x7fELF":
+        raise ValueError("not an ELF file")
+    if data[4:6] != b"\x01\x01":
+        return {}
     (shoff,) = struct.unpack_from("<I", data, 32)
     shentsize, shnum = struct.unpack_from("<HH", data, 46)
     sections = [
@@ -84,8 +92,7 @@ def find_iram_placement_errors(
     end = symbols.get("_iram_end")
     errors: list[str] = []
     for function in IRAM_FUNCTIONS:
-        pattern = re.compile(rf"(?<!\d){function.mangled}(?![0-9a-z_])")
-        matches = {n: a for n, a in symbols.items() if pattern.search(n)}
+        matches = {n: a for n, a in symbols.items() if function.matches(n)}
         if not matches and (board, example) in function.required_in:
             errors.append(
                 f"{function.name} is not in the {board} {example} image; "
@@ -100,3 +107,16 @@ def find_iram_placement_errors(
                     f"0x{start:08x}-0x{end:08x}; mark its definition IRAM_ATTR"
                 )
     return errors
+
+
+def check_elf(elf: Path | None, board: str, example: str) -> list[str]:
+    """Check one linked image. A read failure is an error, never an exception."""
+    if elf is None:
+        if any((board, example) in f.required_in for f in IRAM_FUNCTIONS):
+            return [f"no firmware.elf found for {board} {example}"]
+        return []
+    try:
+        symbols = read_elf32_symbols(elf)
+    except (OSError, ValueError, IndexError, struct.error) as e:
+        return [f"cannot read {elf}: {e}"]
+    return find_iram_placement_errors(symbols, board, example)

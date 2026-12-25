@@ -35,17 +35,14 @@ from ci.compiler.source_manager import (
     copy_fastled_library,
 )
 from ci.util.global_interrupt_handler import handle_keyboard_interrupt
-from ci.util.iram_placement import find_iram_placement_errors, read_elf32_symbols
+from ci.util.iram_placement import check_elf
 
 
 def _iram_placement_report(project_dir: Path, board_name: str, example: str) -> str:
     """Describe interrupt functions the finished build left out of RAM."""
     out_dir = fbuild_output_dir(project_dir)
-    if out_dir is None:
-        return ""
-    errors = find_iram_placement_errors(
-        read_elf32_symbols(out_dir / "firmware.elf"), board_name, example
-    )
+    elf = out_dir / "firmware.elf" if out_dir is not None else None
+    errors = check_elf(elf, board_name, example)
     if not errors:
         return ""
     return "\n".join([f"IRAM placement check failed for {example}:", *errors])
