@@ -168,10 +168,25 @@ public:
 
     /// @brief Same as initialize(), sized by LED data bytes per lane, so that
     /// RGBW lanes are not rounded to whole 3-byte LEDs.
+    /// @param allowPieces if no buffer for one transfer is free, send the
+    /// frame in pieces instead of failing
     bool initializeForLaneBytes(size_t dataWidth,
                                 const fl::vector<int>& pins, // fl-lint: int-template-ok GPIO numbers, as in initialize()
                                 const ChipsetTimingConfig& timing,
-                                size_t laneBytes) FL_NO_EXCEPT;
+                                size_t laneBytes,
+                                bool allowPieces = true) FL_NO_EXCEPT;
+
+    /// @brief Bytes of the one-transfer buffer that the last failed
+    /// initializeForLaneBytes(allowPieces = false) could not get, else 0.
+    size_t missingBufferBytes() const FL_NO_EXCEPT { return mMissingBufferBytes; }
+
+    /// @brief Make every one-transfer buffer at least this large, and keep it
+    /// when the bus width changes. For a frame sent in several groups; 0 = off.
+    void setBufferReserve(size_t bytes) FL_NO_EXCEPT { mBufferReserve = bytes; }
+
+    /// @brief Wave encoding and clock that a chipset timing gets.
+    static ParlioBufferCalculator calculatorFor(size_t dataWidth,
+                                                const ChipsetTimingConfig& timing) FL_NO_EXCEPT;
 
     /// @brief Initialize for SPI-over-PARLIO mode (2-bit: clock + data)
     /// @param pins GPIO pins: {clockPin, dataPin} (must have exactly 2 entries)
@@ -298,7 +313,8 @@ private:
 
     /// @brief Size and allocate the DMA buffers for a frame. Falls back to
     /// the streaming ring when no block is free for the whole frame.
-    bool allocateRingFor(const ParlioBufferCalculator& calc, size_t laneBytes) FL_NO_EXCEPT;
+    bool allocateRingFor(const ParlioBufferCalculator& calc, size_t laneBytes,
+                         bool allowPieces) FL_NO_EXCEPT;
 
     /// @brief True if one allocated buffer holds a frame of laneBytes per lane
     bool fitsOneRingBuffer(size_t laneBytes) const FL_NO_EXCEPT;
@@ -366,6 +382,9 @@ private:
     // Ring slots actually allocated: 1 when one buffer holds the whole frame
     // (slots 1-2 would never be written), else RING_BUFFER_COUNT.
     size_t mRingBufferCount;
+
+    size_t mBufferReserve;      // see setBufferReserve()
+    size_t mMissingBufferBytes; // see missingBufferBytes()
 
     // Scratch buffer pointer (owned by caller, NOT by this class)
     const u8* mScratchBuffer;

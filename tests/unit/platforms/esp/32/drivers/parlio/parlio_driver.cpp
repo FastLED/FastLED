@@ -2594,9 +2594,9 @@ FL_TEST_CASE("ChannelDriverPARLIO - a frame that fits one transfer is sent as on
         {1, 1, 300 * 3, true},    {1, 1, 308 * 3, true},   {1, 1, 512 * 3, true},
         {1, 1, 1000 * 3, true},   {1, 1, 2720 * 3, true},  {1, 1, 2721 * 3, false},
         {1, 1, 2040 * 4, true},   {1, 1, 2041 * 4, false},
-        {2, 2, 1360 * 3, true},   {2, 2, 1361 * 3, false},
-        {4, 4, 679 * 3, true},    {4, 4, 680 * 3, false},
-        {8, 8, 339 * 3, true},    {8, 8, 340 * 3, false},
+        {2, 2, 1360 * 3, true},
+        {4, 4, 679 * 3, true},
+        {8, 8, 339 * 3, true},
         {9, 16, 169 * 3, true},   {16, 16, 169 * 3, true}, {16, 16, 127 * 4, true},
     };
     for (const Case& c : cases) {
@@ -2615,25 +2615,208 @@ FL_TEST_CASE("ChannelDriverPARLIO - a frame that fits one transfer is sent as on
     }
 }
 
-// An ESP32-C6 adds a pulse between two transfers of a 16-line bus.
-FL_TEST_CASE("ChannelDriverPARLIO - 9 or more strips are refused when one transfer is too short") {
+namespace {
+
+struct Strip { int pin; size_t bytes; };
+
+static u8 stripByte(const Strip& strip, size_t i) {
+    return static_cast<u8>(i * 37 + i / 256 + static_cast<size_t>(strip.pin) * 91);
+}
+
+/// LED bytes one pin carried in a transfer. WS2812B-V5 uses the 8-sample
+/// encoding; four or more HIGH samples are a 1.
+static fl::vector<u8> bytesOnPin(const ParlioPeripheralMock::TransmissionRecord& record, int pin) {
+    fl::vector<u8> out;
+    const size_t width = record.config.data_width;
+    size_t line = width;
+    for (size_t i = 0; i < width; ++i) {
+        if (record.config.gpio_pins[i] == pin) line = i;
+    }
+    if (line == width) return out;
+    size_t high = 0;
+    size_t bits = 0;
+    for (size_t sample = 0; (sample + 1) * width <= record.bit_count; ++sample) {
+        // Samples are packed from the top of a byte; line L is bit L of its
+        // sample. A 16-line sample is two bytes, lines 0-7 first.
+        const size_t byte = sample * width / 8 + line / 8;
+        const size_t shift = width < 8 ? 8 - width - sample * width % 8 + line : line % 8;
+        if ((record.buffer_copy[byte] >> shift) & 1) {
+            ++high;
+        } else if (high > 0) {
+            if (bits % 8 == 0) out.push_back(0);
+            out.back() = static_cast<u8>((out.back() << 1) | (high >= 4 ? 1 : 0));
+            ++bits;
+            high = 0;
+        }
+    }
+    return out;
+}
+
+/// Sends one frame. Every strip must get exactly its own bytes on its own
+/// pin, in one transfer. Returns the strips per transfer, in sending order.
+static fl::vector<size_t> sendStrips(fl::ChannelDriverPARLIO& driver, fl::span<const Strip> strips,
+                                     const ChipsetTimingConfig* timings = nullptr) {
+    auto& mock = ParlioPeripheralMock::instance();
+    mock.clearTransmissionHistory();
+    const ChipsetTimingConfig v5 = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
+    for (size_t s = 0; s < strips.size(); ++s) {
+        fl::vector_psram<u8> data(strips[s].bytes);
+        for (size_t i = 0; i < data.size(); ++i) data[i] = stripByte(strips[s], i);
+        driver.enqueue(fl::ChannelData::create(strips[s].pin, timings ? timings[s] : v5, fl::move(data)));
+    }
+    driver.show();
+    for (int i = 0; i < 100; ++i) {
+        const auto state = driver.poll();
+        FL_CHECK(state != fl::IChannelDriver::DriverState::ERROR);
+        if (state == fl::IChannelDriver::DriverState::READY) break;
+    }
+    fl::vector<size_t> groups;
+    fl::vector<size_t> seen(strips.size());
+    for (const auto& record : mock.getTransmissionHistory()) {
+        size_t count = 0;
+        for (size_t s = 0; s < strips.size(); ++s) {
+            const fl::vector<u8> got = bytesOnPin(record, strips[s].pin);
+            if (got.empty()) continue;
+            ++count;
+            ++seen[s];
+            FL_CAPTURE(strips[s].pin);
+            // A strip shorter than its group is followed by black LEDs.
+            bool same = got.size() >= strips[s].bytes;
+            for (size_t i = 0; same && i < got.size(); ++i) {
+                same = got[i] == (i < strips[s].bytes ? stripByte(strips[s], i) : 0);
+            }
+            FL_CHECK(same);
+        }
+        groups.push_back(count);
+    }
+    for (size_t s = 0; s < strips.size(); ++s) FL_CHECK_EQ(seen[s], size_t(1));
+    return groups;
+}
+
+static fl::vector<Strip> equalStrips(size_t count, size_t leds) {
+    fl::vector<Strip> strips;
+    for (size_t i = 0; i < count; ++i) strips.push_back({static_cast<int>(i) + 1, leds * 3});
+    return strips;
+}
+
+static size_t largestTransfer() {
+    size_t largest = 0;
+    for (const auto& record : ParlioPeripheralMock::instance().getTransmissionHistory()) {
+        largest = fl::max(largest, record.buffer_copy.size());
+    }
+    return largest;
+}
+
+} // anonymous namespace
+
+FL_TEST_CASE("ChannelDriverPARLIO - strips that do not fit one transfer are sent in groups") {
+    resetMockFull();
+    fl::ChannelDriverPARLIO driver;
+    struct Case { size_t strips; size_t leds; size_t groups; };
+    const Case cases[] = {{9, 169, 1}, {9, 170, 2}, {9, 230, 2}, {16, 200, 2}, {16, 339, 2},
+                          {16, 340, 4}, {8, 339, 1}, {8, 340, 2}, {4, 679, 1}, {4, 1000, 2},
+                          {2, 1360, 1}, {2, 1361, 2}};
+    for (const Case& c : cases) {
+        FL_CAPTURE(c.strips);
+        FL_CAPTURE(c.leds);
+        const fl::vector<Strip> strips = equalStrips(c.strips, c.leds);
+        for (int frame = 0; frame < 2; ++frame) {
+            const fl::vector<size_t> groups = sendStrips(driver, strips);
+            FL_CHECK_EQ(groups.size(), c.groups);
+            // One buffer serves all groups of a frame, and stays.
+            FL_CHECK_EQ(ParlioPeripheralMock::instance().getActiveDmaAllocationCount(), size_t(1));
+        }
+    }
+}
+
+FL_TEST_CASE("ChannelDriverPARLIO - a long strip is sent on its own to save memory") {
+    resetMockFull();
+    fl::ChannelDriverPARLIO driver;
+    fl::vector<Strip> strips = equalStrips(8, 100);
+    strips[3].bytes = 1000 * 3;
+    const fl::vector<size_t> groups = sendStrips(driver, strips);
+    FL_REQUIRE_EQ(groups.size(), size_t(2));
+    FL_CHECK_EQ(groups[0], size_t(7));
+    FL_CHECK_EQ(groups[1], size_t(1));
+    // 24 KB for the long strip; next to one short strip it would take 48 KB.
+    FL_CHECK_EQ(largestTransfer(), wireBytes(1, 1000 * 3));
+}
+
+FL_TEST_CASE("ChannelDriverPARLIO - unsorted strips on shuffled pins keep their own data") {
+    resetMockFull();
+    fl::ChannelDriverPARLIO driver;
+    const Strip strips[] = {{17, 900 * 3}, {4, 12 * 3}, {21, 300 * 3}, {2, 700 * 3},
+                            {13, 33 * 3},  {7, 301 * 3}, {30, 150 * 3}, {1, 1500 * 3},
+                            {26, 64 * 3},  {9, 299 * 3}};
+    const fl::vector<size_t> first = sendStrips(driver, strips);
+    FL_CHECK_GT(first.size(), size_t(1));
+    // Within a group the pins stay in ascending order.
+    for (const auto& record : ParlioPeripheralMock::instance().getTransmissionHistory()) {
+        for (size_t i = 1; i < record.config.data_width; ++i) {
+            const int pin = record.config.gpio_pins[i];
+            if (pin >= 0) FL_CHECK_GT(pin, record.config.gpio_pins[i - 1]);
+        }
+    }
+    for (int frame = 0; frame < 3; ++frame) {
+        FL_CHECK(sendStrips(driver, strips) == first);
+    }
+}
+
+FL_TEST_CASE("ChannelDriverPARLIO - strips are split further when memory is short") {
     resetMockFull();
     auto& mock = ParlioPeripheralMock::instance();
     fl::ChannelDriverPARLIO driver;
-    for (size_t laneBytes : {170 * 3, 200 * 3, 226 * 3, 1000 * 3}) {
-        FL_CAPTURE(laneBytes);
-        const FrameResult frame = sendFrame(driver, 9, laneBytes);
-        FL_CHECK_EQ(frame.errors, 1);
-        FL_CHECK_EQ(frame.transfers, size_t(0));
-    }
-    // The same when only the memory for one transfer is missing.
-    resetMockFull();
+    const fl::vector<Strip> strips = equalStrips(8, 300); // 58 KB as one group
     mock.setDmaAllocationLimit(32 * 1024);
-    FL_CHECK_EQ(sendFrame(driver, 9, 160 * 3).errors, 1);
+    for (int frame = 0; frame < 3; ++frame) {
+        FL_CHECK_EQ(sendStrips(driver, strips).size(), size_t(2));
+        FL_CHECK_EQ(mock.getActiveDmaAllocationCount(), size_t(1));
+    }
+    mock.setDmaAllocationLimit(9 * 1024);
+    FL_CHECK_EQ(sendStrips(driver, equalStrips(9, 300)).size(), size_t(9));
+    // Other strips: the memory is tried again.
     mock.setDmaAllocationLimit(0);
-    const FrameResult frame = sendFrame(driver, 9, 150 * 3);
-    FL_CHECK_EQ(frame.errors, 0);
-    FL_CHECK_EQ(frame.transfers, size_t(1));
+    FL_CHECK_EQ(sendStrips(driver, equalStrips(8, 299)).size(), size_t(1));
+}
+
+FL_TEST_CASE("ChannelDriverPARLIO - groups by timing are split one by one") {
+    resetMockFull();
+    fl::ChannelDriverPARLIO driver;
+    ChipsetTimingConfig other = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
+    other.reset_us += 20;
+    fl::vector<Strip> strips = equalStrips(12, 200);
+    ChipsetTimingConfig timings[12];
+    for (size_t i = 0; i < 12; ++i) {
+        timings[i] = i % 4 == 0 ? other : fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
+        if (i % 4 == 0) strips[i].bytes = 1100 * 3;
+    }
+    // 9 x 200 in two groups; 3 x 1100 in two.
+    for (int frame = 0; frame < 2; ++frame) {
+        FL_CHECK_EQ(sendStrips(driver, strips, timings).size(), size_t(4));
+    }
+}
+
+FL_TEST_CASE("ChannelDriverPARLIO - only a strip too long for one transfer is sent in pieces") {
+    resetMockFull();
+    fl::ChannelDriverPARLIO driver;
+    auto& mock = ParlioPeripheralMock::instance();
+    const auto timing = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
+    for (int frame = 0; frame < 2; ++frame) {
+        mock.clearTransmissionHistory();
+        for (int pin = 1; pin <= 4; ++pin) {
+            driver.enqueue(fl::ChannelData::create(
+                pin, timing, fl::vector_psram<u8>((pin == 2 ? 3000 : 100) * 3, 0xA5)));
+        }
+        driver.show();
+        waitForDriverReady(driver);
+        size_t alone = 0;
+        size_t together = 0;
+        for (const auto& record : mock.getTransmissionHistory()) {
+            (record.config.data_width == 1 ? alone : together) += 1;
+        }
+        FL_CHECK_EQ(together, size_t(1)); // pins 1, 3 and 4
+        FL_CHECK_GT(alone, size_t(3));
+    }
 }
 
 FL_TEST_CASE("ChannelDriverPARLIO - the ring sends the frame when one big buffer is not free") {

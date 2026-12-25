@@ -295,6 +295,7 @@ bool ParlioPeripheralMockImpl::transmit(const u8* buffer, size_t bit_count, u16 
     record.bit_count = bit_count;
     record.idle_value = idle_value;
     record.timestamp_us = mSimulatedTimeUs;
+    record.config = mConfig;
     mHistory.push_back(fl::move(record));
 
     // Untranspose to extract per-pin waveforms

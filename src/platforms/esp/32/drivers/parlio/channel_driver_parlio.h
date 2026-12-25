@@ -192,6 +192,7 @@
 #include "fl/stl/unique_ptr.h"
 #include "fl/stl/vector.h"
 #include "platforms/esp/32/drivers/parlio/parlio_engine.h"
+#include "platforms/esp/32/drivers/parlio/parlio_split_plan.h"
 #include "fl/stl/noexcept.h"
 
 // Forward declarations for PARLIO types (avoid including driver headers in .h)
@@ -249,16 +250,7 @@ inline size_t selectDataWidth(size_t channel_count) FL_NO_EXCEPT {
     if (channel_count == 0 || channel_count > FASTLED_PARLIO_MAX_DATA_WIDTH)
         return 0;
 
-    // Select smallest power-of-2 width that fits the channel count
-    if (channel_count <= 1)
-        return 1;
-    if (channel_count <= 2)
-        return 2;
-    if (channel_count <= 4)
-        return 4;
-    if (channel_count <= 8)
-        return 8;
-    return 16;
+    return detail::parlioDataWidth(channel_count);
 }
 
 /// @brief DEPRECATED - Calculate bytes per LED for given data width
@@ -490,6 +482,12 @@ class ChannelDriverPARLIOImpl : public IChannelDriver {
     /// @return true if a group started, false when none are left
     bool startNextGroup() FL_NO_EXCEPT;
 
+    /// @brief Cut the groups from firstGroup on that do not fit one transfer
+    void splitGroups(size_t firstGroup) FL_NO_EXCEPT;
+
+    /// @brief Hash of everything that decides the groups
+    u32 stripSetKey() const FL_NO_EXCEPT;
+
     /// @brief Release the frame; ERROR (once) if a group failed, else READY
     DriverState finishFrame() FL_NO_EXCEPT;
 
@@ -521,6 +519,10 @@ class ChannelDriverPARLIOImpl : public IChannelDriver {
     fl::vector<ChipsetGroup> mChipsetGroups;      ///< Groups of channels by timing
     size_t mCurrentGroupIndex;                     ///< Index of the next group to start
     bool mGroupFailed;                             ///< A group of this frame was not sent
+    bool mFrameSplit;                              ///< Strips of one timing are sent in several groups
+    size_t mMissingBufferBytes;                    ///< Buffer the last group could not get, else 0
+    size_t mBufferLimit;                           ///< Largest buffer to plan with; lowered when memory is short
+    u32 mBufferLimitKey;                           ///< stripSetKey() that a lowered limit belongs to
     bool mReversedPinOrder;
 };
 

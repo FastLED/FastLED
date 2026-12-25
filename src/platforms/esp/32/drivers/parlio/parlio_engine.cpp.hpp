@@ -351,6 +351,8 @@ ParlioEngine::ParlioEngine() FL_NO_EXCEPT
       mRingBuffer(),
       mRingBufferCapacity(0),
       mRingBufferCount(ParlioRingBuffer3::RING_BUFFER_COUNT),
+      mBufferReserve(0),
+      mMissingBufferBytes(0),
       mScratchBuffer(nullptr),
       mLaneStride(0),
       mErrorOccurred(false),
@@ -1162,9 +1164,10 @@ void ParlioEngine::sizeRingBuffers(const ParlioBufferCalculator& calc,
                                   size_t totalCapBytes) FL_NO_EXCEPT {
     const size_t raw_capacity = calc.calculateRingBufferCapacity(
         laneBytes, mResetUs, ParlioRingBuffer3::RING_BUFFER_COUNT, totalCapBytes);
-    setRingBufferCapacity(raw_capacity);
     mRingBufferCount = calc.ringBufferCount(
         laneBytes, mResetUs, ParlioRingBuffer3::RING_BUFFER_COUNT, totalCapBytes);
+    const bool reserve = mRingBufferCount == 1 && mBufferReserve > raw_capacity;
+    setRingBufferCapacity(reserve ? mBufferReserve : raw_capacity);
 }
 
 void ParlioEngine::setRingBufferCapacity(size_t bytes) FL_NO_EXCEPT {
@@ -1178,7 +1181,7 @@ void ParlioEngine::setRingBufferCapacity(size_t bytes) FL_NO_EXCEPT {
 }
 
 bool ParlioEngine::allocateRingFor(const ParlioBufferCalculator& calc,
-                                   size_t laneBytes) FL_NO_EXCEPT {
+                                   size_t laneBytes, bool allowPieces) FL_NO_EXCEPT {
     if (parlioDmaPsramAvailable()) {
         sizeRingBuffers(calc, laneBytes, FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES_PSRAM);
         if (allocateRingBuffers()) {
@@ -1190,6 +1193,10 @@ bool ParlioEngine::allocateRingFor(const ParlioBufferCalculator& calc,
         return true;
     }
     if (mRingBufferCount != 1) {
+        return false;
+    }
+    if (!allowPieces) {
+        mMissingBufferBytes = mRingBufferCapacity;
         return false;
     }
 
@@ -1394,10 +1401,37 @@ ParlioEngine::populateNextDMABuffer() FL_NO_EXCEPT {
 // Public API Implementation
 //=============================================================================
 
+static ChipsetTiming parlioChipsetTiming(const ChipsetTimingConfig& timing) FL_NO_EXCEPT {
+    ChipsetTiming out;
+    out.T1 = timing.t1_ns;
+    out.T2 = timing.t2_ns;
+    out.T3 = timing.t3_ns;
+    out.RESET = timing.reset_us; // documentation only: the DMA buffer carries the padding
+    out.name = "PARLIO";
+    return out;
+}
+
+ParlioBufferCalculator ParlioEngine::calculatorFor(size_t dataWidth,
+                                                   const ChipsetTimingConfig& timing) FL_NO_EXCEPT {
+    const ChipsetTiming chipset = parlioChipsetTiming(timing);
+    if (timing.allow_wave3 && canUseWave3(chipset)) {
+        return ParlioBufferCalculator(dataWidth, true, wave3ClockFrequencyHz(chipset));
+    }
+    // FastLED#3586: 8 samples per bit. A fixed 8 MHz sent WS2812 with a 1.0 us
+    // bit period instead of 1.25 us (measured on an ESP32-C6).
+    const u32 bit_period_ns = timing.total_period_ns();
+    return ParlioBufferCalculator(dataWidth, false,
+                                  bit_period_ns > 0
+                                      ? static_cast<u32>(8000000000ULL / bit_period_ns)
+                                      : FL_ESP_PARLIO_CLOCK_FREQ_HZ);
+}
+
 bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
                                           const fl::vector<int>& pins,
                                           const ChipsetTimingConfig& timing,
-                                          size_t laneBytes) FL_NO_EXCEPT {
+                                          size_t laneBytes,
+                                          bool allowPieces) FL_NO_EXCEPT {
+    mMissingBufferBytes = 0;
     FL_LOG_PARLIO("PARLIO_INIT: initialize() called - dataWidth=" << dataWidth << " pins=" << pins.size());
 
     // Get peripheral first (needed for both initial and re-initialization)
@@ -1420,7 +1454,7 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
     if (mInitialized && mPeripheral && mPeripheral->isInitialized() && config_matches) {
         // Config matches but check if this frame needs different ring buffers
         bool ring_reallocated = false;
-        if (laneBytes != mSizedLaneBytes && !fitsOneRingBuffer(laneBytes)) {
+        if ((laneBytes != mSizedLaneBytes || !allowPieces) && !fitsOneRingBuffer(laneBytes)) {
             ParlioBufferCalculator calc{mDataWidth, mUseWave3, mClockFreqHz};
             const size_t old_capacity = mRingBufferCapacity;
             const size_t old_count = mRingBufferCount;
@@ -1431,7 +1465,7 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
             // A frame that outgrows its single buffer needs the full ring even
             // when the streaming per-buffer capacity is smaller.
             if (mRingBufferCapacity > old_capacity || mRingBufferCount > old_count) {
-                if (!allocateRingFor(calc, laneBytes)) {
+                if (!allocateRingFor(calc, laneBytes, allowPieces)) {
                     FL_LOG_PARLIO("PARLIO_INIT: FAILED to reallocate ring buffers");
                     mInitialized = false;
                     return false;
@@ -1512,7 +1546,10 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
         // Free old ring buffers BEFORE allocating new ones to avoid peak
         // memory of 6×capacity (old 3 + new 3). On ESP32-C6 without PSRAM,
         // the doubled allocation at 4-lane×100 LEDs (~57KB) exceeds free heap.
-        mRingBuffer.reset();
+        // The groups of a split frame share one buffer, checked below.
+        if (mBufferReserve == 0 || mRingBufferCount != 1) {
+            mRingBuffer.reset();
+        }
     }
 
     // If we reach here, either first initialization or peripheral was reset
@@ -1562,32 +1599,15 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
     }
 
     // Build expansion LUT from timing configuration
-    ChipsetTiming chipsetTiming;
-    chipsetTiming.T1 = mTimingT1Ns;
-    chipsetTiming.T2 = mTimingT2Ns;
-    chipsetTiming.T3 = mTimingT3Ns;
-    chipsetTiming.RESET = mResetUs;  // Stored for documentation (padding handled in DMA buffer population)
-    chipsetTiming.name = "PARLIO";
-
-    // Check if wave3 encoding is eligible for this chipset timing
-    mUseWave3 = mAllowWave3 && canUseWave3(chipsetTiming);
+    const ChipsetTiming chipsetTiming = parlioChipsetTiming(timing);
+    const ParlioBufferCalculator calc = calculatorFor(mDataWidth, timing);
+    mUseWave3 = calc.mUseWave3;
+    mClockFreqHz = calc.mClockFreqHz;
     if (mUseWave3) {
-        mClockFreqHz = wave3ClockFrequencyHz(chipsetTiming);
         ::new (static_cast<void*>(&mWaveLookup.wave3)) fl::Wave3BitExpansionLut;
         mWaveLookup.wave3 = buildWave3ExpansionLUT(chipsetTiming);
         FL_LOG_PARLIO("PARLIO_INIT: Wave3 mode selected (clock=" << mClockFreqHz << " Hz)");
     } else {
-        // FastLED#3586: derive the wave8 clock from the CHIPSET timing —
-        // 8 samples per bit → clock = 8 / bit_period. The old hardcoded
-        // 8 MHz (FL_ESP_PARLIO_CLOCK_FREQ_HZ) transmitted WS2812 with a
-        // 1.0 µs bit period instead of 1.25 µs (bench-measured 25% fast
-        // on ESP32-C6: T1H 643 ns / T1L 356 ns on the wire).
-        const u32 bit_period_ns = static_cast<u32>(mTimingT1Ns) +
-                                  static_cast<u32>(mTimingT2Ns) +
-                                  static_cast<u32>(mTimingT3Ns);
-        mClockFreqHz = (bit_period_ns > 0)
-                           ? static_cast<u32>(8000000000ULL / bit_period_ns)
-                           : FL_ESP_PARLIO_CLOCK_FREQ_HZ;
         ::new (static_cast<void*>(&mWaveLookup.wave8)) fl::Wave8ByteExpansionLut;
         const fl::Wave8BitExpansionLut nibble_lut = buildWave8ExpansionLUT(chipsetTiming);
         buildWave8ByteExpansionLUT(nibble_lut, mWaveLookup.wave8);
@@ -1610,7 +1630,7 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
     // Calculate ring buffer capacity first: it also bounds the TX unit's
     // max_transfer_size below. Use the PSRAM cap only when a DMA-capable
     // PSRAM heap exists; C6 has no PSRAM and should go straight to the SRAM cap.
-    ParlioBufferCalculator calc{mDataWidth, mUseWave3, mClockFreqHz};
+    const size_t old_capacity = mRingBufferCapacity;
     // NEEDS REVIEW!!! are we potentially accessing memory outside of the cache??
     // Please invesatigate
     // Buffers are allocated in 64-byte multiples to ensure cache line
@@ -1659,7 +1679,9 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
     FL_LOG_PARLIO("PARLIO_INIT: ISR callback registered successfully");
 
     FL_LOG_PARLIO("PARLIO_INIT: Allocating ring buffers (capacity=" << mRingBufferCapacity << ")");
-    if (!allocateRingFor(calc, laneBytes)) {
+    const bool keep_buffer = mRingBuffer && mBufferReserve != 0 && mRingBufferCount == 1 &&
+                             mRingBufferCapacity == old_capacity;
+    if (!keep_buffer && !allocateRingFor(calc, laneBytes, allowPieces)) {
         FL_LOG_PARLIO("PARLIO_INIT: FAILED to allocate ring buffers");
         mPeripheral->deinitialize(); // Clean up TX unit so re-init can succeed
         mPeripheral = nullptr;
@@ -1685,6 +1707,8 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
 bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
                                   u32 spiClockHz,
                                   size_t maxBytesPerChannel) FL_NO_EXCEPT {
+    mBufferReserve = 0; // sized for LED frames
+
     // SPI-over-PARLIO requires exactly 2 pins (clock + data)
     if (pins.size() != 2) {
         FL_WARN("PARLIO_SPI: Expected 2 pins (clock, data), got " << pins.size());
@@ -1935,17 +1959,6 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
     } else {
         mLaneStride = laneStride;
     }
-
-#ifndef FL_IS_ESP_32P4
-    // On an ESP32-C6 a 16-line bus puts an extra pulse on the wire between two
-    // transfers, which shifts all LEDs after it by one bit (#5805). H2 and C5
-    // are untested. The P4 sends such frames in pieces correctly (#2548).
-    if (mDataWidth == 16 && !fitsOneRingBuffer(mLaneStride)) {
-        FL_WARN_ONCE("PARLIO: 9 or more strips of " << mLaneStride << " bytes each need more than one DMA transfer, which corrupts the data on this chip. Frame not sent; use shorter strips, 8 strips at most, or free more memory");
-        mErrorOccurred = true;
-        return false;
-    }
-#endif
 
     // The ring may have been sized for a capped length
     // (FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL), so a frame can outgrow one slot.

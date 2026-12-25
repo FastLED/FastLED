@@ -18,6 +18,7 @@
 #include "fl/stl/compiler_control.h"
 
 #include "platforms/esp/32/drivers/parlio/channel_driver_parlio.h"
+#include "platforms/esp/32/drivers/parlio/parlio_split_plan.h"
 #include "fl/channels/config.h"
 #include "fl/chipsets/chipset_timing_config.h"
 #include "fl/system/delay.h"
@@ -33,6 +34,16 @@
 namespace fl {
 
 namespace {
+
+constexpr size_t kUnlimitedBuffer =
+    FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES / detail::ParlioRingBuffer3::RING_BUFFER_COUNT;
+
+// An ESP32-P4 has the memory for the ring, and splitting is untested there.
+#ifdef FL_IS_ESP_32P4
+constexpr bool kSplitGroups = false;
+#else
+constexpr bool kSplitGroups = true;
+#endif
 
 inline bool isValidParlioOutputPin(int pin) FL_NO_EXCEPT {
     if (pin < 0 || pin >= 64) {
@@ -56,6 +67,10 @@ ChannelDriverPARLIOImpl::ChannelDriverPARLIOImpl() FL_NO_EXCEPT
       mInitialized(false),
       mCurrentGroupIndex(0),
       mGroupFailed(false),
+      mFrameSplit(false),
+      mMissingBufferBytes(0),
+      mBufferLimit(kUnlimitedBuffer),
+      mBufferLimitKey(0),
       mReversedPinOrder(false) {}
 
 ChannelDriverPARLIOImpl::~ChannelDriverPARLIOImpl() {
@@ -250,6 +265,11 @@ void ChannelDriverPARLIOImpl::show() FL_NO_EXCEPT {
             }
         }
 
+        mFrameSplit = false;
+        if (mBufferLimit != kUnlimitedBuffer && stripSetKey() != mBufferLimitKey) {
+            mBufferLimit = kUnlimitedBuffer; // other strips: try the memory again
+        }
+        splitGroups(0);
         if (!startNextGroup()) {
             releaseTransmittingChannels(); // poll() reports a failed group
         }
@@ -258,10 +278,21 @@ void ChannelDriverPARLIOImpl::show() FL_NO_EXCEPT {
 
 bool ChannelDriverPARLIOImpl::startNextGroup() FL_NO_EXCEPT {
     while (mCurrentGroupIndex < mChipsetGroups.size()) {
-        const auto& channels = mChipsetGroups[mCurrentGroupIndex++].mChannels;
+        const auto& channels = mChipsetGroups[mCurrentGroupIndex].mChannels;
         if (beginTransmission(channels)) {
+            ++mCurrentGroupIndex;
             return true;
         }
+        if (mMissingBufferBytes != 0) {
+            // Plan again with a smaller buffer. This ends: a strip that no
+            // longer fits on its own may be sent in pieces. The size was
+            // rounded up to 64 bytes.
+            mBufferLimit = mMissingBufferBytes - 64;
+            mBufferLimitKey = stripSetKey();
+            splitGroups(mCurrentGroupIndex);
+            continue;
+        }
+        ++mCurrentGroupIndex;
         // Strips without LEDs have nothing to send; that is not a failure.
         for (const auto& channel : channels) {
             if (channel->getSize() > 0) {
@@ -271,6 +302,92 @@ bool ChannelDriverPARLIOImpl::startNextGroup() FL_NO_EXCEPT {
         }
     }
     return false;
+}
+
+u32 ChannelDriverPARLIOImpl::stripSetKey() const FL_NO_EXCEPT {
+    u32 key = 2166136261u; // FNV-1a over 32-bit words
+    auto add = [&key](u32 value) FL_NO_EXCEPT { key = (key ^ value) * 16777619u; };
+    for (const auto& channel : mTransmittingChannels) {
+        const ChipsetTimingConfig& timing = channel->getTiming();
+        add(static_cast<u32>(channel->getPin()));
+        add(static_cast<u32>(channel->getSize()));
+        add(timing.total_period_ns());
+        add(timing.reset_us);
+    }
+    return key;
+}
+
+void ChannelDriverPARLIOImpl::splitGroups(size_t firstGroup) FL_NO_EXCEPT {
+    if (!kSplitGroups) {
+        return;
+    }
+    size_t largest_buffer = 0;
+    for (size_t g = firstGroup; g < mChipsetGroups.size(); ++g) {
+        const fl::vector<ChannelDataPtr>& channels = mChipsetGroups[g].mChannels;
+        const size_t count = channels.size();
+        if (count == 0 || count > detail::kParlioMaxLanes) {
+            continue; // beginTransmission() rejects these
+        }
+        ChipsetTimingConfig timing = mChipsetGroups[g].mTiming;
+        size_t order[detail::kParlioMaxLanes]; // strips by length, then pin order
+        size_t lane_bytes[detail::kParlioMaxLanes];
+        for (size_t i = 0; i < count; ++i) {
+            timing.allow_wave3 = timing.allow_wave3 && channels[i]->getTiming().allow_wave3;
+            const size_t bytes = channels[i]->getSize();
+            size_t at = i;
+            for (; at > 0 && lane_bytes[at - 1] > bytes; --at) {
+                lane_bytes[at] = lane_bytes[at - 1];
+                order[at] = order[at - 1];
+            }
+            lane_bytes[at] = bytes;
+            order[at] = i;
+        }
+        // Switching groups rebuilds the TX unit, about 1 ms, and each group
+        // ends with its own reset time.
+        const u32 byte_ns = 8 * timing.total_period_ns();
+        const size_t overhead = byte_ns ? (1000 + timing.reset_us) * 1000 / byte_ns + 1 : 1;
+        const detail::ParlioSplitPlan plan = detail::planParlioSplit(
+            fl::span<const size_t>(lane_bytes, count), detail::ParlioEngine::calculatorFor(1, timing),
+            timing.reset_us, mBufferLimit, overhead);
+        largest_buffer = fl::max(largest_buffer, plan.bufferBytes);
+        if (plan.groups < 2) {
+            continue;
+        }
+
+        mFrameSplit = true;
+        const size_t longest = lane_bytes[count - 1];
+        const size_t tenths = longest ? (plan.laneBytes * 10 + longest / 2) / longest : 10;
+        FL_WARN_ONCE("PARLIO: " << count << " strips do not fit one DMA buffer; sent in " << plan.groups << " groups one after another, the frame takes about " << tenths / 10 << "." << tenths % 10 << "x as long");
+
+        fl::vector<ChipsetGroup> groups;
+        groups.reserve(mChipsetGroups.size() + plan.groups - 1);
+        for (size_t i = 0; i < g; ++i) {
+            groups.push_back(fl::move(mChipsetGroups[i]));
+        }
+        size_t begin = 0;
+        for (size_t part = 0; part < plan.groups; ++part) {
+            // Keep the pin order of the full group.
+            u32 members = 0;
+            for (size_t i = begin; i < plan.ends[part]; ++i) {
+                members |= 1u << order[i];
+            }
+            begin = plan.ends[part];
+            ChipsetGroup group{mChipsetGroups[g].mTiming, {}};
+            for (size_t i = 0; i < count; ++i) {
+                if (members & (1u << i)) {
+                    group.mChannels.push_back(channels[i]);
+                }
+            }
+            groups.push_back(fl::move(group));
+        }
+        for (size_t i = g + 1; i < mChipsetGroups.size(); ++i) {
+            groups.push_back(fl::move(mChipsetGroups[i]));
+        }
+        mChipsetGroups = fl::move(groups);
+        g += plan.groups - 1;
+    }
+    // Groups that follow each other in every frame share one buffer.
+    mDriver.setBufferReserve(mFrameSplit ? largest_buffer : 0);
 }
 
 IChannelDriver::DriverState ChannelDriverPARLIOImpl::finishFrame() FL_NO_EXCEPT {
@@ -329,6 +446,8 @@ void ChannelDriverPARLIOImpl::setPollNeededCallback(PollNeededCallback callback)
 
 bool ChannelDriverPARLIOImpl::beginTransmission(
     fl::span<const ChannelDataPtr> channelData) FL_NO_EXCEPT {
+
+    mMissingBufferBytes = 0;
 
     // Validate channel data first (before initialization)
     if (channelData.size() == 0) {
@@ -393,7 +512,17 @@ bool ChannelDriverPARLIOImpl::beginTransmission(
 
     // Initialize HAL if needed
     const size_t sizedLaneBytes = detail::parlioSizedLaneBytes(maxChannelSize);
-    if (!mDriver.initializeForLaneBytes(data_width, pins, timing, sizedLaneBytes)) {
+    // Only a strip too long for one transfer may go out in pieces.
+    const size_t buffer_bytes =
+        detail::ParlioEngine::calculatorFor(data_width, timing).dmaBufferSize(sizedLaneBytes, timing.reset_us);
+    const bool one_transfer = buffer_bytes <= detail::ParlioBufferCalculator::kMaxTransferBytes &&
+                              buffer_bytes + detail::ParlioBufferCalculator::kRingSafetyMargin <= mBufferLimit;
+    if (!mDriver.initializeForLaneBytes(data_width, pins, timing, sizedLaneBytes,
+                                        !kSplitGroups || !one_transfer)) {
+        mMissingBufferBytes = mDriver.missingBufferBytes();
+        if (mMissingBufferBytes != 0) {
+            return false; // startNextGroup() tries smaller groups
+        }
         FL_WARN("PARLIO: HAL initialization failed (data_width=" << data_width << ", channels=" << channel_count << ", bytes per lane=" << sizedLaneBytes << "). Try reducing FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL or FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES");
         return false;
     }

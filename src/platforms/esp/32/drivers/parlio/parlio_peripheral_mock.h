@@ -128,6 +128,7 @@ public:
         size_t bit_count;                  ///< Number of bits transmitted
         u16 idle_value;               ///< Idle value used
         u64 timestamp_us;             ///< Simulated timestamp (microseconds)
+        ParlioPeripheralConfig config; ///< Unit settings at that time (width, pins, clock)
     };
 
     //-------------------------------------------------------------------------
