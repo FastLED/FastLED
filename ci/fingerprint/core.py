@@ -416,10 +416,12 @@ def _mark(cache_file: Path, verb: str) -> bool:
     The pending fingerprint that ``check`` stored is per cache file, not per
     process. When two runs share a checkout (two agents linting at once), the
     first to finish takes it and the second finds none. That second run's own
-    work is done and its result is correct; only the cache entry is not
-    written, so the next run checks again. It is reported, not raised.
+    work is done and its result is correct; it only writes no cache entry of
+    its own, and the entry the first run wrote stays as it is. This is
+    reported, not raised.
 
-    Returns False in that case, True when the mark was recorded.
+    Returns False in that case, True when the mark was recorded. Any other
+    failure raises ``CalledProcessError``, as before.
     """
     result = _run_zccache(["--cache-file", str(cache_file), verb])
     if result.returncode == 0:
@@ -427,14 +429,14 @@ def _mark(cache_file: Path, verb: str) -> bool:
     output = f"{result.stderr or ''}{result.stdout or ''}".strip()
     if _NO_PENDING in output:
         print(
-            f"⚠️  fingerprint {verb} skipped for {cache_file}: another run "
-            "finished first; the next run will check again",
+            f"⚠️  fingerprint {verb} for {cache_file}: another run finished "
+            "first and took the pending fingerprint; this run wrote no cache "
+            "entry of its own",
             file=sys.stderr,
         )
         return False
-    raise RuntimeError(
-        f"zccache fingerprint {verb} failed for {cache_file} "
-        f"(exit {result.returncode}): {output}"
+    raise CalledProcessError(
+        result.returncode, result.args, output=result.stdout, stderr=result.stderr
     )
 
 
