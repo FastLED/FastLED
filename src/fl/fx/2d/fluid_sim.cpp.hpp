@@ -62,7 +62,7 @@ float FluidSim::peakDensity() const FL_NO_EXCEPT {
             peak = fl::max(peak, mSolver.cell(x, y));
         }
     }
-    return detail::FluidOps::densityToFloat(peak);
+    return detail::FluidOps::toFloat(peak);
 }
 
 void FluidSim::step(float dt) FL_NO_EXCEPT {

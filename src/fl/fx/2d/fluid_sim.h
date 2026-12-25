@@ -7,11 +7,36 @@
 
 #pragma once
 
+/// Set to 1 to compile in vorticity confinement, which keeps small vortices
+/// spinning longer. Off by default; when off it adds no code and no memory.
+///
+/// This must be a build flag, so that the library's own .cpp files see it:
+///
+///     fbuild or platformio.ini:
+///         build_flags = -DFL_FLUIDSIM_VORTICITY_CONFINEMENT=1
+///     arduino-cli:
+///         arduino-cli compile --build-property
+///             "compiler.cpp.extra_flags=-DFL_FLUIDSIM_VORTICITY_CONFINEMENT=1"
+///
+/// A #define in the sketch does not work: the Arduino IDE compiles the library
+/// separately, and the build then stops with an undefined reference that names
+/// this flag. The Arduino IDE has no field for build flags. Either change the
+/// 0 below to 1 in the installed library, or use one of the tools above.
+///
+/// With the flag on, FluidSim::setVorticityConfinement() sets the strength.
+#ifndef FL_FLUIDSIM_VORTICITY_CONFINEMENT
+#define FL_FLUIDSIM_VORTICITY_CONFINEMENT 0
+#endif
+
 #include "fl/fx/2d/fluid_solver.h"
+#if FL_FLUIDSIM_VORTICITY_CONFINEMENT
+#include "fl/fx/2d/fluid_vorticity.h"
+#endif
 #include "fl/fx/fx2d.h"
 #include "fl/math/xymap.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/shared_ptr.h"
+#include "fl/stl/static_assert.h"
 #include "fl/stl/stdint.h"
 #include "fl/stl/string.h"
 
@@ -25,9 +50,27 @@ using FluidOps = FluidFixedOps;
 #else
 using FluidOps = FluidFloatOps;
 #endif
+
+#if FL_FLUIDSIM_VORTICITY_CONFINEMENT
+using FluidVorticity = VorticityConfinement<FluidOps>;
+#else
+using FluidVorticity = NoVorticity;
+#endif
 } // namespace detail
 
 FASTLED_SHARED_PTR(FluidSim);
+
+// Marks the constructor's symbol when confinement is on. A sketch and a library
+// built with different settings disagree about the size of FluidSim; the mark
+// turns that into a link error instead of memory corruption.
+#if FL_FLUIDSIM_VORTICITY_CONFINEMENT &&                                       \
+    (defined(__GNUC__) || defined(__clang__))
+#define FL_FLUIDSIM_BUILD_TAG                                                  \
+    __attribute__((                                                            \
+        abi_tag("set_FL_FLUIDSIM_VORTICITY_CONFINEMENT_as_a_build_flag")))
+#else
+#define FL_FLUIDSIM_BUILD_TAG
+#endif
 
 /// Color mapping modes for rendering scalar fluid density to CRGB.
 enum class FluidColorMode : u8 {
@@ -61,6 +104,7 @@ struct FluidSimConfig {
 /// addDensity() / step().
 class FluidSim : public Fx2d {
   public:
+    FL_FLUIDSIM_BUILD_TAG
     FluidSim(const XYMap &xyMap,
              const FluidSimConfig &config = FluidSimConfig()) FL_NO_EXCEPT;
     FluidSim(const FluidSim &) FL_NO_EXCEPT = delete;
@@ -76,6 +120,27 @@ class FluidSim : public Fx2d {
 
     /// Advance one solver step of duration dt seconds.
     void step(float dt) FL_NO_EXCEPT;
+
+#if FL_FLUIDSIM_VORTICITY_CONFINEMENT
+    /// Strength of the vorticity confinement force, per second. Default 5; 0
+    /// turns it off. Higher values keep small swirls alive longer. The force
+    /// never returns more than nine tenths of the energy that advection
+    /// removes, so a high value cannot make the simulation blow up; at 60 fps
+    /// values above about 5 therefore change little.
+    void setVorticityConfinement(float strength) FL_NO_EXCEPT {
+        mSolver.setStrength(strength);
+    }
+    float vorticityConfinement() const FL_NO_EXCEPT {
+        return mSolver.strength();
+    }
+#else
+    template <typename T> void setVorticityConfinement(T) FL_NO_EXCEPT {
+        FL_STATIC_ASSERT(sizeof(T) == 0,
+                         "FluidSim::setVorticityConfinement() needs the build "
+                         "flag -DFL_FLUIDSIM_VORTICITY_CONFINEMENT=1. A #define "
+                         "in the sketch is not enough; see fluid_sim.h.");
+    }
+#endif
 
     /// Inject a Gaussian force impulse (fx, fy) centered at 1-based grid (x, y).
     void addForce(float dt, float x, float y, float fx, float fy,
@@ -103,7 +168,7 @@ class FluidSim : public Fx2d {
     FluidSimConfig mConfig;
     u32 mLastTimeMs = 0;
     bool mHasLastTime = false;
-    detail::FluidSolver<detail::FluidOps> mSolver;
+    detail::FluidSolver<detail::FluidOps, detail::FluidVorticity> mSolver;
 };
 
 } // namespace fl

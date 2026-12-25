@@ -54,13 +54,16 @@
 #include "fl/stl/detail/memory_file_handle.h"
 #include "fl/fx/frame.h"
 #include "fl/fx/2d/fluid_sim.h"
+#include "fl/fx/2d/fluid_vorticity.h"
 
 namespace {
 
 // Microseconds per solver step() with the default FluidSim settings, for one
-// cell type. Rendering and jet injection are not included.
-template <typename Ops> double fluidStepUs(int w, int h, int frames) {
-    fl::detail::FluidSolver<Ops> solver;
+// cell type, with or without vorticity confinement. Rendering and jet injection
+// are not included.
+template <typename Ops, typename Vorticity = fl::detail::NoVorticity>
+double fluidStepUs(int w, int h, int frames) {
+    fl::detail::FluidSolver<Ops, Vorticity> solver;
     if (!solver.resize(static_cast<fl::u16>(w), static_cast<fl::u16>(h))) {
         return -1.0;
     }
@@ -263,6 +266,18 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
                          fluidStepUs<fl::detail::FluidFloatOps>(W, H, 2));
             response.set("step_fixed_us",
                          fluidStepUs<fl::detail::FluidFixedOps>(W, H, 2));
+            // Independent of FL_FLUIDSIM_VORTICITY_CONFINEMENT.
+            using fl::detail::VorticityConfinement;
+            response.set(
+                "step_float_vorticity_us",
+                fluidStepUs<fl::detail::FluidFloatOps,
+                            VorticityConfinement<fl::detail::FluidFloatOps>>(
+                    W, H, 2));
+            response.set(
+                "step_fixed_vorticity_us",
+                fluidStepUs<fl::detail::FluidFixedOps,
+                            VorticityConfinement<fl::detail::FluidFixedOps>>(
+                    W, H, 2));
         }
         fl::FluidSim sim(xy);
         fl::vector<CRGB> leds(static_cast<fl::size>(W * H));
