@@ -74,30 +74,37 @@ void Scheduler::update() FL_NO_EXCEPT {
             // Don't increment i since we just removed an element
         } else {
             // Check if task is ready to run (frame tasks will return false here)
-            bool should_run = t._ready_to_run(current_time);
-
-            if (should_run) {
-                // Update last run time for recurring tasks
-                t._set_last_run_time(current_time);
-
-                // Execute the task
-                if (t._has_then()) {
-                    t._execute_then();
-                } else {
-                    warn_no_then(t._id(), t._trace_label());
-                }
-
-                // Remove one-shot tasks, keep recurring ones
-                bool is_recurring = (t._type() == TaskType::kEveryMs || t._type() == TaskType::kAtFramerate);
-                if (is_recurring) {
-                    ++i; // Keep recurring tasks
-                } else {
-                    // erase() returns bool in fl::vector, not iterator
-                    mTasks.erase(mTasks.begin() + i);
-                    // Don't increment i since we just removed an element
-                }
-            } else {
+            if (!t._ready_to_run(current_time)) {
                 ++i;
+                continue;
+            }
+
+            // The callback may add tasks, which can reallocate mTasks and
+            // leave `t` dangling, or clear them all. Own the task meanwhile.
+            Handle running = t;
+            const u32 clear_generation = mClearGeneration;
+
+            // Update last run time for recurring tasks
+            running._set_last_run_time(current_time);
+
+            // Execute the task
+            if (running._has_then()) {
+                running._execute_then();
+            } else {
+                warn_no_then(running._id(), running._trace_label());
+            }
+
+            if (mClearGeneration != clear_generation) {
+                break; // The list this index belonged to is gone
+            }
+
+            // Remove one-shot tasks, keep recurring ones
+            const TaskType type = running._type();
+            if (type == TaskType::kEveryMs || type == TaskType::kAtFramerate) {
+                ++i;
+            } else if (i < mTasks.size() && mTasks[i].mImpl == running.mImpl) {
+                // Don't increment i since we just removed an element
+                mTasks.erase(mTasks.begin() + i);
             }
         }
     }

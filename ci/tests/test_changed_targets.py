@@ -33,6 +33,21 @@ ROOT = WORKFLOWS.parent.parent
         (["src/platforms/esp/32/drivers/rmt/rmt_5/channel.cpp.hpp"], ["esp32s3"]),
         (["src/platforms/esp/32/drivers/parlio/channel.h"], ["esp32c6"]),
         (["src/platforms/esp/32/drivers/i2s_spi/i2s.h"], ["esp32dev"]),
+        # These compile to nothing on the ESP32-S3 (#5802).
+        (["src/platforms/esp/32/interrupts/riscv.cpp.hpp"], ["esp32c6"]),
+        (["src/platforms/esp/32/simd_riscv.hpp"], ["esp32c6"]),
+        (["src/platforms/esp/32/isr_esp32_idf3.hpp"], ["esp32dev_idf33"]),
+        (["src/platforms/esp/32/isr_esp32_idf4.hpp"], ["esp32dev_idf44"]),
+        (["src/platforms/esp/32/isr_esp32_idf5.hpp"], ["esp32s3"]),
+        (
+            ["src/platforms/esp/32/drivers/rmt/rmt_4/rmt4_async_driver.h"],
+            ["esp32dev_idf44"],
+        ),
+        (["src/platforms/esp/32/drivers/rmt/rmt_5/idf5_clockless.h"], ["esp32s3"]),
+        (
+            ["src/platforms/esp/32/drivers/lcd_cam/lcd_rgb_peripheral_esp.h"],
+            ["esp32p4"],
+        ),
         (["src/platforms/avr/fastpin_avr.h"], ["uno"]),
         (["src/platforms/avr/attiny/math/scale8.h"], ["attiny85"]),
         (["src/platforms/arm/nrf52/clock.h"], ["nrf52840_dk"]),

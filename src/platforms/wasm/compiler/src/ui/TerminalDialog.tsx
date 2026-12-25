@@ -7,6 +7,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { terminalRunToken } from './terminalToken.ts';
 
 interface XtermLike {
   cols: number;
@@ -262,6 +263,12 @@ export function TerminalDialog({ open, onClose }: TerminalDialogProps) {
 
       const url = new URL('/terminal/ws', window.location.href);
       url.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      // A cli that issues a per-run token refuses the terminal without it;
+      // a cli that issues none ignores the field.
+      const runToken = terminalRunToken();
+      if (runToken !== null) {
+        url.searchParams.set('token', runToken);
+      }
       if (reattach) {
         url.searchParams.set('reattach', reattach);
       }
@@ -310,7 +317,7 @@ export function TerminalDialog({ open, onClose }: TerminalDialogProps) {
 
       connection.onerror = () => {
         if (socketRef.current === connection) {
-          setStatus('Terminal connection failed. Use the FastLED server URL.');
+          setStatus('Terminal connection failed. To use the terminal, open the link that fastled printed.');
         }
       };
 

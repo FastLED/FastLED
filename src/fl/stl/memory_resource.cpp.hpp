@@ -68,6 +68,20 @@ class PSRamMemoryResource : public memory_resource {
     }
 };
 
+#ifdef FL_IS_ESP32
+class InternalMemoryResource : public memory_resource {
+  protected:
+    void* do_allocate(fl::size bytes) FL_NO_EXCEPT override {
+        return fl::InternalAlloc(bytes);  // zero-initialized
+    }
+
+    void do_deallocate(void* p, fl::size bytes) FL_NO_EXCEPT override {
+        FASTLED_UNUSED(bytes);
+        fl::InternalFree(p);
+    }
+};
+#endif
+
 } // anonymous namespace
 
 memory_resource* default_memory_resource() FL_NO_EXCEPT {
@@ -78,6 +92,15 @@ memory_resource* default_memory_resource() FL_NO_EXCEPT {
 memory_resource* psram_memory_resource() FL_NO_EXCEPT {
     static PSRamMemoryResource instance;
     return &instance;
+}
+
+memory_resource* internal_memory_resource() FL_NO_EXCEPT {
+#ifdef FL_IS_ESP32
+    static InternalMemoryResource instance;
+    return &instance;
+#else
+    return default_memory_resource();
+#endif
 }
 
 } // namespace fl
