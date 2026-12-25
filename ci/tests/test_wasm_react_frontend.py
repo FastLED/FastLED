@@ -933,6 +933,23 @@ def test_log_dock_resizes_within_bounds(
     assert dock_height() == 120
     assert _number(page, _OVERFLOW_X) <= 0
 
+    # Resizing is not scrolling: a log that was following still shows its last line.
+    for i in range(60):
+        _emit(page, "stdout", f"filler {i}")
+    expect(page.locator(f"{DOCK_LOG} .fl-log-row").last).to_have_text("filler 59")
+    for dy in (-90, 60):
+        drag(dy)
+        page.wait_for_timeout(200)
+        expect(
+            page.get_by_role("button", name=re.compile("Jump to latest"))
+        ).to_have_count(0)
+        pinned: object = page.locator(DOCK_LOG).evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+            "(el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2"
+        )
+        assert pinned is True, f"log left the last line after a {dy}px resize"
+    drag(3000)
+    assert dock_height() == 120
+
     # The log stays inside the dock, and the dock stays clear of the canvas.
     overlaps: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
         """() => {
