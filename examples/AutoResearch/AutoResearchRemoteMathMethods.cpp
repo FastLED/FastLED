@@ -145,6 +145,9 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
         div.set("u16x16_us", result.div_u16x16_us);
         response.set("div", div);
 
+        response.set("vector_vs_scalar",
+                     autoresearch::simd_check::runVectorVsScalarBenchmark(iters / 10 + 1));
+
         return response;
     });
 

@@ -16,6 +16,7 @@
 #include "fl/math/fixed_point/u16x16.h"
 #include "fl/math/fixed_point/s0x32x4.h"
 #include "fl/math/fixed_point/s16x16x4.h"
+#include "AutoResearchSimdScalar.h"
 
 namespace autoresearch {
 namespace simd_check {
@@ -1394,6 +1395,18 @@ inline void getTests(const SimdTestEntry** out_tests, int* out_count) {
         {"pipeline u8 scale+add+clamp",    test_u8_pipeline_scale_add_clamp},
         {"pipeline i32 shift+add+mask",    test_i32_pipeline_shift_add_mask},
         {"pipeline f32 mul+add+clamp",     test_f32_pipeline_mul_add_clamp},
+        // Every byte pair, and the wave row kernel, against scalar code
+        {"load/store u8x16 every alignment", test_load_store_every_alignment},
+        {"every pair add_sat u8x16",       test_every_pair_add_sat},
+        {"every pair sub_sat u8x16",       test_every_pair_sub_sat},
+        {"every pair min u8x16",           test_every_pair_min},
+        {"every pair max u8x16",           test_every_pair_max},
+        {"every pair bitwise u8x16",       test_every_pair_bitwise},
+        {"every pair scale u8x16",         test_every_pair_scale},
+        {"wave row vs scalar",             test_wave_row_vs_scalar},
+#if defined(FL_IS_ESP_32S3)
+        {"PIE state across tasks",         test_simd_state_across_tasks},
+#endif
     };
     *out_tests = tests;
     *out_count = sizeof(tests) / sizeof(tests[0]);
