@@ -75,10 +75,35 @@ def test_a_streamed_frame_reports_its_gap_but_needs_correct_data() -> None:
 
 
 def test_a_strip_of_a_split_frame_is_named_and_must_be_correct() -> None:
-    split = WireCase(1000, lanes=3, span_ms=50, counts=(100, 1000, 100))
-    assert "100+1000+100 LEDs, strip 2" in evaluate(split, _result(), watch=1).message
-    assert evaluate(split, _result(), watch=1).ok
-    assert not evaluate(split, _result(worstBadBits=1, goodWindows=19), watch=1).ok
+    split = WireCase(
+        1000, lanes=3, span_ms=50, counts=(100, 1000, 100), one_transfer=False
+    )
+    sent: JsonObject = {"minTransfers": 2, "maxTransfers": 2}
+    verdict = evaluate(split, _result(**sent), watch=1)
+    assert verdict.ok
+    assert "100+1000+100 LEDs, strip 2" in verdict.message
+    assert not evaluate(split, _result(goodWindows=19, **sent), watch=1).ok
+    assert not evaluate(split, _result(longestLowNs=10_000, **sent), watch=1).ok
+    # All strips in one transfer: the split was not exercised.
+    assert not evaluate(split, _result(), watch=1).ok
+
+
+def test_groups_instead_of_one_transfer_need_short_memory() -> None:
+    wide = WireCase(169, lanes=9, span_ms=40)
+    sent: JsonObject = {"minTransfers": 2, "maxTransfers": 2}
+    assert evaluate(wide, _result(largestBefore=62_452, **sent)).ok
+    assert not evaluate(wide, _result(largestBefore=106_484, **sent)).ok
+    assert not evaluate(wide, _result(**sent)).ok
+    assert not evaluate(ONE, _result(largestBefore=1000, **sent)).ok
+
+
+def test_an_empty_line_says_why() -> None:
+    nothing = evaluate(ONE, _result(minTransfers=0, maxTransfers=0, idle=20))
+    assert not nothing.ok
+    assert "nothing was sent" in nothing.message
+    dead = evaluate(ONE, _result(idle=20, idleOutSel=128, idleDriven=0))
+    assert not dead.ok
+    assert "driven 0" in dead.message
 
 
 def test_every_case_has_its_pins_and_lengths() -> None:
@@ -88,6 +113,14 @@ def test_every_case_has_its_pins_and_lengths() -> None:
             pins = extra_pins(case, tx, rx)
             assert not {tx, rx} & set(pins)
         assert not case.counts or len(case.counts) == case.lanes
+
+
+def test_a_frame_that_ended_late_fails() -> None:
+    good = {"minTransfers": 4, "maxTransfers": 4}
+    assert evaluate(STREAMED, _result(**good, lateFrames=0)).ok
+    verdict = evaluate(STREAMED, _result(**good, lateFrames=1))
+    assert not verdict.ok
+    assert "1 frame(s) cut short" in verdict.message
 
 
 def test_wire_check_needs_parlio() -> None:

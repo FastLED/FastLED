@@ -231,6 +231,11 @@ public:
     /// Mock implementation: Returns false after reset() is called.
     virtual bool isInitialized() const FL_NO_EXCEPT = 0;
 
+    /// @brief False if other code took a data pin since initialize()
+    ///
+    /// The pin then ignores this peripheral until initialize() runs again.
+    virtual bool ownsPins() const FL_NO_EXCEPT = 0;
+
     //=========================================================================
     // Transmission Methods
     //=========================================================================
@@ -301,6 +306,19 @@ public:
     ///
     /// See ParlioIsrContext documentation for detailed ISR safety guidelines.
     virtual bool registerTxDoneCallback(void* callback, void* user_ctx) FL_NO_EXCEPT = 0;
+
+    /// @brief Set the function that requestRefill() runs, before a frame that
+    /// is sent in more pieces than there are DMA buffers.
+    /// @return false if the timer behind it cannot be created
+    virtual bool setRefillCallback(void (*callback)(void*), void* user_ctx) FL_NO_EXCEPT = 0;
+
+    /// @brief Run the refill callback soon, in a high-priority task.
+    ///
+    /// ISR-safe. ESP-IDF calls the TX done callback before it starts the next
+    /// queued transfer, so encoding there would hold the line LOW meanwhile.
+    /// Maps to esp_timer_start_once(). Requests made before the callback runs
+    /// are merged into one.
+    virtual void requestRefill() FL_NO_EXCEPT = 0;
 
     //=========================================================================
     // DMA Memory Management

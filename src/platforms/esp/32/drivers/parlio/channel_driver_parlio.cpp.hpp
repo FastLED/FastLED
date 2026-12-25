@@ -78,13 +78,14 @@ ChannelDriverPARLIOImpl::~ChannelDriverPARLIOImpl() {
     // Wait for any active transmissions to complete
     // Must check for READY (not just !BUSY) since poll() can return DRAINING
     DriverState state = poll();
-    u32 start = mDriver.peripheral()->millis();
-    while (state.state != DriverState::READY && state.state != DriverState::ERROR) {
-        if (mDriver.peripheral()->millis() - start >= 2000) {
+    detail::IParlioPeripheral* peripheral = mDriver.peripheral(); // null after a failed set-up
+    const u32 start = peripheral ? peripheral->millis() : 0;
+    while (peripheral && state.state != DriverState::READY && state.state != DriverState::ERROR) {
+        if (peripheral->millis() - start >= 2000) {
             FL_ERROR("PARLIO: Destructor timeout waiting for READY");
             break;
         }
-        mDriver.peripheral()->delayMicroseconds(100);
+        peripheral->delayMicroseconds(100);
         state = poll();
     }
 

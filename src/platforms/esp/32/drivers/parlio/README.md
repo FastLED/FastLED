@@ -90,9 +90,10 @@ same length on the bus to waste neither time nor memory.
 Only one strip that is too long on its own is sent in pieces, from three smaller
 buffers, with a warning logged once. On an ESP32-P4, or with
 `FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL` set, up to 8 strips (16 on a P4) can also be
-sent that way. The line stays LOW between two pieces: 16-30 us with up to three
-pieces, but up to 650 us with more on an ESP32-C6. That is long enough for a
-WS2812B to latch, so LEDs can glitch (#5805).
+sent that way. The line stays LOW between two pieces. Measured on an ESP32-C6:
+15-34 us, once 38 us, also with Wi-Fi on. The target is 40 us, but it is not
+guaranteed. Most WS2812B latch after 280 us, old ones after about 50 us (#5805).
+If a piece is not ready in time, the frame ends with an error.
 
 ## Hardware Support
 
@@ -332,7 +333,7 @@ The macro is defined for:
 **One-Shot ISR Worker Pattern:**
 The PARLIO driver uses a one-shot ISR pattern where:
 - `txDoneCallback`: Fired on transmission completion (ISR context)
-- `workerIsrCallback`: Called directly from `txDoneCallback` to populate next DMA buffer
+- `refillCallback`: Runs in the `esp_timer` task after `txDoneCallback` asks for it and encodes the next DMA buffers
 - No periodic timer overhead (refactored from 50µs periodic ISR to on-demand invocation)
 
 ## Performance Characteristics
@@ -386,6 +387,9 @@ DMA memory for WS2812B-V5 RGB strips:
 The one-transfer buffer has to be one contiguous block. To cap it, set
 `FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL`; longer frames are then sent in pieces.
 If the block cannot be allocated, the strips are split into smaller groups first.
+If the pieces do not fit in memory either, they are made smaller, down to 2 ms
+each. If that does not help, the strip is not sent and the driver
+logs an out-of-memory warning once.
 
 ## Technical Details
 

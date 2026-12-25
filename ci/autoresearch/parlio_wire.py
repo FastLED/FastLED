@@ -47,8 +47,9 @@ class WireCase:
     lanes: int = 1
     # Largest free DMA block to leave; 0 leaves the heap alone.
     max_block: int = 0
+    # False: in groups of strips, or one strip in pieces.
     one_transfer: bool = True
-    # Strips are sent in groups: how long to capture at least. Every
+    # How long to capture at least, if strips can be sent in groups. Every
     # strip is checked in turn.
     span_ms: int = 0
     # A length for each strip, instead of `leds` for all.
@@ -56,6 +57,8 @@ class WireCase:
     # The other strips have WS2813 timing, so they are a group of their own.
     # Only the first strip is checked.
     mixed: bool = False
+    # Use the pin as a plain GPIO before each frame, as other code might.
+    take_pin: bool = False
 
 
 CASES = (
@@ -73,17 +76,27 @@ CASES = (
     WireCase(300, lanes=8, span_ms=50),
     WireCase(169, lanes=9, span_ms=40),
     # Always sent in groups; the ones above only when memory is short.
-    WireCase(200, lanes=9, span_ms=40),
-    WireCase(230, lanes=9, span_ms=45),
-    WireCase(200, lanes=16, span_ms=45),
-    WireCase(1000, lanes=4, span_ms=110),
-    WireCase(1000, lanes=8, span_ms=60, counts=(100, 100, 100, 1000) + (100,) * 4),
-    WireCase(700, lanes=6, span_ms=90, counts=(300, 12, 700, 33, 301, 150)),
+    WireCase(200, lanes=9, span_ms=40, one_transfer=False),
+    WireCase(230, lanes=9, span_ms=45, one_transfer=False),
+    WireCase(200, lanes=16, span_ms=45, one_transfer=False),
+    WireCase(1000, lanes=4, span_ms=110, one_transfer=False),
+    WireCase(
+        1000,
+        lanes=8,
+        span_ms=60,
+        one_transfer=False,
+        counts=(100, 100, 100, 1000) + (100,) * 4,
+    ),
+    WireCase(
+        700,
+        lanes=6,
+        span_ms=90,
+        one_transfer=False,
+        counts=(300, 12, 700, 33, 301, 150),
+    ),
     # Two timings: used to send nothing for some of the strips (#5769).
-    WireCase(100, lanes=2, span_ms=20, mixed=True),
-    WireCase(100, lanes=4, span_ms=20, mixed=True),
-    # Short memory comes last: the driver's buffers can stay in the middle of
-    # the heap afterwards, and a long strip then finds no block of its size.
+    WireCase(100, lanes=2, span_ms=20, one_transfer=False, mixed=True),
+    WireCase(100, lanes=4, span_ms=20, one_transfer=False, mixed=True),
     # One strip falls back to the ring: the data must be right, and the gap is
     # only reported.
     WireCase(2720, max_block=16 * 1024, one_transfer=False),
@@ -93,7 +106,9 @@ CASES = (
     WireCase(512, max_block=6 * 1024, one_transfer=False),
     WireCase(308, max_block=6 * 1024, one_transfer=False),
     # Fits one transfer, but not the memory that is left.
-    WireCase(300, lanes=8, max_block=32 * 1024, span_ms=60),
+    WireCase(300, lanes=8, max_block=32 * 1024, span_ms=60, one_transfer=False),
+    # Took no pulse before #5841: the output was not set up again.
+    WireCase(300, take_pin=True),
 )
 
 
@@ -108,10 +123,19 @@ def _int(result: JsonObject, key: str) -> int:
     return int(value) if isinstance(value, (int, float)) else -1
 
 
+def block_needed(case: WireCase) -> int:
+    """Largest free block that surely holds the frame as one transfer."""
+    width = next(w for w in (1, 2, 4, 8, 16) if w >= case.lanes)
+    # The driver also copies the LED data, perhaps into the same block.
+    return case.leds * 24 * width + case.leds * 3 * case.lanes + 1024
+
+
 def evaluate(case: WireCase, result: JsonObject, watch: int = 0) -> WireVerdict:
     label = f"{case.lanes} x {case.leds} LEDs"
     if case.counts:
         label = f"{'+'.join(str(n) for n in case.counts)} LEDs"
+    if case.take_pin:
+        label += ", pin used by other code before each frame"
     if case.mixed:
         label += ", two timings, only strip 1 captured"
     if case.span_ms:
@@ -133,6 +157,19 @@ def evaluate(case: WireCase, result: JsonObject, watch: int = 0) -> WireVerdict:
         f"frame {_int(result, 'frameUs')} us, "
         f"DMA heap free {_int(result, 'freeBefore')} -> {_int(result, 'freeAfter')}"
     )
+    late = _int(result, "lateFrames")
+    if late > 0:
+        return WireVerdict(
+            False, f"{summary}; {late} frame(s) cut short, the next piece came too late"
+        )
+    if most == 0:
+        return WireVerdict(False, f"{summary}; nothing was sent, memory is short")
+    if windows > 0 and _int(result, "idle") == windows:
+        return WireVerdict(
+            False,
+            f"{summary}; no pulse on the pin, output signal "
+            f"{_int(result, 'idleOutSel')}, driven {_int(result, 'idleDriven')}",
+        )
     complete = _int(result, "coveredBits") == _int(result, "wantBits")
     if windows < 1 or good != windows or not complete:
         return WireVerdict(
@@ -140,15 +177,22 @@ def evaluate(case: WireCase, result: JsonObject, watch: int = 0) -> WireVerdict:
             f"{summary}; up to {_int(result, 'worstBadBits')} wrong bits, "
             f"{_int(result, 'coveredBits')} of {_int(result, 'wantBits')} bits checked",
         )
-    if not case.one_transfer:
-        return WireVerdict(fewest > 1, summary)
-    return WireVerdict(fewest == most == 1 and 0 <= low_ns < MAX_LOW_NS, summary)
+    if case.one_transfer:
+        # Several strips may go in groups, but only if memory is short.
+        largest = _int(result, "largestBefore")
+        short = case.lanes > 1 and 0 < largest < block_needed(case)
+        ok = fewest == most == 1 or (short and fewest > 1)
+    else:
+        ok = fewest > 1
+    # Only the pieces of one strip have a gap between them.
+    if case.one_transfer or case.lanes > 1:
+        ok = ok and 0 <= low_ns < MAX_LOW_NS
+    return WireVerdict(ok, summary)
 
 
 def extra_pins(case: WireCase, tx: int | None, rx: int | None) -> list[int]:
     """Pins for the strips besides TX. Raises if there are too few."""
-    # A forced ring needs a spare pin to make the driver drop its buffer.
-    needed = case.lanes - 1 + (1 if case.max_block else 0)
+    needed = case.lanes - 1
     pins = [pin for pin in SPARE_PINS if pin not in (tx, rx)][:needed]
     if len(pins) < needed:
         raise ValueError(f"{case.lanes} strips need {needed} spare pins")
@@ -177,6 +221,7 @@ async def run_wire_check(
                     "frames": ROUNDS,
                     "maxBlock": case.max_block,
                     "mixedTiming": case.mixed,
+                    "takePin": case.take_pin,
                 },
                 timeout=RPC_TIMEOUT_S,
             )
