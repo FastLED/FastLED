@@ -2,8 +2,8 @@
 //
 // Correctness: every byte pair through the u8x16 operations, their load and
 // store at every alignment, and the 2D wave row kernel against its scalar
-// reference. On the ESP32-S3 also two tasks that preempt each other on one core,
-// because FreeRTOS saves the PIE registers lazily and QEMU does not model that.
+// reference. Two tasks also run the kernel on one core, because an RTOS may save
+// the vector registers lazily (the ESP32-S3 does, and QEMU does not model it).
 //
 // Speed: memory-to-memory time of each operation beside a scalar loop. Wave
 // speed is measured by the wave2dPerf RPC.
@@ -14,22 +14,22 @@
 #include "fl/math/simd.h"
 #include "fl/math/wave/wave_row_kernel.h"
 #include "fl/stl/align.h"
+#include "fl/stl/atomic.h"
 #include "fl/stl/chrono.h"
 #include "fl/stl/json.h"
+#include "fl/stl/shared_ptr.h"
+#include "fl/stl/singleton.h"
 #include "fl/stl/unique_ptr.h"
-#include "platforms/esp/is_esp.h"  // ok platform headers - ESP32-S3 gate
-
-#if defined(FL_IS_ESP_32S3)
-#include "freertos/FreeRTOS.h"  // ok platform headers - PIE state across tasks
-#include "freertos/task.h"      // ok platform headers - PIE state across tasks
-#endif
+#include "fl/task/task.h"
 
 namespace autoresearch {
 namespace simd_check {
 
-// One vector operation and its scalar definition.
-#define FL_SIMD_SCALAR_OP(NAME, SCALAR)                                       \
-    struct Vs_##NAME {                                                        \
+// One vector operation and its scalar definition. In a longer buffer, byte i of
+// the vector operation uses b[i & kScalarMask].
+#define FL_SIMD_SCALAR_OP(TYPE, NAME, SCALAR)                                 \
+    struct TYPE {                                                             \
+        static constexpr int kScalarMask = 255;                               \
         static void vec(const fl::u8* a, const fl::u8* b, fl::u8* out) {      \
             fl::simd::store_u8_16(                                            \
                 out, fl::simd::NAME(fl::simd::load_u8_16(a),                  \
@@ -40,17 +40,18 @@ namespace simd_check {
         }                                                                     \
     };
 
-FL_SIMD_SCALAR_OP(add_sat_u8_16, a + b > 255 ? 255 : a + b)
-FL_SIMD_SCALAR_OP(sub_sat_u8_16, a > b ? a - b : 0)
-FL_SIMD_SCALAR_OP(min_u8_16, a < b ? a : b)
-FL_SIMD_SCALAR_OP(max_u8_16, a > b ? a : b)
-FL_SIMD_SCALAR_OP(and_u8_16, a & b)
-FL_SIMD_SCALAR_OP(or_u8_16, a | b)
-FL_SIMD_SCALAR_OP(xor_u8_16, a ^ b)
-FL_SIMD_SCALAR_OP(andnot_u8_16, ~a & b)
+FL_SIMD_SCALAR_OP(VsAddSatU8x16, add_sat_u8_16, a + b > 255 ? 255 : a + b)
+FL_SIMD_SCALAR_OP(VsSubSatU8x16, sub_sat_u8_16, a > b ? a - b : 0)
+FL_SIMD_SCALAR_OP(VsMinU8x16, min_u8_16, a < b ? a : b)
+FL_SIMD_SCALAR_OP(VsMaxU8x16, max_u8_16, a > b ? a : b)
+FL_SIMD_SCALAR_OP(VsAndU8x16, and_u8_16, a & b)
+FL_SIMD_SCALAR_OP(VsOrU8x16, or_u8_16, a | b)
+FL_SIMD_SCALAR_OP(VsXorU8x16, xor_u8_16, a ^ b)
+FL_SIMD_SCALAR_OP(VsAndnotU8x16, andnot_u8_16, ~a & b)
 #undef FL_SIMD_SCALAR_OP
 
-struct Vs_scale_u8_16 {
+struct VsScaleU8x16 {
+    static constexpr int kScalarMask = 0xF0;  // one factor per vector
     static void vec(const fl::u8* a, const fl::u8* b, fl::u8* out) {
         fl::simd::store_u8_16(
             out, fl::simd::scale_u8_16(fl::simd::load_u8_16(a), b[0]));
@@ -82,15 +83,15 @@ inline bool everyBytePair() {
     return true;
 }
 
-inline bool test_every_pair_add_sat() { return everyBytePair<Vs_add_sat_u8_16>(); }
-inline bool test_every_pair_sub_sat() { return everyBytePair<Vs_sub_sat_u8_16>(); }
-inline bool test_every_pair_min() { return everyBytePair<Vs_min_u8_16>(); }
-inline bool test_every_pair_max() { return everyBytePair<Vs_max_u8_16>(); }
+inline bool test_every_pair_add_sat() { return everyBytePair<VsAddSatU8x16>(); }
+inline bool test_every_pair_sub_sat() { return everyBytePair<VsSubSatU8x16>(); }
+inline bool test_every_pair_min() { return everyBytePair<VsMinU8x16>(); }
+inline bool test_every_pair_max() { return everyBytePair<VsMaxU8x16>(); }
 inline bool test_every_pair_bitwise() {
-    return everyBytePair<Vs_and_u8_16>() && everyBytePair<Vs_or_u8_16>() &&
-           everyBytePair<Vs_xor_u8_16>() && everyBytePair<Vs_andnot_u8_16>();
+    return everyBytePair<VsAndU8x16>() && everyBytePair<VsOrU8x16>() &&
+           everyBytePair<VsXorU8x16>() && everyBytePair<VsAndnotU8x16>();
 }
-inline bool test_every_pair_scale() { return everyBytePair<Vs_scale_u8_16, true>(); }
+inline bool test_every_pair_scale() { return everyBytePair<VsScaleU8x16, true>(); }
 
 // Load and store at all 16 alignments. The store must leave its neighbours alone.
 inline bool test_load_store_every_alignment() {
@@ -172,50 +173,54 @@ inline bool test_wave_row_vs_scalar() {
     return true;
 }
 
-#if defined(FL_IS_ESP_32S3)
 struct SimdTaskState {
-    volatile fl::u32 rows = 0;
-    volatile bool ok = true;
-    volatile bool stop = false;
-    volatile bool done = false;
-    WaveRowCheck check;
+    WaveRowCheck check[2];
+    fl::atomic<fl::u32> rows[2];
+    fl::atomic<fl::u32> interleaved{0};
+    fl::atomic<bool> ok{true};
+
+    // Check rows for 500 ms and count those during which the other task ran.
+    void run(int self) {
+        const fl::u32 start = fl::millis();
+        for (fl::u32 n = 0; fl::millis() - start < 500; n++) {
+            const fl::u32 before = rows[1 - self].load();
+            if (!check[self].row(100, (n & 1) != 0)) ok.store(false);
+            rows[self].store(n + 1);
+            if (rows[1 - self].load() != before) interleaved.fetch_add(1);
+        }
+    }
 };
 
-inline void simdBackgroundTask(void* arg) {
-    SimdTaskState* s = static_cast<SimdTaskState*>(arg);
-    while (!s->stop) {
-        if (!s->check.row(100, (s->rows & 1) != 0)) s->ok = false;
-        s->rows = s->rows + 1;
-    }
-    s->done = true;
-    vTaskDelete(nullptr);
+// Rows of the last run during which the other task also ran. Only a count above
+// zero proves that the vector state survived a switch. It stays 0 on targets
+// whose tasks do not preempt each other.
+inline fl::atomic<fl::u32>& simdRowsInterleaved() {
+    return fl::SingletonShared<fl::atomic<fl::u32>>::instance();
 }
 
 // Two equal-priority tasks on one core, time-sliced in the middle of rows.
 inline bool test_simd_state_across_tasks() {
-    auto background = fl::make_unique<SimdTaskState>();
-    auto check = fl::make_unique<WaveRowCheck>();
-    if (!background || !check) return false;
-    if (xTaskCreatePinnedToCore(simdBackgroundTask, "simd_bg", 4096,
-                                background.get(), uxTaskPriorityGet(nullptr),
-                                nullptr, xPortGetCoreID()) != pdPASS) {
-        return false;
+    simdRowsInterleaved().store(0);
+    auto state = fl::make_shared<SimdTaskState>();
+    if (!state) return false;
+    state->check[1].seed = 99;
+    fl::task::Handle tasks[2];
+    for (int i = 0; i < 2; i++) {
+        fl::task::CoroutineConfig config;
+        config.func = [state, i]() { state->run(i); };
+        config.name = "simd_check";
+        config.core_id = 0;
+        tasks[i] = fl::task::coroutine(config);
     }
-    check->seed = 99;
-    bool ok = true;
-    int switches = 0;
     const fl::u32 start = fl::millis();
-    while (fl::millis() - start < 500) {
-        const fl::u32 before = background->rows;
-        if (!check->row(100, (switches & 1) != 0)) ok = false;
-        if (background->rows != before) switches++;
+    while ((tasks[0].isRunning() || tasks[1].isRunning()) &&
+           fl::millis() - start < 3000) {
+        fl::delay(10);
     }
-    background->stop = true;
-    while (!background->done) vTaskDelay(1);
-    vTaskDelay(2);  // let the task leave its stack
-    return ok && background->ok && switches > 20;
+    const bool finished = !tasks[0].isRunning() && !tasks[1].isRunning();
+    simdRowsInterleaved().store(state->interleaved.load());
+    return finished && state->ok.load();
 }
-#endif
 
 // Time 256 bytes through one operation, vector and scalar, `iters` times.
 template <typename Op>
@@ -237,7 +242,9 @@ inline void benchVectorVsScalar(fl::json& out, const char* name, int iters) {
     const fl::u32 t1 = fl::micros();
     for (int n = 0; n < iters; n++) {
         a[n & 255] = static_cast<fl::u8>(n);
-        for (int i = 0; i < 256; i++) r[i] = Op::scalar(a[i], b[i]);
+        for (int i = 0; i < 256; i++) {
+            r[i] = Op::scalar(a[i], b[i & Op::kScalarMask]);
+        }
         sink = r[(n * 5) & 255];
     }
     const fl::u32 t2 = fl::micros();
@@ -249,7 +256,8 @@ inline void benchVectorVsScalar(fl::json& out, const char* name, int iters) {
 }
 
 // The u32x4 bitwise operations, on the same 256 bytes.
-struct Vs_xor_u32_4 {
+struct VsXorU32x4 {
+    static constexpr int kScalarMask = 255;
     static void vec(const fl::u8* a, const fl::u8* b, fl::u8* out) {
         const fl::u32* wa = reinterpret_cast<const fl::u32*>(a);  // ok reinterpret cast - aligned bench buffer
         const fl::u32* wb = reinterpret_cast<const fl::u32*>(b);  // ok reinterpret cast - aligned bench buffer
@@ -262,14 +270,14 @@ struct Vs_xor_u32_4 {
 
 inline fl::json runVectorVsScalarBenchmark(int iters) {
     fl::json out = fl::json::object();
-    benchVectorVsScalar<Vs_add_sat_u8_16>(out, "add_sat_u8_16", iters);
-    benchVectorVsScalar<Vs_sub_sat_u8_16>(out, "sub_sat_u8_16", iters);
-    benchVectorVsScalar<Vs_min_u8_16>(out, "min_u8_16", iters);
-    benchVectorVsScalar<Vs_max_u8_16>(out, "max_u8_16", iters);
-    benchVectorVsScalar<Vs_and_u8_16>(out, "and_u8_16", iters);
-    benchVectorVsScalar<Vs_andnot_u8_16>(out, "andnot_u8_16", iters);
-    benchVectorVsScalar<Vs_scale_u8_16>(out, "scale_u8_16", iters);
-    benchVectorVsScalar<Vs_xor_u32_4>(out, "xor_u32_4", iters);
+    benchVectorVsScalar<VsAddSatU8x16>(out, "add_sat_u8_16", iters);
+    benchVectorVsScalar<VsSubSatU8x16>(out, "sub_sat_u8_16", iters);
+    benchVectorVsScalar<VsMinU8x16>(out, "min_u8_16", iters);
+    benchVectorVsScalar<VsMaxU8x16>(out, "max_u8_16", iters);
+    benchVectorVsScalar<VsAndU8x16>(out, "and_u8_16", iters);
+    benchVectorVsScalar<VsAndnotU8x16>(out, "andnot_u8_16", iters);
+    benchVectorVsScalar<VsScaleU8x16>(out, "scale_u8_16", iters);
+    benchVectorVsScalar<VsXorU32x4>(out, "xor_u32_4", iters);
     return out;
 }
 

@@ -33,7 +33,7 @@
 #include "fl/stl/noexcept.h"
 #include "fl/stl/span.h"
 
-#define FL_WAVE_SIMD_HAS_ROW 1
+#define FL_WAVE_SIMD_HAS_ROW
 
 namespace fl {
 namespace wave_detail {
@@ -134,7 +134,7 @@ struct WaveRowPie {
             -1,
             // Per block from here on.
             static_cast<i16>(-2 * row.courantSqQ15),
-            static_cast<i16>(-row.dampDecayQ15),
+            static_cast<i16>(0u - static_cast<u32>(row.dampDecayQ15)),
             row.floorQ15,
         };
         const i16* kp = k;
@@ -231,7 +231,7 @@ struct WaveRowPie {
                -20,
                {0},
                {-64, row.courantSqQ15, -5, -126, 12288, 10923, -2048,
-                static_cast<i16>(-row.dampDecayQ15), row.floorQ15}};
+                static_cast<i16>(0u - static_cast<u32>(row.dampDecayQ15)), row.floorQ15}};
         const i16* kp = k.once;
         const i16* north_west = at.above - 1;
         const i16* west = at.curr - 1;

@@ -10,7 +10,8 @@
 /// arithmetic. Targets with no backend here run the scalar row.
 ///
 /// The ESP32-S3 is the exception. The compiler cannot hold its vectors in a
-/// variable, so that backend is a whole row loop (FL_WAVE_SIMD_HAS_ROW).
+/// variable, so that backend is a whole row loop (FL_WAVE_SIMD_HAS_ROW,
+/// defined only there).
 
 #include "platforms/shared/wave_simd_x86.hpp"  // IWYU pragma: keep
 #include "platforms/arm/wave_simd_neon.hpp"    // IWYU pragma: keep
@@ -21,7 +22,4 @@
 #endif
 #ifndef FL_WAVE_SIMD_HAS_256
 #define FL_WAVE_SIMD_HAS_256 0
-#endif
-#ifndef FL_WAVE_SIMD_HAS_ROW
-#define FL_WAVE_SIMD_HAS_ROW 0
 #endif

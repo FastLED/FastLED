@@ -86,6 +86,8 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
         response.set("totalTests", static_cast<int64_t>(num_tests));
         response.set("passedTests", static_cast<int64_t>(passed_count));
         response.set("failedTests", static_cast<int64_t>(failed_count));
+        response.set("rowsInterleavedAcrossTasks",
+                     static_cast<int64_t>(autoresearch::simd_check::simdRowsInterleaved().load()));
         if (failed_count > 0) {
             response.set("failures", failures);
         }
