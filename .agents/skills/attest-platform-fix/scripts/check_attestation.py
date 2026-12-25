@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 import sys
+from collections import Counter
 
 from running_process import PIPE, RunningProcess
 
@@ -20,7 +21,8 @@ FIELDS = (
     "Host checks",
     "Not covered",
 )
-TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
+HEADING = "## Hardware attestation"
+MAINTAINER_ROLES = {"admin", "maintain"}
 ELIGIBLE = (
     "src/",
     "tests/",
@@ -32,6 +34,12 @@ ELIGIBLE = (
 )
 # Every other type, such as .toml, .json or .cmake, may configure a build.
 SOURCE_SUFFIXES = (".h", ".hpp", ".c", ".cpp", ".S", ".ino", ".py", ".md")
+# These write the board's platformio.ini, so they are build files.
+BUILD_SCRIPTS = {
+    "ci/autoresearch/embedded_fs.py",
+    "ci/autoresearch/spi_provider.py",
+    "ci/autoresearch/staging.py",
+}
 FAILED = {"failure", "timed_out", "startup_failure", "action_required", "error"}
 QUERY = """
 query($number: Int!) {
@@ -42,7 +50,7 @@ query($number: Int!) {
         pageInfo { hasNextPage }
         nodes { isResolved }
       }
-      comments(last: 100) { nodes { authorAssociation body } }
+      comments(last: 100) { nodes { author { login } body } }
     }
   }
 }
@@ -85,11 +93,27 @@ def is_source(path: str) -> bool:
         path.endswith(SOURCE_SUFFIXES)
         and not path.rpartition("/")[2].startswith("_build.")
         and not path.startswith("src/fl/build/")
+        and path not in BUILD_SCRIPTS
     )
 
 
+def attestation_comments(pr: dict) -> list[tuple[str, str]]:
+    """Return the author and text of every attestation comment, oldest first."""
+    return [
+        (c["author"]["login"], c["body"])
+        for c in pr["comments"]["nodes"]
+        if c["author"] and c["body"].lstrip().startswith(HEADING)
+    ]
+
+
+def is_maintainer(login: str) -> bool:
+    """Ask GitHub for the role: membership alone does not make a maintainer."""
+    role = json.loads(gh(f"repos/{REPO}/collaborators/{login}/permission"))
+    return role["role_name"] in MAINTAINER_ROLES
+
+
 def failures(commit: str) -> list[str]:
-    """Name every failed check and status on a commit, once per failure."""
+    """Name every check and status whose newest result on a commit is a failure."""
     base = f"repos/{REPO}/commits/{commit}"
     pages = json.loads(gh(f"{base}/check-runs?per_page=100", "--paginate", "--slurp"))
     results = [(c["name"], c["conclusion"]) for p in pages for c in p["check_runs"]]
@@ -105,13 +129,32 @@ def failures(commit: str) -> list[str]:
     return sorted(failed)
 
 
-def without_infra(failed: list[str], excused: list[str]) -> list[str]:
+def failed_attempts(commit: str) -> Counter[str]:
+    """Count the failures of each name, including those a later run replaced."""
+    base = f"repos/{REPO}/commits/{commit}"
+    query = f"{base}/check-runs?filter=all&per_page=100"
+    pages = json.loads(gh(query, "--paginate", "--slurp"))
+    runs = [(c["name"], c["conclusion"]) for p in pages for c in p["check_runs"]]
+    if len(runs) != pages[0]["total_count"]:
+        sys.exit("not every check run could be read; run the check again")
+    pages = json.loads(gh(f"{base}/statuses?per_page=100", "--paginate", "--slurp"))
+    runs += [(c["context"], c["state"]) for page in pages for c in page]
+    return Counter(name for name, conclusion in runs if conclusion in FAILED)
+
+
+def without_infra(
+    failed: list[str], excused: list[str], attempts: Counter[str]
+) -> list[str]:
     """Drop excused checks, but keep a name that failed more than once."""
-    return [n for n in failed if n not in excused or failed.count(n) > 1]
+    return [n for n in failed if n not in excused or attempts[n] > 1]
 
 
 def problems(
-    pr: dict, files: list[dict], master_paths: list[str], failed_checks: list[str]
+    pr: dict,
+    files: list[dict],
+    master_paths: list[str],
+    failed_checks: list[str],
+    maintainers: set[str],
 ) -> list[str]:
     """List every rule the PR breaks; an empty list means it may be merged."""
     found: list[str] = []
@@ -148,10 +191,7 @@ def problems(
         )
 
     attestations = [
-        c["body"]
-        for c in pr["comments"]["nodes"]
-        if c["authorAssociation"] in TRUSTED
-        and c["body"].lstrip().startswith("## Hardware attestation")
+        body for login, body in attestation_comments(pr) if login in maintainers
     ]
     if not attestations:
         found.append("a maintainer has not posted a '## Hardware attestation' comment")
@@ -188,8 +228,13 @@ def main() -> int:
         print("The branch is too far behind master: merge it and retest.")
         return 1
     master_paths = changed_paths(compare["files"])
-    failed = without_infra(failures(pr["headRefOid"]), args.infra_failure)
-    found = problems(pr, files, master_paths, failed)
+    failed = failures(pr["headRefOid"])
+    if args.infra_failure:
+        attempts = failed_attempts(pr["headRefOid"])
+        failed = without_infra(failed, args.infra_failure, attempts)
+    authors = {login for login, _ in attestation_comments(pr)}
+    maintainers = {login for login in authors if is_maintainer(login)}
+    found = problems(pr, files, master_paths, failed, maintainers)
     if found:
         print(f"PR #{args.pr} may not be merged past the queue:")
         for item in found:

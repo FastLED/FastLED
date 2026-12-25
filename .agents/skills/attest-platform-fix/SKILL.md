@@ -38,7 +38,8 @@ All of these:
   `ci/autoresearch/`, `ci/tests/`, `docs/` and `agents/docs/`. Everything else
   uses the merge queue: other sketches, `.github/`, other CI code, build files in
   any directory (everything that is not C, C++, assembly, Python or Markdown, plus
-  `_build.*` and `src/fl/build/`), dependency or version bumps, and releases.
+  `_build.*`, `src/fl/build/` and the AutoResearch scripts that write
+  `platformio.ini`), dependency or version bumps, and releases.
 
 ## Steps
 
@@ -55,7 +56,8 @@ All of these:
 4. Test the case the PR fixes, and one ordinary case that worked before. Compare
    the received data byte by byte where a loopback exists.
 5. Run lint, and the host tests if they are needed.
-6. Post the attestation as a PR comment, in the format below.
+6. Post the attestation as a PR comment, in the format below. Its author needs the
+   maintain or admin role.
 7. Check it: `uv run python .agents/skills/attest-platform-fix/scripts/check_attestation.py <PR>`.
    It prints the merge command only if the rules it can check hold.
 8. Read the evidence once more and run that command at once. It pins only the
