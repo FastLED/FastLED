@@ -19,11 +19,9 @@ and removals.
 #include "fl/stl/bit_cast.h"
 #include "fl/stl/bitset.h"
 #include "fl/stl/move.h"
-#include "fl/stl/optional.h"
 #include "fl/stl/pair.h"
 #include "fl/stl/type_traits.h"
 #include "fl/stl/new.h"  // placement new for the rehash scratch  // IWYU pragma: keep
-#include "fl/system/sketch_macros.h"  // FL_PLATFORM_HAS_LARGE_MEMORY
 #include "fl/stl/vector.h"
 #include "fl/stl/unordered_map_basic.h"  // type-erased probing helper (#3235 Tier 1C)
 #include "fl/stl/initializer_list.h"  // IWYU pragma: keep
@@ -319,67 +317,21 @@ class FL_ALIGN unordered_map {
 
     // returns true if (size + tombs)/capacity > _max_load/256
     bool needs_rehash() const FL_NO_EXCEPT {
-        return NeedsRehash(_size, _buckets.size(), _tombstones, mLoadFactor);
+        // A moved-from map has no buckets.
+        return _buckets.empty() ||
+               NeedsRehash(_size, _buckets.size(), _tombstones, mLoadFactor);
     }
 
     // insert or overwrite - returns pair<iterator, bool>
     // iterator points to element, bool is true if inserted, false if updated
     pair<iterator, bool> insert(const Key &key, const T &value) FL_NO_EXCEPT {
-        const bool will_rehash = needs_rehash();
-        if (will_rehash) {
-            // if half the buckets are tombstones, rehash inline to prevent
-            // memory spill over into the heap.
-            if (_tombstones > _size) {
-                rehash_inline_no_resize();
-            } else {
-                rehash_internal(_buckets.size() * 2);
-            }
-        }
-        fl::size idx;
-        bool is_new;
-        fl::pair<fl::size, bool> p = find_slot(key);
-        idx = p.first;
-        is_new = p.second;
-        if (is_new) {
-            _buckets[idx].key = key;
-            _buckets[idx].value = value;
-            mark_occupied(idx);
-            ++_size;
-        } else {
-            FASTLED_ASSERT(idx != npos(), "unordered_map::insert: invalid index");
-            _buckets[idx].value = value;
-        }
-        return {iterator(this, idx), is_new};
+        return add_or_assign(key, value);
     }
 
     // Move version of insert - returns pair<iterator, bool>
     // iterator points to element, bool is true if inserted, false if updated
     pair<iterator, bool> insert(Key &&key, T &&value) FL_NO_EXCEPT {
-        const bool will_rehash = needs_rehash();
-        if (will_rehash) {
-            // if half the buckets are tombstones, rehash inline to prevent
-            // memory spill over into the heap.
-            if (_tombstones > _size) {
-                rehash_inline_no_resize();
-            } else {
-                rehash_internal(_buckets.size() * 2);
-            }
-        }
-        fl::size idx;
-        bool is_new;
-        fl::pair<fl::size, bool> p = find_slot(key);
-        idx = p.first;
-        is_new = p.second;
-        if (is_new) {
-            _buckets[idx].key = fl::move(key);
-            _buckets[idx].value = fl::move(value);
-            mark_occupied(idx);
-            ++_size;
-        } else {
-            FASTLED_ASSERT(idx != npos(), "unordered_map::insert: invalid index");
-            _buckets[idx].value = fl::move(value);
-        }
-        return {iterator(this, idx), is_new};
+        return add_or_assign(fl::move(key), fl::move(value));
     }
 
     // Pair-based insert (const) - std::unordered_map compatible
@@ -414,56 +366,12 @@ class FL_ALIGN unordered_map {
     // insert_or_assign() - C++17: insert new element or update existing
     // Returns pair<iterator, bool> where bool is true if inserted, false if updated
     pair<iterator, bool> insert_or_assign(const Key &key, T &&value) FL_NO_EXCEPT {
-        const bool will_rehash = needs_rehash();
-        if (will_rehash) {
-            if (_tombstones > _size) {
-                rehash_inline_no_resize();
-            } else {
-                rehash_internal(_buckets.size() * 2);
-            }
-        }
-        fl::size idx;
-        bool is_new;
-        fl::pair<fl::size, bool> p = find_slot(key);
-        idx = p.first;
-        is_new = p.second;
-        if (is_new) {
-            _buckets[idx].key = key;
-            _buckets[idx].value = fl::move(value);
-            mark_occupied(idx);
-            ++_size;
-        } else {
-            FASTLED_ASSERT(idx != npos(), "unordered_map::insert_or_assign: invalid index");
-            _buckets[idx].value = fl::move(value);
-        }
-        return {iterator(this, idx), is_new};
+        return add_or_assign(key, fl::move(value));
     }
 
     // insert_or_assign() with move key - C++17
     pair<iterator, bool> insert_or_assign(Key &&key, T &&value) FL_NO_EXCEPT {
-        const bool will_rehash = needs_rehash();
-        if (will_rehash) {
-            if (_tombstones > _size) {
-                rehash_inline_no_resize();
-            } else {
-                rehash_internal(_buckets.size() * 2);
-            }
-        }
-        fl::size idx;
-        bool is_new;
-        fl::pair<fl::size, bool> p = find_slot(key);
-        idx = p.first;
-        is_new = p.second;
-        if (is_new) {
-            _buckets[idx].key = fl::move(key);
-            _buckets[idx].value = fl::move(value);
-            mark_occupied(idx);
-            ++_size;
-        } else {
-            FASTLED_ASSERT(idx != npos(), "unordered_map::insert_or_assign: invalid index");
-            _buckets[idx].value = fl::move(value);
-        }
-        return {iterator(this, idx), is_new};
+        return add_or_assign(fl::move(key), fl::move(value));
     }
 
     // emplace() - construct element in-place from arguments
@@ -488,55 +396,15 @@ class FL_ALIGN unordered_map {
     // Advantage: doesn't move key if element already exists
     template<typename... Args>
     pair<iterator, bool> try_emplace(const Key& k, Args&&... args) FL_NO_EXCEPT {
-        const bool will_rehash = needs_rehash();
-        if (will_rehash) {
-            if (_tombstones > _size) {
-                rehash_inline_no_resize();
-            } else {
-                rehash_internal(_buckets.size() * 2);
-            }
-        }
-        fl::size idx;
-        bool is_new;
-        fl::pair<fl::size, bool> p = find_slot(k);
-        idx = p.first;
-        is_new = p.second;
-        if (is_new) {
-            // Key doesn't exist, construct in place
-            _buckets[idx].key = k;
-            _buckets[idx].value = T(fl::forward<Args>(args)...);
-            mark_occupied(idx);
-            ++_size;
-        }
-        // If not new, key already exists - don't construct value, just return existing iterator
-        return {iterator(this, idx), is_new};
+        const pair<fl::size, bool> p = find_or_add(needs_rehash(), k, EmplaceTag{}, fl::forward<Args>(args)...);
+        return {iterator_at(p.first), p.second};
     }
 
     // try_emplace() with move key - C++17
     template<typename... Args>
     pair<iterator, bool> try_emplace(Key&& k, Args&&... args) FL_NO_EXCEPT {
-        const bool will_rehash = needs_rehash();
-        if (will_rehash) {
-            if (_tombstones > _size) {
-                rehash_inline_no_resize();
-            } else {
-                rehash_internal(_buckets.size() * 2);
-            }
-        }
-        fl::size idx;
-        bool is_new;
-        fl::pair<fl::size, bool> p = find_slot(k);
-        idx = p.first;
-        is_new = p.second;
-        if (is_new) {
-            // Key doesn't exist, construct in place with moved key
-            _buckets[idx].key = fl::move(k);
-            _buckets[idx].value = T(fl::forward<Args>(args)...);
-            mark_occupied(idx);
-            ++_size;
-        }
-        // If not new, key already exists - don't move key or construct value
-        return {iterator(this, idx), is_new};
+        const pair<fl::size, bool> p = find_or_add(needs_rehash(), fl::move(k), EmplaceTag{}, fl::forward<Args>(args)...);
+        return {iterator_at(p.first), p.second};
     }
 
     // remove key; returns true if removed
@@ -680,49 +548,14 @@ class FL_ALIGN unordered_map {
     }
 
     // access or default-construct
+    // If the map is full and out of memory, this asserts and returns a shared
+    // dummy value. Use insert_or_assign() or try_emplace() to detect that.
     T &operator[](const Key &key) FL_NO_EXCEPT {
-        fl::size idx;
-        bool is_new;
-
-        fl::pair<fl::size, bool> p = find_slot(key);
-        idx = p.first;
-        is_new = p.second;
-        
-        // Check if find_slot failed to find a valid slot (unordered_map is full)
+        const fl::size idx = find_or_add(false, key, EmplaceTag{}).first;
         if (idx == npos()) {
-            // Need to resize to make room
-            if (needs_rehash()) {
-                // if half the buckets are tombstones, rehash inline to prevent
-                // memory growth. Otherwise, double the size.
-                if (_tombstones >= _buckets.size() / 2) {
-                    rehash_inline_no_resize();
-                } else {
-                    rehash_internal(_buckets.size() * 2);
-                }
-            } else {
-                // Force a rehash with double size if needs_rehash() doesn't detect the issue
-                rehash_internal(_buckets.size() * 2);
-            }
-            
-            // Try find_slot again after resize
-            p = find_slot(key);
-            idx = p.first;
-            is_new = p.second;
-            
-            // If still npos() after resize, allocation failed catastrophically
-            if (idx == npos()) {
-                // This should never happen after a successful resize
-                static T default_value{};
-                FASTLED_ASSERT(false, "unordered_map::operator[]: Failed to allocate after rehash");
-                return default_value;
-            }
-        }
-        
-        if (is_new) {
-            _buckets[idx].key = key;
-            _buckets[idx].value = T{};
-            mark_occupied(idx);
-            ++_size;
+            static T default_value{};
+            FASTLED_ASSERT(false, "unordered_map::operator[]: Failed to allocate after rehash");
+            return default_value;
         }
         return _buckets[idx].value;
     }
@@ -816,6 +649,9 @@ class FL_ALIGN unordered_map {
     }
 
     void mark_occupied(fl::size idx) FL_NO_EXCEPT {
+        if (is_deleted(idx)) {
+            --_tombstones;
+        }
         _occupied.set(idx);
         _deleted.reset(idx);
     }
@@ -823,11 +659,6 @@ class FL_ALIGN unordered_map {
     void mark_deleted(fl::size idx) FL_NO_EXCEPT {
         _occupied.reset(idx);
         _deleted.set(idx);
-    }
-
-    void mark_empty(fl::size idx) FL_NO_EXCEPT {
-        _occupied.reset(idx);
-        _deleted.reset(idx);
     }
 
     using EntryAlign = max_align<Key, T>;
@@ -854,7 +685,7 @@ class FL_ALIGN unordered_map {
         fl::size first_tomb = npos();
 
         // Probe sequence comes from the shared (non-template) helper -- avoids
-        // duplicating the (cap <= 8 ? linear : quadratic-then-linear)
+        // duplicating the (cap <= 8 ? linear : triangular)
         // branch logic across every unordered_map<K, V, Hash, Equal>
         // instantiation. See FastLED #3235 Tier 1C.
         for (fl::size i = 0; i < cap; ++i) {
@@ -870,15 +701,9 @@ class FL_ALIGN unordered_map {
             }
         }
 
-        return {npos(), false};
+        // No empty bucket. A deleted one can still take the key.
+        return {first_tomb, first_tomb != npos()};
     }
-
-    // Re-export probing constants for backward compat (they used to live as
-    // a local enum here). Sourced from the shared helper.
-    enum {
-        kLinearProbingOnlySize  = detail::kUnorderedMapLinearProbeOnlyThreshold,
-        kQuadraticProbingTries  = detail::kUnorderedMapQuadraticProbingTries,
-    };
 
     fl::size find_index(const Key &key) const FL_NO_EXCEPT {
         const fl::size cap = _buckets.size();
@@ -897,164 +722,142 @@ class FL_ALIGN unordered_map {
         return npos();
     }
 
-    fl::size find_unoccupied_index_using_bitset(
-        const Key &key, const fl::bitset<1024> &occupied_set) const FL_NO_EXCEPT {
-        const fl::size cap = _buckets.size();
-        const fl::size mask = cap - 1;
-        const fl::size h = _hash(key) & mask;
+    using Buckets = fl::vector_inlined<Entry, INLINED_COUNT>;
 
-        // Probe via the shared helper -- see find_slot() comment above.
-        for (fl::size i = 0; i < cap; ++i) {
-            const fl::size idx = detail::unordered_map_probe_idx(h, i, mask, cap);
-            if (!occupied_set.test(idx)) {
-                return idx;
-            }
-        }
-        return npos();
-    }
-
-    void rehash_internal(fl::size new_cap) FL_NO_EXCEPT {
-        new_cap = next_power_of_two(new_cap);
-#if FL_PLATFORM_HAS_LARGE_MEMORY
-        // Large stacks: keep the scratch local and skip a heap round trip.
-        fl::vector_inlined<Entry, INLINED_COUNT> old(_buckets.get_resource());
-        fl::bitset<1024> old_occupied = _occupied;
-#else
-        // Small stacks: the old buckets (an inline Entry buffer) and the
-        // 1024-bit occupancy copy cost about 1 KB on the stack, which
-        // overflowed ESP8266's 4 KB loop stack when an RPC registry grew
-        // during setup(), so they come from the map's memory resource.
-        struct Scratch {
-            explicit Scratch(fl::memory_resource* r) FL_NO_EXCEPT : buckets(r) {}
-            fl::vector_inlined<Entry, INLINED_COUNT> buckets;
-            fl::bitset<1024> occupied;
-        };
+    fl::memory_resource* scratch_resource() const FL_NO_EXCEPT {
         fl::memory_resource* resource = _buckets.get_resource();
-        if (resource == nullptr) {
-            resource = fl::default_memory_resource();
-        }
-        void* mem = resource->allocate(sizeof(Scratch));
-        if (mem == nullptr) {
-            // Out of memory: stay at the current size. The table is at most
-            // 70% full, so inserts still find a slot and retry the grow.
-            return;
-        }
-        Scratch* scratch = new (mem) Scratch(resource);
-        fl::vector_inlined<Entry, INLINED_COUNT>& old = scratch->buckets;
-        fl::bitset<1024>& old_occupied = scratch->occupied;
-        old_occupied = _occupied;
-#endif
-
-        _buckets.swap(old);
-        _buckets.clear();
-        _buckets.assign(new_cap, Entry{});
-
-        _occupied.reset();
-        _occupied.resize(new_cap);
-        _deleted.reset();
-        _deleted.resize(new_cap);
-
-        _size = _tombstones = 0;
-
-        for (fl::size i = 0; i < old.size(); i++) {
-            if (old_occupied.test(i))
-                insert(fl::move(old[i].key), fl::move(old[i].value));
-        }
-#if !FL_PLATFORM_HAS_LARGE_MEMORY
-        scratch->~Scratch();
-        resource->deallocate(mem, sizeof(Scratch));
-#endif
+        return resource ? resource : fl::default_memory_resource();
     }
 
-    // Rehash the inline buckets without resizing
-    FL_DISABLE_WARNING_PUSH
-    FL_DISABLE_WARNING_NULL_DEREFERENCE
-    void rehash_inline_no_resize() FL_NO_EXCEPT {
-        // filter out tombstones and compact
-        fl::size cap = _buckets.size();
-        fl::size pos = 0;
-        // compact live elements to the left.
-        for (fl::size i = 0; i < cap; ++i) {
-            if (is_occupied(i)) {
-                if (pos != i) {
-                    _buckets[pos] = fl::move(_buckets[i]);
-                    mark_empty(i);
-                    mark_occupied(pos);
-                }
-                ++pos;
-            } else if (is_deleted(i)) {
-                mark_empty(i);
-            }
+    // Allocates a table of `cap` default entries, or returns null when out of
+    // memory. The table object holds an inline Entry buffer that is too big
+    // for an embedded task stack: growing an RPC registry overflowed ESP8266's
+    // 4 KB loop stack (#4926) and used 3.7 KB of the ESP32-C6 loop task's 8 KB
+    // (#2993).
+    Buckets* new_table(fl::size cap) const FL_NO_EXCEPT {
+        fl::memory_resource* resource = scratch_resource();
+        void* mem = resource->allocate(sizeof(Buckets));
+        if (mem == nullptr) {
+            return nullptr;
         }
+        Buckets* table = new (mem) Buckets(resource);
+        table->assign(cap, Entry{});
+        if (table->size() < cap) {
+            delete_table(table);
+            return nullptr;
+        }
+        return table;
+    }
 
-        fl::bitset<1024> occupied; // Preallocate a bitset of size 1024
-        // swap the components, this will happen at most N times,
-        // use the occupied bitset to track which entries are occupied
-        // in the array rather than just copied in.
-        fl::optional<Entry> tmp;
-        for (fl::size i = 0; i < _size; ++i) {
-            const bool already_finished = occupied.test(i);
-            if (already_finished) {
+    void delete_table(Buckets* table) const FL_NO_EXCEPT {
+        table->~Buckets();
+        scratch_resource()->deallocate(table, sizeof(Buckets));
+    }
+
+    // Moves every entry into `table` and uses it from now on. `added` is the
+    // bucket of an entry that the caller has already stored there, or npos().
+    void adopt_table(Buckets* table, fl::size added) FL_NO_EXCEPT {
+        const fl::size cap = table->size();
+        const fl::size mask = cap - 1;
+        // The new table has no deleted buckets, so _deleted can record its
+        // used ones until the two bitsets change places.
+        _deleted.reset();
+        _deleted.resize(cap);
+        if (added != npos()) {
+            _deleted.set(added);
+            ++_size;
+        }
+        for (fl::size i = 0; i < _buckets.size(); ++i) {
+            if (!is_occupied(i)) {
                 continue;
             }
-            auto &e = _buckets[i];
-            // FASTLED_ASSERT(e.state == EntryState::Occupied,
-            //                "unordered_map::rehash_inline_no_resize: invalid
-            //                state");
-
-            fl::size idx = find_unoccupied_index_using_bitset(e.key, occupied);
-            if (idx == npos()) {
-                // no more space
-                FASTLED_ASSERT(
-                    false, "unordered_map::rehash_inline_no_resize: invalid index");
-                return;
+            Entry& entry = _buckets[i];
+            const fl::size h = _hash(entry.key) & mask;
+            fl::size idx = h;
+            for (fl::size n = 1; _deleted.test(idx); ++n) {
+                idx = detail::unordered_map_probe_idx(h, n, mask, cap);
             }
-            // if idx < pos then we are moving the entry to a new location
-            FASTLED_ASSERT(!tmp,
-                           "unordered_map::rehash_inline_no_resize: invalid tmp");
-            if (idx >= _size) {
-                // directly move it now
-                _buckets[idx] = fl::move(e);
-                continue;
-            }
-            tmp = fl::move(e);
-            occupied.set(idx);
-            _buckets[idx] = fl::move(*tmp.ptr());
-            while (!tmp.empty()) {
-                // we have to find a place for temp.
-                // find new position for tmp.
-                auto key = tmp.ptr()->key;
-                fl::size new_idx =
-                    find_unoccupied_index_using_bitset(key, occupied);
-                if (new_idx == npos()) {
-                    // no more space
-                    FASTLED_ASSERT(
-                        false,
-                        "unordered_map::rehash_inline_no_resize: invalid index");
-                    return;
-                }
-                occupied.set(new_idx);
-                if (new_idx < _size) {
-                    // we have to swap the entry at new_idx with tmp
-                    fl::optional<Entry> tmp2 = fl::move(_buckets[new_idx]);
-                    _buckets[new_idx] = fl::move(*tmp.ptr());
-                    tmp = fl::move(tmp2);
-                } else {
-                    // we can just move tmp to new_idx
-                    _buckets[new_idx] = fl::move(*tmp.ptr());
-                    tmp.reset();
-                }
-            }
-            FASTLED_ASSERT(
-                occupied.test(i),
-                "unordered_map::rehash_inline_no_resize: invalid occupied");
-            FASTLED_ASSERT(
-                tmp.empty(), "unordered_map::rehash_inline_no_resize: invalid tmp");
+            (*table)[idx].key = fl::move(entry.key);
+            (*table)[idx].value = fl::move(entry.value);
+            _deleted.set(idx);
         }
-        // Reset tombstones count since we've cleared all deleted entries
+        _buckets.clear();
+        _buckets.swap(*table);
+        delete_table(table);
+
+        fl::swap(_occupied, _deleted);
+        _deleted.reset();
+        _deleted.resize(cap);
         _tombstones = 0;
     }
-    FL_DISABLE_WARNING_POP
+
+    // Out of memory: the map stays as it is.
+    void rehash_internal(fl::size new_cap) FL_NO_EXCEPT {
+        Buckets* table = new_table(next_power_of_two(new_cap));
+        if (table != nullptr) {
+            adopt_table(table, npos());
+        }
+    }
+
+    // insert() assigns, so T needs no copy constructor. Emplacing constructs
+    // and then moves, so T needs no copy assignment.
+    struct EmplaceTag {};
+    static void store(T& dst, const T& value) FL_NO_EXCEPT { dst = value; }
+    static void store(T& dst, T&& value) FL_NO_EXCEPT { dst = fl::move(value); }
+    template <typename... Args>
+    static void store(T& dst, EmplaceTag, Args&&... args) FL_NO_EXCEPT {
+        dst = T(fl::forward<Args>(args)...);
+    }
+
+    // Returns the bucket of `key`, and whether the key is new. A new key gets
+    // its value from store(value, args...). Returns npos() if the map is full and cannot
+    // grow; the arguments are then untouched.
+    template <typename K, typename... Args>
+    pair<fl::size, bool> find_or_add(bool over_limit, K&& key, Args&&... args) FL_NO_EXCEPT {
+        const pair<fl::size, bool> p = find_slot(key);
+        const fl::size idx = p.first;
+        if (idx != npos() && !p.second) {
+            return p;
+        }
+        if (over_limit || idx == npos()) {
+            // More deleted buckets than entries: clean up, do not grow.
+            const fl::size cap = _buckets.size();
+            Buckets* table = new_table(next_power_of_two(_tombstones > _size ? cap : cap * 2));
+            if (table != nullptr) {
+                // Store the new entry before the others move: the arguments
+                // may refer to one of them.
+                const fl::size added = _hash(key) & (table->size() - 1);
+                Entry& entry = (*table)[added];
+                entry.key = fl::forward<K>(key);
+                store(entry.value, fl::forward<Args>(args)...);
+                adopt_table(table, added);
+                return {added, true};
+            }
+            if (idx == npos()) {
+                return p;
+            }
+        }
+        Entry& entry = _buckets[idx];
+        entry.key = fl::forward<K>(key);
+        store(entry.value, fl::forward<Args>(args)...);
+        mark_occupied(idx);
+        ++_size;
+        return p;
+    }
+
+    iterator iterator_at(fl::size idx) FL_NO_EXCEPT {
+        return idx == npos() ? end() : iterator(this, idx);
+    }
+
+    template <typename K, typename V>
+    pair<iterator, bool> add_or_assign(K&& key, V&& value) FL_NO_EXCEPT {
+        const pair<fl::size, bool> p =
+            find_or_add(needs_rehash(), fl::forward<K>(key), fl::forward<V>(value));
+        if (p.first != npos() && !p.second) {
+            _buckets[p.first].value = fl::forward<V>(value);  // not used yet
+        }
+        return {iterator_at(p.first), p.second};
+    }
 
   public:
     /// Equality comparison (map equality: same key-value pairs, order-independent)

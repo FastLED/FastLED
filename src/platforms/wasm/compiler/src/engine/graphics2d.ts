@@ -104,7 +104,10 @@ export class GraphicsManager2D implements RendererBackend {
   }
 
   private initWebGL(): void {
-    const gl = (this.canvas.getContext('webgl2') ?? this.canvas.getContext('webgl')) as WebGLRenderingContext | null;
+    // Save PNG reads the canvas at any time, also while the sketch is paused.
+    const keep = { preserveDrawingBuffer: true };
+    const gl = (this.canvas.getContext('webgl2', keep) ??
+      this.canvas.getContext('webgl', keep)) as WebGLRenderingContext | null;
     if (!gl) {
       return;
     }

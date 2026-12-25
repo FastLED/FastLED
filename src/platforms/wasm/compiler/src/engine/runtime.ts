@@ -994,7 +994,7 @@ export class FastLEDRuntime {
     const state = engineStore.getSnapshot();
     const workerCapture = !this.renderOnMainThread && this.worker && this.isWorkerActive
       ? async (): Promise<Blob | null> => {
-          const resp = (await this.sendMessageWithResponse({ type: 'fastled_test_capture' }, [], 5000)) as {
+          const resp = (await this.sendMessageWithResponse({ type: 'fastled_test_capture' })) as {
             bytes?: ArrayBuffer;
           };
           return resp?.bytes ? new Blob([resp.bytes], { type: 'image/png' }) : null;

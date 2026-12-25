@@ -1036,9 +1036,10 @@ FL_TEST_CASE("RMT5 driver - failed submission releases the frame") {
     FL_SUBCASE("single strip") {}
     FL_SUBCASE("multiple strips") {
         driver->enqueue(second);
-        // Rebinding the idle channel in-place keeps the original handle.
+        // Both channels exist before the first strip starts (#5712), so the
+        // second strip keeps its own.
         retry = second;
-        retryHandle = 1;
+        retryHandle = 2;
     }
     driver->show();
     mock.setTransmitFailure(false);
@@ -1398,14 +1399,14 @@ FL_TEST_CASE("RMT5 driver - ESP32-C6 single strip gets 2x (96 words) and shrinks
         memMgr.resetPool();
     });
     memMgr.configurePool(96, 48, 2);  // ESP32-C6: 2 x 48-word TX pool, no DMA
-    network.setActive(true);
+    network.setActive(false);
     network.hasChanged();
 
     auto driver = ChannelEngineRMT::create();
     auto stripA = createChannelData(21, 10);
     auto stripB = createChannelData(22, 10);
 
-    // Frame 1: single strip with Wi-Fi active must receive full 2x (96 symbols).
+    // Frame 1: a single strip must receive full 2x (96 symbols).
     driver->enqueue(stripA);
     driver->show();
     {
@@ -1495,7 +1496,7 @@ FL_TEST_CASE("RMT5 driver - ESP32-C6 two strips from frame 1 share 96 words at 4
         memMgr.resetPool();
     });
     memMgr.configurePool(96, 48, 2);  // ESP32-C6: 2 x 48-word TX pool
-    network.setActive(true);
+    network.setActive(false);
     network.hasChanged();
 
     auto driver = ChannelEngineRMT::create();
@@ -1568,6 +1569,215 @@ FL_TEST_CASE("RMT5 driver - Tight 384-word pool upgrades 2 strips 2x -> 3x via P
         mock.simulateTransmitDone(reinterpret_cast<void*>(static_cast<intptr_t>(id)));
     }
     FL_CHECK(driver->poll() == DriverState::READY);
+    driver.reset();
+}
+
+namespace {
+
+/// Complete transmissions until every queued strip has been sent.
+void drainFrame(ChannelEngineRMT& driver, Rmt5PeripheralMock& mock) {
+    for (int round = 0; round < 32; ++round) {
+        for (int id = 1; id <= 32; ++id) {
+            mock.simulateTransmitDone(
+                reinterpret_cast<void*>(static_cast<intptr_t>(id)));
+        }
+        if (driver.poll() == DriverState::READY) {
+            break;
+        }
+    }
+}
+
+struct NetworkPoolCase {
+    const char* chip;
+    size_t totalWords;
+    size_t wordsPerBlock;
+    size_t maxBlocks;
+    size_t strips;
+    size_t idleChannels;
+    size_t idleWords;
+    size_t networkChannels;
+    size_t networkWords;
+};
+
+const NetworkPoolCase kNetworkPools[] = {
+    {"C3/C6/H2/C5", 96, 48, 2, 2, 2, 48, 1, 96},
+    {"S3 on-chip", 192, 48, 4, 4, 4, 48, 1, 144},
+    {"S2", 256, 64, 4, 4, 4, 64, 1, 192},
+    {"classic ESP32", 512, 64, 8, 8, 8, 64, 2, 192},
+};
+
+/// Shows one frame and checks how many strips start at once, at what buffer
+/// size, and that the rest are time-multiplexed at the same size.
+void checkNetworkPoolFrame(ChannelEngineRMT& driver, Rmt5PeripheralMock& mock,
+                           fl::span<const ChannelDataPtr> strips,
+                           size_t channels, size_t words) {
+    const size_t before = mock.getTransmissionHistory().size();
+    for (const auto& strip : strips) {
+        driver.enqueue(strip);
+    }
+    driver.show();
+    FL_CHECK_EQ(mock.getTransmissionHistory().size() - before, channels);
+    FL_CHECK_EQ(mock.getChannelCount(), channels);
+    // Creating a channel while a strip is sending can corrupt that strip, so
+    // every channel must exist before the first one starts.
+    FL_REQUIRE_GT(mock.getTransmissionHistory().size(), before);
+    FL_CHECK_EQ(mock.getTransmissionHistory()[before].channel_count, channels);
+    drainFrame(driver, mock);
+    FL_CHECK(driver.poll() == DriverState::READY);
+
+    const auto& history = mock.getTransmissionHistory();
+    FL_REQUIRE_EQ(history.size() - before, strips.size());
+    fl::u64 seenPins = 0;
+    for (size_t i = before; i < history.size(); ++i) {
+        FL_CHECK_EQ(history[i].mem_block_symbols, words);
+        const fl::u64 pinBit = fl::u64(1) << history[i].gpio_pin;
+        FL_CHECK_EQ(seenPins & pinBit, 0u);
+        seenPins |= pinBit;
+    }
+}
+
+} // namespace
+
+// Intended behaviour, not a tuning detail: with Wi-Fi on, the driver drops to the
+// channels that fit with full buffers (1 on-chip, 2 on classic ESP32) and strips
+// take turns. It was added in 4d200aa2c4 and lost unnoticed in 859738363c, which
+// shrank the buffers instead. Do not relax these checks to make a change pass.
+FL_TEST_CASE("RMT5 driver - Wi-Fi reduces channels and strips take turns on full buffers (#5712)") {
+    for (const bool activeFromFrame1 : {true, false}) {
+        for (const auto& c : kNetworkPools) {
+            FL_CAPTURE(c.chip);
+            FL_CAPTURE(activeFromFrame1);
+            resetMock();
+            auto& mock = Rmt5PeripheralMock::instance();
+            auto& network = fl::detail::NetworkStateTracker::instance();
+            auto& memMgr = RmtMemoryManager::instance();
+            auto cleanup = fl::make_scope_exit([&] {
+                network.setActive(false);
+                network.hasChanged();
+                memMgr.resetPool();
+            });
+            memMgr.configurePool(c.totalWords, c.wordsPerBlock, c.maxBlocks);
+
+            fl::vector<ChannelDataPtr> strips;
+            for (size_t i = 0; i < c.strips; ++i) {
+                strips.push_back(createChannelData(18 + static_cast<int>(i), 10));
+            }
+
+            auto driver = ChannelEngineRMT::create();
+            if (!activeFromFrame1) {
+                checkNetworkPoolFrame(*driver, mock, strips, c.idleChannels,
+                                      c.idleWords);
+            }
+            network.setActive(true);
+            checkNetworkPoolFrame(*driver, mock, strips, c.networkChannels,
+                                  c.networkWords);
+            checkNetworkPoolFrame(*driver, mock, strips, c.networkChannels,
+                                  c.networkWords);
+            // Network off: back to one channel per strip.
+            network.setActive(false);
+            checkNetworkPoolFrame(*driver, mock, strips, c.idleChannels,
+                                  c.idleWords);
+            driver.reset();
+        }
+    }
+}
+
+// #1873: a second strip on an ESP32-C3 must never fail to get a channel, with
+// Wi-Fi off, on, or changing between any two frames.
+FL_TEST_CASE("RMT5 driver - ESP32-C3 sends every strip each frame while Wi-Fi toggles (#5712, #1873)") {
+    for (const size_t stripCount : {size_t(2), size_t(5)}) {
+        FL_CAPTURE(stripCount);
+        resetMock();
+        auto& mock = Rmt5PeripheralMock::instance();
+        auto& network = fl::detail::NetworkStateTracker::instance();
+        auto& memMgr = RmtMemoryManager::instance();
+        auto cleanup = fl::make_scope_exit([&] {
+            network.setActive(false);
+            network.hasChanged();
+            memMgr.resetPool();
+        });
+        memMgr.configurePool(96, 48, 2);
+
+        fl::vector<ChannelDataPtr> strips;
+        for (size_t i = 0; i < stripCount; ++i) {
+            strips.push_back(createChannelData(18 + static_cast<int>(i), 10));
+        }
+        auto driver = ChannelEngineRMT::create();
+        for (int frame = 0; frame < 20; ++frame) {
+            FL_CAPTURE(frame);
+            const bool wifi = (frame / 3) % 2 == 1;
+            network.setActive(wifi);
+            checkNetworkPoolFrame(*driver, mock, strips, wifi ? 1 : 2,
+                                  wifi ? 96 : 48);
+        }
+        driver.reset();
+    }
+}
+
+FL_TEST_CASE("RMT5 driver - strips added under Wi-Fi queue instead of shrinking buffers (#5712)") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& network = fl::detail::NetworkStateTracker::instance();
+    auto& memMgr = RmtMemoryManager::instance();
+    auto cleanup = fl::make_scope_exit([&] {
+        network.setActive(false);
+        network.hasChanged();
+        memMgr.resetPool();
+    });
+    memMgr.configurePool(96, 48, 2);
+    network.setActive(true);
+
+    auto driver = ChannelEngineRMT::create();
+    const ChannelDataPtr strips[] = {createChannelData(21, 10),
+                                     createChannelData(22, 10)};
+    checkNetworkPoolFrame(*driver, mock, fl::span<const ChannelDataPtr>(strips, 1), 1, 96);
+    checkNetworkPoolFrame(*driver, mock, fl::span<const ChannelDataPtr>(strips, 2), 1, 96);
+    driver.reset();
+}
+
+FL_TEST_CASE("RMT5 driver - Wi-Fi reduces ESP32-S3 to DMA plus one 3x on-chip channel (#5712)") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto& network = fl::detail::NetworkStateTracker::instance();
+    auto& memMgr = RmtMemoryManager::instance();
+    auto cleanup = fl::make_scope_exit([&] {
+        network.setActive(false);
+        network.hasChanged();
+        memMgr.setDMAHardwareAvailable(false);
+        memMgr.resetPool();
+    });
+    memMgr.configurePool(192, 48, 4);
+    network.setActive(true);
+
+    auto driver = ChannelEngineRMT::create();
+    // The stub grants DMA to every caller, so model the single S3 DMA channel
+    // by withdrawing it once the first long strip owns it.
+    memMgr.setDMAHardwareAvailable(true);
+    driver->enqueue(createChannelData(17, 200));
+    driver->show();
+    memMgr.setDMAHardwareAvailable(false);
+    drainFrame(*driver, mock);
+    FL_REQUIRE_EQ(mock.getTransmissionHistory().size(), 1u);
+    FL_CHECK(mock.getTransmissionHistory()[0].used_dma);
+
+    for (int pin = 17; pin < 21; ++pin) {
+        driver->enqueue(createChannelData(pin, 200));
+    }
+    driver->show();
+    FL_CHECK_EQ(mock.getChannelCount(), 2u);
+    FL_CHECK_EQ(mock.getTransmissionHistory().size(), 3u);
+    drainFrame(*driver, mock);
+
+    const auto& history = mock.getTransmissionHistory();
+    FL_REQUIRE_EQ(history.size(), 5u);
+    size_t onChip = 0;
+    for (size_t i = 1; i < history.size(); ++i) {
+        if (!history[i].used_dma) {
+            ++onChip;
+            FL_CHECK_EQ(history[i].mem_block_symbols, 144u);
+        }
+    }
+    FL_CHECK_GE(onChip, 1u);
     driver.reset();
 }
 
