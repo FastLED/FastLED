@@ -9,7 +9,6 @@ recently used items when it reaches capacity.
 #include "fl/stl/unordered_map.h"
 #include "fl/stl/type_traits.h"
 #include "fl/stl/hash.h"
-#include "fl/stl/limits.h"
 #include "fl/stl/int.h"
 #include "fl/stl/memory_resource.h"
 #include "fl/stl/noexcept.h"
@@ -145,15 +144,14 @@ class HashMapLru {
 
         // Find the entry with the oldest timestamp
         Key oldest_key;
-        // Use (max)() to prevent macro expansion by Arduino.h's max macro
-        u32 oldest_time = (fl::numeric_limits<u32>::max)();
+        u32 oldest_time = 0;
         bool found = false;
 
         for (auto it = mMap.begin(); it != mMap.end(); ++it) {
             const auto &entry = *it;
             const ValueWithTimestamp &vwt = entry.second;
 
-            if (vwt.last_access_time < oldest_time) {
+            if (!found || vwt.last_access_time < oldest_time) {
                 oldest_time = vwt.last_access_time;
                 oldest_key = entry.first;
                 found = true;

@@ -1776,6 +1776,11 @@ FL_TEST_CASE("random operations match a plain table") {
         fl::unordered_map<int, int, SameHash> m;
         compareWithModel<int>(m, 20, 4000, 4, false);
     }
+    FL_SUBCASE("load limit of 1") {
+        fl::unordered_map<fl::string, int> m;
+        m.max_load_factor(1.0f);
+        compareWithModel<fl::string>(m, 40, 4000, 8, false);
+    }
     FL_SUBCASE("over 1024 buckets") {
         fl::unordered_map<int, int> m(2048);
         compareWithModel<int>(m, 3000, 9000, 5, false);
@@ -1824,6 +1829,60 @@ FL_TEST_CASE("a map can fill every bucket when its load limit is 1") {
         FL_REQUIRE(m.find_value(i) != nullptr);
         FL_CHECK_EQ(*m.find_value(i), i + 1);
     }
+}
+
+FL_TEST_CASE("cleaning up deleted buckets does not grow the map") {
+    fl::unordered_map<int, int> m(64);
+    for (int i = 0; i < 40; ++i) {
+        m.insert(i, i);
+    }
+    for (int i = 0; i < 21; ++i) {
+        m.erase(i);
+    }
+    m.max_load_factor(0.0f);
+    m.insert(100, 100);
+    FL_CHECK_EQ(m.bucket_count(), 64u);
+    FL_CHECK_EQ(m.size(), 20u);
+}
+
+namespace {
+// Adds keys whose value refers to the map's own entry 0, for long enough to
+// grow the map, or with `erase_old` to clean up its deleted buckets as well.
+template <typename Add>
+void checkAliasedValue(bool erase_old, Add add) {
+    const fl::string text("a value long enough to live on the heap, not inline");
+    fl::unordered_map<int, fl::string> m;
+    m.insert(0, text);
+    for (int i = 1; i < 100; ++i) {
+        FL_REQUIRE(add(m, i, m.at(0)).second);
+        FL_REQUIRE_EQ(m.at(i), text);
+        FL_REQUIRE_EQ(m.at(0), text);
+        if (erase_old && i > 2) {
+            m.erase(i - 2);
+        }
+    }
+}
+} // namespace
+
+FL_TEST_CASE("a new entry can be a copy of an entry in the same map") {
+    using Map = fl::unordered_map<int, fl::string>;
+    for (int erase_old = 0; erase_old < 2; ++erase_old) {
+        checkAliasedValue(erase_old, [](Map& m, const int& k, const fl::string& v) { return m.insert(k, v); });
+        checkAliasedValue(erase_old, [](Map& m, const int& k, const fl::string& v) { return m.try_emplace(k, v); });
+        checkAliasedValue(erase_old, [](Map& m, int k, const fl::string& v) { return m.try_emplace(fl::move(k), v); });
+    }
+}
+
+FL_TEST_CASE("a moved value is still there when the map refuses it") {
+    LimitedResource resource(0);
+    fl::unordered_map<int, fl::string> m(&resource);
+    const int cap = static_cast<int>(m.bucket_count());
+    for (int i = 0; i < cap; ++i) {
+        m.insert(i, fl::string("x"));
+    }
+    fl::string value("not taken");
+    FL_CHECK_FALSE(m.insert_or_assign(cap, fl::move(value)).second);
+    FL_CHECK_EQ(value, fl::string("not taken"));
 }
 
 FL_TEST_CASE("a moved-from map with deleted buckets can be used again") {
