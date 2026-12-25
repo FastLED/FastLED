@@ -54,6 +54,16 @@ def test_full_buffer_near_the_boundary_is_not_a_gap() -> None:
     assert "0 of 4 captures usable" in verdict.message
 
 
+def test_silence_is_expected_only_where_long_strips_are_refused() -> None:
+    silent = _result([0] * 4, 0)
+    assert evaluate(TWO_CHUNKS, False, silent, refuses_long=True).ok
+    assert not evaluate(TWO_CHUNKS, False, silent).ok
+    assert not evaluate(ONE_CHUNK, False, silent, refuses_long=True).ok
+    # A gap still fails there.
+    gap = _result([600_000] * 4)
+    assert not evaluate(TWO_CHUNKS, False, gap, refuses_long=True).ok
+
+
 def test_capture_ending_before_the_boundary_proves_nothing() -> None:
     verdict = evaluate(TWO_CHUNKS, False, _result([900] * 4, 500))
     assert not verdict.ok

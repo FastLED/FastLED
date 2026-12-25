@@ -118,7 +118,10 @@ def frame_gaps(case: GapCase, result: JsonObject) -> list[int | None]:
     return gaps
 
 
-def evaluate(case: GapCase, wifi: bool, result: JsonObject) -> GapVerdict:
+def evaluate(
+    case: GapCase, wifi: bool, result: JsonObject, refuses_long: bool = False
+) -> GapVerdict:
+    """Judge one case. ``refuses_long``: the chip sends no strip over one chunk."""
     label = f"{case.name} {case.leds} LEDs, Wi-Fi {'scanning' if wifi else 'off'}"
     if not get_bool(result, "success"):
         return GapVerdict(False, f"{label}: {get_str(result, 'error', 'no result')}")
@@ -132,6 +135,9 @@ def evaluate(case: GapCase, wifi: bool, result: JsonObject) -> GapVerdict:
             False,
             f"{label}: no Wi-Fi scan started (esp_err {result.get('wifiScanError')})",
         )
+
+    if refuses_long and case.crosses_chunk and not any(_ints(result, "spanUs")):
+        return GapVerdict(True, f"{label}: not sent, too long for SPI on this chip")
 
     frames = frame_gaps(case, result)
     gaps = sorted(g for g in frames if g is not None)
@@ -161,6 +167,8 @@ async def run_spi_gap(
     """Run every case, then again under Wi-Fi load if asked. True = pass."""
     print("\nSPI chunk gap (FastLED#2304)")
     passed = True
+    # ESP32-C6 never starts a second chunk, and this run enables SPI only.
+    refuses_long = "c6" in (ctx.final_environment or "").lower()
     for wifi in (False, True) if wifi_load else (False,):
         for case in CASES:
             response = await client.send(
@@ -176,7 +184,12 @@ async def run_spi_gap(
                 },
                 timeout=RPC_TIMEOUT_S,
             )
-            verdict = evaluate(case, wifi, as_object(cast(JsonValue, response.data)))
+            verdict = evaluate(
+                case,
+                wifi,
+                as_object(cast(JsonValue, response.data)),
+                refuses_long,
+            )
             color = Fore.GREEN if verdict.ok else Fore.RED
             print(f"{color}{verdict.message}{Style.RESET_ALL}")
             qctx.emit(
