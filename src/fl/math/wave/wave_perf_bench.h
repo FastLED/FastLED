@@ -19,6 +19,7 @@ for the broader motivation. The RPC binder for these helpers lives in
 #include "fl/stl/noexcept.h"
 #include "fl/stl/stdint.h"
 #include "fl/stl/unique_ptr.h"
+#include "fl/system/heap.h"
 #include "fl/system/instruction_counter.h"
 
 namespace fl {
@@ -28,6 +29,10 @@ namespace wave_perf {
 // Result of a single-shot wave-PDE perf measurement.
 struct WavePerfResult {
     bool success = false;
+    const char* error = "";  // Set when success is false.
+    // Bytes the grids took from each heap; 0 where the heap cannot be read.
+    u32 grid_sram_bytes = 0;
+    u32 grid_psram_bytes = 0;
     u32 total_us = 0;
     double us_per_update = 0.0;
     double us_per_cell_per_update = 0.0;
@@ -41,11 +46,23 @@ struct WavePerfResult {
 // Result of a multi-repeat stability check.
 struct WavePerfRepeatResult {
     bool success = false;
+    const char* error = "";  // Set when success is false.
     u32 repeats = 0;
     double mean_us_per_update = 0.0;
     double std_dev_us_per_update = 0.0;
     double std_dev_pct = 0.0;
 };
+
+// Where the grids go. Default is what a sketch gets.
+enum class GridStorage : u8 { Default, Internal, Psram };
+
+// Longest time a bench may block. AutoResearch's loop watchdog resets the board
+// after 5 s.
+constexpr u32 kMaxBenchUs = 3000000;
+
+inline bool fitsTimeBudget(u32 us_per_pass, u32 passes) FL_NO_EXCEPT {
+    return static_cast<u64>(us_per_pass) * passes <= kMaxBenchUs;
+}
 
 // Bench config range gates. Tight enough to refuse pathological RPC
 // payloads (e.g. accidentally requesting a 256-MB grid) without
@@ -63,10 +80,24 @@ inline bool isValidRepeats(u32 repeats) FL_NO_EXCEPT {
 // Build a wave simulator seeded with a deterministic +/-0.5 checkerboard.
 // Bench helpers below use this so every run starts from the same state.
 // The +/-0.5 amplitude is deliberate — avoids the +/-1.0 float_to_fixed
-// asymmetry noted in #3083's audit.
+// asymmetry noted in #3083's audit. Null when the grids do not fit in memory.
 inline fl::unique_ptr<WaveSimulation2D_Real> makeBenchSim(
-    u32 W, u32 H, LaplacianStencil stencil) FL_NO_EXCEPT {
-    auto sim = fl::make_unique<WaveSimulation2D_Real>(W, H, 0.16f, 6.0f);
+    u32 W, u32 H, LaplacianStencil stencil,
+    GridStorage storage = GridStorage::Default) FL_NO_EXCEPT {
+    using Sim = WaveSimulation2D_Real;
+    fl::unique_ptr<Sim> sim;
+    switch (storage) {
+    case GridStorage::Default:
+        sim = fl::make_unique<Sim>(W, H, 0.16f, 6.0f);
+        break;
+    case GridStorage::Internal:
+        sim = fl::make_unique<Sim>(Sim::InternalStorage{}, W, H, 0.16f, 6.0f);
+        break;
+    case GridStorage::Psram:
+        sim = fl::make_unique<Sim>(Sim::PsramStorage{}, W, H, 0.16f, 6.0f);
+        break;
+    }
+    if (!sim || !sim->valid()) return nullptr;
     sim->setHalfDuplex(false);
     sim->setStencil(stencil);
     for (u32 y = 0; y < H; ++y) {
@@ -82,13 +113,34 @@ inline fl::unique_ptr<WaveSimulation2D_Real> makeBenchSim(
 
 // Single-shot: time `iterations` calls to update() and report
 // per-cell-per-update cost.
-inline WavePerfResult runWavePerf(u32 W, u32 H, u32 iterations,
-                                  LaplacianStencil stencil) FL_NO_EXCEPT {
+inline WavePerfResult runWavePerf(
+    u32 W, u32 H, u32 iterations, LaplacianStencil stencil,
+    GridStorage storage = GridStorage::Default) FL_NO_EXCEPT {
     WavePerfResult r;
     if (!isValidGrid(W, H) || !isValidIterations(iterations)) {
+        r.error = "out_of_range";
         return r;
     }
-    auto sim = makeBenchSim(W, H, stencil);
+    const HeapInfo before = getFreeHeap();
+    auto sim = makeBenchSim(W, H, stencil, storage);
+    if (!sim) {
+        r.error = "out_of_memory";
+        return r;
+    }
+    const HeapInfo after = getFreeHeap();
+    if (before.free_sram > after.free_sram) {
+        r.grid_sram_bytes = static_cast<u32>(before.free_sram - after.free_sram);
+    }
+    if (before.free_psram > after.free_psram) {
+        r.grid_psram_bytes = static_cast<u32>(before.free_psram - after.free_psram);
+    }
+    const u32 trial = fl::micros();
+    sim->update();
+    // 16: the updates counted below.
+    if (!fitsTimeBudget(fl::micros() - trial, iterations + 16)) {
+        r.error = "duration_budget_exceeded";
+        return r;
+    }
     const u32 t0 = fl::micros();
     for (u32 i = 0; i < iterations; ++i) {
         sim->update();
@@ -127,13 +179,19 @@ inline WavePerfResult runWavePerf(u32 W, u32 H, u32 iterations,
 // memory floor for update(): the reads go through the bounds-checked geti16(),
 // visit each cell once whatever the stencil, and write nothing. On an ESP32-S3
 // it takes longer than the vector update().
-inline WavePerfResult runWavePerfLoadsOnly(u32 W, u32 H, u32 iterations,
-                                           LaplacianStencil stencil) FL_NO_EXCEPT {
+inline WavePerfResult runWavePerfLoadsOnly(
+    u32 W, u32 H, u32 iterations, LaplacianStencil stencil,
+    GridStorage storage = GridStorage::Default) FL_NO_EXCEPT {
     WavePerfResult r;
     if (!isValidGrid(W, H) || !isValidIterations(iterations)) {
+        r.error = "out_of_range";
         return r;
     }
-    auto sim = makeBenchSim(W, H, stencil);
+    auto sim = makeBenchSim(W, H, stencil, storage);
+    if (!sim) {
+        r.error = "out_of_memory";
+        return r;
+    }
     volatile fl::i32 sink = 0;
     const u32 t0 = fl::micros();
     for (u32 i = 0; i < iterations; ++i) {
@@ -145,6 +203,10 @@ inline WavePerfResult runWavePerfLoadsOnly(u32 W, u32 H, u32 iterations,
             }
         }
         sink += acc;
+        if (i == 0 && !fitsTimeBudget(fl::micros() - t0, iterations)) {
+            r.error = "duration_budget_exceeded";
+            return r;
+        }
     }
     const u32 t1 = fl::micros();
     (void)sink;
@@ -169,11 +231,22 @@ inline WavePerfRepeatResult runWavePerfRepeat(
     WavePerfRepeatResult r;
     if (!isValidGrid(W, H) || !isValidIterations(iterations)
         || !isValidRepeats(repeats)) {
+        r.error = "out_of_range";
         return r;
     }
     // Single sim reused across repeats — the warm-up cost is paid once
     // and each repeat measures steady-state cost.
     auto sim = makeBenchSim(W, H, stencil);
+    if (!sim) {
+        r.error = "out_of_memory";
+        return r;
+    }
+    const u32 trial = fl::micros();
+    sim->update();
+    if (!fitsTimeBudget(fl::micros() - trial, iterations * repeats)) {
+        r.error = "duration_budget_exceeded";
+        return r;
+    }
     double sum = 0.0;
     double sum_sq = 0.0;
     for (u32 j = 0; j < repeats; ++j) {

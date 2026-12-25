@@ -438,6 +438,7 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
                 static_cast<fl::u32>(repeats),
                 stencil);
         response.set("success", bench.success);
+        if (!bench.success) response.set("error", bench.error);
         response.set("stencil", stencil_name.c_str());
         response.set("mean_us_per_update", bench.mean_us_per_update);
         response.set("std_dev_us_per_update", bench.std_dev_us_per_update);
@@ -448,7 +449,8 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
     // Wave2D perf benchmark — first task from meta #3113.
     //
     // Args: { W, H, iterations, stencil ("FivePoint" | "NinePointIsotropic"),
-    //         loads_only (bool, optional) }
+    //         loads_only (bool, optional),
+    //         storage ("default" | "internal" | "psram", optional) }
     //
     // Builds a WaveSimulation2D_Real, seeds it with a deterministic
     // checkerboard, optionally warms up, then times `iterations` calls to
@@ -465,6 +467,7 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
         int iterations = 100;
         fl::string stencil_name = "NinePointIsotropic";
         bool loads_only = false;
+        fl::string storage_name = "default";
         if (args.is_array() && args.size() >= 1 && args[0].is_object()) {
             const fl::json &cfg = args[0];
             if (cfg.contains("W") && cfg["W"].is_int()) {
@@ -482,6 +485,9 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
             if (cfg.contains("loads_only") && cfg["loads_only"].is_bool()) {
                 loads_only = cfg["loads_only"].as_bool().value();
             }
+            if (cfg.contains("storage") && cfg["storage"].is_string()) {
+                storage_name = cfg["storage"].as_string().value();
+            }
         }
 
         fl::json response = fl::json::object();
@@ -490,6 +496,19 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
         response.set("iterations", static_cast<int64_t>(iterations));
         response.set("stencil", stencil_name.c_str());
         response.set("loads_only", loads_only);
+        response.set("storage", storage_name.c_str());
+
+        using fl::wave_perf::GridStorage;
+        GridStorage storage = GridStorage::Default;
+        if (storage_name == "internal") {
+            storage = GridStorage::Internal;
+        } else if (storage_name == "psram") {
+            storage = GridStorage::Psram;
+        } else if (storage_name != "default") {
+            response.set("success", false);
+            response.set("error", "unknown_storage");
+            return response;
+        }
 
         // Refuse silly inputs. 1024 cap protects us from accidentally
         // requesting a multi-MB grid via a bad RPC payload.
@@ -511,12 +530,19 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
         const fl::wave_perf::WavePerfResult bench = loads_only
             ? fl::wave_perf::runWavePerfLoadsOnly(
                   static_cast<fl::u32>(W), static_cast<fl::u32>(H),
-                  static_cast<fl::u32>(iterations), stencil)
+                  static_cast<fl::u32>(iterations), stencil, storage)
             : fl::wave_perf::runWavePerf(
                   static_cast<fl::u32>(W), static_cast<fl::u32>(H),
-                  static_cast<fl::u32>(iterations), stencil);
+                  static_cast<fl::u32>(iterations), stencil, storage);
 
         response.set("success", bench.success);
+        if (!bench.success) {
+            response.set("error", bench.error);
+            return response;
+        }
+        // Which heap the grids really came from (update() runs only).
+        response.set("grid_sram_bytes", static_cast<int64_t>(bench.grid_sram_bytes));
+        response.set("grid_psram_bytes", static_cast<int64_t>(bench.grid_psram_bytes));
         response.set("total_us", static_cast<int64_t>(bench.total_us));
         response.set("us_per_update", bench.us_per_update);
         response.set("us_per_cell_per_update", bench.us_per_cell_per_update);

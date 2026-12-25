@@ -236,7 +236,7 @@ A score of **3 or above on every platform** is the bar for a default-on change. 
 
 ### H1. Q7 / Q8 storage with Q15 inner-loop arithmetic (MEASURED, NOT RECOMMENDED)
 
-> **Measured 2026-12 (FastLED#3113):** Q7 halves the grid memory, but every way of rounding shows. In a model of four scenes, truncation ended half-duplex ripples early. Rounding to nearest left a residue in three scenes and random dither in all four, still visible 10 to 15 seconds after the last drop. On an x86 host the scalar row was only 1.06x to 1.17x faster. Not measured with the grids in ESP32-S3 PSRAM.
+> **Measured 2026-12 (FastLED#3113):** Q7 halves the grid memory, but every way of rounding shows. In a model of four scenes, truncation ended half-duplex ripples early. Rounding to nearest left a residue in three scenes and random dither in all four, still visible 10 to 15 seconds after the last drop. On an x86 host the scalar row was only 1.06x to 1.17x faster. Not measured on an ESP32-S3 with the grids in PSRAM, where halving the traffic could help at 128x128 and above; internal RAM helps more there (see the baselines).
 
 - **Family:** halve grid memory by storing cells as `i8` (Q7) instead of `i16` (Q15), promote to Q15 during the multiply.
 - **Visual quality:** noticeable amplitude quantization at the dim end of the spectrum (gradient palettes show "stepping"). Mitigatable with floor-dithering.
