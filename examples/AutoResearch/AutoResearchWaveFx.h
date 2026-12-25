@@ -16,7 +16,7 @@
 namespace autoresearch {
 namespace wave_fx {
 
-constexpr int kWarmFrames = 5;
+constexpr int kWarmFrames = 10;
 
 // The mapping of WaveCrgbMapDefault before it read whole rows.
 class CellwiseMap : public fl::WaveCrgbMap {
@@ -40,6 +40,30 @@ inline fl::u32 drawFrames(fl::WaveFx& fx, fl::span<CRGB> leds, int frames) {
         fx.draw(fl::Fx::DrawContext(static_cast<fl::u32>(i) * 16u, leds));
     }
     return fl::micros() - start;
+}
+
+// Draws kWarmFrames frames and keeps a hash of each. Returns the time without
+// the hashing.
+inline fl::u32 warmUp(fl::WaveFx& fx, fl::span<CRGB> leds,
+                      fl::span<fl::u32> hashes) {
+    fl::u32 draw_us = 0;
+    for (int i = 0; i < kWarmFrames; ++i) {
+        draw_us += drawFrames(fx, leds, 1);
+        fl::u32 hash = 2166136261u;
+        for (fl::size p = 0; p < leds.size(); ++p) {
+            hash = (hash ^ leds[p].r) * 16777619u;
+            hash = (hash ^ leds[p].g) * 16777619u;
+            hash = (hash ^ leds[p].b) * 16777619u;
+        }
+        hashes[i] = hash;
+    }
+    return draw_us;
+}
+
+inline fl::json fail(fl::json out, const char* error) {
+    out.set("success", false);
+    out.set("error", error);
+    return out;
 }
 
 inline int intArg(const fl::json& cfg, const char* name, int fallback) {
@@ -66,9 +90,7 @@ inline fl::json measure(const fl::json& args) {
     out.set("super_sample", static_cast<int64_t>(factor));
     if (W < 4 || H < 4 || W > 64 || H > 64 || frames < 1 || frames > 200 ||
         (factor != 1 && factor != 2)) {
-        out.set("success", false);
-        out.set("error", "out_of_range");
-        return out;
+        return fail(out, "out_of_range");
     }
 
     const fl::XYMap map = fl::XYMap::constructRectangularGrid(
@@ -79,23 +101,29 @@ inline fl::json measure(const fl::json& args) {
     fx_args.dampening = 9.0f;
     const char* const prefixes[] = {"rows", "cells"};
     fl::vector<CRGB> leds[2];
+    fl::u32 hashes[2][kWarmFrames] = {};
     for (int cellwise = 0; cellwise < 2; ++cellwise) {
         leds[cellwise].resize(static_cast<fl::size>(W * H));
-        fx_args.crgbMap =
-            cellwise ? fl::WaveCrgbMapPtr(fl::make_shared<CellwiseMap>())
-                     : fl::WaveCrgbMapPtr();
+        if (leds[cellwise].size() != static_cast<fl::size>(W * H)) {
+            return fail(out, "out_of_memory");
+        }
+        if (cellwise) {
+            fx_args.crgbMap = fl::make_shared<CellwiseMap>();
+            if (!fx_args.crgbMap) {  // WaveFx would use its default map.
+                return fail(out, "out_of_memory");
+            }
+        }
         fl::WaveFx fx(map, fx_args);
         fx.setf(static_cast<fl::size>(W / 3), static_cast<fl::size>(H / 2), 1.0f);
-        // Warm-up, and spread the ripple. 64x64 at 2X takes 46 ms per frame on
-        // an ESP32-C6, so many frames would trip the task watchdog.
-        const fl::u32 warm_us = drawFrames(fx, leds[cellwise], kWarmFrames);
+        // Hash the first, sparse frames for the comparison below. 64x64 at 2X
+        // takes 46 ms per frame on an ESP32-C6, so many frames would trip the
+        // task watchdog.
+        const fl::u32 warm_us = warmUp(fx, leds[cellwise], hashes[cellwise]);
         if (!cellwise &&
             !fl::wave_perf::fitsTimeBudget(
                 warm_us, warm_us / kWarmFrames + 1,
                 static_cast<fl::u32>(4 * frames + kWarmFrames))) {
-            out.set("success", false);
-            out.set("error", "duration_budget_exceeded");
-            return out;
+            return fail(out, "duration_budget_exceeded");
         }
         const fl::u32 draw_us = drawFrames(fx, leds[cellwise], frames);
         fx.setAutoUpdate(false);
@@ -110,15 +138,20 @@ inline fl::json measure(const fl::json& args) {
         different += leds[0][i] != leds[1][i];
         lit += leds[0][i] != CRGB(0, 0, 0);
     }
+    int different_frames = 0;
+    for (int i = 0; i < kWarmFrames; ++i) {
+        different_frames += hashes[0][i] != hashes[1][i];
+    }
     out.set("lit_pixels", static_cast<int64_t>(lit));
     out.set("different_pixels", static_cast<int64_t>(different));
-    // Nothing lit: the grids did not fit in memory.
-    out.set("success", different == 0 && lit > 0);
-    if (different != 0) {
-        out.set("error", "output_differs");
-    } else if (lit == 0) {
-        out.set("error", "no_output");
+    out.set("different_first_frames", static_cast<int64_t>(different_frames));
+    if (different != 0 || different_frames != 0) {
+        return fail(out, "output_differs");
     }
+    if (lit == 0) {  // The grids did not fit in memory.
+        return fail(out, "no_output");
+    }
+    out.set("success", true);
     return out;
 }
 

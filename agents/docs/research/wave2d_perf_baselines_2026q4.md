@@ -5,7 +5,7 @@ Baselines for `WaveSimulation2D_Real::update()` on real boards and on a host
 Compare a change against these numbers on the same board. On the ESP32-C6, judge
 it by instruction count, because wall time moves with code layout.
 
-All runs: full duplex and a checkerboard start state. Boards: 100 timed updates
+All `update()` runs: full duplex and a checkerboard start state. Boards: 100 timed updates
 (fewer for the largest grids). Kernel arithmetic does not depend on the cell values, apart
 from predictable branches.
 
@@ -83,7 +83,8 @@ on the ESP32-C6. For other build flags, without boundary handling, see
 LEDs. "Cells" is one `getu8()` call per pixel, as before FastLED#3113; "rows" is
 `getu8Row()`, which `WaveFx` uses now. Both write the same LED data. The kernel is
 PIE on the ESP32-S3 (PSRAM board, default storage), scalar on the ESP32-C6 and
-AVX2 on the host. µs per frame:
+AVX2 on the host. Unlike the `update()` runs, these are half duplex and start
+from one lit pixel. µs per frame:
 
 | Target | Panel | 1X, cells | 1X, rows | 2X, cells | 2X, rows |
 |---|---|---|---|---|---|

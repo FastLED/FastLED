@@ -14,7 +14,7 @@ void WaveCrgbGradientMap::mapWaveToLEDs(const XYMap &xymap,
     const fl::u32 width = waveSim.getWidth();
     const fl::u32 height = waveSim.getHeight();
     u8 values[32];
-    CRGB colors[32];
+    CRGB colors[32] = {};  // An empty gradient fills nothing: stay black.
     for (fl::u32 y = 0; y < height; y++) {
         for (fl::u32 x = 0; x < width; x += sizeof(values)) {
             const fl::size n = fl::min<fl::size>(sizeof(values), width - x);

@@ -85,9 +85,11 @@ bool run(int side, bool nine) {
             }
         }
     }
-    fl::printf("HOST %d %d simd_ns %d scalar_ns %d\n", side, nine ? 9 : 5,
-               static_cast<int>(best_selected * 1000.0 / n),
-               static_cast<int>(best_scalar * 1000.0 / n));
+    char target[32];
+    fl::snprintf(target, sizeof(target), "wave2d_%dpt_%dx%d", nine ? 9 : 5,
+                 side, side);
+    ProfileResultBuilder::print_result("selected", target, n, best_selected);
+    ProfileResultBuilder::print_result("scalar", target, n, best_scalar);
     return true;
 }
 
@@ -100,6 +102,5 @@ int main() {
             return 1;
         }
     }
-    ProfileResultBuilder::print_result("done", "host", 1, 1);
     return 0;
 }

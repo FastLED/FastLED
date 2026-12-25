@@ -89,6 +89,20 @@ FL_TEST_CASE("WaveSimulation2D::getu8Row matches getu8 for every cell") {
     }
 }
 
+FL_TEST_CASE("WaveSimulation2D::getu8Row reads a replaced smaller grid like getu8") {
+    WaveSimulation2D sim(3, 3);
+    sim.real() = WaveSimulation2D_Real(2, 1);
+    sim.setf(1, 0, 1.0f);
+    for (u32 y = 0; y < 3; ++y) {
+        u8 row[3] = {1, 1, 1};
+        sim.getu8Row(0, y, row);
+        for (u32 x = 0; x < 3; ++x) {
+            FL_CHECK_EQ(row[x], sim.getu8(x, y));
+            FL_CHECK_EQ(row[x] != 0, x == 1 && y == 0);
+        }
+    }
+}
+
 FL_TEST_CASE("WaveFx output is identical to per-pixel reads") {
     const CRGBPalette16 palette(CRGB::Black, CRGB::Blue, CRGB::Aqua, CRGB::White);
     const GradientInlined gradient(palette);
