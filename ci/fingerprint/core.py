@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -406,6 +407,39 @@ def _run_zccache(
     return _run_fp_command(cmd, check=check, timeout=timeout)
 
 
+_NO_PENDING = "no pending data"
+
+
+def _mark(cache_file: Path, verb: str) -> bool:
+    """Run ``mark-success`` or ``mark-failure`` for the last ``check``.
+
+    The pending fingerprint that ``check`` stored is per cache file, not per
+    process. When two runs share a checkout (two agents linting at once), the
+    first to finish takes it and the second finds none. That second run's own
+    work is done and its result is correct; it only writes no cache entry of
+    its own, and the entry the first run wrote stays as it is. This is
+    reported, not raised.
+
+    Returns False in that case, True when the mark was recorded. Any other
+    failure raises ``CalledProcessError``, as before.
+    """
+    result = _run_zccache(["--cache-file", str(cache_file), verb])
+    if result.returncode == 0:
+        return True
+    output = f"{result.stderr or ''}{result.stdout or ''}".strip()
+    if _NO_PENDING in output:
+        print(
+            f"⚠️  fingerprint {verb} for {cache_file}: another run finished "
+            "first and took the pending fingerprint; this run wrote no cache "
+            "entry of its own",
+            file=sys.stderr,
+        )
+        return False
+    raise CalledProcessError(
+        result.returncode, result.args, output=result.stdout, stderr=result.stderr
+    )
+
+
 # ==============================================================================
 # TwoLayerFingerprintCache — backed by zccache-fingerprint (blake3)
 # ==============================================================================
@@ -503,17 +537,14 @@ class TwoLayerFingerprintCache:
 
         Promotes the pending fingerprint (stored by ``check``) to the main cache.
         """
-        _run_zccache(
-            ["--cache-file", str(self.cache_file), "mark-success"],
-            check=True,
-        )
+        _ = _mark(self.cache_file, "mark-success")
 
     def mark_failure(self) -> None:
         """Mark the previous check as failed, forcing re-run next time."""
-        _run_zccache(
-            ["--cache-file", str(self.cache_file), "mark-failure"],
-            check=True,
-        )
+        if not _mark(self.cache_file, "mark-failure"):
+            # The other run may have recorded the state that failed here as a
+            # success. A failure must force the next run, so drop the entry.
+            self.invalidate()
 
     def invalidate(self) -> None:
         """
@@ -643,17 +674,14 @@ class HashFingerprintCache:
 
     def mark_success(self) -> None:
         """Mark processing as successful (promotes pending → main cache)."""
-        _run_zccache(
-            ["--cache-file", str(self.cache_file), "mark-success"],
-            check=True,
-        )
+        _ = _mark(self.cache_file, "mark-success")
 
     def mark_failure(self) -> None:
         """Mark the previous check as failed, forcing re-run next time."""
-        _run_zccache(
-            ["--cache-file", str(self.cache_file), "mark-failure"],
-            check=True,
-        )
+        if not _mark(self.cache_file, "mark-failure"):
+            # The other run may have recorded the state that failed here as a
+            # success. A failure must force the next run, so drop the entry.
+            self.invalidate()
 
     def invalidate(self) -> None:
         """Delete the cache file (forces re-run on next check)."""
