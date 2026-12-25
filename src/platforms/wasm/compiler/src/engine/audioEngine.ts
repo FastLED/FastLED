@@ -10,6 +10,9 @@ import { engineStore } from './store.ts';
 
 const NO_CORS_NOTICE = 'This server does not send CORS headers, so the sketch cannot react to the track.';
 
+/** How long the level meter holds its last value once the input goes silent. */
+const LEVEL_HOLD_MS = 300;
+
 export type SampleSink = (samples: Int16Array, timestampMs: number) => void;
 
 export class FastLEDAudioEngine {
@@ -26,6 +29,7 @@ export class FastLEDAudioEngine {
   private audioElement: HTMLAudioElement | null = null;
   private objectUrl: string | null = null;
   private lastLevelEmit = 0;
+  private levelResetTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(sink: SampleSink) {
     this.sink = sink;
@@ -66,8 +70,18 @@ export class FastLEDAudioEngine {
       if (now - this.lastLevelEmit >= 80) {
         this.lastLevelEmit = now;
         engineStore.updateAudio({ level: Math.min(1, rms * 3.5) });
+        // Both processors send nothing during silence, so no packet will lower
+        // the meter again.
+        this.clearLevelReset();
+        this.levelResetTimer = setTimeout(() => engineStore.updateAudio({ level: 0 }), LEVEL_HOLD_MS);
       }
     };
+
+    // The analysis path carries one channel only, so the source plays directly.
+    // The analyser still needs a (silent) route to the speakers to keep running.
+    if (connectToDestination) {
+      source.connect(ctx.destination);
+    }
 
     if (typeof AudioWorkletNode !== 'undefined' && ctx.audioWorklet) {
       try {
@@ -89,9 +103,9 @@ export class FastLEDAudioEngine {
         };
         worklet.port.postMessage({ type: 'init', data: { sampleRate: ctx.sampleRate, bufferSize: 512 } });
         source.connect(worklet);
-        if (connectToDestination) {
-          worklet.connect(ctx.destination);
-        }
+        const mute = ctx.createGain();
+        mute.gain.value = 0;
+        worklet.connect(mute).connect(ctx.destination);
         this.workletNode = worklet;
         return;
       } catch {
@@ -103,12 +117,7 @@ export class FastLEDAudioEngine {
     const script = ctx.createScriptProcessor(512, 1, 1);
     script.onaudioprocess = (event: AudioProcessingEvent) => {
       const input = event.inputBuffer.getChannelData(0);
-      const output = event.outputBuffer.getChannelData(0);
-      if (connectToDestination) {
-        output.set(input);
-      } else {
-        output.fill(0);
-      }
+      event.outputBuffer.getChannelData(0).fill(0);
       let sum = 0;
       const pcm = new Int16Array(input.length);
       for (let i = 0; i < input.length; i += 1) {
@@ -126,7 +135,15 @@ export class FastLEDAudioEngine {
     this.scriptNode = script;
   }
 
+  private clearLevelReset(): void {
+    if (this.levelResetTimer !== null) {
+      clearTimeout(this.levelResetTimer);
+      this.levelResetTimer = null;
+    }
+  }
+
   private disconnectNodes(): void {
+    this.clearLevelReset();
     try {
       this.sourceNode?.disconnect();
     } catch {

@@ -605,8 +605,14 @@ def test_ast_compiler_args_preserve_non_windows_profile(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(check_noexcept.sys, "platform", "linux")
+    monkeypatch.setattr(check_noexcept, "nixos_clang_config", lambda: None)
     assert check_noexcept._compiler_args() == check_noexcept._COMPILER_ARGS
     assert check_noexcept._compiler_args(["-std=c++11"]) == ["-std=c++11"]
+    monkeypatch.setattr(check_noexcept, "nixos_clang_config", lambda: Path("/n.cfg"))
+    assert check_noexcept._compiler_args(["-std=c++11"]) == [
+        "-std=c++11",
+        "--config=/n.cfg",
+    ]
 
 
 def test_ast_compiler_args_append_macos_sdk_sysroot(
@@ -791,6 +797,7 @@ def test_ast_compiler_args_select_native_windows_gnu_profile(
 def test_ast_discovery_uses_installed_query_entrypoint(
     checker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(checker, "resolve_soldr_tool", lambda name: None)
     monkeypatch.setattr(Path, "exists", lambda path: False)
     monkeypatch.setattr(
         checker.shutil,
@@ -800,6 +807,8 @@ def test_ast_discovery_uses_installed_query_entrypoint(
         ),
     )
     assert checker._find_clang_query() == ["bundled-query"]
+    monkeypatch.setattr(checker, "resolve_soldr_tool", lambda name: f"soldr-{name}")
+    assert checker._find_clang_query() == ["soldr-clang-query"]
 
 
 def test_windows_ast_profile_failure_is_not_silently_ignored(
