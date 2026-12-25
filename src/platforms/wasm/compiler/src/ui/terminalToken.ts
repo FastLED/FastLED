@@ -23,7 +23,8 @@ function takeFromAddress(): void {
   try {
     window.sessionStorage.setItem(STORAGE_KEY, token);
   } catch {
-    // Ignore restricted sessionStorage.
+    // Restricted sessionStorage: leave the token in the fragment for a reload.
+    return;
   }
   fields.delete(FIELD);
   const rest = fields.toString();

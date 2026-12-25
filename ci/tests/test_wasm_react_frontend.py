@@ -778,3 +778,29 @@ def test_terminal_sends_the_run_token_of_the_link(
     expect(connected).to_contain_text("Connected")
     assert len(urls) == 3
     assert "token=run-7" in urls[-1]
+
+
+def test_terminal_reconnects_after_a_reload_without_tab_storage(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _serve_controls(page, mock_server_url)
+    urls: list[str] = []
+
+    def shell(ws: WebSocketRoute) -> None:
+        urls.append(ws.url)
+        ws.on_message(lambda _: None)
+
+    page.route_web_socket("**/terminal/ws*", shell)
+    page.add_init_script(
+        "Storage.prototype.setItem = () => { throw new Error('blocked'); };"
+    )
+    page.goto(f"{mock_server_url}/?terminal=1#fastled-terminal=run-7")
+    for _ in range(2):
+        page.click("#terminal-open")
+        expect(page.locator("#terminal-status")).to_contain_text("Connected")
+        assert urls[-1].endswith("/terminal/ws?token=run-7")
+        # Without storage the token stays in the fragment, and only there.
+        assert page.url.endswith("/?terminal=1#fastled-terminal=run-7")
+        page.reload()
+    assert len(urls) == 2
