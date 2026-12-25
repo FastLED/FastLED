@@ -518,7 +518,7 @@ class ChannelDriverPARLIOImpl : public IChannelDriver {
     /// @brief Chipset grouping state for sequential transmission
     fl::vector<ChipsetGroup> mChipsetGroups;      ///< Groups of channels by timing
     size_t mCurrentGroupIndex;                     ///< Index of the next group to start
-    bool mGroupFailed;                             ///< A group of this frame was not sent
+    const char* mGroupError;                       ///< Why a group of this frame was not sent, or nullptr
     bool mFrameSplit;                              ///< Strips of one timing are sent in several groups
     size_t mMissingBufferBytes;                    ///< Buffer the last group could not get, else 0
     size_t mBufferLimit;                           ///< Largest buffer to plan with; lowered when memory is short

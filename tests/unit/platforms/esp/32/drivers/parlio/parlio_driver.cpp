@@ -2568,14 +2568,14 @@ struct FrameResult {
     size_t transfers = 0;
     size_t bytes = 0;
     int errors = 0;
+    fl::string error;
 };
 
-/// Send one WS2812B-V5 frame through the channel driver.
-static FrameResult sendFrame(fl::ChannelDriverPARLIO& driver, size_t lanes,
-                             size_t laneBytes) {
+/// Send one frame through the channel driver, WS2812B-V5 by default.
+static FrameResult sendFrame(fl::ChannelDriverPARLIO& driver, size_t lanes, size_t laneBytes,
+                             const ChipsetTimingConfig& timing = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>()) {
     auto& mock = ParlioPeripheralMock::instance();
     mock.clearTransmissionHistory();
-    const auto timing = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
     for (size_t i = 0; i < lanes; ++i) {
         driver.enqueue(fl::ChannelData::create(
             static_cast<int>(i) + 1, timing, fl::vector_psram<u8>(laneBytes, 0xA5)));
@@ -2584,7 +2584,10 @@ static FrameResult sendFrame(fl::ChannelDriverPARLIO& driver, size_t lanes,
     FrameResult result;
     for (int i = 0; i < 20; ++i) {
         const auto state = driver.poll();
-        if (state == fl::IChannelDriver::DriverState::ERROR) ++result.errors;
+        if (state == fl::IChannelDriver::DriverState::ERROR) {
+            ++result.errors;
+            result.error = state.error;
+        }
         if (state == fl::IChannelDriver::DriverState::READY) break;
     }
     for (const auto& record : mock.getTransmissionHistory()) {
@@ -2854,6 +2857,39 @@ FL_TEST_CASE("ChannelDriverPARLIO - the ring sends the frame when one big buffer
     FL_CHECK_EQ(mock.getActiveDmaAllocationCount(), size_t(0));
     mock.setDmaAllocationLimit(0);
     FL_CHECK_EQ(sendFrame(driver, 1, laneBytes).transfers, size_t(1));
+}
+
+// TM1812 takes 24 us of LOW for the end of the frame, and the line is LOW for
+// about 40 us between two pieces (#5860).
+FL_TEST_CASE("ChannelDriverPARLIO - a chip that resets in the pause gets one transfer or an error") {
+    resetMockFull();
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::ChannelDriverPARLIO driver;
+    const auto tm1812 = fl::makeTimingConfig<fl::TIMING_TM1812_RGBWW_800KHZ>();
+    const auto sk6812 = fl::makeTimingConfig<fl::TIMING_SK6812>(); // 80 us
+    const size_t laneBytes = 1000 * 3;
+
+    mock.setDmaAllocationLimit(5 * 1024); // the whole frame takes about 9 KB
+    for (int i = 0; i < 2; ++i) {
+        const FrameResult refused = sendFrame(driver, 1, laneBytes, tm1812);
+        FL_CHECK_EQ(refused.transfers, size_t(0));
+        FL_CHECK_EQ(refused.errors, 1);
+        FL_CHECK(refused.error.contains("resets"));
+    }
+    const FrameResult pieces = sendFrame(driver, 1, laneBytes, sk6812);
+    FL_CHECK_GT(pieces.transfers, size_t(1));
+    FL_CHECK_EQ(pieces.errors, 0);
+
+    // The same strip is sent again as soon as there is memory.
+    FL_CHECK_EQ(sendFrame(driver, 1, laneBytes, tm1812).errors, 1);
+    mock.setDmaAllocationLimit(0);
+    const FrameResult sent = sendFrame(driver, 1, laneBytes, tm1812);
+    FL_CHECK_EQ(sent.transfers, size_t(1));
+    FL_CHECK_EQ(sent.errors, 0);
+
+    // Longer than one transfer can be.
+    FL_CHECK_EQ(sendFrame(driver, 1, 7500 * 3, tm1812).transfers, size_t(0));
+    FL_CHECK_GT(sendFrame(driver, 1, 7500 * 3, sk6812).transfers, size_t(1));
 }
 
 // digitalWrite() or another driver on the same pin disconnects it from PARLIO.

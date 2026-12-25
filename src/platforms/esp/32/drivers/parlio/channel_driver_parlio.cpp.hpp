@@ -46,6 +46,14 @@ constexpr bool kSplitGroups = false;
 constexpr bool kSplitGroups = true;
 #endif
 
+/// The line is LOW between two pieces of a frame: 43 us at most in 3,100 frames
+/// on an ESP32-C6 with Wi-Fi traffic (#5803), plus a margin. A chip that resets
+/// sooner gets its frame in one transfer or not at all (#5860). A reset time of
+/// 0 is unknown, not short.
+constexpr u32 kMinResetForPiecesUs = 60;
+
+constexpr const char* kNotSent = "PARLIO: some strips could not be sent";
+
 inline bool isValidParlioOutputPin(int pin) FL_NO_EXCEPT {
     if (pin < 0 || pin >= 64) {
         return false;
@@ -67,7 +75,7 @@ ChannelDriverPARLIOImpl::ChannelDriverPARLIOImpl() FL_NO_EXCEPT
     : mDriver(detail::ParlioEngine::getInstance()),
       mInitialized(false),
       mCurrentGroupIndex(0),
-      mGroupFailed(false),
+      mGroupError(nullptr),
       mFrameSplit(false),
       mMissingBufferBytes(0),
       mBufferLimit(kUnlimitedBuffer),
@@ -298,7 +306,9 @@ bool ChannelDriverPARLIOImpl::startNextGroup() FL_NO_EXCEPT {
         // Strips without LEDs have nothing to send; that is not a failure.
         for (const auto& channel : channels) {
             if (channel->getSize() > 0) {
-                mGroupFailed = true;
+                if (!mGroupError) {
+                    mGroupError = kNotSent;
+                }
                 break;
             }
         }
@@ -394,12 +404,13 @@ void ChannelDriverPARLIOImpl::splitGroups(size_t firstGroup) FL_NO_EXCEPT {
 
 IChannelDriver::DriverState ChannelDriverPARLIOImpl::finishFrame() FL_NO_EXCEPT {
     releaseTransmittingChannels();
-    if (!mGroupFailed) {
+    if (!mGroupError) {
         return DriverState::READY;
     }
     // Report it once: callers poll until READY.
-    mGroupFailed = false;
-    return DriverState(DriverState::ERROR, "PARLIO: some strips could not be sent");
+    const char* error = mGroupError;
+    mGroupError = nullptr;
+    return DriverState(DriverState::ERROR, error);
 }
 
 IChannelDriver::DriverState ChannelDriverPARLIOImpl::poll() FL_NO_EXCEPT {
@@ -429,7 +440,7 @@ IChannelDriver::DriverState ChannelDriverPARLIOImpl::poll() FL_NO_EXCEPT {
 
         case detail::ParlioEngineState::ERROR:
             // Clear in-use flags on error
-            mGroupFailed = true;
+            mGroupError = kNotSent;
             return finishFrame();
 
         default:
@@ -519,8 +530,17 @@ bool ChannelDriverPARLIOImpl::beginTransmission(
         detail::ParlioEngine::calculatorFor(data_width, timing).dmaBufferSize(sizedLaneBytes, timing.reset_us);
     const bool one_transfer = buffer_bytes <= detail::ParlioBufferCalculator::kMaxTransferBytes &&
                               buffer_bytes + detail::ParlioBufferCalculator::kRingSafetyMargin <= mBufferLimit;
-    if (!mDriver.initializeForLaneBytes(data_width, pins, timing, sizedLaneBytes,
-                                        !kSplitGroups || !one_transfer)) {
+    const bool resets_in_pause = timing.reset_us != 0 && timing.reset_us < kMinResetForPiecesUs;
+    if (resets_in_pause && (!one_transfer || sizedLaneBytes < maxChannelSize)) {
+        mBufferLimit = kUnlimitedBuffer; // try the memory again with the next frame
+        mGroupError = "PARLIO: a strip is not sent: it needs more than one transfer, and its chip resets in the pause between two";
+        FL_WARN_ONCE("PARLIO: the strip on pin " << pins[0] << " is not shown. It has " << maxChannelSize
+                     << " bytes and needs one DMA block of " << buffer_bytes << ". In pieces it would reset: its chip does so after "
+                     << timing.reset_us << " us. Fix: free memory, use shorter strips, or fl::Bus::RMT.");
+        return false;
+    }
+    const bool allow_pieces = !resets_in_pause && (!kSplitGroups || !one_transfer);
+    if (!mDriver.initializeForLaneBytes(data_width, pins, timing, sizedLaneBytes, allow_pieces)) {
         mMissingBufferBytes = mDriver.missingBufferBytes();
         if (mMissingBufferBytes != 0) {
             return false; // startNextGroup() tries smaller groups
