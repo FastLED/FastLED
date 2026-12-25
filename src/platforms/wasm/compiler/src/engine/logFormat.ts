@@ -51,6 +51,24 @@ export function timedOutLogMatcher(query: string): LogMatcher {
   };
 }
 
+/**
+ * What a regular expression is replaced with on a page that cannot start the
+ * worker it is matched in. It is never run on the UI thread, where one slow
+ * line would stop the page.
+ */
+export function workerlessLogMatcher(query: string): LogMatcher {
+  const literal = buildLogMatcher(query, false).test;
+  try {
+    new RegExp(query, 'i');
+  } catch (error) {
+    return { test: literal, error: error instanceof Error ? error.message : String(error) };
+  }
+  return {
+    test: literal,
+    error: 'Regular expressions need a web worker, which this page cannot start; matching it as plain text',
+  };
+}
+
 function passesFilter(entry: ConsoleEntry, filter: LogFilter): boolean {
   switch (filter) {
     case 'serial':
