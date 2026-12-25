@@ -1,0 +1,89 @@
+---
+name: attest-platform-fix
+description: Prove a platform fix on real hardware from Linux through fbuild, record that proof on the pull request, and merge it past the merge queue without the remaining CI. Use when a driver, board or chip-specific fix builds, deploys and passes on an attached board, when someone asks to attest, fast-track or force-merge a platform fix, or when a hardware-tested PR is stuck waiting for CI runners. Not for sketches, CI or build-system changes, or anything not run on a board.
+argument-hint: [PR number]
+---
+
+# Attest and merge a platform fix
+
+$ARGUMENTS
+
+A platform fix that **builds and deploys from Linux through fbuild and passes on
+a real board** is proven better by that run than by hosted CI, which has no
+boards. Record the proof on the pull request, then merge it with `--admin`. This
+skill is the maintainer's standing permission to do that, and only when every
+rule below holds.
+
+## What qualifies
+
+All of these:
+
+- The change fixes chip, board or driver behaviour, and the attached board runs
+  the changed code. A successful build alone is not enough.
+- The board test would fail without the fix. Show the "before" result, or say why
+  it cannot be shown.
+- The full, clean head commit of the PR was tested. Any later push cancels the
+  attestation.
+- Local `bash lint` passes on that commit. `bash test --cpp` also passes if the
+  change touches code that other platforms compile, meaning anything in `src/`
+  outside that platform's own directory.
+- No reviewer has requested changes, and no review thread is open.
+- No CI check has failed on that commit. The skill skips checks that are waiting,
+  never ones that failed. If the log shows a runner or network fault, say so in
+  the attestation and pass `--infra-failure "<check name>"` to the checker. It
+  refuses a name that failed more than once, because one of them may be real.
+- The branch is in this repository, not a fork. Its test scripts run on the bench
+  computer, so read them before you run them.
+- The PR may change only `src/`, `tests/`, `examples/AutoResearch/`,
+  `ci/autoresearch/`, `ci/tests/`, `docs/` and `agents/docs/`. Everything else
+  uses the merge queue: other sketches, `.github/`, other CI code, build files in
+  any directory (everything that is not C, C++, assembly, Python or Markdown, plus
+  `_build.*`, `src/fl/build/` and the AutoResearch scripts that write
+  `platformio.ini`), dependency or version bumps, and releases.
+
+## Steps
+
+1. Run the checker from step 7 first. It may still list a missing or outdated
+   attestation and a newer `master`, because the next steps fix those. If it lists
+   anything else, fix that first or use the merge queue.
+   Find the board with `fbuild port scan`. Claim it if other sessions share the
+   machine, and select it by serial number, because port names move.
+2. Merge current `master` into the branch and push, because nothing else tests the
+   merged result. Check out that commit; `git status --porcelain` must print
+   nothing.
+3. Build, deploy and test with `bash autoresearch <board> --<driver>`. It uses
+   `fbuild build` and `fbuild deploy`. Never call a flash tool directly.
+4. Test the case the PR fixes, and one ordinary case that worked before. Compare
+   the received data byte by byte where a loopback exists.
+5. Run lint, and the host tests if they are needed.
+6. Post the attestation as a PR comment, in the format below. Its author needs the
+   maintain or admin role.
+7. Check it: `uv run python .agents/skills/attest-platform-fix/scripts/check_attestation.py <PR>`.
+   It prints the merge command only if the rules it can check hold.
+8. Read the evidence once more and run that command at once. It pins only the
+   commit. A new review, a failed check or a change on `master` after the check
+   would go unnoticed, so repeat step 7 if any time has passed.
+9. Confirm that the PR merged and its issue closed. Watch the next `master` run:
+   if it fails because of this change, fix or revert it right away.
+
+An admin merge restarts whatever the merge queue is testing. If an entry is about
+to finish, let it. Merge several attested PRs together rather than one at a time.
+
+## Attestation format
+
+```
+## Hardware attestation
+Commit: <full 40-character SHA>
+Tree: clean
+Board: <chip, revision and fbuild environment>
+Commands: <the exact commands>
+Deploy: <result>
+Before: <failing result without the fix>
+After: <passed/total, with units>
+Host checks: <lint, and tests passed/total or why they were not needed>
+Not covered: <chips, drivers and cases that were not run>
+```
+
+Leave out serial numbers, user names and local paths. Report failed and repeated
+runs too. A result that only passes on a retry is a failure to investigate, not
+an attestation. `Not covered` must name every other chip that shares the code.

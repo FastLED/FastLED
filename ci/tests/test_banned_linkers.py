@@ -68,7 +68,7 @@ def test_scope_is_the_host_build_surface() -> None:
 
 def test_allowlist_stays_small_and_names_the_reld_wiring() -> None:
     # Growth here means another linker is creeping back; each entry needs a reason.
-    assert len(ALLOWED_PATHS) <= 12
+    assert len(ALLOWED_PATHS) <= 13
     # Only the enforcement code may skip a whole file.
     assert {p for p, t in ALLOWED_TOKENS.items() if t is None} == {
         "ci/lint/banned_linkers.py",

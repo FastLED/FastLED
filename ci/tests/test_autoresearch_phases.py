@@ -49,7 +49,7 @@ from ci.autoresearch.phases import (
     kCoroutineUnsupportedExit,
     stop_autoresearch_watchdog,
 )
-from ci.rpc_client import RpcError, RpcTimeoutError
+from ci.rpc_client import RpcError, RpcResponse, RpcTimeoutError
 from ci.util import port_utils, serial_probe
 from ci.util.port_utils import ChipDetectionResult, auto_detect_upload_port
 
@@ -163,6 +163,7 @@ def _make_args(**overrides) -> Args:
         decode=None,
         frames=None,
         max_power_mw=None,
+        wire_check=False,
         tight_timing=False,
         tight_timing_iterations=8,
         tight_timing_max_overhead_us=2000,
@@ -2654,6 +2655,38 @@ class TestRunTestsOrSpecialMode:
         with patch(f"{_PATCH_MOD}.RpcClient", return_value=mock_client):
             rc = asyncio.run(_run_tests_or_special_mode(ctx, qctx))
         assert rc == 0
+
+    @pytest.mark.parametrize(
+        ("refused", "expected_rc", "expected_output"),
+        [
+            ("", 0, "(stable)"),
+            ("wave2dPerf", 1, "NOT MEASURED: out_of_memory"),
+            ("perfProbeRepeat", 0, "perfProbeRepeat failed: out_of_memory"),
+        ],
+    )
+    def test_perf_wave2d_reports_refused_cases(
+        self,
+        refused: str,
+        expected_rc: int,
+        expected_output: str,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        ctx = _make_ctx(perf_wave2d_grid=(16, 16))
+
+        def reply(method: str, **_: object) -> RpcResponse:
+            data: dict[str, object] = {"success": True, "std_dev_pct": 0.1}
+            if method == refused:
+                data = {"success": False, "error": "out_of_memory"}
+            return RpcResponse(success=True, data=data, raw_line="")
+
+        mock_client = AsyncMock()
+        mock_client.send_and_match = AsyncMock(side_effect=reply)
+        with patch(f"{_PATCH_MOD}.RpcClient", return_value=mock_client):
+            rc = asyncio.run(_run_tests_or_special_mode(ctx, QuietContext(quiet=False)))
+        assert rc == expected_rc
+        output = capsys.readouterr().out
+        assert expected_output in output
+        assert ("(stable)" in output) == (refused != "perfProbeRepeat")
 
     def test_rpc_smoke_mode_validates_core_surface(self) -> None:
         ctx = _make_ctx(rpc_smoke_mode=True, final_environment="rp2350w")
