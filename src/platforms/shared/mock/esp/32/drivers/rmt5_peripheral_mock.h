@@ -144,6 +144,7 @@ public:
         u32 resolution_hz;            ///< Channel clock resolution
         bool used_dma;                     ///< Whether DMA was enabled
         size_t mem_block_symbols = 0;      ///< Channel RMT mem_block_symbols
+        size_t channel_count = 0;          ///< TX channels that existed when this started
         u64 timestamp_us;             ///< Simulated timestamp (microseconds)
     };
 
