@@ -531,7 +531,7 @@ def test_stalled_asset_times_out_and_play_cannot_skip_it(
         page.goto(f"{mock_server_url}/")
 
     # The worker answers by now, but its files are not installed yet.
-    page.get_by_role("button", name="Play").click()
+    page.get_by_role("button", name="Play", exact=True).click()
     page.wait_for_timeout(300)
     assert "setup complete" not in (page.locator(OUTPUT).text_content() or "")
 
@@ -923,7 +923,7 @@ def test_regex_log_search_cannot_freeze_the_page(
     # the page keeps working meanwhile, and the search goes on as plain text.
     search.fill("(a|a)*$")
     page.get_by_role("button", name="Pause").click()
-    expect(page.get_by_role("button", name="Play")).to_be_visible()
+    expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
     expect(search).to_have_attribute("aria-invalid", "true", timeout=20_000)
     expect(search).to_have_attribute("title", re.compile("took too long"))
     expect(rows).to_have_count(1)
@@ -934,6 +934,31 @@ def test_regex_log_search_cannot_freeze_the_page(
     expect(search).to_have_attribute("aria-invalid", "false")
     expect(rows).to_have_count(1)
     expect(rows).to_contain_text("beta x")
+
+
+def test_followed_log_stays_at_its_end_when_narrowed(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.set_viewport_size({"width": 1280, "height": 800})
+    _open_sketch(page, mock_server_url)
+    page.locator(DOCK_BUTTON).click()
+    for i in range(60):
+        _emit(page, "stdout", f"line {i} " + "wrapping words " * 12)
+    expect(page.locator(DOCK_LOG)).to_contain_text("line 59")
+    from_end = (
+        "() => { const el = document.querySelector('#fl-log-dock-list');"
+        " return el.scrollHeight - el.scrollTop - el.clientHeight; }"
+    )
+    height = "() => document.querySelector('#fl-log-dock-list').scrollHeight"
+    page.wait_for_function(f"() => ({from_end})() <= 1")
+    before = _number(page, height)
+
+    # Narrower, the lines wrap onto more rows; nothing new is printed.
+    page.set_viewport_size({"width": 700, "height": 800})
+    page.wait_for_function(f"(h) => ({height})() > h", arg=before)
+    page.wait_for_function(f"() => ({from_end})() <= 1")
+    expect(page.get_by_role("button", name="Jump to latest")).to_have_count(0)
 
 
 @pytest.mark.parametrize(
