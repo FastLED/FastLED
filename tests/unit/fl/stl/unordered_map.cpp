@@ -1552,6 +1552,81 @@ FL_TEST_CASE("rehash() - scratch buckets come from the memory resource #2993") {
     FL_CHECK_EQ(resource.live, 0u);
 }
 
+namespace {
+// Hands out `budget` allocations, then fails.
+class LimitedResource : public fl::memory_resource {
+  public:
+    explicit LimitedResource(int n) FL_NO_EXCEPT : budget(n) {}
+    int budget;
+
+  protected:
+    void* do_allocate(fl::size bytes) FL_NO_EXCEPT override {
+        if (budget <= 0) return nullptr;
+        --budget;
+        return fl::default_memory_resource()->allocate(bytes);
+    }
+    void do_deallocate(void* p, fl::size bytes) FL_NO_EXCEPT override {
+        fl::default_memory_resource()->deallocate(p, bytes);
+    }
+};
+
+using SmallMap = fl::unordered_map<int, int>;
+
+// Fills a map that cannot grow, then checks that a new key is refused, the old
+// entries survive, and existing keys can still be updated.
+template <typename Insert>
+void checkRefusesWhenFull(int budget, Insert insert) {
+    LimitedResource resource(budget);
+    SmallMap m(&resource);
+    const int cap = static_cast<int>(m.bucket_count());
+    for (int i = 0; i < cap; ++i) {
+        FL_REQUIRE(insert(m, i, i + 100).second);
+    }
+    FL_REQUIRE_EQ(m.bucket_count(), static_cast<fl::size>(cap));
+
+    auto refused = insert(m, cap, 1);
+    FL_CHECK_FALSE(refused.second);
+    FL_CHECK(refused.first == m.end());
+    FL_CHECK(m.find(cap) == m.end());
+    FL_REQUIRE_EQ(m.size(), static_cast<fl::size>(cap));
+    for (int i = 0; i < cap; ++i) {
+        auto it = m.find(i);
+        FL_REQUIRE(it != m.end());
+        FL_CHECK_EQ((*it).second, i + 100);
+    }
+
+    auto existing = insert(m, 0, 7);
+    FL_CHECK_FALSE(existing.second);
+    FL_CHECK(existing.first == m.find(0));
+}
+} // namespace
+
+FL_TEST_CASE("insert into a full map that cannot grow is refused #2993") {
+    // 0: no scratch memory.
+    const int budget = 0;
+    checkRefusesWhenFull(budget, [](SmallMap& m, const int& k, const int& v) { return m.insert(k, v); });
+    checkRefusesWhenFull(budget, [](SmallMap& m, int k, int v) { return m.insert(fl::move(k), fl::move(v)); });
+    checkRefusesWhenFull(budget, [](SmallMap& m, const int& k, int v) { return m.insert_or_assign(k, fl::move(v)); });
+    checkRefusesWhenFull(budget, [](SmallMap& m, int k, int v) { return m.insert_or_assign(fl::move(k), fl::move(v)); });
+    checkRefusesWhenFull(budget, [](SmallMap& m, const int& k, int v) { return m.try_emplace(k, v); });
+    checkRefusesWhenFull(budget, [](SmallMap& m, int k, int v) { return m.try_emplace(fl::move(k), v); });
+}
+
+FL_TEST_CASE("a failed bucket allocation keeps the existing entries #2993") {
+    LimitedResource resource(1);  // enough for the scratch, not the new buckets
+    SmallMap m(&resource);
+    for (int i = 0; i < 4; ++i) {
+        m.insert(i, i + 100);
+    }
+    m.rehash(256);
+    FL_REQUIRE_EQ(m.size(), 4u);
+    for (int i = 0; i < 4; ++i) {
+        auto it = m.find(i);
+        FL_REQUIRE(it != m.end());
+        FL_CHECK_EQ((*it).second, i + 100);
+    }
+}
+
 FL_TEST_CASE("rehash() - with smaller value cleans tombstones") {
     fl::unordered_map<int, int> m(16);
 

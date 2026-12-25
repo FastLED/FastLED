@@ -339,13 +339,15 @@ class FL_ALIGN unordered_map {
         fl::pair<fl::size, bool> p = find_slot(key);
         idx = p.first;
         is_new = p.second;
+        if (idx == npos()) {
+            return {end(), false};  // Full, and growing failed.
+        }
         if (is_new) {
             _buckets[idx].key = key;
             _buckets[idx].value = value;
             mark_occupied(idx);
             ++_size;
         } else {
-            FASTLED_ASSERT(idx != npos(), "unordered_map::insert: invalid index");
             _buckets[idx].value = value;
         }
         return {iterator(this, idx), is_new};
@@ -369,13 +371,15 @@ class FL_ALIGN unordered_map {
         fl::pair<fl::size, bool> p = find_slot(key);
         idx = p.first;
         is_new = p.second;
+        if (idx == npos()) {
+            return {end(), false};  // Full, and growing failed.
+        }
         if (is_new) {
             _buckets[idx].key = fl::move(key);
             _buckets[idx].value = fl::move(value);
             mark_occupied(idx);
             ++_size;
         } else {
-            FASTLED_ASSERT(idx != npos(), "unordered_map::insert: invalid index");
             _buckets[idx].value = fl::move(value);
         }
         return {iterator(this, idx), is_new};
@@ -426,13 +430,15 @@ class FL_ALIGN unordered_map {
         fl::pair<fl::size, bool> p = find_slot(key);
         idx = p.first;
         is_new = p.second;
+        if (idx == npos()) {
+            return {end(), false};  // Full, and growing failed.
+        }
         if (is_new) {
             _buckets[idx].key = key;
             _buckets[idx].value = fl::move(value);
             mark_occupied(idx);
             ++_size;
         } else {
-            FASTLED_ASSERT(idx != npos(), "unordered_map::insert_or_assign: invalid index");
             _buckets[idx].value = fl::move(value);
         }
         return {iterator(this, idx), is_new};
@@ -453,13 +459,15 @@ class FL_ALIGN unordered_map {
         fl::pair<fl::size, bool> p = find_slot(key);
         idx = p.first;
         is_new = p.second;
+        if (idx == npos()) {
+            return {end(), false};  // Full, and growing failed.
+        }
         if (is_new) {
             _buckets[idx].key = fl::move(key);
             _buckets[idx].value = fl::move(value);
             mark_occupied(idx);
             ++_size;
         } else {
-            FASTLED_ASSERT(idx != npos(), "unordered_map::insert_or_assign: invalid index");
             _buckets[idx].value = fl::move(value);
         }
         return {iterator(this, idx), is_new};
@@ -500,6 +508,9 @@ class FL_ALIGN unordered_map {
         fl::pair<fl::size, bool> p = find_slot(k);
         idx = p.first;
         is_new = p.second;
+        if (idx == npos()) {
+            return {end(), false};  // Full, and growing failed.
+        }
         if (is_new) {
             // Key doesn't exist, construct in place
             _buckets[idx].key = k;
@@ -527,6 +538,9 @@ class FL_ALIGN unordered_map {
         fl::pair<fl::size, bool> p = find_slot(k);
         idx = p.first;
         is_new = p.second;
+        if (idx == npos()) {
+            return {end(), false};  // Full, and growing failed.
+        }
         if (is_new) {
             // Key doesn't exist, construct in place with moved key
             _buckets[idx].key = fl::move(k);
@@ -930,8 +944,8 @@ class FL_ALIGN unordered_map {
         }
         void* mem = resource->allocate(sizeof(Scratch));
         if (mem == nullptr) {
-            // Out of memory: stay at the current size. The table is at most
-            // 70% full, so inserts still find a slot and retry the grow.
+            // Out of memory: stay at the current size. Inserts retry the grow
+            // and are refused once every bucket is used.
             return;
         }
         Scratch* scratch = new (mem) Scratch(resource);
@@ -943,16 +957,22 @@ class FL_ALIGN unordered_map {
         _buckets.clear();
         _buckets.assign(new_cap, Entry{});
 
-        _occupied.reset();
-        _occupied.resize(new_cap);
-        _deleted.reset();
-        _deleted.resize(new_cap);
+        if (_buckets.size() < new_cap) {
+            // Out of memory for the new buckets: put the old ones back.
+            _buckets.clear();
+            _buckets.swap(old);
+        } else {
+            _occupied.reset();
+            _occupied.resize(new_cap);
+            _deleted.reset();
+            _deleted.resize(new_cap);
 
-        _size = _tombstones = 0;
+            _size = _tombstones = 0;
 
-        for (fl::size i = 0; i < old.size(); i++) {
-            if (old_occupied.test(i))
-                insert(fl::move(old[i].key), fl::move(old[i].value));
+            for (fl::size i = 0; i < old.size(); i++) {
+                if (old_occupied.test(i))
+                    insert(fl::move(old[i].key), fl::move(old[i].value));
+            }
         }
         scratch->~Scratch();
         resource->deallocate(mem, sizeof(Scratch));
