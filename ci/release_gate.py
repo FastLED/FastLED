@@ -51,12 +51,10 @@ from ci.util.json_types import (
 
 
 NATIVE_WORKFLOWS = (
+    # Its job also compiles every test and example for Windows and macOS
+    # (ci/cross_build.py --full), so its success is the evidence for those too.
     "unit_test_linux.yml",
-    "unit_test_windows.yml",
-    "unit_test_macos.yml",
     "example_test_linux.yml",
-    "example_test_windows.yml",
-    "example_test_macos.yml",
 )
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 LABEL = "release-attempt"
@@ -97,7 +95,7 @@ def _job_names(filename: str, job_ids: set[str]) -> set[str]:
 
 
 def required_workflows() -> dict[str, set[str]]:
-    """Exact selected job cells, including both hosted macOS variants."""
+    """Exact selected job cells."""
     selected = {**board_jobs(), **test_jobs()}
     required = {
         filename: _job_names(filename, set(jobs)) for filename, jobs in selected.items()

@@ -6,7 +6,7 @@ on:
       os:
         required: true
         type: string
-        description: 'Runner OS (ubuntu-latest, macos-latest, or windows-latest)'
+        description: 'Linux runner image'
       build-mode:
         required: false
         type: string
@@ -282,6 +282,16 @@ jobs:
           for target in "${smoke_cpp[@]}"; do
             ./test --clang --no-parallel --unit "$target" --verbose --build-mode "$FASTLED_BUILD_MODE" --log-failures failures 2>&1 | tee -a test.log
           done
+        shell: bash
+
+      # CI has no Windows or macOS machines. This compiles and links the same
+      # tests and examples for them; only the Linux build above runs anything.
+      - name: Compile the tests for Windows and macOS
+        if: runner.os == 'Linux'
+        env:
+          CROSS_SCOPE: ${{ inputs.full-suite && '--full' || '' }}
+        run: |
+          uv run ci/cross_build.py $CROSS_SCOPE
         shell: bash
 
       - name: Linux native build bytes

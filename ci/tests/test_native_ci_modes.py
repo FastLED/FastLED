@@ -10,6 +10,7 @@ import pytest
 import yaml
 from running_process import RunningProcess
 
+from ci.cross_build import TARGETS
 from ci.native_ci import CPP_SMOKE, PY_SMOKE, main
 
 
@@ -53,22 +54,32 @@ def test_smoke_cli_emits_binary_lf_for_windows_bash_mapfile(monkeypatch) -> None
 
 
 def test_full_label_retriggers_exact_sha_native_suites() -> None:
-    for filename in (
-        "unit_test_linux.yml",
-        "unit_test_windows.yml",
-        "example_test_linux.yml",
-        "example_test_windows.yml",
-    ):
+    for filename in ("unit_test_linux.yml", "example_test_linux.yml"):
         data = workflow(filename)
         assert {"labeled", "unlabeled", "synchronize"} <= set(
             data["on"]["pull_request"]["types"]
         )
-    for filename in ("unit_test_linux.yml", "unit_test_windows.yml"):
-        data = workflow(filename)
-        assert "full-suite" in data["jobs"]["test"]["with"]
-    windows_unit = workflow("unit_test_windows.yml")
-    assert "ci-full" in windows_unit["jobs"]["test"]["with"]["full-suite"]
-    assert "ci-full" in workflow("example_test_windows.yml")["jobs"]["test"]["if"]
+
+
+def test_no_workflow_uses_a_windows_or_macos_machine() -> None:
+    """Those systems are compiled on Linux by ci/cross_build.py."""
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            code = line.split("#", 1)[0]
+            if "description:" in code:
+                continue
+            assert not re.search(r"\b(windows|macos)-(latest|\d)", code), (path, line)
+
+
+def test_linux_job_compiles_for_every_other_system() -> None:
+    steps = workflow("template_unit_test.yml")["jobs"]["build"]["steps"]
+    (step,) = [s for s in steps if "ci/cross_build.py" in s.get("run", "")]
+    assert step["if"] == "runner.os == 'Linux'"
+    assert "continue-on-error" not in step
+    # The full suite compiles everything; no target may be left out by hand.
+    assert "inputs.full-suite && '--full'" in step["env"]["CROSS_SCOPE"]
+    assert "--target" not in step["run"]
+    assert set(TARGETS) == {"windows-x64", "macos-x64", "macos-arm64"}
 
 
 def test_reusable_unit_template_has_distinct_full_and_smoke_paths() -> None:
@@ -93,22 +104,11 @@ def test_esp32s3_full_sweep_has_bounded_timeout_headroom() -> None:
     assert esp32s3["jobs"]["build"]["with"]["timeout-minutes"] == "60"
 
 
-def test_ci_platforms_unit_test_opens_every_host_suite() -> None:
-    # Full native unit (+ Linux Python) suites and host example suites on all
-    # OSes, exactly where ci-full opens them -- and nowhere else.
-    host = {
-        "unit_test_linux.yml": ("test", "full-suite"),
-        "unit_test_windows.yml": ("test", "full-suite"),
-    }
-    for name, (job, key) in host.items():
-        assert "ci-platforms-unit-test" in workflow(name)["jobs"][job]["with"][key]
-    for name in (
-        "unit_test_macos.yml",
-        "example_test_macos.yml",
-        "example_test_windows.yml",
-    ):
-        jobs = workflow(name)["jobs"]
-        assert all("ci-platforms-unit-test" in job["if"] for job in jobs.values()), name
+def test_ci_platforms_unit_test_opens_the_full_host_suite() -> None:
+    # Complete unit and Python suites, and every test and example compiled for
+    # Windows and macOS, exactly where ci-full opens them.
+    suite = workflow("unit_test_linux.yml")["jobs"]["test"]["with"]["full-suite"]
+    assert "ci-platforms-unit-test" in suite and "ci-full" in suite
 
 
 SMOKE_STEPS = ("Python smoke tests", "Run Native Unit Smoke")

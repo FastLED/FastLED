@@ -17,24 +17,20 @@ SHA = "a" * 40
 OTHER = "b" * 40
 
 
-def test_catalog_includes_board_tests_and_hosted_macos() -> None:
+def test_catalog_includes_board_tests_and_host_suites() -> None:
     required = release_gate.required_workflows()
     assert "build.yml" in required
     assert "qemu_esp32c3_test.yml" in required
     assert "build_wasm.yml" in required
     assert "ci-labels.yml" in required
-    assert required["unit_test_macos.yml"] == {
-        "test (macos-15-intel) / build",
-        "test (macos-15) / build",
-    }
-    assert required["example_test_macos.yml"] == required["unit_test_macos.yml"]
     assert "build_uno / build" in required["build.yml"]
     assert (
         "esp32c3_qemu_test (Test, Test loop!) / qemu_test"
         in required["qemu_esp32c3_test.yml"]
     )
-    assert "unit_test_linux.yml" in required
-    assert "unit_test_windows.yml" in required
+    # The Linux job compiles the Windows and macOS builds as well.
+    assert required["unit_test_linux.yml"] == {"test / build"}
+    assert required["example_test_linux.yml"] == {"test / build"}
 
 
 def test_reusable_workflow_requires_all_validation_jobs(
@@ -117,11 +113,11 @@ def test_extra_successful_job_cannot_replace_required_cell(monkeypatch) -> None:
     assert release_gate.verify_run(SHA, "build.yml", expected) == 19
 
 
-def test_macos_requires_both_hosted_architectures(monkeypatch) -> None:
+def test_every_matrix_cell_needs_evidence(monkeypatch) -> None:
     jobs = {
         "jobs": [
-            {"name": "test (macos-15-intel) / build", "conclusion": "success"},
-            {"name": "test (macos-15) / build", "conclusion": "success"},
+            {"name": "test (first) / build", "conclusion": "success"},
+            {"name": "test (second) / build", "conclusion": "success"},
         ]
     }
 
@@ -140,10 +136,10 @@ def test_macos_requires_both_hosted_architectures(monkeypatch) -> None:
         return jobs
 
     monkeypatch.setattr(release_gate, "api", fake_api)
-    expected = {"test (macos-15-intel) / build", "test (macos-15) / build"}
-    assert release_gate.verify_run(SHA, "unit_test_macos.yml", expected) == 18
-    jobs["jobs"][1]["name"] = "test (macos-15-intel) / build"
-    assert release_gate.verify_run(SHA, "unit_test_macos.yml", expected) is None
+    expected = {"test (first) / build", "test (second) / build"}
+    assert release_gate.verify_run(SHA, "matrix.yml", expected) == 18
+    jobs["jobs"][1]["name"] = "test (first) / build"
+    assert release_gate.verify_run(SHA, "matrix.yml", expected) is None
 
 
 def test_missing_workflow_fails_entire_release(monkeypatch) -> None:

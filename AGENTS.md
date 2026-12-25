@@ -9,8 +9,8 @@
 > The full matrix runs nightly on `master`. The path-to-board table is
 > `ci/changed_targets.py`; never add per-workflow path filters. Use `ci-full` for complete
 > native, Python, example, and board validation before platform-sensitive
-> merges; hosted Intel and Apple
-> Silicon macOS run only with `ci-full` or release validation. Before choosing
+> merges. **CI has no Windows or macOS machines:** the Linux job compiles the
+> tests for them (`ci/cross_build.py`) and runs only the Linux build. Before choosing
 > a narrower board or test label, run `bash ci-labels list --json` and use an emitted
 > name. See [CI modes](docs/CI_MODES.md). A version bump on `master` is not
 > evidence that full CI passed. Dispatch the exact-SHA full sweep and run the

@@ -23,8 +23,8 @@ This auto-discovers workflows from `.github/workflows/` matching `build_*.yml`, 
 
 Review the output. Builds are already sorted by priority:
 
-1. **unit tests** — unit_test_linux, unit_test_macos, unit_test_windows — fix first, these validate core logic
-2. **example tests** — example_test_linux, example_test_macos, example_test_windows — validate example compilation
+1. **unit tests** — unit_test_linux — fix first; it also compiles the Windows and macOS builds (`uv run ci/cross_build.py`), these validate core logic
+2. **example tests** — example_test_linux — validate example compilation
 3. **uno** — AVR 8-bit, most constrained, most users
 4. **attiny85** — AVR tiny, extreme flash/RAM constraints
 5. **esp32s3** — ESP32-S3, primary ESP target

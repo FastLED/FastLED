@@ -33,10 +33,9 @@ def test_live_example_workflows_select_compile_tests() -> None:
     assert "Run Example Blink" not in template
     assert "Run All Examples" not in template
 
-    for os_name in ("linux", "macos", "windows"):
-        caller = (WORKFLOWS / f"example_test_{os_name}.yml").read_text(encoding="utf-8")
-        assert "example-group: CompileTests" in caller
-        assert "pull_request:" in caller
+    caller = (WORKFLOWS / "example_test_linux.yml").read_text(encoding="utf-8")
+    assert "example-group: CompileTests" in caller
+    assert "pull_request:" in caller
 
 
 def test_nightly_and_full_sanitizer_select_full_examples() -> None:

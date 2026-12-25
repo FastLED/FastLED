@@ -47,24 +47,31 @@ Add a `ci-platform:<board>` label when a change is likely to do that.
 
 Ordinary PR and `master` events skip the per-board and size workflows,
 plus QEMU, WASM, AVR8JS, and ESP32-S3 bloat checks.
-They run a named Linux/Windows native unit smoke inventory from
-`ci/native_ci.py`, the small Python color/CI guard smoke inventory on Linux,
-and Linux `CompileTests` examples. The Windows example suite and full native
-unit/Python breadth move to `ci-full`; nothing is deleted. Run
+They run a named native unit smoke inventory from `ci/native_ci.py`, the small
+Python color/CI guard smoke inventory, and the `CompileTests` examples, all on
+Linux. Full native unit/Python breadth moves to `ci-full`. Run
 `bash ci-native cpp` or `bash ci-native py` to inspect the exact smoke list.
 The three C++ smoke targets share one Meson build and its `fastled.so`, while
 the standalone Linux example lane still builds separately; further sharing
 requires measured benefit and memory safety.
+
+**Windows and macOS.** CI has no machines for them. `ci/cross_build.py` compiles
+and links the FastLED library, the test runner, the unit tests and the example
+test for Windows x64, macOS x64 and macOS arm64 on the Linux runner, with
+soldr's cross toolchains. Routine runs build the smoke inventory, full runs
+(`--full`) everything. A source or link break on those systems still fails the
+PR. The binaries are never run, so a test that compiles there but fails at run
+time is not caught by CI; run `bash test` on such a machine to find it.
+
 An internal PR labeled `ci-full` runs all 109 jobs in 90 selected workflows.
-It also re-runs complete native Linux/Windows/hosted Intel+Apple Silicon
-macOS unit suites, the full Linux Python suite, and Linux/Windows/macOS
-example suites on the same PR head SHA. `labeled`/`unlabeled` retrigger these
+It also re-runs the complete native unit suite, the full Python suite and the
+example suite on Linux, and compiles all of the unit tests and examples for
+Windows and macOS, on the same PR head SHA. `labeled`/`unlabeled` retrigger these
 native wrappers without requiring another commit.
 Two host-only labels sit between the routine smoke run and `ci-full`:
-`ci-platforms-unit-test` runs the complete native unit suites on Linux,
-Windows and hosted Intel + Apple Silicon macOS, the full Linux Python suite,
-and the Windows/macOS example suites, but no board, size, QEMU, AVR8JS, bloat
-or WASM job. `ci-platforms-wasm` runs only the WASM tests (an alias of
+`ci-platforms-unit-test` runs the complete native unit suite and the full
+Python suite on Linux and compiles every test and example for Windows and
+macOS, but no board, size, QEMU, AVR8JS, bloat or WASM job. `ci-platforms-wasm` runs only the WASM tests (an alias of
 `ci-test:wasm`). Both combine with any other label.
 `workflow_dispatch` still runs an individual board workflow when explicitly
 requested. Selected board/test and native unit/example workflows use the PR
@@ -86,8 +93,8 @@ jobs.
 
 `master` merges through a GitHub merge queue. `CI summary` in `ci-labels.yml`
 is the one required check: on PRs it covers label and catalog validation, and on
-`merge_group` it also covers Linux/Windows native smoke and Linux `CompileTests`
-against the exact merge result. Fork PRs skip `validate`, so a green `CI summary`
+`merge_group` it also covers the native smoke run, its Windows and macOS
+compile, and Linux `CompileTests` against the exact merge result. Fork PRs skip `validate`, so a green `CI summary`
 on a fork PR does not confirm label or catalog validation. Add labels before
 enqueueing to get broader PR coverage; labels do not expand the queue run.
 
@@ -106,7 +113,7 @@ The selected native smoke subset further reduces routine cost, but remains a
 measured candidate, not acceptance. The final exact-SHA ordinary PR and
 `master` events must each use <10% of their matched *full* event's raw
 runner-minutes before the pilot can merge. The full event
-must prove every selected cell and every hosted Mac variant on that same SHA.
+must prove every selected cell on that same SHA.
 `tests/meson.build` currently names three serial tests, but only
 `channel_driver_uart` is live; the custom streaming runner does not consume
 Meson's `is_parallel` metadata. Keep smoke execution serial until selective
@@ -131,8 +138,8 @@ attempt can be open at a time. Running `start` again for the same commit
 resumes it, and closing the issue abandons it.
 
 The sweep covers every workflow in the board/test selector catalog plus the
-complete Linux, Windows, and hosted Intel and Apple Silicon macOS unit and
-example suites. `release.yml` refuses to tag unless:
+complete Linux unit and example suites, whose unit job also compiles all of it
+for Windows and macOS. `release.yml` refuses to tag unless:
 
 - the issue is open, labeled, and names the candidate SHA it was given;
 - every required job succeeded in a dispatch run on exactly that SHA;
