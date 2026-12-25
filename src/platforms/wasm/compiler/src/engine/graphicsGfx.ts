@@ -270,6 +270,10 @@ export class GraphicsManagerGfx implements RendererBackend {
     this.core.pushFrame(frame);
   }
 
+  get framesDrawn(): number {
+    return this.core?.getStats().framesRendered ?? 0;
+  }
+
   dispose(): void {
     this.core?.dispose();
     this.core = null;
