@@ -7,15 +7,25 @@
 
 #pragma once
 
+#include "fl/fx/2d/fluid_solver.h"
 #include "fl/fx/fx2d.h"
 #include "fl/math/xymap.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/shared_ptr.h"
 #include "fl/stl/stdint.h"
 #include "fl/stl/string.h"
-#include "fl/stl/vector.h"
 
 namespace fl {
+
+namespace detail {
+// RISC-V without the F extension (ESP32-C2/C3/C6/H2) calls a library routine
+// for every float operation, so the solver runs on integer cells there.
+#if defined(__riscv) && !defined(__riscv_flen)
+using FluidOps = FluidFixedOps;
+#else
+using FluidOps = FluidFloatOps;
+#endif
+} // namespace detail
 
 FASTLED_SHARED_PTR(FluidSim);
 
@@ -44,9 +54,11 @@ struct FluidSimConfig {
 
 /// 2D Stable-Fluids Navier-Stokes effect (Jos Stam 1999).
 ///
-/// Uses a padded (W+2)x(H+2) scalar grid with 8 float fields. Supports both
-/// autonomous multi-jet injection via Fx2d::draw() and direct manual splatting
-/// via addForce() / addDensity() / step().
+/// Uses a padded (W+2)x(H+2) scalar grid with 8 four-byte fields: s12.20 fixed
+/// point on RISC-V parts without an FPU, where velocity and density saturate
+/// at +/-512, and float everywhere else. Supports both autonomous multi-jet
+/// injection via Fx2d::draw() and direct manual splatting via addForce() /
+/// addDensity() / step().
 class FluidSim : public Fx2d {
   public:
     FluidSim(const XYMap &xyMap,
@@ -80,52 +92,18 @@ class FluidSim : public Fx2d {
     float peakDensity() const FL_NO_EXCEPT;
 
     /// True if all solver backing fields were allocated successfully.
-    bool valid() const FL_NO_EXCEPT { return mValid; }
+    bool valid() const FL_NO_EXCEPT { return mSolver.valid(); }
 
     FluidSimConfig &config() FL_NO_EXCEPT { return mConfig; }
     const FluidSimConfig &config() const FL_NO_EXCEPT { return mConfig; }
 
   private:
-    size_t ix(u16 i, u16 j) const FL_NO_EXCEPT {
-        return static_cast<size_t>(i) +
-               static_cast<size_t>(mStride) * static_cast<size_t>(j);
-    }
-
-    void initGrid(u16 w, u16 h) FL_NO_EXCEPT;
-    void releaseFields() FL_NO_EXCEPT;
     void injectDefaultJets(float tSeconds, float dt) FL_NO_EXCEPT;
-    void velStep(float dt, float visc, u16 iter) FL_NO_EXCEPT;
-    void densStep(float dt, float diff, float dissipate, u16 iter) FL_NO_EXCEPT;
-    void linSolve(u8 b, fl::vector<float> &x, const fl::vector<float> &x0,
-                  float a, float c, u16 iter) FL_NO_EXCEPT;
-    void diffuse(u8 b, fl::vector<float> &x, const fl::vector<float> &x0,
-                 float diff, float dt, u16 iter) FL_NO_EXCEPT;
-    void project(fl::vector<float> &u, fl::vector<float> &v,
-                 fl::vector<float> &p, fl::vector<float> &div,
-                 u16 iter) FL_NO_EXCEPT;
-    void advect(u8 b, fl::vector<float> &d, const fl::vector<float> &d0,
-                const fl::vector<float> &u, const fl::vector<float> &v,
-                float dt) FL_NO_EXCEPT;
-    void setBnd(u8 b, fl::vector<float> &x) FL_NO_EXCEPT;
-    CRGB mapDensityToColor(float d) const FL_NO_EXCEPT;
 
     FluidSimConfig mConfig;
-    u16 mW = 0;
-    u16 mH = 0;
-    u32 mStride = 0;
-    size_t mCells = 0;
     u32 mLastTimeMs = 0;
     bool mHasLastTime = false;
-    bool mValid = false;
-
-    fl::vector<float> mU;
-    fl::vector<float> mV;
-    fl::vector<float> mU0;
-    fl::vector<float> mV0;
-    fl::vector<float> mD;
-    fl::vector<float> mD0;
-    fl::vector<float> mP;
-    fl::vector<float> mDiv;
+    detail::FluidSolver<detail::FluidOps> mSolver;
 };
 
 } // namespace fl
