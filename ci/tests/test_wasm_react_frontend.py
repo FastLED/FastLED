@@ -749,7 +749,8 @@ def test_terminal_keyboard_focus_release(
     expect(page.locator("#terminal-copy")).to_be_focused()
     page.locator("#terminal-close").focus()
     page.keyboard.press("Enter")
-    expect(page.locator("#terminal-dialog")).not_to_be_visible()
+    expect(page.locator("#terminal-container")).not_to_be_visible()
+    expect(page.locator("#terminal-open")).to_be_focused()
 
 
 # --- #5772: real-time sketch logs, docked below the canvas or overlaid on it ---
@@ -2436,3 +2437,348 @@ def test_recording_shows_an_elapsed_timer(
     expect(timer).to_have_text(re.compile(r"^REC 00:0[01]$"))
     record.click()
     expect(timer).to_have_count(0)
+
+
+# --- #5777: FastLED/cli live development ---
+
+
+def _terminal_inputs(sent: list[str]) -> str:
+    messages = [as_object(load_json(m)) for m in sent]
+    return "".join(get_str(m, "data") for m in messages if m.get("type") == "input")
+
+
+@pytest.mark.parametrize(("width", "height"), [(1280, 800), (390, 844)])
+def test_terminal_docks_below_the_canvas_and_pops_out(
+    fresh_page: Page, mock_server_url: str, width: int, height: int
+) -> None:
+    page = fresh_page
+    page.set_viewport_size({"width": width, "height": height})
+    _serve_controls(page, mock_server_url)
+    sent: list[str] = []
+    shells: list[WebSocketRoute] = []
+
+    def shell(ws: WebSocketRoute) -> None:
+        shells.append(ws)
+        ws.on_message(lambda message: sent.append(str(message)))
+        ws.send(b"prompt$ ")
+
+    page.route_web_socket("**/terminal/ws", shell)
+    page.goto(f"{mock_server_url}/?terminal=1")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    dialog_open = "() => document.getElementById('terminal-dialog').open"
+    docked = page.locator(".fl-drawer #terminal-container")
+    popped = page.locator("#terminal-dialog #terminal-container")
+
+    # The Terminal button opens it in the drawer, with the canvas still in view.
+    page.click("#terminal-open")
+    expect(docked).to_be_visible()
+    expect(page.locator("#terminal-status")).to_contain_text("Connected")
+    expect(docked).to_contain_text("prompt$")
+    expect(page.locator("#fl-tab-terminal")).to_have_attribute("aria-selected", "true")
+    assert page.evaluate(dialog_open) is False
+    canvas = page.locator("#myCanvas").bounding_box()
+    drawer = page.locator(".fl-drawer").bounding_box()
+    assert canvas is not None and drawer is not None
+    assert canvas["height"] > 40
+    assert canvas["y"] + canvas["height"] <= drawer["y"] + 1
+    assert page.evaluate(_OVERFLOW_X) <= 0
+
+    # Keys go to the shell, not to the page's shortcuts.
+    page.keyboard.type("ls r")
+    expect(page.get_by_role("button", name="Pause")).to_be_visible()
+    page.wait_for_timeout(100)
+    assert _terminal_inputs(sent) == "ls r"
+
+    # Popped out, it is the same terminal on the same connection.
+    page.click("#terminal-popout")
+    expect(popped).to_be_visible()
+    expect(popped).to_contain_text("prompt$")
+    assert page.evaluate(dialog_open) is True
+    expect(page.locator(".fl-drawer")).to_have_count(0)
+    expect(page.locator("#terminal-popout")).to_have_text("Dock")
+    page.keyboard.type("a")
+    shells[0].send(b"more output")
+    expect(popped).to_contain_text("more output")
+
+    # Docked again, still the same one.
+    page.click("#terminal-popout")
+    expect(docked).to_be_visible()
+    expect(docked).to_contain_text("more output")
+    assert page.evaluate(dialog_open) is False
+    expect(page.locator("#terminal-popout")).to_have_text("Pop Out")
+    page.keyboard.type("b")
+    page.wait_for_timeout(100)
+    assert _terminal_inputs(sent) == "ls rab"
+
+    # Another tab, then back: the shell kept running and kept its screen.
+    page.click("#fl-tab-inspector")
+    expect(page.locator("#terminal-container")).not_to_be_visible()
+    shells[0].send(b" while away")
+    page.click("#fl-tab-terminal")
+    expect(docked).to_contain_text("while away")
+
+    # Close hides it and returns the focus; the button brings it back as it was.
+    page.click("#terminal-close")
+    expect(page.locator(".fl-drawer")).to_have_count(0)
+    expect(page.locator("#terminal-open")).to_be_focused()
+    page.click("#terminal-open")
+    expect(docked).to_contain_text("while away")
+
+    # Popped out and closed, the drawer's Terminal tab docks it again.
+    page.click("#terminal-popout")
+    expect(popped).to_be_visible()
+    page.click("#terminal-close")
+    page.locator(DOCK_BUTTON).click()
+    page.click("#fl-tab-terminal")
+    expect(docked).to_contain_text("while away")
+    assert page.evaluate(dialog_open) is False
+    assert len(shells) == 1
+    assert page.evaluate(_OVERFLOW_X) <= 0
+
+
+# A stand-in for the browser's EventSource: the test delivers the events.
+_FAKE_EVENT_SOURCE = """
+window.__buildStreams = [];
+window.EventSource = class {
+  constructor(url) {
+    this.url = String(url);
+    this.readyState = 0;
+    this.onopen = this.onmessage = this.onerror = null;
+    window.__buildStreams.push(this);
+    setTimeout(() => { this.readyState = 1; if (this.onopen) this.onopen(new Event('open')); }, 0);
+  }
+  close() { this.readyState = 2; }
+};
+window.__build = (event) => {
+  const stream = window.__buildStreams[window.__buildStreams.length - 1];
+  stream.onmessage(new MessageEvent('message', { data: JSON.stringify(event) }));
+};
+"""
+
+
+def _build(page: Page, **event: str) -> None:
+    page.evaluate("(event) => window.__build(event)", event)
+
+
+def test_build_stream_badge_and_compile_error_overlay(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.add_init_script(_FAKE_EVENT_SOURCE)
+    page.add_init_script(
+        """
+        window.__copied = null;
+        Object.defineProperty(navigator, 'clipboard', {
+          value: { writeText: async (text) => { window.__copied = text; } },
+        });
+        """
+    )
+    _serve_controls(page, mock_server_url)
+    badge = page.locator(".fl-build-badge")
+    overlay = page.get_by_role("alert", name="Build error")
+
+    # Not served by FastLED/cli: no stream is opened and no badge is shown.
+    page.goto(f"{mock_server_url}/")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    assert page.evaluate("() => window.__buildStreams.length") == 0
+    expect(badge).to_have_count(0)
+
+    page.goto(f"{mock_server_url}/?terminal=1")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    assert page.evaluate("() => window.__buildStreams.map((s) => s.url)") == [
+        "/build-stream"
+    ]
+    expect(badge).to_have_text("Live")
+    expect(badge).to_have_attribute("data-status", "live")
+    expect(overlay).to_have_count(0)
+
+    _build(page, type="status", status="compiling", message="Building...")
+    expect(badge).to_have_text("Compiling…")
+    _build(page, type="log", line="Compiling sketch.ino.cpp", stream="stdout")
+    _build(
+        page,
+        type="log",
+        line="\x1b[1msrc/sketch.ino.cpp:12:5: \x1b[31merror: \x1b[0m'leds' was not declared in this scope",
+        stream="stderr",
+    )
+    _build(
+        page,
+        type="log",
+        line="src/sketch.ino.cpp:12:5: note: suggested alternative: 'led'",
+        stream="stderr",
+    )
+    _build(
+        page,
+        type="log",
+        line="src/fx.h:40: warning: unused variable 'hue'",
+        stream="stderr",
+    )
+    expect(overlay).to_have_count(0)
+    _build(page, type="status", status="error", message="Compilation failed")
+
+    expect(badge).to_have_text("Build Error")
+    expect(badge).to_have_attribute("data-status", "error")
+    expect(overlay).to_be_visible()
+    expect(overlay.locator("strong")).to_have_text("Compilation failed")
+    expect(overlay.locator(".fl-build-error-counts")).to_have_text("1 error, 1 warning")
+    rows: object = overlay.locator(".fl-build-diagnostic").evaluate_all(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """(els) => els.map((el) => [
+            el.dataset.severity,
+            el.querySelector('.file').textContent,
+            el.querySelector('.line').textContent,
+            el.querySelector('.column')?.textContent ?? null,
+            el.querySelector('.message').textContent,
+        ])"""
+    )
+    assert rows == [
+        [
+            "error",
+            "src/sketch.ino.cpp",
+            "12",
+            "5",
+            "'leds' was not declared in this scope",
+        ],
+        ["note", "src/sketch.ino.cpp", "12", "5", "suggested alternative: 'led'"],
+        ["warning", "src/fx.h", "40", None, "unused variable 'hue'"],
+    ]
+
+    # The overlay is inside the canvas frame, and the last good build keeps running.
+    assert page.evaluate(
+        "() => !!document.querySelector('.fl-canvas-frame .fl-build-error')"
+    )
+    frames = _frames(page)
+    page.wait_for_function("(n) => globalThis.fastLEDFrameCount > n", arg=frames)
+    assert page.evaluate(_OVERFLOW_X) <= 0
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(overlay).to_be_visible()
+    assert page.evaluate(_OVERFLOW_X) <= 0
+    page.set_viewport_size({"width": 1280, "height": 800})
+
+    overlay.get_by_role("button", name="Copy error").click()
+    expect(overlay.get_by_role("button", name="Copied")).to_be_visible()
+    assert page.evaluate("() => window.__copied") == (
+        "Compilation failed\n"
+        "src/sketch.ino.cpp:12:5: error: 'leds' was not declared in this scope\n"
+        "src/sketch.ino.cpp:12:5: note: suggested alternative: 'led'\n"
+        "src/fx.h:40: warning: unused variable 'hue'"
+    )
+
+    # Dismissed, the badge brings it back.
+    overlay.get_by_role("button", name="Dismiss build error").click()
+    expect(overlay).to_have_count(0)
+    expect(badge).to_have_text("Build Error")
+    badge.get_by_role("button", name="Build Error").click()
+    expect(overlay).to_be_visible()
+
+    # The next build clears it; an error with nothing to parse shows the raw output.
+    _build(page, type="status", status="compiling", message="Building...")
+    expect(overlay).to_have_count(0)
+    expect(badge).to_have_text("Compiling…")
+    _build(
+        page, type="log", line="wasm-ld: error: undefined symbol: loop", stream="stderr"
+    )
+    _build(page, type="log", line="src/fx.h:40: warning: unused", stream="stderr")
+    _build(page, type="status", status="error", message="Link failed")
+    expect(overlay.locator(".fl-build-diagnostic")).to_have_count(1)
+    expect(overlay.locator(".fl-build-log")).to_have_text(
+        "wasm-ld: error: undefined symbol: loop"
+    )
+
+    # The wheel scrolls the overlay; it does not zoom the canvas under it.
+    overlay.hover()
+    page.mouse.wheel(0, -300)
+    page.wait_for_timeout(100)
+    assert _zoom(page) == 1
+
+    # A good build reloads the page onto it, and the error is gone. The page
+    # need not have seen that build start.
+    with page.expect_navigation(timeout=NAVIGATION_TIMEOUT_MS):
+        _build(page, type="status", status="success", message="Done")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(badge).to_have_text("Live")
+    expect(overlay).to_have_count(0)
+
+
+def test_hot_reload_keeps_controls_log_mode_and_terminal(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.add_init_script(_FAKE_EVENT_SOURCE)
+    _serve_controls(page, mock_server_url)
+    urls: list[str] = []
+
+    def shell(ws: WebSocketRoute) -> None:
+        urls.append(ws.url)
+        ws.send('{"reattach": "token-1"}')
+        ws.send(b"prompt$ ")
+
+    page.route_web_socket("**/terminal/ws**", shell)
+    brightness = page.get_by_role("slider", name="Brightness")
+    palette = page.get_by_label("Palette")
+    output = page.locator(OUTPUT)
+    docked = page.locator(".fl-drawer #terminal-container")
+
+    page.goto(f"{mock_server_url}/?terminal=1")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    brightness.fill("77")
+    palette.select_option("2")
+    page.locator(HUD_BUTTON).click()
+    page.click("#terminal-open")
+    expect(docked).to_contain_text("prompt$")
+    expect(output).to_contain_text('"1":77')
+
+    # Saving the sketch: FastLED/cli rebuilds it and the page reloads.
+    _build(page, type="status", status="compiling", message="Building...")
+    with page.expect_navigation(timeout=NAVIGATION_TIMEOUT_MS):
+        _build(page, type="status", status="success", message="Done")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+
+    # The controls are where they were, and the new sketch has been told.
+    expect(brightness).to_have_value("77")
+    expect(palette).to_have_value("2")
+    expect(output).to_contain_text('"1":77')
+    expect(page.get_by_role("button", name="Reset Brightness to 128")).to_be_visible()
+    # So is the log mode, and the terminal: docked, on the same shell session.
+    assert _stored_log_mode(page) == "hud"
+    expect(page.locator(HUD)).to_be_visible()
+    expect(docked).to_contain_text("prompt$")
+    assert len(urls) == 2
+    assert "reattach" not in urls[0]
+    assert urls[1].endswith("reattach=token-1")
+
+    # A control put back to its default stays there after the next reload.
+    page.get_by_role("button", name="Reset Brightness to 128").click()
+    expect(brightness).to_have_value("128")
+    page.wait_for_timeout(400)
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(brightness).to_have_value("128")
+    expect(palette).to_have_value("2")
+
+    # A page that FastLED/cli does not serve starts from the sketch's defaults.
+    page.goto(f"{mock_server_url}/")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    palette.select_option("1")
+    page.wait_for_timeout(400)
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(palette).to_have_value("0")
+    expect(page.locator(".fl-drawer")).to_have_count(0)

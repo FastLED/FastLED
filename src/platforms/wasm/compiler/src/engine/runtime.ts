@@ -7,7 +7,15 @@
  * (`window.fastLEDWorkerManager` and `window.fastLEDEvents`).
  */
 
-import { decodeShareHash, isValueControl, resolveControlValues, type ControlValues } from './controlPresets.ts';
+import { isRebuilt, openBuildStream, reduceBuildEvent } from './buildStream.ts';
+import {
+  captureControlValues,
+  decodeShareHash,
+  isValueControl,
+  resolveControlValues,
+  type ControlValues,
+} from './controlPresets.ts';
+import { loadSessionState, saveSessionState } from './sessionState.ts';
 import { PixelProbe, type LedLayout, type Rgb } from './ledLayout.ts';
 import { FastLEDAudioEngine } from './audioEngine.ts';
 import { fastLEDEvents } from './events.ts';
@@ -242,6 +250,13 @@ export class FastLEDRuntime {
     typeof window === 'undefined' ? null : decodeShareHash(window.location.hash);
   /** The shared values already given to this run of the sketch. */
   private sharedApplied = new Set<string>();
+  /** The values a hot reload brought back; given once per page load. */
+  private sessionApplied = new Set<string>();
+  private sessionControls: ControlValues | null = null;
+  private sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private closeBuildStream: (() => void) | null = null;
+  private buildEventSeen = false;
+  private reloadAfterRecording = false;
   /** The pixel inspector's frame source when this thread does the drawing. */
   private readonly pixelProbe = new PixelProbe();
   private lastMainFrame: FrameDataWithMap | null = null;
@@ -301,6 +316,7 @@ export class FastLEDRuntime {
     this.attaching = true;
     this.canvas = canvas;
     this.disposed = false;
+    this.startBuildStream();
 
     try {
       engineStore.setStatus('booting', null);
@@ -505,6 +521,7 @@ export class FastLEDRuntime {
           engineStore.addUiElements(elements);
           this.autoLoadAudio(elements);
           this.applySharedControlValues();
+          this.applySessionControlValues();
         }
         break;
       }
@@ -809,6 +826,15 @@ export class FastLEDRuntime {
     }
     // The restarted sketch gets a share link's values again, as on page load.
     this.sharedApplied.clear();
+    // Its other controls start from their defaults, and a hot reload keeps that.
+    if (this.cliHosted) {
+      if (this.sessionSaveTimer !== null) {
+        clearTimeout(this.sessionSaveTimer);
+        this.sessionSaveTimer = null;
+      }
+      this.sessionControls = {};
+      saveSessionState({ controls: { ...loadSessionState().controls, [window.location.pathname]: {} } });
+    }
     if (this.recorder.isRecording()) {
       this.recorder.stop();
       engineStore.setRecording(false);
@@ -851,6 +877,7 @@ export class FastLEDRuntime {
   setUiValue(id: string | number, value: UIValue, immediate = false): void {
     const key = String(id);
     engineStore.setUiValue(id, value);
+    this.scheduleSessionSave();
     this.queuedUiChanges[key] = value;
     if (immediate) {
       if (this.uiFlushRafId !== null) {
@@ -915,6 +942,129 @@ export class FastLEDRuntime {
     }
   }
 
+  /**
+   * Whether FastLED/cli serves this page. Only then does a reload mean "the
+   * sketch was rebuilt"; elsewhere a reload starts from the sketch's defaults.
+   */
+  private get cliHosted(): boolean {
+    return engineStore.getSnapshot().terminalAvailable;
+  }
+
+  /** After a hot reload, puts the controls back where the developer left them. */
+  private applySessionControlValues(): void {
+    if (!this.cliHosted) {
+      return;
+    }
+    // Read once: controls can arrive in several batches, and a save made
+    // after the first must not lose what the later ones are still owed.
+    this.sessionControls ??= loadSessionState().controls[window.location.pathname] ?? {};
+    const state = engineStore.getSnapshot();
+    const shared = this.sharedControlValues ?? {};
+    for (const { id, key, value } of resolveControlValues(state.uiElements, this.sessionControls)) {
+      if (!this.sessionApplied.has(key)) {
+        this.sessionApplied.add(key);
+        // A share link opened in this tab says what its controls are to be.
+        if (!(key in shared) && engineStore.getUiValue(id) !== value) {
+          this.setUiValue(id, value);
+        }
+      }
+    }
+  }
+
+  private scheduleSessionSave(): void {
+    if (!this.cliHosted || this.sessionSaveTimer !== null) {
+      return;
+    }
+    // A slider drag changes a value on every frame; one write follows it.
+    this.sessionSaveTimer = setTimeout(this.saveSessionControls, 150);
+  }
+
+  private saveSessionControls = (): void => {
+    this.sessionSaveTimer = null;
+    const state = engineStore.getSnapshot();
+    if (state.uiElements.length === 0) {
+      return;
+    }
+    const changed = captureControlValues(
+      state.uiElements,
+      (id) => engineStore.getUiValue(id),
+      (id) => engineStore.getUiDefault(id),
+    );
+    // Values kept for controls that have not arrived yet stay kept.
+    const owed = Object.entries(this.sessionControls ?? {}).filter(([key]) => !this.sessionApplied.has(key));
+    saveSessionState({
+      controls: {
+        ...loadSessionState().controls,
+        [window.location.pathname]: { ...Object.fromEntries(owed), ...changed },
+      },
+    });
+  };
+
+  /** Follows FastLED/cli's build stream: the toolbar badge, the error overlay, the hot reload. */
+  private startBuildStream(): void {
+    if (!this.cliHosted || this.closeBuildStream) {
+      return;
+    }
+    this.closeBuildStream = openBuildStream({
+      onOpen: () => {
+        if (engineStore.getBuild().status === 'idle') {
+          engineStore.setBuild({ ...engineStore.getBuild(), status: 'live' });
+          void this.seedBuildStatus();
+        }
+      },
+      onEvent: (event) => this.handleBuildEvent(event),
+      onUnavailable: () => {
+        this.closeBuildStream = null;
+      },
+    });
+  }
+
+  /**
+   * The stream replays nothing, so a page that loads while a build runs, or
+   * after one failed, asks once what the state is.
+   */
+  private async seedBuildStatus(): Promise<void> {
+    try {
+      const response = await fetch('/build-status.json', { cache: 'no-store' });
+      if (!response.ok) {
+        return;
+      }
+      const body: unknown = await response.json();
+      const status = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).status : null;
+      const build = engineStore.getBuild();
+      // Only while no event has said otherwise; and "success" is this page.
+      if ((status === 'compiling' || status === 'error') && build.status === 'live' && !this.buildEventSeen) {
+        engineStore.setBuild(reduceBuildEvent(build, { ...(body as object), type: 'status' }));
+      }
+    } catch {
+      // No status file: the stream alone will do.
+    }
+  }
+
+  /** One event of the build stream. */
+  handleBuildEvent(event: unknown): void {
+    this.buildEventSeen = true;
+    engineStore.setBuild(reduceBuildEvent(engineStore.getBuild(), event));
+    if (isRebuilt(event)) {
+      // The new build is on the server; this page still runs the old one.
+      if (this.recorder.isRecording()) {
+        // Reloading now would throw the footage away.
+        this.reloadAfterRecording = true;
+        engineStore.showToast('New build ready; the page reloads when the recording stops', 4000);
+        return;
+      }
+      this.reloadForNewBuild();
+    }
+  }
+
+  private reloadForNewBuild(): void {
+    if (this.sessionSaveTimer !== null) {
+      clearTimeout(this.sessionSaveTimer);
+      this.saveSessionControls();
+    }
+    window.location.reload();
+  }
+
   /** A share link opened in a tab already showing the sketch changes only the fragment. */
   private onHashChange = (): void => {
     const shared = decodeShareHash(window.location.hash);
@@ -922,8 +1072,9 @@ export class FastLEDRuntime {
       return;
     }
     this.sharedControlValues = shared;
-    this.sharedApplied = new Set(Object.keys(shared));
-    this.applyControlValues(shared);
+    // Controls that have not arrived yet get their value when they do.
+    this.sharedApplied = new Set();
+    this.applySharedControlValues();
   };
 
   async setGfxMode(mode: GfxMode): Promise<void> {
@@ -999,6 +1150,11 @@ export class FastLEDRuntime {
       const state = engineStore.getSnapshot();
       this.recorder.start(this.canvas, state.videoSettings, state.title, () => {
         engineStore.setRecording(false);
+        if (this.reloadAfterRecording) {
+          // A build finished during the recording. Give the download a moment to start.
+          this.reloadAfterRecording = false;
+          setTimeout(() => this.reloadForNewBuild(), 500);
+        }
       });
       engineStore.setRecording(true);
       engineStore.showToast('Recording started');
@@ -1037,6 +1193,8 @@ export class FastLEDRuntime {
     }
     this.disposed = true;
     this.attaching = false;
+    this.closeBuildStream?.();
+    this.closeBuildStream = null;
     if (typeof window !== 'undefined') {
       window.removeEventListener('pagehide', this.onPageHide);
       if (this.uiFlushRafId !== null) {

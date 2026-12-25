@@ -11,6 +11,7 @@
  */
 
 import { IDENTITY_VIEW } from './ledLayout.ts';
+import { INITIAL_BUILD_STATE, type BuildState } from './buildStream.ts';
 import { ConsoleLog } from './consoleLog.ts';
 
 import type {
@@ -332,6 +333,8 @@ export class FastLEDEngineStore {
   private readonly viewportListeners = new Set<Listener>();
   private perf: PerfStats = { ...EMPTY_PERF };
   private readonly perfListeners = new Set<Listener>();
+  private build: BuildState = INITIAL_BUILD_STATE;
+  private readonly buildListeners = new Set<Listener>();
   private recordingStartedAt = 0;
   private nextInspectorId = 1;
   private pendingUiChanges: Record<string, UIValue> = {};
@@ -690,6 +693,26 @@ export class FastLEDEngineStore {
 
   /** The value a control had when the sketch created it. */
   getUiDefault = (id: string | number): UIValue | undefined => this.uiDefaults[String(id)];
+
+  /** The build status has its own listeners: compiler output arrives line by line. */
+  subscribeBuild = (listener: Listener): (() => void) => {
+    this.buildListeners.add(listener);
+    return () => {
+      this.buildListeners.delete(listener);
+    };
+  };
+
+  getBuild = (): BuildState => this.build;
+
+  setBuild(build: BuildState): void {
+    if (build === this.build) {
+      return;
+    }
+    this.build = build;
+    for (const listener of this.buildListeners) {
+      listener();
+    }
+  }
 
   subscribeChrome = (listener: Listener): (() => void) => {
     this.chromeListeners.add(listener);

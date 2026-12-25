@@ -1,12 +1,18 @@
 /**
- * Interactive CLI Terminal dialog hosted when running under `FastLED/cli`.
+ * Interactive CLI terminal, shown when the page is served by `FastLED/cli`.
  *
- * Preserves the exact `/terminal/ws` WebSocket PTY protocol and `#terminal-*`
- * element IDs expected by FastLED/cli tests while docking cleanly from the
- * Toolbar (no floating button occluding sketch controls).
+ * It keeps the `/terminal/ws` WebSocket PTY protocol and the `#terminal-*`
+ * element ids that FastLED/cli's tests use.
+ *
+ * The terminal can sit in the utility drawer below the canvas or in a modal
+ * dialog. Its toolbar, status line and shell are one element, rendered inside
+ * the dialog and moved by hand into the drawer and back. Popping out or
+ * docking therefore keeps the same xterm instance and the same connection:
+ * the shell session is not even reattached. (A portal would need
+ * `react-dom`, which FastLED/cli does not vendor.)
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 interface XtermLike {
   cols: number;
@@ -169,13 +175,37 @@ function createFallbackTerminal(): XtermFactoryResult {
   return { terminal, fit: () => {} };
 }
 
+export type TerminalPlacement = 'dialog' | 'dock';
+
 export interface TerminalDialogProps {
   open: boolean;
   onClose: () => void;
 }
 
+/** The terminal as a modal dialog only; FastLED/cli's own fixtures mount this. */
 export function TerminalDialog({ open, onClose }: TerminalDialogProps) {
+  return <TerminalView open={open} placement="dialog" dockHost={null} onClose={onClose} />;
+}
+
+export interface TerminalViewProps {
+  /** Whether the terminal is on screen, wherever it is placed. */
+  open: boolean;
+  placement: TerminalPlacement;
+  /** The drawer's terminal panel, while the drawer shows it. */
+  dockHost: HTMLElement | null;
+  onClose: () => void;
+  /** Absent where there is no drawer to dock into. */
+  onPlacementChange?: (placement: TerminalPlacement) => void;
+}
+
+export function TerminalView({ open, placement, dockHost, onClose, onPlacementChange }: TerminalViewProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  // The one element that holds the terminal. React renders it inside the
+  // dialog; while docked it is moved into the drawer by hand, which keeps
+  // xterm's DOM and state. React only ever patches it in place.
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  // A dialog closed in order to dock is not the user closing the terminal.
+  const dockingRef = useRef(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const copyRef = useRef<HTMLButtonElement | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
@@ -198,9 +228,10 @@ export function TerminalDialog({ open, onClose }: TerminalDialogProps) {
   }, []);
 
   const resize = useCallback(() => {
-    const dlg = dialogRef.current;
+    const container = containerRef.current;
     const handle = termRef.current;
-    if (!dlg?.open || !handle) {
+    // Fitting a terminal that is not laid out would shrink it to nothing.
+    if (!handle || !container || !container.isConnected || container.clientWidth === 0) {
       return;
     }
     handle.fit();
@@ -345,20 +376,46 @@ export function TerminalDialog({ open, onClose }: TerminalDialogProps) {
     [enqueueInput, resize, sendMessage],
   );
 
+  // Before the effect below, so the terminal is laid out when it connects.
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const host = placement === 'dock' ? dockHost : dialogRef.current;
+    if (panel && host && panel.parentElement !== host) {
+      host.appendChild(panel);
+    }
+  }, [placement, dockHost]);
+
+  // React removes the panel from the dialog when this unmounts, so it has to
+  // be there. A layout cleanup runs before React removes the elements.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    const panel = panelRef.current;
+    return () => {
+      if (dialog && panel && panel.parentElement !== dialog) {
+        dialog.appendChild(panel);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     const dlg = dialogRef.current;
     if (!dlg) return;
-    if (open && !dlg.open) {
+    const inDialog = open && placement === 'dialog';
+    if (inDialog && !dlg.open) {
       dlg.showModal();
+    } else if (!inDialog && dlg.open) {
+      dockingRef.current = open;
+      dlg.close();
+    }
+    // Docked, the drawer's panel arrives one render after `open`.
+    if (open && (placement === 'dialog' || dockHost !== null)) {
       if (!termRef.current) {
         connect();
       }
       resize();
       termRef.current?.terminal.focus();
-    } else if (!open && dlg.open) {
-      dlg.close();
     }
-  }, [open, connect, resize]);
+  }, [open, placement, dockHost, connect, resize]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -401,6 +458,17 @@ export function TerminalDialog({ open, onClose }: TerminalDialogProps) {
     }
   };
 
+  const close = () => {
+    if (placement === 'dialog') {
+      // Closing the dialog gives the focus back to the button that opened it.
+      dialogRef.current?.close();
+      onClose();
+    } else {
+      onClose();
+      document.getElementById('terminal-open')?.focus();
+    }
+  };
+
   return (
     <dialog
       id="terminal-dialog"
@@ -410,66 +478,83 @@ export function TerminalDialog({ open, onClose }: TerminalDialogProps) {
         // Escape belongs to shell applications (vim, agents), not dialog dismissal.
         event.preventDefault();
       }}
-      onKeyDownCapture={(event) => {
-        // The shell owns Tab, Shift+Tab and Escape, so keyboard users need one
-        // reserved chord to leave it. Capture runs before xterm sees the key.
-        if (event.key === 'F6' && event.shiftKey && containerRef.current?.contains(event.target as Node)) {
-          event.preventDefault();
-          event.stopPropagation();
-          copyRef.current?.focus();
-        }
-      }}
       onClose={() => {
+        if (dockingRef.current) {
+          dockingRef.current = false;
+          return;
+        }
         onClose();
         document.getElementById('terminal-open')?.focus();
       }}
     >
-      <div className="terminal-toolbar">
-        <strong id="terminal-title">Terminal</strong>
-        <button
-          id="terminal-copy"
-          ref={copyRef}
-          type="button"
-          className="fl-btn"
-          onClick={() => void handleCopy()}
-        >
-          Copy
-        </button>
-        <button
-          id="terminal-restart"
-          type="button"
-          className="fl-btn"
-          disabled={restartDisabled}
-          onClick={() => {
-            storeToken(null);
-            connect(null);
-          }}
-        >
-          Restart
-        </button>
-        <button
-          id="terminal-close"
-          type="button"
-          className="fl-btn"
-          onClick={() => {
-            dialogRef.current?.close();
-            onClose();
-          }}
-        >
-          Close
-        </button>
-      </div>
-      <span id="terminal-status" role="status" aria-live="polite">
-        {status}
-      </span>
-      <span id="terminal-focus-hint">Press Shift+F6 to move from the shell to these buttons.</span>
       <div
-        id="terminal-container"
-        ref={containerRef}
-        role="group"
-        aria-label="Interactive shell"
-        aria-describedby="terminal-focus-hint"
-      />
+        ref={panelRef}
+        className="terminal-panel"
+        data-placement={placement}
+        onKeyDownCapture={(event) => {
+          // The shell owns Tab, Shift+Tab and Escape, so keyboard users need one
+          // reserved chord to leave it. Capture runs before xterm sees the key.
+          if (event.key === 'F6' && event.shiftKey && containerRef.current?.contains(event.target as Node)) {
+            event.preventDefault();
+            event.stopPropagation();
+            copyRef.current?.focus();
+          }
+        }}
+      >
+        <div className="terminal-toolbar">
+          <strong id="terminal-title">Terminal</strong>
+          <span id="terminal-status" role="status" aria-live="polite">
+            {status}
+          </span>
+          <button
+            id="terminal-copy"
+            ref={copyRef}
+            type="button"
+            className="fl-btn"
+            onClick={() => void handleCopy()}
+          >
+            Copy
+          </button>
+          <button
+            id="terminal-restart"
+            type="button"
+            className="fl-btn"
+            disabled={restartDisabled}
+            onClick={() => {
+              storeToken(null);
+              connect(null);
+            }}
+          >
+            Restart
+          </button>
+          {onPlacementChange && (
+            <button
+              id="terminal-popout"
+              type="button"
+              className="fl-btn"
+              title={
+                placement === 'dock'
+                  ? 'Move the terminal into a large dialog; the shell keeps running'
+                  : 'Move the terminal back below the canvas; the shell keeps running'
+              }
+              onClick={() => onPlacementChange(placement === 'dock' ? 'dialog' : 'dock')}
+            >
+              {placement === 'dock' ? 'Pop Out' : 'Dock'}
+            </button>
+          )}
+          <button id="terminal-close" type="button" className="fl-btn" onClick={close}>
+            Close
+          </button>
+        </div>
+        <span id="terminal-focus-hint">Press Shift+F6 to move from the shell to these buttons.</span>
+        <div
+          id="terminal-container"
+          ref={containerRef}
+          role="group"
+          aria-label="Interactive shell"
+          aria-describedby="terminal-focus-hint"
+        />
+      </div>
     </dialog>
   );
 }
