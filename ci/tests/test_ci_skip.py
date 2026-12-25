@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-import yaml
 from running_process import PIPE, RunningProcess, TimeoutExpired
 
 from ci import ci_skip
@@ -240,16 +239,15 @@ def test_the_nightly_run_is_a_full_run() -> None:
 
 def test_the_cpp_lint_step_always_runs() -> None:
     """`rust_lint_tests` ignores most of src/ because this step checks it."""
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    steps = [
-        step
-        for job in workflow["jobs"].values()
-        for step in job["steps"]
-        if step.get("run", "").strip() == "bash lint --cpp"
-    ]
+    text = WORKFLOW.read_text(encoding="utf-8")
+    command = re.compile(r"^ +(?:run: )?bash lint --cpp$", re.MULTILINE)
+    steps = [s for s in re.split(r"\n      - ", text) if command.search(s)]
     assert len(steps) == 1, "ci_skip.py needs one step that runs `bash lint --cpp`"
-    assert "if" not in steps[0]
-    assert "continue-on-error" not in steps[0]
+    keys = set(re.findall(r"^        ([\w-]+):", steps[0], re.MULTILINE))
+    assert keys == {"run", "shell"}, "no `if` and no `continue-on-error`"
+    assert "steps.plan" not in steps[0]
+    # The step has to be in the job that skips the tests.
+    assert text.count("\n    runs-on:") == 1
 
 
 def test_the_cpp_lint_applies_every_rule_that_scans_src() -> None:
