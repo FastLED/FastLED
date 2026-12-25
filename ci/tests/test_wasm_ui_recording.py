@@ -350,6 +350,22 @@ def test_damaged_initial_value_does_not_stop_replay(sketch: Page) -> None:
     _wait_for_replay_end(page)
 
 
+def test_invalid_duration_is_ignored(sketch: Page) -> None:
+    page = sketch
+    assert (
+        page.evaluate("""() => {
+          window.loadUIRecordingForPlayback({
+            recording: { version: '1.0', metadata: { totalDuration: NaN } },
+            events: [{ timestamp: 100, type: 'update', elementId: '1', data: { value: 7 } }],
+          });
+          window.seekUIPlayback(100);
+          return window.getUIPlaybackStatus().currentTimestamp;
+        }""")
+        == 100
+    )
+    _wait_for_changes(page, 1)
+
+
 def test_long_recording_keeps_the_initial_values(sketch: Page) -> None:
     page = sketch
     assert page.evaluate(
