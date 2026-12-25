@@ -1,12 +1,13 @@
-"""Check, compile and link FastLED's native tests for Windows on Linux.
+"""Check, compile and link FastLED's native tests for Windows and macOS on Linux.
 
-CI has no Windows machines. This builds the same Meson graph as ``bash test``
-for Windows with soldr's cross toolchain, so a source or link break there
-still fails the PR. The binaries are never executed: only the
+CI has no Windows or macOS machines. This builds the same Meson graph as
+``bash test`` for those systems with soldr's cross toolchains, so a source or
+link break there still fails the PR. The binaries are never executed: only the
 Linux build runs its tests.
 
-    uv run ci/cross_build.py                      # smoke inventory
+    uv run ci/cross_build.py                      # smoke inventory, all targets
     uv run ci/cross_build.py --full               # every unit test and example
+    uv run ci/cross_build.py --target macos-arm64
 """
 
 import argparse
@@ -45,9 +46,18 @@ class CrossTarget:
     arch_args: tuple[str, ...]
 
 
+# The first release for Apple Silicon, so both architectures can share it.
+MACOS_MINIMUM = "11.0"
+
 TARGETS = {
     "windows-x64": CrossTarget(
         "x86_64-pc-windows-gnu", "windows", "x86_64", ".dll", ("-march=x86-64-v3",)
+    ),
+    "macos-x64": CrossTarget(
+        "x86_64-apple-darwin", "darwin", "x86_64", ".dylib", ("-march=x86-64-v3",)
+    ),
+    "macos-arm64": CrossTarget(
+        "aarch64-apple-darwin", "darwin", "aarch64", ".dylib", ()
     ),
 }
 
@@ -137,6 +147,19 @@ def _mingw_toolchain() -> Toolchain:
     )
 
 
+def resolve_toolchain(target: CrossTarget) -> Toolchain:
+    if target.system == "windows":
+        return _mingw_toolchain()
+    select = ("--clang", "--target", target.triple)
+    # soldr's Intel default predates aligned_alloc, which arrived in 10.15.
+    minimum = f"-mmacosx-version-min={MACOS_MINIMUM}"
+    return Toolchain(
+        cc=[str(_soldr_path(*select, "--print-cc")), minimum],
+        cxx=[str(_soldr_path(*select, "--print-cxx")), minimum],
+        ar=[str(_soldr_path(*select, "--print-ar"))],
+    )
+
+
 def render_cross_file(target: CrossTarget, tools: Toolchain) -> str:
     def array(items: "list[str] | tuple[str, ...]") -> str:
         if any("'" in item or "\\" in item for item in items):
@@ -192,7 +215,7 @@ def build(name: str, *, full: bool, jobs: int, keep_going: bool) -> None:
     build_dir = PROJECT_ROOT / ".build" / f"cross-{name}"
     cross_file = build_dir.with_suffix(".ini")
     cross_file.parent.mkdir(parents=True, exist_ok=True)
-    text = render_cross_file(target, _mingw_toolchain())
+    text = render_cross_file(target, resolve_toolchain(target))
     write_if_different(cross_file, text)
     # The cross file of the last setup that succeeded.
     applied = build_dir / "cross-file.applied"
@@ -271,7 +294,8 @@ def main() -> int:
     for name in args.target or TARGETS:
         started = time.monotonic()
         try:
-            check_sources()
+            if name == "windows-x64":
+                check_sources()
             build(name, full=args.full, jobs=args.jobs, keep_going=args.keep_going)
         except RuntimeError as error:
             print(f"[cross] {name}: FAILED: {error}", file=sys.stderr, flush=True)
@@ -279,7 +303,7 @@ def main() -> int:
         else:
             elapsed = time.monotonic() - started
             print(
-                f"[cross] {name}: checked, compiled and linked in {elapsed:.0f}s",
+                f"[cross] {name}: compiled and linked in {elapsed:.0f}s",
                 flush=True,
             )
     return 1 if failed else 0

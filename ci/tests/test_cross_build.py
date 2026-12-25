@@ -1,4 +1,4 @@
-"""The Windows build that CI makes on Linux."""
+"""The Windows and macOS builds that CI makes on Linux."""
 
 import re
 from pathlib import Path

@@ -66,29 +66,32 @@ def test_full_label_retriggers_exact_sha_native_suites() -> None:
     assert "ci-full" in unit["full-suite"]
 
 
-def test_no_workflow_uses_a_windows_machine() -> None:
-    """Windows is compiled on Linux by ci/cross_build.py."""
+def test_no_workflow_uses_a_windows_or_macos_machine() -> None:
+    """Those systems are compiled on Linux by ci/cross_build.py."""
     for path in sorted(WORKFLOWS.glob("*.yml")):
         for line in path.read_text(encoding="utf-8").splitlines():
             code = line.split("#", 1)[0]
-            assert not re.search(r"\bwindows-(latest|\d)", code), (path.name, line)
+            assert not re.search(r"\b(windows|macos)-(latest|\d)", code), (
+                path.name,
+                line,
+            )
 
 
-def test_linux_job_compiles_for_windows() -> None:
+def test_linux_job_compiles_for_every_other_system() -> None:
     source = (WORKFLOWS / "template_unit_test.yml").read_text(encoding="utf-8")
-    step = source.split("- name: Compile the tests for Windows\n")[1].split("- name:")[
-        0
-    ]
-    assert "if: runner.os == 'Linux' && inputs.compile-for-windows" in step
+    step = source.split("- name: Compile the tests for Windows and macOS\n")[1].split(
+        "- name:"
+    )[0]
+    assert "if: runner.os == 'Linux' && inputs.compile-for-others" in step
     for path in WORKFLOWS.glob("*.yml"):
-        if "compile-for-windows: false" in path.read_text(encoding="utf-8"):
+        if "compile-for-others: false" in path.read_text(encoding="utf-8"):
             # A sanitizer backstop: it finds run-time faults, not build breaks.
             assert path.name == "full_sanitizer_linux.yml"
     assert "continue-on-error" not in step
     # The full suite compiles everything; no target may be left out by hand.
     assert "inputs.full-suite && '--full'" in step
     assert "--target" not in step
-    assert set(TARGETS) == {"windows-x64"}
+    assert set(TARGETS) == {"windows-x64", "macos-x64", "macos-arm64"}
 
 
 def test_reusable_unit_template_has_distinct_full_and_smoke_paths() -> None:
@@ -112,17 +115,11 @@ def test_esp32s3_full_sweep_has_bounded_timeout_headroom() -> None:
     assert esp32s3["jobs"]["build"]["with"]["timeout-minutes"] == "60"
 
 
-def test_ci_platforms_unit_test_opens_every_host_suite() -> None:
-    # Full native unit (+ Linux Python) suites and host example suites on all
-    # OSes, exactly where ci-full opens them -- and nowhere else.
-    host = {
-        "unit_test_linux.yml": ("test", "full-suite"),
-    }
-    for name, (job, key) in host.items():
-        assert "ci-platforms-unit-test" in workflow(name)["jobs"][job]["with"][key]
-    for name in ("unit_test_macos.yml", "example_test_macos.yml"):
-        jobs = workflow(name)["jobs"]
-        assert all("ci-platforms-unit-test" in job["if"] for job in jobs.values()), name
+def test_ci_platforms_unit_test_opens_the_full_host_suite() -> None:
+    # Complete unit and Python suites, and every test and example compiled for
+    # Windows and macOS, exactly where ci-full opens them.
+    unit = workflow("unit_test_linux.yml")["jobs"]["test"]["with"]
+    assert "ci-platforms-unit-test" in unit["full-suite"]
 
 
 SMOKE_STEPS = ("Python smoke tests", "Run Native Unit Smoke")

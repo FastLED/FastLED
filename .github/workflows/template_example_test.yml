@@ -6,7 +6,7 @@ on:
       os:
         required: true
         type: string
-        description: 'Runner OS (a Linux or macOS image)'
+        description: 'Runner OS (a Linux image)'
       build-mode:
         required: false
         type: string

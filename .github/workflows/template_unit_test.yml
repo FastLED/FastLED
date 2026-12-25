@@ -6,7 +6,7 @@ on:
       os:
         required: true
         type: string
-        description: 'Runner OS (a Linux or macOS image)'
+        description: 'Runner OS (a Linux image)'
       build-mode:
         required: false
         type: string
@@ -17,11 +17,11 @@ on:
         type: boolean
         default: true
         description: 'Run every native/Python test; false uses ci/native_ci.py smoke inventory'
-      compile-for-windows:
+      compile-for-others:
         required: false
         type: boolean
         default: true
-        description: 'On Linux, also compile the selected tests for Windows'
+        description: 'On Linux, also compile the selected tests for Windows and macOS'
       reserved-runs-on:
         required: false
         type: string
@@ -44,7 +44,7 @@ jobs:
       FASTLED_NATIVE_CLANG: ${{ startsWith(inputs.os, 'ubuntu') && 'soldr' || '' }}
       ZCCACHE_PATH_REMAP: auto
       ZCCACHE_DURABILITY: none
-    # Full runs take up to 35 minutes before the full Windows compile.
+    # Full runs take up to 35 minutes before the full cross compiles.
     timeout-minutes: ${{ inputs.full-suite && 60 || 45 }}
     steps:
       - name: Checkout
@@ -289,10 +289,10 @@ jobs:
           done
         shell: bash
 
-      # CI has no Windows machines. This compiles and links the same tests and
-      # examples for Windows; only the Linux build above runs anything.
-      - name: Compile the tests for Windows
-        if: runner.os == 'Linux' && inputs.compile-for-windows
+      # CI has no Windows or macOS machines. This compiles and links the same
+      # tests and examples for them; only the Linux build above runs anything.
+      - name: Compile the tests for Windows and macOS
+        if: runner.os == 'Linux' && inputs.compile-for-others
         env:
           CROSS_SCOPE: ${{ inputs.full-suite && '--full' || '' }}
         run: |
