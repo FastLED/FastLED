@@ -310,7 +310,7 @@ def main() -> int:
     failed_example_names: list[str] = []
     failure_logs_dir: Optional[Path] = config.log_failures
     stopped_early: bool = False
-    built_count = 0
+    built: list[tuple[str, str]] = []  # (board, example)
     skipped: list[str] = []  # "board: example (reason)"
 
     # Compile for each board
@@ -324,7 +324,7 @@ def main() -> int:
             max_failures=config.max_failures,
             skip_filters=config.skip_filters,
         )
-        built_count += len(result.sketch_results)
+        built.extend((board.board_name, s.example) for s in result.sketch_results)
         skipped.extend(
             f"{board.board_name}: {example} ({reason})"
             for example, reason in result.skipped_examples
@@ -429,7 +429,7 @@ def main() -> int:
             )
             print("")
         return 1
-    elif built_count == 0 and config.examples_named:
+    elif not built and config.examples_named:
         print(red_text("\nERROR: No example was built."))
         if skipped:
             print("Skipped by @filter (use --no-filter to build anyway):")
@@ -437,12 +437,12 @@ def main() -> int:
                 print(f"  - {line}")
         return 1
     else:
-        if built_count == 0:
+        if not built:
             print(f"\nNothing was built: @filter skipped {len(skipped)} example(s)")
         else:
             print(f"\nAll compilations completed successfully in {time_str}")
         if skipped:
-            print(f"Built {built_count}, skipped {len(skipped)} by @filter:")
+            print(f"Built {len(built)}, skipped {len(skipped)} by @filter:")
             for line in skipped:
                 print(f"  - {line}")
 
@@ -452,6 +452,12 @@ def main() -> int:
 
             board_name = boards[0].board_name
             example_name = examples[0]
+            if (board_name, example_name) not in built:
+                # A file in the build directory would be from an older build.
+                print(
+                    f"Build info was not written: {example_name} was skipped for {board_name}"
+                )
+                return 0
             # Build info is generated per-example at
             # .build/fbuild/<board>/build_info_<example>.json
             build_info_path = (

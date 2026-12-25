@@ -113,3 +113,51 @@ def test_skipped_example_does_not_copy_an_old_firmware(
     out = str(tmp_path / "firmware.hex")
     assert _run(monkeypatch, "uno", "--examples", "Blink", "-o", out) != 0
     assert not copied
+
+
+@pytest.mark.parametrize(
+    ("examples", "built"),
+    [
+        ("smoke", set[tuple[str, str]]()),  # nothing was built
+        ("AutoResearch,Blink", {("uno", "Blink")}),  # the first one was skipped
+    ],
+)
+def test_skipped_example_does_not_copy_old_build_info(
+    examples: str,
+    built: set[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ci.compiler import path_manager
+
+    def build_dir(_board: str) -> Path:
+        return tmp_path
+
+    monkeypatch.setattr(path_manager, "board_build_dir", build_dir)
+    for name in ("AutoResearch", "Blink"):
+        (tmp_path / f"build_info_{name}.json").write_text("{}", encoding="utf-8")
+    wanted = tmp_path / "wanted.json"
+    _build_only(monkeypatch, built)
+
+    args = ("uno", "--examples", examples, "--build-info", str(wanted))
+    assert _run(monkeypatch, *args) == 0
+    assert not wanted.exists()
+    assert "Build info was not written" in capsys.readouterr().out
+
+
+def test_build_info_of_a_built_example_is_copied(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from ci.compiler import path_manager
+
+    def build_dir(_board: str) -> Path:
+        return tmp_path
+
+    monkeypatch.setattr(path_manager, "board_build_dir", build_dir)
+    (tmp_path / "build_info_Blink.json").write_text("{}", encoding="utf-8")
+    wanted = tmp_path / "wanted.json"
+    _build_only(monkeypatch, {("uno", "Blink")})
+    args = ("uno", "--examples", "Blink", "--build-info", str(wanted))
+    assert _run(monkeypatch, *args) == 0
+    assert wanted.exists()
