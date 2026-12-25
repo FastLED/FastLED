@@ -25,24 +25,6 @@ METRICS = (("image_flash", "FLASH"), ("total_ram", "RAM"))
 
 Sizes = dict[str, dict[str, int]]
 
-# Boards measured for a change that can affect every platform. AVR is the
-# cheapest target, so it stands in for common code (`src/fl/`,
-# `src/third_party/`, shared platform helpers).
-COMMON_BOARDS = ("attiny85",)
-
-# One representative set per platform family. A platform-only change measures
-# just its own family, so an ESP8266 fix no longer builds AVR or ESP32.
-PLATFORM_BOARDS: dict[str, tuple[str, ...]] = {
-    "avr": ("attiny85",),
-    "esp8266": ("esp8266",),
-    "esp32": ("esp32dev", "esp32s3"),
-    "esp": ("esp8266", "esp32dev", "esp32s3"),
-    "teensy": ("teensy41",),
-    "rp": ("rp2040",),
-    "nrf52": ("nrf52840_dk",),
-    "stm32": ("stm32f103c8",),
-}
-
 # Everything `ci-full` (and a manual dispatch) measures.
 ALL_BOARDS = (
     "attiny85",
@@ -60,33 +42,25 @@ ALL_BOARDS = (
 
 
 def plan(changed: list[str], labels: list[str], everything: bool) -> list[str]:
-    """Boards to measure for a change set.
+    """Boards to measure: the ones this change builds, plus labeled boards.
 
-    Common code (including `src/fl/` and `src/third_party/`) can move any
-    target, so it falls back to the cheap AVR target alone. Platform code
-    measures only that platform; a mixed change measures both. WASM and stub
-    changes measure nothing.
+    ci/changed_targets.py holds the path-to-board policy. A represented board
+    that is not a size target here is not measured.
     """
     # Imported lazily: the measure job runs a copy of this file against the
-    # merge base, which predates ci/changed_targets.py, and only needs
-    # `collect` there.
-    from ci.changed_targets import affected
+    # merge base, and only needs `collect` there.
+    from ci.changed_targets import boards_for
 
     if everything:
         return list(ALL_BOARDS)
-    boards: set[str] = set()
-    common, platforms = affected(changed)
-    if common:
-        boards.update(COMMON_BOARDS)
-    for platform in platforms:
-        boards.update(PLATFORM_BOARDS.get(platform, ()))
+    boards = set(boards_for(changed)) & set(ALL_BOARDS)
     for label in labels:
         if label in ("ci-full", "ci-test:bloat"):
             boards.update(ALL_BOARDS)
         elif label.startswith("ci-platform:"):
             name = label.split(":", 1)[1]
             if name == "esp*":
-                boards.update(PLATFORM_BOARDS["esp"])
+                boards.update(("esp8266", "esp32dev", "esp32s3"))
             elif name in ALL_BOARDS:
                 boards.add(name)
     return sorted(boards)

@@ -227,9 +227,9 @@ The project uses clang-tool-chain for all builds. The build system internally co
 CXX=clang-tool-chain-cpp CC=clang-tool-chain-c meson setup builddir
 ```
 - Clang 21.1.5 provides proper MSVC compatibility layer and cross-platform support
-- test.py defaults to clang-tool-chain; Linux can select soldr with the opt-in below
+- test.py uses soldr's clang on Linux (see below) and clang-tool-chain on macOS and Windows
 - The clang-tool-chain wrappers and Meson tooling handle the native test/toolchain setup
-- **Opt-in on Linux:** `FASTLED_NATIVE_CLANG=soldr` takes clang, clang++ and llvm-ar for the native build from `soldr c++ --clang --print-cxx` (and `--print-cc` / `--print-ar`) instead. soldr >=0.9.53 carries its own libxml2/libz in the LLVM bundle, so it keeps working when a runner image drops `libxml2.so.2`. The build fails loudly if soldr can't provide the tools. The linker stays reld; its ThinLTO bridge comes from `soldr c++ --clang --print-linker`. The standalone codec CPU, memory and conformance harnesses use the same compiler selection. WASM, IWYU and the lint tooling still use clang-tool-chain.
+- **Linux uses soldr:** clang, clang++ and llvm-ar for the native build come from `soldr c++ --clang --print-cxx` (and `--print-cc` / `--print-ar`), `clang-query` and `llvm-symbolizer` from the same bundle. soldr >=0.9.53 carries its own libxml2/libz there, so it keeps working when a runner image drops `libxml2.so.2`. The build fails loudly if soldr can't provide the tools; `FASTLED_NATIVE_CLANG=clang-tool-chain` is the temporary way back. The linker stays reld; its ThinLTO bridge comes from `soldr c++ --clang --print-linker`. The standalone codec CPU, memory and conformance harnesses use the same compiler selection. On NixOS the drivers run through a generated launcher in `~/.cache/fastled/soldr-clang/` that adds the host's libstdc++ and glibc paths. macOS and Windows hosts, WASM, IWYU, clang-tidy and lldb still use clang-tool-chain.
 
 ## Unified GNU Build (Windows = Linux)
 clang-tool-chain provides a uniform GNU-style build environment across all platforms:

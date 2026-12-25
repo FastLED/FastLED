@@ -23,8 +23,9 @@ cd fastled
 ./lint
 ./test  # runs unit tests
 # Note that you do NOT need to install the C++ compiler toolchain
-# for compiling + running unit tests via ./test. The clang-tool-chain
-# compiler will be automatically installed when you run the tests.
+# for compiling + running unit tests via ./test. The compiler (soldr's
+# clang on Linux, clang-tool-chain on macOS and Windows) will be
+# automatically installed when you run the tests.
 ````
 
 
@@ -194,7 +195,7 @@ For detailed LLDB usage, see `agents/docs/lldb-debugging.md`.
 
 #### Debug Build Configuration
 The FastLED test system automatically uses optimal debug settings:
-- **Compiler**: Clang via clang-tool-chain (automatically installed)
+- **Compiler**: Clang via soldr on Linux, clang-tool-chain on macOS and Windows (automatically installed)
 - **Debug info**: `-g3` (full debug information including macros)
 - **Optimization**: `-O0` (no optimization for accurate debugging)
 - **Frame pointers**: `-fno-omit-frame-pointer` (for accurate stack traces)
