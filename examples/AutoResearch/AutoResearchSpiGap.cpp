@@ -61,7 +61,13 @@ class SpiGapWifiLoad {
             return false;
         }
         fl::delay(100);
-        return esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK; // ok platform specific - scans need the station interface
+        if (esp_wifi_set_mode(WIFI_MODE_APSTA) != ESP_OK) { // ok platform specific - scans need the station interface
+            return false;
+        }
+        // A station that is still connecting, for example with credentials an
+        // earlier sketch left in flash, refuses to scan.
+        (void)esp_wifi_disconnect(); // ok platform specific - see above
+        return true;
 #else
         return false;
 #endif
