@@ -33,7 +33,7 @@ RPC_TIMEOUT_S = 30.0
 
 # ESP32-C6 GPIOs for the strips that are not captured. The pins in use, flash,
 # USB, UART0 and the boot button are left out.
-SPARE_PINS = (2, 3, 6, 7, 10, 11, 18, 19, 20, 21, 22, 23, 0, 1, 15)
+SPARE_PINS = (2, 3, 6, 7, 10, 11, 18, 19, 20, 21, 22, 23, 15, 16, 17)
 
 
 @dataclass(frozen=True)

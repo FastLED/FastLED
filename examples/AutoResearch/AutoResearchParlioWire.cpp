@@ -131,17 +131,27 @@ class WireSampler {
 /// ESP-IDF switches the input of a pin off when it sets the pin up for sending,
 /// which the driver does for every group of strips. The driver encodes for more
 /// than a millisecond after that, so a timer turns the input on again in time.
+/// Every 50 us would make show() 1.6 times slower.
+/// It also starts a capture at a set time: the loop cannot, it is busy for
+/// milliseconds whenever the driver encodes a group.
 class PadInput {
   public:
     bool start(int pin) {
         esp_timer_create_args_t args{}; // ok platform specific - periodic pad-input refresh
         args.callback = [](void* arg) {
-            (void)gpio_input_enable(static_cast<gpio_num_t>(fl::ptr_to_int(arg))); // ok platform specific - read back the driven pad
+            auto* self = static_cast<PadInput*>(arg);
+            (void)gpio_input_enable(static_cast<gpio_num_t>(self->mPin)); // ok platform specific - read back the driven pad
+            WireSampler* sampler = self->mSampler;
+            if (sampler != nullptr && static_cast<i32>(fl::micros() - self->mStartAt) >= 0) {
+                self->mStarted = sampler->start();
+                self->mSampler = nullptr;
+            }
         };
-        args.arg = fl::int_to_ptr<void>(static_cast<fl::uptr>(pin));
+        mPin = pin;
+        args.arg = this;
         args.name = "wire_pad";
         return esp_timer_create(&args, &mTimer) == ESP_OK && // ok platform specific - periodic pad-input refresh
-               esp_timer_start_periodic(mTimer, 50) == ESP_OK; // ok platform specific - periodic pad-input refresh
+               esp_timer_start_periodic(mTimer, 250) == ESP_OK; // ok platform specific - periodic pad-input refresh
     }
     ~PadInput() {
         if (mTimer != nullptr) {
@@ -150,7 +160,22 @@ class PadInput {
         }
     }
 
+    void captureAt(WireSampler& sampler, u32 at) {
+        mStartAt = at; // before mSampler, which arms it
+        mSampler = &sampler;
+    }
+    bool captureStarted() {
+        while (mSampler != nullptr) {
+            fl::delay(1);
+        }
+        return mStarted;
+    }
+
   private:
+    int mPin = -1;
+    WireSampler* volatile mSampler = nullptr; // set by the loop, cleared by the timer
+    volatile u32 mStartAt = 0;
+    volatile bool mStarted = false;
     esp_timer_handle_t mTimer = nullptr; // ok platform specific - periodic pad-input refresh
 };
 
@@ -516,17 +541,16 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             const u32 shown = fl::micros();
             max_show_us = fl::max(max_show_us, shown - t0);
             if (window > 0) {
-                // wait() also starts the next group when one has ended.
-                while (fl::micros() - shown < (window - 1) * kWindowStepUs + 5000) {
-                    FastLED.wait(1);
-                }
-                started = sampler.start();
+                pad.captureAt(sampler, shown + (window - 1) * kWindowStepUs + 2000);
             }
-            const bool sent = FastLED.wait(1000);
+            const bool sent = FastLED.wait(1000); // also starts the next groups
             if (window == 0) { // the others wait for their window
                 frame_time_us = fl::max(frame_time_us, static_cast<u32>(fl::micros() - t0));
             }
             min_free = fl::min(min_free, static_cast<u32>(heap_caps_get_free_size(kDmaCaps))); // ok platform specific - DMA heap figures
+            if (window > 0) {
+                started = pad.captureStarted();
+            }
             const bool captured = sampler.finish();
             const WireWindow wire = checkWindow(
                 sampler.samples().subspan(static_cast<size_t>(skip_bytes)), fl::span<const u8>(leds[starts[watched]].raw, count * 3));
