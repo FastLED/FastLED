@@ -38,6 +38,8 @@
 #undef F
 #endif
 
+#include "fl/math/sqrt_newton.h"
+
 namespace fl {
 
 // Standalone floor implementation for float
@@ -222,27 +224,6 @@ double exp_impl_double(double value) FL_NO_EXCEPT { return detail::exp_reduced_(
 // site only, which is the explicit cost the user opted into.
 
 namespace detail {
-
-// --- sqrt via Newton-Raphson iteration ------------------------------------
-//
-// Initial estimate from the IEEE-754 exponent halving trick (well-known
-// "bit-hack" approach, refined). Two Newton iterations converge to roughly
-// 5 decimal digits for float, 10 for double — more than enough for color
-// space and rotational math.
-template <typename F>
-inline F sqrt_newton_(F value) FL_NO_EXCEPT {
-    if (value <= F(0)) return F(0);
-    // Initial estimate: x_0 = value / 2. Pure-arithmetic, no bit-cast needed.
-    // Newton converges quadratically so 5-6 iterations is plenty even from a
-    // crude start.
-    F x = value;
-    if (x > F(1)) x = F(1) + (x - F(1)) * F(0.5);  // bias toward 1 for fast convergence
-    for (int i = 0; i < 6; ++i) {
-        if (x == F(0)) break;
-        x = F(0.5) * (x + value / x);
-    }
-    return x;
-}
 
 // --- Polynomial sin/cos with range reduction ------------------------------
 //
