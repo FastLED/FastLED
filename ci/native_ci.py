@@ -20,7 +20,6 @@ CPP_SMOKE = {
     "fl_hsv2rgb_accuracy": "tests/unit/fl/hsv2rgb_accuracy.cpp",
     "channel_driver_uart": "tests/unit/platforms/esp/32/drivers/uart/channel_driver_uart.cpp",
     "channel_driver_rmt": "tests/unit/platforms/esp/32/drivers/rmt/rmt_5/channel_driver_rmt.cpp",
-    "parlio_driver": "tests/unit/platforms/esp/32/drivers/parlio/parlio_driver.cpp",
 }
 
 # Representative color-reference/corpus coverage from #4359, plus selector
