@@ -25,8 +25,7 @@ def test_smoke_manifest_sources_exist_and_is_small() -> None:
     assert 1 <= len(CPP_SMOKE) <= 5
     # Keep master's driver-define checker and add the hermetic issue-sanitizer
     # policy tests as the 11th entry (~0.3s, no network or API key).
-    # 12th entry: ci/tests/test_autoresearch_platform_neutral.py (#4720, ~0.2s).
-    assert 1 <= len(PY_SMOKE) <= 12
+    assert 1 <= len(PY_SMOKE) <= 11
     for target, source in CPP_SMOKE.items():
         assert target
         assert (ROOT / source).is_file(), target

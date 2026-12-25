@@ -42,8 +42,6 @@ PY_SMOKE = (
     # Guard for the driver-enable-define lint (#4940 / #4949): the amnesty must
     # keep covering the tree, and new opt-in driver defines must fail.
     "ci/tests/test_driver_enable_define_checker.py",
-    # AutoResearch platform branches need a reason (#4720); text scan, ~0.2s.
-    "ci/tests/test_autoresearch_platform_neutral.py",
 )
 
 
