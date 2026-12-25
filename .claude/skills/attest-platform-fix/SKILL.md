@@ -30,19 +30,21 @@ All of these:
 - No reviewer has requested changes, and no review thread is open.
 - No CI check has failed on that commit. The skill skips checks that are waiting,
   never ones that failed. If the log shows a runner or network fault, say so in
-  the attestation and pass `--infra-failure "<check name>"` to the checker.
+  the attestation and pass `--infra-failure "<check name>"` to the checker. It
+  refuses a name that failed more than once, because one of them may be real.
 - The branch is in this repository, not a fork. Its test scripts run on the bench
   computer, so read them before you run them.
 - The PR may change only `src/`, `tests/`, `examples/AutoResearch/`,
   `ci/autoresearch/`, `ci/tests/`, `docs/` and `agents/docs/`. Everything else
   uses the merge queue: other sketches, `.github/`, other CI code, build files in
-  any directory (`CMakeLists.txt`, `_build.*`, `package.json` and similar),
-  dependency or version bumps, and releases.
+  any directory (everything that is not C, C++, assembly, Python or Markdown, plus
+  `_build.*` and `src/fl/build/`), dependency or version bumps, and releases.
 
 ## Steps
 
-1. Run the checker from step 7 first. The missing attestation should be the only
-   problem it lists; if there are others, stop and use the merge queue.
+1. Run the checker from step 7 first. It may still list a missing or outdated
+   attestation and a newer `master`, because the next steps fix those. If it lists
+   anything else, fix that first or use the merge queue.
    Find the board with `fbuild port scan`. Claim it if other sessions share the
    machine, and select it by serial number, because port names move.
 2. Merge current `master` into the branch and push, because nothing else tests the

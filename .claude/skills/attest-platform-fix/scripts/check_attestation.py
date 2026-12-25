@@ -30,17 +30,8 @@ ELIGIBLE = (
     "docs/",
     "agents/docs/",
 )
-# Build, dependency and generated source lists, wherever they are.
-BUILD_NAMES = {
-    "CMakeLists.txt",
-    "Kconfig",
-    "Kconfig.projbuild",
-    "Makefile",
-    "idf_component.yml",
-    "meson.build",
-    "package.json",
-    "package-lock.json",
-}
+# Every other type, such as .toml, .json or .cmake, may configure a build.
+SOURCE_SUFFIXES = (".h", ".hpp", ".c", ".cpp", ".S", ".ino", ".py", ".md")
 FAILED = {"failure", "timed_out", "startup_failure", "action_required", "error"}
 QUERY = """
 query($number: Int!) {
@@ -88,18 +79,17 @@ def changed_paths(files: list[dict]) -> list[str]:
     ]
 
 
-def is_build_file(path: str) -> bool:
-    name = path.rpartition("/")[2]
+def is_source(path: str) -> bool:
+    """Tell source and docs from build files, including the unity build lists."""
     return (
-        name in BUILD_NAMES
-        or name.startswith("_build.")
-        or name.endswith((".cmake", ".mk"))
-        or path.startswith("src/fl/build/")
+        path.endswith(SOURCE_SUFFIXES)
+        and not path.rpartition("/")[2].startswith("_build.")
+        and not path.startswith("src/fl/build/")
     )
 
 
 def failures(commit: str) -> list[str]:
-    """Name every check and status that has failed on a commit."""
+    """Name every failed check and status on a commit, once per failure."""
     base = f"repos/{REPO}/commits/{commit}"
     pages = json.loads(gh(f"{base}/check-runs?per_page=100", "--paginate", "--slurp"))
     results = [(c["name"], c["conclusion"]) for p in pages for c in p["check_runs"]]
@@ -109,10 +99,15 @@ def failures(commit: str) -> list[str]:
     if len(statuses) != pages[0]["total_count"]:
         sys.exit("not every commit status could be read; run the check again")
     results += statuses
-    failed = {name for name, conclusion in results if conclusion in FAILED}
+    failed = [name for name, conclusion in results if conclusion in FAILED]
     if pages[0]["state"] in FAILED and not any(s in FAILED for _, s in statuses):
-        failed.add("combined commit status")
+        failed.append("combined commit status")
     return sorted(failed)
+
+
+def without_infra(failed: list[str], excused: list[str]) -> list[str]:
+    """Drop excused checks, but keep a name that failed more than once."""
+    return [n for n in failed if n not in excused or failed.count(n) > 1]
 
 
 def problems(
@@ -142,7 +137,7 @@ def problems(
     if len(files) != pr["changedFiles"]:
         found.append("not every changed file could be read")
     for path in paths:
-        if not path.startswith(ELIGIBLE) or is_build_file(path):
+        if not path.startswith(ELIGIBLE) or not is_source(path):
             found.append(f"{path} has to go through the merge queue")
     if not any(p.startswith("src/") for p in paths):
         found.append("the PR changes nothing in src/")
@@ -193,7 +188,7 @@ def main() -> int:
         print("The branch is too far behind master: merge it and retest.")
         return 1
     master_paths = changed_paths(compare["files"])
-    failed = [n for n in failures(pr["headRefOid"]) if n not in args.infra_failure]
+    failed = without_infra(failures(pr["headRefOid"]), args.infra_failure)
     found = problems(pr, files, master_paths, failed)
     if found:
         print(f"PR #{args.pr} may not be merged past the queue:")

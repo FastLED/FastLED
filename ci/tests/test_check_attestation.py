@@ -124,6 +124,9 @@ def test_tests_may_change_with_the_fix(path: str) -> None:
         {"filename": "src/CMakeLists.txt"},
         {"filename": "src/third_party/cq_kernel/Makefile"},
         {"filename": "src/fl/build/fl.math+.cpp"},
+        {"filename": "src/platforms/wasm/compiler/build_flags.toml"},
+        {"filename": "tests/fbuild_qemu_smoke/platformio.ini"},
+        {"filename": "src/a.h", "previous_filename": "tests/old/platformio.ini"},
         {"filename": "src/a.h", "previous_filename": "src/fl/build/old+.cpp"},
         {"filename": "src/a.h", "previous_filename": "src/component.mk"},
         {"filename": "src/platforms/esp/32/_build.cpp.hpp"},
@@ -172,6 +175,11 @@ def test_the_combined_status_counts(
 ) -> None:
     status_pages(monkeypatch, state, total=2)
     assert checker.failures(HEAD) == expected
+
+
+def test_only_a_single_failure_can_be_excused() -> None:
+    assert checker.without_infra(["build", "lint"], ["build"]) == ["lint"]
+    assert checker.without_infra(["build", "build"], ["build"]) == ["build", "build"]
 
 
 def test_a_missing_status_stops_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
