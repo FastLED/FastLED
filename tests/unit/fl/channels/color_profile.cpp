@@ -176,6 +176,20 @@ FL_TEST_CASE("Wide profile binding owns both white response tables") {
     FL_CHECK_NE(stored->response_lut_white2, static_cast<const fl::u16*>(cool));
 }
 
+FL_TEST_CASE("Channel profile binding carries the white allocation policy") {
+    // Factory argument, so a constexpr profile can select the policy too.
+    constexpr EmitterProfile profile = EmitterProfile::rgbw(
+        "fixture/rgbw-rgb-preferred", Chromaticity(.64f, .33f),
+        Chromaticity(.30f, .60f), Chromaticity(.15f, .06f),
+        Chromaticity(.3127f, .3290f), 1.0f, 1.0f, 1.0f, 1.0f, nullptr, nullptr,
+        WhiteAllocationPolicy::RgbPreferred);
+    ChannelOptions options;
+    FL_REQUIRE(options.setColorProfile(profile, SourceProfile::linearSrgb()));
+    const EmitterProfile* stored = options.emitterProfile();
+    FL_REQUIRE(stored != nullptr);
+    FL_CHECK(stored->white_allocation == WhiteAllocationPolicy::RgbPreferred);
+}
+
 FL_TEST_CASE("RGBW profile factory leaves the second white slot inactive") {
     constexpr EmitterProfile profile = EmitterProfile::rgbw(
         "fixture/rgbw", Chromaticity(.64f, .33f),

@@ -461,6 +461,11 @@ it by enumerating vertices — every way of choosing three free emitters and
 pinning the rest to 0 or 1, solved and filtered. A3/B11 forbid anything
 resembling that search per pixel, so the question is whether it is necessary.
 
+White-preferred is the default. A profile selects the other end by setting
+`EmitterProfile::white_allocation` to `WhiteAllocationPolicy::RgbPreferred`, or
+by passing it as the last argument of `EmitterProfile::rgbw()` / `rgbww()`. The
+emitted colour is the same; white is used only where RGB alone falls short.
+
 Harness: `ci/color_rgbw_study.py`. Regression test:
 `ci/tests/test_color_rgbw_study.py`.
 

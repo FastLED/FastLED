@@ -364,6 +364,10 @@ struct EmitterProfile {
     float electrical_milliwatts_white1;
     float electrical_milliwatts_white2;
 
+    // How RGBW/RGBWW devices split light between RGB and white. Zero, the
+    // default, is white-preferred. RGB profiles ignore it.
+    WhiteAllocationPolicy white_allocation;
+
     static constexpr EmitterProfile rgb(const char* profile_id, Chromaticity red,
                                         Chromaticity green, Chromaticity blue,
                                         float red_y, float green_y, float blue_y,
@@ -373,7 +377,8 @@ struct EmitterProfile {
                               {0, 0}, {0, 0}, {0, 0}, {0, 0}, profile_id, nullptr, nullptr, nullptr, 0, 8,
                               FiveBitSemantics::NotApplicable, provenance, report, 0, 0, 0, 0, 0,
                               EmitterTopology::RGB, {0, 0}, {0, 0}, 0, 0,
-                              nullptr, nullptr, 0, 0};
+                              nullptr, nullptr, 0, 0,
+                              WhiteAllocationPolicy::WhitePreferred};
     }
 
     static constexpr EmitterProfile rgbw(const char* profile_id, Chromaticity red,
@@ -382,7 +387,9 @@ struct EmitterProfile {
                                          float green_y, float blue_y,
                                          float white_y,
                                          const char* provenance = nullptr,
-                                         const char* report = nullptr) FL_NO_EXCEPT {
+                                         const char* report = nullptr,
+                                         WhiteAllocationPolicy allocation =
+                                             WhiteAllocationPolicy::WhitePreferred) FL_NO_EXCEPT {
         return EmitterProfile{{red.x, red.y}, {green.x, green.y}, {blue.x, blue.y},
                               red_y, green_y, blue_y,
                               {0, 0}, {0, 0}, {0, 0}, {0, 0}, profile_id,
@@ -390,7 +397,7 @@ struct EmitterProfile {
                               FiveBitSemantics::NotApplicable, provenance, report,
                               0, 0, 0, 0, 0,
                               EmitterTopology::RGBW, {white.x, white.y}, {0, 0},
-                              white_y, 0, nullptr, nullptr, 0, 0};
+                              white_y, 0, nullptr, nullptr, 0, 0, allocation};
     }
 
     static constexpr EmitterProfile rgbww(const char* profile_id, Chromaticity red,
@@ -400,7 +407,9 @@ struct EmitterProfile {
                                           float green_y, float blue_y,
                                           float warm_white_y, float cool_white_y,
                                           const char* provenance = nullptr,
-                                          const char* report = nullptr) FL_NO_EXCEPT {
+                                          const char* report = nullptr,
+                                          WhiteAllocationPolicy allocation =
+                                              WhiteAllocationPolicy::WhitePreferred) FL_NO_EXCEPT {
         return EmitterProfile{{red.x, red.y}, {green.x, green.y}, {blue.x, blue.y},
                               red_y, green_y, blue_y,
                               {0, 0}, {0, 0}, {0, 0}, {0, 0}, profile_id,
@@ -411,7 +420,7 @@ struct EmitterProfile {
                               {warm_white.x, warm_white.y},
                               {cool_white.x, cool_white.y},
                               warm_white_y, cool_white_y,
-                              nullptr, nullptr, 0, 0};
+                              nullptr, nullptr, 0, 0, allocation};
     }
 };
 
