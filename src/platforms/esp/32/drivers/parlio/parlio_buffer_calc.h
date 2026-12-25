@@ -85,13 +85,6 @@ struct ParlioBufferCalculator {
     u32 mClockFreqHz;
     bool mSpi = false; ///< Clocked output: clock and data on a 2-bit bus
 
-    /// @brief Calculator for clocked (SPI) output
-    static ParlioBufferCalculator forSpi() FL_NO_EXCEPT {
-        ParlioBufferCalculator calc{2};
-        calc.mSpi = true;
-        return calc;
-    }
-
     /// @brief Construct for wave8 mode (default, backward compatible)
     explicit ParlioBufferCalculator(size_t dataWidth) FL_NO_EXCEPT
         : mDataWidth(dataWidth), mUseWave3(false), mClockFreqHz(8000000) {}

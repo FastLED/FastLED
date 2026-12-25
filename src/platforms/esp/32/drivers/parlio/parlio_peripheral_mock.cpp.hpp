@@ -40,6 +40,9 @@ fl::vector<fl::vector<fl::u8>> untransposeParlioBitstreamInternal(
     for (size_t pin = 0; pin < num_pins; pin++) {
         per_pin_data[pin].resize(bytes_per_pin, 0);
     }
+    if ((num_pins & (num_pins - 1)) != 0) {
+        return per_pin_data; // the bus is 1, 2, 4, 8 or 16 bits wide
+    }
 
     // One clock cycle puts num_pins bits on the bus, GPIO n taking bit n of the
     // group. Below 8 bits the pack order says which group of a byte goes first

@@ -621,7 +621,7 @@ FL_NO_INLINE bool FL_IRAM ParlioEngine::queueRanEmpty() FL_NO_EXCEPT {
         return true; // already; this piece was still queued
     }
 #if FL_PARLIO_EAGER_QUEUE
-    if (mEncodingMode == EncodingMode::SPI) {
+    if (mMayPause) {
         return false; // the clock stops with the data, so these LEDs just wait
     }
 #endif
@@ -1090,7 +1090,8 @@ bool ParlioEngine::allocateRingFor(const ParlioBufferCalculator& calc,
 
     // Try smaller pieces, but not below 2 ms each: the next one has to be
     // encoded before the queued ones are sent.
-    // Clocked output may pause, so its pieces can be shorter.
+    // Clocked output: 2 ms at 1 MHz, less at a faster clock. APA102 may pause
+    // anyway, and WS2801 reports a late piece.
     const size_t shortest = calc.mSpi ? 1024 : (mClockFreqHz / 500 * mDataWidth / 8 + 63) / 64 * 64;
     while (mRingBufferCapacity > shortest) {
         const size_t half = mRingBufferCapacity / 2;
@@ -1114,9 +1115,9 @@ bool ParlioEngine::fitsOneRingBuffer(size_t laneBytes) const FL_NO_EXCEPT {
 }
 
 ParlioBufferCalculator ParlioEngine::bufferCalculator() const FL_NO_EXCEPT {
-    return mEncodingMode == EncodingMode::SPI
-               ? ParlioBufferCalculator::forSpi()
-               : ParlioBufferCalculator{mDataWidth, mUseWave3, mClockFreqHz};
+    ParlioBufferCalculator calc{mDataWidth, mUseWave3, mClockFreqHz};
+    calc.mSpi = mEncodingMode == EncodingMode::SPI;
+    return calc;
 }
 
 bool ParlioEngine::ensureRingSlotsFor(size_t laneBytes) FL_NO_EXCEPT {
@@ -1530,6 +1531,7 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
         FL_LOG_PARLIO("PARLIO_INIT: Wave8 mode selected (clock=" << mClockFreqHz << " Hz)");
     }
     mEncodingMode = EncodingMode::CLOCKLESS;
+    mMayPause = false;
 
     // Configure peripheral (constructor handles -1 filling for unused pins)
     const bool psram_cap_available = parlioDmaPsramAvailable();
@@ -1622,8 +1624,10 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
 
 bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
                                   u32 spiClockHz,
-                                  size_t maxBytesPerChannel) FL_NO_EXCEPT {
+                                  size_t maxBytesPerChannel,
+                                  bool mayPause) FL_NO_EXCEPT {
     stopRefill();
+    mMayPause = mayPause;
     mBufferReserve = 0; // sized for LED frames
 
     // SPI-over-PARLIO requires exactly 2 pins (clock + data)

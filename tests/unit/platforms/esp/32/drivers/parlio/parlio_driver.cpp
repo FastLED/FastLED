@@ -2080,6 +2080,7 @@ FL_TEST_CASE("ParlioEngine mock - every lane reaches its own pin") {
         const size_t lead = width == 16 ? 64 : 0; // idle cycles before the first bit
         for (size_t lane = 0; lane < width; ++lane) {
             const auto wave = ParlioPeripheralMock::instance().getTransmissionDataForPin(pins[lane]);
+            FL_REQUIRE_GE(wave.size() * 8, lead + 24 * 8);
             for (size_t bit = 0; bit < 24; ++bit) {
                 size_t high = 0;
                 for (size_t tick = 0; tick < 8; ++tick) high += pinLevel(wave, lead + bit * 8 + tick);
@@ -2125,33 +2126,48 @@ FL_TEST_CASE("ChannelDriverPARLIO - SPI frames use one buffer of four times the 
     FL_CHECK_GT(send(4096), size_t(1));
 }
 
-// The clock stops with the data, so a late piece costs clocked LEDs nothing.
-FL_TEST_CASE("ChannelDriverPARLIO - a late piece only pauses a clocked frame") {
-    resetMockFull();
+// APA102 waits while the clock rests. WS2801 latches then, so the rest of the
+// frame would start again at LED 0.
+FL_TEST_CASE("ChannelDriverPARLIO - a late piece pauses APA102 but ends a WS2801 frame") {
     auto& mock = ParlioPeripheralMock::instance();
-    fl::ChannelDriverPARLIO driver;
-    mock.setDmaAllocationLimit(8 * 1024);
-    mock.setRefillStall(true);
     fl::vector_psram<u8> bytes(20000);
     for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<u8>(i * 7 + i / 256);
-    SpiChipsetConfig config{11, 10, SpiEncoder::apa102(6000000)};
-    driver.enqueue(fl::ChannelData::create(config, fl::vector_psram<u8>(bytes)));
-    driver.show();
-    waitForDriverReady(driver);
-
-    FL_CHECK_GT(mock.getStarvedCount(), size_t(0));
-    size_t at = 0;
-    size_t wrong = 0;
-    for (const auto& record : mock.getTransmissionHistory()) {
-        for (size_t i = 0; i + 4 <= record.buffer_copy.size(); i += 4, ++at) {
-            FL_REQUIRE_LT(at, bytes.size());
-            u8 want[4];
-            ParlioEngine::encodeSpiByteForTest(bytes[at], want);
-            for (size_t k = 0; k < 4; ++k) wrong += record.buffer_copy[i + k] != want[k];
+    const struct {
+        SpiEncoder encoder;
+        bool waits;
+    } cases[] = {{SpiEncoder::apa102(6000000), true}, {SpiEncoder::ws2801(6000000), false},
+                 {SpiEncoder::sk9822(6000000), true}, {SpiEncoder::ws2803(6000000), false}};
+    for (const auto& c : cases) {
+        FL_CAPTURE(static_cast<int>(c.encoder.chipset));
+        resetMockFull();
+        fl::ChannelDriverPARLIO driver;
+        mock.setDmaAllocationLimit(8 * 1024);
+        mock.setRefillStall(true);
+        driver.enqueue(fl::ChannelData::create(SpiChipsetConfig{11, 10, c.encoder},
+                                               fl::vector_psram<u8>(bytes)));
+        driver.show();
+        bool failed = false;
+        for (int i = 0; i < 100; ++i) {
+            const auto state = driver.poll();
+            failed = failed || state == fl::IChannelDriver::DriverState::ERROR;
+            if (state == fl::IChannelDriver::DriverState::READY) break;
         }
+
+        FL_CHECK_EQ(mock.getStarvedCount() > 0, c.waits); // the other frame is over by then
+        size_t at = 0;
+        size_t wrong = 0;
+        for (const auto& record : mock.getTransmissionHistory()) {
+            for (size_t i = 0; i + 4 <= record.buffer_copy.size(); i += 4, ++at) {
+                FL_REQUIRE_LT(at, bytes.size());
+                u8 want[4];
+                ParlioEngine::encodeSpiByteForTest(bytes[at], want);
+                for (size_t k = 0; k < 4; ++k) wrong += record.buffer_copy[i + k] != want[k];
+            }
+        }
+        FL_CHECK_EQ(wrong, size_t(0));
+        FL_CHECK_EQ(at == bytes.size(), c.waits);
+        FL_CHECK_EQ(failed, !c.waits);
     }
-    FL_CHECK_EQ(at, bytes.size());
-    FL_CHECK_EQ(wrong, size_t(0));
     resetMockFull();
 }
 

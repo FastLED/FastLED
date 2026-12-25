@@ -150,7 +150,14 @@ def test_a_stress_run_in_another_mode_is_no_pass() -> None:
 
 
 @pytest.mark.parametrize(
-    ("setup_ns", "good", "ok"), [(500, 20, True), (0, 20, False), (500, 19, False)]
+    ("setup_ns", "good", "ok"),
+    [
+        (500, 20, True),
+        (0, 20, False),
+        (500, 19, False),
+        (249, 20, False),
+        (250, 20, True),
+    ],
 )
 def test_clocked_data_must_be_set_up_before_the_edge(
     setup_ns: int, good: int, ok: bool
@@ -187,3 +194,27 @@ def test_an_apa102_frame_needs_its_start_and_end(leds: int, want_bytes: int) -> 
     assert evaluate_clocked(case, _result(wantBits=want_bytes * 8, **good)).ok
     # One 32-bit word less in the end frame.
     assert not evaluate_clocked(case, _result(wantBits=(want_bytes - 4) * 8, **good)).ok
+
+
+@pytest.mark.parametrize(
+    ("chipset", "low_us", "ok"),
+    [
+        ("ws2801", 30, True),
+        ("ws2801", 600, False),  # latched half a frame
+        ("apa102", 600, True),
+        ("apa102", 0, False),  # not measured
+    ],
+)
+def test_a_long_pause_splits_only_a_ws2801_frame(
+    chipset: str, low_us: int, ok: bool
+) -> None:
+    case = ClockedCase(256, 6_000_000, 2048, chipset=chipset)
+    result = _result(
+        minSetupNs=75,
+        frames=20,
+        goodFrames=20,
+        minTransfers=3,
+        wantBits=case.wire_bits(),
+        longestLowNs=low_us * 1000,
+    )
+    assert evaluate_clocked(case, result).ok is ok

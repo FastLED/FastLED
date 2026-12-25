@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 MAX_LOW_NS = 10_000
 ROUNDS = 5  # passes over all capture windows of a frame
 CLOCKED_FRAMES = 20
+# WS2801 has no start or end frame. It latches when the clock rests for 500 us,
+# so a longer pause splits the frame. APA102 and SK9822 just wait.
+WS2801_MAX_LOW_NS = 250_000
 RPC_TIMEOUT_S = 30.0
 
 # ESP32-C6 GPIOs for the strips that are not captured. Flash, USB and the boot
@@ -252,10 +255,13 @@ def evaluate_clocked(case: ClockedCase, result: JsonObject) -> WireVerdict:
     setup_ns = _int(result, "minSetupNs")
     transfers = _int(result, "minTransfers")
     in_pieces = transfers > 1 if case.max_block else transfers == 1
+    low_ns = _int(result, "longestLowNs")
+    one_frame = low_ns > 0 and (case.chipset != "ws2801" or low_ns < WS2801_MAX_LOW_NS)
     summary = (
         f"{label}: {good}/{frames} frames correct, {transfers} transfer(s), up to "
         f"{_int(result, 'worstBadBits')} wrong bits, {_int(result, 'lastBits')} of "
         f"{_int(result, 'wantBits')} clock edges, data stable {setup_ns} ns before the edge, "
+        f"clock LOW for up to {low_ns / 1000:.1f} us, "
         f"DMA heap free {_int(result, 'freeBefore')} -> {_int(result, 'freeAfter')}"
     )
     # Half a clock period is ideal. Allow two samples of rounding.
@@ -265,7 +271,8 @@ def evaluate_clocked(case: ClockedCase, result: JsonObject) -> WireVerdict:
         and good == frames
         and _int(result, "wantBits") == case.wire_bits()
         and setup_ns >= quarter_period_ns
-        and in_pieces,
+        and in_pieces
+        and one_frame,
         summary,
     )
 

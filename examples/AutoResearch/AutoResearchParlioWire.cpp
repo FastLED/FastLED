@@ -72,9 +72,9 @@ class WireSampler {
         parlio_rx_unit_config_t unit = {}; // ok platform specific - no core API samples a pin into DMA
         unit.trans_queue_depth = 1;
         unit.max_recv_size = bytes;
-        unit.data_width = second_pin >= 0 ? 2 : 1;
+        unit.data_width = second_pin >= 0 ? 2 : 1; // ok platform specific - no core API samples a pin into DMA
         unit.clk_src = PARLIO_CLK_SRC_DEFAULT; // ok platform specific - no core API samples a pin into DMA
-        unit.exp_clk_freq_hz = sample_hz;
+        unit.exp_clk_freq_hz = sample_hz; // ok platform specific - no core API samples a pin into DMA
         unit.clk_in_gpio_num = GPIO_NUM_NC;
         unit.clk_out_gpio_num = GPIO_NUM_NC;
         unit.valid_gpio_num = GPIO_NUM_NC;
@@ -83,7 +83,7 @@ class WireSampler {
         }
         unit.data_gpio_nums[0] = static_cast<gpio_num_t>(pin);
         if (second_pin >= 0) {
-            unit.data_gpio_nums[1] = static_cast<gpio_num_t>(second_pin);
+            unit.data_gpio_nums[1] = static_cast<gpio_num_t>(second_pin); // ok platform specific - no core API samples a pin into DMA
         }
         parlio_rx_soft_delimiter_config_t delimiter = {}; // ok platform specific - no core API samples a pin into DMA
         delimiter.sample_edge = PARLIO_SAMPLE_EDGE_POS; // ok platform specific - no core API samples a pin into DMA
@@ -358,6 +358,7 @@ struct ClockedFrame {
     u32 edges = 0; // rising clock edges, including any after the expected end
     u32 badBits = 0;
     u32 minSetup = 0xFFFFFFFFu; // samples the data was stable before an edge
+    u32 maxLow = 0; // longest rest of the clock within the frame, in samples
 };
 
 /// Clock is the lower bit of each two-bit sample, data the upper one.
@@ -365,6 +366,7 @@ ClockedFrame checkClockedFrame(fl::span<const u8> samples, fl::span<const u8> ex
     ClockedFrame out;
     const u32 expected_bits = static_cast<u32>(expected.size()) * 8;
     u32 stable = 0;
+    u32 low = 0;
     bool clock = true;
     bool data = false;
     for (size_t i = 0; i < samples.size(); ++i) {
@@ -373,7 +375,12 @@ ClockedFrame checkClockedFrame(fl::span<const u8> samples, fl::span<const u8> ex
             const bool now_data = ((samples[i] >> (shift + 1)) & 1) != 0;
             // A change in the same sample as the edge leaves no setup time.
             stable = now_data == data ? stable + 1 : 0;
+            low = now_clock ? low : low + 1;
             if (now_clock && !clock) {
+                if (out.edges > 0) {
+                    out.maxLow = fl::max(out.maxLow, low);
+                }
+                low = 0;
                 if (out.edges < expected_bits) {
                     const bool want = ((expected[out.edges / 8] >> (7 - out.edges % 8)) & 1) != 0;
                     out.badBits += now_data != want;
@@ -879,6 +886,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         u32 worst_bad = 0;
         u32 last_edges = 0;
         u32 min_setup = 0xFFFFFFFFu;
+        u32 max_low = 0;
         u32 min_transfers = 0xFFFFFFFFu;
         for (int f = 0; f < frames; ++f) {
             u32 seed = static_cast<u32>(f) * 7919u + 1u;
@@ -909,10 +917,11 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
                 ++good_frames;
             }
             min_transfers = fl::min(min_transfers, static_cast<u32>(
-                fl::detail::ParlioEngine::getInstance().getDebugMetrics().mChunksCompleted));
+                fl::detail::ParlioEngine::getInstance().getDebugMetrics().mChunksCompleted)); // ok platform specific - transfer count of the driver under test
             last_edges = wire.edges;
             worst_bad = fl::max(worst_bad, wire.badBits);
             min_setup = fl::min(min_setup, wire.minSetup);
+            max_low = fl::max(max_low, wire.maxLow);
             FastLED.watchdog().feed();
         }
         response.set("success", true);
@@ -922,6 +931,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         response.set("minTransfers", static_cast<int64_t>(min_transfers));
         response.set("wantBits", static_cast<int64_t>(want_bits));
         response.set("clockHz", static_cast<int64_t>(clock_hz));
+        response.set("longestLowNs", static_cast<int64_t>(max_low) * 1000000 / (sample_hz / 1000));
         response.set("sampleNs", static_cast<int64_t>(1000000000 / sample_hz));
         response.set("lastBits", static_cast<int64_t>(last_edges));
         response.set("worstBadBits", static_cast<int64_t>(worst_bad));
