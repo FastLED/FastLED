@@ -174,7 +174,8 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
     // when the capture buffer filled up first; the data then ends early.
     // lineIdle is 1 when nothing was being sent as the capture was armed: the
     // receiver then starts at some later edge, so its times mean nothing.
-    // captureOk is 0 when the receiver or the driver failed in that frame.
+    // captureOk is 0 when the receiver could not be armed or the driver did
+    // not finish in that frame.
     remote.bind("spiGapBench", [this](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
         response.set("success", false);
@@ -285,9 +286,12 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
             }
             const bool ok = rx->begin(rx_cfg);
             const u32 armed = fl::micros() - sent;
-            bool line_idle = true; // every bit starts with a HIGH
+            // Every bit has a HIGH and a LOW part. Compare levels, do not expect
+            // LOW: nothing drives the pin of a strip that SPI refused.
+            const int level = digitalRead(rx_pin);
+            bool line_idle = true;
             while (line_idle && fl::micros() - sent < armed + 50u) {
-                line_idle = digitalRead(rx_pin) == LOW;
+                line_idle = digitalRead(rx_pin) == level;
             }
             while (fl::micros() - sent < static_cast<u32>(busy_us)) {
             }
