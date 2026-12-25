@@ -110,12 +110,15 @@ def platform_of(path: str) -> str | None:
 def makes_test_outdated(master_path: str, paths: list[str]) -> bool:
     """Tell whether a change on master may alter the code that the board ran.
 
-    Everything in src/ may, except the directory of a platform the PR leaves alone.
+    Everything in src/ may, except the directory of another platform than the PR's.
+    A PR that changes shared code, or nothing in src/, does not tell which platform
+    the board ran, so then there is no exception.
     """
     if not master_path.startswith("src/"):
         return False
     platform = platform_of(master_path)
-    return platform is None or platform in {platform_of(p) for p in paths}
+    ran = {platform_of(p) for p in paths if p.startswith("src/")}
+    return platform is None or None in ran or not ran or platform in ran
 
 
 def python_suite_passed(host_checks: str) -> bool:

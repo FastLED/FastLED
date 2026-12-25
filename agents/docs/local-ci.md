@@ -15,6 +15,7 @@ load. Treat them as proportions, not promises.
 | `bash test --cpp` after a change to shared headers | 248 s: 237 s compiling and linking, 8 s running 387 tests and 98 examples |
 | `uv run pytest ci/tests`, one process | 756 s |
 | The same with `-n 8 --dist loadgroup` | 149 s |
+| The 111 slow tests, which both leave out: `uv run pytest ci/tests -m slow --runslow` | 195 s |
 | Build and deploy of one ESP32 AutoResearch image | 96 s |
 
 So the C++ suite is a compile job: run it once, on the final state. In the
@@ -48,12 +49,12 @@ before the push.
 - **Slow tests are skipped by default.** The browser tests and the lock recovery
   tests are marked `slow`, and no hosted run passes `--runslow`. Run the ones that
   cover your change yourself: `uv run pytest ci/tests/test_<name>.py --runslow`,
-  without `-n`. Other tests skip when a tool or a setting is missing; `-rs` prints
+  without `-n`. For all of them, add `-m slow` to a run of `ci/tests`. Other tests skip when a tool or a setting is missing; `-rs` prints
   the reasons.
 - **A test that fails only with `-n 8` shares something with another test.** Give
   each its own file or port, or mark **every** test that shares it `serial`. That
   mark only keeps the marked tests in one process; all others still run beside
-  them. Do not repeat the run until it passes.
+  them. With `--runslow` it has no effect at all, so leave out `-n` there. Do not repeat the run until it passes.
 
 ## Stamp before you push
 
@@ -77,7 +78,7 @@ batch that was allowed to skip the queue.
 each change to a build file: build scripts and configuration, CI workflows,
 compiler and linker flags, `src/fl/build/*` and `_build.cpp.hpp`. Treat version
 floors in `pyproject.toml` the same way. List the PR's files with
-`gh pr diff <N> --name-only` before you queue it. If one of these is among them,
+`git diff --name-only --no-renames origin/master...<head>` before you queue it. If one of these is among them,
 link the directive first.
 
 The author account is no proof, because agents post from it too. An approving
@@ -101,7 +102,7 @@ conflicts between the PRs, which single runs cannot.
    order you mean to land them. Write down every full SHA.
 2. Run lint, `ci/tests`, `bash test --cpp` and the Windows cross build once on the
    result. Build the boards for the combined file list: write
-   `git diff --name-only origin/master <combined commit>` to a file and pass it to
+   `git diff --name-only --no-renames origin/master <combined commit>` to a file and pass it to
    `uv run ci/changed_targets.py --changed-file <file> --boards`. That list counts
    AutoResearch as shared code, so add its builds from the table above if a PR
    changes it.

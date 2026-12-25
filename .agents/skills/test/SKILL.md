@@ -18,6 +18,7 @@ Use `bash test` wrapper (NEVER bare `python`). Common invocations:
 
 While working, run only the tests the change can break, and the full suite once at
 the end. Run the Python tests with `uv run pytest ci/tests -n 8 --dist loadgroup`.
+That leaves out the tests marked `slow`: `uv run pytest ci/tests -m slow --runslow`.
 See `agents/docs/local-ci.md`.
 
 Report results in a clear, actionable format showing pass/fail counts and any error details.

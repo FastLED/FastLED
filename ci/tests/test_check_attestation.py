@@ -211,6 +211,13 @@ def test_newer_master_changes_to_the_same_code_need_a_retest() -> None:
     assert problems(master=("docs/readme.md",)) == []
 
 
+def test_a_shared_change_does_not_tell_which_platform_the_board_ran() -> None:
+    shared = [{"filename": "src/fl/wdt/watchdog.h"}]
+    for files in (shared, [*shared, *DRIVER]):
+        assert problems(files=files) == []
+        assert problems(files=files, master=("src/platforms/arm/lpc/a.h",)) != []
+
+
 def status_pages(monkeypatch: pytest.MonkeyPatch, state: str, total: int) -> None:
     """Answer the checker's two requests: no check runs, then two status pages."""
     pages = [
