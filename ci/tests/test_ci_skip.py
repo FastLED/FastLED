@@ -5,7 +5,7 @@ import re
 import shutil
 import sys
 from collections.abc import Callable
-from datetime import datetime, tzinfo
+from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import cast
 
@@ -151,6 +151,28 @@ def test_steps_run_unless_told_to_skip(name: str) -> None:
     assert f"steps.plan.outputs.{name} != 'skip'" in text
     assert f"steps.plan.outputs.{name} == 'run'" not in text
     assert f"ci.ci_skip passed {name}" in text
+
+
+def test_records_are_complete_only_when_every_check_would_skip(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
+    monkeypatch.setitem(CHECKS, "other", Check(("docs/**",)))
+    marker = tree / "complete"
+
+    def complete(*names: str) -> bool:
+        done = ci_skip.complete(
+            [*names], root=tree, records=tree / "records", marker=marker
+        )
+        assert marker.exists() == done  # An earlier answer never stays.
+        return done
+
+    assert complete("demo")
+    assert marker.read_text() == f"{datetime.now(timezone.utc).date()}\n"
+    assert not complete("demo", "other")  # Passed, but nothing was recorded.
+    assert complete("demo")
+    (tree / "src/a.h").write_text("edited")  # An old record is not enough.
+    assert not complete("demo")
 
 
 def test_a_pass_is_portable_between_checkouts(tree: Path) -> None:

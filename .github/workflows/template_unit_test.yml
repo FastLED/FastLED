@@ -458,6 +458,15 @@ jobs:
             .cache/rust_lint_binary.fingerprint
           key: ${{ steps.rust-lint-cache.outputs.cache-primary-key }}
 
+      # A check can pass and its record still fail to be written.
+      - name: Check that every pass is recorded
+        if: runner.os == 'Linux' && github.event_name == 'merge_group'
+        continue-on-error: true
+        run: >-
+          uv run python -m ci.ci_skip complete
+          rust_lint_tests js_lint native_tests windows_sources
+        shell: bash
+
       # GitHub keeps a cache that the merge queue saves out of master's reach.
       # unit_test_linux.yml takes this instead, once this very commit is master.
       - name: Keep the queue's passes for master
@@ -468,6 +477,7 @@ jobs:
           name: queue-passes
           path: |
             .cache/ci-passes
+            .cache/ci-passes-complete
             .cache/rust_lint_binary.fingerprint
             ci/lint_cpp_rs/target/*/debug/fastled-lint
           include-hidden-files: true

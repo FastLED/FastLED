@@ -43,8 +43,8 @@ jobs:
   # Only a queue run of this repository for this very commit counts. Its code is
   # the code that is now on master, so it could do no more than a test run here.
   # A pull request cannot start such a run. A commit that was merged past the
-  # queue has none and is tested below. So is one whose artifact is missing, and
-  # one that the queue tested on an earlier UTC day: its records have expired.
+  # queue has none and is tested below. So is one whose records are missing,
+  # incomplete or from an earlier UTC day.
   take-queue-passes:
     name: Take over the queue's passes
     if: github.event_name == 'push'
@@ -70,8 +70,7 @@ jobs:
               [.workflow_runs[]
                | select(.path == ".github/workflows/ci-labels.yml"
                         and .event == "merge_group" and .head_sha == $sha
-                        and .head_repository.full_name == $repo
-                        and .updated_at[0:10] == (now | todate[0:10]))
+                        and .head_repository.full_name == $repo)
                | .id][0] // empty')"
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "Queue run of this commit: ${run:-none, so it is tested now}" >> "$GITHUB_STEP_SUMMARY"
@@ -84,15 +83,21 @@ jobs:
           name: queue-passes
           run-id: ${{ steps.find.outputs.run }}
           github-token: ${{ github.token }}
-      # An artifact does not keep the permission to execute.
-      - name: Make the linter executable
-        id: linter
+      # The queue writes the day of its records here if none is missing. Look
+      # before saving: the test below could not save under a key already in use.
+      # An artifact does not keep the linter's permission to execute.
+      - name: Accept them only if they are complete and from today
+        id: accept
         if: steps.download.outcome == 'success'
         continue-on-error: true
-        run: chmod +x ci/lint_cpp_rs/target/*/debug/fastled-lint
+        run: |
+          if [ "$(cat .cache/ci-passes-complete)" = "$(date -u +%F)" ]; then
+            chmod +x ci/lint_cpp_rs/target/*/debug/fastled-lint
+            echo "accepted=true" >> "$GITHUB_OUTPUT"
+          fi
       # The names and paths are the ones that template_unit_test.yml restores.
       - name: Save the Rust C++ linter binary
-        if: steps.linter.outcome == 'success'
+        if: steps.accept.outputs.accepted == 'true'
         continue-on-error: true  # An earlier push may have saved the same key.
         uses: actions/cache/save@v6
         with:
@@ -102,7 +107,7 @@ jobs:
           key: rust-lint-binary-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'ci/lint_cpp_rs/Cargo.*', 'ci/lint_cpp_rs/*.yaml', 'ci/lint_cpp_rs/*.txt', 'ci/lint_cpp_rs/src/**') }}
       - name: Save the passes
         id: save
-        if: steps.linter.outcome == 'success'
+        if: steps.accept.outputs.accepted == 'true'
         continue-on-error: true
         uses: actions/cache/save@v6
         with:

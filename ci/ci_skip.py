@@ -2,11 +2,13 @@
 
     uv run --no-sync python -m ci.ci_skip plan rust_lint_tests js_lint
     uv run --no-sync python -m ci.ci_skip passed js_lint
+    uv run --no-sync python -m ci.ci_skip complete rust_lint_tests js_lint
 
 `plan` writes `<check>=run` or `<check>=skip` to $GITHUB_OUTPUT and lists the
 reasons in the log and the job summary. `passed` records a real pass. A pass is
 a zccache fingerprint of every input file, stored under a name that covers
-everything that is not a file: see `context`.
+everything that is not a file: see `context`. `complete` tells whether a run
+that starts now would skip all of these checks.
 
 Rules:
 - When in doubt, run. A missing or damaged record, an input pattern that matches
@@ -44,6 +46,9 @@ from ci.util.json_types import (
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RECORDS = Path(".cache/ci-passes")
+# Holds the UTC day on which the merge queue had a pass of every check. Not one
+# of the records, so that no later run finds an old one among them.
+COMPLETE = Path(".cache/ci-passes-complete")
 
 # Events that may reuse an earlier pass. Everything else runs in full.
 SKIPPING_EVENTS = frozenset({"pull_request", "merge_group", "push"})
@@ -153,7 +158,7 @@ def context(name: str) -> str:
         *packages,
     ]
     if CHECKS[name].floating_tools:
-        facts.append(datetime.now(timezone.utc).date().isoformat())
+        facts.append(_today())
     if CHECKS[name].native:
         facts += native_inputs.machine()
     return hashlib.sha256("\0".join(facts).encode("utf-8")).hexdigest()[:20]
@@ -308,6 +313,25 @@ def plan(names: list[str], *, root: Path, records: Path, full: bool) -> dict[str
     return verdicts
 
 
+def complete(names: list[str], *, root: Path, records: Path, marker: Path) -> bool:
+    """Write today's date to `marker` if a run that starts now would skip `names`."""
+    marker.unlink(missing_ok=True)
+    today = _today()
+    event = os.environ.get("GITHUB_EVENT_NAME", "")
+    for name in names:
+        skip, reason = decide(name, root=root, records=records, event=event, full=False)
+        if not skip:
+            print(f"{name}: {reason}")
+            return False
+    marker.write_text(f"{today}\n", encoding="utf-8")
+    return True
+
+
+def _today() -> str:
+    """The UTC day."""
+    return datetime.now(timezone.utc).date().isoformat()
+
+
 def _append(variable: str, text: str) -> None:
     target = os.environ.get(variable)
     if target:
@@ -325,13 +349,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("command", choices=("plan", "passed"))
+    parser.add_argument("command", choices=("plan", "passed", "complete"))
     parser.add_argument("checks", nargs="+", choices=tuple(CHECKS))
     parser.add_argument("--full", choices=("true", "false"), default="false")
     args = parser.parse_args(namespace=Args())
     records = PROJECT_ROOT / RECORDS
     if args.command == "plan":
         plan(args.checks, root=PROJECT_ROOT, records=records, full=args.full == "true")
+        return 0
+    if args.command == "complete":
+        marker = PROJECT_ROOT / COMPLETE
+        done = complete(args.checks, root=PROJECT_ROOT, records=records, marker=marker)
+        print(f"Records are {'complete' if done else 'incomplete'}")
         return 0
     for name in args.checks:
         # The check has passed; a record that cannot be written must not fail it.

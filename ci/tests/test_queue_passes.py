@@ -1,5 +1,7 @@
 """master takes over what the merge queue has tested, and nothing else."""
 
+from ci import ci_skip
+from ci.ci_skip import CHECKS
 from ci.tests.test_native_ci_modes import WORKFLOWS, workflow
 
 
@@ -21,8 +23,15 @@ def test_master_takes_only_the_passes_of_a_queue_run_of_the_same_commit() -> Non
     find = take["steps"][1]["run"]
     assert '.event == "merge_group" and .head_sha == $sha' in find
     assert ".head_repository.full_name == $repo" in find
-    assert ".updated_at[0:10] == (now | todate[0:10])" in find
+    # Incomplete or old records must not take the key that the test saves under.
+    steps = {step.get("id", step.get("name")): step for step in take["steps"][1:]}
+    accept = steps["accept"]["run"]
+    assert f'"$(cat {ci_skip.COMPLETE})" = "$(date -u +%F)"' in accept
+    accepted = "steps.accept.outputs.accepted == 'true'"
+    assert steps["Save the Rust C++ linter binary"]["if"] == accepted
+    assert steps["save"]["if"] == accepted
     # Saving a cache can fail without failing its step.
+    assert steps["confirm"]["if"] == "steps.save.outcome == 'success'"
     taken = "${{ steps.confirm.outputs.cache-hit == 'true' }}"
     assert take["outputs"] == {"taken": taken}
     # Without them, or after any error, the commit is tested as before.
@@ -46,4 +55,11 @@ def test_master_takes_only_the_passes_of_a_queue_run_of_the_same_commit() -> Non
     kept = template.split("name: queue-passes\n")[1].split("include-hidden-files")[0]
     for path in _cache_entry(text, "Save the Rust C++ linter binary")[0]:
         assert path in kept
-    assert ".cache/ci-passes" in kept
+    assert f"{ci_skip.RECORDS}\n" in kept
+    assert f"{ci_skip.COMPLETE}\n" in kept
+
+    # The queue's job looks for every check, after the last one is recorded.
+    before, after = template.split("ci.ci_skip complete\n")
+    assert after.splitlines()[0].split() == list(CHECKS)
+    assert "ci.ci_skip passed" not in after
+    assert "name: queue-passes" not in before
