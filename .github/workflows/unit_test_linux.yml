@@ -43,7 +43,8 @@ jobs:
   # Only a queue run of this repository for this very commit counts. Its code is
   # the code that is now on master, so it could do no more than a test run here.
   # A pull request cannot start such a run. A commit that was merged past the
-  # queue has none and is tested below; so is one whose artifact is missing.
+  # queue has none and is tested below. So is one whose artifact is missing, and
+  # one that the queue tested on an earlier UTC day: its records have expired.
   take-queue-passes:
     name: Take over the queue's passes
     if: github.event_name == 'push'
@@ -53,7 +54,7 @@ jobs:
       contents: read
       actions: read
     outputs:
-      taken: ${{ steps.save.outcome == 'success' }}
+      taken: ${{ steps.confirm.outputs.cache-hit == 'true' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,7 +70,8 @@ jobs:
               [.workflow_runs[]
                | select(.path == ".github/workflows/ci-labels.yml"
                         and .event == "merge_group" and .head_sha == $sha
-                        and .head_repository.full_name == $repo)
+                        and .head_repository.full_name == $repo
+                        and .updated_at[0:10] == (now | todate[0:10]))
                | .id][0] // empty')"
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "Queue run of this commit: ${run:-none, so it is tested now}" >> "$GITHUB_STEP_SUMMARY"
@@ -106,6 +108,16 @@ jobs:
         with:
           path: .cache/ci-passes
           key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
+      # A failed upload is only a warning in the step above.
+      - name: Confirm the passes
+        id: confirm
+        if: steps.save.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-passes
+          key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
+          lookup-only: true
 
   reserve-runner:
     name: Reserve unit test runner
