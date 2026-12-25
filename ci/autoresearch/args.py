@@ -1058,7 +1058,7 @@ See Also:
             "--wire-check",
             action="store_true",
             help="ESP32 --parlio: after the normal tests, compare frames of up "
-            "to 1,800 LEDs bit by bit on the wire and report the longest LOW "
+            "to 2,720 LEDs bit by bit on the wire and report the longest LOW "
             "inside them. Reads the TX pin itself, so it needs no jumper.",
         )
 

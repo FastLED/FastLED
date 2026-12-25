@@ -3,10 +3,11 @@
 //
 // The normal loopback test cannot do this on an ESP32-C6: its capture stops at
 // about 100 LEDs, and its decoder accepts gaps up to 100 us. This samples the
-// pin at 8 MHz with the PARLIO RX unit, one bit per sample, so 1,800 LEDs need
-// 63 KB, and walks the samples without storing edges. It reads the TX pad
-// itself, so no jumper is needed. The host picks the cases
-// and judges them (ci/autoresearch/parlio_wire.py).
+// TX pad itself (no jumper) at 8 MHz with the PARLIO RX unit, one bit per
+// sample. A 2,720-LED frame would need 80 KB, so each frame captures one 24 KB
+// window, a later one every time. The LED data is random, so the bits seen in a
+// window show where in the frame they belong. The host picks the cases and
+// judges them (ci/autoresearch/parlio_wire.py).
 
 #include "fl/system/sketch_macros.h"
 #if FL_PLATFORM_HAS_LARGE_MEMORY
@@ -41,7 +42,9 @@ namespace {
 
 constexpr u32 kSampleHz = 8000000; // one captured byte per microsecond
 constexpr u32 kSampleNs = 125;
-constexpr int kMaxLeds = 1800;
+constexpr int kMaxLeds = 2800;
+constexpr size_t kWindowBytes = 24 * 1024; // 24.6 ms
+constexpr u32 kWindowStepUs = 10000;
 constexpr int kMaxLanes = 16;
 constexpr u32 kDmaCaps = MALLOC_CAP_DMA | MALLOC_CAP_8BIT; // ok platform specific - heap the PARLIO driver allocates from
 
@@ -121,37 +124,75 @@ class WireSampler {
     bool mRunning = false;
 };
 
-struct WireFrame {
-    u32 bits = 0;         // bits seen, including any after the expected end
-    u32 badBits = 0;
-    u32 longestLowNs = 0; // between the first and the last expected bit
-    u32 longestLowBit = 0; // how many bits came before it
+struct WireWindow {
+    bool placed = false;  // the bits were found in the frame
+    u32 firstBit = 0;     // range of frame bits seen
+    u32 endBit = 0;
+    u32 badBits = 0;      // wrong bits, and bits after the end of the frame
+    u32 longestLowNs = 0; // between two bits of the frame
+    u32 longestLowBit = 0; // frame bits before it
 };
 
-/// A HIGH of four or more samples is a 1: WS2812B-V5 sends 306 ns or less for
-/// a 0 and 612 ns for a 1.
-WireFrame checkFrame(fl::span<const u8> samples, fl::span<const u8> expected) {
-    WireFrame out;
-    const u32 expected_bits = static_cast<u32>(expected.size()) * 8;
+/// Compares the pulses in a window with the frame. A HIGH of four or more
+/// samples is a 1: WS2812B-V5 sends 306 ns or less for a 0 and 612 ns for a 1.
+WireWindow checkWindow(fl::span<const u8> samples, fl::span<const u8> expected) {
+    WireWindow out;
+    const u32 total = static_cast<u32>(expected.size()) * 8;
+    auto frameBit = [&](u32 n) { return (expected[n / 8] >> (7 - n % 8)) & 1; };
+    u64 head = 0;        // the first 64 bits, used to place the window
+    u32 seen = 0;
+    u32 low_run = 0;     // since the previous bit
+    u32 head_low = 0;    // longest LOW within the first 64 bits
+    u32 head_low_bit = 0;
     u32 run = 0;
-    bool level = false;
+    bool level = (samples[0] & 0x80) != 0;
+    bool partial = level; // the window starts inside a pulse
     for (size_t i = 0; i < samples.size(); ++i) {
-        for (int bit = 7; bit >= 0; --bit) {
-            const bool now = ((samples[i] >> bit) & 1) != 0;
+        for (int shift = 7; shift >= 0; --shift) {
+            const bool now = ((samples[i] >> shift) & 1) != 0;
             if (now == level) {
                 ++run;
                 continue;
             }
-            if (level) {
-                if (out.bits < expected_bits) {
-                    const u8 want = (expected[out.bits / 8] >> (7 - out.bits % 8)) & 1;
-                    out.badBits += (run >= 4 ? 1 : 0) != want;
+            if (!level) {
+                low_run = run;
+            } else if (partial) {
+                partial = false;
+            } else {
+                const u32 bit = run >= 4 ? 1 : 0;
+                if (seen < 64) {
+                    if (seen > 0 && low_run > head_low) {
+                        head_low = low_run;
+                        head_low_bit = seen;
+                    }
+                    head = (head << 1) | bit;
+                    if (++seen == 64) {
+                        u64 rolling = 0;
+                        for (u32 n = 0; n < total; ++n) {
+                            rolling = (rolling << 1) | static_cast<u64>(frameBit(n));
+                            if (n >= 63 && rolling == head) {
+                                out.placed = true;
+                                out.firstBit = n - 63;
+                                out.endBit = n + 1;
+                                break;
+                            }
+                        }
+                        if (!out.placed) {
+                            return out;
+                        }
+                        out.longestLowNs = head_low * kSampleNs;
+                        out.longestLowBit = out.firstBit + head_low_bit;
+                    }
+                } else if (out.endBit >= total) {
+                    ++out.badBits;
+                } else {
+                    if (low_run * kSampleNs > out.longestLowNs) {
+                        out.longestLowNs = low_run * kSampleNs;
+                        out.longestLowBit = out.endBit;
+                    }
+                    out.badBits += bit != frameBit(out.endBit);
+                    ++out.endBit;
                 }
-                ++out.bits;
-            } else if (out.bits > 0 && out.bits < expected_bits &&
-                       run * kSampleNs > out.longestLowNs) {
-                out.longestLowNs = run * kSampleNs;
-                out.longestLowBit = out.bits;
             }
             level = now;
             run = 1;
@@ -200,8 +241,10 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
     // Args: {txPin, lanePins, ledCount, frames, maxBlock}
     //   lanePins: more strips of the same length, sent in parallel. Only txPin
     //             is captured.
+    //   frames:   how often to go through the windows of a frame.
     //   maxBlock: if set, leave no free DMA block larger than this, so that
-    //             the driver has to stream the frame.
+    //             the driver has to stream the frame. Needs one lane pin, which
+    //             is not used for the frame.
     remote.bind("parlioWireCheck", [this](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
         response.set("success", false);
@@ -226,8 +269,9 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             pins.push_back(static_cast<int>(extra[i].as_int().value_or(-1)));
         }
         if (tx_pin < 0 || led_count <= 0 ||
-            led_count > kMaxLeds || frames <= 0 || frames > 100 ||
-            pins.size() > static_cast<size_t>(kMaxLanes) || max_block < 0) {
+            led_count > kMaxLeds || frames <= 0 || frames > 20 ||
+            pins.size() > static_cast<size_t>(kMaxLanes) || max_block < 0 ||
+            (max_block > 0 && pins.size() != 2)) {
             response.set("error", "InvalidArgs");
             return response;
         }
@@ -251,14 +295,12 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             }
         };
         const size_t count = static_cast<size_t>(led_count);
-        fl::vector<CRGB> leds(count * pins.size());
+        fl::vector<CRGB> leds(count * (max_block > 0 ? 1 : pins.size()));
         Restore restore{this, FastLED.getBrightness(), {}};
         FastLED.setBrightness(255);
 
-        // Bits take 1.225 us. Leave time for show() to encode before it sends.
-        const size_t capture_us = (count * 24 * 1225 / 1000 + 10000 + 3) / 4 * 4;
         WireSampler sampler;
-        if (!sampler.open(tx_pin, fl::min(capture_us, static_cast<size_t>(65532)))) {
+        if (!sampler.open(tx_pin, kWindowBytes)) {
             response.set("error", "CaptureSetupFailed");
             return response;
         }
@@ -266,56 +308,92 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         fl::ChannelOptions opts;
         opts.mBus = fl::Bus::FLEX_IO; // PARLIO on every chip that gets here
         opts.mDitherMode = DISABLE_DITHER;
-        for (size_t lane = 0; lane < pins.size(); ++lane) {
+        auto add = [&](int pin, fl::span<CRGB> strip) {
             fl::ChannelPtr channel = FastLED.add(fl::ChannelConfig(
-                pins[lane], fl::makeTimingConfig<fl::TIMING_WS2812B_V5>(),
-                fl::span<CRGB>(leds.data() + lane * count, count), RGB, opts));
-            if (!channel) {
+                pin, fl::makeTimingConfig<fl::TIMING_WS2812B_V5>(), strip, RGB, opts));
+            if (channel) {
+                restore.tx.push_back(channel);
+            }
+            return static_cast<bool>(channel);
+        };
+        HeapFragmenter fragmenter;
+        if (max_block > 0) {
+            // The driver keeps a buffer that is large enough. One LED on each
+            // of two pins makes it replace that buffer by a small one.
+            CRGB two[2];
+            if (!add(pins[0], fl::span<CRGB>(two, 1)) || !add(pins[1], fl::span<CRGB>(two + 1, 1))) {
                 response.set("error", "TxAddFailed");
                 return response;
             }
-            restore.tx.push_back(channel);
-        }
-
-        HeapFragmenter fragmenter;
-        if (max_block > 0) {
+            FastLED.show();
+            FastLED.wait(1000);
+            for (const auto& channel : restore.tx) {
+                FastLED.remove(channel);
+            }
+            restore.tx.clear();
+            pins.pop_back();
             fragmenter.limitBlocks(static_cast<size_t>(max_block));
         }
+        for (size_t lane = 0; lane < pins.size(); ++lane) {
+            if (!add(pins[lane], fl::span<CRGB>(leds.data() + lane * count, count))) {
+                response.set("error", "TxAddFailed");
+                return response;
+            }
+        }
+
         response.set("freeBefore", static_cast<int64_t>(heap_caps_get_free_size(kDmaCaps))); // ok platform specific - DMA heap figures
         response.set("largestBefore", static_cast<int64_t>(heap_caps_get_largest_free_block(kDmaCaps))); // ok platform specific - DMA heap figures
+        FastLED.watchdog().feed();
         FastLED.show(); // the driver allocates its buffers on the first frame
         FastLED.wait(1000);
+        FastLED.watchdog().feed();
         gpio_input_enable(static_cast<gpio_num_t>(tx_pin)); // ok platform specific - read back the driven pad
         response.set("freeAfter", static_cast<int64_t>(heap_caps_get_free_size(kDmaCaps))); // ok platform specific - DMA heap figures
         response.set("largestAfter", static_cast<int64_t>(heap_caps_get_largest_free_block(kDmaCaps))); // ok platform specific - DMA heap figures
 
+        // Window 0 starts before show(), window k a little over k - 1 steps
+        // after it returns. Bits take 1.225 us.
         const u32 want_bits = static_cast<u32>(led_count) * 24;
+        const u32 frame_us = want_bits * 1225 / 1000;
+        const u32 windows = 1 + frame_us / kWindowStepUs;
         int good_frames = 0;
+        u32 covered = 0; // frame bits checked without a hole, from the first
         u32 worst_bad = 0;
         u32 worst_low_ns = 0;
         u32 worst_low_bit = 0;
-        u32 last_bits = 0;
         u32 max_show_us = 0;
-        for (int f = 0; f < frames; ++f) {
+        const int total_frames = frames * static_cast<int>(windows);
+        for (int f = 0; f < total_frames; ++f) {
+            const u32 window = static_cast<u32>(f) % windows;
             u32 seed = static_cast<u32>(f) * 7919u + 1u;
             for (auto& led : leds) {
                 seed = seed * 1664525u + 1013904223u;
                 led = CRGB(static_cast<u8>(seed >> 24), static_cast<u8>(seed >> 16),
                            static_cast<u8>(seed >> 8));
             }
-            const bool started = sampler.start();
+            bool started = window > 0 || sampler.start();
             const u32 t0 = fl::micros();
             FastLED.show();
             max_show_us = fl::max(max_show_us, static_cast<u32>(fl::micros() - t0));
+            if (window > 0) {
+                fl::delayMicroseconds((window - 1) * kWindowStepUs + 2000);
+                started = sampler.start();
+            }
             const bool sent = FastLED.wait(1000);
             const bool captured = sampler.finish();
-            const WireFrame wire = checkFrame(
+            const WireWindow wire = checkWindow(
                 sampler.samples(), fl::span<const u8>(leds[0].raw, count * 3));
-            if (started && sent && captured && wire.bits == want_bits && wire.badBits == 0) {
-                ++good_frames;
+            if (window == 0) {
+                covered = 0;
             }
-            last_bits = wire.bits;
-            worst_bad = fl::max(worst_bad, wire.badBits);
+            const bool good = started && sent && captured && wire.placed &&
+                              wire.badBits == 0 && wire.firstBit <= covered &&
+                              (window + 1 < windows || wire.endBit == want_bits);
+            if (good) {
+                ++good_frames;
+                covered = fl::max(covered, wire.endBit);
+            }
+            worst_bad = fl::max(worst_bad, wire.placed ? wire.badBits : want_bits);
             if (wire.longestLowNs > worst_low_ns) {
                 worst_low_ns = wire.longestLowNs;
                 worst_low_bit = wire.longestLowBit;
@@ -326,10 +404,10 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         const auto metrics = fl::detail::ParlioEngine::getInstance().getDebugMetrics();
         response.set("success", true);
         response.set("driver", restore.tx[0]->getEngineName());
-        response.set("frames", static_cast<int64_t>(frames));
+        response.set("frames", static_cast<int64_t>(total_frames));
         response.set("goodFrames", static_cast<int64_t>(good_frames));
         response.set("wantBits", static_cast<int64_t>(want_bits));
-        response.set("lastBits", static_cast<int64_t>(last_bits));
+        response.set("coveredBits", static_cast<int64_t>(covered));
         response.set("worstBadBits", static_cast<int64_t>(worst_bad));
         response.set("longestLowNs", static_cast<int64_t>(worst_low_ns));
         response.set("longestLowBit", static_cast<int64_t>(worst_low_bit));

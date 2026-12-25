@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 # Pass limit from the issue. A normal bit is LOW for about 1.1 us at most.
 MAX_LOW_NS = 10_000
-FRAMES = 20
+ROUNDS = 5  # passes over all capture windows of a frame
 RPC_TIMEOUT_S = 30.0
 
 # ESP32-C6 GPIOs for the strips that are not captured. The pins in use, flash,
@@ -42,14 +42,21 @@ class WireCase:
 
 
 CASES = (
-    # The streaming fallback: the data must be right, the gap is reported. It
-    # comes first because the driver keeps a buffer that is large enough.
-    WireCase(1000, max_block=16 * 1024, one_transfer=False),
+    WireCase(100),
     WireCase(300),
     WireCase(308),
     WireCase(512),
+    WireCase(922),
     WireCase(1000),
     WireCase(1800),
+    WireCase(2720),
+    # The ring, forced. The data must be right; the gap is reported.
+    WireCase(308, max_block=6 * 1024, one_transfer=False),
+    WireCase(512, max_block=6 * 1024, one_transfer=False),
+    WireCase(922, max_block=16 * 1024, one_transfer=False),
+    WireCase(1000, max_block=16 * 1024, one_transfer=False),
+    WireCase(1800, max_block=16 * 1024, one_transfer=False),
+    WireCase(2720, max_block=16 * 1024, one_transfer=False),
     WireCase(1000, lanes=2),
     WireCase(600, lanes=4),
     WireCase(300, lanes=8),
@@ -82,14 +89,15 @@ def evaluate(case: WireCase, result: JsonObject) -> WireVerdict:
     transfers, low_ns = _int(result, "transfers"), _int(result, "longestLowNs")
     summary = (
         f"{label}: {good}/{frames} frames correct, {transfers} transfer(s), "
-        f"longest LOW {low_ns / 1000:.1f} us, "
+        f"longest LOW {low_ns / 1000:.1f} us, show() {_int(result, 'maxShowUs')} us, "
         f"DMA heap free {_int(result, 'freeBefore')} -> {_int(result, 'freeAfter')}"
     )
-    if frames < 1 or good != frames:
+    complete = _int(result, "coveredBits") == _int(result, "wantBits")
+    if frames < 1 or good != frames or not complete:
         return WireVerdict(
             False,
             f"{summary}; up to {_int(result, 'worstBadBits')} wrong bits, "
-            f"{_int(result, 'lastBits')} of {_int(result, 'wantBits')} bits seen",
+            f"{_int(result, 'coveredBits')} of {_int(result, 'wantBits')} bits checked",
         )
     if not case.one_transfer:
         return WireVerdict(transfers > 1, summary)
@@ -109,9 +117,10 @@ async def run_wire_check(
             "parlioWireCheck",
             args={
                 "txPin": tx,
-                "lanePins": spare[: case.lanes - 1],
+                # A forced ring needs a spare pin to make the driver drop its buffer.
+                "lanePins": spare[: 1 if case.max_block else case.lanes - 1],
                 "ledCount": case.leds,
-                "frames": FRAMES,
+                "frames": ROUNDS,
                 "maxBlock": case.max_block,
             },
             timeout=RPC_TIMEOUT_S,

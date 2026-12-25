@@ -18,7 +18,7 @@ def _result(**changes: str | int | bool) -> JsonObject:
         "transfers": 1,
         "longestLowNs": 1000,
         "worstBadBits": 0,
-        "lastBits": 24000,
+        "coveredBits": 24000,
         "wantBits": 24000,
         "freeBefore": 200000,
         "freeAfter": 175000,
@@ -39,6 +39,7 @@ def test_a_correct_single_transfer_passes() -> None:
     "changes",
     [
         {"goodFrames": 19},
+        {"coveredBits": 20000},
         {"frames": 0, "goodFrames": 0},
         {"transfers": 3},
         {"longestLowNs": 10_000},
