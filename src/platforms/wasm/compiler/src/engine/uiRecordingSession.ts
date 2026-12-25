@@ -50,6 +50,8 @@ class UIRecordingSession {
       this.recorder.recordUpdate(elementId, value, previousValue);
       this.publishRecording();
     });
+    // A replay must not go on in a sketch that takes the place of the first one.
+    fastLEDEvents.on('worker:created', () => this.player.stop());
     let elements = engineStore.getSnapshot().uiElements;
     engineStore.subscribe(() => {
       const next = engineStore.getSnapshot().uiElements;

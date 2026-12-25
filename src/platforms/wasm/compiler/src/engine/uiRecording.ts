@@ -421,7 +421,7 @@ export class UIPlayer {
       } else {
         value = event.data.elementConfig?.value;
       }
-      if (value !== undefined) values.set(event.elementId, value);
+      if (isUIValue(value)) values.set(event.elementId, value);
     });
     if (!this.restoreAll(values, 'SEEK')) return;
     this.position = target;

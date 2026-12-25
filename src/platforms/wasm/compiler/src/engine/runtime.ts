@@ -289,6 +289,7 @@ export class FastLEDRuntime {
         type: 'module',
         name: 'fastled-background-worker',
       });
+      fastLEDEvents.emit('worker:created', {});
       this.worker.onmessage = (event: MessageEvent<WorkerResponseMessage>) => this.handleWorkerMessage(event);
       this.worker.onerror = (event: ErrorEvent) => {
         const msg = event.message || 'FastLED worker error';

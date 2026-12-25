@@ -366,6 +366,38 @@ def test_seek_before_the_first_event_restores_the_initial_value(sketch: Page) ->
     assert _received(page) == [("1", 55)]
 
 
+def test_seek_ignores_an_invalid_value_in_an_add(sketch: Page) -> None:
+    """The next change still says what the control was before it."""
+    page = sketch
+    page.evaluate("""() => {
+          window.fastLEDWorkerManager.setUiValue(1, 200, true);
+          window.loadUIRecordingForPlayback({
+            recording: { version: '1.0', metadata: {} },
+            events: [
+              { timestamp: 0, type: 'add', elementId: '1', data: { elementConfig: { value: {} } } },
+              { timestamp: 100, type: 'update', elementId: '1', data: { value: 7, previousValue: 128 } },
+            ],
+          });
+          window.seekUIPlayback(50);
+        }""")
+    _wait_for_changes(page, 2)
+    assert _received(page) == [("1", 200), ("1", 128)]
+
+
+def test_replay_ends_when_another_sketch_worker_starts(sketch: Page) -> None:
+    """Its controls may have the same numbers and mean something else."""
+    page = sketch
+    _load(page, Update(60000, "4", True, False))
+    assert page.evaluate("""async () => {
+          const runtime = window.fastLEDWorkerManager;
+          const first = runtime.worker;
+          window.startUIPlayback();
+          const before = window.getUIPlaybackStatus().isPlaying;
+          await runtime.attachCanvas(document.createElement('canvas'));
+          return [before, runtime.worker !== first, window.getUIPlaybackStatus().isPlaying];
+        }""") == [True, True, False]
+
+
 def test_recording_stops_when_it_is_full(sketch: Page) -> None:
     """Dropping events instead would make the replay differ from what happened."""
     page = sketch
