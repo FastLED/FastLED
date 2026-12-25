@@ -174,7 +174,7 @@ class _FakeProcess:
     def status(self) -> str:
         return self._status
 
-    def children(self, recursive: bool) -> list[_FakeProcess]:
+    def children(self, recursive: bool) -> "list[_FakeProcess]":
         assert recursive
         if len(self.children_found) > 1:
             return self.children_found.pop(0)
