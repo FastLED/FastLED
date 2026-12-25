@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { RecordingControls } from './RecordingControls.tsx';
 import type { CSSProperties, ReactNode } from 'react';
 import type { FastLEDRuntime } from '../engine/runtime.ts';
 import { engineStore } from '../engine/store.ts';
@@ -574,6 +575,7 @@ export const SketchControls = memo(function SketchControls({
   return (
     <aside id="ui-controls" className="fl-inspector" aria-label="Sketch controls">
       {description && <div className="fl-sketch-summary">{description}</div>}
+      <RecordingControls />
       {groups.map((group) => (
         <GroupCard key={group.name} group={group} audio={audio} runtime={runtime} />
       ))}

@@ -637,6 +637,7 @@ export class FastLEDRuntime {
 
   setUiValue(id: string | number, value: UIValue, immediate = false): void {
     const key = String(id);
+    fastLEDEvents.emit('ui:changed', { elementId: key, value, previousValue: engineStore.getUiValue(key) });
     engineStore.setUiValue(id, value);
     this.queuedUiChanges[key] = value;
     if (immediate) {
