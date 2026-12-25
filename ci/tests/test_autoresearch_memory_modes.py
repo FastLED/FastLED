@@ -1,5 +1,6 @@
 """Memory benches must select explicit, reproducible AutoResearch modes."""
 
+import asyncio
 import os
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 
 from ci.autoresearch import memory_bench
 from ci.autoresearch.args import Args
+from ci.autoresearch.dual_spi_hosts import reset_board
 
 
 @pytest.mark.parametrize("mode", ["typed", "runtime"])
@@ -196,3 +198,25 @@ def test_direct_spi_mode_selects_esp32_spi_output() -> None:
 def test_direct_spi_requires_spi_streaming() -> None:
     with pytest.raises(SystemExit):
         Args.parse_args(["esp32s3", "--spi-direct"])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in fbuild is a shell script")
+def test_reset_uses_the_project_that_defines_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The root platformio.ini lacks most boards, so the staged one must be named."""
+    log = tmp_path / "args.txt"
+    fbuild = tmp_path / "fbuild"
+    fbuild.write_text(f'#!/bin/sh\necho "$@" > {log}\n', encoding="utf-8")
+    fbuild.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    project = tmp_path / "staged"
+    asyncio.run(reset_board("esp32s3_opi_psram8", "PORT", project))
+    assert log.read_text(encoding="utf-8").split() == [
+        "reset",
+        str(project),
+        "-e",
+        "esp32s3_opi_psram8",
+        "-p",
+        "PORT",
+    ]
