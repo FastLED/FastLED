@@ -1166,6 +1166,9 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     /// @param networkActive Whether any network (WiFi, Ethernet, or Bluetooth)
     /// is currently active
     /// @return Target number of channels for current state
+    /// @note Fallback for builds without a managed RMT memory pool. On real
+    /// ESP32 targets reconfigureForNetwork() replaces it with a count that fits
+    /// every strip, so these values do not limit channels there.
     size_t calculateTargetChannelCount(bool networkActive) FL_NO_EXCEPT {
         if (!networkActive) {
             // No network: Use maximum channels for platform (2x memory blocks)

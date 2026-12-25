@@ -143,9 +143,10 @@ public:
     /// - Non-DMA: N× SOC_RMT_MEM_WORDS_PER_CHANNEL where N = calculateMemoryBlocks()
     ///
     /// **Memory Block Calculation:**
-    /// - Network OFF: Uses FASTLED_RMT_MEM_BLOCKS (default 2)
-    /// - Network ON: Uses FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE (default 3)
-    /// - C3/C6/H2: Always capped at 2× (insufficient memory for 3×)
+    /// - Network OFF: Up to FASTLED_RMT_MEM_BLOCKS (default 2)
+    /// - Network ON: Up to FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE (default 3)
+    /// - Fewer blocks, down to 1, when needed to fit every strip
+    /// - C3/C6/H2: At most 2 blocks (the whole TX memory)
     ///
     /// When with_dma=true in rmt_tx_channel_config_t, mem_block_symbols controls
     /// the DRAM buffer size, NOT on-chip RMT memory.

@@ -160,16 +160,18 @@ FL_EXTERN_C_END
 #endif
 
 // Network-aware memory allocation
-// When network is active (WiFi, Ethernet, or Bluetooth), use triple-buffering (3× memory blocks) for improved stability
-// This helps compensate for increased interrupt latency caused by network operations
+// Most memory blocks a channel may get while a network is active (WiFi, Ethernet, or Bluetooth).
+// A channel gets this many only if every strip still fits. Otherwise it gets fewer, down to 1:
+// two strips on an ESP32-C3/C6/H2 get 1 block each with or without WiFi.
 #ifndef FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE
-#define FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE 3  // Triple-buffer for network activity
+#define FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE 3  // Upper limit, not a guarantee
 #endif
 
-// Enable/disable Network-aware dynamic channel reduction
-// When enabled, the RMT driver will automatically reduce the number of active
-// channels when network is detected (WiFi, Ethernet, or Bluetooth), freeing up memory
-// for the remaining channels to use triple-buffering. This prevents visual glitches during network activity.
+// Resize existing channels when a network starts or stops (WiFi, Ethernet, or Bluetooth).
+// Despite the name, strips do not lose their channel to give others bigger buffers: the block
+// count is chosen so that every strip fits. Strips take turns only when there are more of them
+// than hardware channels, with or without a network.
+// 0 = keep each channel's size. Channels created while a network is active still use the network limit.
 #ifndef FASTLED_RMT_NETWORK_REDUCE_CHANNELS
 #define FASTLED_RMT_NETWORK_REDUCE_CHANNELS 1  // Default: enabled
 #endif
@@ -187,6 +189,9 @@ FL_EXTERN_C_END
 // fallback, and detailed failure diagnostics. Correct for any sketch that
 // has multiple strips, calls removeLeds()/addLeds() dynamically, or runs
 // WiFi/Ethernet/Bluetooth.
+//
+// This setting only trims flash size. It is not a flicker fix: 1 turns off the
+// larger network-mode buffers.
 //
 // Opt in (1): the planner collapses to a constant. calculateMemoryBlocks
 // returns FASTLED_RMT_MEM_BLOCKS unconditionally, allocateTx skips the
