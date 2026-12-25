@@ -13,8 +13,7 @@ namespace fl {
 class JsonUiButtonInternal : public JsonUiInternal {
 private:
     bool mPressed;
-    bool mPressSeen = false;      // The sketch has had a loop to see this press
-    bool mReleasePending = false; // Released before the sketch saw the press
+    int mUnseenPresses = 0; // Presses the sketch has not been told about yet
 
 public:
     // Constructor: Initializes the base JsonUiInternal with name, and sets initial pressed state.
@@ -32,32 +31,25 @@ public:
 
     // Override updateInternal to handle updates from JSON.
     void updateInternal(const fl::json& json) FL_NO_EXCEPT override {
-        const bool pressed = json | false;
-        if (!pressed && mPressed && !mPressSeen) {
-            mReleasePending = true;
-            return;
-        }
-        setPressed(pressed);
+        setPressed(json | false);
     }
 
-    // Called once per sketch loop. A press lasts at least one whole loop, so a
-    // release that came too early takes effect here, one loop later.
-    bool pollPressed() FL_NO_EXCEPT {
-        if (mReleasePending && mPressSeen) {
-            setPressed(false);
+    // Takes one press the sketch has not seen, even if already released.
+    bool takePress() FL_NO_EXCEPT {
+        if (mUnseenPresses == 0) {
+            return false;
         }
-        mPressSeen = mPressed;
-        return mPressed;
+        --mUnseenPresses;
+        return true;
     }
 
     // Accessors for the button state.
     bool isPressed() const FL_NO_EXCEPT { return mPressed; }
     void setPressed(bool pressed) FL_NO_EXCEPT {
-        mPressed = pressed;
-        mReleasePending = false;
-        if (!pressed) {
-            mPressSeen = false;
+        if (pressed && !mPressed) {
+            ++mUnseenPresses;
         }
+        mPressed = pressed;
     }
 };
 
@@ -93,7 +85,7 @@ bool JsonButtonImpl::isPressed() const FL_NO_EXCEPT {
         FL_ASSERT(false, "JsonButtonImpl::isPressed() called before initialization");
         return false;  // Return default value if not initialized
     }
-    return mInternal->isPressed();
+    return mShowPress || mInternal->isPressed();
 }
 
 int JsonButtonImpl::clickedCount() const FL_NO_EXCEPT { return mClickedCount; }
@@ -114,13 +106,18 @@ void JsonButtonImpl::Updater::init(JsonButtonImpl *owner) FL_NO_EXCEPT {
 JsonButtonImpl::Updater::~Updater() { fl::EngineEvents::removeListener(this); }
 
 void JsonButtonImpl::Updater::onPlatformPreLoop2() FL_NO_EXCEPT {
-    bool currentPressed = mOwner->mInternal->pollPressed();
+    // clicked() drops for a loop between two presses, so that code watching it
+    // for changes sees both.
     mOwner->mClickedHappened =
-        currentPressed && (currentPressed != mOwner->mPressedLast);
-    mOwner->mPressedLast = currentPressed;
+        !mOwner->mClickedHappened && mOwner->mInternal->takePress();
+    mOwner->mShowPress = mOwner->mClickedHappened;
     if (mOwner->mClickedHappened) {
         mOwner->mClickedCount++;
     }
+}
+
+void JsonButtonImpl::Updater::onEndFrame() FL_NO_EXCEPT {
+    mOwner->mShowPress = false;
 }
 
 int JsonButtonImpl::id() const FL_NO_EXCEPT {
