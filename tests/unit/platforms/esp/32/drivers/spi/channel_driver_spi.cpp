@@ -14,6 +14,7 @@
 #include "FastLED.h"
 #include "fl/channels/data.h"
 #include "fl/channels/config.h"
+#include "fl/channels/manager.h"
 #include "fl/chipsets/spi.h"
 #include "fl/chipsets/led_timing.h"
 #include "fl/stl/vector.h"
@@ -51,7 +52,111 @@ void showFrame(ChannelEngineSpi& driver, detail::SpiPeripheralMock& mock, int pi
     FL_REQUIRE(driver.poll() == IChannelDriver::DriverState::READY);
 }
 
+/// @brief Clockless channel data of `leds` pixels in the given format
+ChannelDataPtr createStrip(size_t leds, ChannelPixelFormat format = ChannelPixelFormat::RGB) {
+    const size_t bytes = leds * channelPixelFormatBytesPerPixel(format);
+    return ChannelData::create(5, makeTimingConfig<TIMING_WS2812_800KHZ>(),
+                               fl::vector_psram<uint8_t>(bytes, 0xAA), format);
+}
+
+/// @brief Registered driver that counts the strips it is given
+class CountingDriver : public IChannelDriver {
+public:
+    explicit CountingDriver(const char* name) : mName(name) {}
+    bool canHandle(const ChannelDataPtr&) const override { return true; }
+    void enqueue(ChannelDataPtr) override { ++strips; }
+    void show() override {}
+    DriverState poll() override { return DriverState::READY; }
+    fl::string getName() const override { return mName; }
+    Capabilities getCapabilities() const override { return Capabilities(true, false); }
+    int strips = 0;
+
+private:
+    fl::string mName;
+};
+
 } // anonymous namespace
+
+// On ESP32-C6 the second DMA chunk of a frame starts at least 0.6 ms late,
+// which resets the strip, so a frame must fit in one 16 KB chunk (#2304).
+FL_TEST_CASE("ChannelEngineSpi - one-chunk mode sends only strips that fit in one DMA transfer") {
+    struct Case { size_t leds; ChannelPixelFormat format; bool sent; };
+    auto& mock = detail::SpiPeripheralMock::instance();
+    for (const Case& c : {Case{682, ChannelPixelFormat::RGB, true},
+                          Case{683, ChannelPixelFormat::RGB, false},
+                          Case{512, ChannelPixelFormat::RGBW, true},
+                          Case{513, ChannelPixelFormat::RGBW, false},
+                          Case{409, ChannelPixelFormat::RGBWW, true},
+                          Case{410, ChannelPixelFormat::RGBWW, false}}) {
+        mock.reset();
+        ChannelEngineSpi driver(mock, true);
+        auto strip = createStrip(c.leds, c.format);
+        driver.enqueue(strip);
+        driver.show();
+        FL_CHECK_EQ(mock.getTransactionCount(), c.sent ? 1u : 0u);
+        FL_CHECK_EQ(strip->isInUse(), c.sent);
+        for (int i = 0; i < 100 && driver.poll() != IChannelDriver::DriverState::READY; ++i) {
+            mock.simulateTransactionComplete();
+        }
+        FL_CHECK_EQ(mock.getTransactionCount(), c.sent ? 1u : 0u);
+        // A refused strip does not block the next one.
+        showFrame(driver, mock, 5);
+    }
+    mock.reset();
+}
+
+FL_TEST_CASE("ChannelEngineSpi - without one-chunk mode a long strip is still sent in chunks") {
+    auto& mock = detail::SpiPeripheralMock::instance();
+    mock.reset();
+    {
+        ChannelEngineSpi driver(mock);
+        driver.enqueue(createStrip(683));
+        driver.show();
+        FL_CHECK_EQ(mock.getTransactionCount(), 2u);
+        for (int i = 0; i < 100 && driver.poll() != IChannelDriver::DriverState::READY; ++i) {
+            mock.simulateTransactionComplete();
+        }
+    }
+    mock.reset();
+}
+
+FL_TEST_CASE("ChannelEngineSpi - a strip too long for one chunk goes to RMT or nowhere") {
+    auto& mock = detail::SpiPeripheralMock::instance();
+    mock.reset();
+    {
+        auto& manager = ChannelManager::registry();
+        ChannelEngineSpi spi(mock, true);
+        // PARLIO may leave gaps in long strips as well (#5803).
+        auto parlio = fl::make_shared<CountingDriver>("PARLIO");
+        auto rmt = fl::make_shared<CountingDriver>("RMT");
+        manager.addDriver(9902, parlio);
+
+        // RMT is not registered.
+        spi.enqueue(createStrip(683));
+        FL_CHECK_EQ(parlio->strips, 0);
+
+        manager.addDriver(9901, rmt);
+        spi.enqueue(createStrip(683));
+        spi.enqueue(createStrip(682));
+        FL_CHECK_EQ(rmt->strips, 1);
+
+        manager.setDriverEnabled("RMT", false);
+        spi.enqueue(createStrip(683));
+        FL_CHECK_EQ(rmt->strips, 1);
+        FL_CHECK_EQ(parlio->strips, 0);
+
+        // Only the strip that fits was left for SPI to send.
+        spi.show();
+        for (int i = 0; i < 100 && spi.poll() != IChannelDriver::DriverState::READY; ++i) {
+            mock.simulateTransactionComplete();
+        }
+        FL_CHECK_EQ(mock.getTransactionCount(), 1u);
+
+        manager.removeDriver(rmt);
+        manager.removeDriver(parlio);
+    }
+    mock.reset();
+}
 
 FL_TEST_CASE("ChannelEngineSpi - idle channel rebuilds its bus after a pin reroute (#4907)") {
     auto& mock = detail::SpiPeripheralMock::instance();

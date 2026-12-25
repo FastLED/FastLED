@@ -455,6 +455,7 @@ bool Rmt5PeripheralMockImpl::transmit(void* channel_handle, void* encoder_handle
     record.resolution_hz = encoder->resolution_hz;
     record.used_dma = channel->config.with_dma;
     record.mem_block_symbols = channel->config.mem_block_symbols;
+    record.channel_count = mChannels.size();
 
     #ifdef ARDUINO
     record.timestamp_us = fl::micros();

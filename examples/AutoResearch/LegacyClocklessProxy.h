@@ -24,7 +24,7 @@ enum class LegacyClocklessChipset : uint8_t {
     SK6812,
 };
 
-#if defined(FL_IS_TEENSY_4X)
+#if defined(FL_IS_TEENSY_4X)  // ok platform specific - pin 22 is the ObjectFLED loopback pin of the Teensy 4.x bench
 #define AUTORESEARCH_LEGACY_SUPPORTS_PIN_22 1
 #else
 #define AUTORESEARCH_LEGACY_SUPPORTS_PIN_22 0
@@ -101,9 +101,9 @@ inline bool legacyClocklessChipsetHasAutomaticRgbw(
 /// binding on ESP32 so the RPC layer can reject a request that would otherwise
 /// claim to test one driver while transmitting through another.
 inline const char* legacyClocklessBoundDriverName() {
-#if defined(FL_IS_ESP32)
+#if defined(FL_IS_ESP32)  // ok platform specific - names the driver that each platform binds to the legacy templates
   #if defined(FL_ESP32_LEGACY_CLOCKLESS_USE_RMT) && \
-      FL_ESP32_LEGACY_CLOCKLESS_USE_RMT
+      FL_ESP32_LEGACY_CLOCKLESS_USE_RMT  // ok platform specific - the binding follows the ESP32 clockless build options
     return "RMT";
   #elif FASTLED_ESP32_HAS_PARLIO && \
         (defined(FL_IS_ESP_32P4) || defined(FL_IS_ESP_32C6) || \
