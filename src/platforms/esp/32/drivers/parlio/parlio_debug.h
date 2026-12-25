@@ -24,6 +24,7 @@ struct ParlioDebugMetrics {
     u32 mBytesTotal;
     u32 mBytesTransmitted;
     u32 mTxDoneCount;
+    u32 mTotalTxDoneCount; // since start-up: a frame can be several transmissions
     u32 mWorkerIsrCount;
     u32 mUnderrunCount;
     u32 mRingCount;

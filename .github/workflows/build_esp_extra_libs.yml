@@ -114,13 +114,18 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install Python
         uses: actions/setup-python@v7
         with:
           python-version: '3.10'
+
+      # One uv cache per host is shared by all jobs there, and has lost files under
+      # running jobs. Keep ours next to the checkout, off the small RUNNER_TEMP.
+      - name: Isolate uv on self-hosted runners
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "UV_CACHE_DIR=$(dirname "$GITHUB_WORKSPACE")/uv-cache" >> "$GITHUB_ENV"
 
       - name: Install uv for pinned esptool
         uses: astral-sh/setup-uv@v7

@@ -163,6 +163,7 @@ def _make_args(**overrides) -> Args:
         decode=None,
         frames=None,
         max_power_mw=None,
+        wire_check=False,
         tight_timing=False,
         tight_timing_iterations=8,
         tight_timing_max_overhead_us=2000,

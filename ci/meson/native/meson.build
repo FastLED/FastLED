@@ -82,10 +82,12 @@ endif
 
 # Group 3: Optimization and code generation flags (mode-dependent)
 # Common flags present in all modes (ABI-critical)
+# Native builds use the host CPU's full instruction set (AVX2, BMI, etc.). A
+# cross build never runs its output, so its cross file names a fixed CPU level.
+arch_args = meson.is_cross_build() ? meson.get_external_property('fastled_arch_args', []) : ['-march=native']
 base_common = [
   '-std=gnu++11',              # GNU C++11 standard
-  '-march=native',             # Use host CPU's full instruction set (AVX2, BMI, etc.)
-] + shared_no_exception_flags + [
+] + arch_args + shared_no_exception_flags + [
   '-fno-strict-aliasing',      # Prevent strict aliasing optimizations
 ]
 
@@ -145,7 +147,7 @@ endif
 # Windows-specific workaround for Clang 19 AVX-512 intrinsics bugs
 # Prevent immintrin.h from including buggy AVX-512 headers that use unavailable builtins
 windows_avx_workaround = []
-if build_machine.system() == 'windows'
+if host_machine.system() == 'windows'
   windows_avx_workaround = [
     '-D__AVX512BITALG__',
     '-D__AVX512VPOPCNTDQ__',
@@ -212,8 +214,8 @@ example_compile_args = base_compile_args
 # 26.4 requires the fixed compiler-rt shipped with Xcode 26.4+.
 
 # Detect platform for the few remaining differences
-is_windows = build_machine.system() == 'windows'
-is_macos = build_machine.system() == 'darwin'
+is_windows = host_machine.system() == 'windows'
+is_macos = host_machine.system() == 'darwin'
 
 # macOS uses ld64 or ld64.lld, neither of which accepts GNU-style --no-undefined.
 # On macOS the linker errors on undefined symbols by default, so we just
@@ -232,15 +234,21 @@ endif
 # ci/tools/reld.py). setup_meson_build resolves and validates its absolute
 # path; ci/lint/banned_linkers.py rejects any other linker selection.
 native_linker = get_option('native_linker')
-if native_linker == ''
-  error('native_linker must be the reld path chosen by setup_meson_build')
-endif
 if meson.is_cross_build()
-  error('native_linker applies to native builds only')
+  # ci/cross_build.py: soldr's cross driver selects its own LLD flavour (COFF or
+  # Mach-O). reld links for the machine it runs on, so it has no part here.
+  if native_linker != ''
+    error('native_linker applies to native builds only')
+  endif
+  core_link_args = []
+else
+  if native_linker == ''
+    error('native_linker must be the reld path chosen by setup_meson_build')
+  endif
+  # reld deploys Windows runtime DLLs next to linked binaries itself
+  # (zackees/reld#208), so no post-link deploy step is used.
+  core_link_args = ['-fuse-ld=lld', '--ld-path=' + native_linker]
 endif
-# reld deploys Windows runtime DLLs next to linked binaries itself
-# (zackees/reld#208), so no post-link deploy step is used.
-core_link_args = ['-fuse-ld=lld', '--ld-path=' + native_linker]
 if build_mode == 'release'
   # Enable thin LTO at link time for release builds
   core_link_args += ['-flto=thin']

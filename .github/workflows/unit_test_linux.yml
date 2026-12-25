@@ -20,6 +20,7 @@ on:
     paths:
       - 'src/**'
       - 'tests/**'
+      - 'examples/**'
       - 'ci/**'
       - '.github/workflows/unit_test*.yml'
       - '.github/workflows/template_unit_test.yml'

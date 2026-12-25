@@ -10,7 +10,9 @@
 > `ci/changed_targets.py`; never add per-workflow path filters. Use `ci-full` for complete
 > native, Python, example, and board validation before platform-sensitive
 > merges; hosted Intel and Apple
-> Silicon macOS run only with `ci-full` or release validation. Before choosing
+> Silicon macOS run only with `ci-full` or release validation. **CI has no Windows
+> machines:** the Linux unit job compiles the tests for Windows
+> (`ci/cross_build.py`) and does not run them. Before choosing
 > a narrower board or test label, run `bash ci-labels list --json` and use an emitted
 > name. See [CI modes](docs/CI_MODES.md). A version bump on `master` is not
 > evidence that full CI passed. Dispatch the exact-SHA full sweep and run the
