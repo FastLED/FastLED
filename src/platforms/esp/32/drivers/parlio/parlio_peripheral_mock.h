@@ -186,7 +186,7 @@ public:
     virtual void setHoldTransfers(bool hold) FL_NO_EXCEPT = 0;
 
     /// Number of currently live DMA buffers allocated via allocateDmaBuffer().
-    /// @brief Ignore requestRefill(), as if the refill task never got to run
+    /// @brief Let the refill run only after the queue ran dry, as a busy chip does
     virtual void setRefillStall(bool stall) FL_NO_EXCEPT = 0;
 
     /// @brief At the n-th transmit() from now (1 = next), let all queued pieces

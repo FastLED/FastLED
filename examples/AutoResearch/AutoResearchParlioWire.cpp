@@ -8,6 +8,11 @@
 // window, a later one every time. The LED data is random, so the bits seen in a
 // window show where in the frame they belong. The host picks the cases and
 // judges them (ci/autoresearch/parlio_wire.py).
+//
+// "parlioClockedCheck" RPC: captures clock and data of a clocked strip, reads
+// the data on every rising clock edge as the LED chip does, and reports how long
+// the data was stable before the edge. It reads the TX pads themselves, so it
+// needs no jumper.
 
 #include "fl/system/sketch_macros.h"
 #if FL_PLATFORM_HAS_LARGE_MEMORY
@@ -54,10 +59,11 @@ constexpr int kStaleBytes = 64;
 constexpr int kMaxLanes = 16;
 constexpr u32 kDmaCaps = MALLOC_CAP_DMA | MALLOC_CAP_8BIT; // ok platform specific - heap the PARLIO driver allocates from
 
-/// Samples one pin into a DMA buffer for a fixed time.
+/// Samples one pin, or two at once, into a DMA buffer for a fixed time.
 class WireSampler {
   public:
-    bool open(int pin, size_t bytes) {
+    /// `second_pin` >= 0 makes each sample two bits, `pin` on the lower one.
+    bool open(int pin, size_t bytes, int second_pin = -1, u32 sample_hz = kSampleHz) {
         mBytes = bytes;
         mBuffer = static_cast<u8*>(heap_caps_malloc(bytes, kDmaCaps)); // ok platform specific - DMA buffer
         if (mBuffer == nullptr) {
@@ -66,9 +72,9 @@ class WireSampler {
         parlio_rx_unit_config_t unit = {}; // ok platform specific - no core API samples a pin into DMA
         unit.trans_queue_depth = 1;
         unit.max_recv_size = bytes;
-        unit.data_width = 1;
+        unit.data_width = second_pin >= 0 ? 2 : 1;
         unit.clk_src = PARLIO_CLK_SRC_DEFAULT; // ok platform specific - no core API samples a pin into DMA
-        unit.exp_clk_freq_hz = kSampleHz;
+        unit.exp_clk_freq_hz = sample_hz;
         unit.clk_in_gpio_num = GPIO_NUM_NC;
         unit.clk_out_gpio_num = GPIO_NUM_NC;
         unit.valid_gpio_num = GPIO_NUM_NC;
@@ -76,6 +82,9 @@ class WireSampler {
             unit.data_gpio_nums[i] = GPIO_NUM_NC;
         }
         unit.data_gpio_nums[0] = static_cast<gpio_num_t>(pin);
+        if (second_pin >= 0) {
+            unit.data_gpio_nums[1] = static_cast<gpio_num_t>(second_pin);
+        }
         parlio_rx_soft_delimiter_config_t delimiter = {}; // ok platform specific - no core API samples a pin into DMA
         delimiter.sample_edge = PARLIO_SAMPLE_EDGE_POS; // ok platform specific - no core API samples a pin into DMA
         delimiter.bit_pack_order = PARLIO_BIT_PACK_ORDER_MSB; // ok platform specific - no core API samples a pin into DMA
@@ -345,6 +354,58 @@ int findBits(fl::span<const u8> data, u64 pattern) {
     return -1;
 }
 
+struct ClockedFrame {
+    u32 edges = 0; // rising clock edges, including any after the expected end
+    u32 badBits = 0;
+    u32 minSetup = 0xFFFFFFFFu; // samples the data was stable before an edge
+};
+
+/// Clock is the lower bit of each two-bit sample, data the upper one.
+ClockedFrame checkClockedFrame(fl::span<const u8> samples, fl::span<const u8> expected) {
+    ClockedFrame out;
+    const u32 expected_bits = static_cast<u32>(expected.size()) * 8;
+    u32 stable = 0;
+    bool clock = true;
+    bool data = false;
+    for (size_t i = 0; i < samples.size(); ++i) {
+        for (int shift = 6; shift >= 0; shift -= 2) {
+            const bool now_clock = ((samples[i] >> shift) & 1) != 0;
+            const bool now_data = ((samples[i] >> (shift + 1)) & 1) != 0;
+            // A change in the same sample as the edge leaves no setup time.
+            stable = now_data == data ? stable + 1 : 0;
+            if (now_clock && !clock) {
+                if (out.edges < expected_bits) {
+                    const bool want = ((expected[out.edges / 8] >> (7 - out.edges % 8)) & 1) != 0;
+                    out.badBits += now_data != want;
+                    out.minSetup = fl::min(out.minSetup, stable);
+                }
+                ++out.edges;
+            }
+            clock = now_clock;
+            data = now_data;
+        }
+    }
+    return out;
+}
+
+/// The driver still has the buffer of the last case, in the middle of the heap.
+/// One LED with another timing makes it take a small one, so a case does not
+/// depend on those before it.
+bool shrinkDriverBuffer(int pin) {
+    CRGB led;
+    fl::ChannelOptions opts;
+    opts.mBus = fl::Bus::FLEX_IO; // PARLIO on every chip that gets here
+    fl::ChannelPtr channel = FastLED.add(fl::ChannelConfig(
+        pin, fl::makeTimingConfig<fl::TIMING_SK6812>(), fl::span<CRGB>(&led, 1), RGB, opts));
+    if (!channel) {
+        return false;
+    }
+    FastLED.show();
+    FastLED.wait(1000);
+    FastLED.remove(channel);
+    return true;
+}
+
 /// Splits the DMA heap into free blocks of at most `limit` bytes by taking all
 /// of it in blocks of that size and giving back every second one.
 class HeapFragmenter {
@@ -455,20 +516,9 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         fl::ChannelOptions opts;
         opts.mBus = fl::Bus::FLEX_IO; // PARLIO on every chip that gets here
         opts.mDitherMode = DISABLE_DITHER;
-        {
-            // The driver still has the buffer of the last case, in the middle of
-            // the heap. One LED with another timing makes it take a small one,
-            // so a case does not depend on those before it.
-            CRGB led;
-            fl::ChannelPtr channel = FastLED.add(fl::ChannelConfig(
-                tx_pin, fl::makeTimingConfig<fl::TIMING_SK6812>(), fl::span<CRGB>(&led, 1), RGB, opts));
-            if (!channel) {
-                response.set("error", "TxAddFailed");
-                return response;
-            }
-            FastLED.show();
-            FastLED.wait(1000);
-            FastLED.remove(channel);
+        if (!shrinkDriverBuffer(tx_pin)) {
+            response.set("error", "TxAddFailed");
+            return response;
         }
 
         struct Restore {
@@ -695,6 +745,148 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         response.set("maxTransfers", static_cast<int64_t>(max_transfers));
         response.set("isrRefills", static_cast<int64_t>(metrics.mWorkerIsrCount));
         response.set("maxShowUs", static_cast<int64_t>(max_show_us));
+        return response;
+#endif
+    });
+
+    // Args: {clockPin, dataPin, ledCount, clockHz, frames}. WS2801 is used
+    // because its bytes on the wire are the LED bytes.
+    remote.bind("parlioClockedCheck", [this](const fl::json& args) -> fl::json {
+        fl::json response = fl::json::object();
+        response.set("success", false);
+#if !FL_PARLIO_WIRE_CHECK
+        (void)this;
+        (void)args;
+        response.set("error", "UnsupportedPlatform");
+        return response;
+#else
+        const fl::json cfg =
+            (args.is_array() && args.size() >= 1 && args[0].is_object())
+                ? args[0]
+                : args;
+        const int clock_pin = cfg["clockPin"].as_int().value_or(-1);
+        const int data_pin = cfg["dataPin"].as_int().value_or(-1);
+        const int led_count = cfg["ledCount"].as_int().value_or(100);
+        const bool take_pin = cfg["takePin"].as_bool().value_or(false);
+        const int clock_hz = cfg["clockHz"].as_int().value_or(1000000);
+        const int frames = cfg["frames"].as_int().value_or(10);
+        const int max_block = cfg["maxBlock"].as_int().value_or(0);
+        if (max_block < 0 || clock_pin < 0 || data_pin < 0 || clock_pin == data_pin ||
+            led_count <= 0 || led_count > 300 || clock_hz < 500000 ||
+            clock_hz > 6000000 || frames <= 0 || frames > 100) {
+            response.set("error", "InvalidArgs");
+            return response;
+        }
+        const u32 sample_hz = fl::min(static_cast<u32>(clock_hz) * 8, static_cast<u32>(40000000));
+        const size_t count = static_cast<size_t>(led_count);
+        // Four samples per byte. Leave 3 ms for show() to encode.
+        const u32 capture_us = static_cast<u32>(count * 24 * 1000 / (clock_hz / 1000)) + 3000;
+        const size_t bytes = (static_cast<size_t>(capture_us) * (sample_hz / 1000000) / 4 + 3) / 4 * 4;
+        if (bytes > 65532) {
+            response.set("error", "CaptureTooLong");
+            return response;
+        }
+
+        mState->rx_channel.reset();
+        struct Restore {
+            AutoResearchRemoteControl* self;
+            u8 brightness;
+            fl::ChannelPtr tx;
+            ~Restore() {
+                FastLED.wait(1000);
+                if (tx) {
+                    FastLED.remove(tx);
+                }
+                FastLED.setBrightness(brightness);
+                if (self->mState->rx_factory) {
+                    self->mState->rx_channel =
+                        self->mState->rx_factory(self->mState->pin_rx);
+                }
+            }
+        };
+        fl::vector<CRGB> leds(count);
+        Restore restore{this, FastLED.getBrightness(), nullptr};
+        if (!shrinkDriverBuffer(data_pin)) {
+            response.set("error", "TxAddFailed");
+            return response;
+        }
+        FastLED.setBrightness(255);
+        WireSampler sampler;
+        if (!sampler.open(clock_pin, bytes, data_pin, sample_hz)) {
+            response.set("error", "CaptureSetupFailed");
+            return response;
+        }
+        HeapFragmenter fragmenter;
+        if (max_block > 0) {
+            fragmenter.limitBlocks(static_cast<size_t>(max_block));
+        }
+        fl::ChannelOptions opts;
+        opts.mBus = fl::Bus::FLEX_IO; // PARLIO on every chip that gets here
+        opts.mDitherMode = DISABLE_DITHER;
+        restore.tx = FastLED.add(fl::ChannelConfig(
+            fl::SpiChipsetConfig(data_pin, clock_pin,
+                                 fl::SpiEncoder::ws2801(static_cast<u32>(clock_hz))),
+            fl::span<CRGB>(leds.data(), count), RGB, opts));
+        if (!restore.tx) {
+            response.set("error", "TxAddFailed");
+            return response;
+        }
+        response.set("freeBefore", static_cast<int64_t>(heap_caps_get_free_size(kDmaCaps))); // ok platform specific - DMA heap figures
+        FastLED.show(); // claims the pads as outputs
+        FastLED.wait(1000);
+        response.set("freeAfter", static_cast<int64_t>(heap_caps_get_free_size(kDmaCaps))); // ok platform specific - DMA heap figures
+        gpio_input_enable(static_cast<gpio_num_t>(clock_pin)); // ok platform specific - read back the driven pad
+        gpio_input_enable(static_cast<gpio_num_t>(data_pin)); // ok platform specific - read back the driven pad
+
+        const u32 want_bits = static_cast<u32>(led_count) * 24;
+        int good_frames = 0;
+        u32 worst_bad = 0;
+        u32 last_edges = 0;
+        u32 min_setup = 0xFFFFFFFFu;
+        u32 min_transfers = 0xFFFFFFFFu;
+        for (int f = 0; f < frames; ++f) {
+            u32 seed = static_cast<u32>(f) * 7919u + 1u;
+            for (auto& led : leds) {
+                seed = seed * 1664525u + 1013904223u;
+                led = CRGB(static_cast<u8>(seed >> 24), static_cast<u8>(seed >> 16),
+                           static_cast<u8>(seed >> 8));
+            }
+            if (take_pin) {
+                gpio_set_level(static_cast<gpio_num_t>(data_pin), 0); // ok platform specific - as another driver on the pin would
+                gpio_set_direction(static_cast<gpio_num_t>(data_pin), GPIO_MODE_INPUT_OUTPUT); // ok platform specific - as another driver on the pin would
+                // Setting the output up again switches the pad inputs off, so
+                // capture the frame after that. A lost pin stays lost in it.
+                FastLED.show();
+                FastLED.wait(1000);
+                gpio_input_enable(static_cast<gpio_num_t>(clock_pin)); // ok platform specific - read back the driven pad
+                gpio_input_enable(static_cast<gpio_num_t>(data_pin)); // ok platform specific - read back the driven pad
+            }
+            const bool started = sampler.start();
+            FastLED.show();
+            const bool sent = FastLED.wait(1000);
+            const bool captured = sampler.finish();
+            const ClockedFrame wire = checkClockedFrame(
+                sampler.samples(), fl::span<const u8>(leds[0].raw, count * 3));
+            if (started && sent && captured && wire.edges == want_bits && wire.badBits == 0) {
+                ++good_frames;
+            }
+            min_transfers = fl::min(min_transfers, static_cast<u32>(
+                fl::detail::ParlioEngine::getInstance().getDebugMetrics().mChunksCompleted));
+            last_edges = wire.edges;
+            worst_bad = fl::max(worst_bad, wire.badBits);
+            min_setup = fl::min(min_setup, wire.minSetup);
+            FastLED.watchdog().feed();
+        }
+        response.set("success", true);
+        response.set("driver", restore.tx->getEngineName());
+        response.set("frames", static_cast<int64_t>(frames));
+        response.set("goodFrames", static_cast<int64_t>(good_frames));
+        response.set("minTransfers", static_cast<int64_t>(min_transfers));
+        response.set("wantBits", static_cast<int64_t>(want_bits));
+        response.set("lastBits", static_cast<int64_t>(last_edges));
+        response.set("worstBadBits", static_cast<int64_t>(worst_bad));
+        response.set("minSetupNs", last_edges == 0 ? static_cast<int64_t>(0)
+                                                   : static_cast<int64_t>(min_setup) * 1000000 / (sample_hz / 1000));
         return response;
 #endif
     });

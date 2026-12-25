@@ -324,6 +324,9 @@ private:
 
     void warnNoMemory() const FL_NO_EXCEPT;
 
+    /// @brief Size calculator for the active encoding mode
+    ParlioBufferCalculator bufferCalculator() const FL_NO_EXCEPT;
+
     /// @brief True if one allocated buffer holds a frame of laneBytes per lane
     bool fitsOneRingBuffer(size_t laneBytes) const FL_NO_EXCEPT;
 

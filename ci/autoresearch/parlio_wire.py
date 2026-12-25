@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 # Pass limit from the issue. A normal bit is LOW for about 1.1 us at most.
 MAX_LOW_NS = 10_000
 ROUNDS = 5  # passes over all capture windows of a frame
+CLOCKED_FRAMES = 20
 RPC_TIMEOUT_S = 30.0
 
 # ESP32-C6 GPIOs for the strips that are not captured. Flash, USB and the boot
@@ -109,6 +110,22 @@ CASES = (
     WireCase(300, lanes=8, max_block=32 * 1024, span_ms=60, one_transfer=False),
     # Took no pulse before #5841: the output was not set up again.
     WireCase(300, take_pin=True),
+)
+
+
+@dataclass(frozen=True)
+class ClockedCase:
+    leds: int
+    clock_hz: int
+    max_block: int = 0  # > 0: sent in pieces
+    take_pin: bool = False
+
+
+CLOCKED_CASES = (
+    ClockedCase(100, 1_000_000),
+    ClockedCase(256, 6_000_000),
+    ClockedCase(256, 6_000_000, max_block=2048),
+    ClockedCase(100, 1_000_000, take_pin=True),
 )
 
 
@@ -199,6 +216,35 @@ def extra_pins(case: WireCase, tx: int | None, rx: int | None) -> list[int]:
     return pins
 
 
+def evaluate_clocked(case: ClockedCase, result: JsonObject) -> WireVerdict:
+    """Data must be right on every rising edge and set up well before it."""
+    label = f"clocked, {case.leds} LEDs at {case.clock_hz / 1e6:g} MHz"
+    if case.max_block:
+        label += f", no free block over {case.max_block} bytes"
+    if case.take_pin:
+        label += ", pin used by other code before each frame"
+    if not get_bool(result, "success"):
+        return WireVerdict(False, f"{label}: {get_str(result, 'error', 'no result')}")
+    if get_str(result, "driver") != "PARLIO":
+        return WireVerdict(False, f"{label}: ran on {get_str(result, 'driver')!r}")
+    frames, good = _int(result, "frames"), _int(result, "goodFrames")
+    setup_ns = _int(result, "minSetupNs")
+    transfers = _int(result, "minTransfers")
+    in_pieces = transfers > 1 if case.max_block else transfers == 1
+    summary = (
+        f"{label}: {good}/{frames} frames correct, {transfers} transfer(s), up to "
+        f"{_int(result, 'worstBadBits')} wrong bits, {_int(result, 'lastBits')} of "
+        f"{_int(result, 'wantBits')} clock edges, data stable {setup_ns} ns before the edge, "
+        f"DMA heap free {_int(result, 'freeBefore')} -> {_int(result, 'freeAfter')}"
+    )
+    # Half a clock period is ideal. Allow two samples of rounding.
+    quarter_period_ns = 1e9 / case.clock_hz / 4
+    return WireVerdict(
+        frames > 0 and good == frames and setup_ns >= quarter_period_ns and in_pieces,
+        summary,
+    )
+
+
 async def run_wire_check(
     ctx: "RunContext", client: "RpcClient", qctx: "QuietContext"
 ) -> bool:
@@ -206,6 +252,16 @@ async def run_wire_check(
     print("\nPARLIO wire check (FastLED#5803)")
     tx, rx = ctx.effective_tx_pin, ctx.effective_rx_pin
     passed = True
+
+    def judge(verdict: WireVerdict) -> bool:
+        color = Fore.GREEN if verdict.ok else Fore.RED
+        print(f"{color}{verdict.message}{Style.RESET_ALL}")
+        qctx.emit(
+            f"{'PARLIO WIRE' if verdict.ok else 'FAILURE class=parlio-wire'} "
+            f"{verdict.message}"
+        )
+        return verdict.ok
+
     for case in CASES:
         lane_pins: list[JsonValue] = [*extra_pins(case, tx, rx)]
         for watch in range(case.lanes if case.span_ms and not case.mixed else 1):
@@ -226,11 +282,22 @@ async def run_wire_check(
                 timeout=RPC_TIMEOUT_S,
             )
             verdict = evaluate(case, as_object(cast(JsonValue, response.data)), watch)
-            color = Fore.GREEN if verdict.ok else Fore.RED
-            print(f"{color}{verdict.message}{Style.RESET_ALL}")
-            qctx.emit(
-                f"{'PARLIO WIRE' if verdict.ok else 'FAILURE class=parlio-wire'} "
-                f"{verdict.message}"
-            )
-            passed = passed and verdict.ok
+            passed = judge(verdict) and passed
+    clock_pin, data_pin = extra_pins(WireCase(1, lanes=3), tx, rx)
+    for clocked in CLOCKED_CASES:
+        response = await client.send(
+            "parlioClockedCheck",
+            args={
+                "clockPin": clock_pin,
+                "dataPin": data_pin,
+                "ledCount": clocked.leds,
+                "clockHz": clocked.clock_hz,
+                "frames": CLOCKED_FRAMES,
+                "maxBlock": clocked.max_block,
+                "takePin": clocked.take_pin,
+            },
+            timeout=RPC_TIMEOUT_S,
+        )
+        verdict = evaluate_clocked(clocked, as_object(cast(JsonValue, response.data)))
+        passed = judge(verdict) and passed
     return passed

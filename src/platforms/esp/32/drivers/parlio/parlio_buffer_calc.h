@@ -83,6 +83,14 @@ struct ParlioBufferCalculator {
     size_t mDataWidth;
     bool mUseWave3;
     u32 mClockFreqHz;
+    bool mSpi = false; ///< Clocked output: clock and data on a 2-bit bus
+
+    /// @brief Calculator for clocked (SPI) output
+    static ParlioBufferCalculator forSpi() FL_NO_EXCEPT {
+        ParlioBufferCalculator calc{2};
+        calc.mSpi = true;
+        return calc;
+    }
 
     /// @brief Construct for wave8 mode (default, backward compatible)
     explicit ParlioBufferCalculator(size_t dataWidth) FL_NO_EXCEPT
@@ -95,6 +103,9 @@ struct ParlioBufferCalculator {
     /// @brief Calculate output bytes per input byte after wave encoding + transpose
     /// @return Output bytes per input byte
     size_t outputBytesPerInputByte() const FL_NO_EXCEPT {
+        if (mSpi) {
+            return 4; // 8 bits x 2 clock phases x 2 lines
+        }
         if (mUseWave3) {
             // Wave3: 8 LED bits × 3 ticks = 24 bits = 3 bytes per input byte per lane
             return 3 * mDataWidth;
@@ -125,6 +136,9 @@ struct ParlioBufferCalculator {
     /// The trailer is one wave unit per lane; transmission is not stable
     /// without it.
     size_t boundaryPaddingBytes() const FL_NO_EXCEPT {
+        if (mSpi) {
+            return 0; // the protocol has its own start and end frames
+        }
         const size_t back_padding = (mUseWave3 ? 3 : 8) * mDataWidth;
         return frontPaddingBytes() + back_padding;
     }

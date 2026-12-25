@@ -8,8 +8,10 @@ from ci.autoresearch.args import Args
 from ci.autoresearch.parlio_wire import (
     CASES,
     SPARE_PINS,
+    ClockedCase,
     WireCase,
     evaluate,
+    evaluate_clocked,
     extra_pins,
 )
 from ci.autoresearch.test_rmt_wifi_stress import mode_error
@@ -145,3 +147,22 @@ def test_a_stress_run_in_another_mode_is_no_pass() -> None:
     assert mode_error(rmt, parlio=True, extra_ws2813=False) is not None
     # Firmware that does not know the option leaves it out of the answer.
     assert mode_error({"driver": "PARLIO"}, parlio=True, extra_ws2813=True) is not None
+
+
+@pytest.mark.parametrize(
+    ("setup_ns", "good", "ok"), [(500, 20, True), (0, 20, False), (500, 19, False)]
+)
+def test_clocked_data_must_be_set_up_before_the_edge(
+    setup_ns: int, good: int, ok: bool
+) -> None:
+    result = _result(minSetupNs=setup_ns, frames=20, goodFrames=good)
+    assert evaluate_clocked(ClockedCase(100, 1_000_000), result).ok is ok
+
+
+def test_a_clocked_strip_is_sent_in_pieces_only_when_asked() -> None:
+    good = {"minSetupNs": 80, "frames": 20, "goodFrames": 20}
+    whole, pieces = ClockedCase(256, 6_000_000), ClockedCase(256, 6_000_000, 2048)
+    for transfers in (1, 3):
+        result = _result(minTransfers=transfers, **good)
+        assert evaluate_clocked(whole, result).ok is (transfers == 1)
+        assert evaluate_clocked(pieces, result).ok is (transfers > 1)
