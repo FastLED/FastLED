@@ -15,8 +15,10 @@ import {
   formatLogText,
   formatLogTimestamp,
   logFileName,
+  timedOutLogMatcher,
 } from '../engine/logFormat.ts';
 import type { LogMatcher } from '../engine/logFormat.ts';
+import { RegexSearch } from '../engine/regexSearch.ts';
 import {
   LOG_HUD_LINE_CHOICES,
   LOG_HUD_MAX_OPACITY,
@@ -71,10 +73,48 @@ interface FilteredLog {
   matcher: LogMatcher;
 }
 
+const subscribeToNothing = (): (() => void) => () => {};
+const versionZero = (): number => 0;
+
+/**
+ * The search as a matcher. A regular expression is run in a worker, so a
+ * slow pattern cannot freeze the page: a line counts as not matching until
+ * its verdict arrives, a frame or two later, and a pattern that misses its
+ * deadline is matched as plain text from then on.
+ */
+function useLogMatcher(view: LogViewState, entries: readonly ConsoleEntry[]): LogMatcher {
+  const search = useMemo(
+    () => (view.regex && view.query !== '' ? RegexSearch.create(view.query) : null),
+    [view.query, view.regex],
+  );
+  const version = useSyncExternalStore(
+    search ? search.subscribe : subscribeToNothing,
+    search ? search.getVersion : versionZero,
+  );
+  useEffect(() => {
+    if (!search) {
+      return undefined;
+    }
+    search.request(entries);
+    return undefined;
+  }, [search, entries]);
+  useEffect(() => () => search?.dispose(), [search]);
+  return useMemo(() => {
+    if (!search || search.state === 'unavailable') {
+      return buildLogMatcher(view.query, view.regex);
+    }
+    if (search.state === 'timedOut') {
+      return timedOutLogMatcher(view.query);
+    }
+    return { test: (plain: string) => search.matches(plain), error: null };
+    // `version` is what changes when verdicts arrive.
+  }, [search, version, view.query, view.regex]);
+}
+
 function useFilteredLog(): FilteredLog {
   const snapshot = useConsoleSnapshot();
   const view = useLogView();
-  const matcher = useMemo(() => buildLogMatcher(view.query, view.regex), [view.query, view.regex]);
+  const matcher = useLogMatcher(view, snapshot.entries);
   const entries = useMemo(
     () => filterLogEntries(snapshot.entries, view.filter, matcher),
     [snapshot.entries, view.filter, matcher],
