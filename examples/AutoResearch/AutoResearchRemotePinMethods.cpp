@@ -71,7 +71,7 @@ void streamHelpEntry(fl::JsonStreamWriter& writer, const HelpEntry& entry) {
 static const HelpEntry kHelpEntries[] = {
 #if defined(FL_AUTORESEARCH_MEMORY_BENCH)
 #if FL_AUTORESEARCH_MEMORY_BENCH == 3
-    {"memoryBench", "Memory", "[{chipset:apa102|sk9822, pixels:1000, frames:20}]", "{success, heapBefore, heapAfterRegister, heapSteady, frames, wireMismatches, frameUs}", "Native SPI2 full-frame loopback to SPI3; run --spi-streaming. Reset before each chipset."},
+    {"memoryBench", "Memory", "[{chipset:apa102|sk9822, pixels:1000, frames:20}]", "{success, heapBefore, heapAfterRegister, heapSteady, frames, wireMismatches, frameUs|submitUs (direct SPI)}", "Native SPI2 full-frame loopback to SPI3; run --spi-streaming. Reset before each chipset."},
 #else
     {"memoryBench", "Memory", "[{pin:4}] (optional)", "{success, heapBefore, heapAfterRegister, heapSteady, driverCount, actualDriverName}", "Cold typed/runtime binding: 32 red WS2812 pixels on the selected pin for 20 frames; run --driver-binding typed or runtime."},
 #endif
