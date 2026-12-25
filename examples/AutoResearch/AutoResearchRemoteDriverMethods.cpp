@@ -238,7 +238,7 @@ fl::json staticInitTest() {
 }
 #endif
 
-#if defined(FL_IS_TEENSY_4X)
+#if defined(FL_IS_TEENSY_4X)  // ok platform specific - the ObjectFLED test buffer is needed only on Teensy 4.x
 struct FlexIoObjectFledState {
     CRGB leds[100];
 };
@@ -540,7 +540,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
     // round-trip.
     remote.bind("flexioRxBenchmark", [](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
-#if !defined(FL_IS_TEENSY_4X)
+#if !defined(FL_IS_TEENSY_4X)  // ok platform specific - FLEXIO1 capture exists only on Teensy 4.x
         (void)args;
         response.set("success", false);
         response.set("error", "PlatformNotSupported");
@@ -703,7 +703,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
     // on Teensy 4-core APIs, so non-Teensy builds return `PlatformNotSupported`.
     remote.bind("flexioObjectFledTest", [](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
-#if !defined(FL_IS_TEENSY_4X)
+#if !defined(FL_IS_TEENSY_4X)  // ok platform specific - FLEXIO1 capture and ObjectFLED exist only on Teensy 4.x
         (void)args;
         response.set("success", false);
         response.set("error", "PlatformNotSupported");
@@ -920,7 +920,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
     // Teensy-4-only.
     remote.bind("flexioRxLoopbackPing", [](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
-#if !defined(FL_IS_TEENSY_4X)
+#if !defined(FL_IS_TEENSY_4X)  // ok platform specific - FLEXIO1 capture exists only on Teensy 4.x
         (void)args;
         response.set("success", false);
         response.set("error", "PlatformNotSupported");
@@ -1237,7 +1237,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
     // Teensy 4.x-only.
     remote.bind("flexioSpiSelfTest", [](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
-#if !defined(FL_IS_TEENSY_4X)
+#if !defined(FL_IS_TEENSY_4X)  // ok platform specific - the FlexIO2 SPI driver exists only on Teensy 4.x
         (void)args;
         response.set("success", false);
         response.set("error", "PlatformNotSupported");
@@ -1392,7 +1392,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
     // Teensy 4.x-only.
     remote.bind("objectfledSpiSelfTest", [](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
-#if !defined(FL_IS_TEENSY_4X)
+#if !defined(FL_IS_TEENSY_4X)  // ok platform specific - the ObjectFLED SPI driver exists only on Teensy 4.x
         (void)args;
         response.set("success", false);
         response.set("error", "PlatformNotSupported");
@@ -1847,8 +1847,9 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         // reached in the middle of show(), so a timer keeps the input on.
         // Only strips that share a channel need this. The timer itself delays TX
         // refills, and with one 48-word channel per strip that corrupts frames.
+        // PARLIO uses no RMT channels, so the count says nothing about it.
         const bool strips_share_channel =
-            tx_channel_words.size() < extra_pins.size() + 1u;
+            !use_parlio && tx_channel_words.size() < extra_pins.size() + 1u;
         struct PadInputKeeper {
             esp_timer_handle_t timer = nullptr; // ok platform specific - periodic pad-input refresh for same-pin RMT loopback
             ~PadInputKeeper() { stop(); }
