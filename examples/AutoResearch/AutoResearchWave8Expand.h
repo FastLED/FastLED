@@ -17,7 +17,7 @@
 #include "fl/stl/bit_cast.h"
 #include "fl/stl/int.h"
 
-#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
+#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)  // ok platform specific - this benchmark runs only on ESP32
 #include <Arduino.h>     // micros()
 #endif
 
@@ -37,7 +37,7 @@ struct Wave8ExpandResult {
     fl::u32 sink;
 };
 
-#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
+#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)  // ok platform specific - this benchmark runs only on ESP32
 
 /// Pure compute: builds both LUTs, runs all five timed paths, returns numbers.
 /// No printing — the caller (RPC handler or boot-time bridge) decides.

@@ -125,7 +125,7 @@ struct ColdWarmResult {
 /// The reporter's fade loop over whichever strip the caller registered,
 /// timing every show(). Restores the unthrottled refresh rate on exit.
 inline void measureShows(DriftResult& r, CRGB* leds, int num_leds, int iterations, bool countInstructions) {
-#if defined(ARDUINO_ARCH_ESP32)
+#if defined(ARDUINO_ARCH_ESP32)  // ok platform specific - only the ESP32 Arduino core has getCpuFrequencyMhz()
     r.cpu_mhz = getCpuFrequencyMhz();
 #endif
 

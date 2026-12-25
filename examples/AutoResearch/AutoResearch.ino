@@ -236,7 +236,7 @@ void loop()  { autoResearchLowMemoryLoop(); }
 // variants — ESP32-P4 hit the same ~8 KB-deep chain and died with a
 // "Stack protection fault" in loopTask (stack dump full of wave8 LUT
 // data) on its default 8 KB stack during SPI/UART/PARLIO tests.
-#if defined(FL_IS_ESP32) && defined(SET_LOOP_TASK_STACK_SIZE)
+#if defined(FL_IS_ESP32) && defined(SET_LOOP_TASK_STACK_SIZE)  // ok platform specific - only the ESP32 Arduino core has SET_LOOP_TASK_STACK_SIZE
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 #endif
 
@@ -417,7 +417,6 @@ void setup() {
     // USB CDC control path alive instead of endlessly retrying the risky path.
     // This is intentionally AutoResearch-only; normal user sketches choose
     // their own recovery policy through FastLED.watchdog().
-#if !defined(FL_IS_STUB) && !defined(FL_IS_WASM)
     const fl::u16 watchdog_crash_count = FastLED.watchdog().consecutiveCrashCount();
     if (FastLED.watchdog().isInSafeMode()) {
         fl::json recovery = fl::json::object();
@@ -430,7 +429,6 @@ void setup() {
             delay(100);
         }
     }
-#endif
 
     // Watchdog was armed at the very top of setup() above with the longer
     // AUTORESEARCH_SETUP_WATCHDOG_TIMEOUT_MS window so a hang here (RPC bind,
@@ -630,17 +628,15 @@ void loop() {
     // ========================================================================
     if (g_autoresearch_state->deliberate_hang_requested) {
         delay(200);  // give the RPC response time to enter the USB TX FIFO
-#if !defined(FL_IS_STUB) && !defined(FL_IS_WASM)
         // Arduino-Pico's USB CDC stack may still have the JSON response in
         // its buffered writer when the deliberate hang disables interrupts.
         // Flush it explicitly so the host records the ACK before reset.
         fl::flush(1000);  // ok autoresearch rpc serial - drain ACK before watchdog hang
-#endif
         // noInterrupts() is an Arduino-only macro; guard it so the host stub
         // build (which compiles this .ino for the unit-test framework) doesn't
         // hit an undeclared identifier. On host the while(1) below still spins
         // and prevents feed(), which is the actual hang we want to test.
-#if !defined(FL_IS_STUB) && !defined(FL_IS_WASM)
+#if !defined(FL_IS_STUB) && !defined(FL_IS_WASM)  // ok platform specific - noInterrupts() comes from the Arduino core, which the host and WASM builds lack
         noInterrupts();
 #endif
         while (true) { /* deliberate hang */ }
