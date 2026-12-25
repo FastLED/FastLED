@@ -212,6 +212,12 @@ def problems(
         found.append("the attested commit is not the PR's current head")
     if field(latest, "Tree").lower() != "clean":
         found.append("the attested tree was not clean")
+    if any(p.startswith("ci/") for p in paths) and "ci/tests" not in field(
+        latest, "Host checks"
+    ):
+        found.append(
+            "the PR changes Python code in ci/, but 'Host checks' has no ci/tests run"
+        )
     return found
 
 

@@ -27,6 +27,10 @@ All of these:
 - Local `bash lint` passes on that commit. `bash test --cpp` also passes if the
   change touches code that other platforms compile, meaning anything in `src/`
   outside that platform's own directory.
+- If the change touches anything in `ci/`, `uv run pytest ci/tests` passes on that
+  commit too, and `Host checks` gives its result. PR and merge queue CI run only a
+  small part of those tests, so nothing else would notice a failure before the
+  nightly run.
 - No reviewer has requested changes, and no review thread is open.
 - No CI check has failed on that commit. The skill skips checks that are waiting,
   never ones that failed. If the log shows a runner or network fault, say so in
@@ -55,7 +59,7 @@ All of these:
    `fbuild build` and `fbuild deploy`. Never call a flash tool directly.
 4. Test the case the PR fixes, and one ordinary case that worked before. Compare
    the received data byte by byte where a loopback exists.
-5. Run lint, and the host tests if they are needed.
+5. Run lint, and the host and Python tests if they are needed.
 6. Post the attestation as a PR comment, in the format below. Its author needs the
    maintain or admin role.
 7. Check it: `uv run python .agents/skills/attest-platform-fix/scripts/check_attestation.py <PR>`.

@@ -32,11 +32,12 @@ without_infra = cast(
 FIELDS = cast(tuple[str, ...], checker.FIELDS)
 
 HEAD = "a" * 40
+PYTHON_RUN = "`uv run pytest ci/tests`: 10 of 10 passed"
 
 
 def attestation(commit: str = HEAD, tree: str = "clean") -> str:
     values = {name: "text" for name in FIELDS}
-    values |= {"Commit": commit, "Tree": tree}
+    values |= {"Commit": commit, "Tree": tree, "Host checks": PYTHON_RUN}
     lines = [f"{name}: {value}" for name, value in values.items()]
     return "\n".join(["## Hardware attestation", *lines])
 
@@ -120,6 +121,14 @@ def test_each_broken_rule_blocks_the_merge(changes: dict[str, object]) -> None:
 
 def test_an_author_may_correct_an_attestation() -> None:
     assert problems(comments(attestation(), editor="maintainer")) == []
+
+
+def test_python_changes_need_a_python_test_run() -> None:
+    files: Files = [*DRIVER, {"filename": "ci/autoresearch/args.py"}]
+    without = attestation().replace(PYTHON_RUN, "lint passed")
+    assert problems(files=files) == []
+    assert problems(comments(without), files=files) != []
+    assert problems(comments(without)) == []
 
 
 def test_a_failed_check_blocks_the_merge() -> None:
