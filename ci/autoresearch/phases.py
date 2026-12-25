@@ -2989,6 +2989,12 @@ async def _run_tests_or_special_mode(ctx: RunContext, qctx: QuietContext) -> int
     return await _run_rpc_tests(ctx, qctx)
 
 
+def _refusal(response: RpcResponse) -> str:
+    """Why the device refused a benchmark, or "" if it ran."""
+    data = cast("dict[str, object]", response.data)
+    return "" if data.get("success") else str(data.get("error", "unknown error"))
+
+
 async def _run_perf_wave2d_tests(ctx: RunContext) -> int:
     """Run the Wave2D perf benchmark via RPC chain.
 
@@ -3007,7 +3013,8 @@ async def _run_perf_wave2d_tests(ctx: RunContext) -> int:
          The loads_only/compute gap separates memory from compute cost.
 
     If any probe in 1-3 fails, results are stamped UNTRUSTED in the
-    output. (Cf. issue #3124 for the planned --perf-XX flag-rename.)
+    output. A wave2dPerf case that the device refuses (no memory, too long) is
+    listed as not measured, and the exit code is 1. (Cf. issue #3124 for the planned --perf-XX flag-rename.)
     """
     assert ctx.perf_wave2d_grid is not None
     upload_port = ctx.upload_port
@@ -3023,12 +3030,14 @@ async def _run_perf_wave2d_tests(ctx: RunContext) -> int:
 
     client: RpcClient | None = None
     untrusted_reasons: list[str] = []
+    not_measured: list[str] = []
     results: dict[str, Any] = {
         "grid": [grid_w, grid_h],
         "probes": {},
         "bench": {},
         "untrusted": False,
         "untrusted_reasons": untrusted_reasons,
+        "not_measured": not_measured,
     }
     try:
         print("   Connecting to device...", end="", flush=True)
@@ -3085,7 +3094,11 @@ async def _run_perf_wave2d_tests(ctx: RunContext) -> int:
         repeat_data = repeat_resp.data
         std_dev_pct = float(repeat_data.get("std_dev_pct", 100.0))
         results["probes"]["repeat"] = repeat_data
-        if std_dev_pct >= 5.0:
+        repeat_error = _refusal(repeat_resp)
+        if repeat_error:
+            untrusted_reasons.append(f"perfProbeRepeat failed: {repeat_error}")
+            print(f" {Fore.RED}FAILED: {repeat_error}{Style.RESET_ALL}")
+        elif std_dev_pct >= 5.0:
             untrusted_reasons.append(
                 f"perfProbeRepeat std_dev_pct={std_dev_pct:.2f} >= 5.0"
             )
@@ -3119,10 +3132,15 @@ async def _run_perf_wave2d_tests(ctx: RunContext) -> int:
                     retries=2,
                 )
                 bench_data = bench_resp.data
-                us_per_cell = float(bench_data.get("us_per_cell_per_update", 0.0))
-                fps = float(bench_data.get("fps_at_one_update_per_frame", 0.0))
                 key = f"{stencil.lower()}_{'loads_only' if loads_only else 'compute'}"
                 results["bench"][key] = bench_data
+                bench_error = _refusal(bench_resp)
+                if bench_error:
+                    not_measured.append(f"{key}: {bench_error}")
+                    print(f" {Fore.RED}NOT MEASURED: {bench_error}{Style.RESET_ALL}")
+                    continue
+                us_per_cell = float(bench_data.get("us_per_cell_per_update", 0.0))
+                fps = float(bench_data.get("fps_at_one_update_per_frame", 0.0))
                 print(
                     f" {Fore.GREEN}{us_per_cell:.4f} us/cell, "
                     f"{fps:.0f} fps{Style.RESET_ALL}"
@@ -3164,7 +3182,7 @@ async def _run_perf_wave2d_tests(ctx: RunContext) -> int:
         print("--- JSON ---")
         print(json.dumps(results, indent=2))
         print()
-        return 0
+        return 1 if not_measured else 0
 
     except RpcTimeoutError:
         print()
