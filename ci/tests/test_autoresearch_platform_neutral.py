@@ -14,13 +14,11 @@ _DIRECTIVE = re.compile(r"^\s*#\s*(ifdef|ifndef|if|elif|endif)\b")
 _PLATFORM_MACRO = re.compile(
     r"\b(?:FL_IS_\w+|ARDUINO_\w+|FASTLED_ESP\w*|ESP32\w*|ESP8266|ESP_PLATFORM"
     r"|PICO_\w+|CONFIG_IDF_\w+|__AVR\w*__|__IMXRT\w*__"
-    r"|__arm__|__aarch64__|__ARM_\w+|__riscv\w*|__XTENSA\w*__|__xtensa__"
-    r"|__x86_64__|__i386__|__amd64__|_M_\w+)\b"
+    r"|__arm__|__aarch64__|__ARM_ARCH\w*|__riscv\w*|__XTENSA\w*__|__xtensa__"
+    r"|__x86_64__|__i386__|__amd64__|_M_IX86|_M_X64|_M_AMD64|_M_ARM\w*)\b"
 )
+_COMMENT = re.compile(r"//(?:\\\n|[^\n])*|/\*.*?\*/", re.DOTALL)
 _MARKER = re.compile(r"//\s*ok platform specific - \S+")
-
-# Not reviewed yet, because open pull requests change this file (#4720).
-_KNOWN_UNMARKED = {"AutoResearchRemoteDriverMethods.cpp": 6}
 
 
 def find_unmarked_platform_branches(text: str) -> list[int]:
@@ -28,6 +26,11 @@ def find_unmarked_platform_branches(text: str) -> list[int]:
 
     The reason on an ``#if`` also covers the ``#elif`` lines of that block.
     """
+    # Keep the line numbers and the reasons; blank out every block comment.
+    text = _COMMENT.sub(
+        lambda m: m[0] if m[0].startswith("//") else re.sub(r"[^\n\\]", " ", m[0]),
+        text,
+    )
     found: list[int] = []
     explained: list[bool] = []
     lines = text.splitlines()
@@ -70,8 +73,19 @@ def test_finder_needs_a_reason_per_block() -> None:
 #if defined(__riscv) && __riscv_xlen == 32
 #elif defined(_M_X64)
 #endif
+#if defined(__ARM_FEATURE_IDIV) || defined(__ARM_NEON)
+#endif
+#if FEATURE /* __riscv */ && \\
+    OTHER /* two
+#if defined(FL_IS_RP)
+lines */
+#endif
+#if FEATURE // see /* below
+#elif __ARM_ARCH >= 7 /* why */ // ok platform specific - an example.
+#elif defined(__ARM_ARCH_7EM__)
+#endif
 """
-    assert find_unmarked_platform_branches(text) == [1, 2, 7, 12, 13]
+    assert find_unmarked_platform_branches(text) == [1, 2, 7, 12, 13, 24]
 
 
 def test_platform_branches_have_a_reason() -> None:
@@ -80,6 +94,5 @@ def test_platform_branches_have_a_reason() -> None:
         if path.suffix not in {".cpp", ".h", ".hpp", ".ino"}:
             continue
         lines = find_unmarked_platform_branches(path.read_text(encoding="utf-8"))
-        if len(lines) > _KNOWN_UNMARKED.get(path.name, 0):
-            unexpected += [f"{path.name}:{line}" for line in lines]
+        unexpected += [f"{path.relative_to(_AUTORESEARCH)}:{n}" for n in lines]
     assert unexpected == []
