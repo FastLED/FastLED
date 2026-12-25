@@ -157,9 +157,25 @@ struct Args {
     bool operator!=(const Args &other) const FL_NO_EXCEPT { return !(*this == other); }
 };
 
-// The transforms of one audio block. Runs on the same block that differ only in
-// how they group the bins share them, see FFT::run().
 struct Spectra;
+
+// The transforms of one audio block. Runs on the same block that differ only in
+// how they group the bins share them, see FFT::run(). Call forget() before the
+// block changes. A copy starts empty: its owner may move on to another block.
+class SpectraCache {
+  public:
+    SpectraCache() FL_NO_EXCEPT = default;
+    SpectraCache(const SpectraCache &) FL_NO_EXCEPT {}
+    SpectraCache &operator=(const SpectraCache &) FL_NO_EXCEPT {
+        mSpectra.reset();
+        return *this;
+    }
+    void forget() FL_NO_EXCEPT;
+
+  private:
+    friend class FFT;
+    fl::shared_ptr<Spectra> mSpectra; // created on first use
+};
 
 class FFT {
   public:
@@ -174,12 +190,10 @@ class FFT {
     void run(const span<const i16> &sample, Bins *out,
              const Args &args = Args()) FL_NO_EXCEPT;
 
-    // Same result, but takes the transform of `sample` from `spectra` when an
-    // earlier run already computed it. Created on first use. The caller must
-    // call forget() before it passes another block.
+    // Same result, but takes the transform of `sample` from `cache` when an
+    // earlier run already computed it.
     void run(const span<const i16> &sample, Bins *out, const Args &args,
-             fl::shared_ptr<Spectra> &spectra) FL_NO_EXCEPT;
-    static void forget(const fl::shared_ptr<Spectra> &spectra) FL_NO_EXCEPT;
+             SpectraCache &cache) FL_NO_EXCEPT;
 
     void clear() FL_NO_EXCEPT;
     fl::size size() const FL_NO_EXCEPT;

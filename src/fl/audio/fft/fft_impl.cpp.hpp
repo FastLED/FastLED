@@ -1279,9 +1279,9 @@ fl::shared_ptr<Spectra> Impl::makeSpectra() FL_NO_EXCEPT {
     return fl::make_shared<Spectra>();
 }
 
-void FFT::forget(const fl::shared_ptr<Spectra> &spectra) FL_NO_EXCEPT {
-    if (spectra) {
-        spectra->forget();
+void SpectraCache::forget() FL_NO_EXCEPT {
+    if (mSpectra) {
+        mSpectra->forget();
     }
 }
 
