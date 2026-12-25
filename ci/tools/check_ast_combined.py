@@ -21,7 +21,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from running_process import PIPE, RunningProcess
+from running_process import PIPE, CompletedProcess, RunningProcess
 
 from ci.tools.check_array_params import (
     ArrayParamHit,
@@ -118,7 +118,7 @@ def _run_combined_clang_query(
     clang_query: list[str], tu: str, file_regex: str
 ) -> CombinedHits:
     """Run a single clang-query session and route hits by binding name."""
-    result = RunningProcess.run(
+    result: CompletedProcess[str] = RunningProcess.run(
         [*clang_query, tu, "--", *_compiler_args(), WARNING_FLAG],
         input=_build_combined_query(file_regex),
         stdout=PIPE,
