@@ -10,7 +10,7 @@ import argparse
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from running_process import PIPE, RunningProcess
 
@@ -112,6 +112,51 @@ def _find_size_tool(board_info: dict[str, Any]) -> Path | None:
     return None
 
 
+# The default driver of these boards sends clockless and clocked strips, so a
+# plain sketch must not link another one (FastLED#5803).
+_DRIVER_ENTRY_POINTS = {
+    "rmt_new_tx_channel": "RMT",
+    "spi_bus_initialize": "SPI",
+}
+_PARLIO_ONLY = {("esp32c6", "Blink"), ("esp32c6", "Apa102")}
+
+
+def unwanted_drivers(nm_output: str) -> list[str]:
+    """Name the other LED drivers that an `nm` listing contains."""
+    symbols = {line.split()[-1] for line in nm_output.splitlines() if line.split()}
+    return [name for sym, name in _DRIVER_ENTRY_POINTS.items() if sym in symbols]
+
+
+def check_linked_drivers(board: str, example: str | None) -> None:
+    """Raise RuntimeError if a default sketch links a driver it does not use."""
+    if (board, example) not in _PARLIO_ONLY:
+        return
+    build_info_json = _find_build_info(board, example)
+    board_info = _create_board_info(build_info_json)
+    elf = find_fbuild_elf(board_info, build_info_json.parent)
+    nm = (board_info.get("aliases") or {}).get("nm")
+    if elf is None or not nm:
+        raise RuntimeError(f"cannot list the symbols of {board} {example}")
+    result = RunningProcess.run(
+        [str(nm), str(elf)],
+        stdout=PIPE,
+        stderr=PIPE,
+        text=True,
+        check=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    listing = cast(str, result.stdout or "")
+    if "parlio_new_tx_unit" not in listing:
+        raise RuntimeError(f"{board} {example} does not link the PARLIO driver")
+    extra = unwanted_drivers(listing)
+    if extra:
+        raise RuntimeError(
+            f"{board} {example} links {' and '.join(extra)}, but uses only PARLIO"
+        )
+    print(f"[compiled_size] {board} {example} links PARLIO only")
+
+
 def check_firmware_size(board: str, example: str | None = None) -> int:
     build_info_json = _find_build_info(board, example)
     board_info = _create_board_info(build_info_json)
@@ -177,6 +222,7 @@ def check_firmware_size(board: str, example: str | None = None) -> int:
 
 def main(board: str, example: str | None = None) -> int:
     try:
+        check_linked_drivers(board, example)
         size = check_firmware_size(board, example)
         print(f"Firmware size for {board}: {size} bytes")
         return 0

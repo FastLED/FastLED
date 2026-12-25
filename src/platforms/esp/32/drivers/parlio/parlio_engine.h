@@ -35,27 +35,9 @@
 ///
 /// ⚠️ ⚠️ ⚠️  DO NOT ADD LOGGING TO HOT PATHS - YOU WILL BREAK THE CODE ⚠️ ⚠️ ⚠️
 ///
-/// **KNOWN LIMITATIONS:**
-///
-/// 1. **Buffer-Boundary Corruption (ESP32-C6 PARLIO Hardware Bug)**
-///    - Accuracy: 99.97% (1 LED in 3000 may show corruption)
-///    - Location: Last LED in first DMA buffer (typically LED ~103 for large strips)
-///    - Signature: +1 bit on blue channel (0xAA → 0xAB), timing glitch (H 125ns vs H 500ns)
-///    - Root cause: PARLIO peripheral hardware-level timing bug during buffer transition
-///    - Investigation: 6 iterations, 9 mitigation strategies tested, ZERO successes
-///      * Cache coherency (non-cacheable memory) - FAILED
-///      * Memory ordering (RISC-V fence) - FAILED
-///      * Cache line alignment - FAILED
-///      * Buffer transition delays (50µs) - FAILED
-///      * Padding workarounds - FAILED (caused system hangs)
-///    - Recommendation: Accept 99.97% accuracy as documented limitation
-///    - Alternatives: Switch to RMT driver (100% accuracy) or report bug to Espressif
-///    - See PARLIO_RESEARCH.md for complete investigation details
-///
-/// 2. **ESP-IDF Version Dependency**
-///    - Requires Arduino-ESP32 v5.5.0+ for cache sync APIs
-///    - esp_cache_msync() returns ESP_ERR_INVALID_ARG (258) for DMA memory (expected)
-///    - Error is benign - function provides beneficial side-effects despite error code
+/// **KNOWN LIMITATION:** a frame that needs more than one transfer has an idle
+/// gap between two pieces. ESP-IDF starts the next piece from an interrupt; the
+/// hardware does not chain them. See "Buffer Management" in README.md.
 
 #pragma once
 
@@ -132,13 +114,6 @@ enum class ParlioEngineState {
 /// - When cap exceeded, system uses streaming mode (multiple iterations)
 /// - Performance impact: ~30 µs overhead per streaming iteration
 /// - Prevents OOM on constrained platforms while maintaining functionality
-///
-/// ## Interrupt Priority Configuration
-/// - Default ISR priority: Level 3 (highest for C handlers on ESP32)
-/// - Override via build flag: -DFL_ESP_PARLIO_ISR_PRIORITY=<level>
-/// - Level 3 is recommended maximum (Level 4+ requires assembly handlers)
-/// - WiFi runs at level 4, so PARLIO ISRs may be preempted during WiFi activity
-/// - Supported range: 1 (low) to 3 (high) for C handlers
 ///
 /// ## Thread Safety
 /// - initialize() is NOT thread-safe (call once during setup)

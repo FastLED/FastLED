@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from ci.autoresearch.args import Args
+from ci.autoresearch.context import display_longest_low
 from ci.autoresearch.parlio_wire import (
     CASES,
     SPARE_PINS,
@@ -218,3 +219,20 @@ def test_a_long_pause_splits_only_a_ws2801_frame(
         longestLowNs=low_us * 1000,
     )
     assert evaluate_clocked(case, result).ok is ok
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        ({}, ""),
+        ({"longestLowNs": 1_100}, "   Longest LOW in a frame: 1.1 us"),
+        ({"longestLowNs": 24_000}, "WARNING: Longest LOW in a frame: 24.0 us"),
+    ],
+)
+def test_a_gap_that_the_decoder_accepts_is_reported(
+    result: dict[str, int], expected: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    display_longest_low(result)
+    out = capsys.readouterr().out
+    assert expected in out and bool(out) is bool(expected)
+    assert ("WARNING" in out) is ("WARNING" in expected)
