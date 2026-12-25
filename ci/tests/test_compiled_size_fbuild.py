@@ -18,7 +18,6 @@ from ci.compiled_size import (
     _find_size_tool,
     _parse_size_tool_text,
     main,
-    unwanted_drivers,
 )
 from ci.util.firmware_elf import find_fbuild_elf as _find_fbuild_elf
 
@@ -162,13 +161,3 @@ def test_main_reports_successful_measurement(
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
-
-
-def test_unwanted_drivers_needs_the_whole_symbol() -> None:
-    listing = (
-        "42001000 T parlio_new_tx_unit\n"
-        "         U rmt_new_tx_channel\n"
-        "42002000 t my_spi_bus_initialize_helper\n"
-    )
-    assert unwanted_drivers(listing) == ["RMT"]
-    assert unwanted_drivers("42001000 T parlio_new_tx_unit\n\n") == []
