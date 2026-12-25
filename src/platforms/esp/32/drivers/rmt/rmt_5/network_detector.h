@@ -134,10 +134,11 @@ class NetworkDetector {
     ///
     /// @return true if any network is active, false if all are inactive
     ///
-    /// **Equivalent to:**
-    /// @code
-    /// isWiFiActive() || isEthernetActive() || isBluetoothActive()
-    /// @endcode
+    /// Same answer as `isWiFiActive() || isEthernetActive() ||
+    /// isBluetoothActive()`, but cheap enough to call every frame: the
+    /// WiFi/Ethernet scan is a synchronous call into the TCP/IP task, so its
+    /// result is reused until an interface is added or removed, or for at most
+    /// 250 ms. An Ethernet link change can therefore be reported that late.
     static bool isAnyNetworkActive() FL_NO_EXCEPT;
 
     /// @brief Check if any network type is connected

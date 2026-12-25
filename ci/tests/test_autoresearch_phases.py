@@ -182,7 +182,8 @@ def _make_args(**overrides) -> Args:
         test_fault_emit=False,
     )
     defaults.update(overrides)
-    return Args(**defaults)  # pyright: ignore[reportAny] - kwargs from test overrides
+    # Tests override arbitrary fields by name, so the values are untyped.
+    return Args(**defaults)  # pyright: ignore[reportAny]
 
 
 def _make_mock_driver(
@@ -2128,6 +2129,56 @@ class TestRunBuildDeploy:
         assert mock_driver.deploy.call_count == 2
         assert mock_driver.deploy.call_args.kwargs["environment"] == "esp32c6"
         assert mock_driver.deploy.call_args.kwargs["upload_port"] == "COM9"
+
+    def test_net_peer_deploys_to_requested_serials_after_nodes_swap(self) -> None:
+        """The boards trade nodes after startup, while the firmware compiles."""
+        mock_driver = _make_mock_driver()
+        nodes = {"RP": "/dev/ttyACM1", "C6": "/dev/ttyACM0"}
+        args = _make_args(
+            skip_lint=True,
+            net_peer=True,
+            environment_positional="rp2350w",
+            upload_port="/dev/ttyACM0",
+            upload_serial="RP",
+            peer_upload_port="/dev/ttyACM1",
+            peer_upload_serial="C6",
+        )
+        ctx = _make_ctx(
+            args=args,
+            build_driver=mock_driver,
+            final_environment="rp2350w",
+            upload_port="/dev/ttyACM0",
+            net_peer_mode=True,
+        )
+
+        def serial_at(port: str) -> str | None:
+            return next((s for s, node in nodes.items() if node == port), None)
+
+        def port_of(serial: str, exclude: str | None = None) -> str | None:
+            return nodes[serial]
+
+        deployed_to: list[object] = []
+
+        def record_deploy(*_args: object, **kwargs: object) -> bool:
+            deployed_to.append(kwargs["upload_port"])
+            return True
+
+        with (
+            patch.object(mock_driver, "deploy", side_effect=record_deploy),
+            patch(
+                "ci.autoresearch.staging.synthesise_autoresearch_project",
+                return_value=Path("/fake/peer-project"),
+            ),
+            patch(f"{_PATCH_MOD}.port_exists", return_value=True),
+            patch(f"{_PATCH_MOD}.get_port_serial_number", side_effect=serial_at),
+            patch(f"{_PATCH_MOD}.find_port_by_serial", side_effect=port_of),
+        ):
+            rc = asyncio.run(_run_build_deploy(ctx, QuietContext(quiet=False)))
+
+        assert rc is None
+        assert deployed_to == ["SER=RP", "SER=C6"]
+        assert ctx.upload_port == "/dev/ttyACM1"
+        assert args.peer_upload_port == "/dev/ttyACM0"
 
     def test_build_deploy_install_failure(self) -> None:
         mock_driver = _make_mock_driver(install_ok=False)

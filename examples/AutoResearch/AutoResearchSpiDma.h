@@ -54,7 +54,7 @@
 
 #include <FastLED.h>
 
-#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_LPC_SPI_DMA)
+#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_LPC_SPI_DMA)  // ok platform specific - bench for an LPC-only DMA/SCT driver
 
 #include "fl/remote/remote.h"
 #include "fl/stl/noexcept.h"

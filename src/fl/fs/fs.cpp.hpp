@@ -140,7 +140,9 @@ bool FileSystem::readScreenMaps(const char *path,
     bool ok = ScreenMap::ParseJson(text.c_str(), out, &err);
     if (!ok) {
         FL_WARN("Failed to parse screen map: " << err.c_str());
-        *error = err;
+        if (error) {
+            *error = err;
+        }
         return false;
     }
     return true;
@@ -161,7 +163,9 @@ bool FileSystem::readScreenMap(const char *path, const char *name,
     bool ok = ScreenMap::ParseJson(text.c_str(), name, out, &err);
     if (!ok) {
         FL_WARN("Failed to parse screen map: " << err.c_str());
-        *error = err;
+        if (error) {
+            *error = err;
+        }
         return false;
     }
     return true;
@@ -184,7 +188,7 @@ Video FileSystem::openVideo(const char *path, fl::size pixelsPerFrame, float fps
         video.setError(fl::string("Could not open file: ").append(path));
         return video;
     }
-    video.begin(file.rdbuf());
+    video.begin(file.release());
     return video;
 }
 

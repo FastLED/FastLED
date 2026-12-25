@@ -12,6 +12,7 @@
 #if FL_PLATFORM_HAS_LARGE_MEMORY
 
 #include "AutoResearchOta.h"
+#include "AutoResearchNet.h"
 #include "fl/stl/json.h"
 #include "fl/stl/singleton.h"
 #include "fl/log/log.h"
@@ -203,9 +204,13 @@ static esp_err_t serveOtaArtifact(httpd_req_t* request) {
 // ============================================================================
 
 static bool initOtaWifiAP() {
-    AutoResearchOtaState& otaState = getOtaState();
-    if (otaState.wifi_ap_active) {
+    AutoResearchNetState& netState = getNetState();
+    if (netState.ap_owner == AutoResearchApOwner::OTA) {
         return true;  // Already active
+    }
+    if (netState.ap_owner != AutoResearchApOwner::NONE) {
+        FL_WARN("[OTA] WiFi AP is in use by the net test; call stopNet first");
+        return false;
     }
     // fl::net::wifi owns the netif / event-loop / driver bring-up and
     // configures a WPA2 AP with max 4 stations on channel 1, matching the
@@ -216,7 +221,7 @@ static bool initOtaWifiAP() {
         FL_WARN("[OTA] fl::net::wifi::startAp failed");
         return false;
     }
-    otaState.wifi_ap_active = true;
+    netState.ap_owner = AutoResearchApOwner::OTA;
     FL_WARN("[OTA] WiFi AP started: SSID=" << AUTORESEARCH_OTA_SSID << " IP=" << AUTORESEARCH_OTA_AP_IP);
     return true;
 }
@@ -272,9 +277,9 @@ fl::json stopOta() {
     }
 
     // Stop WiFi
-    if (otaState.wifi_ap_active) {
+    if (getNetState().ap_owner == AutoResearchApOwner::OTA) {
         fl::net::wifi::stop();
-        otaState.wifi_ap_active = false;
+        getNetState().ap_owner = AutoResearchApOwner::NONE;
         FL_WARN("[OTA] WiFi AP stopped");
     }
 

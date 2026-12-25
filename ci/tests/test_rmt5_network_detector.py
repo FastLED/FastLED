@@ -48,7 +48,10 @@ struct esp_netif_ip_info_t {
 
 using esp_netif_callback_fn = esp_err_t (*)(void* ctx);
 
+static uint32_t g_now_ms = 0;
+
 namespace fl {
+using u32 = uint32_t;
 using std::strcmp;
 using std::strstr;
 class NetworkDetector {
@@ -60,6 +63,17 @@ public:
     static bool isBluetoothActive() FL_NO_EXCEPT;
     static bool isAnyNetworkActive() FL_NO_EXCEPT;
     static bool isAnyNetworkConnected() FL_NO_EXCEPT;
+};
+inline u32 millis() FL_NO_EXCEPT { return g_now_ms; }
+enum memory_order { memory_order_relaxed };
+// Mirrors the non-multithreaded fl::atomic_u32 fallback.
+class atomic_u32 {
+public:
+    constexpr atomic_u32(u32 v) FL_NO_EXCEPT : mValue(v) {}
+    u32 load(memory_order) const FL_NO_EXCEPT { return mValue; }
+    void store(u32 v, memory_order) FL_NO_EXCEPT { mValue = v; }
+private:
+    u32 mValue;
 };
 }  // namespace fl
 
@@ -208,6 +222,65 @@ int main() {
     REQUIRE(!fl::NetworkDetector::isEthernetActive());
     REQUIRE(!fl::NetworkDetector::isEthernetConnected());
     REQUIRE(g_unsafe_calls_outside_tcpip == 0);
+    g_tcpip_result = ESP_OK;
+
+    // 6. Steady-state frames reuse the last scan instead of an RPC per frame (#5713).
+    esp_netif_t sta{"WIFI_STA_DEF", "sta", true, 0u};
+    g_now_ms = 100000;
+    g_netifs = {&sta};
+    REQUIRE(fl::NetworkDetector::isAnyNetworkActive());
+    g_tcpip_calls = 0;
+    for (int frame = 0; frame < 10; ++frame) {
+        g_now_ms += 16;
+        REQUIRE(fl::NetworkDetector::isAnyNetworkActive());
+    }
+    REQUIRE(g_tcpip_calls == 0);
+
+    // 7. Teardown of the last netif is seen on the next frame, without an RPC.
+    g_netifs.clear();
+    REQUIRE(!fl::NetworkDetector::isAnyNetworkActive());
+    REQUIRE(g_tcpip_calls == 0);
+
+    // 8. Adding or removing a netif rescans on the next frame.
+    esp_netif_t eth_down{"ETH_DEF", "eth", false, 0u};
+    g_netifs = {&eth_down};
+    REQUIRE(!fl::NetworkDetector::isAnyNetworkActive());
+    g_netifs = {&eth_down, &sta};
+    REQUIRE(fl::NetworkDetector::isAnyNetworkActive());
+    g_netifs = {&eth_down};
+    REQUIRE(!fl::NetworkDetector::isAnyNetworkActive());
+
+    // 9. Link transitions keep the netif count; the slow refresh catches them.
+    eth_down.up = true;
+    g_tcpip_calls = 0;
+    REQUIRE(!fl::NetworkDetector::isAnyNetworkActive());
+    REQUIRE(g_tcpip_calls == 0);
+    g_now_ms += 1000;
+    REQUIRE(fl::NetworkDetector::isAnyNetworkActive());
+
+    // 10. The refresh interval survives millis() rollover.
+    g_now_ms = 0xFFFFFFF0u;
+    REQUIRE(fl::NetworkDetector::isAnyNetworkActive());
+    g_tcpip_calls = 0;
+    g_now_ms = 0x10u;
+    REQUIRE(fl::NetworkDetector::isAnyNetworkActive());
+    REQUIRE(g_tcpip_calls == 0);
+    eth_down.up = false;
+    g_now_ms += 1000;
+    REQUIRE(!fl::NetworkDetector::isAnyNetworkActive());
+
+    // 11. Swapping one netif for another keeps the count, so the refresh finds it.
+    g_netifs = {&sta};
+    REQUIRE(!fl::NetworkDetector::isAnyNetworkActive());
+    g_now_ms += 1000;
+    REQUIRE(fl::NetworkDetector::isAnyNetworkActive());
+
+    // 12. Direct queries are never cached.
+    REQUIRE(fl::NetworkDetector::isAnyNetworkActive());
+    g_tcpip_calls = 0;
+    REQUIRE(fl::NetworkDetector::isWiFiActive());
+    REQUIRE(g_tcpip_calls == 1);
+    REQUIRE(g_unsafe_calls_outside_tcpip == 0);
     return 0;
 #endif
 }
@@ -225,6 +298,8 @@ def test_rmt5_network_detector_tcpip_serialization(
     (tmp_path / "sdk.h").write_text(SDK, encoding="utf-8")
     stub_headers = [
         "platforms/esp/32/drivers/rmt/rmt_5/network_detector.h",
+        "fl/stl/atomic.h",
+        "fl/stl/chrono.h",
         "fl/stl/compiler_control.h",
         "fl/stl/cstring.h",
         "fl/stl/noexcept.h",

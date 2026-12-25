@@ -107,7 +107,9 @@ configuration. The wave8 ring for these long-strip tests needs substantial DMA
 memory, so a no-PSRAM profile can fail allocation before transmitting.
 
 Specify `--upload-port` when multiple boards are attached and use discovered
-TX/RX wiring. The 700-LED case crosses the default 1024-input-byte chunk
+TX/RX wiring. Unattended runs should pass `SER=<usb serial>` (from
+`fbuild port scan`) to `--upload-port` and `--peer-upload-port`, because node
+paths can be reassigned to another board. The 700-LED case crosses the default 1024-input-byte chunk
 boundary and exercises worker refills. Short 170-LED RGB lanes fit in one
 chunk and do not establish refill scheduling. Core values `0`, `1`, `auto`, `any`,
 and `calling` are supported. Restart the device between different explicit

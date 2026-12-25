@@ -3,8 +3,6 @@
 #include "fl/net/http/chunked_encoding.h"
 #include "fl/stl/stdio.h"  // fl::snprintf — avoids _svfprintf_r (#2773 item 1.1)
 #include "fl/stl/string.h"
-// Note: fl/stl/cstdio.h intentionally NOT included — workaround for
-// zackees/zccache#619 (Windows PCH path-spelling drift). Dead include.
 #include "fl/stl/cstdlib.h"
 #include "fl/stl/noexcept.h"
 

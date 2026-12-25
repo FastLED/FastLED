@@ -1675,7 +1675,11 @@ def copy_templates(output_dir: Path) -> None:
 
 
 def generate_manifest(example_name: str, output_dir: Path) -> None:
-    """Generate files.json manifest for data files."""
+    """Write files.json and put every data file it lists beside it.
+
+    The frontend fetches each entry relative to index.html and refuses to run
+    setup() if one is missing, so the files have to be inside ``output_dir``.
+    """
     example_dir = resolve_example_dir(example_name)
     data_extensions = frozenset(
         (".json", ".csv", ".txt", ".cfg", ".bin", ".dat", ".mp3", ".wav")
@@ -1685,6 +1689,9 @@ def generate_manifest(example_name: str, output_dir: Path) -> None:
     # clangd/editor integration artifacts (`fastled --write-clangd`, IDE
     # setups) that match data extensions but must never ship as sketch data.
     _SKIP_FILES = frozenset(("compile_commands.json",))
+
+    # The output directory can have any name; its copies are not sketch data.
+    served_dir = output_dir.resolve()
 
     # Use os.scandir with directory pruning — avoids walking fastled_js/ and .build/
     # On Windows, DirEntry.stat() reuses FindFirstFile data (no extra syscall)
@@ -1702,8 +1709,10 @@ def generate_manifest(example_name: str, output_dir: Path) -> None:
                         if entry.is_dir(follow_symlinks=False):
                             # Prune hidden dirs (.vscode, .build variants) in
                             # addition to the explicit skip list.
-                            if entry.name not in _SKIP and not entry.name.startswith(
-                                "."
+                            if (
+                                entry.name not in _SKIP
+                                and not entry.name.startswith(".")
+                                and Path(entry.path).resolve() != served_dir
                             ):
                                 stack.append(entry.path)
                         elif entry.is_file(follow_symlinks=False):
@@ -1714,13 +1723,19 @@ def generate_manifest(example_name: str, output_dir: Path) -> None:
                                 continue
                             _, ext = os.path.splitext(entry.name)
                             if ext.lower() in data_extensions:
-                                rel_path = entry.path[example_len:]
+                                rel_path = Path(entry.path[example_len:]).as_posix()
                                 size = entry.stat(follow_symlinks=False).st_size
                                 data_files.append({"path": rel_path, "size": size})
                     except OSError:
                         pass
         except OSError:
             pass
+
+    for data_file in data_files:
+        rel_path = str(data_file["path"])
+        served = output_dir / rel_path
+        served.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(example_dir / rel_path, served)
 
     files_json = output_dir / "files.json"
     with open(files_json, "w", encoding="utf-8") as f:

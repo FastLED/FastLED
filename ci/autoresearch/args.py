@@ -5,6 +5,12 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from ci.util.port_utils import (
+    SERIAL_SELECTOR_PREFIX,
+    parse_serial_selector,
+    resolve_port_selector,
+)
+
 
 MEMORY_BENCH_CONFLICT_FLAGS = (
     "parlio",
@@ -68,6 +74,15 @@ MEMORY_BENCH_CONFLICT_FLAGS = (
     "tx_pin",
     "rx_pin",
 )
+
+
+def _optional_str(value: object) -> str | None:
+    """Give an untyped argparse value a real type."""
+    return value if isinstance(value, str) else None
+
+
+def _deploy_selector(port: str | None, usb_serial: str | None) -> str | None:
+    return f"{SERIAL_SELECTOR_PREFIX}{usb_serial}" if usb_serial else port
 
 
 def _parse_power_budgets(value: str) -> list[int]:
@@ -257,6 +272,26 @@ class Args:
     spi_direct: bool = False
     # With ble: also check reconnect and stop/restart (#3955).
     ble_lifecycle: bool = False
+
+    # USB serials given as SER=<serial>. `upload_port` / `peer_upload_port` hold
+    # the nodes those boards had at startup.
+    upload_serial: str | None = None
+    peer_upload_serial: str | None = None
+
+    @property
+    def deploy_port(self) -> str | None:
+        """What to hand ``fbuild deploy -p``.
+
+        A deploy can start minutes after startup, by which time another board
+        may own the node, so a requested serial is passed on for fbuild to
+        resolve instead of the node.
+        """
+        return _deploy_selector(self.upload_port, self.upload_serial)
+
+    @property
+    def peer_deploy_port(self) -> str | None:
+        """`deploy_port` for the ``--net-peer`` companion."""
+        return _deploy_selector(self.peer_upload_port, self.peer_upload_serial)
 
     @staticmethod
     def parse_args(argv: list[str] | None = None) -> "Args":
@@ -644,7 +679,10 @@ See Also:
         )
         net_group.add_argument(
             "--peer-upload-port",
-            help="Explicit serial port for the --net-peer companion board",
+            help=(
+                "Port of the --net-peer companion board, as a node path or "
+                "SER=<usb serial>"
+            ),
         )
 
         # OTA autoresearch mode
@@ -779,7 +817,11 @@ See Also:
         parser.add_argument(
             "--upload-port",
             "-p",
-            help="Serial port to use for upload and monitoring (e.g., /dev/ttyUSB0, COM3)",
+            help=(
+                "Port to use for upload and monitoring: a node path "
+                "(/dev/ttyUSB0, COM3) or SER=<usb serial>, which still finds "
+                "the board after it is renumbered"
+            ),
         )
         parser.add_argument(
             "--timeout",
@@ -1126,6 +1168,15 @@ See Also:
                     + ", ".join("--" + name.replace("_", "-") for name in conflicts)
                 )
 
+        values: dict[str, object] = vars(parsed)
+        port_selector = _optional_str(values["upload_port"])
+        peer_port_selector = _optional_str(values["peer_upload_port"])
+        try:
+            upload_port = resolve_port_selector(port_selector)
+            peer_upload_port = resolve_port_selector(peer_port_selector)
+        except ValueError as exc:
+            parser.error(str(exc))
+
         # Convert argparse.Namespace to Args dataclass
         return Args(
             environment_positional=parsed.environment_positional,
@@ -1166,7 +1217,8 @@ See Also:
             environment=parsed.environment,
             verbose=parsed.verbose,
             skip_lint=parsed.skip_lint,
-            upload_port=parsed.upload_port,
+            upload_port=upload_port,
+            upload_serial=parse_serial_selector(port_selector),
             timeout=parsed.timeout,
             project_dir=parsed.project_dir,
             no_expect=parsed.no_expect,
@@ -1196,7 +1248,8 @@ See Also:
             net=parsed.net,
             net_peer=parsed.net_peer,
             peer_environment=parsed.peer_environment,
-            peer_upload_port=parsed.peer_upload_port,
+            peer_upload_port=peer_upload_port,
+            peer_upload_serial=parse_serial_selector(peer_port_selector),
             ota=parsed.ota,
             ble=parsed.ble,
             ble_lifecycle=ble_lifecycle,
