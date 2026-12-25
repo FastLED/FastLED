@@ -3,26 +3,66 @@
 import os
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlparse
 
 import pytest
 from playwright.sync_api import Page, Route, sync_playwright
+from running_process import RunningProcess
+
+from ci.esbuild_frontend import ensure_frontend_dependencies, install_esbuild
 
 
 COMPILER = Path(__file__).resolve().parents[2] / "src/platforms/wasm/compiler"
 pytestmark = pytest.mark.slow
 
 
+def _pretranspile_compiler_ts(esbuild_bin: Path) -> dict[str, str]:
+    """Transpile compiler TypeScript modules before launching Playwright.
+
+    Running a child process inside Playwright's synchronous route handler can
+    deadlock its greenlet event loop, so transpile eagerly into memory once.
+    """
+    transpiled: dict[str, str] = {}
+    for rel_dir in ("modules/graphics", "src/engine"):
+        base = COMPILER / rel_dir
+        if not base.is_dir():
+            continue
+        for file_path in sorted(base.rglob("*.ts")):
+            rel_key = file_path.relative_to(COMPILER).as_posix()
+            result = RunningProcess.run(
+                [
+                    str(esbuild_bin),
+                    str(file_path),
+                    "--format=esm",
+                    "--target=es2022",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=True,
+            )
+            transpiled[rel_key] = cast(
+                str,
+                result.stdout,  # pyright: ignore[reportAny] -- RunningProcess stub types stdout as Any
+            )
+    return transpiled
+
+
 @pytest.fixture(scope="module")
 def graphics_page() -> Iterator[Page]:
+    ensure_frontend_dependencies()
+    esbuild_bin = install_esbuild()
+    transpiled_ts = _pretranspile_compiler_ts(esbuild_bin)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
             args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
-            # SwiftShader's headless Vulkan driver has no Wayland surface extension.
+            # Headless SwiftShader needs no display server, and fails if one is unusable.
             env={
                 key: value
                 for key, value in os.environ.items()
-                if key != "WAYLAND_DISPLAY"
+                if key not in ("DISPLAY", "WAYLAND_DISPLAY")
             },
         )
         page = browser.new_page()
@@ -38,16 +78,19 @@ def graphics_page() -> Iterator[Page]:
                     }}</script><canvas id='canvas'></canvas>""",
                 )
             else:
+                body = transpiled_ts.get(path)
+                if body is None:
+                    body = (COMPILER / path).read_text(encoding="utf-8")
                 route.fulfill(
                     content_type="text/javascript",
-                    body=(COMPILER / path).read_text(encoding="utf-8"),
+                    body=body,
                 )
 
         page.route("http://wasm.test/**", serve_source)
         page.goto("http://wasm.test/")
         page.evaluate("""async () => {
-            const { GraphicsManager } = await import('/modules/graphics/graphics_manager.ts');
-            globalThis.GraphicsManager = GraphicsManager;
+            const { GraphicsManager2D } = await import('/src/engine/graphics2d.ts');
+            globalThis.GraphicsManager2D = GraphicsManager2D;
         }""")
         yield page
         browser.close()
@@ -61,7 +104,7 @@ def test_diameter_renders_led(
     result = graphics_page.evaluate(
         """({diameter, offscreen}) => {
         const canvas = offscreen ? new OffscreenCanvas(3, 3) : document.createElement('canvas');
-        const manager = new GraphicsManager({canvas});
+        const manager = new GraphicsManager2D(canvas);
         const strip = {map: {x: [1, 0, 2], y: [1, 0, 2]}};
         if (diameter !== null) strip.diameter = diameter;
         manager.updateScreenMap({0: {strips: {0: strip}}});
@@ -70,7 +113,7 @@ def test_diameter_renders_led(
         const pixel = new Uint8Array(4);
         gl.readPixels(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2),
                       1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-        const lit = manager.texData.filter((value, index) => index % 3 === 0 && value === 255).length;
+        const lit = manager.texData.filter((value, index) => index % 4 === 0 && value === 255).length;
         const result = {pixel: Array.from(pixel), lit, error: gl.getError()};
         gl.getExtension('WEBGL_lose_context').loseContext();
         return result;
@@ -84,10 +127,12 @@ def test_diameter_renders_led(
 
 @pytest.mark.parametrize("offscreen", [False, True])
 def test_strips_share_coordinates(graphics_page: Page, offscreen: bool) -> None:
-    result = graphics_page.evaluate(
-        """(offscreen) => {
+    result = cast(
+        list[dict[str, object]],
+        graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+            """(offscreen) => {
         const canvas = offscreen ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
-        const manager = new GraphicsManager({canvas});
+        const manager = new GraphicsManager2D(canvas);
         const positive = Array.from({length: 256}, (_, i) => i);
         const negative = positive.map(i => -i);
         const frames = [
@@ -109,14 +154,15 @@ def test_strips_share_coordinates(graphics_page: Page, offscreen: bool) -> None:
             gl.readPixels(canvas.width - 1, canvas.height - 1, 1, 1,
                           gl.RGBA, gl.UNSIGNED_BYTE, pixel);
             results.push({width: manager.gridWidth, height: manager.gridHeight,
-                red: manager.texData.filter((v, i) => i % 3 === 0 && v === 255).length,
-                blue: manager.texData.filter((v, i) => i % 3 === 2 && v === 255).length,
+                red: manager.texData.filter((v, i) => i % 4 === 0 && v === 255).length,
+                blue: manager.texData.filter((v, i) => i % 4 === 2 && v === 255).length,
                 corner: Array.from(pixel), error: gl.getError()});
         }
         manager.gl.getExtension('WEBGL_lose_context').loseContext();
         return results;
     }""",
-        offscreen,
+            offscreen,
+        ),
     )
     for frame in result:
         assert frame == {
@@ -191,3 +237,243 @@ def test_default_renderer_fits_extreme_aspect_ratio(
     assert result["height"] <= min(
         result["maxTexture"], result["maxRenderbuffer"], result["viewport"][1]
     )
+
+
+@pytest.mark.parametrize("led_count", [257, 1025, 4097])
+def test_long_strip_keeps_every_led_distinct(
+    graphics_page: Page, led_count: int
+) -> None:
+    result: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """(count) => {
+        const canvas = new OffscreenCanvas(1, 1);
+        const manager = new GraphicsManager2D(canvas);
+        const x = Array.from({length: count}, (_, i) => i);
+        // Encode each LED's index in its color so merged texels are countable.
+        const color = i => [1 + (i & 127), 1 + (i >> 7), 200];
+        manager.updateScreenMap({0: {strips: {0: {map: {x, y: x.map(() => 0)}}}}});
+        manager.updateCanvas([{strip_id: 0, pixel_data: x.flatMap(color)}]);
+        const gl = manager.gl;
+        const row = new Uint8Array(canvas.width * 4);
+        gl.readPixels(0, 0, canvas.width, 1, gl.RGBA, gl.UNSIGNED_BYTE, row);
+        const seen = new Set();
+        for (let i = 0; i < row.length; i += 4) seen.add(row[i] | (row[i + 1] << 8));
+        const result = {grid: [manager.gridWidth, manager.gridHeight],
+            seen: seen.size, error: gl.getError()};
+        gl.getExtension('WEBGL_lose_context').loseContext();
+        return result;
+    }""",
+        led_count,
+    )
+    assert result == {"grid": [led_count, 1], "seen": led_count, "error": 0}
+
+
+def test_gfx_screenmap_rebuilds_only_on_layout_change(graphics_page: Page) -> None:
+    calls: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """async () => {
+        const { GraphicsManagerGfx } = await import('/modules/graphics/graphics_manager_gfx.ts');
+        const manager = new GraphicsManagerGfx({canvas: new OffscreenCanvas(1, 1)});
+        const layout = (y, group = '0', strip = '0') =>
+            ({[group]: {strips: {[strip]: {map: {x: [0, 1, 2], y}, diameter: 1}}}});
+        const frame = (map) => {
+            const data = [{strip_id: 0, pixel_data: [255,0,0, 0,255,0, 0,0,255]}];
+            data.screenMap = map;
+            manager.updateCanvas(data);
+        };
+        const first = layout([0, 0, 0]);
+        frame(first);
+        const gl = manager.core;
+        const applied = [];
+        const original = gl.setScreenmap.bind(gl);
+        gl.setScreenmap = (map) => { applied.push(JSON.stringify(map)); original(map); };
+        const counts = [];
+        const step = (map) => { frame(map); counts.push(applied.length); };
+        step(first);                       // same object
+        step(layout([0, 0, 0]));           // equal copy
+        step(layout([0, 1, 0]));           // interior coordinate only
+        step(layout([0, 1, 0], '0', '7')); // nested strip whose id is not the group id
+        step(layout([0, 2, 0], '0', '7')); // its interior coordinate
+        manager.dispose();
+        return counts;
+    }"""
+    )
+    assert calls == [0, 0, 1, 2, 3]
+
+
+def test_engine_store_state_transitions(graphics_page: Page) -> None:
+    """#5731: store round-trips, and per-control updates that skip React."""
+    result: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """async () => {
+        const { FastLEDEngineStore } = await import('/src/engine/store.ts');
+        const store = new FastLEDEngineStore();
+        let notifications = 0;
+        const unsubscribe = store.subscribe(() => { notifications += 1; });
+        const counted = (fn) => { const before = notifications; fn(); return notifications - before; };
+        const slider = (value) => ({id: 1, name: 'Speed', type: 'slider', value, min: 0, max: 9, step: 1});
+        const out = {};
+        out.status = counted(() => store.setStatus('ready'));
+        out.running = counted(() => { store.setRunning(true); store.setRunning(true); });
+        store.addUiElements([slider(3), {id: 2, name: 'My Sketch', type: 'title', text: 'My Sketch'}]);
+        out.schema = [store.getSnapshot().title, store.getSnapshot().uiElements.length, store.getUiValue(1)];
+        let valueCalls = 0;
+        store.subscribeUiValue(1, () => { valueCalls += 1; });
+        out.dragNotifiesReact = counted(() => { for (let i = 0; i < 60; i++) store.setUiValue(1, i); });
+        out.valueCalls = valueCalls;
+        store.addUiElements([slider(3)]);       // C++ re-announces an unchanged value
+        out.keepsUserValue = store.getUiValue(1);
+        store.addUiElements([slider(7)]);       // C++ really changes it
+        out.takesSketchValue = store.getUiValue(1);
+        for (let i = 0; i < 600; i++) store.appendConsole('serial', 'log', `line ${i}`);
+        store.appendConsole('debug', 'log', 'engine');
+        out.serial = [store.getSnapshot().serialLines.length, store.getSnapshot().serialLines.at(-1).text];
+        out.debug = store.getSnapshot().debugLines.length;
+        unsubscribe();
+        out.afterUnsubscribe = counted(() => store.setStatus('error', 'x'));
+        return out;
+    }"""
+    )
+    assert result == {
+        "status": 1,
+        "running": 1,
+        "schema": ["My Sketch", 1, 3],
+        "dragNotifiesReact": 0,
+        "valueCalls": 60,
+        "keepsUserValue": 59,
+        "takesSketchValue": 7,
+        "serial": [500, "line 599"],
+        "debug": 1,
+        "afterUnsubscribe": 0,
+    }
+
+
+def test_failed_microphone_setup_releases_the_device(graphics_page: Page) -> None:
+    result: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """async () => {
+        const { FastLEDAudioEngine } = await import('/src/engine/audioEngine.ts');
+        const { engineStore } = await import('/src/engine/store.ts');
+        const stopped = [];
+        const track = {stop: () => stopped.push('track')};
+        Object.defineProperty(navigator, 'mediaDevices', {configurable: true,
+            value: {getUserMedia: async () => ({getTracks: () => [track]})}});
+        // A stream that is not a real MediaStream makes source creation throw.
+        const engine = new FastLEDAudioEngine(() => {});
+        Object.defineProperty(engine, 'audioContext', {writable: true, value: {
+            state: 'running', close: async () => {},
+            createMediaStreamSource: () => { throw new Error('no source'); }}});
+        await engine.startMicrophone();
+        const { source, error } = engineStore.getSnapshot().audio;
+        return {stopped, source, error};
+    }"""
+    )
+    assert result == {
+        "stopped": ["track"],
+        "source": "none",
+        "error": "Microphone unavailable: no source",
+    }
+
+
+def test_superseded_audio_setup_leaves_the_replacement_connected(
+    graphics_page: Page,
+) -> None:
+    result: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """async () => {
+        const { FastLEDAudioEngine } = await import('/src/engine/audioEngine.ts');
+        const { engineStore } = await import('/src/engine/store.ts');
+        const loads = [];
+        const sources = [];
+        const track = {stop() {}};
+        Object.defineProperty(navigator, 'mediaDevices', {configurable: true,
+            value: {getUserMedia: async () => ({getTracks: () => [track]})}});
+        const node = () => ({connected: false,
+            connect() { this.connected = true; }, disconnect() { this.connected = false; }});
+        const engine = new FastLEDAudioEngine(() => {});
+        Object.defineProperty(engine, 'audioContext', {writable: true, value: {
+            state: 'running', close: async () => {}, destination: {},
+            audioWorklet: {addModule: () => new Promise((_, reject) => loads.push(reject))},
+            createScriptProcessor: node,
+            createMediaStreamSource: () => { const n = node(); sources.push(n); return n; }}});
+        const settled = () => new Promise((r) => setTimeout(r, 20));
+        const first = engine.startMicrophone(); await settled();
+        const second = engine.startMicrophone(); await settled();
+        loads[1](new Error('no worklet')); await second;
+        loads[0](new Error('no worklet')); await first;
+        return {connected: sources.map((s) => s.connected),
+            source: engineStore.getSnapshot().audio.source};
+    }"""
+    )
+    assert result == {"connected": [False, True], "source": "mic"}
+
+
+@pytest.mark.parametrize("span", [2047, 2048, 5000, 2**40])
+def test_sparse_layout_stays_within_texture_budget(
+    graphics_page: Page, span: int
+) -> None:
+    result: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """(span) => {
+        const manager = new GraphicsManager2D(new OffscreenCanvas(1, 1));
+        manager.updateScreenMap({0: {strips: {0: {map: {x: [0, span], y: [0, span]}}}}});
+        manager.updateCanvas([{strip_id: 0, pixel_data: [255, 0, 0, 0, 255, 0]}]);
+        const last = (2047 * manager.texWidth + 2047) * 4;
+        const result = {size: [manager.texWidth, manager.texHeight],
+            corners: [manager.texData[0], manager.texData[last + 1]]};
+        manager.gl.getExtension('WEBGL_lose_context').loseContext();
+        return result;
+    }""",
+        span,
+    )
+    assert result == {"size": [2048, 2048], "corners": [255, 255]}
+
+
+def test_stopped_audio_source_cannot_report_late(graphics_page: Page) -> None:
+    result: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """async () => {
+        const { FastLEDAudioEngine } = await import('/src/engine/audioEngine.ts');
+        const { engineStore } = await import('/src/engine/store.ts');
+        let packets = 0;
+        const engine = new FastLEDAudioEngine(() => { packets += 1; });
+        const script = {connect() {}, disconnect() {}};
+        const ctx = {currentTime: 0, destination: {}, createScriptProcessor: () => script,
+            createMediaElementSource: () => ({connect() {}, disconnect() {}})};
+        const play = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = async () => {};
+        await engine.playElement(ctx, 'data:audio/wav,', 'old.wav', engine.opGen);
+        let rejectPlay;
+        HTMLMediaElement.prototype.play = () => new Promise((_, reject) => { rejectPlay = reject; });
+        engine.toggleFilePlayback();
+        HTMLMediaElement.prototype.play = play;
+        const element = engine.audioElement;
+        const loud = {inputBuffer: {getChannelData: () => new Float32Array(8).fill(0.5)},
+            outputBuffer: {getChannelData: () => new Float32Array(8)}};
+        script.onaudioprocess(loud);
+        const live = packets;
+        engine.stop();
+        script.onaudioprocess(loud);
+        element.dispatchEvent(new Event('play'));
+        rejectPlay(new Error('stale'));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const {playing, error} = engineStore.getSnapshot().audio;
+        return {live, late: packets - live, playing, error};
+    }"""
+    )
+    assert result == {"live": 1, "late": 0, "playing": False, "error": None}
+
+
+def test_skipped_sketch_track_loads_once_the_player_is_free(
+    graphics_page: Page,
+) -> None:
+    result: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """async () => {
+        const { FastLEDRuntime } = await import('/src/engine/runtime.ts');
+        const runtime = new FastLEDRuntime();
+        const loaded = [];
+        const audio = {inUse: true, loadUrl: async (url) => { loaded.push(url); }};
+        Object.defineProperty(runtime, 'audio', {value: audio});
+        const elements = [{id: 1, name: 'a', type: 'audio', url: '/a.wav'}];
+        runtime.autoLoadAudio(elements);
+        const whileBusy = loaded.length;
+        audio.inUse = false;
+        runtime.autoLoadAudio(elements);
+        runtime.autoLoadAudio(elements);
+        return {whileBusy, loaded};
+    }"""
+    )
+    assert result == {"whileBusy": 0, "loaded": ["/a.wav"]}

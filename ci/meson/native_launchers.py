@@ -15,12 +15,16 @@ import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, cast
 
-from running_process import PIPE, RunningProcess
+from running_process import PIPE, RunningProcess, TimeoutExpired
 from typeguard import typechecked
 
 from ci.util.global_interrupt_handler import handle_keyboard_interrupt
+
+
+# The first launch on a cold, loaded CI runner has taken more than 10 s.
+ZCCACHE_VERSION_TIMEOUT_S = 120
 
 
 @dataclass(slots=True)
@@ -349,7 +353,10 @@ def get_zccache_version(zccache_path: Optional[str] = None) -> str:
         zccache_path: Path to zccache binary. If None, auto-detected.
 
     Returns:
-        Version string (e.g., "zccache 1.0.3") or "" if not available.
+        Version string (e.g., "zccache 1.0.3") or "" if zccache is not installed.
+
+    Raises:
+        RuntimeError: If the binary cannot be started, times out or fails.
     """
     if zccache_path is None:
         zccache_path = _find_zccache_binary()
@@ -362,16 +369,25 @@ def get_zccache_version(zccache_path: Optional[str] = None) -> str:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=10,
+            timeout=ZCCACHE_VERSION_TIMEOUT_S,
         )
-        if result.returncode == 0:
-            return result.stdout.strip()
-        return ""
     except KeyboardInterrupt as ki:
         handle_keyboard_interrupt(ki)
         raise
-    except Exception:
-        return ""
+    except TimeoutExpired as e:
+        raise RuntimeError(
+            f"{zccache_path} --version did not answer within "
+            f"{ZCCACHE_VERSION_TIMEOUT_S} s"
+        ) from e
+    except Exception as e:
+        raise RuntimeError(f"{zccache_path} could not be started: {e}") from e
+    # RunningProcess merges stderr into stdout.
+    output = cast(str, result.stdout).strip()
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"{zccache_path} --version exited with code {result.returncode}: {output}"
+        )
+    return output
 
 
 def _quote_meson_path(path: str) -> str:

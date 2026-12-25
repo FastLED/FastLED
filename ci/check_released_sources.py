@@ -52,22 +52,18 @@ def missing_sources(old: set[str], new: set[str]) -> list[str]:
     return sorted(old - new)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rev", default="HEAD")
-    parser.add_argument("--base", help="release tag to compare with (default: newest)")
-    args = parser.parse_args()
-    base = args.base or previous_release(args.rev)
+def check(rev: str, base: str | None = None) -> int:
+    base = base or previous_release(rev)
     if base is None:
         print(
             "No earlier release tag found; fetch tags (fetch-depth: 0).",
             file=sys.stderr,
         )
         return 1
-    missing = missing_sources(compiled_sources(base), compiled_sources(args.rev))
+    missing = missing_sources(compiled_sources(base), compiled_sources(rev))
     if missing:
         print(
-            f"Compiled sources shipped in {base} are missing at {args.rev}:",
+            f"Compiled sources shipped in {base} are missing at {rev}:",
             file=sys.stderr,
         )
         for path in missing:
@@ -80,6 +76,19 @@ def main() -> int:
         return 1
     print(f"OK: every compiled source from {base} is still shipped.")
     return 0
+
+
+class Args(argparse.Namespace):
+    rev: str = "HEAD"
+    base: str | None = None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rev", default="HEAD")
+    parser.add_argument("--base", help="release tag to compare with (default: newest)")
+    args = parser.parse_args(namespace=Args())
+    return check(args.rev, args.base)
 
 
 if __name__ == "__main__":

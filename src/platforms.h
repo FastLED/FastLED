@@ -51,6 +51,8 @@
 #include "platforms/esp/8266/fastled_esp8266.h"  // ok platform headers
 #elif defined(FL_IS_ESP32)
 #include "platforms/esp/32/core/fastled_esp32.h"  // ok platform headers
+#elif defined(FL_IS_WCH)
+#include "platforms/wch/fastled_wch_ch32.h"  // ok platform headers
 #elif defined(ARDUINO_ARCH_CI13XX)
 #include "platforms/ci13xx/fastled_ci13xx.h"  // ok platform headers
 #elif defined(ARDUINO_ARCH_APOLLO3)
@@ -67,7 +69,9 @@
 
 // stub platform for testing (on cpu)
 #include "platforms/stub/fastled_stub.h"  // ok platform headers
-#else
+#elif defined(__AVR__) || defined(__AVR_ATmega4809__)
 // AVR platforms
 #include "platforms/avr/fastled_avr.h"  // ok platform headers
+#else
+#error "This platform isn't recognized by FastLED... yet.  See comments in FastLED/led_sysdefs.h for options."
 #endif

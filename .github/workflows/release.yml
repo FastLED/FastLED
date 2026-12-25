@@ -1,7 +1,9 @@
 name: release
 
-# A maintainer dispatches full CI for the exact candidate SHA, then manually
-# runs this workflow. A version push alone cannot create a tag or release.
+# A maintainer starts a release attempt (ci/release_gate.py start), which pins
+# the candidate commit on a branch and opens the issue that records it. After
+# full CI has passed on that commit, they run this workflow by hand. A version
+# push alone cannot create a tag or release. See docs/CI_MODES.md.
 # This workflow turns a verified version on master into a tag and release:
 #   - the tag is what the Arduino index picks up
 #   - the package registry's crawler reads the version from library.json on
@@ -12,8 +14,12 @@ name: release
 on:
   workflow_dispatch:
     inputs:
+      attempt:
+        description: 'Issue number of the release attempt'
+        required: true
+        type: number
       candidate_sha:
-        description: 'Exact master commit that passed the full CI dispatch sweep'
+        description: 'Candidate commit recorded in that issue'
         required: true
         type: string
       dry_run:
@@ -28,7 +34,8 @@ concurrency:
 
 permissions:
   contents: write   # create the tag and the release
-  actions: write    # dispatch the docs build; also reads full CI evidence
+  actions: read     # read full CI evidence
+  issues: write     # comment on the attempt and close it when released
 
 jobs:
   release:
@@ -47,22 +54,28 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.candidate_sha }}
 
-      - name: Require candidate is current master
+      - name: Install uv
+        run: pip install uv==0.12.13
+
+      - name: Require an open record for this candidate
         env:
           GH_TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ inputs.attempt }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
-          test "$(gh api repos/$GITHUB_REPOSITORY/git/ref/heads/master --jq .object.sha)" = "$CANDIDATE_SHA"
-
-      - name: Install uv
-        run: pip install uv==0.12.13
+          uv run python ci/release_gate.py require-current \
+            --attempt "$ATTEMPT" --sha "$CANDIDATE_SHA"
 
       - name: Verify exact candidate full CI
         env:
           GH_TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ inputs.attempt }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
-        run: uv run python ci/release_gate.py verify --sha "$CANDIDATE_SHA"
+        run: |
+          set -euo pipefail
+          uv run python ci/release_gate.py verify \
+            --attempt "$ATTEMPT" --sha "$CANDIDATE_SHA" | tee "$RUNNER_TEMP/evidence.json"
 
       - name: Require tombstones for removed sources (FastLED #4704)
         run: uv run python ci/check_released_sources.py --rev HEAD
@@ -104,15 +117,15 @@ jobs:
         if: steps.v.outputs.released == 'false'
         run: PYTHONPATH=. uv run ci/release.py notes "${{ steps.v.outputs.version }}" > "$RUNNER_TEMP/notes.md"
 
-      - name: Recheck remote master immediately before release
+      - name: Recheck the candidate immediately before release
         if: inputs.dry_run == false && steps.v.outputs.released == 'false'
         env:
+          GH_TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ inputs.attempt }}
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         run: |
-          set -euo pipefail
-          git fetch --no-tags origin refs/heads/master
-          uv run python ci/release_gate.py require-master \
-            --sha "$CANDIDATE_SHA" --observed "$(git rev-parse FETCH_HEAD)"
+          uv run python ci/release_gate.py require-current \
+            --attempt "$ATTEMPT" --sha "$CANDIDATE_SHA"
 
       - name: Tag and create the GitHub release
         if: inputs.dry_run == false && steps.v.outputs.released == 'false' && steps.v.outputs.tagged == 'false'
@@ -123,7 +136,10 @@ jobs:
           gh release create "${{ steps.v.outputs.version }}" \
             --target "$CANDIDATE_SHA" \
             --title "FastLED ${{ steps.v.outputs.version }}" \
-            --notes-file "$RUNNER_TEMP/notes.md"
+            --notes-file "$RUNNER_TEMP/notes.md" || {
+            echo "::error::Could not tag the candidate. If .github/workflows changed on master since the attempt started, GitHub refuses this token: run 'release_gate.py tag' (see RELEASE.md), then run this workflow again."
+            exit 1
+          }
 
       - name: Create the GitHub release for an existing tag
         if: inputs.dry_run == false && steps.v.outputs.released == 'false' && steps.v.outputs.tagged == 'true'
@@ -134,3 +150,36 @@ jobs:
             --verify-tag \
             --title "FastLED ${{ steps.v.outputs.version }}" \
             --notes-file "$RUNNER_TEMP/notes.md"
+
+      - name: Record the release and close the attempt
+        if: inputs.dry_run == false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ inputs.attempt }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          uv run python ci/release_gate.py finish \
+            --attempt "$ATTEMPT" --sha "$CANDIDATE_SHA" \
+            --url "$(gh release view "$VERSION" --json url --jq .url)"
+
+      - name: Record this run on the attempt
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ inputs.attempt }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          OUTCOME: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "Release run (dry run: $DRY_RUN): **$OUTCOME**. $RUN_URL"
+            if [ -s "$RUNNER_TEMP/evidence.json" ]; then
+              printf '\nFull CI evidence, workflow to run ID:\n\n```json\n'
+              cat "$RUNNER_TEMP/evidence.json"
+              printf '```\n'
+            fi
+          } > "$RUNNER_TEMP/note.md"
+          uv run python ci/release_gate.py record \
+            --attempt "$ATTEMPT" --sha "$CANDIDATE_SHA" --note-file "$RUNNER_TEMP/note.md"

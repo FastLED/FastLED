@@ -11,27 +11,49 @@ Usage:
 
 import argparse
 import asyncio
-import http.server
+import io
 import multiprocessing
 import os
 import socket
 import socketserver
 import sys
 import time
+import wave
 from pathlib import Path
 
-from playwright.async_api import ConsoleMessage, async_playwright
+from playwright.async_api import (
+    ConsoleMessage,
+    Route,
+    async_playwright,
+)
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from rich.console import Console
 from rich.panel import Panel
 from running_process import RunningProcess
 
 from ci.util.global_interrupt_handler import handle_keyboard_interrupt
+from ci.wasm_server import IsolatedRequestHandler
 
 
 HERE = Path(__file__).parent
 PROJECT_ROOT = HERE.parent
 
 console = Console()
+
+INIT_TIMEOUT_MS = 90_000
+
+
+def tone_wav(seconds: int = 5) -> bytes:
+    """A short 400 Hz track, so the test does not need the third-party server."""
+    rate = 8000
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as track:
+        track.setnchannels(1)
+        track.setsampwidth(2)
+        track.setframerate(rate)
+        cycle = b"\x00\x20" * 10 + b"\x00\xe0" * 10
+        track.writeframes(cycle * (rate // 20 * seconds))
+    return buffer.getvalue()
 
 
 def parse_args():
@@ -89,20 +111,7 @@ class _ReuseAddrTCPServer(socketserver.TCPServer):
 def _run_http_server(port: int, directory: str) -> None:
     os.chdir(directory)
 
-    class _MimeHandler(http.server.SimpleHTTPRequestHandler):
-        extensions_map = {
-            **http.server.SimpleHTTPRequestHandler.extensions_map,
-            ".js": "application/javascript",
-            ".mjs": "application/javascript",
-            ".wasm": "application/wasm",
-            ".json": "application/json",
-            ".css": "text/css",
-        }
-
-        def log_message(self, format, *args):  # noqa: A002
-            pass
-
-    with _ReuseAddrTCPServer(("", port), _MimeHandler) as httpd:
+    with _ReuseAddrTCPServer(("", port), IsolatedRequestHandler) as httpd:
         httpd.serve_forever()
 
 
@@ -189,6 +198,14 @@ async def main() -> None:
 
                 page.on("pageerror", page_error_handler)
 
+                # An isolated page may only play cross-origin audio that is served
+                # with CORS headers, and soundhelix.com sends none. Playwright adds
+                # them to fulfilled requests.
+                async def serve_track(route: Route) -> None:
+                    await route.fulfill(body=tone_wav(), content_type="audio/wav")
+
+                await page.route("**/SoundHelix*", serve_track)
+
                 test_url = f"http://localhost:{port}"
                 console.print(f"[dim]Navigating to: {test_url}[/dim]")
                 await page.goto(
@@ -197,35 +214,19 @@ async def main() -> None:
                     wait_until="domcontentloaded",
                 )
 
-                # Wait for FastLED to initialise and render some frames
+                # Startup includes downloading the sketch's assets, so wait for
+                # rendered frames instead of a fixed time.
                 console.print("[dim]Waiting for FastLED init...[/dim]")
-                await page.wait_for_timeout(5000)
-
-                # Check FastLED is alive
-                result = await page.evaluate(
-                    """(() => {
-                        const frameCount = globalThis.fastLEDFrameCount || 0;
-                        const controllerRunning = !!(
-                            window.fastLEDController &&
-                            window.fastLEDController.running
-                        );
-                        const workerActive = !!(
-                            window.fastLEDWorkerManager &&
-                            window.fastLEDWorkerManager.isWorkerActive
-                        );
-                        return { frameCount, controllerRunning, workerActive };
-                    })()"""
-                )
-                call_count = result.get("frameCount", 0)
-                controller_running = result.get("controllerRunning", False)
-                worker_active = result.get("workerActive", False)
-                is_alive = call_count > 0 or controller_running or worker_active
-
-                if not is_alive:
-                    console.print(
-                        "[bold red]Error:[/bold red] FastLED.js failed to initialize within 5 seconds"
+                try:
+                    await page.wait_for_function(
+                        "() => (globalThis.fastLEDFrameCount || 0) > 0",
+                        timeout=INIT_TIMEOUT_MS,
                     )
-                    raise Exception("FastLED.js failed to initialize")
+                except PlaywrightTimeoutError:
+                    console.print(
+                        "[bold red]Error:[/bold red] FastLED.js failed to initialize"
+                    )
+                    raise
 
                 console.print("[green]FastLED initialized OK[/green]")
 
@@ -235,7 +236,7 @@ async def main() -> None:
                     await page.wait_for_function(
                         """() => {
                             const audio = document.querySelector('audio.audio-player');
-                            return audio && audio.src && audio.src.length > 0;
+                            return audio && audio.src && audio.readyState >= 1;
                         }""",
                         timeout=args.timeout * 1000,
                     )

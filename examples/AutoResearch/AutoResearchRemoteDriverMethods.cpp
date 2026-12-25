@@ -1282,10 +1282,10 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         // a negative clock_hz wraps to a huge u32 that the SPI driver
         // would then clamp to the 25 MHz ceiling -- both silently produce
         // wrong-hardware behavior. Per coderabbitai review on PR #3431.
-        if (num_bytes <= 0 || num_bytes > 64) {
+        if (num_bytes <= 0 || num_bytes > 4096) {
             response.set("success", false);
             response.set("error", "InvalidArgs");
-            response.set("message", "num_bytes must be in [1, 64].");
+            response.set("message", "num_bytes must be in [1, 4096].");
             return response;
         }
         if (mosi_pin < 0 || mosi_pin > 255 ||
@@ -1336,7 +1336,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         // 3. Send a known pattern. 0xA5 = 1010 0101 — easy to read on a
         // scope to verify MSB-first ordering (high bit shifts out first).
         // Fill the rest with alternating 0xFF / 0x00 so the wire toggles.
-        fl::u8 buffer[64] = {0};
+        fl::vector<fl::u8> buffer;
+        buffer.resize(static_cast<fl::size>(num_bytes));
         for (int i = 0; i < num_bytes; ++i) {
             switch (i % 4) {
                 case 0: buffer[i] = 0xA5; break;
@@ -1347,7 +1348,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         }
 
         const fl::u32 show_start_ms = millis();
-        bool show_ok = fl::flexio_spi_show(buffer,
+        bool show_ok = fl::flexio_spi_show(buffer.data(),
                                             static_cast<fl::u32>(num_bytes));
         response.set("show_ok", show_ok);
         if (!show_ok) {
@@ -1839,6 +1840,10 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         // A TX channel shared by several strips leaves each pin as a plain output,
         // which turns off the input that same-pin loopback reads. The strip may be
         // reached in the middle of show(), so a timer keeps the input on.
+        // Only strips that share a channel need this. The timer itself delays TX
+        // refills, and with one 48-word channel per strip that corrupts frames.
+        const bool strips_share_channel =
+            tx_channel_words.size() < extra_pins.size() + 1u;
         struct PadInputKeeper {
             esp_timer_handle_t timer = nullptr; // ok platform specific - periodic pad-input refresh for same-pin RMT loopback
             ~PadInputKeeper() { stop(); }
@@ -1850,7 +1855,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
                 }
             }
         } pad_input;
-        if (tx_pin == rx_pin && !extra_pins.empty()) {
+        if (tx_pin == rx_pin && strips_share_channel) {
             esp_timer_create_args_t timer_args{}; // ok platform specific - pad-input refresh timer configuration
             timer_args.callback = [](void* pin) {
                 (void)gpio_input_enable(static_cast<gpio_num_t>(fl::ptr_to_int(pin))); // ok platform specific - re-enable the loopback pad input

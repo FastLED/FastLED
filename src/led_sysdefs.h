@@ -61,6 +61,8 @@
 #include "platforms/esp/8266/led_sysdefs_esp8266.h"  // ok platform headers
 #elif defined(FL_IS_ESP32)
 #include "platforms/esp/32/core/led_sysdefs_esp32.h"  // ok platform headers
+#elif defined(FL_IS_WCH)
+#include "platforms/wch/led_sysdefs_wch_ch32.h"  // ok platform headers
 #elif defined(ARDUINO_ARCH_CI13XX)
 #include "platforms/ci13xx/led_sysdefs_ci13xx.h"  // ok platform headers
 #elif defined(__AVR__) || defined(__AVR_ATmega4809__)
