@@ -396,14 +396,14 @@ class FL_ALIGN unordered_map {
     // Advantage: doesn't move key if element already exists
     template<typename... Args>
     pair<iterator, bool> try_emplace(const Key& k, Args&&... args) FL_NO_EXCEPT {
-        const pair<fl::size, bool> p = find_or_add(needs_rehash(), k, fl::forward<Args>(args)...);
+        const pair<fl::size, bool> p = find_or_add(needs_rehash(), k, EmplaceTag{}, fl::forward<Args>(args)...);
         return {iterator_at(p.first), p.second};
     }
 
     // try_emplace() with move key - C++17
     template<typename... Args>
     pair<iterator, bool> try_emplace(Key&& k, Args&&... args) FL_NO_EXCEPT {
-        const pair<fl::size, bool> p = find_or_add(needs_rehash(), fl::move(k), fl::forward<Args>(args)...);
+        const pair<fl::size, bool> p = find_or_add(needs_rehash(), fl::move(k), EmplaceTag{}, fl::forward<Args>(args)...);
         return {iterator_at(p.first), p.second};
     }
 
@@ -551,7 +551,7 @@ class FL_ALIGN unordered_map {
     // If the map is full and out of memory, this asserts and returns a shared
     // dummy value. Use insert_or_assign() or try_emplace() to detect that.
     T &operator[](const Key &key) FL_NO_EXCEPT {
-        const fl::size idx = find_or_add(false, key).first;
+        const fl::size idx = find_or_add(false, key, EmplaceTag{}).first;
         if (idx == npos()) {
             static T default_value{};
             FASTLED_ASSERT(false, "unordered_map::operator[]: Failed to allocate after rehash");
@@ -799,15 +799,18 @@ class FL_ALIGN unordered_map {
         }
     }
 
-    // Only the move assignment of T: try_emplace() must not need the copy one.
+    // insert() assigns, so T needs no copy constructor. Emplacing constructs
+    // and then moves, so T needs no copy assignment.
+    struct EmplaceTag {};
+    static void store(T& dst, const T& value) FL_NO_EXCEPT { dst = value; }
     static void store(T& dst, T&& value) FL_NO_EXCEPT { dst = fl::move(value); }
     template <typename... Args>
-    static void store(T& dst, Args&&... args) FL_NO_EXCEPT {
+    static void store(T& dst, EmplaceTag, Args&&... args) FL_NO_EXCEPT {
         dst = T(fl::forward<Args>(args)...);
     }
 
-    // Returns the bucket of `key`, and whether the key is new. A new key gets a
-    // value made from `args`. Returns npos() if the map is full and cannot
+    // Returns the bucket of `key`, and whether the key is new. A new key gets
+    // its value from store(value, args...). Returns npos() if the map is full and cannot
     // grow; the arguments are then untouched.
     template <typename K, typename... Args>
     pair<fl::size, bool> find_or_add(bool over_limit, K&& key, Args&&... args) FL_NO_EXCEPT {

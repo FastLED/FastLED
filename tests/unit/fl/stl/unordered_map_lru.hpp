@@ -215,3 +215,17 @@ FL_TEST_CASE("HashMapLru can replace an entry by a copy of itself") {
     FL_REQUIRE(lru.find_value(1) != nullptr);
     FL_CHECK_EQ(*lru.find_value(1), fl::string("text"));
 }
+
+FL_TEST_CASE("HashMapLru takes keys that refer to its own values") {
+    fl::HashMapLru<int, int> lru(1);
+    lru.insert(1, 7);
+    lru.insert(*lru.find_value(1), 20);
+    FL_REQUIRE(lru.find_value(7) != nullptr);
+    FL_CHECK_EQ(*lru.find_value(7), 20);
+    lru[*lru.find_value(7)] = 30;
+    FL_REQUIRE(lru.find_value(20) != nullptr);
+    FL_CHECK_EQ(*lru.find_value(20), 30);
+    lru.insert(20, 20);
+    FL_CHECK(lru.remove(*lru.find_value(20)));
+    FL_CHECK(lru.empty());
+}

@@ -71,12 +71,13 @@ class HashMapLru {
             vwt.last_access_time = curr;
             return;
         }
-        // Copy the value first: it may refer to the entry that is evicted.
+        // Copy both first: they may refer to the entry that is evicted.
+        const Key new_key = key;
         ValueWithTimestamp vwt(value, curr);
         if (mMap.size() >= mMaxSize) {
             evictOldest();
         }
-        mMap.insert(key, vwt);
+        mMap.insert(new_key, vwt);
     }
 
     // Get value for key, returns nullptr if not found
@@ -109,13 +110,14 @@ class HashMapLru {
             return entry->value;
         }
 
+        const Key new_key = key; // may refer to the entry that is evicted
         if (mMap.size() >= mMaxSize) {
             evictOldest();
         }
 
         // Get or create entry and update timestamp
         // mCurrentTime++;
-        ValueWithTimestamp &vwt = mMap[key];
+        ValueWithTimestamp &vwt = mMap[new_key];
         vwt.last_access_time = curr;
         return vwt.value;
     }
@@ -126,9 +128,11 @@ class HashMapLru {
         if (!vwt) {
             return false;
         }
-        // The map keeps a removed value until its bucket is used again.
+        mMap.remove(key);
+        // The map keeps a removed value until its bucket is used again. Reset
+        // it last: `key` may refer to it.
         vwt->value = T();
-        return mMap.remove(key);
+        return true;
     }
 
     // Clear the map

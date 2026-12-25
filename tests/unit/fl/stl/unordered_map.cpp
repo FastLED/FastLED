@@ -1885,8 +1885,26 @@ FL_TEST_CASE("try_emplace works for a type without copy assignment") {
     };
     fl::unordered_map<int, NoCopyAssign> m;
     const NoCopyAssign value(7);
-    FL_CHECK(m.try_emplace(1, value).second);
+    FL_REQUIRE(m.try_emplace(1, value).second);
     FL_CHECK_EQ(m.at(1).v, 7);
+}
+
+FL_TEST_CASE("insert works for a type without a copy constructor") {
+    struct NoCopyConstruct {
+        int v = 0;
+        NoCopyConstruct() = default;
+        NoCopyConstruct(const NoCopyConstruct&) = delete;
+        NoCopyConstruct(NoCopyConstruct&&) = default;
+        NoCopyConstruct& operator=(const NoCopyConstruct&) = default;
+        NoCopyConstruct& operator=(NoCopyConstruct&&) = default;
+    };
+    fl::unordered_map<int, NoCopyConstruct> m;
+    NoCopyConstruct value;
+    for (int i = 7; i < 9; ++i) {
+        value.v = i;
+        FL_REQUIRE(m.insert(1, value).first != m.end());
+        FL_CHECK_EQ(m.at(1).v, i);
+    }
 }
 
 FL_TEST_CASE("a moved value is still there when the map refuses it") {
