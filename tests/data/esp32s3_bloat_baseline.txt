@@ -584,4 +584,11 @@
 # (+148 B, +8 B RAM). show() and the channel wait loops no longer make a
 # synchronous lwIP call per query while an interface exists. Pin = previous
 # hosted pin + 148.
-321363
+# #5764 per-chipset wave3 permission. Matched local builds measure
+# 321331 -> 321351 B (+20 B). ChipsetTimingConfig carries one more field, which
+# keeps WS2814 and others off an encoding their datasheets rule out. Pin =
+# previous hosted pin + 20.
+# #5712 Wi-Fi channel cap. Matched local builds measure 321279 -> 321423 B
+# (+144 B). With Wi-Fi up, only the on-chip channels that fit full buffers are
+# created and other strips take turns. Pin = previous hosted pin + 144.
+321527

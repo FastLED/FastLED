@@ -3,6 +3,7 @@
 /// @file platforms/esp/32/link/link_impl.cpp.hpp
 /// @brief Pure ESP-IDF FastLED Link implementation (zero Arduino/cJSON/sprintf/crt_bundle bloat).
 
+#include "platforms/esp/32/net/netif_ip.h"
 #include "platforms/esp/32/ota_slot_lock.h"
 #include "platforms/esp/32/sntp_lock.h"
 #include "platforms/link.h"
@@ -192,14 +193,6 @@ inline const char* cStrOrEmpty(const fl::vector<char>& buf) FL_NO_EXCEPT {
     return buf.empty() ? "" : buf.data();
 }
 
-inline bool netifHasUsableIp(esp_netif_t* netif) FL_NO_EXCEPT {
-    if (!netif || !esp_netif_is_netif_up(netif)) {
-        return false;
-    }
-    esp_netif_ip_info_t ip = {};
-    return esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0;
-}
-
 /// Thread-safe callback holder shared between ESP32Link and its worker context.
 struct CallbackSet {
     fl::mutex mu;
@@ -305,7 +298,6 @@ private:
 struct WorkerContext {
     explicit WorkerContext(fl::shared_ptr<CallbackSet> cbs) FL_NO_EXCEPT
         : mCallbacks(fl::move(cbs)),
-          mStaNetif(nullptr),
           mNvsHandle(0),
           mNvsOpen(false),
           mManageWifi(false),
@@ -753,11 +745,8 @@ struct WorkerContext {
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
             return false;
         }
-        mStaNetif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-        if (!mStaNetif) {
-            mStaNetif = esp_netif_create_default_wifi_sta();
-        }
-        if (!mStaNetif) {
+        if (!esp_netif_get_handle_from_ifkey("WIFI_STA_DEF") &&
+            !esp_netif_create_default_wifi_sta()) {
             return false;
         }
         wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -776,7 +765,7 @@ struct WorkerContext {
             }
         }
         if (hostname && hostname[0] != '\0') {
-            esp_netif_set_hostname(mStaNetif, hostname);
+            (void)setNetifHostname("WIFI_STA_DEF", hostname);
         }
         if (ssid && ssid[0] != '\0') {
             wifi_config_t wifi_cfg = {};
@@ -805,29 +794,18 @@ struct WorkerContext {
     }
 
     bool hasIpAddress() FL_NO_EXCEPT {
-        esp_netif_t* netif = mStaNetif;
-        if (!netif) {
-            netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-            if (netif) {
-                mStaNetif = netif;
-            }
-        }
-        if (netifHasUsableIp(netif)) {
+        if (netifHasUsableIp("WIFI_STA_DEF")) {
             return true;
         }
         // For externally configured networks (e.g., Ethernet), fall back to the
         // default netif (IDF 5.1+) or ETH_DEF (IDF < 5.1) when WIFI_STA_DEF has no IP.
         if (!mManageWifi) {
-            esp_netif_t* alt = nullptr;
 #if defined(ESP_IDF_VERSION) && defined(ESP_IDF_VERSION_VAL) && \
     (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 1, 0))
-            alt = esp_netif_get_default_netif();
+            return netifHasUsableIp(nullptr);
 #else
-            alt = esp_netif_get_handle_from_ifkey("ETH_DEF");
+            return netifHasUsableIp("ETH_DEF");
 #endif
-            if (alt && alt != netif && netifHasUsableIp(alt)) {
-                return true;
-            }
         }
         return false;
     }
@@ -1319,7 +1297,6 @@ struct WorkerContext {
     fl::shared_ptr<WorkerContext> mSelfKeepAlive;
     fl::shared_ptr<CallbackSet> mCallbacks;
 
-    esp_netif_t* mStaNetif;
     nvs_handle_t mNvsHandle;
     bool mNvsOpen;
     bool mManageWifi;
@@ -1543,8 +1520,6 @@ private:
                 ctx->reportError("Wi-Fi initialization failed");
                 return false;
             }
-        } else {
-            ctx->mStaNetif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
         }
 
         // Generate boot nonce and (if needed) device key AFTER Wi-Fi/RF or

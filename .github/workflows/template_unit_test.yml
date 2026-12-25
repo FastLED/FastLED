@@ -242,7 +242,8 @@ jobs:
       - name: Python smoke tests
         if: runner.os == 'Linux' && !inputs.full-suite
         run: |
-          mapfile -t smoke_py < <(bash ci-native py)
+          bash ci-native py > "$RUNNER_TEMP/smoke_py.txt"
+          mapfile -t smoke_py < "$RUNNER_TEMP/smoke_py.txt"
           test "${#smoke_py[@]}" -gt 0
           uv run pytest -q --tb=short "${smoke_py[@]}"
         shell: bash
@@ -273,7 +274,10 @@ jobs:
           FASTLED_BUILD_MODE: ${{ inputs.build-mode }}
         run: |
           set -eo pipefail
-          mapfile -t smoke_cpp < <(bash ci-native cpp)
+          # Go through a file, not a process substitution: that hides a failing
+          # ci-native, and is the likely trigger of a Git Bash crash (#5778).
+          bash ci-native cpp > "$RUNNER_TEMP/smoke_cpp.txt"
+          mapfile -t smoke_cpp < "$RUNNER_TEMP/smoke_cpp.txt"
           test "${#smoke_cpp[@]}" -gt 0
           for target in "${smoke_cpp[@]}"; do
             ./test --clang --no-parallel --unit "$target" --verbose --build-mode "$FASTLED_BUILD_MODE" --log-failures failures 2>&1 | tee -a test.log

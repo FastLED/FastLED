@@ -161,17 +161,17 @@ FL_EXTERN_C_END
 
 // Network-aware memory allocation
 // Most memory blocks a channel may get while a network is active (WiFi, Ethernet, or Bluetooth).
-// A channel gets this many only if every strip still fits. Otherwise it gets fewer, down to 1:
-// two strips on an ESP32-C3/C6/H2 get 1 block each with or without WiFi.
+// A chip with less memory than this gives one channel all of it: 2 blocks on ESP32-C3/C6/H2.
 #ifndef FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE
-#define FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE 3  // Upper limit, not a guarantee
+#define FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE 3  // Upper limit
 #endif
 
-// Resize existing channels when a network starts or stops (WiFi, Ethernet, or Bluetooth).
-// Despite the name, strips do not lose their channel to give others bigger buffers: the block
-// count is chosen so that every strip fits. Strips take turns only when there are more of them
-// than hardware channels, with or without a network.
-// 0 = keep each channel's size. Channels created while a network is active still use the network limit.
+// Network-aware channel reduction (#5712)
+// While a network is active (WiFi, Ethernet, or Bluetooth), the RMT driver caps
+// on-chip channels at the number that fit with full network-mode buffers and
+// sends the remaining strips one after another. This prevents visual glitches
+// at the cost of a longer multi-strip frame. Set to 0 to keep all strips
+// parallel on smaller buffers.
 #ifndef FASTLED_RMT_NETWORK_REDUCE_CHANNELS
 #define FASTLED_RMT_NETWORK_REDUCE_CHANNELS 1  // Default: enabled
 #endif
@@ -188,10 +188,9 @@ FL_EXTERN_C_END
 // memory-pressure detection, network-aware buffering, single-buffer
 // fallback, and detailed failure diagnostics. Correct for any sketch that
 // has multiple strips, calls removeLeds()/addLeds() dynamically, or runs
-// WiFi/Ethernet/Bluetooth.
-//
-// This setting only trims flash size. It is not a flicker fix: 1 turns off the
-// larger network-mode buffers.
+// WiFi/Ethernet/Bluetooth. Single-strip and WiFi buffering are handled
+// automatically here; 1 is only a flash-size trim, never a flicker fix: it
+// turns off the larger network-mode buffers.
 //
 // Opt in (1): the planner collapses to a constant. calculateMemoryBlocks
 // returns FASTLED_RMT_MEM_BLOCKS unconditionally, allocateTx skips the
@@ -210,8 +209,7 @@ FL_EXTERN_C_END
 //
 // Prefer FL_RMT_STATIC_ALLOCATION for new code and build flags. The legacy
 // FASTLED_RMT_STATIC_ALLOCATION setting remains a compatibility alias.
-// In exchange the user gets ~2-3 KB shaved off the .text segment on
-// ESP32-S3 NEOPIXEL Blink (additive on top of FASTLED_LOG_VERBOSITY=0).
+// In exchange ESP32-S3 NEOPIXEL Blink shrinks by ~2.4 KB of flash.
 // See FastLED #2773 item 2.5 for the design notes.
 // === Platform-Specific Signal Routing ===
 

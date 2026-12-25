@@ -10,6 +10,7 @@
 
 #include "fl/stl/stdint.h"
 #include "fl/chipsets/led_timing.h"
+#include "fl/chipsets/pulse_limits.h"
 #include "fl/chipsets/clockless_encoder.h"
 #include "fl/stl/noexcept.h"
 
@@ -21,23 +22,26 @@ namespace fl {
 /// `ClocklessChipset` as a peer field.
 struct ChipsetTimingConfig {
     constexpr ChipsetTimingConfig() FL_NO_EXCEPT
-        : t1_ns(0), t2_ns(0), t3_ns(0), reset_us(0), name("UNSET") {}
+        : t1_ns(0), t2_ns(0), t3_ns(0), reset_us(0), name("UNSET"), allow_wave3(true) {}
     constexpr ChipsetTimingConfig(u32 t1, u32 t2, u32 t3, u32 reset,
-                                  const char* name = "UNNAMED CHIPSET") FL_NO_EXCEPT
-        : t1_ns(t1), t2_ns(t2), t3_ns(t3), reset_us(reset), name(name) {}
+                                  const char* name = "UNNAMED CHIPSET",
+                                  bool allow_wave3 = true) FL_NO_EXCEPT
+        : t1_ns(t1), t2_ns(t2), t3_ns(t3), reset_us(reset), name(name), allow_wave3(allow_wave3) {}
 
     u32 t1_ns;           ///< T0H: High time for bit 0 (nanoseconds)
     u32 t2_ns;           ///< T1H-T0H: Additional high time for bit 1 (nanoseconds)
     u32 t3_ns;           ///< T0L: Low tail duration (nanoseconds)
     u32 reset_us;        ///< Reset/latch time (microseconds)
     const char* name;    ///< Human-readable chipset name
+    bool allow_wave3;    ///< False if the datasheet rules out 3-tick encoding
 
     /// @brief Get total bit period (T1 + T2 + T3)
     constexpr u32 total_period_ns() const FL_NO_EXCEPT {
         return t1_ns + t2_ns + t3_ns;
     }
 
-    /// @brief Equality operator (all timing fields participate; name ignored)
+    /// @brief Equality operator (all timing fields participate; name and
+    /// allow_wave3 ignored)
     constexpr bool operator==(const ChipsetTimingConfig& other) const FL_NO_EXCEPT {
         return t1_ns == other.t1_ns &&
                t2_ns == other.t2_ns &&
@@ -66,7 +70,8 @@ constexpr ChipsetTimingConfig makeTimingConfig() FL_NO_EXCEPT {
         CHIPSET::T2,      // t2_ns
         CHIPSET::T3,      // t3_ns
         CHIPSET::RESET,   // reset_us
-        "CHIPSET"         // name (generic placeholder)
+        "CHIPSET",        // name (generic placeholder)
+        datasheetAllowsWave3<CHIPSET>()
     };
 }
 
