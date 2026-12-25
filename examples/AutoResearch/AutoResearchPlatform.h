@@ -18,7 +18,7 @@ namespace autoresearch {
 // causes FastLED #3452 (RPC silence). Use GPIO 18/19 which are general-purpose
 // and don't collide with peripheral fixed-function muxing on the WROOM module.
 constexpr int defaultTxPin() {
-#if defined(FL_IS_STUB)
+#if defined(FL_IS_STUB)  // ok platform specific - the pins follow the jumper on each bench board
     return 1;  // Stub: TX and RX same pin — NativeRxDevice monitors TX output directly
 #elif defined(FL_IS_ESP_32S3)
     return 1;  // ESP32-S3: Connect GPIO 1 (TX) to GPIO 2 (RX) with jumper wire
@@ -50,7 +50,7 @@ constexpr int defaultTxPin() {
 // NOTE: See defaultTxPin() above for the classic-ESP32 GPIO0/1/3 caveat — the
 // default RX pin must also avoid those. GPIO 19 is a safe partner for GPIO 18.
 constexpr int defaultRxPin() {
-#if defined(FL_IS_STUB)
+#if defined(FL_IS_STUB)  // ok platform specific - the pins follow the jumper on each bench board
     return 1;  // Stub: same pin as TX — internal loopback
 #elif defined(FL_IS_ESP_32S3)
     return 2;  // ESP32-S3: jumper wire from GPIO 1
@@ -80,7 +80,7 @@ constexpr const char* chipName() {
 constexpr fl::u32 defaultSerialWaitMs() {
 #if defined(FL_IS_ESP_32S3) || defined(FL_IS_ESP_32C3) ||                  \
     defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) ||                 \
-    defined(FL_IS_ESP_32P4) || defined(FL_IS_RP)
+    defined(FL_IS_ESP_32P4) || defined(FL_IS_RP)  // ok platform specific - these bench boards use native USB, where no host may be waiting
     return 2000;
 #else
     return 120000;
@@ -89,7 +89,7 @@ constexpr fl::u32 defaultSerialWaitMs() {
 
 // Default RX capture buffer size (bytes) based on platform SRAM tier.
 constexpr int defaultRxBufferSize() {
-#if defined(FL_IS_TEENSY_4X)
+#if defined(FL_IS_TEENSY_4X)  // ok platform specific - the buffer is tuned to the free SRAM of each bench board
     return 1000 * 32 + 100;
 #elif defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) || \
     defined(FL_IS_ESP_32C5) || defined(FL_IS_RP)
