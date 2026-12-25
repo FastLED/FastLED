@@ -246,7 +246,9 @@ def test_js_inputs_cover_every_module_the_lint_command_imports() -> None:
         path.resolve()
         for pattern in (*CHECKS["js_lint"].include, *SHARED_INPUTS)
         for path in ci_skip._expand(pattern, PROJECT_ROOT)
+        if not path.is_relative_to(PROJECT_ROOT / "ci/tests")  # Excluded.
     }
+    assert "ci/tests/**" in CHECKS["js_lint"].exclude
     imported = {Path(line).resolve() for line in cast(str, result.stdout).splitlines()}
     assert len(imported) > 5
     assert not {str(path) for path in imported - known}

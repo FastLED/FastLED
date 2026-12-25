@@ -1,7 +1,10 @@
 """master takes over what the merge queue has tested, and nothing else."""
 
+from pathlib import PurePosixPath
+
 from ci import ci_skip
-from ci.ci_skip import CHECKS
+from ci.ci_skip import CHECKS, PROJECT_ROOT
+from ci.lint_cpp.rust_binary_cache import _binary_candidate_paths
 from ci.tests.test_native_ci_modes import WORKFLOWS, workflow
 
 
@@ -62,3 +65,17 @@ def test_master_takes_only_the_passes_of_a_queue_run_of_the_same_commit() -> Non
     assert after.splitlines()[0].split() == list(CHECKS)
     assert "ci.ci_skip passed" not in after
     assert "name: queue-passes" not in before
+
+
+def test_the_cached_linter_is_where_the_build_puts_it() -> None:
+    template = (WORKFLOWS / "template_unit_test.yml").read_text(encoding="utf-8")
+    paths, _key = _cache_entry(template, "Restore the Rust C++ linter binary")
+    # Without a target triple it is target/debug/fastled-lint, as in CI.
+    for path in _binary_candidate_paths():
+        name = PurePosixPath(path.relative_to(PROJECT_ROOT).as_posix())
+        assert any(name.match(pattern) for pattern in paths), name
+    # The larger cache is the fallback whenever the binary itself is missing.
+    fallback = template.split("- name: Cache Rust C++ linter build\n")[1]
+    condition = fallback.split("        if: ")[1].splitlines()[0]
+    binaries = [path for path in paths if path.endswith("/fastled-lint")]
+    assert condition == f"hashFiles({', '.join(map(repr, binaries))}) == ''"
