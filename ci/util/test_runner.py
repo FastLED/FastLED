@@ -81,6 +81,9 @@ _PYTHON_TEST_TIMEOUT = 35 * 60
 _GLOBAL_TIMEOUT = max(600, _PYTHON_TEST_TIMEOUT)
 _TOP_LEVEL_TEST_TIMEOUT = _PYTHON_TEST_TIMEOUT + 2 * 60
 
+# Three tests take a minute or more each, so more workers gain little.
+PYTHON_TEST_WORKERS = 8
+
 # Abort threshold for total failures across all processes (unit + examples)
 MAX_FAILURES_BEFORE_ABORT = 3
 
@@ -645,7 +648,12 @@ def create_python_test_process(
 
     # Add verbose flags only if requested
     if verbose:
-        cmd.extend(["-s", "-v"])  # Don't capture stdout/stderr, verbose output
+        # Live output needs one process: xdist workers cannot pass it on.
+        cmd.extend(["-s", "-v"])
+    else:
+        # loadgroup keeps tests marked `serial` in one worker (see conftest.py).
+        workers = min(PYTHON_TEST_WORKERS, os.cpu_count() or 1)
+        cmd.extend(["-n", str(workers), "--dist", "loadgroup"])
 
     # Always show test durations
     cmd.append("--durations=0")

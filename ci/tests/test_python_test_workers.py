@@ -1,0 +1,54 @@
+"""`bash test --py` spreads the Python suite over several processes."""
+
+import os
+from unittest.mock import patch
+
+import pytest
+
+from ci.util.test_runner import PYTHON_TEST_WORKERS, create_python_test_process
+
+
+pytest_plugins = ["pytester"]
+
+
+def command(*, verbose: bool = False, cpus: int = 64) -> str:
+    with patch.object(os, "cpu_count", return_value=cpus):
+        return str(create_python_test_process(False, verbose=verbose).command)
+
+
+def test_the_suite_runs_in_several_processes() -> None:
+    assert f"-n {PYTHON_TEST_WORKERS} --dist loadgroup" in command()
+
+
+def test_a_small_machine_gets_no_more_workers_than_processors() -> None:
+    assert "-n 2 --dist loadgroup" in command(cpus=2)
+
+
+def test_verbose_output_needs_one_process() -> None:
+    """Workers cannot pass the live output of `-s` to the terminal."""
+    assert " -n " not in command(verbose=True)
+
+
+@pytest.mark.parametrize("option", [(), ("--runslow",)])
+def test_serial_tests_share_one_process(
+    pytester: pytest.Pytester, option: tuple[str, ...]
+) -> None:
+    pytester.makeini("[pytest]\nmarkers =\n    serial: x\n    slow: x\n")
+    pytester.makeconftest(
+        "from ci.tests.conftest import pytest_addoption, pytest_collection_modifyitems"
+    )
+    pytester.makepyfile(
+        """
+        import os
+        import pytest
+
+        @pytest.mark.serial
+        @pytest.mark.parametrize("n", range(12))
+        def test_serial(n):
+            print("pid", os.getpid())
+        """
+    )
+    result = pytester.runpytest("-n", "4", "--dist", "loadgroup", "-rP", *option)
+    result.assert_outcomes(passed=12)
+    pids = {line for line in result.outlines if line.startswith("pid ")}
+    assert len(pids) == 1
