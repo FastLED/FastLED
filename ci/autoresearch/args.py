@@ -55,6 +55,8 @@ MEMORY_BENCH_CONFLICT_FLAGS = (
     "embedded_fs_format_fixture",
     "pin_toggle_rx",
     "ws2812_loopback",
+    "spi_gap",
+    "wifi_load",
     "tight_timing",
     "parallel",
     "legacy",
@@ -248,6 +250,8 @@ class Args:
     max_power_mw: list[int] | None
 
     # Tight timing metric (#2991)
+    spi_gap: bool
+    wifi_load: bool
     tight_timing: bool
     tight_timing_iterations: int
     tight_timing_max_overhead_us: int
@@ -1051,6 +1055,20 @@ See Also:
         )
 
         parser.add_argument(
+            "--spi-gap",
+            action="store_true",
+            help="ESP32 --spi: after the normal tests, measure the idle time "
+            "between the DMA chunks of frames longer than 682 LEDs, and fail if "
+            "it reaches the WS2812 reset time. Needs a TX-to-RX jumper.",
+        )
+        parser.add_argument(
+            "--wifi-load",
+            action="store_true",
+            help="With --spi-gap: measure again with a SoftAP up and channel "
+            "scans running.",
+        )
+
+        parser.add_argument(
             "--max-power-mw",
             type=_parse_power_budgets,
             default=None,
@@ -1146,6 +1164,12 @@ See Also:
 
         bench_values: dict[str, object] = vars(parsed)
         spi_direct = bench_values["spi_direct"] is True
+        spi_gap = bench_values["spi_gap"] is True
+        wifi_load = bench_values["wifi_load"] is True
+        if spi_gap and not bench_values["spi"]:
+            parser.error("--spi-gap requires --spi")
+        if wifi_load and not spi_gap:
+            parser.error("--wifi-load requires --spi-gap")
         ble_lifecycle = bench_values["ble_lifecycle"] is True
         if spi_direct and not bench_values["spi_streaming"]:
             parser.error("--spi-direct requires --spi-streaming")
@@ -1270,6 +1294,8 @@ See Also:
             test_fault_emit=parsed.test_fault_emit,
             frames=parsed.frames,
             max_power_mw=parsed.max_power_mw,
+            spi_gap=spi_gap,
+            wifi_load=wifi_load,
             tight_timing=parsed.tight_timing,
             tight_timing_iterations=parsed.tight_timing_iterations,
             tight_timing_max_overhead_us=parsed.tight_timing_max_overhead_us,

@@ -118,6 +118,7 @@ private:
     // Remote (mBleRemote) or any future transport.
     void bindSystemMethods(fl::Remote& remote);
     void bindDriverMethods(fl::Remote& remote);
+    void bindSpiGapMethods(fl::Remote& remote);
     void bindPinMethods(fl::Remote& remote);
     void bindMathMethods(fl::Remote& remote);
     void bindNetworkMethods(fl::Remote& remote);

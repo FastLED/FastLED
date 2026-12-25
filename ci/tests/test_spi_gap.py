@@ -1,0 +1,101 @@
+"""Tests for the AutoResearch SPI chunk-gap verdict (FastLED#2304)."""
+
+from __future__ import annotations
+
+from ci.autoresearch.spi_gap import ARM_US, CASES, CHUNK_US, GapCase, evaluate
+from ci.util.json_types import JsonObject
+
+
+ONE_CHUNK, TWO_CHUNKS, BUSY = CASES
+PAST_BOUNDARY_US = int(CHUNK_US) - ARM_US + 5000
+
+
+def _result(gaps_ns: list[int], span_us: int = PAST_BOUNDARY_US) -> JsonObject:
+    return {
+        "success": True,
+        "driver": "SPI",
+        "networkActive": False,
+        "wifiScans": 0,
+        "limitNs": 3_000_000,
+        "armedUs": [ARM_US + 300 for _ in gaps_ns],
+        "spanUs": [span_us for _ in gaps_ns],
+        "gapNs": list(gaps_ns),
+        "gapAtUs": [int(CHUNK_US) for _ in gaps_ns],
+    }
+
+
+def test_short_gap_passes_and_is_reported() -> None:
+    verdict = evaluate(TWO_CHUNKS, False, _result([20_000, 30_000, 40_000]))
+    assert verdict.ok
+    assert "20.0/30.0/40.0 us" in verdict.message
+
+
+def test_one_frame_at_the_reset_time_fails() -> None:
+    verdict = evaluate(TWO_CHUNKS, False, _result([10_000] * 9 + [50_000]))
+    assert not verdict.ok
+    assert "1 of 10 frames >= 50 us" in verdict.message
+
+
+def test_capture_ending_at_the_boundary_is_an_over_limit_gap() -> None:
+    """The receiver gives up on a long LOW, so the gap itself is not in gapNs."""
+    at_boundary = int(CHUNK_US) - ARM_US - 300
+    verdict = evaluate(TWO_CHUNKS, False, _result([900] * 4, at_boundary))
+    assert not verdict.ok
+    assert ">=3000.0 us" in verdict.message
+
+
+def test_capture_ending_before_the_boundary_proves_nothing() -> None:
+    verdict = evaluate(TWO_CHUNKS, False, _result([900] * 4, 500))
+    assert not verdict.ok
+    assert "0 of 4 captures usable" in verdict.message
+
+
+def test_gap_counts_even_when_the_buffer_fills_just_after_it() -> None:
+    full = int(CHUNK_US) - ARM_US + 300
+    verdict = evaluate(TWO_CHUNKS, False, _result([590_000] * 4, full))
+    assert not verdict.ok
+    assert "590.0/590.0/590.0 us" in verdict.message
+
+
+def test_some_lost_captures_are_reported_but_most_must_be_usable() -> None:
+    result = _result([20_000] * 10)
+    result["spanUs"] = [500] * 4 + [PAST_BOUNDARY_US] * 6
+    result["gapAtUs"] = [ARM_US] * 4 + [int(CHUNK_US)] * 6
+    verdict = evaluate(TWO_CHUNKS, False, result)
+    assert verdict.ok
+    assert "4 captures lost" in verdict.message
+    result["spanUs"] = [500] * 6 + [PAST_BOUNDARY_US] * 4
+    result["gapAtUs"] = [ARM_US] * 6 + [int(CHUNK_US)] * 4
+    assert not evaluate(TWO_CHUNKS, False, result).ok
+
+
+def test_capture_armed_after_the_boundary_proves_nothing() -> None:
+    late = _result([1_050] * 4)
+    late["armedUs"] = [int(CHUNK_US) + 4000 for _ in range(4)]
+    assert "0 of 4 captures usable" in evaluate(TWO_CHUNKS, False, late).message
+
+
+def test_busy_loop_gap_is_reported_without_failing() -> None:
+    verdict = evaluate(BUSY, False, _result([300_000] * 4))
+    assert verdict.ok
+    assert "4 >= 280 us" in verdict.message
+
+
+def test_one_chunk_control_must_show_no_gap() -> None:
+    assert evaluate(ONE_CHUNK, False, _result([900] * 4)).ok
+    assert not evaluate(ONE_CHUNK, False, _result([5_000] * 4)).ok
+
+
+def test_wrong_wifi_state_or_driver_is_rejected() -> None:
+    stale = _result([900])
+    stale["networkActive"] = True
+    assert not evaluate(TWO_CHUNKS, False, stale).ok
+    assert "no Wi-Fi scan" in evaluate(TWO_CHUNKS, True, stale).message
+    wrong = _result([900])
+    wrong["driver"] = "RMT"
+    assert not evaluate(TWO_CHUNKS, False, wrong).ok
+
+
+def test_chunk_boundary_is_past_682_leds() -> None:
+    assert not GapCase("last", 682).crosses_chunk
+    assert GapCase("first", 683).crosses_chunk

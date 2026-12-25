@@ -1,0 +1,182 @@
+"""Idle time between the SPI clockless driver's DMA chunks (FastLED#2304).
+
+The ESP32 SPI driver sends a frame in chunks of 2048 LED data bytes (682.67
+RGB LEDs). While the next chunk is late the data line stays LOW, and a strip
+that sees LOW for its whole reset time shows a torn frame. The device's
+``spiGapBench`` captures the wire around the first chunk boundary and returns
+the longest LOW of every frame; this module picks the cases and judges them.
+
+Cases:
+  * ``one-chunk``: 600 LEDs, no boundary. Proves the bench reports no gap when
+    there is none.
+  * ``two-chunks``: 1000 LEDs, FastLED serviced all the time (``wait()``).
+  * ``busy-loop``: 1000 LEDs, the sketch works for 30 ms after ``show()``
+    without servicing FastLED. Reported, but it does not fail the run.
+
+``--wifi-load`` repeats them with a SoftAP up and channel scans running. There
+is no HTTP traffic. The no-Wi-Fi pass goes first because Wi-Fi stays up.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, cast
+
+from colorama import Fore, Style
+
+from ci.util.json_types import JsonObject, JsonValue, as_object, get_bool, get_str
+
+
+if TYPE_CHECKING:
+    from ci.autoresearch.context import QuietContext, RunContext
+    from ci.rpc_client import RpcClient
+
+
+# 16384-byte staging buffer, 8 SPI bytes per LED data byte.
+CHUNK_BYTES = 2048
+# WS2812B-V5 bits are 1225 ns; the SPI clock divider makes that 1200 ns.
+BIT_US = 1.2
+CHUNK_US = CHUNK_BYTES * 8 * BIT_US
+# How far the real boundary may be from CHUNK_US after show() returns.
+BOUNDARY_SLACK_US = 1000
+ARM_US = int(CHUNK_US) - 3000
+
+# The longest LOW inside normal data is one bit's LOW, under 1.3 us.
+NO_GAP_NS = 2_000
+# Reset time of the original WS2812. WS2812B-V5 needs 280 us.
+RESET_NS = 50_000
+V5_RESET_NS = 280_000
+
+RPC_TIMEOUT_S = 60.0
+
+
+@dataclass(frozen=True)
+class GapCase:
+    name: str
+    leds: int
+    busy_us: int = 0
+    informational: bool = False
+
+    @property
+    def crosses_chunk(self) -> bool:
+        return self.leds * 3 > CHUNK_BYTES
+
+
+CASES = (
+    GapCase("one-chunk", 600),
+    GapCase("two-chunks", 1000),
+    GapCase("busy-loop", 1000, busy_us=30_000, informational=True),
+)
+
+
+@dataclass(frozen=True)
+class GapVerdict:
+    ok: bool
+    message: str
+
+
+def _ints(result: JsonObject, key: str) -> list[int]:
+    value = result.get(key)
+    if not isinstance(value, list):
+        return []
+    return [int(v) for v in value if isinstance(v, (int, float))]
+
+
+def frame_gaps(case: GapCase, result: JsonObject) -> list[int | None]:
+    """Gap of each frame in ns, or None when the capture proves nothing.
+
+    The receiver stops at a LOW longer than ``limitNs``. A capture that ends at
+    the chunk boundary is therefore a gap of at least that length. A capture
+    that ends before the boundary, or starts after it, proves nothing.
+    """
+    limit = result.get("limitNs")
+    limit_ns = int(limit) if isinstance(limit, (int, float)) else 0
+    gaps: list[int | None] = []
+    for armed, span, gap, gap_at in zip(
+        _ints(result, "armedUs"),
+        _ints(result, "spanUs"),
+        _ints(result, "gapNs"),
+        _ints(result, "gapAtUs"),
+        strict=True,
+    ):
+        end = armed + span
+        at_boundary = abs(gap_at - CHUNK_US) <= BOUNDARY_SLACK_US
+        if span == 0 or armed > CHUNK_US - BOUNDARY_SLACK_US:
+            gaps.append(None)
+        elif not case.crosses_chunk:
+            gaps.append(gap)
+        elif gap >= NO_GAP_NS and at_boundary:
+            gaps.append(gap)
+        elif end > CHUNK_US + BOUNDARY_SLACK_US:
+            gaps.append(gap)
+        elif end >= CHUNK_US - BOUNDARY_SLACK_US:
+            gaps.append(max(limit_ns, gap))
+        else:
+            gaps.append(None)
+    return gaps
+
+
+def evaluate(case: GapCase, wifi: bool, result: JsonObject) -> GapVerdict:
+    label = f"{case.name} {case.leds} LEDs, Wi-Fi {'scanning' if wifi else 'off'}"
+    if not get_bool(result, "success"):
+        return GapVerdict(False, f"{label}: {get_str(result, 'error', 'no result')}")
+    if get_str(result, "driver") != "SPI":
+        return GapVerdict(False, f"{label}: ran on {get_str(result, 'driver')!r}")
+    if get_bool(result, "networkActive") != wifi:
+        return GapVerdict(False, f"{label}: Wi-Fi was not in that state; reset first")
+    scans = result.get("wifiScans")
+    if wifi and not scans:
+        return GapVerdict(False, f"{label}: no Wi-Fi scan started")
+
+    frames = frame_gaps(case, result)
+    gaps = sorted(g for g in frames if g is not None)
+    lost = len(frames) - len(gaps)
+    # Wi-Fi interrupts cost the receiver some captures; the rest still count.
+    if not gaps or lost * 2 > len(frames):
+        return GapVerdict(
+            False, f"{label}: only {len(gaps)} of {len(frames)} captures usable"
+        )
+    limit = result.get("limitNs")
+    capped = isinstance(limit, (int, float)) and gaps[-1] >= limit
+    summary = (
+        f"{label}: longest LOW min/median/max "
+        f"{gaps[0] / 1000:.1f}/{gaps[len(gaps) // 2] / 1000:.1f}/"
+        f"{'>=' if capped else ''}{gaps[-1] / 1000:.1f} us; "
+        f"{sum(g >= RESET_NS for g in gaps)} of {len(gaps)} frames >= 50 us, "
+        f"{sum(g >= V5_RESET_NS for g in gaps)} >= 280 us; {lost} captures lost"
+    )
+    if not case.crosses_chunk:
+        return GapVerdict(gaps[-1] < NO_GAP_NS, summary)
+    return GapVerdict(case.informational or gaps[-1] < RESET_NS, summary)
+
+
+async def run_spi_gap(
+    ctx: "RunContext", client: "RpcClient", qctx: "QuietContext", wifi_load: bool
+) -> bool:
+    """Run every case, then again under Wi-Fi load if asked. True = pass."""
+    print("\nSPI chunk gap (FastLED#2304)")
+    passed = True
+    for wifi in (False, True) if wifi_load else (False,):
+        for case in CASES:
+            response = await client.send(
+                "spiGapBench",
+                args={
+                    "txPin": ctx.effective_tx_pin,
+                    "rxPin": ctx.effective_rx_pin,
+                    "ledCount": case.leds,
+                    "frames": 50,
+                    "armUs": ARM_US if case.crosses_chunk else 11_000,
+                    "busyUs": case.busy_us,
+                    "wifi": wifi,
+                },
+                timeout=RPC_TIMEOUT_S,
+            )
+            verdict = evaluate(case, wifi, as_object(cast(JsonValue, response.data)))
+            color = Fore.GREEN if verdict.ok else Fore.RED
+            print(f"{color}{verdict.message}{Style.RESET_ALL}")
+            qctx.emit(
+                f"{'SPI GAP' if verdict.ok else 'FAILURE class=spi-gap'} "
+                f"{verdict.message}"
+            )
+            passed = passed and verdict.ok
+    return passed
