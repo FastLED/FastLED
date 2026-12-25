@@ -1,6 +1,6 @@
 ---
 name: attest-platform-fix
-description: Prove a platform fix on real hardware from Linux through fbuild, record that proof on the pull request, and merge it past the merge queue without the remaining CI. Use when a driver, board or chip-specific fix builds, deploys and passes on an attached board, when someone asks to attest, fast-track or force-merge a platform fix, or when a hardware-tested PR is stuck waiting for CI runners. Not for sketches, CI or build-system changes, or anything not run on a board.
+description: Prove a platform fix on real hardware from Linux through fbuild, record that proof on the pull request, and merge it past the merge queue without the remaining CI. Use when a driver, board or chip-specific fix builds, deploys and passes on an attached board, when someone asks to attest, fast-track or force-merge a platform fix, or when a hardware-tested PR is stuck waiting for CI runners. Not for sketches other than AutoResearch, workflow or build-system changes, or anything not run on a board.
 argument-hint: [PR number]
 ---
 
@@ -29,8 +29,10 @@ All of these:
   outside that platform's own directory.
 - If the change touches anything in `ci/`, all of `ci/tests` passes on that commit
   too (`uv run pytest ci/tests -n 8 --dist loadgroup`), and `Host checks` gives the
-  result. PR and merge queue CI run only a small part of those tests, so nothing
-  else would notice a failure before the nightly run.
+  result as `ci/tests: <passed>/<total>`, without the skipped tests. PR and merge
+  queue CI run only a small part of those tests, so nothing else would notice a
+  failure before the nightly run. That command skips tests marked `slow`: run the
+  ones that cover your change separately, with `--runslow` and without `-n`.
 - No reviewer has requested changes, and no review thread is open.
 - No CI check has failed on that commit. The skill skips checks that are waiting,
   never ones that failed. If the log shows a runner or network fault, say so in

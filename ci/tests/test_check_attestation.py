@@ -32,7 +32,7 @@ without_infra = cast(
 FIELDS = cast(tuple[str, ...], checker.FIELDS)
 
 HEAD = "a" * 40
-PYTHON_RUN = "`uv run pytest ci/tests`: 10 of 10 passed"
+PYTHON_RUN = "lint passed; ci/tests: 10/10"
 
 
 def attestation(commit: str = HEAD, tree: str = "clean") -> str:
@@ -131,6 +131,22 @@ def test_python_changes_need_a_python_test_run() -> None:
     assert problems(comments(without)) == []
 
 
+@pytest.mark.parametrize(
+    "run",
+    [
+        "lint passed; ci/tests: 6 failed",
+        "lint passed; ci/tests: 4/10",
+        "lint passed; ci/tests: 0/0",
+        "lint passed; ci/tests/test_check_attestation.py: 10/10",
+        "ci/tests: 4/10; ci/tests: 10/10",
+    ],
+)
+def test_partial_or_failed_python_runs_do_not_count(run: str) -> None:
+    files: Files = [*DRIVER, {"filename": "ci/autoresearch/args.py"}]
+    body = attestation().replace(PYTHON_RUN, run)
+    assert problems(comments(body), files=files) != []
+
+
 def test_a_failed_check_blocks_the_merge() -> None:
     assert problems(failed=("unit tests",)) != []
 
@@ -188,7 +204,11 @@ def test_a_change_without_library_code_is_refused() -> None:
 
 def test_newer_master_changes_to_the_same_code_need_a_retest() -> None:
     assert problems(master=("src/platforms/esp/32/other.h",)) != []
+    assert problems(master=("src/fl/wdt/watchdog.h",)) != []
+    assert problems(master=("src/platforms/shared/spi.h",)) != []
+    assert problems(master=("src/platforms/spi.h",)) != []
     assert problems(master=("src/platforms/avr/other.h",)) == []
+    assert problems(master=("docs/readme.md",)) == []
 
 
 def status_pages(monkeypatch: pytest.MonkeyPatch, state: str, total: int) -> None:

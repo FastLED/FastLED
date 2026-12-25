@@ -99,6 +99,31 @@ def is_source(path: str) -> bool:
     )
 
 
+def platform_of(path: str) -> str | None:
+    """Return the directory below src/platforms/ that only one platform compiles."""
+    parts = path.split("/")
+    if len(parts) > 3 and parts[:2] == ["src", "platforms"] and parts[2] != "shared":
+        return parts[2]
+    return None
+
+
+def makes_test_outdated(master_path: str, paths: list[str]) -> bool:
+    """Tell whether a change on master may alter the code that the board ran.
+
+    Everything in src/ may, except the directory of a platform the PR leaves alone.
+    """
+    if not master_path.startswith("src/"):
+        return False
+    platform = platform_of(master_path)
+    return platform is None or platform in {platform_of(p) for p in paths}
+
+
+def python_suite_passed(host_checks: str) -> bool:
+    """Require `ci/tests: <passed>/<total>` with equal numbers in every such entry."""
+    runs = re.findall(r"\bci/tests: (\d+)/(\d+)\b", host_checks)
+    return bool(runs) and all(p == total and int(p) > 0 for p, total in runs)
+
+
 def attestation_comments(pr: dict) -> list[tuple[str, str]]:
     """Return author and text of every attestation by a member, oldest first.
 
@@ -192,10 +217,10 @@ def problems(
             found.append(f"{path} has to go through the merge queue")
     if not any(p.startswith("src/") for p in paths):
         found.append("the PR changes nothing in src/")
-    directories = {p.rpartition("/")[0] for p in paths if p.startswith("src/")}
-    if directories & {p.rpartition("/")[0] for p in master_paths}:
+    if any(makes_test_outdated(p, paths) for p in master_paths):
         found.append(
-            "master has since changed the same directories: merge it and retest"
+            "master has since changed code that the board test used: "
+            "merge it and retest"
         )
 
     attestations = [
@@ -212,11 +237,12 @@ def problems(
         found.append("the attested commit is not the PR's current head")
     if field(latest, "Tree").lower() != "clean":
         found.append("the attested tree was not clean")
-    if any(p.startswith("ci/") for p in paths) and "ci/tests" not in field(
-        latest, "Host checks"
+    if any(p.startswith("ci/") for p in paths) and not python_suite_passed(
+        field(latest, "Host checks")
     ):
         found.append(
-            "the PR changes Python code in ci/, but 'Host checks' has no ci/tests run"
+            "the PR changes Python code in ci/, but 'Host checks' shows no complete, "
+            "passing run as 'ci/tests: <passed>/<total>'"
         )
     return found
 

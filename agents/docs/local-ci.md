@@ -33,7 +33,7 @@ before the push.
 | Shared C++: `src/fl`, other `src/`, `tests/` | `bash test <TestName>` | `bash test --cpp`, lint stamp |
 | One platform's directory | `bash test <TestName>` for its host tests | `bash compile <board> --examples Blink`, `bash test --cpp`, lint stamp; the real board if one is attached |
 | `examples/AutoResearch` | `bash compile esp32s3 --examples AutoResearch` | the same on the final commit, lint stamp |
-| WASM frontend | its `ci/tests/test_wasm_*.py` | `bash lint --js`, `bash compile wasm --examples Blink`, lint stamp |
+| WASM frontend | its `ci/tests/test_wasm_*.py`, with `--runslow` | `bash lint --js`, `bash compile wasm --examples Blink`, lint stamp |
 
 - **AutoResearch needs its own build.** Its `@filter` leaves out `uno`, and CI
   compiles only `Blink` for a board. A green hosted board check says nothing
@@ -44,8 +44,14 @@ before the push.
 - **Reuse earlier work.** Leave fingerprint caching on, and use `--clean` only for
   a proven stale build: it throws away the compile work that takes most of the
   C++ suite's time.
-- **A test that fails only with `-n 8` is a bug in the test.** Fix it or mark it
-  `serial`. Do not repeat the run until it passes.
+- **Slow tests are skipped by default.** The browser tests and the lock recovery
+  tests are marked `slow`, and no hosted run passes `--runslow`. Run the ones that
+  cover your change yourself: `uv run pytest ci/tests/test_<name>.py --runslow`,
+  without `-n`.
+- **A test that fails only with `-n 8` shares something with another test.** Give
+  each its own file or port, or mark **every** test that shares it `serial`. That
+  mark only keeps the marked tests in one process; all others still run beside
+  them. Do not repeat the run until it passes.
 
 ## Stamp before you push
 
@@ -92,8 +98,8 @@ conflicts between the PRs, which single runs cannot.
 2. Run lint, `ci/tests`, `bash test --cpp` and the Windows cross build once on the
    result, plus one board build for each platform that the PRs touch.
 3. A head that changed afterwards is not covered. To test whether the tree still
-   holds a head, run `git merge-tree --write-tree <tree> <head>`: the first line
-   must be the ID that `git rev-parse <tree>^{tree}` prints.
+   holds a head, run `git merge-tree --write-tree <combined commit> <head>`: the
+   first line must be the ID that `git rev-parse <combined commit>^{tree}` prints.
 4. If a PR drops out, the tested tree is no longer the one that lands. Build and
    test the smaller tree.
 
@@ -105,24 +111,31 @@ This proves the merged code. It does not replace the lint stamp on each head.
 |---|---|
 | Platform fix that passed on a real board | Yes, with the `attest-platform-fix` skill |
 | Any other single PR | No, use the merge queue |
-| Several stamped PRs that one combined tree covers | Only when a maintainer asks for that batch |
+| Several stamped PRs that one combined tree covers | Only when a maintainer asks to merge that batch past the queue. A request to test them together is not enough |
 | Lint stamp missing, checks running or failed, or review threads open | No |
 | Build file without a directive, or a sketch outside `examples/AutoResearch` | No, ask the maintainer |
 
-For a batch that a maintainer asked for: pin every head with
-`--match-head-commit`, and name the skipped checks on each PR. Merge without
-pauses, because each merge restarts the queue. Afterwards compare the tree of
-`master` with the tested one, and watch the `master` run to its end.
+For a batch that a maintainer asked to merge past the queue:
+
+1. Check that `master` is still the tested base. If it moved, compare the new merged
+   tree with the tested one. Test again if the difference touches code.
+2. Merge in the tested order, without pauses, because each merge restarts the queue.
+   Pin every head with `--match-head-commit`, and name the skipped checks on each PR.
+3. Stop at the first PR that is refused, or if anything else lands in between. What
+   has merged by then was not tested on its own, so send the rest through the queue
+   and watch the next `master` run.
+4. Afterwards compare the tree of `master` with the tested one, and watch the
+   `master` run to its end.
 
 ## Where every test still runs
 
 Skipping a check on a PR only moves it:
 
 - **Every day, on `master`:** every board build, the size, QEMU, AVR8JS and WASM
-  workflows, and the complete C++ and Python suites, the C++ one with full
-  sanitizers. Until then only your local run covers most of `ci/tests`: PRs and
-  the merge queue run a small selection.
-- **Before a release:** the full sweep, with the complete C++ and Python suites,
-  runs on the exact release commit. `release.yml` refuses to tag without it.
-- **Never in CI:** Windows programs are compiled but not run, and no real board is
-  attached. Name both in an attestation when they matter.
+  workflows, the complete C++ suite with full sanitizers, and `ci/tests` without
+  its slow tests. Until then only your local run covers most of `ci/tests`: PRs
+  and the merge queue run a small selection.
+- **Before a release:** the full sweep, with the same two suites, runs on the exact
+  release commit. `release.yml` refuses to tag without it.
+- **Never in CI:** Python tests marked `slow`, Windows programs (compiled but not
+  run), and real boards. Name them in an attestation when they matter.
