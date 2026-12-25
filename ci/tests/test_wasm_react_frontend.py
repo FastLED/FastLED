@@ -954,6 +954,20 @@ def test_log_dock_resizes_within_bounds(
             "(el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2"
         )
         assert pinned is True, f"log left the last line after a {dy}px resize"
+    # Paused, a resize does not stop the reader getting back to the end.
+    page.locator(DOCK_LOG).evaluate("(el) => { el.scrollTop -= 200; }")
+    jump = page.get_by_role("button", name=re.compile("Jump to latest"))
+    expect(jump).to_be_visible()
+    drag(-40)
+    page.wait_for_timeout(200)
+    expect(jump).to_be_visible()
+    page.locator(DOCK_LOG).evaluate("(el) => { el.scrollTop = el.scrollHeight; }")
+    expect(jump).to_have_count(0)
+    # A pane that grows until the reader is at the end follows again.
+    page.locator(DOCK_LOG).evaluate("(el) => { el.scrollTop -= 30; }")
+    expect(jump).to_be_visible()
+    drag(-60)
+    expect(jump).to_have_count(0)
     drag(3000)
     assert dock_height() == 120
 

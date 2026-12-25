@@ -551,6 +551,12 @@ def test_log_ansi_and_format_helpers(graphics_page: Page) -> None:
         const slow = fmt.buildLogMatcher('(a+)+$', true);
         const t0 = performance.now();
         out.slowRegex = [slow.error !== null, slow.test('a'.repeat(40) + '!'), performance.now() - t0 < 200];
+        // ^ and $ mean the whole line, however long it is.
+        const long = 'a'.repeat(5000);
+        out.longLines = [
+          fmt.buildLogMatcher('^a{5000}$', true).test(long + '!'),
+          fmt.buildLogMatcher('END$', true).test(long + 'END'),
+        ];
         out.sameArrayWhenUnfiltered = fmt.filterLogEntries(entries, 'all', fmt.buildLogMatcher('', false)) === entries;
         out.text = fmt.formatLogText(entries, 'relative', 1000);
         out.file = fmt.logFileName('Flow Ring / v2', new Date(2026, 0, 2, 3, 4, 5));
@@ -580,6 +586,7 @@ def test_log_ansi_and_format_helpers(graphics_page: Page) -> None:
         },
         "badRegexReported": True,
         "slowRegex": [True, False, True],
+        "longLines": [False, True],
         "sameArrayWhenUnfiltered": True,
         "text": "+0.501s Hello World\n+0.502s [error] boom [x] (x3)\n+0.503s [engine] [warn] engine note",
         "file": "Flow-Ring-v2-20260102-030405.log",

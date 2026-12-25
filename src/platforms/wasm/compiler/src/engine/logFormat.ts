@@ -14,12 +14,11 @@ export interface LogMatcher {
 /**
  * The search runs on the UI thread against every log line, so a pattern that
  * backtracks exponentially would freeze the page. JavaScript has no
- * non-backtracking engine; instead the worst shape, a repeated group that
- * itself contains a repetition, is refused, and long lines are only searched
- * up to a limit.
+ * non-backtracking engine; the worst shape, a repeated group that itself
+ * contains a repetition, is refused. Other slow patterns are not caught
+ * (#5797). A pattern that is accepted always sees the whole line.
  */
 const NESTED_QUANTIFIER_RE = /\([^()]*[+*}][^()]*\)\s*(?:[+*]|\{\d)/;
-const REGEX_MAX_LINE_CHARS = 2000;
 
 export function buildLogMatcher(query: string, regex: boolean): LogMatcher {
   if (query === '') {
@@ -35,10 +34,7 @@ export function buildLogMatcher(query: string, regex: boolean): LogMatcher {
   }
   try {
     const pattern = new RegExp(query, 'i');
-    return {
-      test: (plain) => pattern.test(plain.length > REGEX_MAX_LINE_CHARS ? plain.slice(0, REGEX_MAX_LINE_CHARS) : plain),
-      error: null,
-    };
+    return { test: (plain) => pattern.test(plain), error: null };
   } catch (error) {
     return { test: literal, error: error instanceof Error ? error.message : String(error) };
   }

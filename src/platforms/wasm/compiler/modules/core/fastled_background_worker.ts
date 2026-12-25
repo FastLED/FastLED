@@ -528,7 +528,13 @@ function startLoop(): void {
           stepFrame(now, false);
         }
         stepFrame(now);
-        lastTick = now;
+        // Keep the remainder, so the average rate is the target even when
+        // the display's rate is not a multiple of it (120 on a 144 Hz
+        // panel). After a stall the backlog is dropped, not replayed.
+        lastTick += due * interval;
+        if (now - lastTick > interval) {
+          lastTick = now;
+        }
       }
     }
     state.rafId = requestAnimationFrame(tick);
