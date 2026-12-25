@@ -78,6 +78,21 @@ class TestTwoLayerFingerprintCache(TestCase):
         needs_update = self._check(cache)
         self.assertFalse(needs_update, "Second check should be cache hit")
 
+    def test_a_second_finisher_does_not_fail(self) -> None:
+        """Two runs sharing a checkout: the one that finishes second finds
+        the pending fingerprint already taken, which must not fail its work."""
+        first = TwoLayerFingerprintCache(self.cache_dir, "shared_test")
+        second = TwoLayerFingerprintCache(self.cache_dir, "shared_test")
+        self.create_test_file(self.temp_dir / "file1.txt", "content 1")
+
+        self.assertTrue(self._check(first))
+        self.assertTrue(self._check(second))
+        first.mark_success()
+        second.mark_success()  # no pending data left: reported, not raised
+
+        # The first run's success stands.
+        self.assertFalse(self._check(first))
+
     def test_content_change_detection(self) -> None:
         """Test that content changes are detected."""
         cache = TwoLayerFingerprintCache(self.cache_dir, "content_test")
