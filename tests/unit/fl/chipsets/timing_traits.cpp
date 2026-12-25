@@ -2,6 +2,7 @@
 #include "fl/chipsets/chipset_timing_config.h"
 #include "fl/chipsets/encoders/pixel_iterator.h"
 #include "fl/chipsets/led_timing.h"
+#include "fl/chipsets/pulse_limits.h"
 #include "fl/chipsets/timing_traits.h"
 #include "fl/gfx/rgbw.h"
 #include "fl/stl/int.h"
@@ -477,6 +478,32 @@ FL_TEST_CASE("WS2814 controller backend enqueues exact RGBW bytes") {
     FL_CHECK_EQ(bytes[3], 255);
 }
 #endif
+
+// FastLED#5764: datasheet limits in ns, not the size of the rounding error.
+FL_TEST_CASE("Datasheet pulse limits decide whether wave3 is allowed") {
+    // Wave3 sends 1/3 and 2/3 of the bit period.
+    // Out of spec: WS2814/WS2818 T0H 427/400 > 380, SM16824E 400/800 vs
+    // 300/900 +-50, UCS1903 833/1667 vs 500/2000 +-150.
+    FL_CHECK_FALSE(fl::datasheetAllowsWave3<fl::TIMING_WS2814>());
+    FL_CHECK_FALSE(fl::datasheetAllowsWave3<fl::TIMING_WS2818>());
+    FL_CHECK_FALSE(fl::datasheetAllowsWave3<fl::TIMING_SM16824E>());
+    FL_CHECK_FALSE(fl::datasheetAllowsWave3<fl::TIMING_UCS1903_400KHZ>());
+    // In spec.
+    FL_CHECK(fl::datasheetAllowsWave3<fl::TIMING_WS2812_800KHZ>());
+    FL_CHECK(fl::datasheetAllowsWave3<fl::TIMING_WS2813>());
+    // Neither encoding is in spec (T1H 600 +-150); wave3's 800 is closer than
+    // wave8's 900.
+    FL_CHECK(fl::datasheetAllowsWave3<fl::TIMING_SK6812>());
+    // No datasheet limits recorded.
+    FL_CHECK(fl::datasheetAllowsWave3<fl::TIMING_PL9823>());
+}
+
+FL_TEST_CASE("Encoded pulse widths round to whole ticks") {
+    FL_CHECK_EQ(fl::detail::encodedHighNs(320, 1280, 3), 426u);
+    FL_CHECK_EQ(fl::detail::encodedHighNs(640, 1280, 3), 853u);
+    FL_CHECK_EQ(fl::detail::encodedHighNs(320, 1280, 8), 320u);
+    FL_CHECK_EQ(fl::detail::encodedHighNs(2000, 2500, 8), 1875u);
+}
 
 } // namespace
 

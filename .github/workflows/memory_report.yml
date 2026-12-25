@@ -4,9 +4,8 @@ name: memory_report
 # against the PR's merge base (#4920). Report only; the size gates stay in
 # check_uno_size.yml and bloat_regression_esp32s3.yml.
 #
-# Which targets run follows the changed files (ci/changed_targets.py):
-# platform-only changes measure that platform, common code measures the cheap
-# AVR target, and WASM/stub-only changes measure nothing. The labels
+# Which targets run follows the changed files (ci/changed_targets.py): the
+# boards the change builds, one for shared code, none for WASM/stub. The labels
 # `ci-full`, `ci-test:bloat` and `ci-platform:<board>` remain additive.
 
 concurrency:
@@ -138,8 +137,8 @@ jobs:
               echo '<!-- fastled-memory-report -->'
               echo '### Memory usage'
               echo
-              echo 'No measurement: this change only touches platform code that is'
-              echo 'not a size target (stub/WASM).'
+              echo 'No measurement: this change builds no board that is a size target'
+              echo '(ci/changed_targets.py). The nightly run covers the others.'
             } > body.md
           elif [ "${#bases[@]}" -eq 0 ] || [ "${#heads[@]}" -eq 0 ]; then
             {

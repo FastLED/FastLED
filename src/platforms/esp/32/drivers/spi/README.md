@@ -91,6 +91,10 @@ The full-frame hardware probe uses the canonical AutoResearch sketch:
 bash autoresearch esp32s3 --spi-streaming --upload-port <port> --timeout 120s
 ```
 
+Add `--spi-direct` to capture `ESP32SPIOutput` instead. That class is used only
+when the channel API is off (`FASTLED_SPI_USES_CHANNEL_API=0`) or a controller
+class is used directly, so the plain command does not reach it.
+
 It compares 1000-pixel APA102 and SK9822 frames against a separate SPI3
 receiver, including start/end framing and changing data across chunk boundaries.
 SPI2 drives GPIO 1/3; SPI3 samples those pads through the input matrix, with
