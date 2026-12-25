@@ -22,6 +22,7 @@
 #include "test.h"
 #include "test.h"
 #include "fl/log/log.h"
+#include "fl/system/engine_events.h"
 #include "fl/system/sketch_macros.h"
 #include "fl/stl/allocator.h"
 #include "fl/stl/cstring.h"
@@ -330,6 +331,99 @@ FL_TEST_CASE("ui component basic functionality test") {
     FL_CHECK(!capturedJsonOutput.empty());
 
     // The checkbox will be automatically cleaned up by its destructor
+}
+
+// Sends a control change the way the web page does, keyed by control id.
+static void sendUiChange(const fl::JsonUiUpdateInput& send, int id, const char* value) {
+    fl::string doc = "{\"";
+    doc.append(id);
+    doc.append("\":");
+    doc.append(value);
+    doc.append("}");
+    send(doc.c_str());
+}
+
+FL_TEST_CASE("control updates within one frame are merged") {
+    auto send = fl::setJsonUiHandlers([](const char*) {});
+    fl::JsonCheckboxImpl checkbox("merge_checkbox", false);
+    fl::JsonSliderImpl slider("merge_slider", 0.0f, 0.0f, 100.0f, 1.0f);
+
+    // Different controls: both take effect.
+    sendUiChange(send, checkbox.id(), "true");
+    sendUiChange(send, slider.id(), "10");
+    // Same control: the last value wins.
+    sendUiChange(send, slider.id(), "42");
+    FL_CHECK_FALSE(checkbox.value());
+    fl::processJsonUiPendingUpdates();
+    FL_CHECK(checkbox.value());
+    FL_CHECK_EQ(slider.value(), 42.0f);
+
+    // Turned on and off again in one frame: it ends up off.
+    sendUiChange(send, checkbox.id(), "false");
+    fl::processJsonUiPendingUpdates();
+    sendUiChange(send, checkbox.id(), "true");
+    sendUiChange(send, checkbox.id(), "false");
+    fl::processJsonUiPendingUpdates();
+    FL_CHECK_FALSE(checkbox.value());
+
+    // A malformed message does not discard the changes already waiting.
+    sendUiChange(send, slider.id(), "7");
+    send("[1, 2]");
+    fl::processJsonUiPendingUpdates();
+    FL_CHECK_EQ(slider.value(), 7.0f);
+}
+
+FL_TEST_CASE("button pressed and released within one frame is still a press") {
+    auto send = fl::setJsonUiHandlers([](const char*) {});
+    fl::JsonButtonImpl button("quick_button");
+
+    sendUiChange(send, button.id(), "true");
+    sendUiChange(send, button.id(), "false");
+    fl::processJsonUiPendingUpdates();
+
+    fl::EngineEvents::onPlatformPreLoop();
+    FL_CHECK(button.clicked());
+    FL_CHECK(button.isPressed());
+    FL_CHECK_EQ(button.clickedCount(), 1);
+
+    // The release follows one loop later.
+    fl::EngineEvents::onPlatformPreLoop();
+    FL_CHECK_FALSE(button.clicked());
+    FL_CHECK_FALSE(button.isPressed());
+    FL_CHECK_EQ(button.clickedCount(), 1);
+}
+
+FL_TEST_CASE("button press survives a sketch that shows twice per loop") {
+    auto send = fl::setJsonUiHandlers([](const char*) {});
+    fl::JsonButtonImpl button("two_shows_button");
+
+    sendUiChange(send, button.id(), "true");
+    fl::processJsonUiPendingUpdates();
+    sendUiChange(send, button.id(), "false");
+    fl::processJsonUiPendingUpdates();
+
+    fl::EngineEvents::onPlatformPreLoop();
+    FL_CHECK(button.clicked());
+    fl::EngineEvents::onPlatformPreLoop();
+    FL_CHECK_FALSE(button.isPressed());
+}
+
+FL_TEST_CASE("button held down is released as soon as the release arrives") {
+    auto send = fl::setJsonUiHandlers([](const char*) {});
+    fl::JsonButtonImpl button("held_button");
+
+    // Release and press again before the sketch looks: it stays down.
+    sendUiChange(send, button.id(), "true");
+    sendUiChange(send, button.id(), "false");
+    sendUiChange(send, button.id(), "true");
+    fl::processJsonUiPendingUpdates();
+    fl::EngineEvents::onPlatformPreLoop();
+    fl::EngineEvents::onPlatformPreLoop();
+    FL_CHECK(button.isPressed());
+
+    sendUiChange(send, button.id(), "false");
+    fl::processJsonUiPendingUpdates();
+    FL_CHECK_FALSE(button.isPressed());
 }
 
 FL_TEST_CASE("complex ui element serialization") {
