@@ -104,6 +104,9 @@ def test_source_opt_out_is_not_proof_of_constant_initialization(
 FL_DISABLE_WARNING_PUSH
 FL_DISABLE_WARNING_GLOBAL_CONSTRUCTORS
 fl::Vec allowed;
+FL_DISABLE_WARNING_PUSH
+FL_DISABLE_WARNING_POP
+fl::Vec allowed_after_nested_pop;
 FL_DISABLE_WARNING_POP
 static int counter = 0;
 """
@@ -124,12 +127,22 @@ def test_code_hidden_from_the_host_build_is_not_judged(
     [
         "// FL_LINT_ALLOW_GLOBAL(reason)\nstatic fl::Vec v;\n",
         "static fl::Vec v;  // FL_LINT_ALLOW_GLOBAL(reason)\n",
+        "[[gnu::used]]\nstatic fl::Vec v;\n",
+        "__attribute__((used))\nstatic\nfl::Vec v;\n",
+        "// FL_LINT_ALLOW_GLOBAL(reason)\nstatic\nfl::Vec v;\n",
     ],
 )
 def test_existing_marker_suppresses_the_finding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
     assert globals_in(tmp_path, monkeypatch, source) == {}
+
+
+def test_marker_on_a_finished_declaration_does_not_carry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = "[[gnu::used]] static int a = 0;\nstatic fl::Vec v;\n"
+    assert globals_in(tmp_path, monkeypatch, source) == {"static fl::Vec v;": True}
 
 
 def test_marker_does_not_carry_past_the_next_declaration(

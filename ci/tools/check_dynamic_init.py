@@ -72,19 +72,30 @@ def _is_exempt(lines: list[str], line_num: int) -> bool:
         return True
     if any(marker in lines[line_num - 1] for marker in _MARKERS):
         return True
-    previous = lines[line_num - 2].strip() if line_num > 1 else ""
-    return previous.startswith(("//", "/*")) and any(
-        marker in previous for marker in _MARKERS
-    )
+    # Clang reports the line with the name. Attributes and specifiers may come
+    # before it, and a marker comment may come before those.
+    for line in reversed(lines[: line_num - 1]):
+        code = line.strip()
+        is_comment = code.startswith(("//", "/*"))
+        if not code or (not is_comment and any(end in code for end in ";{}")):
+            return False
+        if any(marker in code for marker in _MARKERS):
+            return True
+        if is_comment:
+            return False
+    return False
 
 
 def _is_silenced(lines: list[str], line_num: int) -> bool:
     """True when the source turned the warning off at this line."""
+    closed = 0  # PUSH/POP pairs already closed before this line
     for line in reversed(lines[: line_num - 1]):
         code = line.strip()
         if code.startswith("FL_DISABLE_WARNING_POP"):
-            return False
-        if code.startswith("FL_DISABLE_WARNING_GLOBAL_CONSTRUCTORS"):
+            closed += 1
+        elif code.startswith("FL_DISABLE_WARNING_PUSH"):
+            closed = max(0, closed - 1)
+        elif closed == 0 and code.startswith("FL_DISABLE_WARNING_GLOBAL_CONSTRUCTORS"):
             return True
     return False
 
