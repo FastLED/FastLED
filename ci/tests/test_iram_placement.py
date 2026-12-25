@@ -10,6 +10,7 @@ from ci.util.iram_placement import (
     find_iram_placement_errors,
     read_elf32_symbols,
 )
+from ci.util.paths import PROJECT_ROOT
 
 
 CHUNK_DONE = "_ZN2fl25ChannelDriverLcdClockless12isrChunkDoneEPvPKvS1_"
@@ -85,11 +86,18 @@ def test_unrelated_symbol_is_ignored() -> None:
 
 
 @pytest.mark.parametrize(
-    "example", ["AutoResearch/", "examples/AutoResearch", "/repo/examples/AutoResearch"]
+    "example",
+    ["AutoResearch/", "./AutoResearch", str(PROJECT_ROOT / "examples/AutoResearch")],
 )
 def test_required_build_is_recognised_by_path(example: str) -> None:
     assert len(check_elf(None, "esp32s3", example)) == 1
     assert len(find_iram_placement_errors(IRAM, "esp32s3", example)) == 1
+
+
+def test_sketch_of_the_same_name_elsewhere_is_not_required(tmp_path: Path) -> None:
+    example = str(tmp_path / "AutoResearch")
+    assert check_elf(None, "esp32s3", example) == []
+    assert find_iram_placement_errors(IRAM, "esp32s3", example) == []
 
 
 def test_missing_elf_fails_only_where_required() -> None:

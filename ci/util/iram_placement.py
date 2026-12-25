@@ -10,6 +10,11 @@ import struct
 from dataclasses import dataclass
 from pathlib import Path
 
+from ci.util.paths import PROJECT_ROOT
+
+
+_EXAMPLES = PROJECT_ROOT / "examples"
+
 
 @dataclass(frozen=True)
 class IramFunction:
@@ -21,8 +26,12 @@ class IramFunction:
     required_in: tuple[tuple[str, str], ...] = ()
 
     def is_required(self, board: str, example: str) -> bool:
-        """True for listed builds. `example` may be a name or a sketch path."""
-        return (board, Path(example).name) in self.required_in
+        """True for listed builds. `example` is a path, relative to examples/."""
+        sketch = (_EXAMPLES / example).resolve()
+        return any(
+            board == b and sketch == (_EXAMPLES / e).resolve()
+            for b, e in self.required_in
+        )
 
     def matches(self, symbol: str) -> bool:
         """True for this function's symbol and for compiler clones of it."""
