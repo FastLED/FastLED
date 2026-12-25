@@ -134,12 +134,12 @@ public:
 
     /// @brief Allocate memory for TX channel with adaptive buffering policy
     /// @param channel_id RMT channel ID (0-7 for ESP32, 0-3 for S3, 0-1 for C3/C6/H2)
-    /// @param use_dma Whether this channel uses DMA (bypasses on-chip memory)
+    /// @param use_dma Whether this channel uses DMA (one on-chip block on ESP32-S3)
     /// @param networkActive Whether any network (WiFi, Ethernet, or Bluetooth) is currently active (affects buffer size)
     /// @return Number of words allocated, or error if insufficient memory
     ///
     /// **DMA vs Non-DMA Memory Usage:**
-    /// - DMA: Returns 0 (uses DRAM buffer, bypasses RMT on-chip memory entirely)
+    /// - DMA: One on-chip block on ESP32-S3 (#2156), else 0. Pixel data uses DRAM.
     /// - Non-DMA: N× SOC_RMT_MEM_WORDS_PER_CHANNEL where N = calculateMemoryBlocks()
     ///
     /// **Memory Block Calculation:**

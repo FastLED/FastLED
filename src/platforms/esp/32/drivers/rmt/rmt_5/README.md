@@ -80,16 +80,15 @@ build_flags = -DFASTLED_RMT5_V2=0
 
 | Configuration | Memory Usage | Example (ESP32-S3) |
 |---------------|--------------|-------------------|
-| DMA channel | 0 words (uses DRAM) | 3 DMA channels = 0 words ✅ |
+| DMA channel | 48 words (one block; pixel data uses DRAM) | 1 DMA channel = 48 words ✅ |
 | Non-DMA (normal) | Up to 96 words (2× buffer) | 2 non-DMA = 192 words ✅ |
 | Non-DMA (network) | Up to 144 words (3× buffer) | 1 non-DMA = 144 words ✅; 2 non-DMA stay at 96 words each |
 
 **Key Insights**:
 
-1. **DMA is your friend**: DMA channels bypass on-chip memory entirely, using DRAM instead
+1. **DMA is your friend**: a DMA channel streams pixel data from DRAM. On the ESP32-S3 it still takes one 48-word on-chip block ([#2156](https://github.com/FastLED/FastLED/issues/2156))
    - ESP32-S3: 1 DMA channel available (shared TX/RX)
-   - ESP32-C3/C6/H2: 1 DMA channel available (shared TX/RX)
-   - ESP32: Multiple DMA channels available
+   - ESP32, ESP32-S2, ESP32-C3/C6/H2: no RMT DMA
    - **IMPORTANT**: ESP-IDF requires `mem_block_symbols = 1024` for DMA mode (not dynamically calculated)
    - FastLED automatically uses this ESP-IDF recommended value for all DMA channels
    - Reference: [GitHub Issue #2156](https://github.com/FastLED/FastLED/issues/2156)
@@ -111,24 +110,24 @@ build_flags = -DFASTLED_RMT5_V2=0
 
 ```cpp
 // Pattern 1: Mix DMA + non-DMA (ESP32-S3)
-FastLED.addLeds<WS2812B, 5>(leds1, 512).setDMA(true);   // 0 words (DMA)
-FastLED.addLeds<WS2812B, 6>(leds2, 512);                // 96 words (non-DMA)
+FastLED.addLeds<WS2812B, 5>(leds1, 512).setDMA(true);   // 48 words (DMA)
+FastLED.addLeds<WS2812B, 6>(leds2, 512);                // 48 words (non-DMA)
 FastLED.addLeds<WS2812B, 7>(leds3, 512);                // 96 words (non-DMA)
 // Total: 192 words = ✅ FITS (exact capacity)
 
 // Pattern 2: All DMA (if single channel) - ESP32-S3
-FastLED.addLeds<WS2812B, 5>(leds1, 512).setDMA(true);   // 0 words (DMA)
-FastLED.addLeds<WS2812B, 6>(leds2, 512);                // 96 words (fallback non-DMA)
+FastLED.addLeds<WS2812B, 5>(leds1, 512).setDMA(true);   // 48 words (DMA)
+FastLED.addLeds<WS2812B, 6>(leds2, 512);                // 48 words (fallback non-DMA)
 FastLED.addLeds<WS2812B, 7>(leds3, 512);                // 96 words (non-DMA)
 // Note: Only first channel gets DMA (1 DMA slot), others fallback
 
 // Pattern 3: External memory reservation (USB CDC active)
 #include "platforms/esp/32/drivers/rmt/rmt_5/rmt_memory_manager.h"
 RmtMemoryManager::getInstance().reserveExternalMemory(48, 0);  // USB CDC
-FastLED.addLeds<WS2812B, 5>(leds1, 512).setDMA(true);   // 0 words (DMA)
+FastLED.addLeds<WS2812B, 5>(leds1, 512).setDMA(true);   // 48 words (DMA)
 FastLED.addLeds<WS2812B, 6>(leds2, 512);                // 96 words (non-DMA)
 // Available: 192 - 48 = 144 words
-// Total: 96 words = ✅ FITS (48 words remaining)
+// Total: 144 words = ✅ FITS (exact capacity)
 ```
 
 **See [Troubleshooting](#troubleshooting) section for detailed solutions to memory allocation failures.**
@@ -372,19 +371,20 @@ void setup() {
 **Solution**:
 1. Check platform limits (see table above)
 2. Reduce number of channels or LED count
-3. Use DMA channels (bypass on-chip memory)
+3. Use the DMA channel (one on-chip block on the ESP32-S3)
 4. Lower buffering values
 
 **Example (ESP32-S3)**:
 ```cpp
-// WRONG: 4× buffering on 2 channels exceeds 192 TX words
+// Two channels cannot both have 4× buffering: 384 words, but only 192 exist.
+// The driver gives each one less instead of failing.
 RmtMemoryManager::getInstance().setMemoryBlockStrategy(4, 4);
-FastLED.addLeds<WS2812B, 5>(leds1, NUM_LEDS);  // 192 words
-FastLED.addLeds<WS2812B, 6>(leds2, NUM_LEDS);  // 192 words (FAILS!)
+FastLED.addLeds<WS2812B, 5>(leds1, NUM_LEDS);  // 96 words
+FastLED.addLeds<WS2812B, 6>(leds2, NUM_LEDS);  // 96 words
 
-// CORRECT: Mix DMA + non-DMA or reduce buffering
-FastLED.addLeds<WS2812B, 5>(leds1, NUM_LEDS).setDMA(true);  // 0 words (DMA)
-FastLED.addLeds<WS2812B, 6>(leds2, NUM_LEDS);                // 192 words (OK)
+// Larger buffer for one strip: put the other on DMA
+FastLED.addLeds<WS2812B, 5>(leds1, NUM_LEDS).setDMA(true);  // 48 words (DMA)
+FastLED.addLeds<WS2812B, 6>(leds2, NUM_LEDS);                // 144 words (3x, OK)
 ```
 
 #### Issue: Increased flicker after reducing buffering
@@ -657,7 +657,7 @@ These limits are not guarantees. The driver picks the largest block count, up to
 | ESP32-C3/C6/H2 | 1 | 2× (96 words) | 2× (96 words) |
 | ESP32-C3/C6/H2 | 2 or more | 1× (48 words) | 1× (48 words) |
 
-When the memory does not divide evenly, some channels get more than the smallest size. On the ESP32-S3, a strip on the DMA channel uses no on-chip memory and does not count here.
+When the memory does not divide evenly, some channels get more than the smallest size. The ESP32-S3 rows assume no strip uses DMA. A strip on the DMA channel is not counted, but it takes 48 of the 192 words. With one DMA strip created first, one more strip gets 96 words (144 with a network), and two more get 48 and 96 with or without a network.
 
 #### 3. Resizing When the Network Changes
 
@@ -874,16 +874,16 @@ build_flags =
 - Total memory: 192 words (ESP32-S3)
 - Reserved by USB CDC: 48 words (external RMT usage)
 - Available: 192 - 48 = 144 words
-- Requested: Channel 0 (DMA, 0 words) + Channel 1 (non-DMA, 96 words) + Channel 2 (non-DMA, 96 words) = 192 words
+- Requested at the time: Channel 0 (DMA, then counted as 0 words) + Channel 1 (non-DMA, 96 words) + Channel 2 (non-DMA, 96 words) = 192 words
 - Result: ❌ Third channel fails (needs 96, only 48 available)
 
 **Solutions**:
 
 1. **Use DMA channels** (Recommended):
    ```cpp
-   // DMA bypasses on-chip memory (uses DRAM instead)
-   FastLED.addLeds<WS2812B, PIN1>(leds1, NUM_LEDS).setDMA(true);  // 0 words
-   FastLED.addLeds<WS2812B, PIN2>(leds2, NUM_LEDS);               // 96 words
+   // The DMA channel takes one on-chip block; its pixel data is in DRAM
+   FastLED.addLeds<WS2812B, PIN1>(leds1, NUM_LEDS).setDMA(true);  // 48 words
+   FastLED.addLeds<WS2812B, PIN2>(leds2, NUM_LEDS);               // 48 words
    FastLED.addLeds<WS2812B, PIN3>(leds3, NUM_LEDS);               // 96 words
    // Total: 192 words (fits in 192 total)
    ```
@@ -919,7 +919,7 @@ build_flags =
 **Memory Allocation Formula**:
 ```
 Non-DMA channels: up to 2× buffer = 2 × 48 words = 96 words each
-DMA channels: 0 words (uses DRAM buffer)
+DMA channels: 1 block = 48 words on ESP32-S3 (pixel data uses a DRAM buffer)
 Network mode: up to 3× buffer = 3 × 48 words = 144 words each
 
 Available = Total - Reserved - Allocated

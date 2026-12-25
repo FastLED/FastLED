@@ -730,7 +730,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 
         // STEP 1: Try DMA channel creation (first channel only on ESP32-S3)
         if (tryDMA && dataSize > 0) {
-            // Allocate memory from memory manager (DMA bypasses on-chip memory).
+            // Allocate memory from memory manager (one on-chip block on ESP32-S3).
             // Status-code variant avoids result<> ABI at call site (#2856 item 3.5).
             size_t dma_alloc_words = 0;
             if (!memMgr.tryAllocateTx(state->memoryChannelId, true,
@@ -829,7 +829,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             // 2. Too many non-DMA channels requested
             // 3. Network mode requires 3x buffering but insufficient memory
             //
-            // Note: DMA channels consume 0 on-chip words, but ESP32-S3 only has
+            // Note: ESP32-S3 DMA channels take one on-chip block, and there is only
             // 1 DMA channel. Subsequent channels must use non-DMA (on-chip memory).
 #if FL_HAS_WARN
             emitRmtChannelWarning(
