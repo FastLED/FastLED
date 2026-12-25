@@ -78,9 +78,12 @@ def test_snapshot_keeps_current_pch_and_never_restores_an_old_one(
     inputs.write_text("two")
     assert "[zccache-meson] miss" in configure("--reconfigure")
 
-    # A hit must leave that PCH alone: deleting it would rebuild every test.
+    # A hit must neither delete nor overwrite the PCH built since then.
+    for name in _PCH_FILES:
+        (pch_dir / name).write_text("rebuilt")
     assert "[zccache-meson] hit" in configure("--reconfigure")
-    assert sorted(p.name for p in pch_dir.iterdir()) == sorted(_PCH_FILES)
+    contents = {p.name: p.read_text() for p in pch_dir.iterdir()}
+    assert contents == dict.fromkeys(_PCH_FILES, "rebuilt")
 
     # After a clean, the same snapshot must not bring the old PCH back.
     shutil.rmtree(build_dir)
