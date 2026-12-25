@@ -2,7 +2,7 @@
 
 `collect` builds an example for each board through `ci/bloat.py` and records
 the image flash and attributed RAM. `render` compares two such files and
-prints one markdown table: the PR's size with its delta from the merge base.
+prints one markdown table: the PR's size with its delta from the target branch.
 `plan` picks the boards worth measuring from the pull request's changed files.
 
     uv run ci/memory_report.py collect --out head.json uno esp32s3
@@ -48,7 +48,7 @@ def plan(changed: list[str], labels: list[str], everything: bool) -> list[str]:
     that is not a size target here is not measured.
     """
     # Imported lazily: the measure job runs a copy of this file against the
-    # merge base, and only needs `collect` there.
+    # target branch, and only needs `collect` there.
     from ci.changed_targets import boards_for
 
     if everything:
@@ -119,11 +119,11 @@ def _cell(size: int, base: int) -> str:
 def render(base: Sizes, head: Sizes, example: str) -> str:
     lines = [
         MARKER,
-        "### Memory usage (this PR vs. its merge base)",
+        "### Memory usage (this PR vs. its target branch)",
         "",
         f"Change in `examples/{example}` per target. The left number is this PR's "
         "image flash / attributed RAM in bytes; the colored delta is the change "
-        "from the merge base (red ↑ is larger, green ↓ is smaller, Same is unchanged).",
+        "from the target branch (red ↑ is larger, green ↓ is smaller, Same is unchanged).",
         "",
         "| Target | FLASH [bytes] | RAM [bytes] |",
         "|---|---:|---:|",
