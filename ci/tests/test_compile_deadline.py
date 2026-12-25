@@ -156,23 +156,70 @@ assert needed <= set(sys.modules)
     assert done.returncode == 0
 
 
-def test_a_compiler_that_survives_the_kill_is_named(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+class _FakeProcess:
+    """A process that ignores kills, or one of a tree that is still growing."""
+
+    def __init__(self, pid: int, status: str = psutil.STATUS_DISK_SLEEP) -> None:
+        self.pid = pid
+        self._status = status
+        self.children_found: list[list[_FakeProcess]] = []
+        self.calls: list[str] = []
+
+    def suspend(self) -> None:
+        self.calls.append("suspend")
+
+    def kill(self) -> None:
+        self.calls.append("kill")
+
+    def status(self) -> str:
+        return self._status
+
+    def children(self, recursive: bool) -> list[_FakeProcess]:
+        assert recursive
+        if len(self.children_found) > 1:
+            return self.children_found.pop(0)
+        return self.children_found[0]
+
+
+def _kill_fake_tree(
+    monkeypatch: pytest.MonkeyPatch, scans: list[list[_FakeProcess]]
+) -> tuple[_FakeProcess, list[float]]:
+    # No real process has such a number, so no group is found either.
+    parent = _FakeProcess(2**31 - 1)
+    parent.children_found = scans
     waits: list[float] = []
 
     def nothing_ends(
-        procs: list[psutil.Process], timeout: float
-    ) -> tuple[list[psutil.Process], list[psutil.Process]]:
+        procs: list[_FakeProcess], timeout: float
+    ) -> tuple[list[_FakeProcess], list[_FakeProcess]]:
         waits.append(timeout)
         return [], procs
 
+    monkeypatch.setattr(psutil, "Process", lambda _pid: parent)
     monkeypatch.setattr(psutil, "wait_procs", nothing_ends)
-    grandchild = _hang_with_grandchild(monkeypatch)
-    assert f"Still running after the kill: PID {grandchild.pid}" in (
-        capsys.readouterr().err
-    )
+    compile_mod._kill_compile_tree(parent.pid)
+    return parent, waits
+
+
+def test_a_compiler_that_survives_the_kill_is_named(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stuck = _FakeProcess(2**31 - 2)
+    ended = _FakeProcess(2**31 - 3, status=psutil.STATUS_ZOMBIE)
+    _, waits = _kill_fake_tree(monkeypatch, [[stuck, ended]])
+    stderr = capsys.readouterr().err
+    assert f"Still running after the kill: PID {stuck.pid}\n" in stderr
     assert waits == [compile_mod._COMPILE_KILL_WAIT_SECONDS]
+
+
+def test_a_compiler_started_during_the_search_is_killed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = _FakeProcess(2**31 - 2)
+    late = _FakeProcess(2**31 - 3)
+    parent, _ = _kill_fake_tree(monkeypatch, [[first], [first, late]])
+    # Everything is suspended before the first kill, so nothing can follow.
+    assert [p.calls for p in (parent, first, late)] == [["suspend", "kill"]] * 3
 
 
 def test_progressing_child_can_be_quiet_for_more_than_warning_threshold(

@@ -10,7 +10,7 @@ from collections import deque
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, cast
+from typing import TYPE_CHECKING, Optional, cast
 
 from running_process import RunningProcess
 
@@ -42,6 +42,10 @@ from ci.util.host_load import load_scale
 from ci.util.output_formatter import TimestampFormatter
 from ci.util.tee import StreamTee
 from ci.util.timestamp_print import ts_print as _ts_print
+
+
+if TYPE_CHECKING:
+    import psutil
 
 
 # Maximum number of retries when ld.lld fails with 'permission denied' on
@@ -108,23 +112,34 @@ def _compile_process_tree(pid: int | None) -> str:
         return f"Process tree unavailable for PID {pid}: {exc}"
 
 
-def _kill_compile_tree(pid: int) -> None:
-    """Kill Meson and its compilers, and name those that do not go away.
+def _suspend_compile_tree(
+    parent: "psutil.Process", compilers: "list[psutil.Process]"
+) -> None:
+    """Suspend the tree and add its processes to ``compilers``.
 
-    Not ``running_process.terminate_process_tree``: before and after its kill
-    it reads arguments, environment and threads of every process on the host,
-    and its timeout does not cover that.
-
-    Ninja gives each command its own process group. That still finds a
-    compiler whose wrapper has ended, which is no longer in the tree.
+    Until all are suspended, Ninja can still start another compiler, so look
+    again until nothing new turns up.
     """
     import psutil  # noqa: PLC0415 - failure path only
 
-    try:
-        parent = psutil.Process(pid)
-        compilers = parent.children(recursive=True)
-    except psutil.NoSuchProcess:
-        return
+    found = [parent]
+    while found:
+        for process in found:
+            try:
+                process.suspend()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+        known = set(compilers)
+        found = [p for p in parent.children(recursive=True) if p not in known]
+        compilers.extend(found)
+
+
+def _kill_processes(
+    parent: "psutil.Process", compilers: "list[psutil.Process]"
+) -> None:
+    """Kill the given processes and the process groups that they lead."""
+    import psutil  # noqa: PLC0415 - failure path only
+
     groups: set[int] = set()
     # Missing on Windows, which has no process groups of this kind.
     getpgid: Callable[[int], int] | None = getattr(os, "getpgid", None)
@@ -140,7 +155,6 @@ def _kill_compile_tree(pid: int) -> None:
             # Only groups led from inside the tree, never our own.
             if group in tree:
                 groups.add(group)
-    # The parent first, so that it starts no further compiler.
     for process in [parent, *compilers]:
         try:
             process.kill()
@@ -152,6 +166,32 @@ def _kill_compile_tree(pid: int) -> None:
                 killpg(group, sigkill)
             except (ProcessLookupError, PermissionError):
                 pass
+
+
+def _kill_compile_tree(pid: int) -> None:
+    """Kill Meson and its compilers, and name those that do not go away.
+
+    Not ``running_process.terminate_process_tree``: before and after its kill
+    it reads arguments, environment and threads of every process on the host,
+    and its timeout does not cover that.
+
+    Ninja gives each command its own process group. That still finds a
+    compiler whose wrapper has ended, which is no longer in the tree.
+    """
+    import psutil  # noqa: PLC0415 - failure path only
+
+    compilers: list[psutil.Process] = []
+    try:
+        parent = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return
+    try:
+        _suspend_compile_tree(parent, compilers)
+    except psutil.NoSuchProcess:
+        pass
+    finally:
+        # Also after an interrupt: nothing may stay behind suspended.
+        _kill_processes(parent, compilers)
     _, alive = psutil.wait_procs(compilers, timeout=_COMPILE_KILL_WAIT_SECONDS)
     pids: list[str] = []
     for process in alive:
