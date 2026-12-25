@@ -61,6 +61,35 @@ void show_batched_legacy(...) FL_NO_EXCEPT {
     driver.waitForReady();
 }
 
+/// Writes scaled wire-order RGB for `[out, end)`, advancing `pixels`.
+template <typename PixelControllerT>
+FASTLED_FORCE_INLINE void encode_rgb_run(PixelControllerT& pixels, u8* out,
+                                         u8* const end) FL_NO_EXCEPT {
+    for (; out != end; out += 3) {
+        pixels.loadAndScaleRGB(&out[0], &out[1], &out[2]);
+        pixels.stepDithering();
+        pixels.advanceData();
+    }
+}
+
+/// encode_rgb_run() on a local copy. Byte writes through `out` may alias
+/// `pixels`, so GCC reloads its fields for every pixel, with or without
+/// restrict: about 20 extra instructions per LED on an ESP32-C6 (#5718). A
+/// local copy cannot alias and stays in registers. It costs flash, so targets
+/// with tight size budgets use the plain loop (#5668).
+template <typename PixelControllerT>
+FASTLED_FORCE_INLINE void encode_rgb_run_local(PixelControllerT& pixels, u8* out,
+                                               u8* const end) FL_NO_EXCEPT {
+    PixelControllerT local(pixels);
+    encode_rgb_run(local, out, end);
+    // Not `pixels = local`: copying a controller rewinds its pixel count.
+    pixels.mData = local.mData;
+    pixels.mLenRemaining = local.mLenRemaining;
+    pixels.d[0] = local.d[0];
+    pixels.d[1] = local.d[1];
+    pixels.d[2] = local.d[2];
+}
+
 /// Plain-RGB WS2812 encode straight from the concrete PixelController into a
 /// pre-sized buffer (FastLED#5357). The generic PixelIterator path costs four
 /// type-erased calls per pixel plus a capacity check per byte (~115 us for 35
@@ -84,16 +113,12 @@ void encode_ws2812_rgb_direct(PixelControllerT& pixels, Buffer& encoded,
         encoded.clear();
         return;
     }
-    // Mark the output pointer restrict so high-register targets (RISC-V,
-    // Xtensa) can hoist PixelController fields without strict-aliasing reloads,
-    // while 8-register Thumb-1 targets (Cortex-M0+ / RP2040) avoid stack spills.
-    u8* FL_RESTRICT_PARAM out = encoded.data();
-    u8* const end = out + expectedSize;
-    for (; out != end; out += 3) {
-        pixels.loadAndScaleRGB(&out[0], &out[1], &out[2]);
-        pixels.stepDithering();
-        pixels.advanceData();
-    }
+    u8* const out = encoded.data();
+#if defined(FL_IS_ESP32)
+    encode_rgb_run_local(pixels, out, out + expectedSize);
+#else
+    encode_rgb_run(pixels, out, out + expectedSize);
+#endif
 }
 
 /// RGBW / RGBWW WS2812 encode straight from the concrete PixelController

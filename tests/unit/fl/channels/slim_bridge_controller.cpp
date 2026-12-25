@@ -880,6 +880,34 @@ FL_TEST_CASE("Direct RGB encode matches PixelIterator::writeWS2812 byte for byte
     }
 }
 
+// ESP32 encodes from a local copy of the controller (#5718). Hosts build the
+// plain loop, so check the helper directly: same bytes, same state afterwards.
+FL_TEST_CASE("Local-copy RGB encode matches the plain loop #5718") {
+    CRGB leds[37];
+    for (int i = 0; i < 37; ++i) {
+        leds[i] = CRGB(static_cast<u8>(i * 7 + 1), static_cast<u8>(255 - i * 5),
+                       static_cast<u8>(i * 13 + 3));
+    }
+    ColorAdjustment adjustment = ColorAdjustment::noAdjustment();
+    adjustment.premixed = CRGB(200, 97, 31);
+    const PixelController<GRB> base(leds, 37, adjustment, BINARY_DITHER);
+    PixelController<GRB> plain(base);
+    PixelController<GRB> local(base);
+
+    u8 expected[37 * 3] = {};
+    u8 actual[37 * 3] = {};
+    fl::detail::encode_rgb_run(plain, expected, expected + sizeof(expected));
+    fl::detail::encode_rgb_run_local(local, actual, actual + sizeof(actual));
+
+    FL_CHECK_EQ(fl::span<const u8>(actual), fl::span<const u8>(expected));
+    FL_CHECK_FALSE(local.has(1));
+    FL_CHECK_EQ(local.mLenRemaining, plain.mLenRemaining);
+    FL_CHECK(local.mData == plain.mData);
+    for (int i = 0; i < 3; ++i) {
+        FL_CHECK_EQ(local.d[i], plain.d[i]);
+    }
+}
+
 FL_TEST_CASE("Direct RGBW/RGBWW encode matches PixelIterator byte for byte #5377") {
     CRGB leds[70];  // more than two 32-pixel runs
     for (int i = 0; i < 70; ++i) {
