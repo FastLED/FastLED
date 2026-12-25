@@ -1,9 +1,13 @@
 """The routine native smoke inventory must never silently become a full sweep."""
 
 import io
+import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 from ci.native_ci import CPP_SMOKE, PY_SMOKE, main
@@ -105,3 +109,86 @@ def test_ci_platforms_unit_test_opens_every_host_suite() -> None:
     ):
         jobs = workflow(name)["jobs"]
         assert all("ci-platforms-unit-test" in job["if"] for job in jobs.values()), name
+
+
+SMOKE_STEPS = ("Python smoke tests", "Run Native Unit Smoke")
+
+
+def run_smoke_step(
+    tmp_path: Path, name: str, inventory: str, test_exit: int = 0
+) -> tuple[int, list[str]]:
+    """Run a real smoke step with stub commands; return its exit code and tests.
+
+    `inventory` is the body of the stub `ci-native`. The stub test commands log
+    their arguments, then exit with `test_exit`.
+    """
+    steps = workflow("template_unit_test.yml")["jobs"]["build"]["steps"]
+    script = next(step["run"] for step in steps if step.get("name") == name)
+    bin_dir = tmp_path / "bin"
+    runner_temp = tmp_path / "runner temp"
+    bin_dir.mkdir()
+    runner_temp.mkdir()
+    log = tmp_path / "ran.txt"
+    runner = f'#!/usr/bin/env bash\necho "$@" >> "{log}"\nexit {test_exit}\n'
+    (tmp_path / "ci-native").write_text(inventory)
+    for stub in (tmp_path / "test", bin_dir / "uv"):
+        stub.write_text(runner)
+        stub.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "RUNNER_TEMP": str(runner_temp),
+        "FASTLED_BUILD_MODE": "debug",
+    }
+    # The flags GitHub uses for `shell: bash`.
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        timeout=60,
+    )
+    return result.returncode, log.read_text().splitlines() if log.exists() else []
+
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="stubs are POSIX scripts")
+
+
+@posix_only
+@pytest.mark.parametrize("name", SMOKE_STEPS)
+def test_smoke_step_runs_every_listed_test(tmp_path: Path, name: str) -> None:
+    code, ran = run_smoke_step(tmp_path, name, "printf 'one\\ntwo\\n'\n")
+    assert code == 0
+    assert "one" in " ".join(ran) and "two" in " ".join(ran)
+
+
+@posix_only
+@pytest.mark.parametrize("name", SMOKE_STEPS)
+def test_smoke_step_fails_when_a_test_fails(tmp_path: Path, name: str) -> None:
+    code, ran = run_smoke_step(tmp_path, name, "echo one\n", test_exit=3)
+    assert code == 3
+    assert len(ran) == 1
+
+
+@posix_only
+@pytest.mark.parametrize("name", SMOKE_STEPS)
+@pytest.mark.parametrize("inventory", ["true\n", "exit 7\n", "echo one\nexit 7\n"])
+def test_smoke_step_fails_on_an_empty_or_broken_inventory(
+    tmp_path: Path, name: str, inventory: str
+) -> None:
+    code, ran = run_smoke_step(tmp_path, name, inventory)
+    assert code != 0
+    assert ran == []
+
+
+def test_workflows_do_not_read_process_substitution() -> None:
+    # `mapfile < <(cmd)` drops cmd's exit status, and is the likely
+    # trigger of a Git Bash crash (FastLED #5778). Write to a file first.
+    files = [p for p in (ROOT / ".github").rglob("*") if p.suffix in (".yml", ".yaml")]
+    assert files
+    offenders = [
+        str(path.relative_to(ROOT))
+        for path in files
+        if re.search(r"<\s*<\(", path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []
