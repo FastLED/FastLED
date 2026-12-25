@@ -8,7 +8,6 @@
 ///        - Self-deleting FreeRTOS worker frees stack RAM once synced & cached.
 
 #include "platforms/esp/32/fastled_root_certs.h"
-#include "platforms/esp/32/net/netif_ip.h"
 #include "platforms/esp/32/sntp_lock.h"
 #include "platforms/world_clock.h"
 
@@ -43,6 +42,7 @@
 #include "fl/stl/vector.h"
 #include "fl/time/calendar.h"
 #include "fl/time/wall_clock.h"
+#include "platforms/esp/32/net/netif_ip.h"
 
 namespace fl {
 namespace platforms {

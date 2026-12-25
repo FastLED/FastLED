@@ -3,7 +3,6 @@
 /// @file platforms/esp/32/link/link_impl.cpp.hpp
 /// @brief Pure ESP-IDF FastLED Link implementation (zero Arduino/cJSON/sprintf/crt_bundle bloat).
 
-#include "platforms/esp/32/net/netif_ip.h"
 #include "platforms/esp/32/ota_slot_lock.h"
 #include "platforms/esp/32/sntp_lock.h"
 #include "platforms/link.h"
@@ -49,6 +48,7 @@
 #include "fl/stl/span.h"
 #include "fl/stl/vector.h"
 #include "platforms/esp/32/link/root_certs.h"
+#include "platforms/esp/32/net/netif_ip.h"
 
 namespace fl {
 namespace platforms {
