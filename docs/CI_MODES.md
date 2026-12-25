@@ -32,14 +32,15 @@ uv run ci/changed_targets.py --changed-file changed.txt --boards
 
 **Nightly.** Every board, size, QEMU, AVR8JS, bloat and WASM workflow, plus the
 Zephyr, bare ESP-IDF, extra-libs and clone-and-compile builds, runs on `master`
-once a night. `ci/nightly_boards.py` starts them at 01:20 Pacific and skips any
-workflow that already passed on the same commit, so an unchanged green `master`
-starts nothing. At 07:20 it reads the results. Failures go into one open issue
+once a day. `ci/nightly_boards.py` starts them between 08:20 and 13:50 Pacific,
+at most 12 at a time so pull requests and the merge queue keep their runners. It
+skips any workflow that already passed on the same commit, so an unchanged green
+`master` starts nothing. At 15:20 it reads the results. Failures go into one open issue
 labeled `nightly-boards`, with the boards and the commits since each last
 passed; the issue closes itself after a green night.
 
 **What this gives up.** A compile error or a size increase on a platform the
-pull request did not touch is found the next morning, not on the pull request.
+pull request did not touch is found within a day, not on the pull request.
 Add a `ci-platform:<board>` label when a change is likely to do that.
 
 ## Routine and full runs

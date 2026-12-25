@@ -1,11 +1,13 @@
 """Build every board on master once a night, and keep one issue on what broke.
 
 Pull requests build one board (ci/changed_targets.py), so this is where a break
-or a size increase on another platform shows up. `ci-labels.yml` runs it twice:
+or a size increase on another platform shows up. `ci-labels.yml` runs it in two steps:
 
-  dispatch   Start each board workflow that has no passing run on master's
-             current commit. If master has not changed since a green night,
-             nothing is left to start.
+  dispatch   Every half hour, start the next few board workflows that have no
+             passing run on the commit the first dispatch saw. Only MAX_ACTIVE
+             run at once, so the matrix never fills the runner pool that pull
+             requests and the merge queue need. If master has not changed since
+             a green night, nothing is left to start.
   report     Hours later, read the results. Failures go into one open issue
              with the commit range to search; a green night closes it.
 
@@ -37,41 +39,12 @@ EXTRA_WORKFLOWS = (
 )
 # A report covers the runs the same night's dispatch started.
 WINDOW = timedelta(hours=12)
+MAX_ACTIVE = 12
 
 
 def nightly_workflows() -> list[str]:
     """Every board, size, QEMU, AVR8JS, bloat and WASM workflow."""
     return sorted({*board_jobs(), *test_jobs(), *EXTRA_WORKFLOWS})
-
-
-def passed_or_running(sha: str, workflow: str) -> bool:
-    return any(
-        get_str(run, "status") != "completed" or get_str(run, "conclusion") == "success"
-        for run in dispatched_runs(sha, workflow)
-    )
-
-
-def dispatch(sha: str) -> int:
-    failed: list[str] = []
-    started = 0
-    for workflow in nightly_workflows():
-        try:
-            if passed_or_running(sha, workflow):
-                continue
-            api("POST", f"actions/workflows/{workflow}/dispatches", {"ref": "master"})
-        except urllib.error.URLError as exc:
-            # One bad workflow must not stop the rest of the night. It has no
-            # run, so the report lists it as well.
-            print(f"could not start {workflow}: {exc}", file=sys.stderr)
-            failed.append(workflow)
-        else:
-            started += 1
-    print(
-        f"tonight's commit is {sha}: started {started}, could not start {len(failed)}"
-    )
-    if not started and not failed:
-        print("every board already passed on this commit")
-    return 1 if failed else 0
 
 
 @dataclass(frozen=True)
@@ -98,10 +71,51 @@ def _is_recent(run: JsonObject, now: datetime) -> bool:
 
 
 def tonight(now: datetime) -> str:
-    """The commit this night's dispatch saw. master may have moved since."""
+    """The commit this night's first dispatch saw. master may have moved since."""
     scheduled = _runs("ci-labels.yml", event="schedule")
     recent = [run for run in scheduled if _is_recent(run, now)]
     return get_str(recent[-1], "head_sha") if recent else master_sha()
+
+
+def dispatch(now: datetime) -> int:
+    sha = tonight(now)
+    waiting: list[str] = []
+    active = 0
+    failed: list[str] = []
+    for workflow in nightly_workflows():
+        try:
+            on_commit = dispatched_runs(sha, workflow)
+            on_master = _runs(workflow, event="workflow_dispatch", branch="master")
+        except urllib.error.URLError as exc:
+            # One bad workflow must not stop the rest of the night.
+            print(f"could not read {workflow}: {exc}", file=sys.stderr)
+            failed.append(workflow)
+            continue
+        # A run that failed tonight is for the report, not for another try.
+        started = [run for run in on_master if _is_recent(run, now)]
+        unfinished = [
+            run
+            for run in [*on_commit, *started]
+            if get_str(run, "status") != "completed"
+        ]
+        if unfinished:
+            active += 1
+        elif not started and not any(
+            get_str(run, "conclusion") == "success" for run in on_commit
+        ):
+            waiting.append(workflow)
+    batch = waiting[: max(0, MAX_ACTIVE - active)]
+    for workflow in batch:
+        try:
+            api("POST", f"actions/workflows/{workflow}/dispatches", {"ref": "master"})
+        except urllib.error.URLError as exc:
+            print(f"could not start {workflow}: {exc}", file=sys.stderr)
+            failed.append(workflow)
+    print(
+        f"tonight's commit is {sha}: {active} running, {len(batch)} started, "
+        f"{len(waiting) - len(batch)} waiting, {len(failed)} errors"
+    )
+    return 1 if failed else 0
 
 
 def check(workflow: str, sha: str, now: datetime) -> Failure | None:
@@ -201,9 +215,8 @@ def main() -> int:
     )
     parser.add_argument("command", choices=("dispatch", "report"))
     args = parser.parse_args(namespace=Args())
-    if args.command == "dispatch":
-        return dispatch(master_sha())
-    return report(datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+    return dispatch(now) if args.command == "dispatch" else report(now)
 
 
 if __name__ == "__main__":

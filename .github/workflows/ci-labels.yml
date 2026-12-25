@@ -8,11 +8,12 @@ on:
     branches: [master]
     types: [opened, synchronize, reopened, labeled, unlabeled]
   merge_group:
-  # Nightly board matrix (ci/nightly_boards.py): start it, then report on it.
+  # Nightly board matrix (ci/nightly_boards.py): a few boards every half hour,
+  # then a report. It starts after 08:00, when the whole runner pool is up.
   schedule:
-    - cron: '20 1 * * *'
+    - cron: '20,50 8-13 * * *'
       timezone: America/Los_Angeles
-    - cron: '20 7 * * *'
+    - cron: '20 15 * * *'
       timezone: America/Los_Angeles
 
 permissions:
@@ -162,7 +163,7 @@ jobs:
       - name: Start or report the nightly board matrix
         env:
           GH_TOKEN: ${{ github.token }}
-          NIGHTLY_STEP: ${{ github.event.schedule == '20 1 * * *' && 'dispatch' || 'report' }}
+          NIGHTLY_STEP: ${{ github.event.schedule == '20,50 8-13 * * *' && 'dispatch' || 'report' }}
         run: uv run python -m ci.nightly_boards "$NIGHTLY_STEP"
 
   # Merge queue gate. The queue tests the exact merge result with the same

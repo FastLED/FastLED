@@ -92,9 +92,9 @@ def test_dispatch_starts_only_what_has_not_passed_on_this_commit(
 ) -> None:
     github.runs = {
         "avr.yml": [run(HEAD, "success")],
-        "esp.yml": [run(HEAD, "failure"), run(OLD, "success")],
+        "esp.yml": [run(HEAD, "failure", LAST_WEEK), run(OLD, "success", LAST_WEEK)],
     }
-    assert nightly_boards.dispatch(HEAD) == 0
+    assert nightly_boards.dispatch(NOW) == 0
     assert [path for _, path, _ in github.calls] == [
         "actions/workflows/esp.yml/dispatches"
     ]
@@ -103,7 +103,7 @@ def test_dispatch_starts_only_what_has_not_passed_on_this_commit(
 def test_an_unchanged_green_master_starts_nothing(github: FakeGitHub) -> None:
     old = run(HEAD, "success", LAST_WEEK)
     github.runs = {"avr.yml": [old], "esp.yml": [old]}
-    assert nightly_boards.dispatch(HEAD) == 0
+    assert nightly_boards.dispatch(NOW) == 0
     assert github.calls == []
     # Still green in the report, although nothing ran last night.
     assert report(NOW) == 0
@@ -169,7 +169,7 @@ def test_a_merge_after_an_idle_night_is_not_a_failure(github: FakeGitHub) -> Non
 def test_a_release_sweep_on_the_same_commit_counts(github: FakeGitHub) -> None:
     sweep = [run(HEAD, "success", branch="release-candidate/4.0.0-b")]
     github.runs = {"avr.yml": sweep, "esp.yml": sweep}
-    assert nightly_boards.dispatch(HEAD) == 0
+    assert nightly_boards.dispatch(NOW) == 0
     assert github.calls == []
     assert report(NOW) == 0
 
@@ -180,3 +180,34 @@ def test_an_api_error_does_not_hide_another_failure(github: FakeGitHub) -> None:
     assert report(NOW) == 1
     body = str(github.calls[0][2]["body"])
     assert "`esp.yml`" in body and "could not read" in body
+
+
+def test_dispatch_is_paced(github: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(nightly_boards, "MAX_ACTIVE", 1)
+    assert nightly_boards.dispatch(NOW) == 0
+    assert [path for _, path, _ in github.calls] == [
+        "actions/workflows/avr.yml/dispatches"
+    ]
+    github.calls.clear()
+    github.runs = {"avr.yml": [run(HEAD, "")]}
+    assert nightly_boards.dispatch(NOW) == 0
+    assert github.calls == []
+
+
+def test_a_board_runs_once_a_night(github: FakeGitHub) -> None:
+    # master moved between two dispatches, and the first try failed.
+    github.runs = {
+        "ci-labels.yml": [run(OLD, "success")],
+        "avr.yml": [run(HEAD, "failure")],
+        "esp.yml": [run(HEAD, "success")],
+    }
+    assert nightly_boards.dispatch(NOW) == 0
+    assert github.calls == []
+
+
+def test_every_scheduled_time_maps_to_a_step() -> None:
+    text = (WORKFLOWS / "ci-labels.yml").read_text(encoding="utf-8")
+    crons = [line.split("'")[1] for line in text.splitlines() if "- cron:" in line]
+    first, second = crons
+    assert f"schedule == '{first}' && 'dispatch' || 'report'" in text
+    assert first != second
