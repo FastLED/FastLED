@@ -30,7 +30,7 @@
 
 #include "fl/fx/2d/fluid_solver.h"
 #if FL_FLUIDSIM_VORTICITY_CONFINEMENT
-#include "fl/fx/2d/fluid_vorticity.h"
+#include "fl/fx/2d/vorticity_confinement.h"
 #endif
 #include "fl/fx/fx2d.h"
 #include "fl/math/xymap.h"
@@ -58,11 +58,10 @@ using FluidVorticity = NoVorticity;
 #endif
 } // namespace detail
 
-FASTLED_SHARED_PTR(FluidSim);
-
-// Marks the constructor's symbol when confinement is on. A sketch and a library
-// built with different settings disagree about the size of FluidSim; the mark
-// turns that into a link error instead of memory corruption.
+// Marks the class name when confinement is on, and with it every symbol that
+// names the class. A sketch and a library built with different settings disagree
+// about the size of FluidSim; the mark turns that into a link error instead of
+// memory corruption, also for a FluidSim that was constructed elsewhere.
 #if FL_FLUIDSIM_VORTICITY_CONFINEMENT &&                                       \
     (defined(__GNUC__) || defined(__clang__))
 #define FL_FLUIDSIM_BUILD_TAG                                                  \
@@ -71,6 +70,9 @@ FASTLED_SHARED_PTR(FluidSim);
 #else
 #define FL_FLUIDSIM_BUILD_TAG
 #endif
+
+class FL_FLUIDSIM_BUILD_TAG FluidSim; // clang allows the mark only here
+FASTLED_SHARED_PTR(FluidSim);
 
 /// Color mapping modes for rendering scalar fluid density to CRGB.
 enum class FluidColorMode : u8 {
@@ -104,7 +106,6 @@ struct FluidSimConfig {
 /// addDensity() / step().
 class FluidSim : public Fx2d {
   public:
-    FL_FLUIDSIM_BUILD_TAG
     FluidSim(const XYMap &xyMap,
              const FluidSimConfig &config = FluidSimConfig()) FL_NO_EXCEPT;
     FluidSim(const FluidSim &) FL_NO_EXCEPT = delete;
@@ -127,12 +128,8 @@ class FluidSim : public Fx2d {
     /// never returns more than nine tenths of the energy that advection
     /// removes, so a high value cannot make the simulation blow up; at 60 fps
     /// values above about 5 therefore change little.
-    void setVorticityConfinement(float strength) FL_NO_EXCEPT {
-        mSolver.setStrength(strength);
-    }
-    float vorticityConfinement() const FL_NO_EXCEPT {
-        return mSolver.strength();
-    }
+    void setVorticityConfinement(float strength) FL_NO_EXCEPT;
+    float vorticityConfinement() const FL_NO_EXCEPT;
 #else
     template <typename T> void setVorticityConfinement(T) FL_NO_EXCEPT {
         FL_STATIC_ASSERT(sizeof(T) == 0,

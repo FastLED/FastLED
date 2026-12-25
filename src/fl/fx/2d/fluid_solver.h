@@ -407,7 +407,7 @@ struct FluidFixedOps {
 };
 
 /// Default Vorticity policy: no confinement, no state and no code.
-/// The alternative is VorticityConfinement in fluid_vorticity.h.
+/// The alternative is VorticityConfinement in vorticity_confinement.h.
 class NoVorticity {
   protected:
     template <typename Solver>

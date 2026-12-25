@@ -1,11 +1,12 @@
-/// @file fluid_vorticity.hpp
+/// @file vorticity_confinement.hpp
 /// @brief Vorticity confinement for FluidSim (#5418)
 ///
 /// The library under test is built with FL_FLUIDSIM_VORTICITY_CONFINEMENT off.
 /// These tests instantiate the solver that the flag selects, so the enabled
 /// path is covered by the normal test build.
 
-#include "fl/fx/2d/fluid_vorticity.h"
+#include "FastLED.h"
+#include "fl/fx/2d/vorticity_confinement.h"
 #include "test.h"
 #include "fl/math/math.h"
 #include "fl/stl/limits.h"
@@ -77,8 +78,6 @@ void stepJets(Solver &solver, int frame, float force, u16 iterations = 12) {
     step(solver, iterations);
 }
 
-} // namespace
-
 template <typename Ops> void checkKeepsSpin() {
     FluidSolver<Ops> off;
     Confined<Ops> on; // default strength
@@ -95,10 +94,14 @@ template <typename Ops> void checkKeepsSpin() {
     FL_CHECK_LT(energy(on), start);
 }
 
+} // namespace
+
 FL_TEST_CASE("FluidSim vorticity - small vortex keeps its spin longer") {
     checkKeepsSpin<FluidFloatOps>();
     checkKeepsSpin<FluidFixedOps>();
 }
+
+namespace {
 
 template <typename Ops> void checkStrengthZero() {
     FluidSolver<Ops> off;
@@ -121,10 +124,14 @@ template <typename Ops> void checkStrengthZero() {
     FL_CHECK_EQ(different, 0);
 }
 
+} // namespace
+
 FL_TEST_CASE("FluidSim vorticity - strength 0 matches the plain solver") {
     checkStrengthZero<FluidFloatOps>();
     checkStrengthZero<FluidFixedOps>();
 }
+
+namespace {
 
 template <typename Ops> void checkBadStrengths() {
     Confined<Ops> solver;
@@ -136,6 +143,8 @@ template <typename Ops> void checkBadStrengths() {
     solver.setStrength(fl::numeric_limits<float>::infinity());
     FL_CHECK_LE(solver.strength(), 1.0e6f);
 }
+
+} // namespace
 
 FL_TEST_CASE("FluidSim vorticity - bad strengths turn it off") {
     checkBadStrengths<FluidFloatOps>();
@@ -160,6 +169,8 @@ FL_TEST_CASE("FluidSim vorticity - fixed cells track float cells") {
     }
     FL_CHECK_LT(worst, 1.0f / 255.0f);
 }
+
+namespace {
 
 template <typename Ops> void checkEnergyBounded() {
     // 12 is the default force; the other is far outside the useful range.
@@ -198,9 +209,50 @@ template <typename Ops> void checkEnergyBounded() {
     }
 }
 
+} // namespace
+
 FL_TEST_CASE("FluidSim vorticity - energy stays bounded at any strength") {
     checkEnergyBounded<FluidFloatOps>();
     checkEnergyBounded<FluidFixedOps>();
+}
+
+namespace {
+
+/// In a step too short to move anything, advection removes no energy, so the
+/// force is refused. No trace of it may reach the next step.
+template <typename Ops> void checkRefusedForceLeavesNoTrace() {
+    FluidSolver<Ops> plain;
+    Confined<Ops> confined;
+    FL_REQUIRE(plain.resize(16, 16));
+    FL_REQUIRE(confined.resize(16, 16));
+    addVortex(plain, 8.0f, 8.0f, 1.0f);
+    addVortex(confined, 8.0f, 8.0f, 1.0f);
+    confined.setStrength(1.0e6f);
+    plain.step(1.0e-6f, 0.0f, 0.0f, 1.0f, 12);
+    confined.step(1.0e-6f, 0.0f, 0.0f, 1.0f, 12);
+    // High viscosity and one iteration: the result depends on what the
+    // scratch fields held before.
+    confined.setStrength(0.0f);
+    plain.step(kDt, 1.0f, 0.0f, 1.0f, 1);
+    confined.step(kDt, 1.0f, 0.0f, 1.0f, 1);
+    float worst = 0.0f;
+    float fastest = 0.0f;
+    for (u16 y = 0; y < 16; ++y) {
+        for (u16 x = 0; x < 16; ++x) {
+            fastest = fl::max(fastest, fl::abs(plain.velocityX(x, y)));
+            worst = fl::max(worst, fl::abs(plain.velocityX(x, y) -
+                                           confined.velocityX(x, y)));
+        }
+    }
+    FL_CHECK_GT(fastest, 0.01f);
+    FL_CHECK_LT(worst, 0.001f * fastest);
+}
+
+} // namespace
+
+FL_TEST_CASE("FluidSim vorticity - a refused force leaves no trace") {
+    checkRefusedForceLeavesNoTrace<FluidFloatOps>();
+    checkRefusedForceLeavesNoTrace<FluidFixedOps>();
 }
 
 } // FL_TEST_FILE

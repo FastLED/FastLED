@@ -70,6 +70,16 @@ void FluidSim::step(float dt) FL_NO_EXCEPT {
                  mConfig.iterations);
 }
 
+#if FL_FLUIDSIM_VORTICITY_CONFINEMENT
+void FluidSim::setVorticityConfinement(float strength) FL_NO_EXCEPT {
+    mSolver.setStrength(strength);
+}
+
+float FluidSim::vorticityConfinement() const FL_NO_EXCEPT {
+    return mSolver.strength();
+}
+#endif
+
 void FluidSim::injectDefaultJets(float tSeconds, float dt) FL_NO_EXCEPT {
     const float jet = mConfig.jetSpeed;
     const float mag = mConfig.forceStrength;

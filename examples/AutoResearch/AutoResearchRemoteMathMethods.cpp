@@ -55,7 +55,7 @@
 #include "fl/stl/detail/memory_file_handle.h"
 #include "fl/fx/frame.h"
 #include "fl/fx/2d/fluid_sim.h"
-#include "fl/fx/2d/fluid_vorticity.h"
+#include "fl/fx/2d/vorticity_confinement.h"
 
 namespace {
 
@@ -64,6 +64,7 @@ namespace {
 // are not included.
 template <typename Ops, typename Vorticity = fl::detail::NoVorticity>
 double fluidStepUs(int w, int h, int frames) {
+    fl::Watchdog::instance().feed();
     fl::detail::FluidSolver<Ops, Vorticity> solver;
     if (!solver.resize(static_cast<fl::u16>(w), static_cast<fl::u16>(h))) {
         return -1.0;
@@ -264,8 +265,8 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
         if (compare) {
             // Before FluidSim exists: a second solver may not fit beside it.
             // Two steps are enough, since every step does the same work, and
-            // a float step takes 0.25 s on an ESP32-C6: with more of them
-            // this call would outlast the 5 s task watchdog.
+            // a float step takes 0.25 s on an ESP32-C6: many of them would
+            // outlast the 5 s task watchdog.
             response.set("step_float_us",
                          fluidStepUs<fl::detail::FluidFloatOps>(W, H, 2));
             response.set("step_fixed_us",
@@ -283,6 +284,7 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
                             VorticityConfinement<fl::detail::FluidFixedOps>>(
                     W, H, 2));
         }
+        fl::Watchdog::instance().feed();
         fl::FluidSim sim(xy);
         fl::vector<CRGB> leds(static_cast<fl::size>(W * H));
         fl::span<CRGB> span(leds.data(), leds.size());

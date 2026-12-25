@@ -1,4 +1,4 @@
-/// @file    fluid_vorticity.h
+/// @file    vorticity_confinement.h
 /// @brief   Vorticity confinement for FluidSolver
 ///
 /// Included by fluid_sim.h only when FL_FLUIDSIM_VORTICITY_CONFINEMENT is 1.
@@ -173,7 +173,7 @@ template <typename Ops> class VorticityConfinement {
         }
         s.setBnd(0, s.mP);
 
-        // mU0 and mV0 are free until the next step: collect the force there.
+        // mU0 and mV0 are not read again in this step: collect the force there.
         Energy after = 0;
         Energy along = 0;
         Energy square = 0;
@@ -201,19 +201,15 @@ template <typename Ops> class VorticityConfinement {
         const float share = affordableShare(
             energyReturn() * static_cast<float>(mEnergy - after),
             static_cast<float>(along), static_cast<float>(square));
-        if (!(share > 0.0f)) {
-            return;
+        if (share > 0.0f) {
+            applyForce(s, Math::toShare(share));
         }
-        const typename Math::Share scale = Math::toShare(share);
-        for (u16 j = 1; j <= s.mH; ++j) {
-            for (u16 i = 1; i <= s.mW; ++i) {
-                const size_t idx = s.ix(i, j);
-                s.mU[idx] = Math::apply(s.mU[idx], s.mU0[idx], scale);
-                s.mV[idx] = Math::apply(s.mV[idx], s.mV0[idx], scale);
-            }
+        // The next step's diffusion starts from what these two hold, so the
+        // force must not stay there.
+        for (size_t idx = 0; idx < s.mU.size(); ++idx) {
+            s.mU0[idx] = s.mU[idx];
+            s.mV0[idx] = s.mV[idx];
         }
-        s.setBnd(1, s.mU);
-        s.setBnd(2, s.mV);
     }
 
   private:
@@ -224,6 +220,20 @@ template <typename Ops> class VorticityConfinement {
     template <typename Solver>
     Math makeMath(const Solver &s, float dt) const FL_NO_EXCEPT {
         return Math(s.mU.size(), fl::min(mStrength * dt, 1.0f));
+    }
+
+    template <typename Solver>
+    static void applyForce(Solver &s,
+                           typename Math::Share share) FL_NO_EXCEPT {
+        for (u16 j = 1; j <= s.mH; ++j) {
+            for (u16 i = 1; i <= s.mW; ++i) {
+                const size_t idx = s.ix(i, j);
+                s.mU[idx] = Math::apply(s.mU[idx], s.mU0[idx], share);
+                s.mV[idx] = Math::apply(s.mV[idx], s.mV0[idx], share);
+            }
+        }
+        s.setBnd(1, s.mU);
+        s.setBnd(2, s.mV);
     }
 
     /// Largest share x in [0, 1] of the force f with
