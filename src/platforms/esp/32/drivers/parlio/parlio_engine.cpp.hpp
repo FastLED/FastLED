@@ -645,6 +645,8 @@ ParlioEngine::txDoneCallback(void* tx_unit,
     // Invalid buffer - set error flag
     if (!buffer_ptr || buffer_size == 0) {
         ctx->mRingError.store(true, fl::memory_order_release);
+        self->mErrorOccurred = true; // no further interrupt will come
+        self->mPollNeededCallback.invoke();
         return false;
     }
 
@@ -680,6 +682,8 @@ ParlioEngine::txDoneCallback(void* tx_unit,
     } else {
         // Submission failed - set error flag for CPU to detect
         ctx->mRingError.store(true, fl::memory_order_release);
+        self->mErrorOccurred = true; // no further interrupt will come
+        self->mPollNeededCallback.invoke();
     }
 
     return false; // No high-priority task woken
