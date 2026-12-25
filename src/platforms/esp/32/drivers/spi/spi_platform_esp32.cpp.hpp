@@ -57,7 +57,7 @@ FL_EXTERN_C int fl_spi_platform_isr_start(fl::u32 timer_hz) FL_NO_EXCEPT {
     config.user_data = nullptr;
     config.frequency_hz = timer_hz;
     config.priority = fl::isr::ISR_PRIORITY_HIGH;  // Level 3 on ESP32-C3
-    config.flags = fl::isr::ISR_FLAG_IRAM_SAFE;
+    // No ISR_FLAG_IRAM_SAFE: the handler calls code in flash.
 
     int result = fl::isr::attach_timer_handler(config, &s_isr_handle);
     if (result != 0) {
