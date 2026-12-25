@@ -301,6 +301,7 @@ export class FastLEDRuntime {
         type: 'module',
         name: 'fastled-background-worker',
       });
+      fastLEDEvents.emit('worker:created', {});
       this.worker.onmessage = (event: MessageEvent<WorkerResponseMessage>) => this.handleWorkerMessage(event);
       this.worker.onerror = (event: ErrorEvent) => {
         const msg = event.message || 'FastLED worker error';
@@ -810,6 +811,7 @@ export class FastLEDRuntime {
 
   setUiValue(id: string | number, value: UIValue, immediate = false): void {
     const key = String(id);
+    const previousValue = engineStore.getUiValue(key);
     engineStore.setUiValue(id, value);
     this.queuedUiChanges[key] = value;
     if (immediate) {
@@ -821,6 +823,8 @@ export class FastLEDRuntime {
     } else if (this.uiFlushRafId === null) {
       this.uiFlushRafId = window.requestAnimationFrame(this.flushQueuedUiChanges);
     }
+    // Last, because a listener may change this control again.
+    fastLEDEvents.emit('ui:changed', { elementId: key, value, previousValue });
   }
 
   async setGfxMode(mode: GfxMode): Promise<void> {

@@ -39,6 +39,7 @@
 #include "fl/math/simd.h"
 #include "AutoResearchSimd.h"
 #include "AutoResearchAnimartrixBench.h"
+#include "AutoResearchAudioFps.h"
 #include "AutoResearchWave8Expand.h"
 #include "AutoResearchParlioEncode.h"
 #include "AutoResearchTimingDrift.h"
@@ -438,6 +439,7 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
                 static_cast<fl::u32>(repeats),
                 stencil);
         response.set("success", bench.success);
+        if (!bench.success) response.set("error", bench.error);
         response.set("stencil", stencil_name.c_str());
         response.set("mean_us_per_update", bench.mean_us_per_update);
         response.set("std_dev_us_per_update", bench.std_dev_us_per_update);
@@ -448,17 +450,16 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
     // Wave2D perf benchmark — first task from meta #3113.
     //
     // Args: { W, H, iterations, stencil ("FivePoint" | "NinePointIsotropic"),
-    //         loads_only (bool, optional) }
+    //         loads_only (bool, optional),
+    //         storage ("default" | "internal" | "psram", optional) }
     //
     // Builds a WaveSimulation2D_Real, seeds it with a deterministic
     // checkerboard, optionally warms up, then times `iterations` calls to
     // update() using fl::micros(). Returns timing dict including us/update
     // and us/cell/update so we can compare scaling across platforms.
     //
-    // `loads_only=true` swaps update() for a memory-bound baseline (just
-    // sum every cell into a sink) so the gap between the two reveals
-    // compute vs memory cost — critical for the ESP32-S3 PSRAM-vs-SRAM
-    // analysis in sibling issue #3114.
+    // `loads_only=true` swaps update() for a sum over every cell. That is not
+    // a memory floor for update(), see runWavePerfLoadsOnly().
     remote.bind("wave2dPerf", [](const fl::json& args) -> fl::json {
         // Defaults sized so the test runs in a sensible budget on small
         // platforms (32x32 / 100 iters ~= 100-500 ms on M4-class).
@@ -467,6 +468,7 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
         int iterations = 100;
         fl::string stencil_name = "NinePointIsotropic";
         bool loads_only = false;
+        fl::string storage_name = "default";
         if (args.is_array() && args.size() >= 1 && args[0].is_object()) {
             const fl::json &cfg = args[0];
             if (cfg.contains("W") && cfg["W"].is_int()) {
@@ -484,6 +486,9 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
             if (cfg.contains("loads_only") && cfg["loads_only"].is_bool()) {
                 loads_only = cfg["loads_only"].as_bool().value();
             }
+            if (cfg.contains("storage") && cfg["storage"].is_string()) {
+                storage_name = cfg["storage"].as_string().value();
+            }
         }
 
         fl::json response = fl::json::object();
@@ -492,6 +497,19 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
         response.set("iterations", static_cast<int64_t>(iterations));
         response.set("stencil", stencil_name.c_str());
         response.set("loads_only", loads_only);
+        response.set("storage", storage_name.c_str());
+
+        using fl::wave_perf::GridStorage;
+        GridStorage storage = GridStorage::Default;
+        if (storage_name == "internal") {
+            storage = GridStorage::Internal;
+        } else if (storage_name == "psram") {
+            storage = GridStorage::Psram;
+        } else if (storage_name != "default") {
+            response.set("success", false);
+            response.set("error", "unknown_storage");
+            return response;
+        }
 
         // Refuse silly inputs. 1024 cap protects us from accidentally
         // requesting a multi-MB grid via a bad RPC payload.
@@ -513,18 +531,39 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
         const fl::wave_perf::WavePerfResult bench = loads_only
             ? fl::wave_perf::runWavePerfLoadsOnly(
                   static_cast<fl::u32>(W), static_cast<fl::u32>(H),
-                  static_cast<fl::u32>(iterations), stencil)
+                  static_cast<fl::u32>(iterations), stencil, storage)
             : fl::wave_perf::runWavePerf(
                   static_cast<fl::u32>(W), static_cast<fl::u32>(H),
-                  static_cast<fl::u32>(iterations), stencil);
+                  static_cast<fl::u32>(iterations), stencil, storage);
 
         response.set("success", bench.success);
+        if (!bench.success) {
+            response.set("error", bench.error);
+            return response;
+        }
+        // Where the simulation really is, whatever "storage" asked for. The
+        // object itself is a small part of it.
+        response.set("sim_sram_bytes", static_cast<int64_t>(bench.sim_sram_bytes));
+        response.set("sim_psram_bytes", static_cast<int64_t>(bench.sim_psram_bytes));
         response.set("total_us", static_cast<int64_t>(bench.total_us));
         response.set("us_per_update", bench.us_per_update);
         response.set("us_per_cell_per_update", bench.us_per_cell_per_update);
         response.set("fps_at_one_update_per_frame",
                      bench.fps_at_one_update_per_frame);
+        // 0: not counted (loads_only, or no instruction counter on this chip).
+        response.set("cycles_per_update",
+                     static_cast<int64_t>(bench.cycles_per_update));
+        response.set("instructions_per_update",
+                     static_cast<int64_t>(bench.instructions_per_update));
         return response;
+    });
+
+    // LED frame rate with the audio pipeline off and on (#2359).
+    remote.bind("audioFpsPerf", [](const fl::json& args) -> fl::json {
+        return autoresearch::audio_fps::request(args);
+    });
+    remote.bind("audioFpsResult", [](const fl::json&) -> fl::json {
+        return autoresearch::audio_fps::result();
     });
 
 #if FL_COLOR_PIPELINE_SHARED

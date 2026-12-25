@@ -18,7 +18,6 @@ from pathlib import Path
 DEFAULT_PR_ALLOWLIST = frozenset(
     {
         "unit_test_linux.yml",
-        "example_test_linux.yml",
         "build_uno.yml",
         "build_esp32s3.yml",
         "build_teensy41.yml",

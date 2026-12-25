@@ -60,9 +60,17 @@ void JsonUiManager::processPendingUpdates() FL_NO_EXCEPT {
     // Force immediate processing of pending updates (for testing)
 
     if (mHasPendingUpdate) {
-        executeUiUpdates(mPendingJsonUpdate);
-        mPendingJsonUpdate = fl::json(); // Clear the pending update
+        // Take the pending changes first, so that one arriving while a
+        // component handles its update waits for the next frame.
+        const fl::json presses = mPendingPresses;
+        const fl::json updates = mPendingJsonUpdate;
+        mPendingPresses = fl::json();
+        mPendingJsonUpdate = fl::json();
         mHasPendingUpdate = false;
+        if (presses.is_object()) {
+            executeUiUpdates(presses);
+        }
+        executeUiUpdates(updates);
     }
 
 
@@ -165,8 +173,33 @@ void JsonUiManager::updateUiComponents(const char* jsonStr) FL_NO_EXCEPT {
     // FL_WARN("*** JsonUiManager pointer: " << this);
     // FL_WARN("*** BEFORE: mHasPendingUpdate=" << (mHasPendingUpdate ? "true" : "false"));
     
-    mPendingJsonUpdate = fl::json::parse(jsonStr);
-    mHasPendingUpdate = true;
+    const fl::json incoming = fl::json::parse(jsonStr);
+    if (!incoming.is_object()) {
+        executeUiUpdates(incoming); // Reports the malformed message
+        return;
+    }
+
+    if (!mHasPendingUpdate) {
+        mPendingPresses = fl::json::object();
+        mPendingJsonUpdate = fl::json::object();
+        mHasPendingUpdate = true;
+    }
+    for (const auto &idOrName : incoming.keys()) {
+        const fl::json value = incoming[idOrName];
+        // One key per control, however the message names it.
+        fl::string key = idOrName;
+        if (auto component = findUiComponent(idOrName.c_str())) {
+            key.clear();
+            key.append(component->id());
+        }
+        if (mPendingJsonUpdate.contains(key)) {
+            const fl::json previous = mPendingJsonUpdate[key];
+            if (previous.is_bool() && (previous | false) && !(value | false)) {
+                mPendingPresses.set(key, true);
+            }
+        }
+        mPendingJsonUpdate.set(key, value);
+    }
     // FL_WARN("*** AFTER: mHasPendingUpdate=" << (mHasPendingUpdate ? "true" : "false"));
     // FL_WARN("*** BACKEND SET mHasPendingUpdate = true, waiting for onEndFrame()");
 }
