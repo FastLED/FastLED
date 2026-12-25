@@ -76,8 +76,9 @@ class TestMesonNativeToolchain(unittest.TestCase):
             soldr.touch()
 
             def selected_compiler() -> str:
-                """Return the raw compiler selected by the current opt-in."""
-                return str(soldr if os.environ.get("FASTLED_NATIVE_CLANG") else ctc)
+                """Return the raw compiler of the selected provider."""
+                provider = os.environ["FASTLED_NATIVE_CLANG"]
+                return str(soldr if provider == "soldr" else ctc)
 
             with (
                 patch("ci.meson.meson_setup_execute.sys.platform", "linux"),
@@ -102,7 +103,12 @@ class TestMesonNativeToolchain(unittest.TestCase):
                 ) as get_version,
             ):
                 identities: list[str] = []
-                for provider in ("", "soldr", "", ""):
+                for provider in (
+                    "clang-tool-chain",
+                    "soldr",
+                    "clang-tool-chain",
+                    "clang-tool-chain",
+                ):
                     with patch.dict(os.environ, {"FASTLED_NATIVE_CLANG": provider}):
                         detected = detect_compiler_and_cache(markers, False, "quick")
                     identities.append(detected.compiler_version)
@@ -114,7 +120,9 @@ class TestMesonNativeToolchain(unittest.TestCase):
 
                 changed = ctc.stat().st_mtime + 20
                 os.utime(ctc, (changed, changed))
-                with patch.dict(os.environ, {"FASTLED_NATIVE_CLANG": ""}):
+                with patch.dict(
+                    os.environ, {"FASTLED_NATIVE_CLANG": "clang-tool-chain"}
+                ):
                     updated = detect_compiler_and_cache(markers, False, "quick")
 
             self.assertNotEqual(identities[0], identities[1])
@@ -406,9 +414,17 @@ class TestMesonNativeToolchain(unittest.TestCase):
         with (
             TemporaryDirectory() as temp_dir,
             patch("ci.meson.sanitizer_env.sys.platform", "linux"),
+            patch(
+                "ci.meson.sanitizer_env.resolve_soldr_tool",
+                side_effect=lambda name: f"/soldr/{name}",
+            ),
             patch.dict(
                 clang_tool_chain.__dict__,
-                {"prepare_sanitizer_environment": lambda **_kwargs: dict(prepared)},
+                {
+                    "prepare_sanitizer_environment": lambda base_env, **_kwargs: (
+                        base_env | prepared
+                    )
+                },
             ),
             patch.dict(os.environ, {}, clear=True),
         ):
@@ -416,9 +432,11 @@ class TestMesonNativeToolchain(unittest.TestCase):
             self.assertFalse(hasattr(sanitizer_env, "_has_system_preload"))
             setup_sanitizer_env(Path(temp_dir), verbose=False)
             options = os.environ["ASAN_OPTIONS"].split(":")
+            symbolizer = os.environ["ASAN_SYMBOLIZER_PATH"]
 
         self.assertIn("detect_leaks=1", options)
         self.assertNotIn("verify_asan_link_order=0", options)
+        self.assertEqual(symbolizer, "/soldr/llvm-symbolizer")
 
     def test_unit_and_example_runners_share_sanitizer_setup(self) -> None:
         project_root = Path(__file__).parents[2]

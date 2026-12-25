@@ -30,6 +30,11 @@ a workflow. To see the answer for a list of files:
 uv run ci/changed_targets.py --changed-file changed.txt --boards
 ```
 
+CI tests the merge result, not the branch alone: GitHub reads a pull request's
+workflows from its merge commit, and every checkout uses that same commit. Do
+not add `ref: ${{ github.event.pull_request.head.sha }}` to a checkout; on a
+branch behind `master` it would run new workflows against old scripts.
+
 **Nightly.** Every board, size, QEMU, AVR8JS, bloat and WASM workflow, plus the
 Zephyr, bare ESP-IDF, extra-libs and clone-and-compile builds, runs on `master`
 once a day. `ci/nightly_boards.py` starts them between 08:20 and 13:50 Pacific,
@@ -58,7 +63,7 @@ requires measured benefit and memory safety.
 An internal PR labeled `ci-full` runs all 109 jobs in 90 selected workflows.
 It also re-runs complete native Linux/Windows/hosted Intel+Apple Silicon
 macOS unit suites, the full Linux Python suite, and Linux/Windows/macOS
-example suites on the same PR head SHA. `labeled`/`unlabeled` retrigger these
+example suites on the same merge result. `labeled`/`unlabeled` retrigger these
 native wrappers without requiring another commit.
 Two host-only labels sit between the routine smoke run and `ci-full`:
 `ci-platforms-unit-test` runs the complete native unit suites on Linux,
