@@ -177,9 +177,9 @@ void DynamicsAnalyzer::updateCompression() FL_NO_EXCEPT {
 }
 
 void DynamicsAnalyzer::setHistorySize(fl::size size) FL_NO_EXCEPT {
-    mHistorySize = size;
+    mHistorySize = fl::max(size, fl::size(1));
     mRMSHistory.clear();
-    mRMSHistory.reserve(size);
+    mRMSHistory.reserve(mHistorySize);
     mHistoryIndex = 0;
 }
 

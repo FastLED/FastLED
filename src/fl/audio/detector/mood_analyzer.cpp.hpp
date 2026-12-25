@@ -110,6 +110,13 @@ void MoodAnalyzer::reset() FL_NO_EXCEPT {
     mHistoryIndex = 0;
 }
 
+void MoodAnalyzer::setAveragingFrames(int frames) FL_NO_EXCEPT {
+    mAveragingFrames = fl::max(frames, 1);
+    mValenceHistory.clear();
+    mArousalHistory.clear();
+    mHistoryIndex = 0;
+}
+
 float MoodAnalyzer::calculateSpectralCentroid(const fft::Bins& fft) FL_NO_EXCEPT {
     float weightedSum = 0.0f;
     float magnitudeSum = 0.0f;
