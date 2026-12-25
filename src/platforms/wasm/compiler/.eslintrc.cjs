@@ -57,6 +57,9 @@ module.exports = {
       parserOptions: {
         ecmaVersion: 2022,
         sourceType: "module",
+        ecmaFeatures: {
+          jsx: true
+        },
         project: null  // Disable type-aware linting for speed
       },
       plugins: ["@typescript-eslint"],

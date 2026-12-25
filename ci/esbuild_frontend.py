@@ -152,8 +152,11 @@ def _has_required_static_dist_assets(dist_dir: Path) -> bool:
     return all(
         path.is_file()
         for path in (
+            dist_dir / "index.html",
+            dist_dir / "app.js",
             dist_dir / "index.css",
-            dist_dir / "modules" / "utils" / "json_inspector.css",
+            dist_dir / "fastled_background_worker.js",
+            dist_dir / "audio_worklet_processor.js",
         )
     )
 
@@ -196,6 +199,9 @@ def build_dist() -> Path:
             "--format=esm",
             "--platform=browser",
             "--target=es2021",
+            "--jsx=automatic",
+            "--minify",
+            '--define:process.env.NODE_ENV="production"',
             "--sourcemap",
             f"--outfile={FRONTEND_DIR / 'dist' / 'app.js'}",
             "--log-level=warning",
@@ -208,6 +214,8 @@ def build_dist() -> Path:
             "--format=esm",
             "--platform=browser",
             "--target=es2021",
+            "--minify",
+            '--define:process.env.NODE_ENV="production"',
             "--sourcemap",
             f"--outfile={FRONTEND_DIR / 'dist' / 'fastled_background_worker.js'}",
             "--log-level=warning",
@@ -220,10 +228,16 @@ def build_dist() -> Path:
         .replace("./app.ts", "./app.js")
     )
     (dist_dir / "index.html").write_text(index_html, encoding="utf-8")
-    _copy_file(FRONTEND_DIR / "index.css", dist_dir / "index.css")
-    _copy_file(
-        FRONTEND_DIR / "modules" / "utils" / "json_inspector.css",
-        dist_dir / "modules" / "utils" / "json_inspector.css",
+    _run_esbuild(
+        [
+            str(FRONTEND_DIR / "index.css"),
+            "--bundle",
+            "--minify",
+            "--external:./assets/*",
+            "--target=es2021",
+            f"--outfile={dist_dir / 'index.css'}",
+            "--log-level=warning",
+        ]
     )
     _copy_file(
         FRONTEND_DIR / "modules" / "audio" / "audio_worklet_processor.js",
