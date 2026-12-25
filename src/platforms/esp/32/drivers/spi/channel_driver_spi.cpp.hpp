@@ -129,8 +129,8 @@ constexpr bool kSpiUsePolling = true;
 constexpr bool kSpiUsePolling = false;
 #endif
 
-/// @brief Driver that takes strips too long for one transfer. Not PARLIO: it
-/// may leave a gap in long strips too. Change this when #5803 has measured it.
+/// @brief Driver that takes strips too long for one transfer. PARLIO sends long
+/// strips well since #5844, but handing it a strip from here is untested.
 constexpr const char* kLongStripDriver = "RMT";
 
 /// @brief Compile the long-strip check only where it can be switched on
@@ -373,10 +373,17 @@ void ChannelEngineSpi::rerouteLongStrip(const ChannelDataPtr& channelData) FL_NO
         other->enqueue(channelData);
         return;
     }
-    FL_WARN_ONCE("SPI: the strip on pin " << channelData->getPin() << " is not shown. It has "
+    // An error, not a warning: Arduino builds print only errors by default, and
+    // the strip stays dark.
+    static bool reported = false;
+    if (!reported) {
+        reported = true;
+        FL_ERROR("SPI: the strip on pin " << channelData->getPin() << " is not shown. It has "
                  << leds << " LEDs, but on this chip SPI can send at most " << max_leds
-                 << " without a gap that resets the strip. Fix: FastLED.enable<fl::Bus::"
-                 << kLongStripDriver << ">(), or use shorter strips.");
+                 << " without a gap that resets the strip. Fix: leave fl::Bus::SPI out of the sketch,"
+                 << " or call FastLED.enable<fl::Bus::" << kLongStripDriver
+                 << ">(), or use shorter strips.");
+    }
 }
 
 void ChannelEngineSpi::show() FL_NO_EXCEPT {
