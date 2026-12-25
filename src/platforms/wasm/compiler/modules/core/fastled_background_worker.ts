@@ -194,9 +194,8 @@ function refreshScreenMapsIfIncomplete(frameData: StripFrameData[]): void {
     applyScreenMaps(fetched);
     const remaining = findStripsMissingLayout(frameData, state.screenMaps);
     if (remaining.length < missing.length) {
-      console.log('[fastled] late screenmap recovered', {
-        recovered: missing.filter((id) => !remaining.includes(id)),
-      });
+      const recovered = missing.filter((id) => !remaining.includes(id));
+      workerLog('LOG', 'SCREENMAP', `[fastled] late screenmap recovered: ${recovered.join(', ')}`);
     }
   }
 }
@@ -468,15 +467,15 @@ function stepFrame(now: number, render = true): void {
         state.renderCount += 1;
         if (state.pendingCaptures.length > 0) {
           const batch = state.pendingCaptures.splice(0, state.pendingCaptures.length);
-          void captureCanvasPngNow().then(
-            (res) => {
-              for (const req of batch) req.resolve(res);
-            },
-            (err: unknown) => {
+          void captureCanvasPngNow()
+            .then((res) => {
+              // Each reply transfers its bytes, which detaches them for the others.
+              for (const req of batch) req.resolve({ ...res, bytes: res.bytes.slice(0) });
+            })
+            .catch((err: unknown) => {
               const e = err instanceof Error ? err : new Error(String(err));
               for (const req of batch) req.reject(e);
-            },
-          );
+            });
         }
         if (state.isCapturingFrames) {
           void captureAndTransferBitmap();

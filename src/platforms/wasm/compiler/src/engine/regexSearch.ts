@@ -52,6 +52,9 @@ export class RegexSearch {
   /** The in-flight batch holds a line that is no longer wanted. */
   private inFlightStale = false;
   private restartedSinceReply = false;
+  /** Lines of a stale batch that missed the deadline, to be tried once more. */
+  private retry: string[] | null = null;
+  private inFlightIsRetry = false;
   /** The lines of the latest `request`. */
   private wanted: ReadonlySet<string> = new Set();
   private seq = 0;
@@ -128,18 +131,29 @@ export class RegexSearch {
           this.stopWorker();
           this.inFlight = null;
           this.inFlightStale = false;
-          this.queue = [...kept, ...this.queue];
+          if (this.inFlightIsRetry) {
+            this.retry = kept.length > 0 ? kept : null; // Still on its own.
+          } else {
+            this.queue = [...kept, ...this.queue];
+          }
           // Once per answered batch: under a steady stream every batch soon
           // holds an evicted line, and restarting each time would let none
           // finish. A later stale batch is dealt with if it misses the deadline.
           this.restartedSinceReply = this.restartedSinceReply || kept.length > 0;
-        } else {
+        } else if (!this.inFlightIsRetry) {
           this.inFlightStale = true;
         }
       }
     }
     this.queue = this.queue.filter((line) => current.has(line));
+    if (this.retry) {
+      const retry = this.retry.filter((line) => current.has(line));
+      this.retry = retry.length > 0 ? retry : null;
+    }
     this.queued.clear();
+    for (const line of this.retry ?? []) {
+      this.queued.add(line);
+    }
     for (const line of this.inFlight ?? []) {
       this.queued.add(line);
     }
@@ -192,13 +206,14 @@ export class RegexSearch {
     this.stopWorker();
     this.state = state;
     this.queue = [];
+    this.retry = null;
     this.queued.clear();
     this.inFlight = null;
     this.changed();
   }
 
   private pump(): void {
-    if (this.inFlight || this.queue.length === 0 || this.state !== 'ready') {
+    if (this.inFlight || (this.queue.length === 0 && !this.retry) || this.state !== 'ready') {
       return;
     }
     if (!this.worker) {
@@ -213,7 +228,12 @@ export class RegexSearch {
       this.worker.onerror = () => this.giveUp('unavailable');
       this.worker.postMessage({ source: this.source });
     }
-    const batch = this.queue.splice(0, BATCH_LINES);
+    // A second attempt goes alone, not with lines queued since: it is the
+    // only one that may end the search, and it must not become stale again
+    // through lines that were never part of it.
+    const batch = this.retry ?? this.queue.splice(0, BATCH_LINES);
+    this.inFlightIsRetry = this.retry !== null;
+    this.retry = null;
     this.inFlight = batch;
     this.seq += 1;
     this.worker.postMessage({ seq: this.seq, lines: batch });
@@ -239,7 +259,9 @@ export class RegexSearch {
     for (const line of kept) {
       this.queued.add(line);
     }
-    this.queue = [...kept, ...this.queue];
+    // Once more, on their own. That attempt is final: if it also misses the
+    // deadline, a line that is wanted is the slow one.
+    this.retry = kept.length > 0 ? kept : null;
     this.pump();
   }
 

@@ -245,6 +245,7 @@ export class FastLEDRuntime {
   /** True once every sketch file is in the WASM filesystem, so setup() may run. */
   private assetsInstalled = false;
   private lastWorkerError = '';
+  private lastDebugLine = '';
   private readonly autoLoadedAudioUrls = new Map<string, string>();
   /** True once the sketch's own `fl::UIAudio(name, url)` track has been started. */
   private sketchAudioLoaded = false;
@@ -299,6 +300,7 @@ export class FastLEDRuntime {
       this.worker.onmessage = (event: MessageEvent<WorkerResponseMessage>) => this.handleWorkerMessage(event);
       this.worker.onerror = (event: ErrorEvent) => {
         const msg = event.message || 'FastLED worker error';
+        console.error(msg);
         engineStore.appendConsole('debug', 'error', msg);
         engineStore.setStatus('error', msg);
       };
@@ -465,7 +467,14 @@ export class FastLEDRuntime {
         const level = levelRaw === 'error' ? 'error' : levelRaw === 'warn' ? 'warn' : 'log';
         const mod = String(data.payload?.module ?? 'WORKER');
         const msg = String(data.payload?.message ?? '');
-        engineStore.appendConsole('debug', level, `[${mod}] ${msg}`);
+        const line = `[${mod}] ${msg}`;
+        engineStore.appendConsole('debug', level, line);
+        // Frame loop failures also arrive as 'error', which reports them. Others
+        // may repeat for every message the worker handles.
+        if (mod !== 'FRAME_LOOP' && line !== this.lastDebugLine) {
+          this.lastDebugLine = line;
+          console[level](line);
+        }
         break;
       }
       case 'strip_added': {
