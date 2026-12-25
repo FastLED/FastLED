@@ -3,7 +3,11 @@
 #include "test.h"
 #include "tests/unit/fl/audio/test_helpers.h"
 #include "fl/audio/audio.h"
+#include "fl/audio/audio_manager.h"
 #include "fl/audio/audio_processor.h"
+#include "fl/audio/input.h"
+#include "fl/stl/shared_ptr.h"
+#include "fl/task/executor.h"
 #include "fl/stl/vector.h"
 #include "fl/math/math.h"
 #include "fl/math/math.h"
@@ -15,7 +19,72 @@ using fl::audio::test::makeSample;
 
 namespace {
 
+// Always has one block ready.
+class ToneInput : public audio::IInput {
+  public:
+    void start() FL_NO_EXCEPT override {}
+    void stop() FL_NO_EXCEPT override {}
+    bool error(fl::string* msg = nullptr) FL_NO_EXCEPT override {
+        (void)msg;
+        return false;
+    }
+    audio::Sample read() FL_NO_EXCEPT override {
+        mReady = !mReady;
+        ++reads;
+        return mReady ? makeSample(440.0f, reads) : audio::Sample();
+    }
+    int reads = 0;
+
+  private:
+    bool mReady = false;
+};
+
+// Lives as long as the control block, which the last weak_ptr keeps alive.
+// So `token` tells whether the pump task still holds on to the input.
+struct TokenDeleter {
+    fl::shared_ptr<int> token;
+    void operator()(audio::IInput* input) const { delete input; } // ok bare allocation
+};
+
 } // anonymous namespace
+
+FL_TEST_CASE("audio::Processor - removing it ends its pump task") {
+    auto token = fl::make_shared<int>(0);
+    fl::shared_ptr<audio::IInput> input =
+        fl::make_shared_with_deleter<ToneInput>(TokenDeleter{token});
+    auto& manager = audio::AudioManager::instance();
+    auto proc = manager.add(input);
+    FL_REQUIRE(proc != nullptr);
+    manager.remove(proc);
+    input.reset();
+    proc.reset();
+    FL_CHECK_EQ(token.use_count(), 1);
+}
+
+FL_TEST_CASE("audio::Processor - destroying a copy leaves the pump running") {
+    auto input = fl::make_shared<ToneInput>();
+    auto& manager = audio::AudioManager::instance();
+    auto proc = manager.add(input);
+    { audio::Processor copy(*proc); }
+    for (int i = 0; i < 100 && input->reads == 0; ++i) fl::task::run(1000);
+    FL_CHECK_GT(input->reads, 0);
+    manager.remove(proc);
+}
+
+FL_TEST_CASE("audio::Processor - can be removed from its own callback") {
+    auto input = fl::make_shared<ToneInput>();
+    auto& manager = audio::AudioManager::instance();
+    int calls = 0;
+    manager.add(input)->onEnergy([&](float) {
+        ++calls;
+        manager.processor().reset();
+    });
+    for (int i = 0; i < 100 && calls == 0; ++i) fl::task::run(1000);
+    FL_CHECK_EQ(calls, 1);
+    for (int i = 0; i < 5; ++i) fl::task::run(1000);
+    FL_CHECK_EQ(calls, 1);
+    FL_CHECK_EQ(input.use_count(), 1);
+}
 
 FL_TEST_CASE("audio::Processor - update with valid sample doesn't crash") {
     audio::Processor processor;

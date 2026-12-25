@@ -173,6 +173,7 @@ struct Result {
     fl::u32 delivered = 0;
     fl::u32 dropped = 0;
     fl::u32 update_us = 0;
+    const char* error = nullptr;
 };
 
 inline Result runLevel(fl::span<CRGB> leds, int frames, int level) FL_NO_EXCEPT {
@@ -182,6 +183,10 @@ inline Result runLevel(fl::span<CRGB> leds, int frames, int level) FL_NO_EXCEPT 
     if (level > 0) {
         input = fl::make_shared<PacedInput>();
         proc = FastLED.add(input);
+        if (!proc) {
+            r.error = "audio_input_failed";
+            return r;
+        }
         enableDetectors(*proc, level);
         r.update_us = meanUpdateMicros(*input, *proc);
         input->start(); // restart the clock; the loop above must not count as lag
@@ -202,6 +207,8 @@ inline Result runLevel(fl::span<CRGB> leds, int frames, int level) FL_NO_EXCEPT 
         r.delivered = input->delivered;
         r.dropped = input->dropped;
         FastLED.remove(proc);
+        // Too few frames for the first block: this is not a rate with audio on.
+        if (r.delivered == 0) r.error = "no_audio_blocks";
     }
     fl::Watchdog::instance().feed();
     return r;
@@ -251,6 +258,17 @@ inline fl::json run(const fl::json& args) FL_NO_EXCEPT {
         FastLED.remove(channel);
     });
 
+    // The driver is chosen by the first show. Without one, show() sends nothing
+    // and the loop below would measure an empty call.
+    FastLED.show();
+    const fl::string engine = channel->getEngineName();
+    if (engine.empty()) {
+        response.set("success", false);
+        response.set("error", "no_led_driver");
+        return response;
+    }
+
+    bool success = true;
     const int levels[4] = {0, 1, 2, 0};
     const char* names[4] = {"off", "typical", "all", "off_again"};
     for (int i = 0; i < 4; ++i) {
@@ -261,11 +279,17 @@ inline fl::json run(const fl::json& args) FL_NO_EXCEPT {
         entry.set("blocks", static_cast<int64_t>(r.delivered));
         entry.set("blocks_dropped", static_cast<int64_t>(r.dropped));
         entry.set("update_us", static_cast<int64_t>(r.update_us));
+        entry.set("success", r.error == nullptr);
+        if (r.error) {
+            entry.set("error", r.error);
+            response.set("error", r.error);
+            success = false;
+        }
         response.set(names[i], entry);
     }
     response.set("detector_us", measureDetectors());
-    response.set("engine", channel->getEngineName());
-    response.set("success", true);
+    response.set("engine", engine);
+    response.set("success", success);
     return response;
 }
 
@@ -279,10 +303,17 @@ struct Job {
 inline Job& job() FL_NO_EXCEPT { return fl::SingletonShared<Job>::instance(); }
 
 inline fl::json request(const fl::json& args) FL_NO_EXCEPT {
+    fl::json response = fl::json::object();
+    // Stays pending until poll() has stored the result, so this also covers a
+    // request that arrives while the benchmark pumps the scheduler.
+    if (job().pending) {
+        response.set("success", false);
+        response.set("error", "busy");
+        return response;
+    }
     job().args = args;
     job().done = false;
     job().pending = true;
-    fl::json response = fl::json::object();
     response.set("success", true);
     response.set("started", true);
     return response;

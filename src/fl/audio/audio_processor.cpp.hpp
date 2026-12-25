@@ -984,7 +984,7 @@ shared_ptr<Processor> Processor::createWithAutoInput(
     // weak_ptr so the lambda doesn't prevent Processor destruction
     weak_ptr<Processor> weak = processor;
     weak_ptr<IInput> weakInput = input;
-    processor->mAutoTask = fl::task::every_ms(1).then([weak, weakInput]() {
+    processor->mAutoTask.handle = fl::task::every_ms(1).then([weak, weakInput]() {
         auto proc = weak.lock();
         auto inp = weakInput.lock();
         if (!proc || !inp) {
