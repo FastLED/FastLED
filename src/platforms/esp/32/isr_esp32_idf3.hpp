@@ -24,6 +24,7 @@
 #include "fl/stl/unique_ptr.h"
 
 FL_EXTERN_C_BEGIN
+#include "esp_attr.h"
 #include "esp_intr_alloc.h"
 // IWYU pragma: begin_keep
 #include "driver/timer.h"
@@ -129,11 +130,12 @@ static void free_timer(timer_group_t group, timer_idx_t idx) FL_NO_EXCEPT {
 
 /**
  * Timer ISR handler - calls user handler
- * This runs in ISR context and must be IRAM-safe
+ * This runs in ISR context and must be in RAM: ISR_FLAG_IRAM_SAFE keeps the
+ * interrupt enabled while the flash cache is off
  *
  * Note: ESP-IDF 3.x timer ISR signature is void(*)(void*)
  */
-static void FL_IRAM timer_isr_wrapper_idf3(void* user_ctx)
+static void IRAM_ATTR timer_isr_wrapper_idf3(void* user_ctx)
 FL_NO_EXCEPT {
     esp32_idf3_isr_handle_data* handle_data = static_cast<esp32_idf3_isr_handle_data*>(user_ctx);
     if (handle_data && handle_data->user_handler) {

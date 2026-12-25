@@ -131,7 +131,7 @@ class ChannelDriverLcdClockless : public IChannelDriver {
     bool ensureWorkerTask() FL_NO_EXCEPT;
     void stopWorkerTask() FL_NO_EXCEPT;
     bool notifyWorker() FL_NO_EXCEPT;
-    bool notifyWorkerFromIsr() FL_NO_EXCEPT;
+    bool notifyWorkerFromIsr() FL_NO_EXCEPT;  // IRAM_ATTR on the definition
     static void workerTaskEntry(void *arg) FL_NO_EXCEPT;
 
     //=========================================================================
@@ -139,12 +139,10 @@ class ChannelDriverLcdClockless : public IChannelDriver {
     //=========================================================================
 
     /// @brief ISR callback invoked by LCD I80 peripheral on chunk transmit done
-    /// ⚠️ ISR CONTEXT — MUST be in IRAM. Without FL_IRAM the callback's code
-    /// lives in flash; when flash cache is suspended (NVS commit, SPI flash
-    /// erase, etc.) the ISR cannot execute, interrupts stay disabled past the
-    /// 300 ms interrupt watchdog window, and the device panics with "Interrupt
-    /// wdt timeout on CPU1" in ISR context.
-    static bool FL_IRAM isrChunkDone(void *panel_io, const void *edata,
+    ///
+    /// ISR context. The definition carries IRAM_ATTR so a flash cache miss
+    /// does not delay it; ci/util/iram_placement.py checks the linked address.
+    static bool isrChunkDone(void *panel_io, const void *edata,
                              void *user_ctx) FL_NO_EXCEPT;
 
     //=========================================================================

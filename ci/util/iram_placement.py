@@ -1,0 +1,102 @@
+"""Check that FastLED's ESP32 interrupt functions were linked into RAM.
+
+A placement macro that expands to nothing compiles, links and runs, so only the
+linked image can show the mistake (see issue #5779). ``bash compile`` runs this
+on every ELF it links. Images without the listed functions pass.
+"""
+
+import re
+import struct
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class IramFunction:
+    """An interrupt function that must be in RAM wherever it is linked."""
+
+    name: str
+    # (board, example) builds that always link it. Its absence there means the
+    # function was renamed or dropped, and the check has stopped covering it.
+    required_in: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def mangled(self) -> str:
+        """The name as it appears inside a mangled symbol."""
+        return "".join(f"{len(part)}{part}" for part in self.name.split("::"))
+
+
+IRAM_FUNCTIONS: tuple[IramFunction, ...] = (
+    # LCD_CAM clockless (ESP32-S3)
+    IramFunction(
+        "ChannelDriverLcdClockless::isrChunkDone",
+        required_in=(("esp32s3", "AutoResearch"),),
+    ),
+    IramFunction("ChannelDriverLcdClockless::notifyWorkerFromIsr"),
+    # fl::isr timers on ESP-IDF 3 and 4
+    IramFunction("timer_isr_wrapper_idf3"),
+    IramFunction("timer_isr_callback_idf4"),
+    # Public RISC-V handlers (ESP32-C3/C6)
+    IramFunction("fastled_riscv_official_handler"),
+    IramFunction("fastled_riscv_experimental_handler"),
+    IramFunction("fastled_riscv_rmt_official_handler"),
+    IramFunction("fastled_riscv_rmt_experimental_handler"),
+    # RMT5: add the encoder and TX-done callbacks here once they carry
+    # IRAM_ATTR (#5754).
+)
+
+
+def read_elf32_symbols(elf: Path) -> dict[str, int]:
+    """Return name -> address for each symbol of a little-endian ELF32 file."""
+    data = elf.read_bytes()
+    if data[:6] != b"\x7fELF\x01\x01":
+        raise ValueError(f"{elf} is not a little-endian ELF32 file")
+    (shoff,) = struct.unpack_from("<I", data, 32)
+    shentsize, shnum = struct.unpack_from("<HH", data, 46)
+    sections = [
+        struct.unpack_from("<10I", data, shoff + i * shentsize) for i in range(shnum)
+    ]
+    symbols: dict[str, int] = {}
+    for section in sections:
+        section_type, offset, size, link = (
+            section[1],
+            section[4],
+            section[5],
+            section[6],
+        )
+        if section_type != 2:  # SHT_SYMTAB
+            continue
+        names = sections[link][4]
+        for entry in range(offset, offset + size, 16):
+            name_offset, value = struct.unpack_from("<II", data, entry)
+            start = names + name_offset
+            name = data[start : data.index(b"\0", start)].decode("ascii", "replace")
+            if name:
+                symbols[name] = value
+    return symbols
+
+
+def find_iram_placement_errors(
+    symbols: dict[str, int], board: str, example: str
+) -> list[str]:
+    """Return one message per listed function that is missing or not in RAM."""
+    start = symbols.get("_iram_start")
+    end = symbols.get("_iram_end")
+    errors: list[str] = []
+    for function in IRAM_FUNCTIONS:
+        pattern = re.compile(rf"(?<!\d){function.mangled}(?![0-9a-z_])")
+        matches = {n: a for n, a in symbols.items() if pattern.search(n)}
+        if not matches and (board, example) in function.required_in:
+            errors.append(
+                f"{function.name} is not in the {board} {example} image; "
+                "update ci/util/iram_placement.py if it was renamed"
+            )
+        for name, address in sorted(matches.items()):
+            if start is None or end is None:
+                errors.append(f"{name}: image has no _iram_start/_iram_end symbols")
+            elif not start <= address < end:
+                errors.append(
+                    f"{name} is at 0x{address:08x}, outside RAM "
+                    f"0x{start:08x}-0x{end:08x}; mark its definition IRAM_ATTR"
+                )
+    return errors
