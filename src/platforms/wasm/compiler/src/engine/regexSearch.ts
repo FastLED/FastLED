@@ -100,7 +100,11 @@ export class RegexSearch {
     return this.verdicts.get(line) === true;
   }
 
-  /** Asks for a verdict on every line that has none yet. */
+  /**
+   * Asks for a verdict on every line that has none yet. `entries` is all the
+   * search is now about: lines asked for earlier and no longer among them
+   * (evicted, cleared, or filtered out) are not waited for.
+   */
   request(entries: readonly { plain: string }[]): void {
     if (this.state !== 'ready') {
       return;
@@ -108,6 +112,22 @@ export class RegexSearch {
     const current = new Set<string>();
     for (const { plain: line } of entries) {
       current.add(line);
+    }
+    if (this.inFlight && !this.inFlight.some((line) => current.has(line))) {
+      // Nobody wants the batch being matched: do not let it hold up, or time
+      // out, the lines that are wanted.
+      this.stopWorker();
+      this.inFlight = null;
+    }
+    this.queue = this.queue.filter((line) => current.has(line));
+    this.queued.clear();
+    for (const line of this.inFlight ?? []) {
+      this.queued.add(line);
+    }
+    for (const line of this.queue) {
+      this.queued.add(line);
+    }
+    for (const line of current) {
       if (!this.verdicts.has(line) && !this.queued.has(line)) {
         this.queued.add(line);
         this.queue.push(line);
@@ -194,6 +214,17 @@ export class RegexSearch {
     for (let i = 0; i < batch.length; i += 1) {
       this.verdicts.set(batch[i], reply.hits[i] === true);
       this.queued.delete(batch[i]);
+    }
+    if (this.verdicts.size > VERDICT_LIMIT * 2) {
+      // No `request` has pruned for a while; drop the oldest verdicts.
+      let excess = this.verdicts.size - VERDICT_LIMIT;
+      for (const line of this.verdicts.keys()) {
+        if (excess <= 0) {
+          break;
+        }
+        this.verdicts.delete(line);
+        excess -= 1;
+      }
     }
     this.changed();
     this.pump();
