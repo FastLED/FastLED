@@ -5055,7 +5055,7 @@ async def _run_rpc_tests(ctx: RunContext, qctx: QuietContext) -> int:
         print(f"{Fore.GREEN}\u2713 Connected{Style.RESET_ALL}")
         if os.environ.get("BENCH_LOG"):
             extend_autoresearch_watchdog_deadline(ctx, 5400.0)
-            return 0 if await run_wire_check(ctx, client, qctx) else 1
+            return 0  # bench client runs separately
 
         if ctx.args.all and not await _prune_to_device_drivers(ctx, client, qctx):
             test_failed = True

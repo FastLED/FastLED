@@ -165,9 +165,17 @@ async def run_wire_check(
 
     log = Path(os.environ["BENCH_LOG"])
     want = int(os.environ.get("BENCH_FRAMES", "1000"))
-    cases = ((512, 6144), (1000, 16384), (1800, 16384), (2720, 16384), (1000, 0))
+    cases = ((1000, 0), (512, 6144), (1000, 16384), (1800, 16384), (2720, 16384))
     loads = [int(x) for x in os.environ.get("BENCH_LOADS", "0,1,2,3").split(",")]
     tx = 5
+    for _ in range(10):
+        try:
+            print("BENCH ping", (await client.send("ping", args=[], timeout=5.0)).data)
+            break
+        except Exception as e:
+            print("BENCH ping failed", type(e).__name__)
+    else:
+        return False
     for load in loads:
         for leds, block in cases:
             windows = 1 + leds * 24 * 1225 // 1000 // 10000

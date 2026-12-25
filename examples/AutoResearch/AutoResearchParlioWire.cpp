@@ -96,6 +96,7 @@ class BenchLoad {
                 for (size_t i = 0; i < 65536; i += 8) {
                     (void)flash[i];
                 }
+                vTaskDelay(1); // the idle task must run, or the watchdog resets the chip
             } else if (self->mKind == 2) {
                 prefs.putUInt("n", self->mRounds);
                 vTaskDelay(1);
