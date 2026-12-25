@@ -72,14 +72,27 @@ transfer, without a pause inside it:
 | 5-8 | 339 |
 | 9-16 | 169 |
 
-A longer frame, or one for which no DMA block of that size is free, is sent in
-pieces from three smaller buffers, and the driver logs a warning once:
+Strips that do not fit one transfer together are sent in groups, one after
+another (not on an ESP32-P4). The same happens when no DMA block of the needed
+size is free. The driver sorts the strips by length, picks the groups with the
+shortest total time, reuses one buffer for all of them, and logs once how many
+groups there are:
 
-- The line stays LOW between two pieces. Up to three pieces that is 16-30 us.
-  With more pieces an ESP32-C6 has shown up to 650 us, long enough for a
-  WS2812B to latch, so LEDs can glitch.
-- 9 to 16 strips cannot be sent in pieces on an ESP32-C6, H2 or C5: the data
-  arrives corrupted. The driver refuses such a frame and logs why.
+| Strips | Sent as | Frame time |
+|---|---|---:|
+| 9 x 200 | 1 + 8 | 2x |
+| 4 x 1,000 | 2 + 2 | 2x |
+| 7 x 100 and 1 x 1,000 | 7, then 1 | 1.1x |
+
+Within a group, short strips are filled up with black LEDs. Put strips of the
+same length on the bus to waste neither time nor memory.
+
+Only one strip that is too long on its own is sent in pieces, from three smaller
+buffers, with a warning logged once. On an ESP32-P4, or with
+`FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL` set, up to 8 strips (16 on a P4) can also be
+sent that way. The line stays LOW between two pieces: 16-30 us with up to three
+pieces, but up to 650 us with more on an ESP32-C6. That is long enough for a
+WS2812B to latch, so LEDs can glitch (#5805).
 
 ## Hardware Support
 
@@ -372,6 +385,7 @@ DMA memory for WS2812B-V5 RGB strips:
 
 The one-transfer buffer has to be one contiguous block. To cap it, set
 `FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL`; longer frames are then sent in pieces.
+If the block cannot be allocated, the strips are split into smaller groups first.
 
 ## Technical Details
 
