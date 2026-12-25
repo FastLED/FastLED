@@ -12,6 +12,7 @@ import { parseAnsi } from '../engine/ansi.ts';
 import {
   buildLogMatcher,
   filterLogEntries,
+  workerlessLogMatcher,
   formatLogText,
   formatLogTimestamp,
   logFileName,
@@ -104,8 +105,12 @@ function useLogMatcher(view: LogViewState, entries: readonly ConsoleEntry[]): Lo
   }, [search, entries, view.filter]);
   useEffect(() => () => search?.dispose(), [search]);
   return useMemo(() => {
+    if (!view.regex || view.query === '') {
+      return buildLogMatcher(view.query, false);
+    }
     if (!search || search.state === 'unavailable') {
-      return buildLogMatcher(view.query, view.regex);
+      // An invalid pattern, or no worker to match it in.
+      return workerlessLogMatcher(view.query);
     }
     if (search.state === 'timedOut') {
       return timedOutLogMatcher(view.query);
