@@ -373,10 +373,16 @@ void ChannelEngineSpi::rerouteLongStrip(const ChannelDataPtr& channelData) FL_NO
         other->enqueue(channelData);
         return;
     }
-    FL_WARN_ONCE("SPI: the strip on pin " << channelData->getPin() << " is not shown. It has "
+    // An error, not a warning: Arduino builds print only errors by default, and
+    // the strip stays dark.
+    static bool reported = false;
+    if (!reported) {
+        reported = true;
+        FL_ERROR("SPI: the strip on pin " << channelData->getPin() << " is not shown. It has "
                  << leds << " LEDs, but on this chip SPI can send at most " << max_leds
                  << " without a gap that resets the strip. Fix: FastLED.enable<fl::Bus::"
                  << kLongStripDriver << ">(), or use shorter strips.");
+    }
 }
 
 void ChannelEngineSpi::show() FL_NO_EXCEPT {
