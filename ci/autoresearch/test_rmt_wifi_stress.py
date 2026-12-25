@@ -8,6 +8,10 @@ share the RMT pool with the measured one and are not captured.
 
 Keep --leds at 128 or below on ESP32-C6: longer frames overrun the capture.
 
+The receiver adds interrupts of its own, at the same priority as the TX refills.
+On ESP32-C6 that alone can corrupt frames when each strip has one 48-word block,
+so a failure there is a worst case, not proof that the strips glitch in use.
+
     uv run python -m ci.autoresearch.test_rmt_wifi_stress --port PORT --extra-pins 5
 
 Prints one JSON line per phase. Exits 1 on any loopback mismatch.
