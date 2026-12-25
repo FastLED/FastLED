@@ -190,10 +190,13 @@ public:
     /// @param pins GPIO pins: {clockPin, dataPin} (must have exactly 2 entries)
     /// @param spiClockHz SPI clock frequency in Hz (e.g., 6000000 for APA102)
     /// @param maxBytesPerChannel Maximum encoded bytes per channel (for buffer sizing)
+    /// @param mayPause The LEDs just wait if a piece comes late. Not for chips
+    ///        that latch when the clock rests, like WS2801.
     /// @return true on success, false on error
     bool initializeSpi(const fl::vector<int>& pins,
                       u32 spiClockHz,
-                      size_t maxBytesPerChannel) FL_NO_EXCEPT;
+                      size_t maxBytesPerChannel,
+                      bool mayPause = false) FL_NO_EXCEPT;
 
     /// @brief Encode a single SPI byte into 4 DMA bytes (static utility for testing)
     /// @param dataByte The SPI data byte to encode
@@ -324,6 +327,9 @@ private:
 
     void warnNoMemory() const FL_NO_EXCEPT;
 
+    /// @brief Size calculator for the active encoding mode
+    ParlioBufferCalculator bufferCalculator() const FL_NO_EXCEPT;
+
     /// @brief True if one allocated buffer holds a frame of laneBytes per lane
     bool fitsOneRingBuffer(size_t laneBytes) const FL_NO_EXCEPT;
 
@@ -366,6 +372,7 @@ private:
     EncodingMode mEncodingMode;
 
     // SPI clock frequency (only used in SPI mode)
+    bool mMayPause = false; ///< A late piece does not end the frame
     u32 mSpiClockHz;
 
     // ISR context (cache-aligned, 64 bytes)

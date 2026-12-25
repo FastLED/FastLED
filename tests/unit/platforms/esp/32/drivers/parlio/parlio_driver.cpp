@@ -831,12 +831,13 @@ FL_TEST_CASE("parlio_mock_untransposition") {
     FL_REQUIRE(pin1_data.size() == 8);
     FL_REQUIRE(pin2_data.size() == 8);
 
+    // wave8Transpose_2() puts lanes[0] on the upper bit, which is the second pin.
     for (size_t i = 0; i < pin1_data.size(); i++) {
-        FL_REQUIRE(pin1_data[i] == 0xFF);
+        FL_REQUIRE(pin1_data[i] == 0x00);
     }
 
     for (size_t i = 0; i < pin2_data.size(); i++) {
-        FL_REQUIRE(pin2_data[i] == 0x00);
+        FL_REQUIRE(pin2_data[i] == 0xFF);
     }
 }
 
@@ -872,12 +873,12 @@ FL_TEST_CASE("parlio_mock_untransposition_complex_pattern") {
     FL_REQUIRE(pin1_data.size() == 8);
     FL_REQUIRE(pin2_data.size() == 8);
 
-    uint8_t expected_pin1[8] = {0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00};
+    uint8_t expected_pin1[8] = {0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF};
     for (size_t i = 0; i < pin1_data.size(); i++) {
         FL_REQUIRE(pin1_data[i] == expected_pin1[i]);
     }
 
-    uint8_t expected_pin2[8] = {0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF};
+    uint8_t expected_pin2[8] = {0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00};
     for (size_t i = 0; i < pin2_data.size(); i++) {
         FL_REQUIRE(pin2_data[i] == expected_pin2[i]);
     }
@@ -910,8 +911,8 @@ FL_TEST_CASE("parlio_mock_untransposition_with_span_api") {
     FL_REQUIRE(result[0].second.size() == 8);
     FL_REQUIRE(result[1].second.size() == 8);
 
-    const uint8_t expected_pin10[8] = {0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00};
-    const uint8_t expected_pin20[8] = {0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF};
+    const uint8_t expected_pin10[8] = {0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF};
+    const uint8_t expected_pin20[8] = {0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00};
 
     auto& pair0 = result[0];
     auto& pair1 = result[1];
@@ -1504,34 +1505,19 @@ FL_TEST_CASE("ParlioEngine - verify reset padding is applied for different chann
 // SPI Byte Encoding
 //=============================================================================
 
-FL_TEST_CASE("ParlioEngine - encodeSpiByteForTest 0xFF") {
-    u8 output[4];
-    ParlioEngine::encodeSpiByteForTest(0xFF, output);
-
-    FL_CHECK_EQ(output[0], 0xEE);
-    FL_CHECK_EQ(output[1], 0xEE);
-    FL_CHECK_EQ(output[2], 0xEE);
-    FL_CHECK_EQ(output[3], 0xEE);
-}
-
-FL_TEST_CASE("ParlioEngine - encodeSpiByteForTest 0x00") {
-    u8 output[4];
-    ParlioEngine::encodeSpiByteForTest(0x00, output);
-
-    FL_CHECK_EQ(output[0], 0x44);
-    FL_CHECK_EQ(output[1], 0x44);
-    FL_CHECK_EQ(output[2], 0x44);
-    FL_CHECK_EQ(output[3], 0x44);
-}
-
-FL_TEST_CASE("ParlioEngine - encodeSpiByteForTest 0xA5") {
-    u8 output[4];
-    ParlioEngine::encodeSpiByteForTest(0xA5, output);
-
-    FL_CHECK_EQ(output[0], 0xE4);
-    FL_CHECK_EQ(output[1], 0xE4);
-    FL_CHECK_EQ(output[2], 0x4E);
-    FL_CHECK_EQ(output[3], 0x4E);
+// Every bit is clock LOW then clock HIGH, with the same data on both ticks.
+FL_TEST_CASE("ParlioEngine - encodeSpiByteForTest") {
+    struct Case { u8 data; u8 expected[4]; };
+    const Case cases[] = {
+        {0xFF, {0xBB, 0xBB, 0xBB, 0xBB}},
+        {0x00, {0x11, 0x11, 0x11, 0x11}},
+        {0xA5, {0xB1, 0xB1, 0x1B, 0x1B}},
+    };
+    for (const Case& c : cases) {
+        u8 output[4];
+        ParlioEngine::encodeSpiByteForTest(c.data, output);
+        for (int i = 0; i < 4; ++i) FL_CHECK_EQ(output[i], c.expected[i]);
+    }
 }
 
 //=============================================================================
@@ -2034,128 +2020,155 @@ FL_TEST_CASE("ChannelDriverPARLIO - SPI uses clock and data pins from config") {
     FL_CHECK_EQ(config.gpio_pins[1], DATA_PIN);
 }
 
-FL_TEST_CASE("ChannelDriverPARLIO - SPI per-pin clock and data lane verification") {
-    resetMockHistory();
+namespace {
 
-    fl::ChannelDriverPARLIO parlioDriver;
-
-    const int CLOCK_PIN = 10;
-    const int DATA_PIN = 11;
-    SpiEncoder encoder = SpiEncoder::apa102(6000000);
-    SpiChipsetConfig spiConfig{DATA_PIN, CLOCK_PIN, encoder};
-
-    // Use a single byte 0xFF so we can predict the exact per-pin waveform.
-    //
-    // SPI encoding: tick = (data_bit << 1) | clock_bit
-    //   bit1 = data, bit0 = clock
-    //
-    // MSB untranspose assigns lane 0 to bit1 (data), lane 1 to bit0 (clock).
-    // gpio_pins[0] = CLOCK_PIN → gets lane 0 → data waveform
-    // gpio_pins[1] = DATA_PIN  → gets lane 1 → clock waveform
-    //
-    // For 0xFF (all 1s):
-    //   Clock waveform: alternating 1,0,1,0... → packed LSB-first = 0x55
-    //   Data waveform:  all 1s → 0xFF
-    fl::vector_psram<u8> spiBytes = {0xFF};
-    auto channelData = fl::ChannelData::create(spiConfig, fl::move(spiBytes));
-    FL_REQUIRE(channelData != nullptr);
-
-    parlioDriver.enqueue(channelData);
-    parlioDriver.show();
-    waitForDriverReady(parlioDriver);
-
-    auto& mock = ParlioPeripheralMock::instance();
-    FL_REQUIRE(mock.isInitialized());
-
-    // CLOCK_PIN gets lane 0 which is the DATA waveform (MSB bit1 extracted first)
-    fl::span<const u8> clockPinData = mock.getTransmissionDataForPin(CLOCK_PIN);
-    FL_REQUIRE(clockPinData.size() >= 2);
-    FL_CHECK_EQ(clockPinData[0], (u8)0xFF);  // data waveform for 0xFF: all 1s
-    FL_CHECK_EQ(clockPinData[1], (u8)0xFF);
-
-    // DATA_PIN gets lane 1 which is the CLOCK waveform
-    fl::span<const u8> dataPinData = mock.getTransmissionDataForPin(DATA_PIN);
-    FL_REQUIRE(dataPinData.size() >= 2);
-    FL_CHECK_EQ(dataPinData[0], (u8)0x55);  // clock waveform: alternating 1,0
-    FL_CHECK_EQ(dataPinData[1], (u8)0x55);
+/// Level of a pin at every clock cycle of the last transfer.
+static bool pinLevel(fl::span<const u8> waveform, size_t cycle) {
+    return (waveform[cycle / 8] >> (cycle % 8)) & 1;
 }
 
-FL_TEST_CASE("ChannelDriverPARLIO - SPI per-pin data lane varies with input") {
-    resetMockHistory();
+} // anonymous namespace
 
-    fl::ChannelDriverPARLIO parlioDriver;
-
+// APA102 and similar chips read the data line on the rising clock edge, so the
+// bit has to be there one tick earlier (#5803).
+FL_TEST_CASE("ChannelDriverPARLIO - SPI data is stable before every rising clock edge") {
+    resetMockFull();
     const int CLOCK_PIN = 10;
     const int DATA_PIN = 11;
-    SpiEncoder encoder = SpiEncoder::apa102(6000000);
-    SpiChipsetConfig spiConfig{DATA_PIN, CLOCK_PIN, encoder};
-
-    // Use a single byte 0x00 (all zeros):
-    //   Clock waveform: alternating 1,0 → 0x55 (always, regardless of data)
-    //   Data waveform:  all 0s → 0x00
-    // Lane mapping: CLOCK_PIN→lane0=data, DATA_PIN→lane1=clock
-    fl::vector_psram<u8> spiBytes = {0x00};
-    auto channelData = fl::ChannelData::create(spiConfig, fl::move(spiBytes));
-    FL_REQUIRE(channelData != nullptr);
-
-    parlioDriver.enqueue(channelData);
-    parlioDriver.show();
-    waitForDriverReady(parlioDriver);
+    SpiChipsetConfig config{DATA_PIN, CLOCK_PIN, SpiEncoder::apa102(6000000)};
+    fl::vector_psram<u8> bytes = {0xFF, 0x00, 0xA5, 0x5A, 0x0F, 0xC3, 0x80, 0x01};
+    fl::ChannelDriverPARLIO driver;
+    driver.enqueue(fl::ChannelData::create(config, fl::vector_psram<u8>(bytes)));
+    driver.show();
+    waitForDriverReady(driver);
 
     auto& mock = ParlioPeripheralMock::instance();
+    FL_REQUIRE_EQ(mock.getTransmissionHistory().size(), size_t(1));
+    const fl::span<const u8> clock = mock.getTransmissionDataForPin(CLOCK_PIN);
+    const fl::span<const u8> data = mock.getTransmissionDataForPin(DATA_PIN);
+    FL_REQUIRE_EQ(clock.size(), bytes.size() * 2);
+    FL_REQUIRE_EQ(data.size(), clock.size());
 
-    // CLOCK_PIN → lane 0 → data waveform: all zeros
-    fl::span<const u8> clockPinData = mock.getTransmissionDataForPin(CLOCK_PIN);
-    FL_REQUIRE(clockPinData.size() >= 2);
-    FL_CHECK_EQ(clockPinData[0], (u8)0x00);
-    FL_CHECK_EQ(clockPinData[1], (u8)0x00);
-
-    // DATA_PIN → lane 1 → clock waveform: always alternating
-    fl::span<const u8> dataPinData = mock.getTransmissionDataForPin(DATA_PIN);
-    FL_REQUIRE(dataPinData.size() >= 2);
-    FL_CHECK_EQ(dataPinData[0], (u8)0x55);
-    FL_CHECK_EQ(dataPinData[1], (u8)0x55);
+    FL_CHECK_FALSE(pinLevel(clock, 0)); // no edge before the first bit is set up
+    size_t bits = 0;
+    for (size_t cycle = 1; cycle < clock.size() * 8; ++cycle) {
+        if (!pinLevel(clock, cycle) || pinLevel(clock, cycle - 1)) continue;
+        const bool want = (bytes[bits / 8] >> (7 - bits % 8)) & 1;
+        FL_CHECK_EQ(pinLevel(data, cycle - 1), want);
+        FL_CHECK_EQ(pinLevel(data, cycle), want);
+        ++bits;
+    }
+    FL_CHECK_EQ(bits, bytes.size() * 8);
 }
 
-FL_TEST_CASE("ChannelDriverPARLIO - SPI per-pin data lane for 0xA5") {
-    resetMockHistory();
+// With the mock's line order matching the hardware, each strip's data has to
+// come out on its own pin at every bus width.
+FL_TEST_CASE("ParlioEngine mock - every lane reaches its own pin") {
+    const auto timing = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>(); // wave8
+    for (size_t width : {1u, 2u, 4u, 8u, 16u}) {
+        FL_CAPTURE(width);
+        resetMockFull();
+        fl::vector<int> pins;
+        fl::vector<u8> scratch(width * 3);
+        for (size_t lane = 0; lane < width; ++lane) {
+            pins.push_back(static_cast<int>(lane) + 1);
+            for (size_t i = 0; i < 3; ++i) scratch[lane * 3 + i] = static_cast<u8>(lane * 37 + i * 101 + 1);
+        }
+        auto& engine = ParlioEngine::getInstance();
+        FL_REQUIRE(engine.initialize(width, pins, timing, 1));
+        FL_REQUIRE(engine.beginTransmission(scratch.data(), scratch.size(), width, 3));
+        const size_t lead = width == 16 ? 64 : 0; // idle cycles before the first bit
+        for (size_t lane = 0; lane < width; ++lane) {
+            const auto wave = ParlioPeripheralMock::instance().getTransmissionDataForPin(pins[lane]);
+            FL_REQUIRE_GE(wave.size() * 8, lead + 24 * 8);
+            for (size_t bit = 0; bit < 24; ++bit) {
+                size_t high = 0;
+                for (size_t tick = 0; tick < 8; ++tick) high += pinLevel(wave, lead + bit * 8 + tick);
+                const bool want = (scratch[lane * 3 + bit / 8] >> (7 - bit % 8)) & 1;
+                FL_CHECK_EQ(high >= 4, want); // T0H is 1-2 ticks, T1H is 4
+            }
+        }
+    }
+}
 
-    fl::ChannelDriverPARLIO parlioDriver;
-
-    const int CLOCK_PIN = 10;
-    const int DATA_PIN = 11;
-    SpiEncoder encoder = SpiEncoder::apa102(6000000);
-    SpiChipsetConfig spiConfig{DATA_PIN, CLOCK_PIN, encoder};
-
-    // SPI byte 0xA5 = 0b10100101 (MSB first)
-    // Each SPI bit produces 2 ticks (rise+fall) with data=data_bit.
-    // Bit sequence MSB→LSB: 1,0,1,0,0,1,0,1
-    // Data ticks (2 per bit): 1,1, 0,0, 1,1, 0,0, 0,0, 1,1, 0,0, 1,1
-    // Packed LSB-first into bytes:
-    //   Byte 0 (ticks 0-7): bits 1,1,0,0,1,1,0,0 → 0b00110011 = 0x33
-    //   Byte 1 (ticks 8-15): bits 0,0,1,1,0,0,1,1 → 0b11001100 = 0xCC
-    // Lane mapping: CLOCK_PIN→lane0=data, DATA_PIN→lane1=clock
-    fl::vector_psram<u8> spiBytes = {0xA5};
-    auto channelData = fl::ChannelData::create(spiConfig, fl::move(spiBytes));
-    FL_REQUIRE(channelData != nullptr);
-
-    parlioDriver.enqueue(channelData);
-    parlioDriver.show();
-    waitForDriverReady(parlioDriver);
-
+// Four DMA bytes per data byte, in one buffer while the frame fits a transfer.
+FL_TEST_CASE("ChannelDriverPARLIO - SPI frames use one buffer of four times the data") {
+    resetMockFull();
     auto& mock = ParlioPeripheralMock::instance();
+    fl::ChannelDriverPARLIO driver;
+    SpiChipsetConfig config{11, 10, SpiEncoder::apa102(6000000)};
+    auto send = [&](size_t dataBytes) {
+        mock.clearTransmissionHistory();
+        driver.enqueue(fl::ChannelData::create(config, fl::vector_psram<u8>(dataBytes, 0xA5)));
+        driver.show();
+        waitForDriverReady(driver);
+        size_t sent = 0;
+        for (const auto& record : mock.getTransmissionHistory()) sent += record.buffer_copy.size();
+        FL_CHECK_EQ(sent, dataBytes * 4);
+        return mock.getTransmissionHistory().size();
+    };
+    // Start, 4 bytes per LED, end: 256 and 1,000 APA102 LEDs. The second frame
+    // is longer on the same strip, so the buffer has to grow.
+    for (size_t leds : {size_t(256), size_t(1000)}) {
+        const size_t dataBytes = 4 + leds * 4 + leds / 16 + 1;
+        FL_CHECK_EQ(send(dataBytes), size_t(1));
+        FL_CHECK_EQ(mock.getActiveDmaAllocationCount(), size_t(1));
+        FL_CHECK_GE(mock.getConfig().max_transfer_size, dataBytes * 4);
+        FL_CHECK_LE(mock.getConfig().max_transfer_size, dataBytes * 4 + 192);
+    }
+    // 65,534 / 4 data bytes is the most one transfer carries.
+    FL_CHECK_EQ(send(16383), size_t(1));
+    FL_CHECK_GT(send(16384), size_t(1));
 
-    // CLOCK_PIN → lane 0 → data waveform for 0xA5
-    fl::span<const u8> clockPinData = mock.getTransmissionDataForPin(CLOCK_PIN);
-    FL_REQUIRE(clockPinData.size() >= 2);
-    FL_CHECK_EQ(clockPinData[0], (u8)0x33);
-    FL_CHECK_EQ(clockPinData[1], (u8)0xCC);
+    // A fragmented heap still gets the frame out.
+    resetMockFull();
+    mock.setDmaAllocationLimit(8 * 1024);
+    FL_CHECK_GT(send(4096), size_t(1));
+}
 
-    // DATA_PIN → lane 1 → clock waveform: always alternating
-    fl::span<const u8> dataPinData = mock.getTransmissionDataForPin(DATA_PIN);
-    FL_REQUIRE(dataPinData.size() >= 2);
-    FL_CHECK_EQ(dataPinData[0], (u8)0x55);
-    FL_CHECK_EQ(dataPinData[1], (u8)0x55);
+// APA102 waits while the clock rests. WS2801 latches then, so the rest of the
+// frame would start again at LED 0.
+FL_TEST_CASE("ChannelDriverPARLIO - a late piece pauses APA102 but ends a WS2801 frame") {
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::vector_psram<u8> bytes(20000);
+    for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<u8>(i * 7 + i / 256);
+    const struct {
+        SpiEncoder encoder;
+        bool waits;
+    } cases[] = {{SpiEncoder::apa102(6000000), true}, {SpiEncoder::ws2801(6000000), false},
+                 {SpiEncoder::sk9822(6000000), true}, {SpiEncoder::ws2803(6000000), false}};
+    for (const auto& c : cases) {
+        FL_CAPTURE(static_cast<int>(c.encoder.chipset));
+        resetMockFull();
+        fl::ChannelDriverPARLIO driver;
+        mock.setDmaAllocationLimit(8 * 1024);
+        mock.setRefillStall(true);
+        driver.enqueue(fl::ChannelData::create(SpiChipsetConfig{11, 10, c.encoder},
+                                               fl::vector_psram<u8>(bytes)));
+        driver.show();
+        bool failed = false;
+        for (int i = 0; i < 100; ++i) {
+            const auto state = driver.poll();
+            failed = failed || state == fl::IChannelDriver::DriverState::ERROR;
+            if (state == fl::IChannelDriver::DriverState::READY) break;
+        }
+
+        FL_CHECK_EQ(mock.getStarvedCount() > 0, c.waits); // the other frame is over by then
+        size_t at = 0;
+        size_t wrong = 0;
+        for (const auto& record : mock.getTransmissionHistory()) {
+            for (size_t i = 0; i + 4 <= record.buffer_copy.size(); i += 4, ++at) {
+                FL_REQUIRE_LT(at, bytes.size());
+                u8 want[4];
+                ParlioEngine::encodeSpiByteForTest(bytes[at], want);
+                for (size_t k = 0; k < 4; ++k) wrong += record.buffer_copy[i + k] != want[k];
+            }
+        }
+        FL_CHECK_EQ(wrong, size_t(0));
+        FL_CHECK_EQ(at == bytes.size(), c.waits);
+        FL_CHECK_EQ(failed, !c.waits);
+    }
+    resetMockFull();
 }
 
 FL_TEST_CASE("ChannelDriverPARLIO - mixed clockless and SPI channels") {

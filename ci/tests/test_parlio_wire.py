@@ -8,8 +8,10 @@ from ci.autoresearch.args import Args
 from ci.autoresearch.parlio_wire import (
     CASES,
     SPARE_PINS,
+    ClockedCase,
     WireCase,
     evaluate,
+    evaluate_clocked,
     extra_pins,
 )
 from ci.autoresearch.test_rmt_wifi_stress import mode_error
@@ -145,3 +147,74 @@ def test_a_stress_run_in_another_mode_is_no_pass() -> None:
     assert mode_error(rmt, parlio=True, extra_ws2813=False) is not None
     # Firmware that does not know the option leaves it out of the answer.
     assert mode_error({"driver": "PARLIO"}, parlio=True, extra_ws2813=True) is not None
+
+
+@pytest.mark.parametrize(
+    ("setup_ns", "good", "ok"),
+    [
+        (500, 20, True),
+        (0, 20, False),
+        (500, 19, False),
+        (249, 20, False),
+        (250, 20, True),
+    ],
+)
+def test_clocked_data_must_be_set_up_before_the_edge(
+    setup_ns: int, good: int, ok: bool
+) -> None:
+    result = _result(minSetupNs=setup_ns, frames=20, goodFrames=good, wantBits=100 * 24)
+    assert evaluate_clocked(ClockedCase(100, 1_000_000), result).ok is ok
+
+
+def test_a_clocked_strip_is_sent_in_pieces_only_when_asked() -> None:
+    good = {
+        "minSetupNs": 80,
+        "frames": 20,
+        "goodFrames": 20,
+        "wantBits": 256 * 24,
+    }
+    whole, pieces = ClockedCase(256, 6_000_000), ClockedCase(256, 6_000_000, 2048)
+    for transfers in (1, 3):
+        result = _result(minTransfers=transfers, **good)
+        assert evaluate_clocked(whole, result).ok is (transfers == 1)
+        assert evaluate_clocked(pieces, result).ok is (transfers > 1)
+
+
+@pytest.mark.parametrize(
+    ("leds", "want_bytes"),
+    [
+        (100, 4 + 400 + 16),
+        (256, 4 + 1024 + 36),
+        (520, 4 + 2080 + 68),
+    ],
+)
+def test_an_apa102_frame_needs_its_start_and_end(leds: int, want_bytes: int) -> None:
+    case = ClockedCase(leds, 0, chipset="apa102")
+    good = {"minSetupNs": 75, "frames": 20, "goodFrames": 20, "clockHz": 6_000_000}
+    assert evaluate_clocked(case, _result(wantBits=want_bytes * 8, **good)).ok
+    # One 32-bit word less in the end frame.
+    assert not evaluate_clocked(case, _result(wantBits=(want_bytes - 4) * 8, **good)).ok
+
+
+@pytest.mark.parametrize(
+    ("chipset", "low_us", "ok"),
+    [
+        ("ws2801", 30, True),
+        ("ws2801", 600, False),  # latched half a frame
+        ("apa102", 600, True),
+        ("apa102", 0, False),  # not measured
+    ],
+)
+def test_a_long_pause_splits_only_a_ws2801_frame(
+    chipset: str, low_us: int, ok: bool
+) -> None:
+    case = ClockedCase(256, 6_000_000, 2048, chipset=chipset)
+    result = _result(
+        minSetupNs=75,
+        frames=20,
+        goodFrames=20,
+        minTransfers=3,
+        wantBits=case.wire_bits(),
+        longestLowNs=low_us * 1000,
+    )
+    assert evaluate_clocked(case, result).ok is ok

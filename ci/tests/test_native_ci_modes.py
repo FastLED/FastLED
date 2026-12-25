@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from running_process import RunningProcess
+from running_process import CompletedProcess, RunningProcess
 
 from ci.cross_build import TARGETS
 from ci.native_ci import CPP_SMOKE, PY_SMOKE, main
@@ -236,3 +236,36 @@ def test_workflows_do_not_read_process_substitution() -> None:
         if re.search(r"<\s*<\(", path.read_text(encoding="utf-8"))
     ]
     assert offenders == []
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("full", "smoke", "passed"),
+    [
+        ("skipped", "success", True),
+        ("success", "skipped", True),
+        ("skipped", "failure", False),
+        ("skipped", "skipped", False),  # an earlier step, such as lint, failed
+        ("skipped", "cancelled", False),
+    ],
+)
+def test_summary_claims_a_pass_only_when_the_tests_ran(
+    tmp_path: Path, full: str, smoke: str, passed: bool
+) -> None:
+    steps = workflow("template_unit_test.yml")["jobs"]["build"]["steps"]
+    step = next(s for s in steps if s.get("name") == "Test summary and failure logs")
+    assert step.get("env") == {
+        "FULL_OUTCOME": "${{ steps.run_tests.outcome }}",
+        "SMOKE_OUTCOME": "${{ steps.run_smoke.outcome }}",
+    }
+    result: CompletedProcess[str] = RunningProcess.run(
+        ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={**os.environ, "FULL_OUTCOME": full, "SMOKE_OUTCOME": smoke},
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    assert result.returncode == 0
+    assert ("ALL UNIT TESTS PASSED" in result.stdout) is passed
