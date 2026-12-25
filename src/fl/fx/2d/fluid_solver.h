@@ -186,8 +186,8 @@ struct FluidFixedOps {
     using Cell = i32;
     static constexpr u16 kMaxDim = 32766u; // positions are s16.16
     static constexpr int kFracBits = 20;
-    static constexpr i32 kHalf = static_cast<i32>(1u << (kFracBits - 1));
-    static constexpr i32 kCellMax = static_cast<i32>((1u << 29) - 1u);
+    static constexpr i32 kHalf = static_cast<i32>(static_cast<u32>(1) << (kFracBits - 1));
+    static constexpr i32 kCellMax = static_cast<i32>((static_cast<u32>(1) << 29) - 1u);
 
     static float densityToFloat(Cell d) FL_NO_EXCEPT {
         return static_cast<float>(d) / unit(kFracBits);
@@ -266,7 +266,7 @@ struct FluidFixedOps {
         }
         Cell subtractGradient(Cell vel, Cell hi, Cell lo) const FL_NO_EXCEPT {
             const i64 grad =
-                static_cast<i64>(hi - lo) * static_cast<i64>(1u << mShift);
+                static_cast<i64>(hi - lo) * static_cast<i64>(static_cast<u32>(1) << mShift);
             return saturate(vel - ((grad + 1) >> 1));
         }
         u16 mIterations;
@@ -371,7 +371,7 @@ struct FluidFixedOps {
     };
 
   private:
-    static constexpr i32 kOneQ30 = static_cast<i32>(1u << 30);
+    static constexpr i32 kOneQ30 = static_cast<i32>(static_cast<u32>(1) << 30);
 
     /// 2^bits as a float.
     static float unit(int bits) FL_NO_EXCEPT {
