@@ -1318,7 +1318,7 @@ void show() override {
 
 **Thread Safety:**
 - `enqueue()`, `show()`, `poll()` are called from main thread
-- ISR callbacks must be marked with `FL_IRAM` attribute
+- Mark ISR callbacks `IRAM_ATTR` on ESP32 (`FL_IRAM` is empty there) and list them in `ci/util/iram_placement.py`
 - Use memory barriers when sharing state with ISRs
 - See `src/platforms/esp/32/drivers/parlio/parlio_engine.h` for ISR patterns
 

@@ -832,7 +832,6 @@ private:
      * to write_index, applies filtering, detects timeout, and signals completion.
      *
      * Optimizations:
-     * - FL_IRAM placement for zero-wait-state execution
      * - Atomic loads for write_index
      * - Minimal branches in hot path
      */

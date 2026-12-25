@@ -36,6 +36,8 @@ def test_function_in_flash_fails() -> None:
         "_ZN2fl25ChannelDriverLcdClockless19notifyWorkerFromIsrEv",
         "_ZN2fl3isr9platformsL22timer_isr_wrapper_idf3EPv",
         "_ZN2fl3isr9platformsL23timer_isr_callback_idf4EPv",
+        "_ZN2fl6detail12ParlioEngine14txDoneCallbackEPvPKvS2_",
+        "_ZN2fl6detail23ParlioPeripheralESPImpl13requestRefillEv",
         "fastled_riscv_official_handler",
         "fastled_riscv_rmt_experimental_handler",
         "fastled_riscv_official_handler.part.0",
@@ -58,6 +60,8 @@ def test_compiler_clone_in_flash_fails() -> None:
 def test_missing_function_fails_only_where_required() -> None:
     assert find_iram_placement_errors(IRAM, "esp32s3", "Blink") == []
     assert len(find_iram_placement_errors(IRAM, "esp32s3", "AutoResearch")) == 1
+    # Both PARLIO functions
+    assert len(find_iram_placement_errors(IRAM, "esp32c6", "AutoResearch")) == 2
 
 
 def test_image_without_iram_symbols() -> None:

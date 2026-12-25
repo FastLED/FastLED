@@ -390,7 +390,7 @@ bool ParlioPeripheralESPImpl::isInitialized() const FL_NO_EXCEPT {
 
 bool FL_IRAM ParlioPeripheralESPImpl::transmit(const u8* buffer, size_t bit_count, u16 idle_value) FL_NO_EXCEPT {
     // ⚠️  ISR CONTEXT - NO LOGGING ALLOWED ⚠️
-    // This function is called from FL_IRAM txDoneCallback via virtual dispatch.
+    // With FL_PARLIO_EAGER_QUEUE=0, txDoneCallback() calls this.
     if (mTxUnit == nullptr) {
         return false;
     }
@@ -445,6 +445,11 @@ bool ParlioPeripheralESPImpl::waitAllDone(u32 timeout_ms) FL_NO_EXCEPT {
 // ISR Callback Registration
 //=============================================================================
 
+/// Stands in for a callback in flash, see registerTxDoneCallback().
+static bool flashCallbackProbe(parlio_tx_unit_handle_t, const parlio_tx_done_event_data_t*, void*) FL_NO_EXCEPT {
+    return false;
+}
+
 bool ParlioPeripheralESPImpl::registerTxDoneCallback(void* callback, void* user_ctx) FL_NO_EXCEPT {
     FL_LOG_PARLIO("PARLIO_PERIPH: registerTxDoneCallback() called");
     if (mTxUnit == nullptr) {
@@ -455,11 +460,19 @@ bool ParlioPeripheralESPImpl::registerTxDoneCallback(void* callback, void* user_
 
     // Setup callback structure
     parlio_tx_event_callbacks_t callbacks = {};
-    callbacks.on_trans_done = reinterpret_cast<parlio_tx_done_callback_t>(callback); // ok reinterpret cast
 
     // Delegate to ESP-IDF
     FL_LOG_PARLIO("PARLIO_PERIPH: Calling parlio_tx_unit_register_event_callbacks()");
+    // An IDF built with CONFIG_PARLIO_TX_ISR_CACHE_SAFE also runs the callback
+    // while the flash cache is off. Ours is in RAM but calls code in flash and
+    // would crash. Such an IDF refuses callbacks in flash, so offer one first.
+    // The macro cannot tell: our board flags define it without such an IDF.
+    callbacks.on_trans_done = flashCallbackProbe;
     esp_err_t err = parlio_tx_unit_register_event_callbacks(mTxUnit, &callbacks, user_ctx);
+    if (err == ESP_OK) {
+        callbacks.on_trans_done = reinterpret_cast<parlio_tx_done_callback_t>(callback); // ok reinterpret cast
+        err = parlio_tx_unit_register_event_callbacks(mTxUnit, &callbacks, user_ctx);
+    }
     if (err != ESP_OK) {
         FL_WARN("ParlioPeripheralESP: Failed to register callbacks: " << esp_err_to_name(err) << " (" << err << ")");
         return false;
@@ -487,7 +500,8 @@ bool ParlioPeripheralESPImpl::setRefillCallback(void (*callback)(void*), void* u
     return true;
 }
 
-void FL_IRAM ParlioPeripheralESPImpl::requestRefill() FL_NO_EXCEPT {
+void IRAM_ATTR ParlioPeripheralESPImpl::requestRefill() FL_NO_EXCEPT {
+    // In RAM only to save time, see ParlioEngine::txDoneCallback().
     // Fails harmlessly if the timer is armed: that run has yet to start.
     esp_timer_start_once(mRefillTimer, 0);
 }

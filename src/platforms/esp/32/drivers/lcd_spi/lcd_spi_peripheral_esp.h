@@ -51,9 +51,8 @@ class LcdSpiPeripheralEsp : public ILcdSpiPeripheral {
     u16 *allocateBuffer(size_t size_bytes) FL_NO_EXCEPT override;
     void freeBuffer(u16 *buffer) FL_NO_EXCEPT override;
 
-    // FL_IRAM: ChannelDriverLcdClockless::isrChunkDone re-arms the next
-    // chunk from ISR context, so transmit() must be IRAM-resident to survive
-    // a flash-cache stall (NVS commit, SPI flash erase, etc.).
+    // May be called from ISR context, so do not log. Both are in flash:
+    // FL_IRAM is empty on ESP32.
     bool FL_IRAM transmit(const u16 *buffer, size_t size_bytes) FL_NO_EXCEPT override;
     bool FL_IRAM queueTransmit(const u16 *buffer, size_t size_bytes) FL_NO_EXCEPT override;
     bool waitTransmitDone(u32 timeout_ms) FL_NO_EXCEPT override;

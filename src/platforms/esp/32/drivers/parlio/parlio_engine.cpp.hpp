@@ -41,7 +41,12 @@
 #include "platforms/esp/32/drivers/parlio/parlio_peripheral_mock.h"
 #else
 #include "platforms/esp/32/drivers/parlio/parlio_peripheral_esp.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
+#endif
+
+#ifndef IRAM_ATTR
+#define IRAM_ATTR  // Host builds have no IRAM
 #endif
 
 // All ESP-IDF dependencies have been abstracted through IParlioPeripheral interface
@@ -536,8 +541,14 @@ void ParlioEngine::debugTaskFunction(void* arg) FL_NO_EXCEPT {
 // - Second suspect: Did you add blocking operations?
 // - Third suspect: Did you increase execution time?
 //
+// IRAM_ATTR only saves time: the line stays LOW until this returns, and a
+// flash cache miss makes that longer. It does NOT make this safe to run while
+// the flash cache is off. The virtual calls, getMicroseconds(), the
+// poll-needed callback and queueRanEmpty() are all in flash. Without IDF's
+// cache-safe option the interrupt waits for the end of a flash write;
+// registerTxDoneCallback() refuses an IDF that has the option.
 // ============================================================================
-FL_OPTIMIZE_FUNCTION bool FL_IRAM
+FL_OPTIMIZE_FUNCTION bool IRAM_ATTR
 ParlioEngine::txDoneCallback(void* tx_unit,
                               const void *edata, void *user_ctx) FL_NO_EXCEPT {
     // ⚠️  ISR CONTEXT - NO LOGGING ALLOWED - SEE FUNCTION HEADER ⚠️

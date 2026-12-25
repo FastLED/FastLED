@@ -501,22 +501,19 @@ FL_DISABLE_WARNING_POP
   #define FL_EXTERN_C
 #endif
 
-// Platform-specific IRAM attribute for functions that must run from IRAM
-// (ESP32/ESP8266: required for ISR handlers and functions called from ISRs)
+// FL_IRAM: run this function from fast RAM, where that is worth its size.
 //
-// Usage: void FL_IRAM myInterruptHandler() { ... }
+// Usage: void FL_IRAM hotFunction() { ... }
 //
 // Platform behavior:
-//   ESP32: Places code in internal SRAM with unique section names (.iram1.text.N)
-//   ESP8266: Places code in internal SRAM with unique section names (.iram.text.N)
-//   STM32: Places code in fast RAM with unique section names (.text_ram.N)
-//   Other platforms: No-op (functions execute from normal memory)
-//
-// Each FL_IRAM usage automatically generates a unique section using __COUNTER__
-// for better debugging, linker control, and IRAM usage tracking.
-//
-// Platform-specific definitions are in led_sysdefs_*.h headers.
-// This fallback applies only to platforms that don't define FL_IRAM.
+//   ESP8266: internal SRAM, unique section names (.iram.text.N)
+//   ESP32: EMPTY, on purpose. All marked functions together cost about 22 KB
+//     of RAM on an ESP32-C6 and gained nothing over marking the few that run
+//     in the interrupt (#5779). Put IRAM_ATTR on the definition of those and
+//     list them in ci/util/iram_placement.py, which checks the linked address.
+//     There, FL_IRAM only tells the linter that the function must not log.
+//   Others: empty, unless led_sysdefs_*.h defines it before this header is
+//     included.
 //
 // ESP8266 defines it here as well: this header is usually included before
 // led_sysdefs_esp8266.h, so the no-op fallback won and every FL_IRAM

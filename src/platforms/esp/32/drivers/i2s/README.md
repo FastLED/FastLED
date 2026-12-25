@@ -74,7 +74,7 @@ The whole point of using I2S parallel mode over RMT is streaming — the DMA fir
 
 **Follow-up (Phase 2b step D, tracked in #3515):** multi-descriptor ring with ISR-driven refill. Yves's original code has the reference pattern (`NUM_DMA_BUFFERS`, `qe.stqe_next` circular chain, `gCallback` inside the ISR) preserved in git history at PR #3557's parent commit.
 
-**Invariant when Phase 2b step D lands:** the ISR handler must stay `FL_IRAM`-resident, call the refill callback on every buffer-EOF while `!done`, and defer the completion callback until all buffers have drained.
+**Invariant when Phase 2b step D lands:** the ISR handler must be in RAM (`IRAM_ATTR`; `FL_IRAM` is empty on ESP32), call the refill callback on every buffer-EOF while `!done`, and defer the completion callback until all buffers have drained.
 
 ## Multi-lane GPIO routing (up to 24)
 

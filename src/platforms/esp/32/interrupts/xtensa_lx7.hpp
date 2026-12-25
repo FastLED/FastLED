@@ -148,7 +148,7 @@ FL_EXTERN_C_BEGIN
  *
  * Assembly implementation requirements:
  * 1. Save all used registers to stack (16-byte aligned)
- * 2. Call C handler function (marked FL_IRAM)
+ * 2. Call C handler function (marked IRAM_ATTR)
  * 3. Restore registers from stack
  * 4. Execute "rfi 4" to return from interrupt
  *
@@ -176,13 +176,13 @@ extern void xt_highint5(void) FL_NO_EXCEPT;
 //=============================================================================
 
 /*
- * C Handler Functions (FL_IRAM required) - EXPERIMENTAL ONLY
+ * C Handler Functions (IRAM_ATTR required) - EXPERIMENTAL ONLY
  *
  * These functions are called from the assembly shims for CUSTOM implementations.
  * They are NOT part of the official FastLED RMT driver which uses level 1-3.
  *
  * Requirements for custom handlers:
- * 1. Marked with FL_IRAM (placed in IRAM, not flash)
+ * 1. Marked with IRAM_ATTR (placed in IRAM, not flash)
  * 2. Keep execution time minimal
  * 3. No printf, malloc, or FreeRTOS calls
  * 4. Only register and memory operations
@@ -193,10 +193,10 @@ extern void xt_highint5(void) FL_NO_EXCEPT;
  */
 
 // Level 4 C handler - EXPERIMENTAL, called from xt_highint4 assembly shim
-void FL_IRAM fastled_esp32s3_level4_handler(void) FL_NO_EXCEPT;
+void fastled_esp32s3_level4_handler(void) FL_NO_EXCEPT;
 
 // Level 5 C handler - EXPERIMENTAL, called from xt_highint5 assembly shim
-void FL_IRAM fastled_esp32s3_level5_handler(void) FL_NO_EXCEPT;
+void fastled_esp32s3_level5_handler(void) FL_NO_EXCEPT;
 
 //=============================================================================
 // INTERRUPT INSTALLATION HELPERS
@@ -391,7 +391,7 @@ esp_err_t fastled_esp32s3_rmt_init_custom(
  * Example Usage:
  *
  * // Define your C handler function
- * void FL_IRAM my_rmt_handler(void* arg) {
+ * void IRAM_ATTR my_rmt_handler(void* arg) {
  *     // Handle RMT interrupt - minimal code only
  * }
  *
@@ -434,7 +434,7 @@ esp_err_t fastled_esp32s3_rmt_init_custom(
  *     s32i  a3, a1, FASTLED_ISR_A3_OFFSET
  *     # ... save other registers as needed
  *
- *     # Call C handler (must be FL_IRAM)
+ *     # Call C handler (must be IRAM_ATTR)
  *     call0 fastled_esp32s3_level5_handler
  *
  *     # Restore registers
@@ -469,7 +469,7 @@ esp_err_t fastled_esp32s3_rmt_init_custom(
  *
  * 1. IRAM Placement:
  *    - All handler code must be in IRAM (not flash)
- *    - Use FL_IRAM for C functions
+ *    - Use IRAM_ATTR for C functions
  *    - Use .iram1 section for assembly
  *    - Ensures operation when flash cache disabled
  *

@@ -748,6 +748,17 @@ int after_cont = 4;
     }
 
     #[test]
+    fn logging_is_flagged_in_functions_marked_with_either_ram_attribute() {
+        for marker in ["FL_IRAM", "IRAM_ATTR"] {
+            let source =
+                format!("bool {marker}\nEngine::onDone(void* p) FL_NO_EXCEPT {{\n    FL_WARN(\"x\");\n}}\n");
+            let hits = LoggingInIramChecker
+                .check_file_content(&file("src/platforms/esp/32/x.cpp.hpp", &source));
+            assert_eq!(hits.len(), 1, "{marker}");
+        }
+    }
+
+    #[test]
     fn line_comment_split_ignores_slashes_inside_a_plain_string() {
         let line = r#"const char* url = "https://example.com"; int after = 1;"#;
         let code = split_line_comment(line);

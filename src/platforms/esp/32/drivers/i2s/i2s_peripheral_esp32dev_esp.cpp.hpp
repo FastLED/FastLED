@@ -632,7 +632,7 @@ FL_IRAM void i2s_dma_isr_trampoline(void* arg) FL_NO_EXCEPT {
 
 // FastLED#3526 Phase 2b step B — ISR-context completion. Declared with a
 // public linker name so the trampoline (in the anonymous namespace) can
-// call it. Marked FL_IRAM so it stays resident during flash reads.
+// call it. It is in flash: FL_IRAM is empty on ESP32.
 FL_IRAM void I2sPeripheralEsp32DevEsp::finishTransmitFromIsr() FL_NO_EXCEPT {
     mBusy = false;
     if (mCallback != nullptr) {

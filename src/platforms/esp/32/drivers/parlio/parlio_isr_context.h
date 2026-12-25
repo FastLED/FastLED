@@ -22,15 +22,14 @@
 ///    - Keep ISR as short as possible (ideally <10µs)
 ///    - Defer complex work to main thread via flags/semaphores
 ///
-/// 5. ✅ ALL ISR FUNCTIONS MUST HAVE FL_IRAM ATTRIBUTE
-///    - Ensures code is placed in IRAM (not flash)
-///    - Prevents cache misses during ISR execution
+/// 5. MARK HOT ISR FUNCTIONS IRAM_ATTR, ON THE DEFINITION ONLY
+///    - Prevents flash cache misses; FL_IRAM is empty on ESP32 (#5779)
+///    - List the function in ci/util/iram_placement.py, which checks the link
 ///
 /// If the system crashes after you modify this code:
 /// - First suspect: Did you add logging?
 /// - Second suspect: Did you add blocking operations?
 /// - Third suspect: Did you increase execution time?
-/// - Fourth suspect: Did you forget FL_IRAM on a new function?
 ///
 /// ============================================================================
 

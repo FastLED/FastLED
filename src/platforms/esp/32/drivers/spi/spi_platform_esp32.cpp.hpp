@@ -31,7 +31,7 @@ static fl::isr::handle s_isr_handle;
 
 /**
  * Timer alarm callback - calls the ISR
- * This runs in ISR context and must be IRAM-safe
+ * This runs in ISR context. It is in flash: FL_IRAM is empty on ESP32.
  */
 static void FL_IRAM spi_isr_wrapper(void* user_ctx) FL_NO_EXCEPT {
     (void)user_ctx;

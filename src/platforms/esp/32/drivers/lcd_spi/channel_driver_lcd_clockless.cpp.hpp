@@ -588,9 +588,7 @@ void ChannelDriverLcdClockless::setPollNeededCallback(PollNeededCallback callbac
     mPollNeededCallback.set(callback);
 }
 
-// FL_IRAM matches the declaration in channel_driver_lcd_clockless.h. Keep the
-// encoder IRAM-safe because worker wake-up is triggered by the LCD ISR and this
-// code is part of the time-critical refill path.
+// Part of the time-critical refill path. Do not log here.
 FL_OPTIMIZE_FUNCTION
 size_t FL_IRAM ChannelDriverLcdClockless::encodeChunk(
     fl::span<const ChannelDataPtr> channels, u16 *output,
@@ -941,9 +939,7 @@ fl::shared_ptr<IChannelDriver> createLcdClocklessEngine() FL_NO_EXCEPT {
         void freeBuffer(u16 *b) FL_NO_EXCEPT override {
             detail::LcdSpiPeripheralEsp::instance().freeBuffer(b);
         }
-        // FL_IRAM: forwarded into LcdSpiPeripheralEsp::transmit(); keep the
-        // thunk IRAM-safe because the shared peripheral also services LCD_SPI
-        // ISR re-arm paths.
+        // Forwarded into LcdSpiPeripheralEsp::transmit(). Do not log here.
         bool FL_IRAM transmit(const u16 *b, size_t s) FL_NO_EXCEPT override {
             return detail::LcdSpiPeripheralEsp::instance().transmit(b, s);
         }

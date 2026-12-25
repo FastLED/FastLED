@@ -120,7 +120,7 @@ _MACRO_INVOCATION_RE = re.compile(r"^\s*[A-Z][A-Z0-9_]*\s*\(")
 _ARRAY_PARAM_RE = re.compile(
     r"\b(?P<name>[A-Za-z_]\w*)\s*(?P<extent>(?:\[[^\]]*\]\s*)+)"
 )
-_IRAM_RE = re.compile(r"\bFL_IRAM\b")
+_IRAM_RE = re.compile(r"\b(?:FL_IRAM|IRAM_ATTR)\b")
 
 
 class ArrayParamCheckError(RuntimeError):

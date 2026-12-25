@@ -87,7 +87,7 @@ constexpr u8 ESP32_PLATFORM_ID = 1;
 
 /**
  * Timer alarm callback - calls user handler
- * This runs in ISR context and must be IRAM-safe
+ * This runs in ISR context. It is in flash: FL_IRAM is empty on ESP32.
  */
 static bool FL_IRAM timer_alarm_callback(
     gptimer_handle_t timer,

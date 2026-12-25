@@ -201,7 +201,7 @@ impl FileContentChecker for LoggingInIramChecker {
 
     fn check_file_content(&self, file_content: &FileContent) -> Vec<(usize, String)> {
         let full_content = file_content.lines.join("\n");
-        if !full_content.contains("FL_IRAM") {
+        if !full_content.contains("FL_IRAM") && !full_content.contains("IRAM_ATTR") {
             return Vec::new();
         }
 
@@ -240,7 +240,7 @@ impl FileContentChecker for LoggingInIramChecker {
                 violations.push((
                     line_number,
                     format!(
-                        "Found '{macro_name}' in FL_IRAM function '{func_name}'\n  Line: {}\n  Logging macros cannot be used in ISR functions marked with FL_IRAM.",
+                        "Found '{macro_name}' in interrupt function '{func_name}'\n  Line: {}\n  Logging macros cannot be used in functions marked FL_IRAM or IRAM_ATTR.",
                         original_line.chars().take(100).collect::<String>()
                     ),
                 ));
@@ -261,7 +261,7 @@ impl FileContentChecker for LoggingInIramChecker {
                 violations.push((
                     line_number,
                     format!(
-                        "Found '{macro_name}' in FL_IRAM function '{func_name}'\n  Line: {}\n  Logging macros cannot be used in ISR functions marked with FL_IRAM.",
+                        "Found '{macro_name}' in interrupt function '{func_name}'\n  Line: {}\n  Logging macros cannot be used in functions marked FL_IRAM or IRAM_ATTR.",
                         original_line.chars().take(100).collect::<String>()
                     ),
                 ));
