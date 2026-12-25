@@ -43,17 +43,30 @@
 
 namespace fl {
 
+// floor and ceil go through an integer. Values from 2^23 (float) or 2^52
+// (double) on have no fraction and may not fit it; NaN and infinity do not
+// either. All of them are returned as they are.
+inline bool may_have_fraction_(float value) FL_NO_EXCEPT {
+    return value > -8388608.0f && value < 8388608.0f;
+}
+
+inline bool may_have_fraction_(double value) FL_NO_EXCEPT {
+    return value > -4503599627370496.0 && value < 4503599627370496.0;
+}
+
 // Standalone floor implementation for float
 float floor_impl_float(float value) FL_NO_EXCEPT {
+    if (!may_have_fraction_(value)) return value;
     if (value >= 0.0f) {
-        return static_cast<float>(static_cast<int>(value));
+        return static_cast<float>(static_cast<i32>(value));
     }
-    int i = static_cast<int>(value);
+    i32 i = static_cast<i32>(value);
     return static_cast<float>(i - (value != static_cast<float>(i) ? 1 : 0));
 }
 
 // Standalone floor implementation for double
 double floor_impl_double(double value) FL_NO_EXCEPT {
+    if (!may_have_fraction_(value)) return value;
     if (value >= 0.0) {
         return static_cast<double>(static_cast<long long>(value));
     }
@@ -63,15 +76,17 @@ double floor_impl_double(double value) FL_NO_EXCEPT {
 
 // Standalone ceil implementation for float
 float ceil_impl_float(float value) FL_NO_EXCEPT {
+    if (!may_have_fraction_(value)) return value;
     if (value <= 0.0f) {
-        return static_cast<float>(static_cast<int>(value));
+        return static_cast<float>(static_cast<i32>(value));
     }
-    int i = static_cast<int>(value);
+    i32 i = static_cast<i32>(value);
     return static_cast<float>(i + (value != static_cast<float>(i) ? 1 : 0));
 }
 
 // Standalone ceil implementation for double
 double ceil_impl_double(double value) FL_NO_EXCEPT {
+    if (!may_have_fraction_(value)) return value;
     if (value <= 0.0) {
         return static_cast<double>(static_cast<long long>(value));
     }
@@ -244,17 +259,31 @@ inline F cos_poly_quarterturn_(F x) FL_NO_EXCEPT {
     return F(1) - x2 * (F(0.5) - x2 * (F(1.0 / 24.0) - x2 * F(1.0 / 720.0)));
 }
 
+// Reduce an angle to [-π, π].
 template <typename F>
-inline F sin_reduce_(F x) FL_NO_EXCEPT {
-    const F kPi      = F(3.14159265358979323846);
-    const F kTwoPi   = F(6.28318530717958647692);
-    const F kPiHalf  = F(1.57079632679489661923);
-    // Reduce to [-π, π]: subtract floor(x / 2π) * 2π.
-    // For the FastLED use cases we expect |x| < ~100, so this loop runs a
-    // bounded number of times. For pathological inputs we cap iterations.
-    int guard = 32;
-    while (x > kPi && guard > 0) { x -= kTwoPi; --guard; }
-    while (x < -kPi && guard > 0) { x += kTwoPi; --guard; }
+inline F reduce_angle_(F x) FL_NO_EXCEPT {
+    const F kPi = F(3.14159265358979323846);
+    // Neighbouring floats are far more than a turn apart out here: use angle 0.
+    // Infinity and NaN give NaN.
+    if (!(x > F(-1.0e10) && x < F(1.0e10))) return x - x;
+    // Subtract the nearest multiple of 2π. 6.28125 has so few bits that
+    // turns * 6.28125 is exact below about 4e5; the rest of 2π follows. The
+    // second pass removes what rounding leaves of a larger angle.
+    for (int pass = 0; pass < 2 && (x > kPi || x < -kPi); ++pass) {
+        const F t = x * F(0.15915494309189533577); // 1 / 2π
+        const F turns = static_cast<F>(
+            static_cast<i32>(x > F(0) ? t + F(0.5) : t - F(0.5)));
+        x -= turns * F(6.28125);
+        x -= turns * F(1.93530717958647692529e-3);
+    }
+    return x;
+}
+
+// Sine of an angle in [-π, 3π/2].
+template <typename F>
+inline F sin_reduced_(F x) FL_NO_EXCEPT {
+    const F kPi     = F(3.14159265358979323846);
+    const F kPiHalf = F(1.57079632679489661923);
     // Map to [-π/2, π/2] using sin(π - x) = sin(x).
     if (x > kPiHalf)  x = kPi - x;
     if (x < -kPiHalf) x = -kPi - x;
@@ -263,10 +292,15 @@ inline F sin_reduce_(F x) FL_NO_EXCEPT {
 }
 
 template <typename F>
+inline F sin_reduce_(F x) FL_NO_EXCEPT {
+    return sin_reduced_(reduce_angle_(x));
+}
+
+template <typename F>
 inline F cos_reduce_(F x) FL_NO_EXCEPT {
     // cos(x) = sin(π/2 - x)
     const F kPiHalf = F(1.57079632679489661923);
-    return sin_reduce_(kPiHalf - x);
+    return sin_reduced_(kPiHalf - reduce_angle_(x));
 }
 
 }  // namespace detail
@@ -356,19 +390,66 @@ double log10_impl_double(double value) FL_NO_EXCEPT {
 #endif
 }
 
+namespace {
+
+template <typename F> F pow_fallback(F base, F exponent) FL_NO_EXCEPT {
+    if (exponent == F(0)) return F(1);
+    // Compared as F first: a large exponent does not fit an int.
+    const int ie = exponent >= F(-8) && exponent <= F(8)
+                       ? static_cast<int>(exponent)
+                       : 0;
+    if (static_cast<F>(ie) == exponent) {
+        F r = F(1);
+        if (ie > 0)  { for (int k = 0; k < ie; ++k) r *= base; return r; }
+        if (ie < 0)  { for (int k = 0; k < -ie; ++k) r *= base; return F(1) / r; }
+    }
+    bool negate = false;
+    if (base < F(0)) {
+        if (fl::floor(exponent) != exponent) return F(0); // not a real number
+        const F half = exponent * F(0.5);
+        negate = fl::floor(half) != half;
+        base = -base;
+    }
+    if (base == F(0)) return exponent < F(0) ? F(FL_INFINITY_FLOAT) : F(0);
+    const F r = detail::exp_reduced_(exponent * detail::log_natural_<F>(base));
+    return negate ? -r : r;
+}
+
+}  // namespace
+
+namespace detail {
+
+float pow_fallback_float(float base, float exponent) FL_NO_EXCEPT {
+    return pow_fallback<float>(base, exponent);
+}
+
+double pow_fallback_double(double base, double exponent) FL_NO_EXCEPT {
+    return pow_fallback<double>(base, exponent);
+}
+
+float sin_fallback_float(float value) FL_NO_EXCEPT {
+    return sin_reduce_<float>(value);
+}
+
+double sin_fallback_double(double value) FL_NO_EXCEPT {
+    return sin_reduce_<double>(value);
+}
+
+float cos_fallback_float(float value) FL_NO_EXCEPT {
+    return cos_reduce_<float>(value);
+}
+
+double cos_fallback_double(double value) FL_NO_EXCEPT {
+    return cos_reduce_<double>(value);
+}
+
+}  // namespace detail
+
 float pow_impl_float(float base, float exponent) FL_NO_EXCEPT {
 #if FL_MATH_USE_LIBM
     return ::powf(base, exponent);
 #else
-    if (exponent == 0.0f) return 1.0f;
-    int ie = static_cast<int>(exponent);
-    if (static_cast<float>(ie) == exponent && ie >= -8 && ie <= 8) {
-        float r = 1.0f;
-        if (ie > 0)  { for (int i = 0; i < ie; ++i) r *= base; return r; }
-        if (ie < 0)  { for (int i = 0; i < -ie; ++i) r *= base; return 1.0f / r; }
-    }
-    if (base <= 0.0f) return 0.0f;
-    return exp_impl_float(exponent * detail::log_natural_<float>(base));
+    return detail::pow_fallback_float(base, exponent);
 #endif
 }
 
@@ -376,15 +457,7 @@ double pow_impl_double(double base, double exponent) FL_NO_EXCEPT {
 #if FL_MATH_USE_LIBM
     return ::pow(base, exponent);
 #else
-    if (exponent == 0.0) return 1.0;
-    int ie = static_cast<int>(exponent);
-    if (static_cast<double>(ie) == exponent && ie >= -8 && ie <= 8) {
-        double r = 1.0;
-        if (ie > 0)  { for (int i = 0; i < ie; ++i) r *= base; return r; }
-        if (ie < 0)  { for (int i = 0; i < -ie; ++i) r *= base; return 1.0 / r; }
-    }
-    if (base <= 0.0) return 0.0;
-    return exp_impl_double(exponent * detail::log_natural_<double>(base));
+    return detail::pow_fallback_double(base, exponent);
 #endif
 }
 
