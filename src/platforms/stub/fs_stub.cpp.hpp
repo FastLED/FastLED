@@ -8,6 +8,7 @@
 namespace fl {
 
 // Global variable to store test root path for stub platform
+// FL_LINT_ALLOW_GLOBAL(FASTLED_TESTING only: SD root directory set by host tests; never in device firmware)
 fl::string g_stub_fs_root_path;
 
 // Function to set test root path for stub platform
@@ -28,6 +29,7 @@ const char* getTestFileSystemRoot() FL_NO_EXCEPT {
 // On a device those are two media, and a test that wrote to one and read
 // from the other would pass here and fail on hardware if they shared a
 // directory. Empty by default, which keeps the host result null (#4007).
+// FL_LINT_ALLOW_GLOBAL(FASTLED_TESTING only: embedded-flash root directory set by host tests; never in device firmware)
 fl::string g_stub_embedded_fs_root_path;
 
 void setTestEmbeddedFileSystemRoot(const char* root_path) FL_NO_EXCEPT {

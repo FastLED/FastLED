@@ -102,6 +102,7 @@ void init_tls_reentrancy() FL_NO_EXCEPT {
     (void)tls_reintrancy_count();
 }
 
+// FL_LINT_ALLOW_GLOBAL(FASTLED_TESTING only, never in firmware: must run before any allocation hook, or the first thread-local access allocates and recurses)
 FL_INIT(allocator_init_wrapper, init_tls_reentrancy)
 
 #endif

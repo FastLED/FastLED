@@ -18,6 +18,7 @@
 #endif
 
 // Global delay function override for fast testing (accessed from CoroutineRuntimeStub)
+// FL_LINT_ALLOW_GLOBAL(host stub only: delay() replacement, read by name from other stub files; never in device firmware)
 fl::function<void(fl::u32)> g_delay_override;
 
 extern "C" {
@@ -67,6 +68,7 @@ bool isDelayOverrideActive(void) FL_NO_EXCEPT {
 namespace fl {
 namespace stub {
 namespace {
+// FL_LINT_ALLOW_GLOBAL(host stub only: test callback that records nanosecond delays; never in device firmware)
 fl::function<void(fl::u32)> g_nanosecond_delay_callback;
 }
 
