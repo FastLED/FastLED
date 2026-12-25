@@ -7,6 +7,7 @@
 #include "fl/stl/cstddef.h"
 #include "fl/stl/new.h"
 #include "fl/stl/map.h"
+#include "fl/stl/memory_resource.h"
 #include "fl/stl/vector.h"
 #include "test.h"
 #include "fl/stl/compiler_control.h"
@@ -1498,6 +1499,57 @@ FL_TEST_CASE("rehash() - increase buckets") {
     FL_REQUIRE_EQ(m[1], 10);
     FL_REQUIRE_EQ(m[2], 20);
     FL_REQUIRE_EQ(m[3], 30);
+}
+
+namespace {
+// Tracks what a container takes from its memory resource.
+class CountingResource : public fl::memory_resource {
+  public:
+    fl::size total = 0;
+    fl::size live = 0;
+
+  protected:
+    void* do_allocate(fl::size bytes) FL_NO_EXCEPT override {
+        total += bytes;
+        live += bytes;
+        return fl::default_memory_resource()->allocate(bytes);
+    }
+    void do_deallocate(void* p, fl::size bytes) FL_NO_EXCEPT override {
+        live -= bytes;
+        fl::default_memory_resource()->deallocate(p, bytes);
+    }
+};
+
+struct BigValue {
+    fl::u8 bytes[512] = {};
+};
+} // namespace
+
+// The old buckets must not be copied onto the stack: with RpcEntry values that
+// frame took 3.7 KB of the ESP32-C6 loop task's 8 KB stack.
+FL_TEST_CASE("rehash() - scratch buckets come from the memory resource #2993") {
+    CountingResource resource;
+    {
+        fl::unordered_map<int, BigValue> m(&resource);
+        for (int i = 0; i < 4; ++i) {
+            BigValue v;
+            v.bytes[0] = static_cast<fl::u8>(i + 1);
+            m.insert(i, v);
+        }
+        FL_REQUIRE_EQ(m.bucket_count(), 8u);
+        FL_REQUIRE_EQ(resource.total, 0u);  // still in the inline buckets
+
+        m.rehash(16);
+
+        FL_REQUIRE_EQ(m.bucket_count(), 16u);
+        // 16 new buckets plus a scratch copy of the 8 inline ones.
+        FL_CHECK_GE(resource.total, (16u + 8u) * sizeof(BigValue));
+        FL_REQUIRE_EQ(m.size(), 4u);
+        for (int i = 0; i < 4; ++i) {
+            FL_CHECK_EQ(static_cast<int>(m[i].bytes[0]), i + 1);
+        }
+    }
+    FL_CHECK_EQ(resource.live, 0u);
 }
 
 FL_TEST_CASE("rehash() - with smaller value cleans tombstones") {

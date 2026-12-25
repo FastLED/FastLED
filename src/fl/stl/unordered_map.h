@@ -23,7 +23,6 @@ and removals.
 #include "fl/stl/pair.h"
 #include "fl/stl/type_traits.h"
 #include "fl/stl/new.h"  // placement new for the rehash scratch  // IWYU pragma: keep
-#include "fl/system/sketch_macros.h"  // FL_PLATFORM_HAS_LARGE_MEMORY
 #include "fl/stl/vector.h"
 #include "fl/stl/unordered_map_basic.h"  // type-erased probing helper (#3235 Tier 1C)
 #include "fl/stl/initializer_list.h"  // IWYU pragma: keep
@@ -915,15 +914,11 @@ class FL_ALIGN unordered_map {
 
     void rehash_internal(fl::size new_cap) FL_NO_EXCEPT {
         new_cap = next_power_of_two(new_cap);
-#if FL_PLATFORM_HAS_LARGE_MEMORY
-        // Large stacks: keep the scratch local and skip a heap round trip.
-        fl::vector_inlined<Entry, INLINED_COUNT> old(_buckets.get_resource());
-        fl::bitset<1024> old_occupied = _occupied;
-#else
-        // Small stacks: the old buckets (an inline Entry buffer) and the
-        // 1024-bit occupancy copy cost about 1 KB on the stack, which
-        // overflowed ESP8266's 4 KB loop stack when an RPC registry grew
-        // during setup(), so they come from the map's memory resource.
+        // The old buckets (an inline Entry buffer) and the 1024-bit occupancy
+        // copy are too big for an embedded task stack: growing an RPC registry
+        // overflowed ESP8266's 4 KB loop stack (#4926) and used 3.7 KB of the
+        // ESP32-C6 loop task's 8 KB (#2993). Take them from the map's memory
+        // resource; growing allocates the new buckets from it anyway.
         struct Scratch {
             explicit Scratch(fl::memory_resource* r) FL_NO_EXCEPT : buckets(r) {}
             fl::vector_inlined<Entry, INLINED_COUNT> buckets;
@@ -943,7 +938,6 @@ class FL_ALIGN unordered_map {
         fl::vector_inlined<Entry, INLINED_COUNT>& old = scratch->buckets;
         fl::bitset<1024>& old_occupied = scratch->occupied;
         old_occupied = _occupied;
-#endif
 
         _buckets.swap(old);
         _buckets.clear();
@@ -960,10 +954,8 @@ class FL_ALIGN unordered_map {
             if (old_occupied.test(i))
                 insert(fl::move(old[i].key), fl::move(old[i].value));
         }
-#if !FL_PLATFORM_HAS_LARGE_MEMORY
         scratch->~Scratch();
         resource->deallocate(mem, sizeof(Scratch));
-#endif
     }
 
     // Rehash the inline buckets without resizing
