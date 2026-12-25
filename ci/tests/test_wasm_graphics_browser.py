@@ -882,6 +882,20 @@ def test_regex_search_runs_in_a_worker_with_a_deadline(graphics_page: Page) -> N
         out.again = [again.state, again.matches('one'), again.matches('two')];
         again.dispose();
         mixed.dispose();
+        // That second attempt is final and goes alone: a wanted line that is
+        // itself the slow one ends the search, whatever else streams by.
+        const stuck = RegexSearch.create('(a|a)*$', undefined, 500);
+        const slowLine = 'a'.repeat(40) + '!';
+        stuck.request(lines('x1', slowLine));
+        stuck.request(lines('x2', slowLine));
+        stuck.request(lines('x3', slowLine));
+        const feeder = setInterval(() => {
+          if (stuck.state === 'ready') stuck.request(lines('y' + Math.random(), slowLine));
+        }, 100);
+        const stuckStart = performance.now();
+        await settled(stuck, () => stuck.state !== 'ready', 'stuck');
+        clearInterval(feeder);
+        out.stuck = [stuck.state, performance.now() - stuckStart < 4000];
 
         // Lines queued behind a batch and then discarded are never sent, and
         // the batch itself is stopped: its one wanted line goes out again.
@@ -912,6 +926,7 @@ def test_regex_search_runs_in_a_worker_with_a_deadline(graphics_page: Page) -> N
         "dropped": ["ready", True],
         "mixed": ["ready", True, True],
         "again": ["ready", True, True],
+        "stuck": ["timedOut", True],
         "discarded": [500, 2],
         "requestReturnedAtOnce": True,
         "slow": ["timedOut", False],

@@ -826,6 +826,70 @@ FL_TEST_CASE("Wide pipeline reproduces committed float64 white-emitter corpus") 
     }
 }
 
+FL_TEST_CASE("Profile white allocation policy changes the wide pipeline split") {
+    // #5784: the pipeline used to pass WhitePreferred whatever the profile
+    // said. Both policies must emit the same light through different drives.
+    const EmitterProfile rgbw = EmitterProfile::rgbw(
+        "policy/rgbw", Chromaticity(.6400f, .3300f),
+        Chromaticity(.3000f, .6000f), Chromaticity(.1500f, .0600f),
+        Chromaticity(.3127f, .3290f), 1, 1, 1, 1);
+    const EmitterProfile rgbww = EmitterProfile::rgbww(
+        "policy/rgbww", Chromaticity(.6400f, .3300f),
+        Chromaticity(.3000f, .6000f), Chromaticity(.1500f, .0600f),
+        Chromaticity(.3457f, .3585f), Chromaticity(.3127f, .3290f),
+        .22f, .60f, .08f, .35f, .35f);
+    FL_CHECK_EQ(EmitterProfile{}.mWhiteAllocation,
+                WhiteAllocationPolicy::WhitePreferred);
+    FL_CHECK_EQ(rgbw.mWhiteAllocation,
+                WhiteAllocationPolicy::WhitePreferred);
+    FL_CHECK_EQ(rgbww.mWhiteAllocation,
+                WhiteAllocationPolicy::WhitePreferred);
+
+    // The target-white variant builds through a separate solve path.
+    const Chromaticity d50(.3457f, .3585f);
+    struct Case {
+        const char* id;
+        const EmitterProfile* device;
+        const Chromaticity* target_white;
+    };
+    const Case cases[] = {{"rgbw", &rgbw, nullptr},
+                          {"rgbw target white", &rgbw, &d50},
+                          {"rgbww", &rgbww, nullptr},
+                          {"rgbww target white", &rgbww, &d50}};
+    for (const Case& sample : cases) {
+        FL_SUBCASE(sample.id) {
+            EmitterProfile rgb_device = *sample.device;
+            rgb_device.mWhiteAllocation = WhiteAllocationPolicy::RgbPreferred;
+            StreamingPipelineQ16 white_first;
+            StreamingPipelineQ16 rgb_first;
+            FL_REQUIRE(buildStreamingPipelineQ16(
+                SourceProfile::linearSrgb(), *sample.device,
+                GamutPolicy::ChromaCompress, &white_first, sample.target_white));
+            FL_REQUIRE(buildStreamingPipelineQ16(
+                SourceProfile::linearSrgb(), rgb_device,
+                GamutPolicy::ChromaCompress, &rgb_first, sample.target_white));
+            i32 white_drives[5];
+            i32 rgb_drives[5];
+            processPixelWideQ16(white_first, 128, 128, 128, white_drives);
+            processPixelWideQ16(rgb_first, 128, 128, 128, rgb_drives);
+
+            // Half-scale neutral is inside RGB's reach on both devices.
+            FL_CHECK_GT(white_drives[3] + white_drives[4], 65536 / 4);
+            FL_CHECK_LT(rgb_drives[3] + rgb_drives[4], 65536 / 100);
+            for (int i = 0; i < 3; ++i) {
+                FL_CHECK_GT(rgb_drives[i], white_drives[i]);
+            }
+            double white_xyz[3];
+            double rgb_xyz[3];
+            wideEmittedXyz(*sample.device, white_drives, white_xyz);
+            wideEmittedXyz(rgb_device, rgb_drives, rgb_xyz);
+            for (int i = 0; i < 3; ++i) {
+                FL_CHECK_LT(::fabs(white_xyz[i] - rgb_xyz[i]), .005);
+            }
+        }
+    }
+}
+
 FL_TEST_CASE("Wide pipeline adapts selected target white") {
     // ci/golden/color-reference-v1.json: bt2020-non_d65_white-09.
     const EmitterProfile device = EmitterProfile::rgbw(
