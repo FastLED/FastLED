@@ -147,3 +147,95 @@ FL_TEST_CASE("Test HashMapLRU") {
         FL_CHECK(*lru.find_value(4) == 400);
     }
 }
+
+FL_TEST_CASE("HashMapLru keeps the newest keys through many evictions") {
+    for (int max = 1; max <= 10; ++max) {
+        fl::HashMapLru<int, int> lru(max);
+        for (int next = 0; next < 300; ++next) {
+            lru[next] = next + 100;
+            const int first = next >= max ? next - max + 1 : 0;
+            FL_REQUIRE_EQ(lru.size(), static_cast<fl::size>(next - first + 1));
+            for (int i = first; i <= next; ++i) {
+                const int* v = static_cast<const fl::HashMapLru<int, int>&>(lru).find_value(i);
+                FL_REQUIRE(v != nullptr);
+                FL_REQUIRE_EQ(*v, i + 100);
+            }
+        }
+    }
+}
+
+FL_TEST_CASE("HashMapLru::setMaxSize grows and shrinks") {
+    fl::HashMapLru<int, int> lru(3);
+    for (int i = 0; i < 3; ++i) {
+        lru[i] = i;
+    }
+    lru.setMaxSize(5);  // used to loop forever
+    lru[3] = 3;
+    lru[4] = 4;
+    FL_CHECK_EQ(lru.size(), 5u);
+
+    lru.setMaxSize(2);
+    FL_CHECK_EQ(lru.size(), 2u);
+    FL_CHECK(lru.find_value(3) != nullptr);
+    FL_CHECK(lru.find_value(4) != nullptr);
+}
+
+FL_TEST_CASE("HashMapLru evicts the entry that was not used last") {
+    fl::HashMapLru<int, int> lru(2);
+    lru.insert(0, 10);
+    lru.insert(1, 11);
+    lru.find_value(0);
+    lru.setMaxSize(1);
+    FL_CHECK(lru.find_value(0) != nullptr);
+    FL_CHECK(lru.find_value(1) == nullptr);
+}
+
+FL_TEST_CASE("HashMapLru can replace an entry by a copy of itself") {
+    fl::HashMapLru<int, fl::string> lru(1);
+    lru.insert(0, fl::string("text"));
+    lru.insert(1, *lru.find_value(0));
+    FL_REQUIRE(lru.find_value(1) != nullptr);
+    FL_CHECK_EQ(*lru.find_value(1), fl::string("text"));
+}
+
+FL_TEST_CASE("HashMapLru takes keys that refer to its own values") {
+    fl::HashMapLru<int, int> lru(1);
+    lru.insert(1, 7);
+    lru.insert(*lru.find_value(1), 20);
+    FL_REQUIRE(lru.find_value(7) != nullptr);
+    FL_CHECK_EQ(*lru.find_value(7), 20);
+    lru[*lru.find_value(7)] = 30;
+    FL_REQUIRE(lru.find_value(20) != nullptr);
+    FL_CHECK_EQ(*lru.find_value(20), 30);
+    lru.insert(20, 20);
+    FL_CHECK(lru.remove(*lru.find_value(20)));
+    FL_CHECK(lru.empty());
+}
+
+namespace {
+struct LruAssignOnlyKey {
+    int k = 0;
+    LruAssignOnlyKey() = default;
+    LruAssignOnlyKey(const LruAssignOnlyKey&) = delete;
+    LruAssignOnlyKey(LruAssignOnlyKey&&) = default;
+    LruAssignOnlyKey& operator=(const LruAssignOnlyKey&) = default;
+    LruAssignOnlyKey& operator=(LruAssignOnlyKey&&) = default;
+    bool operator==(const LruAssignOnlyKey& o) const FL_NO_EXCEPT { return k == o.k; }
+};
+struct LruAssignOnlyKeyHash {
+    fl::u32 operator()(const LruAssignOnlyKey& key) const FL_NO_EXCEPT {
+        return static_cast<fl::u32>(key.k);
+    }
+};
+} // namespace
+
+FL_TEST_CASE("HashMapLru works for a key without a copy constructor") {
+    fl::HashMapLru<LruAssignOnlyKey, int, LruAssignOnlyKeyHash> lru(1);
+    LruAssignOnlyKey key;
+    lru.insert(key, 5);
+    key.k = 1;
+    lru[key] = 6;
+    FL_CHECK_EQ(lru.size(), 1u);
+    FL_REQUIRE(lru.find_value(key) != nullptr);
+    FL_CHECK_EQ(*lru.find_value(key), 6);
+}

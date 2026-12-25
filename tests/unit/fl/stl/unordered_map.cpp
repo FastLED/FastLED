@@ -7,6 +7,7 @@
 #include "fl/stl/cstddef.h"
 #include "fl/stl/new.h"
 #include "fl/stl/map.h"
+#include "fl/stl/memory_resource.h"
 #include "fl/stl/vector.h"
 #include "test.h"
 #include "fl/stl/compiler_control.h"
@@ -1498,6 +1499,448 @@ FL_TEST_CASE("rehash() - increase buckets") {
     FL_REQUIRE_EQ(m[1], 10);
     FL_REQUIRE_EQ(m[2], 20);
     FL_REQUIRE_EQ(m[3], 30);
+}
+
+namespace {
+// Tracks what a container takes from its memory resource.
+class CountingResource : public fl::memory_resource {
+  public:
+    fl::size total = 0;
+    fl::size live = 0;
+
+  protected:
+    void* do_allocate(fl::size bytes) FL_NO_EXCEPT override {
+        total += bytes;
+        live += bytes;
+        return fl::default_memory_resource()->allocate(bytes);
+    }
+    void do_deallocate(void* p, fl::size bytes) FL_NO_EXCEPT override {
+        live -= bytes;
+        fl::default_memory_resource()->deallocate(p, bytes);
+    }
+};
+
+struct BigValue {
+    fl::u8 bytes[512] = {};
+};
+} // namespace
+
+// The old buckets must not be copied onto the stack: with RpcEntry values that
+// frame took 3.7 KB of the ESP32-C6 loop task's 8 KB stack.
+FL_TEST_CASE("rehash() - scratch buckets come from the memory resource #2993") {
+    CountingResource resource;
+    {
+        fl::unordered_map<int, BigValue> m(&resource);
+        for (int i = 0; i < 4; ++i) {
+            BigValue v;
+            v.bytes[0] = static_cast<fl::u8>(i + 1);
+            m.insert(i, v);
+        }
+        FL_REQUIRE_EQ(m.bucket_count(), 8u);
+        FL_REQUIRE_EQ(resource.total, 0u);  // still in the inline buckets
+
+        m.rehash(16);
+
+        FL_REQUIRE_EQ(m.bucket_count(), 16u);
+        // 16 new buckets plus a scratch copy of the 8 inline ones.
+        FL_CHECK_GE(resource.total, (16u + 8u) * sizeof(BigValue));
+        FL_REQUIRE_EQ(m.size(), 4u);
+        for (int i = 0; i < 4; ++i) {
+            FL_CHECK_EQ(static_cast<int>(m[i].bytes[0]), i + 1);
+        }
+    }
+    FL_CHECK_EQ(resource.live, 0u);
+}
+
+namespace {
+// Hands out `budget` allocations, then fails.
+class LimitedResource : public fl::memory_resource {
+  public:
+    explicit LimitedResource(int n) FL_NO_EXCEPT : budget(n) {}
+    int budget;
+
+  protected:
+    void* do_allocate(fl::size bytes) FL_NO_EXCEPT override {
+        if (budget <= 0) return nullptr;
+        --budget;
+        return fl::default_memory_resource()->allocate(bytes);
+    }
+    void do_deallocate(void* p, fl::size bytes) FL_NO_EXCEPT override {
+        fl::default_memory_resource()->deallocate(p, bytes);
+    }
+};
+
+using SmallMap = fl::unordered_map<int, int>;
+
+// Fills a map that cannot grow, then checks that a new key is refused, the old
+// entries survive, and existing keys can still be updated.
+template <typename Insert>
+void checkRefusesWhenFull(int budget, Insert insert) {
+    LimitedResource resource(budget);
+    SmallMap m(&resource);
+    const int cap = static_cast<int>(m.bucket_count());
+    for (int i = 0; i < cap; ++i) {
+        FL_REQUIRE(insert(m, i, i + 100).second);
+    }
+    FL_REQUIRE_EQ(m.bucket_count(), static_cast<fl::size>(cap));
+
+    auto refused = insert(m, cap, 1);
+    FL_CHECK_FALSE(refused.second);
+    FL_CHECK(refused.first == m.end());
+    FL_CHECK(m.find(cap) == m.end());
+    FL_REQUIRE_EQ(m.size(), static_cast<fl::size>(cap));
+    for (int i = 0; i < cap; ++i) {
+        auto it = m.find(i);
+        FL_REQUIRE(it != m.end());
+        FL_CHECK_EQ((*it).second, i + 100);
+    }
+
+    auto existing = insert(m, 0, 7);
+    FL_CHECK_FALSE(existing.second);
+    FL_CHECK(existing.first == m.find(0));
+}
+} // namespace
+
+FL_TEST_CASE("insert into a full map that cannot grow is refused #2993") {
+    // 0: no scratch memory.
+    const int budget = 0;
+    checkRefusesWhenFull(budget, [](SmallMap& m, const int& k, const int& v) { return m.insert(k, v); });
+    checkRefusesWhenFull(budget, [](SmallMap& m, int k, int v) { return m.insert(fl::move(k), fl::move(v)); });
+    checkRefusesWhenFull(budget, [](SmallMap& m, const int& k, int v) { return m.insert_or_assign(k, fl::move(v)); });
+    checkRefusesWhenFull(budget, [](SmallMap& m, int k, int v) { return m.insert_or_assign(fl::move(k), fl::move(v)); });
+    checkRefusesWhenFull(budget, [](SmallMap& m, const int& k, int v) { return m.try_emplace(k, v); });
+    checkRefusesWhenFull(budget, [](SmallMap& m, int k, int v) { return m.try_emplace(fl::move(k), v); });
+}
+
+FL_TEST_CASE("a full map that cannot grow reuses a deleted bucket #2993") {
+    LimitedResource resource(0);
+    SmallMap m(&resource);
+    const int cap = static_cast<int>(m.bucket_count());
+    for (int i = 0; i < cap; ++i) {
+        m.insert(i, i + 100);
+    }
+    m.erase(3);
+
+    auto inserted = m.insert(cap, 7);
+    FL_CHECK(inserted.second);
+    FL_REQUIRE(m.find(cap) != m.end());
+    FL_CHECK_EQ((*m.find(cap)).second, 7);
+    FL_CHECK_EQ(m.size(), static_cast<fl::size>(cap));
+    FL_CHECK_FALSE(m.insert(cap + 1, 1).second);  // full again
+}
+
+FL_TEST_CASE("a map that cannot grow survives many erases and inserts #2993") {
+    LimitedResource resource(0);
+    SmallMap m(&resource);
+    const int cap = static_cast<int>(m.bucket_count());
+    for (int i = 0; i < cap; ++i) {
+        m.insert(i, i + 100);
+    }
+    // Always holds the newest `cap` keys.
+    for (int next = cap; next < 200; ++next) {
+        m.erase(next - cap);
+        FL_REQUIRE(m.insert(next, next + 100).second);
+        FL_REQUIRE_EQ(m.size(), static_cast<fl::size>(cap));
+        for (int i = next - cap + 1; i <= next; ++i) {
+            auto it = m.find(i);
+            FL_REQUIRE(it != m.end());
+            FL_REQUIRE_EQ((*it).second, i + 100);
+        }
+    }
+}
+
+FL_TEST_CASE("a failed bucket allocation keeps the existing entries #2993") {
+    LimitedResource resource(1);  // enough for the scratch, not the new buckets
+    SmallMap m(&resource);
+    for (int i = 0; i < 4; ++i) {
+        m.insert(i, i + 100);
+    }
+    m.rehash(256);
+    FL_REQUIRE_EQ(m.size(), 4u);
+    for (int i = 0; i < 4; ++i) {
+        auto it = m.find(i);
+        FL_REQUIRE(it != m.end());
+        FL_CHECK_EQ((*it).second, i + 100);
+    }
+}
+
+namespace {
+int plainKey(int k, const int*) { return k; }
+fl::string plainKey(int k, const fl::string*) {
+    fl::string s("a key long enough to live on the heap ");
+    s.append(k);
+    return s;
+}
+
+// Runs random operations on `m` and on a plain table of present/value, and
+// checks that both always agree. `refusals_ok`: the map may not grow, so it
+// may refuse a new key, but only when every bucket is in use.
+template <typename Key, typename Map>
+void compareWithModel(Map& m, int key_range, int steps, fl::u32 seed, bool refusals_ok) {
+    fl::vector<int> value;  // -1: absent
+    value.resize(static_cast<fl::size>(key_range), -1);
+    int live = 0;
+    fl::u32 rng = seed;
+    auto next = [&rng](int n) {
+        rng = rng * 1664525u + 1013904223u;
+        return static_cast<int>((rng >> 8) % static_cast<fl::u32>(n));
+    };
+
+    for (int step = 0; step < steps; ++step) {
+        const int k = next(key_range);
+        const Key key = plainKey(k, static_cast<const Key*>(nullptr));
+        // Alternate between phases that mostly fill and mostly empty the map.
+        const bool filling = (step / (key_range * 2)) % 2 == 0;
+        const int op = next(10);
+        if (op == 9) {
+            auto it = m.find(key);
+            FL_REQUIRE_EQ(it != m.end(), value[k] >= 0);
+            if (it != m.end()) {
+                m.erase(it);
+                value[k] = -1;
+                --live;
+            }
+        } else if (op < (filling ? 3 : 6)) {
+            FL_REQUIRE_EQ(m.erase(key), value[k] >= 0);
+            if (value[k] >= 0) {
+                value[k] = -1;
+                --live;
+            }
+        } else {
+            const bool is_new = value[k] < 0;
+            const int how = next(refusals_ok ? 3 : 4);
+            bool stored = true;
+            if (how == 3) {
+                m[key] = step;
+            } else {
+                auto r = how == 0   ? m.insert(key, step)
+                         : how == 1 ? m.insert_or_assign(key, int(step))
+                                    : m.try_emplace(key, step);
+                stored = r.first != m.end();
+                FL_REQUIRE_EQ(r.second, is_new && stored);
+                if (!stored) {
+                    FL_REQUIRE(refusals_ok);
+                    FL_REQUIRE(is_new);
+                    FL_REQUIRE_EQ(m.size(), m.bucket_count());
+                }
+            }
+            if (stored && (is_new || how != 2)) {
+                value[k] = step;
+            }
+            live += is_new && stored;
+        }
+
+        FL_REQUIRE_EQ(m.size(), static_cast<fl::size>(live));
+        const int* found = m.find_value(key);
+        FL_REQUIRE_EQ(found != nullptr, value[k] >= 0);
+        if (step % 16 == 0 || step == steps - 1) {
+            for (int i = 0; i < key_range; ++i) {
+                const int* v = m.find_value(plainKey(i, static_cast<const Key*>(nullptr)));
+                FL_REQUIRE_EQ(v ? *v : -1, value[i]);
+            }
+            int visited = 0;
+            for (auto it = m.begin(); it != m.end(); ++it) {
+                ++visited;
+            }
+            FL_REQUIRE_EQ(visited, live);
+        }
+    }
+}
+
+// Every key lands in the same bucket.
+struct SameHash {
+    fl::u32 operator()(int) const FL_NO_EXCEPT { return 5; }
+};
+} // namespace
+
+FL_TEST_CASE("random operations match a plain table") {
+    FL_SUBCASE("inline buckets, few keys") {
+        for (int range = 1; range <= 12; ++range) {
+            fl::unordered_map<int, int> m;
+            compareWithModel<int>(m, range, 2000, static_cast<fl::u32>(range), false);
+        }
+    }
+    FL_SUBCASE("grows onto the heap") {
+        fl::unordered_map<int, int> m;
+        compareWithModel<int>(m, 300, 6000, 1, false);
+    }
+    FL_SUBCASE("keys that own memory") {
+        fl::unordered_map<fl::string, int> m;
+        compareWithModel<fl::string>(m, 24, 4000, 2, false);
+    }
+    FL_SUBCASE("many inline buckets") {
+        fl::unordered_map<int, int, fl::Hash<int>, fl::EqualTo<int>, 32> m;
+        compareWithModel<int>(m, 40, 6000, 3, false);
+    }
+    FL_SUBCASE("every key collides") {
+        fl::unordered_map<int, int, SameHash> m;
+        compareWithModel<int>(m, 20, 4000, 4, false);
+    }
+    FL_SUBCASE("load limit of 1") {
+        fl::unordered_map<fl::string, int> m;
+        m.max_load_factor(1.0f);
+        compareWithModel<fl::string>(m, 40, 4000, 8, false);
+    }
+    FL_SUBCASE("over 1024 buckets") {
+        fl::unordered_map<int, int> m(2048);
+        compareWithModel<int>(m, 3000, 9000, 5, false);
+    }
+    FL_SUBCASE("cannot grow") {
+        LimitedResource resource(0);
+        SmallMap m(&resource);
+        compareWithModel<int>(m, 12, 6000, 6, true);
+    }
+    FL_SUBCASE("runs out of memory while growing") {
+        for (int budget = 1; budget <= 6; ++budget) {
+            LimitedResource resource(budget);
+            SmallMap m(&resource);
+            compareWithModel<int>(m, 60, 3000, 7, true);
+        }
+    }
+}
+
+// Cleaning up deleted buckets used to lose entries.
+FL_TEST_CASE("many erases and inserts keep every live entry") {
+    for (int live = 1; live <= 6; ++live) {
+        fl::unordered_map<int, int> m;
+        for (int next = 0; next < 200; ++next) {
+            if (next >= live) {
+                m.erase(next - live);
+            }
+            FL_REQUIRE(m.insert(next, next + 100).second);
+            const int first = next >= live ? next - live + 1 : 0;
+            FL_REQUIRE_EQ(m.size(), static_cast<fl::size>(next - first + 1));
+            for (int i = first; i <= next; ++i) {
+                auto it = m.find(i);
+                FL_REQUIRE(it != m.end());
+                FL_REQUIRE_EQ((*it).second, i + 100);
+            }
+        }
+    }
+}
+
+FL_TEST_CASE("a map can fill every bucket when its load limit is 1") {
+    fl::unordered_map<int, int, SameHash> m;
+    m.max_load_factor(1.0f);
+    for (int i = 0; i < 128; ++i) {
+        FL_REQUIRE(m.insert(i, i + 1).second);
+    }
+    for (int i = 0; i < 128; ++i) {
+        FL_REQUIRE(m.find_value(i) != nullptr);
+        FL_CHECK_EQ(*m.find_value(i), i + 1);
+    }
+}
+
+FL_TEST_CASE("cleaning up deleted buckets does not grow the map") {
+    fl::unordered_map<int, int> m(64);
+    for (int i = 0; i < 40; ++i) {
+        m.insert(i, i);
+    }
+    for (int i = 0; i < 21; ++i) {
+        m.erase(i);
+    }
+    m.max_load_factor(0.0f);
+    m.insert(100, 100);
+    FL_CHECK_EQ(m.bucket_count(), 64u);
+    FL_CHECK_EQ(m.size(), 20u);
+}
+
+namespace {
+// Adds keys whose value refers to the map's own entry 0, for long enough to
+// grow the map, or with `erase_old` to clean up its deleted buckets as well.
+template <typename Add>
+void checkAliasedValue(bool erase_old, Add add) {
+    const fl::string text("a value long enough to live on the heap, not inline");
+    fl::unordered_map<int, fl::string> m;
+    m.insert(0, text);
+    for (int i = 1; i < 100; ++i) {
+        FL_REQUIRE(add(m, i, m.at(0)).second);
+        FL_REQUIRE_EQ(m.at(i), text);
+        FL_REQUIRE_EQ(m.at(0), text);
+        if (erase_old && i > 2) {
+            m.erase(i - 2);
+        }
+    }
+}
+} // namespace
+
+FL_TEST_CASE("a new entry can be a copy of an entry in the same map") {
+    using Map = fl::unordered_map<int, fl::string>;
+    for (int erase_old = 0; erase_old < 2; ++erase_old) {
+        checkAliasedValue(erase_old, [](Map& m, const int& k, const fl::string& v) { return m.insert(k, v); });
+        checkAliasedValue(erase_old, [](Map& m, const int& k, const fl::string& v) { return m.try_emplace(k, v); });
+        checkAliasedValue(erase_old, [](Map& m, int k, const fl::string& v) { return m.try_emplace(fl::move(k), v); });
+    }
+}
+
+FL_TEST_CASE("try_emplace works for a type without copy assignment") {
+    struct NoCopyAssign {
+        int v = 0;
+        NoCopyAssign() = default;
+        explicit NoCopyAssign(int n) FL_NO_EXCEPT : v(n) {}
+        NoCopyAssign(const NoCopyAssign&) = default;
+        NoCopyAssign(NoCopyAssign&&) = default;
+        NoCopyAssign& operator=(const NoCopyAssign&) = delete;
+        NoCopyAssign& operator=(NoCopyAssign&&) = default;
+    };
+    fl::unordered_map<int, NoCopyAssign> m;
+    const NoCopyAssign value(7);
+    FL_REQUIRE(m.try_emplace(1, value).second);
+    FL_CHECK_EQ(m.at(1).v, 7);
+}
+
+FL_TEST_CASE("insert works for a type without a copy constructor") {
+    struct NoCopyConstruct {
+        int v = 0;
+        NoCopyConstruct() = default;
+        NoCopyConstruct(const NoCopyConstruct&) = delete;
+        NoCopyConstruct(NoCopyConstruct&&) = default;
+        NoCopyConstruct& operator=(const NoCopyConstruct&) = default;
+        NoCopyConstruct& operator=(NoCopyConstruct&&) = default;
+    };
+    fl::unordered_map<int, NoCopyConstruct> m;
+    NoCopyConstruct value;
+    for (int i = 7; i < 9; ++i) {
+        value.v = i;
+        FL_REQUIRE(m.insert(1, value).first != m.end());
+        FL_CHECK_EQ(m.at(1).v, i);
+    }
+}
+
+FL_TEST_CASE("a moved value is still there when the map refuses it") {
+    LimitedResource resource(0);
+    fl::unordered_map<int, fl::string> m(&resource);
+    const int cap = static_cast<int>(m.bucket_count());
+    for (int i = 0; i < cap; ++i) {
+        m.insert(i, fl::string("x"));
+    }
+    fl::string value("not taken");
+    FL_CHECK_FALSE(m.insert_or_assign(cap, fl::move(value)).second);
+    FL_CHECK_EQ(value, fl::string("not taken"));
+}
+
+FL_TEST_CASE("a moved-from map with deleted buckets can be used again") {
+    fl::unordered_map<int, int> from;
+    for (int i = 0; i < 5; ++i) {
+        from.insert(i, i);
+    }
+    for (int i = 0; i < 4; ++i) {
+        from.erase(i);
+    }
+    fl::unordered_map<int, int> to(fl::move(from));
+    FL_REQUIRE_EQ(to.size(), 1u);
+
+    FL_REQUIRE_EQ(from.size(), 0u);
+    for (int i = 0; i < 20; ++i) {
+        FL_REQUIRE(from.insert(i, i + 1).second);
+    }
+    FL_REQUIRE_EQ(from.size(), 20u);
+    FL_CHECK_LE(from.bucket_count(), 64u);
+    for (int i = 0; i < 20; ++i) {
+        auto it = from.find(i);
+        FL_REQUIRE(it != from.end());
+        FL_CHECK_EQ((*it).second, i + 1);
+    }
 }
 
 FL_TEST_CASE("rehash() - with smaller value cleans tombstones") {

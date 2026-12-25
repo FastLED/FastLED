@@ -9,7 +9,6 @@ recently used items when it reaches capacity.
 #include "fl/stl/unordered_map.h"
 #include "fl/stl/type_traits.h"
 #include "fl/stl/hash.h"
-#include "fl/stl/limits.h"
 #include "fl/stl/int.h"
 #include "fl/stl/memory_resource.h"
 #include "fl/stl/noexcept.h"
@@ -45,11 +44,10 @@ class HashMapLru {
     }
 
     void setMaxSize(fl::size max_size) {
-        while (mMaxSize < max_size) {
-            // Evict oldest items until we reach the new max size
+        mMaxSize = max_size < 1 ? 1 : max_size;
+        while (mMap.size() > mMaxSize) {
             evictOldest();
         }
-        mMaxSize = max_size;
     }
 
     void swap(HashMapLru &other) {
@@ -78,7 +76,7 @@ class HashMapLru {
         }
 
         // Insert or update the value with current timestamp
-        ValueWithTimestamp vwt(value, mCurrentTime);
+        ValueWithTimestamp vwt(value, curr);
         mMap.insert(key, vwt);
     }
 
@@ -144,18 +142,19 @@ class HashMapLru {
         if (mMap.empty())
             return;
 
-        // Find the entry with the oldest timestamp
+        // Find the entry with the greatest age. The subtraction stays right
+        // when mCurrentTime wraps around.
         Key oldest_key;
-        // Use (max)() to prevent macro expansion by Arduino.h's max macro
-        u32 oldest_time = (fl::numeric_limits<u32>::max)();
+        u32 oldest_age = 0;
         bool found = false;
 
         for (auto it = mMap.begin(); it != mMap.end(); ++it) {
             const auto &entry = *it;
             const ValueWithTimestamp &vwt = entry.second;
 
-            if (vwt.last_access_time < oldest_time) {
-                oldest_time = vwt.last_access_time;
+            const u32 age = mCurrentTime - vwt.last_access_time;
+            if (!found || age > oldest_age) {
+                oldest_age = age;
                 oldest_key = entry.first;
                 found = true;
             }
