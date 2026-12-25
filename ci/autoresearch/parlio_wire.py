@@ -59,20 +59,13 @@ class WireCase:
 
 
 CASES = (
-    # The lengths that failed first (#5805). max_block forces the ring: there
-    # the data must be right, and the gap is only reported.
+    # The lengths that failed first (#5805).
     WireCase(2720),
-    WireCase(2720, max_block=16 * 1024, one_transfer=False),
-    WireCase(1000),
-    WireCase(1000, max_block=16 * 1024, one_transfer=False),
     WireCase(1800),
-    WireCase(1800, max_block=16 * 1024, one_transfer=False),
+    WireCase(1000),
     WireCase(922),
-    WireCase(922, max_block=16 * 1024, one_transfer=False),
     WireCase(512),
-    WireCase(512, max_block=6 * 1024, one_transfer=False),
     WireCase(308),
-    WireCase(308, max_block=6 * 1024, one_transfer=False),
     WireCase(300),
     WireCase(100),
     WireCase(1000, lanes=2, span_ms=80),
@@ -89,6 +82,16 @@ CASES = (
     # Two timings: used to send nothing for some of the strips (#5769).
     WireCase(100, lanes=2, span_ms=20, mixed=True),
     WireCase(100, lanes=4, span_ms=20, mixed=True),
+    # Short memory comes last: the driver's buffers can stay in the middle of
+    # the heap afterwards, and a long strip then finds no block of its size.
+    # One strip falls back to the ring: the data must be right, and the gap is
+    # only reported.
+    WireCase(2720, max_block=16 * 1024, one_transfer=False),
+    WireCase(1800, max_block=16 * 1024, one_transfer=False),
+    WireCase(1000, max_block=16 * 1024, one_transfer=False),
+    WireCase(922, max_block=16 * 1024, one_transfer=False),
+    WireCase(512, max_block=6 * 1024, one_transfer=False),
+    WireCase(308, max_block=6 * 1024, one_transfer=False),
     # Fits one transfer, but not the memory that is left.
     WireCase(300, lanes=8, max_block=32 * 1024, span_ms=60),
 )
