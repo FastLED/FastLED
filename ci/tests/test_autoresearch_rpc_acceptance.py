@@ -30,14 +30,8 @@ def _make_ctx(
     effective_rx_pin: int = 0,
 ) -> RunContext:
     return RunContext(
-        args=SimpleNamespace(
-            all=False,
-            legacy=False,
-            pin_toggle_rx=False,
-            ws2812_loopback=False,
-            tx_pin=None,
-            rx_pin=None,
-        ),
+        # Real defaults, so that a new option cannot be missing here.
+        args=Args.parse_args(["esp32s3"]),
         drivers=["PARLIO"],
         json_rpc_commands=commands,
         expect_keywords=[],

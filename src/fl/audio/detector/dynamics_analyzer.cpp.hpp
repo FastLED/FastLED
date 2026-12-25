@@ -40,7 +40,7 @@ void DynamicsAnalyzer::update(shared_ptr<Context> context) FL_NO_EXCEPT {
     // Add to history
     if (mRMSHistory.size() < mHistorySize) {
         mRMSHistory.push_back(mCurrentRMS);
-        mHistoryIndex = mRMSHistory.size();
+        mHistoryIndex = mRMSHistory.size() % mHistorySize;
     } else {
         mRMSHistory[mHistoryIndex] = mCurrentRMS;
         mHistoryIndex = (mHistoryIndex + 1) % mHistorySize;
@@ -122,19 +122,19 @@ float DynamicsAnalyzer::calculateTrend() FL_NO_EXCEPT {
     float recentSum = 0.0f;
     float olderSum = 0.0f;
 
-    // Recent half
+    // Older half
     for (fl::size i = 0; i < halfSize; i++) {
         fl::size idx = (mHistoryIndex + i) % mRMSHistory.size();
         olderSum += mRMSHistory[idx];
     }
 
-    // Older half
+    // Recent half, one longer when the history has an odd length
     for (fl::size i = halfSize; i < mRMSHistory.size(); i++) {
         fl::size idx = (mHistoryIndex + i) % mRMSHistory.size();
         recentSum += mRMSHistory[idx];
     }
 
-    float recentAvg = recentSum / halfSize;
+    float recentAvg = recentSum / (mRMSHistory.size() - halfSize);
     float olderAvg = olderSum / halfSize;
 
     // Avoid division by zero
@@ -177,9 +177,9 @@ void DynamicsAnalyzer::updateCompression() FL_NO_EXCEPT {
 }
 
 void DynamicsAnalyzer::setHistorySize(fl::size size) FL_NO_EXCEPT {
-    mHistorySize = size;
+    mHistorySize = fl::max(size, fl::size(1));
     mRMSHistory.clear();
-    mRMSHistory.reserve(size);
+    mRMSHistory.reserve(mHistorySize);
     mHistoryIndex = 0;
 }
 
