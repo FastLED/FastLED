@@ -99,6 +99,8 @@ bool parlioCanAllocateInternalDmaRing(size_t bytes_per_buffer, size_t buffer_cou
 
 } // anonymous namespace
 
+#include "esp_cpu.h"
+#include "esp_attr.h"
 namespace fl {
 namespace detail {
 
@@ -537,12 +539,25 @@ void ParlioEngine::debugTaskFunction(void* arg) FL_NO_EXCEPT {
 // - Third suspect: Did you increase execution time?
 //
 // ============================================================================
-FL_OPTIMIZE_FUNCTION bool FL_IRAM
+#if defined(BENCH_IRAM) && BENCH_IRAM == 1
+#define BENCH_CB_IRAM IRAM_ATTR
+#else
+#define BENCH_CB_IRAM FL_IRAM
+#endif
+// refill max/sum/count, then whole txDoneCallback max/sum/count (cycles)
+volatile u32 gBench[6] = {};
+static __attribute__((always_inline)) inline void benchAdd(int i, u32 d) {
+    if (d > gBench[i]) { gBench[i] = d; }
+    gBench[i + 1] = gBench[i + 1] + d;
+    gBench[i + 2] = gBench[i + 2] + 1;
+}
+FL_OPTIMIZE_FUNCTION bool BENCH_CB_IRAM
 ParlioEngine::txDoneCallback(void* tx_unit,
                               const void *edata, void *user_ctx) FL_NO_EXCEPT {
     // ⚠️  ISR CONTEXT - NO LOGGING ALLOWED - SEE FUNCTION HEADER ⚠️
     (void)tx_unit;  // Opaque handle (not used in this callback)
     (void)edata;
+    struct BenchEnd { u32 t0; ~BenchEnd() { benchAdd(3, esp_cpu_get_cycle_count() - t0); } } bench_end{esp_cpu_get_cycle_count()};
 
     auto *self = static_cast<ParlioEngine *>(user_ctx);
     if (!self || !self->mIsrContext) {
@@ -644,7 +659,9 @@ void ParlioEngine::refillCallback(void* user_data) FL_NO_EXCEPT {
     if (ctx->mRefillEnabled.load()) {
         ctx->mDebugRefillCount = ctx->mDebugRefillCount + 1;
         while (self->hasRingSpace() && ctx->mNextByteOffset < ctx->mTotalBytes) {
+            const u32 t1 = esp_cpu_get_cycle_count();
             self->populateNextDMABuffer();
+            benchAdd(0, esp_cpu_get_cycle_count() - t1);
             // The interrupt ends the frame if the queue ran dry meanwhile.
             if (self->mErrorOccurred.load(fl::memory_order_acquire) || !ctx->mRefillEnabled.load()) {
                 break;

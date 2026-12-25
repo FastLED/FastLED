@@ -487,7 +487,12 @@ bool ParlioPeripheralESPImpl::setRefillCallback(void (*callback)(void*), void* u
     return true;
 }
 
-void FL_IRAM ParlioPeripheralESPImpl::requestRefill() FL_NO_EXCEPT {
+#if defined(BENCH_IRAM) && BENCH_IRAM == 1
+void IRAM_ATTR
+#else
+void FL_IRAM
+#endif
+ParlioPeripheralESPImpl::requestRefill() FL_NO_EXCEPT {
     // Fails harmlessly if the timer is armed: that run has yet to start.
     esp_timer_start_once(mRefillTimer, 0);
 }

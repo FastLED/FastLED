@@ -21,6 +21,8 @@
 #include "fl/stl/json.h"
 #include "fl/stl/vector.h"
 #include <Arduino.h>
+#include <Preferences.h>
+#include <WiFi.h>
 #include "platforms/esp/32/feature_flags/enabled.h" // ok platform specific - the check needs the ESP32 PARLIO driver
 
 #if defined(FL_IS_ESP32) && FASTLED_ESP32_HAS_PARLIO // ok platform specific - the check needs the ESP32 PARLIO driver
@@ -41,7 +43,82 @@
 #endif
 
 #if FL_PARLIO_WIRE_CHECK
+namespace fl { namespace detail { extern volatile u32 gBench[6]; } }
+#ifndef BENCH_PAD
+#define BENCH_PAD 0
+#endif
+#ifndef BENCH_IRAM
+#define BENCH_IRAM 0
+#endif
+#if BENCH_PAD > 0
+__attribute__((used, noinline, section(".text.bench_pad"))) void benchPad() {
+    asm volatile(".space " "%0" :: "i"(BENCH_PAD));
+}
+#endif
 namespace {
+
+/// Background load while frames are sent. 0 none, 1 flash-cache misses,
+/// 2 NVS writes, 3 Wi-Fi scanning.
+class BenchLoad {
+  public:
+    explicit BenchLoad(int kind) : mKind(kind) {
+        if (kind == 3) {
+            WiFi.mode(WIFI_STA);
+        }
+        if (kind != 0) {
+            mRunning = true;
+            // Same priority as loop(), so the sender still gets half the CPU.
+            xTaskCreate(&BenchLoad::run, "bench", 6144, this, uxTaskPriorityGet(nullptr), nullptr);
+        }
+    }
+    ~BenchLoad() {
+        mStop = true;
+        while (mRunning) {
+            delay(1);
+        }
+        if (mKind == 3) {
+            WiFi.scanDelete();
+            WiFi.mode(WIFI_OFF);
+        }
+    }
+    u32 rounds() const { return mRounds; }
+
+  private:
+    static void run(void* arg) {
+        auto* self = static_cast<BenchLoad*>(arg);
+        Preferences prefs;
+        if (self->mKind == 2) {
+            prefs.begin("bench", false);
+        }
+        while (!self->mStop) {
+            if (self->mKind == 1) {
+                // 256 KB of mapped flash through the 32 KB cache.
+                const volatile u32* flash = reinterpret_cast<const volatile u32*>(0x42000000);
+                for (size_t i = 0; i < 65536; i += 8) {
+                    (void)flash[i];
+                }
+            } else if (self->mKind == 2) {
+                prefs.putUInt("n", self->mRounds);
+                vTaskDelay(1);
+            } else if (WiFi.scanComplete() != WIFI_SCAN_RUNNING) {
+                WiFi.scanDelete();
+                WiFi.scanNetworks(true);
+            } else {
+                vTaskDelay(1);
+            }
+            self->mRounds = self->mRounds + 1;
+        }
+        if (self->mKind == 2) {
+            prefs.end();
+        }
+        self->mRunning = false;
+        vTaskDelete(nullptr);
+    }
+    const int mKind;
+    volatile bool mStop = false;
+    volatile bool mRunning = false;
+    volatile u32 mRounds = 0;
+};
 
 constexpr u32 kSampleHz = 8000000; // one captured byte per microsecond
 constexpr u32 kSampleNs = 125;
@@ -443,7 +520,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             pins.push_back(static_cast<int>(extra[i].as_int().value_or(-1)));
         }
         if (tx_pin < 0 || led_count <= 0 ||
-            led_count > kMaxLeds || frames <= 0 || frames > 20 ||
+            led_count > kMaxLeds || frames <= 0 || frames > 200 ||
             skip_bytes < 0 || skip_bytes > 1024 || span_ms < 0 || span_ms > 200 ||
             watch < 0 || static_cast<size_t>(watch) >= pins.size() ||
             pins.size() > static_cast<size_t>(kMaxLanes) || max_block < 0 ||
@@ -530,6 +607,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             }
             return static_cast<bool>(channel);
         };
+        BenchLoad load(cfg["load"].as_int().value_or(0));
         HeapFragmenter fragmenter;
         if (max_block > 0) {
             fragmenter.limitBlocks(static_cast<size_t>(max_block));
@@ -594,6 +672,9 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         fl::json gap_runs = fl::json::array(); // around the gap before the first wrong bit
         int bad_bits_from = -1; // where those bits do occur: strip * wantBits + bit
         const int total_windows = frames * static_cast<int>(windows);
+        u32 underruns = 0, refills = 0, wrong = 0, notsent = 0, notcaptured = 0;
+        u32 low_over[4] = {}; // windows with a LOW over 10, 50, 100, 280 us
+        for (int k = 0; k < 6; ++k) { fl::detail::gBench[k] = 0; }
         for (int f = 0; f < total_windows; ++f) {
             const u32 window = static_cast<u32>(f) % windows;
             u32 seed = static_cast<u32>(f) * 7919u + 1u;
@@ -627,6 +708,13 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             const u32 sent_in = transfersSoFar() - transfers_before; // of all groups
             min_transfers = fl::min(min_transfers, sent_in);
             max_transfers = fl::max(max_transfers, sent_in);
+            {
+                const auto m = fl::detail::ParlioEngine::getInstance().getDebugMetrics();
+                underruns += m.mUnderrunCount;
+                refills += m.mWorkerIsrCount;
+            }
+            notsent += sent ? 0 : 1;
+            notcaptured += started && captured ? 0 : 1;
             const WireWindow wire = checkWindow(
                 sampler.samples().subspan(static_cast<size_t>(skip_bytes)), fl::span<const u8>(leds[starts[watched]].raw, count * 3), padding_bits);
             if (window == 0) {
@@ -646,6 +734,9 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
                 idle_driven = (REG_READ(GPIO_ENABLE_REG) >> static_cast<u32>(watch_pin)) & 1; // ok platform specific - output of the TX pad
             }
             unplaced += wire.placed || wire.idle ? 0 : 1;
+            wrong += wire.placed && wire.badBits > 0 ? 1 : 0;
+            const u32 lim[4] = {10000, 50000, 100000, 280000};
+            for (int k = 0; k < 4; ++k) { low_over[k] += wire.longestLowNs > lim[k] ? 1 : 0; }
             if (wire.firstBadBit >= 0 && first_bad_bit < 0) {
                 for (u32 k = 0; k < wire.gapRunCount; ++k) {
                     gap_runs.push_back(fl::json(static_cast<int64_t>(wire.gapRuns[k])));
@@ -664,6 +755,20 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
 
         const auto metrics = fl::detail::ParlioEngine::getInstance().getDebugMetrics(); // ok platform specific - no core API counts transfers
         response.set("success", true);
+        response.set("variant", static_cast<int64_t>(BENCH_IRAM));
+        response.set("pad", static_cast<int64_t>(BENCH_PAD));
+        response.set("underruns", static_cast<int64_t>(underruns));
+        response.set("refillsTotal", static_cast<int64_t>(refills));
+        response.set("wrongWindows", static_cast<int64_t>(wrong));
+        response.set("notSent", static_cast<int64_t>(notsent));
+        response.set("notCaptured", static_cast<int64_t>(notcaptured));
+        response.set("loadRounds", static_cast<int64_t>(load.rounds()));
+        fl::json lows = fl::json::array();
+        for (int k = 0; k < 4; ++k) { lows.push_back(fl::json(static_cast<int64_t>(low_over[k]))); }
+        response.set("lowOver", lows);
+        fl::json cyc = fl::json::array();
+        for (int k = 0; k < 6; ++k) { cyc.push_back(fl::json(static_cast<int64_t>(fl::detail::gBench[k]))); }
+        response.set("cycles", cyc);
         response.set("driver", restore.tx[0]->getEngineName());
         response.set("windows", static_cast<int64_t>(total_windows));
         response.set("goodWindows", static_cast<int64_t>(good_windows));
