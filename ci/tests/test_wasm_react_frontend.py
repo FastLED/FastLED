@@ -397,8 +397,8 @@ def test_react_frontend_interactions(browser_page: Page, mock_server_url: str) -
 
     # Serial Console separates sketch stdout from engine debug logs.
     page.click("button:has-text('Console')")
-    page.wait_for_selector("#output")
-    console_text = page.locator("#output").inner_text()
+    page.wait_for_selector("#fl-log-dock-list")
+    console_text = page.locator("#fl-log-dock-list").inner_text()
     assert "FlowRing setup complete" in console_text
     assert "[Worker" not in console_text
 
@@ -751,6 +751,7 @@ LOG_VIEW_KEY = "fastled.logView.v1"
 DOCK_BUTTON = "[data-log-mode='dock']"
 HUD_BUTTON = "[data-log-mode='hud']"
 HUD = ".fl-canvas-frame .fl-log-hud"
+DOCK_LOG = "#fl-log-dock-list"
 
 _OVERFLOW_X = "() => document.documentElement.scrollWidth - window.innerWidth"
 
@@ -814,31 +815,44 @@ def test_log_modes_persist_and_show_live_output(
 
     page.locator(DOCK_BUTTON).click()
     expect(page.locator(".fl-drawer")).to_be_visible()
-    expect(page.locator(OUTPUT)).to_be_visible()
+    expect(page.locator(DOCK_LOG)).to_be_visible()
     expect(page.locator(DOCK_BUTTON)).to_have_attribute("aria-pressed", "true")
     expect(badge).to_have_count(0)
     assert _stored_log_mode(page) == "dock"
     _emit(page, "stdout", "live while docked")
-    expect(page.locator(f"{OUTPUT} .fl-log-row").last).to_have_text("live while docked")
-    expect(page.locator(f"{OUTPUT} .fl-log-row[data-level='warn']")).to_have_text(
+    expect(page.locator(f"{DOCK_LOG} .fl-log-row").last).to_have_text(
+        "live while docked"
+    )
+    expect(page.locator(f"{DOCK_LOG} .fl-log-row[data-level='warn']")).to_have_text(
         "sensor warning: low voltage"
     )
+
+    # Harnesses read #output. Searching the dock narrows what is displayed,
+    # never what #output holds: one line per Serial line, in every mode.
+    _emit(page, "stdout", "tick", 3)
+    page.get_by_label("Search logs").fill("no such line")
+    expect(page.locator(f"{DOCK_LOG} .fl-log-row")).to_have_count(0)
+    expect(page.locator(OUTPUT)).to_be_hidden()
+    expect(page.locator(OUTPUT)).to_contain_text("live while docked\ntick\ntick\ntick")
+    page.get_by_label("Search logs").fill("")
 
     # Scrolling up, even slightly, stops the log following new lines.
     for i in range(60):
         _emit(page, "stdout", f"filler {i}")
-    expect(page.locator(f"{OUTPUT} .fl-log-row").last).to_have_text("filler 59")
+    expect(page.locator(f"{DOCK_LOG} .fl-log-row").last).to_have_text("filler 59")
     jump = page.get_by_role("button", name=re.compile("Jump to latest"))
     expect(jump).to_have_count(0)
-    page.locator(OUTPUT).evaluate("(el) => { el.scrollTop -= 10; }")
+    page.locator(DOCK_LOG).evaluate("(el) => { el.scrollTop -= 10; }")
     expect(jump).to_be_visible()
-    scroll_top = page.locator(OUTPUT).evaluate("(el) => el.scrollTop")
+    scroll_top: object = page.locator(DOCK_LOG).evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "(el) => el.scrollTop"
+    )
     _emit(page, "stdout", "arrived while reading")
     expect(jump).to_have_text("Jump to latest (1 new)")
-    assert page.locator(OUTPUT).evaluate("(el) => el.scrollTop") == scroll_top
+    assert page.locator(DOCK_LOG).evaluate("(el) => el.scrollTop") == scroll_top
     jump.click()
     expect(jump).to_have_count(0)
-    at_end: object = page.locator(OUTPUT).evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+    at_end: object = page.locator(DOCK_LOG).evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
         "(el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2"
     )
     assert at_end is True
@@ -923,7 +937,7 @@ def test_log_dock_resizes_within_bounds(
     overlaps: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
         """() => {
             const rect = (sel) => document.querySelector(sel).getBoundingClientRect();
-            const dock = rect('.fl-drawer'), canvas = rect('#myCanvas'), log = rect('#output');
+            const dock = rect('.fl-drawer'), canvas = rect('#myCanvas'), log = rect('#fl-log-dock-list');
             return [canvas.bottom > dock.top + 1 && canvas.top < dock.bottom - 1,
                     log.top < dock.top - 1 || log.bottom > dock.bottom + 1];
         }"""
@@ -1094,5 +1108,5 @@ def test_log_stream_does_not_rerender_controls(
     assert isinstance(frames, int) and frames > 0, (
         "the sketch stopped delivering frames"
     )
-    scope = OUTPUT if mode_button == DOCK_BUTTON else HUD
+    scope = DOCK_LOG if mode_button == DOCK_BUTTON else HUD
     expect(page.locator(f"{scope} .fl-log-row").last).to_have_text("stream 99")

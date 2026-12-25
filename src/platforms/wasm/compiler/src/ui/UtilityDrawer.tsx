@@ -7,7 +7,7 @@ import {
   maxLogDockHeight,
 } from '../engine/store.ts';
 import type { JsonInspectorEvent, VideoSettings } from '../engine/types.ts';
-import { HiddenLogOutput, LogDockPanel } from './LogView.tsx';
+import { LogDockPanel } from './LogView.tsx';
 
 export interface UtilityDrawerProps {
   open: boolean;
@@ -26,6 +26,10 @@ const RESIZE_KEY_STEP = 16;
 /** The drag handle on the dock's top edge. Double-click restores the default height. */
 function DrawerResizer({ height }: { height: number }) {
   const drag = useRef<{ startY: number; startHeight: number } | null>(null);
+  // CSS caps the dock at 55vh, so after the window shrinks the dock can be
+  // shorter than the stored height. Resizing starts from what is on screen.
+  const visibleHeight = (handle: HTMLElement): number =>
+    Math.round(handle.parentElement?.getBoundingClientRect().height ?? height);
   return (
     <div
       className="fl-drawer-resizer"
@@ -43,7 +47,7 @@ function DrawerResizer({ height }: { height: number }) {
         }
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = { startY: e.clientY, startHeight: height };
+        drag.current = { startY: e.clientY, startHeight: visibleHeight(e.currentTarget) };
       }}
       onPointerMove={(e) => {
         if (drag.current) {
@@ -61,7 +65,8 @@ function DrawerResizer({ height }: { height: number }) {
       onKeyDown={(e) => {
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
           e.preventDefault();
-          engineStore.setLogView({ dockHeight: height + (e.key === 'ArrowUp' ? RESIZE_KEY_STEP : -RESIZE_KEY_STEP) });
+          const step = e.key === 'ArrowUp' ? RESIZE_KEY_STEP : -RESIZE_KEY_STEP;
+          engineStore.setLogView({ dockHeight: visibleHeight(e.currentTarget) + step });
         } else if (e.key === 'Home') {
           e.preventDefault();
           engineStore.setLogView({ dockHeight: LOG_DOCK_DEFAULT_HEIGHT });
@@ -102,7 +107,7 @@ export function UtilityDrawer({
   }, [showInspector, filteredEvents.length]);
 
   if (!open) {
-    return <HiddenLogOutput />;
+    return null;
   }
 
   return (
@@ -210,8 +215,6 @@ export function UtilityDrawer({
           role="tabpanel"
           aria-labelledby="fl-tab-inspector"
         >
-          {/* The console tab is not showing, so harnesses read sketch output here. */}
-          <HiddenLogOutput />
           <div className="fl-inspector-list">
             {filteredEvents.length === 0 ? (
               <span style={{ color: 'var(--fl-text-muted)' }}>No UI JSON events captured yet.</span>
