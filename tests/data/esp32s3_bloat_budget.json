@@ -2,7 +2,7 @@
   "board": "esp32s3",
   "example": "Blink",
   "profile": "default",
-  "image_flash": 321575,
+  "image_flash": 321571,
   "total_ram": 40016,
   "reference": "ESP32-S3 Blink, Arduino 3.3.11 / IDF 5.5.5. The #5713 netif scan cache (148 B) and #5712 Wi-Fi channel cap (144 B) sit over the 321215 B #5356 pin; 64 B allowed for link-layout variation. Attributed RAM ceiling unchanged."
 }
