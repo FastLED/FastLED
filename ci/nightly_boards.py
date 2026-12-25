@@ -1,0 +1,210 @@
+"""Build every board on master once a night, and keep one issue on what broke.
+
+Pull requests build one board (ci/changed_targets.py), so this is where a break
+or a size increase on another platform shows up. `ci-labels.yml` runs it twice:
+
+  dispatch   Start each board workflow that has no passing run on master's
+             current commit. If master has not changed since a green night,
+             nothing is left to start.
+  report     Hours later, read the results. Failures go into one open issue
+             with the commit range to search; a green night closes it.
+
+Nothing is stored between nights: every answer comes from the workflow runs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import urllib.error
+import urllib.parse
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from ci.ci_labels import board_jobs, test_jobs
+from ci.release_gate import api, dispatched_runs, master_sha, objects
+from ci.util.json_types import JsonObject, as_object, get_str
+
+
+LABEL = "nightly-boards"
+TITLE = "Nightly board matrix is failing on master"
+# Board builds outside the label catalog, which only lists build_template users.
+EXTRA_WORKFLOWS = (
+    "build_arduino_uno_q_zephyr.yml",
+    "build_bare_idf.yml",
+    "build_clone_and_compile.yml",
+    "build_esp_extra_libs.yml",
+)
+# A report covers the runs the same night's dispatch started.
+WINDOW = timedelta(hours=12)
+
+
+def nightly_workflows() -> list[str]:
+    """Every board, size, QEMU, AVR8JS, bloat and WASM workflow."""
+    return sorted({*board_jobs(), *test_jobs(), *EXTRA_WORKFLOWS})
+
+
+def passed_or_running(sha: str, workflow: str) -> bool:
+    return any(
+        get_str(run, "status") != "completed" or get_str(run, "conclusion") == "success"
+        for run in dispatched_runs(sha, workflow)
+    )
+
+
+def dispatch(sha: str) -> int:
+    failed: list[str] = []
+    started = 0
+    for workflow in nightly_workflows():
+        try:
+            if passed_or_running(sha, workflow):
+                continue
+            api("POST", f"actions/workflows/{workflow}/dispatches", {"ref": "master"})
+        except urllib.error.URLError as exc:
+            # One bad workflow must not stop the rest of the night. It has no
+            # run, so the report lists it as well.
+            print(f"could not start {workflow}: {exc}", file=sys.stderr)
+            failed.append(workflow)
+        else:
+            started += 1
+    print(
+        f"tonight's commit is {sha}: started {started}, could not start {len(failed)}"
+    )
+    if not started and not failed:
+        print("every board already passed on this commit")
+    return 1 if failed else 0
+
+
+@dataclass(frozen=True)
+class Failure:
+    workflow: str
+    reason: str
+    sha: str
+    url: str
+    last_good: str
+
+
+def _runs(workflow: str, **query: str) -> list[JsonObject]:
+    """A workflow's runs, newest first."""
+    encoded = urllib.parse.urlencode({"per_page": 20, **query})
+    data = as_object(api("GET", f"actions/workflows/{workflow}/runs?{encoded}"))
+    return objects(data.get("workflow_runs"))
+
+
+def _is_recent(run: JsonObject, now: datetime) -> bool:
+    created = get_str(run, "created_at")
+    return bool(created) and (
+        now - datetime.fromisoformat(created.replace("Z", "+00:00")) <= WINDOW
+    )
+
+
+def tonight(now: datetime) -> str:
+    """The commit this night's dispatch saw. master may have moved since."""
+    scheduled = _runs("ci-labels.yml", event="schedule")
+    recent = [run for run in scheduled if _is_recent(run, now)]
+    return get_str(recent[-1], "head_sha") if recent else master_sha()
+
+
+def check(workflow: str, sha: str, now: datetime) -> Failure | None:
+    """The workflow's problem last night, or None when it is green."""
+    # Same question dispatch asked, on any branch: a release sweep pins its
+    # branch at a master commit, and dispatch then starts nothing.
+    on_commit = dispatched_runs(sha, workflow)
+    if any(get_str(run, "conclusion") == "success" for run in on_commit):
+        return None
+    on_master = _runs(workflow, event="workflow_dispatch", branch="master")
+    # A merge between the schedule and the dispatch moves the runs to a newer
+    # commit, so last night's newest run on master counts as well.
+    last_night = [run for run in on_master if _is_recent(run, now)]
+    latest = next(iter([*last_night, *on_commit]), {})
+    if get_str(latest, "conclusion") == "success":
+        return None
+    if not latest:
+        reason = "did not run"
+    elif get_str(latest, "status") != "completed":
+        reason = f"still {get_str(latest, 'status')}"
+    else:
+        reason = get_str(latest, "conclusion") or "no result"
+    good = _runs(workflow, event="workflow_dispatch", branch="master", status="success")
+    return Failure(
+        workflow,
+        reason,
+        get_str(latest, "head_sha") or sha,
+        get_str(latest, "html_url"),
+        get_str(good[0], "head_sha") if good else "",
+    )
+
+
+def check_all(now: datetime) -> list[Failure]:
+    sha = tonight(now)
+    failures: list[Failure] = []
+    for workflow in nightly_workflows():
+        try:
+            found = check(workflow, sha, now)
+        except urllib.error.URLError as exc:
+            # One unreadable workflow must not hide the others' failures.
+            found = Failure(workflow, f"could not read its runs: {exc}", sha, "", "")
+        if found is not None:
+            failures.append(found)
+    return failures
+
+
+def render(failures: list[Failure], total: int, now: datetime) -> str:
+    lines = [
+        f"{len(failures)} of {total} board workflows did not pass on master in the "
+        f"night of {now:%Y-%m-%d}. Pull requests build one board, so a break on "
+        "another platform is first seen here (docs/CI_MODES.md).",
+        "",
+        "| Workflow | Result | Commits since it last passed |",
+        "|---|---|---|",
+    ]
+    for item in failures:
+        result = f"[{item.reason}]({item.url})" if item.url else item.reason
+        if item.last_good and item.sha and item.last_good != item.sha:
+            span = f"{item.last_good[:10]}...{item.sha[:10]}"
+        elif item.last_good:
+            span = f"none: it passed on {item.last_good[:10]} before"
+        else:
+            span = "no passing nightly run yet"
+        lines.append(f"| `{item.workflow}` | {result} | {span} |")
+    lines += ["", "This issue is updated every night and closes itself when all pass."]
+    return "\n".join(lines)
+
+
+def report(now: datetime) -> int:
+    workflows = nightly_workflows()
+    failures = check_all(now)
+    issues = objects(api("GET", f"issues?labels={LABEL}&state=open&per_page=100"))
+    numbers = [n for issue in issues if isinstance(n := issue.get("number"), int)]
+    number = min(numbers) if numbers else None
+    if not failures:
+        print(f"all {len(workflows)} board workflows passed")
+        if number is not None:
+            body: JsonObject = {"state": "closed", "state_reason": "completed"}
+            api("PATCH", f"issues/{number}", body)
+        return 0
+    text = render(failures, len(workflows), now)
+    print(text)
+    if number is None:
+        api("POST", "issues", {"title": TITLE, "labels": [LABEL], "body": text})
+    else:
+        api("PATCH", f"issues/{number}", {"body": text})
+    return 1
+
+
+class Args(argparse.Namespace):
+    command: str = ""
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("command", choices=("dispatch", "report"))
+    args = parser.parse_args(namespace=Args())
+    if args.command == "dispatch":
+        return dispatch(master_sha())
+    return report(datetime.now(timezone.utc))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
