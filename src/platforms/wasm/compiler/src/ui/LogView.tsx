@@ -156,37 +156,52 @@ function LogList({
   }, [entries, following, timestamps]);
 
   // Resizing the pane fires no scroll event when it shrinks, so re-pin here.
+  // The observer stays attached while paused: it records the new height, so
+  // the next scroll is not mistaken for a resize, and a pane that grew until
+  // the reader is at the end again goes back to following.
+  const followingRef = useRef(following);
+  followingRef.current = following;
   useEffect(() => {
     const el = listRef.current;
-    if (!el || !following || typeof ResizeObserver === 'undefined') {
+    if (!el || typeof ResizeObserver === 'undefined') {
       return undefined;
     }
     const observer = new ResizeObserver(() => {
-      el.scrollTop = el.scrollHeight;
-      lastScrollTop.current = el.scrollTop;
+      if (el.clientHeight === lastClientHeight.current) {
+        return; // The first report, or a change in width only.
+      }
       lastClientHeight.current = el.clientHeight;
+      if (followingRef.current) {
+        el.scrollTop = el.scrollHeight;
+      } else if (el.scrollHeight - el.scrollTop - el.clientHeight <= 1) {
+        setFollowing(true);
+      }
+      lastScrollTop.current = el.scrollTop;
     });
+    lastClientHeight.current = el.clientHeight;
     observer.observe(el);
     return () => observer.disconnect();
-  }, [following]);
+  }, []);
 
   const handleScroll = () => {
     const el = listRef.current;
     if (!el) {
       return;
     }
-    if (el.clientHeight !== lastClientHeight.current) {
-      // The pane was resized, which can move scrollTop either way. That is not
-      // the reader scrolling: keep following if we were.
-      lastClientHeight.current = el.clientHeight;
-      if (following) {
-        el.scrollTop = el.scrollHeight;
-      }
-      lastScrollTop.current = el.scrollTop;
-      return;
-    }
     const top = el.scrollTop;
     const atEnd = el.scrollHeight - top - el.clientHeight <= FOLLOW_SLACK_PX;
+    if (el.clientHeight !== lastClientHeight.current) {
+      lastClientHeight.current = el.clientHeight;
+      // A resize alone leaves scrollTop where it was (pane shrank) or clamps
+      // it down to the new end (pane grew). Only a scroll that moved up and
+      // away from the end is the reader's, and that one is handled below.
+      const readerScrolledUp = top < lastScrollTop.current - 1 && !atEnd;
+      if (following && !readerScrolledUp) {
+        el.scrollTop = el.scrollHeight;
+        lastScrollTop.current = el.scrollTop;
+        return;
+      }
+    }
     if (top < lastScrollTop.current - 1) {
       // Any upward scroll pauses, however small: tested before the at-end
       // slack, or a slow scroll would be snapped back on every new line.

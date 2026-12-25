@@ -422,8 +422,10 @@ def fresh_page(browser_page: Page) -> Iterator[Page]:
     assert browser is not None
     # Both pages would share one software GPU, and a second sketch animating there
     # starves this page of the animation frames that flush slider updates.
-    browser_page.goto("about:blank")
+    # Navigation shares the host with software rendering; 30 s is not always enough.
+    browser_page.goto("about:blank", timeout=120_000)
     page = browser.new_page(viewport={"width": 1280, "height": 800})
+    page.set_default_navigation_timeout(120_000)
     yield page
     page.close()
 
@@ -947,6 +949,20 @@ def test_log_dock_resizes_within_bounds(
             "(el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2"
         )
         assert pinned is True, f"log left the last line after a {dy}px resize"
+    # Paused, a resize does not stop the reader getting back to the end.
+    page.locator(DOCK_LOG).evaluate("(el) => { el.scrollTop -= 200; }")
+    jump = page.get_by_role("button", name=re.compile("Jump to latest"))
+    expect(jump).to_be_visible()
+    drag(-40)
+    page.wait_for_timeout(200)
+    expect(jump).to_be_visible()
+    page.locator(DOCK_LOG).evaluate("(el) => { el.scrollTop = el.scrollHeight; }")
+    expect(jump).to_have_count(0)
+    # A pane that grows until the reader is at the end follows again.
+    page.locator(DOCK_LOG).evaluate("(el) => { el.scrollTop -= 30; }")
+    expect(jump).to_be_visible()
+    drag(-60)
+    expect(jump).to_have_count(0)
     drag(3000)
     assert dock_height() == 120
 
