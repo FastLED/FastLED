@@ -398,6 +398,66 @@ def test_replay_ends_when_another_sketch_worker_starts(sketch: Page) -> None:
         }""") == [True, True, False]
 
 
+def test_recording_ends_when_another_sketch_worker_starts(sketch: Page) -> None:
+    page = sketch
+    assert page.evaluate("""async () => {
+          const runtime = window.fastLEDWorkerManager;
+          window.startUIRecording();
+          runtime.setUiValue('4', true, true);
+          const swapped = runtime.attachCanvas(document.createElement('canvas'));
+          runtime.setUiValue('1', 7, true);
+          await swapped;
+          const { events } = JSON.parse(window.exportUIRecording());
+          return [window.getUIRecordingStatus().isRecording,
+            events.filter((event) => event.type === 'update').map((event) => event.elementId)];
+        }""") == [False, ["4"]]
+    expect(page.get_by_text("Recording stopped: the sketch was")).to_be_visible()
+    expect(page.get_by_role("button", name="Save actions")).to_be_enabled()
+
+
+def test_replay_and_seek_need_a_running_sketch(sketch: Page) -> None:
+    """Otherwise its first changes would be logged but never arrive."""
+    page = sketch
+    _load(page, Update(0, "4", True, False), Update(60000, "4", False, True))
+    replay = page.get_by_role("button", name="Replay", exact=True)
+    expect(replay).to_be_enabled()
+    page.evaluate("window.fastLEDRuntime.dispose()")
+    expect(replay).to_be_disabled()
+    attempt = """() => {
+      window.seekUIPlayback(1);
+      return [window.startUIPlayback(), window.getUIPlaybackStatus().currentEventIndex,
+        document.querySelector('input[type=checkbox][aria-label="Reverse"]')?.checked ?? false];
+    }"""
+    assert page.evaluate(attempt) == [False, 0, False]
+    # Also while the next sketch is still starting.
+    page.evaluate("""() => {
+      window.started = window.fastLEDRuntime.attachCanvas(document.createElement('canvas'));
+    }""")
+    assert page.evaluate(attempt) == [False, 0, False]
+    page.evaluate("window.started")
+    expect(replay).to_be_enabled()
+    assert page.evaluate("window.startUIPlayback()")
+
+
+def test_seek_does_not_press_a_button(sketch: Page) -> None:
+    """A press makes the sketch act; a seek only restores the state."""
+    page = sketch
+    _load(
+        page,
+        Update(100, "5", True, False),
+        Update(200, "4", True, False),
+        Update(500, "5", False, True),
+    )
+    page.evaluate("window.seekUIPlayback(300)")
+    _wait_for_changes(page, 1)
+    assert _received(page) == [("4", True)]
+    # It still lets go of a button that is down.
+    page.evaluate("window.fastLEDRuntime.setUiValue('5', true, true)")
+    page.evaluate("window.seekUIPlayback(600)")
+    _wait_for_changes(page, 3)
+    assert _received(page) == [("4", True), ("5", True), ("5", False)]
+
+
 def test_recording_stops_when_it_is_full(sketch: Page) -> None:
     """Dropping events instead would make the replay differ from what happened."""
     page = sketch

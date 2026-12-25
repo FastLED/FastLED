@@ -571,6 +571,11 @@ export class UIPlayer {
     if (onlyIfDifferent && this.surface.value(elementId) === value) {
       return;
     }
+    if (reason !== 'UPDATE' && element.type === 'button' && value === true) {
+      // Pressing makes the sketch act, which is more than restoring a state.
+      this.log('log', `[UIPlayback] ${element.name || elementId} was held down here; not pressed`);
+      return;
+    }
     this.surface.apply(elementId, value);
     this.log('log', `[UIPlayback] Replayed ${reason}: ${elementId} = ${value}`);
   }

@@ -223,6 +223,8 @@ async function loadAssetEntries(): Promise<AssetManifestEntry[]> {
 export class FastLEDRuntime {
   public worker: Worker | null = null;
   public isWorkerActive = false;
+  /** True from the end of the sketch's setup() until its worker is gone. */
+  public isSketchReady = false;
   public renderOnMainThread = false;
   public readonly capabilities: WorkerCapabilities;
   public readonly audio: FastLEDAudioEngine;
@@ -290,6 +292,7 @@ export class FastLEDRuntime {
         type: 'module',
         name: 'fastled-background-worker',
       });
+      this.setSketchReady(false);
       fastLEDEvents.emit('worker:created', {});
       this.worker.onmessage = (event: MessageEvent<WorkerResponseMessage>) => this.handleWorkerMessage(event);
       this.worker.onerror = (event: ErrorEvent) => {
@@ -376,6 +379,7 @@ export class FastLEDRuntime {
       await this.sendMessageWithResponse({ type: 'start', payload: {} }, [], 20_000);
       if (this.disposed) return;
       reportAsset('log', 'Sketch setup() completed');
+      this.setSketchReady(true);
       engineStore.setStatus('ready', null);
       engineStore.setRunning(true);
     } catch (error) {
@@ -804,6 +808,13 @@ export class FastLEDRuntime {
     this.worker = null;
     this.isWorkerActive = false;
     this.assetsInstalled = false;
+    this.setSketchReady(false);
+  }
+
+  private setSketchReady(ready: boolean): void {
+    if (this.isSketchReady === ready) return;
+    this.isSketchReady = ready;
+    fastLEDEvents.emit('sketch:ready', { ready });
   }
 }
 
