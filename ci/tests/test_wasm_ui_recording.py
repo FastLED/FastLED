@@ -735,6 +735,8 @@ def test_actions_are_logged_to_the_console_and_the_engine_log(sketch: Page) -> N
     assert positions == sorted(positions)
 
     page.get_by_role("button", name="Console").click()
-    page.get_by_label("Engine debug").check()
+    page.get_by_role("group", name="Log filter").get_by_role(
+        "button", name="Engine"
+    ).click()
     for text in expected:
-        expect(page.locator(OUTPUT)).to_contain_text(text)
+        expect(page.locator("#fl-log-dock-list")).to_contain_text(text)
