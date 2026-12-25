@@ -60,6 +60,7 @@ ChannelDriverPARLIOImpl::ChannelDriverPARLIOImpl() FL_NO_EXCEPT
     : mDriver(detail::ParlioEngine::getInstance()),
       mInitialized(false),
       mCurrentGroupIndex(0),
+      mGroupFailed(false),
       mReversedPinOrder(false) {}
 
 ChannelDriverPARLIOImpl::~ChannelDriverPARLIOImpl() {
@@ -254,30 +255,43 @@ void ChannelDriverPARLIOImpl::show() FL_NO_EXCEPT {
             }
         }
 
-        // Begin transmission of first valid chipset group
-        bool started = false;
-        while (mCurrentGroupIndex < mChipsetGroups.size()) {
-            if (beginTransmission(fl::span<const ChannelDataPtr>(
-                    mChipsetGroups[mCurrentGroupIndex].mChannels.data(),
-                    mChipsetGroups[mCurrentGroupIndex].mChannels.size()))) {
-                started = true;
-                break;
-            }
-            mCurrentGroupIndex++;
-        }
-        if (!started) {
-            releaseTransmittingChannels();
+        if (!startNextGroup()) {
+            releaseTransmittingChannels(); // poll() reports a failed group
         }
     }
+}
+
+bool ChannelDriverPARLIOImpl::startNextGroup() FL_NO_EXCEPT {
+    while (mCurrentGroupIndex < mChipsetGroups.size()) {
+        const auto& channels = mChipsetGroups[mCurrentGroupIndex++].mChannels;
+        if (beginTransmission(channels)) {
+            return true;
+        }
+        // Strips without LEDs have nothing to send; that is not a failure.
+        for (const auto& channel : channels) {
+            if (channel->getSize() > 0) {
+                mGroupFailed = true;
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+IChannelDriver::DriverState ChannelDriverPARLIOImpl::finishFrame() FL_NO_EXCEPT {
+    releaseTransmittingChannels();
+    if (!mGroupFailed) {
+        return DriverState::READY;
+    }
+    // Report it once: callers poll until READY.
+    mGroupFailed = false;
+    return DriverState(DriverState::ERROR, "PARLIO: some strips could not be sent");
 }
 
 IChannelDriver::DriverState ChannelDriverPARLIOImpl::poll() FL_NO_EXCEPT {
     // If not initialized, we're ready (no hardware to poll)
     if (!mInitialized) {
-        if (!mTransmittingChannels.empty()) {
-            releaseTransmittingChannels();
-        }
-        return DriverState::READY;
+        return finishFrame();
     }
 
     // Poll HAL state
@@ -286,18 +300,11 @@ IChannelDriver::DriverState ChannelDriverPARLIOImpl::poll() FL_NO_EXCEPT {
     switch (halState) {
         case detail::ParlioEngineState::READY:
             // Current group completed - check if more groups need transmission
-            while (!mChipsetGroups.empty() && mCurrentGroupIndex + 1 < mChipsetGroups.size()) {
-                mCurrentGroupIndex++;
-                if (beginTransmission(fl::span<const ChannelDataPtr>(
-                        mChipsetGroups[mCurrentGroupIndex].mChannels.data(),
-                        mChipsetGroups[mCurrentGroupIndex].mChannels.size()))) {
-                    return DriverState::DRAINING;
-                }
+            if (startNextGroup()) {
+                return DriverState::DRAINING;
             }
-
             // All groups completed - clear in-use flags and state
-            releaseTransmittingChannels();
-            return DriverState::READY;
+            return finishFrame();
 
         case detail::ParlioEngineState::DRAINING:
             // Current group still transmitting - return DRAINING
@@ -308,8 +315,8 @@ IChannelDriver::DriverState ChannelDriverPARLIOImpl::poll() FL_NO_EXCEPT {
 
         case detail::ParlioEngineState::ERROR:
             // Clear in-use flags on error
-            releaseTransmittingChannels();
-            return DriverState::ERROR;
+            mGroupFailed = true;
+            return finishFrame();
 
         default:
             releaseTransmittingChannels();
@@ -472,6 +479,7 @@ bool ChannelDriverPARLIOImpl::prepareScratchBuffer(
 
 ChannelDriverPARLIO::ChannelDriverPARLIO() FL_NO_EXCEPT
     : mPhase(TransmitPhase::IDLE),
+      mFrameError(nullptr),
       mPollNeededCallback(),
       mCurrentSpiChannelIndex(0),
       mSpiInitialized(false) {}
@@ -556,6 +564,7 @@ void ChannelDriverPARLIO::show() FL_NO_EXCEPT {
             mPhase = TransmitPhase::CLOCKLESS;
             return;
         }
+        mFrameError = "PARLIO: too many clockless strips";
     }
     if (!mPendingSpi.empty()) {
         if (beginSpiTransmission()) {
@@ -568,10 +577,17 @@ void ChannelDriverPARLIO::show() FL_NO_EXCEPT {
     releaseAllChannels();
 }
 
+IChannelDriver::DriverState ChannelDriverPARLIO::finishFrame() FL_NO_EXCEPT {
+    const char* error = mFrameError;
+    mFrameError = nullptr; // report it once: callers poll until READY
+    releaseAllChannels();
+    return error ? DriverState(DriverState::ERROR, error) : DriverState(DriverState::READY);
+}
+
 IChannelDriver::DriverState ChannelDriverPARLIO::poll() FL_NO_EXCEPT {
     switch (mPhase) {
         case TransmitPhase::IDLE:
-            return DriverState::READY;
+            return mFrameError ? finishFrame() : DriverState(DriverState::READY);
 
         case TransmitPhase::CLOCKLESS: {
             if (!mClocklessDriver) {
@@ -579,23 +595,23 @@ IChannelDriver::DriverState ChannelDriverPARLIO::poll() FL_NO_EXCEPT {
                 return DriverState::ERROR;
             }
             DriverState state = mClocklessDriver->poll();
-            if (state == DriverState::READY) {
+            if (state == DriverState::ERROR) {
+                mFrameError = state.error;
+            }
+            // SPI strips do not depend on the clockless ones, so send them
+            // even when a clockless strip failed.
+            if (state == DriverState::READY || state == DriverState::ERROR) {
                 // Clockless done - transition to SPI if pending
                 if (!mPendingSpi.empty()) {
                     if (beginSpiTransmission()) {
                         mPhase = TransmitPhase::SPI;
                         return DriverState::DRAINING;
                     }
-                    releaseAllChannels();
-                    return DriverState::ERROR;
+                    mFrameError = "PARLIO: SPI strips could not be sent";
+                    return finishFrame();
                 }
                 // All done
-                releaseAllChannels();
-                return DriverState::READY;
-            }
-            if (state == DriverState::ERROR) {
-                releaseAllChannels();
-                return DriverState::ERROR;
+                return finishFrame();
             }
             return state;
         }
@@ -613,8 +629,7 @@ IChannelDriver::DriverState ChannelDriverPARLIO::poll() FL_NO_EXCEPT {
                 }
 
                 // All SPI channels completed
-                releaseAllChannels();
-                return DriverState::READY;
+                return finishFrame();
             }
 
             if (halState == detail::ParlioEngineState::DRAINING) {
@@ -625,8 +640,8 @@ IChannelDriver::DriverState ChannelDriverPARLIO::poll() FL_NO_EXCEPT {
             }
 
             // Error
-            releaseAllChannels();
-            return DriverState::ERROR;
+            mFrameError = "PARLIO: SPI transmission failed";
+            return finishFrame();
         }
 
         default:

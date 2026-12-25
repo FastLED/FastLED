@@ -1852,6 +1852,101 @@ FL_TEST_CASE("ChannelDriverPARLIO - lanes with different timings are all sent") 
     }
 }
 
+// A lane that cannot be sent used to look like a finished frame (#5769).
+// The error is reported once, so wait loops that poll for READY still end.
+FL_TEST_CASE("ChannelDriverPARLIO - an unsendable group is an error for that frame only") {
+    const auto ws2813 = fl::makeTimingConfig<fl::TIMING_WS2813>();
+    const auto ws2812 = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
+    const int kBadPin = 1000;
+    auto lane = [](int pin, const fl::ChipsetTimingConfig& timing, size_t leds) {
+        return fl::ChannelData::create(pin, timing, fl::vector_psram<u8>(leds * 3, 0xAA));
+    };
+    auto spiLane = []() {
+        SpiChipsetConfig config{5, 18, SpiEncoder::apa102(6000000)};
+        return fl::ChannelData::create(config, fl::vector_psram<u8>(16, 0xFF));
+    };
+    // Polls the frame to its end, then checks how often it reported ERROR.
+    auto finish = [](fl::IChannelDriver& driver, int expectedErrors) {
+        int errors = 0;
+        bool ready = false;
+        for (int i = 0; i < 20 && !ready; ++i) {
+            const auto state = driver.poll();
+            if (state == fl::IChannelDriver::DriverState::ERROR) {
+                ++errors;
+                FL_CHECK_NE(state.error[0], '\0');
+            }
+            ready = state == fl::IChannelDriver::DriverState::READY;
+        }
+        FL_CHECK(ready);
+        FL_CHECK_EQ(errors, expectedErrors);
+    };
+    resetMockFull();
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::ChannelDriverPARLIO driver;
+
+    FL_SUBCASE("the other groups are still sent, whichever one fails") {
+        for (size_t badLeds : {size_t(4), size_t(8)}) { // sent first, sent last
+            mock.clearTransmissionHistory();
+            auto good = lane(1, ws2813, 6);
+            auto bad = lane(kBadPin, ws2812, badLeds);
+            driver.enqueue(good);
+            driver.enqueue(bad);
+            driver.show();
+            finish(driver, 1);
+            FL_CHECK_EQ(mock.getTransmissionHistory().size(), size_t(1));
+            FL_CHECK_FALSE(good->isInUse());
+            FL_CHECK_FALSE(bad->isInUse());
+        }
+    }
+    FL_SUBCASE("SPI strips in the same frame are still sent") {
+        driver.enqueue(lane(kBadPin, ws2812, 4));
+        driver.enqueue(spiLane());
+        driver.show();
+        finish(driver, 1);
+        FL_CHECK_GT(mock.getTransmissionHistory().size(), size_t(0));
+    }
+    FL_SUBCASE("clockless and SPI strips both fail") {
+        mock.setInitializeFailure(true);
+        driver.enqueue(lane(1, ws2812, 4));
+        driver.enqueue(spiLane());
+        driver.show();
+        finish(driver, 1);
+        finish(driver, 0); // nothing left over for the next poll
+        mock.setInitializeFailure(false);
+    }
+    FL_SUBCASE("too many lanes for the bus") {
+        for (int pin = 1; pin <= 17; ++pin) driver.enqueue(lane(pin, ws2812, 1));
+        driver.show();
+        finish(driver, 1);
+        FL_CHECK_EQ(mock.getTransmissionHistory().size(), size_t(0));
+    }
+    FL_SUBCASE("peripheral setup failure") {
+        mock.setInitializeFailure(true);
+        driver.enqueue(lane(1, ws2812, 4));
+        driver.show();
+        finish(driver, 1);
+        mock.setInitializeFailure(false);
+    }
+    FL_SUBCASE("a strip with no LEDs is not an error") {
+        driver.enqueue(lane(1, ws2812, 0));
+        driver.show();
+        finish(driver, 0);
+    }
+    FL_SUBCASE("waiting on a failed frame returns") {
+        driver.enqueue(lane(kBadPin, ws2812, 4));
+        driver.show();
+        FL_CHECK(driver.waitForReady(1000));
+    }
+
+    // Whatever happened above, the next good frame is sent without an error.
+    mock.clearTransmissionHistory();
+    driver.enqueue(lane(1, ws2813, 4));
+    driver.enqueue(lane(2, ws2812, 4));
+    driver.show();
+    finish(driver, 0);
+    FL_CHECK_EQ(mock.getTransmissionHistory().size(), size_t(2));
+}
+
 FL_TEST_CASE("ChannelDriverPARLIO - capabilities support both clockless and SPI") {
     fl::ChannelDriverPARLIO parlioDriver;
     auto caps = parlioDriver.getCapabilities();

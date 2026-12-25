@@ -486,6 +486,13 @@ class ChannelDriverPARLIOImpl : public IChannelDriver {
     /// @brief Release in-use flags and clear active transmission state
     void releaseTransmittingChannels() FL_NO_EXCEPT;
 
+    /// @brief Start the next group that can be sent, noting any that cannot
+    /// @return true if a group started, false when none are left
+    bool startNextGroup() FL_NO_EXCEPT;
+
+    /// @brief Release the frame; ERROR (once) if a group failed, else READY
+    DriverState finishFrame() FL_NO_EXCEPT;
+
   private:
     /// @brief Group of channels sharing the same chipset timing
     struct ChipsetGroup {
@@ -512,7 +519,8 @@ class ChannelDriverPARLIOImpl : public IChannelDriver {
 
     /// @brief Chipset grouping state for sequential transmission
     fl::vector<ChipsetGroup> mChipsetGroups;      ///< Groups of channels by timing
-    size_t mCurrentGroupIndex;                     ///< Index of currently transmitting group
+    size_t mCurrentGroupIndex;                     ///< Index of the next group to start
+    bool mGroupFailed;                             ///< A group of this frame was not sent
     bool mReversedPinOrder;
 };
 
@@ -618,6 +626,9 @@ class ChannelDriverPARLIO : public IChannelDriver {
     /// @brief Release in-use flags and clear active transmission state
     void releaseAllChannels() FL_NO_EXCEPT;
 
+    /// @brief Release the frame; ERROR (once) if part of it failed, else READY
+    DriverState finishFrame() FL_NO_EXCEPT;
+
     /// @brief Transmission phase state machine
     enum class TransmitPhase { IDLE, CLOCKLESS, SPI };
 
@@ -626,6 +637,9 @@ class ChannelDriverPARLIO : public IChannelDriver {
 
     /// @brief Current transmission phase
     TransmitPhase mPhase;
+
+    /// @brief Literal describing what failed in this frame, or nullptr
+    const char* mFrameError;
 
     /// @brief Manager-owned callback signaled by the PARLIO engine ISR.
     PollNeededCallback mPollNeededCallback;
