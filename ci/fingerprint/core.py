@@ -25,7 +25,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from running_process import (
     PIPE,
@@ -436,7 +436,10 @@ def _mark(cache_file: Path, verb: str) -> bool:
         )
         return False
     raise CalledProcessError(
-        result.returncode, result.args, output=result.stdout, stderr=result.stderr
+        result.returncode,
+        cast("list[str]", result.args),
+        output=result.stdout,
+        stderr=result.stderr,
     )
 
 
