@@ -427,7 +427,7 @@ private:
 constexpr size_t PARLIO_RING_BUFFER_COUNT = 8;
 
 
-/// @brief Internal PARLIO implementation with fixed data width
+/// @brief Internal PARLIO implementation, one bus transfer per chipset timing
 ///
 /// This is the actual hardware driver implementation. It is used internally
 /// by the polymorphic ChannelDriverPARLIO wrapper class.
@@ -437,9 +437,7 @@ constexpr size_t PARLIO_RING_BUFFER_COUNT = 8;
 class ChannelDriverPARLIOImpl : public IChannelDriver {
 
   public:
-    /// @brief Constructor with runtime data width selection
-    /// @param data_width PARLIO data width (1, 2, 4, 8, or 16)
-    explicit ChannelDriverPARLIOImpl(size_t data_width) FL_NO_EXCEPT;
+    ChannelDriverPARLIOImpl() FL_NO_EXCEPT;
     ~ChannelDriverPARLIOImpl() override;
 
     /// @brief Check if driver can handle channel data (clockless only)
@@ -501,9 +499,6 @@ class ChannelDriverPARLIOImpl : public IChannelDriver {
     /// @brief Initialization flag
     bool mInitialized;
 
-    /// @brief PARLIO data width (1, 2, 4, 8, or 16)
-    size_t mDataWidth;
-
     /// @brief Scratch buffer for per-lane data layout (owned by channel driver)
     fl::vector<u8> mScratchBuffer;
 
@@ -542,22 +537,21 @@ class ChannelDriverPARLIOImpl : public IChannelDriver {
 ///
 /// ## Architecture: Lazy Initialization
 /// - Contains ONE ChannelDriverPARLIOImpl instance (created on-demand)
-/// - On first show(), determines optimal width from channel count
-/// - Creates TX unit with power-of-2 width: 1, 2, 4, 8, or 16-bit
-/// - If channel count changes significantly, deletes and recreates with new
-///   width
+/// - Channels are grouped by chipset timing; groups are sent one after another
+/// - Each group gets its own power-of-2 bus width: 1, 2, 4, 8, or 16-bit
+/// - The engine rebuilds the TX unit when the next group needs a different
+///   width, timing or pin set
 /// - Inherits from IChannelDriver for standard FastLED integration
 /// - Managed by ChannelManager which handles frame lifecycle events
 ///
 /// ## Lifecycle
 /// 1. **Construction**: No hardware initialization (lazy)
 /// 2. **First show()**:
-///    - Determines optimal width from channel count
 ///    - Creates single ChannelDriverPARLIOImpl instance
-///    - Initializes PARLIO TX unit with optimal width
+///    - Initializes PARLIO TX unit for the first timing group
 /// 3. **Subsequent Frames**:
-///    - If channel count fits current width: reuse driver
-///    - If width needs to change: delete driver, create new one
+///    - Same width, timing and pins as the last group sent: TX unit reused
+///    - Otherwise: TX unit deleted and recreated
 /// 4. **Polling**: poll() checks driver state (if initialized)
 /// 5. **Destruction**: Cleans up driver instance
 ///
@@ -629,9 +623,6 @@ class ChannelDriverPARLIO : public IChannelDriver {
 
     /// @brief Clockless backend driver (created on-demand)
     fl::unique_ptr<ChannelDriverPARLIOImpl> mClocklessDriver;
-
-    /// @brief Current data width for clockless driver (0 = not initialized)
-    size_t mCurrentDataWidth;
 
     /// @brief Current transmission phase
     TransmitPhase mPhase;

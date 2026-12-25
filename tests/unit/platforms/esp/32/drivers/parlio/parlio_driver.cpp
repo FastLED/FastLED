@@ -1689,7 +1689,7 @@ FL_TEST_CASE("ParlioEngine - SPI to clockless mode switch") {
 FL_TEST_CASE("ChannelDriverPARLIO - bounded lane sorting preserves pin order") {
     for (bool reversed : {false, true}) {
         resetMockHistory();
-        fl::ChannelDriverPARLIOImpl driver(4);
+        fl::ChannelDriverPARLIOImpl driver;
         driver.setReversedPinOrder(reversed);
         const auto timing = fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
         for (int pin : {8, 3, 7, 5}) {
@@ -1709,7 +1709,7 @@ FL_TEST_CASE("ChannelDriverPARLIO - bounded lane sorting preserves pin order") {
 
 FL_TEST_CASE("ChannelDriverPARLIO - oversized timing group is not transmitted") {
     resetMockHistory();
-    fl::ChannelDriverPARLIOImpl driver(16);
+    fl::ChannelDriverPARLIOImpl driver;
     const auto timing = fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
     for (int pin = 0; pin < 17; ++pin) {
         fl::vector_psram<u8> data = {0xFF, 0x00, 0xAA};
@@ -1722,7 +1722,7 @@ FL_TEST_CASE("ChannelDriverPARLIO - oversized timing group is not transmitted") 
 #if defined(FASTLED_LOG_PARLIO_ENABLED) && FL_HAS_WARN
 FL_TEST_CASE("ChannelDriverPARLIO - oversized groups report duplicate pins once") {
     resetMockHistory();
-    fl::ChannelDriverPARLIOImpl driver(16);
+    fl::ChannelDriverPARLIOImpl driver;
     const auto timing = fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
     for (int lane = 0; lane < 17; ++lane) {
         fl::vector_psram<u8> data = {0xFF, 0x00, 0xAA};
@@ -1746,7 +1746,7 @@ FL_TEST_CASE("ChannelDriverPARLIO - oversized groups report duplicate pins once"
 
 FL_TEST_CASE("ChannelDriverPARLIO - more than sixteen timing groups sort fastest first") {
     resetMockHistory();
-    fl::ChannelDriverPARLIOImpl driver(1);
+    fl::ChannelDriverPARLIOImpl driver;
     // Reuse one physical pin across independent timing groups. Enqueue in
     // descending transmission duration to exercise the unbounded group sort.
     fl::ChannelDataPtr completionChannel;
@@ -1817,6 +1817,39 @@ FL_TEST_CASE("ChannelDriverPARLIO - WS2813 and WS2814 lanes share one frame") {
     FL_REQUIRE_EQ(mock.getTransmissionHistory().size(), 1);
     FL_CHECK_EQ(mock.getConfig().data_width, 2);
     FL_CHECK_EQ(mock.getConfig().clock_freq_hz, (u32)6250000); // wave8
+}
+
+// Each timing group is its own bus transfer, so each needs its own bus width.
+// Choosing the width from the whole frame dropped every group (#5769).
+FL_TEST_CASE("ChannelDriverPARLIO - lanes with different timings are all sent") {
+    struct Case { int slowLanes; int fastLanes; size_t lastWidth; };
+    // 3 + 1 lanes: the first group fits the whole frame's width, the second does not.
+    for (const Case& c : {Case{1, 1, 1}, Case{3, 1, 4}, Case{1, 3, 1}}) {
+        resetMockFull();
+        fl::ChannelDriverPARLIO parlioDriver;
+        fl::vector<fl::ChannelDataPtr> lanes;
+        auto enqueue = [&](const fl::ChipsetTimingConfig& timing, size_t leds) {
+            fl::vector_psram<u8> bytes(leds * 3, 0xAA);
+            const int pin = static_cast<int>(lanes.size()) + 1;
+            lanes.push_back(fl::ChannelData::create(pin, timing, fl::move(bytes)));
+            parlioDriver.enqueue(lanes.back());
+        };
+        // The longer group is sent last, so the mock's final config is its own.
+        for (int i = 0; i < c.slowLanes; ++i) enqueue(fl::makeTimingConfig<fl::TIMING_WS2813>(), 8);
+        for (int i = 0; i < c.fastLanes; ++i) enqueue(fl::makeTimingConfig<fl::TIMING_WS2812B_V5>(), 4);
+
+        for (int frame = 1; frame <= 2; ++frame) {
+            if (frame == 2) {
+                for (const auto& lane : lanes) parlioDriver.enqueue(lane);
+            }
+            parlioDriver.show();
+            waitForDriverReady(parlioDriver);
+            auto& mock = ParlioPeripheralMock::instance();
+            FL_REQUIRE_EQ(mock.getTransmissionHistory().size(), static_cast<size_t>(2 * frame));
+            FL_CHECK_EQ(mock.getConfig().data_width, c.lastWidth);
+            for (const auto& lane : lanes) FL_CHECK_FALSE(lane->isInUse());
+        }
+    }
 }
 
 FL_TEST_CASE("ChannelDriverPARLIO - capabilities support both clockless and SPI") {
@@ -3460,7 +3493,7 @@ FL_TEST_CASE("ParlioEngine releases ring buffers on failed TX reinstall (#5491)"
 FL_TEST_CASE("ChannelDriverPARLIOImpl - 3 timing groups stay DRAINING until all groups complete") {
     resetMockFull();
 
-    ChannelDriverPARLIOImpl impl(1);
+    ChannelDriverPARLIOImpl impl;
     ChipsetTimingConfig t1(300, 600, 300, 50, "GRP1");
     ChipsetTimingConfig t2(350, 800, 450, 50, "GRP2");
     ChipsetTimingConfig t3(400, 900, 600, 80, "GRP3");

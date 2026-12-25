@@ -56,21 +56,11 @@ inline bool isValidParlioOutputPin(int pin) FL_NO_EXCEPT {
 // Constructors / Destructors - Implementation Class
 //=============================================================================
 
-ChannelDriverPARLIOImpl::ChannelDriverPARLIOImpl(size_t data_width) FL_NO_EXCEPT
+ChannelDriverPARLIOImpl::ChannelDriverPARLIOImpl() FL_NO_EXCEPT
     : mDriver(detail::ParlioEngine::getInstance()),
       mInitialized(false),
-      mDataWidth(data_width),
       mCurrentGroupIndex(0),
-      mReversedPinOrder(false) {
-
-    // Validate data width
-    if (data_width != 1 && data_width != 2 && data_width != 4 &&
-        data_width != 8 && data_width != 16) {
-        FL_WARN("PARLIO: Invalid data_width=" << data_width << " (must be 1, 2, 4, 8, or 16)");
-        // Constructor will still complete, but initialization will fail
-        return;
-    }
-}
+      mReversedPinOrder(false) {}
 
 ChannelDriverPARLIOImpl::~ChannelDriverPARLIOImpl() {
     // Wait for any active transmissions to complete
@@ -350,12 +340,9 @@ bool ChannelDriverPARLIOImpl::beginTransmission(
         return false;
     }
 
-    // Validate channel count matches data_width constraints
-    size_t required_width = selectDataWidth(channel_count);
-    if (required_width != mDataWidth) {
-        FL_WARN("PARLIO: Channel count " << channel_count << " requires data_width=" << required_width << " but this instance is data_width=" << mDataWidth);
-        return false;
-    }
+    // Each timing group is a separate bus transfer, so size the bus for this
+    // group, not for the whole frame (#5769).
+    const size_t data_width = selectDataWidth(channel_count);
 
     // Extract and validate GPIO pins from channel data
     fl::vector<int> pins;
@@ -369,7 +356,7 @@ bool ChannelDriverPARLIOImpl::beginTransmission(
     }
 
     // Fill remaining pins with -1 for dummy lanes (unused)
-    for (size_t i = channel_count; i < mDataWidth; i++) {
+    for (size_t i = channel_count; i < data_width; i++) {
         pins.push_back(-1);
     }
 
@@ -408,8 +395,8 @@ bool ChannelDriverPARLIOImpl::beginTransmission(
     size_t maxLeds = (actualLeds < FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL) ? actualLeds : FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL;
 
     // Initialize HAL if needed
-    if (!mDriver.initialize(mDataWidth, pins, timing, maxLeds)) {
-        FL_WARN("PARLIO: HAL initialization failed (data_width=" << mDataWidth << ", channels=" << channel_count << ", maxLeds=" << maxLeds << "). Try reducing FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL or FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES");
+    if (!mDriver.initialize(data_width, pins, timing, maxLeds)) {
+        FL_WARN("PARLIO: HAL initialization failed (data_width=" << data_width << ", channels=" << channel_count << ", maxLeds=" << maxLeds << "). Try reducing FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL or FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES");
         return false;
     }
 
@@ -484,8 +471,7 @@ bool ChannelDriverPARLIOImpl::prepareScratchBuffer(
 //=============================================================================
 
 ChannelDriverPARLIO::ChannelDriverPARLIO() FL_NO_EXCEPT
-    : mCurrentDataWidth(0),
-      mPhase(TransmitPhase::IDLE),
+    : mPhase(TransmitPhase::IDLE),
       mPollNeededCallback(),
       mCurrentSpiChannelIndex(0),
       mSpiInitialized(false) {}
@@ -501,7 +487,6 @@ ChannelDriverPARLIO::~ChannelDriverPARLIO() {
     }
     mEnqueuedChannels.clear();
     releaseAllChannels();
-    mCurrentDataWidth = 0;
 }
 
 void ChannelDriverPARLIO::releaseAllChannels() FL_NO_EXCEPT {
@@ -670,17 +655,10 @@ bool ChannelDriverPARLIO::beginClocklessTransmission(
         return false;
     }
 
-    size_t required_width = selectDataWidth(channel_count);
-    if (required_width == 0) {
-        FL_WARN("PARLIO: Invalid clockless channel count " << channel_count);
-        return false;
-    }
-
-    // Create or reconfigure clockless driver
-    if (!mClocklessDriver || mCurrentDataWidth != required_width) {
-        mClocklessDriver = fl::make_unique<ChannelDriverPARLIOImpl>(required_width);
+    // The driver picks the bus width for each timing group it sends.
+    if (!mClocklessDriver) {
+        mClocklessDriver = fl::make_unique<ChannelDriverPARLIOImpl>();
         mClocklessDriver->setPollNeededCallback(mPollNeededCallback);
-        mCurrentDataWidth = required_width;
     }
 
     // Enqueue all clockless channels and show
