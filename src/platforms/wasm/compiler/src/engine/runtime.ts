@@ -58,6 +58,11 @@ function detectCapabilities(): WorkerCapabilities {
   return { offscreenCanvas, sharedArrayBuffer, transferableObjects, webgl2 };
 }
 
+/** stderr carries warnings as well as errors; a line that says which it is gets that level. */
+function classifyStderr(text: string): 'warn' | 'error' {
+  return !/\berror\b/i.test(text) && /\bwarn(?:ing)?\b/i.test(text) ? 'warn' : 'error';
+}
+
 /** Deadline for one asset candidate, covering the response body as well as headers. */
 const ASSET_FETCH_TIMEOUT_MS = 30_000;
 
@@ -439,7 +444,7 @@ export class FastLEDRuntime {
       case 'stderr': {
         const text = String(data.payload?.text ?? '');
         if (text) {
-          engineStore.appendConsole('serial', 'error', text);
+          engineStore.appendConsole('serial', classifyStderr(text), text);
           console.warn(text);
         }
         break;
@@ -505,10 +510,12 @@ export class FastLEDRuntime {
       }
       case 'error': {
         const msg = String(data.payload?.message ?? data.error ?? 'Worker error');
-        engineStore.appendConsole('debug', 'error', msg);
-        // A crashed sketch fails the same way on every frame; say so once.
+        // A crashed sketch fails the same way on every frame; say so once. The
+        // worker's own FRAME_LOOP debug line still arrives per frame, and with
+        // nothing between its repeats the log folds them into one counted row.
         if (msg !== this.lastWorkerError) {
           this.lastWorkerError = msg;
+          engineStore.appendConsole('debug', 'error', msg);
           console.error(`Worker error: ${msg}`);
         }
         break;

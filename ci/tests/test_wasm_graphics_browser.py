@@ -322,10 +322,44 @@ def test_engine_store_state_transitions(graphics_page: Page) -> None:
         out.keepsUserValue = store.getUiValue(1);
         store.addUiElements([slider(7)]);       // C++ really changes it
         out.takesSketchValue = store.getUiValue(1);
-        for (let i = 0; i < 600; i++) store.appendConsole('serial', 'log', `line ${i}`);
-        store.appendConsole('debug', 'log', 'engine');
-        out.serial = [store.getSnapshot().serialLines.length, store.getSnapshot().serialLines.at(-1).text];
-        out.debug = store.getSnapshot().debugLines.length;
+        // #5772: log lines have their own subscription, one notification per flush.
+        let consoleCalls = 0;
+        store.subscribeConsole(() => { consoleCalls += 1; });
+        out.logNotifiesReact = counted(() => {
+          for (let i = 0; i < 2500; i++) store.appendConsole('serial', 'log', `line ${i}`);
+          store.appendConsole('debug', 'warn', 'engine');
+          store.flushConsole();
+        });
+        out.consoleCalls = consoleCalls;
+        const log = store.getConsoleSnapshot();
+        out.ring = [log.entries.length, log.entries.at(-2).text, log.serialCount, log.warnCount, log.unreadWarn];
+        // An engine error on every frame cannot push sketch output out of the log.
+        for (let i = 0; i < 1200; i++) {
+          store.appendConsole('debug', 'error', `engine ${i}`);
+          if (i % 100 === 99) store.flushConsole();
+        }
+        const flooded = store.getConsoleSnapshot();
+        out.quota = [flooded.serialCount, flooded.entries.length - flooded.serialCount, flooded.entries[0].text];
+        // A repeated line raises a count: within one frame, and across frames.
+        store.clearConsole();
+        for (let i = 0; i < 3; i++) store.appendConsole('serial', 'log', 'tick');
+        store.flushConsole();
+        const firstTick = store.getConsoleSnapshot().entries[0];
+        for (let i = 0; i < 2; i++) store.appendConsole('serial', 'log', 'tick');
+        store.appendConsole('serial', 'error', 'tick');
+        store.flushConsole();
+        const ticks = store.getConsoleSnapshot().entries;
+        out.coalesced = ticks.map((e) => [e.level, e.count, e.id === firstTick.id]);
+        out.committedEntryIsImmutable = firstTick.count;
+        // Unread warnings and errors accumulate only while no log view shows.
+        out.unread = [store.getConsoleSnapshot().unreadError];
+        store.setLogView({ mode: 'dock' });
+        store.appendConsole('serial', 'error', 'seen');
+        store.flushConsole();
+        out.unread.push(store.getConsoleSnapshot().unreadError);
+        out.perfNotifiesReact = counted(() => store.setPerf({ fps: 60, renderFps: 60, frameTimeMs: 1, frameCount: 1 }));
+        store.setLogView({ mode: 'hidden', dockHeight: 5, hudOpacity: 7 });
+        out.clamped = [store.getLogView().dockHeight, store.getLogView().hudOpacity];
         unsubscribe();
         out.afterUnsubscribe = counted(() => store.setStatus('error', 'x'));
         return out;
@@ -339,9 +373,77 @@ def test_engine_store_state_transitions(graphics_page: Page) -> None:
         "valueCalls": 60,
         "keepsUserValue": 59,
         "takesSketchValue": 7,
-        "serial": [500, "line 599"],
-        "debug": 1,
+        "logNotifiesReact": 0,
+        "consoleCalls": 1,
+        "ring": [2001, "line 2499", 2000, 1, 1],
+        "quota": [2000, 500, "line 500"],
+        "coalesced": [["log", 5, True], ["error", 1, False]],
+        "committedEntryIsImmutable": 3,
+        "unread": [1, 0],
+        "perfNotifiesReact": 0,
+        "clamped": [120, 0.95],
         "afterUnsubscribe": 0,
+    }
+
+
+def test_log_ansi_and_format_helpers(graphics_page: Page) -> None:
+    """#5772: SGR colours become spans, other escapes vanish, search and export are plain text."""
+    result: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        r"""async () => {
+        const { parseAnsi, stripAnsi } = await import('/src/engine/ansi.ts');
+        const fmt = await import('/src/engine/logFormat.ts');
+        const E = '\u001b';
+        const out = {};
+        out.plain = parseAnsi('no escapes');
+        out.sgr = parseAnsi(`${E}[1;31mERR${E}[0m ok ${E}[38;5;46mgreen${E}[39m ${E}[48;2;1;2;3mbg`);
+        out.stripped = stripAnsi(`${E}[2J${E}[H${E}]0;title\u0007a${E}[32mb${E}[0m<img src=x>`);
+        const entry = (id, channel, level, plain, count = 1) =>
+          ({ id, channel, level, text: plain, plain, timestamp: 1500 + id, count });
+        const entries = [
+          entry(1, 'serial', 'log', 'Hello World'),
+          entry(2, 'serial', 'error', 'boom [x]', 3),
+          entry(3, 'debug', 'warn', 'engine note'),
+        ];
+        const ids = (filter, query, regex) =>
+          fmt.filterLogEntries(entries, filter, fmt.buildLogMatcher(query, regex)).map((e) => e.id);
+        out.filters = {
+          all: ids('all', '', false), serial: ids('serial', '', false), warn: ids('warn', '', false),
+          error: ids('error', '', false), engine: ids('engine', '', false),
+          text: ids('all', 'hello', false), regex: ids('all', '^b.*\\]$', true),
+          literalBracket: ids('all', '[x', false), badRegex: ids('all', '[x', true),
+        };
+        out.badRegexReported = fmt.buildLogMatcher('[x', true).error !== null;
+        out.sameArrayWhenUnfiltered = fmt.filterLogEntries(entries, 'all', fmt.buildLogMatcher('', false)) === entries;
+        out.text = fmt.formatLogText(entries, 'relative', 1000);
+        out.file = fmt.logFileName('Flow Ring / v2', new Date(2026, 0, 2, 3, 4, 5));
+        return out;
+    }"""
+    )
+    assert result == {
+        "plain": [{"text": "no escapes"}],
+        "sgr": [
+            {"text": "ERR", "bold": True, "fg": "#f87171"},
+            {"text": " ok "},
+            {"text": "green", "fg": "rgb(0, 255, 0)"},
+            {"text": " "},
+            {"text": "bg", "bg": "rgb(1, 2, 3)"},
+        ],
+        "stripped": "ab<img src=x>",
+        "filters": {
+            "all": [1, 2, 3],
+            "serial": [1, 2],
+            "warn": [3],
+            "error": [2],
+            "engine": [3],
+            "text": [1],
+            "regex": [2],
+            "literalBracket": [2],
+            "badRegex": [2],
+        },
+        "badRegexReported": True,
+        "sameArrayWhenUnfiltered": True,
+        "text": "+0.501s Hello World\n+0.502s [error] boom [x] (x3)\n+0.503s [engine] [warn] engine note",
+        "file": "Flow-Ring-v2-20260102-030405.log",
     }
 
 

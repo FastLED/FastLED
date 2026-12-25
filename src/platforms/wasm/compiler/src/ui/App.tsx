@@ -1,16 +1,20 @@
-import { useCallback, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { fastledRuntime } from '../engine/runtime.ts';
 import { engineStore } from '../engine/store.ts';
 import { CanvasViewport } from './CanvasViewport.tsx';
+import { useLogMode } from './LogView.tsx';
+import { countRender } from './renderCount.ts';
+import { isPlainKey, isTypingTarget } from './shortcuts.ts';
 import { SketchControls } from './SketchControls.tsx';
 import { TerminalDialog } from './TerminalDialog.tsx';
 import { Toolbar } from './Toolbar.tsx';
 import { UtilityDrawer, VideoSettingsModal } from './UtilityDrawer.tsx';
 
 export function App() {
+  countRender('App');
   const state = useSyncExternalStore(engineStore.subscribe, engineStore.getSnapshot);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerTab, setDrawerTab] = useState<'console' | 'inspector'>('console');
+  const logMode = useLogMode();
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [videoSettingsOpen, setVideoSettingsOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
 
@@ -18,17 +22,56 @@ export function App() {
     void fastledRuntime.attachCanvas(canvas);
   }, []);
 
-  const handleToggleDrawer = useCallback(
+  // The dock shows one panel at a time: the log console or the UI inspector.
+  // While the inspector has it, the logs count as hidden, so warnings and
+  // errors still reach the unread badge.
+  useEffect(() => {
+    if (logMode === 'dock') {
+      setInspectorOpen(false);
+    }
+  }, [logMode]);
+
+  const openInspector = useCallback(() => {
+    if (engineStore.getLogView().mode === 'dock') {
+      engineStore.setLogView({ mode: 'hidden' });
+    }
+    setInspectorOpen(true);
+  }, []);
+
+  const handleTabChange = useCallback(
     (tab: 'console' | 'inspector') => {
-      if (drawerOpen && drawerTab === tab) {
-        setDrawerOpen(false);
+      if (tab === 'inspector') {
+        openInspector();
       } else {
-        setDrawerTab(tab);
-        setDrawerOpen(true);
+        engineStore.setLogView({ mode: 'dock' });
       }
     },
-    [drawerOpen, drawerTab],
+    [openInspector],
   );
+
+  const handleCloseDrawer = useCallback(() => {
+    setInspectorOpen(false);
+    if (engineStore.getLogView().mode === 'dock') {
+      engineStore.setLogView({ mode: 'hidden' });
+    }
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !isPlainKey(event) || isTypingTarget(event.target)) {
+        return;
+      }
+      if (event.key === '`') {
+        event.preventDefault();
+        engineStore.toggleLogMode('dock');
+      } else if (event.key === 'o' || event.key === 'O') {
+        event.preventDefault();
+        engineStore.toggleLogMode('hud');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const hasControls = state.uiElements.length > 0;
 
@@ -36,14 +79,13 @@ export function App() {
     <div className="fl-app">
       <Toolbar
         state={state}
-        drawerOpen={drawerOpen}
-        drawerTab={drawerTab}
+        inspectorOpen={inspectorOpen}
         onToggleRunning={() => void fastledRuntime.setRunning(!state.running)}
         onSetGfxMode={(mode) => void fastledRuntime.setGfxMode(mode)}
         onToggleAutoBloom={() => void fastledRuntime.setAutoBloom(!state.autoBloom)}
         onExportPng={() => void fastledRuntime.exportSnapshot()}
         onOpenVideoSettings={() => setVideoSettingsOpen(true)}
-        onToggleDrawer={handleToggleDrawer}
+        onToggleInspector={inspectorOpen ? handleCloseDrawer : openInspector}
         onOpenTerminal={() => setTerminalOpen(true)}
       />
 
@@ -62,11 +104,12 @@ export function App() {
       </div>
 
       <UtilityDrawer
-        state={state}
-        open={drawerOpen}
-        tab={drawerTab}
-        onTabChange={setDrawerTab}
-        onClose={() => setDrawerOpen(false)}
+        open={inspectorOpen || logMode === 'dock'}
+        tab={inspectorOpen ? 'inspector' : 'console'}
+        inspectorEvents={state.inspectorEvents}
+        inspectorPaused={state.inspectorPaused}
+        onTabChange={handleTabChange}
+        onClose={handleCloseDrawer}
       />
 
       <VideoSettingsModal

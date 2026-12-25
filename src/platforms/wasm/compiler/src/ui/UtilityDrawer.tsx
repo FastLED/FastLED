@@ -1,62 +1,113 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_VIDEO_SETTINGS, engineStore } from '../engine/store.ts';
-import type { EngineState, VideoSettings } from '../engine/types.ts';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  DEFAULT_VIDEO_SETTINGS,
+  LOG_DOCK_DEFAULT_HEIGHT,
+  LOG_DOCK_MIN_HEIGHT,
+  engineStore,
+  maxLogDockHeight,
+} from '../engine/store.ts';
+import type { JsonInspectorEvent, VideoSettings } from '../engine/types.ts';
+import { HiddenLogOutput, LogDockPanel } from './LogView.tsx';
 
 export interface UtilityDrawerProps {
-  state: EngineState;
   open: boolean;
   tab: 'console' | 'inspector';
+  inspectorEvents: readonly JsonInspectorEvent[];
+  inspectorPaused: boolean;
   onTabChange: (tab: 'console' | 'inspector') => void;
   onClose: () => void;
 }
 
-export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: UtilityDrawerProps) {
-  const [showDebug, setShowDebug] = useState(false);
-  const [autoScroll, setAutoScroll] = useState(true);
+const getDockHeight = (): number => engineStore.getLogView().dockHeight;
+const getSerialCount = (): number => engineStore.getConsoleSnapshot().serialCount;
+/** Arrow keys resize the dock by this many pixels. */
+const RESIZE_KEY_STEP = 16;
+
+/** The drag handle on the dock's top edge. Double-click restores the default height. */
+function DrawerResizer({ height }: { height: number }) {
+  const drag = useRef<{ startY: number; startHeight: number } | null>(null);
+  return (
+    <div
+      className="fl-drawer-resizer"
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Resize dock"
+      aria-valuemin={LOG_DOCK_MIN_HEIGHT}
+      aria-valuemax={maxLogDockHeight()}
+      aria-valuenow={height}
+      tabIndex={0}
+      title="Drag to resize; double-click to reset"
+      onPointerDown={(e) => {
+        if (e.button !== 0) {
+          return;
+        }
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag.current = { startY: e.clientY, startHeight: height };
+      }}
+      onPointerMove={(e) => {
+        if (drag.current) {
+          // The store clamps to 120px..55vh.
+          engineStore.setLogView({ dockHeight: drag.current.startHeight + (drag.current.startY - e.clientY) });
+        }
+      }}
+      onPointerUp={() => {
+        drag.current = null;
+      }}
+      onPointerCancel={() => {
+        drag.current = null;
+      }}
+      onDoubleClick={() => engineStore.setLogView({ dockHeight: LOG_DOCK_DEFAULT_HEIGHT })}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          engineStore.setLogView({ dockHeight: height + (e.key === 'ArrowUp' ? RESIZE_KEY_STEP : -RESIZE_KEY_STEP) });
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          engineStore.setLogView({ dockHeight: LOG_DOCK_DEFAULT_HEIGHT });
+        }
+      }}
+    />
+  );
+}
+
+export function UtilityDrawer({
+  open,
+  tab,
+  inspectorEvents,
+  inspectorPaused,
+  onTabChange,
+  onClose,
+}: UtilityDrawerProps) {
   const [filter, setFilter] = useState('');
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const consoleTabRef = useRef<HTMLButtonElement | null>(null);
   const inspectorTabRef = useRef<HTMLButtonElement | null>(null);
-
-  const consoleText = useMemo(() => {
-    const entries = showDebug
-      ? [...state.serialLines, ...state.debugLines].sort((a, b) => a.id - b.id)
-      : state.serialLines;
-    if (entries.length === 0) {
-      return showDebug ? '(no serial or engine logs yet)' : '(no sketch Serial output yet)';
-    }
-    return entries
-      .map((entry) => (entry.channel === 'debug' ? `[debug] ${entry.text}` : entry.text))
-      .join('\n');
-  }, [state.serialLines, state.debugLines, showDebug]);
+  const height = useSyncExternalStore(engineStore.subscribeLogView, getDockHeight);
+  const serialCount = useSyncExternalStore(engineStore.subscribeConsole, getSerialCount);
+  const showInspector = open && tab === 'inspector';
 
   const filteredEvents = useMemo(() => {
     const needle = filter.trim().toLowerCase();
     if (!needle) {
-      return state.inspectorEvents;
+      return inspectorEvents;
     }
-    return state.inspectorEvents.filter((ev) => JSON.stringify(ev.payload).toLowerCase().includes(needle));
-  }, [state.inspectorEvents, filter]);
+    return inspectorEvents.filter((ev) => JSON.stringify(ev.payload).toLowerCase().includes(needle));
+  }, [inspectorEvents, filter]);
 
   useEffect(() => {
-    if (!open || !autoScroll || !bodyRef.current) {
-      return;
+    if (showInspector && bodyRef.current) {
+      bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
     }
-    bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
-  }, [open, autoScroll, consoleText, filteredEvents.length]);
+  }, [showInspector, filteredEvents.length]);
 
   if (!open) {
-    // Keep a visually-hidden #output node synced with sketch serial output for
-    // external test harnesses that read #output without opening the drawer.
-    return (
-      <pre id="output" style={{ display: 'none' }} aria-hidden="true">
-        {consoleText}
-      </pre>
-    );
+    return <HiddenLogOutput />;
   }
 
   return (
-    <section className="fl-drawer" aria-label="Developer utilities">
+    <section className="fl-drawer" aria-label="Developer utilities" style={{ height }}>
+      <DrawerResizer height={height} />
       <div className="fl-drawer-header">
         <div
           className="fl-drawer-tabs"
@@ -86,7 +137,7 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
             tabIndex={tab === 'console' ? 0 : -1}
             onClick={() => onTabChange('console')}
           >
-            Serial Console ({state.serialLines.length})
+            Serial Console ({serialCount})
           </button>
           <button
             ref={inspectorTabRef}
@@ -99,50 +150,12 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
             tabIndex={tab === 'inspector' ? 0 : -1}
             onClick={() => onTabChange('inspector')}
           >
-            JSON UI Inspector ({state.inspectorEvents.length})
+            JSON UI Inspector ({inspectorEvents.length})
           </button>
         </div>
 
         <div className="fl-drawer-actions">
-          {tab === 'console' ? (
-            <>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={showDebug}
-                  onChange={(e) => setShowDebug(e.target.checked)}
-                />
-                <span>Engine debug</span>
-              </label>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={autoScroll}
-                  onChange={(e) => setAutoScroll(e.target.checked)}
-                />
-                <span>Follow</span>
-              </label>
-              <button
-                type="button"
-                className="fl-btn"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(consoleText).then(
-                    () => engineStore.showToast('Console copied'),
-                    () => engineStore.showToast('Clipboard unavailable'),
-                  );
-                }}
-              >
-                Copy
-              </button>
-              <button
-                type="button"
-                className="fl-btn"
-                onClick={() => engineStore.clearConsole(showDebug ? undefined : 'serial')}
-              >
-                Clear
-              </button>
-            </>
-          ) : (
+          {tab === 'inspector' && (
             <>
               <input
                 type="search"
@@ -155,10 +168,10 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
               />
               <button
                 type="button"
-                className={`fl-btn${state.inspectorPaused ? ' active' : ''}`}
-                onClick={() => engineStore.setInspectorPaused(!state.inspectorPaused)}
+                className={`fl-btn${inspectorPaused ? ' active' : ''}`}
+                onClick={() => engineStore.setInspectorPaused(!inspectorPaused)}
               >
-                {state.inspectorPaused ? 'Resume' : 'Pause'}
+                {inspectorPaused ? 'Resume' : 'Pause'}
               </button>
               <button
                 type="button"
@@ -180,18 +193,25 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
         </div>
       </div>
 
-      <div
-        id="fl-tabpanel-drawer"
-        className="fl-drawer-body"
-        ref={bodyRef}
-        role="tabpanel"
-        aria-labelledby={tab === 'console' ? 'fl-tab-console' : 'fl-tab-inspector'}
-      >
-        {tab === 'console' ? (
-          <pre id="output" className="fl-console-output">
-            {consoleText}
-          </pre>
-        ) : (
+      {tab === 'console' ? (
+        <div
+          id="fl-tabpanel-drawer"
+          className="fl-drawer-body fl-drawer-body-log"
+          role="tabpanel"
+          aria-labelledby="fl-tab-console"
+        >
+          <LogDockPanel />
+        </div>
+      ) : (
+        <div
+          id="fl-tabpanel-drawer"
+          className="fl-drawer-body"
+          ref={bodyRef}
+          role="tabpanel"
+          aria-labelledby="fl-tab-inspector"
+        >
+          {/* The console tab is not showing, so harnesses read sketch output here. */}
+          <HiddenLogOutput />
           <div className="fl-inspector-list">
             {filteredEvents.length === 0 ? (
               <span style={{ color: 'var(--fl-text-muted)' }}>No UI JSON events captured yet.</span>
@@ -206,8 +226,8 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
               ))
             )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </section>
   );
 }

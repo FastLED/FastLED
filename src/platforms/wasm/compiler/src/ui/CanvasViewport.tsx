@@ -1,5 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { EngineState } from '../engine/types.ts';
+import { LogHudOverlay } from './LogView.tsx';
+import { countRender } from './renderCount.ts';
 
 export interface CanvasViewportProps {
   state: EngineState;
@@ -8,6 +10,7 @@ export interface CanvasViewportProps {
 }
 
 export function CanvasViewport({ state, onCanvasReady, onToggleRecord }: CanvasViewportProps) {
+  countRender('CanvasViewport');
   const frameRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mountedRef = useRef(false);
@@ -83,6 +86,9 @@ export function CanvasViewport({ state, onCanvasReady, onToggleRecord }: CanvasV
             </svg>
           </button>
         </div>
+
+        {/* A DOM layer, not part of the WebGL frame, so PNG and video captures stay clean. */}
+        <LogHudOverlay />
 
         {state.status === 'booting' && (
           <div className="fl-canvas-overlay" role="status" aria-live="polite">
