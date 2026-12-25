@@ -115,6 +115,14 @@ def test_every_case_has_its_pins_and_lengths() -> None:
         assert not case.counts or len(case.counts) == case.lanes
 
 
+def test_a_frame_that_ended_late_fails() -> None:
+    good = {"minTransfers": 4, "maxTransfers": 4}
+    assert evaluate(STREAMED, _result(**good, lateFrames=0)).ok
+    verdict = evaluate(STREAMED, _result(**good, lateFrames=1))
+    assert not verdict.ok
+    assert "1 frame(s) cut short" in verdict.message
+
+
 def test_wire_check_needs_parlio() -> None:
     with pytest.raises(SystemExit):
         Args.parse_args(["esp32c6", "--wire-check"])

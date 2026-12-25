@@ -108,6 +108,7 @@ public:
     void setDmaAllocationLimit(size_t max_bytes) FL_NO_EXCEPT override;
     void setHoldTransfers(bool hold) FL_NO_EXCEPT override;
     void setRefillStall(bool stall) FL_NO_EXCEPT override;
+    void setQueueEndsInTransmit(int n, u32 us, bool itself) FL_NO_EXCEPT override;
     void takePins() FL_NO_EXCEPT override { mPinsTaken = true; }
     bool ownsPins() const FL_NO_EXCEPT override { return !mPinsTaken; }
     size_t getStarvedCount() const FL_NO_EXCEPT override;
@@ -152,6 +153,9 @@ private:
     void* mRefillCtx = nullptr;
     bool mRefillRequested = false;
     bool mRefillStall = false;
+    int mEndsInTransmit = 0; // counts down to 1
+    u32 mEndsUs = 0;
+    bool mEndsItself = false;
     bool mPinsTaken = false;
     bool mQueueRanDry = false;
     size_t mStarvedCount = 0;
@@ -306,6 +310,14 @@ bool ParlioPeripheralMockImpl::transmit(const u8* buffer, size_t bit_count, u16 
         return false;
     }
 
+    const bool ends_now = mEndsInTransmit > 0 && --mEndsInTransmit == 0;
+    if (ends_now && !mEndsItself) {
+        while (!mHeldTransfers.empty()) {
+            completeTransfer();
+        }
+        mSimulatedTimeUs += mEndsUs;
+    }
+
     // Capture transmission data
     TransmissionRecord record;
     record.buffer_copy.resize(byte_count);
@@ -338,6 +350,9 @@ bool ParlioPeripheralMockImpl::transmit(const u8* buffer, size_t bit_count, u16 
             ++mStarvedCount;
         }
         mHeldTransfers.push_back({buffer, mHistory.size() - 1});
+        while (ends_now && mEndsItself && !mHeldTransfers.empty()) {
+            completeTransfer();
+        }
         return true;
     }
 
@@ -351,7 +366,6 @@ bool ParlioPeripheralMockImpl::transmit(const u8* buffer, size_t bit_count, u16 
 }
 
 bool ParlioPeripheralMockImpl::waitAllDone(u32 timeout_ms) FL_NO_EXCEPT {
-    (void)timeout_ms;
     if (mShouldFailWait) {
         return false;
     }
@@ -372,6 +386,10 @@ bool ParlioPeripheralMockImpl::waitAllDone(u32 timeout_ms) FL_NO_EXCEPT {
     // mStreamComplete is set. The only piece missing is the poll() tick.
     // Drive it here so consecutive beginTransmission() calls don't observe
     // a stuck mTransmitting=true from the previous frame.
+    // Waiting takes time, in which queued transfers end.
+    while (timeout_ms > 0 && !mHeldTransfers.empty()) {
+        completeTransfer();
+    }
     settleEngineState();
     mTransmitting = false;
     return mPendingTransmissions == 0;
@@ -573,6 +591,12 @@ void ParlioPeripheralMockImpl::setRefillStall(bool stall) FL_NO_EXCEPT {
     mRefillStall = stall;
 }
 
+void ParlioPeripheralMockImpl::setQueueEndsInTransmit(int n, u32 us, bool itself) FL_NO_EXCEPT {
+    mEndsInTransmit = n;
+    mEndsUs = us;
+    mEndsItself = itself;
+}
+
 size_t ParlioPeripheralMockImpl::getStarvedCount() const FL_NO_EXCEPT {
     return mStarvedCount;
 }
@@ -651,6 +675,7 @@ void ParlioPeripheralMockImpl::reset() FL_NO_EXCEPT {
     mRefillCtx = nullptr;
     mRefillRequested = false;
     mRefillStall = false;
+    mEndsInTransmit = 0;
     mPinsTaken = false;
     mQueueRanDry = false;
     mStarvedCount = 0;

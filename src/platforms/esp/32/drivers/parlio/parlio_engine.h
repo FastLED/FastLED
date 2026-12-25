@@ -297,6 +297,12 @@ private:
     /// ⚠️  Logging causes 98× performance degradation
     bool populateNextDMABuffer() FL_NO_EXCEPT;
 
+    /// @brief Interrupt: no accepted piece is left. True if that ends the frame
+    bool queueRanEmpty() FL_NO_EXCEPT;
+
+    /// @brief End the frame because the next piece came too late
+    void endFrameLate() FL_NO_EXCEPT;
+
     /// @brief Check if ring has space for more buffers
     bool hasRingSpace() const FL_NO_EXCEPT;
 

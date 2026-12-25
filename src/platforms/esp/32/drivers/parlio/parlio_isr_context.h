@@ -66,8 +66,12 @@ struct FL_ALIGNAS(64) ParlioIsrContext {
     // Pieces of the frame so far. Piece n uses ring buffer n % 3, and
     // completed <= submitted <= encoded <= completed + 3. Each counter has one
     // writer at a time, so none of them needs a lock.
+    // accepted follows submitted as soon as transmit() returns. In between,
+    // nobody can tell whether the piece is in the hardware queue already.
     volatile u32 mChunksEncoded;     // task: beginTransmission(), then refill
-    volatile u32 mChunksSubmitted;   // same (FL_PARLIO_EAGER_QUEUE=0: ISR)
+    fl::atomic_u32 mChunksSubmitted; // same (FL_PARLIO_EAGER_QUEUE=0: ISR)
+    fl::atomic_u32 mChunksAccepted;  // same
+    fl::atomic_u32 mDrySinceUs;      // ISR: queue maybe empty since then, 0 = no
     volatile u32 mChunksCompleted;   // ISR
     fl::atomic_bool mRingError;
     fl::atomic_bool mHardwareIdle;
@@ -92,7 +96,8 @@ struct FL_ALIGNAS(64) ParlioIsrContext {
 
     ParlioIsrContext() FL_NO_EXCEPT
         : mStreamComplete(false), mTransmitting(false), mCurrentByte(0),
-          mChunksEncoded(0), mChunksSubmitted(0), mChunksCompleted(0),
+          mChunksEncoded(0), mChunksSubmitted(0), mChunksAccepted(0),
+          mDrySinceUs(0), mChunksCompleted(0),
           mRingError(false), mHardwareIdle(false), mUnderrunCount(0),
           mNextByteOffset(0), mRefillEnabled(false), mRefillBusy(false),
           mTotalBytes(0), mNumLanes(0), mIsrCount(0), mBytesTransmitted(0),

@@ -189,6 +189,11 @@ public:
     /// @brief Ignore requestRefill(), as if the refill task never got to run
     virtual void setRefillStall(bool stall) FL_NO_EXCEPT = 0;
 
+    /// @brief At the n-th transmit() from now (1 = next), let all queued pieces
+    /// end while it runs: `us` before it accepts its piece, or, with
+    /// `itself`, right after that, together with the piece.
+    virtual void setQueueEndsInTransmit(int n, u32 us, bool itself) FL_NO_EXCEPT = 0;
+
     /// @brief Act as if other code took a data pin; initialize() takes it back
     virtual void takePins() FL_NO_EXCEPT = 0;
 

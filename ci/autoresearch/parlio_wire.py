@@ -157,6 +157,11 @@ def evaluate(case: WireCase, result: JsonObject, watch: int = 0) -> WireVerdict:
         f"frame {_int(result, 'frameUs')} us, "
         f"DMA heap free {_int(result, 'freeBefore')} -> {_int(result, 'freeAfter')}"
     )
+    late = _int(result, "lateFrames")
+    if late > 0:
+        return WireVerdict(
+            False, f"{summary}; {late} frame(s) cut short, the next piece came too late"
+        )
     if most == 0:
         return WireVerdict(False, f"{summary}; nothing was sent, memory is short")
     if windows > 0 and _int(result, "idle") == windows:

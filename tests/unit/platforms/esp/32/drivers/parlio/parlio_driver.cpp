@@ -2915,6 +2915,49 @@ FL_TEST_CASE("ChannelDriverPARLIO - a frame whose next piece is late ends with a
     mock.setDmaAllocationLimit(0);
 }
 
+// The queue can also run empty while the next piece is already encoded.
+FL_TEST_CASE("ChannelDriverPARLIO - a piece that is encoded but not queued does not hide a pause") {
+    auto& mock = ParlioPeripheralMock::instance();
+    struct Case { int transmit; u32 us; bool itself; int errors; };
+    const Case cases[] = {
+        {1, 0, true, 1},     // the queue is empty before the next transmit()
+        {4, 10, false, 0},   // it runs empty in transmit(), which returns in time
+        {4, 50, false, 0},
+        {4, 51, false, 1},   // or not
+        {4, 5000, false, 1},
+    };
+    for (const Case& c : cases) {
+        FL_CAPTURE(c.transmit);
+        FL_CAPTURE(c.us);
+        resetMockFull();
+        fl::ChannelDriverPARLIO driver;
+        mock.setDmaAllocationLimit(16 * 1024);
+        mock.setQueueEndsInTransmit(c.transmit, c.us, c.itself);
+        const FrameResult frame = sendFrame(driver, 1, 2720 * 3);
+        FL_CHECK_EQ(frame.errors, c.errors);
+        if (c.errors == 0) {
+            FL_CHECK_EQ(frame.bytes, wireBytes(1, 2720 * 3));
+        } else {
+            FL_CHECK_EQ(frame.transfers, static_cast<size_t>(c.transmit)); // nothing after the pause
+        }
+        const FrameResult next = sendFrame(driver, 1, 2720 * 3);
+        FL_CHECK_EQ(next.errors, 0);
+        FL_CHECK_EQ(next.bytes, wireBytes(1, 2720 * 3));
+    }
+    resetMockFull();
+}
+
+FL_TEST_CASE("ChannelDriverPARLIO - pieces of the shortest length are tried before giving up") {
+    resetMockFull();
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::ChannelDriverPARLIO driver;
+    mock.setDmaAllocationLimit(1792); // halving 7,616 bytes goes from 1,920 to 960
+    const FrameResult frame = sendFrame(driver, 1, 2720 * 3);
+    FL_CHECK_EQ(frame.errors, 0);
+    FL_CHECK_EQ(frame.bytes, wireBytes(1, 2720 * 3));
+    resetMockFull();
+}
+
 // On an ESP32-C6 a frame of more than three ring buffers used to hang: poll()
 // encoded the next piece into the buffer the DMA was still sending. A frame of
 // exactly three was credited with the wrong piece's size, so it could hang too.

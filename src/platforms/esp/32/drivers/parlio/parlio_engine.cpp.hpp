@@ -584,22 +584,16 @@ ParlioEngine::txDoneCallback(void* tx_unit,
     }
 
 #if !FL_PARLIO_EAGER_QUEUE
-    if (ctx->mChunksSubmitted != ctx->mChunksEncoded && !self->submitNextChunk()) {
+    if (ctx->mChunksSubmitted.load() != ctx->mChunksEncoded && !self->submitNextChunk()) {
         self->mPollNeededCallback.invoke();
         return false;
     }
 #endif
 
-    if (ctx->mChunksEncoded == ctx->mChunksCompleted) {
-        // Nothing is ready to send, so the line idles from here on. The LEDs may
-        // latch before the next piece is ready and would then show it from
-        // LED 0. End the frame instead.
-        ctx->mRefillEnabled.store(false);
-        ctx->mHardwareIdle.store(true, fl::memory_order_release);
-        ctx->mUnderrunCount = ctx->mUnderrunCount + 1;
-        ctx->mRingError.store(true, fl::memory_order_release);
-        self->mErrorOccurred.store(true, fl::memory_order_release);
-        self->mPollNeededCallback.invoke();
+    // The line stays LOW until this returns, and on some chips every line of
+    // code here is a cache miss. So only one test for the usual case.
+    if (static_cast<i32>(ctx->mChunksAccepted.load(fl::memory_order_acquire) - ctx->mChunksCompleted) <= 0 &&
+        self->queueRanEmpty()) {
         return false;
     }
 
@@ -618,16 +612,62 @@ ParlioEngine::txDoneCallback(void* tx_unit,
 // Refill - runs in the peripheral's high-priority task
 //=============================================================================
 
-FL_OPTIMIZE_FUNCTION bool FL_IRAM ParlioEngine::submitNextChunk() FL_NO_EXCEPT {
+/// In the interrupt, when no accepted piece is left. True: the frame has ended.
+FL_NO_INLINE bool FL_IRAM ParlioEngine::queueRanEmpty() FL_NO_EXCEPT {
     ParlioIsrContext* ctx = mIsrContext.get();
-    const size_t slot = ctx->mChunksSubmitted % ParlioRingBuffer3::RING_BUFFER_COUNT;
+    if (ctx->mRingError.load(fl::memory_order_acquire)) {
+        return true; // already; this piece was still queued
+    }
+    if (ctx->mChunksSubmitted.load(fl::memory_order_seq_cst) == ctx->mChunksCompleted) {
+        // The line idles from here on. A piece that is encoded but not
+        // submitted does not help.
+        endFrameLate();
+        return true;
+    }
+    // The next piece is inside transmit(). submitNextChunk() decides.
+    const u32 now = static_cast<u32>(ctx->mDebugLastTxDoneTime);
+    ctx->mDrySinceUs.store(now != 0 ? now : 1, fl::memory_order_seq_cst);
+    return false;
+}
+
+/// The line idled too long before the next piece. The LEDs may have latched and
+/// would show the rest of the frame from LED 0, so end the frame instead.
+void FL_IRAM ParlioEngine::endFrameLate() FL_NO_EXCEPT {
+    ParlioIsrContext* ctx = mIsrContext.get();
+    ctx->mRefillEnabled.store(false);
+    ctx->mHardwareIdle.store(true, fl::memory_order_release);
+    ctx->mUnderrunCount = ctx->mUnderrunCount + 1;
+    ctx->mRingError.store(true, fl::memory_order_seq_cst);
+    mErrorOccurred.store(true, fl::memory_order_release);
+    mPollNeededCallback.invoke();
+}
+
+FL_OPTIMIZE_FUNCTION bool FL_IRAM ParlioEngine::submitNextChunk() FL_NO_EXCEPT {
+    // The latch time of the first WS2812B. Only applies when the queue ran
+    // empty while transmit() was running, so that it is not known how long the
+    // line idled, if at all; this is the most it can have been.
+    constexpr i32 kMaxPauseUs = 50;
+
+    ParlioIsrContext* ctx = mIsrContext.get();
+    const u32 piece = ctx->mChunksSubmitted.load();
+    const size_t slot = piece % ParlioRingBuffer3::RING_BUFFER_COUNT;
+    ctx->mDrySinceUs.store(0, fl::memory_order_seq_cst);
     // Count it first: the piece may end before transmit() returns.
-    ctx->mChunksSubmitted = ctx->mChunksSubmitted + 1;
-    FL_MEMORY_BARRIER;
+    ctx->mChunksSubmitted.store(piece + 1, fl::memory_order_seq_cst);
+    if (ctx->mRingError.load(fl::memory_order_seq_cst)) {
+        return false; // the interrupt found the queue empty just before
+    }
     if (!mPeripheral->transmit(mRingBuffer->ptrs[slot], mRingBuffer->sizes[slot] * 8, 0x0000)) {
         ctx->mRefillEnabled.store(false);
         ctx->mRingError.store(true, fl::memory_order_release);
         mErrorOccurred.store(true, fl::memory_order_release);
+        return false;
+    }
+    ctx->mChunksAccepted.store(piece + 1, fl::memory_order_seq_cst);
+    const u32 dry_since = ctx->mDrySinceUs.load(fl::memory_order_seq_cst);
+    if (dry_since != 0 &&
+        static_cast<i32>(static_cast<u32>(mPeripheral->getMicroseconds()) - dry_since) > kMaxPauseUs) {
+        endFrameLate();
         return false;
     }
     return true;
@@ -639,9 +679,10 @@ void ParlioEngine::refillCallback(void* user_data) FL_NO_EXCEPT {
     if (!ctx) {
         return;
     }
-    // Sequentially consistent, as in stopRefill(): one of the two sees the other.
-    ctx->mRefillBusy.store(true);
-    if (ctx->mRefillEnabled.load()) {
+    // Sequentially consistent, as in stopRefill(): one of the two sees the
+    // other, also when they run on two cores.
+    ctx->mRefillBusy.store(true, fl::memory_order_seq_cst);
+    if (ctx->mRefillEnabled.load(fl::memory_order_seq_cst)) {
         ctx->mDebugRefillCount = ctx->mDebugRefillCount + 1;
         while (self->hasRingSpace() && ctx->mNextByteOffset < ctx->mTotalBytes) {
             self->populateNextDMABuffer();
@@ -663,8 +704,8 @@ void ParlioEngine::stopRefill() FL_NO_EXCEPT {
     if (!mIsrContext) {
         return;
     }
-    mIsrContext->mRefillEnabled.store(false);
-    while (mIsrContext->mRefillBusy.load()) {
+    mIsrContext->mRefillEnabled.store(false, fl::memory_order_seq_cst);
+    while (mIsrContext->mRefillBusy.load(fl::memory_order_seq_cst)) {
         mPeripheral->delayMicroseconds(10);
     }
 }
@@ -1042,9 +1083,10 @@ bool ParlioEngine::allocateRingFor(const ParlioBufferCalculator& calc,
 
     // Try smaller pieces, but not below 2 ms each: the next one has to be
     // encoded before the queued ones are sent.
-    const size_t shortest = mClockFreqHz / 500 * mDataWidth / 8;
-    while (mRingBufferCapacity / 2 >= shortest) {
-        setRingBufferCapacity(mRingBufferCapacity / 2);
+    const size_t shortest = (mClockFreqHz / 500 * mDataWidth / 8 + 63) / 64 * 64;
+    while (mRingBufferCapacity > shortest) {
+        const size_t half = mRingBufferCapacity / 2;
+        setRingBufferCapacity(half > shortest ? half : shortest);
         if (allocateRingBuffers()) {
             return true;
         }
@@ -1851,7 +1893,9 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
 
     // Initialize ring buffer counters
     mIsrContext->mChunksEncoded = 0;
-    mIsrContext->mChunksSubmitted = 0;
+    mIsrContext->mChunksSubmitted.store(0);
+    mIsrContext->mChunksAccepted.store(0);
+    mIsrContext->mDrySinceUs.store(0);
     mIsrContext->mChunksCompleted = 0;
     mIsrContext->mRingError.store(false, fl::memory_order_release);
     mIsrContext->mHardwareIdle.store(false, fl::memory_order_release);
@@ -1924,7 +1968,7 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
     mIsrContext->mTransmitting.store(true, fl::memory_order_release);
 
     const bool needs_refill = mIsrContext->mNextByteOffset < mIsrContext->mTotalBytes;
-    if (needs_refill && !mPeripheral->setRefillCallback(&ParlioEngine::refillCallback, this)) {
+    if (buffers_populated > 1 && !mPeripheral->setRefillCallback(&ParlioEngine::refillCallback, this)) {
         mIsrContext->mTransmitting.store(false, fl::memory_order_release);
         mErrorOccurred.store(true, fl::memory_order_release);
         return false;
@@ -1962,7 +2006,7 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
         poll_iterations++;
 
         if (poll_iterations % 100 == 0) {
-            FL_LOG_PARLIO("PARLIO STUB: Poll iteration " << poll_iterations << " - bytesTransmitted=" << mIsrContext->mBytesTransmitted << "/" << mIsrContext->mTotalBytes << " streamComplete=" << (mIsrContext->mStreamComplete.load(fl::memory_order_acquire)) << " transmitting=" << (mIsrContext->mTransmitting.load(fl::memory_order_acquire)) << " submitted=" << mIsrContext->mChunksSubmitted << " txDone=" << mIsrContext->mDebugTxDoneCount << " refills=" << mIsrContext->mDebugRefillCount);
+            FL_LOG_PARLIO("PARLIO STUB: Poll iteration " << poll_iterations << " - bytesTransmitted=" << mIsrContext->mBytesTransmitted << "/" << mIsrContext->mTotalBytes << " streamComplete=" << (mIsrContext->mStreamComplete.load(fl::memory_order_acquire)) << " transmitting=" << (mIsrContext->mTransmitting.load(fl::memory_order_acquire)) << " submitted=" << mIsrContext->mChunksSubmitted.load() << " txDone=" << mIsrContext->mDebugTxDoneCount << " refills=" << mIsrContext->mDebugRefillCount);
         }
 
         if (state == ParlioEngineState::ERROR) {
@@ -1999,7 +2043,7 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
     }
 #endif
 
-    FL_LOG_PARLIO("DEBUG: Transmission started (async) | submitted=" << mIsrContext->mChunksSubmitted << " | txDone_count=" << mIsrContext->mDebugTxDoneCount);
+    FL_LOG_PARLIO("DEBUG: Transmission started (async) | submitted=" << mIsrContext->mChunksSubmitted.load() << " | txDone_count=" << mIsrContext->mDebugTxDoneCount);
 
     // PHASE 1: ASYNC MODE - Return immediately without blocking
     // ISRs will handle buffer population and hardware submission in background

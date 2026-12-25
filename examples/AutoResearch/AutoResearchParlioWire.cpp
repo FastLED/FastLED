@@ -586,6 +586,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         u32 max_show_us = 0;
         u32 unplaced = 0;     // windows whose bits are not in the frame
         u32 idle = 0;         // windows without a pulse
+        u32 late_frames = 0;  // ended because a piece came too late
         u32 idle_out_sel = 0;  // pad state after the first of them
         u32 idle_driven = 0;
         u32 frame_time_us = 0; // show() until the last bit is out
@@ -626,6 +627,8 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             const bool captured = sampler.finish();
             const u32 sent_in = transfersSoFar() - transfers_before; // of all groups
             min_transfers = fl::min(min_transfers, sent_in);
+            // The engine keeps this for the last group only.
+            late_frames += fl::detail::ParlioEngine::getInstance().getDebugMetrics().mUnderrunCount != 0 ? 1 : 0; // ok platform specific - no core API reports a late piece
             max_transfers = fl::max(max_transfers, sent_in);
             const WireWindow wire = checkWindow(
                 sampler.samples().subspan(static_cast<size_t>(skip_bytes)), fl::span<const u8>(leds[starts[watched]].raw, count * 3), padding_bits);
@@ -643,7 +646,13 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             if (wire.idle && idle++ == 0) {
                 // Tells a dead output from a strip that waits its turn.
                 idle_out_sel = REG_READ(GPIO_FUNC0_OUT_SEL_CFG_REG + 4 * static_cast<u32>(watch_pin)) & GPIO_FUNC0_OUT_SEL; // ok platform specific - signal routed to the TX pad
-                idle_driven = (REG_READ(GPIO_ENABLE_REG) >> static_cast<u32>(watch_pin)) & 1; // ok platform specific - output of the TX pad
+                if (watch_pin < 32) {
+                    idle_driven = (REG_READ(GPIO_ENABLE_REG) >> static_cast<u32>(watch_pin)) & 1; // ok platform specific - output of the TX pad
+                } else {
+#ifdef GPIO_ENABLE1_REG
+                    idle_driven = (REG_READ(GPIO_ENABLE1_REG) >> static_cast<u32>(watch_pin - 32)) & 1; // ok platform specific - output of the TX pad
+#endif
+                }
             }
             unplaced += wire.placed || wire.idle ? 0 : 1;
             if (wire.firstBadBit >= 0 && first_bad_bit < 0) {
@@ -671,6 +680,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         response.set("coveredBits", static_cast<int64_t>(covered));
         response.set("worstBadBits", static_cast<int64_t>(worst_bad));
         response.set("idle", static_cast<int64_t>(idle));
+        response.set("lateFrames", static_cast<int64_t>(late_frames));
         response.set("idleOutSel", static_cast<int64_t>(idle_out_sel));
         response.set("idleDriven", static_cast<int64_t>(idle_driven));
         response.set("frameUs", static_cast<int64_t>(frame_time_us));
