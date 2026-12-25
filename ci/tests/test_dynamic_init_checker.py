@@ -143,6 +143,8 @@ def test_existing_marker_suppresses_the_finding(
     [
         "[[gnu::used]] static int a = 0;\n",
         "#define DECLARE(name) int name;\n[[gnu::used]] DECLARE(a)\n",
+        # Must be rejected at once, not after trying every split of the name.
+        f"#define {'FL_KEEP' * 40} int a\n{'FL_KEEP' * 40};\n",
     ],
 )
 def test_marker_on_another_declaration_does_not_carry(

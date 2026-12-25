@@ -37,7 +37,7 @@ _MARKERS = (
 )
 # A line that only starts a declaration: attributes and specifiers, no name.
 _PREFIX_RE = re.compile(
-    r"(?:(?:\[\[[^\]]*\]\]|__attribute__\s*\(\([^()]*\)\)|FL_KEEP\w*"
+    r"(?:(?:\[\[[^\]]*\]\]|__attribute__\s*\(\([^()]*\)\)|FL_KEEP\w*\b"
     r"|(?:static|inline|extern|const|constinit|volatile|thread_local)\b)\s*)+"
     r"(?://.*)?"
 )
