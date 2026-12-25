@@ -51,10 +51,11 @@ def memory_bench_defines(args: Args) -> list[str]:
     defines = [f"FL_AUTORESEARCH_MEMORY_BENCH={mode}"]
     if args.spi_direct:
         # addLeds() then uses APA102Controller over ESP32SPIOutput. Its default
-        # 4096-byte buffer would truncate the bench's 4132-byte frame.
+        # 4096-byte buffer would truncate the frame. 8456 bytes hold the
+        # firmware's 2048-pixel maximum: 4 + 4 * 2048 + 4 * (2048 / 32 + 1).
         defines += [
             "FASTLED_SPI_USES_CHANNEL_API=0",
-            "FL_ESP32_SPI_DMA_BUFFER_BYTES=8192",
+            "FL_ESP32_SPI_DMA_BUFFER_BYTES=8456",
         ]
     return defines
 

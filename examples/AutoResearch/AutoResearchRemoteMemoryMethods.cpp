@@ -360,7 +360,13 @@ fl::json spiBench(const fl::json& args) {
     result.set("heapWatermarkMeasured", ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)); // ok platform specific - report whether the SDK-specific scoped-watermark path was compiled.
     fl::json times = fl::json::array();
     for (const fl::u32 us : timings) times.push_back(static_cast<int64_t>(us));
+#if FASTLED_SPI_USES_CHANNEL_API
     result.set("frameUs", times);
+#else
+    // wait() does not track this backend, so this is the time to submit a
+    // frame, not to send it. Do not compare it with frameUs.
+    result.set("submitUs", times);
+#endif
     fl::json bit_counts = fl::json::array();
     for (const fl::u32 bits : captured_bits) bit_counts.push_back(static_cast<int64_t>(bits));
     result.set("frameBits", bit_counts);
