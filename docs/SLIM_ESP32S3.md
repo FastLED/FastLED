@@ -36,6 +36,28 @@ That combination drops the NEOPIXEL Blink baseline from ~388 KB to ~320-325 KB o
 
 To measure your own build: `bash bloat esp32s3 --build` then `jq '.total_flash' .build/symbols/esp32s3/report.json`. Tool details live in [`agents/docs/binary-size-analysis.md`](../agents/docs/binary-size-analysis.md).
 
+## Current measurements
+
+Default ESP32-S3 `Blink`, Arduino 3.3.11 / IDF 5.5.5, fbuild, measured 2026-12-24
+with `uv run python tests/measure_esp32s3_opt_ins.py --config all`. The savings in
+the next table were measured against older baselines; where the two disagree, use
+these numbers.
+
+| Build | `firmware.bin` | Delta |
+|---|---:|---:|
+| Default | 321,296 B | — |
+| `FASTLED_SUPPRESS_ARDUINO_CHIP_DEBUG_REPORT=1` | 316,352 B | −4,944 B |
+| `FL_RMT_STATIC_ALLOCATION=1` | 318,960 B | −2,336 B |
+| `FASTLED_DISABLE_SPI_CHIPSETS=1` | 321,296 B | 0 B |
+| `FASTLED_DISABLE_UCS7604=1` | 321,296 B | 0 B |
+| `FASTLED_DISABLE_DYNAMIC_DRIVER=1` | 321,296 B | 0 B |
+| `FASTLED_DISABLE_CHANNEL_EVENTS=1` | 321,296 B | 0 B |
+
+The four `FASTLED_DISABLE_*` flags no longer shrink an `addLeds<>()` sketch,
+because the default build already links none of the code they remove. The sdkconfig
+overlay has no current number: fbuild rejects it for Arduino builds
+([FastLED/fbuild#1499](https://github.com/FastLED/fbuild/pull/1499)).
+
 ## Release-build flash savers (in priority order)
 
 | # | Lever | How to enable | Savings | Status | PR |
@@ -43,7 +65,7 @@ To measure your own build: `bash bloat esp32s3 --build` then `jq '.total_flash' 
 | 1 | `FASTLED_LOG_VERBOSITY=0` | **Default on release builds** (NDEBUG); `-DFL_LOG_LEVEL=2` (or legacy `-DFASTLED_LOG_VERBOSITY=1`) to restore | **−37,812 B from this flag alone** + post-Stage-1 cascade (see below) totalling **≈ −50,391 B** (388,380 → 337,989 B on master post-#2957) | ✅ | #2890 + cascade |
 | 2 | `tools/sdkconfig_for_smallest_fastled.defaults` | `board_build.sdkconfig_defaults` in `platformio.ini`. **Includes `CONFIG_NEWLIB_NANO_FORMAT=y`** which drops the standard newlib printf cluster — see Stage 3 detail below. | **−59,224 B measured** (339,962 → 280,738 B on `f43f76701a`) | ✅ | #2896 + #2915 |
 | 3 | `-DFL_RMT_STATIC_ALLOCATION=1` | `build_flags`; one fixed FastLED TX strip initialized in `setup()`, with no late add/remove, pin/timing reconfiguration, or RMT5 RX allocation | **−4,395 B symbol flash, −108 B RAM** versus the default dynamic Blink build; see the isolated before/after audit below | ✅ | PR #2846; issue #4567 |
-| 4 | `-DFASTLED_SUPPRESS_ARDUINO_CHIP_DEBUG_REPORT=1` | `build_flags`; strong-overrides the Arduino-ESP32 boot-banner gate | ~3 KB | 📊 | #2894 |
+| 4 | `-DFASTLED_SUPPRESS_ARDUINO_CHIP_DEBUG_REPORT=1` | `build_flags`; replaces the Arduino-ESP32 chip-report printers with empty ones | **−4,944 B measured** (321,296 → 316,352 B `firmware.bin`) | ✅ | #2894, #2886 |
 | 5 | `CONFIG_BT_ENABLED=n` | uncomment the situational block in `tools/sdkconfig_for_smallest_fastled.defaults` | ~15 KB (if currently on) | 📊 | — |
 | 6 | `-DFASTLED_DISABLE_SPI_CHIPSETS=1` | `build_flags`; drops the SPI dispatch branch in `Channel::showPixels`. **Constraint:** clockless-only sketches; calling `FastLED.addLeds<APA102, ...>` (or any SPI chipset) under this flag silently emits nothing. | ~1.0-1.2 KB | 📊 | #2913 |
 | 7 | `-DFASTLED_DISABLE_UCS7604=1` | `build_flags`; drops the UCS7604 cases in `Channel::showPixels`'s clockless switch. **Constraint:** WS2812-only sketches; calling `FastLED.addLeds<UCS7604, ...>` under this flag silently emits nothing. | **−3,804 B measured** (339,962 → 336,158 B; 6-9× projection) | ✅ | #2920 |
@@ -118,9 +140,9 @@ The ledger change saves 108 B of symbol RAM in static mode; symbol flash falls b
 
 ### 4. `FASTLED_SUPPRESS_ARDUINO_CHIP_DEBUG_REPORT=1`
 
-**Mechanism:** `src/extras/suppress_arduino_chip_debug_report.cpp.hpp` defines a strong override of the Arduino-ESP32 weak symbol `shouldPrintChipDebugReport()` that returns `false` unconditionally. The optimizer folds both `if (shouldPrintChipDebugReport())` branches at vendor `main.cpp:55` and `:63` to dead code, and `--gc-sections` drops `printBeforeSetupInfo()` (~1,464 B at top-25 row #21) plus its rodata carrier strings.
+**Mechanism:** `src/extras/suppress_arduino_chip_debug_report.cpp.hpp` provides empty weak definitions of `printBeforeSetupInfo()` and `printAfterSetupInfo()`. The core only calls them when `shouldPrintChipDebugReport()` returns true, which it does not by default, but that hook is weak, so the compiler cannot drop the calls and the printers stay linked. With the flag set, the linker finds FastLED's definitions before it reaches the core archive and never extracts the vendor object. If a toolchain links the core first, the vendor printers stay and nothing breaks.
 
-**Why not on by default?** Some users intentionally rely on the boot banner for debugging brownouts / wake-up sources / PSRAM detection. Opt-in keeps the default behavior friendly.
+**Why not on by default?** Users can turn the report on, with a debug core log level or by defining the hook, to investigate brownouts, wake-up sources or PSRAM detection. The flag removes it in both cases.
 
 ## Situational notes
 

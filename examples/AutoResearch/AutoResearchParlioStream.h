@@ -32,11 +32,11 @@
 #include "fl/stl/singleton.h"
 #include "fl/stl/vector.h"
 
-#if defined(ESP32) && FASTLED_ESP32_HAS_PARLIO
+#if defined(ESP32) && FASTLED_ESP32_HAS_PARLIO  // ok platform specific - bench for the ESP32-only PARLIO driver
 #include "platforms/esp/32/drivers/parlio/parlio_engine.h"  // ok platform headers - AutoResearch is the canonical ESP32 PARLIO live-driver scratch sketch and needs the deep driver header for streaming diagnostics
 #endif
 
-#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
+#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)  // ok platform specific - bench for the ESP32-only PARLIO driver
 #include <Arduino.h>  // micros()
 #endif
 
@@ -135,7 +135,7 @@ inline ValidateResult validateParlioStreaming(int base_tx_pin,
         }
     }
 
-#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
+#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)  // ok platform specific - bench for the ESP32-only PARLIO driver
     // Reuse a single static heap-resident LED buffer sized for the canonical
     // worst case (16 lanes × 256 LEDs). Test callers must stay within these
     // bounds. Static to avoid repeated allocation across RPC calls.
@@ -209,7 +209,7 @@ inline ValidateResult validateParlioStreaming(int base_tx_pin,
 
     FastLED.clear(ClearFlags::CHANNELS);
 
-#if defined(ESP32) && FASTLED_ESP32_HAS_PARLIO
+#if defined(ESP32) && FASTLED_ESP32_HAS_PARLIO  // ok platform specific - bench for the ESP32-only PARLIO driver
     {
         auto metrics = fl::detail::ParlioEngine::getInstance().getDebugMetrics();
         r.tx_done_count = metrics.mTxDoneCount;

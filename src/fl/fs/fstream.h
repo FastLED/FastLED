@@ -140,7 +140,18 @@ public:
     // --- Enriched API (forwarded from filebuf) ---
 
     // Access the underlying buffer (like std::ifstream::rdbuf())
+    // The destructor closes that buffer: use release() if it must outlive this
+    // stream.
     filebuf_ptr rdbuf() const FL_NO_EXCEPT { return mHandle; }
+
+    // Hand the open buffer to the caller and leave this stream empty, so that
+    // destroying the stream does not close the file.
+    filebuf_ptr release() FL_NO_EXCEPT {
+        filebuf_ptr handle = mHandle;
+        mHandle.reset();  // First: assigning over an open handle closes it.
+        *this = ifstream();
+        return handle;
+    }
 
     // Total file size in bytes
     fl::size_t size() const FL_NO_EXCEPT {
