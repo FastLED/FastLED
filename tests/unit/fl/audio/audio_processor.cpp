@@ -54,7 +54,7 @@ FL_TEST_CASE("audio::Processor - removing it ends its pump task") {
         fl::make_shared_with_deleter<ToneInput>(TokenDeleter{token});
     auto& manager = audio::AudioManager::instance();
     auto proc = manager.add(input);
-    FL_REQUIRE(proc != nullptr);
+    FL_REQUIRE_NE(proc, nullptr);
     manager.remove(proc);
     input.reset();
     proc.reset();
@@ -66,7 +66,7 @@ FL_TEST_CASE("audio::Processor - destroying a copy leaves the pump running") {
     auto& manager = audio::AudioManager::instance();
     auto proc = manager.add(input);
     { audio::Processor copy(*proc); }
-    for (int i = 0; i < 100 && input->reads == 0; ++i) fl::task::run(1000);
+    fl::task::run(0); // a new task is due at once
     FL_CHECK_GT(input->reads, 0);
     manager.remove(proc);
 }

@@ -272,7 +272,10 @@ inline fl::json run(const fl::json& args) FL_NO_EXCEPT {
     const int levels[4] = {0, 1, 2, 0};
     const char* names[4] = {"off", "typical", "all", "off_again"};
     for (int i = 0; i < 4; ++i) {
-        const Result r = runLevel(leds, frames, levels[i]);
+        Result r = runLevel(leds, frames, levels[i]);
+        // Another RPC, handled while the loop pumped the scheduler, may have
+        // cleared the channels. show() then sent nothing.
+        if (!channel->isInDrawList()) r.error = "led_output_lost";
         fl::json entry = fl::json::object();
         entry.set("elapsed_us", static_cast<int64_t>(r.elapsed_us));
         entry.set("fps", r.elapsed_us ? 1e6 * frames / r.elapsed_us : 0.0);
