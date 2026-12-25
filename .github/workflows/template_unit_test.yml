@@ -277,6 +277,21 @@ jobs:
           uv run test.py --py --clean
         shell: bash
 
+      # The step above skips every test marked `slow` (ci/tests/conftest.py):
+      # the browser tests of the WASM frontend, the lock recovery tests and the
+      # symbol analysis of a real build. No other job runs them. They run even
+      # if the step above failed, so that one failure does not hide another.
+      - name: Install Chromium for the slow Python tests
+        id: chromium
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' && runner.os == 'Linux' && inputs.full-suite }}
+        run: uv run python -m playwright install --with-deps chromium
+        shell: bash
+
+      - name: Slow Python tests (ci/tests)
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
+        run: uv run pytest ci/tests --runslow -m slow --tb=short --durations=20 -rs
+        shell: bash
+
       - name: Agent doc budget ratchets
         # `tests/` is collected by neither Python mode in this workflow: the
         # full suite runs `ci/tests` and the smoke inventory is a fixed `ci/`
