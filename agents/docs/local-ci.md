@@ -31,23 +31,25 @@ before the push.
 | Docs, skills, agent files | nothing | lint stamp |
 | Python in `ci/` | `uv run pytest ci/tests/test_<name>.py`, and the tests that `git grep -l <module> ci/tests` finds | `uv run pytest ci/tests -n 8 --dist loadgroup`, lint stamp |
 | Shared C++: `src/fl`, other `src/`, `tests/` | `bash test <TestName>` | `bash test --cpp`, lint stamp |
-| One platform's directory | `bash test <TestName>` for its host tests | `bash compile <board> --examples Blink`, `bash test --cpp`, lint stamp; the real board if one is attached |
-| `examples/AutoResearch` | `bash compile esp32s3 --examples AutoResearch` | the same on the final commit, lint stamp |
-| WASM frontend | its `ci/tests/test_wasm_*.py`, with `--runslow` | `bash lint --js`, `bash compile wasm --examples Blink`, lint stamp |
+| One platform's directory | `bash test <TestName>` for its host tests | `bash compile <board> --examples Blink` with the board that `ci/changed_targets.py` names, `bash test --cpp`, lint stamp; the real board if one is attached |
+| `examples/AutoResearch` | `bash compile esp32s3 --examples AutoResearch` | the same on the final commit, `bash compile lpc845 --examples AutoResearch` if small boards compile the changed code, lint stamp |
+| WASM frontend | its `ci/tests/test_wasm_*.py`, with `--runslow` | the same tests, `bash lint --js`, `bash compile wasm --examples Blink`, lint stamp |
 
 - **AutoResearch needs its own build.** Its `@filter` leaves out `uno`, and CI
   compiles only `Blink` for a board. A green hosted board check says nothing
-  about AutoResearch changes.
+  about AutoResearch changes. The ESP32-S3 build in turn leaves out
+  `AutoResearchLowMemory.h`, which only boards with little memory compile.
 - **Shared code needs one platform.** FastLED normalizes compiler differences, so
   code in `src/fl` that compiles on one platform is taken to compile on all. The
-  nightly run covers the exceptions.
+  PR's hosted run builds `uno` for it, and the nightly run covers the exceptions.
 - **Reuse earlier work.** Leave fingerprint caching on, and use `--clean` only for
   a proven stale build: it throws away the compile work that takes most of the
   C++ suite's time.
 - **Slow tests are skipped by default.** The browser tests and the lock recovery
   tests are marked `slow`, and no hosted run passes `--runslow`. Run the ones that
   cover your change yourself: `uv run pytest ci/tests/test_<name>.py --runslow`,
-  without `-n`.
+  without `-n`. Other tests skip when a tool or a setting is missing; `-rs` prints
+  the reasons.
 - **A test that fails only with `-n 8` shares something with another test.** Give
   each its own file or port, or mark **every** test that shares it `serial`. That
   mark only keeps the marked tests in one process; all others still run beside
@@ -64,6 +66,8 @@ batch that was allowed to skip the queue.
 - **Open PR:** commit, run `prooft` without arguments, check the stamp, then
   `git push`. It rewrites only that last commit, so do it before the push. Never
   use `./push` there, because it force-pushes.
+- **Only on Linux x86-64 with glibc.** `./push` refuses other systems. Plain
+  `prooft` does not, and would record a Linux pass that never happened.
 - **Check:** `prooft verify` must print `valid general/linux-x64/lint`. Read the
   text: it exits 0 even when the stamp is missing (forge-ci/prooft#37).
 
@@ -96,7 +100,11 @@ conflicts between the PRs, which single runs cannot.
 1. In a spare worktree, start at `origin/master` and merge each PR head in the
    order you mean to land them. Write down every full SHA.
 2. Run lint, `ci/tests`, `bash test --cpp` and the Windows cross build once on the
-   result, plus one board build for each platform that the PRs touch.
+   result. Build the boards for the combined file list: write
+   `git diff --name-only origin/master <combined commit>` to a file and pass it to
+   `uv run ci/changed_targets.py --changed-file <file> --boards`. That list counts
+   AutoResearch as shared code, so add its builds from the table above if a PR
+   changes it.
 3. A head that changed afterwards is not covered. To test whether the tree still
    holds a head, run `git merge-tree --write-tree <combined commit> <head>`: the
    first line must be the ID that `git rev-parse <combined commit>^{tree}` prints.
@@ -110,7 +118,7 @@ This proves the merged code. It does not replace the lint stamp on each head.
 | PR | May it skip the queue? |
 |---|---|
 | Platform fix that passed on a real board | Yes, with the `attest-platform-fix` skill |
-| Any other single PR | No, use the merge queue |
+| Any other single PR | No, use the merge queue. `agents/docs/workflow.md` names the emergencies |
 | Several stamped PRs that one combined tree covers | Only when a maintainer asks to merge that batch past the queue. A request to test them together is not enough |
 | Lint stamp missing, checks running or failed, or review threads open | No |
 | Build file without a directive, or a sketch outside `examples/AutoResearch` | No, ask the maintainer |

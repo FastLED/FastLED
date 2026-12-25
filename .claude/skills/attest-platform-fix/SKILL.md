@@ -31,8 +31,10 @@ All of these:
   too (`uv run pytest ci/tests -n 8 --dist loadgroup`), and `Host checks` gives the
   result as `ci/tests: <passed>/<total>`, without the skipped tests. PR and merge
   queue CI run only a small part of those tests, so nothing else would notice a
-  failure before the nightly run. That command skips tests marked `slow`: run the
-  ones that cover your change separately, with `--runslow` and without `-n`.
+  failure before the nightly run. Read the reasons for skipped tests (`-rs`) and
+  run each skipped test that covers your change before you attest. Tests marked
+  `slow` need `--runslow`, in a separate run without `-n`; others need a tool or a
+  setting that the reason names.
 - No reviewer has requested changes, and no review thread is open.
 - No CI check has failed on that commit. The skill skips checks that are waiting,
   never ones that failed. If the log shows a runner or network fault, say so in
@@ -73,7 +75,8 @@ All of these:
    if it fails because of this change, fix or revert it right away.
 
 An admin merge restarts whatever the merge queue is testing. If an entry is about
-to finish, let it. Merge several attested PRs together rather than one at a time.
+to finish, let it. Merge several attested PRs together rather than one at a time,
+and take all of them out of the queue before the first merge.
 
 ## Attestation format
 
@@ -86,10 +89,11 @@ Commands: <the exact commands>
 Deploy: <result>
 Before: <failing result without the fix>
 After: <passed/total, with units>
-Host checks: <lint, and tests passed/total or why they were not needed>
+Host checks: <lint, and tests passed/total or why they were not needed; for changes in ci/ also ci/tests: 3214/3214>
 Not covered: <chips, drivers and cases that were not run>
 ```
 
-Leave out serial numbers, user names and local paths. Report failed and repeated
-runs too. A result that only passes on a retry is a failure to investigate, not
-an attestation. `Not covered` must name every other chip that shares the code.
+Keep each field on one line, because the checker reads only that line. Leave out
+serial numbers, user names and local paths. Report failed and repeated runs too. A
+result that only passes on a retry is a failure to investigate, not an
+attestation. `Not covered` must name every other chip that shares the code.
