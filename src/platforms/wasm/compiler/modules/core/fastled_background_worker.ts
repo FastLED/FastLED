@@ -460,16 +460,15 @@ function stepFrame(now: number): void {
         state.renderCount += 1;
         if (state.pendingCaptures.length > 0) {
           const batch = state.pendingCaptures.splice(0, state.pendingCaptures.length);
-          void captureCanvasPngNow().then(
-            (res) => {
+          void captureCanvasPngNow()
+            .then((res) => {
               // Each reply transfers its bytes, which detaches them for the others.
               for (const req of batch) req.resolve({ ...res, bytes: res.bytes.slice(0) });
-            },
-            (err: unknown) => {
+            })
+            .catch((err: unknown) => {
               const e = err instanceof Error ? err : new Error(String(err));
               for (const req of batch) req.reject(e);
-            },
-          );
+            });
         }
         if (state.isCapturingFrames) {
           void captureAndTransferBitmap();
