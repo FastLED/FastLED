@@ -1,6 +1,7 @@
 """Tests for the attest-platform-fix skill's attestation checker."""
 
 import importlib.util
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -121,6 +122,10 @@ def test_tests_may_change_with_the_fix(path: str) -> None:
         {"filename": "tests/meson.build"},
         {"filename": "ci/native_ci.py"},
         {"filename": "src/CMakeLists.txt"},
+        {"filename": "src/third_party/cq_kernel/Makefile"},
+        {"filename": "src/fl/build/fl.math+.cpp"},
+        {"filename": "src/a.h", "previous_filename": "src/fl/build/old+.cpp"},
+        {"filename": "src/a.h", "previous_filename": "src/component.mk"},
         {"filename": "src/platforms/esp/32/_build.cpp.hpp"},
         {"filename": "src/platforms/wasm/compiler/package.json"},
         {"filename": "src/a.h", "previous_filename": "src/extra.cmake"},
@@ -139,3 +144,37 @@ def test_a_change_without_library_code_is_refused() -> None:
 def test_newer_master_changes_to_the_same_code_need_a_retest() -> None:
     assert problems(master=("src/platforms/esp/32/other.h",)) != []
     assert problems(master=("src/platforms/avr/other.h",)) == []
+
+
+def status_pages(monkeypatch: pytest.MonkeyPatch, state: str, total: int) -> None:
+    """Answer the checker's two requests: no check runs, then two status pages."""
+    pages = [
+        {
+            "state": state,
+            "total_count": total,
+            "statuses": [{"context": name, "state": result}],
+        }
+        for name, result in (("lint", "success"), ("deploy", "pending"))
+    ]
+    answers = iter([json.dumps([{"check_runs": []}]), json.dumps(pages)])
+
+    def answer(*_args: str) -> str:
+        return next(answers)
+
+    monkeypatch.setattr(checker, "gh", answer)
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"), [("pending", []), ("failure", ["combined commit status"])]
+)
+def test_the_combined_status_counts(
+    monkeypatch: pytest.MonkeyPatch, state: str, expected: list[str]
+) -> None:
+    status_pages(monkeypatch, state, total=2)
+    assert checker.failures(HEAD) == expected
+
+
+def test_a_missing_status_stops_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    status_pages(monkeypatch, "pending", total=3)
+    with pytest.raises(SystemExit):
+        checker.failures(HEAD)

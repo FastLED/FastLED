@@ -35,7 +35,7 @@ BUILD_NAMES = {
     "CMakeLists.txt",
     "Kconfig",
     "Kconfig.projbuild",
-    "component.mk",
+    "Makefile",
     "idf_component.yml",
     "meson.build",
     "package.json",
@@ -90,7 +90,12 @@ def changed_paths(files: list[dict]) -> list[str]:
 
 def is_build_file(path: str) -> bool:
     name = path.rpartition("/")[2]
-    return name in BUILD_NAMES or name.startswith("_build.") or name.endswith(".cmake")
+    return (
+        name in BUILD_NAMES
+        or name.startswith("_build.")
+        or name.endswith((".cmake", ".mk"))
+        or path.startswith("src/fl/build/")
+    )
 
 
 def failures(commit: str) -> list[str]:
@@ -100,8 +105,14 @@ def failures(commit: str) -> list[str]:
     results = [(c["name"], c["conclusion"]) for p in pages for c in p["check_runs"]]
     # The combined status keeps only the newest result of each context.
     pages = json.loads(gh(f"{base}/status?per_page=100", "--paginate", "--slurp"))
-    results += [(c["context"], c["state"]) for p in pages for c in p["statuses"]]
-    return sorted({name for name, conclusion in results if conclusion in FAILED})
+    statuses = [(c["context"], c["state"]) for p in pages for c in p["statuses"]]
+    if len(statuses) != pages[0]["total_count"]:
+        sys.exit("not every commit status could be read; run the check again")
+    results += statuses
+    failed = {name for name, conclusion in results if conclusion in FAILED}
+    if pages[0]["state"] in FAILED and not any(s in FAILED for _, s in statuses):
+        failed.add("combined commit status")
+    return sorted(failed)
 
 
 def problems(
