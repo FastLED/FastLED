@@ -113,7 +113,7 @@ def evaluate(case: WireCase, result: JsonObject, watch: int = 0) -> WireVerdict:
     if case.counts:
         label = f"{'+'.join(str(n) for n in case.counts)} LEDs"
     if case.mixed:
-        label += ", two timings"
+        label += ", two timings, only strip 1 captured"
     if case.span_ms:
         label += f", strip {watch + 1}"
     if case.max_block:

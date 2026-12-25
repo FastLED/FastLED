@@ -563,8 +563,8 @@ const ParlioPeripheralConfig& ParlioPeripheralMockImpl::getConfig() const FL_NO_
 void ParlioPeripheralMockImpl::clearTransmissionHistory() FL_NO_EXCEPT {
     mHistory.clear();
     mPerPinData.clear();
-    mPendingTransmissions = 0;
-    mTransmitting = false;
+    mPendingTransmissions = mHeldTransfers.size(); // these are still being sent
+    mTransmitting = !mHeldTransfers.empty();
     for (auto& held : mHeldTransfers) {
         held.history_index = static_cast<size_t>(-1); // its record is gone
     }

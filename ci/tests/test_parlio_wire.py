@@ -95,7 +95,9 @@ def test_wire_check_needs_parlio() -> None:
         Args.parse_args(["esp32c6", "--wire-check"])
 
 
-@pytest.mark.parametrize("mode", ["--rpc-smoke", "--simd", "--fft", "--net", "--ble"])
+@pytest.mark.parametrize(
+    "mode", ["--rpc-smoke", "--simd", "--fft", "--net", "--ble", "--usb-console"]
+)
 def test_modes_that_would_skip_the_wire_check_are_refused(mode: str) -> None:
     Args.parse_args(["esp32c6", "--parlio", "--wire-check"])
     with pytest.raises(SystemExit):

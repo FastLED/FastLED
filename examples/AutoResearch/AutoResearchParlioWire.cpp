@@ -26,13 +26,13 @@
 #if defined(FL_IS_ESP32) && FASTLED_ESP32_HAS_PARLIO // ok platform specific - the check needs the ESP32 PARLIO driver
 #include "soc/soc_caps.h" // ok platform specific - not every PARLIO chip can receive
 #include "esp_idf_version.h" // ok platform specific - parlio_rx.h needs ESP-IDF 5.3
-#if defined(SOC_PARLIO_RX_UNITS_PER_GROUP) && SOC_PARLIO_RX_UNITS_PER_GROUP > 0 && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
+#if defined(SOC_PARLIO_RX_UNITS_PER_GROUP) && SOC_PARLIO_RX_UNITS_PER_GROUP > 0 && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0) // ok platform specific - no core API samples a pin into DMA
 #define FL_PARLIO_WIRE_CHECK 1
 #include "driver/parlio_rx.h" // ok platform specific - samples the TX pin
 #include "driver/gpio.h" // ok platform specific - reads back the driven TX pad
 #include "esp_timer.h" // ok platform specific - keeps the pad input on
 #include "esp_heap_caps.h" // ok platform specific - DMA buffer and heap figures
-#include "platforms/esp/32/drivers/parlio/parlio_engine.h" // ok platform headers - transfer counters
+#include "platforms/esp/32/drivers/parlio/parlio_engine.h" // ok platform specific - only this driver counts its transfers
 #endif
 #endif
 #ifndef FL_PARLIO_WIRE_CHECK
@@ -62,38 +62,38 @@ class WireSampler {
         if (mBuffer == nullptr) {
             return false;
         }
-        parlio_rx_unit_config_t unit = {};
+        parlio_rx_unit_config_t unit = {}; // ok platform specific - no core API samples a pin into DMA
         unit.trans_queue_depth = 1;
         unit.max_recv_size = bytes;
         unit.data_width = 1;
-        unit.clk_src = PARLIO_CLK_SRC_DEFAULT;
+        unit.clk_src = PARLIO_CLK_SRC_DEFAULT; // ok platform specific - no core API samples a pin into DMA
         unit.exp_clk_freq_hz = kSampleHz;
         unit.clk_in_gpio_num = GPIO_NUM_NC;
         unit.clk_out_gpio_num = GPIO_NUM_NC;
         unit.valid_gpio_num = GPIO_NUM_NC;
-        for (size_t i = 0; i < SOC_PARLIO_RX_UNIT_MAX_DATA_WIDTH; ++i) {
+        for (size_t i = 0; i < SOC_PARLIO_RX_UNIT_MAX_DATA_WIDTH; ++i) { // ok platform specific - no core API samples a pin into DMA
             unit.data_gpio_nums[i] = GPIO_NUM_NC;
         }
         unit.data_gpio_nums[0] = static_cast<gpio_num_t>(pin);
-        parlio_rx_soft_delimiter_config_t delimiter = {};
-        delimiter.sample_edge = PARLIO_SAMPLE_EDGE_POS;
-        delimiter.bit_pack_order = PARLIO_BIT_PACK_ORDER_MSB;
+        parlio_rx_soft_delimiter_config_t delimiter = {}; // ok platform specific - no core API samples a pin into DMA
+        delimiter.sample_edge = PARLIO_SAMPLE_EDGE_POS; // ok platform specific - no core API samples a pin into DMA
+        delimiter.bit_pack_order = PARLIO_BIT_PACK_ORDER_MSB; // ok platform specific - no core API samples a pin into DMA
         delimiter.eof_data_len = bytes;
-        return parlio_new_rx_unit(&unit, &mUnit) == ESP_OK &&
-               parlio_new_rx_soft_delimiter(&delimiter, &mDelimiter) == ESP_OK;
+        return parlio_new_rx_unit(&unit, &mUnit) == ESP_OK && // ok platform specific - no core API samples a pin into DMA
+               parlio_new_rx_soft_delimiter(&delimiter, &mDelimiter) == ESP_OK; // ok platform specific - no core API samples a pin into DMA
     }
 
     bool start() {
-        parlio_receive_config_t receive = {};
+        parlio_receive_config_t receive = {}; // ok platform specific - no core API samples a pin into DMA
         receive.delimiter = mDelimiter;
-        mRunning = parlio_rx_unit_enable(mUnit, true) == ESP_OK;
+        mRunning = parlio_rx_unit_enable(mUnit, true) == ESP_OK; // ok platform specific - no core API samples a pin into DMA
         return mRunning &&
-               parlio_rx_soft_delimiter_start_stop(mUnit, mDelimiter, true) == ESP_OK &&
-               parlio_rx_unit_receive(mUnit, mBuffer, mBytes, &receive) == ESP_OK;
+               parlio_rx_soft_delimiter_start_stop(mUnit, mDelimiter, true) == ESP_OK && // ok platform specific - no core API samples a pin into DMA
+               parlio_rx_unit_receive(mUnit, mBuffer, mBytes, &receive) == ESP_OK; // ok platform specific - no core API samples a pin into DMA
     }
 
     bool finish() {
-        const bool done = parlio_rx_unit_wait_all_done(mUnit, 200) == ESP_OK;
+        const bool done = parlio_rx_unit_wait_all_done(mUnit, 200) == ESP_OK; // ok platform specific - no core API samples a pin into DMA
         stop();
         return done;
     }
@@ -105,10 +105,10 @@ class WireSampler {
             stop();
         }
         if (mDelimiter != nullptr) {
-            parlio_del_rx_delimiter(mDelimiter);
+            parlio_del_rx_delimiter(mDelimiter); // ok platform specific - no core API samples a pin into DMA
         }
         if (mUnit != nullptr) {
-            parlio_del_rx_unit(mUnit);
+            parlio_del_rx_unit(mUnit); // ok platform specific - no core API samples a pin into DMA
         }
         heap_caps_free(mBuffer); // ok platform specific - DMA buffer
     }
@@ -116,16 +116,16 @@ class WireSampler {
   private:
     void stop() {
         if (mRunning) {
-            parlio_rx_soft_delimiter_start_stop(mUnit, mDelimiter, false);
-            parlio_rx_unit_disable(mUnit);
+            parlio_rx_soft_delimiter_start_stop(mUnit, mDelimiter, false); // ok platform specific - no core API samples a pin into DMA
+            parlio_rx_unit_disable(mUnit); // ok platform specific - no core API samples a pin into DMA
             mRunning = false;
         }
     }
 
     size_t mBytes = 0;
     u8* mBuffer = nullptr;
-    parlio_rx_unit_handle_t mUnit = nullptr;
-    parlio_rx_delimiter_handle_t mDelimiter = nullptr;
+    parlio_rx_unit_handle_t mUnit = nullptr; // ok platform specific - no core API samples a pin into DMA
+    parlio_rx_delimiter_handle_t mDelimiter = nullptr; // ok platform specific - no core API samples a pin into DMA
     bool mRunning = false;
 };
 
@@ -216,13 +216,15 @@ struct WireWindow {
 
 /// Compares the pulses in a window with the frame. A HIGH of four or more
 /// samples is a 1: WS2812B-V5 sends 306 ns or less for a 0 and 612 ns for a 1.
-WireWindow checkWindow(fl::span<const u8> samples, fl::span<const u8> expected) {
+/// Up to `paddingBits` zeros may follow the last bit; every other pulse is wrong.
+WireWindow checkWindow(fl::span<const u8> samples, fl::span<const u8> expected, u32 paddingBits) {
     WireWindow out;
     const u32 total = static_cast<u32>(expected.size()) * 8;
     // A strip that is shorter than its group is followed by 0 bits.
     auto frameBit = [&](u32 n) {
         return n < total ? (expected[n / 8] >> (7 - n % 8)) & 1 : 0;
     };
+    u32 padding = 0;     // bits seen after the last one of the strip
     u64 head = 0;        // the first 64 bits, used to place the window
     u32 seen = 0;
     u32 low_run = 0;     // since the previous bit
@@ -273,17 +275,22 @@ WireWindow checkWindow(fl::span<const u8> samples, fl::span<const u8> expected) 
                                 out.placed = true;
                                 out.firstBit = fl::min(n - 63, total);
                                 out.endBit = fl::min(n + 1, total);
+                                padding = n + 1 - out.endBit;
                                 break;
                             }
                         }
                         if (!out.placed) {
                             return out;
                         }
+                        if (padding > paddingBits) {
+                            out.badBits += padding - paddingBits;
+                        }
                         out.longestLowNs = head_low * kSampleNs;
                         out.longestLowBit = out.firstBit + head_low_bit;
                     }
                 } else if (out.endBit >= total) {
-                    out.badBits += bit; // a longer strip in the group sends 0s here
+                    // a longer strip in the group sends 0s here
+                    out.badBits += bit != 0 || ++padding > paddingBits ? 1 : 0;
                 } else {
                     if (low_run * kSampleNs > out.longestLowNs) {
                         out.longestLowNs = low_run * kSampleNs;
@@ -316,6 +323,8 @@ WireWindow checkWindow(fl::span<const u8> samples, fl::span<const u8> expected) 
                 out.placed = true;
                 out.firstBit = n + 1 - seen;
                 out.endBit = n + 1;
+                out.longestLowNs = head_low * kSampleNs;
+                out.longestLowBit = out.firstBit + head_low_bit;
                 break;
             }
         }
@@ -546,6 +555,14 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         // Window 0 starts before show(), window k a little over k - 1 steps
         // after it returns. Bits take 1.225 us.
         const u32 want_bits = static_cast<u32>(count) * 24;
+        // A strip in a group is padded with zeros to the longest one in it. The
+        // driver picks the groups, so allow for the longest strip of all. With
+        // two timings, the watched strip is alone in its group.
+        size_t longest = count;
+        for (size_t i = 0; !mixed_timing && i + 1 < starts.size(); ++i) {
+            longest = fl::max(longest, starts[i + 1] - starts[i]);
+        }
+        const u32 padding_bits = static_cast<u32>(longest - count) * 24;
         // With little memory the driver makes more groups, so go by the time it
         // really took.
         const u32 frame_us = span_ms > 0 ? fl::max(static_cast<u32>(span_ms) * 1000, whole_frame_us)
@@ -592,11 +609,11 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
                 started = pad.captureStarted();
             }
             const bool captured = sampler.finish();
-            const u32 sent_in = static_cast<u32>(fl::detail::ParlioEngine::getInstance().getDebugMetrics().mTxDoneCount);
+            const u32 sent_in = static_cast<u32>(fl::detail::ParlioEngine::getInstance().getDebugMetrics().mTxDoneCount); // ok platform specific - no core API counts transfers
             min_transfers = fl::min(min_transfers, sent_in);
             max_transfers = fl::max(max_transfers, sent_in);
             const WireWindow wire = checkWindow(
-                sampler.samples().subspan(static_cast<size_t>(skip_bytes)), fl::span<const u8>(leds[starts[watched]].raw, count * 3));
+                sampler.samples().subspan(static_cast<size_t>(skip_bytes)), fl::span<const u8>(leds[starts[watched]].raw, count * 3), padding_bits);
             if (window == 0) {
                 covered = 0;
             }
@@ -626,7 +643,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             FastLED.watchdog().feed();
         }
 
-        const auto metrics = fl::detail::ParlioEngine::getInstance().getDebugMetrics();
+        const auto metrics = fl::detail::ParlioEngine::getInstance().getDebugMetrics(); // ok platform specific - no core API counts transfers
         response.set("success", true);
         response.set("driver", restore.tx[0]->getEngineName());
         response.set("windows", static_cast<int64_t>(total_windows));

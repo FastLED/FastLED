@@ -162,9 +162,7 @@ public:
     bool initialize(size_t dataWidth,
                    const fl::vector<int>& pins,
                    const ChipsetTimingConfig& timing,
-                   size_t maxLedsPerChannel) FL_NO_EXCEPT {
-        return initializeForLaneBytes(dataWidth, pins, timing, maxLedsPerChannel * 3);
-    }
+                   size_t maxLedsPerChannel) FL_NO_EXCEPT;
 
     /// @brief Same as initialize(), sized by LED data bytes per lane, so that
     /// RGBW lanes are not rounded to whole 3-byte LEDs.
@@ -178,11 +176,11 @@ public:
 
     /// @brief Bytes of the one-transfer buffer that the last failed
     /// initializeForLaneBytes(allowPieces = false) could not get, else 0.
-    size_t missingBufferBytes() const FL_NO_EXCEPT { return mMissingBufferBytes; }
+    size_t missingBufferBytes() const FL_NO_EXCEPT;
 
     /// @brief Make every one-transfer buffer at least this large, and keep it
     /// when the bus width changes. For a frame sent in several groups; 0 = off.
-    void setBufferReserve(size_t bytes) FL_NO_EXCEPT { mBufferReserve = bytes; }
+    void setBufferReserve(size_t bytes) FL_NO_EXCEPT;
 
     /// @brief Wave encoding and clock that a chipset timing gets.
     static ParlioBufferCalculator calculatorFor(size_t dataWidth,

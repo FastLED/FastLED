@@ -102,6 +102,8 @@ def main() -> int:
     args = parser.parse_args(namespace=_Args())
     if (args.tx is None) != (args.rx is None):
         parser.error("--tx and --rx must be given together")
+    if args.extra_ws2813 and not args.extra_pins:
+        parser.error("--extra-ws2813 needs --extra-pins")
     if not 1 <= args.leds <= 1024 or not 1 <= args.frames <= 1_000_000:
         parser.error("--leds must be 1-1024 and --frames 1-1000000")
 

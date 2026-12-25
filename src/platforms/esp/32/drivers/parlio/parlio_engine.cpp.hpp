@@ -1426,6 +1426,21 @@ ParlioBufferCalculator ParlioEngine::calculatorFor(size_t dataWidth,
                                       : FL_ESP_PARLIO_CLOCK_FREQ_HZ);
 }
 
+bool ParlioEngine::initialize(size_t dataWidth,
+                              const fl::vector<int>& pins, // fl-lint: int-template-ok GPIO numbers, as in the header
+                              const ChipsetTimingConfig& timing,
+                              size_t maxLedsPerChannel) FL_NO_EXCEPT {
+    return initializeForLaneBytes(dataWidth, pins, timing, maxLedsPerChannel * 3);
+}
+
+size_t ParlioEngine::missingBufferBytes() const FL_NO_EXCEPT {
+    return mMissingBufferBytes;
+}
+
+void ParlioEngine::setBufferReserve(size_t bytes) FL_NO_EXCEPT {
+    mBufferReserve = bytes;
+}
+
 bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
                                           const fl::vector<int>& pins,
                                           const ChipsetTimingConfig& timing,
@@ -2198,6 +2213,7 @@ ParlioEngineState ParlioEngine::poll() FL_NO_EXCEPT {
     if (mErrorOccurred.exchange(false, fl::memory_order_acq_rel)) {
         FL_LOG_PARLIO("PARLIO: Error occurred during transmission");
         mIsrContext->mTransmitting.store(false, fl::memory_order_release);
+        mIsrContext->mTransmissionActive.store(false, fl::memory_order_release);
         return ParlioEngineState::ERROR;
     }
 

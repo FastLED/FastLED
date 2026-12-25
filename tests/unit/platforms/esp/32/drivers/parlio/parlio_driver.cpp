@@ -555,6 +555,7 @@ FL_TEST_CASE("ParlioEngine mock - failed drain prevents a new transmission") {
     mock.setTransmitFailure(false);
     FL_REQUIRE_FALSE(firstStarted);
     FL_REQUIRE(driver.poll() == ParlioEngineState::ERROR);
+    FL_CHECK_FALSE(driver.getDebugMetrics().mTransmissionActive);
 
     mock.setWaitFailure(true);
     const bool startedWhileUndrained =
@@ -2866,10 +2867,10 @@ FL_TEST_CASE("ParlioEngine - a streamed frame survives polling while it is sent"
         auto waveform = [&](bool holdTransfers) {
             mock.clearTransmissionHistory();
             mock.setHoldTransfers(holdTransfers);
-            FL_CHECK(engine.initialize(c.width, pins, timing, c.leds));
+            FL_REQUIRE(engine.initialize(c.width, pins, timing, c.leds));
             // The stub build polls and delays in here until the frame is out.
-            FL_CHECK(engine.beginTransmission(scratch.data(), scratch.size(), c.width, laneBytes));
-            FL_CHECK(engine.poll() == ParlioEngineState::READY);
+            FL_REQUIRE(engine.beginTransmission(scratch.data(), scratch.size(), c.width, laneBytes));
+            FL_REQUIRE(engine.poll() == ParlioEngineState::READY);
             fl::vector<u8> out;
             for (const auto& record : mock.getTransmissionHistory()) {
                 out.insert(out.end(), record.buffer_copy.begin(), record.buffer_copy.end());
@@ -3995,8 +3996,10 @@ FL_TEST_CASE("ParlioPeripheralMock - a held transfer ends once and keeps to its 
     FL_REQUIRE(mock.transmit(second, 32, 0));
     mock.delay(1);
     FL_CHECK_EQ(int(mock.getTransmissionHistory()[0].buffer_copy[0]), 2);
+    FL_CHECK_FALSE(mock.waitAllDone(0)); // the second one is still held
     mock.delay(1);
     FL_CHECK_EQ(done, 3);
+    FL_CHECK(mock.waitAllDone(0));
     mock.setHoldTransfers(false);
     mock.registerTxDoneCallback(nullptr, nullptr);
     resetMockFull();

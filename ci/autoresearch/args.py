@@ -99,6 +99,7 @@ WIRE_CHECK_CONFLICT_FLAGS = (
     "perf_wave2d",
     "rp_spi_loopback",
     "rp_spi_public_api",
+    "usb_console",
 )
 
 
