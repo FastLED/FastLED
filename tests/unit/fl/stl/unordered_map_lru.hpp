@@ -3,6 +3,8 @@
 
 
 #include "fl/stl/unordered_map_lru.h"
+#include "fl/stl/shared_ptr.h"
+#include "fl/stl/weak_ptr.h"
 #include "fl/stl/new.h"
 #include "test.h"
 #include "fl/stl/move.h"
@@ -178,4 +180,38 @@ FL_TEST_CASE("HashMapLru::setMaxSize grows and shrinks") {
     FL_CHECK_EQ(lru.size(), 2u);
     FL_CHECK(lru.find_value(3) != nullptr);
     FL_CHECK(lru.find_value(4) != nullptr);
+}
+
+FL_TEST_CASE("HashMapLru evicts the entry that was not used last") {
+    fl::HashMapLru<int, int> lru(2);
+    lru.insert(0, 10);
+    lru.insert(1, 11);
+    lru.find_value(0);
+    lru.setMaxSize(1);
+    FL_CHECK(lru.find_value(0) != nullptr);
+    FL_CHECK(lru.find_value(1) == nullptr);
+}
+
+FL_TEST_CASE("HashMapLru releases the values it removes") {
+    fl::HashMapLru<int, fl::shared_ptr<int>> lru(3);
+    fl::weak_ptr<int> refs[3];
+    for (int i = 0; i < 3; ++i) {
+        fl::shared_ptr<int> value = fl::make_shared<int>(i);
+        refs[i] = value;
+        lru.insert(i, value);
+    }
+    lru.setMaxSize(2);
+    FL_CHECK(refs[0].expired());
+    FL_CHECK_FALSE(refs[1].expired());
+    lru.remove(1);
+    FL_CHECK(refs[1].expired());
+    FL_CHECK_FALSE(refs[2].expired());
+}
+
+FL_TEST_CASE("HashMapLru can replace an entry by a copy of itself") {
+    fl::HashMapLru<int, fl::string> lru(1);
+    lru.insert(0, fl::string("text"));
+    lru.insert(1, *lru.find_value(0));
+    FL_REQUIRE(lru.find_value(1) != nullptr);
+    FL_CHECK_EQ(*lru.find_value(1), fl::string("text"));
 }

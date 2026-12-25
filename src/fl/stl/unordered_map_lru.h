@@ -71,12 +71,11 @@ class HashMapLru {
             vwt.last_access_time = curr;
             return;
         }
+        // Copy the value first: it may refer to the entry that is evicted.
+        ValueWithTimestamp vwt(value, curr);
         if (mMap.size() >= mMaxSize) {
             evictOldest();
         }
-
-        // Insert or update the value with current timestamp
-        ValueWithTimestamp vwt(value, mCurrentTime);
         mMap.insert(key, vwt);
     }
 
@@ -122,7 +121,15 @@ class HashMapLru {
     }
 
     // Remove a key
-    bool remove(const Key &key) { return mMap.remove(key); }
+    bool remove(const Key &key) {
+        ValueWithTimestamp *vwt = mMap.find_value(key);
+        if (!vwt) {
+            return false;
+        }
+        // The map keeps a removed value until its bucket is used again.
+        vwt->value = T();
+        return mMap.remove(key);
+    }
 
     // Clear the map
     void clear() {
@@ -142,17 +149,19 @@ class HashMapLru {
         if (mMap.empty())
             return;
 
-        // Find the entry with the oldest timestamp
+        // Find the entry with the greatest age. The subtraction stays right
+        // when mCurrentTime wraps around.
         Key oldest_key;
-        u32 oldest_time = 0;
+        u32 oldest_age = 0;
         bool found = false;
 
         for (auto it = mMap.begin(); it != mMap.end(); ++it) {
             const auto &entry = *it;
             const ValueWithTimestamp &vwt = entry.second;
 
-            if (!found || vwt.last_access_time < oldest_time) {
-                oldest_time = vwt.last_access_time;
+            const u32 age = mCurrentTime - vwt.last_access_time;
+            if (!found || age > oldest_age) {
+                oldest_age = age;
                 oldest_key = entry.first;
                 found = true;
             }
@@ -160,7 +169,7 @@ class HashMapLru {
 
         // Remove the oldest entry
         if (found) {
-            mMap.remove(oldest_key);
+            remove(oldest_key);
         }
     }
 

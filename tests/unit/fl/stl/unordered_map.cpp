@@ -1873,6 +1873,22 @@ FL_TEST_CASE("a new entry can be a copy of an entry in the same map") {
     }
 }
 
+FL_TEST_CASE("try_emplace works for a type without copy assignment") {
+    struct NoCopyAssign {
+        int v = 0;
+        NoCopyAssign() = default;
+        explicit NoCopyAssign(int n) FL_NO_EXCEPT : v(n) {}
+        NoCopyAssign(const NoCopyAssign&) = default;
+        NoCopyAssign(NoCopyAssign&&) = default;
+        NoCopyAssign& operator=(const NoCopyAssign&) = delete;
+        NoCopyAssign& operator=(NoCopyAssign&&) = default;
+    };
+    fl::unordered_map<int, NoCopyAssign> m;
+    const NoCopyAssign value(7);
+    FL_CHECK(m.try_emplace(1, value).second);
+    FL_CHECK_EQ(m.at(1).v, 7);
+}
+
 FL_TEST_CASE("a moved value is still there when the map refuses it") {
     LimitedResource resource(0);
     fl::unordered_map<int, fl::string> m(&resource);

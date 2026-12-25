@@ -799,7 +799,7 @@ class FL_ALIGN unordered_map {
         }
     }
 
-    static void store(T& dst, const T& value) FL_NO_EXCEPT { dst = value; }
+    // Only the move assignment of T: try_emplace() must not need the copy one.
     static void store(T& dst, T&& value) FL_NO_EXCEPT { dst = fl::move(value); }
     template <typename... Args>
     static void store(T& dst, Args&&... args) FL_NO_EXCEPT {

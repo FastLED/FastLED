@@ -216,7 +216,7 @@ struct FFT::ImplCache {
             return *val;
         }
         fl::shared_ptr<Impl> fft = fl::make_shared<Impl>(args);
-        mMap[args] = fft;
+        mMap.insert(args, fft);
         return fft;
     }
 
