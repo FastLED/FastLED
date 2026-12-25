@@ -199,6 +199,15 @@ void KeyDetector::reset() FL_NO_EXCEPT {
     }
 }
 
+void KeyDetector::setAveragingFrames(int frames) FL_NO_EXCEPT {
+    mAveragingFrames = fl::max(frames, 1);
+    for (int i = 0; i < 12; i++) {
+        mChromaHistory[i].clear();
+    }
+    mHistoryIndex = 0;
+    mHistorySize = 0;
+}
+
 //------------------------------------------------------------------------------
 // Chroma extraction and processing
 //------------------------------------------------------------------------------
