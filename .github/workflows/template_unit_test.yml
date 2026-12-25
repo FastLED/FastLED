@@ -102,8 +102,29 @@ jobs:
           uv run python ci/lint/root_project_ini_lockdown.py
         shell: bash
 
-      - name: JavaScript lint
+      # Checks whose inputs have not changed since they passed on master are
+      # skipped (ci/ci_skip.py). The full suite and manual runs never skip.
+      - name: Restore passes recorded on master
+        if: runner.os == 'Linux' && !inputs.full-suite
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-passes
+          key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: ci-passes-v1-${{ runner.os }}-
+
+      # If this step dies, the outputs are empty and every check runs.
+      - name: Find checks with unchanged inputs
+        id: plan
         if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          uv run python -m ci.ci_skip plan rust_lint_tests js_lint \
+            --full "${{ inputs.full-suite }}"
+        shell: bash
+
+      - name: JavaScript lint
+        if: runner.os == 'Linux' && steps.plan.outputs.js_lint != 'skip'
         run: |
           set -o pipefail
           uv run ci/setup-js-linting-fast.py
@@ -113,7 +134,20 @@ jobs:
           bash lint --js 2>&1 | tee js-lint.log
           grep -q 'ESLint completed successfully' js-lint.log
           grep -q 'TypeScript type checking completed successfully' js-lint.log
+          uv run python -m ci.ci_skip passed js_lint
         shell: bash
+
+      # `bash lint --cpp` needs only the finished binary, a few MB. The whole
+      # target directory below is for building the linter's own tests.
+      - name: Restore the Rust C++ linter binary
+        id: rust-lint-binary
+        if: steps.plan.outputs.rust_lint_tests == 'skip'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ci/lint_cpp_rs/target/*/debug/fastled-lint
+            .cache/rust_lint_binary.fingerprint
+          key: rust-lint-binary-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'ci/lint_cpp_rs/Cargo.*', 'ci/lint_cpp_rs/*.yaml', 'ci/lint_cpp_rs/*.txt', 'ci/lint_cpp_rs/src/**') }}
 
       - name: Cache Rust C++ linter build
         # Skips the ~60-180s soldr cargo build on every CI run when the
@@ -122,7 +156,9 @@ jobs:
         # rebuild. Persists the cached fastled-lint binary plus the
         # native-Python fingerprint that the build-on-change wrapper
         # consults at lint time. See FastLED #3288.
+        # Also the fallback when the binary cache above has no entry.
         id: rust-lint-cache
+        if: steps.rust-lint-binary.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -143,8 +179,10 @@ jobs:
         # crate's own 1,000-line-per-file rule (unity_build.rs had reached
         # 1,205) and a doctest that tried to compile a C++ snippet as Rust.
         # Both are fixed in the same change.
+        if: steps.plan.outputs.rust_lint_tests != 'skip'
         run: |
           uv run soldr cargo test --release --manifest-path ci/lint_cpp_rs/Cargo.toml
+          uv run python -m ci.ci_skip passed rust_lint_tests
         shell: bash
 
       - name: Provision clang-query for required AST lint
@@ -197,6 +235,8 @@ jobs:
         # default `bash lint --cpp` path on every PR. The binary is rebuilt
         # only if the crate sources changed; otherwise it runs directly.
         # See FastLED #3288.
+        # Must run every time: ci/ci_skip.py relies on it when it skips the
+        # linter's unit tests after a change in src/.
         run: |
           bash lint --cpp
         shell: bash
@@ -339,11 +379,30 @@ jobs:
           fi
         shell: bash
 
+      - name: Save the Rust C++ linter binary
+        if: ${{ runner.os == 'Linux' && github.ref == 'refs/heads/master' && github.event_name == 'push' && steps.rust-lint-binary.outputs.cache-hit != 'true' }}
+        continue-on-error: true  # Another push may have saved the same key.
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ci/lint_cpp_rs/target/*/debug/fastled-lint
+            .cache/rust_lint_binary.fingerprint
+          key: rust-lint-binary-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'ci/lint_cpp_rs/Cargo.*', 'ci/lint_cpp_rs/*.yaml', 'ci/lint_cpp_rs/*.txt', 'ci/lint_cpp_rs/src/**') }}
+
       - name: Save rust-lint-cache on default-branch writers
-        if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.rust-lint-cache.outputs.cache-hit != 'true' }}
+        if: ${{ steps.rust-lint-cache.outputs.cache-primary-key != '' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.rust-lint-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: |
             ci/lint_cpp_rs/target
             .cache/rust_lint_binary.fingerprint
           key: ${{ steps.rust-lint-cache.outputs.cache-primary-key }}
+
+      # Only master may say what passed. GitHub also keeps a cache that a pull
+      # request saves out of reach of master and the merge queue.
+      - name: Save passes recorded on master
+        if: ${{ runner.os == 'Linux' && github.ref == 'refs/heads/master' && github.event_name == 'push' }}
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/ci-passes
+          key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
