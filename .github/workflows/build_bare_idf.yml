@@ -9,17 +9,6 @@ permissions:
 
 on:
   workflow_dispatch:
-  push:
-    branches: [master]
-    paths:
-      - 'src/**'
-      - '!src/platforms/arm/**'
-      - '!src/platforms/wasm/**'
-      - '!src/platforms/avr/**'
-      - 'src/platforms/esp/**'
-      - 'ci/**'
-      - 'CMakeLists.txt'
-      - '.github/workflows/build_bare_idf.yml'
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
     branches: [master]
@@ -28,7 +17,6 @@ jobs:
   build:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'push' ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository &&
        (contains(github.event.pull_request.labels.*.name, 'ci-full') ||
