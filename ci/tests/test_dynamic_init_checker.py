@@ -36,9 +36,9 @@ def globals_in(
     file.write_text(TYPES + source, encoding="utf-8")
     for module in (check_ast_combined, check_noexcept, check_array_params):
         monkeypatch.setattr(module, "PROJECT_ROOT", tmp_path)
-    _, _, hits = check_ast_combined._run_combined_clang_query(
+    hits = check_ast_combined._run_combined_clang_query(
         clang_query, path, ".*src.*"
-    )
+    ).globals
     assert all(hit.path == path for hit in hits)
     return {hit.line_text: hit.dynamic for hit in hits}
 

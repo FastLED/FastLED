@@ -7,10 +7,10 @@ independently. Parsing is the bulk of clang-query's wall time; running
 both matchers against the same parsed AST halves the per-TU CPU work.
 
 This module exposes a single ``find_combined_hits(scope)`` entry point
-that returns ``(noexcept_hits, array_param_hits, global_hits)``. The downstream
+that returns ``CombinedHits``. The downstream
 diff-against-baseline + result-shaping logic continues to live in
 ``check_noexcept.py`` and ``check_array_params.py`` - this file only
-owns the shared dispatch. ``global_hits`` come from ``check_dynamic_init.py``.
+owns the shared dispatch. ``globals`` come from ``check_dynamic_init.py``.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import os
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 
 from running_process import PIPE, RunningProcess
 
@@ -73,6 +74,15 @@ _COMBINED_OUTPUT_RE = re.compile(
 )
 
 
+@dataclass(slots=True)
+class CombinedHits:
+    """Everything one shared clang-query pass found."""
+
+    noexcept: list[NoexceptHit]
+    array_param: list[ArrayParamHit]
+    globals: list[GlobalHit]
+
+
 def _build_combined_query(file_regex: str) -> str:
     """Build a clang-query script with every matcher in one session."""
     noexcept_matcher = (
@@ -106,7 +116,7 @@ def _build_combined_query(file_regex: str) -> str:
 
 def _run_combined_clang_query(
     clang_query: list[str], tu: str, file_regex: str
-) -> tuple[list[NoexceptHit], list[ArrayParamHit], list[GlobalHit]]:
+) -> CombinedHits:
     """Run a single clang-query session and route hits by binding name."""
     result = RunningProcess.run(
         [*clang_query, tu, "--", *_compiler_args(), WARNING_FLAG],
@@ -169,15 +179,19 @@ def _run_combined_clang_query(
                 )
             )
 
-    return noexcept_hits, array_param_hits, parse_global_hits(output, PROJECT_ROOT)
+    return CombinedHits(
+        noexcept=noexcept_hits,
+        array_param=array_param_hits,
+        globals=parse_global_hits(output, PROJECT_ROOT),
+    )
 
 
 def find_combined_hits(
     scope: str = "all",
-) -> tuple[list[NoexceptHit], list[ArrayParamHit], list[GlobalHit]]:
+) -> CombinedHits:
     """Run the AST matchers per TU in a single clang-query session each.
 
-    Returns (noexcept_hits, array_param_hits, global_hits). Callers still do their own
+    Callers still do their own
     diff_against_baseline + downstream shaping.
     """
     clang_query = _find_clang_query()
@@ -217,14 +231,16 @@ def find_combined_hits(
             for tu, file_regex in tus
         ]
         for future in futures:
-            noexcept_hits, array_param_hits, global_hits = future.result()
-            all_noexcept.extend(noexcept_hits)
-            all_array_param.extend(array_param_hits)
-            all_globals.extend(global_hits)
+            hits = future.result()
+            all_noexcept.extend(hits.noexcept)
+            all_array_param.extend(hits.array_param)
+            all_globals.extend(hits.globals)
     # Public headers can be parsed through several canonical routers. Baseline
     # multiplicity represents physical declarations, not how many TUs see them.
-    return (
-        list({(hit.path, hit.line): hit for hit in all_noexcept}.values()),
-        list({(hit.path, hit.line): hit for hit in all_array_param}.values()),
-        merge_global_hits(all_globals),
+    return CombinedHits(
+        noexcept=list({(hit.path, hit.line): hit for hit in all_noexcept}.values()),
+        array_param=list(
+            {(hit.path, hit.line): hit for hit in all_array_param}.values()
+        ),
+        globals=merge_global_hits(all_globals),
     )

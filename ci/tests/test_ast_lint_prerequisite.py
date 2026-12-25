@@ -109,12 +109,14 @@ def test_combined_ast_checks_tool_before_warm_cache(
 
     monkeypatch.setattr(run_all_checkers, "_require_ast_tool", probe)
     monkeypatch.setattr(
-        check_ast_combined, "find_combined_hits", lambda scope: ([], [], [])
+        check_ast_combined,
+        "find_combined_hits",
+        lambda scope: check_ast_combined.CombinedHits([], [], []),
     )
 
     first = run_all_checkers.run_combined_ast_check()
-    assert not first[0].has_violations()
-    assert not first[1].has_violations()
+    assert not first.noexcept.has_violations()
+    assert not first.array_param.has_violations()
     assert {name for name, _ in daemon.entries} == {
         "noexcept_ast",
         "array_param_ast",
@@ -353,15 +355,17 @@ def test_combined_lint_reports_every_noexcept_hit(
     hit = _missing_hit()
     monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: "1")
     monkeypatch.setattr(
-        check_ast_combined, "find_combined_hits", lambda scope: ([hit], [], [])
+        check_ast_combined,
+        "find_combined_hits",
+        lambda scope: check_ast_combined.CombinedHits([hit], [], []),
     )
     monkeypatch.setattr(
         ast_cache, "cached_ast_check", lambda **options: options["runner"]()
     )
 
-    noexcept_results, array_results, *_ = run_all_checkers.run_combined_ast_check()
-    assert noexcept_results.has_violations()
-    assert not array_results.has_violations()
+    results = run_all_checkers.run_combined_ast_check()
+    assert results.noexcept.has_violations()
+    assert not results.array_param.has_violations()
 
 
 @pytest.fixture(autouse=True)
@@ -426,7 +430,9 @@ def test_missing_definition_specification_is_red_then_matching_is_green(
         "void guaranteed() FL_NO_EXCEPT;\nvoid guaranteed() FL_NO_EXCEPT {}\n",
         encoding="utf-8",
     )
-    assert run(clang_query, str(fixture), ".*") == (([], [], []) if combined else [])
+    assert run(clang_query, str(fixture), ".*") == (
+        check_ast_combined.CombinedHits([], [], []) if combined else []
+    )
 
 
 def test_body_annotation_cannot_exempt_enclosing_function(
@@ -542,11 +548,13 @@ def test_combined_inventory_deduplicates_physical_hits_across_tus(
     monkeypatch.setattr(
         check_ast_combined,
         "_run_combined_clang_query",
-        lambda *args: ([first, second], [array_first, array_second], []),
+        lambda *args: check_ast_combined.CombinedHits(
+            [first, second], [array_first, array_second], []
+        ),
     )
-    noexcept_hits, array_hits, _ = check_ast_combined.find_combined_hits("all")
-    assert noexcept_hits == [first, second]
-    assert array_hits == [array_first, array_second]
+    hits = check_ast_combined.find_combined_hits("all")
+    assert hits.noexcept == [first, second]
+    assert hits.array_param == [array_first, array_second]
 
 
 def test_windows_friend_lookup_requires_global_fastled_qualification() -> None:

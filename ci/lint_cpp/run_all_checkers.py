@@ -494,6 +494,20 @@ def run_noexcept_ast_check(file_path: str | None = None) -> CheckerResults:
     )
 
 
+@dataclass(slots=True)
+class CombinedAstResults:
+    """Results of the shared AST pass, one per checker name.
+
+    ``constant_globals`` is not a finding list: it holds the namespace-scope
+    variables Clang proved constant-initialized, for ``drop_proven_constant``.
+    """
+
+    noexcept: CheckerResults
+    array_param: CheckerResults
+    dynamic_init: CheckerResults
+    constant_globals: CheckerResults
+
+
 def drop_proven_constant(
     text_results: CheckerResults, constant_globals: CheckerResults
 ) -> CheckerResults:
@@ -516,15 +530,8 @@ def drop_proven_constant(
     return kept
 
 
-def run_combined_ast_check() -> tuple[
-    CheckerResults, CheckerResults, CheckerResults, CheckerResults
-]:
+def run_combined_ast_check() -> CombinedAstResults:
     """Run every AST matcher in ONE clang-query session per TU.
-
-    Returns (noexcept, array_param, dynamic_init, constant_globals) so the
-    orchestrator can bucket them under their separate checker names. The last
-    one is not a finding list: it holds the namespace-scope variables Clang
-    proved constant-initialized, for ``drop_proven_constant``.
 
     The combined dispatch halves the peak clang-query process count
     (~50 -> ~25 for the "all" scope) by sharing the parsed AST between
@@ -551,16 +558,14 @@ def run_combined_ast_check() -> tuple[
 
     tool_identity = _require_ast_tool()
 
-    def _shape() -> tuple[
-        CheckerResults, CheckerResults, CheckerResults, CheckerResults
-    ]:
+    def _shape() -> CombinedAstResults:
         noexcept_results = CheckerResults()
         array_param_results = CheckerResults()
         dynamic_init_results = CheckerResults()
         constant_globals = CheckerResults()
-        noexcept_hits, array_param_hits, global_hits = find_combined_hits("all")
+        combined = find_combined_hits("all")
 
-        for hit in global_hits:
+        for hit in combined.globals:
             abs_path = str(PROJECT_ROOT / hit.path)
             if hit.dynamic:
                 dynamic_init_results.add_violation(
@@ -574,14 +579,14 @@ def run_combined_ast_check() -> tuple[
             else:
                 constant_globals.add_violation(abs_path, hit.line, hit.line_text)
 
-        for hit in noexcept_hits:
+        for hit in combined.noexcept:
             abs_path = str(PROJECT_ROOT / hit.path)
             noexcept_results.add_violation(
                 abs_path, hit.line, f"Missing FL_NO_EXCEPT: {hit.line_text}"
             )
 
         new_array, _stale_a = array_diff(
-            array_param_hits, load_array_baseline(ARRAY_BASELINE)
+            combined.array_param, load_array_baseline(ARRAY_BASELINE)
         )
         for hit in new_array:
             abs_path = str(PROJECT_ROOT / hit.path)
@@ -589,11 +594,11 @@ def run_combined_ast_check() -> tuple[
                 abs_path, hit.line, _diagnostic_for_hit(hit)
             )
         print("✅ Combined clang-query AST checks ran successfully")
-        return (
-            noexcept_results,
-            array_param_results,
-            dynamic_init_results,
-            constant_globals,
+        return CombinedAstResults(
+            noexcept=noexcept_results,
+            array_param=array_param_results,
+            dynamic_init=dynamic_init_results,
+            constant_globals=constant_globals,
         )
 
     # Cache wrapper. Fingerprint over the same inputs both checks share
@@ -616,7 +621,7 @@ def run_combined_ast_check() -> tuple[
         tool_identity=tool_identity,
         tool_sources=tool_sources,
         baseline_path=None,
-        runner=lambda: _shape_once()[0],
+        runner=lambda: _shape_once().noexcept,
     )
     array_param_cached = cached_ast_check(
         name="array_param_ast",
@@ -624,7 +629,7 @@ def run_combined_ast_check() -> tuple[
         tool_identity=tool_identity,
         tool_sources=tool_sources,
         baseline_path=PROJECT_ROOT / ARRAY_BASELINE if ARRAY_BASELINE else None,
-        runner=lambda: _shape_once()[1],
+        runner=lambda: _shape_once().array_param,
     )
     dynamic_init_cached = cached_ast_check(
         name="dynamic_init_ast",
@@ -632,7 +637,7 @@ def run_combined_ast_check() -> tuple[
         tool_identity=tool_identity,
         tool_sources=tool_sources,
         baseline_path=None,
-        runner=lambda: _shape_once()[2],
+        runner=lambda: _shape_once().dynamic_init,
     )
     constant_globals_cached = cached_ast_check(
         name="constant_globals_ast",
@@ -640,13 +645,13 @@ def run_combined_ast_check() -> tuple[
         tool_identity=tool_identity,
         tool_sources=tool_sources,
         baseline_path=None,
-        runner=lambda: _shape_once()[3],
+        runner=lambda: _shape_once().constant_globals,
     )
-    return (
-        noexcept_cached,
-        array_param_cached,
-        dynamic_init_cached,
-        constant_globals_cached,
+    return CombinedAstResults(
+        noexcept=noexcept_cached,
+        array_param=array_param_cached,
+        dynamic_init=dynamic_init_cached,
+        constant_globals=constant_globals_cached,
     )
 
 
@@ -1044,23 +1049,20 @@ def main() -> int:
             # — see ci/lint_cpp_rs/src/checkers/structural_passes.rs. Violations
             # arrive via `merge_checker_results` above.
 
-            (
-                noexcept_results,
-                array_param_results,
-                dynamic_init_results,
-                constant_globals,
-            ) = ast_future.result()
+            ast_results = ast_future.result()
             text_results = results.pop("SingletonElisionChecker", None)
             if text_results is not None:
-                text_results = drop_proven_constant(text_results, constant_globals)
+                text_results = drop_proven_constant(
+                    text_results, ast_results.constant_globals
+                )
                 if text_results.has_violations():
                     results["SingletonElisionChecker"] = text_results
-            if dynamic_init_results.has_violations():
-                results["DynamicInitChecker"] = dynamic_init_results
-            if noexcept_results.has_violations():
-                results["NoexceptAstChecker"] = noexcept_results
-            if array_param_results.has_violations():
-                results["ArrayParamAstChecker"] = array_param_results
+            if ast_results.noexcept.has_violations():
+                results["NoexceptAstChecker"] = ast_results.noexcept
+            if ast_results.array_param.has_violations():
+                results["ArrayParamAstChecker"] = ast_results.array_param
+            if ast_results.dynamic_init.has_violations():
+                results["DynamicInitChecker"] = ast_results.dynamic_init
 
         # Format and print results
         exit_code = format_and_print_results(results)
