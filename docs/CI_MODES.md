@@ -1,7 +1,51 @@
 # CI modes (fractional CI pilot)
 
 This is the first slice of [FastLED #4543](https://github.com/FastLED/FastLED/issues/4543).
-Ordinary PR and `master` events skip the reusable fbuild board and size jobs,
+
+## Which boards a change builds
+
+FastLED normalizes its build environment, so CI assumes that code which
+compiles on one platform compiles on all of them. A pull request therefore
+builds the board it changed, not every board. The same rules apply to pull
+requests, the merge queue and pushes to `master`:
+
+| Changed files | Boards built |
+|---|---|
+| One platform's directory, e.g. `src/platforms/esp/32` | That platform's board only |
+| Several platforms' directories | One board for each |
+| Shared code: `src/fl`, any other `src/`, `examples/`, `src/platforms/shared`, `src/platforms/arm/common` | `uno` only |
+| A path under `src/` that the table does not know | `uno` only |
+| Docs, tests, CI and agent files; host-only code (`stub`, `wasm`, `posix`, `win`, `apple`) | None |
+
+`uno` stands for shared code because it has the smallest toolchain and is the
+platform least like the Linux host that runs the tests. Each board compiles
+`Blink`, which builds the whole library.
+
+The table is `ci/changed_targets.py`. The `boards` job in `ci-labels.yml` reads
+it for every trigger, and so do the memory report and the ESP32-S3 bloat gate.
+To change what a directory builds, edit that table; do not add path filters to
+a workflow. To see the answer for a list of files:
+
+```bash
+uv run ci/changed_targets.py --changed-file changed.txt --boards
+```
+
+**Nightly.** Every board, size, QEMU, AVR8JS, bloat and WASM workflow, plus the
+Zephyr, bare ESP-IDF, extra-libs and clone-and-compile builds, runs on `master`
+once a day. `ci/nightly_boards.py` starts them between 08:20 and 13:50 Pacific,
+at most 12 at a time so pull requests and the merge queue keep their runners. It
+skips any workflow that already passed on the same commit, so an unchanged green
+`master` starts nothing. At 15:20 it reads the results. Failures go into one open issue
+labeled `nightly-boards`, with the boards and the commits since each last
+passed; the issue closes itself after a green night.
+
+**What this gives up.** A compile error or a size increase on a platform the
+pull request did not touch is found within a day, not on the pull request.
+Add a `ci-platform:<board>` label when a change is likely to do that.
+
+## Routine and full runs
+
+Ordinary PR and `master` events skip the per-board and size workflows,
 plus QEMU, WASM, AVR8JS, and ESP32-S3 bloat checks.
 They run a named Linux/Windows native unit smoke inventory from
 `ci/native_ci.py`, the small Python color/CI guard smoke inventory on Linux,
