@@ -381,7 +381,16 @@ def setup_meson_build(
     assert cmd is not None, "cmd should be set when not skipping meson setup"
     # Scan before Meson runs. The next run would otherwise find no list, take
     # every test for a new one and configure again.
-    first_test_list = None if already_configured else discover_test_list(source_dir)
+    first_test_list: "list[str] | None" = None
+    if not already_configured:
+        try:
+            first_test_list = discover_test_list(source_dir)
+        except KeyboardInterrupt as ki:
+            handle_keyboard_interrupt(ki)
+            raise
+        except Exception as e:
+            # Record nothing, so that the next run checks again.
+            _ts_print(f"[MESON] Warning: Could not list the test files: {e}")
     configured = run_meson_setup_command(
         cmd=cmd,
         source_dir=source_dir,

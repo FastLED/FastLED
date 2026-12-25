@@ -2,11 +2,13 @@
 
 import os
 import shutil
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from running_process import RunningProcess
 
 from ci.meson import build_config
 from ci.meson.meson_setup_phases import (
@@ -55,8 +57,9 @@ def configure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def _add_test(root: Path, name: str) -> None:
     path = root / "tests" / "unit" / f"{name}.cpp"
+    before = path.parent.stat().st_mtime
     path.write_text('#include "test.h"\nFL_TEST_CASE("x") {}\n')
-    later = path.stat().st_mtime + 5
+    later = max(before, path.stat().st_mtime) + 5
     os.utime(path.parent, (later, later))
 
 
@@ -83,3 +86,42 @@ def test_file_added_during_configure_is_not_missed(tmp_path: Path, configure) ->
 def test_failed_configure_records_nothing(tmp_path: Path, configure) -> None:
     assert not configure(lambda: False)
     assert _changed(tmp_path)
+
+
+def test_unreadable_test_config_does_not_stop_setup(tmp_path: Path, configure) -> None:
+    (tmp_path / "tests" / "test_config.py").write_text("raise ImportError('x')\n")
+    assert configure(lambda: True)
+    assert not (tmp_path / "build" / "test_list_cache.txt").exists()
+
+
+def test_interrupt_during_discovery_stops_setup(
+    tmp_path: Path, configure, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupt(_: Path) -> list[str]:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(build_config, "discover_test_list", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        configure(lambda: True)
+
+
+def test_list_is_utf8_in_any_locale(tmp_path: Path) -> None:
+    """``PYTHONUTF8=0`` with the C locale stands in for a cp1252 system."""
+    script = (
+        "from pathlib import Path\n"
+        "from ci.meson.meson_setup_phases import write_test_list\n"
+        f"write_test_list(Path({str(tmp_path)!r}), ['unit/\\u6e2c.cpp'], 1.0)\n"
+    )
+    env = {**os.environ, "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C"}
+    RunningProcess.run([sys.executable, "-c", script], cwd=_REPO, env=env, check=True)
+    text = (tmp_path / "test_list_cache.txt").read_text(encoding="utf-8")
+    assert "unit/\u6e2c.cpp" in text
+
+
+def test_list_in_another_encoding_is_replaced(tmp_path: Path, configure) -> None:
+    """A list from before UTF-8 must not force a configure on every run."""
+    assert configure(lambda: True)
+    (tmp_path / "build" / "test_list_cache.txt").write_bytes(b"unit/\xe9.cpp\n")
+    _add_test(tmp_path, "two")
+    assert _changed(tmp_path)
+    assert not _changed(tmp_path)
