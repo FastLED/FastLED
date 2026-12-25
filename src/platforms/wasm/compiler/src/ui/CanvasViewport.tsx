@@ -1,4 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { engineStore } from '../engine/store.ts';
+import { formatElapsed } from '../engine/telemetry.ts';
 import type { EngineState } from '../engine/types.ts';
 import { LogHudOverlay } from './LogView.tsx';
 import { countRender } from './renderCount.ts';
@@ -17,6 +19,26 @@ export interface CanvasViewportProps {
   state: EngineState;
   onCanvasReady: (canvas: HTMLCanvasElement) => void;
   onToggleRecord: () => void;
+}
+
+/**
+ * `REC 00:14` while a recording runs. Mounted only for that time, and its
+ * clock re-renders nothing but itself.
+ */
+function RecordingTimer() {
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => {
+    // Four checks a second, so the shown second is never late by more than 250 ms.
+    const timer = window.setInterval(() => setNow(performance.now()), 250);
+    return () => window.clearInterval(timer);
+  }, []);
+  const elapsed = formatElapsed(now - engineStore.getRecordingStartedAt());
+  return (
+    <span className="fl-rec-timer" role="timer" aria-label={`Recording, ${elapsed}`}>
+      <span className="fl-rec-dot" aria-hidden="true" />
+      REC {elapsed}
+    </span>
+  );
 }
 
 /** Puts the canvas frame, overlays included, into fullscreen, or takes it out. */
@@ -78,6 +100,7 @@ export function CanvasViewport({ state, onCanvasReady, onToggleRecord }: CanvasV
 
         <div className={`fl-canvas-hud${state.recording ? ' recording' : ''}`}>
           <ViewportControls view={view} />
+          {state.recording && <RecordingTimer />}
           {state.recordingSupported && (
             <button
               id="record-btn"

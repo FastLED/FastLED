@@ -3,6 +3,7 @@ import { FRAME_RATE_CHOICES, THEMES, engineStore } from '../engine/store.ts';
 import type { EngineState, GfxMode } from '../engine/types.ts';
 import { InfoIcon, SidebarIcon, ThemeIcon } from './icons.tsx';
 import { LogModeButtons } from './LogView.tsx';
+import { PerfPill } from './TelemetryPopover.tsx';
 import { countRender } from './renderCount.ts';
 
 export interface ToolbarProps {
@@ -37,18 +38,6 @@ function FrameCounter() {
     <span className="fl-frame-counter" aria-label="Current frame" title="Frames the sketch has run">
       #{perf.frameCount}
     </span>
-  );
-}
-
-/** Telemetry updates a few times a second; only this pill re-renders for it. */
-function PerfPill() {
-  const perf = useSyncExternalStore(engineStore.subscribePerf, engineStore.getPerf);
-  return (
-    <div className="fl-perf-pill" aria-label="Performance telemetry">
-      <span>{perf.fps.toFixed(0)} fps</span>
-      <span aria-hidden="true">|</span>
-      <span>{perf.frameTimeMs.toFixed(1)} ms</span>
-    </div>
   );
 }
 
@@ -178,7 +167,7 @@ export function Toolbar({
           </button>
         </div>
 
-        <PerfPill />
+        <PerfPill state={state} />
 
         <div className="fl-segmented" role="group" aria-label="Renderer mode">
           <button

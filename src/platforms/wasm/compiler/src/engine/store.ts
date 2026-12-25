@@ -120,6 +120,18 @@ function persistSessionFrameRate(frameRate: number): void {
 }
 const MAX_INSPECTOR_EVENTS = 250;
 
+const EMPTY_PERF: PerfStats = {
+  fps: 0,
+  renderFps: 0,
+  frameTimeMs: 0,
+  frameCount: 0,
+  loopMs: 0,
+  renderMs: 0,
+  transferMs: 0,
+  droppedFrames: 0,
+  currentMilliamps: 0,
+};
+
 export const DEFAULT_VIDEO_SETTINGS: VideoSettings = {
   videoCodec: 'video/mp4;codecs=avc1.42E01E',
   videoBitrate: 8,
@@ -318,8 +330,9 @@ export class FastLEDEngineStore {
   /** The first value each control arrived with: what Reset goes back to. */
   private uiDefaults: Record<string, UIValue> = {};
   private readonly viewportListeners = new Set<Listener>();
-  private perf: PerfStats = { fps: 0, renderFps: 0, frameTimeMs: 0, frameCount: 0 };
+  private perf: PerfStats = { ...EMPTY_PERF };
   private readonly perfListeners = new Set<Listener>();
+  private recordingStartedAt = 0;
   private nextInspectorId = 1;
   private pendingUiChanges: Record<string, UIValue> = {};
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -438,7 +451,7 @@ export class FastLEDEngineStore {
   resetSketch(): void {
     this.pendingUiChanges = {};
     this.uiDefaults = {};
-    this.setPerf({ fps: 0, renderFps: 0, frameTimeMs: 0, frameCount: 0 });
+    this.setPerf({ ...EMPTY_PERF });
     this.update({
       status: 'booting',
       errorMessage: null,
@@ -491,10 +504,14 @@ export class FastLEDEngineStore {
     }
   }
 
+  /** `performance.now()` when the current recording began. */
+  getRecordingStartedAt = (): number => this.recordingStartedAt;
+
   setRecording(recording: boolean): void {
     if (this.state.recording === recording) {
       return;
     }
+    this.recordingStartedAt = performance.now();
     this.update({ recording });
   }
 

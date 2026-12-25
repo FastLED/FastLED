@@ -2131,3 +2131,268 @@ def test_theme_switch_persists(fresh_page: Page, mock_server_url: str) -> None:
     for name in ("Keyboard shortcuts", "Controls sidebar"):
         expect(page.get_by_role("button", name=name)).to_be_visible()
     expect(page.locator(".fl-group-header svg.fl-icon")).to_have_count(2)
+
+
+def test_telemetry_popover_shows_live_metrics(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    pill = page.get_by_role("button", name="Performance telemetry")
+    popover = page.get_by_role("dialog", name="Performance telemetry")
+    spark = popover.locator("canvas.fl-telemetry-spark")
+    expect(pill).to_have_attribute("aria-expanded", "false")
+    expect(popover).to_have_count(0)
+
+    pill.click()
+    expect(popover).to_be_visible()
+    expect(pill).to_have_attribute("aria-expanded", "true")
+
+    # The sparkline has samples and ink, and keeps receiving samples.
+    page.wait_for_function(
+        "() => Number(document.querySelector('.fl-telemetry-spark')?.dataset.samples) >= 2",
+        timeout=STARTUP_TIMEOUT_MS,
+    )
+    inked = """() => {
+        const c = document.querySelector('.fl-telemetry-spark');
+        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        for (let i = 3; i < d.length; i += 4) { if (d[i] > 0) return true; }
+        return false;
+    }"""
+    assert page.evaluate(inked) is True
+    samples = _number(
+        page,
+        "() => Number(document.querySelector('.fl-telemetry-spark').dataset.samples)",
+    )
+    page.wait_for_function(
+        "(n) => Number(document.querySelector('.fl-telemetry-spark').dataset.samples) > n",
+        arg=samples,
+        timeout=STARTUP_TIMEOUT_MS,
+    )
+
+    # Live timing: the sketch is running, so its frame rate is not zero.
+    expect(popover.locator(".fl-telemetry-legend .fps")).to_have_text(
+        re.compile(r"^[1-9]\d* fps$"), timeout=STARTUP_TIMEOUT_MS
+    )
+    rows: object = popover.locator(".fl-telemetry-metric").evaluate_all(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "(els) => els.map((el) => [el.querySelector('dt').textContent, el.querySelector('dd').textContent])"
+    )
+    labels = [cast(list[str], row)[0] for row in cast(list[object], rows)]
+    assert labels == [
+        "WASM loop()",
+        "WebGL render",
+        "Main thread / transfer",
+        "Dropped frames",
+    ]
+    for row in cast(list[list[str]], rows)[:3]:
+        assert re.fullmatch(r"\d+\.\d+ ms", row[1]), row
+    assert re.fullmatch(r"\d+", cast(list[list[str]], rows)[3][1])
+
+    # The badges describe this environment.
+    on_main: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "() => window.fastLEDRuntime.renderOnMainThread"
+    )
+    expect(popover.locator("[data-badge='mode']")).to_have_text(
+        "Main-Thread Fallback" if on_main else "OffscreenCanvas Worker"
+    )
+    expect(popover.locator("[data-badge='webgl']")).to_have_text(
+        "No WebGL2" if on_main else "WebGL2"
+    )
+    expect(popover.locator("[data-badge='renderer']")).to_have_text("Bloom")
+    expect(popover.locator("[data-badge='leds']")).to_have_text("4 LEDs")
+    expect(popover.locator("[data-badge='current']")).to_have_text(
+        re.compile(r"^≈ \d+(\.\d+)? m?A at 5 V$")
+    )
+
+    # It stays inside the window and adds no horizontal scroll.
+    box = popover.bounding_box()
+    assert box is not None
+    assert box["x"] >= 0 and box["x"] + box["width"] <= 1280
+    assert page.evaluate(_OVERFLOW_X) <= 0
+
+    # Telemetry re-renders the popover's numbers, not the application.
+    page.evaluate("() => { window.__fastledRenderCounts = {}; }")
+    before = _render_counts(page)
+    page.wait_for_function(
+        "(n) => (window.__fastledRenderCounts.TelemetryMetrics ?? 0) >= n + 2",
+        arg=before.get("TelemetryMetrics", 0),
+        timeout=STARTUP_TIMEOUT_MS,
+    )
+    after = _render_counts(page)
+    for name in ("App", "Toolbar", "SketchControls", "CanvasViewport"):
+        assert after.get(name, 0) == before.get(name, 0), name
+
+    # Escape closes it and gives the focus back; it does nothing else.
+    running = page.get_by_role("button", name="Pause")
+    expect(running).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(popover).to_have_count(0)
+    expect(pill).to_be_focused()
+    expect(running).to_be_visible()
+
+    # A click anywhere else closes it too, and that click still does its job.
+    pill.click()
+    expect(popover).to_be_visible()
+    page.click("button:has-text('Tile')")
+    expect(popover).to_have_count(0)
+    pill.click()
+    expect(popover.locator("[data-badge='renderer']")).to_have_text("Tile")
+    # A click inside leaves it open; the pill toggles it.
+    popover.locator(".fl-telemetry-metrics").click()
+    expect(popover).to_be_visible()
+    pill.click()
+    expect(popover).to_have_count(0)
+
+    # Moving the focus to another control with the keyboard closes it, so
+    # that control's own keys, Escape included, are never taken from it.
+    pill.click()
+    expect(popover).to_be_visible()
+    page.keyboard.press("Tab")
+    expect(pill).not_to_be_focused()
+    expect(popover).to_have_count(0)
+
+    # At phone width the pill is hidden, and an open popover goes with it.
+    pill.click()
+    expect(popover).to_be_visible()
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(popover).to_have_count(0)
+    assert page.evaluate(_OVERFLOW_X) <= 0
+    page.set_viewport_size({"width": 1280, "height": 800})
+
+    # Closed, the sparkline's drawing loop is gone with its canvas.
+    assert page.locator(".fl-telemetry-spark").count() == 0
+
+
+def test_video_settings_mark_unsupported_codecs_and_apply_presets(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    # A browser that records WebM, and neither MP4 nor AV1.
+    page.add_init_script(
+        """
+        if (typeof MediaRecorder !== 'undefined') {
+          MediaRecorder.isTypeSupported = (mime) => mime.startsWith('video/webm') && !mime.includes('av1');
+        }
+        """
+    )
+    _open_sketch(page, mock_server_url)
+    saved = (
+        "() => JSON.parse(localStorage.getItem('fastled.videoSettings.v1') || 'null')"
+    )
+    assert page.evaluate(saved) is None
+
+    page.click("button:has-text('Video')")
+    page.wait_for_selector("#video-settings-popup[open]")
+    codec = page.locator("#video-codec")
+    options: object = codec.locator("option").evaluate_all(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "(els) => els.map((el) => [el.value, el.disabled, el.textContent])"
+    )
+    assert options == [
+        [
+            "video/mp4;codecs=avc1.42E01E",
+            True,
+            "H.264 Baseline (MP4) — not supported by this browser",
+        ],
+        ["video/webm;codecs=vp8", False, "VP8 (WebM — Fast)"],
+        ["video/webm;codecs=vp9", False, "VP9 (WebM — Balanced)"],
+        ["video/webm", False, "WebM (Auto)"],
+        [
+            "video/webm;codecs=av1",
+            True,
+            "AV1 (WebM — High Quality) — not supported by this browser",
+        ],
+    ]
+    # The default is H.264 in MP4; a codec that can be recorded takes its place.
+    expect(codec).to_have_value("video/webm;codecs=vp9")
+    note = page.locator("#video-codec-note")
+    expect(note).to_have_text(
+        "H.264 Baseline (MP4) is not supported by this browser. Using VP9 (WebM — Balanced)."
+    )
+    # Choosing a codec by hand ends the notice.
+    codec.select_option("video/webm;codecs=vp8")
+    expect(note).to_have_text("")
+
+    # One click sets a bitrate and frame rate.
+    lossless = page.get_by_role("button", name="Lossless-like")
+    expect(lossless).to_have_attribute("aria-pressed", "false")
+    lossless.click()
+    expect(lossless).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#video-bitrate")).to_have_value("50")
+    expect(page.locator("#video-fps")).to_have_value("60")
+    page.get_by_role("button", name="Web 720p").click()
+    expect(lossless).to_have_attribute("aria-pressed", "false")
+    expect(page.locator("#video-bitrate")).to_have_value("5")
+    expect(page.locator("#video-fps")).to_have_value("30")
+    # Moving a slider off the preset's value leaves no preset selected.
+    page.locator("#video-bitrate").fill("6")
+    expect(page.get_by_role("button", name="Web 720p")).to_have_attribute(
+        "aria-pressed", "false"
+    )
+    page.get_by_role("button", name="High 1080p").click()
+    page.click("#video-settings-apply")
+    assert page.evaluate(saved) == {
+        "videoCodec": "video/webm;codecs=vp8",
+        "videoBitrate": 12,
+        "audioCodec": "aac",
+        "audioBitrate": 192,
+        "fps": 60,
+    }
+
+    # Cancelling keeps what was saved, the replaced codec included.
+    page.evaluate(
+        """() => {
+            const s = JSON.parse(localStorage.getItem('fastled.videoSettings.v1'));
+            s.videoCodec = 'video/webm;codecs=av1';
+            localStorage.setItem('fastled.videoSettings.v1', JSON.stringify(s));
+        }"""
+    )
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    page.click("button:has-text('Video')")
+    page.wait_for_selector("#video-settings-popup[open]")
+    expect(page.locator("#video-codec")).to_have_value("video/webm;codecs=vp9")
+    expect(page.locator("#video-codec-note")).to_contain_text(
+        "AV1 (WebM — High Quality) is not supported"
+    )
+    page.click("#video-settings-cancel")
+    stored = cast(dict[str, object], page.evaluate(saved))
+    assert stored["videoCodec"] == "video/webm;codecs=av1"
+
+
+def test_recording_shows_an_elapsed_timer(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    timer = page.locator(".fl-rec-timer")
+    record = page.locator("#record-btn")
+    expect(timer).to_have_count(0)
+
+    record.click()
+    expect(record).to_have_attribute("aria-pressed", "true")
+    expect(timer).to_have_text(re.compile(r"^REC 00:0[01]$"))
+    expect(timer).to_have_attribute("role", "timer")
+    # It counts, and it pulses.
+    expect(timer).to_have_text(re.compile(r"^REC 00:0[2-9]$"), timeout=20_000)
+    animation: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "() => getComputedStyle(document.querySelector('.fl-rec-dot')).animationName"
+    )
+    assert animation == "fl-rec-pulse"
+    # The pill sits inside the canvas frame, so fullscreen shows it too.
+    inside: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "() => !!document.querySelector('.fl-canvas-frame .fl-rec-timer')"
+    )
+    assert inside is True
+    assert page.evaluate(_OVERFLOW_X) <= 0
+
+    record.click()
+    expect(record).to_have_attribute("aria-pressed", "false")
+    expect(timer).to_have_count(0)
+
+    # A second recording starts its clock again.
+    record.click()
+    expect(timer).to_have_text(re.compile(r"^REC 00:0[01]$"))
+    record.click()
+    expect(timer).to_have_count(0)

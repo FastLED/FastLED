@@ -25,6 +25,7 @@ import type {
   VideoSettings,
   WorkerCapabilities,
 } from './types.ts';
+import { TelemetryHistory } from './telemetry.ts';
 import { VideoRecorderController } from './videoRecorder.ts';
 
 interface PendingMessage {
@@ -249,6 +250,12 @@ export class FastLEDRuntime {
   private messageCounter = 0;
   private readonly recorder = new VideoRecorderController();
   private mainRenderTimes: number[] = [];
+  /** Time and frames drawn on the main thread since the last telemetry report. */
+  private mainRenderMs = 0;
+  private mainRenderFrames = 0;
+  private reportDelayBase = Number.POSITIVE_INFINITY;
+  /** The last 60 telemetry samples, for the popover's sparkline. */
+  readonly telemetry = new TelemetryHistory();
   private lastPerfEmit = 0;
   private disposed = false;
   private attaching = false;
@@ -520,11 +527,36 @@ export class FastLEDRuntime {
         const renderFps = this.renderOnMainThread ? this.computeMainThreadFps(now) : workerRenderFps;
         const frameTimeMs = Number(data.payload?.averageFrameTime ?? 0);
         const frameCount = Number(data.payload?.frameCount ?? 0);
+        const number = (value: unknown): number => {
+          const n = Number(value ?? 0);
+          return Number.isFinite(n) ? Math.max(0, n) : 0;
+        };
+        // Sent and received on two clocks whose zero points can differ by a
+        // constant. The quickest report seen from this worker stands for
+        // "no wait"; the rest is how much longer this one sat in the queue.
+        const sentAt = Number(data.payload?.sentAt);
+        let waited = 0;
+        if (Number.isFinite(sentAt)) {
+          const delay = performance.timeOrigin + now - sentAt;
+          this.reportDelayBase = Math.min(this.reportDelayBase, delay);
+          waited = delay - this.reportDelayBase;
+        }
+        const renderMs = this.renderOnMainThread
+          ? this.mainRenderMs / Math.max(1, this.mainRenderFrames)
+          : number(data.payload?.renderMs);
+        this.mainRenderMs = 0;
+        this.mainRenderFrames = 0;
+        this.telemetry.push(loopFps, frameTimeMs);
         engineStore.setPerf({
           fps: loopFps,
           renderFps,
           frameTimeMs,
           frameCount,
+          loopMs: number(data.payload?.loopMs),
+          renderMs,
+          transferMs: number(data.payload?.extractMs) + waited,
+          droppedFrames: number(data.payload?.droppedFrames),
+          currentMilliamps: number(data.payload?.currentMilliamps),
         });
         break;
       }
@@ -637,7 +669,10 @@ export class FastLEDRuntime {
           const st = engineStore.getSnapshot();
           this.rebuildMainRenderer(st.gfxMode, st.autoBloom);
         }
+        const drawStart = performance.now();
         this.mainRenderer?.updateCanvas(frameData);
+        this.mainRenderMs += performance.now() - drawStart;
+        this.mainRenderFrames += 1;
         // A reference to the frame just drawn, not a copy: the inspector may
         // be turned on while the sketch is paused and no further frame comes.
         this.lastMainFrame = frameData;
@@ -791,6 +826,10 @@ export class FastLEDRuntime {
     this.mainRenderer?.dispose();
     this.mainRenderer = null;
     this.mainRenderTimes = [];
+    this.mainRenderMs = 0;
+    this.mainRenderFrames = 0;
+    this.reportDelayBase = Number.POSITIVE_INFINITY;
+    this.telemetry.clear();
     this.lastScreenMaps = {};
     this.lastMainFrame = null;
     this.lastWorkerError = '';
