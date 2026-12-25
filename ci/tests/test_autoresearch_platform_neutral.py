@@ -17,7 +17,13 @@ _PLATFORM_MACRO = re.compile(
     r"|__arm__|__aarch64__|__ARM_ARCH\w*|__riscv\w*|__XTENSA\w*__|__xtensa__"
     r"|__x86_64__|__i386__|__amd64__|_M_IX86|_M_X64|_M_AMD64|_M_ARM\w*)\b"
 )
-_COMMENT = re.compile(r"//(?:\\\n|[^\n])*|/\*.*?\*/", re.DOTALL)
+# Raw strings, plain literals, line comments and block comments.
+_LITERAL_OR_COMMENT = re.compile(
+    r'R"([^\s()\\]*)\(.*?\)\1"|"(?:\\.|[^"\\\n])*"'
+    r"|'(?:\\.|[^'\\\n])'"
+    r"|//(?:\\\n|[^\n])*|/\*.*?\*/",
+    re.DOTALL,
+)
 _MARKER = re.compile(r"//\s*ok platform specific - \S+")
 
 
@@ -26,9 +32,11 @@ def find_unmarked_platform_branches(text: str) -> list[int]:
 
     The reason on an ``#if`` also covers the ``#elif`` lines of that block.
     """
-    # Keep the line numbers and the reasons; blank out every block comment.
-    text = _COMMENT.sub(
-        lambda m: m[0] if m[0].startswith("//") else re.sub(r"[^\n\\]", " ", m[0]),
+    # Keep the line numbers and the reasons; blank out block comments and raw strings.
+    text = _LITERAL_OR_COMMENT.sub(
+        lambda m: (
+            re.sub(r"[^\n\\]", " ", m[0]) if m[0].startswith(("/*", "R")) else m[0]
+        ),
         text,
     )
     found: list[int] = []
@@ -86,6 +94,23 @@ lines */
 #endif
 """
     assert find_unmarked_platform_branches(text) == [1, 2, 7, 12, 13, 24]
+
+
+def test_finder_ignores_comment_marks_in_literals() -> None:
+    text = r"""const char* opening = "\"/*";
+#if defined(FL_IS_RP)
+#endif
+const char* closing = "*/";
+char quote = '"'; /* "
+#if defined(FL_IS_RP)
+*/
+const char* raw = R"x(" /*
+#if defined(FL_IS_RP)
+)x";
+#if defined(FL_IS_ESP32)
+#endif
+"""
+    assert find_unmarked_platform_branches(text) == [2, 11]
 
 
 def test_platform_branches_have_a_reason() -> None:
