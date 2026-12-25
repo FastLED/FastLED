@@ -5,6 +5,7 @@
  * `canvas.style.width/height` (CSS owns display layout).
  */
 
+import { buildLedLayout, collectLayoutStrips, type LedLayout } from './ledLayout.ts';
 import type { FrameDataWithMap, RendererBackend, ScreenMapBounds, ScreenMapDict, ScreenMapGroup } from './types.ts';
 
 const VERTEX_SHADER_SRC = `
@@ -94,6 +95,8 @@ export class GraphicsManager2D implements RendererBackend {
   private globalBounds: ScreenMapBounds | null = null;
   private maxGridSide = 1024;
   private boundsStale = true;
+  /** Scale from ScreenMap units to grid cells in the frame last drawn. */
+  private gridScale = 0;
 
   constructor(canvas: HTMLCanvasElement | OffscreenCanvas) {
     this.canvas = canvas;
@@ -278,6 +281,7 @@ export class GraphicsManager2D implements RendererBackend {
       scale = (Math.max(texW, texH) / 2 - 1) / (texW >= texH ? spanX : spanY);
     }
     this.ensureTexture(gridW, gridH);
+    this.gridScale = scale;
 
     const tex = this.texData;
     if (!tex) {
@@ -362,6 +366,23 @@ export class GraphicsManager2D implements RendererBackend {
     }
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.texWidth, this.texHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, tex);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  getLedLayout(): LedLayout | null {
+    const bounds = this.globalBounds;
+    const gridW = this.gridWidth;
+    const gridH = this.gridHeight;
+    if (!bounds || this.gridScale <= 0 || gridW <= 0 || gridH <= 0) {
+      return null;
+    }
+    const scale = this.gridScale;
+    const cell = (value: number, min: number, cells: number): number =>
+      Math.max(0, Math.min(cells - 1, Math.round((value - min) * scale)));
+    // Grid row 0 is drawn at the bottom of the canvas.
+    return buildLedLayout(collectLayoutStrips(this.screenMaps), this.canvas.width / this.canvas.height, (x, y) => [
+      (cell(x, bounds.absMin[0], gridW) + 0.5) / gridW,
+      1 - (cell(y, bounds.absMin[1], gridH) + 0.5) / gridH,
+    ]);
   }
 
   dispose(): void {

@@ -125,6 +125,140 @@ def test_diameter_renders_led(
     assert result["lit"] == (9 if diameter == 3 else 1)
 
 
+def test_tile_led_layout_matches_what_is_drawn(graphics_page: Page) -> None:
+    """The layout a renderer reports puts each LED on the pixel that shows its colour."""
+    result = cast(
+        dict[str, object],
+        graphics_page.evaluate(
+            """() => {
+        const canvas = document.createElement('canvas');
+        const manager = new GraphicsManager2D(canvas);
+        const before = manager.getLedLayout();
+        // Two strips, not a square, with a y axis that is easy to get upside down.
+        manager.updateScreenMap({
+          0: {strips: {0: {map: {x: [0, 1, 2, 3], y: [0, 0, 1, 2]}}}},
+          7: {strips: {7: {map: {x: [5, 5], y: [0, 2]}}}},
+        });
+        const colours = [[255,0,0],[0,255,0],[0,0,255],[255,255,0],[0,255,255],[255,0,255]];
+        manager.updateCanvas([
+          {strip_id: 0, pixel_data: colours.slice(0, 4).flat()},
+          {strip_id: 7, pixel_data: colours.slice(4).flat()},
+        ]);
+        const layout = manager.getLedLayout();
+        const gl = manager.gl;
+        const seen = [];
+        for (let i = 0; i < layout.u.length; i++) {
+          const pixel = new Uint8Array(4);
+          gl.readPixels(Math.floor(layout.u[i] * canvas.width),
+                        Math.floor((1 - layout.v[i]) * canvas.height),
+                        1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+          seen.push(Array.from(pixel.slice(0, 3)));
+        }
+        const out = {
+          before, seen, colours,
+          aspect: layout.aspect, canvasAspect: canvas.width / canvas.height,
+          strips: layout.strips,
+          xy: [Array.from(layout.x), Array.from(layout.y)],
+        };
+        gl.getExtension('WEBGL_lose_context').loseContext();
+        return out;
+    }"""
+        ),
+    )
+    assert result["before"] is None
+    assert result["seen"] == result["colours"]
+    assert result["aspect"] == result["canvasAspect"] == 2
+    assert result["strips"] == [
+        {"id": 0, "offset": 0, "count": 4},
+        {"id": 7, "offset": 4, "count": 2},
+    ]
+    assert result["xy"] == [[0, 1, 2, 3, 5, 5], [0, 0, 1, 2, 0, 2]]
+
+
+def test_viewport_and_inspector_math(graphics_page: Page) -> None:
+    result = cast(
+        dict[str, object],
+        graphics_page.evaluate(
+            """async () => {
+        const m = await import('/src/engine/ledLayout.ts');
+        const round = (view) => [view.zoom, Math.round(view.panX), Math.round(view.panY)];
+        const out = {};
+        // Zooming about a point keeps that point of the picture under the cursor.
+        const zoomed = m.zoomAbout(m.IDENTITY_VIEW, 2, 300, 100, 400, 400);
+        out.zoomed = round(zoomed);
+        out.anchor = [(300 - zoomed.panX) / zoomed.zoom, (100 - zoomed.panY) / zoomed.zoom];
+        out.max = m.zoomAbout(zoomed, 1000, 200, 200, 400, 400).zoom;
+        // Zoomed out, the picture is centred whatever the cursor asked for.
+        out.min = round(m.zoomAbout(m.IDENTITY_VIEW, 0.001, 10, 390, 400, 400));
+        out.snap = m.zoomAbout(m.IDENTITY_VIEW, 1.02, 50, 50, 400, 400).zoom;
+        // A pan cannot pull the picture's edge inside the frame.
+        out.clamped = round(m.clampView({zoom: 2, panX: 500, panY: -9000}, 400, 300));
+        out.junk = round(m.clampView({zoom: NaN, panX: NaN, panY: Infinity}, 400, 300));
+        out.contain = [
+          m.containRect({left: 10, top: 20, width: 400, height: 200}, 1),
+          m.containRect({left: 0, top: 0, width: 200, height: 400}, 2),
+        ];
+
+        const strips = m.collectLayoutStrips({
+          3: {strips: {3: {map: {x: [0, 10], y: [0, 0]}}}},
+          4: {x: [0, 10, 10], y: [10, 10, 5]},
+          9: {strips: {9: {shapes: []}}},
+        });
+        const layout = m.buildLedLayout(strips, 2, (x, y) => [x / 10, y / 10]);
+        out.strips = layout.strips;
+        out.empty = m.buildLedLayout([], 1, () => [0, 0]);
+        // Distances are in units of the height: u spans twice as far as v.
+        out.nearest = [
+          m.findNearestLed(layout, 0.98, 0.02, 0.1),
+          m.findNearestLed(layout, 0.93, 0.6, 0.2),
+          m.findNearestLed(layout, 0.5, 0.5, 0.2),
+        ];
+        out.located = [m.locateLed(layout, 1), m.locateLed(layout, 4), m.locateLed(layout, 5)];
+        out.hex = m.rgbToHex([255, 8, 0]);
+
+        const probe = new m.PixelProbe();
+        const frame = [{strip_id: 3, pixel_data: new Uint8Array([1, 2, 3, 4, 5, 6])}];
+        probe.retain(frame);
+        out.idle = probe.read(3, 0);
+        probe.setEnabled(true);
+        probe.retain(frame);
+        out.read = [probe.read(3, 1), probe.read(3, 2), probe.read(8, 0), probe.read(3, -1)];
+        probe.setEnabled(false);
+        out.released = probe.read(3, 1);
+        return out;
+    }"""
+        ),
+    )
+    assert result == {
+        "zoomed": [2, -300, -100],
+        "anchor": [300, 100],
+        "max": 8,
+        "min": [0.5, 100, 100],
+        "snap": 1,
+        "clamped": [2, 0, -300],
+        "junk": [1, 0, 0],
+        "contain": [
+            {"left": 110, "top": 20, "width": 200, "height": 200},
+            {"left": 0, "top": 150, "width": 200, "height": 100},
+        ],
+        "strips": [
+            {"id": 3, "offset": 0, "count": 2},
+            {"id": 4, "offset": 2, "count": 3},
+        ],
+        "empty": None,
+        "nearest": [1, 4, -1],
+        "located": [
+            {"stripId": 3, "index": 1},
+            {"stripId": 4, "index": 2},
+            None,
+        ],
+        "hex": "#FF0800",
+        "idle": None,
+        "read": [[4, 5, 6], None, None, None],
+        "released": None,
+    }
+
+
 @pytest.mark.parametrize("offscreen", [False, True])
 def test_strips_share_coordinates(graphics_page: Page, offscreen: bool) -> None:
     result = cast(

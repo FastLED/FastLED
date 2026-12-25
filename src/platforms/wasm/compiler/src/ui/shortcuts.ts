@@ -40,5 +40,8 @@ export const SHORTCUTS: readonly ShortcutInfo[] = [
   { keys: ['F'], action: 'Toggle fullscreen' },
   { keys: ['`'], action: 'Toggle the docked log console' },
   { keys: ['O'], action: 'Toggle the log overlay on the canvas' },
+  { keys: ['0'], action: 'Reset the canvas zoom to 100%' },
+  { keys: ['I'], action: 'Toggle the pixel inspector' },
+  { keys: ['M'], action: 'Toggle the ScreenMap overlay' },
   { keys: ['?'], action: 'Show this list of shortcuts' },
 ];
