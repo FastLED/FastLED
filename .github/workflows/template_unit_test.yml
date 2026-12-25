@@ -409,6 +409,9 @@ jobs:
 
       - name: Test summary and failure logs
         if: always()
+        env:
+          FULL_OUTCOME: ${{ steps.run_tests.outcome }}
+          SMOKE_OUTCOME: ${{ steps.run_smoke.outcome }}
         run: |
           echo "############################################"
           echo "Last 100 lines of test.log (most recent output)"
@@ -432,8 +435,11 @@ jobs:
             done
             echo "TESTS FAILED: See failure logs above"
             exit 1
-          else
+          elif [ "$FULL_OUTCOME" = success ] || [ "$SMOKE_OUTCOME" = success ]; then
             echo "ALL UNIT TESTS PASSED"
+          else
+            echo "UNIT TESTS DID NOT PASS (full: $FULL_OUTCOME, smoke: $SMOKE_OUTCOME)."
+            echo "'skipped' for both means an earlier step failed; see that step."
           fi
         shell: bash
 
