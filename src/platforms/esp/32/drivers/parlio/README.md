@@ -78,7 +78,7 @@ size is free. The driver sorts the strips by length, picks the groups with the
 shortest total time, reuses one buffer for all of them, and logs once how many
 groups there are:
 
-| Strips | Sent as | Frame time |
+| Strips | Sent as | Time on the wire |
 |---|---|---:|
 | 9 x 200 | 1 + 8 | 2x |
 | 4 x 1,000 | 2 + 2 | 2x |
