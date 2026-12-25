@@ -55,8 +55,26 @@ on a C6 with 1000 WS2812B-V5 LEDs, 50 frames per case:
 
 3000 us is the longest gap the test can measure.
 
-With 600 LEDs there was no gap. The C6 numbers do not apply to other chips: the
-rest queue two transfers ahead, are not limited, and have not been measured.
+With 600 LEDs there was no gap.
+
+### ESP32-S3 and C3: strips over one DMA transfer prefer RMT
+
+These chips queue two transfers ahead, but the line still pauses at each 16 KB
+boundary. Measured on an S3, 50 frames per case, longest LOW in us:
+
+| Case | min / median / max |
+|---|---|
+| 1000 LEDs, Wi-Fi off | 87 / 92 / 102 |
+| 1000 LEDs, Wi-Fi scanning | 92 / 146 / 434 |
+| 1500 LEDs, sketch busy for 50 ms, second boundary | at least 3000 in all frames |
+
+With Wi-Fi off, two other builds of the same code gave 37 to 48 and 118 to
+136 us. An original WS2812 resets after 50 us, a WS2812B-V5 after 280 us. So a longer
+strip goes to RMT if the sketch enabled it (`FastLED.enable<fl::Bus::RMT>()`).
+If not, SPI still sends it and a warning (log level 2) names the limit. The C3
+was not measured; it queues transfers the same way.
+
+Other chips are not limited and have not been measured.
 Clocked strips such as APA102 use a different driver and have no reset gap.
 
 ## File Overview

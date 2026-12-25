@@ -89,7 +89,7 @@ FL_TEST_CASE("ChannelEngineSpi - one-chunk mode sends only strips that fit in on
                           Case{409, ChannelPixelFormat::RGBWW, true},
                           Case{410, ChannelPixelFormat::RGBWW, false}}) {
         mock.reset();
-        ChannelEngineSpi driver(mock, true);
+        ChannelEngineSpi driver(mock, LongSpiStrips::RMT_ONLY);
         auto strip = createStrip(c.leds, c.format);
         driver.enqueue(strip);
         driver.show();
@@ -125,7 +125,7 @@ FL_TEST_CASE("ChannelEngineSpi - a strip too long for one chunk goes to RMT or n
     mock.reset();
     {
         auto& manager = ChannelManager::registry();
-        ChannelEngineSpi spi(mock, true);
+        ChannelEngineSpi spi(mock, LongSpiStrips::RMT_ONLY);
         // PARLIO may leave gaps in long strips as well (#5803).
         auto parlio = fl::make_shared<CountingDriver>("PARLIO");
         auto rmt = fl::make_shared<CountingDriver>("RMT");
@@ -154,6 +154,43 @@ FL_TEST_CASE("ChannelEngineSpi - a strip too long for one chunk goes to RMT or n
 
         manager.removeDriver(rmt);
         manager.removeDriver(parlio);
+    }
+    mock.reset();
+}
+
+// ESP32-S3 and C3: the pause between chunks is short enough for many strips, so
+// a sketch that enabled only SPI must not go dark (#2304).
+FL_TEST_CASE("ChannelEngineSpi - PREFER_RMT hands a long strip to RMT, else still sends it") {
+    auto& mock = detail::SpiPeripheralMock::instance();
+    mock.reset();
+    {
+        auto& manager = ChannelManager::registry();
+        ChannelEngineSpi spi(mock, LongSpiStrips::PREFER_RMT);
+        auto rmt = fl::make_shared<CountingDriver>("RMT");
+        auto sendOverSpi = [&](size_t leds) {
+            const size_t before = mock.getTransactionCount();
+            spi.enqueue(createStrip(leds));
+            spi.show();
+            for (int i = 0; i < 100 && spi.poll() != IChannelDriver::DriverState::READY; ++i) {
+                mock.simulateTransactionComplete();
+            }
+            return mock.getTransactionCount() - before;
+        };
+
+        // RMT is not registered: all of the strip goes out over SPI.
+        FL_CHECK_EQ(sendOverSpi(700), 2u);
+
+        manager.addDriver(9901, rmt);
+        FL_CHECK_EQ(sendOverSpi(700), 0u);
+        FL_CHECK_EQ(rmt->strips, 1);
+        FL_CHECK_EQ(sendOverSpi(682), 1u);
+        FL_CHECK_EQ(rmt->strips, 1);
+
+        manager.setDriverEnabled("RMT", false);
+        FL_CHECK_EQ(sendOverSpi(700), 2u);
+        FL_CHECK_EQ(rmt->strips, 1);
+
+        manager.removeDriver(rmt);
     }
     mock.reset();
 }

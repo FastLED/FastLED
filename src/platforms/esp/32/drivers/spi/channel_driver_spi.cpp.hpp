@@ -133,11 +133,24 @@ constexpr bool kSpiUsePolling = false;
 /// may leave a gap in long strips too. Change this when #5803 has measured it.
 constexpr const char* kLongStripDriver = "RMT";
 
-/// @brief Compile the long-strip check only where it can be switched on
-#ifdef FASTLED_STUB_IMPL
-constexpr bool kHasOneChunkMode = true;
+/// @brief Rule for strips that need more than one transfer (#2304). The pause is
+/// at least 0.6 ms on a C6 and about 0.1 ms on an S3. The C3 is not measured, but
+/// queues transfers the same way as the S3.
+constexpr LongSpiStrips longStripRule() FL_NO_EXCEPT {
+#if defined(FL_IS_ESP_32C6)
+    return LongSpiStrips::RMT_ONLY;
+#elif defined(FL_IS_ESP_32S3) || defined(FL_IS_ESP_32C3)
+    return LongSpiStrips::PREFER_RMT;
 #else
-constexpr bool kHasOneChunkMode = kSpiUsePolling;
+    return LongSpiStrips::SEND;
+#endif
+}
+
+/// @brief Compile the long-strip check only where a rule can apply
+#ifdef FASTLED_STUB_IMPL
+constexpr bool kChecksLongStrips = true;
+#else
+constexpr bool kChecksLongStrips = longStripRule() != LongSpiStrips::SEND;
 #endif
 
 /// @brief Start an SPI transaction (non-blocking on both paths)
@@ -180,10 +193,10 @@ ChannelEngineSpi::ChannelEngineSpi() FL_NO_EXCEPT
     : ChannelEngineSpi(defaultSpiPeripheral()) {}
 
 ChannelEngineSpi::ChannelEngineSpi(detail::ISpiPeripheral& peripheral) FL_NO_EXCEPT
-    : ChannelEngineSpi(peripheral, kSpiUsePolling) {}
+    : ChannelEngineSpi(peripheral, longStripRule()) {}
 
-ChannelEngineSpi::ChannelEngineSpi(detail::ISpiPeripheral& peripheral, bool oneChunkPerFrame) FL_NO_EXCEPT
-    : mPeripheral(peripheral), mAllocationFailed(false), mOneChunkPerFrame(oneChunkPerFrame), mLastRetryFrame(0) {
+ChannelEngineSpi::ChannelEngineSpi(detail::ISpiPeripheral& peripheral, LongSpiStrips longStrips) FL_NO_EXCEPT
+    : mPeripheral(peripheral), mAllocationFailed(false), mLongStrips(longStrips), mLastRetryFrame(0) {
     FL_DBG("ChannelEngineSpi: Constructor called");
 }
 
@@ -351,16 +364,16 @@ void ChannelEngineSpi::enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT {
 
     // Checked here and not in canHandle(), which runs before the frame is
     // encoded and so cannot know its size.
-    if (kHasOneChunkMode && mOneChunkPerFrame &&
-        channelData->getSize() > kMaxLedBytesPerChunk) {
-        rerouteLongStrip(channelData);
+    if (kChecksLongStrips && mLongStrips != LongSpiStrips::SEND &&
+        channelData->getSize() > kMaxLedBytesPerChunk &&
+        rerouteLongStrip(channelData)) {
         return;
     }
 
     mEnqueuedChannels.push_back(channelData);
 }
 
-void ChannelEngineSpi::rerouteLongStrip(const ChannelDataPtr& channelData) FL_NO_EXCEPT {
+bool ChannelEngineSpi::rerouteLongStrip(const ChannelDataPtr& channelData) FL_NO_EXCEPT {
     const size_t bytes_per_led = fl::max<size_t>(channelData->getBytesPerPixel(), 1);
     const size_t leds = channelData->getSize() / bytes_per_led;
     const size_t max_leds = kMaxLedBytesPerChunk / bytes_per_led;
@@ -369,9 +382,16 @@ void ChannelEngineSpi::rerouteLongStrip(const ChannelDataPtr& channelData) FL_NO
     if (other && manager.isDriverEnabled(*other) && other->canHandle(channelData)) {
         FL_WARN_ONCE("SPI: the strip on pin " << channelData->getPin() << " has " << leds
                      << " LEDs, but on this chip SPI can send at most " << max_leds
-                     << " without a gap that resets the strip. Using " << kLongStripDriver << " instead.");
+                     << " without a gap that may reset the strip. Using " << kLongStripDriver << " instead.");
         other->enqueue(channelData);
-        return;
+        return true;
+    }
+    if (mLongStrips == LongSpiStrips::PREFER_RMT) {
+        FL_WARN_ONCE("SPI: the strip on pin " << channelData->getPin() << " has " << leds
+                     << " LEDs. On this chip the data pauses after every " << max_leds
+                     << " LEDs, which may reset the strip. Fix: FastLED.enable<fl::Bus::"
+                     << kLongStripDriver << ">(), or use shorter strips.");
+        return false;
     }
     // An error, not a warning: Arduino builds print only errors by default, and
     // the strip stays dark.
@@ -383,6 +403,7 @@ void ChannelEngineSpi::rerouteLongStrip(const ChannelDataPtr& channelData) FL_NO
                  << " without a gap that resets the strip. Fix: FastLED.enable<fl::Bus::"
                  << kLongStripDriver << ">(), or use shorter strips.");
     }
+    return true;
 }
 
 void ChannelEngineSpi::show() FL_NO_EXCEPT {
