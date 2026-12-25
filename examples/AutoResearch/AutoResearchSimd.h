@@ -1411,7 +1411,7 @@ inline int runSimdTests() {
     FL_PRINT("\n[SIMD AUTORESEARCH]");
     FL_PRINT("────────────────────────────────────────────────────────────────");
 
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)  // ok platform specific - prints which SIMD backend the compiler selected
     FL_PRINT("  SIMD Backend: x86 SSE2");
 #elif defined(__XTENSA__) && FL_XTENSA_HAS_PIE
     FL_PRINT("  SIMD Backend: Xtensa PIE (ESP32-S3)");

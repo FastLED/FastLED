@@ -13,7 +13,9 @@ _AUTORESEARCH = Path(__file__).resolve().parents[2] / "examples" / "AutoResearch
 _DIRECTIVE = re.compile(r"^\s*#\s*(ifdef|ifndef|if|elif|endif)\b")
 _PLATFORM_MACRO = re.compile(
     r"\b(?:FL_IS_\w+|ARDUINO_\w+|FASTLED_ESP\w*|ESP32\w*|ESP8266|ESP_PLATFORM"
-    r"|PICO_\w+|CONFIG_IDF_\w+|__AVR\w*__|__IMXRT\w*__|__arm__)\b"
+    r"|PICO_\w+|CONFIG_IDF_\w+|__AVR\w*__|__IMXRT\w*__"
+    r"|__arm__|__aarch64__|__ARM_\w+|__riscv\w*|__XTENSA\w*__|__xtensa__"
+    r"|__x86_64__|__i386__|__amd64__|_M_\w+)\b"
 )
 _MARKER = re.compile(r"//\s*ok platform specific - \S+")
 
@@ -65,8 +67,11 @@ def test_finder_needs_a_reason_per_block() -> None:
 #endif
 #if defined(A) // FL_IS_RP
 #endif
+#if defined(__riscv) && __riscv_xlen == 32
+#elif defined(_M_X64)
+#endif
 """
-    assert find_unmarked_platform_branches(text) == [1, 2, 7]
+    assert find_unmarked_platform_branches(text) == [1, 2, 7, 12, 13]
 
 
 def test_platform_branches_have_a_reason() -> None:
