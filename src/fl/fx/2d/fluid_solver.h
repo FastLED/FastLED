@@ -410,8 +410,6 @@ struct FluidFixedOps {
 /// The alternative is VorticityConfinement in vorticity_confinement.h.
 class NoVorticity {
   protected:
-    template <typename Solver>
-    void beforeAdvect(const Solver &, float) FL_NO_EXCEPT {}
     template <typename Solver> void afterAdvect(Solver &, float) FL_NO_EXCEPT {}
 };
 
@@ -514,7 +512,6 @@ class FluidSolver : public Vorticity {
         diffuse(1, mU0, mU, viscosity, dt, iter);
         diffuse(2, mV0, mV, viscosity, dt, iter);
         project(mU0, mV0, iter);
-        Vorticity::beforeAdvect(*this, dt);
         advect(1, mU, mU0, mU0, mV0, dt);
         advect(2, mV, mV0, mU0, mV0, dt);
         Vorticity::afterAdvect(*this, dt);

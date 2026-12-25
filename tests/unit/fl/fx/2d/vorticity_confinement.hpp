@@ -10,6 +10,7 @@
 #include "test.h"
 #include "fl/math/math.h"
 #include "fl/stl/limits.h"
+#include "fl/stl/vector.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -253,6 +254,78 @@ template <typename Ops> void checkRefusedForceLeavesNoTrace() {
 FL_TEST_CASE("FluidSim vorticity - a refused force leaves no trace") {
     checkRefusedForceLeavesNoTrace<FluidFloatOps>();
     checkRefusedForceLeavesNoTrace<FluidFixedOps>();
+}
+
+namespace {
+
+/// The fields a solver hands to its policy, open to the test.
+template <typename Ops> struct Fields {
+    using Cell = typename Ops::Cell;
+    Fields(u16 w, u16 h) : mW(w), mH(h), mStride(w + 2u) {
+        fl::vector<Cell> *const all[] = {&mU, &mV, &mU0, &mV0, &mP};
+        for (fl::vector<Cell> *field : all) {
+            field->resize(mStride * (h + 2u), Cell(0));
+        }
+    }
+    size_t ix(u16 i, u16 j) const { return i + size_t(mStride) * j; }
+    void setBnd(u8, fl::vector<Cell> &) {}
+    fl::vector<Cell> mU, mV, mU0, mV0, mP;
+    u16 mW, mH;
+    u32 mStride;
+};
+
+template <typename Ops> struct OpenPolicy : VorticityConfinement<Ops> {
+    using VorticityConfinement<Ops>::afterAdvect;
+};
+
+i64 exactEnergy(const Fields<FluidFixedOps> &s) {
+    i64 total = 0;
+    for (size_t idx = 0; idx < s.mU.size(); ++idx) {
+        total += static_cast<i64>(s.mU[idx]) * s.mU[idx] +
+                 static_cast<i64>(s.mV[idx]) * s.mV[idx];
+    }
+    return total;
+}
+
+} // namespace
+
+FL_TEST_CASE("FluidSim vorticity - rounding never adds energy") {
+    u32 seed = 1;
+    const auto noise = [&seed](i32 limit) {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<i32>((seed >> 8) % (2u * limit + 1u)) - limit;
+    };
+    int applied = 0;
+    const i32 speeds[] = {3, 100, 5000, 1000000};
+    for (i32 speed : speeds) {
+        for (int round = 0; round < 200; ++round) {
+            // Advection changed every cell by at most one unit.
+            Fields<FluidFixedOps> fields(16, 12);
+            i64 before = 0;
+            for (u16 j = 1; j <= fields.mH; ++j) {
+                for (u16 i = 1; i <= fields.mW; ++i) {
+                    const size_t idx = fields.ix(i, j);
+                    fields.mU[idx] = noise(speed);
+                    fields.mV[idx] = noise(speed);
+                    const i32 u0 = fields.mU[idx] + noise(1);
+                    const i32 v0 = fields.mV[idx] + noise(1);
+                    fields.mU0[idx] = u0;
+                    fields.mV0[idx] = v0;
+                    before += static_cast<i64>(u0) * u0 +
+                              static_cast<i64>(v0) * v0;
+                }
+            }
+            const i64 after = exactEnergy(fields);
+            OpenPolicy<FluidFixedOps> policy;
+            policy.setStrength(1.0e6f);
+            policy.afterAdvect(fields, kDt);
+            const i64 end = exactEnergy(fields);
+            FL_REQUIRE_LE(end, fl::max(before, after));
+            applied += end != after ? 1 : 0;
+        }
+    }
+    // The check above means nothing if the force is always refused.
+    FL_CHECK_GT(applied, 100);
 }
 
 FL_TEST_CASE("FluidSim vorticity - the share never exceeds the energy budget") {

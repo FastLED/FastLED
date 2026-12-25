@@ -8,9 +8,10 @@
 /// that pushes along existing vortices to give some of that spin back.
 ///
 /// On its own that force grows with the flow it feeds, so a large strength
-/// would blow the simulation up. Here it may return at most nine tenths of the
-/// kinetic energy the same step's advection removed, whatever the strength, so
-/// the force can never add more energy than the step has just lost.
+/// would blow the simulation up. Here it returns at most nine tenths of the
+/// kinetic energy the same step's advection removed, whatever the strength. The
+/// last tenth covers rounding: if the rounded velocities would still add more
+/// than advection removed, the step gets no force.
 
 #pragma once
 
@@ -30,7 +31,21 @@ template <typename Ops> struct VorticityMath;
 
 template <> struct VorticityMath<FluidFloatOps> {
     using Cell = float;
-    using Energy = float;
+    using Term = float;
+
+    /// Sum of dot() terms.
+    class Energy {
+      public:
+        explicit Energy(const VorticityMath &) FL_NO_EXCEPT {}
+        void add(float term) FL_NO_EXCEPT { mSum += term; }
+        void subtract(float term) FL_NO_EXCEPT { mSum -= term; }
+        /// True for NaN as well.
+        bool negative() const FL_NO_EXCEPT { return !(mSum >= 0.0f); }
+        float value() const FL_NO_EXCEPT { return mSum; }
+
+      private:
+        float mSum = 0.0f;
+    };
 
     /// gain is strength * dt, 0..1.
     VorticityMath(size_t cells, float gain) FL_NO_EXCEPT : mGain(gain) {
@@ -47,7 +62,7 @@ template <> struct VorticityMath<FluidFloatOps> {
         fu = gy * k;
         fv = -gx * k;
     }
-    Energy dot(Cell a, Cell b, Cell c, Cell d) const FL_NO_EXCEPT {
+    static float dot(Cell a, Cell b, Cell c, Cell d) FL_NO_EXCEPT {
         return a * b + c * d;
     }
     static Cell apply(Cell vel, Cell f, float share) FL_NO_EXCEPT {
@@ -61,11 +76,37 @@ template <> struct VorticityMath<FluidFloatOps> {
 template <> struct VorticityMath<FluidFixedOps> {
     using Ops = FluidFixedOps;
     using Cell = i32;
-    using Energy = i64;
+    using Term = i64;
+
+    /// Exact sum of dot() terms. Whole units of 2^mShift and the rest are kept
+    /// apart, because the plain sum could overflow on a large, fast grid.
+    class Energy {
+      public:
+        explicit Energy(const VorticityMath &math) FL_NO_EXCEPT
+            : mShift(math.mShift) {}
+        void add(i64 term) FL_NO_EXCEPT {
+            mUnits += term >> mShift;
+            mRest += term & ((static_cast<i64>(1) << mShift) - 1);
+        }
+        void subtract(i64 term) FL_NO_EXCEPT { add(-term); }
+        bool negative() const FL_NO_EXCEPT {
+            return mUnits + (mRest >> mShift) < 0;
+        }
+        float value() const FL_NO_EXCEPT {
+            return static_cast<float>(mUnits) *
+                       static_cast<float>(static_cast<i64>(1) << mShift) +
+                   static_cast<float>(mRest);
+        }
+
+      private:
+        i64 mUnits = 0;
+        i64 mRest = 0;
+        int mShift;
+    };
 
     VorticityMath(size_t cells, float gain) FL_NO_EXCEPT
         : mGain(Ops::toFixed(gain, 16, 65536)) {
-        // One dot() is at most 2^(59 - shift). Keep the whole sum below 2^62.
+        // One term is at most 2^59. Keep the sum of the units below 2^62.
         while ((cells >> (mShift + 3)) > 0u) {
             ++mShift;
         }
@@ -106,9 +147,8 @@ template <> struct VorticityMath<FluidFixedOps> {
         fu = scale(push, gy * 32768 / length);
         fv = Ops::negate(scale(push, gx * 32768 / length));
     }
-    Energy dot(Cell a, Cell b, Cell c, Cell d) const FL_NO_EXCEPT {
-        return ((static_cast<i64>(a) * b) >> mShift) +
-               ((static_cast<i64>(c) * d) >> mShift);
+    static i64 dot(Cell a, Cell b, Cell c, Cell d) FL_NO_EXCEPT {
+        return static_cast<i64>(a) * b + static_cast<i64>(c) * d;
     }
     using Share = i32;
     static Share toShare(float share) FL_NO_EXCEPT {
@@ -128,7 +168,7 @@ template <> struct VorticityMath<FluidFixedOps> {
 
 /// FluidSolver policy that adds the confinement force between advection and
 /// the final projection. Uses the solver's scratch fields, so it needs no
-/// memory of its own beyond these two values.
+/// memory of its own.
 template <typename Ops> class VorticityConfinement {
   public:
     /// Fraction of the energy lost to advection that may be returned.
@@ -157,22 +197,6 @@ template <typename Ops> class VorticityConfinement {
 
   protected:
     template <typename Solver>
-    void beforeAdvect(const Solver &s, float dt) FL_NO_EXCEPT {
-        if (mStrength <= 0.0f) {
-            return;
-        }
-        const Math math = makeMath(s, dt);
-        mEnergy = 0;
-        for (u16 j = 1; j <= s.mH; ++j) {
-            for (u16 i = 1; i <= s.mW; ++i) {
-                const size_t idx = s.ix(i, j);
-                mEnergy += math.dot(s.mU0[idx], s.mU0[idx], s.mV0[idx],
-                                    s.mV0[idx]);
-            }
-        }
-    }
-
-    template <typename Solver>
     void afterAdvect(Solver &s, float dt) FL_NO_EXCEPT {
         if (mStrength <= 0.0f) {
             return;
@@ -188,10 +212,11 @@ template <typename Ops> class VorticityConfinement {
         }
         s.setBnd(0, s.mP);
 
-        // mU0 and mV0 are not read again in this step: collect the force there.
-        Energy after = 0;
-        Energy along = 0;
-        Energy square = 0;
+        // mU0 and mV0 hold the velocities from before advection. They are not
+        // read again in this step, so the force replaces them.
+        Energy removed(math);
+        Energy along(math);
+        Energy square(math);
         for (u16 j = 1; j <= s.mH; ++j) {
             for (u16 i = 1; i <= s.mW; ++i) {
                 const size_t idx = s.ix(i, j);
@@ -203,24 +228,23 @@ template <typename Ops> class VorticityConfinement {
                            Math::magnitude(s.mP[idx + s.mStride]) -
                                Math::magnitude(s.mP[idx - s.mStride]),
                            fu, fv);
-                s.mU0[idx] = fu;
-                s.mV0[idx] = fv;
                 const Cell u = s.mU[idx];
                 const Cell v = s.mV[idx];
-                after += math.dot(u, u, v, v);
-                along += math.dot(u, fu, v, fv);
-                square += math.dot(fu, fu, fv, fv);
+                removed.subtract(energyChange(s.mU0[idx], s.mV0[idx], u, v));
+                along.add(Math::dot(u, fu, v, fv));
+                square.add(Math::dot(fu, fu, fv, fv));
+                s.mU0[idx] = fu;
+                s.mV0[idx] = fv;
             }
         }
 
         const float share = affordableShare(
-            energyReturn() * static_cast<float>(mEnergy - after),
-            static_cast<float>(along), static_cast<float>(square));
+            energyReturn() * removed.value(), along.value(), square.value());
         if (share > 0.0f) {
-            applyForce(s, Math::toShare(share));
+            applyForce(s, Math::toShare(share), removed);
         }
-        // The next step's diffusion starts from what these two hold, so the
-        // force must not stay there.
+        // These two are the first guess of the next step's diffusion, so the
+        // force must not stay there. The current velocities are a good guess.
         for (size_t idx = 0; idx < s.mU.size(); ++idx) {
             s.mU0[idx] = s.mU[idx];
             s.mV0[idx] = s.mV[idx];
@@ -237,14 +261,35 @@ template <typename Ops> class VorticityConfinement {
         return Math(s.mU.size(), fl::min(mStrength * dt, 1.0f));
     }
 
+    /// |to|^2 - |from|^2
+    static typename Math::Term energyChange(Cell fromU, Cell fromV, Cell toU,
+                                            Cell toV) FL_NO_EXCEPT {
+        return Math::dot(toU - fromU, toU + fromU, toV - fromV, toV + fromV);
+    }
+
+    /// Adds the given share of the force in mU0 and mV0 to the velocities,
+    /// unless the rounded result gains more energy than advection removed.
     template <typename Solver>
-    static void applyForce(Solver &s,
-                           typename Math::Share share) FL_NO_EXCEPT {
+    static void applyForce(Solver &s, typename Math::Share share,
+                           Energy removed) FL_NO_EXCEPT {
         for (u16 j = 1; j <= s.mH; ++j) {
             for (u16 i = 1; i <= s.mW; ++i) {
                 const size_t idx = s.ix(i, j);
-                s.mU[idx] = Math::apply(s.mU[idx], s.mU0[idx], share);
-                s.mV[idx] = Math::apply(s.mV[idx], s.mV0[idx], share);
+                const Cell u = s.mU[idx];
+                const Cell v = s.mV[idx];
+                s.mU0[idx] = Math::apply(u, s.mU0[idx], share);
+                s.mV0[idx] = Math::apply(v, s.mV0[idx], share);
+                removed.subtract(energyChange(u, v, s.mU0[idx], s.mV0[idx]));
+            }
+        }
+        if (removed.negative()) {
+            return;
+        }
+        for (u16 j = 1; j <= s.mH; ++j) {
+            for (u16 i = 1; i <= s.mW; ++i) {
+                const size_t idx = s.ix(i, j);
+                s.mU[idx] = s.mU0[idx];
+                s.mV[idx] = s.mV0[idx];
             }
         }
         s.setBnd(1, s.mU);
@@ -252,7 +297,6 @@ template <typename Ops> class VorticityConfinement {
     }
 
     float mStrength = 5.0f;
-    Energy mEnergy = 0;
 };
 
 } // namespace detail
