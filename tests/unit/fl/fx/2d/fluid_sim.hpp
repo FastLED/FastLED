@@ -147,4 +147,85 @@ FL_TEST_CASE("FluidSim - empty grid, degenerate splats, and setXYMap resize are 
     FL_CHECK_GE(peak, 0.0f);
 }
 
+namespace {
+
+// The three moving jets of FluidSim::draw(), reduced to fixed positions.
+template <typename Ops>
+void stepJets(detail::FluidSolver<Ops> &solver, int frame, float force,
+              float dye, float dissipation, u16 iterations) {
+    const float dt = 0.016f;
+    for (int k = 0; k < 3; ++k) {
+        const float angle = 0.02f * static_cast<float>(frame) +
+                            2.094f * static_cast<float>(k);
+        const float x = solver.width() * (0.5f + 0.3f * fl::sinf(angle));
+        const float y = solver.height() * (0.5f + 0.3f * fl::cosf(angle));
+        solver.addForce(dt, x, y, force * fl::cosf(angle * 1.7f),
+                        force * fl::sinf(angle * 1.7f), 2.5f);
+        solver.addDensity(dt, x, y, dye, 2.5f);
+    }
+    solver.step(dt, 0.0001f, 0.0001f, dissipation, iterations);
+}
+
+} // namespace
+
+FL_TEST_CASE("FluidSim - fixed-point cells track float cells") {
+    // #5418: the tier used on RISC-V parts without an FPU. One display step
+    // is densityRange / 255 = 0.0012.
+    const u16 sizes[][2] = {{16, 16}, {48, 32}, {64, 64}};
+    for (const auto &size : sizes) {
+        detail::FluidSolver<detail::FluidFloatOps> reference;
+        detail::FluidSolver<detail::FluidFixedOps> fixed;
+        FL_REQUIRE(reference.resize(size[0], size[1]));
+        FL_REQUIRE(fixed.resize(size[0], size[1]));
+        float worst = 0.0f;
+        float peak = 0.0f;
+        for (int frame = 0; frame < 150; ++frame) {
+            stepJets(reference, frame, 12.0f, 0.9f, 0.995f, 12);
+            stepJets(fixed, frame, 12.0f, 0.9f, 0.995f, 12);
+            for (u16 y = 0; y < size[1]; ++y) {
+                for (u16 x = 0; x < size[0]; ++x) {
+                    const float want = reference.density(x, y);
+                    peak = fl::max(peak, want);
+                    worst = fl::max(worst,
+                                    fl::abs(fixed.density(x, y) - want));
+                }
+            }
+        }
+        FL_CHECK_GT(peak, 0.1f);
+        FL_CHECK_LT(worst, 0.0012f);
+    }
+}
+
+FL_TEST_CASE("FluidSim - fixed-point cells saturate instead of wrapping") {
+    detail::FluidSolver<detail::FluidFixedOps> solver;
+    FL_REQUIRE(solver.resize(24, 16));
+    for (int frame = 0; frame < 60; ++frame) {
+        stepJets(solver, frame, 1e9f, 1e9f, 1.0f, 40);
+    }
+    float peak = 0.0f;
+    for (u16 y = 0; y < 16; ++y) {
+        for (u16 x = 0; x < 24; ++x) {
+            const float d = solver.density(x, y);
+            FL_REQUIRE_GE(d, 0.0f);
+            FL_REQUIRE_LE(d, 512.0f);
+            peak = fl::max(peak, d);
+        }
+    }
+    FL_CHECK_GT(peak, 100.0f);
+}
+
+FL_TEST_CASE("FluidSim - fixed-point dye fades out under slow dissipation") {
+    detail::FluidSolver<detail::FluidFixedOps> solver;
+    FL_REQUIRE(solver.resize(8, 8));
+    solver.addDensity(1.0f, 4.0f, 4.0f, 0.5f, 2.0f);
+    for (int frame = 0; frame < 20000; ++frame) {
+        solver.step(0.016f, 0.0f, 0.0f, 0.9995f, 1);
+    }
+    for (u16 y = 0; y < 8; ++y) {
+        for (u16 x = 0; x < 8; ++x) {
+            FL_CHECK_LT(solver.density(x, y), 0.002f); // blackLevel is 0.020
+        }
+    }
+}
+
 } // FL_TEST_FILE

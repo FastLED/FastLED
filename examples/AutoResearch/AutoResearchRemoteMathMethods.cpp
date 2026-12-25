@@ -55,6 +55,29 @@
 #include "fl/fx/frame.h"
 #include "fl/fx/2d/fluid_sim.h"
 
+namespace {
+
+// Microseconds per solver step() with the default FluidSim settings, for one
+// cell type. Rendering and jet injection are not included.
+template <typename Ops> double fluidStepUs(int w, int h, int frames) {
+    fl::detail::FluidSolver<Ops> solver;
+    if (!solver.resize(static_cast<fl::u16>(w), static_cast<fl::u16>(h))) {
+        return -1.0;
+    }
+    const fl::FluidSimConfig cfg;
+    const float dt = 0.016f;
+    solver.addForce(dt, w * 0.5f, h * 0.5f, cfg.forceStrength, 0.0f,
+                    cfg.splatRadius);
+    solver.addDensity(dt, w * 0.5f, h * 0.5f, cfg.dyeEnergy, cfg.splatRadius);
+    const fl::u32 t0 = fl::micros();
+    for (int i = 0; i < frames; ++i) {
+        solver.step(dt, cfg.viscosity, cfg.diffusion, cfg.dissipation,
+                    cfg.iterations);
+    }
+    return static_cast<double>(fl::micros() - t0) / static_cast<double>(frames);
+}
+
+} // namespace
 
 void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
     // Register "testSimd" function - run comprehensive SIMD test suite
@@ -192,7 +215,9 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
     // Register "fluidSimPerf" - fl::FluidSim per-frame cost (#5418).
     // Runs draw() on a WxH grid (default 48x32, the #5418 target) with a
     // synthetic 16 ms clock so every frame is one solver substep with the
-    // default auto-injected jets. Args: {W, H, frames} (optional).
+    // default auto-injected jets. Also times the bare solver step with float
+    // and with fixed-point cells, so one run shows which suits this core.
+    // Args: {W, H, frames} (optional).
     remote.bind("fluidSimPerf", [](const fl::json& args) -> fl::json {
         int W = 48;
         int H = 32;
@@ -225,6 +250,14 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
         }
         fl::XYMap xy = fl::XYMap::constructRectangularGrid(
             static_cast<fl::u16>(W), static_cast<fl::u16>(H));
+        // Before FluidSim exists: a second solver may not fit beside it. Two
+        // steps are enough, since every step does the same work, and a float
+        // step takes 0.26 s on an ESP32-C6: with more of them this call
+        // would outlast the 5 s task watchdog.
+        const double floatStepUs =
+            fluidStepUs<fl::detail::FluidFloatOps>(W, H, 2);
+        const double fixedStepUs =
+            fluidStepUs<fl::detail::FluidFixedOps>(W, H, 2);
         fl::FluidSim sim(xy);
         fl::vector<CRGB> leds(static_cast<fl::size>(W * H));
         fl::span<CRGB> span(leds.data(), leds.size());
@@ -243,6 +276,11 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
         response.set("us_per_frame", usPerFrame);
         response.set("fps", usPerFrame > 0.0 ? 1000000.0 / usPerFrame : 0.0);
         response.set("peak_density", static_cast<double>(sim.peakDensity()));
+        response.set("step_float_us", floatStepUs);
+        response.set("step_fixed_us", fixedStepUs);
+        response.set("fixed_cells",
+                     fl::is_same<fl::detail::FluidOps,
+                                 fl::detail::FluidFixedOps>::value);
         return response;
     });
 
