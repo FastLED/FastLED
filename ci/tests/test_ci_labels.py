@@ -95,7 +95,7 @@ def test_invalid_labels_fail_and_forks_are_blocked() -> None:
     assert select("pull_request", pr_event(["ci-full"], fork=True), LABELS).cells == []
 
 
-def test_generated_guards_and_exact_sha_checkout_do_not_drift() -> None:
+def test_generated_guards_do_not_drift() -> None:
     for workflow, entries in JOBS.items():
         path = ROOT / ".github" / "workflows" / workflow
         source = path.read_text(encoding="utf-8")
@@ -104,16 +104,18 @@ def test_generated_guards_and_exact_sha_checkout_do_not_drift() -> None:
         assert {"labeled", "unlabeled", "synchronize"} <= set(
             data["on"]["pull_request"]["types"]
         )
-    for name in (
-        "build_template.yml",
-        "build_template_binary_size.yml",
-        "template_unit_test.yml",
-        "template_example_test.yml",
-        "qemu_template.yml",
-        "avr8js_docker_template.yml",
-    ):
-        text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
-        assert "ref: ${{ github.event.pull_request.head.sha || github.sha }}" in text
+
+
+def test_checkouts_use_the_commit_the_workflow_comes_from() -> None:
+    """GitHub reads a PR's workflows from its merge commit. Checking out the PR
+    head instead pairs them with older scripts whenever the branch is behind."""
+    pinned: list[str] = []
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip().startswith("ref:"):
+                pinned.append(f"{path.name}: {line.strip()}")
+    # A release tags the exact commit its manual run was given.
+    assert set(pinned) == {"release.yml: ref: ${{ inputs.candidate_sha }}"}
 
 
 def test_registry_change_requires_regenerating_guards(tmp_path: Path) -> None:

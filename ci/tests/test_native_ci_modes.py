@@ -78,7 +78,6 @@ def test_reusable_unit_template_has_distinct_full_and_smoke_paths() -> None:
     assert "bash ci-native cpp" in source
     assert "uv run test.py --py --clean" in source
     assert "./test --clang --no-parallel --unit" in source
-    assert "github.event.pull_request.head.sha || github.sha" in source
 
 
 def test_esp32s3_full_sweep_has_bounded_timeout_headroom() -> None:

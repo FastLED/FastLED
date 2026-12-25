@@ -102,7 +102,7 @@ public:
     // Configuration
     void setConfidenceThreshold(float threshold) FL_NO_EXCEPT { mConfidenceThreshold = threshold; }
     void setMinDuration(u32 ms) FL_NO_EXCEPT { mMinKeyDuration = ms; }
-    void setAveragingFrames(int frames) FL_NO_EXCEPT { mAveragingFrames = frames; }
+    void setAveragingFrames(int frames) FL_NO_EXCEPT;
 
 private:
     // Current state
