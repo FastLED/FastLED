@@ -12,12 +12,10 @@
 #include "AutoResearchTest.h"
 
 #include "platforms/arm/rp/is_rp.h"
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
 // kRpPioRxEdgeCapacity bounds the static DMA/edge pool the RP PIO RX device
 // writes into; the capture request must never exceed it.
-#include "platforms/arm/rp/rpcommon/rx_pio_channel.h"  // IWYU pragma: keep
-#endif
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
+#include "fl/channels/rx/pio_geometry.h"  // IWYU pragma: keep
+#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - the PIO receiver test counts edges in an ISR on RP only
 #include "fl/stl/atomic.h"
 #include "fl/stl/isr.h"
 // lastActualBaud() identifies the UART geometry the transmitter actually ran,
@@ -64,7 +62,7 @@
 #include "fl/stl/vector.h"
 #include "fl/stl/iterator.h"
 
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
+#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - the PIO receiver test counts edges in an ISR on RP only
 void countRpPioRxRisingEdges(void* user_data) {
     auto* edges = static_cast<fl::atomic_int*>(user_data);
     if (edges != nullptr) {
@@ -74,7 +72,7 @@ void countRpPioRxRisingEdges(void* user_data) {
 #endif
 
 // Phase 0: Include PARLIO debug instrumentation
-#if defined(ESP32) && FASTLED_ESP32_HAS_PARLIO
+#if defined(ESP32) && FASTLED_ESP32_HAS_PARLIO  // ok platform specific - dumps the debug counters of the ESP32 PARLIO driver
 #include "platforms/esp/32/drivers/parlio/channel_driver_parlio.h"
 #endif
 
@@ -434,7 +432,7 @@ static fl::ChipsetTiming resolveUartWireTiming(const fl::ChipsetTimingConfig& ti
                                                const char* driver_name) {
     (void)driver_name;
     fl::ChipsetTiming uart_timing{0, 0, 0, 0, nullptr};
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
+#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - only the RP UART bus reports the baud rate it ran at
     if (fl::strcmp(driver_name, "UART0") == 0) {
         uart_timing =
             fl::BusTraits<fl::Bus::UART, 0>::instance().lastWireTiming();
@@ -602,7 +600,7 @@ size_t capture(fl::shared_ptr<fl::RxChannel> rx_channel,
     bool is_object_fled_driver = (fl::strcmp(driver_name, "OBJECT_FLED") == 0);
     rx_config.edge_capacity = fl::validation::captureEdgeCapacity(
         rx_buffer.size(), expected_data_bytes, rx_channel->backend());
-#if defined(FL_IS_TEENSY_4X)
+#if defined(FL_IS_TEENSY_4X)  // ok platform specific - only the FlexPWM receiver of Teensy 4.x decodes while it captures
     // Teensy 4.x FlexPWM RX streams captures through a small DMA ring and
     // keeps only decoded bytes, so size it to this frame rather than to the
     // shared result buffer. FlexIO RX still stores edges: leave it alone.
@@ -615,7 +613,7 @@ size_t capture(fl::shared_ptr<fl::RxChannel> rx_channel,
         FL_ERROR("[CAPTURE] RX edge-capacity overflow");
         return 0;
     }
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
+#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - the PIO receiver with a static edge pool exists only on RP
     // RP's platform-default RX resolves to PIO, while RxChannel retains the
     // requested PLATFORM_DEFAULT enum. Recognize both that public default and
     // an explicit PIO backend so the DMA capture is sized per frame.
@@ -774,7 +772,7 @@ size_t capture(fl::shared_ptr<fl::RxChannel> rx_channel,
             AR_FL_WARN("[CAPTURE] RX armed, calling FastLED.show()...");
         }
 
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
+#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - the PIO receiver test counts edges in an ISR on RP only
         fl::atomic_int rising_edges(0);
         fl::isr::handle edge_counter;
         bool edge_counter_attached = false;
@@ -802,7 +800,7 @@ size_t capture(fl::shared_ptr<fl::RxChannel> rx_channel,
         if (logs_enabled) {
             AR_FL_WARN("[CAPTURE] FastLED.show() returned, calling wait...");
         }
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
+#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - the PIO receiver test counts edges in an ISR on RP only
         if (edge_counter_attached && edge_counter.is_valid()) {
             fl::isr::detach_handler(edge_counter);
         }

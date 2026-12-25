@@ -45,6 +45,10 @@ class CompilationConfig:
     )
     no_parallel: bool = False  # Disable parallel compilation (currently a no-op)
 
+    # True unless "all" or "smoke" chose the examples. Those sweeps may skip
+    # everything on a small board; a named example that is skipped is an error.
+    examples_named: bool = True
+
     # Info options
     build_info: Optional[Path] = None  # Output file path for build info JSON
 
@@ -283,6 +287,7 @@ class CompilationArgumentParser:
             wasm_run=args.run,
             skip_filters=skip_filters,
             no_parallel=args.no_parallel,
+            examples_named=not {"all", "smoke"} & set(self._requested_examples(args)),
             build_info=Path(args.build_info)
             if hasattr(args, "build_info") and args.build_info
             else None,
@@ -313,6 +318,25 @@ class CompilationArgumentParser:
 
         return boards
 
+    def _requested_examples(self, args: argparse.Namespace) -> list[str]:
+        """Return the example names and keywords from the command line.
+
+        `--examples A B C` parses A as the option value and B C as
+        positionals; merge both (order-preserving, de-duplicated) instead of
+        letting the positionals silently drop the --examples value (#4805).
+        """
+        requested: list[str] = []
+        if args.examples:
+            requested.extend(ex for ex in args.examples.split(",") if ex)
+        if args.positional_examples:
+            requested.extend(args.positional_examples)
+        examples: list[str] = []
+        for ex in requested:
+            normalized = self._normalize_example(ex)
+            if normalized not in examples:
+                examples.append(normalized)
+        return examples
+
     def _resolve_examples(
         self, args: argparse.Namespace, no_filter: bool = False
     ) -> tuple[list[str], bool]:
@@ -325,25 +349,8 @@ class CompilationArgumentParser:
             Tuple of (examples, skip_filters) where skip_filters is True when filters
             should be bypassed (when specific sketches are requested or --no-filter is used)
         """
-        # Track if 'all' was used for auto-discovery
-
-        # `--examples A B C` parses A as the option value and B C as
-        # positionals; merge both (order-preserving, de-duplicated) instead of
-        # letting the positionals silently drop the --examples value (#4805).
-        requested: list[str] = []
-        if args.examples:
-            requested.extend(ex for ex in args.examples.split(",") if ex)
-        if args.positional_examples:
-            requested.extend(args.positional_examples)
-        if requested:
-            examples = []
-            for ex in requested:
-                normalized = self._normalize_example(ex)
-                if normalized not in examples:
-                    examples.append(normalized)
-        else:
-            # Default to Blink if no examples specified
-            examples = ["Blink"]
+        # Default to Blink if no examples specified
+        examples = self._requested_examples(args) or ["Blink"]
 
         # Check for special 'all' keyword
         requested_all = "all" in examples
