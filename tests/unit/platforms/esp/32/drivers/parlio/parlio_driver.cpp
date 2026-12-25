@@ -3943,6 +3943,65 @@ FL_TEST_CASE("ParlioEngine releases ring buffers on failed TX reinstall (#5491)"
     FL_CHECK_EQ(mock.getActiveDmaAllocationCount(), initialAllocations);
 }
 
+FL_TEST_CASE("ParlioEngine - a kept buffer is measured by its own size (#5805)") {
+    resetMockFull();
+    auto& engine = ParlioEngine::getInstance();
+    auto& mock = ParlioPeripheralMock::instance();
+    const auto timing = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
+
+    FL_REQUIRE(engine.initialize(1, {1}, timing, 10));
+    engine.setBufferReserve(20000);
+    mock.setInitializeFailure(true);
+    FL_CHECK_FALSE(engine.initialize(2, {1, 2}, timing, 10));
+    mock.setInitializeFailure(false);
+
+    // The old buffer is far smaller than the reserve, so a new one is needed.
+    mock.setDmaAllocationLimit(64);
+    FL_CHECK_FALSE(engine.initialize(2, {1, 2}, timing, 10));
+    mock.setDmaAllocationLimit(0);
+    FL_CHECK(engine.initialize(2, {1, 2}, timing, 10));
+    engine.setBufferReserve(0);
+}
+
+FL_TEST_CASE("ParlioPeripheralMock - a held transfer ends once and keeps to its own record") {
+    resetMockFull();
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::vector<int> pins;
+    pins.push_back(1);
+    FL_REQUIRE(mock.initialize(ParlioPeripheralConfig(
+        pins, 8000000, 4, 64, ParlioBitPackOrder::FL_PARLIO_MSB, false)));
+    int done = 0;
+    auto count = +[](void*, const void*, void* ctx) FL_NO_EXCEPT {
+        ++*static_cast<int*>(ctx);
+        return false;
+    };
+    FL_REQUIRE(mock.registerTxDoneCallback(reinterpret_cast<void*>(count), &done)); // ok reinterpret cast
+    FL_REQUIRE(mock.enable());
+    mock.setHoldTransfers(true);
+
+    u8 first[4] = {1, 1, 1, 1};
+    FL_REQUIRE(mock.transmit(first, 32, 0));
+    mock.simulateTransmitComplete();
+    FL_CHECK_EQ(done, 1);
+    first[0] = 9; // free to reuse now
+    mock.delay(1);
+    FL_CHECK_EQ(done, 1);
+    FL_CHECK_EQ(int(mock.getTransmissionHistory()[0].buffer_copy[0]), 1);
+
+    // Clearing the records must not let an old transfer write into a new one.
+    u8 second[4] = {2, 2, 2, 2};
+    FL_REQUIRE(mock.transmit(first, 32, 0));
+    mock.clearTransmissionHistory();
+    FL_REQUIRE(mock.transmit(second, 32, 0));
+    mock.delay(1);
+    FL_CHECK_EQ(int(mock.getTransmissionHistory()[0].buffer_copy[0]), 2);
+    mock.delay(1);
+    FL_CHECK_EQ(done, 3);
+    mock.setHoldTransfers(false);
+    mock.registerTxDoneCallback(nullptr, nullptr);
+    resetMockFull();
+}
+
 FL_TEST_CASE("ChannelDriverPARLIOImpl - 3 timing groups stay DRAINING until all groups complete") {
     resetMockFull();
 

@@ -77,6 +77,31 @@ MEMORY_BENCH_CONFLICT_FLAGS = (
 )
 
 
+# Modes that return before the normal test matrix, where the wire check runs.
+WIRE_CHECK_CONFLICT_FLAGS = (
+    "simd",
+    "coroutine",
+    "ieee754",
+    "math",
+    "fft",
+    "mp3",
+    "net",
+    "net_server",
+    "net_client",
+    "net_peer",
+    "ota",
+    "ble",
+    "decode",
+    "watchdog_soak",
+    "rpc_smoke",
+    "static_init",
+    "static_init_no_lto",
+    "perf_wave2d",
+    "rp_spi_loopback",
+    "rp_spi_public_api",
+)
+
+
 def _optional_str(value: object) -> str | None:
     """Give an untyped argparse value a real type."""
     return value if isinstance(value, str) else None
@@ -1161,6 +1186,17 @@ See Also:
         wire_check = bench_values["wire_check"] is True
         if wire_check and not bench_values["parlio"]:
             parser.error("--wire-check requires --parlio")
+        if wire_check:
+            skipping = [
+                name
+                for name in WIRE_CHECK_CONFLICT_FLAGS
+                if bench_values.get(name) not in (None, False)
+            ]
+            if skipping:
+                parser.error(
+                    "--wire-check would not run with: "
+                    + ", ".join("--" + name.replace("_", "-") for name in skipping)
+                )
         ble_lifecycle = bench_values["ble_lifecycle"] is True
         if spi_direct and not bench_values["spi_streaming"]:
             parser.error("--spi-direct requires --spi-streaming")

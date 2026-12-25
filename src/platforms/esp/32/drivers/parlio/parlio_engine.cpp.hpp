@@ -634,7 +634,7 @@ ParlioEngine::txDoneCallback(void* tx_unit,
         // The ring keeps one encoded buffer ahead, so this means that the
         // worker could not encode one. Nothing would restart the frame: end it.
         ctx->mRingError.store(true, fl::memory_order_release);
-        self->mErrorOccurred = true;
+        self->mErrorOccurred.store(true, fl::memory_order_release);
         self->mPollNeededCallback.invoke();
         return false;
     }
@@ -647,7 +647,7 @@ ParlioEngine::txDoneCallback(void* tx_unit,
     // Invalid buffer - set error flag
     if (!buffer_ptr || buffer_size == 0) {
         ctx->mRingError.store(true, fl::memory_order_release);
-        self->mErrorOccurred = true; // no further interrupt will come
+        self->mErrorOccurred.store(true, fl::memory_order_release); // no further interrupt will come
         self->mPollNeededCallback.invoke();
         return false;
     }
@@ -684,7 +684,7 @@ ParlioEngine::txDoneCallback(void* tx_unit,
     } else {
         // Submission failed - set error flag for CPU to detect
         ctx->mRingError.store(true, fl::memory_order_release);
-        self->mErrorOccurred = true; // no further interrupt will come
+        self->mErrorOccurred.store(true, fl::memory_order_release); // no further interrupt will come
         self->mPollNeededCallback.invoke();
     }
 
@@ -1349,7 +1349,7 @@ ParlioEngine::populateNextDMABuffer() FL_NO_EXCEPT {
     u8 *outputBuffer = mRingBuffer->ptrs[ring_index];
     if (!outputBuffer) {
         //FL_WARN("PARLIO: Ring buffer " << ring_index << " not allocated");
-        mErrorOccurred = true;
+        mErrorOccurred.store(true, fl::memory_order_release);
         return false;
     }
 
@@ -1380,7 +1380,7 @@ ParlioEngine::populateNextDMABuffer() FL_NO_EXCEPT {
     if (!populateDmaBuffer(outputBuffer, mRingBufferCapacity,
                           mIsrContext->mNextByteOffset, byte_count, outputBytesWritten)) {
         //FL_WARN("PARLIO: Ring buffer overflow at ring_index=" << ring_index);
-        mErrorOccurred = true;
+        mErrorOccurred.store(true, fl::memory_order_release);
         return false;
     }
 
@@ -1630,7 +1630,6 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
     // Calculate ring buffer capacity first: it also bounds the TX unit's
     // max_transfer_size below. Use the PSRAM cap only when a DMA-capable
     // PSRAM heap exists; C6 has no PSRAM and should go straight to the SRAM cap.
-    const size_t old_capacity = mRingBufferCapacity;
     // NEEDS REVIEW!!! are we potentially accessing memory outside of the cache??
     // Please invesatigate
     // Buffers are allocated in 64-byte multiples to ensure cache line
@@ -1679,8 +1678,9 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
     FL_LOG_PARLIO("PARLIO_INIT: ISR callback registered successfully");
 
     FL_LOG_PARLIO("PARLIO_INIT: Allocating ring buffers (capacity=" << mRingBufferCapacity << ")");
+    // Ask the buffer itself: a failed attempt changes mRingBufferCapacity only.
     const bool keep_buffer = mRingBuffer && mBufferReserve != 0 && mRingBufferCount == 1 &&
-                             mRingBufferCapacity == old_capacity;
+                             mRingBuffer->capacity == mRingBufferCapacity;
     if (!keep_buffer && !allocateRingFor(calc, laneBytes, allowPieces)) {
         FL_LOG_PARLIO("PARLIO_INIT: FAILED to allocate ring buffers");
         mPeripheral->deinitialize(); // Clean up TX unit so re-init can succeed
@@ -1696,7 +1696,7 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
         mIsrContext->mCurrentByte = 0;
         mIsrContext->mTotalBytes = 0;
     }
-    mErrorOccurred = false;
+    mErrorOccurred.store(false, fl::memory_order_release);
 
     mSizedLaneBytes = laneBytes;
     mInitialized = true;
@@ -1824,7 +1824,7 @@ bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
         mIsrContext->mCurrentByte = 0;
         mIsrContext->mTotalBytes = 0;
     }
-    mErrorOccurred = false;
+    mErrorOccurred.store(false, fl::memory_order_release);
 
     mInitialized = true;
     FL_LOG_PARLIO("PARLIO_SPI: Initialization COMPLETE - clockHz=" << parlioClockHz);
@@ -1964,7 +1964,7 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
     // (FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL), so a frame can outgrow one slot.
     if (!ensureRingSlotsFor(mLaneStride)) {
         FL_LOG_PARLIO("PARLIO: Failed to allocate streaming ring slots");
-        mErrorOccurred = true;
+        mErrorOccurred.store(true, fl::memory_order_release);
         return false;
     }
 
@@ -1981,7 +1981,7 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
     mIsrContext->mNumLanes = numLanes;
     mIsrContext->mCurrentByte = 0;
     mIsrContext->mStreamComplete.store(false, fl::memory_order_release);
-    mErrorOccurred = false;
+    mErrorOccurred.store(false, fl::memory_order_release);
     mIsrContext->mTransmitting.store(false, fl::memory_order_release);
 
     // Initialize ring buffer indices and count
@@ -2027,7 +2027,7 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
     // Verify at least one buffer was populated
     if (buffers_populated == 0) {
         FL_LOG_PARLIO("PARLIO: No buffers populated - cannot start transmission");
-        mErrorOccurred = true;
+        mErrorOccurred.store(true, fl::memory_order_release);
         return false;
     }
 
@@ -2045,7 +2045,7 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
     FL_LOG_PARLIO("PARLIO_TX: Enabling peripheral");
     if (!mPeripheral->enable()) {
         FL_LOG_PARLIO("PARLIO: Failed to enable peripheral");
-        mErrorOccurred = true;
+        mErrorOccurred.store(true, fl::memory_order_release);
         return false;
     }
     mTxUnitEnabled = true;
@@ -2073,7 +2073,7 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
         mIsrContext->mTransmitting.store(false, fl::memory_order_release);
         mIsrContext->mRingReadIdx = 0;  // Rollback index on error
         mIsrContext->mRingCount = buffers_populated;  // Rollback count on error
-        mErrorOccurred = true;
+        mErrorOccurred.store(true, fl::memory_order_release);
         return false;
     }
     FL_LOG_PARLIO("PARLIO_TX: First buffer submitted successfully - transmission started");
@@ -2137,7 +2137,8 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
     // Block until transmission completes by polling
     FL_LOG_PARLIO("PARLIO STUB: Entering polling loop - totalBytes=" << totalBytes << " streamComplete=" << (mIsrContext->mStreamComplete.load(fl::memory_order_acquire)));
     size_t poll_iterations = 0;
-    while (!mIsrContext->mStreamComplete.load(fl::memory_order_acquire) && !mErrorOccurred) {
+    while (!mIsrContext->mStreamComplete.load(fl::memory_order_acquire) &&
+           !mErrorOccurred.load(fl::memory_order_acquire)) {
         ParlioEngineState state = poll();
         poll_iterations++;
 
@@ -2153,7 +2154,7 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
     }
     FL_LOG_PARLIO("PARLIO STUB: Exited polling loop after " << poll_iterations << " iterations");
 
-    if (mErrorOccurred) {
+    if (mErrorOccurred.load(fl::memory_order_acquire)) {
         FL_LOG_PARLIO("PARLIO: Error occurred during transmission");
         return false;
     }
@@ -2194,10 +2195,9 @@ ParlioEngineState ParlioEngine::poll() FL_NO_EXCEPT {
     }
 
     // Check for errors
-    if (mErrorOccurred) {
+    if (mErrorOccurred.exchange(false, fl::memory_order_acq_rel)) {
         FL_LOG_PARLIO("PARLIO: Error occurred during transmission");
         mIsrContext->mTransmitting.store(false, fl::memory_order_release);
-        mErrorOccurred = false;
         return ParlioEngineState::ERROR;
     }
 
@@ -2269,7 +2269,7 @@ ParlioDebugMetrics ParlioEngine::getDebugMetrics() const FL_NO_EXCEPT {
     metrics.mWorkerIsrCount = mIsrContext->mDebugWorkerIsrCount;
     metrics.mUnderrunCount = mIsrContext->mUnderrunCount;
     metrics.mRingCount = mIsrContext->mRingCount;
-    metrics.mErrorCode = mErrorOccurred ? 1 : 0;
+    metrics.mErrorCode = mErrorOccurred.load(fl::memory_order_acquire) ? 1 : 0;
     metrics.mRingError = mIsrContext->mRingError.load(fl::memory_order_acquire);
     metrics.mHardwareIdle = mIsrContext->mHardwareIdle.load(fl::memory_order_acquire);
     metrics.mTransmissionActive =

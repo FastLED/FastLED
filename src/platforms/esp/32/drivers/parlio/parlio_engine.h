@@ -391,7 +391,7 @@ private:
     size_t mLaneStride;
 
     // Error state
-    bool mErrorOccurred;
+    fl::atomic_bool mErrorOccurred; // set by the interrupt, taken by poll()
 
     // TX unit enable state tracking (prevents double-disable errors)
     bool mTxUnitEnabled;

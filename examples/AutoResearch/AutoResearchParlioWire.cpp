@@ -17,6 +17,7 @@
 #include "Common.h"
 #include "fl/channels/config.h"
 #include "fl/channels/rx.h"
+#include "fl/stl/atomic.h"
 #include "fl/stl/json.h"
 #include "fl/stl/vector.h"
 #include <Arduino.h>
@@ -140,32 +141,45 @@ class PadInput {
         esp_timer_create_args_t args{}; // ok platform specific - periodic pad-input refresh
         args.callback = [](void* arg) {
             auto* self = static_cast<PadInput*>(arg);
+            if (self->mStop.load(fl::memory_order_acquire)) {
+                (void)esp_timer_stop(self->mTimer); // ok platform specific - periodic pad-input refresh
+                self->mStopped.store(true, fl::memory_order_release); // last use of self
+                return;
+            }
             (void)gpio_input_enable(static_cast<gpio_num_t>(self->mPin)); // ok platform specific - read back the driven pad
-            WireSampler* sampler = self->mSampler;
+            WireSampler* sampler = self->mSampler.load(fl::memory_order_acquire);
             if (sampler != nullptr && static_cast<i32>(fl::micros() - self->mStartAt) >= 0) {
                 self->mStarted = sampler->start();
-                self->mSampler = nullptr;
+                self->mSampler.store(nullptr, fl::memory_order_release);
             }
         };
         mPin = pin;
         args.arg = this;
         args.name = "wire_pad";
-        return esp_timer_create(&args, &mTimer) == ESP_OK && // ok platform specific - periodic pad-input refresh
-               esp_timer_start_periodic(mTimer, 250) == ESP_OK; // ok platform specific - periodic pad-input refresh
+        mRunning = esp_timer_create(&args, &mTimer) == ESP_OK && // ok platform specific - periodic pad-input refresh
+                   esp_timer_start_periodic(mTimer, 250) == ESP_OK; // ok platform specific - periodic pad-input refresh
+        return mRunning;
     }
     ~PadInput() {
+        if (mRunning) {
+            // esp_timer_stop() does not wait for a callback that is running on
+            // the other core, so the callback stops the timer itself.
+            mStop.store(true, fl::memory_order_release);
+            while (!mStopped.load(fl::memory_order_acquire)) {
+                fl::delay(1);
+            }
+        }
         if (mTimer != nullptr) {
-            (void)esp_timer_stop(mTimer); // ok platform specific - periodic pad-input refresh
             (void)esp_timer_delete(mTimer); // ok platform specific - periodic pad-input refresh
         }
     }
 
     void captureAt(WireSampler& sampler, u32 at) {
-        mStartAt = at; // before mSampler, which arms it
-        mSampler = &sampler;
+        mStartAt = at;
+        mSampler.store(&sampler, fl::memory_order_release); // arms it
     }
     bool captureStarted() {
-        while (mSampler != nullptr) {
+        while (mSampler.load(fl::memory_order_acquire) != nullptr) {
             fl::delay(1);
         }
         return mStarted;
@@ -173,9 +187,13 @@ class PadInput {
 
   private:
     int mPin = -1;
-    WireSampler* volatile mSampler = nullptr; // set by the loop, cleared by the timer
-    volatile u32 mStartAt = 0;
-    volatile bool mStarted = false;
+    // Set by the loop, cleared by the timer. It hands over the two below.
+    fl::atomic<WireSampler*> mSampler{nullptr};
+    u32 mStartAt = 0;
+    bool mStarted = false;
+    bool mRunning = false;
+    fl::atomic_bool mStop{false};
+    fl::atomic_bool mStopped{false};
     esp_timer_handle_t mTimer = nullptr; // ok platform specific - periodic pad-input refresh
 };
 
@@ -374,6 +392,9 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
     //             the driver has to stream the frame. The last lane pin is
     //             then only used to get there, not for the frame.
     //   skipBytes: samples / 8 to ignore at the start of a window.
+    // One capture is shorter than a long frame, so each frame is sampled in one
+    // window only. Together the windows of a round cover every bit, but a rare
+    // fault outside the window of its own frame is not seen.
     remote.bind("parlioWireCheck", [this](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
         response.set("success", false);
@@ -410,8 +431,6 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             return response;
         }
 
-        // The normal loopback channel owns the only PARLIO RX unit.
-        mState->rx_channel.reset();
         struct Restore {
             AutoResearchRemoteControl* self;
             u8 brightness;
@@ -449,6 +468,8 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         }
         const size_t count = starts[watched + 1] - starts[watched];
         const int watch_pin = pins[watched];
+        // The normal loopback channel owns the only PARLIO RX unit.
+        mState->rx_channel.reset();
         Restore restore{this, FastLED.getBrightness(), {}};
         FastLED.setBrightness(255);
 
@@ -513,7 +534,9 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         const u32 want_bits = static_cast<u32>(count) * 24;
         const u32 frame_us = span_ms > 0 ? static_cast<u32>(span_ms) * 1000 : want_bits * 1225 / 1000;
         const u32 windows = 1 + frame_us / kWindowStepUs;
-        int good_frames = 0;
+        int good_windows = 0;
+        u32 min_transfers = 0xffffffff; // the engine counts per transmission
+        u32 max_transfers = 0;
         u32 covered = 0; // frame bits checked without a hole, from the first
         u32 worst_bad = 0;
         u32 worst_low_ns = 0;
@@ -526,8 +549,8 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         int first_bad_bit = -1;
         fl::json gap_runs = fl::json::array(); // around the gap before the first wrong bit
         int bad_bits_from = -1; // where those bits do occur: strip * wantBits + bit
-        const int total_frames = frames * static_cast<int>(windows);
-        for (int f = 0; f < total_frames; ++f) {
+        const int total_windows = frames * static_cast<int>(windows);
+        for (int f = 0; f < total_windows; ++f) {
             const u32 window = static_cast<u32>(f) % windows;
             u32 seed = static_cast<u32>(f) * 7919u + 1u;
             for (auto& led : leds) {
@@ -552,6 +575,9 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
                 started = pad.captureStarted();
             }
             const bool captured = sampler.finish();
+            const u32 sent_in = static_cast<u32>(fl::detail::ParlioEngine::getInstance().getDebugMetrics().mTxDoneCount);
+            min_transfers = fl::min(min_transfers, sent_in);
+            max_transfers = fl::max(max_transfers, sent_in);
             const WireWindow wire = checkWindow(
                 sampler.samples().subspan(static_cast<size_t>(skip_bytes)), fl::span<const u8>(leds[starts[watched]].raw, count * 3));
             if (window == 0) {
@@ -564,7 +590,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             }
             const bool good = started && sent && captured && checked &&
                               (window + 1 < windows || covered == want_bits);
-            good_frames += good ? 1 : 0;
+            good_windows += good ? 1 : 0;
             idle += wire.idle ? 1 : 0;
             unplaced += wire.placed || wire.idle ? 0 : 1;
             if (wire.firstBadBit >= 0 && first_bad_bit < 0) {
@@ -586,8 +612,8 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         const auto metrics = fl::detail::ParlioEngine::getInstance().getDebugMetrics();
         response.set("success", true);
         response.set("driver", restore.tx[0]->getEngineName());
-        response.set("frames", static_cast<int64_t>(total_frames));
-        response.set("goodFrames", static_cast<int64_t>(good_frames));
+        response.set("windows", static_cast<int64_t>(total_windows));
+        response.set("goodWindows", static_cast<int64_t>(good_windows));
         response.set("wantBits", static_cast<int64_t>(want_bits));
         response.set("coveredBits", static_cast<int64_t>(covered));
         response.set("worstBadBits", static_cast<int64_t>(worst_bad));
@@ -600,7 +626,8 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         response.set("badBitsFrom", static_cast<int64_t>(bad_bits_from));
         response.set("longestLowNs", static_cast<int64_t>(worst_low_ns));
         response.set("longestLowBit", static_cast<int64_t>(worst_low_bit));
-        response.set("transfers", static_cast<int64_t>(metrics.mTxDoneCount));
+        response.set("minTransfers", static_cast<int64_t>(min_transfers));
+        response.set("maxTransfers", static_cast<int64_t>(max_transfers));
         response.set("isrRefills", static_cast<int64_t>(metrics.mWorkerIsrCount));
         response.set("maxShowUs", static_cast<int64_t>(max_show_us));
         return response;

@@ -165,6 +165,7 @@ private:
 
     /// Fire the ISR callback synchronously
     void fireCallback() FL_NO_EXCEPT;
+    void completeTransfer() FL_NO_EXCEPT; // the oldest held one, if any
 
     /// Pump all deferred callbacks (called from delay/poll points)
     void pumpDeferredCallbacks() FL_NO_EXCEPT;
@@ -398,6 +399,19 @@ void ParlioPeripheralMockImpl::fireCallback() FL_NO_EXCEPT {
     }
 }
 
+void ParlioPeripheralMockImpl::completeTransfer() FL_NO_EXCEPT {
+    if (!mHeldTransfers.empty()) {
+        // The caller may reuse the buffer from the callback on: read it first.
+        const HeldTransfer held = mHeldTransfers[0];
+        mHeldTransfers.erase(mHeldTransfers.begin());
+        if (held.history_index < mHistory.size()) {
+            auto& copy = mHistory[held.history_index].buffer_copy;
+            fl::memcpy(copy.data(), held.buffer, copy.size());
+        }
+    }
+    fireCallback();
+}
+
 void ParlioPeripheralMockImpl::pumpDeferredCallbacks() FL_NO_EXCEPT {
     // Re-entrancy guard: if we're already firing callbacks (from within
     // a callback that called transmit()), just let the outer loop handle it.
@@ -461,13 +475,7 @@ void ParlioPeripheralMockImpl::freeDmaBuffer(u8* buffer) FL_NO_EXCEPT {
 void ParlioPeripheralMockImpl::delay(u32 ms) FL_NO_EXCEPT {
     mSimulatedTimeUs += static_cast<u64>(ms) * 1000;
     if (!mHeldTransfers.empty()) {
-        const HeldTransfer held = mHeldTransfers[0];
-        mHeldTransfers.erase(mHeldTransfers.begin());
-        if (held.history_index < mHistory.size()) {
-            auto& copy = mHistory[held.history_index].buffer_copy;
-            fl::memcpy(copy.data(), held.buffer, copy.size());
-        }
-        fireCallback();
+        completeTransfer();
     }
 }
 
@@ -496,7 +504,7 @@ void ParlioPeripheralMockImpl::setTransmitDelay(u32 microseconds) FL_NO_EXCEPT {
 }
 
 void ParlioPeripheralMockImpl::simulateTransmitComplete() FL_NO_EXCEPT {
-    fireCallback();
+    completeTransfer();
 }
 
 void ParlioPeripheralMockImpl::setTransmitFailure(bool should_fail) FL_NO_EXCEPT {
@@ -557,6 +565,9 @@ void ParlioPeripheralMockImpl::clearTransmissionHistory() FL_NO_EXCEPT {
     mPerPinData.clear();
     mPendingTransmissions = 0;
     mTransmitting = false;
+    for (auto& held : mHeldTransfers) {
+        held.history_index = static_cast<size_t>(-1); // its record is gone
+    }
 }
 
 fl::span<const u8> ParlioPeripheralMockImpl::getTransmissionDataForPin(int gpio_pin) const FL_NO_EXCEPT {

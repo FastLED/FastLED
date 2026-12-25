@@ -44,9 +44,11 @@
 ///
 /// ### Streaming Mode
 /// A frame that fits one DMA transfer (65,534 bytes, about 2,720 RGB LEDs on
-/// one strip) uses a single buffer and no ring. Strips that do not fit together
-/// are sent in groups first (parlio_split_plan.h, not on an ESP32-P4). Only a
-/// frame that still does not fit uses **streaming mode**:
+/// one strip) uses a single buffer and no ring, if a free DMA block is large
+/// enough. Strips that do not fit together are sent in groups first
+/// (parlio_split_plan.h, not on an ESP32-P4). A frame that still does not fit
+/// uses **streaming mode**, so a shorter strip can end up here too when the
+/// memory is fragmented:
 /// - Each buffer holds up to 300 LEDs per strip, 100 on a 16-bit bus
 /// - The transfer-done interrupt starts the next buffer, so the line idles LOW
 ///   for a moment between buffers

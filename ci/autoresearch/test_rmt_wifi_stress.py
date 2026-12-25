@@ -66,6 +66,16 @@ def _call(bench: RpcBench, method: str, args: list[JsonObject]) -> JsonObject:
     return as_object(cast(JsonValue, bench.call(method, list(args))))
 
 
+def mode_error(result: JsonObject, *, parlio: bool, extra_ws2813: bool) -> str | None:
+    """Why the firmware did not run what was asked, or None. Old firmware
+    ignores options that it does not know and answers success."""
+    if parlio and result.get("driver") != "PARLIO":
+        return f"ran on {result.get('driver')}, not PARLIO"
+    if extra_ws2813 and not get_bool(result, "extraWs2813"):
+        return "the extra strips did not use WS2813 timing"
+    return None
+
+
 def find_pins(bench: RpcBench, loopback_pin: int) -> tuple[int, int]:
     """Return the jumpered (tx, rx) pair, else one pin for same-pin loopback."""
     found = _call(bench, "findConnectedPins", [])
@@ -124,7 +134,12 @@ def main() -> int:
                 ],
             )
             print(json.dumps({"phase": name, **result}), flush=True)
-            failed = failed or not get_bool(result, "success")
+            wrong_mode = mode_error(
+                result, parlio=args.parlio, extra_ws2813=args.extra_ws2813
+            )
+            if wrong_mode:
+                print(f"{name}: {wrong_mode}; flash current firmware", flush=True)
+            failed = failed or bool(wrong_mode) or not get_bool(result, "success")
     finally:
         bench.close()
     return 1 if failed else 0
