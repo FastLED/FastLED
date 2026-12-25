@@ -41,7 +41,7 @@ FastLED.addLeds<WS2812, PIN, GRB, fl::Bus::FLEX_IO>(leds, NUM_LEDS);
 ```
 
 - Driver files: `drivers/i2s_spi/` and `drivers/i2s/` (ESP32), `drivers/lcd_spi/` (ESP32-S3).
-- The old build flags `FASTLED_ESP32_I2S`, `FASTLED_USES_ESP32S3_I2S` and `FASTLED_ESP32_LCD_DRIVER` have no effect and give a compile warning. `FASTLED_ESP32_I2S_NUM_DMA_BUFFERS` and `FASTLED_I2S_MAX_CONTROLLERS` have no effect.
+- The old build flags `FASTLED_ESP32_I2S`, `FASTLED_USES_ESP32S3_I2S` and `FASTLED_ESP32_LCD_DRIVER` have no effect; the compiler prints a message. `FASTLED_ESP32_I2S_NUM_DMA_BUFFERS` and `FASTLED_I2S_MAX_CONTROLLERS` have no effect.
 
 ## Optional feature defines
 

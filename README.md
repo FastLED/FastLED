@@ -869,7 +869,7 @@ void loop() {
 
 APA102 and other clocked strips use the LCD peripheral on ESP32-S3 by default.
 
-`FASTLED_ESP32_LCD_DRIVER` has no effect any more and gives a compile warning.
+`FASTLED_ESP32_LCD_DRIVER` has no effect any more. The compiler prints a message that names the replacement.
 
 ### Performance
 - **Up to 16 parallel strips** (all must use the same chipset)
@@ -892,7 +892,7 @@ APA102 and other clocked strips use the LCD peripheral on ESP32-S3 by default.
 <details>
 <summary><b>🔧 ESP32-S3 I2S Driver</b> - Replaced by the LCD driver</summary>
 
-This driver no longer exists, and `FASTLED_USES_ESP32S3_I2S` has no effect except a compile warning. Remove the define and use the **LCD driver** (above).
+This driver no longer exists, and `FASTLED_USES_ESP32S3_I2S` has no effect except a message from the compiler. Remove the define and use the **LCD driver** (above).
 
 </details>
 
@@ -907,7 +907,7 @@ On the original ESP32 (e.g., ESP32-DevKitC), WS2812-type strips use RMT unless t
 FastLED.addLeds<WS2812, DATA_PIN, GRB, fl::Bus::FLEX_IO>(leds, NUM_LEDS);
 ```
 
-`FASTLED_ESP32_I2S` is no longer needed and gives a compile warning. `FASTLED_ESP32_I2S_NUM_DMA_BUFFERS` has no effect.
+`FASTLED_ESP32_I2S` is no longer needed, and the compiler prints a message. `FASTLED_ESP32_I2S_NUM_DMA_BUFFERS` has no effect.
 
 </details>
 
