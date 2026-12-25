@@ -189,6 +189,11 @@ public:
     /// @brief Construct with an explicit peripheral (mock injection for tests)
     explicit ChannelEngineSpi(detail::ISpiPeripheral& peripheral) FL_NO_EXCEPT;
 
+    /// @brief Construct with an explicit peripheral and chunking mode (tests)
+    /// @param oneChunkPerFrame Refuse strips that need more than one DMA
+    ///        transfer. Always on for ESP32-C6, see README.md.
+    ChannelEngineSpi(detail::ISpiPeripheral& peripheral, bool oneChunkPerFrame) FL_NO_EXCEPT;
+
     ~ChannelEngineSpi() override;
 
     /// @brief Configure multi-lane SPI pins for a specific data pin
@@ -492,6 +497,10 @@ private:
     /// @brief Process pending channels that couldn't be started earlier
     void processPendingChannels() FL_NO_EXCEPT;
 
+    /// @brief Hand a strip that does not fit in one DMA transfer to RMT if it
+    /// is enabled, else drop it with a message (#2304)
+    void rerouteLongStrip(const ChannelDataPtr& channelData) FL_NO_EXCEPT;
+
     /// @brief SPI peripheral (real hardware or mock)
     detail::ISpiPeripheral& mPeripheral;
 
@@ -506,6 +515,9 @@ private:
 
     /// @brief Track allocation failures to avoid hammering the driver
     bool mAllocationFailed;
+
+    /// @brief Never send a strip that needs more than one DMA transfer
+    const bool mOneChunkPerFrame;
 
     /// @brief Track last frame number to allow retry once per frame
     u32 mLastRetryFrame;
