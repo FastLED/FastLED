@@ -31,6 +31,7 @@ pytestmark = pytest.mark.slow
 # Longer than the app's own 30 s limits, so a hung startup still fails the test
 # while a busy host does not.
 STARTUP_TIMEOUT_MS = 60_000
+NAVIGATION_TIMEOUT_MS = 120_000
 
 
 def _mock_wasm_js(with_controls: bool) -> str:
@@ -422,8 +423,10 @@ def fresh_page(browser_page: Page) -> Iterator[Page]:
     assert browser is not None
     # Both pages would share one software GPU, and a second sketch animating there
     # starves this page of the animation frames that flush slider updates.
-    browser_page.goto("about:blank")
+    # Navigation shares the host with software rendering; 30 s is not always enough.
+    browser_page.goto("about:blank", timeout=NAVIGATION_TIMEOUT_MS)
     page = browser.new_page(viewport={"width": 1280, "height": 800})
+    page.set_default_navigation_timeout(NAVIGATION_TIMEOUT_MS)
     yield page
     page.close()
 
