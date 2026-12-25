@@ -1201,7 +1201,7 @@ bool ParlioEngine::allocateRingFor(const ParlioBufferCalculator& calc,
     if (!allocateRingBuffers()) {
         return false;
     }
-    FL_WARN_ONCE("PARLIO: no free DMA block of " << wanted << " bytes; frame sent in pieces, LEDs may glitch");
+    FL_WARN_ONCE("PARLIO: no free DMA block of " << wanted << " bytes");
     return true;
 }
 
@@ -1936,6 +1936,17 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
         mLaneStride = laneStride;
     }
 
+#ifndef FL_IS_ESP_32P4
+    // On an ESP32-C6 a 16-line bus puts an extra pulse on the wire between two
+    // transfers, which shifts all LEDs after it by one bit (#5805). H2 and C5
+    // are untested. The P4 sends such frames in pieces correctly (#2548).
+    if (mDataWidth == 16 && !fitsOneRingBuffer(mLaneStride)) {
+        FL_WARN_ONCE("PARLIO: 9 or more strips of " << mLaneStride << " bytes each need more than one DMA transfer, which corrupts the data on this chip. Frame not sent; use shorter strips, 8 strips at most, or free more memory");
+        mErrorOccurred = true;
+        return false;
+    }
+#endif
+
     // The ring may have been sized for a capped length
     // (FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL), so a frame can outgrow one slot.
     if (!ensureRingSlotsFor(mLaneStride)) {
@@ -1994,6 +2005,11 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
 
     // Debug: Log input_sizes array
     FL_LOG_PARLIO("PARLIO: DEBUG input_sizes[0]=" << mRingBuffer->input_sizes[0] << " [1]=" << mRingBuffer->input_sizes[1] << " [2]=" << mRingBuffer->input_sizes[2] << " buffers=" << buffers_populated << " total=" << totalBytes);
+
+    // Clocked LEDs do not mind a pause; clockless ones can take it for a latch.
+    if (buffers_populated > 1 && mEncodingMode == EncodingMode::CLOCKLESS) {
+        FL_WARN_ONCE("PARLIO: frame does not fit one DMA transfer; sent in pieces, LEDs may glitch at the gaps");
+    }
 
     // Verify at least one buffer was populated
     if (buffers_populated == 0) {

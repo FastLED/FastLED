@@ -2597,10 +2597,7 @@ FL_TEST_CASE("ChannelDriverPARLIO - a frame that fits one transfer is sent as on
         {2, 2, 1360 * 3, true},   {2, 2, 1361 * 3, false},
         {4, 4, 679 * 3, true},    {4, 4, 680 * 3, false},
         {8, 8, 339 * 3, true},    {8, 8, 340 * 3, false},
-        // Lengths 170-225 (RGB) and 129-169 (RGBW) used to be refused outright.
-        {9, 16, 169 * 3, true},   {9, 16, 170 * 3, false}, {16, 16, 200 * 3, false},
-        {16, 16, 225 * 3, false}, {16, 16, 226 * 3, false},
-        {16, 16, 127 * 4, true},  {16, 16, 129 * 4, false}, {16, 16, 169 * 4, false},
+        {9, 16, 169 * 3, true},   {16, 16, 169 * 3, true}, {16, 16, 127 * 4, true},
     };
     for (const Case& c : cases) {
         FL_CAPTURE(c.lanes);
@@ -2616,6 +2613,27 @@ FL_TEST_CASE("ChannelDriverPARLIO - a frame that fits one transfer is sent as on
             FL_CHECK_GT(frame.transfers, size_t(1));
         }
     }
+}
+
+// An ESP32-C6 adds a pulse between two transfers of a 16-line bus.
+FL_TEST_CASE("ChannelDriverPARLIO - 9 or more strips are refused when one transfer is too short") {
+    resetMockFull();
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::ChannelDriverPARLIO driver;
+    for (size_t laneBytes : {170 * 3, 200 * 3, 226 * 3, 1000 * 3}) {
+        FL_CAPTURE(laneBytes);
+        const FrameResult frame = sendFrame(driver, 9, laneBytes);
+        FL_CHECK_EQ(frame.errors, 1);
+        FL_CHECK_EQ(frame.transfers, size_t(0));
+    }
+    // The same when only the memory for one transfer is missing.
+    resetMockFull();
+    mock.setDmaAllocationLimit(32 * 1024);
+    FL_CHECK_EQ(sendFrame(driver, 9, 160 * 3).errors, 1);
+    mock.setDmaAllocationLimit(0);
+    const FrameResult frame = sendFrame(driver, 9, 150 * 3);
+    FL_CHECK_EQ(frame.errors, 0);
+    FL_CHECK_EQ(frame.transfers, size_t(1));
 }
 
 FL_TEST_CASE("ChannelDriverPARLIO - the ring sends the frame when one big buffer is not free") {
@@ -2651,8 +2669,8 @@ FL_TEST_CASE("ParlioEngine - a streamed frame survives polling while it is sent"
     const auto timing = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
 
     struct Case { size_t width; size_t leds; };
-    const Case cases[] = {{1, 2721}, {1, 3000}, {4, 700}, {16, 170}, {16, 177},
-                          {16, 200}, {16, 225}, {16, 1000}};
+    const Case cases[] = {{1, 2721}, {1, 3000}, {4, 700}, {8, 340}, {8, 354},
+                          {8, 400}, {8, 450}, {8, 2000}};
     for (const Case& c : cases) {
         FL_CAPTURE(c.width);
         FL_CAPTURE(c.leds);
