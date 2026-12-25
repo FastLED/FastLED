@@ -285,6 +285,11 @@ export class FastLEDRuntime {
   private pendingMainFrame: Record<string, unknown> | null = null;
   private mainFrameRafId: number | null = null;
   private readonly onPageHide = (event: PageTransitionEvent): void => {
+    // A reload right after a control was moved must not lose that value.
+    if (this.sessionSaveTimer !== null) {
+      clearTimeout(this.sessionSaveTimer);
+      this.saveSessionControls();
+    }
     // A persisted page is frozen for back/forward restoration, worker included.
     if (!event.persisted) {
       this.dispose();

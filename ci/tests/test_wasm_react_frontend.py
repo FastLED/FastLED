@@ -2782,6 +2782,33 @@ def test_hot_reload_keeps_controls_log_mode_and_terminal(
     assert len(urls) == 2
     assert "reattach" not in urls[0]
     assert urls[1].endswith("reattach=token-1")
+    # This cli printed a plain link: no per-run token is sent.
+    assert "token=" not in urls[0]
+
+    # A link with a per-run token: the token goes to the shell's address, and
+    # out of the page's, while a share link in the same fragment still applies.
+    page.evaluate(
+        """() => {
+            const ui = btoa(JSON.stringify({ Brightness: 33 }));
+            location.hash = `fastled-terminal=run-7&ui=${ui}`;
+        }"""
+    )
+    page.wait_for_function("() => !location.hash.includes('fastled-terminal')")
+    expect(brightness).to_have_value("33")
+    page.evaluate(
+        "() => history.replaceState(null, '', location.pathname + location.search)"
+    )
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(docked).to_contain_text("prompt$")
+    assert len(urls) == 3
+    assert "token=run-7" in urls[2]
+    expect(brightness).to_have_value("33")
+    assert page.evaluate("() => sessionStorage.getItem('fastled.terminal.run')") == (
+        "run-7"
+    )
 
     # A control put back to its default stays there after the next reload.
     page.get_by_role("button", name="Reset Brightness to 128").click()
