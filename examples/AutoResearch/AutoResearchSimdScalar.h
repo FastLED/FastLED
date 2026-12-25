@@ -17,7 +17,7 @@
 #include "fl/stl/chrono.h"
 #include "fl/stl/json.h"
 #include "fl/stl/unique_ptr.h"
-#include "platforms/esp/is_esp.h"
+#include "platforms/esp/is_esp.h"  // ok platform headers - ESP32-S3 gate
 
 #if defined(FL_IS_ESP_32S3)
 #include "freertos/FreeRTOS.h"  // ok platform headers - PIE state across tasks

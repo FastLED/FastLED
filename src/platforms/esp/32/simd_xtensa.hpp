@@ -80,16 +80,16 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 load_u8_16(const u8* ptr) FL_NO_EXCEPT {
         "ee.vst.128.ip q0, %[pr], 0\n"
         : "=m"(result)
         : [lo] "r"(ptr), [hi] "r"(ptr + 15), [pr] "r"(result.data),
-          "m"(*reinterpret_cast<const u8 (*)[16]>(ptr)));
+          "m"(*reinterpret_cast<const u8 (*)[16]>(ptr)));  // ok reinterpret cast
     return result;
 }
 
 FASTLED_FORCE_INLINE FL_IRAM void store_u8_16(u8* ptr, const simd_u8x16& vec) FL_NO_EXCEPT {
     // PIE cannot store to an unaligned address.
-    if ((reinterpret_cast<uptr>(ptr) & 15) == 0) {
+    if ((reinterpret_cast<uptr>(ptr) & 15) == 0) {  // ok reinterpret cast
         asm("ee.vld.128.ip q0, %[pv], 0\n"
             "ee.vst.128.ip q0, %[p], 0\n"
-            : "=m"(*reinterpret_cast<u8 (*)[16]>(ptr))
+            : "=m"(*reinterpret_cast<u8 (*)[16]>(ptr))  // ok reinterpret cast
             : [p] "r"(ptr), [pv] "r"(vec.data), "m"(vec));
         return;
     }
