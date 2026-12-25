@@ -1404,7 +1404,6 @@ inline void getTests(const SimdTestEntry** out_tests, int* out_count) {
         {"every pair bitwise u8x16",       test_every_pair_bitwise},
         {"every pair scale u8x16",         test_every_pair_scale},
         {"wave row vs scalar",             test_wave_row_vs_scalar},
-        {"vector state across tasks",      test_simd_state_across_tasks},
     };
     *out_tests = tests;
     *out_count = sizeof(tests) / sizeof(tests[0]);

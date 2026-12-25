@@ -81,13 +81,29 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
             }
         }
 
+        using autoresearch::simd_check::SimdTaskResult;
+        fl::u32 rows_interleaved = 0;
+        const SimdTaskResult across_tasks =
+            autoresearch::simd_check::checkSimdStateAcrossTasks(&rows_interleaved);
+        const char* across_tasks_name = "vector state across tasks";
+        fl::json skipped = fl::json::array();
+        if (across_tasks == SimdTaskResult::Passed) {
+            passed_count++;
+        } else if (across_tasks == SimdTaskResult::Failed) {
+            failed_count++;
+            failures.push_back(fl::string(across_tasks_name));
+        } else {
+            skipped.push_back(fl::string(across_tasks_name));
+        }
+
         response.set("success", true);
         response.set("passed", failed_count == 0);
-        response.set("totalTests", static_cast<int64_t>(num_tests));
+        response.set("totalTests", static_cast<int64_t>(passed_count + failed_count));
         response.set("passedTests", static_cast<int64_t>(passed_count));
         response.set("failedTests", static_cast<int64_t>(failed_count));
         response.set("rowsInterleavedAcrossTasks",
-                     static_cast<int64_t>(autoresearch::simd_check::simdRowsInterleaved().load()));
+                     static_cast<int64_t>(rows_interleaved));
+        response.set("skipped", skipped);
         if (failed_count > 0) {
             response.set("failures", failures);
         }

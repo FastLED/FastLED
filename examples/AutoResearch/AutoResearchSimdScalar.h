@@ -18,7 +18,6 @@
 #include "fl/stl/chrono.h"
 #include "fl/stl/json.h"
 #include "fl/stl/shared_ptr.h"
-#include "fl/stl/singleton.h"
 #include "fl/stl/unique_ptr.h"
 #include "fl/task/task.h"
 
@@ -178,9 +177,12 @@ struct SimdTaskState {
     fl::atomic<fl::u32> rows[2];
     fl::atomic<fl::u32> interleaved{0};
     fl::atomic<bool> ok{true};
+    fl::atomic<bool> started[2];
+    fl::atomic<bool> finished[2];
 
     // Check rows for 500 ms and count those during which the other task ran.
     void run(int self) {
+        started[self].store(true);
         const fl::u32 start = fl::millis();
         for (fl::u32 n = 0; fl::millis() - start < 500; n++) {
             const fl::u32 before = rows[1 - self].load();
@@ -188,21 +190,21 @@ struct SimdTaskState {
             rows[self].store(n + 1);
             if (rows[1 - self].load() != before) interleaved.fetch_add(1);
         }
+        finished[self].store(true);
     }
 };
 
-// Rows of the last run during which the other task also ran. Only a count above
-// zero proves that the vector state survived a switch. It stays 0 on targets
-// whose tasks do not preempt each other.
-inline fl::atomic<fl::u32>& simdRowsInterleaved() {
-    return fl::SingletonShared<fl::atomic<fl::u32>>::instance();
-}
+enum class SimdTaskResult { Passed, Failed, Skipped };
 
 // Two equal-priority tasks on one core, time-sliced in the middle of rows.
-inline bool test_simd_state_across_tasks() {
-    simdRowsInterleaved().store(0);
+// *rows_interleaved counts the rows during which the other task also ran. Only
+// a count above zero proves that the vector state survived a switch, so the
+// check is skipped, not passed, on targets whose tasks do not run or do not
+// preempt each other.
+inline SimdTaskResult checkSimdStateAcrossTasks(fl::u32* rows_interleaved) {
+    *rows_interleaved = 0;
     auto state = fl::make_shared<SimdTaskState>();
-    if (!state) return false;
+    if (!state) return SimdTaskResult::Failed;
     state->check[1].seed = 99;
     fl::task::Handle tasks[2];
     for (int i = 0; i < 2; i++) {
@@ -217,9 +219,17 @@ inline bool test_simd_state_across_tasks() {
            fl::millis() - start < 3000) {
         fl::delay(10);
     }
-    const bool finished = !tasks[0].isRunning() && !tasks[1].isRunning();
-    simdRowsInterleaved().store(state->interleaved.load());
-    return finished && state->ok.load();
+    if (!state->started[0].load() && !state->started[1].load()) {
+        return SimdTaskResult::Skipped;
+    }
+    // A handle also stops "running" when its task could not be created.
+    if (!state->finished[0].load() || !state->finished[1].load() ||
+        !state->ok.load()) {
+        return SimdTaskResult::Failed;
+    }
+    *rows_interleaved = state->interleaved.load();
+    return *rows_interleaved > 0 ? SimdTaskResult::Passed
+                                 : SimdTaskResult::Skipped;
 }
 
 // Time 256 bytes through one operation, vector and scalar, `iters` times.
