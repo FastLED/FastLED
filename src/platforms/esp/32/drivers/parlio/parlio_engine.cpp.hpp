@@ -99,6 +99,12 @@ bool parlioCanAllocateInternalDmaRing(size_t bytes_per_buffer, size_t buffer_cou
 
 } // anonymous namespace
 
+#if defined(BENCH_IRAM) && BENCH_IRAM == 1
+#define BENCH_CB_IRAM IRAM_ATTR
+#else
+#define BENCH_CB_IRAM FL_IRAM
+#endif
+namespace fl { volatile u32 gBenchMaxRefillUs = 0; }
 namespace fl {
 namespace detail {
 
@@ -546,7 +552,7 @@ void ParlioEngine::debugTaskFunction(void* arg) FL_NO_EXCEPT {
 // - Third suspect: Did you increase execution time?
 //
 // ============================================================================
-FL_OPTIMIZE_FUNCTION bool FL_IRAM
+FL_OPTIMIZE_FUNCTION bool BENCH_CB_IRAM
 ParlioEngine::txDoneCallback(void* tx_unit,
                               const void *edata, void *user_ctx) FL_NO_EXCEPT {
     // ⚠️  ISR CONTEXT - NO LOGGING ALLOWED - SEE FUNCTION HEADER ⚠️
@@ -631,7 +637,12 @@ ParlioEngine::txDoneCallback(void* tx_unit,
 
         // ONE-SHOT PATTERN: Call worker function directly to populate next buffer
         // This eliminates the 50µs periodic timer overhead
-        workerIsrCallback(user_ctx);
+        {
+            const u32 t0 = static_cast<u32>(self->mPeripheral->getMicroseconds());
+            workerIsrCallback(user_ctx);
+            const u32 dt = static_cast<u32>(self->mPeripheral->getMicroseconds()) - t0;
+            if (dt > gBenchMaxRefillUs) { gBenchMaxRefillUs = dt; }
+        }
 
         return false;
     }
@@ -668,7 +679,12 @@ ParlioEngine::txDoneCallback(void* tx_unit,
         if (ctx->mRingCount < ParlioRingBuffer3::RING_BUFFER_COUNT &&
             ctx->mNextByteOffset < ctx->mTotalBytes) {
             // Populate next buffer immediately
+            {
+            const u32 t0 = static_cast<u32>(self->mPeripheral->getMicroseconds());
             workerIsrCallback(user_ctx);
+            const u32 dt = static_cast<u32>(self->mPeripheral->getMicroseconds()) - t0;
+            if (dt > gBenchMaxRefillUs) { gBenchMaxRefillUs = dt; }
+        }
         }
 
         // ASYNC MODE: Worker task notification removed
@@ -722,7 +738,7 @@ ParlioEngine::txDoneCallback(void* tx_unit,
 // - Third suspect: Did you increase execution time?
 //
 // ============================================================================
-FL_OPTIMIZE_FUNCTION void FL_IRAM
+FL_OPTIMIZE_FUNCTION void BENCH_CB_IRAM
 ParlioEngine::workerIsrCallback(void *user_data) FL_NO_EXCEPT {
     // ⚠️  ISR CONTEXT - NO LOGGING ALLOWED - SEE FUNCTION HEADER ⚠️
 

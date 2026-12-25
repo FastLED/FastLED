@@ -55,6 +55,7 @@ MEMORY_BENCH_CONFLICT_FLAGS = (
     "embedded_fs_format_fixture",
     "pin_toggle_rx",
     "ws2812_loopback",
+    "wire_check",
     "tight_timing",
     "parallel",
     "legacy",
@@ -246,6 +247,9 @@ class Args:
     # See issues #2254 and #2288 (ESP32-S3 SPI second-frame degradation).
     frames: int | None
     max_power_mw: list[int] | None
+
+    # PARLIO wire comparison (#5803)
+    wire_check: bool
 
     # Tight timing metric (#2991)
     tight_timing: bool
@@ -1051,6 +1055,14 @@ See Also:
         )
 
         parser.add_argument(
+            "--wire-check",
+            action="store_true",
+            help="ESP32 --parlio: after the normal tests, compare frames of up "
+            "to 2,000 LEDs bit by bit on the wire and report the longest LOW "
+            "inside them. Needs a TX-to-RX jumper.",
+        )
+
+        parser.add_argument(
             "--max-power-mw",
             type=_parse_power_budgets,
             default=None,
@@ -1146,6 +1158,9 @@ See Also:
 
         bench_values: dict[str, object] = vars(parsed)
         spi_direct = bench_values["spi_direct"] is True
+        wire_check = bench_values["wire_check"] is True
+        if wire_check and not bench_values["parlio"]:
+            parser.error("--wire-check requires --parlio")
         ble_lifecycle = bench_values["ble_lifecycle"] is True
         if spi_direct and not bench_values["spi_streaming"]:
             parser.error("--spi-direct requires --spi-streaming")
@@ -1270,6 +1285,7 @@ See Also:
             test_fault_emit=parsed.test_fault_emit,
             frames=parsed.frames,
             max_power_mw=parsed.max_power_mw,
+            wire_check=wire_check,
             tight_timing=parsed.tight_timing,
             tight_timing_iterations=parsed.tight_timing_iterations,
             tight_timing_max_overhead_us=parsed.tight_timing_max_overhead_us,
