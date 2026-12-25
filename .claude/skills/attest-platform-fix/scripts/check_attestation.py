@@ -22,6 +22,8 @@ FIELDS = (
     "Not covered",
 )
 HEADING = "## Hardware attestation"
+# GitHub knows no role for anyone else, and answers that question with an error.
+MEMBERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 MAINTAINER_ROLES = {"admin", "maintain"}
 ELIGIBLE = (
     "src/",
@@ -50,7 +52,7 @@ query($number: Int!) {
         pageInfo { hasNextPage }
         nodes { isResolved }
       }
-      comments(last: 100) { nodes { author { login } body } }
+      comments(last: 100) { nodes { author { login } authorAssociation editor { login } body } }
     }
   }
 }
@@ -98,11 +100,17 @@ def is_source(path: str) -> bool:
 
 
 def attestation_comments(pr: dict) -> list[tuple[str, str]]:
-    """Return the author and text of every attestation comment, oldest first."""
+    """Return author and text of every attestation by a member, oldest first.
+
+    A comment that somebody else edited is not its author's word, so it is left out.
+    """
     return [
         (c["author"]["login"], c["body"])
         for c in pr["comments"]["nodes"]
-        if c["author"] and c["body"].lstrip().startswith(HEADING)
+        if c["author"]
+        and c["authorAssociation"] in MEMBERS
+        and c["editor"] in (None, c["author"])
+        and c["body"].lstrip().startswith(HEADING)
     ]
 
 

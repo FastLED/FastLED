@@ -41,8 +41,21 @@ def attestation(commit: str = HEAD, tree: str = "clean") -> str:
     return "\n".join(["## Hardware attestation", *lines])
 
 
-def comments(*bodies: str, author: str = "maintainer") -> dict[str, object]:
-    nodes = [{"author": {"login": author}, "body": body} for body in bodies]
+def comments(
+    *bodies: str,
+    author: str = "maintainer",
+    editor: str | None = None,
+    association: str = "MEMBER",
+) -> dict[str, object]:
+    nodes = [
+        {
+            "author": {"login": author},
+            "authorAssociation": association,
+            "editor": {"login": editor} if editor else None,
+            "body": body,
+        }
+        for body in bodies
+    ]
     return {"comments": {"nodes": nodes}}
 
 
@@ -94,6 +107,8 @@ def test_a_complete_attestation_passes() -> None:
         {"changedFiles": 101},
         comments(),
         comments(attestation(), author="member"),
+        comments(attestation(), editor="member"),
+        comments(attestation(), association="NONE"),
         comments(attestation(tree="dirty")),
         comments(f"## Hardware attestation\nCommit: {HEAD}\nTree: clean"),
         comments(attestation(), attestation(commit="b" * 40)),
@@ -101,6 +116,10 @@ def test_a_complete_attestation_passes() -> None:
 )
 def test_each_broken_rule_blocks_the_merge(changes: dict[str, object]) -> None:
     assert problems(changes) != []
+
+
+def test_an_author_may_correct_an_attestation() -> None:
+    assert problems(comments(attestation(), editor="maintainer")) == []
 
 
 def test_a_failed_check_blocks_the_merge() -> None:
