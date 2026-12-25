@@ -161,6 +161,21 @@ function LogList({
   // the reader is at the end again goes back to following.
   const followingRef = useRef(following);
   followingRef.current = following;
+  const lastEntryId = entries.length > 0 ? entries[entries.length - 1].id : 0;
+  const lastEntryIdRef = useRef(lastEntryId);
+  lastEntryIdRef.current = lastEntryId;
+  const pause = () => {
+    setFollowing(false);
+    setPausedAfterId(lastEntryIdRef.current);
+  };
+  /**
+   * Whether the reader has scrolled up, as opposed to the pane having been
+   * resized. A resize alone leaves a followed list exactly at its end (it
+   * grew) or exactly where it was (it shrank), so a list that is higher
+   * than before and not at the end was moved by the reader, however little.
+   */
+  const readerLeftEnd = (el: HTMLDivElement): boolean =>
+    el.scrollTop < lastScrollTop.current - 1 && el.scrollHeight - el.scrollTop - el.clientHeight > 1;
   useEffect(() => {
     const el = listRef.current;
     if (!el || typeof ResizeObserver === 'undefined') {
@@ -172,7 +187,13 @@ function LogList({
       }
       lastClientHeight.current = el.clientHeight;
       if (followingRef.current) {
-        el.scrollTop = el.scrollHeight;
+        if (readerLeftEnd(el)) {
+          // The reader scrolled up in the same frame; the scroll event has
+          // not arrived yet, and pinning now would throw their scroll away.
+          pause();
+        } else {
+          el.scrollTop = el.scrollHeight;
+        }
       } else if (el.scrollHeight - el.scrollTop - el.clientHeight <= 1) {
         setFollowing(true);
       }
@@ -192,11 +213,7 @@ function LogList({
     const atEnd = el.scrollHeight - top - el.clientHeight <= FOLLOW_SLACK_PX;
     if (el.clientHeight !== lastClientHeight.current) {
       lastClientHeight.current = el.clientHeight;
-      // A resize alone leaves scrollTop where it was (pane shrank) or clamps
-      // it down to the new end (pane grew). Only a scroll that moved up and
-      // away from the end is the reader's, and that one is handled below.
-      const readerScrolledUp = top < lastScrollTop.current - 1 && !atEnd;
-      if (following && !readerScrolledUp) {
+      if (following && !readerLeftEnd(el)) {
         el.scrollTop = el.scrollHeight;
         lastScrollTop.current = el.scrollTop;
         return;
@@ -207,8 +224,7 @@ function LogList({
       // slack, or a slow scroll would be snapped back on every new line.
       // The list growing under the reader never moves scrollTop up.
       if (following) {
-        setFollowing(false);
-        setPausedAfterId(entries.length > 0 ? entries[entries.length - 1].id : 0);
+        pause();
       }
     } else if (atEnd) {
       setFollowing(true);
