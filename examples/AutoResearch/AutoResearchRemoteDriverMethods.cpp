@@ -1820,6 +1820,10 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         // A TX channel shared by several strips leaves each pin as a plain output,
         // which turns off the input that same-pin loopback reads. The strip may be
         // reached in the middle of show(), so a timer keeps the input on.
+        // Only strips that share a channel need this. The timer itself delays TX
+        // refills, and with one 48-word channel per strip that corrupts frames.
+        const bool strips_share_channel =
+            tx_channel_words.size() < extra_pins.size() + 1u;
         struct PadInputKeeper {
             esp_timer_handle_t timer = nullptr; // ok platform specific - periodic pad-input refresh for same-pin RMT loopback
             ~PadInputKeeper() { stop(); }
@@ -1831,7 +1835,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
                 }
             }
         } pad_input;
-        if (tx_pin == rx_pin && !extra_pins.empty()) {
+        if (tx_pin == rx_pin && strips_share_channel) {
             esp_timer_create_args_t timer_args{}; // ok platform specific - pad-input refresh timer configuration
             timer_args.callback = [](void* pin) {
                 (void)gpio_input_enable(static_cast<gpio_num_t>(fl::ptr_to_int(pin))); // ok platform specific - re-enable the loopback pad input
