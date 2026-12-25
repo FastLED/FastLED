@@ -505,10 +505,8 @@ def test_stop_does_not_let_go_of_a_button_the_user_holds(sketch: Page) -> None:
     )
 
 
-def test_recording_started_while_a_replay_lets_go_holds_none_of_it(
-    sketch: Page,
-) -> None:
-    page = sketch
+def _hold_two_buttons(page: Page) -> None:
+    """Start a replay that presses the buttons 5 and 10 and keeps them down."""
     page.evaluate("""() => window.fastLEDRuntime.worker.onmessage({ data: {
           type: 'ui_elements_add', payload: { elements: [
             { id: 5, name: 'Pulse', type: 'button', value: false },
@@ -521,6 +519,13 @@ def test_recording_started_while_a_replay_lets_go_holds_none_of_it(
     )
     page.evaluate("window.startUIPlayback()")
     _wait_for_changes(page, 2)
+
+
+def test_recording_started_while_a_replay_lets_go_holds_none_of_it(
+    sketch: Page,
+) -> None:
+    page = sketch
+    _hold_two_buttons(page)
     assert page.evaluate("""() => {
           const released = [];
           window.fastLEDEvents.on('ui:changed', ({ elementId, value }) => {
@@ -529,8 +534,49 @@ def test_recording_started_while_a_replay_lets_go_holds_none_of_it(
           });
           window.stopUIPlayback();
           const { events } = window.stopUIRecording();
-          return [released, events.filter((event) => event.type === 'update').length];
-        }""") == [[["5", False], ["10", False]], 0]
+          return [released, events.filter((event) => event.type === 'update').length,
+            events.filter((event) => ['5', '10'].includes(event.elementId))
+              .map((event) => event.data.elementConfig.value)];
+        }""") == [[["5", False], ["10", False]], 0, [False, False]]
+
+
+def test_button_taken_over_while_a_replay_lets_go_stays_down(sketch: Page) -> None:
+    page = sketch
+    _hold_two_buttons(page)
+    assert page.evaluate("""() => {
+          const runtime = window.fastLEDRuntime;
+          let done = false;
+          window.fastLEDEvents.on('ui:changed', () => {
+            if (done) return;
+            done = true;
+            runtime.setUiValue('10', false, true);
+            runtime.setUiValue('10', true, true);
+          });
+          const changes = [];
+          window.fastLEDEvents.on('ui:changed', ({ elementId, value }) => {
+            changes.push([elementId, value]);
+          });
+          window.stopUIPlayback();
+          return changes.filter(([id]) => id === '10');
+        }""") == [["10", False], ["10", True]]
+
+
+def test_live_change_made_in_answer_to_a_release_is_recorded(sketch: Page) -> None:
+    """Only the replay's own change of a control is left out."""
+    page = sketch
+    _hold_two_buttons(page)
+    assert page.evaluate("""() => {
+          let done = false;
+          window.fastLEDEvents.on('ui:changed', () => {
+            if (done) return;
+            done = true;
+            window.startUIRecording();
+            window.fastLEDRuntime.setUiValue('5', true, true);
+          });
+          window.stopUIPlayback();
+          return window.stopUIRecording().events.filter((event) => event.type === 'update')
+            .map((event) => [event.elementId, event.data.value]);
+        }""") == [["5", True]]
 
 
 def test_seek_does_not_press_a_button(sketch: Page) -> None:

@@ -332,7 +332,7 @@ export class UIPlayer {
   private restoreId = 0;
   /** Buttons that this replay pressed and has not released. */
   private readonly held = new Set<string>();
-  /** The control this replay is changing right now. */
+  /** The control this replay is changing right now, until that change is reported. */
   private applying: string | null = null;
 
   constructor(
@@ -345,14 +345,18 @@ export class UIPlayer {
     return this.state !== 'stopped';
   }
 
-  /** True while a change of this control comes from the replay. */
-  isApplying(elementId: string): boolean {
-    return this.applying === elementId;
-  }
-
-  /** The user has taken over this control, so the replay must not release it. */
-  noteLiveChange(elementId: string): void {
+  /**
+   * Call once per reported change. True if the replay made it; otherwise the
+   * user has taken over this control, and the replay must not release it.
+   */
+  claimChange(elementId: string): boolean {
+    if (this.applying === elementId) {
+      // A listener may answer with a change of the same control.
+      this.applying = null;
+      return true;
+    }
     this.held.delete(elementId);
+    return false;
   }
 
   load(recording: UIRecording): void {
@@ -376,6 +380,7 @@ export class UIPlayer {
     if (this.state === 'paused') {
       this.resume();
     } else if (this.state === 'stopped') {
+      this.releaseHeld();
       this.state = 'playing';
       this.anchoredAt = performance.now();
       this.log('log', `[UIPlayback] Playback started from event ${this.index} at speed ${this.speed}x`);
@@ -409,9 +414,11 @@ export class UIPlayer {
     this.restoreId += 1;
     this.index = 0;
     this.position = 0;
-    if (this.state === 'stopped') return;
+    const wasStopped = this.state === 'stopped';
     this.state = 'stopped';
+    // Also when stopped: a listener may call this while the buttons are let go.
     this.releaseHeld();
+    if (wasStopped) return;
     this.log('log', '[UIPlayback] Playback stopped');
     this.onChange();
   }
@@ -571,10 +578,9 @@ export class UIPlayer {
 
   /** A button left down would not count the next real click. */
   private releaseHeld(): void {
-    const held = [...this.held];
-    this.held.clear();
-    for (const elementId of held) {
-      this.restore(elementId, false, 'RELEASE', true);
+    for (const elementId of [...this.held]) {
+      // A listener may have taken this one over or released it already.
+      if (this.held.delete(elementId)) this.restore(elementId, false, 'RELEASE', true);
     }
   }
 

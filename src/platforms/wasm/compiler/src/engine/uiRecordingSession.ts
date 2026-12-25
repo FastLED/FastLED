@@ -55,8 +55,7 @@ class UIRecordingSession {
   constructor() {
     fastLEDEvents.on<UiChangedDetail>('ui:changed', ({ elementId, value, previousValue }) => {
       // A replay letting go of its buttons is not a user action.
-      if (this.player.isApplying(elementId)) return;
-      this.player.noteLiveChange(elementId);
+      if (this.player.claimChange(elementId)) return;
       if (!this.recorder.isRecording) return;
       this.recorder.recordUpdate(elementId, value, previousValue);
       this.publishRecording();
