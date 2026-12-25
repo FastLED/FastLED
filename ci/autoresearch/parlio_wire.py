@@ -34,6 +34,10 @@ if TYPE_CHECKING:
 # Pass limit from the issue. A normal bit is LOW for about 1.1 us at most.
 MAX_LOW_NS = 10_000
 ROUNDS = 5  # passes over all capture windows of a frame
+CLOCKED_FRAMES = 20
+# WS2801 has no start or end frame. It latches when the clock rests for 500 us,
+# so a longer pause splits the frame. APA102 and SK9822 just wait.
+WS2801_MAX_LOW_NS = 250_000
 RPC_TIMEOUT_S = 30.0
 
 # ESP32-C6 GPIOs for the strips that are not captured. Flash, USB and the boot
@@ -109,6 +113,41 @@ CASES = (
     WireCase(300, lanes=8, max_block=32 * 1024, span_ms=60, one_transfer=False),
     # Took no pulse before #5841: the output was not set up again.
     WireCase(300, take_pin=True),
+)
+
+
+@dataclass(frozen=True)
+class ClockedCase:
+    leds: int
+    clock_hz: int  # 0: the chipset's default
+    max_block: int = 0  # > 0: sent in pieces
+    take_pin: bool = False
+    chipset: str = "ws2801"
+
+    def wire_bits(self) -> int:
+        """Clock edges of one frame."""
+        if self.chipset == "ws2801":
+            return self.leds * 24
+        # Start frame, 4 bytes per LED, end frame of at least half a clock per LED.
+        return 8 * (4 + self.leds * 4 + (self.leds // 32 + 1) * 4)
+
+
+CLOCKED_CASES = (
+    ClockedCase(100, 1_000_000),
+    ClockedCase(256, 6_000_000),
+    ClockedCase(256, 6_000_000, max_block=2048),
+    ClockedCase(100, 1_000_000, take_pin=True),
+    # 6 MHz is the default of APA102, 12 MHz that of SK9822. A frame of 100 LEDs
+    # is so small that it often finds a block that holds all of it.
+    *(
+        ClockedCase(leds, clock_hz, max_block, chipset="apa102")
+        for clock_hz in (1_000_000, 0)
+        for leds, max_block in ((100, 0), (256, 0), (256, 2048), (520, 0), (520, 6144))
+    ),
+    *(
+        ClockedCase(leds, 0, max_block, chipset="sk9822")
+        for leds, max_block in ((100, 0), (520, 0), (520, 6144))
+    ),
 )
 
 
@@ -199,6 +238,45 @@ def extra_pins(case: WireCase, tx: int | None, rx: int | None) -> list[int]:
     return pins
 
 
+def evaluate_clocked(case: ClockedCase, result: JsonObject) -> WireVerdict:
+    """Data must be right on every rising edge and set up well before it."""
+    clock_hz = case.clock_hz or _int(result, "clockHz")
+    label = f"clocked, {case.leds} {case.chipset.upper()} at "
+    label += f"{clock_hz / 1e6:g} MHz" if clock_hz > 0 else "the default clock"
+    if case.max_block:
+        label += f", no free block over {case.max_block} bytes"
+    if case.take_pin:
+        label += ", pin used by other code before each frame"
+    if not get_bool(result, "success"):
+        return WireVerdict(False, f"{label}: {get_str(result, 'error', 'no result')}")
+    if get_str(result, "driver") != "PARLIO":
+        return WireVerdict(False, f"{label}: ran on {get_str(result, 'driver')!r}")
+    frames, good = _int(result, "frames"), _int(result, "goodFrames")
+    setup_ns = _int(result, "minSetupNs")
+    transfers = _int(result, "minTransfers")
+    in_pieces = transfers > 1 if case.max_block else transfers == 1
+    low_ns = _int(result, "longestLowNs")
+    one_frame = low_ns > 0 and (case.chipset != "ws2801" or low_ns < WS2801_MAX_LOW_NS)
+    summary = (
+        f"{label}: {good}/{frames} frames correct, {transfers} transfer(s), up to "
+        f"{_int(result, 'worstBadBits')} wrong bits, {_int(result, 'lastBits')} of "
+        f"{_int(result, 'wantBits')} clock edges, data stable {setup_ns} ns before the edge, "
+        f"clock LOW for up to {low_ns / 1000:.1f} us, "
+        f"DMA heap free {_int(result, 'freeBefore')} -> {_int(result, 'freeAfter')}"
+    )
+    # Half a clock period is ideal. Allow two samples of rounding.
+    quarter_period_ns = 1e9 / clock_hz / 4
+    return WireVerdict(
+        frames > 0
+        and good == frames
+        and _int(result, "wantBits") == case.wire_bits()
+        and setup_ns >= quarter_period_ns
+        and in_pieces
+        and one_frame,
+        summary,
+    )
+
+
 async def run_wire_check(
     ctx: "RunContext", client: "RpcClient", qctx: "QuietContext"
 ) -> bool:
@@ -206,6 +284,16 @@ async def run_wire_check(
     print("\nPARLIO wire check (FastLED#5803)")
     tx, rx = ctx.effective_tx_pin, ctx.effective_rx_pin
     passed = True
+
+    def judge(verdict: WireVerdict) -> bool:
+        color = Fore.GREEN if verdict.ok else Fore.RED
+        print(f"{color}{verdict.message}{Style.RESET_ALL}")
+        qctx.emit(
+            f"{'PARLIO WIRE' if verdict.ok else 'FAILURE class=parlio-wire'} "
+            f"{verdict.message}"
+        )
+        return verdict.ok
+
     for case in CASES:
         lane_pins: list[JsonValue] = [*extra_pins(case, tx, rx)]
         for watch in range(case.lanes if case.span_ms and not case.mixed else 1):
@@ -226,11 +314,23 @@ async def run_wire_check(
                 timeout=RPC_TIMEOUT_S,
             )
             verdict = evaluate(case, as_object(cast(JsonValue, response.data)), watch)
-            color = Fore.GREEN if verdict.ok else Fore.RED
-            print(f"{color}{verdict.message}{Style.RESET_ALL}")
-            qctx.emit(
-                f"{'PARLIO WIRE' if verdict.ok else 'FAILURE class=parlio-wire'} "
-                f"{verdict.message}"
-            )
-            passed = passed and verdict.ok
+            passed = judge(verdict) and passed
+    clock_pin, data_pin = extra_pins(WireCase(1, lanes=3), tx, rx)
+    for clocked in CLOCKED_CASES:
+        response = await client.send(
+            "parlioClockedCheck",
+            args={
+                "clockPin": clock_pin,
+                "dataPin": data_pin,
+                "ledCount": clocked.leds,
+                "clockHz": clocked.clock_hz,
+                "frames": CLOCKED_FRAMES,
+                "maxBlock": clocked.max_block,
+                "takePin": clocked.take_pin,
+                "chipset": clocked.chipset,
+            },
+            timeout=RPC_TIMEOUT_S,
+        )
+        verdict = evaluate_clocked(clocked, as_object(cast(JsonValue, response.data)))
+        passed = judge(verdict) and passed
     return passed

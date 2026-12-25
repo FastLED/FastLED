@@ -169,6 +169,7 @@ struct BufferPopulationParams {
     size_t laneStride;              ///< Bytes per lane in scratch buffer
     u32 resetUs;               ///< Reset time in microseconds
     bool useWave3;                  ///< True if using wave3 encoding
+    bool spi;                       ///< True for clocked output
     u32 clockFreqHz;               ///< Clock frequency in Hz
 };
 
@@ -215,6 +216,7 @@ calculateBufferByteCount(const BufferPopulationParams& params) FL_NO_EXCEPT {
 
     // Calculate buffer sizing parameters (used throughout function)
     ParlioBufferCalculator calc{params.dataWidth, params.useWave3, params.clockFreqHz};
+    calc.mSpi = params.spi;
     size_t expansionFactor = calc.outputBytesPerInputByte();
 
     // Calculate effective ring count to ensure minimum buffer size
@@ -618,6 +620,11 @@ FL_NO_INLINE bool FL_IRAM ParlioEngine::queueRanEmpty() FL_NO_EXCEPT {
     if (ctx->mRingError.load(fl::memory_order_acquire)) {
         return true; // already; this piece was still queued
     }
+#if FL_PARLIO_EAGER_QUEUE
+    if (mMayPause) {
+        return false; // the clock stops with the data, so these LEDs just wait
+    }
+#endif
     if (ctx->mChunksSubmitted.load(fl::memory_order_seq_cst) == ctx->mChunksCompleted) {
         // The line idles from here on. A piece that is encoded but not
         // submitted does not help.
@@ -1083,7 +1090,9 @@ bool ParlioEngine::allocateRingFor(const ParlioBufferCalculator& calc,
 
     // Try smaller pieces, but not below 2 ms each: the next one has to be
     // encoded before the queued ones are sent.
-    const size_t shortest = (mClockFreqHz / 500 * mDataWidth / 8 + 63) / 64 * 64;
+    // Clocked output: 2 ms at 1 MHz, less at a faster clock. APA102 may pause
+    // anyway, and WS2801 reports a late piece.
+    const size_t shortest = calc.mSpi ? 1024 : (mClockFreqHz / 500 * mDataWidth / 8 + 63) / 64 * 64;
     while (mRingBufferCapacity > shortest) {
         const size_t half = mRingBufferCapacity / 2;
         setRingBufferCapacity(half > shortest ? half : shortest);
@@ -1102,8 +1111,13 @@ void ParlioEngine::warnNoMemory() const FL_NO_EXCEPT {
 
 bool ParlioEngine::fitsOneRingBuffer(size_t laneBytes) const FL_NO_EXCEPT {
     // Same fit test calculateBufferByteCount() applies at transmit time.
+    return bufferCalculator().dmaBufferSize(laneBytes, mResetUs) <= mRingBufferCapacity;
+}
+
+ParlioBufferCalculator ParlioEngine::bufferCalculator() const FL_NO_EXCEPT {
     ParlioBufferCalculator calc{mDataWidth, mUseWave3, mClockFreqHz};
-    return calc.dmaBufferSize(laneBytes, mResetUs) <= mRingBufferCapacity;
+    calc.mSpi = mEncodingMode == EncodingMode::SPI;
+    return calc;
 }
 
 bool ParlioEngine::ensureRingSlotsFor(size_t laneBytes) FL_NO_EXCEPT {
@@ -1252,6 +1266,7 @@ ParlioEngine::populateNextDMABuffer() FL_NO_EXCEPT {
     params.laneStride = mLaneStride;
     params.resetUs = mResetUs;
     params.useWave3 = mUseWave3;
+    params.spi = mEncodingMode == EncodingMode::SPI;
     params.clockFreqHz = mClockFreqHz;
 
     size_t byte_count = calculateBufferByteCount(params);
@@ -1516,6 +1531,7 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
         FL_LOG_PARLIO("PARLIO_INIT: Wave8 mode selected (clock=" << mClockFreqHz << " Hz)");
     }
     mEncodingMode = EncodingMode::CLOCKLESS;
+    mMayPause = false;
 
     // Configure peripheral (constructor handles -1 filling for unused pins)
     const bool psram_cap_available = parlioDmaPsramAvailable();
@@ -1608,8 +1624,10 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
 
 bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
                                   u32 spiClockHz,
-                                  size_t maxBytesPerChannel) FL_NO_EXCEPT {
+                                  size_t maxBytesPerChannel,
+                                  bool mayPause) FL_NO_EXCEPT {
     stopRefill();
+    mMayPause = mayPause;
     mBufferReserve = 0; // sized for LED frames
 
     // SPI-over-PARLIO requires exactly 2 pins (clock + data)
@@ -1624,6 +1642,8 @@ bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
         if (mEncodingMode != EncodingMode::SPI || mSpiClockHz != spiClockHz ||
             mDataWidth != 2 || mPins.size() != pins.size() ||
             (mPins.size() >= 2 && (mPins[0] != pins[0] || mPins[1] != pins[1])) ||
+            // A longer frame needs a bigger buffer.
+            (maxBytesPerChannel != mSizedLaneBytes && !fitsOneRingBuffer(maxBytesPerChannel)) ||
             (mPeripheral && !mPeripheral->ownsPins())) {
             needsReinit = true;
         } else if (mPeripheral && mPeripheral->isInitialized()) {
@@ -1668,14 +1688,20 @@ bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
         mIsrContext = fl::make_unique<ParlioIsrContext>();
     }
 
-    // PARLIO clock = 2× SPI clock (2 ticks per SPI bit: rise + fall)
+    // PARLIO clock = 2× SPI clock (2 ticks per SPI bit: low + high)
     u32 parlioClockHz = spiClockHz * 2;
 
-    ParlioPeripheralConfig config(
+    // Size the buffer first: it bounds the TX unit's max_transfer_size.
+    const ParlioBufferCalculator calc = bufferCalculator();
+    sizeRingBuffers(calc, maxBytesPerChannel,
+                    parlioDmaPsramAvailable() ? FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES_PSRAM
+                                              : FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES);
+
+    auto config = ParlioPeripheralConfig(
         pins,
         parlioClockHz,
         FL_ESP_PARLIO_HARDWARE_QUEUE_DEPTH,
-        65534,
+        mRingBufferCapacity,
         ParlioBitPackOrder::FL_PARLIO_MSB,
         parlioDmaPsramAvailable()
     );
@@ -1695,30 +1721,11 @@ bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
         return false;
     }
 
-    // Calculate ring buffer capacity (SPI expansion: 4:1)
-    // Each input byte produces 4 DMA bytes
-    ParlioBufferCalculator calc{mDataWidth};
-    const bool psram_cap_available = parlioDmaPsramAvailable();
-    sizeRingBuffers(calc, maxBytesPerChannel,
-                    psram_cap_available ? FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES_PSRAM
-                                        : FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES);
-    // SPI mode sizes with the wave8 calculator, not its own 4:1 expansion,
-    // so keep the full ring rather than rely on the single-buffer fit test.
-    mRingBufferCount = ParlioRingBuffer3::RING_BUFFER_COUNT;
-
-    if (!allocateRingBuffers()) {
-        if (psram_cap_available) {
-            sizeRingBuffers(calc, maxBytesPerChannel,
-                            FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES);
-            mRingBufferCount = ParlioRingBuffer3::RING_BUFFER_COUNT;
-        }
-
-        if (!psram_cap_available || !allocateRingBuffers()) {
-            FL_WARN("PARLIO_SPI: Failed to allocate ring buffers");
-            mPeripheral->deinitialize();
-            mPeripheral = nullptr;
-            return false;
-        }
+    if (!allocateRingFor(calc, maxBytesPerChannel, true)) {
+        FL_WARN("PARLIO_SPI: Failed to allocate ring buffers");
+        mPeripheral->deinitialize();
+        mPeripheral = nullptr;
+        return false;
     }
 
     // Initialize ISR context state
@@ -1730,6 +1737,7 @@ bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
     }
     mErrorOccurred.store(false, fl::memory_order_release);
 
+    mSizedLaneBytes = maxBytesPerChannel;
     mInitialized = true;
     FL_LOG_PARLIO("PARLIO_SPI: Initialization COMPLETE - clockHz=" << parlioClockHz);
     return true;
@@ -1747,34 +1755,17 @@ void ParlioEngine::encodeSpiByteForTest(u8 dataByte, u8 output[4]) FL_NO_EXCEPT 
     //
     // Lane assignment: bit0 = lane0 (clock), bit1 = lane1 (data)
     //
-    // For each SPI data bit (MSB first, bit 7 down to bit 0):
-    //   tick_rise = (data_bit << 1) | 1    (clock=1, data=data_bit)
-    //   tick_fall = (data_bit << 1) | 0    (clock=0, data=data_bit)
+    // For each SPI data bit (MSB first), with the data bit on both ticks:
+    //   first tick:  clock LOW   -> (data_bit << 1) | 0
+    //   second tick: clock HIGH  -> (data_bit << 1) | 1
+    // The chip reads the data line on the rising clock edge, so the bit has
+    // been there for one tick by then.
     //
-    // 8 SPI bits -> 16 ticks -> 4 DMA bytes (4 ticks per byte)
-
-    for (int outIdx = 0; outIdx < 4; outIdx++) {
-        u8 byte_val = 0;
-
-        for (int tickInByte = 0; tickInByte < 4; tickInByte++) {
-            int tickNum = outIdx * 4 + tickInByte;
-            int spiBitIdx = tickNum / 2;
-            bool isFall = (tickNum % 2) == 1;
-
-            u8 dataBit = (dataByte >> (7 - spiBitIdx)) & 1;
-
-            u8 tickVal;
-            if (isFall) {
-                tickVal = (dataBit << 1) | 0;  // clock LOW
-            } else {
-                tickVal = (dataBit << 1) | 1;  // clock HIGH
-            }
-
-            int shift = (3 - tickInByte) * 2;
-            byte_val |= (tickVal << shift);
-        }
-
-        output[outIdx] = byte_val;
+    // One DMA byte is two bits: d1 0 d1 1 d0 0 d0 1.
+    for (int i = 0; i < 4; i++) {
+        const u8 first = (dataByte >> (7 - 2 * i)) & 1;
+        const u8 second = (dataByte >> (6 - 2 * i)) & 1;
+        output[i] = static_cast<u8>(0x11 | (first * 0xA0) | (second * 0x0A));
     }
 }
 
