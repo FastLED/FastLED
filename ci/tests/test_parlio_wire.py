@@ -65,8 +65,18 @@ def test_a_streamed_frame_reports_its_gap_but_needs_correct_data() -> None:
     assert not evaluate(STREAMED, _result()).ok
 
 
-def test_there_are_enough_spare_pins_for_every_case() -> None:
-    assert max(case.lanes for case in CASES) - 1 <= len(SPARE_PINS) - 2
+def test_a_strip_of_a_split_frame_is_named_and_must_be_correct() -> None:
+    split = WireCase(1000, lanes=3, span_ms=50, counts=(100, 1000, 100))
+    assert "100+1000+100 LEDs, strip 2" in evaluate(split, _result(), watch=1).message
+    assert evaluate(split, _result(), watch=1).ok
+    assert not evaluate(split, _result(worstBadBits=1, goodFrames=19), watch=1).ok
+
+
+def test_every_case_has_its_pins_and_lengths() -> None:
+    assert len(set(SPARE_PINS)) == len(SPARE_PINS)
+    for case in CASES:
+        assert case.lanes - 1 + (1 if case.max_block else 0) <= len(SPARE_PINS)
+        assert not case.counts or len(case.counts) == case.lanes
 
 
 def test_wire_check_needs_parlio() -> None:

@@ -129,9 +129,10 @@ class WireSampler {
 
 struct WireWindow {
     bool placed = false;  // the bits were found in the frame
+    bool idle = false;    // no pulse at all: the strip was waiting its turn
     u32 firstBit = 0;     // range of frame bits seen
     u32 endBit = 0;
-    u32 badBits = 0;      // wrong bits, and bits after the end of the frame
+    u32 badBits = 0;      // wrong bits, and 1 bits after the end of the frame
     u32 longestLowNs = 0; // between two bits of the frame
     u32 longestLowBit = 0; // frame bits before it
     int firstBadBit = -1;
@@ -148,7 +149,10 @@ struct WireWindow {
 WireWindow checkWindow(fl::span<const u8> samples, fl::span<const u8> expected) {
     WireWindow out;
     const u32 total = static_cast<u32>(expected.size()) * 8;
-    auto frameBit = [&](u32 n) { return (expected[n / 8] >> (7 - n % 8)) & 1; };
+    // A strip that is shorter than its group is followed by 0 bits.
+    auto frameBit = [&](u32 n) {
+        return n < total ? (expected[n / 8] >> (7 - n % 8)) & 1 : 0;
+    };
     u64 head = 0;        // the first 64 bits, used to place the window
     u32 seen = 0;
     u32 low_run = 0;     // since the previous bit
@@ -193,12 +197,12 @@ WireWindow checkWindow(fl::span<const u8> samples, fl::span<const u8> expected) 
                     head = (head << 1) | bit;
                     if (++seen == 64) {
                         u64 rolling = 0;
-                        for (u32 n = 0; n < total; ++n) {
+                        for (u32 n = 0; n < total + 64; ++n) {
                             rolling = (rolling << 1) | static_cast<u64>(frameBit(n));
                             if (n >= 63 && rolling == head) {
                                 out.placed = true;
-                                out.firstBit = n - 63;
-                                out.endBit = n + 1;
+                                out.firstBit = fl::min(n - 63, total);
+                                out.endBit = fl::min(n + 1, total);
                                 break;
                             }
                         }
@@ -209,7 +213,7 @@ WireWindow checkWindow(fl::span<const u8> samples, fl::span<const u8> expected) 
                         out.longestLowBit = out.firstBit + head_low_bit;
                     }
                 } else if (out.endBit >= total) {
-                    ++out.badBits;
+                    out.badBits += bit; // a longer strip in the group sends 0s here
                 } else {
                     if (low_run * kSampleNs > out.longestLowNs) {
                         out.longestLowNs = low_run * kSampleNs;
@@ -230,6 +234,20 @@ WireWindow checkWindow(fl::span<const u8> samples, fl::span<const u8> expected) 
             }
             level = now;
             run = 1;
+        }
+    }
+    out.idle = seen == 0 && !level;
+    if (seen > 0 && seen < 64) { // the window caught only the start or the end
+        const u64 mask = (u64(1) << seen) - 1;
+        u64 rolling = 0;
+        for (u32 n = 0; n < total; ++n) {
+            rolling = (rolling << 1) | static_cast<u64>(frameBit(n));
+            if ((n + 1 == seen || n + 1 == total) && (rolling & mask) == head) {
+                out.placed = true;
+                out.firstBit = n + 1 - seen;
+                out.endBit = n + 1;
+                break;
+            }
         }
     }
     return out;
@@ -292,9 +310,13 @@ class HeapFragmenter {
 #endif // FL_PARLIO_WIRE_CHECK
 
 void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
-    // Args: {txPin, lanePins, ledCount, frames, maxBlock, skipBytes}
-    //   lanePins: more strips of the same length, sent in parallel. Only txPin
-    //             is captured.
+    // Args: {txPin, lanePins, ledCount, ledCounts, watch, spanMs, frames, maxBlock,
+    //        skipBytes}
+    //   lanePins: more strips, of ledCount LEDs each. Only one pin is captured.
+    //   ledCounts: a length for each strip instead, txPin first.
+    //   watch:    strip to capture, 0 = txPin.
+    //   spanMs:   length of the whole frame if strips are sent in groups. All
+    //             of it is captured, so a pulse on a waiting pin counts as bad.
     //   frames:   how often to go through the windows of a frame.
     //   maxBlock: if set, leave no free DMA block larger than this, so that
     //             the driver has to stream the frame. The last lane pin is
@@ -318,6 +340,8 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         const int frames = cfg["frames"].as_int().value_or(10);
         const int max_block = cfg["maxBlock"].as_int().value_or(0);
         const int skip_bytes = cfg["skipBytes"].as_int().value_or(kStaleBytes);
+        const int watch = cfg["watch"].as_int().value_or(0);
+        const int span_ms = cfg["spanMs"].as_int().value_or(0);
         fl::vector<int> pins; // fl-lint: int-template-ok GPIO numbers
         pins.push_back(tx_pin);
         const fl::json extra = cfg["lanePins"];
@@ -326,7 +350,8 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         }
         if (tx_pin < 0 || led_count <= 0 ||
             led_count > kMaxLeds || frames <= 0 || frames > 20 ||
-            skip_bytes < 0 || skip_bytes > 1024 ||
+            skip_bytes < 0 || skip_bytes > 1024 || span_ms < 0 || span_ms > 200 ||
+            watch < 0 || static_cast<size_t>(watch) >= pins.size() ||
             pins.size() > static_cast<size_t>(kMaxLanes) || max_block < 0 ||
             (max_block > 0 && pins.size() < 2)) {
             response.set("error", "InvalidArgs");
@@ -351,13 +376,32 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
                 }
             }
         };
-        const size_t count = static_cast<size_t>(led_count);
-        fl::vector<CRGB> leds(count * (pins.size() - (max_block > 0 ? 1 : 0)));
+        fl::vector<size_t> starts; // of each strip in leds, and the end
+        starts.push_back(0);
+        const fl::json counts = cfg["ledCounts"];
+        for (size_t i = 0; i < pins.size() - (max_block > 0 ? 1 : 0); ++i) {
+            const int n = counts.is_array() && i < counts.size()
+                              ? static_cast<int>(counts[i].as_int().value_or(0))
+                              : led_count;
+            if (n <= 0 || n > kMaxLeds) {
+                response.set("error", "InvalidArgs");
+                return response;
+            }
+            starts.push_back(starts[i] + static_cast<size_t>(n));
+        }
+        fl::vector<CRGB> leds(starts[starts.size() - 1]);
+        const size_t watched = static_cast<size_t>(watch);
+        if (watched + 1 >= starts.size()) {
+            response.set("error", "InvalidArgs");
+            return response;
+        }
+        const size_t count = starts[watched + 1] - starts[watched];
+        const int watch_pin = pins[watched];
         Restore restore{this, FastLED.getBrightness(), {}};
         FastLED.setBrightness(255);
 
         WireSampler sampler;
-        if (!sampler.open(tx_pin, kWindowBytes)) {
+        if (!sampler.open(watch_pin, kWindowBytes)) {
             response.set("error", "CaptureSetupFailed");
             return response;
         }
@@ -392,7 +436,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             fragmenter.limitBlocks(static_cast<size_t>(max_block));
         }
         for (size_t lane = 0; lane < pins.size(); ++lane) {
-            if (!add(pins[lane], fl::span<CRGB>(leds.data() + lane * count, count))) {
+            if (!add(pins[lane], fl::span<CRGB>(leds.data() + starts[lane], starts[lane + 1] - starts[lane]))) {
                 response.set("error", "TxAddFailed");
                 return response;
             }
@@ -404,14 +448,14 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         FastLED.show(); // the driver allocates its buffers on the first frame
         FastLED.wait(1000);
         FastLED.watchdog().feed();
-        gpio_input_enable(static_cast<gpio_num_t>(tx_pin)); // ok platform specific - read back the driven pad
+        gpio_input_enable(static_cast<gpio_num_t>(watch_pin)); // ok platform specific - read back the driven pad
         response.set("freeAfter", static_cast<int64_t>(heap_caps_get_free_size(kDmaCaps))); // ok platform specific - DMA heap figures
         response.set("largestAfter", static_cast<int64_t>(heap_caps_get_largest_free_block(kDmaCaps))); // ok platform specific - DMA heap figures
 
         // Window 0 starts before show(), window k a little over k - 1 steps
         // after it returns. Bits take 1.225 us.
-        const u32 want_bits = static_cast<u32>(led_count) * 24;
-        const u32 frame_us = want_bits * 1225 / 1000;
+        const u32 want_bits = static_cast<u32>(count) * 24;
+        const u32 frame_us = span_ms > 0 ? static_cast<u32>(span_ms) * 1000 : want_bits * 1225 / 1000;
         const u32 windows = 1 + frame_us / kWindowStepUs;
         int good_frames = 0;
         u32 covered = 0; // frame bits checked without a hole, from the first
@@ -420,6 +464,9 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         u32 worst_low_bit = 0;
         u32 max_show_us = 0;
         u32 unplaced = 0;     // windows whose bits are not in the frame
+        u32 idle = 0;         // windows without a pulse
+        u32 frame_time_us = 0; // show() until the last bit is out
+        u32 min_free = 0xffffffff;
         int first_bad_bit = -1;
         fl::json gap_runs = fl::json::array(); // around the gap before the first wrong bit
         int bad_bits_from = -1; // where those bits do occur: strip * wantBits + bit
@@ -437,24 +484,31 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             FastLED.show();
             max_show_us = fl::max(max_show_us, static_cast<u32>(fl::micros() - t0));
             if (window > 0) {
-                fl::delayMicroseconds((window - 1) * kWindowStepUs + 2000);
+                // wait() also starts the next group when one has ended.
+                while (fl::micros() - t0 < (window - 1) * kWindowStepUs + 5000) {
+                    FastLED.wait(1);
+                }
                 started = sampler.start();
             }
             const bool sent = FastLED.wait(1000);
+            frame_time_us = fl::max(frame_time_us, static_cast<u32>(fl::micros() - t0));
+            min_free = fl::min(min_free, static_cast<u32>(heap_caps_get_free_size(kDmaCaps))); // ok platform specific - DMA heap figures
             const bool captured = sampler.finish();
             const WireWindow wire = checkWindow(
-                sampler.samples().subspan(static_cast<size_t>(skip_bytes)), fl::span<const u8>(leds[0].raw, count * 3));
+                sampler.samples().subspan(static_cast<size_t>(skip_bytes)), fl::span<const u8>(leds[starts[watched]].raw, count * 3));
             if (window == 0) {
                 covered = 0;
             }
-            const bool good = started && sent && captured && wire.placed &&
-                              wire.badBits == 0 && wire.firstBit <= covered &&
-                              (window + 1 < windows || wire.endBit == want_bits);
-            if (good) {
-                ++good_frames;
+            const bool checked = wire.idle || (wire.placed && wire.badBits == 0 &&
+                                               wire.firstBit <= covered);
+            if (checked && !wire.idle) {
                 covered = fl::max(covered, wire.endBit);
             }
-            unplaced += wire.placed ? 0 : 1;
+            const bool good = started && sent && captured && checked &&
+                              (window + 1 < windows || covered == want_bits);
+            good_frames += good ? 1 : 0;
+            idle += wire.idle ? 1 : 0;
+            unplaced += wire.placed || wire.idle ? 0 : 1;
             if (wire.firstBadBit >= 0 && first_bad_bit < 0) {
                 for (u32 k = 0; k < wire.gapRunCount; ++k) {
                     gap_runs.push_back(fl::json(static_cast<int64_t>(wire.gapRuns[k])));
@@ -463,7 +517,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
                 bad_bits_from = findBits(
                     fl::span<const u8>(leds[0].raw, leds.size() * 3), wire.afterBad);
             }
-            worst_bad = fl::max(worst_bad, wire.placed ? wire.badBits : want_bits);
+            worst_bad = fl::max(worst_bad, wire.placed || wire.idle ? wire.badBits : want_bits);
             if (wire.longestLowNs > worst_low_ns) {
                 worst_low_ns = wire.longestLowNs;
                 worst_low_bit = wire.longestLowBit;
@@ -479,6 +533,9 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         response.set("wantBits", static_cast<int64_t>(want_bits));
         response.set("coveredBits", static_cast<int64_t>(covered));
         response.set("worstBadBits", static_cast<int64_t>(worst_bad));
+        response.set("idle", static_cast<int64_t>(idle));
+        response.set("frameUs", static_cast<int64_t>(frame_time_us));
+        response.set("minFree", static_cast<int64_t>(min_free));
         response.set("unplaced", static_cast<int64_t>(unplaced));
         response.set("firstBadBit", static_cast<int64_t>(first_bad_bit));
         response.set("gapRuns", gap_runs);
