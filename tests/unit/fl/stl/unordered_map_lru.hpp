@@ -2,6 +2,7 @@
 // g++ --std=c++11 test.cpp -o test && ./test
 
 
+#include "fl/stl/shared_ptr.h"
 #include "fl/stl/unordered_map_lru.h"
 #include "fl/stl/new.h"
 #include "test.h"
@@ -238,4 +239,28 @@ FL_TEST_CASE("HashMapLru works for a key without a copy constructor") {
     FL_CHECK_EQ(lru.size(), 1u);
     FL_REQUIRE(lru.find_value(key) != nullptr);
     FL_CHECK_EQ(*lru.find_value(key), 6);
+}
+
+FL_TEST_CASE("HashMapLru frees a value when it evicts or removes it") {
+    fl::HashMapLru<int, fl::shared_ptr<int>> lru(2);
+    fl::shared_ptr<int> evicted = fl::make_shared<int>(1);
+    fl::shared_ptr<int> removed = fl::make_shared<int>(2);
+    lru.insert(1, evicted);
+    lru.insert(2, removed);
+    lru.insert(3, fl::make_shared<int>(3)); // evicts 1
+    FL_CHECK_EQ(evicted.use_count(), 1);
+    FL_CHECK(lru.remove(2));
+    FL_CHECK_EQ(removed.use_count(), 1);
+    FL_CHECK_FALSE(lru.remove(2));
+}
+
+FL_TEST_CASE("HashMapLru can insert a copy of the value that it evicts") {
+    fl::HashMapLru<int, fl::shared_ptr<int>> lru(2);
+    lru.insert(1, fl::make_shared<int>(1));
+    lru.insert(2, fl::make_shared<int>(2));
+    const fl::shared_ptr<int> &oldest = *lru.find_value(1);
+    lru.find_value(2);
+    lru.insert(3, oldest);
+    FL_REQUIRE(lru.find_value(3) && *lru.find_value(3));
+    FL_CHECK_EQ(**lru.find_value(3), 1);
 }
