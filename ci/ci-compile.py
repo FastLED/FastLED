@@ -214,6 +214,7 @@ def main() -> int:
             wasm_run=config.wasm_run,
             skip_filters=config.skip_filters,
             no_parallel=config.no_parallel,
+            examples_named=config.examples_named,
         )
 
     # The "auto-detect Docker availability + force --local on GitHub Actions"
@@ -309,6 +310,8 @@ def main() -> int:
     failed_example_names: list[str] = []
     failure_logs_dir: Optional[Path] = config.log_failures
     stopped_early: bool = False
+    built_count = 0
+    skipped: list[str] = []  # "board: example (reason)"
 
     # Compile for each board
     for board in boards:
@@ -320,6 +323,11 @@ def main() -> int:
             extra_packages=config.extra_packages if config.extra_packages else None,
             max_failures=config.max_failures,
             skip_filters=config.skip_filters,
+        )
+        built_count += len(result.sketch_results)
+        skipped.extend(
+            f"{board.board_name}: {example} ({reason})"
+            for example, reason in result.skipped_examples
         )
 
         if not result.ok:
@@ -366,7 +374,9 @@ def main() -> int:
             # Continue with other boards instead of stopping
         else:
             # Compilation succeeded - handle -o/--out option if specified
-            if config.output_path:
+            # Nothing to copy when the filter skipped the example: a file in the
+            # build directory would be from an older build.
+            if config.output_path and result.sketch_results:
                 sketch_name = examples[0]  # We already validated there's exactly one
                 copy_validate_result = validate_output_path(
                     str(config.output_path), sketch_name, board
@@ -419,8 +429,22 @@ def main() -> int:
             )
             print("")
         return 1
+    elif built_count == 0 and config.examples_named:
+        print(red_text("\nERROR: No example was built."))
+        if skipped:
+            print("Skipped by @filter (use --no-filter to build anyway):")
+            for line in skipped:
+                print(f"  - {line}")
+        return 1
     else:
-        print(f"\nAll compilations completed successfully in {time_str}")
+        if built_count == 0:
+            print(f"\nNothing was built: @filter skipped {len(skipped)} example(s)")
+        else:
+            print(f"\nAll compilations completed successfully in {time_str}")
+        if skipped:
+            print(f"Built {built_count}, skipped {len(skipped)} by @filter:")
+            for line in skipped:
+                print(f"  - {line}")
 
         # Write build info to file if requested
         if config.build_info and boards and examples:
