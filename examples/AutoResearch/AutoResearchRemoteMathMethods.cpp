@@ -44,6 +44,7 @@
 #include "AutoResearchMathExp.h"
 #include "AutoResearchMp3.h"
 #include "fl/chipsets/spi.h"
+#include "fl/wdt/watchdog.h"
 #include "fl/channels/config.h"
 #include <Arduino.h>
 
@@ -222,6 +223,9 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
     // solver step with float and with fixed-point cells, so one run shows
     // which suits this core. Args: {W, H, frames, compare} (optional).
     remote.bind("fluidSimPerf", [](const fl::json& args) -> fl::json {
+        // Calls sent back to back run inside one loop() pass, which feeds the
+        // watchdog only once. Give each call its own time.
+        fl::Watchdog::instance().feed();
         int W = 48;
         int H = 32;
         int frames = 60;
