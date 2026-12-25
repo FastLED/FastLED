@@ -417,6 +417,7 @@ class NoVorticity {
 template <typename Ops, typename Vorticity = NoVorticity>
 class FluidSolver : public Vorticity {
     friend Vorticity;
+    friend struct FluidSolverTestAccess; // defined by the unit tests
 
   public:
     using Cell = typename Ops::Cell;

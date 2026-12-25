@@ -10,7 +10,25 @@
 #include "test.h"
 #include "fl/math/math.h"
 #include "fl/stl/limits.h"
-#include "fl/stl/vector.h"
+
+namespace fl {
+namespace detail {
+
+/// Sets the velocities of a real solver to exact values.
+struct FluidSolverTestAccess {
+    using Solver = FluidSolver<FluidFixedOps, VorticityConfinement<FluidFixedOps>>;
+    struct Cells {
+        i32 &u, &v, &u0, &v0;
+    };
+    static Cells at(Solver &s, u16 x, u16 y) {
+        const size_t idx = s.ix(static_cast<u16>(x + 1u), static_cast<u16>(y + 1u));
+        return {s.mU[idx], s.mV[idx], s.mU0[idx], s.mV0[idx]};
+    }
+    static void afterAdvect(Solver &s, float dt) { s.afterAdvect(s, dt); }
+};
+
+} // namespace detail
+} // namespace fl
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -18,6 +36,7 @@ using namespace fl;
 using fl::detail::FluidFixedOps;
 using fl::detail::FluidFloatOps;
 using fl::detail::FluidSolver;
+using fl::detail::FluidSolverTestAccess;
 using fl::detail::VorticityConfinement;
 
 namespace {
@@ -258,31 +277,14 @@ FL_TEST_CASE("FluidSim vorticity - a refused force leaves no trace") {
 
 namespace {
 
-/// The fields a solver hands to its policy, open to the test.
-template <typename Ops> struct Fields {
-    using Cell = typename Ops::Cell;
-    Fields(u16 w, u16 h) : mW(w), mH(h), mStride(w + 2u) {
-        fl::vector<Cell> *const all[] = {&mU, &mV, &mU0, &mV0, &mP};
-        for (fl::vector<Cell> *field : all) {
-            field->resize(mStride * (h + 2u), Cell(0));
-        }
-    }
-    size_t ix(u16 i, u16 j) const { return i + size_t(mStride) * j; }
-    void setBnd(u8, fl::vector<Cell> &) {}
-    fl::vector<Cell> mU, mV, mU0, mV0, mP;
-    u16 mW, mH;
-    u32 mStride;
-};
-
-template <typename Ops> struct OpenPolicy : VorticityConfinement<Ops> {
-    using VorticityConfinement<Ops>::afterAdvect;
-};
-
-i64 exactEnergy(const Fields<FluidFixedOps> &s) {
+i64 exactEnergy(Confined<FluidFixedOps> &solver) {
     i64 total = 0;
-    for (size_t idx = 0; idx < s.mU.size(); ++idx) {
-        total += static_cast<i64>(s.mU[idx]) * s.mU[idx] +
-                 static_cast<i64>(s.mV[idx]) * s.mV[idx];
+    for (u16 y = 0; y < solver.height(); ++y) {
+        for (u16 x = 0; x < solver.width(); ++x) {
+            const FluidSolverTestAccess::Cells c =
+                FluidSolverTestAccess::at(solver, x, y);
+            total += static_cast<i64>(c.u) * c.u + static_cast<i64>(c.v) * c.v;
+        }
     }
     return total;
 }
@@ -300,26 +302,25 @@ FL_TEST_CASE("FluidSim vorticity - rounding never adds energy") {
     for (i32 speed : speeds) {
         for (int round = 0; round < 200; ++round) {
             // Advection changed every cell by at most one unit.
-            Fields<FluidFixedOps> fields(16, 12);
+            Confined<FluidFixedOps> solver;
+            FL_REQUIRE(solver.resize(16, 12));
             i64 before = 0;
-            for (u16 j = 1; j <= fields.mH; ++j) {
-                for (u16 i = 1; i <= fields.mW; ++i) {
-                    const size_t idx = fields.ix(i, j);
-                    fields.mU[idx] = noise(speed);
-                    fields.mV[idx] = noise(speed);
-                    const i32 u0 = fields.mU[idx] + noise(1);
-                    const i32 v0 = fields.mV[idx] + noise(1);
-                    fields.mU0[idx] = u0;
-                    fields.mV0[idx] = v0;
-                    before += static_cast<i64>(u0) * u0 +
-                              static_cast<i64>(v0) * v0;
+            for (u16 y = 0; y < 12; ++y) {
+                for (u16 x = 0; x < 16; ++x) {
+                    const FluidSolverTestAccess::Cells c =
+                        FluidSolverTestAccess::at(solver, x, y);
+                    c.u = noise(speed);
+                    c.v = noise(speed);
+                    c.u0 = c.u + noise(1);
+                    c.v0 = c.v + noise(1);
+                    before += static_cast<i64>(c.u0) * c.u0 +
+                              static_cast<i64>(c.v0) * c.v0;
                 }
             }
-            const i64 after = exactEnergy(fields);
-            OpenPolicy<FluidFixedOps> policy;
-            policy.setStrength(1.0e6f);
-            policy.afterAdvect(fields, kDt);
-            const i64 end = exactEnergy(fields);
+            const i64 after = exactEnergy(solver);
+            solver.setStrength(1.0e6f);
+            FluidSolverTestAccess::afterAdvect(solver, kDt);
+            const i64 end = exactEnergy(solver);
             FL_REQUIRE_LE(end, fl::max(before, after));
             applied += end != after ? 1 : 0;
         }

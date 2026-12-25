@@ -125,9 +125,9 @@ class FluidSim : public Fx2d {
 #if FL_FLUIDSIM_VORTICITY_CONFINEMENT
     /// Strength of the vorticity confinement force, per second. Default 5; 0
     /// turns it off. Higher values keep small swirls alive longer. The force
-    /// never returns more than nine tenths of the energy that advection
-    /// removes, so a high value cannot make the simulation blow up; at 60 fps
-    /// values above about 5 therefore change little.
+    /// aims at nine tenths of the energy that advection removes at most, and
+    /// never returns more than all of it, so a high value cannot make the
+    /// simulation blow up; at 60 fps values above about 5 change little.
     void setVorticityConfinement(float strength) FL_NO_EXCEPT;
     float vorticityConfinement() const FL_NO_EXCEPT;
 #else

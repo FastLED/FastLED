@@ -8,10 +8,11 @@
 /// that pushes along existing vortices to give some of that spin back.
 ///
 /// On its own that force grows with the flow it feeds, so a large strength
-/// would blow the simulation up. Here it returns at most nine tenths of the
-/// kinetic energy the same step's advection removed, whatever the strength. The
-/// last tenth covers rounding: if the rounded velocities would still add more
-/// than advection removed, the step gets no force.
+/// would blow the simulation up. Here the hard limit is the kinetic
+/// energy the same step's advection removed, whatever the strength. The force
+/// is scaled to return at most nine tenths of it, which leaves room for
+/// rounding. If the rounded velocities would still add more than advection
+/// removed, the step gets no force.
 
 #pragma once
 
@@ -33,7 +34,8 @@ template <> struct VorticityMath<FluidFloatOps> {
     using Cell = float;
     using Term = float;
 
-    /// Sum of dot() terms.
+    /// Sum of dot() terms, good to float rounding: a sum whose true value is
+    /// that close to zero may get the wrong sign.
     class Energy {
       public:
         explicit Energy(const VorticityMath &) FL_NO_EXCEPT {}
@@ -86,19 +88,22 @@ template <> struct VorticityMath<FluidFixedOps> {
             : mShift(math.mShift) {}
         void add(i64 term) FL_NO_EXCEPT {
             mUnits += term >> mShift;
-            mRest += term & ((static_cast<i64>(1) << mShift) - 1);
+            mRest += static_cast<i64>(static_cast<u64>(term) & (unit() - 1u));
         }
-        void subtract(i64 term) FL_NO_EXCEPT { add(-term); }
+        void subtract(i64 term) FL_NO_EXCEPT {
+            add(static_cast<i64>(0u - static_cast<u64>(term)));
+        }
         bool negative() const FL_NO_EXCEPT {
             return mUnits + (mRest >> mShift) < 0;
         }
         float value() const FL_NO_EXCEPT {
             return static_cast<float>(mUnits) *
-                       static_cast<float>(static_cast<i64>(1) << mShift) +
+                       static_cast<float>(unit()) +
                    static_cast<float>(mRest);
         }
 
       private:
+        u64 unit() const FL_NO_EXCEPT { return static_cast<u64>(1) << mShift; }
         i64 mUnits = 0;
         i64 mRest = 0;
         int mShift;
@@ -171,7 +176,8 @@ template <> struct VorticityMath<FluidFixedOps> {
 /// memory of its own.
 template <typename Ops> class VorticityConfinement {
   public:
-    /// Fraction of the energy lost to advection that may be returned.
+    /// Fraction of the energy lost to advection that the force is scaled to
+    /// return at most. Rounding may add to it, up to the whole loss.
     static float energyReturn() FL_NO_EXCEPT { return 0.9f; }
 
     /// Per second; 0, a negative value or NaN turns the force off.
