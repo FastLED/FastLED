@@ -19,7 +19,6 @@ and removals.
 #include "fl/stl/bit_cast.h"
 #include "fl/stl/bitset.h"
 #include "fl/stl/move.h"
-#include "fl/stl/optional.h"
 #include "fl/stl/pair.h"
 #include "fl/stl/type_traits.h"
 #include "fl/stl/new.h"  // placement new for the rehash scratch  // IWYU pragma: keep
@@ -318,7 +317,9 @@ class FL_ALIGN unordered_map {
 
     // returns true if (size + tombs)/capacity > _max_load/256
     bool needs_rehash() const FL_NO_EXCEPT {
-        return NeedsRehash(_size, _buckets.size(), _tombstones, mLoadFactor);
+        // A moved-from map has no buckets.
+        return _buckets.empty() ||
+               NeedsRehash(_size, _buckets.size(), _tombstones, mLoadFactor);
     }
 
     // insert or overwrite - returns pair<iterator, bool>
@@ -326,10 +327,9 @@ class FL_ALIGN unordered_map {
     pair<iterator, bool> insert(const Key &key, const T &value) FL_NO_EXCEPT {
         const bool will_rehash = needs_rehash();
         if (will_rehash) {
-            // if half the buckets are tombstones, rehash inline to prevent
-            // memory spill over into the heap.
+            // More deleted buckets than entries: clean up, do not grow.
             if (_tombstones > _size) {
-                rehash_inline_no_resize();
+                rehash_internal(_buckets.size());
             } else {
                 rehash_internal(_buckets.size() * 2);
             }
@@ -358,10 +358,9 @@ class FL_ALIGN unordered_map {
     pair<iterator, bool> insert(Key &&key, T &&value) FL_NO_EXCEPT {
         const bool will_rehash = needs_rehash();
         if (will_rehash) {
-            // if half the buckets are tombstones, rehash inline to prevent
-            // memory spill over into the heap.
+            // More deleted buckets than entries: clean up, do not grow.
             if (_tombstones > _size) {
-                rehash_inline_no_resize();
+                rehash_internal(_buckets.size());
             } else {
                 rehash_internal(_buckets.size() * 2);
             }
@@ -420,7 +419,7 @@ class FL_ALIGN unordered_map {
         const bool will_rehash = needs_rehash();
         if (will_rehash) {
             if (_tombstones > _size) {
-                rehash_inline_no_resize();
+                rehash_internal(_buckets.size());
             } else {
                 rehash_internal(_buckets.size() * 2);
             }
@@ -449,7 +448,7 @@ class FL_ALIGN unordered_map {
         const bool will_rehash = needs_rehash();
         if (will_rehash) {
             if (_tombstones > _size) {
-                rehash_inline_no_resize();
+                rehash_internal(_buckets.size());
             } else {
                 rehash_internal(_buckets.size() * 2);
             }
@@ -498,7 +497,7 @@ class FL_ALIGN unordered_map {
         const bool will_rehash = needs_rehash();
         if (will_rehash) {
             if (_tombstones > _size) {
-                rehash_inline_no_resize();
+                rehash_internal(_buckets.size());
             } else {
                 rehash_internal(_buckets.size() * 2);
             }
@@ -528,7 +527,7 @@ class FL_ALIGN unordered_map {
         const bool will_rehash = needs_rehash();
         if (will_rehash) {
             if (_tombstones > _size) {
-                rehash_inline_no_resize();
+                rehash_internal(_buckets.size());
             } else {
                 rehash_internal(_buckets.size() * 2);
             }
@@ -703,20 +702,8 @@ class FL_ALIGN unordered_map {
         
         // Check if find_slot failed to find a valid slot (unordered_map is full)
         if (idx == npos()) {
-            // Need to resize to make room
-            if (needs_rehash()) {
-                // if half the buckets are tombstones, rehash inline to prevent
-                // memory growth. Otherwise, double the size.
-                if (_tombstones >= _buckets.size() / 2) {
-                    rehash_inline_no_resize();
-                } else {
-                    rehash_internal(_buckets.size() * 2);
-                }
-            } else {
-                // Force a rehash with double size if needs_rehash() doesn't detect the issue
-                rehash_internal(_buckets.size() * 2);
-            }
-            
+            rehash_internal(_buckets.size() * 2);
+
             // Try find_slot again after resize
             p = find_slot(key);
             idx = p.first;
@@ -829,6 +816,9 @@ class FL_ALIGN unordered_map {
     }
 
     void mark_occupied(fl::size idx) FL_NO_EXCEPT {
+        if (is_deleted(idx)) {
+            --_tombstones;
+        }
         _occupied.set(idx);
         _deleted.reset(idx);
     }
@@ -836,11 +826,6 @@ class FL_ALIGN unordered_map {
     void mark_deleted(fl::size idx) FL_NO_EXCEPT {
         _occupied.reset(idx);
         _deleted.set(idx);
-    }
-
-    void mark_empty(fl::size idx) FL_NO_EXCEPT {
-        _occupied.reset(idx);
-        _deleted.reset(idx);
     }
 
     using EntryAlign = max_align<Key, T>;
@@ -867,7 +852,7 @@ class FL_ALIGN unordered_map {
         fl::size first_tomb = npos();
 
         // Probe sequence comes from the shared (non-template) helper -- avoids
-        // duplicating the (cap <= 8 ? linear : quadratic-then-linear)
+        // duplicating the (cap <= 8 ? linear : triangular)
         // branch logic across every unordered_map<K, V, Hash, Equal>
         // instantiation. See FastLED #3235 Tier 1C.
         for (fl::size i = 0; i < cap; ++i) {
@@ -883,15 +868,9 @@ class FL_ALIGN unordered_map {
             }
         }
 
-        return {npos(), false};
+        // No empty bucket. A deleted one can still take the key.
+        return {first_tomb, first_tomb != npos()};
     }
-
-    // Re-export probing constants for backward compat (they used to live as
-    // a local enum here). Sourced from the shared helper.
-    enum {
-        kLinearProbingOnlySize  = detail::kUnorderedMapLinearProbeOnlyThreshold,
-        kQuadraticProbingTries  = detail::kUnorderedMapQuadraticProbingTries,
-    };
 
     fl::size find_index(const Key &key) const FL_NO_EXCEPT {
         const fl::size cap = _buckets.size();
@@ -907,22 +886,6 @@ class FL_ALIGN unordered_map {
                 return idx;
         }
 
-        return npos();
-    }
-
-    fl::size find_unoccupied_index_using_bitset(
-        const Key &key, const fl::bitset<1024> &occupied_set) const FL_NO_EXCEPT {
-        const fl::size cap = _buckets.size();
-        const fl::size mask = cap - 1;
-        const fl::size h = _hash(key) & mask;
-
-        // Probe via the shared helper -- see find_slot() comment above.
-        for (fl::size i = 0; i < cap; ++i) {
-            const fl::size idx = detail::unordered_map_probe_idx(h, i, mask, cap);
-            if (!occupied_set.test(idx)) {
-                return idx;
-            }
-        }
         return npos();
     }
 
@@ -977,96 +940,6 @@ class FL_ALIGN unordered_map {
         scratch->~Scratch();
         resource->deallocate(mem, sizeof(Scratch));
     }
-
-    // Rehash the inline buckets without resizing
-    FL_DISABLE_WARNING_PUSH
-    FL_DISABLE_WARNING_NULL_DEREFERENCE
-    void rehash_inline_no_resize() FL_NO_EXCEPT {
-        // filter out tombstones and compact
-        fl::size cap = _buckets.size();
-        fl::size pos = 0;
-        // compact live elements to the left.
-        for (fl::size i = 0; i < cap; ++i) {
-            if (is_occupied(i)) {
-                if (pos != i) {
-                    _buckets[pos] = fl::move(_buckets[i]);
-                    mark_empty(i);
-                    mark_occupied(pos);
-                }
-                ++pos;
-            } else if (is_deleted(i)) {
-                mark_empty(i);
-            }
-        }
-
-        fl::bitset<1024> occupied; // Preallocate a bitset of size 1024
-        // swap the components, this will happen at most N times,
-        // use the occupied bitset to track which entries are occupied
-        // in the array rather than just copied in.
-        fl::optional<Entry> tmp;
-        for (fl::size i = 0; i < _size; ++i) {
-            const bool already_finished = occupied.test(i);
-            if (already_finished) {
-                continue;
-            }
-            auto &e = _buckets[i];
-            // FASTLED_ASSERT(e.state == EntryState::Occupied,
-            //                "unordered_map::rehash_inline_no_resize: invalid
-            //                state");
-
-            fl::size idx = find_unoccupied_index_using_bitset(e.key, occupied);
-            if (idx == npos()) {
-                // no more space
-                FASTLED_ASSERT(
-                    false, "unordered_map::rehash_inline_no_resize: invalid index");
-                return;
-            }
-            // if idx < pos then we are moving the entry to a new location
-            FASTLED_ASSERT(!tmp,
-                           "unordered_map::rehash_inline_no_resize: invalid tmp");
-            if (idx >= _size) {
-                // directly move it now
-                _buckets[idx] = fl::move(e);
-                continue;
-            }
-            tmp = fl::move(e);
-            occupied.set(idx);
-            _buckets[idx] = fl::move(*tmp.ptr());
-            while (!tmp.empty()) {
-                // we have to find a place for temp.
-                // find new position for tmp.
-                auto key = tmp.ptr()->key;
-                fl::size new_idx =
-                    find_unoccupied_index_using_bitset(key, occupied);
-                if (new_idx == npos()) {
-                    // no more space
-                    FASTLED_ASSERT(
-                        false,
-                        "unordered_map::rehash_inline_no_resize: invalid index");
-                    return;
-                }
-                occupied.set(new_idx);
-                if (new_idx < _size) {
-                    // we have to swap the entry at new_idx with tmp
-                    fl::optional<Entry> tmp2 = fl::move(_buckets[new_idx]);
-                    _buckets[new_idx] = fl::move(*tmp.ptr());
-                    tmp = fl::move(tmp2);
-                } else {
-                    // we can just move tmp to new_idx
-                    _buckets[new_idx] = fl::move(*tmp.ptr());
-                    tmp.reset();
-                }
-            }
-            FASTLED_ASSERT(
-                occupied.test(i),
-                "unordered_map::rehash_inline_no_resize: invalid occupied");
-            FASTLED_ASSERT(
-                tmp.empty(), "unordered_map::rehash_inline_no_resize: invalid tmp");
-        }
-        // Reset tombstones count since we've cleared all deleted entries
-        _tombstones = 0;
-    }
-    FL_DISABLE_WARNING_POP
 
   public:
     /// Equality comparison (map equality: same key-value pairs, order-independent)

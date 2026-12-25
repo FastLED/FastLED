@@ -147,3 +147,35 @@ FL_TEST_CASE("Test HashMapLRU") {
         FL_CHECK(*lru.find_value(4) == 400);
     }
 }
+
+FL_TEST_CASE("HashMapLru keeps the newest keys through many evictions") {
+    for (int max = 1; max <= 10; ++max) {
+        fl::HashMapLru<int, int> lru(max);
+        for (int next = 0; next < 300; ++next) {
+            lru[next] = next + 100;
+            const int first = next >= max ? next - max + 1 : 0;
+            FL_REQUIRE_EQ(lru.size(), static_cast<fl::size>(next - first + 1));
+            for (int i = first; i <= next; ++i) {
+                const int* v = static_cast<const fl::HashMapLru<int, int>&>(lru).find_value(i);
+                FL_REQUIRE(v != nullptr);
+                FL_REQUIRE_EQ(*v, i + 100);
+            }
+        }
+    }
+}
+
+FL_TEST_CASE("HashMapLru::setMaxSize grows and shrinks") {
+    fl::HashMapLru<int, int> lru(3);
+    for (int i = 0; i < 3; ++i) {
+        lru[i] = i;
+    }
+    lru.setMaxSize(5);  // used to loop forever
+    lru[3] = 3;
+    lru[4] = 4;
+    FL_CHECK_EQ(lru.size(), 5u);
+
+    lru.setMaxSize(2);
+    FL_CHECK_EQ(lru.size(), 2u);
+    FL_CHECK(lru.find_value(3) != nullptr);
+    FL_CHECK(lru.find_value(4) != nullptr);
+}

@@ -45,11 +45,10 @@ class HashMapLru {
     }
 
     void setMaxSize(fl::size max_size) {
-        while (mMaxSize < max_size) {
-            // Evict oldest items until we reach the new max size
+        mMaxSize = max_size < 1 ? 1 : max_size;
+        while (mMap.size() > mMaxSize) {
             evictOldest();
         }
-        mMaxSize = max_size;
     }
 
     void swap(HashMapLru &other) {
