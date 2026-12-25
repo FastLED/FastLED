@@ -210,7 +210,7 @@ struct FFT::ImplCache {
 
     ImplCache() FL_NO_EXCEPT : mMap(kDefaultMaxSize) {}
 
-    // Returns null when out of memory or when there are no samples.
+    // Returns null when out of memory, or for a sample count without an FFT.
     fl::shared_ptr<Impl> get_or_create(const Args &args) FL_NO_EXCEPT {
         if (args.samples <= 0) {
             return fl::shared_ptr<Impl>();
@@ -221,7 +221,7 @@ struct FFT::ImplCache {
             return *val;
         }
         fl::shared_ptr<Impl> fft = fl::make_shared<Impl>(args);
-        if (!fft || fft->sampleSize() == 0) {
+        if (!fft || !fft->ready()) {
             return fl::shared_ptr<Impl>(); // not cached: try again next time
         }
         mMap.insert(args, fft);
@@ -262,10 +262,15 @@ void FFT::run(const span<const fl::i16> &sample, Bins *out,
     // Fetch cached impl (thread-safe), then run FFT outside the lock.
     fl::shared_ptr<Impl> impl = globalCache().get_or_create(args2);
     if (!impl) {
-        FL_WARN("FFT: no context (out of memory, or no samples)");
+        FL_WARN("FFT: no context (out of memory, or a bad sample count)");
         out->clear();
         out->raw_mut().resize(out->bands(), 0.0f);
         out->linear_mut().resize(out->bands(), 0.0f);
+        if (out->raw().size() != out->linear().size()) {
+            out->clear(); // out of memory: both have the same size
+        }
+        out->setParams(args.fmin, args.fmax, args.sample_rate);
+        out->setLinearParams(args.fmin, args.fmax);
         return;
     }
     impl->run(sample, out);
