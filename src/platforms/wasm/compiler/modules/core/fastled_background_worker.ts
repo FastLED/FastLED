@@ -260,6 +260,9 @@ function flushAudioSamples(): void {
     return;
   }
   const batch = state.audioQueue.splice(0, state.audioQueue.length);
+  if (!('_pushAudioSamples' in wasm)) {
+    return; // This sketch was built without audio input.
+  }
   for (const packet of batch) {
     const byteLen = packet.samples.byteLength;
     if (byteLen === 0) {
@@ -273,8 +276,6 @@ function flushAudioSamples(): void {
       );
       wasm.ccall('pushAudioSamples', null, ['number', 'number', 'number'], [ptr, packet.samples.length, packet.timestamp]);
       logAudioOnce('First audio sample flushed to WASM');
-    } catch {
-      // Sketch may not export pushAudioSamples.
     } finally {
       wasm._free(ptr);
     }

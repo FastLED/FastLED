@@ -239,6 +239,7 @@ export class FastLEDRuntime {
   private attaching = false;
   /** True once every sketch file is in the WASM filesystem, so setup() may run. */
   private assetsInstalled = false;
+  private lastWorkerError = '';
   private readonly autoLoadedAudioUrls = new Map<string, string>();
   private queuedUiChanges: Record<string, UIValue> = {};
   private uiFlushRafId: number | null = null;
@@ -431,6 +432,7 @@ export class FastLEDRuntime {
         const text = String(data.payload?.text ?? '');
         if (text) {
           engineStore.appendConsole('serial', 'log', text);
+          console.log(text);
         }
         break;
       }
@@ -438,6 +440,7 @@ export class FastLEDRuntime {
         const text = String(data.payload?.text ?? '');
         if (text) {
           engineStore.appendConsole('serial', 'error', text);
+          console.warn(text);
         }
         break;
       }
@@ -503,6 +506,11 @@ export class FastLEDRuntime {
       case 'error': {
         const msg = String(data.payload?.message ?? data.error ?? 'Worker error');
         engineStore.appendConsole('debug', 'error', msg);
+        // A crashed sketch fails the same way on every frame; say so once.
+        if (msg !== this.lastWorkerError) {
+          this.lastWorkerError = msg;
+          console.error(`Worker error: ${msg}`);
+        }
         break;
       }
       default:

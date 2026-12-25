@@ -571,6 +571,47 @@ def test_rejected_file_install_releases_the_worker(
     assert page.evaluate("() => window.fastLEDRuntime.worker === null")
 
 
+def test_sketch_output_reaches_the_browser_console(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _serve_controls(page, mock_server_url)
+    # Headless tools read sketch output here, not from the page.
+    with page.expect_console_message(
+        lambda message: message.text == "FlowRing setup complete"
+    ):
+        page.goto(f"{mock_server_url}/")
+
+
+def test_crashing_loop_is_reported_once_in_the_browser_console(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _serve_controls(page, mock_server_url)
+    body = _mock_wasm_js(True).replace(
+        "if (name === 'extern_setup') {",
+        "if (name === 'extern_loop') return () => { throw new Error('loop trap'); };\n"
+        "      if (name === 'extern_setup') {",
+    )
+    page.route(
+        "**/fastled.js",
+        lambda route: route.fulfill(body=body, content_type="text/javascript"),
+    )
+    errors: list[str] = []
+    page.on(
+        "console",
+        lambda message: (
+            errors.append(message.text) if message.type == "error" else None
+        ),
+    )
+    with page.expect_console_message(lambda message: "loop trap" in message.text):
+        page.goto(f"{mock_server_url}/")
+    page.wait_for_timeout(500)
+    assert [text for text in errors if "loop trap" in text] == [
+        "Worker error: loop trap"
+    ]
+
+
 def test_failed_setup_releases_the_worker(
     fresh_page: Page, mock_server_url: str
 ) -> None:
