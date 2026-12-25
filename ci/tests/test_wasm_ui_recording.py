@@ -439,6 +439,17 @@ def test_replay_and_seek_need_a_running_sketch(sketch: Page) -> None:
     assert page.evaluate("window.startUIPlayback()")
 
 
+def test_stop_lets_go_of_a_button_the_replay_holds(sketch: Page) -> None:
+    """The next real click would not count on a button that is still down."""
+    page = sketch
+    _load(page, Update(0, "5", True, False), Update(60000, "5", False, True))
+    page.evaluate("window.startUIPlayback()")
+    _wait_for_changes(page, 1)
+    page.evaluate("window.stopUIPlayback()")
+    _wait_for_changes(page, 2)
+    assert _received(page) == [("5", True), ("5", False)]
+
+
 def test_seek_does_not_press_a_button(sketch: Page) -> None:
     """A press makes the sketch act; a seek only restores the state."""
     page = sketch

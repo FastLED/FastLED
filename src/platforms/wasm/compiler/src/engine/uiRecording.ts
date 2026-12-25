@@ -330,6 +330,8 @@ export class UIPlayer {
   private anchoredAt = 0;
   /** Changes when a listener stops, seeks or loads while controls are being restored. */
   private restoreId = 0;
+  /** Buttons that this replay pressed and has not released. */
+  private readonly held = new Set<string>();
 
   constructor(
     private readonly surface: ControlSurface,
@@ -397,6 +399,7 @@ export class UIPlayer {
     this.position = 0;
     if (this.state === 'stopped') return;
     this.state = 'stopped';
+    this.releaseHeld();
     this.log('log', '[UIPlayback] Playback stopped');
     this.onChange();
   }
@@ -518,6 +521,7 @@ export class UIPlayer {
       this.state = 'stopped';
       this.index = 0;
       this.position = 0;
+      this.releaseHeld();
       this.log('log', '[UIPlayback] Playback completed');
       this.onChange();
       return;
@@ -553,6 +557,15 @@ export class UIPlayer {
     }
   }
 
+  /** A button left down would not count the next real click. */
+  private releaseHeld(): void {
+    const held = [...this.held];
+    this.held.clear();
+    for (const elementId of held) {
+      this.restore(elementId, false, 'RELEASE', true);
+    }
+  }
+
   private restore(elementId: string, recorded: unknown, reason: string, onlyIfDifferent: boolean): void {
     // Labels, help and audio controls have no value; a damaged file may hold anything.
     if (!isUIValue(recorded)) {
@@ -575,6 +588,10 @@ export class UIPlayer {
       // Pressing makes the sketch act, which is more than restoring a state.
       this.log('log', `[UIPlayback] ${element.name || elementId} was held down here; not pressed`);
       return;
+    }
+    if (element.type === 'button') {
+      if (value) this.held.add(elementId);
+      else this.held.delete(elementId);
     }
     this.surface.apply(elementId, value);
     this.log('log', `[UIPlayback] Replayed ${reason}: ${elementId} = ${value}`);
