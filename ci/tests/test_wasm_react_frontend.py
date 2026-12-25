@@ -1739,3 +1739,376 @@ def test_backdrop_and_screenmap_overlay(fresh_page: Page, mock_server_url: str) 
     expect(overlay).to_have_count(0)
     backdrop.select_option(label="Pure Black")
     assert page.evaluate(blend) == "normal"
+
+
+CHROME_KEY = "fastled.chrome.v1"
+_RENDER_COUNTS = "() => ({ ...window.__fastledRenderCounts })"
+_SLIDER_VALUE = "(el) => el.value"
+
+
+def _render_counts(page: Page) -> dict[str, int]:
+    raw: object = page.evaluate(_RENDER_COUNTS)  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+    return cast(dict[str, int], raw)
+
+
+def test_slider_readout_edits_and_controls_reset(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.add_init_script("window.__fastledRenderCounts = {};")
+    _open_sketch(page, mock_server_url)
+    brightness = page.get_by_role("slider", name="Brightness")
+    flow = page.get_by_role("slider", name="Flow Speed")
+    output = page.locator(OUTPUT)
+
+    # Click the readout, type a value, Enter: the slider and the sketch both get it.
+    page.get_by_role("button", name="Brightness value 128. Edit").click()
+    editor = page.get_by_label("Brightness value", exact=True)
+    expect(editor).to_be_focused()
+    editor.fill("200")
+    editor.press("Enter")
+    expect(brightness).to_have_value("200")
+    expect(output).to_contain_text('ui {"1":200}')
+    expect(
+        page.get_by_role("button", name="Brightness value 200. Edit")
+    ).to_be_visible()
+
+    # Out of range is clamped, Escape cancels, and text is ignored.
+    page.get_by_role("button", name="Brightness value 200. Edit").click()
+    editor.fill("999")
+    editor.press("Enter")
+    expect(brightness).to_have_value("255")
+    page.get_by_role("button", name="Brightness value 255. Edit").click()
+    editor.fill("17")
+    editor.press("Escape")
+    expect(brightness).to_have_value("255")
+    # Opening the editor and leaving it is not an edit.
+    sent = output.inner_text().count("ui {")
+    page.get_by_role("button", name="Brightness value 255. Edit").click()
+    editor.press("Tab")
+    expect(editor).to_have_count(0)
+    assert output.inner_text().count("ui {") == sent
+    page.get_by_role("button", name="Brightness value 255. Edit").click()
+    editor.fill("bright")
+    editor.press("Enter")
+    expect(brightness).to_have_value("255")
+    # Keys typed into the editor are not shortcuts: 0 would reset the zoom, r would record.
+    expect(page.get_by_role("button", name="Pause")).to_be_visible()
+
+    # A changed slider offers a reset; double-clicking its label does the same.
+    assert "128" not in output.inner_text().split('ui {"1":255}')[-1]
+    page.get_by_role("button", name="Reset Brightness to 128").click()
+    expect(brightness).to_have_value("128")
+    expect(output).to_contain_text('ui {"1":128}')
+    expect(page.get_by_role("button", name="Reset Brightness to 128")).to_have_count(0)
+    flow.fill("77")
+    page.locator("label[for='slider-2']").dblclick()
+    expect(flow).to_have_value("42")
+
+    # Editing one slider re-renders that slider and nothing around it.
+    page.wait_for_timeout(500)
+    before = _render_counts(page)
+    brightness.focus()
+    for _ in range(5):
+        page.keyboard.press("ArrowRight")
+    expect(brightness).to_have_value("133")
+    after = _render_counts(page)
+    for name in ("App", "Toolbar", "SketchControls", "CanvasViewport"):
+        assert after.get(name, 0) == before.get(name, 0), f"{name} re-rendered"
+    assert after["SliderControl"] - before["SliderControl"] == 5
+
+    # Reset Defaults puts every kind of control back.
+    flow.fill("9")
+    page.get_by_label("Palette").select_option("2")
+    page.get_by_label("Reverse").check(force=True)
+    page.get_by_label("LED Count").fill("99")
+    page.get_by_role("button", name="Reset Defaults").click()
+    expect(page.locator(".fl-toast")).to_have_text("5 controls reset")
+    expect(brightness).to_have_value("128")
+    expect(flow).to_have_value("42")
+    expect(page.get_by_label("Palette")).to_have_value("0")
+    expect(page.get_by_label("Reverse")).not_to_be_checked()
+    expect(page.get_by_label("LED Count")).to_have_value("64")
+    expect(output).to_contain_text('"2":42')
+    expect(output).to_contain_text('"4":false')
+
+
+def test_presets_and_share_link_restore_controls(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    _open_sketch(page, mock_server_url)
+    brightness = page.get_by_role("slider", name="Brightness")
+    palette = page.get_by_label("Palette")
+    reverse = page.get_by_label("Reverse")
+    preset = page.get_by_label("Preset", exact=True)
+
+    brightness.fill("200")
+    palette.select_option("2")
+    reverse.check(force=True)
+
+    # Save the values under a name.
+    page.get_by_role("button", name="Save", exact=True).click()
+    page.get_by_label("Preset name").fill("warm")
+    page.get_by_label("Preset name").press("Enter")
+    expect(page.locator(".fl-toast")).to_have_text('Preset "warm" saved')
+    expect(preset).to_have_value("warm")
+
+    # Change everything, then load the preset.
+    brightness.fill("10")
+    palette.select_option("0")
+    reverse.uncheck(force=True)
+    page.get_by_role("button", name="Load preset warm").click()
+    expect(brightness).to_have_value("200")
+    expect(palette).to_have_value("2")
+    expect(reverse).to_be_checked()
+    expect(page.locator(OUTPUT)).to_contain_text('"1":200,"3":2,"4":true')
+
+    # The share link carries what differs from the sketch's defaults.
+    page.get_by_role("button", name="Copy Share Link").click()
+    expect(page.locator(".fl-toast")).to_have_text("Share link copied")
+    link: object = page.evaluate("() => navigator.clipboard.readText()")  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+    assert isinstance(link, str) and "#ui=" in link, link
+
+    # Presets outlive the page; the controls themselves start from defaults.
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(brightness).to_have_value("128")
+    expect(preset.locator("option")).to_have_text(["Presets…", "warm"])
+    preset.select_option("warm")
+    expect(brightness).to_have_value("200")
+    page.get_by_role("button", name="Delete preset warm").click()
+    expect(preset.locator("option")).to_have_text(["No presets yet"])
+    stored: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "() => Object.keys(localStorage).filter((k) => k.startsWith('fastled.presets.'))"
+    )
+    assert stored == []
+
+    # Opening the share link starts the sketch with those values, and tells the sketch.
+    # In the tab that already shows the sketch, the link applies without a reload.
+    page.goto(link)
+    expect(brightness).to_have_value("200")
+    expect(palette).to_have_value("2")
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(brightness).to_have_value("200")
+    expect(palette).to_have_value("2")
+    expect(reverse).to_be_checked()
+    expect(page.get_by_role("slider", name="Flow Speed")).to_have_value("42")
+    expect(page.locator(OUTPUT)).to_contain_text('"1":200')
+    expect(page.get_by_role("button", name="Reset Brightness to 128")).to_be_visible()
+
+    # A sketch reset is a fresh start of the same link.
+    brightness.fill("31")
+    page.get_by_role("button", name="Reset", exact=True).click()
+    expect(brightness).to_have_value("200", timeout=STARTUP_TIMEOUT_MS)
+
+    # A damaged link is ignored.
+    page.goto(f"{mock_server_url}/#ui=%%%")
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(brightness).to_have_value("128")
+
+
+@pytest.mark.parametrize(
+    ("width", "height"), [(1440, 900), (1024, 768), (800, 600), (390, 844)]
+)
+def test_controls_sidebar_resizes_and_collapses(
+    fresh_page: Page, mock_server_url: str, width: int, height: int
+) -> None:
+    page = fresh_page
+    page.set_viewport_size({"width": width, "height": height})
+    _open_sketch(page, mock_server_url)
+    toggle = page.get_by_role("button", name="Controls sidebar")
+    controls = page.locator("#ui-controls")
+    handle = page.locator(".fl-inspector-resizer")
+    stacked = width <= 760
+
+    def check_layout() -> None:
+        assert _number(page, _OVERFLOW_X) <= 0, "horizontal overflow"
+        if controls.is_visible() and not stacked:
+            canvas = _box(page, ".fl-canvas-main")
+            side = _box(page, "#ui-controls")
+            assert canvas[0] + canvas[2] <= side[0] + 0.5, (
+                "canvas overlaps the controls"
+            )
+            assert side[0] + side[2] <= width + 0.5
+
+    def side_width() -> float:
+        return _box(page, "#ui-controls")[2]
+
+    check_layout()
+    if stacked:
+        expect(handle).to_be_hidden()
+    else:
+        start = side_width()
+
+        def drag(dx: int) -> None:
+            box = handle.bounding_box()
+            assert box is not None
+            x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.mouse.move(x + dx / 2, y, steps=3)
+            page.mouse.move(x + dx, y, steps=3)
+            page.mouse.up()
+
+        # Dragging left widens the sidebar, within 260 to 480 px and the window.
+        drag(-3000)
+        widest = side_width()
+        assert start <= widest <= 480
+        check_layout()
+        drag(3000)
+        assert side_width() == pytest.approx(260, abs=1)
+        check_layout()
+        stored: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+            f"() => JSON.parse(localStorage.getItem('{CHROME_KEY}')).inspectorWidth"
+        )
+        assert stored == 260
+        if width >= 1440:
+            drag(-70)
+            assert side_width() == pytest.approx(330, abs=1.5)
+            assert widest == pytest.approx(480, abs=1)
+        # A click on the handle that does not move it changes nothing.
+        box = handle.bounding_box()
+        assert box is not None
+        kept = side_width()
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + 40)
+        assert side_width() == kept
+        # The keyboard works too, and a double-click goes back to the default.
+        handle.focus()
+        before = side_width()
+        page.keyboard.press("ArrowLeft")
+        assert side_width() >= before
+        handle.dblclick()
+        assert side_width() == pytest.approx(start, abs=1)
+        check_layout()
+
+    # Collapsing hands the whole width to the canvas, and is remembered.
+    canvas_before = _box(page, ".fl-canvas-main")[2]
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-pressed", "false")
+    expect(controls).to_be_hidden()
+    check_layout()
+    if not stacked:
+        assert _box(page, ".fl-canvas-main")[2] == pytest.approx(width, abs=1)
+        assert _box(page, ".fl-canvas-main")[2] > canvas_before
+    page.reload()
+    page.wait_for_selector("#ui-controls", state="attached", timeout=STARTUP_TIMEOUT_MS)
+    expect(toggle).to_have_attribute("aria-pressed", "false")
+    expect(controls).to_be_hidden()
+    toggle.click()
+    expect(controls).to_be_visible()
+    expect(page.get_by_role("slider", name="Brightness")).to_be_visible()
+    check_layout()
+
+
+def test_control_search_and_collapse_all(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    search = page.get_by_label("Search controls")
+    headers = page.locator(".fl-group-header")
+
+    # Six controls: no search box.
+    expect(search).to_have_count(0)
+    expect(headers).to_have_count(2)
+
+    # The sketch adds more, as a larger sketch would.
+    page.evaluate(
+        """() => {
+            const elements = [];
+            for (let i = 0; i < 6; i++) {
+              elements.push({ id: 20 + i, name: `Layer ${i} Speed`, type: 'slider', value: i, min: 0, max: 10,
+                              step: 1, group: i < 3 ? 'Layers A' : 'Layers B' });
+            }
+            window.fastLEDRuntime.worker.dispatchEvent(new MessageEvent('message', {
+              data: { type: 'ui_elements_add', payload: { elements } },
+            }));
+        }"""
+    )
+    expect(search).to_be_visible()
+    expect(headers).to_have_count(4)
+    sliders = page.locator("#ui-controls .slider-control")
+    expect(sliders).to_have_count(8)
+
+    # Collapse all hides every control; a search still finds them.
+    page.get_by_role("button", name="Collapse all").click()
+    expect(sliders).to_have_count(0)
+    for i in range(4):
+        expect(headers.nth(i)).to_have_attribute("aria-expanded", "false")
+    search.fill("speed")
+    expect(sliders).to_have_count(7)
+    expect(page.get_by_role("slider", name="Flow Speed")).to_be_visible()
+    expect(page.get_by_role("slider", name="Brightness")).to_have_count(0)
+    # A group's name matches all of its controls.
+    search.fill("layers b")
+    expect(headers).to_have_text(["Layers B"])
+    expect(sliders).to_have_count(3)
+    search.fill("no such control")
+    expect(page.locator(".fl-control-empty")).to_contain_text("No control matches")
+    expect(headers).to_have_count(0)
+
+    # Clearing the search goes back to the collapsed groups; Expand all opens them.
+    search.fill("")
+    expect(sliders).to_have_count(0)
+    page.get_by_role("button", name="Expand all").click()
+    expect(sliders).to_have_count(8)
+    headers.nth(1).click()
+    expect(headers.nth(1)).to_have_attribute("aria-expanded", "false")
+    expect(page.get_by_role("button", name="Collapse all")).to_be_visible()
+    assert _number(page, _OVERFLOW_X) <= 0
+
+
+def test_theme_switch_persists(fresh_page: Page, mock_server_url: str) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    theme = "() => document.documentElement.dataset.theme"
+    surface = (
+        "() => getComputedStyle(document.querySelector('.fl-toolbar')).backgroundColor"
+    )
+    text = "() => getComputedStyle(document.querySelector('.fl-sketch-title')).color"
+
+    assert page.evaluate(theme) == "dark"
+    dark = (page.evaluate(surface), page.evaluate(text))
+    page.get_by_role("button", name="Theme: Dark Studio").click()
+    assert page.evaluate(theme) == "contrast"
+    assert page.evaluate(text) == "rgb(255, 255, 255)"
+    page.get_by_role("button", name="Theme: High-Contrast").click()
+    assert page.evaluate(theme) == "light"
+    light = (page.evaluate(surface), page.evaluate(text))
+    assert light != dark
+    assert light[1] == "rgb(20, 23, 28)"
+    # The log drawer stays a dark surface, so its level colours stay readable.
+    page.locator(DOCK_BUTTON).click()
+    drawer: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """() => {
+            const d = getComputedStyle(document.querySelector('.fl-drawer'));
+            return [d.getPropertyValue('--fl-bg').trim(), d.getPropertyValue('--fl-text').trim()];
+        }"""
+    )
+    assert drawer == ["#0c0d10", "#eef0f4"]
+    page.locator(DOCK_BUTTON).click()
+
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    assert page.evaluate(theme) == "light"
+    expect(page.get_by_role("button", name="Theme: Light")).to_be_visible()
+    page.get_by_role("button", name="Theme: Light").click()
+    assert page.evaluate(theme) == "dark"
+    assert (page.evaluate(surface), page.evaluate(text)) == dark
+
+    # The glyph buttons are icons now, and keep their names.
+    for name in ("Keyboard shortcuts", "Controls sidebar"):
+        expect(page.get_by_role("button", name=name)).to_be_visible()
+    expect(page.locator(".fl-group-header svg.fl-icon")).to_have_count(2)

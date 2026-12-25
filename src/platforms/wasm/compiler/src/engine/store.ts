@@ -16,6 +16,8 @@ import { ConsoleLog } from './consoleLog.ts';
 import type {
   AudioState,
   Backdrop,
+  ChromeState,
+  Theme,
   ConsoleChannel,
   ConsoleLevel,
   ConsoleSnapshot,
@@ -38,6 +40,53 @@ import type {
 const VIDEO_SETTINGS_STORAGE_KEY = 'fastled.videoSettings.v1';
 const LOG_VIEW_STORAGE_KEY = 'fastled.logView.v1';
 const VIEWPORT_STORAGE_KEY = 'fastled.viewport.v1';
+const CHROME_STORAGE_KEY = 'fastled.chrome.v1';
+
+export const INSPECTOR_MIN_WIDTH = 260;
+export const INSPECTOR_MAX_WIDTH = 480;
+export const INSPECTOR_DEFAULT_WIDTH = 340;
+
+export const THEMES: ReadonlyArray<{ id: Theme; label: string }> = [
+  { id: 'dark', label: 'Dark Studio' },
+  { id: 'contrast', label: 'High-Contrast' },
+  { id: 'light', label: 'Light' },
+];
+
+const DEFAULT_CHROME: ChromeState = {
+  inspectorWidth: INSPECTOR_DEFAULT_WIDTH,
+  inspectorCollapsed: false,
+  theme: 'dark',
+};
+
+function sanitizeChrome(raw: Partial<Record<keyof ChromeState, unknown>>, base: ChromeState): ChromeState {
+  const width = typeof raw.inspectorWidth === 'number' && Number.isFinite(raw.inspectorWidth)
+    ? raw.inspectorWidth
+    : base.inspectorWidth;
+  return {
+    inspectorWidth: Math.round(Math.min(INSPECTOR_MAX_WIDTH, Math.max(INSPECTOR_MIN_WIDTH, width))),
+    inspectorCollapsed:
+      typeof raw.inspectorCollapsed === 'boolean' ? raw.inspectorCollapsed : base.inspectorCollapsed,
+    theme: THEMES.find((t) => t.id === raw.theme)?.id ?? base.theme,
+  };
+}
+
+function loadPersistedChrome(): ChromeState {
+  if (typeof window === 'undefined') {
+    return { ...DEFAULT_CHROME };
+  }
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(CHROME_STORAGE_KEY) ?? '{}') as Partial<ChromeState>;
+    return sanitizeChrome(parsed ?? {}, DEFAULT_CHROME);
+  } catch {
+    return { ...DEFAULT_CHROME };
+  }
+}
+
+function applyTheme(theme: Theme): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.theme = theme;
+  }
+}
 const PLAYBACK_STORAGE_KEY = 'fastled.playback.v1';
 
 /** Target frame rates the transport offers; 0 is uncapped. 60 is normal speed. */
@@ -264,6 +313,10 @@ export class FastLEDEngineStore {
   private logView: LogViewState = loadPersistedLogView();
   private readonly logViewListeners = new Set<Listener>();
   private viewport: ViewportState = loadPersistedViewport();
+  private chrome: ChromeState = loadPersistedChrome();
+  private readonly chromeListeners = new Set<Listener>();
+  /** The first value each control arrived with: what Reset goes back to. */
+  private uiDefaults: Record<string, UIValue> = {};
   private readonly viewportListeners = new Set<Listener>();
   private perf: PerfStats = { fps: 0, renderFps: 0, frameTimeMs: 0, frameCount: 0 };
   private readonly perfListeners = new Set<Listener>();
@@ -272,6 +325,7 @@ export class FastLEDEngineStore {
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
+    applyTheme(this.chrome.theme);
     this.state = {
       status: 'booting',
       errorMessage: null,
@@ -383,6 +437,7 @@ export class FastLEDEngineStore {
    */
   resetSketch(): void {
     this.pendingUiChanges = {};
+    this.uiDefaults = {};
     this.setPerf({ fps: 0, renderFps: 0, frameTimeMs: 0, frameCount: 0 });
     this.update({
       status: 'booting',
@@ -518,6 +573,9 @@ export class FastLEDEngineStore {
       const key = String(raw.id);
       const prev = byId.get(key);
       byId.set(key, raw);
+      if (!(key in this.uiDefaults) && 'value' in raw && raw.value !== undefined) {
+        this.uiDefaults[key] = raw.type === 'checkbox' ? Boolean(raw.value) : raw.value;
+      }
 
       if (raw.type === 'slider' || raw.type === 'number' || raw.type === 'dropdown') {
         const prevVal = prev && 'value' in prev ? prev.value : undefined;
@@ -609,6 +667,36 @@ export class FastLEDEngineStore {
     persistLogView(next);
     this.consoleLog.setUnreadTracking(next.mode === 'hidden');
     for (const listener of this.logViewListeners) {
+      listener();
+    }
+  }
+
+  /** The value a control had when the sketch created it. */
+  getUiDefault = (id: string | number): UIValue | undefined => this.uiDefaults[String(id)];
+
+  subscribeChrome = (listener: Listener): (() => void) => {
+    this.chromeListeners.add(listener);
+    return () => {
+      this.chromeListeners.delete(listener);
+    };
+  };
+
+  getChrome = (): ChromeState => this.chrome;
+
+  setChrome(patch: Partial<ChromeState>): void {
+    const next = sanitizeChrome({ ...this.chrome, ...patch }, this.chrome);
+    const keys = Object.keys(next) as Array<keyof ChromeState>;
+    if (keys.every((key) => next[key] === this.chrome[key])) {
+      return;
+    }
+    this.chrome = next;
+    applyTheme(next.theme);
+    try {
+      window.localStorage.setItem(CHROME_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota or private-mode restrictions.
+    }
+    for (const listener of this.chromeListeners) {
       listener();
     }
   }

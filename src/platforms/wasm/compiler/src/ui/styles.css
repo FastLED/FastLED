@@ -15,10 +15,71 @@
   --fl-danger: #ef4444;
   --fl-danger-soft: rgba(239, 68, 68, 0.16);
   --fl-success: #22c55e;
+  --fl-danger-text: #fca5a5;
+  --fl-track: rgba(255, 255, 255, 0.14);
   --fl-radius-sm: 6px;
   --fl-radius-md: 10px;
   --fl-font-sans: 'Roboto Condensed', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --fl-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Themes. Dark Studio is the :root above. The canvas viewport stays dark in all three. */
+:root[data-theme='contrast'] {
+  --fl-bg: #000000;
+  --fl-surface: #000000;
+  --fl-surface-elevated: #0a0a0a;
+  --fl-surface-hover: #262626;
+  --fl-border: #8c8c8c;
+  --fl-border-strong: #ffffff;
+  --fl-text: #ffffff;
+  --fl-text-muted: #e6e6e6;
+  --fl-text-subtle: #cfcfcf;
+  --fl-accent: #ffd60a;
+  --fl-accent-strong: #ffe566;
+  --fl-accent-soft: rgba(255, 214, 10, 0.24);
+  --fl-track: rgba(255, 255, 255, 0.45);
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --fl-bg: #f1f3f6;
+  --fl-surface: #ffffff;
+  --fl-surface-elevated: #f7f8fa;
+  --fl-surface-hover: #e7eaef;
+  --fl-border: #d3d8e0;
+  --fl-border-strong: #aeb5c2;
+  --fl-text: #14171c;
+  --fl-text-muted: #485261;
+  --fl-text-subtle: #6a7383;
+  --fl-accent: #0277b5;
+  --fl-accent-strong: #035f91;
+  --fl-accent-soft: rgba(2, 119, 181, 0.13);
+  --fl-danger-text: #b42318;
+  --fl-track: rgba(15, 23, 42, 0.18);
+}
+
+/*
+ * The canvas, the log and inspector drawer and the terminal are dark in
+ * every theme: their own colours (log levels, ANSI, LEDs) are chosen for a
+ * dark surface.
+ */
+:root[data-theme='light'] :is(.fl-canvas-main, .fl-drawer, #terminal-dialog) {
+  color-scheme: dark;
+  --fl-bg: #0c0d10;
+  --fl-surface: #14161b;
+  --fl-surface-elevated: #1c1f26;
+  --fl-surface-hover: #252932;
+  --fl-border: #2a2e38;
+  --fl-border-strong: #3c4252;
+  --fl-text: #eef0f4;
+  --fl-text-muted: #9aa2b2;
+  --fl-text-subtle: #6d7585;
+  --fl-accent: #38bdf8;
+  --fl-accent-strong: #0ea5e9;
+  --fl-accent-soft: rgba(56, 189, 248, 0.14);
+  --fl-danger-text: #fca5a5;
+  --fl-track: rgba(255, 255, 255, 0.14);
+  color: var(--fl-text);
 }
 
 *,
@@ -180,7 +241,7 @@ select:focus-visible {
 .fl-btn.danger {
   background: var(--fl-danger-soft);
   border-color: var(--fl-danger);
-  color: #fca5a5;
+  color: var(--fl-danger-text);
 }
 
 .fl-btn.icon-only {
@@ -299,13 +360,41 @@ select:focus-visible {
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  /* Canvas, resize handle, controls. The window caps a width the user chose. */
+  grid-template-columns: minmax(0, 1fr) auto min(var(--fl-inspector-width, 340px), 45vw);
   gap: 0;
   overflow: hidden;
 }
 
-.fl-workspace.no-controls {
+.fl-workspace.no-controls,
+.fl-workspace.inspector-collapsed {
   grid-template-columns: minmax(0, 1fr);
+}
+
+.fl-workspace.inspector-collapsed > .fl-inspector,
+.fl-workspace.inspector-collapsed > .fl-inspector-resizer {
+  display: none;
+}
+
+.fl-inspector-resizer {
+  width: 6px;
+  margin: 0 -3px;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+
+.fl-inspector-resizer:hover,
+.fl-inspector-resizer:focus-visible {
+  background: var(--fl-accent);
+  outline: none;
+}
+
+.fl-icon {
+  flex: none;
+  display: block;
 }
 
 /* Main Canvas Viewport */
@@ -583,7 +672,7 @@ select:focus-visible {
 }
 
 .fl-canvas-overlay.error {
-  color: #fca5a5;
+  color: var(--fl-danger-text);
 }
 
 .fl-spinner {
@@ -698,12 +787,129 @@ select:focus-visible {
   white-space: nowrap;
 }
 
+.fl-control-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
 .fl-control-value {
   font-family: var(--fl-font-mono);
   font-size: 12px;
   color: var(--fl-accent);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+  min-width: 34px;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  text-align: right;
+  cursor: text;
+}
+
+button.fl-control-value:hover {
+  border-color: var(--fl-border-strong);
+  background: var(--fl-bg);
+}
+
+.fl-control-value-input {
+  width: 68px;
+  border-color: var(--fl-accent);
+  background: var(--fl-bg);
+  outline: none;
+}
+
+.fl-control-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fl-text-subtle);
+  cursor: pointer;
+}
+
+.fl-control-reset:hover {
+  background: var(--fl-surface-hover);
+  color: var(--fl-text);
+}
+
+.fl-control-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.fl-control-tools-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.fl-control-tools-row > .fl-select-input,
+.fl-control-tools-row > .fl-text-input,
+.fl-search-field {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+.fl-search-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid var(--fl-border-strong);
+  background: var(--fl-bg);
+  color: var(--fl-text-muted);
+}
+
+.fl-search-field:focus-within {
+  border-color: var(--fl-accent);
+}
+
+.fl-search-field .fl-text-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  outline: none;
+}
+
+.fl-text-input {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid var(--fl-border-strong);
+  background: var(--fl-bg);
+  color: var(--fl-text);
+  font-size: 12.5px;
+}
+
+.fl-preset-select {
+  height: 30px;
+  font-size: 12.5px;
+}
+
+.fl-control-empty {
+  padding: 14px 8px;
+  color: var(--fl-text-muted);
+  font-size: 12.5px;
+  text-align: center;
 }
 
 .fl-slider-input {
@@ -717,8 +923,8 @@ select:focus-visible {
     to right,
     var(--fl-accent) 0%,
     var(--fl-accent) var(--fl-slider-pct, 0%),
-    rgba(255, 255, 255, 0.14) var(--fl-slider-pct, 0%),
-    rgba(255, 255, 255, 0.14) 100%
+    var(--fl-track) var(--fl-slider-pct, 0%),
+    var(--fl-track) 100%
   );
   cursor: pointer;
   display: block;
@@ -789,8 +995,8 @@ select:focus-visible {
 }
 
 .fl-select-input option {
-  background-color: #141720;
-  color: #f3f5f8;
+  background-color: var(--fl-bg);
+  color: var(--fl-text);
 }
 
 .fl-number-input {
@@ -905,7 +1111,7 @@ select:focus-visible {
   border-radius: var(--fl-radius-sm);
   background: var(--fl-danger-soft);
   border: 1px solid rgba(239, 68, 68, 0.35);
-  color: #fca5a5;
+  color: var(--fl-danger-text);
   font-size: 12px;
 }
 
@@ -1123,7 +1329,7 @@ select:focus-visible {
 }
 
 .fl-log-row[data-level='error'] {
-  color: #fca5a5;
+  color: var(--fl-danger-text);
 }
 
 .fl-log-time {
@@ -1513,7 +1719,12 @@ dialog.fl-dialog::backdrop {
 /* Responsive Breakpoints */
 @media (max-width: 1024px) {
   .fl-workspace {
-    grid-template-columns: minmax(0, 1fr) 290px;
+    grid-template-columns: minmax(0, 1fr) auto max(260px, min(var(--fl-inspector-width, 340px), 30vw));
+  }
+
+  .fl-workspace.no-controls,
+  .fl-workspace.inspector-collapsed {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1527,6 +1738,10 @@ dialog.fl-dialog::backdrop {
   .fl-workspace {
     grid-template-columns: minmax(0, 1fr);
     overflow: visible;
+  }
+
+  .fl-inspector-resizer {
+    display: none;
   }
 
   .fl-canvas-main {

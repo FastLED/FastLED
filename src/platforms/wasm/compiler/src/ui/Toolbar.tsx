@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from 'react';
-import { FRAME_RATE_CHOICES, engineStore } from '../engine/store.ts';
+import { FRAME_RATE_CHOICES, THEMES, engineStore } from '../engine/store.ts';
 import type { EngineState, GfxMode } from '../engine/types.ts';
+import { InfoIcon, SidebarIcon, ThemeIcon } from './icons.tsx';
 import { LogModeButtons } from './LogView.tsx';
 import { countRender } from './renderCount.ts';
 
@@ -51,6 +52,39 @@ function PerfPill() {
   );
 }
 
+/** The controls-sidebar toggle and the theme switch; they follow their own slice of the store. */
+function ChromeButtons({ hasControls }: { hasControls: boolean }) {
+  const chrome = useSyncExternalStore(engineStore.subscribeChrome, engineStore.getChrome);
+  const index = THEMES.findIndex((t) => t.id === chrome.theme);
+  const theme = THEMES[Math.max(0, index)];
+  const next = THEMES[(Math.max(0, index) + 1) % THEMES.length];
+  return (
+    <>
+      {hasControls && (
+        <button
+          type="button"
+          className={`fl-btn icon-only${chrome.inspectorCollapsed ? '' : ' active'}`}
+          aria-label="Controls sidebar"
+          aria-pressed={!chrome.inspectorCollapsed}
+          title={chrome.inspectorCollapsed ? 'Show the sketch controls' : 'Hide the sketch controls'}
+          onClick={() => engineStore.setChrome({ inspectorCollapsed: !chrome.inspectorCollapsed })}
+        >
+          <SidebarIcon />
+        </button>
+      )}
+      <button
+        type="button"
+        className="fl-btn icon-only"
+        aria-label={`Theme: ${theme.label}`}
+        title={`Theme: ${theme.label}. Click for ${next.label}`}
+        onClick={() => engineStore.setChrome({ theme: next.id })}
+      >
+        <ThemeIcon />
+      </button>
+    </>
+  );
+}
+
 export function Toolbar({
   state,
   inspectorOpen,
@@ -88,7 +122,7 @@ export function Toolbar({
             onClick={() => setInfoOpen((prev) => !prev)}
             title="Show sketch description"
           >
-            i
+            <InfoIcon />
           </button>
         )}
         {infoOpen && state.description && (
@@ -213,6 +247,8 @@ export function Toolbar({
         >
           Mapper
         </a>
+
+        <ChromeButtons hasControls={state.uiElements.length > 0} />
 
         <button
           type="button"

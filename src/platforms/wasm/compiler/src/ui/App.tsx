@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { fastledRuntime } from '../engine/runtime.ts';
 import { engineStore } from '../engine/store.ts';
@@ -136,6 +137,7 @@ export function App() {
   }, []);
 
   const hasControls = state.uiElements.length > 0;
+  const chrome = useSyncExternalStore(engineStore.subscribeChrome, engineStore.getChrome);
 
   return (
     <div className="fl-app">
@@ -155,7 +157,10 @@ export function App() {
         onOpenTerminal={() => setTerminalOpen(true)}
       />
 
-      <div className={`fl-workspace${hasControls ? '' : ' no-controls'}`}>
+      <div
+        className={`fl-workspace${hasControls ? '' : ' no-controls'}${chrome.inspectorCollapsed ? ' inspector-collapsed' : ''}`}
+        style={{ '--fl-inspector-width': `${chrome.inspectorWidth}px` } as CSSProperties}
+      >
         <CanvasViewport
           state={state}
           onCanvasReady={handleCanvasReady}
@@ -163,6 +168,7 @@ export function App() {
         />
         <SketchControls
           uiElements={state.uiElements}
+          title={state.title}
           description={state.description}
           audio={state.audio}
           runtime={fastledRuntime}
