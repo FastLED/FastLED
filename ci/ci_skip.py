@@ -66,6 +66,8 @@ class Check:
     exclude: tuple[str, ...] = ()
     # Also compare the files that the build read (ci/native_inputs.py).
     native: bool = False
+    # Uses tools whose version nothing here knows, so a pass expires daily.
+    floating_tools: bool = True
 
 
 CHECKS = {
@@ -88,6 +90,7 @@ CHECKS = {
             "tests/unit/fl/stl/adl_barrier.cpp",
         ),
         ("ci/lint_cpp_rs/target/**",),
+        floating_tools=False,  # rust-toolchain.toml names the exact version.
     ),
     "js_lint": Check(
         (
@@ -132,9 +135,10 @@ def context(name: str) -> str:
     package. That covers clang, soldr and zccache, and it matters because
     uv.lock is not committed: the same tree can get newer tools tomorrow.
 
-    Rust `stable` and the npm tools float too, and asking for their versions
-    means installing them. The date stands in for them: a pass is good for the
-    UTC day it was recorded on, so a new release goes unseen for a day at most.
+    The npm tools and soldr's C++ toolchains can change too, and asking for
+    their versions means installing them. The date stands in for them: a pass is
+    good for the UTC day it was recorded on, so a new release goes unseen for a
+    day at most.
     """
     packages = sorted(
         f"{dist.name}=={dist.version}" for dist in metadata.distributions()
@@ -142,13 +146,14 @@ def context(name: str) -> str:
     release = Path("/etc/os-release")
     facts = [
         name,
-        datetime.now(timezone.utc).date().isoformat(),
         platform.system(),
         platform.machine(),
         platform.python_version(),
         release.read_text(encoding="utf-8") if release.exists() else "",
         *packages,
     ]
+    if CHECKS[name].floating_tools:
+        facts.append(datetime.now(timezone.utc).date().isoformat())
     if CHECKS[name].native:
         facts += native_inputs.machine()
     return hashlib.sha256("\0".join(facts).encode("utf-8")).hexdigest()[:20]

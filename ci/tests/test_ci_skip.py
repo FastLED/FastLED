@@ -187,7 +187,7 @@ def test_an_unwritable_record_does_not_fail_a_check_that_passed(
 
 
 def test_a_pass_expires_with_the_day(monkeypatch: pytest.MonkeyPatch) -> None:
-    today = ci_skip.context("js_lint")
+    today = {name: ci_skip.context(name) for name in CHECKS}
 
     class Tomorrow(datetime):
         @classmethod
@@ -195,7 +195,13 @@ def test_a_pass_expires_with_the_day(monkeypatch: pytest.MonkeyPatch) -> None:
             return cls(2999, 1, 1, tzinfo=tz)
 
     monkeypatch.setattr(ci_skip, "datetime", Tomorrow)
-    assert ci_skip.context("js_lint") != today
+    expired = {name for name in CHECKS if ci_skip.context(name) != today[name]}
+    assert expired == set(CHECKS) - {"rust_lint_tests"}
+
+
+def test_a_pass_that_does_not_expire_needs_a_pinned_rust() -> None:
+    text = (PROJECT_ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
+    assert re.search(r'^channel = "\d+\.\d+\.\d+"$', text, re.MULTILINE)
 
 
 def test_js_inputs_cover_every_module_the_lint_command_imports() -> None:

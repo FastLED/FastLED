@@ -76,7 +76,9 @@ jobs:
         # on hosted Ubuntu images, and install both libunwind-dev and clang-tools
         # in one pass (skipping apt completely if already present on the runner).
         run: |
-          if ! dpkg -s libunwind-dev clang-tools >/dev/null 2>&1; then
+          if ! dpkg -s libunwind-dev clang-tools >/dev/null 2>&1 &&
+             ! sudo apt-get install -y libunwind-dev clang-tools; then
+            # The runner's package lists are missing or too old.
             sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
               /etc/apt/sources.list.d/microsoft-prod.sources
             sudo apt-get update
@@ -455,6 +457,22 @@ jobs:
             ci/lint_cpp_rs/target
             .cache/rust_lint_binary.fingerprint
           key: ${{ steps.rust-lint-cache.outputs.cache-primary-key }}
+
+      # GitHub keeps a cache that the merge queue saves out of master's reach.
+      # unit_test_linux.yml takes this instead, once this very commit is master.
+      - name: Keep the queue's passes for master
+        if: runner.os == 'Linux' && github.event_name == 'merge_group'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: queue-passes
+          path: |
+            .cache/ci-passes
+            .cache/rust_lint_binary.fingerprint
+            ci/lint_cpp_rs/target/*/debug/fastled-lint
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
 
       # Only master may say what passed. GitHub also keeps a cache that a pull
       # request saves out of reach of master and the merge queue.

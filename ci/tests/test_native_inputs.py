@@ -242,8 +242,9 @@ def test_the_build_directories_are_the_ones_ci_uses() -> None:
 
 
 def test_the_example_gate_reuses_only_a_complete_unit_test_build(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     assert not is_unit_test_build(tmp_path)
     (tmp_path / "build.ninja").touch()
     markers = MarkerPaths.for_build_dir(tmp_path)
@@ -256,6 +257,9 @@ def test_the_example_gate_reuses_only_a_complete_unit_test_build(
         assert not is_unit_test_build(tmp_path)
         path.write_text("True")
     assert is_unit_test_build(tmp_path)
+    monkeypatch.delenv("GITHUB_ACTIONS")
+    assert not is_unit_test_build(tmp_path)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
     for damaged in (b"False", b"\xff"):
         options[0].write_bytes(damaged)
         assert not is_unit_test_build(tmp_path)
