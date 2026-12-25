@@ -31,14 +31,19 @@ All of these:
 - No CI check has failed on that commit. The skill skips checks that are waiting,
   never ones that failed. If the log shows a runner or network fault, say so in
   the attestation and pass `--infra-failure "<check name>"` to the checker.
+- The branch is in this repository, not a fork. Its test scripts run on the bench
+  computer, so read them before you run them.
 - The PR may change only `src/`, `tests/`, `examples/AutoResearch/`,
   `ci/autoresearch/`, `ci/tests/`, `docs/` and `agents/docs/`. Everything else
-  uses the merge queue: other sketches, `.github/`, build files and other CI code,
+  uses the merge queue: other sketches, `.github/`, other CI code, build files in
+  any directory (`CMakeLists.txt`, `_build.*`, `package.json` and similar),
   dependency or version bumps, and releases.
 
 ## Steps
 
-1. Find the board with `fbuild port scan`. Claim it if other sessions share the
+1. Run the checker from step 7 first. The missing attestation should be the only
+   problem it lists; if there are others, stop and use the merge queue.
+   Find the board with `fbuild port scan`. Claim it if other sessions share the
    machine, and select it by serial number, because port names move.
 2. Merge current `master` into the branch and push, because nothing else tests the
    merged result. Check out that commit; `git status --porcelain` must print
@@ -51,7 +56,9 @@ All of these:
 6. Post the attestation as a PR comment, in the format below.
 7. Check it: `uv run python .agents/skills/attest-platform-fix/scripts/check_attestation.py <PR>`.
    It prints the merge command only if the rules it can check hold.
-8. Run that command. It pins the commit, so a late push cannot slip in.
+8. Read the evidence once more and run that command at once. It pins only the
+   commit. A new review, a failed check or a change on `master` after the check
+   would go unnoticed, so repeat step 7 if any time has passed.
 9. Confirm that the PR merged and its issue closed. Watch the next `master` run:
    if it fails because of this change, fix or revert it right away.
 

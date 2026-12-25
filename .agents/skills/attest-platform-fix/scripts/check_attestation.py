@@ -30,12 +30,23 @@ ELIGIBLE = (
     "docs/",
     "agents/docs/",
 )
+# Build, dependency and generated source lists, wherever they are.
+BUILD_NAMES = {
+    "CMakeLists.txt",
+    "Kconfig",
+    "Kconfig.projbuild",
+    "component.mk",
+    "idf_component.yml",
+    "meson.build",
+    "package.json",
+    "package-lock.json",
+}
 FAILED = {"failure", "timed_out", "startup_failure", "action_required", "error"}
 QUERY = """
 query($number: Int!) {
   repository(owner: "FastLED", name: "FastLED") {
     pullRequest(number: $number) {
-      state isDraft baseRefName headRefOid reviewDecision mergeable changedFiles
+      state isDraft isCrossRepository baseRefName headRefOid reviewDecision mergeable changedFiles
       reviewThreads(first: 100) {
         pageInfo { hasNextPage }
         nodes { isResolved }
@@ -77,13 +88,19 @@ def changed_paths(files: list[dict]) -> list[str]:
     ]
 
 
+def is_build_file(path: str) -> bool:
+    name = path.rpartition("/")[2]
+    return name in BUILD_NAMES or name.startswith("_build.") or name.endswith(".cmake")
+
+
 def failures(commit: str) -> list[str]:
     """Name every check and status that has failed on a commit."""
     base = f"repos/{REPO}/commits/{commit}"
     pages = json.loads(gh(f"{base}/check-runs?per_page=100", "--paginate", "--slurp"))
     results = [(c["name"], c["conclusion"]) for p in pages for c in p["check_runs"]]
-    status = json.loads(gh(f"{base}/status?per_page=100"))
-    results += [(c["context"], c["state"]) for c in status["statuses"]]
+    # The combined status keeps only the newest result of each context.
+    pages = json.loads(gh(f"{base}/status?per_page=100", "--paginate", "--slurp"))
+    results += [(c["context"], c["state"]) for p in pages for c in p["statuses"]]
     return sorted({name for name, conclusion in results if conclusion in FAILED})
 
 
@@ -94,6 +111,8 @@ def problems(
     found: list[str] = []
     if pr["state"] != "OPEN" or pr["isDraft"]:
         found.append("the PR is not open and ready for review")
+    if pr["isCrossRepository"]:
+        found.append("the PR comes from a fork, so its code has not been vetted")
     if pr["baseRefName"] != "master":
         found.append("the PR does not target master")
     if pr["mergeable"] != "MERGEABLE":
@@ -112,7 +131,7 @@ def problems(
     if len(files) != pr["changedFiles"]:
         found.append("not every changed file could be read")
     for path in paths:
-        if not path.startswith(ELIGIBLE) or path.endswith("meson.build"):
+        if not path.startswith(ELIGIBLE) or is_build_file(path):
             found.append(f"{path} has to go through the merge queue")
     if not any(p.startswith("src/") for p in paths):
         found.append("the PR changes nothing in src/")
@@ -170,7 +189,8 @@ def main() -> int:
         for item in found:
             print(f"  - {item}")
         return 1
-    print("The rules this script can check hold. Read the evidence, then run:")
+    print("Right now, the rules this script can check hold. The command below pins")
+    print("only the commit: run this check again if you do not merge at once.")
     print(
         f"gh pr merge {args.pr} --repo {REPO} --squash --admin "
         f"--match-head-commit {pr['headRefOid']}"

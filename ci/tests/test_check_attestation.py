@@ -50,6 +50,7 @@ def problems(
     pr: dict[str, object] = {
         "state": "OPEN",
         "isDraft": False,
+        "isCrossRepository": False,
         "baseRefName": "master",
         "headRefOid": HEAD,
         "mergeable": "MERGEABLE",
@@ -71,6 +72,7 @@ def test_a_complete_attestation_passes() -> None:
     [
         {"isDraft": True},
         {"state": "MERGED"},
+        {"isCrossRepository": True},
         {"baseRefName": "other"},
         {"headRefOid": "b" * 40},
         {"mergeable": "CONFLICTING"},
@@ -118,6 +120,10 @@ def test_tests_may_change_with_the_fix(path: str) -> None:
         {"filename": "library.properties"},
         {"filename": "tests/meson.build"},
         {"filename": "ci/native_ci.py"},
+        {"filename": "src/CMakeLists.txt"},
+        {"filename": "src/platforms/esp/32/_build.cpp.hpp"},
+        {"filename": "src/platforms/wasm/compiler/package.json"},
+        {"filename": "src/a.h", "previous_filename": "src/extra.cmake"},
         {"filename": "test"},
         {"filename": "src/moved.py", "previous_filename": "ci/moved.py"},
     ],
