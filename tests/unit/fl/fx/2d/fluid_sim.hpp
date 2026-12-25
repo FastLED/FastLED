@@ -228,4 +228,49 @@ FL_TEST_CASE("FluidSim - fixed-point dye fades out under slow dissipation") {
     }
 }
 
+FL_TEST_CASE("FluidSim - fixed-point decay never stalls on visible dye") {
+    // The center cell loses a third of an LSB per step here, so rounding to
+    // nearest would hold it at 0.03 forever.
+    detail::FluidSolver<detail::FluidFixedOps> solver;
+    FL_REQUIRE(solver.resize(8, 8));
+    solver.addDensity(1.0f, 4.0f, 4.0f, 0.03f, 1.0f);
+    for (int step = 0; step < 10000; ++step) {
+        solver.step(1.0f / 60.0f, 0.0f, 0.0f, 0.99999f, 1);
+    }
+    // 0.03 * 0.99999^10000
+    FL_CHECK_LT(fl::abs(solver.density(3, 3) - 0.02715f), 0.0002f);
+}
+
+FL_TEST_CASE("FluidSim - fixed-point splat saturates the cell, not the amount") {
+    detail::FluidSolver<detail::FluidFloatOps> reference;
+    detail::FluidSolver<detail::FluidFixedOps> fixed;
+    FL_REQUIRE(reference.resize(9, 9));
+    FL_REQUIRE(fixed.resize(9, 9));
+    reference.addDensity(1.0f, 5.0f, 5.0f, 4096.0f, 1.0f);
+    fixed.addDensity(1.0f, 5.0f, 5.0f, 4096.0f, 1.0f);
+    for (u16 x = 0; x < 9; ++x) {
+        const float want = fl::min(reference.density(x, 4), 512.0f);
+        FL_CHECK_LT(fl::abs(fixed.density(x, 4) - want), 0.01f);
+    }
+}
+
+FL_TEST_CASE("FluidSim - fixed-point ramp accepts settings beyond the cell range") {
+    const i32 density256 = static_cast<i32>(256) << 20;
+    const detail::FluidFixedOps::Ramp wide(0.0f, 1024.0f);
+    FL_CHECK_EQ(wide(density256), 16384u); // a quarter of 65536
+    const detail::FluidFixedOps::Ramp lifted(-1024.0f, 2048.0f);
+    FL_CHECK_EQ(lifted(0), 32768u);
+}
+
+FL_TEST_CASE("FluidSim - step ignores a non-finite duration") {
+    XYMap xyMap(8, 8, false);
+    FluidSim sim(xyMap);
+    sim.addDensity(1.0f, 4.0f, 4.0f, 0.5f, 2.0f);
+    const float before = sim.density(3, 3);
+    const float inf = 1e30f * 1e30f;
+    sim.step(inf);
+    sim.step(inf - inf);
+    FL_CHECK_EQ(sim.density(3, 3), before);
+}
+
 } // FL_TEST_FILE

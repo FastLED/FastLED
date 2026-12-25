@@ -12,6 +12,7 @@
 #include "fl/math/math.h"
 #include "fl/stl/algorithm.h"
 #include "fl/stl/noexcept.h"
+#include "fl/stl/span.h"
 #include "fl/stl/stdint.h"
 #include "fl/stl/vector.h"
 
@@ -60,6 +61,12 @@ struct SplatBounds {
     }
 };
 
+/// One field of a splat and its amount at the center.
+template <typename Cell> struct Deposit {
+    fl::vector<Cell> &field;
+    float amount;
+};
+
 /// Float cells: the reference tier, used wherever the target has an FPU.
 struct FluidFloatOps {
     using Cell = float;
@@ -70,9 +77,9 @@ struct FluidFloatOps {
 
     /// Multiplies every density cell by a decay factor in [0, 1].
     struct Decay {
-        explicit Decay(float factor) FL_NO_EXCEPT : mFactor(factor) {}
-        Cell operator()(Cell d) const FL_NO_EXCEPT { return d * mFactor; }
-        float mFactor;
+        void setFactor(float factor) FL_NO_EXCEPT { mFactor = factor; }
+        Cell operator()(Cell d) FL_NO_EXCEPT { return d * mFactor; }
+        float mFactor = 1.0f;
     };
 
     /// One Gauss-Seidel update of (1 + 4a) x - a * neighbours = x0.
@@ -130,9 +137,9 @@ struct FluidFloatOps {
         return s0 * (t0 * d00 + t1 * d01) + s1 * (t0 * d10 + t1 * d11);
     }
 
-    static void splat(fl::vector<Cell> &field, fl::vector<Cell> &, u32 stride,
-                      const SplatBounds &box, float x, float y, float dt,
-                      float amount) FL_NO_EXCEPT {
+    static void splat(fl::span<const Deposit<Cell>> deposits,
+                      fl::vector<Cell> &, u32 stride, const SplatBounds &box,
+                      float x, float y, float dt) FL_NO_EXCEPT {
         for (i32 j = box.j0; j <= box.j1; ++j) {
             const float dy = static_cast<float>(j) - y;
             for (i32 i = box.i0; i <= box.i1; ++i) {
@@ -141,9 +148,12 @@ struct FluidFloatOps {
                 if (w < 0.001f) {
                     continue;
                 }
-                field[static_cast<size_t>(i) +
-                      static_cast<size_t>(stride) * static_cast<size_t>(j)] +=
-                    dt * amount * w;
+                const size_t idx =
+                    static_cast<size_t>(i) +
+                    static_cast<size_t>(stride) * static_cast<size_t>(j);
+                for (const Deposit<Cell> &deposit : deposits) {
+                    deposit.field[idx] += dt * deposit.amount * w;
+                }
             }
         }
     }
@@ -176,22 +186,28 @@ struct FluidFixedOps {
     using Cell = i32;
     static constexpr u16 kMaxDim = 32766u; // positions are s16.16
     static constexpr int kFracBits = 20;
-    static constexpr i32 kHalf = static_cast<i32>(1) << (kFracBits - 1);
-    static constexpr i32 kCellMax = (static_cast<i32>(1) << 29) - 1;
+    static constexpr i32 kHalf = static_cast<i32>(1u << (kFracBits - 1));
+    static constexpr i32 kCellMax = static_cast<i32>((1u << 29) - 1u);
 
     static float densityToFloat(Cell d) FL_NO_EXCEPT {
-        return static_cast<float>(d) *
-               (1.0f / static_cast<float>(static_cast<i32>(1) << kFracBits));
+        return static_cast<float>(d) / unit(kFracBits);
     }
     static Cell average(Cell a, Cell b) FL_NO_EXCEPT { return (a + b) >> 1; }
 
+    /// Hands the fraction lost by each cell on to the next one, and from the
+    /// last cell to the next step. Rounding cells on their own would hold a
+    /// dim cell at one value forever. At a factor of one nothing changes.
     struct Decay {
-        explicit Decay(float factor) FL_NO_EXCEPT
-            : mFactor(toFixed(factor, 30, kOneQ30)) {}
-        Cell operator()(Cell d) const FL_NO_EXCEPT {
-            return mulQ30(d, mFactor);
+        void setFactor(float factor) FL_NO_EXCEPT {
+            mFactor = toFixed(factor, 30, kOneQ30);
         }
-        i32 mFactor;
+        Cell operator()(Cell d) FL_NO_EXCEPT {
+            const i64 scaled = static_cast<i64>(d) * mFactor + mCarry;
+            mCarry = static_cast<i32>(scaled & (kOneQ30 - 1));
+            return static_cast<i32>(scaled >> 30);
+        }
+        i32 mFactor = kOneQ30;
+        i32 mCarry = 0;
     };
 
     /// x0 / (1 + 4a) + sum * a / (1 + 4a). The two weights are built to sum to
@@ -222,7 +238,7 @@ struct FluidFixedOps {
         }
         Cell divergence(Cell r, Cell l, Cell d, Cell u) const FL_NO_EXCEPT {
             // Fits: kCellMax is 2^29, so the sum is below 2^31.
-            return -((r - l + d - u) >> 1);
+            return negate((r - l + d - u) >> 1);
         }
         /// Each sweep grows |p| by at most max|div| / 2, so |div| * (2n + 1)
         /// bounds every intermediate. Keep it below 2^30, which leaves room
@@ -232,7 +248,7 @@ struct FluidFixedOps {
         void scale(fl::vector<Cell> &div) FL_NO_EXCEPT {
             u32 peak = 0;
             for (size_t i = 0; i < div.size(); ++i) {
-                peak |= static_cast<u32>(div[i] < 0 ? -div[i] : div[i]);
+                peak |= static_cast<u32>(div[i] < 0 ? negate(div[i]) : div[i]);
             }
             const u64 bound =
                 static_cast<u64>(peak) * (2u * static_cast<u32>(mIterations) + 1u);
@@ -250,7 +266,7 @@ struct FluidFixedOps {
         }
         Cell subtractGradient(Cell vel, Cell hi, Cell lo) const FL_NO_EXCEPT {
             const i64 grad =
-                static_cast<i64>(hi - lo) * (static_cast<i64>(1) << mShift);
+                static_cast<i64>(hi - lo) * static_cast<i64>(1u << mShift);
             return saturate(vel - ((grad + 1) >> 1));
         }
         u16 mIterations;
@@ -260,9 +276,9 @@ struct FluidFixedOps {
     struct Trace {
         Trace(float dt, u16 size) FL_NO_EXCEPT
             : mDt0(toFixed(dt * static_cast<float>(size), 16, 0x7fffffff)),
-              mMax((static_cast<i32>(size) << 16) + 0x8000) {}
+              mMax(static_cast<i32>((static_cast<u32>(size) << 16) + 0x8000u)) {}
         u16 operator()(u16 cell, Cell vel, i32 &frac) const FL_NO_EXCEPT {
-            const i64 x = static_cast<i64>(static_cast<i32>(cell) << 16) -
+            const i64 x = static_cast<i64>(static_cast<u32>(cell) << 16) -
                           ((static_cast<i64>(mDt0) * vel + kHalf) >> kFracBits);
             const i32 pos = x < 0x8000 ? 0x8000
                                        : (x > mMax ? mMax : static_cast<i32>(x));
@@ -281,44 +297,65 @@ struct FluidFixedOps {
 
     /// The Gaussian is separable, so this needs one exp per row and column
     /// instead of one per cell. Column weights go in scratch (>= width + 2).
-    static void splat(fl::vector<Cell> &field, fl::vector<Cell> &scratch,
-                      u32 stride, const SplatBounds &box, float x, float y,
-                      float dt, float amount) FL_NO_EXCEPT {
+    static void splat(fl::span<const Deposit<Cell>> deposits,
+                      fl::vector<Cell> &scratch, u32 stride,
+                      const SplatBounds &box, float x, float y,
+                      float dt) FL_NO_EXCEPT {
         for (i32 i = box.i0; i <= box.i1; ++i) {
             const float dx = static_cast<float>(i) - x;
             scratch[static_cast<size_t>(i)] =
                 toFixed(fl::expf(-dx * dx * box.invR2), 30, kOneQ30);
         }
-        const i32 peak = toFixed(dt * amount, kFracBits, kCellMax);
         const i32 cutoff = kOneQ30 / 1000;
         for (i32 j = box.j0; j <= box.j1; ++j) {
             const float dy = static_cast<float>(j) - y;
             const i32 wy = toFixed(fl::expf(-dy * dy * box.invR2), 30, kOneQ30);
-            for (i32 i = box.i0; i <= box.i1; ++i) {
-                const i32 w = mulQ30(wy, scratch[static_cast<size_t>(i)]);
-                if (w < cutoff) {
-                    continue;
+            for (const Deposit<Cell> &deposit : deposits) {
+                // Only the weighted sum may saturate, so an amount beyond the
+                // cell range is halved here and scaled back per cell. After
+                // 12 halvings even the smallest weight fills the cell.
+                float amount = dt * deposit.amount;
+                i32 scale = 1;
+                while (fl::abs(amount) >= 512.0f && scale < 4096) {
+                    amount *= 0.5f;
+                    scale *= 2;
                 }
-                Cell &cell =
-                    field[static_cast<size_t>(i) +
-                          static_cast<size_t>(stride) * static_cast<size_t>(j)];
-                cell = saturate(static_cast<i64>(cell) + mulQ30(peak, w));
+                const i32 peak = toFixed(amount, kFracBits, kCellMax);
+                for (i32 i = box.i0; i <= box.i1; ++i) {
+                    const i32 w = mulQ30(wy, scratch[static_cast<size_t>(i)]);
+                    if (w < cutoff) {
+                        continue;
+                    }
+                    Cell &cell = deposit.field[static_cast<size_t>(i) +
+                                               static_cast<size_t>(stride) *
+                                                   static_cast<size_t>(j)];
+                    cell = saturate(static_cast<i64>(cell) +
+                                    static_cast<i64>(mulQ30(peak, w)) * scale);
+                }
             }
         }
     }
 
-    /// Ramp values are 0..65536.
+    /// Ramp values are 0..65536. The settings are not limited to the cell
+    /// range, so large ones are stored with fewer fraction bits.
     struct Ramp {
-        Ramp(float black, float range) FL_NO_EXCEPT
-            : mBlack(toFixed(black, kFracBits, kCellMax)),
-              mRange(fl::max(toFixed(range, kFracBits, kCellMax),
-                             static_cast<i32>(1))),
-              mRecip((static_cast<u64>(1) << 48) / static_cast<u32>(mRange)) {}
+        Ramp(float black, float range) FL_NO_EXCEPT {
+            const float largest = fl::max(fl::abs(black), fl::abs(range));
+            while (mShift < kFracBits &&
+                   largest * unit(kFracBits - mShift) >= unit(30)) {
+                ++mShift;
+            }
+            mBlack = toFixed(black, kFracBits - mShift, kOneQ30);
+            mRange = fl::max(toFixed(range, kFracBits - mShift, kOneQ30),
+                             static_cast<i32>(1));
+            mRecip = (static_cast<u64>(1) << 48) / static_cast<u32>(mRange);
+        }
         u32 operator()(Cell d) const FL_NO_EXCEPT {
-            if (d <= mBlack) {
+            const i32 shifted = d >> mShift;
+            if (shifted <= mBlack) {
                 return 0;
             }
-            const u32 above = static_cast<u32>(d) - static_cast<u32>(mBlack);
+            const u32 above = static_cast<u32>(shifted - mBlack);
             if (above >= static_cast<u32>(mRange)) {
                 return 65536u;
             }
@@ -327,22 +364,31 @@ struct FluidFixedOps {
         static u8 mix(u8 base, u8 n, u32 v01) FL_NO_EXCEPT {
             return static_cast<u8>(base + ((n * v01) >> 16));
         }
-        i32 mBlack;
-        i32 mRange;
-        u64 mRecip;
+        i32 mBlack = 0;
+        i32 mRange = 1;
+        u64 mRecip = 0;
+        int mShift = 0;
     };
 
   private:
-    static constexpr i32 kOneQ30 = static_cast<i32>(1) << 30;
+    static constexpr i32 kOneQ30 = static_cast<i32>(1u << 30);
+
+    /// 2^bits as a float.
+    static float unit(int bits) FL_NO_EXCEPT {
+        return static_cast<float>(static_cast<u32>(1) << bits);
+    }
+    static i32 negate(i32 v) FL_NO_EXCEPT {
+        return static_cast<i32>(0u - static_cast<u32>(v));
+    }
 
     /// Rounds v to a fixed-point value, saturating at +/-limit. NaN gives 0.
     static i32 toFixed(float v, int bits, i32 limit) FL_NO_EXCEPT {
-        const float scaled = v * static_cast<float>(static_cast<i32>(1) << bits);
+        const float scaled = v * unit(bits);
         if (scaled >= static_cast<float>(limit)) {
             return limit;
         }
         if (scaled <= -static_cast<float>(limit)) {
-            return -limit;
+            return negate(limit);
         }
         if (!(scaled == scaled)) {
             return 0;
@@ -377,6 +423,9 @@ template <typename Ops> class FluidSolver {
             return false;
         }
         const size_t cells = paddedW * paddedH;
+        if (cells > static_cast<size_t>(-1) / sizeof(Cell)) {
+            return false;
+        }
         fl::vector<Cell> *const fields[] = {&mU, &mV,  &mU0, &mV0,
                                             &mD, &mD0, &mP,  &mDiv};
         for (fl::vector<Cell> *field : fields) {
@@ -421,8 +470,8 @@ template <typename Ops> class FluidSolver {
             !isFiniteFloat(fy) || !box.compute(x, y, radius, mW, mH)) {
             return;
         }
-        Ops::splat(mU, mDiv, mStride, box, x, y, dt, fx);
-        Ops::splat(mV, mDiv, mStride, box, x, y, dt, fy);
+        const Deposit<Cell> deposits[] = {{mU, fx}, {mV, fy}};
+        Ops::splat(deposits, mDiv, mStride, box, x, y, dt);
     }
 
     void addDensity(float dt, float x, float y, float amount,
@@ -432,12 +481,13 @@ template <typename Ops> class FluidSolver {
             !isFiniteFloat(amount) || !box.compute(x, y, radius, mW, mH)) {
             return;
         }
-        Ops::splat(mD, mDiv, mStride, box, x, y, dt, amount);
+        const Deposit<Cell> deposits[] = {{mD, amount}};
+        Ops::splat(deposits, mDiv, mStride, box, x, y, dt);
     }
 
     void step(float dt, float viscosity, float diffusion, float dissipation,
               u16 iterations) FL_NO_EXCEPT {
-        if (!valid() || dt <= 0.0f) {
+        if (!valid() || !isFiniteFloat(dt) || dt <= 0.0f) {
             return;
         }
         const u16 iter = iterations > 0 ? iterations : 1u;
@@ -450,10 +500,10 @@ template <typename Ops> class FluidSolver {
 
         diffuse(0, mD0, mD, diffusion, dt, iter);
         advect(0, mD, mD0, mU, mV, dt);
-        const typename Ops::Decay decay(
+        mDecay.setFactor(
             fl::powf(fl::clamp(dissipation, 0.0f, 1.0f), dt * 60.0f));
         for (size_t i = 0; i < mD.size(); ++i) {
-            mD[i] = decay(mD[i]);
+            mD[i] = mDecay(mD[i]);
         }
     }
 
@@ -575,6 +625,7 @@ template <typename Ops> class FluidSolver {
     Field mD0;
     Field mP;
     Field mDiv;
+    typename Ops::Decay mDecay;
 };
 
 } // namespace detail

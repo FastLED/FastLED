@@ -3134,7 +3134,7 @@ async def _run_perf_wave2d_tests(ctx: RunContext) -> int:
         try:
             fluid_resp = await client.send_and_match(
                 "fluidSimPerf",
-                args=[{"W": 48, "H": 32, "frames": 10}],
+                args=[{"W": 48, "H": 32, "frames": 10, "compare": True}],
                 match_key="success",
                 retries=2,
             )
