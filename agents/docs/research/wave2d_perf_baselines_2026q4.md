@@ -1,11 +1,12 @@
 # Wave2D performance baselines, 2026 Q4
 
-Baselines for `WaveSimulation2D_Real::update()` on real boards (FastLED#3113).
+Baselines for `WaveSimulation2D_Real::update()` on real boards and on a host
+(FastLED#3113).
 Compare a change against these numbers on the same board. On the ESP32-C6, judge
 it by instruction count, because wall time moves with code layout.
 
-All runs: full duplex, a checkerboard start state, 100 timed updates (fewer for
-the largest grids). Kernel arithmetic does not depend on the cell values, apart
+All runs: full duplex and a checkerboard start state. Boards: 100 timed updates
+(fewer for the largest grids). Kernel arithmetic does not depend on the cell values, apart
 from predictable branches.
 
 ## ESP32-C6, 160 MHz, scalar kernel, internal RAM
@@ -49,11 +50,32 @@ internal RAM.
 Up to 64x64 both grids fit in the cache and PSRAM costs nothing. At 128x128 it
 makes the PIE kernel 2.3 times slower (5-point) or 1.7 times (9-point), and the
 scalar kernel 1.26 or 1.07 times. A 64x64 panel with 2X super-sampling uses a
-128x128 grid. "PIE" is this branch with FastLED#5791 merged, "scalar" is without.
+128x128 grid. "PIE" is the kernel of FastLED#5791, "scalar" is the build before it.
 
 Smaller grids with the PIE kernel, default storage: 16x16 takes 32.4 (5-point)
 and 43.7 (9-point), 32x32 takes 83.8 and 119.0. Wider rows cost less per cell,
 because each row has a fixed set-up cost.
+
+## Host reference, x86-64
+
+AMD Threadripper 3990X, clang 21, release build (`-O3 -march=native`, AVX2).
+µs per update, boundary handling included, best of 25 trials in each of 8 runs.
+The median of the 8 runs is within 4% of the best one. "Scalar" is the same step
+with `updateWaveRowScalar()`, which clang vectorises by itself in this build.
+Both end in the same cells, bit for bit.
+
+| Grid | 5-point, `update()` | 5-point, scalar | 9-point, `update()` | 9-point, scalar |
+|---|---|---|---|---|
+| 16x16 | 0.32 | 0.42 | 0.39 | 0.48 |
+| 32x32 | 0.78 | 1.27 | 1.06 | 1.57 |
+| 64x64 | 2.33 | 4.60 | 3.50 | 5.87 |
+| 128x128 | 8.09 | 17.66 | 12.46 | 22.63 |
+| 200x200 | 19.15 | 43.25 | 30.20 | 56.40 |
+
+Use these numbers to compare changes on one host. They do not predict a board:
+at 64x64 the 9-point stencil costs 1.5 times the 5-point one here and 3.5 times
+on the ESP32-C6. For other build flags, without boundary handling, see
+[wave_pde_alternatives.md](wave_pde_alternatives.md#host-simd-measurements-3106).
 
 ## Can the numbers be trusted?
 
@@ -78,6 +100,8 @@ cell through the bounds-checked `geti16()`, and on the ESP32-S3 it takes longer
 ESP32-P4 and Teensy 4: no board was available.
 
 ## Repeat it
+
+Host: `bash profile wave2d_update --no-generate`.
 
 `bash autoresearch <board> --perf-wave2d 64x64` runs the probes, then both
 stencils. For one case, send the `wave2dPerf` RPC with `storage` set to
