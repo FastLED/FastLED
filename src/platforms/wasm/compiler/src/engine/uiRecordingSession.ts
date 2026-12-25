@@ -76,6 +76,8 @@ class UIRecordingSession {
       return null;
     }
     this.fileLoads += 1;
+    // Ends a seek that is still putting controls back; those are not user actions.
+    this.player.stop();
     const id = this.recorder.start(metadata);
     this.publishRecording();
     return id;

@@ -523,21 +523,54 @@ def test_overdue_changes_share_one_timer(sketch: Page) -> None:
     """Browsers hold back chains of short timers, which slowed fast replays."""
     page = sketch
     _load(page, *(Update(i, "1", i % 2, 128) for i in range(1, 201)))
-    assert page.evaluate("""async () => {
+    page.evaluate("""() => {
           const original = window.setTimeout;
-          let count = 0;
-          window.setTimeout = (...args) => { count += 1; return original(...args); };
+          window.timers = 0;
+          window.setTimeout = (...args) => { window.timers += 1; return original(...args); };
           window.startUIPlayback();
           const start = performance.now();
           while (performance.now() - start < 300); // All 200 changes are now overdue
-          await new Promise((done) => {
-            const check = () => (window.getUIPlaybackStatus().isPlaying ? original(check, 10) : done());
-            check();
-          });
-          window.setTimeout = original;
-          return count < 100;
         }""")
+    page.wait_for_function("() => !window.getUIPlaybackStatus().isPlaying")
+    assert page.evaluate("() => window.timers < 100") is True
     _wait_for_changes(page, 200)
+
+
+def test_stop_works_while_many_changes_are_overdue(sketch: Page) -> None:
+    page = sketch
+    _load(page, *(Update(0, "1", i % 2, 128) for i in range(5000)))
+    assert (
+        page.evaluate("""async () => {
+          console.log = () => {};
+          let heard = 0;
+          window.fastLEDEvents.on('ui:changed', () => {
+            heard += 1;
+            if (heard === 1) setTimeout(window.stopUIPlayback, 0);
+          });
+          window.startUIPlayback();
+          await new Promise((done) => setTimeout(done, 1000));
+          return heard < 5000;
+        }""")
+        is True
+    )
+
+
+def test_recording_started_during_a_seek_holds_no_seek_changes(sketch: Page) -> None:
+    page = sketch
+    _load(page, Update(1, "1", 5, 128), Update(1, "4", True, False))
+    assert (
+        page.evaluate("""() => {
+          let started = false;
+          window.fastLEDEvents.on('ui:changed', () => {
+            if (started) return;
+            started = true;
+            window.startUIRecording();
+          });
+          window.seekUIPlayback(1);
+          return window.stopUIRecording().events.filter((event) => event.type === 'update').length;
+        }""")
+        == 0
+    )
 
 
 def test_recording_does_not_start_when_the_controls_fill_it(sketch: Page) -> None:

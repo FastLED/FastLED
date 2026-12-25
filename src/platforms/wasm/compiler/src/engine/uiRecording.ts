@@ -14,6 +14,8 @@ const MIN_SPEED = 0.1;
 const MAX_SPEED = 10;
 /** Browsers run a timer at once if its delay does not fit in 32 bits. */
 const MAX_TIMER_DELAY = 2 ** 31 - 1;
+/** Changes replayed in one go before the page can react again, for example to Stop. */
+const MAX_BATCH = 200;
 
 export type UIRecordingEvent =
   | { timestamp: number; type: 'add'; elementId: string; data: { elementType?: string; elementConfig?: Record<string, unknown> } }
@@ -527,9 +529,9 @@ export class UIPlayer {
     }, Math.min(delay, MAX_TIMER_DELAY));
   }
 
-  /** All at once: browsers hold back a chain of short timers. */
+  /** Many at once: browsers hold back a chain of short timers. */
   private applyDueEvents(): void {
-    while (this.state === 'playing') {
+    for (let applied = 0; applied < MAX_BATCH && this.state === 'playing'; applied += 1) {
       const next = this.recording?.events[this.index];
       if (!next || next.timestamp > this.now()) return;
       this.index += 1;
