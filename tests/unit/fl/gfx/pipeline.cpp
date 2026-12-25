@@ -838,10 +838,12 @@ FL_TEST_CASE("Profile white allocation policy changes the wide pipeline split") 
         Chromaticity(.3000f, .6000f), Chromaticity(.1500f, .0600f),
         Chromaticity(.3457f, .3585f), Chromaticity(.3127f, .3290f),
         .22f, .60f, .08f, .35f, .35f);
-    FL_CHECK(EmitterProfile{}.white_allocation ==
-             WhiteAllocationPolicy::WhitePreferred);
-    FL_CHECK(rgbw.white_allocation == WhiteAllocationPolicy::WhitePreferred);
-    FL_CHECK(rgbww.white_allocation == WhiteAllocationPolicy::WhitePreferred);
+    FL_CHECK_EQ(EmitterProfile{}.mWhiteAllocation,
+                WhiteAllocationPolicy::WhitePreferred);
+    FL_CHECK_EQ(rgbw.mWhiteAllocation,
+                WhiteAllocationPolicy::WhitePreferred);
+    FL_CHECK_EQ(rgbww.mWhiteAllocation,
+                WhiteAllocationPolicy::WhitePreferred);
 
     // The target-white variant builds through a separate solve path.
     const Chromaticity d50(.3457f, .3585f);
@@ -857,7 +859,7 @@ FL_TEST_CASE("Profile white allocation policy changes the wide pipeline split") 
     for (const Case& sample : cases) {
         FL_SUBCASE(sample.id) {
             EmitterProfile rgb_device = *sample.device;
-            rgb_device.white_allocation = WhiteAllocationPolicy::RgbPreferred;
+            rgb_device.mWhiteAllocation = WhiteAllocationPolicy::RgbPreferred;
             StreamingPipelineQ16 white_first;
             StreamingPipelineQ16 rgb_first;
             FL_REQUIRE(buildStreamingPipelineQ16(

@@ -366,7 +366,7 @@ struct EmitterProfile {
 
     // How RGBW/RGBWW devices split light between RGB and white. Zero, the
     // default, is white-preferred. RGB profiles ignore it.
-    WhiteAllocationPolicy white_allocation;
+    WhiteAllocationPolicy mWhiteAllocation;
 
     static constexpr EmitterProfile rgb(const char* profile_id, Chromaticity red,
                                         Chromaticity green, Chromaticity blue,

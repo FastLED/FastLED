@@ -187,7 +187,7 @@ FL_TEST_CASE("Channel profile binding carries the white allocation policy") {
     FL_REQUIRE(options.setColorProfile(profile, SourceProfile::linearSrgb()));
     const EmitterProfile* stored = options.emitterProfile();
     FL_REQUIRE(stored != nullptr);
-    FL_CHECK(stored->white_allocation == WhiteAllocationPolicy::RgbPreferred);
+    FL_CHECK_EQ(stored->mWhiteAllocation, WhiteAllocationPolicy::RgbPreferred);
 }
 
 FL_TEST_CASE("RGBW profile factory leaves the second white slot inactive") {
