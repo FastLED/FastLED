@@ -1,4 +1,6 @@
 #include "fl/math/math.h"
+#include "fl/math/sqrt_newton.h"
+#include "fl/stl/limits.h"
 #include "fl/stl/chrono.h"
 #include "fl/stl/int.h"
 #include "test.h"
@@ -517,5 +519,33 @@ FL_TEST_CASE("fl::exp speed on the host vs libm") {
     FL_CHECK_GT(ns_fl, 0.0);
 }
 
+// fl::sqrt on low-memory targets. The host build uses libm for fl::sqrt.
+namespace {
+
+template <typename T>
+void checkSqrtNewton(T smallest, T largest, T tolerance, T subnormal) {
+    using fl::detail::sqrt_newton_;
+    for (T value = smallest; value < largest / T(1.37); value *= T(1.37)) {
+        const T exact = static_cast<T>(::sqrt(static_cast<double>(value)));
+        FL_CHECK_LT(fl::abs(sqrt_newton_(value) - exact) / exact, tolerance);
+    }
+    FL_CHECK_EQ(sqrt_newton_(T(0)), T(0));
+    FL_CHECK_EQ(sqrt_newton_(T(-1)), T(0));
+    FL_CHECK_EQ(sqrt_newton_(T(4)), T(2));
+    const T infinity = fl::numeric_limits<T>::infinity();
+    FL_CHECK_EQ(sqrt_newton_(infinity), infinity);
+    FL_CHECK_EQ(sqrt_newton_(-infinity), T(0));
+    const T tinyRoot = static_cast<T>(::sqrt(static_cast<double>(subnormal)));
+    FL_CHECK_LT(fl::abs(sqrt_newton_(subnormal) - tinyRoot), tolerance * tinyRoot);
+    const T nan = sqrt_newton_(fl::numeric_limits<T>::quiet_NaN());
+    FL_CHECK_TRUE(nan != nan);
+}
+
+} // namespace
+
+FL_TEST_CASE("fl::sqrt without libm is accurate over the whole range") {
+    checkSqrtNewton<float>(1.2e-38f, 3.4e38f, 3e-7f, 1.4e-45f);
+    checkSqrtNewton<double>(2.3e-308, 1.7e308, 1e-15, 5e-324);
+}
 
 } // FL_TEST_FILE
