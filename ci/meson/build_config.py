@@ -50,6 +50,8 @@ from ci.meson.meson_setup_phases import (
     compute_source_hashes,
     detect_example_file_changes,
     detect_test_file_changes,
+    discover_test_list,
+    write_test_list,
 )
 from ci.meson.native_launchers import (
     EmccNativeLaunchers,
@@ -377,6 +379,9 @@ def setup_meson_build(
         return True
 
     assert cmd is not None, "cmd should be set when not skipping meson setup"
+    # Scan before Meson runs. The next run would otherwise find no list, take
+    # every test for a new one and configure again.
+    first_test_list = None if already_configured else discover_test_list(source_dir)
     configured = run_meson_setup_command(
         cmd=cmd,
         source_dir=source_dir,
@@ -396,6 +401,8 @@ def setup_meson_build(
         use_thin_archives=use_thin_archives,
         compiler=compiler,
     )
+    if configured and first_test_list is not None:
+        write_test_list(build_dir, first_test_list, hashes.max_tests_dir_mtime)
     return configured
 
 
