@@ -268,6 +268,10 @@ class Args:
     lane_pins: str | None = None
     driver_binding: str | None = None
     spi_streaming: bool = False
+    # With spi_streaming: route the bench through ESP32SPIOutput (#3715).
+    spi_direct: bool = False
+    # With ble: also check reconnect and stop/restart (#3955).
+    ble_lifecycle: bool = False
 
     # USB serials given as SER=<serial>. `upload_port` / `peer_upload_port` hold
     # the nodes those boards had at startup.
@@ -528,6 +532,11 @@ See Also:
             help="ESP32-S3 native SPI2 APA102/SK9822 memory and full-frame SPI3-slave loopback",
         )
         parser.add_argument(
+            "--spi-direct",
+            action="store_true",
+            help="With --spi-streaming: capture ESP32SPIOutput (channel API off) instead of the channel driver",
+        )
+        parser.add_argument(
             "--define",
             action="append",
             metavar="NAME[=VALUE]",
@@ -696,6 +705,11 @@ See Also:
             "--ble",
             action="store_true",
             help="ESP32 starts BLE GATT server; host connects via Bleak and validates ping/pong",
+        )
+        ble_group.add_argument(
+            "--ble-lifecycle",
+            action="store_true",
+            help="With --ble: ping again after a disconnect, and again after stopBle/startBle, without a reset",
         )
 
         # Decode autoresearch mode (host-only or device)
@@ -1130,6 +1144,14 @@ See Also:
                     + ", ".join("--" + name.replace("_", "-") for name in conflicts)
                 )
 
+        bench_values: dict[str, object] = vars(parsed)
+        spi_direct = bench_values["spi_direct"] is True
+        ble_lifecycle = bench_values["ble_lifecycle"] is True
+        if spi_direct and not bench_values["spi_streaming"]:
+            parser.error("--spi-direct requires --spi-streaming")
+        if ble_lifecycle and not bench_values["ble"]:
+            parser.error("--ble-lifecycle requires --ble")
+
         if parsed.driver_binding or parsed.spi_streaming:
             conflicts = memory_bench_conflicts(parsed)
             # Inspect raw optional values before restoring the normal defaults:
@@ -1186,6 +1208,7 @@ See Also:
             spi_provider_native=parsed.spi_provider_native,
             driver_binding=parsed.driver_binding,
             spi_streaming=parsed.spi_streaming,
+            spi_direct=spi_direct,
             rpc_smoke=parsed.rpc_smoke,
             static_init=parsed.static_init,
             static_init_no_lto=parsed.static_init_no_lto,
@@ -1229,6 +1252,7 @@ See Also:
             peer_upload_serial=parse_serial_selector(peer_port_selector),
             ota=parsed.ota,
             ble=parsed.ble,
+            ble_lifecycle=ble_lifecycle,
             parallel=parsed.parallel,
             decode=parsed.decode,
             pin_toggle_rx=parsed.pin_toggle_rx,

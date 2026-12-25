@@ -108,6 +108,23 @@ FL_TEST_CASE("runtime FastLED.add(cfg) with cfg.options.mBus = Bus::BIT_BANG") {
     channel->removeFromDrawList();
 }
 
+FL_TEST_CASE("Channel applyConfig rejects a chipset with other datasheet limits") {
+    CRGB original[1] = {CRGB::Red};
+    CRGB replacement[2] = {CRGB::Blue, CRGB::Green};
+    // Same T1/T2/T3; only the wave3 permission differs.
+    fl::ChannelConfig config(fl::ClocklessChipset(9, fl::makeTimingConfig<fl::TIMING_WS2813>()),
+                             fl::span<CRGB>(original, 1), RGB);
+    auto channel = fl::TypedChannel<fl::Bus::BIT_BANG, fl::ClocklessChipset>::create(config);
+    FL_REQUIRE_TRUE(channel != nullptr);
+
+    channel->applyConfig(fl::ChannelConfig(
+        fl::ClocklessChipset(9, fl::makeTimingConfig<fl::TIMING_WS2814>()),
+        fl::span<CRGB>(replacement, 2), BGR));
+    FL_CHECK_EQ(channel->leds().data(), original);
+    FL_CHECK_EQ(channel->getRgbOrder(), RGB);
+    channel->removeFromDrawList();
+}
+
 FL_TEST_CASE("Channel applyConfig rejects conflicting encoder without changing settings") {
     CRGB original[1] = {CRGB::Red};
     CRGB replacement[2] = {CRGB::Blue, CRGB::Green};
