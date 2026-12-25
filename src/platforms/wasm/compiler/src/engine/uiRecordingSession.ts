@@ -54,12 +54,14 @@ class UIRecordingSession {
 
   constructor() {
     fastLEDEvents.on<UiChangedDetail>('ui:changed', ({ elementId, value, previousValue }) => {
+      // A replay letting go of its buttons is not a user action.
+      if (this.player.isApplying(elementId)) return;
+      this.player.noteLiveChange(elementId);
       if (!this.recorder.isRecording) return;
       this.recorder.recordUpdate(elementId, value, previousValue);
       this.publishRecording();
     });
-    // Neither may go on in a sketch that takes the place of the first one.
-    fastLEDEvents.on('worker:created', () => this.endForSketchChange());
+    // Neither may go on when the sketch is gone or another takes its place.
     fastLEDEvents.on<{ ready: boolean }>('sketch:ready', ({ ready }) => {
       if (!ready) this.endForSketchChange();
       this.publish();
@@ -87,6 +89,11 @@ class UIRecordingSession {
   startRecording(metadata?: Record<string, unknown>): string | null {
     if (this.player.isActive) {
       log('warn', '[UIRecorder] Stop the replay before recording');
+      return null;
+    }
+    if (!fastledRuntime.isSketchReady && surface.elements().length > 0) {
+      // They belong to a sketch that is gone or has not finished setup().
+      log('warn', '[UIRecorder] The sketch is not running; not recording its controls');
       return null;
     }
     this.fileLoads += 1;

@@ -192,9 +192,11 @@ void JsonUiManager::updateUiComponents(const char* jsonStr) FL_NO_EXCEPT {
         }
         if (mPendingJsonUpdate.contains(key)) {
             const fl::json previous = mPendingJsonUpdate[key];
-            if (previous.is_bool() && value.is_bool() &&
+            if (previous.is_bool() && (value.is_bool() || value.is_number()) &&
                 (previous | false) != (value | false)) {
-                mPendingFlips.set(key, (mPendingFlips[key] | 0) + 1);
+                // At the limit it drops a pair, which keeps on and off in step.
+                const int flips = mPendingFlips[key] | 0;
+                mPendingFlips.set(key, flips < kMaxFlips ? flips + 1 : flips - 1);
             }
         }
         mPendingJsonUpdate.set(key, value);

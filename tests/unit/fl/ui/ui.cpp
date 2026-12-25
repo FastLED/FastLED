@@ -448,14 +448,14 @@ FL_TEST_CASE("quick button presses within one frame all count") {
     sendUiChange(send, button.id(), "true");
     runLoops(4);
     FL_CHECK_EQ(button.clickedCount(), 5);
-    FL_CHECK(button.isPressed());
+    FL_CHECK_TRUE(button.isPressed());
 
     // Let go and pressed again.
     sendUiChange(send, button.id(), "false");
     sendUiChange(send, button.id(), "true");
     runLoops(2);
     FL_CHECK_EQ(button.clickedCount(), 6);
-    FL_CHECK(button.isPressed());
+    FL_CHECK_TRUE(button.isPressed());
 
     // The same value twice is not another press.
     sendUiChange(send, button.id(), "true");
@@ -463,6 +463,13 @@ FL_TEST_CASE("quick button presses within one frame all count") {
     sendUiChange(send, button.id(), "false");
     runLoops(4);
     FL_CHECK_EQ(button.clickedCount(), 6);
+    FL_CHECK_FALSE(button.isPressed());
+
+    // A release may also come as a number.
+    sendUiChange(send, button.id(), "true");
+    sendUiChange(send, button.id(), "0");
+    runLoops(2);
+    FL_CHECK_EQ(button.clickedCount(), 7);
     FL_CHECK_FALSE(button.isPressed());
 }
 

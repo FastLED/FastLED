@@ -279,6 +279,9 @@ export class FastLEDRuntime {
     this.attaching = true;
     this.canvas = canvas;
     this.disposed = false;
+    if (this.worker) {
+      this.releaseWorker('Sketch replaced');
+    }
 
     try {
       engineStore.setStatus('booting', null);
@@ -292,8 +295,6 @@ export class FastLEDRuntime {
         type: 'module',
         name: 'fastled-background-worker',
       });
-      this.setSketchReady(false);
-      fastLEDEvents.emit('worker:created', {});
       this.worker.onmessage = (event: MessageEvent<WorkerResponseMessage>) => this.handleWorkerMessage(event);
       this.worker.onerror = (event: ErrorEvent) => {
         const msg = event.message || 'FastLED worker error';
@@ -812,8 +813,8 @@ export class FastLEDRuntime {
   }
 
   private setSketchReady(ready: boolean): void {
-    if (this.isSketchReady === ready) return;
     this.isSketchReady = ready;
+    // `false` is sent even if startup never got as far as `true`.
     fastLEDEvents.emit('sketch:ready', { ready });
   }
 }

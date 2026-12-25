@@ -332,6 +332,8 @@ export class UIPlayer {
   private restoreId = 0;
   /** Buttons that this replay pressed and has not released. */
   private readonly held = new Set<string>();
+  /** The control this replay is changing right now. */
+  private applying: string | null = null;
 
   constructor(
     private readonly surface: ControlSurface,
@@ -341,6 +343,16 @@ export class UIPlayer {
 
   get isActive(): boolean {
     return this.state !== 'stopped';
+  }
+
+  /** True while a change of this control comes from the replay. */
+  isApplying(elementId: string): boolean {
+    return this.applying === elementId;
+  }
+
+  /** The user has taken over this control, so the replay must not release it. */
+  noteLiveChange(elementId: string): void {
+    this.held.delete(elementId);
   }
 
   load(recording: UIRecording): void {
@@ -593,7 +605,13 @@ export class UIPlayer {
       if (value) this.held.add(elementId);
       else this.held.delete(elementId);
     }
-    this.surface.apply(elementId, value);
+    const outer = this.applying;
+    this.applying = elementId;
+    try {
+      this.surface.apply(elementId, value);
+    } finally {
+      this.applying = outer;
+    }
     this.log('log', `[UIPlayback] Replayed ${reason}: ${elementId} = ${value}`);
   }
 }

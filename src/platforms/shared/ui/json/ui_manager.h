@@ -55,6 +55,9 @@ class JsonUiManager : fl::EngineEvents::Listener {
     JsonUIRefSet mComponents;
     fl::mutex mMutex;
 
+    // More changes of one control than this in one frame are not all replayed.
+    static constexpr int kMaxFlips = 1000;
+
     bool mItemsAdded = false;
     // Changes received since the last frame, merged so the last value per
     // control wins. For an on/off control the overwritten changes are kept as

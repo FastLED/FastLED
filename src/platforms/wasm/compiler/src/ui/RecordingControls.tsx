@@ -36,7 +36,7 @@ export function RecordingControls() {
         type="button"
         className={`fl-btn${recording ? ' active' : ''}`}
         aria-pressed={recording}
-        disabled={playback !== 'stopped'}
+        disabled={playback !== 'stopped' || (!recording && !sketchReady)}
         onClick={() => (recording ? uiRecordingSession.stopRecording() : uiRecordingSession.startRecording())}
         title="Record changes made to the controls"
       >
