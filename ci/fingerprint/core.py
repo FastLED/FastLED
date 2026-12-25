@@ -410,7 +410,7 @@ def _run_zccache(
 _NO_PENDING = "no pending data"
 
 
-def _mark(cache_file: Path, verb: str) -> None:
+def _mark(cache_file: Path, verb: str) -> bool:
     """Run ``mark-success`` or ``mark-failure`` for the last ``check``.
 
     The pending fingerprint that ``check`` stored is per cache file, not per
@@ -418,10 +418,12 @@ def _mark(cache_file: Path, verb: str) -> None:
     first to finish takes it and the second finds none. That second run's own
     work is done and its result is correct; only the cache entry is not
     written, so the next run checks again. It is reported, not raised.
+
+    Returns False in that case, True when the mark was recorded.
     """
     result = _run_zccache(["--cache-file", str(cache_file), verb])
     if result.returncode == 0:
-        return
+        return True
     output = f"{result.stderr or ''}{result.stdout or ''}".strip()
     if _NO_PENDING in output:
         print(
@@ -429,7 +431,7 @@ def _mark(cache_file: Path, verb: str) -> None:
             "finished first; the next run will check again",
             file=sys.stderr,
         )
-        return
+        return False
     raise RuntimeError(
         f"zccache fingerprint {verb} failed for {cache_file} "
         f"(exit {result.returncode}): {output}"
@@ -533,11 +535,14 @@ class TwoLayerFingerprintCache:
 
         Promotes the pending fingerprint (stored by ``check``) to the main cache.
         """
-        _mark(self.cache_file, "mark-success")
+        _ = _mark(self.cache_file, "mark-success")
 
     def mark_failure(self) -> None:
         """Mark the previous check as failed, forcing re-run next time."""
-        _mark(self.cache_file, "mark-failure")
+        if not _mark(self.cache_file, "mark-failure"):
+            # The other run may have recorded the state that failed here as a
+            # success. A failure must force the next run, so drop the entry.
+            self.invalidate()
 
     def invalidate(self) -> None:
         """
@@ -667,11 +672,14 @@ class HashFingerprintCache:
 
     def mark_success(self) -> None:
         """Mark processing as successful (promotes pending → main cache)."""
-        _mark(self.cache_file, "mark-success")
+        _ = _mark(self.cache_file, "mark-success")
 
     def mark_failure(self) -> None:
         """Mark the previous check as failed, forcing re-run next time."""
-        _mark(self.cache_file, "mark-failure")
+        if not _mark(self.cache_file, "mark-failure"):
+            # The other run may have recorded the state that failed here as a
+            # success. A failure must force the next run, so drop the entry.
+            self.invalidate()
 
     def invalidate(self) -> None:
         """Delete the cache file (forces re-run on next check)."""

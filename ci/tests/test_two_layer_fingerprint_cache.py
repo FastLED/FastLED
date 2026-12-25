@@ -93,6 +93,20 @@ class TestTwoLayerFingerprintCache(TestCase):
         # The first run's success stands.
         self.assertFalse(self._check(first))
 
+    def test_a_second_finisher_that_failed_forces_the_next_run(self) -> None:
+        """The second run failed, but the first has already recorded a
+        success for the same files: the next check must still run."""
+        first = TwoLayerFingerprintCache(self.cache_dir, "shared_failure_test")
+        second = TwoLayerFingerprintCache(self.cache_dir, "shared_failure_test")
+        self.create_test_file(self.temp_dir / "file1.txt", "content 1")
+
+        self.assertTrue(self._check(first))
+        self.assertTrue(self._check(second))
+        first.mark_success()
+        second.mark_failure()  # no pending data left: the entry is dropped
+
+        self.assertTrue(self._check(first))
+
     def test_content_change_detection(self) -> None:
         """Test that content changes are detected."""
         cache = TwoLayerFingerprintCache(self.cache_dir, "content_test")
