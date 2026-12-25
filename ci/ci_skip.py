@@ -110,7 +110,8 @@ CHECKS = {
             "ci/util/**/*.py",
             "lint",
         ),
-        ("**/node_modules/**", "**/dist/**"),
+        # zccache-fp also matches files in subfolders with `ci/*.py`.
+        ("**/node_modules/**", "**/dist/**", "ci/tests/**"),
     ),
     # C++ smoke tests, the example gate and their Windows build.
     "native_tests": Check(native_inputs.RULES, ("**/__pycache__/**",), native=True),
