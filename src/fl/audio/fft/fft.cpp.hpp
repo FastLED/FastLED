@@ -7,7 +7,6 @@
 #include "fl/stl/shared_ptr.h"  // For shared_ptr
 #include "fl/stl/singleton.h"
 #include "fl/stl/mutex.h"
-#include "fl/log/log.h"
 #include "fl/stl/noexcept.h"
 
 namespace fl {
@@ -210,21 +209,14 @@ struct FFT::ImplCache {
 
     ImplCache() FL_NO_EXCEPT : mMap(kDefaultMaxSize) {}
 
-    // Returns null when out of memory, or for a sample count without an FFT.
     fl::shared_ptr<Impl> get_or_create(const Args &args) FL_NO_EXCEPT {
-        if (args.samples <= 0) {
-            return fl::shared_ptr<Impl>();
-        }
         fl::lock_guard<fl::mutex> lock(mMutex);
         fl::shared_ptr<Impl> *val = mMap.find_value(args);
         if (val) {
             return *val;
         }
         fl::shared_ptr<Impl> fft = fl::make_shared<Impl>(args);
-        if (!fft || !fft->ready()) {
-            return fl::shared_ptr<Impl>(); // not cached: try again next time
-        }
-        mMap.insert(args, fft);
+        mMap[args] = fft;
         return fft;
     }
 
@@ -261,19 +253,6 @@ void FFT::run(const span<const fl::i16> &sample, Bins *out,
     args2.samples = sample.size();
     // Fetch cached impl (thread-safe), then run FFT outside the lock.
     fl::shared_ptr<Impl> impl = globalCache().get_or_create(args2);
-    if (!impl) {
-        FL_WARN("FFT: no context (out of memory, or a bad sample count)");
-        const fl::size bands = args.bands > 0 ? args.bands : 0;
-        out->clear();
-        out->raw_mut().resize(bands, 0.0f);
-        out->linear_mut().resize(bands, 0.0f);
-        if (out->raw().size() != out->linear().size()) {
-            out->clear(); // out of memory: both have the same size
-        }
-        out->setParams(args.fmin, args.fmax, args.sample_rate);
-        out->setLinearParams(args.fmin, args.fmax);
-        return;
-    }
     impl->run(sample, out);
 }
 

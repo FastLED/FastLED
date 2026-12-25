@@ -43,7 +43,6 @@ enum class Mode {
 
 class Bins {
     friend class Context;
-    friend class FFT; // writes silence when no Context can be made
 
   public:
     Bins(fl::size n) FL_NO_EXCEPT;
@@ -96,7 +95,7 @@ class Bins {
   private:
     static FloatVectorPool& pool() FL_NO_EXCEPT;
 
-    // Mutable accessors for Context and FFT (the only writers).
+    // Mutable accessors for Context (the only writer).
     // raw_mut() invalidates derived caches (db, normalized).
     fl::vector<float>& raw_mut() FL_NO_EXCEPT;
     fl::vector<float>& linear_mut() FL_NO_EXCEPT;

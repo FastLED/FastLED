@@ -114,9 +114,6 @@ class Context {
 
     fl::size sampleSize() const FL_NO_EXCEPT { return mInputSamples; }
 
-    // False when there is no FFT plan: out of memory, or an odd sample count.
-    bool ready() const FL_NO_EXCEPT { return mFftrCfg != nullptr; }
-
     void run(span<const i16> buffer, Bins *out) FL_NO_EXCEPT {
         switch (mMode) {
         case Mode::LOG_REBIN:
@@ -1251,10 +1248,6 @@ fl::size Impl::sampleSize() const FL_NO_EXCEPT {
     return 0;
 }
 
-bool Impl::ready() const FL_NO_EXCEPT {
-    return mContext && mContext->ready();
-}
-
 Impl::Result Impl::run(const Sample &sample, Bins *out) FL_NO_EXCEPT {
     auto &audio_sample = sample.pcm();
     span<const i16> slice(audio_sample);
@@ -1262,7 +1255,7 @@ Impl::Result Impl::run(const Sample &sample, Bins *out) FL_NO_EXCEPT {
 }
 
 Impl::Result Impl::run(span<const i16> sample, Bins *out) FL_NO_EXCEPT {
-    if (!ready()) {
+    if (!mContext) {
         return Impl::Result(false, "Impl context is not initialized");
     }
     if (sample.size() != mContext->sampleSize()) {

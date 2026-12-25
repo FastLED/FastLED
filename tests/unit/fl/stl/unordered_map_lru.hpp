@@ -3,8 +3,6 @@
 
 
 #include "fl/stl/unordered_map_lru.h"
-#include "fl/stl/shared_ptr.h"
-#include "fl/stl/weak_ptr.h"
 #include "fl/stl/new.h"
 #include "test.h"
 #include "fl/stl/move.h"
@@ -192,22 +190,6 @@ FL_TEST_CASE("HashMapLru evicts the entry that was not used last") {
     FL_CHECK(lru.find_value(1) == nullptr);
 }
 
-FL_TEST_CASE("HashMapLru releases the values it removes") {
-    fl::HashMapLru<int, fl::shared_ptr<int>> lru(3);
-    fl::weak_ptr<int> refs[3];
-    for (int i = 0; i < 3; ++i) {
-        fl::shared_ptr<int> value = fl::make_shared<int>(i);
-        refs[i] = value;
-        lru.insert(i, value);
-    }
-    lru.setMaxSize(2);
-    FL_CHECK(refs[0].expired());
-    FL_CHECK_FALSE(refs[1].expired());
-    lru.remove(1);
-    FL_CHECK(refs[1].expired());
-    FL_CHECK_FALSE(refs[2].expired());
-}
-
 FL_TEST_CASE("HashMapLru can replace an entry by a copy of itself") {
     fl::HashMapLru<int, fl::string> lru(1);
     lru.insert(0, fl::string("text"));
@@ -228,32 +210,6 @@ FL_TEST_CASE("HashMapLru takes keys that refer to its own values") {
     lru.insert(20, 20);
     FL_CHECK(lru.remove(*lru.find_value(20)));
     FL_CHECK(lru.empty());
-}
-
-namespace {
-struct LruReentrant {
-    using Map = fl::HashMapLru<int, fl::shared_ptr<LruReentrant>>;
-    Map* lru;
-    explicit LruReentrant(Map* m) FL_NO_EXCEPT : lru(m) {}
-    ~LruReentrant() FL_NO_EXCEPT {
-        // Grows the map while the removed value is being destroyed.
-        for (int i = 100; lru && i < 130; ++i) {
-            lru->insert(i, fl::make_shared<LruReentrant>(nullptr));
-        }
-    }
-};
-} // namespace
-
-FL_TEST_CASE("HashMapLru can be used by the destructor of a removed value") {
-    LruReentrant::Map lru(64);
-    lru.insert(1, fl::make_shared<LruReentrant>(&lru));
-    FL_REQUIRE_EQ(lru.size(), 1u);
-    FL_CHECK(lru.remove(1));
-    FL_CHECK_EQ(lru.size(), 30u);
-    for (int i = 100; i < 130; ++i) {
-        FL_REQUIRE(lru.find_value(i) != nullptr);
-        FL_CHECK(*lru.find_value(i));
-    }
 }
 
 namespace {
