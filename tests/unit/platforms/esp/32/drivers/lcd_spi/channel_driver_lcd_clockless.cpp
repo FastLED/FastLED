@@ -315,6 +315,32 @@ FL_TEST_CASE("ChannelDriverLcdClockless - WS2812 selects wave3") {
     FL_CHECK(canUseWave3(ws2812));
 }
 
+// Every lane shares one encoding, so one lane that needs wave8 decides it.
+FL_TEST_CASE("ChannelDriverLcdClockless - datasheet limits choose the encoding") {
+    auto bytesSent = [](const ChipsetTimingConfig &a, const ChipsetTimingConfig &b) {
+        resetMockState();
+        ChannelDriverLcdClockless driver(createMockPeripheral());
+        driver.setChunkInputBytesForTest(3);
+        int pin = 5;
+        for (const auto &timing : {a, b}) {
+            fl::vector_psram<u8> bytes(3);
+            driver.enqueue(ChannelData::create(pin++, timing, fl::move(bytes)));
+        }
+        driver.show();
+        auto &mock = LcdSpiPeripheralMock::instance();
+        FL_REQUIRE_EQ(mock.getTransmitCount(), 1);
+        const size_t bytes = mock.getTransmitHistory()[0].size_bytes;
+        mock.simulateTransmitComplete();
+        FL_CHECK(driver.poll() == IChannelDriver::DriverState::READY);
+        return bytes;
+    };
+    const auto ws2813 = makeTimingConfig<TIMING_WS2813>();
+    const auto ws2814 = makeTimingConfig<TIMING_WS2814>();
+    FL_CHECK_EQ(bytesSent(ws2813, ws2813), 3 * 16 * sizeof(Wave3Byte));
+    FL_CHECK_EQ(bytesSent(ws2814, ws2814), 3 * 16 * sizeof(Wave8Byte));
+    FL_CHECK_EQ(bytesSent(ws2813, ws2814), 3 * 16 * sizeof(Wave8Byte));
+}
+
 //=============================================================================
 // Single chunk transmission
 //=============================================================================

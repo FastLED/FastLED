@@ -178,3 +178,21 @@ def test_non_memory_chipset_choices_are_preserved() -> None:
     )
     assert args.chipset == "ucs7604"
     assert args.rp_spi_chipset == "sk9822"
+
+
+def test_direct_spi_mode_selects_esp32_spi_output() -> None:
+    args = Args.parse_args(["esp32s3", "--spi-streaming", "--spi-direct"])
+    assert memory_bench.memory_bench_defines(args) == [
+        "FL_AUTORESEARCH_MEMORY_BENCH=3",
+        "FASTLED_SPI_USES_CHANNEL_API=0",
+        "FL_ESP32_SPI_DMA_BUFFER_BYTES=8456",
+    ]
+    channel = Args.parse_args(["esp32s3", "--spi-streaming"])
+    assert memory_bench.memory_bench_defines(channel) == [
+        "FL_AUTORESEARCH_MEMORY_BENCH=3"
+    ]
+
+
+def test_direct_spi_requires_spi_streaming() -> None:
+    with pytest.raises(SystemExit):
+        Args.parse_args(["esp32s3", "--spi-direct"])
