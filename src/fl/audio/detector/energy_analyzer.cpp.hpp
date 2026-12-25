@@ -76,7 +76,7 @@ void EnergyAnalyzer::reset() FL_NO_EXCEPT {
 }
 
 void EnergyAnalyzer::setHistorySize(int size) FL_NO_EXCEPT {
-    mEnergyAvg.resize(static_cast<fl::size>(size));
+    mEnergyAvg.resize(static_cast<fl::size>(fl::max(size, 1)));
 }
 
 void EnergyAnalyzer::updatePeak(float energy, u32 timestamp) FL_NO_EXCEPT {

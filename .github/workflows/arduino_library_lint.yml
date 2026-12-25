@@ -119,6 +119,12 @@ jobs:
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') }}
     steps:
       - uses: actions/checkout@v7
+      # One uv cache per host is shared by all jobs there, and has lost files under
+      # running jobs. Keep ours next to the checkout, off the small RUNNER_TEMP.
+      - name: Isolate uv on self-hosted runners
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "UV_CACHE_DIR=$(dirname "$GITHUB_WORKSPACE")/uv-cache" >> "$GITHUB_ENV"
       - uses: arduino/arduino-lint-action@v1
         with:
           library-manager: update

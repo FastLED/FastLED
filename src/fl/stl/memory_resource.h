@@ -60,4 +60,9 @@ memory_resource* default_memory_resource() FL_NO_EXCEPT;
 /// Get the PSRAM memory resource (wraps PSRamAllocate / PSRamDeallocate).
 memory_resource* psram_memory_resource() FL_NO_EXCEPT;
 
+/// Get a memory resource that allocates from internal RAM only, and fails when
+/// that is full. The default resource tries PSRAM first on ESP32 boards that
+/// have it. Same as the default resource on other targets.
+memory_resource* internal_memory_resource() FL_NO_EXCEPT;
+
 } // namespace fl

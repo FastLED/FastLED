@@ -213,6 +213,7 @@ void loop()  { autoResearchLowMemoryLoop(); }
 #include "AutoResearchNet.h"
 #include "AutoResearchOta.h"
 #include "AutoResearchAsync.h"
+#include "AutoResearchAudioFps.h"
 #include "AutoResearchPlatform.h"
 #include "AutoResearchSimd.h"
 #include "AutoResearchWave8Expand.h"  // boot-time #2526 micro-bench
@@ -609,6 +610,9 @@ void loop() {
     for (int i = 0; i < 100; i++) {
         fl::task::run();
     }
+
+    // Queued by the audioFpsPerf RPC; the audio pump needs a free fl::task::run().
+    autoresearch::audio_fps::poll();
 
     // Arduino-Pico's CYW43 HTTP endpoint runs cooperatively from loop().
     // ESP32's native HTTP server has its own task, so this is a no-op there.
