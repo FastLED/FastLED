@@ -12,6 +12,8 @@ const FORMAT_VERSION = '1.0';
 const MAX_EVENTS = 10_000;
 const MIN_SPEED = 0.1;
 const MAX_SPEED = 10;
+/** Browsers run a timer at once if its delay does not fit in 32 bits. */
+const MAX_TIMER_DELAY = 2 ** 31 - 1;
 
 export type UIRecordingEvent =
   | { timestamp: number; type: 'add'; elementId: string; data: { elementType?: string; elementConfig?: Record<string, unknown> } }
@@ -274,6 +276,8 @@ export class UIRecorder {
   }
 
   private push(event: UIRecordingEvent): void {
+    // One batch of added controls can hold more events than there is room for.
+    if (this.isFull) return;
     this.events.push(event);
     if (event.type === 'update') this.updateCount += 1;
     if (this.events.length === MAX_EVENTS) {
@@ -358,6 +362,7 @@ export class UIPlayer {
       this.anchoredAt = performance.now();
       this.log('log', `[UIPlayback] Playback started from event ${this.index} at speed ${this.speed}x`);
       this.onChange();
+      if (this.index === 0) this.restoreInitialValues();
       this.schedule();
     }
     return true;
@@ -472,10 +477,26 @@ export class UIPlayer {
     }
   }
 
+  /** Puts back controls whose first event is a change: old files may lack their `add`. */
+  private restoreInitialValues(): void {
+    const seen = new Set<string>();
+    for (const event of this.recording?.events ?? []) {
+      if (seen.has(event.elementId)) continue;
+      seen.add(event.elementId);
+      if (event.type === 'update') {
+        this.restore(event.elementId, event.data.previousValue, 'INITIAL', true);
+      }
+    }
+  }
+
   private schedule(): void {
     this.cancelTimer();
+    // A listener may have paused or stopped the replay.
+    if (this.state !== 'playing') return;
     const next = this.recording?.events[this.index];
-    if (!next) {
+    // Measured from one clock for the whole run, so late timers do not add up.
+    const delay = Math.max(0, ((next?.timestamp ?? this.duration()) - this.now()) / this.speed);
+    if (!next && delay === 0) {
       this.state = 'stopped';
       this.index = 0;
       this.position = 0;
@@ -483,14 +504,14 @@ export class UIPlayer {
       this.onChange();
       return;
     }
-    // Measured from one clock for the whole run, so late timers do not add up.
-    const delay = Math.max(0, (next.timestamp - this.now()) / this.speed);
     this.timer = setTimeout(() => {
       this.timer = null;
-      this.index += 1;
-      this.execute(next);
+      if (next && delay <= MAX_TIMER_DELAY) {
+        this.index += 1;
+        this.execute(next);
+      }
       this.schedule();
-    }, delay);
+    }, Math.min(delay, MAX_TIMER_DELAY));
   }
 
   private execute(event: UIRecordingEvent): void {

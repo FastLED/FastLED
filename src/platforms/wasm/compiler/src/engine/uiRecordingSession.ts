@@ -124,8 +124,14 @@ class UIRecordingSession {
   async loadFile(file: File): Promise<void> {
     this.fileLoads += 1;
     const load = this.fileLoads;
-    const text = await file.text();
-    if (load === this.fileLoads) {
+    const text = await file.text().catch((error: unknown) => {
+      log('warn', `[UIPlayback] Failed to read ${file.name}: ${String(error)}`);
+      return null;
+    });
+    if (load !== this.fileLoads) return;
+    if (text === null) {
+      engineStore.showToast('That file could not be read');
+    } else {
       this.loadRecording(text);
     }
   }

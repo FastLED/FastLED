@@ -385,6 +385,98 @@ def test_recording_stops_when_it_is_full(sketch: Page) -> None:
     expect(page.get_by_text("Recording stopped: it reached")).to_be_visible()
 
 
+def test_recording_limit_holds_when_controls_are_added_together(sketch: Page) -> None:
+    page = sketch
+    assert page.evaluate(
+        """() => {
+          console.log = () => {};
+          window.startUIRecording();
+          for (let i = window.getUIRecordingStatus().eventCount; i < 9999; i += 1) {
+            window.fastLEDEvents.emit('ui:changed', { elementId: '1', value: i, previousValue: i - 1 });
+          }
+          const elements = [101, 102].map((id) => ({ type: 'checkbox', id, name: `New ${id}`, value: false }));
+          const data = { type: 'ui_elements_add', payload: { elements } };
+          window.fastLEDWorkerManager.worker.dispatchEvent(new MessageEvent('message', { data }));
+          const { isRecording, eventCount } = window.getUIRecordingStatus();
+          return [isRecording, eventCount];
+        }"""
+    ) == [False, 10000]
+    expect(page.get_by_text("Recording stopped: it reached")).to_be_visible()
+
+
+def test_replay_first_restores_old_values_without_a_snapshot(sketch: Page) -> None:
+    """Old recordings may lack the `add` event that holds a control's first value."""
+    page = sketch
+    page.get_by_label("Reverse").check(force=True)
+    _wait_for_changes(page, 1)
+    _load(page, Update(60000, "4", True, False))
+    page.evaluate("() => window.startUIPlayback()")
+    _wait_for_changes(page, 2)
+    assert _received(page) == [("4", True), ("4", False)]
+
+
+def test_replay_lasts_as_long_as_the_recording(sketch: Page) -> None:
+    page = sketch
+    page.evaluate("""() => {
+          window.loadUIRecordingForPlayback({
+            recording: { version: '1.0', metadata: { totalDuration: 60000 } },
+            events: [{ timestamp: 1, type: 'update', elementId: '1', data: { value: 7 } }],
+          });
+          window.startUIPlayback();
+        }""")
+    _wait_for_changes(page, 1)
+    assert page.evaluate("() => window.getUIPlaybackStatus().isPlaying") is True
+    page.evaluate("() => window.setUIPlaybackSpeed(10)")
+    page.evaluate("() => window.pauseUIPlayback()")
+    page.evaluate("() => window.seekUIPlayback(59990)")
+    page.evaluate("() => window.startUIPlayback()")
+    _wait_for_replay_end(page)
+
+
+def test_replay_waits_out_a_gap_longer_than_a_browser_timer(sketch: Page) -> None:
+    page = sketch
+    _load(page, Update(3_000_000_000, "1", 77, 128))
+    assert (
+        page.evaluate("""async () => {
+          window.startUIPlayback();
+          await new Promise((done) => setTimeout(done, 200));
+          return window.getUIPlaybackStatus().currentEventIndex;
+        }""")
+        == 0
+    )
+    assert _received(page) == []
+
+
+@pytest.mark.parametrize("action", ["pause", "stop"])
+def test_listener_can_end_the_replay_it_hears(sketch: Page, action: str) -> None:
+    page = sketch
+    _load(page, Update(1, "1", 10, 128), Update(50, "1", 20, 10))
+    assert page.evaluate(
+        """async (action) => {
+          const values = [];
+          window.fastLEDEvents.on('ui:changed', ({ value }) => {
+            values.push(value);
+            window[`${action}UIPlayback`]();
+          });
+          window.startUIPlayback();
+          await new Promise((done) => setTimeout(done, 400));
+          return values;
+        }""",
+        action,
+    ) == [10]
+
+
+def test_unreadable_file_is_reported(sketch: Page, tmp_path: Path) -> None:
+    page = sketch
+    file = tmp_path / "old.json"
+    file.write_text(json.dumps(LEGACY_RECORDING), encoding="utf-8")
+    page.evaluate(
+        "() => { File.prototype.text = () => Promise.reject(new Error('gone')); }"
+    )
+    page.get_by_label("Action recording file").set_input_files(file)
+    expect(page.get_by_text("That file could not be read")).to_be_visible()
+
+
 @pytest.mark.parametrize(
     ("newer_action", "expected_changes"),
     [
