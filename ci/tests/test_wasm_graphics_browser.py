@@ -322,10 +322,44 @@ def test_engine_store_state_transitions(graphics_page: Page) -> None:
         out.keepsUserValue = store.getUiValue(1);
         store.addUiElements([slider(7)]);       // C++ really changes it
         out.takesSketchValue = store.getUiValue(1);
-        for (let i = 0; i < 600; i++) store.appendConsole('serial', 'log', `line ${i}`);
-        store.appendConsole('debug', 'log', 'engine');
-        out.serial = [store.getSnapshot().serialLines.length, store.getSnapshot().serialLines.at(-1).text];
-        out.debug = store.getSnapshot().debugLines.length;
+        // #5772: log lines have their own subscription, one notification per flush.
+        let consoleCalls = 0;
+        store.subscribeConsole(() => { consoleCalls += 1; });
+        out.logNotifiesReact = counted(() => {
+          for (let i = 0; i < 2500; i++) store.appendConsole('serial', 'log', `line ${i}`);
+          store.appendConsole('debug', 'warn', 'engine');
+          store.flushConsole();
+        });
+        out.consoleCalls = consoleCalls;
+        const log = store.getConsoleSnapshot();
+        out.ring = [log.entries.length, log.entries.at(-2).text, log.serialCount, log.warnCount, log.unreadWarn];
+        // An engine error on every frame cannot push sketch output out of the log.
+        for (let i = 0; i < 1200; i++) {
+          store.appendConsole('debug', 'error', `engine ${i}`);
+          if (i % 100 === 99) store.flushConsole();
+        }
+        const flooded = store.getConsoleSnapshot();
+        out.quota = [flooded.serialCount, flooded.entries.length - flooded.serialCount, flooded.entries[0].text];
+        // A repeated line raises a count: within one frame, and across frames.
+        store.clearConsole();
+        for (let i = 0; i < 3; i++) store.appendConsole('serial', 'log', 'tick');
+        store.flushConsole();
+        const firstTick = store.getConsoleSnapshot().entries[0];
+        for (let i = 0; i < 2; i++) store.appendConsole('serial', 'log', 'tick');
+        store.appendConsole('serial', 'error', 'tick');
+        store.flushConsole();
+        const ticks = store.getConsoleSnapshot().entries;
+        out.coalesced = ticks.map((e) => [e.level, e.count, e.id === firstTick.id]);
+        out.committedEntryIsImmutable = firstTick.count;
+        // Unread warnings and errors accumulate only while no log view shows.
+        out.unread = [store.getConsoleSnapshot().unreadError];
+        store.setLogView({ mode: 'dock' });
+        store.appendConsole('serial', 'error', 'seen');
+        store.flushConsole();
+        out.unread.push(store.getConsoleSnapshot().unreadError);
+        out.perfNotifiesReact = counted(() => store.setPerf({ fps: 60, renderFps: 60, frameTimeMs: 1, frameCount: 1 }));
+        store.setLogView({ mode: 'hidden', dockHeight: 5, hudOpacity: 7 });
+        out.clamped = [store.getLogView().dockHeight, store.getLogView().hudOpacity];
         unsubscribe();
         out.afterUnsubscribe = counted(() => store.setStatus('error', 'x'));
         return out;
@@ -339,9 +373,89 @@ def test_engine_store_state_transitions(graphics_page: Page) -> None:
         "valueCalls": 60,
         "keepsUserValue": 59,
         "takesSketchValue": 7,
-        "serial": [500, "line 599"],
-        "debug": 1,
+        "logNotifiesReact": 0,
+        "consoleCalls": 1,
+        "ring": [2001, "line 2499", 2000, 1, 1],
+        "quota": [2000, 500, "line 500"],
+        "coalesced": [["log", 5, True], ["error", 1, False]],
+        "committedEntryIsImmutable": 3,
+        "unread": [1, 0],
+        "perfNotifiesReact": 0,
+        "clamped": [120, 0.95],
         "afterUnsubscribe": 0,
+    }
+
+
+def test_log_ansi_and_format_helpers(graphics_page: Page) -> None:
+    """#5772: SGR colours become spans, other escapes vanish, search and export are plain text."""
+    result: object = graphics_page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        r"""async () => {
+        const { parseAnsi, stripAnsi } = await import('/src/engine/ansi.ts');
+        const fmt = await import('/src/engine/logFormat.ts');
+        const E = '\u001b';
+        const out = {};
+        out.plain = parseAnsi('no escapes');
+        out.sgr = parseAnsi(`${E}[1;31mERR${E}[0m ok ${E}[38;5;46mgreen${E}[39m ${E}[48;2;1;2;3mbg`);
+        out.stripped = stripAnsi(`${E}[2J${E}[H${E}]0;title\u0007a${E}[32mb${E}[0m${E}(B${E}=<img src=x>`);
+        const entry = (id, channel, level, plain, count = 1) =>
+          ({ id, channel, level, text: plain, plain, timestamp: 1500 + id, count });
+        const entries = [
+          entry(1, 'serial', 'log', 'Hello World'),
+          entry(2, 'serial', 'error', 'boom [x]', 3),
+          entry(3, 'debug', 'warn', 'engine note'),
+        ];
+        const ids = (filter, query, regex) =>
+          fmt.filterLogEntries(entries, filter, fmt.buildLogMatcher(query, regex)).map((e) => e.id);
+        out.filters = {
+          all: ids('all', '', false), serial: ids('serial', '', false), warn: ids('warn', '', false),
+          error: ids('error', '', false), engine: ids('engine', '', false),
+          text: ids('all', 'hello', false), regex: ids('all', '^b.*\\]$', true),
+          literalBracket: ids('all', '[x', false), badRegex: ids('all', '[x', true),
+        };
+        out.badRegexReported = fmt.buildLogMatcher('[x', true).error !== null;
+        // A pattern that backtracks exponentially is refused, not run on the UI thread.
+        const slow = fmt.buildLogMatcher('(a+)+$', true);
+        const t0 = performance.now();
+        out.slowRegex = [slow.error !== null, slow.test('a'.repeat(40) + '!'), performance.now() - t0 < 200];
+        // ^ and $ mean the whole line, however long it is.
+        const long = 'a'.repeat(5000);
+        out.longLines = [
+          fmt.buildLogMatcher('^a{5000}$', true).test(long + '!'),
+          fmt.buildLogMatcher('END$', true).test(long + 'END'),
+        ];
+        out.sameArrayWhenUnfiltered = fmt.filterLogEntries(entries, 'all', fmt.buildLogMatcher('', false)) === entries;
+        out.text = fmt.formatLogText(entries, 'relative', 1000);
+        out.file = fmt.logFileName('Flow Ring / v2', new Date(2026, 0, 2, 3, 4, 5));
+        return out;
+    }"""
+    )
+    assert result == {
+        "plain": [{"text": "no escapes"}],
+        "sgr": [
+            {"text": "ERR", "bold": True, "fg": "#f87171"},
+            {"text": " ok "},
+            {"text": "green", "fg": "rgb(0, 255, 0)"},
+            {"text": " "},
+            {"text": "bg", "bg": "rgb(1, 2, 3)"},
+        ],
+        "stripped": "ab<img src=x>",
+        "filters": {
+            "all": [1, 2, 3],
+            "serial": [1, 2],
+            "warn": [3],
+            "error": [2],
+            "engine": [3],
+            "text": [1],
+            "regex": [2],
+            "literalBracket": [2],
+            "badRegex": [2],
+        },
+        "badRegexReported": True,
+        "slowRegex": [True, False, True],
+        "longLines": [False, True],
+        "sameArrayWhenUnfiltered": True,
+        "text": "+0.501s Hello World\n+0.502s [error] boom [x] (x3)\n+0.503s [engine] [warn] engine note",
+        "file": "Flow-Ring-v2-20260102-030405.log",
     }
 
 
@@ -477,3 +591,142 @@ def test_skipped_sketch_track_loads_once_the_player_is_free(
     }"""
     )
     assert result == {"whileBusy": 0, "loaded": ["/a.wav"]}
+
+
+def test_regex_search_runs_in_a_worker_with_a_deadline(graphics_page: Page) -> None:
+    result = cast(
+        dict[str, object],
+        graphics_page.evaluate(
+            """async () => {
+        const { RegexSearch } = await import('/src/engine/regexSearch.ts');
+        const settled = (search, done, what) => new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('no verdict: ' + what + ' state=' + search.state)), 20000);
+          const check = () => { if (done()) { clearTimeout(timer); resolve(); } };
+          search.subscribe(check);
+          check();
+        });
+        const lines = (...texts) => texts.map((plain) => ({ plain }));
+        const out = {};
+        out.invalid = RegexSearch.create('[x') === null;
+
+        // An ordinary pattern: verdicts arrive, and the same text is asked once.
+        let workers = 0;
+        let posted = [];
+        const counting = () => {
+          workers += 1;
+          const url = URL.createObjectURL(new Blob([`
+            let p; onmessage = (e) => {
+              if (typeof e.data.source === 'string') { p = new RegExp(e.data.source, 'i'); return; }
+              postMessage({ seq: e.data.seq, hits: e.data.lines.map((l) => p.test(l)) });
+            };`], { type: 'text/javascript' }));
+          const w = new Worker(url);
+          const post = w.postMessage.bind(w);
+          w.postMessage = (m) => { if (m.lines) posted.push(m.lines.length); post(m); };
+          return w;
+        };
+        const ok = RegexSearch.create('^set.p \\\\d+$', counting, 20000);
+        out.before = ok.matches('Setup 12');
+        ok.request(lines('Setup 12', 'setup', 'Setup 12', 'other'));
+        await settled(ok, () => ok.getVersion() > 0, 'first');
+        out.matches = [ok.matches('Setup 12'), ok.matches('setup'), ok.matches('other'), ok.matches('never asked')];
+        ok.request(lines('Setup 12', 'setup', 'new line 7'));
+        await settled(ok, () => ok.getVersion() > 1, 'second');
+        out.posted = posted.slice();
+        out.state = ok.state;
+        // Disposed and used again, it starts a new worker and still answers.
+        ok.dispose();
+        ok.request(lines('SETUP 99'));
+        await settled(ok, () => ok.matches('SETUP 99'), 'after dispose');
+        out.workers = workers;
+        ok.dispose();
+
+        // The real worker, and a pattern that backtracks without end.
+        const slow = RegexSearch.create('(a|a)*$', undefined, 400);
+        const t0 = performance.now();
+        slow.request(lines('fine', 'a'.repeat(40) + '!'));
+        out.requestReturnedAtOnce = performance.now() - t0 < 100;
+        await settled(slow, () => slow.state !== 'ready', 'slow');
+        out.slow = [slow.state, slow.matches('fine')];
+        const version = slow.getVersion();
+        slow.request(lines('later'));
+        out.slowStaysOff = slow.getVersion() === version;
+
+        // A line that is no longer wanted (filtered out, or evicted) is not
+        // waited for: it cannot make the pattern give up on the others.
+        const drop = RegexSearch.create('(a|a)*$', undefined, 5000);
+        drop.request(lines('a'.repeat(40) + '!'));
+        drop.request(lines('sensor fault'));
+        await settled(drop, () => drop.matches('sensor fault') || drop.state !== 'ready', 'drop');
+        out.dropped = [drop.state, drop.matches('sensor fault')];
+        drop.dispose();
+
+        // The same when the batch also holds a line that is still wanted: it
+        // is stopped, and the wanted line is matched without the other.
+        const mixed = RegexSearch.create('(a|a)*$', undefined, 5000);
+        const mixedStart = performance.now();
+        mixed.request(lines('a'.repeat(40) + '!', 'sensor fault'));
+        mixed.request(lines('sensor fault'));
+        await settled(mixed, () => mixed.matches('sensor fault') || mixed.state !== 'ready', 'mixed');
+        out.mixed = [mixed.state, mixed.matches('sensor fault'), performance.now() - mixedStart < 4000];
+        // Only once per answered batch (a stream evicts a line from nearly
+        // every batch). The next stale batch runs to its deadline, and is
+        // then tried again without the unwanted line instead of giving up.
+        const again = RegexSearch.create('(a|a)*$', undefined, 600);
+        again.request(lines('b'.repeat(40) + '!', 'one', 'two'));
+        again.request(lines('a'.repeat(40) + '!', 'one', 'two'));
+        again.request(lines('one', 'two'));
+        await settled(again, () => again.matches('two') || again.state !== 'ready', 'again');
+        out.again = [again.state, again.matches('one'), again.matches('two')];
+        again.dispose();
+        mixed.dispose();
+        // That second attempt is final and goes alone: a wanted line that is
+        // itself the slow one ends the search, whatever else streams by.
+        const stuck = RegexSearch.create('(a|a)*$', undefined, 500);
+        const slowLine = 'a'.repeat(40) + '!';
+        stuck.request(lines('x1', slowLine));
+        stuck.request(lines('x2', slowLine));
+        stuck.request(lines('x3', slowLine));
+        const feeder = setInterval(() => {
+          if (stuck.state === 'ready') stuck.request(lines('y' + Math.random(), slowLine));
+        }, 100);
+        const stuckStart = performance.now();
+        await settled(stuck, () => stuck.state !== 'ready', 'stuck');
+        clearInterval(feeder);
+        out.stuck = [stuck.state, performance.now() - stuckStart < 4000];
+
+        // Lines queued behind a batch and then discarded are never sent, and
+        // the batch itself is stopped: its one wanted line goes out again.
+        posted = [];
+        const many = RegexSearch.create('x', counting, 20000);
+        const texts = Array.from({ length: 1200 }, (_, i) => 'line ' + i);
+        many.request(lines(...texts));
+        many.request(lines('line 0', 'kept x'));
+        await settled(many, () => many.matches('kept x'), 'many');
+        out.discarded = posted.slice();
+        many.dispose();
+
+        // A page that may not start workers.
+        const none = RegexSearch.create('a', () => { throw new Error('blocked'); });
+        none.request(lines('a'));
+        out.unavailable = none.state;
+        return out;
+    }"""
+        ),
+    )
+    assert result == {
+        "invalid": True,
+        "before": False,
+        "matches": [True, False, False, False],
+        "posted": [3, 1],
+        "state": "ready",
+        "workers": 2,
+        "dropped": ["ready", True],
+        "mixed": ["ready", True, True],
+        "again": ["ready", True, True],
+        "stuck": ["timedOut", True],
+        "discarded": [500, 2],
+        "requestReturnedAtOnce": True,
+        "slow": ["timedOut", False],
+        "slowStaysOff": True,
+        "unavailable": "unavailable",
+    }

@@ -397,8 +397,8 @@ def test_react_frontend_interactions(browser_page: Page, mock_server_url: str) -
 
     # Serial Console separates sketch stdout from engine debug logs.
     page.click("button:has-text('Console')")
-    page.wait_for_selector("#output")
-    console_text = page.locator("#output").inner_text()
+    page.wait_for_selector("#fl-log-dock-list")
+    console_text = page.locator("#fl-log-dock-list").inner_text()
     assert "FlowRing setup complete" in console_text
     assert "[Worker" not in console_text
 
@@ -422,8 +422,10 @@ def fresh_page(browser_page: Page) -> Iterator[Page]:
     assert browser is not None
     # Both pages would share one software GPU, and a second sketch animating there
     # starves this page of the animation frames that flush slider updates.
-    browser_page.goto("about:blank")
+    # Navigation shares the host with software rendering; 30 s is not always enough.
+    browser_page.goto("about:blank", timeout=120_000)
     page = browser.new_page(viewport={"width": 1280, "height": 800})
+    page.set_default_navigation_timeout(120_000)
     yield page
     page.close()
 
@@ -506,7 +508,8 @@ def test_stalled_asset_times_out_and_play_cannot_skip_it(
     _serve_controls(page, mock_server_url)
     page.clock.install()
     stalled: list[Route] = []
-    page.route("http://assets.test/stalled", stalled.append)
+    # A bound builtin cannot carry the attribute Playwright sets on handlers.
+    page.route("http://assets.test/stalled", lambda route: stalled.append(route))
     page.route("http://assets.test/good", _fulfill(b"good"))
     page.route(
         "**/asset_manifest.json",
@@ -523,7 +526,7 @@ def test_stalled_asset_times_out_and_play_cannot_skip_it(
         page.goto(f"{mock_server_url}/")
 
     # The worker answers by now, but its files are not installed yet.
-    page.get_by_role("button", name="Play").click()
+    page.get_by_role("button", name="Play", exact=True).click()
     page.wait_for_timeout(300)
     assert "setup complete" not in (page.locator(OUTPUT).text_content() or "")
 
@@ -742,6 +745,533 @@ def test_terminal_keyboard_focus_release(
     page.locator("#terminal-close").focus()
     page.keyboard.press("Enter")
     expect(page.locator("#terminal-dialog")).not_to_be_visible()
+
+
+# --- #5772: real-time sketch logs, docked below the canvas or overlaid on it ---
+
+LOG_VIEW_KEY = "fastled.logView.v1"
+DOCK_BUTTON = "[data-log-mode='dock']"
+HUD_BUTTON = "[data-log-mode='hud']"
+HUD = ".fl-canvas-frame .fl-log-hud"
+DOCK_LOG = "#fl-log-dock-list"
+
+_OVERFLOW_X = "() => document.documentElement.scrollWidth - window.innerWidth"
+
+
+def _open_sketch(page: Page, url: str) -> None:
+    _serve_controls(page, url)
+    page.goto(f"{url}/")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(page.locator(OUTPUT)).to_contain_text("FlowRing setup complete")
+
+
+def _emit(page: Page, kind: str, text: str, count: int = 1) -> None:
+    """Deliver worker log messages to the runtime, as the sketch's print() does."""
+    page.evaluate(
+        """([kind, text, count]) => {
+            const worker = window.fastLEDRuntime.worker;
+            for (let i = 0; i < count; i++) {
+              worker.dispatchEvent(new MessageEvent('message', { data: { type: kind, payload: { text } } }));
+            }
+        }""",
+        [kind, text, count],
+    )
+
+
+def _stored_log_mode(page: Page) -> object:
+    mode: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        f"() => JSON.parse(localStorage.getItem('{LOG_VIEW_KEY}') || '{{}}').mode ?? null"
+    )
+    return mode
+
+
+def _number(page: Page, script: str) -> float:
+    value: object = page.evaluate(script)  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+    assert isinstance(value, (int, float)), f"{script} returned {value!r}"
+    return float(value)
+
+
+def test_log_modes_persist_and_show_live_output(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    """Hidden, docked and overlay modes survive a reload and render lines as they arrive."""
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+
+    # Hidden is the default: a clean canvas, with sketch output still readable.
+    expect(page.locator(".fl-drawer")).to_have_count(0)
+    expect(page.locator(".fl-log-hud")).to_have_count(0)
+    expect(page.locator(OUTPUT)).to_be_hidden()
+
+    # A sketch that logs a warning or an error while hidden says so on the button.
+    _emit(page, "stderr", "sensor warning: low voltage")
+    _emit(page, "stderr", "sensor fault", 2)
+    # The hidden #output keeps one line per occurrence for harnesses that count.
+    expect(page.locator(OUTPUT)).to_contain_text("sensor fault\nsensor fault")
+    badge = page.locator(f"{DOCK_BUTTON} .fl-log-badge")
+    expect(badge).to_have_text("3")
+    expect(badge).to_have_attribute("data-level", "error")
+    expect(badge).to_have_attribute("aria-label", "2 unread errors, 1 unread warning")
+
+    page.locator(DOCK_BUTTON).click()
+    expect(page.locator(".fl-drawer")).to_be_visible()
+    expect(page.locator(DOCK_LOG)).to_be_visible()
+    expect(page.locator(DOCK_BUTTON)).to_have_attribute("aria-pressed", "true")
+    expect(badge).to_have_count(0)
+    assert _stored_log_mode(page) == "dock"
+    _emit(page, "stdout", "live while docked")
+    expect(page.locator(f"{DOCK_LOG} .fl-log-row").last).to_have_text(
+        "live while docked"
+    )
+    expect(page.locator(f"{DOCK_LOG} .fl-log-row[data-level='warn']")).to_have_text(
+        "sensor warning: low voltage"
+    )
+
+    # Harnesses read #output. Searching the dock narrows what is displayed,
+    # never what #output holds: one line per Serial line, in every mode.
+    _emit(page, "stdout", "tick", 3)
+    page.get_by_label("Search logs").fill("no such line")
+    expect(page.locator(f"{DOCK_LOG} .fl-log-row")).to_have_count(0)
+    expect(page.locator(OUTPUT)).to_be_hidden()
+    expect(page.locator(OUTPUT)).to_contain_text("live while docked\ntick\ntick\ntick")
+    page.get_by_label("Search logs").fill("")
+
+    # Scrolling up, even slightly, stops the log following new lines.
+    for i in range(60):
+        _emit(page, "stdout", f"filler {i}")
+    expect(page.locator(f"{DOCK_LOG} .fl-log-row").last).to_have_text("filler 59")
+    jump = page.get_by_role("button", name=re.compile("Jump to latest"))
+    expect(jump).to_have_count(0)
+    page.locator(DOCK_LOG).evaluate("(el) => { el.scrollTop -= 10; }")
+    expect(jump).to_be_visible()
+    scroll_top: object = page.locator(DOCK_LOG).evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "(el) => el.scrollTop"
+    )
+    _emit(page, "stdout", "arrived while reading")
+    expect(jump).to_have_text("Jump to latest (1 new)")
+    assert page.locator(DOCK_LOG).evaluate("(el) => el.scrollTop") == scroll_top
+    jump.click()
+    expect(jump).to_have_count(0)
+    at_end: object = page.locator(DOCK_LOG).evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "(el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2"
+    )
+    assert at_end is True
+
+    page.reload()
+    expect(page.locator(".fl-drawer")).to_be_visible()
+    expect(page.locator(OUTPUT)).to_contain_text("FlowRing setup complete")
+
+    # `O` moves the logs onto the canvas; the dock closes.
+    page.keyboard.press("o")
+    expect(page.locator(HUD)).to_be_visible()
+    expect(page.locator(".fl-drawer")).to_have_count(0)
+    assert _stored_log_mode(page) == "hud"
+    page.reload()
+    expect(page.locator(HUD)).to_contain_text("FlowRing setup complete")
+    _emit(page, "stdout", "live on the canvas")
+    expect(page.locator(f"{HUD} .fl-log-row").last).to_have_text("live on the canvas")
+
+    # ` toggles the dock, and typing in a text field is never a shortcut.
+    page.keyboard.press("`")
+    expect(page.locator(".fl-drawer")).to_be_visible()
+    expect(page.locator(".fl-log-hud")).to_have_count(0)
+    search = page.get_by_label("Search logs")
+    search.click()
+    page.keyboard.type("o`")
+    expect(search).to_have_value("o`")
+    expect(page.locator(".fl-drawer")).to_be_visible()
+    search.fill("")
+    page.locator("#myCanvas").click()
+    expect(page.locator(".fl-drawer")).to_be_visible()  # no canvas-click hijack
+    page.keyboard.press("`")
+    expect(page.locator(".fl-drawer")).to_have_count(0)
+    assert _stored_log_mode(page) == "hidden"
+
+
+def test_regex_log_search_cannot_freeze_the_page(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    page.locator(DOCK_BUTTON).click()
+    rows = page.locator(f"{DOCK_LOG} .fl-log-row")
+    search = page.get_by_label("Search logs")
+    _emit(page, "stdout", "alpha 12")
+    _emit(page, "stdout", "beta x")
+    _emit(page, "stdout", "literal (a|a)*$ text")
+    _emit(page, "stdout", "a" * 40 + "!")
+
+    # An ordinary pattern filters as a regular expression.
+    page.get_by_role("button", name="Regular expression search").click()
+    search.fill("^alpha \\d+$")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("alpha 12")
+    expect(search).to_have_attribute("aria-invalid", "false")
+    # Lines that arrive later get a verdict too.
+    _emit(page, "stdout", "alpha 13")
+    expect(rows).to_have_count(2)
+
+    # This one would run for minutes on the forty a's. It is given up on,
+    # the page keeps working meanwhile, and the search goes on as plain text.
+    search.fill("(a|a)*$")
+    page.get_by_role("button", name="Pause").click()
+    expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
+    expect(search).to_have_attribute("aria-invalid", "true", timeout=20_000)
+    expect(search).to_have_attribute("title", re.compile("took too long"))
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("literal (a|a)*$ text")
+
+    # A new pattern gets a new start.
+    search.fill("^beta")
+    expect(search).to_have_attribute("aria-invalid", "false")
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("beta x")
+
+
+def test_regex_log_search_without_a_worker_matches_plain_text(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    # The page's policy forbids workers made from a blob, as the search's is.
+    page.add_init_script(
+        """
+        const RealWorker = window.Worker;
+        window.Worker = function (url, options) {
+          if (String(url).startsWith('blob:')) throw new Error('blocked');
+          return new RealWorker(url, options);
+        };
+        """
+    )
+    _open_sketch(page, mock_server_url)
+    page.locator(DOCK_BUTTON).click()
+    rows = page.locator(f"{DOCK_LOG} .fl-log-row")
+    search = page.get_by_label("Search logs")
+    _emit(page, "stdout", "alpha 12")
+    _emit(page, "stdout", "literal (a|a)*$ text")
+    _emit(page, "stdout", "a" * 40 + "!")
+
+    page.get_by_role("button", name="Regular expression search").click()
+    search.fill("(a|a)*$")
+    # Not run on the UI thread either: the page answers at once.
+    page.get_by_role("button", name="Pause").click()
+    expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible(
+        timeout=5_000
+    )
+    expect(search).to_have_attribute("aria-invalid", "true")
+    expect(search).to_have_attribute("title", re.compile("need a web worker"))
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("literal (a|a)*$ text")
+    # An invalid pattern still says what is wrong with it.
+    search.fill("[x")
+    expect(search).to_have_attribute(
+        "title", re.compile("unterminated|invalid", re.IGNORECASE)
+    )
+    # Plain search is unaffected.
+    page.get_by_role("button", name="Regular expression search").click()
+    search.fill("ALPHA")
+    expect(search).to_have_attribute("aria-invalid", "false")
+    expect(rows).to_have_count(1)
+
+
+def test_followed_log_stays_at_its_end_when_narrowed(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.set_viewport_size({"width": 1280, "height": 800})
+    _open_sketch(page, mock_server_url)
+    page.locator(DOCK_BUTTON).click()
+    for i in range(60):
+        _emit(page, "stdout", f"line {i} " + "wrapping words " * 12)
+    expect(page.locator(DOCK_LOG)).to_contain_text("line 59")
+    from_end = (
+        "() => { const el = document.querySelector('#fl-log-dock-list');"
+        " return el.scrollHeight - el.scrollTop - el.clientHeight; }"
+    )
+    height = "() => document.querySelector('#fl-log-dock-list').scrollHeight"
+    page.wait_for_function(f"() => ({from_end})() <= 1")
+    before = _number(page, height)
+
+    # Narrower, the lines wrap onto more rows; nothing new is printed.
+    page.set_viewport_size({"width": 700, "height": 800})
+    page.wait_for_function(f"(h) => ({height})() > h", arg=before)
+    page.wait_for_function(f"() => ({from_end})() <= 1")
+    expect(page.get_by_role("button", name="Jump to latest")).to_have_count(0)
+
+
+@pytest.mark.parametrize(
+    ("width", "height"),
+    [(1440, 900), (1024, 768), (800, 600), (390, 844)],
+)
+def test_log_dock_resizes_within_bounds(
+    fresh_page: Page, mock_server_url: str, width: int, height: int
+) -> None:
+    page = fresh_page
+    page.set_viewport_size({"width": width, "height": height})
+    _open_sketch(page, mock_server_url)
+    page.locator(DOCK_BUTTON).click()
+    drawer = page.locator(".fl-drawer")
+    handle = page.locator(".fl-drawer-resizer")
+    expect(drawer).to_be_visible()
+
+    def dock_height() -> float:
+        return _number(
+            page,
+            "() => document.querySelector('.fl-drawer').getBoundingClientRect().height",
+        )
+
+    def drag(dy: int) -> None:
+        handle.scroll_into_view_if_needed()
+        box = handle.bounding_box()
+        assert box is not None
+        x = box["x"] + box["width"] / 2
+        y = box["y"] + box["height"] / 2
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x, y + dy / 2, steps=4)
+        page.mouse.move(x, y + dy, steps=4)
+        page.mouse.up()
+
+    max_height = int(height * 0.55)
+    assert dock_height() == 230
+    drag(-60)
+    assert dock_height() == 290
+    assert _number(page, _OVERFLOW_X) <= 0
+    drag(-3000)
+    assert dock_height() == max_height
+    assert _number(page, _OVERFLOW_X) <= 0
+    drag(3000)
+    assert dock_height() == 120
+    assert _number(page, _OVERFLOW_X) <= 0
+
+    # Resizing is not scrolling: a log that was following still shows its last line.
+    for i in range(60):
+        _emit(page, "stdout", f"filler {i}")
+    expect(page.locator(f"{DOCK_LOG} .fl-log-row").last).to_have_text("filler 59")
+    for dy in (-90, 60):
+        drag(dy)
+        page.wait_for_timeout(200)
+        expect(
+            page.get_by_role("button", name=re.compile("Jump to latest"))
+        ).to_have_count(0)
+        pinned: object = page.locator(DOCK_LOG).evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+            "(el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2"
+        )
+        assert pinned is True, f"log left the last line after a {dy}px resize"
+    # A small scroll up in the same moment as a resize is still the reader's.
+    grow = """([sel, dy]) => {
+        const list = document.querySelector(sel);
+        const drawer = document.querySelector('.fl-drawer');
+        list.scrollTop -= dy;
+        drawer.style.height = `${drawer.getBoundingClientRect().height + 30}px`;
+    }"""
+    jump_now = page.get_by_role("button", name=re.compile("Jump to latest"))
+    page.evaluate(grow, [DOCK_LOG, 0])
+    page.wait_for_timeout(300)
+    expect(jump_now).to_have_count(0)
+    # 45px up while the pane grows 30px leaves the list 15px short of its end:
+    # inside the at-end slack, and still a scroll the reader made.
+    page.evaluate(grow, [DOCK_LOG, 45])
+    expect(jump_now).to_be_visible()
+    page.evaluate("() => { document.querySelector('.fl-drawer').style.height = ''; }")
+    jump_now.click()
+    expect(jump_now).to_have_count(0)
+
+    # Paused, a resize does not stop the reader getting back to the end.
+    page.locator(DOCK_LOG).evaluate("(el) => { el.scrollTop -= 200; }")
+    jump = page.get_by_role("button", name=re.compile("Jump to latest"))
+    expect(jump).to_be_visible()
+    drag(-40)
+    page.wait_for_timeout(200)
+    expect(jump).to_be_visible()
+    page.locator(DOCK_LOG).evaluate("(el) => { el.scrollTop = el.scrollHeight; }")
+    expect(jump).to_have_count(0)
+    # A pane that grows until the reader is at the end follows again.
+    page.locator(DOCK_LOG).evaluate("(el) => { el.scrollTop -= 30; }")
+    expect(jump).to_be_visible()
+    drag(-60)
+    expect(jump).to_have_count(0)
+    drag(3000)
+    assert dock_height() == 120
+
+    # The log stays inside the dock, and the dock stays clear of the canvas.
+    overlaps: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """() => {
+            const rect = (sel) => document.querySelector(sel).getBoundingClientRect();
+            const dock = rect('.fl-drawer'), canvas = rect('#myCanvas'), log = rect('#fl-log-dock-list');
+            return [canvas.bottom > dock.top + 1 && canvas.top < dock.bottom - 1,
+                    log.top < dock.top - 1 || log.bottom > dock.bottom + 1];
+        }"""
+    )
+    assert overlaps == [False, False]
+
+    page.reload()
+    expect(drawer).to_be_visible()
+    assert dock_height() == 120
+    handle.scroll_into_view_if_needed()
+    handle.dblclick()
+    assert dock_height() == 230
+
+
+def test_log_hud_overlay_is_click_through_and_filters(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    page.locator(HUD_BUTTON).click()
+    hud = page.locator(HUD)
+    expect(hud).to_be_visible()
+    expect(hud).to_have_attribute("data-interactive", "false")
+
+    # Consecutive duplicates collapse into one counted row; ANSI colour is rendered, not printed.
+    _emit(page, "stdout", "tick", 42)
+    _emit(page, "stdout", "\u001b[32mgreen ok\u001b[0m")
+    _emit(page, "stderr", "boom error")
+    tick_row = page.locator(f"{HUD} .fl-log-row", has_text="tick")
+    expect(tick_row.locator(".fl-log-count")).to_have_text("×42")
+    green = page.locator(f"{HUD} .fl-log-text span", has_text="green ok")
+    expect(green).to_have_css("color", "rgb(74, 222, 128)")
+    expect(hud).not_to_contain_text("[32m")
+
+    # Unpinned, the log passes pointer input to the canvas beneath it.
+    under_log = """() => {
+        const r = document.querySelector('.fl-log-hud .fl-log-list').getBoundingClientRect();
+        const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return el ? el.id || el.className : null;
+    }"""
+    assert page.evaluate(under_log) == "myCanvas"
+
+    # It is composited inside the element that goes fullscreen.
+    page.get_by_role("button", name="Toggle fullscreen").click()
+    page.wait_for_function("() => document.fullscreenElement !== null")
+    in_fullscreen: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """() => {
+            const hud = document.querySelector('.fl-log-hud');
+            const r = hud.getBoundingClientRect();
+            return document.fullscreenElement.contains(hud) && r.width > 0 && r.height > 0;
+        }"""
+    )
+    assert in_fullscreen is True
+    assert page.evaluate(under_log) == "myCanvas"
+    page.evaluate("() => document.exitFullscreen()")
+    page.wait_for_function("() => document.fullscreenElement === null")
+
+    # Hovering the handle makes it interactive: search, level filter, export.
+    pin = page.get_by_role("button", name="Pin log overlay")
+    pin.hover()
+    expect(hud).to_have_attribute("data-interactive", "true")
+    rows = page.locator(f"{HUD} .fl-log-row")
+    page.get_by_label("Search logs").fill("tick")
+    expect(rows).to_have_text(["tick×42"])
+    page.get_by_label("Search logs").fill("")
+    page.locator(f"{HUD} [data-filter='error']").click()
+    expect(rows).to_have_text(["boom error"])
+    page.locator(f"{HUD} [data-filter='serial']").click()
+    with page.expect_download() as download_info:
+        page.get_by_role("button", name="Download .log").click()
+    download = download_info.value
+    assert re.fullmatch(r"[\w.-]+-\d{8}-\d{6}\.log", download.suggested_filename)
+    exported = Path(download.path()).read_text(encoding="utf-8")
+    assert "tick (x42)\ngreen ok\n[error] boom error\n" in exported
+    assert "\u001b" not in exported
+
+    # Opacity is adjustable from 25% to 95%.
+    page.get_by_label("Log overlay opacity").fill("25")
+    expect(hud).to_have_css("background-color", "rgba(10, 14, 22, 0.25)")
+
+    # Pinned, it keeps taking input after the pointer leaves.
+    pin.click()
+    page.mouse.move(2, 2)
+    expect(hud).to_have_attribute("data-pinned", "true")
+    expect(hud).to_have_attribute("data-interactive", "true")
+    assert page.evaluate(under_log) != "myCanvas"
+    pin.click()
+    page.mouse.move(2, 2)
+    expect(hud).to_have_attribute("data-interactive", "false")
+
+    # One click moves the logs to the dock.
+    pin.hover()
+    page.locator(f"{HUD} button", has_text="Dock").click()
+    expect(page.locator(".fl-log-hud")).to_have_count(0)
+    expect(page.locator(".fl-drawer")).to_be_visible()
+
+    # On a phone the overlay stays inside the canvas frame with no sideways scroll.
+    page.locator(HUD_BUTTON).click()
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(hud).to_be_visible()
+    inside: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """() => {
+            const hud = document.querySelector('.fl-log-hud').getBoundingClientRect();
+            const frame = document.querySelector('.fl-canvas-frame').getBoundingClientRect();
+            const controls = document.querySelector('#ui-controls').getBoundingClientRect();
+            return hud.left >= frame.left && hud.right <= frame.right &&
+                   hud.top >= frame.top && hud.bottom <= frame.bottom &&
+                   (hud.bottom <= controls.top || hud.top >= controls.bottom);
+        }"""
+    )
+    assert inside is True
+    assert _number(page, _OVERFLOW_X) <= 0
+
+
+@pytest.mark.parametrize("mode_button", [DOCK_BUTTON, HUD_BUTTON])
+def test_log_stream_does_not_rerender_controls(
+    fresh_page: Page, mock_server_url: str, mode_button: str
+) -> None:
+    """100 lines of Serial output re-render the log view and nothing else."""
+    page = fresh_page
+    page.add_init_script("window.__fastledRenderCounts = {};")
+    _open_sketch(page, mock_server_url)
+    page.locator(mode_button).click()
+    # Let startup settle, so every render counted below belongs to the stream.
+    page.wait_for_timeout(1000)
+
+    raw: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """async () => {
+            const counts = window.__fastledRenderCounts;
+            const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+            const worker = window.fastLEDRuntime.worker;
+            const before = { ...counts };
+            const framesBefore = globalThis.fastLEDFrameCount;
+            for (let i = 0; i < 100; i++) {
+              worker.dispatchEvent(new MessageEvent('message', {
+                data: { type: 'stdout', payload: { text: `stream ${i}` } },
+              }));
+              if (i % 4 === 3) await frame();
+            }
+            await frame();
+            await frame();
+            return JSON.stringify({ before, after: { ...counts }, frames: globalThis.fastLEDFrameCount - framesBefore });
+        }"""
+    )
+    assert isinstance(raw, str)
+    result = as_object(load_json(raw))
+    before = as_object(result["before"])
+    after = as_object(result["after"])
+    for component in (
+        "App",
+        "Toolbar",
+        "LogModeButtons",
+        "CanvasViewport",
+        "SketchControls",
+        "SliderControl",
+    ):
+        assert before.get(component), f"{component} was never counted: {before}"
+        assert after.get(component) == before.get(component), (
+            f"{component} re-rendered during the log stream: {before} -> {after}"
+        )
+    log_view = "LogDockPanel" if mode_button == DOCK_BUTTON else "LogHud"
+    renders_before = before.get(log_view)
+    renders_after = after.get(log_view)
+    assert isinstance(renders_before, int) and isinstance(renders_after, int)
+    # Lines are batched per animation frame: 100 lines arrived over 25 frames.
+    assert 1 <= renders_after - renders_before <= 40, result
+    frames = result["frames"]
+    assert isinstance(frames, int) and frames > 0, (
+        "the sketch stopped delivering frames"
+    )
+    scope = DOCK_LOG if mode_button == DOCK_BUTTON else HUD
+    expect(page.locator(f"{scope} .fl-log-row").last).to_have_text("stream 99")
 
 
 def test_terminal_sends_the_run_token_of_the_link(

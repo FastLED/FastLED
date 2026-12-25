@@ -1,31 +1,45 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
+import { engineStore } from '../engine/store.ts';
 import type { EngineState, GfxMode } from '../engine/types.ts';
+import { LogModeButtons } from './LogView.tsx';
+import { countRender } from './renderCount.ts';
 
 export interface ToolbarProps {
   state: EngineState;
-  drawerOpen: boolean;
-  drawerTab: 'console' | 'inspector';
+  inspectorOpen: boolean;
   onToggleRunning: () => void;
   onSetGfxMode: (mode: GfxMode) => void;
   onToggleAutoBloom: () => void;
   onExportPng: () => void;
   onOpenVideoSettings: () => void;
-  onToggleDrawer: (tab: 'console' | 'inspector') => void;
+  onToggleInspector: () => void;
   onOpenTerminal: () => void;
+}
+
+/** Telemetry updates a few times a second; only this pill re-renders for it. */
+function PerfPill() {
+  const perf = useSyncExternalStore(engineStore.subscribePerf, engineStore.getPerf);
+  return (
+    <div className="fl-perf-pill" aria-label="Performance telemetry">
+      <span>{perf.fps.toFixed(0)} fps</span>
+      <span aria-hidden="true">|</span>
+      <span>{perf.frameTimeMs.toFixed(1)} ms</span>
+    </div>
+  );
 }
 
 export function Toolbar({
   state,
-  drawerOpen,
-  drawerTab,
+  inspectorOpen,
   onToggleRunning,
   onSetGfxMode,
   onToggleAutoBloom,
   onExportPng,
   onOpenVideoSettings,
-  onToggleDrawer,
+  onToggleInspector,
   onOpenTerminal,
 }: ToolbarProps) {
+  countRender('Toolbar');
   const [infoOpen, setInfoOpen] = useState(false);
 
   return (
@@ -68,11 +82,7 @@ export function Toolbar({
           {state.running ? 'Pause' : 'Play'}
         </button>
 
-        <div className="fl-perf-pill" aria-label="Performance telemetry">
-          <span>{state.perf.fps.toFixed(0)} fps</span>
-          <span aria-hidden="true">|</span>
-          <span>{state.perf.frameTimeMs.toFixed(1)} ms</span>
-        </div>
+        <PerfPill />
 
         <div className="fl-segmented" role="group" aria-label="Renderer mode">
           <button
@@ -121,20 +131,13 @@ export function Toolbar({
           Video
         </button>
 
-        <button
-          type="button"
-          className={`fl-btn${drawerOpen && drawerTab === 'console' ? ' active' : ''}`}
-          aria-pressed={drawerOpen && drawerTab === 'console'}
-          onClick={() => onToggleDrawer('console')}
-        >
-          Console
-        </button>
+        <LogModeButtons />
 
         <button
           type="button"
-          className={`fl-btn${drawerOpen && drawerTab === 'inspector' ? ' active' : ''}`}
-          aria-pressed={drawerOpen && drawerTab === 'inspector'}
-          onClick={() => onToggleDrawer('inspector')}
+          className={`fl-btn${inspectorOpen ? ' active' : ''}`}
+          aria-pressed={inspectorOpen}
+          onClick={onToggleInspector}
         >
           UI Events
         </button>

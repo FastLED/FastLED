@@ -688,12 +688,48 @@ select:focus-visible {
 /* Docked Bottom Utility Drawer */
 .fl-drawer {
   flex: 0 0 auto;
+  position: relative;
   height: 230px;
+  min-height: 120px;
+  max-height: 55vh;
   display: flex;
   flex-direction: column;
   background: var(--fl-surface);
   border-top: 1px solid var(--fl-border-strong);
   z-index: 15;
+}
+
+/* A 9px grab strip centred on the dock's top border. */
+.fl-drawer-resizer {
+  position: absolute;
+  top: -5px;
+  left: 0;
+  right: 0;
+  height: 9px;
+  cursor: ns-resize;
+  touch-action: none;
+  z-index: 2;
+}
+
+.fl-drawer-resizer::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+
+.fl-drawer-resizer:hover::after,
+.fl-drawer-resizer:active::after,
+.fl-drawer-resizer:focus-visible::after {
+  background: var(--fl-accent);
+}
+
+.fl-drawer-resizer:focus-visible {
+  outline: none;
 }
 
 .fl-drawer-header {
@@ -751,14 +787,331 @@ select:focus-visible {
   background: var(--fl-bg);
 }
 
-#output.fl-console-output {
-  margin: 0;
+.fl-drawer-body.fl-drawer-body-log {
+  display: flex;
+  padding: 0;
+  overflow: hidden;
+}
+
+/* Real-Time Sketch Logs: shared by the docked pane and the canvas overlay */
+.fl-log-dock {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fl-log-controls {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 5px 12px;
+  min-width: 0;
+  border-bottom: 1px solid var(--fl-border);
+  background: var(--fl-surface);
+  font-size: 12px;
+}
+
+.fl-log-search.fl-select-input {
+  flex: 1 1 150px;
+  width: auto;
+  min-width: 90px;
+  max-width: 260px;
+  height: 26px;
+  padding: 0 8px;
+  background-image: none;
+  cursor: text;
+  font-size: 12px;
+}
+
+.fl-log-search[aria-invalid='true'] {
+  border-color: var(--fl-danger);
+}
+
+.fl-btn.fl-log-btn {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.fl-log-filters button {
+  height: 20px;
+}
+
+.fl-log-pane {
+  flex: 1 1 auto;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fl-log-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 6px 12px;
   font-family: var(--fl-font-mono);
   font-size: 12px;
   line-height: 1.45;
-  white-space: pre-wrap;
-  word-break: break-word;
   color: var(--fl-text);
+}
+
+.fl-log-list:focus-visible {
+  outline: 2px solid var(--fl-accent);
+  outline-offset: -2px;
+}
+
+.fl-log-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fl-log-row[data-level='warn'] {
+  color: #fcd34d;
+}
+
+.fl-log-row[data-level='error'] {
+  color: #fca5a5;
+}
+
+.fl-log-time {
+  flex: 0 0 auto;
+  color: var(--fl-text-subtle);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.fl-log-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fl-log-tag {
+  margin-right: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--fl-surface-hover);
+  color: var(--fl-text-muted);
+  font-size: 10.5px;
+  text-transform: uppercase;
+}
+
+.fl-log-count {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--fl-accent-soft);
+  color: var(--fl-accent);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fl-log-empty {
+  color: var(--fl-text-subtle);
+}
+
+.fl-log-jump {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  height: 24px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--fl-accent);
+  background: var(--fl-surface-elevated);
+  color: var(--fl-accent);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  pointer-events: auto;
+}
+
+/* Toolbar log-mode buttons and the unread warn/error badge */
+.fl-log-modes {
+  height: 30px;
+}
+
+.fl-log-modes button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.fl-log-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #1a1206;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.fl-log-badge[data-level='error'] {
+  background: var(--fl-danger);
+  color: #fff;
+}
+
+/*
+ * Canvas HUD overlay. It sits inside .fl-canvas-frame, the element that goes
+ * fullscreen, so it stays over the LEDs there too. Unpinned, only the small
+ * "Logs" handle takes pointer input; everything else passes through to the
+ * canvas.
+ */
+.fl-log-hud {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  max-height: calc(100% - 60px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(10, 14, 22, var(--fl-hud-opacity, 0.72));
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  color: #e8edf5;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+  transition: opacity 0.4s ease;
+  z-index: 3;
+}
+
+.fl-log-hud[data-faded='true'] {
+  opacity: 0.15;
+}
+
+.fl-log-hud[data-interactive='true'] {
+  pointer-events: auto;
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.fl-log-hud-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 3px 4px 0;
+}
+
+.fl-log-hud-pin {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fl-text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.7;
+  pointer-events: auto;
+}
+
+.fl-log-hud-pin:hover,
+.fl-log-hud[data-interactive='true'] .fl-log-hud-pin {
+  opacity: 1;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.fl-log-hud-pin[aria-pressed='true'] {
+  color: var(--fl-accent);
+  border-color: var(--fl-accent);
+  background: var(--fl-accent-soft);
+}
+
+.fl-log-hud-options {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+  overflow-x: auto;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.fl-log-hud-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.fl-log-hud-field input[type='range'] {
+  width: 70px;
+  accent-color: var(--fl-accent);
+}
+
+.fl-log-hud-field select {
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid var(--fl-border-strong);
+  background: #141720;
+  color: var(--fl-text);
+  font-size: 11.5px;
+}
+
+.fl-log-hud-value {
+  width: 30px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fl-log-hud .fl-log-controls {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding: 4px;
+  border-bottom: none;
+  background: transparent;
+}
+
+.fl-log-hud .fl-log-controls > * {
+  flex-shrink: 0;
+}
+
+.fl-log-hud .fl-log-search.fl-select-input {
+  flex: 0 0 130px;
+}
+
+.fl-log-hud .fl-log-list {
+  max-height: calc(var(--fl-hud-lines, 12) * 1.45em + 8px);
+  padding: 4px 8px;
+  overflow-y: hidden;
+  color: inherit;
+  scrollbar-width: thin;
+}
+
+/*
+ * Interactive, the list keeps a fixed height. If it shrank when a search
+ * narrowed the log, the overlay would slide out from under the pointer and
+ * drop back to click-through in the middle of a click.
+ */
+.fl-log-hud[data-interactive='true'] .fl-log-list {
+  height: calc(var(--fl-hud-lines, 12) * 1.45em + 8px);
+  overflow-y: auto;
+  user-select: text;
 }
 
 .fl-inspector-list {
@@ -949,5 +1302,19 @@ dialog.fl-dialog::backdrop {
 
   .fl-perf-pill {
     display: none;
+  }
+
+  /* One scrolling row of log tools, so the dock keeps its height for the log. */
+  .fl-log-controls {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  .fl-log-controls > * {
+    flex-shrink: 0;
+  }
+
+  .fl-log-search.fl-select-input {
+    flex: 0 0 130px;
   }
 }
