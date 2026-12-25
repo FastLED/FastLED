@@ -185,6 +185,72 @@ FL_TEST_CASE("audio::Context - silence flag") {
     FL_CHECK(ctx.isSilent());
 }
 
+namespace {
+
+// Both kinds of transform, and the chroma, against runs that share nothing.
+void checkMatchesFreshContext(audio::Context& context, const audio::Sample& sample) {
+    using audio::fft::Mode;
+    audio::Context fresh(sample);
+    fresh.setSampleRate(context.getSampleRate());
+    for (Mode mode : {Mode::LOG_REBIN, Mode::CQ_NAIVE}) {
+        auto got = context.getFFT16(mode);
+        auto want = fresh.getFFT16(mode);
+        FL_REQUIRE_EQ(got->raw().size(), want->raw().size());
+        for (fl::size i = 0; i < want->raw().size(); ++i) {
+            FL_CHECK_EQ(got->raw()[i], want->raw()[i]);
+            FL_CHECK_EQ(got->linear()[i], want->linear()[i]);
+        }
+    }
+    for (int i = 0; i < 12; ++i) {
+        FL_CHECK_EQ(context.getChroma()[i], fresh.getChroma()[i]);
+    }
+}
+
+} // anonymous namespace
+
+FL_TEST_CASE("audio::Context - a reused buffer is a new block") {
+    audio::Sample sample = makeSineAudioSample(440.0f, 0);
+    audio::Context context(sample);
+    checkMatchesFreshContext(context, sample);
+    const fl::i16* before = context.getPCM().data();
+    const float loud = context.getFFT16()->raw()[5];
+    sample.applyGain(0.25f); // same address, new content
+    context.setSample(sample);
+    FL_REQUIRE(context.getPCM().data() == before);
+    FL_CHECK_NE(context.getFFT16()->raw()[5], loud);
+    checkMatchesFreshContext(context, sample);
+}
+
+FL_TEST_CASE("audio::Context - a new sample rate changes the bins at once") {
+    const audio::Sample sample = makeSineAudioSample(2000.0f, 0);
+    audio::Context context(sample);
+    checkMatchesFreshContext(context, sample);
+    for (int rate : {22050, 48000, 44100}) {
+        context.setSampleRate(rate); // same block
+        checkMatchesFreshContext(context, sample);
+    }
+}
+
+FL_TEST_CASE("audio::Context - a copy and its original do not disturb each other") {
+    const audio::Sample first = makeSineAudioSample(440.0f, 0);
+    const audio::Sample second = makeSineAudioSample(3000.0f, 12);
+    const audio::Sample third = makeSineAudioSample(1000.0f, 24);
+    audio::Context context(first);
+    checkMatchesFreshContext(context, first);
+    context.setSample(second); // leaves bins to recycle, which the copy gets too
+    audio::Context copy(context);
+    auto held = copy.getFFT16();
+    checkMatchesFreshContext(context, second);
+    checkMatchesFreshContext(copy, second);
+    copy.setSample(third);
+    checkMatchesFreshContext(copy, third);
+    checkMatchesFreshContext(context, second);
+    context = copy;
+    context.setSample(first);
+    checkMatchesFreshContext(context, first);
+    checkMatchesFreshContext(copy, third);
+}
+
 // getFFT() calls on one block share its transforms. Every band layout the
 // detectors ask for must still match a run of its own, in any order and after
 // the block changes.

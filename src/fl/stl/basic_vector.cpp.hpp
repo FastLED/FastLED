@@ -5,6 +5,7 @@
 /// Included from exactly one translation unit (fl.stl+.cpp via _build.cpp.hpp).
 
 #include "fl/stl/basic_vector.h"
+#include "fl/stl/bit_cast.h"
 #include "fl/stl/cstring.h"  // fl::memcpy, fl::memmove, fl::memset
 #include "platforms/assert_defs.h"  // FASTLED_ASSERT
 #include "fl/stl/noexcept.h"
@@ -163,12 +164,21 @@ void vector_basic::shrink_to_fit_impl() FL_NO_EXCEPT {
 // ======= PUSH / POP =======
 
 void vector_basic::assign_impl(const void* src, fl::size count) FL_NO_EXCEPT {
+    const fl::uptr from = fl::ptr_to_int(src);
+    const fl::uptr own = fl::ptr_to_int(mArray);
+    if (count > 0 && from >= own && from < own + mSize * mElementSize) {
+        // A part of this vector: drop what surrounds it.
+        const fl::size first = (from - own) / mElementSize;
+        erase_range_impl(first + count, mSize - first - count);
+        erase_range_impl(0, first);
+        return;
+    }
     clear_impl();
     if (count == 0) return;
-    if (!mOps) {
+    if (!mOps) {  // trivially copyable
         ensure_capacity(count);
         if (mCapacity < count) return;  // allocation failed
-        fl::memmove(mArray, src, count * mElementSize);
+        fl::memcpy(mArray, src, count * mElementSize);
         mSize = count;
         return;
     }

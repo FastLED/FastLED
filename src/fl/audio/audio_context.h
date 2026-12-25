@@ -21,9 +21,6 @@ class Context {
 public:
     explicit Context(const Sample& sample) FL_NO_EXCEPT;
     ~Context() FL_NO_EXCEPT;
-    // A copy would share the cached transforms of the block.
-    Context(const Context&) FL_NO_EXCEPT = delete;
-    Context& operator=(const Context&) FL_NO_EXCEPT = delete;
 
     // ----- Basic Sample Access -----
     const Sample& getSample() const FL_NO_EXCEPT { return mSample; }
@@ -96,7 +93,7 @@ private:
     int mSampleRate = 44100;
     Sample mSample;
     fft::FFT mFFT; // fft::FFT engine (has its own kernel cache)
-    shared_ptr<fft::Spectra> mSpectra; // Transforms of mSample, shared by all getFFT() calls
+    fft::SpectraCache mSpectra; // Transforms of mSample, shared by all getFFT() calls
     float mChroma[12] = {};
     bool mChromaValid = false;
     vector<i8> mPitchClass; // Per linear bin of getFFT(32), -1 below 60 Hz

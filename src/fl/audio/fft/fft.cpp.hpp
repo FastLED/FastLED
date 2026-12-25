@@ -278,14 +278,14 @@ void FFT::run(const span<const fl::i16> &sample, Bins *out,
 }
 
 void FFT::run(const span<const fl::i16> &sample, Bins *out, const Args &args,
-              fl::shared_ptr<Spectra> &spectra) FL_NO_EXCEPT {
-    if (!spectra) {
-        spectra = Impl::makeSpectra();
+              SpectraCache &cache) FL_NO_EXCEPT {
+    if (!cache.mSpectra) {
+        cache.mSpectra = Impl::makeSpectra();
     }
     Args args2 = args;
     args2.samples = sample.size();
     fl::shared_ptr<Impl> impl = globalCache().get_or_create(args2);
-    impl->run(sample, out, spectra.get());
+    impl->run(sample, out, cache.mSpectra.get());
 }
 
 void FFT::clear() FL_NO_EXCEPT { globalCache().clear(); }
