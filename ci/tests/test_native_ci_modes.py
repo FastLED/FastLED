@@ -54,14 +54,12 @@ def test_smoke_cli_emits_binary_lf_for_windows_bash_mapfile(monkeypatch) -> None
 
 
 def test_full_label_retriggers_exact_sha_native_suites() -> None:
-    for filename in (
-        "unit_test_linux.yml",
-        "example_test_linux.yml",
-    ):
-        data = workflow(filename)
-        assert {"labeled", "unlabeled", "synchronize"} <= set(
-            data["on"]["pull_request"]["types"]
-        )
+    data = workflow("unit_test_linux.yml")
+    assert {"labeled", "unlabeled", "synchronize"} <= set(
+        data["on"]["pull_request"]["types"]
+    )
+    # The job also runs the examples, so a push that changes one starts it.
+    assert "examples/**" in data["on"]["push"]["paths"]
     unit = workflow("unit_test_linux.yml")["jobs"]["test"]["with"]
     assert "ci-full" in unit["full-suite"]
 
@@ -79,7 +77,7 @@ def test_linux_job_compiles_for_windows() -> None:
     step = source.split("- name: Compile the tests for Windows\n")[1].split("- name:")[
         0
     ]
-    assert "if: runner.os == 'Linux' && inputs.compile-for-windows" in step
+    assert "runner.os == 'Linux' && inputs.compile-for-windows" in step
     for path in WORKFLOWS.glob("*.yml"):
         if "compile-for-windows: false" in path.read_text(encoding="utf-8"):
             # A sanitizer backstop: it finds run-time faults, not build breaks.
@@ -89,6 +87,36 @@ def test_linux_job_compiles_for_windows() -> None:
     assert "inputs.full-suite && '--full'" in step
     assert "--target" not in step
     assert set(TARGETS) == {"windows-x64"}
+
+
+def native_steps() -> dict[str, dict[str, str]]:
+    steps = workflow("template_unit_test.yml")["jobs"]["build"]["steps"]
+    return {step["name"]: step for step in steps if "name" in step}
+
+
+def test_a_failing_unit_test_does_not_hide_the_examples() -> None:
+    steps = native_steps()
+    names = list(steps)
+    gate = "Compile and run the example gate"
+    # After the unit tests, whose library it reuses.
+    assert names.index("Run Native Unit Smoke") < names.index(gate)
+    assert names.index("Run All Unit Tests") < names.index(gate)
+    condition = steps[gate]["if"]
+    assert "!cancelled()" in condition
+    assert "run_smoke" not in condition and "run_tests" not in condition
+    assert "continue-on-error" not in steps[gate]
+    report = steps["Results by part"]
+    assert "!cancelled()" in report["if"]
+    assert set(report["env"]) == {"UNIT", "EXAMPLES", "WINDOWS"}
+
+
+def test_a_native_pass_needs_all_three_parts() -> None:
+    steps = native_steps()
+    record = steps["Record the native pass"]
+    assert record["run"].endswith("ci.ci_skip passed native_tests")
+    for part in ("run_smoke", "run_examples", "run_windows"):
+        assert f"steps.{part}.outcome == 'success'" in record["if"]
+    assert "always()" not in record["if"] and "cancelled()" not in record["if"]
 
 
 def test_reusable_unit_template_has_distinct_full_and_smoke_paths() -> None:

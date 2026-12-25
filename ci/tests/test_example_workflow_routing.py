@@ -33,10 +33,12 @@ def test_live_example_workflows_select_compile_tests() -> None:
     assert "Run Example Blink" not in template
     assert "Run All Examples" not in template
 
-    for os_name in ("linux", "macos"):
-        caller = (WORKFLOWS / f"example_test_{os_name}.yml").read_text(encoding="utf-8")
-        assert "example-group: CompileTests" in caller
-        assert "pull_request:" in caller
+    caller = (WORKFLOWS / "example_test_macos.yml").read_text(encoding="utf-8")
+    assert "example-group: CompileTests" in caller
+    assert "pull_request:" in caller
+    # Linux runs the gate in the unit test job, on the library built there.
+    unit = (WORKFLOWS / "template_unit_test.yml").read_text(encoding="utf-8")
+    assert "--examples --example-group CompileTests" in unit
 
 
 def test_nightly_and_full_sanitizer_select_full_examples() -> None:
@@ -173,7 +175,7 @@ def test_forge_pool_routing_contract() -> None:
                     inputs.get("lease-class") == "${{ vars.FORGE_POOL_LEASE_CLASS }}"
                 ), loc
                 assert inputs.get("lease-job"), loc
-    assert checked >= 28, f"expected >=28 Forge selector jobs, found {checked}"
+    assert checked >= 26, f"expected >=26 Forge selector jobs, found {checked}"
 
 
 def test_forge_health_probe_jq_semantics() -> None:
