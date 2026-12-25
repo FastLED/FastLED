@@ -10,13 +10,6 @@ on:
       board:
         type: string
         required: true
-      head-sha:
-        type: string
-        required: true
-      base-sha:
-        type: string
-        required: false
-        default: ''
 
 permissions:
   contents: read
@@ -123,7 +116,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: ${{ inputs.head-sha }}
           fetch-depth: 0
 
       - name: Set up uv
@@ -132,20 +124,20 @@ jobs:
           # [cache.pr] mode "none": restore on PRs, save only from master.
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
 
-      - name: Measure merge base and PR head
+      - name: Measure the target branch and the merge result
         env:
           BOARD: ${{ inputs.board }}
-          HEAD_SHA: ${{ inputs.head-sha }}
-          BASE_SHA: ${{ inputs.base-sha }}
         run: |
           set -euo pipefail
-          # The merge base may predate this script, so run the PR's copy.
+          # The base may predate this script, so run the merge result's copy.
           cp ci/memory_report.py "$RUNNER_TEMP/memory_report.py"
           mkdir -p out
-          if [ -n "$BASE_SHA" ]; then base="$(git merge-base "$HEAD_SHA" "$BASE_SHA")"; else base="$HEAD_SHA~1"; fi
-          git checkout --quiet "$base"
+          head="$(git rev-parse HEAD)"
+          # A pull request is checked out as its merge commit, whose first
+          # parent is the target branch.
+          git checkout --quiet "$head~1"
           uv run python "$RUNNER_TEMP/memory_report.py" collect --out "out/base-$BOARD.json" "$BOARD"
-          git checkout --quiet "$HEAD_SHA"
+          git checkout --quiet "$head"
           uv run python "$RUNNER_TEMP/memory_report.py" collect --out "out/head-$BOARD.json" "$BOARD"
 
       - uses: actions/upload-artifact@v7
