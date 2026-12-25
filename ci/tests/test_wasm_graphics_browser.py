@@ -591,3 +591,83 @@ def test_skipped_sketch_track_loads_once_the_player_is_free(
     }"""
     )
     assert result == {"whileBusy": 0, "loaded": ["/a.wav"]}
+
+
+def test_regex_search_runs_in_a_worker_with_a_deadline(graphics_page: Page) -> None:
+    result = cast(
+        dict[str, object],
+        graphics_page.evaluate(
+            """async () => {
+        const { RegexSearch } = await import('/src/engine/regexSearch.ts');
+        const settled = (search, done, what) => new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('no verdict: ' + what + ' state=' + search.state)), 20000);
+          const check = () => { if (done()) { clearTimeout(timer); resolve(); } };
+          search.subscribe(check);
+          check();
+        });
+        const lines = (...texts) => texts.map((plain) => ({ plain }));
+        const out = {};
+        out.invalid = RegexSearch.create('[x') === null;
+
+        // An ordinary pattern: verdicts arrive, and the same text is asked once.
+        let workers = 0;
+        let posted = [];
+        const counting = () => {
+          workers += 1;
+          const url = URL.createObjectURL(new Blob([`
+            let p; onmessage = (e) => {
+              if (typeof e.data.source === 'string') { p = new RegExp(e.data.source, 'i'); return; }
+              postMessage({ seq: e.data.seq, hits: e.data.lines.map((l) => p.test(l)) });
+            };`], { type: 'text/javascript' }));
+          const w = new Worker(url);
+          const post = w.postMessage.bind(w);
+          w.postMessage = (m) => { if (m.lines) posted.push(m.lines.length); post(m); };
+          return w;
+        };
+        const ok = RegexSearch.create('^set.p \\\\d+$', counting, 20000);
+        out.before = ok.matches('Setup 12');
+        ok.request(lines('Setup 12', 'setup', 'Setup 12', 'other'));
+        await settled(ok, () => ok.getVersion() > 0, 'first');
+        out.matches = [ok.matches('Setup 12'), ok.matches('setup'), ok.matches('other'), ok.matches('never asked')];
+        ok.request(lines('Setup 12', 'setup', 'new line 7'));
+        await settled(ok, () => ok.getVersion() > 1, 'second');
+        out.posted = posted.slice();
+        out.state = ok.state;
+        // Disposed and used again, it starts a new worker and still answers.
+        ok.dispose();
+        ok.request(lines('SETUP 99'));
+        await settled(ok, () => ok.matches('SETUP 99'), 'after dispose');
+        out.workers = workers;
+        ok.dispose();
+
+        // The real worker, and a pattern that backtracks without end.
+        const slow = RegexSearch.create('(a|a)*$', undefined, 400);
+        const t0 = performance.now();
+        slow.request(lines('fine', 'a'.repeat(40) + '!'));
+        out.requestReturnedAtOnce = performance.now() - t0 < 100;
+        await settled(slow, () => slow.state !== 'ready', 'slow');
+        out.slow = [slow.state, slow.matches('fine')];
+        const version = slow.getVersion();
+        slow.request(lines('later'));
+        out.slowStaysOff = slow.getVersion() === version;
+
+        // A page that may not start workers.
+        const none = RegexSearch.create('a', () => { throw new Error('blocked'); });
+        none.request(lines('a'));
+        out.unavailable = none.state;
+        return out;
+    }"""
+        ),
+    )
+    assert result == {
+        "invalid": True,
+        "before": False,
+        "matches": [True, False, False, False],
+        "posted": [3, 1],
+        "state": "ready",
+        "workers": 2,
+        "requestReturnedAtOnce": True,
+        "slow": ["timedOut", False],
+        "slowStaysOff": True,
+        "unavailable": "unavailable",
+    }
