@@ -56,6 +56,7 @@ FL_EXTERN_C_BEGIN
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_intr_alloc.h"
+#include "platforms/esp/32/core/release_output_pin.h"
 #include "platforms/esp/32/core/rom_gpio_compat.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -343,6 +344,10 @@ void I2sPeripheralEsp32DevEsp::deinitialize() FL_NO_EXCEPT {
     const int i2s_device = static_cast<int>(mConfig.mI2sPort);
     i2s_dev_t* const i2s = (i2s_device == 0) ? &I2S0 : &I2S1;
 
+    for (u8 lane = 0; lane < kMaxI2sLanes; ++lane) {
+        (void)routeLanePin(lane, -1);
+    }
+
     // Stop the peripheral first so DMA doesn't drift into the next
     // caller's buffer while we tear down. Then disable + free the ISR
     // handle. Then free the descriptor.
@@ -543,17 +548,14 @@ bool I2sPeripheralEsp32DevEsp::routeLanePin(u8 lane, i32 gpio_pin) FL_NO_EXCEPT 
         ? static_cast<int>(I2S0O_DATA_OUT0_IDX) + 8
         : static_cast<int>(I2S1O_DATA_OUT0_IDX);
 
+    // The lane moves to another pin, or to none (negative): the old pin must
+    // not keep sending I2S data.
+    if (mLaneRoutedPin[lane] != gpio_pin) {
+        detail::releaseOutputPin(mLaneRoutedPin[lane],
+                                 static_cast<u32>(base_signal + lane));
+        mLaneRoutedPin[lane] = -1;
+    }
     if (gpio_pin < 0) {
-        // Negative pin = clear routing. Detach the previously-routed pin
-        // (if any) by routing SIG_GPIO_OUT_IDX in its place, so the pin
-        // stops driving I2S data and returns to plain-GPIO control.
-        const i32 prev = mLaneRoutedPin[lane];
-        if (prev >= 0) {
-            esp_rom_gpio_connect_out_signal(static_cast<u32>(prev),
-                                             SIG_GPIO_OUT_IDX,
-                                             false, false);
-            mLaneRoutedPin[lane] = -1;
-        }
         return true;
     }
 

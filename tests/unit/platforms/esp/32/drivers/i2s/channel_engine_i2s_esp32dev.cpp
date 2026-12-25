@@ -269,6 +269,23 @@ FL_TEST_CASE("I2sEsp32Dev - show() with data initializes peripheral once") {
     FL_CHECK(mock.isInitialized());
 }
 
+FL_TEST_CASE("I2sEsp32Dev - the pin of a strip that is gone leaves its lane") {
+    resetMockState();
+    ChannelEngineI2sEsp32Dev engine(createMockPeripheral());
+    auto &mock = I2sPeripheralEsp32DevMock::instance();
+    engine.enqueue(makeChannelData(/*pin=*/4, /*bytes=*/3));
+    engine.enqueue(makeChannelData(/*pin=*/5, /*bytes=*/3));
+    engine.show();
+    FL_CHECK_EQ(mock.lastRoutedPinForLane(1), 5);
+    mock.simulateTransmitDone();
+    FL_REQUIRE(engine.poll() == IChannelDriver::DriverState::READY);
+
+    engine.enqueue(makeChannelData(/*pin=*/4, /*bytes=*/3));
+    engine.show();
+    FL_CHECK_EQ(mock.lastRoutedPinForLane(0), 4);
+    FL_CHECK_EQ(mock.lastRoutedPinForLane(1), -1);
+}
+
 FL_TEST_CASE("I2sEsp32Dev - show() moves state to BUSY, transmit fires") {
     resetMockState();
     ChannelEngineI2sEsp32Dev engine(createMockPeripheral());
