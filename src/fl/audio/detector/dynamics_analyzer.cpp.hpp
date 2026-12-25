@@ -40,7 +40,7 @@ void DynamicsAnalyzer::update(shared_ptr<Context> context) FL_NO_EXCEPT {
     // Add to history
     if (mRMSHistory.size() < mHistorySize) {
         mRMSHistory.push_back(mCurrentRMS);
-        mHistoryIndex = mRMSHistory.size();
+        mHistoryIndex = mRMSHistory.size() % mHistorySize;
     } else {
         mRMSHistory[mHistoryIndex] = mCurrentRMS;
         mHistoryIndex = (mHistoryIndex + 1) % mHistorySize;
@@ -177,9 +177,9 @@ void DynamicsAnalyzer::updateCompression() FL_NO_EXCEPT {
 }
 
 void DynamicsAnalyzer::setHistorySize(fl::size size) FL_NO_EXCEPT {
-    mHistorySize = size;
+    mHistorySize = fl::max(size, fl::size(1));
     mRMSHistory.clear();
-    mRMSHistory.reserve(size);
+    mRMSHistory.reserve(mHistorySize);
     mHistoryIndex = 0;
 }
 
