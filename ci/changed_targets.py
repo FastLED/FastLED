@@ -1,23 +1,21 @@
-"""Classify changed files by the platform families they can affect (#4933).
+"""Which boards a change builds: the one path-to-board table for every trigger.
 
-The memory report and the ESP32-S3 bloat gate both spend minutes building
-board firmware. A change under one platform directory cannot move another
-platform's binary, so both tools ask this module which platforms a pull
-request actually touches and skip the rest.
+The policy (docs/CI_MODES.md): FastLED normalizes its environment, so code that
+compiles on one platform is assumed to compile on all of them.
 
-Classification rules:
+- A change under one platform's directory builds only the board that represents
+  that platform.
+- Any other change under `src/` or `examples/`, including a path this table
+  does not know, is shared code and builds `SHARED_BOARD` alone. The host tests
+  run as well.
+- Docs, tests, CI and agent files build no board.
+- `ci/nightly_boards.py` builds every board once a night, and labels
+  (`ci-platform:*`) add boards to a pull request.
 
-- `src/platforms/wasm/**` and `src/platforms/stub/**` are ignored: the host
-  and WASM builds are not size targets and the user does not care about them.
-- `src/platforms/<family>/**` selects that family. `src/platforms/esp/8266`
-  is ESP8266, `src/platforms/esp/32` is ESP32, and anything else directly
-  under `src/platforms/esp/` affects both.
-- `src/platforms/shared/**`, dispatcher headers directly in
-  `src/platforms/`, and everything else under `src/` (including `src/fl/`
-  and `src/third_party/`) is common code: it can move any platform's size.
-- An unrecognized platform directory is treated as common code, so a new
-  platform still gets measured instead of silently skipped.
+`ci-labels.yml` (pull requests, the merge queue and pushes to master), the
+memory report and the ESP32-S3 bloat gate all read this table.
 
+    uv run ci/changed_targets.py --changed-file changed.txt --boards
     uv run ci/changed_targets.py --changed-file changed.txt --json
     uv run ci/changed_targets.py --changed-file changed.txt --affects esp32
 """
@@ -27,31 +25,152 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 
 COMMON = "common"
 
-# Platform directories whose changes never affect a measured board.
-IGNORED_PLATFORMS = frozenset({"wasm", "stub"})
+# Shared code builds here. `uno` has the smallest toolchain, and its Blink
+# compiles in well under a minute. AVR is also the platform least like the
+# Linux host that runs the tests: 16-bit int, no C++ standard library.
+SHARED_BOARD = "uno"
 
-# src/platforms/esp/<sub>/... -> family. Anything else under esp/ is both.
-ESP_SUBDIRS = {
-    "8266": "esp8266",
-    "32": "esp32",
+
+@dataclass(frozen=True, slots=True)
+class Platform:
+    """The family a directory belongs to and the board that stands for it."""
+
+    family: str
+    boards: tuple[str, ...]
+
+
+# Directories that only the host or WASM build compiles: no firmware to build.
+HOST_DIRS = frozenset({"apple", "posix", "stub", "wasm", "win"})
+
+# Directory below src/platforms/. The longest matching prefix wins. A directory
+# with no row, and every file directly in src/platforms/ or src/platforms/arm/,
+# is shared code. That includes platforms no CI board covers (nrf51, wch).
+PLATFORMS: dict[str, Platform] = {
+    "avr": Platform("avr", ("uno",)),
+    "avr/attiny": Platform("avr", ("attiny85",)),
+    "avr/atmega/m2560": Platform("avr", ("mega",)),
+    "avr/atmega/m32u4": Platform("avr", ("leonardo",)),
+    "avr/atmega/m4809": Platform("avr", ("nano_every",)),
+    # Headers directly in esp/ reach both chips' toolchains.
+    "esp": Platform("esp", ("esp32s3", "esp8266")),
+    "esp/8266": Platform("esp8266", ("esp8266",)),
+    "esp/32": Platform("esp32", ("esp32s3",)),
+    # The ESP32-S3 has no PARLIO peripheral, so it would compile this to nothing.
+    "esp/32/drivers/parlio": Platform("esp32", ("esp32c6",)),
+    "esp/32/drivers/parlio_rx": Platform("esp32", ("esp32c6",)),
+    # FASTLED_ESP32_HAS_I2S is the original ESP32 only; i2s/ also holds the S3's.
+    "esp/32/drivers/i2s": Platform("esp32", ("esp32dev", "esp32s3")),
+    "esp/32/drivers/i2s_rx": Platform("esp32", ("esp32dev",)),
+    "esp/32/drivers/i2s_spi": Platform("esp32", ("esp32dev",)),
+    # RMT4 is what ESP-IDF 4 and older use; IDF 5 builds compile RMT5 instead.
+    "esp/32/drivers/rmt/rmt_4": Platform("esp32", ("esp32dev_idf44",)),
+    "esp/32/drivers/rmt_rx/rmt_rx_4": Platform("esp32", ("esp32dev_idf44",)),
+    # Only the ESP32-P4 has the RGB LCD driver and the H.264 decoder.
+    "esp/32/drivers/lcd_cam": Platform("esp32", ("esp32p4",)),
+    "esp/32/codec": Platform("esp32", ("esp32p4",)),
+    # Only the RISC-V file here is part of any build.
+    "esp/32/interrupts": Platform("esp32", ("esp32c6",)),
+    "teensy": Platform("teensy", ("teensy41",)),
+    "arm/teensy": Platform("teensy", ("teensy41",)),
+    "arm/teensy/teensy31_32": Platform("teensy", ("teensy31",)),
+    "arm/teensy/teensy3_common": Platform("teensy", ("teensy31",)),
+    "arm/teensy/kinetis_spi": Platform("teensy", ("teensy31",)),
+    "arm/teensy/teensy36": Platform("teensy", ("teensy36",)),
+    "arm/teensy/teensy_lc": Platform("teensy", ("teensylc",)),
+    "arm/mxrt1062": Platform("teensy", ("teensy41",)),
+    "arm/k20": Platform("teensy", ("teensy31",)),
+    "arm/mk20dx": Platform("teensy", ("teensy31",)),
+    "arm/k66": Platform("teensy", ("teensy36",)),
+    "arm/kl26": Platform("teensy", ("teensylc",)),
+    "arm/rp": Platform("rp", ("rp2040",)),
+    "arm/rp/rp2350": Platform("rp", ("rp2350",)),
+    "arm/nrf52": Platform("nrf52", ("nrf52840_dk",)),
+    "arm/stm32": Platform("stm32", ("stm32f103c8",)),
+    "arm/giga": Platform("stm32", ("stm32h747xi",)),
+    "arm/samd": Platform("samd", ("samd21",)),
+    "arm/d21": Platform("samd", ("samd21",)),
+    "arm/d51": Platform("samd", ("samd51j",)),
+    "arm/same53": Platform("samd", ("clearcore",)),
+    "arm/sam": Platform("sam", ("sam3x8e_due",)),
+    "arm/renesas": Platform("renesas", ("uno_r4_wifi",)),
+    "arm/mgm240": Platform("silabs", ("mgm240",)),
+    "arm/silabs": Platform("silabs", ("mgm240",)),
+    "arm/lpc": Platform("lpc", ("lpc845",)),
+    "apollo3": Platform("apollo3", ("apollo3_red",)),
 }
 
-# src/platforms/arm/<sub>/... -> family.
-ARM_SUBDIRS = {
-    "teensy": "teensy",
-    "rp": "rp",
-    "nrf52": "nrf52",
-    "nrf": "nrf52",
-    "stm32": "stm32",
-}
+# Files below esp/32 whose name says that the directory's board skips them. The
+# first match wins over the directory.
+ESP32_FILES: tuple[tuple[str, Platform], ...] = (
+    ("idf3", Platform("esp32", ("esp32dev_idf33",))),
+    ("idf4", Platform("esp32", ("esp32dev_idf44",))),
+    ("riscv", Platform("esp32", ("esp32c6",))),
+)
 
-# Platform families that are directly a top-level platform directory.
-DIRECT_PLATFORMS = frozenset({"avr", "esp8266", "esp32"})
+# Files outside src/ and examples/ that change how a board builds.
+BUILD_FILES = frozenset(
+    {
+        "CMakeLists.txt",
+        "component.mk",
+        "idf_component.yml",
+        "library.json",
+        "library.properties",
+        "platformio.ini",
+    }
+)
+
+
+def _parts(path: str) -> list[str]:
+    return path.strip().replace("\\", "/").split("/")
+
+
+def _is_doc(path: str) -> bool:
+    # Not every .txt: src/CMakeLists.txt is a build file.
+    return path.strip().lower().endswith((".md", "readme.txt"))
+
+
+def platform_for(path: str) -> Platform | None:
+    """The table row for one path, or None when no single platform owns it."""
+    parts = _parts(path)
+    if parts[:2] != ["src", "platforms"]:
+        return None
+    directory = parts[2:-1]
+    if directory[:2] == ["esp", "32"]:
+        for word, platform in ESP32_FILES:
+            if word in parts[-1].lower():
+                return platform
+    for length in range(len(directory), 0, -1):
+        found = PLATFORMS.get("/".join(directory[:length]))
+        if found is not None:
+            return found
+    return None
+
+
+def _is_host_only(path: str) -> bool:
+    parts = _parts(path)
+    return (
+        len(parts) > 3 and parts[:2] == ["src", "platforms"] and parts[2] in HOST_DIRS
+    )
+
+
+def boards_for(paths: list[str]) -> list[str]:
+    """Boards to build for a change set. Deleted and renamed files count too."""
+    boards: set[str] = set()
+    for path in paths:
+        if not path.strip() or _is_doc(path) or _is_host_only(path):
+            continue
+        platform = platform_for(path)
+        if platform is not None:
+            boards.update(platform.boards)
+        elif _parts(path)[0] in ("src", "examples") or path.strip() in BUILD_FILES:
+            boards.add(SHARED_BOARD)
+    return sorted(boards)
 
 
 def classify(path: str) -> str | None:
@@ -59,28 +178,12 @@ def classify(path: str) -> str | None:
 
     The literal `COMMON` means the change can affect every platform.
     """
-    parts = path.strip().replace("\\", "/").split("/")
-    if len(parts) < 2 or parts[0] != "src":
-        # CI scripts, workflow files and docs only exercise the tooling.
-        return COMMON
-    if parts[1] != "platforms":
-        return COMMON
-    if len(parts) < 3:
-        # A dispatcher header directly in src/platforms/.
-        return COMMON
-    family = parts[2]
-    if family in IGNORED_PLATFORMS:
+    if _is_host_only(path):
         return None
-    if family == "shared":
-        return COMMON
-    sub = parts[3] if len(parts) > 3 else ""
-    if family == "esp":
-        return ESP_SUBDIRS.get(sub, "esp")
-    if family == "arm":
-        return ARM_SUBDIRS.get(sub, COMMON)
-    if family in DIRECT_PLATFORMS:
-        return family
-    return COMMON
+    platform = platform_for(path)
+    # CI scripts, workflow files and docs only exercise the tooling, but a gate
+    # that asks "can this affect my board" has to assume they can.
+    return platform.family if platform is not None else COMMON
 
 
 def affected(paths: list[str]) -> tuple[bool, frozenset[str]]:
@@ -122,6 +225,13 @@ def _read_changed(path: Path) -> list[str]:
     ]
 
 
+class Args(argparse.Namespace):
+    changed_file: Path = Path()
+    boards: bool = False
+    json: bool = False
+    affects: str | None = None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -133,6 +243,11 @@ def main() -> int:
         help="File with one changed path per line (git diff --name-only output).",
     )
     parser.add_argument(
+        "--boards",
+        action="store_true",
+        help="Print the boards this change builds as a JSON list.",
+    )
+    parser.add_argument(
         "--json", action="store_true", help="Print the classification as JSON."
     )
     parser.add_argument(
@@ -140,12 +255,15 @@ def main() -> int:
         metavar="PLATFORM",
         help="Exit 0 if the change can affect PLATFORM (or common code), 1 otherwise.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(namespace=Args())
 
     paths = _read_changed(args.changed_file)
+    if args.boards:
+        print(json.dumps(boards_for(paths)))
+        return 0
     common, platforms = affected(paths)
     if args.affects:
-        return 0 if (common or args.affects in platforms) else 1
+        return 0 if affects_platform(paths, args.affects) else 1
     if args.json:
         sys.stdout.write(
             json.dumps(

@@ -163,6 +163,7 @@ def _make_args(**overrides) -> Args:
         decode=None,
         frames=None,
         max_power_mw=None,
+        wire_check=False,
         tight_timing=False,
         tight_timing_iterations=8,
         tight_timing_max_overhead_us=2000,
@@ -234,6 +235,7 @@ def _make_ctx(**overrides) -> RunContext:
         net_peer_mode=False,
         ota_mode=False,
         ble_mode=False,
+        ble_lifecycle=False,
         decode_mode=False,
         gpio_only_mode=False,
         parallel_mode=False,
@@ -246,7 +248,7 @@ def _make_ctx(**overrides) -> RunContext:
     # Auto-create a mock driver if not explicitly provided
     if defaults["build_driver"] is None:
         defaults["build_driver"] = _make_mock_driver()
-    return RunContext(**defaults)
+    return RunContext(**defaults)  # pyright: ignore[reportAny] - kwargs from test overrides
 
 
 # ============================================================

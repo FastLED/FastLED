@@ -133,10 +133,10 @@ jobs:
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') }}
     env:
       FASTLED_NATIVE_CLANG: soldr
-      # Prevent fbuild's 5% disk budget from evicting active toolchains on Dell's 8 GiB RUNNER_TEMP tmpfs.
-      FBUILD_CACHE_INSTALLED_BUDGET: 5G
-      FBUILD_CACHE_ARCHIVE_BUDGET: 2G
-      FBUILD_CACHE_HIGH_WATERMARK: 6G
+      # The audit runs the cross compilers after fbuild has finished with them.
+      # Background GC evicted one before it was measured (FastLED/fbuild#2556).
+      # Later jobs in the same runner slot still trim the cache to its budget.
+      FBUILD_DISABLE_BACKGROUND_GC: "1"
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -147,10 +147,17 @@ jobs:
         with:
           python-version: '3.10'
 
+      # One uv cache per host is shared by all jobs there, and has lost files under
+      # running jobs. Keep ours next to the checkout, off the small RUNNER_TEMP.
+      - name: Isolate uv on self-hosted runners
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "UV_CACHE_DIR=$(dirname "$GITHUB_WORKSPACE")/uv-cache" >> "$GITHUB_ENV"
+
       - uses: astral-sh/setup-uv@v7
         with:
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
-          enable-cache: true
+          enable-cache: ${{ runner.environment != 'self-hosted' }}
 
       - name: Install audit tools
         run: |
@@ -192,7 +199,8 @@ jobs:
           done
           for driver in xtensa-esp32-elf-g++ riscv32-esp-elf-g++ arm-none-eabi-g++; do
             selected=''
-            mapfile -t compilers < <(find "$FBUILD_CACHE_DIR/toolchains" -type f -name "$driver" | sort)
+            find "$FBUILD_CACHE_DIR/toolchains" -type f -name "$driver" | sort > "$RUNNER_TEMP/compilers.txt"
+            mapfile -t compilers < "$RUNNER_TEMP/compilers.txt"
             for compiler in "${compilers[@]}"; do
               version="$("$compiler" -dumpversion)"
               if [[ "$driver" != arm-none-eabi-g++ && "$version" != 14* ]]; then

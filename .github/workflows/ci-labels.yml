@@ -8,6 +8,13 @@ on:
     branches: [master]
     types: [opened, synchronize, reopened, labeled, unlabeled]
   merge_group:
+  # Nightly board matrix (ci/nightly_boards.py): a few boards every half hour,
+  # then a report. It starts after 08:00, when the whole runner pool is up.
+  schedule:
+    - cron: '20,50 8-13 * * *'
+      timezone: America/Los_Angeles
+    - cron: '20 15 * * *'
+      timezone: America/Los_Angeles
 
 permissions:
   contents: read
@@ -17,7 +24,7 @@ permissions:
 # Label consumption gets its own group so a burst of label events cannot
 # cancel the removal before it runs (GEN-031 clauses 2 and 4).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name == 'ci-full' && 'consume' || 'validate' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name == 'ci-full' && 'consume' || github.event_name == 'schedule' && github.event.schedule || 'validate' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -49,16 +56,45 @@ jobs:
         run: gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label ci-full
 
   validate:
-    if: github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'schedule' && (github.event.pull_request == null || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
+    outputs:
+      boards: ${{ steps.boards.outputs.boards }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: astral-sh/setup-uv@v7
         with:
           save-cache: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+      # One table (ci/changed_targets.py) decides for pull requests, the merge
+      # queue and master. GitHub compares a pull request with its merge base;
+      # the other two compare two trees, so no history is needed.
+      - name: Pick the boards this change builds
+        id: boards
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request)
+              # previous_filename: moving a file out of a platform changes it too.
+              gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+                --jq '.[] | .filename, (.previous_filename // empty)' > changed.txt
+              ;;
+            merge_group | push)
+              git fetch --quiet --depth=1 origin "$BASE_SHA"
+              git diff --name-only --no-renames "$BASE_SHA" HEAD > changed.txt
+              ;;
+            *) : > changed.txt ;;
+          esac
+          boards="$(uv run --no-project python ci/changed_targets.py --changed-file changed.txt --boards)"
+          echo "boards=$boards" >> "$GITHUB_OUTPUT"
+          echo "Boards for this change: $boards ($(wc -l < changed.txt) files)" >> "$GITHUB_STEP_SUMMARY"
+          rm changed.txt
       - name: Check registry and generated board gates
         run: bash ci-labels check
       - name: Check GitHub label catalog
@@ -89,6 +125,45 @@ jobs:
           uv tool run --python 3.12
           --from git+https://github.com/zackees/ci.yml@5ac6eed923bbc6c78c088b96e5ffcc977ad20701
           ci-lint cache budget --repo "$GITHUB_WORKSPACE" --default-branch master
+
+  # Every board this change builds; docs, tests and CI changes build none.
+  # The other platforms are built by the nightly matrix below.
+  boards:
+    needs: validate
+    if: needs.validate.outputs.boards != '' && needs.validate.outputs.boards != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        board: ${{ fromJSON(needs.validate.outputs.boards) }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      pull-requests: read
+    uses: ./.github/workflows/build_template.yml
+    with:
+      args: ${{ matrix.board }} --examples Blink
+
+  nightly-boards:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          save-cache: false
+      - name: Start or report the nightly board matrix
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NIGHTLY_STEP: ${{ github.event.schedule == '20,50 8-13 * * *' && 'dispatch' || 'report' }}
+        run: uv run python -m ci.nightly_boards "$NIGHTLY_STEP"
 
   # Merge queue gate. The queue tests the exact merge result with the same
   # smoke inventory the standalone wrappers run on PRs; GitHub cannot require
@@ -185,105 +260,6 @@ jobs:
       full-suite: false
       reserved-runs-on: ${{ needs.reserve-unit-linux.outputs.runs-on }}
 
-  queue-unit-windows:
-    if: github.event_name == 'merge_group'
-    uses: ./.github/workflows/template_unit_test.yml
-    with:
-      os: windows-latest
-      full-suite: false
-
-  reserve-examples-linux:
-    name: Reserve queue example test runner
-    if: >-
-      github.event_name == 'merge_group'
-      && vars.FORGE_POOL_LEASE_CLASS != ''
-      && vars.FORGE_POOL_LABELS != ''
-      && vars.FORGE_POOL_MODE != 'hosted'
-    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
-    timeout-minutes: 2
-    permissions:
-      id-token: write
-    outputs:
-      runs-on: ${{ steps.reserve.outputs.runs-on || '' }}
-    steps:
-      - name: Check Dell pool availability
-        id: health
-        if: >-
-          vars.FORGE_POOL_LABELS != ''
-          && vars.FORGE_POOL_LEASE_CLASS != ''
-          && vars.FORGE_POOL_MODE != 'hosted'
-          && github.event_name != 'pull_request_target'
-          && (github.event_name != 'pull_request'
-              || github.event.pull_request.head.repo.full_name == github.repository)
-        continue-on-error: true
-        env:
-          FORGE_ORG: ${{ github.repository_owner }}
-          FORGE_POOL_LABELS: ${{ vars.FORGE_POOL_LABELS }}
-          HOSTED_FALLBACK: ubuntu-24.04
-        run: |
-          set -uo pipefail
-          # Overflow to hosted if Signal definitively reports zero online,
-          # fresh (age_s <= 180), undrained Dell dispatchers for this pool.
-          # Unknown or transient Signal errors keep Forge-CI first.
-          status="$(curl --fail --silent --max-time 3 "https://signal.forge-ci.com/v1/pool?org=${FORGE_ORG}" 2>/dev/null || true)"
-          compact_pool="$(jq -ce 'select(type == "array")' <<<"$FORGE_POOL_LABELS" 2>/dev/null || printf '%s' "$FORGE_POOL_LABELS" | tr -d '\r\n')"
-          compact_hosted="$(printf '%s' "$HOSTED_FALLBACK" | tr -d '\r\n')"
-          if [ -n "$status" ] && jq -e --arg org "$FORGE_ORG" --argjson wanted "$FORGE_POOL_LABELS" '
-            .schema == "forge-ci.pool-status" and .version == 1
-            and (.orgs | type) == "object"
-            and ((if (.max_age_s | type) == "number" and .max_age_s >= 0 and .max_age_s < 30 then .max_age_s else 30 end) as $max_age
-              | (.orgs | to_entries | map(select((.key | ascii_downcase) == ($org | ascii_downcase))) | .[0].value) as $e
-              | ($e != null and $e.state == "ok" and $e.stale == false
-                 and ($e.age_s | type) == "number" and $e.age_s >= 0 and $e.age_s <= $max_age
-                 and ($e.dispatcher | type) == "object" and ($e.dispatcher.hosts | type) == "array"
-                 and all($e.dispatcher.hosts[];
-                       type == "object"
-                       and (.labels | type) == "array" and all(.labels[]; type == "string")
-                       and (.age_s | type) == "number" and .age_s >= 0))
-              and ([$e.dispatcher.hosts[]
-                    | select(
-                        (($wanted | map(ascii_downcase)) - (.labels | map(ascii_downcase)) | length) == 0
-                        and .age_s <= 180
-                        and ((if (.hold | type) == "object" and (.hold.reason | type) == "string" then .hold.reason else "" end)
-                             | ascii_downcase | IN("drain", "drained", "draining") | not)
-                      )] | length) == 0)
-          ' <<<"$status" >/dev/null 2>&1; then
-            echo "::notice::No online, undrained Dell dispatcher matches FORGE_POOL_LABELS; overflowing to ${compact_hosted}"
-            echo "fallback=${compact_hosted}" >> "$GITHUB_OUTPUT"
-          else
-            echo "fallback=${compact_pool}" >> "$GITHUB_OUTPUT"
-          fi
-      - id: reserve
-        if: >-
-          vars.FORGE_POOL_LABELS != ''
-          && vars.FORGE_POOL_LEASE_CLASS != ''
-          && vars.FORGE_POOL_MODE != 'hosted'
-          && github.event_name != 'pull_request_target'
-          && (github.event_name != 'pull_request'
-              || github.event.pull_request.head.repo.full_name == github.repository)
-        continue-on-error: true
-        uses: forge-ci/ci.yml/actions/pool-select@837ae7f3ed55d1aaa74044601a62842845400d67
-        with:
-          source: lease
-          labels: ${{ vars.FORGE_POOL_LABELS }}
-          onboarded-labels: ${{ vars.FORGE_POOL_LABELS }}
-          # Forge-CI first: a declined lease falls back to the Dell pool
-          # (dynamic JIT), not hosted. Forks and FORGE_POOL_MODE=hosted
-          # skip this step; the job output default keeps them hosted.
-          fallback: ${{ steps.health.outputs.fallback || vars.FORGE_POOL_LABELS }}
-          lease-class: ${{ vars.FORGE_POOL_LEASE_CLASS }}
-          lease-job: queue-examples-linux
-
-  queue-examples-linux:
-    needs: reserve-examples-linux
-    if: ${{ !cancelled() && github.event_name == 'merge_group' }}
-    uses: ./.github/workflows/template_example_test.yml
-    with:
-      os: ubuntu-24.04
-      build-mode: debug-thin
-      example-group: CompileTests
-      reserved-runs-on: ${{ needs.reserve-examples-linux.outputs.runs-on }}
-
   # Merge queue gate: refuse a PR with unresolved CodeRabbit review threads,
   # unless CodeRabbit is rate limited (exhausted) and cannot re-review.
   queue-coderabbit:
@@ -308,8 +284,8 @@ jobs:
   # reviewing a fork PR's workflow changes remains a precondition of enqueueing.
   ci-summary:
     name: CI summary
-    if: always()
-    needs: [validate, queue-unit-linux, queue-unit-windows, queue-examples-linux, queue-coderabbit]
+    if: always() && github.event_name != 'schedule'
+    needs: [validate, boards, queue-unit-linux, queue-coderabbit]
     runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     timeout-minutes: 2
     steps:

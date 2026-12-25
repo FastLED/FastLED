@@ -1,11 +1,16 @@
 """The routine native smoke inventory must never silently become a full sweep."""
 
 import io
+import os
+import re
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
+from running_process import CompletedProcess, RunningProcess
 
+from ci.cross_build import TARGETS
 from ci.native_ci import CPP_SMOKE, PY_SMOKE, main
 
 
@@ -49,22 +54,69 @@ def test_smoke_cli_emits_binary_lf_for_windows_bash_mapfile(monkeypatch) -> None
 
 
 def test_full_label_retriggers_exact_sha_native_suites() -> None:
-    for filename in (
-        "unit_test_linux.yml",
-        "unit_test_windows.yml",
-        "example_test_linux.yml",
-        "example_test_windows.yml",
-    ):
-        data = workflow(filename)
-        assert {"labeled", "unlabeled", "synchronize"} <= set(
-            data["on"]["pull_request"]["types"]
-        )
-    for filename in ("unit_test_linux.yml", "unit_test_windows.yml"):
-        data = workflow(filename)
-        assert "full-suite" in data["jobs"]["test"]["with"]
-    windows_unit = workflow("unit_test_windows.yml")
-    assert "ci-full" in windows_unit["jobs"]["test"]["with"]["full-suite"]
-    assert "ci-full" in workflow("example_test_windows.yml")["jobs"]["test"]["if"]
+    data = workflow("unit_test_linux.yml")
+    assert {"labeled", "unlabeled", "synchronize"} <= set(
+        data["on"]["pull_request"]["types"]
+    )
+    # The job also runs the examples, so a push that changes one starts it.
+    assert "examples/**" in data["on"]["push"]["paths"]
+    unit = workflow("unit_test_linux.yml")["jobs"]["test"]["with"]
+    assert "ci-full" in unit["full-suite"]
+
+
+def test_no_workflow_uses_a_windows_machine() -> None:
+    """Windows is compiled on Linux by ci/cross_build.py."""
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            code = line.split("#", 1)[0]
+            assert not re.search(r"\bwindows-(latest|\d)", code), (path.name, line)
+
+
+def test_linux_job_compiles_for_windows() -> None:
+    source = (WORKFLOWS / "template_unit_test.yml").read_text(encoding="utf-8")
+    step = source.split("- name: Compile the tests for Windows\n")[1].split("- name:")[
+        0
+    ]
+    assert "runner.os == 'Linux' && inputs.compile-for-windows" in step
+    for path in WORKFLOWS.glob("*.yml"):
+        if "compile-for-windows: false" in path.read_text(encoding="utf-8"):
+            # A sanitizer backstop: it finds run-time faults, not build breaks.
+            assert path.name == "full_sanitizer_linux.yml"
+    assert "continue-on-error" not in step
+    # The full suite compiles everything; no target may be left out by hand.
+    assert "inputs.full-suite && '--full'" in step
+    assert "--target" not in step
+    assert set(TARGETS) == {"windows-x64"}
+
+
+def native_steps() -> dict[str, dict[str, str]]:
+    steps = workflow("template_unit_test.yml")["jobs"]["build"]["steps"]
+    return {step["name"]: step for step in steps if "name" in step}
+
+
+def test_a_failing_unit_test_does_not_hide_the_examples() -> None:
+    steps = native_steps()
+    names = list(steps)
+    gate = "Compile and run the example gate"
+    # After the unit tests, whose library it reuses.
+    assert names.index("Run Native Unit Smoke") < names.index(gate)
+    assert names.index("Run All Unit Tests") < names.index(gate)
+    condition = steps[gate]["if"]
+    assert "!cancelled()" in condition
+    assert "run_smoke" not in condition and "run_tests" not in condition
+    assert "continue-on-error" not in steps[gate]
+    report = steps["Results by part"]
+    assert "!cancelled()" in report["if"]
+    assert set(report["env"]) == {"UNIT", "EXAMPLES", "WINDOWS"}
+
+
+def test_a_native_pass_needs_all_three_parts() -> None:
+    steps = native_steps()
+    record = steps["Record the native pass"]
+    assert record["run"].endswith("ci.ci_skip passed native_tests")
+    for part in ("run_smoke", "run_examples", "run_windows"):
+        assert f"steps.{part}.outcome == 'success'" in record["if"]
+    assert "always()" not in record["if"] and "cancelled()" not in record["if"]
 
 
 def test_reusable_unit_template_has_distinct_full_and_smoke_paths() -> None:
@@ -74,7 +126,6 @@ def test_reusable_unit_template_has_distinct_full_and_smoke_paths() -> None:
     assert "bash ci-native cpp" in source
     assert "uv run test.py --py --clean" in source
     assert "./test --clang --no-parallel --unit" in source
-    assert "github.event.pull_request.head.sha || github.sha" in source
 
 
 def test_esp32s3_full_sweep_has_bounded_timeout_headroom() -> None:
@@ -94,14 +145,127 @@ def test_ci_platforms_unit_test_opens_every_host_suite() -> None:
     # OSes, exactly where ci-full opens them -- and nowhere else.
     host = {
         "unit_test_linux.yml": ("test", "full-suite"),
-        "unit_test_windows.yml": ("test", "full-suite"),
     }
     for name, (job, key) in host.items():
         assert "ci-platforms-unit-test" in workflow(name)["jobs"][job]["with"][key]
-    for name in (
-        "unit_test_macos.yml",
-        "example_test_macos.yml",
-        "example_test_windows.yml",
-    ):
+    for name in ("unit_test_macos.yml", "example_test_macos.yml"):
         jobs = workflow(name)["jobs"]
         assert all("ci-platforms-unit-test" in job["if"] for job in jobs.values()), name
+
+
+SMOKE_STEPS = ("Python smoke tests", "Run Native Unit Smoke")
+
+
+def run_smoke_step(
+    tmp_path: Path, name: str, inventory: str, test_exit: int = 0
+) -> tuple[int, list[str]]:
+    """Run a real smoke step with stub commands; return its exit code and tests.
+
+    `inventory` is the body of the stub `ci-native`. The stub test commands log
+    their arguments, then exit with `test_exit`.
+    """
+    steps = workflow("template_unit_test.yml")["jobs"]["build"]["steps"]
+    script = next(step["run"] for step in steps if step.get("name") == name)
+    bin_dir = tmp_path / "bin"
+    runner_temp = tmp_path / "runner temp"
+    bin_dir.mkdir()
+    runner_temp.mkdir()
+    log = tmp_path / "ran.txt"
+    runner = f'#!/usr/bin/env bash\necho "$@" >> "{log}"\nexit {test_exit}\n'
+    (tmp_path / "ci-native").write_text(inventory)
+    for stub in (tmp_path / "test", bin_dir / "uv"):
+        stub.write_text(runner)
+        stub.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "RUNNER_TEMP": str(runner_temp),
+        "FASTLED_BUILD_MODE": "debug",
+    }
+    # The flags GitHub uses for `shell: bash`.
+    result = RunningProcess.run(
+        ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    return result.returncode, log.read_text().splitlines() if log.exists() else []
+
+
+posix_only = pytest.mark.skipif(os.name == "nt", reason="stubs are POSIX scripts")
+
+
+@posix_only
+@pytest.mark.parametrize("name", SMOKE_STEPS)
+def test_smoke_step_runs_every_listed_test(tmp_path: Path, name: str) -> None:
+    code, ran = run_smoke_step(tmp_path, name, "printf 'one\\ntwo\\n'\n")
+    assert code == 0
+    assert "one" in " ".join(ran) and "two" in " ".join(ran)
+
+
+@posix_only
+@pytest.mark.parametrize("name", SMOKE_STEPS)
+def test_smoke_step_fails_when_a_test_fails(tmp_path: Path, name: str) -> None:
+    code, ran = run_smoke_step(tmp_path, name, "echo one\n", test_exit=3)
+    assert code == 3
+    assert len(ran) == 1
+
+
+@posix_only
+@pytest.mark.parametrize("name", SMOKE_STEPS)
+@pytest.mark.parametrize("inventory", ["true\n", "exit 7\n", "echo one\nexit 7\n"])
+def test_smoke_step_fails_on_an_empty_or_broken_inventory(
+    tmp_path: Path, name: str, inventory: str
+) -> None:
+    code, ran = run_smoke_step(tmp_path, name, inventory)
+    assert code != 0
+    assert ran == []
+
+
+def test_workflows_do_not_read_process_substitution() -> None:
+    # `mapfile < <(cmd)` drops cmd's exit status, and is the likely
+    # trigger of a Git Bash crash (FastLED #5778). Write to a file first.
+    files = [p for p in (ROOT / ".github").rglob("*") if p.suffix in (".yml", ".yaml")]
+    assert files
+    offenders = [
+        str(path.relative_to(ROOT))
+        for path in files
+        if re.search(r"<\s*<\(", path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("full", "smoke", "passed"),
+    [
+        ("skipped", "success", True),
+        ("success", "skipped", True),
+        ("skipped", "failure", False),
+        ("skipped", "skipped", False),  # an earlier step, such as lint, failed
+        ("skipped", "cancelled", False),
+    ],
+)
+def test_summary_claims_a_pass_only_when_the_tests_ran(
+    tmp_path: Path, full: str, smoke: str, passed: bool
+) -> None:
+    steps = workflow("template_unit_test.yml")["jobs"]["build"]["steps"]
+    step = next(s for s in steps if s.get("name") == "Test summary and failure logs")
+    assert step.get("env") == {
+        "FULL_OUTCOME": "${{ steps.run_tests.outcome }}",
+        "SMOKE_OUTCOME": "${{ steps.run_smoke.outcome }}",
+    }
+    result: CompletedProcess[str] = RunningProcess.run(
+        ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={**os.environ, "FULL_OUTCOME": full, "SMOKE_OUTCOME": smoke},
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    assert result.returncode == 0
+    assert ("ALL UNIT TESTS PASSED" in result.stdout) is passed

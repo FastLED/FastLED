@@ -55,6 +55,7 @@ MEMORY_BENCH_CONFLICT_FLAGS = (
     "embedded_fs_format_fixture",
     "pin_toggle_rx",
     "ws2812_loopback",
+    "wire_check",
     "tight_timing",
     "parallel",
     "legacy",
@@ -73,6 +74,32 @@ MEMORY_BENCH_CONFLICT_FLAGS = (
     "color_pattern",
     "tx_pin",
     "rx_pin",
+)
+
+
+# Modes that return before the normal test matrix, where the wire check runs.
+WIRE_CHECK_CONFLICT_FLAGS = (
+    "simd",
+    "coroutine",
+    "ieee754",
+    "math",
+    "fft",
+    "mp3",
+    "net",
+    "net_server",
+    "net_client",
+    "net_peer",
+    "ota",
+    "ble",
+    "decode",
+    "watchdog_soak",
+    "rpc_smoke",
+    "static_init",
+    "static_init_no_lto",
+    "perf_wave2d",
+    "rp_spi_loopback",
+    "rp_spi_public_api",
+    "usb_console",
 )
 
 
@@ -247,6 +274,9 @@ class Args:
     frames: int | None
     max_power_mw: list[int] | None
 
+    # PARLIO wire comparison (#5803)
+    wire_check: bool
+
     # Tight timing metric (#2991)
     tight_timing: bool
     tight_timing_iterations: int
@@ -268,6 +298,10 @@ class Args:
     lane_pins: str | None = None
     driver_binding: str | None = None
     spi_streaming: bool = False
+    # With spi_streaming: route the bench through ESP32SPIOutput (#3715).
+    spi_direct: bool = False
+    # With ble: also check reconnect and stop/restart (#3955).
+    ble_lifecycle: bool = False
 
     # USB serials given as SER=<serial>. `upload_port` / `peer_upload_port` hold
     # the nodes those boards had at startup.
@@ -528,6 +562,11 @@ See Also:
             help="ESP32-S3 native SPI2 APA102/SK9822 memory and full-frame SPI3-slave loopback",
         )
         parser.add_argument(
+            "--spi-direct",
+            action="store_true",
+            help="With --spi-streaming: capture ESP32SPIOutput (channel API off) instead of the channel driver",
+        )
+        parser.add_argument(
             "--define",
             action="append",
             metavar="NAME[=VALUE]",
@@ -696,6 +735,11 @@ See Also:
             "--ble",
             action="store_true",
             help="ESP32 starts BLE GATT server; host connects via Bleak and validates ping/pong",
+        )
+        ble_group.add_argument(
+            "--ble-lifecycle",
+            action="store_true",
+            help="With --ble: ping again after a disconnect, and again after stopBle/startBle, without a reset",
         )
 
         # Decode autoresearch mode (host-only or device)
@@ -1037,6 +1081,14 @@ See Also:
         )
 
         parser.add_argument(
+            "--wire-check",
+            action="store_true",
+            help="ESP32 --parlio: after the normal tests, compare frames of up "
+            "to 2,720 LEDs bit by bit on the wire and report the longest LOW "
+            "inside them. Reads the TX pin itself, so it needs no jumper.",
+        )
+
+        parser.add_argument(
             "--max-power-mw",
             type=_parse_power_budgets,
             default=None,
@@ -1130,6 +1182,28 @@ See Also:
                     + ", ".join("--" + name.replace("_", "-") for name in conflicts)
                 )
 
+        bench_values: dict[str, object] = vars(parsed)
+        spi_direct = bench_values["spi_direct"] is True
+        wire_check = bench_values["wire_check"] is True
+        if wire_check and not bench_values["parlio"]:
+            parser.error("--wire-check requires --parlio")
+        if wire_check:
+            skipping = [
+                name
+                for name in WIRE_CHECK_CONFLICT_FLAGS
+                if bench_values.get(name) not in (None, False)
+            ]
+            if skipping:
+                parser.error(
+                    "--wire-check would not run with: "
+                    + ", ".join("--" + name.replace("_", "-") for name in skipping)
+                )
+        ble_lifecycle = bench_values["ble_lifecycle"] is True
+        if spi_direct and not bench_values["spi_streaming"]:
+            parser.error("--spi-direct requires --spi-streaming")
+        if ble_lifecycle and not bench_values["ble"]:
+            parser.error("--ble-lifecycle requires --ble")
+
         if parsed.driver_binding or parsed.spi_streaming:
             conflicts = memory_bench_conflicts(parsed)
             # Inspect raw optional values before restoring the normal defaults:
@@ -1186,6 +1260,7 @@ See Also:
             spi_provider_native=parsed.spi_provider_native,
             driver_binding=parsed.driver_binding,
             spi_streaming=parsed.spi_streaming,
+            spi_direct=spi_direct,
             rpc_smoke=parsed.rpc_smoke,
             static_init=parsed.static_init,
             static_init_no_lto=parsed.static_init_no_lto,
@@ -1229,6 +1304,7 @@ See Also:
             peer_upload_serial=parse_serial_selector(peer_port_selector),
             ota=parsed.ota,
             ble=parsed.ble,
+            ble_lifecycle=ble_lifecycle,
             parallel=parsed.parallel,
             decode=parsed.decode,
             pin_toggle_rx=parsed.pin_toggle_rx,
@@ -1246,6 +1322,7 @@ See Also:
             test_fault_emit=parsed.test_fault_emit,
             frames=parsed.frames,
             max_power_mw=parsed.max_power_mw,
+            wire_check=wire_check,
             tight_timing=parsed.tight_timing,
             tight_timing_iterations=parsed.tight_timing_iterations,
             tight_timing_max_overhead_us=parsed.tight_timing_max_overhead_us,

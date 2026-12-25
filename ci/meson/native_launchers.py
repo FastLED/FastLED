@@ -10,9 +10,12 @@ Also provides zccache binary discovery for the compiler cache integration.
 """
 # pyright: reportMissingImports=false, reportUnknownVariableType=false
 
+import hashlib
 import os
+import shlex
 import shutil
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, cast
@@ -78,12 +81,14 @@ class WasmNativeEntries:
     wasm_ld: str
 
 
-# Opt-in: FASTLED_NATIVE_CLANG=soldr takes the native (Linux host) compiler
-# from soldr's managed LLVM bundle instead of clang-tool-chain. The bundle
+# Linux hosts take the native compiler, archiver, linker bridge, clang-query and
+# llvm-symbolizer from soldr's managed LLVM bundle (soldr >=0.9.53). The bundle
 # ships its own libxml2/libz, so it does not break when a runner image drops
-# libxml2.so.2. Requires soldr >=0.9.53 with `cc --clang`.
+# libxml2.so.2. FASTLED_NATIVE_CLANG=clang-tool-chain is the temporary way back.
+# macOS and Windows hosts always use clang-tool-chain.
 SOLDR_CLANG_ENV = "FASTLED_NATIVE_CLANG"
 SOLDR_CLANG_VALUE = "soldr"
+CLANG_TOOL_CHAIN_VALUE = "clang-tool-chain"
 
 
 @dataclass(slots=True)
@@ -96,18 +101,26 @@ class SoldrClang:
 
 
 def soldr_clang_requested() -> bool:
-    """Return whether this Linux host opted into soldr's native compiler."""
-    return (
-        sys.platform.startswith("linux")
-        and os.environ.get(SOLDR_CLANG_ENV, "").strip().lower() == SOLDR_CLANG_VALUE
-    )
+    """Return whether this host's native compiler comes from soldr."""
+    if not sys.platform.startswith("linux"):
+        return False
+    provider = os.environ.get(SOLDR_CLANG_ENV, "").strip().lower() or SOLDR_CLANG_VALUE
+    if provider not in (SOLDR_CLANG_VALUE, CLANG_TOOL_CHAIN_VALUE):
+        raise ValueError(
+            f"{SOLDR_CLANG_ENV} must be {SOLDR_CLANG_VALUE!r} or "
+            f"{CLANG_TOOL_CHAIN_VALUE!r}, got {provider!r}"
+        )
+    return provider == SOLDR_CLANG_VALUE
 
 
 def _soldr_print(flag: str) -> str:
     """Query one tool path, allowing time for the first LLVM bundle download."""
     soldr = shutil.which("soldr")
     if soldr is None:
-        raise RuntimeError(f"{SOLDR_CLANG_ENV}=soldr but `soldr` is not on PATH")
+        raise RuntimeError(
+            "`soldr` is not on PATH; run ./install, or set "
+            f"{SOLDR_CLANG_ENV}={CLANG_TOOL_CHAIN_VALUE}"
+        )
     result = RunningProcess.run(
         [soldr, "c++", "--clang", flag],
         stdout=PIPE,
@@ -122,28 +135,90 @@ def _soldr_print(flag: str) -> str:
     if result.returncode != 0 or not Path(path[0]).is_file():
         raise RuntimeError(
             f"`soldr c++ --clang {flag}` failed (rc={result.returncode}); "
-            f"soldr >=0.9.53 is required: {result.stderr}"
+            f"soldr >=0.9.53 is required, or set "
+            f"{SOLDR_CLANG_ENV}={CLANG_TOOL_CHAIN_VALUE}: "
+            f"{cast(str, result.stderr)}"
         )
     return path[0]
 
 
-def resolve_soldr_clang() -> Optional[SoldrClang]:
-    """Return soldr's clang/clang++/llvm-ar when opted in, else None.
+def _publish(path: Path, text: str, mode: int) -> None:
+    """Write ``path`` in one step, because a parallel build may be using it."""
+    if path.is_file() and path.read_text(encoding="utf-8") == text:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staged = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
+    staged.write_text(text, encoding="utf-8")
+    staged.chmod(mode)
+    os.replace(staged, path)
 
-    Raises when opted in but soldr cannot provide them: a silent fallback
-    would hide the misconfiguration.
+
+def nixos_clang_config() -> Path | None:
+    """Return a clang config file with this NixOS host's libstdc++ and glibc.
+
+    NixOS has no /usr/include or /usr/lib, so soldr's clang finds no C++ headers
+    there. Other Linux hosts need no config and return None.
+    """
+    from clang_tool_chain.platform.nixos import (  # noqa: PLC0415 - NixOS only
+        build_config_lines,
+        discover_nix_toolchain,
+        is_nixos,
+    )
+
+    toolchain = discover_nix_toolchain() if is_nixos() else None
+    if toolchain is None:
+        return None
+    content = "\n".join(build_config_lines(toolchain, None)) + "\n"
+    # Name by content: a system upgrade then changes the compiler path, which
+    # is part of the build's compiler identity and of zccache's key.
+    digest = hashlib.sha256(content.encode()).hexdigest()[:16]
+    # Shared by all checkouts, so they keep sharing zccache entries.
+    config = Path.home() / ".cache" / "fastled" / "soldr-clang" / digest / "nixos.cfg"
+    _publish(config, content, 0o644)
+    return config
+
+
+def _with_config(driver: str, config: Path) -> str:
+    """Return a launcher that runs ``driver`` with ``config``."""
+    key = hashlib.sha256(driver.encode()).hexdigest()[:16]
+    launcher = config.parent / key / Path(driver).name
+    script = (
+        f"#!/bin/sh\nexec {shlex.quote(driver)} "
+        f'{shlex.quote(f"--config={config}")} "$@"\n'
+    )
+    _publish(launcher, script, 0o755)
+    return str(launcher)
+
+
+def resolve_soldr_clang() -> Optional[SoldrClang]:
+    """Return soldr's clang/clang++/llvm-ar, or None for clang-tool-chain hosts.
+
+    Raises when soldr cannot provide them: a silent fallback would hide the
+    misconfiguration.
     """
     if not soldr_clang_requested():
         return None
-    return SoldrClang(
-        cc=_soldr_print("--print-cc"),
-        cxx=_soldr_print("--print-cxx"),
-        ar=_soldr_print("--print-ar"),
-    )
+    cc = _soldr_print("--print-cc")
+    cxx = _soldr_print("--print-cxx")
+    config = nixos_clang_config()
+    if config is not None:
+        cc = _with_config(cc, config)
+        cxx = _with_config(cxx, config)
+    return SoldrClang(cc=cc, cxx=cxx, ar=_soldr_print("--print-ar"))
+
+
+def resolve_soldr_tool(name: str) -> str | None:
+    """Return another tool from soldr's LLVM bundle, such as ``clang-query``."""
+    if not soldr_clang_requested():
+        return None
+    tool = Path(_soldr_print("--print-ar")).with_name(name)
+    if not tool.is_file():
+        raise RuntimeError(f"soldr's LLVM bundle has no {name}: {tool}")
+    return str(tool)
 
 
 def resolve_soldr_linker() -> str | None:
-    """Return soldr's self-contained bridge for opted-in Linux builds."""
+    """Return soldr's self-contained linker bridge for Linux builds."""
     if not soldr_clang_requested():
         return None
     return _soldr_print("--print-linker")

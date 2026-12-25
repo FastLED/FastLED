@@ -36,6 +36,7 @@ from ci.autoresearch.gpio import (
     run_pin_discovery,
     run_pin_discovery_segmented,
 )
+from ci.autoresearch.parlio_wire import run_wire_check
 from ci.autoresearch.power_check import check_power_frames, display_power_frames
 from ci.autoresearch.show_latency import resolve_gate, run_show_latency_gate
 from ci.autoresearch.usb_power import absent_port_error, warn_selective_suspend
@@ -1546,6 +1547,7 @@ def _parse_args_and_build_commands(args: Args) -> RunContext | int:
         net_peer_mode=net_peer_mode,
         ota_mode=ota_mode,
         ble_mode=ble_mode,
+        ble_lifecycle=args.ble_lifecycle,
         decode_mode=decode_mode,
         gpio_only_mode=gpio_only_mode,
         parallel_mode=parallel_mode,
@@ -2952,6 +2954,7 @@ async def _run_tests_or_special_mode(ctx: RunContext, qctx: QuietContext) -> int
             upload_port=upload_port,
             serial_iface=serial_iface,
             timeout=ctx.timeout_seconds,
+            lifecycle=ctx.ble_lifecycle,
         )
 
     # SIMD test mode
@@ -3132,7 +3135,7 @@ async def _run_perf_wave2d_tests(ctx: RunContext) -> int:
         try:
             fluid_resp = await client.send_and_match(
                 "fluidSimPerf",
-                args=[{"W": 48, "H": 32, "frames": 10}],
+                args=[{"W": 48, "H": 32, "frames": 10, "compare": True}],
                 match_key="success",
                 retries=2,
             )
@@ -5364,6 +5367,21 @@ async def _run_rpc_tests(ctx: RunContext, qctx: QuietContext) -> int:
                 qctx.emit("FAILURE class=timeout method=timingDriftTest")
                 gate_ok = False
             if not gate_ok:
+                test_failed = True
+                stop_word_found = "ERROR"
+
+        # FastLED#5803: long PARLIO frames, compared bit by bit.
+        if ctx.args.wire_check and not test_failed and stop_word_found == "OK":
+            extend_autoresearch_watchdog_deadline(ctx, 120.0)
+            try:
+                wire_ok = await run_wire_check(ctx, client, qctx)
+            except (RpcCrashError, RpcTimeoutError) as exc:
+                print(
+                    f"{Fore.RED}\u274c PARLIO wire check: {type(exc).__name__}{Style.RESET_ALL}"
+                )
+                qctx.emit("FAILURE class=crash-or-timeout method=parlioWireCheck")
+                wire_ok = False
+            if not wire_ok:
                 test_failed = True
                 stop_word_found = "ERROR"
 

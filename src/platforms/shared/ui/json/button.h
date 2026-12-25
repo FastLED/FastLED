@@ -39,6 +39,7 @@ class JsonButtonImpl {
         void init(JsonButtonImpl *owner) FL_NO_EXCEPT;
         ~Updater();
         void onPlatformPreLoop2() FL_NO_EXCEPT override;
+        void onEndFrame() FL_NO_EXCEPT override;
         JsonButtonImpl *mOwner = nullptr;
     };
 
@@ -46,7 +47,9 @@ class JsonButtonImpl {
 
     // Change to use the specific internal implementation
     fl::shared_ptr<JsonUiButtonInternal> mInternal;
-    bool mPressedLast = false;
+    // A press the sketch is being told about shows as pressed for one frame,
+    // even if the button has been released since.
+    bool mShowPress = false;
     bool mClickedHappened = false;
     int mClickedCount = 0;
 };

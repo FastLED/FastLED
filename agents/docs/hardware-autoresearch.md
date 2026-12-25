@@ -319,9 +319,11 @@ bash autoresearch esp32s3 --parlio --upload-port <port> --timeout 120s
 bash autoresearch esp32s3 --lcd --lanes 2 --upload-port <port> --timeout 120s
 bash autoresearch esp32p4 --lcd-rgb --upload-port <port> --timeout 120s
 bash autoresearch esp32c6 --parlio --upload-port <port> --timeout 120s
+bash autoresearch esp32c6 --parlio --wire-check --upload-port <port>  # also compare frames of up to 2,720 LEDs bit by bit
 bash autoresearch esp32s3 --net --upload-port <port> --timeout 120s
 bash autoresearch esp32s3 --ota --upload-port <port> --timeout 120s
 bash autoresearch esp32s3 --ble --upload-port <port> --timeout 120s
+bash autoresearch rp2350w --ble --ble-lifecycle --upload-port <port>  # also reconnect and stop/restart
 
 # LPC low-memory bring-up and targeted validation.
 bash autoresearch lpc845 --upload-port <port> --timeout 120s --skip-lint

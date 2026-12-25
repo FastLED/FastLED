@@ -164,14 +164,39 @@ public:
                    const ChipsetTimingConfig& timing,
                    size_t maxLedsPerChannel) FL_NO_EXCEPT;
 
+    /// @brief Same as initialize(), sized by LED data bytes per lane, so that
+    /// RGBW lanes are not rounded to whole 3-byte LEDs.
+    /// @param allowPieces if no buffer for one transfer is free, send the
+    /// frame in pieces instead of failing
+    bool initializeForLaneBytes(size_t dataWidth,
+                                const fl::vector<int>& pins, // fl-lint: int-template-ok GPIO numbers, as in initialize()
+                                const ChipsetTimingConfig& timing,
+                                size_t laneBytes,
+                                bool allowPieces = true) FL_NO_EXCEPT;
+
+    /// @brief Bytes of the one-transfer buffer that the last failed
+    /// initializeForLaneBytes(allowPieces = false) could not get, else 0.
+    size_t missingBufferBytes() const FL_NO_EXCEPT;
+
+    /// @brief Make every one-transfer buffer at least this large, and keep it
+    /// when the bus width changes. For a frame sent in several groups; 0 = off.
+    void setBufferReserve(size_t bytes) FL_NO_EXCEPT;
+
+    /// @brief Wave encoding and clock that a chipset timing gets.
+    static ParlioBufferCalculator calculatorFor(size_t dataWidth,
+                                                const ChipsetTimingConfig& timing) FL_NO_EXCEPT;
+
     /// @brief Initialize for SPI-over-PARLIO mode (2-bit: clock + data)
     /// @param pins GPIO pins: {clockPin, dataPin} (must have exactly 2 entries)
     /// @param spiClockHz SPI clock frequency in Hz (e.g., 6000000 for APA102)
     /// @param maxBytesPerChannel Maximum encoded bytes per channel (for buffer sizing)
+    /// @param mayPause The LEDs just wait if a piece comes late. Not for chips
+    ///        that latch when the clock rests, like WS2801.
     /// @return true on success, false on error
     bool initializeSpi(const fl::vector<int>& pins,
                       u32 spiClockHz,
-                      size_t maxBytesPerChannel) FL_NO_EXCEPT;
+                      size_t maxBytesPerChannel,
+                      bool mayPause = false) FL_NO_EXCEPT;
 
     /// @brief Encode a single SPI byte into 4 DMA bytes (static utility for testing)
     /// @param dataByte The SPI data byte to encode
@@ -236,14 +261,16 @@ private:
                               const void* edata,
                               void* user_ctx) FL_NO_EXCEPT;
 
-    /// @brief Worker function for DMA buffer population (called from txDoneCallback)
-    /// ⚠️  CRITICAL ISR SAFETY RULES:
-    /// ⚠️  1. NO LOGGING (FL_LOG_PARLIO, FL_WARN, FL_DBG, printf, etc.)
-    /// ⚠️  2. NO BLOCKING operations (mutex, delay, heap alloc)
-    /// ⚠️  3. MINIMIZE execution time (<10µs ideal)
-    /// ⚠️  4. ONLY ISR-safe operations
+    /// @brief Encodes and queues further pieces while ring buffers are free.
+    /// Runs in the peripheral's refill task, not in the interrupt.
     /// @param user_data ParlioEngine instance pointer
-    static void FL_IRAM workerIsrCallback(void* user_data) FL_NO_EXCEPT;
+    static void refillCallback(void* user_data) FL_NO_EXCEPT;
+
+    /// @brief Hand the oldest encoded piece to the peripheral's queue. ISR-safe.
+    bool submitNextChunk() FL_NO_EXCEPT;
+
+    /// @brief Keep refillCallback() off the ring, and wait if it is running.
+    void stopRefill() FL_NO_EXCEPT;
 
 #ifdef FL_DEBUG
     /// @brief Debug task function for periodic ISR state logging
@@ -273,20 +300,38 @@ private:
     /// ⚠️  Logging causes 98× performance degradation
     bool populateNextDMABuffer() FL_NO_EXCEPT;
 
+    /// @brief Interrupt: no accepted piece is left. True if that ends the frame
+    bool queueRanEmpty() FL_NO_EXCEPT;
+
+    /// @brief End the frame because the next piece came too late
+    void endFrameLate() FL_NO_EXCEPT;
+
     /// @brief Check if ring has space for more buffers
     bool hasRingSpace() const FL_NO_EXCEPT;
 
     /// @brief Allocate and initialize all ring buffers (one-time)
     bool allocateRingBuffers() FL_NO_EXCEPT;
 
-    /// @brief Set mRingBufferCapacity (64-byte aligned) and mRingBufferCount
-    /// for a frame of maxLeds per lane under the given total DMA byte cap.
-    void sizeRingBuffers(const ParlioBufferCalculator& calc, size_t maxLeds,
-                         u32 resetUs, size_t totalCapBytes) FL_NO_EXCEPT;
+    /// @brief Set mRingBufferCapacity and mRingBufferCount for a frame of
+    /// laneBytes per lane under the given total DMA byte cap.
+    void sizeRingBuffers(const ParlioBufferCalculator& calc, size_t laneBytes,
+                         size_t totalCapBytes) FL_NO_EXCEPT;
 
-    /// @brief max_transfer_size for the TX unit: one ring buffer, capped at
-    /// the 65534-byte IDF ceiling. Valid after sizeRingBuffers().
-    size_t ringMaxTransferBytes() const FL_NO_EXCEPT;
+    /// @brief Set mRingBufferCapacity, aligned and within one transfer
+    void setRingBufferCapacity(size_t bytes) FL_NO_EXCEPT;
+
+    /// @brief Size and allocate the DMA buffers for a frame. Falls back to
+    /// the streaming ring when no block is free for the whole frame.
+    bool allocateRingFor(const ParlioBufferCalculator& calc, size_t laneBytes,
+                         bool allowPieces) FL_NO_EXCEPT;
+
+    void warnNoMemory() const FL_NO_EXCEPT;
+
+    /// @brief Size calculator for the active encoding mode
+    ParlioBufferCalculator bufferCalculator() const FL_NO_EXCEPT;
+
+    /// @brief True if one allocated buffer holds a frame of laneBytes per lane
+    bool fitsOneRingBuffer(size_t laneBytes) const FL_NO_EXCEPT;
 
     /// @brief Allocate the remaining ring slots when a frame of laneBytes
     /// per lane will not fit in the single slot allocated for it.
@@ -309,6 +354,7 @@ private:
     u32 mTimingT1Ns;
     u32 mTimingT2Ns;
     u32 mTimingT3Ns;
+    bool mAllowWave3;  ///< False if the chipset datasheet rules out wave3
     u32 mResetUs;  // Reset time in microseconds
 
     // Only the selected encoding table is live between initializations.
@@ -326,6 +372,7 @@ private:
     EncodingMode mEncodingMode;
 
     // SPI clock frequency (only used in SPI mode)
+    bool mMayPause = false; ///< A late piece does not end the frame
     u32 mSpiClockHz;
 
     // ISR context (cache-aligned, 64 bytes)
@@ -344,24 +391,29 @@ private:
 
     // Ring buffer for DMA streaming (fixed 3-buffer architecture)
     fl::unique_ptr<ParlioRingBuffer3> mRingBuffer;
-    size_t mRingBufferCapacity;  // Capacity of each ring buffer (64-byte aligned)
+    // Usable bytes per ring buffer, at most one transfer. The allocation is
+    // rounded up to 64 bytes.
+    size_t mRingBufferCapacity;
     // Ring slots actually allocated: 1 when one buffer holds the whole frame
     // (slots 1-2 would never be written), else RING_BUFFER_COUNT.
     size_t mRingBufferCount;
+
+    size_t mBufferReserve;      // see setBufferReserve()
+    size_t mMissingBufferBytes; // see missingBufferBytes()
 
     // Scratch buffer pointer (owned by caller, NOT by this class)
     const u8* mScratchBuffer;
     size_t mLaneStride;
 
     // Error state
-    bool mErrorOccurred;
+    fl::atomic_bool mErrorOccurred; // set by the interrupt, taken by poll()
 
     // TX unit enable state tracking (prevents double-disable errors)
     bool mTxUnitEnabled;
 
-    // Maximum LEDs per channel used to size ring buffers
-    // Used to detect when ring buffers need reallocation (new test has more LEDs)
-    size_t mMaxLedsPerChannel;
+    // Lane bytes the ring buffers were last sized for. Unchanged means a
+    // failed one-transfer allocation is not retried every frame.
+    size_t mSizedLaneBytes;
 };
 
 } // namespace detail
