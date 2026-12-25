@@ -216,7 +216,9 @@ A score of **3 or above on every platform** is the bar for a default-on change. 
 
 ## §G — Adaptive / sparse representations
 
-### G1. Active-region tracking (CONDITIONAL RECOMMEND)
+### G1. Active-region tracking (MEASURED, NOT RECOMMENDED)
+
+> **Measured 2026-12 (FastLED#3113):** a bit-exact version that skips the idle columns of each row was not a clear win on an x86 host. Against the SIMD row it ran at 0.83x to 1.07x with the settings of the `Wave2d` and `FxWave2d` demos, whose ripples cover most of the grid, and at 2.5x to 3.1x only on mostly idle grids. The slowest moments got slower in six of seven scenes. In full duplex the grid never goes idle, because small negative values settle at -1. The estimates below were not reached.
 
 - **Family:** spatial sparsity — only update cells with non-trivial activity.
 - **Premise:** maintain a per-cell "is active" flag (or a tile-level "any cell in this tile is active" coarse flag). Each update step skips cells whose neighborhood is all zero.
@@ -232,7 +234,9 @@ A score of **3 or above on every platform** is the bar for a default-on change. 
 
 ## §H — Fixed-point / low-precision
 
-### H1. Q7 / Q8 storage with Q15 inner-loop arithmetic
+### H1. Q7 / Q8 storage with Q15 inner-loop arithmetic (MEASURED, NOT RECOMMENDED)
+
+> **Measured 2026-12 (FastLED#3113):** Q7 halves the grid memory, but every way of rounding shows. In a model of four scenes, truncation ended half-duplex ripples early. Rounding to nearest left a residue in three scenes and random dither in all four, still visible 10 to 15 seconds after the last drop. On an x86 host the scalar row was only 1.06x to 1.17x faster. Not measured with the grids in ESP32-S3 PSRAM.
 
 - **Family:** halve grid memory by storing cells as `i8` (Q7) instead of `i16` (Q15), promote to Q15 during the multiply.
 - **Visual quality:** noticeable amplitude quantization at the dim end of the spectrum (gradient palettes show "stepping"). Mitigatable with floor-dithering.
@@ -289,10 +293,12 @@ If the project agrees with this report, file the following as focused sub-issues
 1. ~~**`perf(wave): add compact O(h⁴) Laplacian as a third stencil option`**~~ (void: same weights as `NinePointIsotropic`, see the correction at the top) — §B1 above. Drop-in addition to the `LaplacianStencil` enum from #3104. Pairs with disabling super-sample as the default for medium-size grids. **Highest-priority — smallest diff, biggest visual / cycle gain.**
 2. **`feat(wave): add output Gaussian blur as an alternative to super-sampling`** — §A1 above. Two new UI controls: `OutputBlur` (off / 1 / 2 passes) and `SuperSample` (default `NONE` once this lands). Big educational win for users who currently default to SS-4× without knowing why.
 3. **`feat(fx): add WaveProceduralFx — sum-of-Gerstner-wavelets ripple synthesizer`** — §F1 above. New `Fx2d` class, no PDE. **Largest design footprint but highest end-user value, especially on AVR.**
-4. **`perf(wave): tile-level active-region tracking in WaveSimulation2D update`** — §G1 above. Extends the existing `useChangeGrid` infrastructure. Win is biggest on ESP32-S3 with PSRAM-backed large grids.
-5. **`perf(wave): Q7 grid storage option for memory-constrained targets`** — §H1 above. Templated `Storage = i16 | i8` parameter on the inner classes.
+4. ~~**`perf(wave): tile-level active-region tracking in WaveSimulation2D update`**~~ (measured, no clear win) — §G1 above. Extends the existing `useChangeGrid` infrastructure. Win is biggest on ESP32-S3 with PSRAM-backed large grids.
+5. ~~**`perf(wave): Q7 grid storage option for memory-constrained targets`**~~ (measured, visible errors) — §H1 above. Templated `Storage = i16 | i8` parameter on the inner classes.
 
 **SIMD work:** this survey originally asked for #3106 / #3107 / #3108 to stay on hold behind items 1, 2 and 4. Item 1 is void and item 2 landed in #3145. The host backend (#3106) has landed; #3107 (ESP32-S3 PIE) and #3108 (Teensy 4 DSP) still need on-device measurements.
+
+Device baselines for the ESP32-C6 and ESP32-S3: [wave2d_perf_baselines_2026q4.md](wave2d_perf_baselines_2026q4.md).
 
 ## Host SIMD measurements (#3106)
 

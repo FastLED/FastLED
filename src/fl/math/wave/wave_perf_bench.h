@@ -12,12 +12,14 @@ for the broader motivation. The RPC binder for these helpers lives in
 
 #pragma once
 
+#include "fl/math/math.h"
 #include "fl/math/wave/wave_simulation_real.h"
 #include "fl/stl/chrono.h"
 #include "fl/stl/int.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/stdint.h"
 #include "fl/stl/unique_ptr.h"
+#include "fl/system/instruction_counter.h"
 
 namespace fl {
 
@@ -30,6 +32,10 @@ struct WavePerfResult {
     double us_per_update = 0.0;
     double us_per_cell_per_update = 0.0;
     double fps_at_one_update_per_frame = 0.0;
+    // CPU cycles and retired instructions of one update(); 0 where the target
+    // has no counter. Unlike time, instructions do not move with code layout.
+    u32 cycles_per_update = 0;
+    u32 instructions_per_update = 0;
 };
 
 // Result of a multi-repeat stability check.
@@ -75,11 +81,7 @@ inline fl::unique_ptr<WaveSimulation2D_Real> makeBenchSim(
 }
 
 // Single-shot: time `iterations` calls to update() and report
-// per-cell-per-update cost. The corresponding `loads_only=true` mode
-// (memory-bound baseline) lives in `runWavePerfLoadsOnly` so the
-// signatures stay simple — the gap between the two reveals memory
-// vs compute cost (critical for the ESP32-S3 PSRAM analysis from
-// #3114).
+// per-cell-per-update cost.
 inline WavePerfResult runWavePerf(u32 W, u32 H, u32 iterations,
                                   LaplacianStencil stencil) FL_NO_EXCEPT {
     WavePerfResult r;
@@ -92,6 +94,24 @@ inline WavePerfResult runWavePerf(u32 W, u32 H, u32 iterations,
         sim->update();
     }
     const u32 t1 = fl::micros();
+    // Counted apart from the timed loop; one counter serves both events, so
+    // each takes its own update. An interrupt adds to either count, so the
+    // smallest of a few updates is the update itself.
+    for (u32 i = 0; i < 8 && InstructionCounter::kSupported; ++i) {
+        const u32 start = InstructionCounter::readCycles();
+        sim->update();
+        const u32 cycles = InstructionCounter::readCycles() - start;
+        InstructionCounter counter;
+        counter.start();
+        sim->update();
+        const u32 instructions = counter.stop(cycles);
+        if (i == 0 || cycles < r.cycles_per_update) {
+            r.cycles_per_update = cycles;
+        }
+        if (i == 0 || instructions < r.instructions_per_update) {
+            r.instructions_per_update = instructions;
+        }
+    }
     r.success = true;
     r.total_us = t1 - t0;
     const double cells_per_update = static_cast<double>(W) * H;
@@ -103,10 +123,10 @@ inline WavePerfResult runWavePerf(u32 W, u32 H, u32 iterations,
     return r;
 }
 
-// Memory-bound baseline: read every inner cell `iterations` times into
-// a volatile sink. Touches the same memory pattern as update() with
-// none of the kernel arithmetic. The gap between this and runWavePerf
-// is the memory-vs-compute breakdown.
+// Read every inner cell once per iteration into a volatile sink. This is not a
+// memory floor for update(): the reads go through the bounds-checked geti16(),
+// visit each cell once whatever the stencil, and write nothing. On an ESP32-S3
+// it takes longer than the vector update().
 inline WavePerfResult runWavePerfLoadsOnly(u32 W, u32 H, u32 iterations,
                                            LaplacianStencil stencil) FL_NO_EXCEPT {
     WavePerfResult r;
@@ -170,16 +190,7 @@ inline WavePerfRepeatResult runWavePerfRepeat(
     const double mean = sum / static_cast<double>(repeats);
     const double variance = (sum_sq / static_cast<double>(repeats))
                           - (mean * mean);
-    double std_dev = 0.0;
-    if (variance > 0.0) {
-        // Newton-Raphson sqrt — avoids pulling in <cmath> on platforms
-        // where it's costly. 6 iterations gives ~14 significant digits.
-        double s = variance;
-        for (int k = 0; k < 6; ++k) {
-            s = 0.5 * (s + variance / s);
-        }
-        std_dev = s;
-    }
+    const double std_dev = variance > 0.0 ? fl::sqrt(variance) : 0.0;
     r.success = true;
     r.repeats = repeats;
     r.mean_us_per_update = mean;

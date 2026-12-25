@@ -455,10 +455,8 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
     // update() using fl::micros(). Returns timing dict including us/update
     // and us/cell/update so we can compare scaling across platforms.
     //
-    // `loads_only=true` swaps update() for a memory-bound baseline (just
-    // sum every cell into a sink) so the gap between the two reveals
-    // compute vs memory cost — critical for the ESP32-S3 PSRAM-vs-SRAM
-    // analysis in sibling issue #3114.
+    // `loads_only=true` swaps update() for a sum over every cell. That is not
+    // a memory floor for update(), see runWavePerfLoadsOnly().
     remote.bind("wave2dPerf", [](const fl::json& args) -> fl::json {
         // Defaults sized so the test runs in a sensible budget on small
         // platforms (32x32 / 100 iters ~= 100-500 ms on M4-class).
@@ -524,6 +522,11 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
         response.set("us_per_cell_per_update", bench.us_per_cell_per_update);
         response.set("fps_at_one_update_per_frame",
                      bench.fps_at_one_update_per_frame);
+        // 0: not counted (loads_only, or no instruction counter on this chip).
+        response.set("cycles_per_update",
+                     static_cast<int64_t>(bench.cycles_per_update));
+        response.set("instructions_per_update",
+                     static_cast<int64_t>(bench.instructions_per_update));
         return response;
     });
 
