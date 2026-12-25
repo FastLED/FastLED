@@ -42,21 +42,22 @@ class WireCase:
 
 
 CASES = (
-    WireCase(100),
-    WireCase(300),
-    WireCase(308),
-    WireCase(512),
-    WireCase(922),
+    # The lengths that failed first (#5805). max_block forces the ring: there
+    # the data must be right, and the gap is only reported.
     WireCase(1000),
-    WireCase(1800),
-    WireCase(2720),
-    # The ring, forced. The data must be right; the gap is reported.
-    WireCase(308, max_block=6 * 1024, one_transfer=False),
-    WireCase(512, max_block=6 * 1024, one_transfer=False),
-    WireCase(922, max_block=16 * 1024, one_transfer=False),
     WireCase(1000, max_block=16 * 1024, one_transfer=False),
+    WireCase(1800),
     WireCase(1800, max_block=16 * 1024, one_transfer=False),
+    WireCase(2720),
     WireCase(2720, max_block=16 * 1024, one_transfer=False),
+    WireCase(922),
+    WireCase(922, max_block=16 * 1024, one_transfer=False),
+    WireCase(512),
+    WireCase(512, max_block=6 * 1024, one_transfer=False),
+    WireCase(308),
+    WireCase(308, max_block=6 * 1024, one_transfer=False),
+    WireCase(300),
+    WireCase(100),
     WireCase(1000, lanes=2),
     WireCase(600, lanes=4),
     WireCase(300, lanes=8),
