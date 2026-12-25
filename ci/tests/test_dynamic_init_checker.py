@@ -138,11 +138,18 @@ def test_existing_marker_suppresses_the_finding(
     assert globals_in(tmp_path, monkeypatch, source) == {}
 
 
-def test_marker_on_a_finished_declaration_does_not_carry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "before",
+    [
+        "[[gnu::used]] static int a = 0;\n",
+        "#define DECLARE(name) int name;\n[[gnu::used]] DECLARE(a)\n",
+    ],
+)
+def test_marker_on_another_declaration_does_not_carry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str
 ) -> None:
-    source = "[[gnu::used]] static int a = 0;\nstatic fl::Vec v;\n"
-    assert globals_in(tmp_path, monkeypatch, source) == {"static fl::Vec v;": True}
+    source = before + "static fl::Vec v;\n"
+    assert globals_in(tmp_path, monkeypatch, source)["static fl::Vec v;"] is True
 
 
 def test_marker_does_not_carry_past_the_next_declaration(

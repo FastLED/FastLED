@@ -35,6 +35,12 @@ _MARKERS = (
     "FL_KEEP",
     "FL_LINT_ALLOW_GLOBAL",
 )
+# A line that only starts a declaration: attributes and specifiers, no name.
+_PREFIX_RE = re.compile(
+    r"(?:(?:\[\[[^\]]*\]\]|__attribute__\s*\(\([^()]*\)\)|FL_KEEP\w*"
+    r"|(?:static|inline|extern|const|constinit|volatile|thread_local)\b)\s*)+"
+    r"(?://.*)?"
+)
 _FILE_MARKER = "FL_LINT_ALLOW_GLOBAL_FILE"
 _FILE_MARKER_LINES = 15
 
@@ -77,7 +83,7 @@ def _is_exempt(lines: list[str], line_num: int) -> bool:
     for line in reversed(lines[: line_num - 1]):
         code = line.strip()
         is_comment = code.startswith(("//", "/*"))
-        if not code or (not is_comment and any(end in code for end in ";{}")):
+        if not is_comment and not _PREFIX_RE.fullmatch(code):
             return False
         if any(marker in code for marker in _MARKERS):
             return True
