@@ -40,7 +40,7 @@ void DynamicsAnalyzer::update(shared_ptr<Context> context) FL_NO_EXCEPT {
     // Add to history
     if (mRMSHistory.size() < mHistorySize) {
         mRMSHistory.push_back(mCurrentRMS);
-        mHistoryIndex = mRMSHistory.size();
+        mHistoryIndex = mRMSHistory.size() % mHistorySize;
     } else {
         mRMSHistory[mHistoryIndex] = mCurrentRMS;
         mHistoryIndex = (mHistoryIndex + 1) % mHistorySize;
