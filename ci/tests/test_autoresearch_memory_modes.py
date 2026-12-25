@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import shlex
 from pathlib import Path
 
 import pytest
@@ -207,12 +208,15 @@ def test_reset_uses_the_project_that_defines_the_environment(
     """The root platformio.ini lacks most boards, so the staged one must be named."""
     log = tmp_path / "args.txt"
     fbuild = tmp_path / "fbuild"
-    fbuild.write_text(f'#!/bin/sh\necho "$@" > {log}\n', encoding="utf-8")
+    fbuild.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {shlex.quote(str(log))}\n",
+        encoding="utf-8",
+    )
     fbuild.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
-    project = tmp_path / "staged"
+    project = tmp_path / "staged project"
     asyncio.run(reset_board("esp32s3_opi_psram8", "PORT", project))
-    assert log.read_text(encoding="utf-8").split() == [
+    assert log.read_text(encoding="utf-8").splitlines() == [
         "reset",
         str(project),
         "-e",
