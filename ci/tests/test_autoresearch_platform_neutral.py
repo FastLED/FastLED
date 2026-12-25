@@ -24,7 +24,22 @@ _LITERAL_OR_COMMENT = re.compile(
     r"|//(?:\\\n|[^\n])*|/\*.*?\*/",
     re.DOTALL,
 )
+_ANGLE_HEADER = re.compile(r"(__has_include\w*\s*\(\s*)<[^>\n]*>")
 _MARKER = re.compile(r"//\s*ok platform specific - \S+")
+# Ends a line that goes on because a block comment does. Counts as whitespace.
+_COMMENT_GOES_ON = "\x1f"
+_LINE_GOES_ON = ("\\", _COMMENT_GOES_ON)
+
+
+def _blank(match: re.Match[str]) -> str:
+    """Blank out literals and block comments; keep line comments and line numbers."""
+    token = match[0]
+    if token.startswith("//"):
+        return token
+    blank = re.sub(r"[^\n]", " ", token)
+    if token.startswith("/*"):
+        blank = blank.replace("\n", _COMMENT_GOES_ON + "\n")
+    return blank
 
 
 def find_unmarked_platform_branches(text: str) -> list[int]:
@@ -32,20 +47,14 @@ def find_unmarked_platform_branches(text: str) -> list[int]:
 
     The reason on an ``#if`` also covers the ``#elif`` lines of that block.
     """
-    # Keep the line numbers and the reasons; blank out block comments and raw strings.
-    text = _LITERAL_OR_COMMENT.sub(
-        lambda m: (
-            re.sub(r"[^\n\\]", " ", m[0]) if m[0].startswith(("/*", "R")) else m[0]
-        ),
-        text,
-    )
+    text = _LITERAL_OR_COMMENT.sub(_blank, text)
     found: list[int] = []
     explained: list[bool] = []
-    lines = text.splitlines()
+    lines = text.split("\n")
     index = 0
     while index < len(lines):
         start = index
-        while lines[index].endswith("\\") and index + 1 < len(lines):
+        while index + 1 < len(lines) and lines[index].endswith(_LINE_GOES_ON):
             index += 1
         index += 1
         directive = "\n".join(lines[start:index])
@@ -61,8 +70,9 @@ def find_unmarked_platform_branches(text: str) -> list[int]:
             has_reason = has_reason or explained[-1]
         else:
             explained.append(has_reason)
-        if not has_reason and _PLATFORM_MACRO.search(directive.split("//", 1)[0]):
-            found.append(start + 1)
+        condition = _ANGLE_HEADER.sub(r"\1", directive.split("//", 1)[0])
+        if not has_reason and _PLATFORM_MACRO.search(condition):
+            found.append(start + 1 + directive.count("\n", 0, match.start(1)))
     return found
 
 
@@ -111,6 +121,30 @@ const char* raw = R"x(" /*
 #endif
 """
     assert find_unmarked_platform_branches(text) == [2, 11]
+
+
+def test_finder_joins_a_directive_across_a_block_comment() -> None:
+    text = """#if 1 /* explanation
+*/ && defined(ESP32)
+#endif
+#if 1 /* explanation
+*/ && defined(ESP32) // ok platform specific - an example.
+#endif
+/* explanation
+*/ #if defined(ESP32)
+#endif
+"""
+    assert find_unmarked_platform_branches(text) == [1, 8]
+
+
+def test_finder_ignores_the_names_of_headers() -> None:
+    text = """#if __has_include("ESP32.h") || __has_include(<ESP8266.h>)
+#elif __has_include(<A.h>) && defined(ESP32)
+#endif
+#if __has_include("// ok platform specific - no.h") && defined(ESP32)
+#endif
+"""
+    assert find_unmarked_platform_branches(text) == [2, 4]
 
 
 def test_platform_branches_have_a_reason() -> None:

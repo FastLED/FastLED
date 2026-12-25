@@ -12,11 +12,9 @@
 #include "AutoResearchTest.h"
 
 #include "platforms/arm/rp/is_rp.h"
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - the PIO receiver with a static edge pool exists only on RP
 // kRpPioRxEdgeCapacity bounds the static DMA/edge pool the RP PIO RX device
 // writes into; the capture request must never exceed it.
-#include "platforms/arm/rp/rpcommon/rx_pio_channel.h"  // IWYU pragma: keep
-#endif
+#include "fl/channels/rx/pio_geometry.h"  // IWYU pragma: keep
 #if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - the PIO receiver test counts edges in an ISR on RP only
 #include "fl/stl/atomic.h"
 #include "fl/stl/isr.h"
