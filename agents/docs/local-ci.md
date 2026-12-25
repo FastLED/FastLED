@@ -119,12 +119,15 @@ For a batch that a maintainer asked to merge past the queue:
 
 1. Check that `master` is still the tested base. If it moved, compare the new merged
    tree with the tested one. Test again if the difference touches code.
-2. Merge in the tested order, without pauses, because each merge restarts the queue.
+2. Take the queued PRs of the batch out of the queue, all of them and before the first
+   merge. A queued PR has to leave the queue before an admin merge anyway, and doing it
+   one at a time starts queue runs that are outdated at once.
+3. Merge in the tested order, without pauses, because each merge restarts the queue.
    Pin every head with `--match-head-commit`, and name the skipped checks on each PR.
-3. Stop at the first PR that is refused, or if anything else lands in between. What
+4. Stop at the first PR that is refused, or if anything else lands in between. What
    has merged by then was not tested on its own, so send the rest through the queue
    and watch the next `master` run.
-4. Afterwards compare the tree of `master` with the tested one, and watch the
+5. Afterwards compare the tree of `master` with the tested one, and watch the
    `master` run to its end.
 
 ## Where every test still runs
