@@ -38,7 +38,7 @@ FL_EXTERN_C_BEGIN
 #include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_rom_gpio.h"  // For esp_rom_gpio_connect_out_signal
+#include "platforms/esp/32/core/rom_gpio_compat.h"
 #if !defined(CONFIG_FREERTOS_UNICORE)
 #if !defined(FL_RMT5_HAS_NONBLOCKING_IPC)
 #if FL_HAS_INCLUDE("esp_private/esp_ipc.h")
@@ -240,6 +240,7 @@ public:
     FL_NO_INLINE u32 getPinRouting(int pin) FL_NO_EXCEPT override;
     bool isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCEPT override;
     PinRebindResult rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT override;
+    void holdPin(int pin, bool hold) FL_NO_EXCEPT override;
 
 private:
 #if !defined(CONFIG_FREERTOS_UNICORE)
@@ -949,6 +950,19 @@ bool Rmt5PeripheralESPImpl::quiesceTxIsr(void* channel_handle, i64 remaining_us)
     return true;
 }
 #endif
+
+void Rmt5PeripheralESPImpl::holdPin(int pin, bool hold) FL_NO_EXCEPT {
+    if (pin < 0) {
+        return;
+    }
+    // The ROM functions: gpio_hold_en() and gpio_hold_dis() do the same but
+    // add about 900 bytes of flash.
+    if (hold) {
+        rom_gpio_pad_hold(static_cast<u32>(pin));
+    } else {
+        rom_gpio_pad_unhold(static_cast<u32>(pin));
+    }
+}
 
 IRMT5Peripheral::PinRebindResult Rmt5PeripheralESPImpl::rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT {
 #if FL_RMT5_CAN_REBIND_PIN

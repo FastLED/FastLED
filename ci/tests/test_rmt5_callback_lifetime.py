@@ -208,6 +208,8 @@ struct FakeWorkerCleanup {
 };
 using gpio_num_t = int;
 struct gpio_io_config_t { unsigned sig_out=0, oe=0, fun_sel=0; };
+inline void rom_gpio_pad_hold(uint32_t) {}
+inline void rom_gpio_pad_unhold(uint32_t) {}
 inline esp_err_t gpio_get_io_config(gpio_num_t, gpio_io_config_t*) { return ESP_ERR_INVALID_ARG; }
 struct rmt_channel_t;
 using rmt_channel_handle_t = rmt_channel_t*;
@@ -331,6 +333,7 @@ public:
     virtual u32 getPinRouting(int) noexcept=0;
     virtual bool isPinRoutingCurrent(int, u32) noexcept=0;
     virtual PinRebindResult rebindTxPin(void*, int) noexcept=0;
+    virtual void holdPin(int, bool) noexcept=0;
 };
 }
 }
@@ -656,7 +659,7 @@ def callback_binary(
         "esp_timer.h",
         "freertos/FreeRTOS.h",
         "freertos/task.h",
-        "esp_rom_gpio.h",
+        "platforms/esp/32/core/rom_gpio_compat.h",
         "soc/gpio_sig_map.h",
         "soc/soc_caps.h",
         "soc/gpio_reg.h",

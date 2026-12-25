@@ -791,6 +791,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
                     emitRmtChannelWarning(
                         RmtChannelWarning::DMA_LEDGER_ALLOCATION_FAILED);
 #endif
+                    state->pin = pin;
                     deleteHwChannel(state);
                     state->channel = nullptr;
                     memMgr.rollbackAllocation(state->memoryChannelId, true);
@@ -972,7 +973,22 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             }
             state->enabled = false;
         }
-        return mPeripheral.deleteChannel(state->channel);
+        mPeripheral.holdPin(state->pin, true);
+        const bool deleted = mPeripheral.deleteChannel(state->channel);
+        releaseHeldPin(state->pin, deleted);
+        return deleted;
+    }
+
+    /// @brief Release a pin latched by holdPin()
+    /// @param driveLow The channel left the pin, so take it over as a plain
+    /// LOW output first. Otherwise a level shifter (e.g. 74AHCT245) floats, and
+    /// a pull-up on the line sends a pulse to the strip.
+    void releaseHeldPin(int pin, bool driveLow) FL_NO_EXCEPT {
+        if (driveLow) {
+            (fl::digitalWrite)(pin, fl::PinValue::Low);
+            (fl::pinMode)(pin, fl::PinMode::Output);
+        }
+        mPeripheral.holdPin(pin, false);
     }
 
     /// @brief Register ISR callback for channel (must be called AFTER
@@ -1011,16 +1027,14 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
                 state->enabled = false;
             }
 
+            // Keep driving the old pin while no output owns it.
+            mPeripheral.holdPin(oldPin, true);
             const auto rebindResult = mPeripheral.rebindTxPin(state->channel, pin);
+            releaseHeldPin(oldPin, rebindResult == IRMT5Peripheral::PinRebindResult::Rebound);
             if (rebindResult != IRMT5Peripheral::PinRebindResult::Failed) {
                 state->enabled = false;
             }
             if (rebindResult == IRMT5Peripheral::PinRebindResult::Rebound) {
-                // Actively hold detached pin LOW so external level shifters
-                // (e.g. 74AHCT245) do not float High-Z after rmt_tx_switch_gpio()
-                // calls gpio_output_disable(oldPin).
-                (fl::digitalWrite)(oldPin, fl::PinValue::Low);
-                (fl::pinMode)(oldPin, fl::PinMode::Output);
                 if (static_cast<u32>(oldPin) < mChannelForPin.size() &&
                     mChannelForPin[oldPin] == state->memoryChannelId + 1) {
                     mChannelForPin[oldPin] = 0;
@@ -1039,8 +1053,6 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
                     mPeripheral.deleteEncoder(state->encoder);
                     state->encoder = nullptr;
                 }
-                (fl::digitalWrite)(oldPin, fl::PinValue::Low);
-                (fl::pinMode)(oldPin, fl::PinMode::Output);
                 if (static_cast<u32>(oldPin) < mChannelForPin.size() &&
                     mChannelForPin[oldPin] == state->memoryChannelId + 1) {
                     mChannelForPin[oldPin] = 0;
