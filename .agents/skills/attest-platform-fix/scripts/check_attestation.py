@@ -82,6 +82,19 @@ def gh(*args: str) -> str:
     return result.stdout
 
 
+# Directories below src/platforms/ whose files only one family of chips compiles.
+# Any other directory, such as arduino/ or shared/, counts as shared code.
+CHIP_FAMILIES = {
+    "apollo3": "apollo3",
+    "arm": "arm",
+    "avr": "avr",
+    "ci13xx": "ci13xx",
+    "esp": "esp",
+    "teensy": "arm",
+    "wch": "wch",
+}
+
+
 def changed_paths(files: list[dict]) -> list[str]:
     """Return every changed path, with the old name too when a file moved."""
     return [
@@ -100,10 +113,10 @@ def is_source(path: str) -> bool:
 
 
 def platform_of(path: str) -> str | None:
-    """Return the directory below src/platforms/ that only one platform compiles."""
+    """Return the chip family that alone compiles this file, or None if others may."""
     parts = path.split("/")
-    if len(parts) > 3 and parts[:2] == ["src", "platforms"] and parts[2] != "shared":
-        return parts[2]
+    if len(parts) > 3 and parts[:2] == ["src", "platforms"]:
+        return CHIP_FAMILIES.get(parts[2])
     return None
 
 
@@ -112,8 +125,11 @@ def makes_test_outdated(master_path: str, paths: list[str]) -> bool:
 
     Everything in src/ may, except the directory of another platform than the PR's.
     A PR that changes shared code, or nothing in src/, does not tell which platform
-    the board ran, so then there is no exception.
+    the board ran, so then there is no exception. A change in ci/ matters to a PR
+    that touches ci/, because its complete `ci/tests` run is part of the proof.
     """
+    if master_path.startswith("ci/"):
+        return any(p.startswith("ci/") for p in paths)
     if not master_path.startswith("src/"):
         return False
     platform = platform_of(master_path)
@@ -222,7 +238,7 @@ def problems(
         found.append("the PR changes nothing in src/")
     if any(makes_test_outdated(p, paths) for p in master_paths):
         found.append(
-            "master has since changed code that the board test used: "
+            "master has since changed code that was tested: "
             "merge it and retest"
         )
 

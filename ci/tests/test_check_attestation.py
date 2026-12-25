@@ -218,6 +218,31 @@ def test_a_shared_change_does_not_tell_which_platform_the_board_ran() -> None:
         assert problems(files=files, master=("src/platforms/arm/lpc/a.h",)) != []
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/platforms/arduino/spi.h",
+        "src/platforms/adafruit/clockless.h",
+        "src/platforms/posix/thread.h",
+    ],
+)
+def test_a_directory_that_several_platforms_include_counts_as_shared(path: str) -> None:
+    assert problems(master=(path,)) != []
+
+
+def test_teensy_files_belong_to_arm() -> None:
+    teensy = [{"filename": "src/platforms/teensy/a.h"}]
+    assert problems(files=teensy) == []
+    assert problems(files=teensy, master=("src/platforms/arm/k20/a.h",)) != []
+
+
+def test_a_python_run_is_outdated_when_master_changed_ci() -> None:
+    python = [*DRIVER, {"filename": "ci/tests/test_a.py"}]
+    assert problems(files=python) == []
+    assert problems(files=python, master=("ci/util/test_runner.py",)) != []
+    assert problems(master=("ci/util/test_runner.py",)) == []
+
+
 def status_pages(monkeypatch: pytest.MonkeyPatch, state: str, total: int) -> None:
     """Answer the checker's two requests: no check runs, then two status pages."""
     pages = [

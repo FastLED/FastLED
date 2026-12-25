@@ -54,7 +54,8 @@ before the push.
 - **A test that fails only with `-n 8` shares something with another test.** Give
   each its own file or port, or mark **every** test that shares it `serial`. That
   mark only keeps the marked tests in one process; all others still run beside
-  them. With `--runslow` it has no effect at all, so leave out `-n` there. Do not repeat the run until it passes.
+  them. With `--runslow` it has no effect at all, so leave out `-n` there. Do not
+  repeat the run until it passes.
 
 ## Stamp before you push
 
