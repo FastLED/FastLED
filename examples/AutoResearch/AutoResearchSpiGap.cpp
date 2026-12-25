@@ -138,7 +138,9 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
     //   busyUs: keep the CPU busy this long after show() returns, without
     //           servicing FastLED, like a sketch doing work in loop().
     // Returns one entry per frame in armedUs/spanUs/gapNs/gapAtUs; times are
-    // from the return of show().
+    // from the return of show(). idleMidFrame is 1 when the receiver had already
+    // stopped by the end of the frame. Only a LOW longer than limitNs does that:
+    // a capture that merely runs out of buffer keeps listening.
     remote.bind("spiGapBench", [this](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
         response.set("success", false);
@@ -167,6 +169,7 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
         }
 
         // The capture needs the RMT RX pool and most of the free heap.
+        mState->invalidateLedRxValidation();
         mState->rx_channel.reset();
         struct Restore {
             AutoResearchRemoteControl* self;
@@ -235,6 +238,7 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
         fl::json span_us = fl::json::array();
         fl::json gap_ns = fl::json::array();
         fl::json gap_at_us = fl::json::array();
+        fl::json idle_mid_frame = fl::json::array();
         fl::vector<fl::EdgeTime> edges(1024);
         u32 max_show_us = 0;
         u32 max_frame_us = 0;
@@ -250,6 +254,7 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
             while (fl::micros() - sent < static_cast<u32>(busy_us)) {
             }
             const bool done = FastLED.wait(1000);
+            const bool idle = ok && done && rx->finished();
             const u32 frame_us = fl::micros() - begin;
             max_show_us = fl::max(max_show_us, sent - begin);
             max_frame_us = fl::max(max_frame_us, frame_us);
@@ -264,6 +269,7 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
             gap_ns.push_back(static_cast<int64_t>(cap.longestLowNs));
             gap_at_us.push_back(
                 static_cast<int64_t>(armed + cap.longestAtNs / 1000u));
+            idle_mid_frame.push_back(idle ? 1 : 0);
             FastLED.watchdog().feed();
         }
 
@@ -281,6 +287,7 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
         response.set("spanUs", span_us);
         response.set("gapNs", gap_ns);
         response.set("gapAtUs", gap_at_us);
+        response.set("idleMidFrame", idle_mid_frame);
         return response;
 #endif
     });

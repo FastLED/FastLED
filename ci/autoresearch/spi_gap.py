@@ -86,17 +86,19 @@ def frame_gaps(case: GapCase, result: JsonObject) -> list[int | None]:
     """Gap of each frame in ns, or None when the capture proves nothing.
 
     The receiver stops at a LOW longer than ``limitNs``. A capture that ends at
-    the chunk boundary is therefore a gap of at least that length. A capture
-    that ends before the boundary, or starts after it, proves nothing.
+    the chunk boundary is a gap of at least that length, but only if the device
+    saw the receiver stop there (``idleMidFrame``): a full capture buffer ends
+    the data too. Any other capture that misses the boundary proves nothing.
     """
     limit = result.get("limitNs")
     limit_ns = int(limit) if isinstance(limit, (int, float)) else 0
     gaps: list[int | None] = []
-    for armed, span, gap, gap_at in zip(
+    for armed, span, gap, gap_at, idle in zip(
         _ints(result, "armedUs"),
         _ints(result, "spanUs"),
         _ints(result, "gapNs"),
         _ints(result, "gapAtUs"),
+        _ints(result, "idleMidFrame"),
         strict=True,
     ):
         end = armed + span
@@ -109,7 +111,7 @@ def frame_gaps(case: GapCase, result: JsonObject) -> list[int | None]:
             gaps.append(gap)
         elif end > CHUNK_US + BOUNDARY_SLACK_US:
             gaps.append(gap)
-        elif end >= CHUNK_US - BOUNDARY_SLACK_US:
+        elif idle and end >= CHUNK_US - BOUNDARY_SLACK_US:
             gaps.append(max(limit_ns, gap))
         else:
             gaps.append(None)

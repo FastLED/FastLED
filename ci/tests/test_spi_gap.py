@@ -21,6 +21,7 @@ def _result(gaps_ns: list[int], span_us: int = PAST_BOUNDARY_US) -> JsonObject:
         "spanUs": [span_us for _ in gaps_ns],
         "gapNs": list(gaps_ns),
         "gapAtUs": [int(CHUNK_US) for _ in gaps_ns],
+        "idleMidFrame": [0 for _ in gaps_ns],
     }
 
 
@@ -39,9 +40,18 @@ def test_one_frame_at_the_reset_time_fails() -> None:
 def test_capture_ending_at_the_boundary_is_an_over_limit_gap() -> None:
     """The receiver gives up on a long LOW, so the gap itself is not in gapNs."""
     at_boundary = int(CHUNK_US) - ARM_US - 300
-    verdict = evaluate(TWO_CHUNKS, False, _result([900] * 4, at_boundary))
+    stopped = _result([900] * 4, at_boundary)
+    stopped["idleMidFrame"] = [1] * 4
+    verdict = evaluate(TWO_CHUNKS, False, stopped)
     assert not verdict.ok
     assert ">=3000.0 us" in verdict.message
+
+
+def test_full_buffer_near_the_boundary_is_not_a_gap() -> None:
+    """Low heap shortens the capture; its end alone is no evidence of a LOW."""
+    truncated = _result([800] * 4, 2_400)
+    verdict = evaluate(TWO_CHUNKS, False, truncated)
+    assert "0 of 4 captures usable" in verdict.message
 
 
 def test_capture_ending_before_the_boundary_proves_nothing() -> None:
