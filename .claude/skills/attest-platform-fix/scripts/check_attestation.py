@@ -36,12 +36,27 @@ ELIGIBLE = (
 )
 # Every other type, such as .toml, .json or .cmake, may configure a build.
 SOURCE_SUFFIXES = (".h", ".hpp", ".c", ".cpp", ".S", ".ino", ".py", ".md")
-# These write the board's platformio.ini, so they are build files.
+# These write the board's platformio.ini or choose the tests that run.
 BUILD_SCRIPTS = {
     "ci/autoresearch/embedded_fs.py",
     "ci/autoresearch/spi_provider.py",
     "ci/autoresearch/staging.py",
+    "ci/tests/conftest.py",
 }
+# A change here on master gives every board a different build.
+BOARD_BUILD = (
+    *BUILD_SCRIPTS,
+    "ci/boards.py",
+    "ci/compiler/",
+    "component.mk",
+    "idf_component.yml",
+    "library.json",
+    "library.properties",
+    "platformio.ini",
+    "pyproject.toml",
+)
+# Tests outside src/. A PR that changes one group was tested with that whole group.
+TEST_GROUPS = (("tests/",), ("ci/", "examples/AutoResearch/"))
 FAILED = {"failure", "timed_out", "startup_failure", "action_required", "error"}
 QUERY = """
 query($number: Int!) {
@@ -60,9 +75,9 @@ query($number: Int!) {
 
 
 def field(body: str, name: str) -> str:
-    """Return the text after `name:` on its own line, or an empty string."""
-    match = re.search(rf"^{re.escape(name)}:[ \t]*(.*)$", body, re.MULTILINE)
-    return match.group(1).strip() if match else ""
+    """Return the text after `name:` on its own line; empty if missing or repeated."""
+    found = re.findall(rf"^{re.escape(name)}:[ \t]*(.*)$", body, re.MULTILINE)
+    return found[0].strip() if len(found) == 1 else ""
 
 
 def gh(*args: str) -> str:
@@ -102,6 +117,14 @@ def changed_paths(files: list[dict]) -> list[str]:
     ]
 
 
+def changed_on_master(compare: dict) -> list[str]:
+    """Return what master gained since the PR branched, or stop if it is cut off."""
+    files = compare["files"]
+    if len(files) >= 300 or (compare["ahead_by"] and not files):
+        sys.exit("not every change on master could be read: merge master and retest")
+    return changed_paths(files)
+
+
 def is_source(path: str) -> bool:
     """Tell source and docs from build files, including the unity build lists."""
     return (
@@ -109,6 +132,8 @@ def is_source(path: str) -> bool:
         and not path.rpartition("/")[2].startswith("_build.")
         and not path.startswith("src/fl/build/")
         and path not in BUILD_SCRIPTS
+        # Python elsewhere builds the library or finds its tests.
+        and (not path.endswith(".py") or path.startswith("ci/"))
     )
 
 
@@ -125,13 +150,18 @@ def makes_test_outdated(master_path: str, paths: list[str]) -> bool:
 
     Everything in src/ may, except the directory of another platform than the PR's.
     A PR that changes shared code, or nothing in src/, does not tell which platform
-    the board ran, so then there is no exception. A change in ci/ matters to a PR
-    that touches ci/, because its complete `ci/tests` run is part of the proof.
+    the board ran, so then there is no exception. Outside src/, a change matters if
+    it alters the board's build, or tests that belong together with the PR's tests.
     """
-    if master_path.startswith("ci/"):
-        return any(p.startswith("ci/") for p in paths)
-    if not master_path.startswith("src/"):
+    if master_path.endswith(".md"):
         return False
+    if master_path.startswith(BOARD_BUILD):
+        return True
+    if not master_path.startswith("src/"):
+        return any(
+            master_path.startswith(group) and any(p.startswith(group) for p in paths)
+            for group in TEST_GROUPS
+        )
     platform = platform_of(master_path)
     ran = {platform_of(p) for p in paths if p.startswith("src/")}
     return platform is None or None in ran or not ran or platform in ran
@@ -146,14 +176,17 @@ def python_suite_passed(host_checks: str) -> bool:
 def attestation_comments(pr: dict) -> list[tuple[str, str]]:
     """Return author and text of every attestation by a member, oldest first.
 
-    A comment that somebody else edited is not its author's word, so it is left out.
+    A comment that somebody else edited is not its author's word. It keeps its place
+    without its text, so that an older attestation does not count again.
     """
     return [
-        (c["author"]["login"], c["body"])
+        (
+            c["author"]["login"],
+            c["body"].strip() if c["editor"] in (None, c["author"]) else HEADING,
+        )
         for c in pr["comments"]["nodes"]
         if c["author"]
         and c["authorAssociation"] in MEMBERS
-        and c["editor"] in (None, c["author"])
         and c["body"].lstrip().startswith(HEADING)
     ]
 
@@ -169,6 +202,8 @@ def failures(commit: str) -> list[str]:
     base = f"repos/{REPO}/commits/{commit}"
     pages = json.loads(gh(f"{base}/check-runs?per_page=100", "--paginate", "--slurp"))
     results = [(c["name"], c["conclusion"]) for p in pages for c in p["check_runs"]]
+    if len(results) != pages[0]["total_count"]:
+        sys.exit("not every check run could be read; run the check again")
     # The combined status keeps only the newest result of each context.
     pages = json.loads(gh(f"{base}/status?per_page=100", "--paginate", "--slurp"))
     statuses = [(c["context"], c["state"]) for p in pages for c in p["statuses"]]
@@ -197,8 +232,8 @@ def failed_attempts(commit: str) -> Counter[str]:
 def without_infra(
     failed: list[str], excused: list[str], attempts: Counter[str]
 ) -> list[str]:
-    """Drop excused checks, but keep a name that failed more than once."""
-    return [n for n in failed if n not in excused or attempts[n] > 1]
+    """Drop excused checks, but only names that failed exactly once."""
+    return [n for n in failed if n not in excused or attempts[n] != 1]
 
 
 def problems(
@@ -238,8 +273,7 @@ def problems(
         found.append("the PR changes nothing in src/")
     if any(makes_test_outdated(p, paths) for p in master_paths):
         found.append(
-            "master has since changed code that was tested: "
-            "merge it and retest"
+            "master has since changed code that was tested: merge it and retest"
         )
 
     attestations = [
@@ -249,9 +283,11 @@ def problems(
         found.append("a maintainer has not posted a '## Hardware attestation' comment")
         return found
     latest = attestations[-1]
+    if latest.splitlines()[0].strip() != HEADING:
+        found.append(f"the newest attestation is not titled exactly '{HEADING}'")
     missing = [name for name in FIELDS if not field(latest, name)]
     if missing:
-        found.append(f"the attestation lacks: {', '.join(missing)}")
+        found.append(f"the attestation lacks or repeats: {', '.join(missing)}")
     if field(latest, "Commit").strip("`") != pr["headRefOid"]:
         found.append("the attested commit is not the PR's current head")
     if field(latest, "Tree").lower() != "clean":
@@ -283,10 +319,7 @@ def main() -> int:
     files = [f for page in json.loads(pages) for f in page]
     # Reversed on purpose: this lists what master gained since the PR branched.
     compare = json.loads(gh(f"repos/{REPO}/compare/{pr['headRefOid']}...master"))
-    if len(compare["files"]) >= 300:
-        print("The branch is too far behind master: merge it and retest.")
-        return 1
-    master_paths = changed_paths(compare["files"])
+    master_paths = changed_on_master(compare)
     failed = failures(pr["headRefOid"])
     if args.infra_failure:
         attempts = failed_attempts(pr["headRefOid"])

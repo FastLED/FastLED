@@ -29,6 +29,9 @@ is_maintainer = cast(Callable[[str], bool], checker.is_maintainer)
 without_infra = cast(
     Callable[[list[str], list[str], Counter[str]], list[str]], checker.without_infra
 )
+changed_on_master = cast(
+    Callable[[dict[str, object]], list[str]], checker.changed_on_master
+)
 FIELDS = cast(tuple[str, ...], checker.FIELDS)
 
 HEAD = "a" * 40
@@ -119,6 +122,25 @@ def test_each_broken_rule_blocks_the_merge(changes: dict[str, object]) -> None:
     assert problems(changes) != []
 
 
+def test_an_edited_attestation_does_not_revive_the_older_one() -> None:
+    older, newer = comments(attestation()), comments(attestation(), editor="member")
+    nodes = [
+        cast(dict[str, list[object]], c["comments"])["nodes"][0] for c in (older, newer)
+    ]
+    assert problems({"comments": {"nodes": nodes}}) != []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        attestation().replace("attestation", "attestation (withdrawn)", 1),
+        attestation() + "\nDeploy: failed on the second board",
+    ],
+)
+def test_a_withdrawn_or_contradictory_attestation_does_not_count(body: str) -> None:
+    assert problems(comments(body)) != []
+
+
 def test_an_author_may_correct_an_attestation() -> None:
     assert problems(comments(attestation(), editor="maintainer")) == []
 
@@ -192,6 +214,9 @@ def test_tests_may_change_with_the_fix(path: str) -> None:
             "previous_filename": "ci/autoresearch/staging.py",
         },
         {"filename": "src/moved.py", "previous_filename": "ci/moved.py"},
+        {"filename": "src/platforms/wasm/compiler/build.py"},
+        {"filename": "tests/discover_tests.py"},
+        {"filename": "ci/tests/conftest.py"},
     ],
 )
 def test_other_files_use_the_merge_queue(changed: dict[str, str]) -> None:
@@ -243,6 +268,73 @@ def test_a_python_run_is_outdated_when_master_changed_ci() -> None:
     assert problems(master=("ci/util/test_runner.py",)) == []
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "ci/boards.py",
+        "ci/compiler/project_ini.py",
+        "ci/autoresearch/staging.py",
+        "platformio.ini",
+        "pyproject.toml",
+        "library.json",
+    ],
+)
+def test_a_new_board_build_on_master_needs_a_retest(path: str) -> None:
+    assert problems(master=(path,)) != []
+
+
+@pytest.mark.parametrize(
+    ("changed", "master"),
+    [
+        ("tests/a.cpp", "tests/test.h"),
+        ("examples/AutoResearch/a.h", "examples/AutoResearch/b.h"),
+        ("examples/AutoResearch/a.h", "ci/autoresearch/phases.py"),
+    ],
+)
+def test_changed_tests_need_a_retest_with_the_tests_on_master(
+    changed: str, master: str
+) -> None:
+    files = [*DRIVER, {"filename": changed}]
+    assert problems(files=files, master=(master,)) != []
+    assert problems(master=(master,)) == []
+
+
+def test_documentation_in_src_needs_no_retest() -> None:
+    assert problems(master=("src/platforms/esp/README.md",)) == []
+
+
+@pytest.mark.parametrize(
+    ("ahead", "files"), [(3, []), (400, [{"filename": "docs/a.md"}] * 300)]
+)
+def test_an_incomplete_comparison_with_master_stops_the_check(
+    ahead: int, files: Files
+) -> None:
+    with pytest.raises(SystemExit):
+        changed_on_master({"ahead_by": ahead, "files": files})
+
+
+def test_a_complete_comparison_with_master_lists_both_names() -> None:
+    moved = {"filename": "src/new.h", "previous_filename": "src/old.h"}
+    assert changed_on_master({"ahead_by": 0, "files": []}) == []
+    assert changed_on_master({"ahead_by": 1, "files": [moved]}) == [
+        "src/new.h",
+        "src/old.h",
+    ]
+
+
+def test_a_missing_check_run_stops_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    runs = [{"name": "build", "conclusion": "success"}]
+
+    def answer(path: str, *_args: str) -> str:
+        if "/status" in path:
+            return json.dumps([{"state": "pending", "total_count": 0, "statuses": []}])
+        return json.dumps([{"total_count": 2, "check_runs": runs}])
+
+    monkeypatch.setattr(checker, "gh", answer)
+    with pytest.raises(SystemExit):
+        failures(HEAD)
+
+
 def status_pages(monkeypatch: pytest.MonkeyPatch, state: str, total: int) -> None:
     """Answer the checker's two requests: no check runs, then two status pages."""
     pages = [
@@ -253,7 +345,9 @@ def status_pages(monkeypatch: pytest.MonkeyPatch, state: str, total: int) -> Non
         }
         for name, result in (("lint", "success"), ("deploy", "pending"))
     ]
-    answers = iter([json.dumps([{"check_runs": []}]), json.dumps(pages)])
+    answers = iter(
+        [json.dumps([{"total_count": 0, "check_runs": []}]), json.dumps(pages)]
+    )
 
     def answer(*_args: str) -> str:
         return next(answers)
@@ -275,6 +369,8 @@ def test_only_a_single_failure_can_be_excused() -> None:
     once, twice = Counter({"build": 1}), Counter({"build": 2})
     assert without_infra(["build", "lint"], ["build"], once) == ["lint"]
     assert without_infra(["build"], ["build"], twice) == ["build"]
+    unknown: Counter[str] = Counter()
+    assert without_infra(["build"], ["build"], unknown) == ["build"]
 
 
 @pytest.mark.parametrize(

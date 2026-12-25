@@ -93,7 +93,11 @@ Host checks: <lint, and tests passed/total or why they were not needed; for chan
 Not covered: <chips, drivers and cases that were not run>
 ```
 
-Keep each field on one line, because the checker reads only that line. Leave out
-serial numbers, user names and local paths. Report failed and repeated runs too. A
-result that only passes on a retry is a failure to investigate, not an
+Keep each field on one line and use it once, because the checker reads only that
+line. It checks the form, the commit and the `ci/tests` numbers, but not whether
+`Deploy` and `After` describe a success, so read them. To withdraw an attestation,
+add words to its title.
+
+Leave out serial numbers, user names and local paths. Report failed and repeated
+runs too. A result that only passes on a retry is a failure to investigate, not an
 attestation. `Not covered` must name every other chip that shares the code.
