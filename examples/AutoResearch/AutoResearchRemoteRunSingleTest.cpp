@@ -1427,7 +1427,7 @@ fl::json AutoResearchRemoteControl::runSingleTestImpl(const fl::json& args) {
         if (rr.capturedBytes > 0) {
             capture_evidence_bytes += rr.capturedBytes;
         }
-        longest_low_ns = fl::max(longest_low_ns, rr.longestLowNs);
+        longest_low_ns = fl::max(longest_low_ns, rr.longestLowAllRunsNs);
         if (rr.rawEdgesAfterWait > capture_evidence_raw_edges) {
             capture_evidence_raw_edges = rr.rawEdgesAfterWait;
         }

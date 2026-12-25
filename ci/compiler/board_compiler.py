@@ -20,6 +20,7 @@ from typing import Any, Optional
 from ci.boards import Board, create_board
 from ci.compiler.build_config import (
     apply_board_specific_config,
+    fbuild_output_dir,
     generate_build_info_json_from_existing_build,
 )
 from ci.compiler.build_utils import create_building_banner, get_example_error_message
@@ -34,7 +35,26 @@ from ci.compiler.source_manager import (
     copy_fastled_library,
 )
 from ci.util.global_interrupt_handler import handle_keyboard_interrupt
+from ci.util.iram_placement import check_elf
 from ci.util.linked_drivers import check_linked_drivers
+
+
+def _iram_placement_report(project_dir: Path, board_name: str, example: str) -> str:
+    """Describe interrupt functions the finished build left out of RAM."""
+    out_dir = fbuild_output_dir(project_dir)
+    elf = out_dir / "firmware.elf" if out_dir is not None else None
+    errors = check_elf(elf, board_name, example)
+    if not errors:
+        return ""
+    return "\n".join([f"IRAM placement check failed for {example}:", *errors])
+
+
+def _linked_drivers_report(project_dir: Path, board_name: str, example: str) -> str:
+    """Describe LED drivers the finished build should not contain."""
+    out_dir = fbuild_output_dir(project_dir)
+    elf = out_dir / "firmware.elf" if out_dir is not None else None
+    error = check_linked_drivers(elf, board_name, example)
+    return f"{board_name} {example} {error}" if error else ""
 
 
 def _update_generated_build_defines(
@@ -495,6 +515,25 @@ class BoardCompiler(Compiler):
                         sketch_result.log_path
                     )
 
+                if success:
+                    iram_report = _iram_placement_report(
+                        project_dir, self.board.board_name, example
+                    )
+                    if iram_report:
+                        print(iram_report)
+                        output = f"{output}\n{iram_report}"
+                        success = False
+
+                # Extra defines may ask for another driver.
+                if success and not self.additional_defines:
+                    drivers_report = _linked_drivers_report(
+                        project_dir, self.board.board_name, example
+                    )
+                    if drivers_report:
+                        print(drivers_report)
+                        output = f"{output}\n{drivers_report}"
+                        success = False
+
                 # Normalized per-sketch summary line. The serial path emits
                 # `build succeeded in Xs (flash: N bytes, ram: M bytes)` from
                 # fbuild + `Compilation succeeded (fbuild) [Xs]` from FastLED.
@@ -677,21 +716,29 @@ class BoardCompiler(Compiler):
         output = result.output or "fbuild compilation"
 
         if success:
-            generate_build_info_json_from_existing_build(
-                self.build_dir, self.board, example
+            iram_report = _iram_placement_report(self.build_dir, environment, example)
+            if iram_report:
+                print(iram_report)
+                output = f"{output}\n{iram_report}"
+                success = False
+
+        # Extra defines may ask for another driver.
+        if success and not self.additional_defines:
+            drivers_report = _linked_drivers_report(
+                self.build_dir, environment, example
             )
-            # Extra defines may ask for another driver.
-            if not self.additional_defines:
-                error = check_linked_drivers(self.build_dir, environment, example)
-                if error is not None:
-                    success = False
-                    output = f"{environment} {example} {error}"
-                    print(output)
+            if drivers_report:
+                print(drivers_report)
+                output = f"{output}\n{drivers_report}"
+                success = False
 
         if success:
             green_color = "\033[32m"
             reset_color = "\033[0m"
             print(f"{green_color}SUCCESS: {example}{reset_color}")
+            generate_build_info_json_from_existing_build(
+                self.build_dir, self.board, example
+            )
         else:
             red_color = "\033[31m"
             reset_color = "\033[0m"

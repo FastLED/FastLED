@@ -111,6 +111,7 @@ struct RunResult {
     int decodeBytes;                ///< Bytes reported directly by decode()
     int decodeOutputCapacity;       ///< Output span size passed to decode()
     uint32_t longestLowNs = 0;      ///< Longest LOW between two bits (PARLIO only)
+    uint32_t longestLowAllRunsNs = 0; ///< The same over every run of the pattern; set in its first result only
     int rpPioGpioTransitions;       ///< CPU-observed RX-pin transitions during RP PIO TX
     fl::string rxBeginError;         ///< Machine-readable reason when RX begin() fails
     fl::string rawEdgeSample;       ///< Compact first-edge sample for failures

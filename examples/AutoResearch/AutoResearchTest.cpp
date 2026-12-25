@@ -421,10 +421,10 @@ void collectRawEdgeDiagnostics(fl::shared_ptr<fl::RxChannel> rx_channel,
     diagnostics->rawEdgeSample = sample.str();
 }
 
-// Longest LOW between two bits of the captured frame. A LOW of reset_ns ends the
+// Longest LOW between two bits of the captured frame. A LOW over frame_end_ns ends the
 // frame, as it does for the decoder; the capture can hold the next frame too.
 uint32_t longestLowInFrame(const fl::shared_ptr<fl::RxChannel>& rx_channel,
-                           uint32_t reset_ns) {
+                           uint32_t frame_end_ns) {
     fl::EdgeTime edges[128];
     uint32_t longest = 0;
     uint32_t low = 0;
@@ -433,7 +433,7 @@ uint32_t longestLowInFrame(const fl::shared_ptr<fl::RxChannel>& rx_channel,
     while (const size_t count = rx_channel->getRawEdgeTimes(edges, offset)) {
         for (size_t i = 0; i < count; ++i) {
             if (edges[i].high) {
-                if (low >= reset_ns) {
+                if (low > frame_end_ns) {
                     return longest;
                 }
                 longest = fl::max(longest, low);
@@ -964,7 +964,9 @@ dumpRawEdgeTiming(rx_channel, timing, fl::EdgeRange(0, 32));
         // The decoder accepts gaps up to gap_tolerance_ns, so report them.
         if (decode_result.ok() && fl::strcmp(driver_name, "PARLIO") == 0) {
             diagnostics->longestLowNs =
-                longestLowInFrame(rx_channel, rx_timing.reset_min_us * 1000);
+                longestLowInFrame(rx_channel,
+                                  fl::max(rx_timing.reset_min_us * 1000,
+                                          rx_timing.gap_tolerance_ns));
         }
     }
 
@@ -1588,7 +1590,7 @@ void runMultiTest(const char* test_name,
     // Most good frames were not kept, so give the first result the longest LOW
     // of all of them.
     if (!run_results.empty()) {
-        run_results[0].longestLowNs = longest_low_ns;
+        run_results[0].longestLowAllRunsNs = longest_low_ns;
     }
 
     // Summary statistics

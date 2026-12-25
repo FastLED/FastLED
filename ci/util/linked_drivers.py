@@ -1,55 +1,45 @@
-"""Check which LED drivers a freshly built sketch contains."""
+"""Check which LED drivers a freshly linked sketch contains."""
 
+import struct
+from collections.abc import Iterable
 from pathlib import Path
-from typing import cast
 
-from running_process import PIPE, RunningProcess
-
-from ci.util.firmware_elf import find_fbuild_elf
-from ci.util.json_types import as_object, get_object, get_str, load_json
+from ci.util.iram_placement import read_elf32_symbols
+from ci.util.paths import PROJECT_ROOT
 
 
+_EXAMPLES = PROJECT_ROOT / "examples"
 # The default driver of these boards sends clockless and clocked strips, so a
 # plain sketch must not link another one (FastLED#5803).
-_PARLIO_ONLY = {("esp32c6", "Blink"), ("esp32c6", "Apa102")}
+_PARLIO_ONLY = (("esp32c6", "Blink"), ("esp32c6", "Apa102"))
 _OTHER_DRIVERS = {
     "rmt_new_tx_channel": "RMT",
     "spi_bus_initialize": "SPI",
 }
 
 
-def linked_drivers_error(nm_output: str) -> str | None:
-    """Say what is wrong with the drivers in an `nm` listing, or None."""
-    symbols = {line.split()[-1] for line in nm_output.splitlines() if line.split()}
-    if "parlio_new_tx_unit" not in symbols:
+def linked_drivers_error(symbols: Iterable[str]) -> str | None:
+    """Say what is wrong with the drivers among the symbols, or None."""
+    names = set(symbols)
+    if "parlio_new_tx_unit" not in names:
         return "does not link the PARLIO driver"
-    extra = [name for symbol, name in _OTHER_DRIVERS.items() if symbol in symbols]
+    extra = [name for symbol, name in _OTHER_DRIVERS.items() if symbol in names]
     if extra:
         return f"links {' and '.join(extra)}, but uses only PARLIO"
     return None
 
 
-def check_linked_drivers(build_dir: Path, board: str, example: str) -> str | None:
-    """Check the ELF that was just built for `example`. Return an error or None."""
-    if (board, example) not in _PARLIO_ONLY:
+def check_linked_drivers(elf: Path | None, board: str, example: str) -> str | None:
+    """Check one linked image. A read failure is an error, never an exception."""
+    sketch = (_EXAMPLES / example).resolve()
+    if not any(
+        board == b and sketch == (_EXAMPLES / e).resolve() for b, e in _PARLIO_ONLY
+    ):
         return None
-    # Only this example's own build_info: another one may name another sketch.
-    info_path = build_dir / f"build_info_{example}.json"
-    if not info_path.exists():
-        return f"has no {info_path.name}, so its drivers cannot be checked"
-    build_info = as_object(load_json(info_path.read_text(encoding="utf-8")))
-    board_info = get_object(build_info, board)
-    elf = find_fbuild_elf(board_info, build_dir)
-    nm = get_str(get_object(board_info, "aliases"), "nm")
-    if elf is None or not nm:
-        return "has no ELF or no nm to list its drivers"
-    result = RunningProcess.run(
-        [nm, str(elf)],
-        stdout=PIPE,
-        stderr=PIPE,
-        text=True,
-        check=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    return linked_drivers_error(cast(str, result.stdout or ""))
+    if elf is None:
+        return "has no firmware.elf, so its drivers cannot be checked"
+    try:
+        symbols = read_elf32_symbols(elf)
+    except (OSError, ValueError, IndexError, struct.error) as e:
+        return f"cannot be checked: {e}"
+    return linked_drivers_error(symbols)
