@@ -158,6 +158,7 @@ class RunContext:
     net_peer_mode: bool
     ota_mode: bool
     ble_mode: bool
+    ble_lifecycle: bool
     decode_mode: bool
     gpio_only_mode: bool
     parallel_mode: bool
