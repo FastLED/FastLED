@@ -63,7 +63,7 @@
 #endif
 #if !defined(FASTLED_INTERNAL) && (defined(FASTLED_ESP32_FORCE_I2S_SPI) ||     \
                                    defined(FASTLED_ESP32_FORCE_LCD_SPI))
-#pragma message("FASTLED_ESP32_FORCE_I2S_SPI and FASTLED_ESP32_FORCE_LCD_SPI have no effect (FastLED#5852). Remove them: APA102 and other clocked strips already use the parallel driver by default.")
+#pragma message("FASTLED_ESP32_FORCE_I2S_SPI and FASTLED_ESP32_FORCE_LCD_SPI have no effect (FastLED#5852). Remove them: APA102 and other clocked strips use the parallel driver by default on ESP32, S3, P4, C5, C6 and H2, and bit-banging on C2, C3 and S2.")
 #endif
 
 // Pre-4.0 Teensy boards are end-of-life.

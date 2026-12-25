@@ -673,7 +673,7 @@ power supply, include that A/B result in a FastLED bug report.
 |--------------|---------------------------|----------------------|
 | **Teensy 4.1** | 50 parallel strips | Current record holder - [Example](examples/SpecialDrivers/Teensy/ObjectFLED/TeensyMassiveParallel/TeensyMassiveParallel.ino) |
 | **Teensy 4.0** | 42 parallel strips | High-performance ARM Cortex-M7 |
-| **ESP32DEV** | 16 via I2S + 8 via RMT | See the ESP32 I2S Driver section below |
+| **ESP32DEV** | 16 via I2S + 8 via RMT | See the ESP32 I2S Driver section below. `FastLED.enableAllDrivers()` adds a second I2S bank of 16 if no clocked strip uses it |
 | **ESP32-S3** | 16 via LCD + 4 via RMT | See the ESP32 LCD Driver section below |
 | **ESP32-P4** | 16 via LCD (RGB or I80) + RMT | [See LCD docs](#-esp32-lcd-driver---new-memory-efficient-parallel-output-using-lcd-peripheral-recommended) - Supports both RGB and I80 modes |
 
@@ -973,9 +973,10 @@ ESP32 FastLED now supports **runtime control of hardware LED drivers** through t
 |------------|---------------|--------------|--------------|------------------|
 | **PARLIO** | `FLEX_IO` | 4 | Parallel strips | ESP32-P4, C5, C6, H2 |
 | **LCD** | `FLEX_IO` | 4 | Parallel strips | ESP32-S3 |
+| **LCD RGB** | `FLEX_IO`, instance 1 | 3 | Parallel WS2812-type strips | ESP32-P4 |
 | **I2S** | `FLEX_IO` | 4 | Parallel strips | Original ESP32 |
 | **RMT** | `RMT` | 2 | Flexibility, per-strip timing | All except ESP32-C2 |
-| **SPI** | `SPI` | 1 | High speed, stable timing | ESP-IDF 5 and newer |
+| **SPI** | `SPI` | 1 | WS2812-type strips only, not APA102 | ESP-IDF 5 and newer |
 
 WS2812-type strips use PARLIO on ESP32-P4, C5, C6 and H2, and RMT on most others. Only the drivers that a sketch uses are built in. The priorities decide only when a sketch registers more than one, for example with `FastLED.enableAllDrivers()`.
 
