@@ -61,8 +61,8 @@ CASES = (
     WireCase(1000, lanes=2),
     WireCase(600, lanes=4),
     WireCase(300, lanes=8),
-    # Refused by ESP-IDF before #5803. Too wide for one transfer.
-    WireCase(200, lanes=9, one_transfer=False),
+    # The most that 9 to 16 strips can be; longer ones are refused.
+    WireCase(169, lanes=9),
 )
 
 
