@@ -104,6 +104,7 @@ public:
     void setInitializeFailure(bool should_fail) FL_NO_EXCEPT override;
     void setRegisterCallbackFailure(bool should_fail) FL_NO_EXCEPT override;
     void setDmaAllocationLimit(size_t max_bytes) FL_NO_EXCEPT override;
+    void setHoldTransfers(bool hold) FL_NO_EXCEPT override;
     size_t getActiveDmaAllocationCount() const FL_NO_EXCEPT override;
     const fl::vector<TransmissionRecord>& getTransmissionHistory() const FL_NO_EXCEPT override;
     void clearTransmissionHistory() FL_NO_EXCEPT override;
@@ -135,6 +136,12 @@ private:
     bool mShouldFailRegisterCallback = false;
     size_t mActiveDmaAllocations = 0;
     size_t mDmaAllocationLimit = 0;
+    struct HeldTransfer {
+        const u8* buffer;
+        size_t history_index;
+    };
+    bool mHoldTransfers = false;
+    fl::vector<HeldTransfer> mHeldTransfers;
 
     // Waveform capture
     fl::vector<TransmissionRecord> mHistory;
@@ -304,6 +311,11 @@ bool ParlioPeripheralMockImpl::transmit(const u8* buffer, size_t bit_count, u16 
     mTransmitting = true;
     mPendingTransmissions++;
 
+    if (mHoldTransfers) {
+        mHeldTransfers.push_back({buffer, mHistory.size() - 1});
+        return true;
+    }
+
     // Queue a deferred callback instead of firing recursively
     mDeferredCallbackCount++;
 
@@ -447,6 +459,15 @@ void ParlioPeripheralMockImpl::freeDmaBuffer(u8* buffer) FL_NO_EXCEPT {
 
 void ParlioPeripheralMockImpl::delay(u32 ms) FL_NO_EXCEPT {
     mSimulatedTimeUs += static_cast<u64>(ms) * 1000;
+    if (!mHeldTransfers.empty()) {
+        const HeldTransfer held = mHeldTransfers[0];
+        mHeldTransfers.erase(mHeldTransfers.begin());
+        if (held.history_index < mHistory.size()) {
+            auto& copy = mHistory[held.history_index].buffer_copy;
+            fl::memcpy(copy.data(), held.buffer, copy.size());
+        }
+        fireCallback();
+    }
 }
 
 void ParlioPeripheralMockImpl::delayMicroseconds(u32 us) FL_NO_EXCEPT {
@@ -495,6 +516,10 @@ void ParlioPeripheralMockImpl::setRegisterCallbackFailure(bool should_fail) FL_N
 
 void ParlioPeripheralMockImpl::setDmaAllocationLimit(size_t max_bytes) FL_NO_EXCEPT {
     mDmaAllocationLimit = max_bytes;
+}
+
+void ParlioPeripheralMockImpl::setHoldTransfers(bool hold) FL_NO_EXCEPT {
+    mHoldTransfers = hold;
 }
 
 size_t ParlioPeripheralMockImpl::getActiveDmaAllocationCount() const FL_NO_EXCEPT {
@@ -562,6 +587,8 @@ void ParlioPeripheralMockImpl::reset() FL_NO_EXCEPT {
     mShouldFailInitialize = false;
     mShouldFailRegisterCallback = false;
     mDmaAllocationLimit = 0;
+    mHoldTransfers = false;
+    mHeldTransfers.clear();
     mHistory.clear();
     mPerPinData.clear();
     mPendingTransmissions = 0;

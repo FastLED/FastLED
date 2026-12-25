@@ -42,18 +42,19 @@ class WireCase:
 
 
 CASES = (
+    # The streaming fallback: the data must be right, the gap is reported. It
+    # comes first because the driver keeps a buffer that is large enough.
+    WireCase(1000, max_block=16 * 1024, one_transfer=False),
     WireCase(300),
     WireCase(308),
     WireCase(512),
     WireCase(1000),
-    WireCase(2000),
+    WireCase(1800),
     WireCase(1000, lanes=2),
     WireCase(600, lanes=4),
     WireCase(300, lanes=8),
     # Refused by ESP-IDF before #5803. Too wide for one transfer.
     WireCase(200, lanes=9, one_transfer=False),
-    # The streaming fallback: the data must be right, the gap is reported.
-    WireCase(1000, max_block=16 * 1024, one_transfer=False),
 )
 
 
@@ -108,7 +109,6 @@ async def run_wire_check(
             "parlioWireCheck",
             args={
                 "txPin": tx,
-                "rxPin": rx,
                 "lanePins": spare[: case.lanes - 1],
                 "ledCount": case.leds,
                 "frames": FRAMES,

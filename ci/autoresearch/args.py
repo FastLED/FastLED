@@ -1058,8 +1058,8 @@ See Also:
             "--wire-check",
             action="store_true",
             help="ESP32 --parlio: after the normal tests, compare frames of up "
-            "to 2,000 LEDs bit by bit on the wire and report the longest LOW "
-            "inside them. Needs a TX-to-RX jumper.",
+            "to 1,800 LEDs bit by bit on the wire and report the longest LOW "
+            "inside them. Reads the TX pin itself, so it needs no jumper.",
         )
 
         parser.add_argument(

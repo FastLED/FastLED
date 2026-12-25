@@ -2641,6 +2641,49 @@ FL_TEST_CASE("ChannelDriverPARLIO - the ring sends the frame when one big buffer
     FL_CHECK_EQ(sendFrame(driver, 1, laneBytes).transfers, size_t(1));
 }
 
+// On an ESP32-C6 a frame of more than three ring buffers used to hang: poll()
+// encoded the next piece into the buffer the DMA was still sending. A frame of
+// exactly three was credited with the wrong piece's size, so it could hang too.
+FL_TEST_CASE("ParlioEngine - a streamed frame survives polling while it is sent") {
+    resetMockFull();
+    auto& mock = ParlioPeripheralMock::instance();
+    auto& engine = ParlioEngine::getInstance();
+    const auto timing = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
+
+    struct Case { size_t width; size_t leds; };
+    const Case cases[] = {{1, 2721}, {1, 3000}, {4, 700}, {16, 170}, {16, 177},
+                          {16, 200}, {16, 225}, {16, 1000}};
+    for (const Case& c : cases) {
+        FL_CAPTURE(c.width);
+        FL_CAPTURE(c.leds);
+        const size_t laneBytes = c.leds * 3;
+        fl::vector<int> pins;
+        for (size_t i = 0; i < c.width; ++i) pins.push_back(static_cast<int>(i) + 1);
+        fl::vector<u8> scratch(laneBytes * c.width);
+        for (size_t i = 0; i < scratch.size(); ++i) scratch[i] = static_cast<u8>(i * 31 + i / 256);
+
+        auto waveform = [&](bool holdTransfers) {
+            mock.clearTransmissionHistory();
+            mock.setHoldTransfers(holdTransfers);
+            FL_CHECK(engine.initialize(c.width, pins, timing, c.leds));
+            // The stub build polls and delays in here until the frame is out.
+            FL_CHECK(engine.beginTransmission(scratch.data(), scratch.size(), c.width, laneBytes));
+            FL_CHECK(engine.poll() == ParlioEngineState::READY);
+            fl::vector<u8> out;
+            for (const auto& record : mock.getTransmissionHistory()) {
+                out.insert(out.end(), record.buffer_copy.begin(), record.buffer_copy.end());
+            }
+            return out;
+        };
+        const fl::vector<u8> expected = waveform(false);
+        FL_CHECK_GT(mock.getTransmissionHistory().size(), size_t(1));
+        const fl::vector<u8> polled = waveform(true);
+        FL_CHECK_EQ(polled.size(), expected.size());
+        FL_CHECK(polled == expected);
+    }
+    mock.setHoldTransfers(false);
+}
+
 FL_TEST_CASE("ChannelDriverPARLIO - a strip shortened to one transfer leaves the ring") {
     resetMockFull();
     fl::ChannelDriverPARLIO driver;

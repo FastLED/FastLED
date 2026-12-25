@@ -177,6 +177,11 @@ public:
     /// fragmented heap does (0 = no limit).
     virtual void setDmaAllocationLimit(size_t max_bytes) FL_NO_EXCEPT = 0;
 
+    /// Keep each transfer running, as DMA does: every delay() completes one.
+    /// The transfer then records what its buffer holds when it completes, so a
+    /// write to a buffer the hardware is still reading shows up in the history.
+    virtual void setHoldTransfers(bool hold) FL_NO_EXCEPT = 0;
+
     /// Number of currently live DMA buffers allocated via allocateDmaBuffer().
     virtual size_t getActiveDmaAllocationCount() const FL_NO_EXCEPT = 0;
 

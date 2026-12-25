@@ -3,8 +3,9 @@
 //
 // The normal loopback test cannot do this on an ESP32-C6: its capture stops at
 // about 100 LEDs, and its decoder accepts gaps up to 100 us. This samples the
-// pin at 8 MHz with the PARLIO RX unit, one bit per sample, so 2,000 LEDs need
-// 64 KB, and walks the samples without storing edges. The host picks the cases
+// pin at 8 MHz with the PARLIO RX unit, one bit per sample, so 1,800 LEDs need
+// 63 KB, and walks the samples without storing edges. It reads the TX pad
+// itself, so no jumper is needed. The host picks the cases
 // and judges them (ci/autoresearch/parlio_wire.py).
 
 #include "fl/system/sketch_macros.h"
@@ -26,6 +27,7 @@
 #if defined(SOC_PARLIO_RX_UNITS_PER_GROUP) && SOC_PARLIO_RX_UNITS_PER_GROUP > 0 && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
 #define FL_PARLIO_WIRE_CHECK 1
 #include "driver/parlio_rx.h" // ok platform specific - samples the TX pin
+#include "driver/gpio.h" // ok platform specific - reads back the driven TX pad
 #include "esp_heap_caps.h" // ok platform specific - DMA buffer and heap figures
 #include "platforms/esp/32/drivers/parlio/parlio_engine.h" // ok platform headers - transfer counters
 #endif
@@ -39,7 +41,7 @@ namespace {
 
 constexpr u32 kSampleHz = 8000000; // one captured byte per microsecond
 constexpr u32 kSampleNs = 125;
-constexpr int kMaxLeds = 2000;
+constexpr int kMaxLeds = 1800;
 constexpr int kMaxLanes = 16;
 constexpr u32 kDmaCaps = MALLOC_CAP_DMA | MALLOC_CAP_8BIT; // ok platform specific - heap the PARLIO driver allocates from
 
@@ -158,35 +160,44 @@ WireFrame checkFrame(fl::span<const u8> samples, fl::span<const u8> expected) {
     return out;
 }
 
-/// Splits the DMA heap until no free block is larger than `limit`.
+/// Splits the DMA heap into free blocks of at most `limit` bytes by taking all
+/// of it in blocks of that size and giving back every second one.
 class HeapFragmenter {
   public:
     void limitBlocks(size_t limit) {
-        for (size_t largest = heap_caps_get_largest_free_block(kDmaCaps); // ok platform specific - heap state
-             largest > limit;
-             largest = heap_caps_get_largest_free_block(kDmaCaps)) { // ok platform specific - heap state
-            void* block = heap_caps_malloc(largest - limit > 64 ? largest - limit : 64, kDmaCaps); // ok platform specific - hold heap
+        fl::vector<void*> blocks;
+        blocks.reserve(64);
+        mHeld.reserve(64);
+        while (heap_caps_get_largest_free_block(kDmaCaps) > limit) { // ok platform specific - heap state
+            void* block = heap_caps_malloc(limit, kDmaCaps); // ok platform specific - hold heap
             if (block == nullptr) {
-                return;
+                break;
             }
-            mBlocks.push_back(block);
+            blocks.push_back(block);
+        }
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            if (i % 2 == 0) {
+                mHeld.push_back(blocks[i]);
+            } else {
+                heap_caps_free(blocks[i]); // ok platform specific - free block of the wanted size
+            }
         }
     }
     ~HeapFragmenter() {
-        for (void* block : mBlocks) {
+        for (void* block : mHeld) {
             heap_caps_free(block); // ok platform specific - release held heap
         }
     }
 
   private:
-    fl::vector<void*> mBlocks;
+    fl::vector<void*> mHeld;
 };
 
 } // namespace
 #endif // FL_PARLIO_WIRE_CHECK
 
 void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
-    // Args: {txPin, rxPin, lanePins, ledCount, frames, maxBlock}
+    // Args: {txPin, lanePins, ledCount, frames, maxBlock}
     //   lanePins: more strips of the same length, sent in parallel. Only txPin
     //             is captured.
     //   maxBlock: if set, leave no free DMA block larger than this, so that
@@ -205,7 +216,6 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
                 ? args[0]
                 : args;
         const int tx_pin = cfg["txPin"].as_int().value_or(mState->pin_tx);
-        const int rx_pin = cfg["rxPin"].as_int().value_or(mState->pin_rx);
         const int led_count = cfg["ledCount"].as_int().value_or(1000);
         const int frames = cfg["frames"].as_int().value_or(10);
         const int max_block = cfg["maxBlock"].as_int().value_or(0);
@@ -215,7 +225,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         for (size_t i = 0; extra.is_array() && i < extra.size(); ++i) {
             pins.push_back(static_cast<int>(extra[i].as_int().value_or(-1)));
         }
-        if (tx_pin < 0 || rx_pin < 0 || tx_pin == rx_pin || led_count <= 0 ||
+        if (tx_pin < 0 || led_count <= 0 ||
             led_count > kMaxLeds || frames <= 0 || frames > 100 ||
             pins.size() > static_cast<size_t>(kMaxLanes) || max_block < 0) {
             response.set("error", "InvalidArgs");
@@ -246,9 +256,9 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         FastLED.setBrightness(255);
 
         // Bits take 1.225 us. Leave time for show() to encode before it sends.
-        const size_t capture_us = (count * 24 * 1225 / 1000 + 6000 + 3) / 4 * 4;
+        const size_t capture_us = (count * 24 * 1225 / 1000 + 10000 + 3) / 4 * 4;
         WireSampler sampler;
-        if (!sampler.open(rx_pin, fl::min(capture_us, static_cast<size_t>(65532)))) {
+        if (!sampler.open(tx_pin, fl::min(capture_us, static_cast<size_t>(65532)))) {
             response.set("error", "CaptureSetupFailed");
             return response;
         }
@@ -275,6 +285,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         response.set("largestBefore", static_cast<int64_t>(heap_caps_get_largest_free_block(kDmaCaps))); // ok platform specific - DMA heap figures
         FastLED.show(); // the driver allocates its buffers on the first frame
         FastLED.wait(1000);
+        gpio_input_enable(static_cast<gpio_num_t>(tx_pin)); // ok platform specific - read back the driven pad
         response.set("freeAfter", static_cast<int64_t>(heap_caps_get_free_size(kDmaCaps))); // ok platform specific - DMA heap figures
         response.set("largestAfter", static_cast<int64_t>(heap_caps_get_largest_free_block(kDmaCaps))); // ok platform specific - DMA heap figures
 
