@@ -10,6 +10,9 @@ Keep --leds at 128 or below on ESP32-C6: longer frames overrun the capture.
 
     uv run python -m ci.autoresearch.test_rmt_wifi_stress --port PORT --extra-pins 5
 
+--parlio sends through PARLIO instead of RMT; --extra-ws2813 gives the extra
+strips a different timing from the measured WS2812B-V5 one.
+
 Prints one JSON line per phase. Exits 1 on any loopback mismatch.
 """
 
@@ -34,6 +37,8 @@ class _Args(argparse.Namespace):
     loopback_pin: int = 4
     extra_pins: str = ""
     extra_first: bool = False
+    extra_ws2813: bool = False
+    parlio: bool = False
     leds: int = 128
     frames: int = 400
     critical_us: int = 0
@@ -75,6 +80,8 @@ def main() -> int:
     parser.add_argument("--loopback-pin", type=int, default=4)
     parser.add_argument("--extra-pins", default="", help="comma-separated TX pins")
     parser.add_argument("--extra-first", action="store_true")
+    parser.add_argument("--extra-ws2813", action="store_true")
+    parser.add_argument("--parlio", action="store_true")
     parser.add_argument("--leds", type=int, default=128)
     parser.add_argument("--frames", type=int, default=400)
     parser.add_argument("--critical-us", type=int, default=0)
@@ -102,6 +109,8 @@ def main() -> int:
                         "rxPin": rx,
                         "extraTxPins": extra,
                         "extraFirst": args.extra_first,
+                        "extraWs2813": args.extra_ws2813,
+                        "parlio": args.parlio,
                         "ledCount": args.leds,
                         "frames": args.frames,
                         "startWifi": wifi,

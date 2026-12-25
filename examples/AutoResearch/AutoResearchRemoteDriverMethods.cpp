@@ -1545,6 +1545,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
     // extraTxPins adds strips on other pins, sharing the TX pool with the
     // jumpered one; extraFirst registers them before it (#5714). Toggling
     // startWifi between calls exercises a network change on live channels.
+    // parlio=true sends through PARLIO instead of RMT (#3576); extraWs2813
+    // gives the extra strips another timing than the measured one (#5769).
     remote.bind("rmtWifiStress", [this](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
 #if !defined(FL_IS_ESP32) || !FASTLED_RMT5 // ok platform specific - RMT5 Wi-Fi bench targets ESP32 RMT5 hardware only
@@ -1569,6 +1571,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         const int force_blocks = cfg["forceBlocks"].as_int().value_or(0);
         const int verify_every = cfg["verifyEvery"].as_int().value_or(1);
         const bool extra_first = cfg["extraFirst"].as_bool().value_or(false);
+        const bool use_parlio = cfg["parlio"].as_bool().value_or(false);
+        const bool extra_ws2813 = cfg["extraWs2813"].as_bool().value_or(false);
         fl::vector<int> extra_pins;
         const fl::json& extra_cfg = cfg["extraTxPins"];
         bool extra_pins_valid = true;
@@ -1764,8 +1768,21 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
 
         fl::ChannelOptions opts;
         opts.mBus = fl::Bus::RMT;
+#if FASTLED_ESP32_HAS_PARLIO // ok platform specific - PARLIO variant of the Wi-Fi loopback bench (#3576)
+        if (use_parlio) {
+            opts.mBus = fl::Bus::FLEX_IO; // the PARLIO driver's slot
+        }
+#else
+        if (use_parlio) {
+            response.set("success", false);
+            response.set("error", "ParlioUnavailable");
+            return response;
+        }
+#endif
         opts.mDitherMode = DISABLE_DITHER;
         auto resolved_timing = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
+        const auto extra_timing =
+            extra_ws2813 ? fl::makeTimingConfig<fl::TIMING_WS2813>() : resolved_timing;
         fl::ChannelConfig tx_cfg(
             tx_pin,
             resolved_timing,
@@ -1790,7 +1807,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         auto add_extra = [&]() {
             for (const int pin : extra_pins) {
                 fl::ChannelPtr ch = FastLED.add(
-                    fl::ChannelConfig(pin, resolved_timing, extra.leds, GRB, opts));
+                    fl::ChannelConfig(pin, extra_timing, extra.leds, GRB, opts));
                 if (!ch) {
                     return false;
                 }
@@ -2115,6 +2132,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         response.set("forceBlocks", force_blocks);
         response.set("allocatedTxWords", static_cast<int64_t>(allocated_tx_words));
         response.set("txChannelWords", tx_channel_words);
+        response.set("driver", tx_channel->getEngineName());
+        response.set("extraWs2813", extra_ws2813);
         response.set("strips", static_cast<int64_t>(extra_pins.size() + 1u));
         response.set("networkQueryNs", static_cast<int64_t>(query_us) * 1000 / kProbeCalls);
         response.set("networkQueryInstructions",
