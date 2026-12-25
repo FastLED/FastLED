@@ -863,7 +863,28 @@ def test_regex_search_runs_in_a_worker_with_a_deadline(graphics_page: Page) -> N
         out.dropped = [drop.state, drop.matches('sensor fault')];
         drop.dispose();
 
-        // Lines queued behind a batch and then discarded are never sent.
+        // The same when the batch also holds a line that is still wanted: it
+        // is stopped, and the wanted line is matched without the other.
+        const mixed = RegexSearch.create('(a|a)*$', undefined, 5000);
+        const mixedStart = performance.now();
+        mixed.request(lines('a'.repeat(40) + '!', 'sensor fault'));
+        mixed.request(lines('sensor fault'));
+        await settled(mixed, () => mixed.matches('sensor fault') || mixed.state !== 'ready', 'mixed');
+        out.mixed = [mixed.state, mixed.matches('sensor fault'), performance.now() - mixedStart < 4000];
+        // Only once per answered batch (a stream evicts a line from nearly
+        // every batch). The next stale batch runs to its deadline, and is
+        // then tried again without the unwanted line instead of giving up.
+        const again = RegexSearch.create('(a|a)*$', undefined, 600);
+        again.request(lines('b'.repeat(40) + '!', 'one', 'two'));
+        again.request(lines('a'.repeat(40) + '!', 'one', 'two'));
+        again.request(lines('one', 'two'));
+        await settled(again, () => again.matches('two') || again.state !== 'ready', 'again');
+        out.again = [again.state, again.matches('one'), again.matches('two')];
+        again.dispose();
+        mixed.dispose();
+
+        // Lines queued behind a batch and then discarded are never sent, and
+        // the batch itself is stopped: its one wanted line goes out again.
         posted = [];
         const many = RegexSearch.create('x', counting, 20000);
         const texts = Array.from({ length: 1200 }, (_, i) => 'line ' + i);
@@ -889,7 +910,9 @@ def test_regex_search_runs_in_a_worker_with_a_deadline(graphics_page: Page) -> N
         "state": "ready",
         "workers": 2,
         "dropped": ["ready", True],
-        "discarded": [500, 1],
+        "mixed": ["ready", True, True],
+        "again": ["ready", True, True],
+        "discarded": [500, 2],
         "requestReturnedAtOnce": True,
         "slow": ["timedOut", False],
         "slowStaysOff": True,
