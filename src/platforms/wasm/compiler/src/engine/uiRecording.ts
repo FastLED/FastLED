@@ -134,7 +134,7 @@ export class UIRecorder {
   private events: UIRecordingEvent[] = [];
   private known = new Map<string, Record<string, unknown>>();
   private last: UIRecording | null = null;
-  private overflowed = false;
+  private updateCount = 0;
 
   constructor(
     private readonly surface: ControlSurface,
@@ -145,8 +145,14 @@ export class UIRecorder {
     return this.startedAt !== null;
   }
 
+  /** True once a recording has reached the most events it may hold. */
+  get isFull(): boolean {
+    return this.events.length >= MAX_EVENTS;
+  }
+
+  /** Control changes held, not counting added or removed controls. */
   get changeCount(): number {
-    return this.events.filter((event) => event.type === 'update').length;
+    return this.updateCount;
   }
 
   /** Starts a recording, first noting every control and its present value. */
@@ -159,7 +165,7 @@ export class UIRecorder {
     this.markStart();
     this.extraMetadata = { ...metadata };
     this.events = [];
-    this.overflowed = false;
+    this.updateCount = 0;
     this.known.clear();
     this.last = null;
     this.log('log', `[UIRecorder] Recording started: ${this.recordingId}`);
@@ -195,12 +201,14 @@ export class UIRecorder {
     this.stop();
     this.last = recording;
     this.events = [...recording.events];
+    this.updateCount = recording.events.filter((event) => event.type === 'update').length;
     this.recordingId = recording.recording.metadata.recordingId ?? null;
     this.log('log', `[UIRecorder] Imported recording: ${recording.events.length} events`);
   }
 
   clear(): void {
     this.events = [];
+    this.updateCount = 0;
     this.known.clear();
     this.last = null;
     if (this.startedAt !== null) {
@@ -267,14 +275,9 @@ export class UIRecorder {
 
   private push(event: UIRecordingEvent): void {
     this.events.push(event);
-    if (this.events.length > MAX_EVENTS) {
-      if (!this.overflowed) {
-        this.overflowed = true;
-        this.log('warn', `[UIRecorder] More than ${MAX_EVENTS} events; dropping the oldest changes`);
-      }
-      // Replay needs the `add` events: they hold the values recording began with.
-      const oldest = this.events.findIndex((candidate) => candidate.type === 'update');
-      this.events.splice(Math.max(0, oldest), 1);
+    if (event.type === 'update') this.updateCount += 1;
+    if (this.events.length === MAX_EVENTS) {
+      this.log('warn', `[UIRecorder] Reached the limit of ${MAX_EVENTS} events`);
     }
   }
 
@@ -398,14 +401,17 @@ export class UIPlayer {
     this.index = nextIndex === -1 ? events.length : nextIndex;
     const values = new Map<string, unknown>();
     events.forEach((event, i) => {
+      const reached = i < this.index;
+      // Not reached yet: what the control was before its first event.
       if (event.type === 'remove') return;
-      if (i < this.index) {
-        const value = event.type === 'update' ? event.data.value : event.data.elementConfig?.value;
-        if (value !== undefined) values.set(event.elementId, value);
-      } else if (event.type === 'update' && !values.has(event.elementId)) {
-        // Not changed yet at the target: what it was before its first change.
-        values.set(event.elementId, event.data.previousValue);
+      if (!reached && values.has(event.elementId)) return;
+      let value: unknown;
+      if (event.type === 'update') {
+        value = reached ? event.data.value : event.data.previousValue;
+      } else {
+        value = event.data.elementConfig?.value;
       }
+      if (value !== undefined) values.set(event.elementId, value);
     });
     for (const [elementId, value] of values) {
       this.restore(elementId, value, 'SEEK', true);

@@ -31,41 +31,10 @@ const log: LogSink = (level, message) => {
   engineStore.appendConsole('debug', level, message);
 };
 
-/**
- * Replayed changes on their way to the sketch, one batch per animation frame.
- * The sketch keeps only the last message it gets in a frame, so changes that
- * fall together must share one; a second change to the same control waits for
- * the next frame, or a quick button press would vanish.
- */
-const batches: Array<Map<string, UIValue>> = [];
-let frameRequested = false;
-
-function sendNextBatch(): void {
-  frameRequested = false;
-  const batch = [...(batches.shift() ?? [])];
-  batch.forEach(([id, value], i) => fastledRuntime.setUiValue(id, value, i === batch.length - 1));
-  requestBatchFrame();
-}
-
-function requestBatchFrame(): void {
-  if (batches.length > 0 && !frameRequested) {
-    frameRequested = true;
-    window.requestAnimationFrame(sendNextBatch);
-  }
-}
-
 const surface: ControlSurface = {
   elements: () => engineStore.getSnapshot().uiElements,
-  value: (id) => batches.reduce((value, batch) => batch.get(id) ?? value, engineStore.getUiValue(id)),
-  apply: (id, value) => {
-    let batch = batches[batches.length - 1];
-    if (!batch || batch.has(id)) {
-      batch = new Map();
-      batches.push(batch);
-    }
-    batch.set(id, value);
-    requestBatchFrame();
-  },
+  value: (id) => engineStore.getUiValue(id),
+  apply: (id, value) => fastledRuntime.setUiValue(id, value, true),
 };
 
 class UIRecordingSession {
@@ -79,7 +48,7 @@ class UIRecordingSession {
     fastLEDEvents.on<UiChangedDetail>('ui:changed', ({ elementId, value, previousValue }) => {
       if (!this.recorder.isRecording) return;
       this.recorder.recordUpdate(elementId, value, previousValue);
-      this.publish();
+      this.publishRecording();
     });
     let elements = engineStore.getSnapshot().uiElements;
     engineStore.subscribe(() => {
@@ -88,7 +57,7 @@ class UIRecordingSession {
       elements = next;
       if (!this.recorder.isRecording) return;
       this.recorder.syncElements();
-      this.publish();
+      this.publishRecording();
     });
   }
 
@@ -120,6 +89,7 @@ class UIRecordingSession {
   }
 
   clearRecording(): void {
+    this.fileLoads += 1;
     this.recorder.clear();
     this.player.unload();
     this.publish();
@@ -137,6 +107,7 @@ class UIRecordingSession {
   loadRecording(input: unknown): boolean {
     try {
       const recording = parseRecording(input);
+      this.fileLoads += 1;
       this.recorder.import(recording);
       this.player.load(recording);
       this.publish();
@@ -149,7 +120,7 @@ class UIRecordingSession {
     }
   }
 
-  /** Loads a file, unless a newer load or recording starts while it is read. */
+  /** Loads a file, unless something newer replaces it while it is read. */
   async loadFile(file: File): Promise<void> {
     this.fileLoads += 1;
     const load = this.fileLoads;
@@ -192,6 +163,15 @@ class UIRecordingSession {
 
   playbackStatus(): UIPlaybackStatus {
     return this.player.getStatus();
+  }
+
+  private publishRecording(): void {
+    if (this.recorder.isFull) {
+      engineStore.showToast('Recording stopped: it reached the maximum length');
+      this.stopRecording();
+    } else {
+      this.publish();
+    }
   }
 
   private publish(): void {

@@ -96,29 +96,15 @@ def sketch(fresh_page: Page, mock_server_url: str) -> Iterator[Page]:  # noqa: F
     yield page
 
 
-def _messages(page: Page) -> list[JsonObject]:
-    """Every control change message the sketch has received, in order."""
+def _received(page: Page) -> list[tuple[str, JsonValue]]:
+    """Every (control, value) change the sketch has been sent, in order."""
     lines = (page.locator(OUTPUT).text_content() or "").splitlines()
     return [
-        as_object(load_json(line.strip()[3:]))
+        change
         for line in lines
         if line.strip().startswith("ui {")
+        for change in as_object(load_json(line.strip()[3:])).items()
     ]
-
-
-def _received(page: Page) -> list[tuple[str, JsonValue]]:
-    """Every (control, value) change the sketch has received, in order."""
-    return [change for message in _messages(page) for change in message.items()]
-
-
-def _by_control(
-    changes: list[tuple[str, JsonValue]],
-) -> dict[str, list[JsonValue]]:
-    """Changes per control. Those in one message have no order between controls."""
-    result: dict[str, list[JsonValue]] = {}
-    for control, value in changes:
-        result.setdefault(control, []).append(value)
-    return result
 
 
 def _wait_for_changes(page: Page, count: int) -> None:
@@ -193,12 +179,12 @@ def test_replay_sends_the_sketch_the_recorded_changes(sketch: Page) -> None:
     _wait_for_changes(page, 2 * len(recorded) + 3)
     replayed = _received(page)[len(recorded) :]
     assert dict(replayed[:3]) == {"1": 128, "3": 0, "4": False}
-    assert _by_control(replayed[3:]) == _by_control(recorded)
+    assert replayed[3:] == recorded
     expect(page.get_by_role("slider", name="Brightness")).to_have_value("200")
 
 
-def test_changes_replayed_together_all_reach_the_sketch(sketch: Page) -> None:
-    """The sketch acts on one message per frame, and on one value per control in it."""
+def test_changes_replayed_together_are_all_sent(sketch: Page) -> None:
+    """The C++ side merges them (#5788); its unit test covers what a sketch sees."""
     page = sketch
     _load(
         page,
@@ -209,29 +195,28 @@ def test_changes_replayed_together_all_reach_the_sketch(sketch: Page) -> None:
     )
     page.evaluate("() => window.startUIPlayback()")
     _wait_for_changes(page, 4)
-    # Timers may spread the first three over frames, but the release always
-    # comes in a later message than the press.
-    assert _by_control(_received(page)) == {"1": [10], "4": [True], "5": [True, False]}
-    assert _messages(page)[-1] == {"5": False}
+    assert _received(page) == [("1", 10), ("4", True), ("5", True), ("5", False)]
 
 
 def test_replay_keeps_the_recorded_gaps(sketch: Page) -> None:
     """The old player fired every event after the first too early."""
     page = sketch
-    assert page.evaluate("""async () => {
+    page.evaluate("""() => {
           const event = (timestamp, value) => ({ timestamp, type: 'update', elementId: '1', data: { value } });
-          const times = [];
-          window.fastLEDEvents.on('ui:changed', () => times.push(performance.now()));
+          window.times = [];
+          window.fastLEDEvents.on('ui:changed', () => window.times.push(performance.now() - window.start));
           window.loadUIRecordingForPlayback({
             recording: { version: '1.0', metadata: { totalDuration: 1500 } },
             events: [event(500, 1), event(1000, 2), event(1500, 3)],
           });
-          const start = performance.now();
+          window.start = performance.now();
           window.startUIPlayback();
-          while (times.length < 3) await new Promise((r) => setTimeout(r, 20));
-          // Never early; how late depends on the host.
-          return times.map((t, i) => t - start >= 500 * (i + 1) - 5);
-        }""") == [True, True, True]
+        }""")
+    page.wait_for_function("() => window.times.length >= 3")
+    # Never early; how late depends on the host.
+    assert page.evaluate(
+        "() => window.times.map((time, i) => time >= 500 * (i + 1) - 5)"
+    ) == [True, True, True]
 
 
 def test_recording_from_the_old_frontend_loads_and_replays(
@@ -244,7 +229,7 @@ def test_recording_from_the_old_frontend_loads_and_replays(
     _click(page, "Replay")
     _wait_for_changes(page, 3)
     _wait_for_replay_end(page)
-    assert _by_control(_received(page)) == {"1": [77], "4": [True], "3": [2]}
+    assert _received(page) == [("1", 77), ("4", True), ("3", 2)]
 
 
 def test_saved_recording_loads_again_in_the_old_format(
@@ -304,7 +289,7 @@ def test_pause_seek_and_stop(sketch: Page) -> None:
     assert page.evaluate(
         "() => { const s = window.getUIPlaybackStatus(); return [s.isPaused, s.currentEventIndex]; }"
     ) == [True, 4]
-    assert _messages(page) == [{"1": 77, "4": True}]
+    assert dict(_received(page)) == {"1": 77, "4": True}
     page.evaluate("() => window.stopUIPlayback()")
     assert page.evaluate("() => window.getUIPlaybackStatus().isPlaying") is False
 
@@ -322,7 +307,9 @@ def test_seek_backwards_restores_earlier_values(sketch: Page) -> None:
     page.evaluate("() => window.seekUIPlayback(150)")
     _wait_for_changes(page, 4)
     # Control 4 has not changed yet at 150 ms, so it goes back to its old value.
-    assert _messages(page) == [{"1": 90, "4": True}, {"1": 77, "4": False}]
+    received = _received(page)
+    assert dict(received[:2]) == {"1": 90, "4": True}
+    assert dict(received[2:]) == {"1": 77, "4": False}
 
 
 def test_seek_ignores_a_later_removal(sketch: Page) -> None:
@@ -366,19 +353,71 @@ def test_invalid_duration_is_ignored(sketch: Page) -> None:
     _wait_for_changes(page, 1)
 
 
-def test_long_recording_keeps_the_initial_values(sketch: Page) -> None:
+def test_seek_before_the_first_event_restores_the_initial_value(sketch: Page) -> None:
+    page = sketch
+    page.evaluate("""() => {
+          window.loadUIRecordingForPlayback({
+            recording: { version: '1.0', metadata: {} },
+            events: [{ timestamp: 5, type: 'add', elementId: '1', data: { elementConfig: { value: 55 } } }],
+          });
+          window.seekUIPlayback(0);
+        }""")
+    _wait_for_changes(page, 1)
+    assert _received(page) == [("1", 55)]
+
+
+def test_recording_stops_when_it_is_full(sketch: Page) -> None:
+    """Dropping events instead would make the replay differ from what happened."""
     page = sketch
     assert page.evaluate(
         """() => {
+          console.log = () => {}; // Not 10,000 lines through the test browser
           window.startUIRecording();
           for (let i = 0; i < 10050; i += 1) {
             window.fastLEDEvents.emit('ui:changed', { elementId: '1', value: i, previousValue: i - 1 });
           }
-          const { events } = window.stopUIRecording();
-          const adds = events.filter((event) => event.type === 'add').map((event) => event.elementId);
-          return [events.length, adds.includes('4'), events[events.length - 1].data.value];
+          const { isRecording } = window.getUIRecordingStatus();
+          const { events } = JSON.parse(window.exportUIRecording());
+          const updates = events.filter((event) => event.type === 'update');
+          return [isRecording, events.length, updates[0].data.value];
         }"""
-    ) == [10000, True, 10049]
+    ) == [False, 10000, 0]
+    expect(page.get_by_text("Recording stopped: it reached")).to_be_visible()
+
+
+@pytest.mark.parametrize(
+    ("newer_action", "expected_changes"),
+    [
+        ("window.loadUIRecordingForPlayback(newer)", 1),
+        ("window.clearUIRecording()", 0),
+        ("window.startUIRecording()", 0),
+    ],
+)
+def test_slow_file_does_not_replace_something_newer(
+    sketch: Page, tmp_path: Path, newer_action: str, expected_changes: int
+) -> None:
+    page = sketch
+    file = tmp_path / "old.json"
+    file.write_text(json.dumps(LEGACY_RECORDING), encoding="utf-8")
+    page.evaluate("""() => {
+          const read = File.prototype.text;
+          const gate = new Promise((open) => { window.finishReading = open; });
+          File.prototype.text = async function () { await gate; return read.call(this); };
+        }""")
+    page.get_by_label("Action recording file").set_input_files(file)
+    page.evaluate(
+        """async ([action, expected]) => {
+          const event = { timestamp: 1, type: 'update', elementId: '1', data: { value: 9 } };
+          const newer = { recording: { version: '1.0', metadata: {} }, events: [event] };
+          new Function('newer', action)(newer);
+          window.finishReading();
+          await new Promise((done) => setTimeout(done, 300));
+          const recording = JSON.parse(window.exportUIRecording() ?? '{"events":[]}');
+          const changes = recording.events.filter((e) => e.type === 'update').length;
+          if (changes !== expected) throw new Error(`${changes} changes, not ${expected}`);
+        }""",
+        [newer_action, expected_changes],
+    )
 
 
 def test_recording_and_replay_exclude_each_other(sketch: Page) -> None:
