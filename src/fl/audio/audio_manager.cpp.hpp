@@ -26,6 +26,10 @@ shared_ptr<Processor> AudioManager::add(const Config &config) FL_NO_EXCEPT {
     }
     input->start();
     auto proc = Processor::createWithAutoInput(fl::move(input));
+    if (!proc) {
+        FL_WARN("Failed to create audio processor: out of memory");
+        return nullptr;
+    }
     if (config.getMicProfile() != MicProfile::None) {
         proc->setMicProfile(config.getMicProfile());
     }
@@ -52,6 +56,10 @@ shared_ptr<Processor> AudioManager::add(shared_ptr<IInput> input) FL_NO_EXCEPT {
     }
     input->start();
     auto proc = Processor::createWithAutoInput(fl::move(input));
+    if (!proc) {
+        FL_WARN("Failed to create audio processor: out of memory");
+        return nullptr;
+    }
     if (processor()) {
         FL_WARN("Replacing existing audio processor");
     }

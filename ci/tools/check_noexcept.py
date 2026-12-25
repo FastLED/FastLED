@@ -152,6 +152,10 @@ _COMPILER_ARGS = [
 ]
 
 
+# `windows` parses the sources as Windows x64 on a Linux machine.
+AST_TARGET_ENV = "FASTLED_AST_TARGET"
+
+
 @functools.lru_cache(maxsize=1)
 def _xcrun_macos_sdk_path() -> str:
     """Resolve the active macOS SDK path via xcrun once per process."""
@@ -189,6 +193,11 @@ def _macos_sdk_path() -> str:
 def _compiler_args(base_args: list[str] | None = None) -> list[str]:
     """Match the host platform header profile for AST parsing (#4773)."""
     args = list(_COMPILER_ARGS if base_args is None else base_args)
+    if os.environ.get(AST_TARGET_ENV) == "windows":
+        # CI has no Windows machine; ci/cross_build.py parses its branches here.
+        from ci.cross_build import mingw_clang_flags
+
+        return [*args, *mingw_clang_flags()]
     if sys.platform == "darwin":
         if "-isysroot" not in args:
             sdk_path = _macos_sdk_path()

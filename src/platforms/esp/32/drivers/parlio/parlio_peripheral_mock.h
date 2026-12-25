@@ -112,6 +112,8 @@ public:
     bool transmit(const u8* buffer, size_t bit_count, u16 idle_value) FL_NO_EXCEPT override = 0;
     bool waitAllDone(u32 timeout_ms) FL_NO_EXCEPT override = 0;
     bool registerTxDoneCallback(void* callback, void* user_ctx) FL_NO_EXCEPT override = 0;
+    bool setRefillCallback(void (*callback)(void*), void* user_ctx) FL_NO_EXCEPT override = 0;
+    void requestRefill() FL_NO_EXCEPT override = 0;
     u8* allocateDmaBuffer(size_t size) FL_NO_EXCEPT override = 0;
     void freeDmaBuffer(u8* buffer) FL_NO_EXCEPT override = 0;
     void delay(u32 ms) FL_NO_EXCEPT override = 0;
@@ -128,6 +130,7 @@ public:
         size_t bit_count;                  ///< Number of bits transmitted
         u16 idle_value;               ///< Idle value used
         u64 timestamp_us;             ///< Simulated timestamp (microseconds)
+        ParlioPeripheralConfig config; ///< Unit settings at that time (width, pins, clock)
     };
 
     //-------------------------------------------------------------------------
@@ -173,7 +176,31 @@ public:
     /// Force registerTxDoneCallback() to fail for negative testing.
     virtual void setRegisterCallbackFailure(bool should_fail) FL_NO_EXCEPT = 0;
 
+    /// Make allocateDmaBuffer() fail for requests above max_bytes, as a
+    /// fragmented heap does (0 = no limit).
+    virtual void setDmaAllocationLimit(size_t max_bytes) FL_NO_EXCEPT = 0;
+
+    /// Keep each transfer running, as DMA does: every delay() completes one.
+    /// The transfer then records what its buffer holds when it completes, so a
+    /// write to a buffer the hardware is still reading shows up in the history.
+    virtual void setHoldTransfers(bool hold) FL_NO_EXCEPT = 0;
+
     /// Number of currently live DMA buffers allocated via allocateDmaBuffer().
+    /// @brief Let the refill run only after the queue ran dry, as a busy chip does
+    virtual void setRefillStall(bool stall) FL_NO_EXCEPT = 0;
+
+    /// @brief At the n-th transmit() from now (1 = next), let all queued pieces
+    /// end while it runs: `us` before it accepts its piece, or, with
+    /// `itself`, right after that, together with the piece.
+    virtual void setQueueEndsInTransmit(int n, u32 us, bool itself) FL_NO_EXCEPT = 0;
+
+    /// @brief Act as if other code took a data pin; initialize() takes it back
+    virtual void takePins() FL_NO_EXCEPT = 0;
+
+    /// @brief How often a held transfer ended with none queued behind it
+    /// although the frame went on: the line idles until the next transmit().
+    virtual size_t getStarvedCount() const FL_NO_EXCEPT = 0;
+
     virtual size_t getActiveDmaAllocationCount() const FL_NO_EXCEPT = 0;
 
     //-------------------------------------------------------------------------
@@ -234,6 +261,7 @@ public:
 
     /// @brief Check if peripheral is initialized
     bool isInitialized() const FL_NO_EXCEPT override = 0;
+    bool ownsPins() const FL_NO_EXCEPT override = 0;
 
     /// @brief Check if peripheral is enabled
     virtual bool isEnabled() const FL_NO_EXCEPT = 0;

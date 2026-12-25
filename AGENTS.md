@@ -10,7 +10,9 @@
 > `ci/changed_targets.py`; never add per-workflow path filters. Use `ci-full` for complete
 > native, Python, example, and board validation before platform-sensitive
 > merges; hosted Intel and Apple
-> Silicon macOS run only with `ci-full` or release validation. Before choosing
+> Silicon macOS run only with `ci-full` or release validation. **CI has no Windows
+> machines:** the Linux unit job compiles the tests for Windows
+> (`ci/cross_build.py`) and does not run them. Before choosing
 > a narrower board or test label, run `bash ci-labels list --json` and use an emitted
 > name. See [CI modes](docs/CI_MODES.md). A version bump on `master` is not
 > evidence that full CI passed. Dispatch the exact-SHA full sweep and run the
@@ -44,6 +46,7 @@
 | Debugging a C++ crash | `agents/docs/debugging.md` |
 | PCH failures: `redefinition of` / `redefines default argument` in a PCH header, stale `test_pch.h.pch`, tests that only pass after `--clean` | `/pch-debug` skill (probe before cleaning; never add include guards to hide it) |
 | Investigating binary size / flash bloat | `agents/docs/binary-size-analysis.md` |
+| Landing a platform fix that was tested on a real board, without waiting for CI | `/attest-platform-fix` skill (`.agents/skills/attest-platform-fix/SKILL.md`): build and deploy from Linux through fbuild, pass on the board, record the proof on the PR, then merge past the queue |
 | Counting instructions/cycles on ESP32 RISC-V (C3/C6/H2), judging a per-change optimisation | `/esp-perf-counters` skill (`.agents/skills/esp-perf-counters/SKILL.md`): accept per-change wins on instruction count, not wall time |
 | Checking or ingesting colour-profile artifacts | `agents/docs/color-profile-artifacts.md` (freshness findings are **status, not errors** — exempt from the fix-immediately policy; ingest only on explicit maintainer request) |
 | Changing the MP3 decoder, or profiling it | `agents/docs/mp3-decoder-performance.md` (one command measures a change: `bash mp3measure`. Edit `src/third_party/minimp3/minimp3_synth_fixed.h` for the synthesis back-end and `src/third_party/minimp3/minimp3.h` for the IMDCT and the shared arithmetic helpers; profile scalar with `-DMINIMP3_NO_SIMD`; minimp3-fixed is 1.13x Helix on an ESP32-C6, and host and device have disagreed in both direction and magnitude -- quote the device number) |
@@ -87,8 +90,8 @@ See `agents/docs/build-system.md` for full command execution rules and forbidden
   - NEVER push directly to `master`/`main`.
   - NEVER force-push to `master`/`main` (or any branch with an open PR others may be reviewing).
   - If changes exist on `master`, move them: `git checkout -b feat/<topic>` carries the working-tree changes to a feature branch, then commit + push + open a PR there.
-- **Land `master` PRs through the merge queue:** for a PR targeting `master`, `gh pr merge <N> --squash` enqueues once `CI summary` and review requirements pass (other base branches have no queue and merge directly). `--admin` bypasses the queue; do not use it for routine work. See `agents/docs/workflow.md`.
-- **Don't leave dead branches behind.** When a PR merges or closes, delete its local branch, its remote branch (merged PRs auto-delete), and its worktree, then run `git fetch --prune`. Never delete unlanded commits; report them instead. See `agents/docs/workflow.md` → "Don't Leave Dead Branches Behind".
+- **Land `master` PRs through the merge queue:** for a PR targeting `master`, `gh pr merge <N> --squash` enqueues once `CI summary` and review requirements pass (other base branches have no queue and merge directly). `--admin` bypasses the queue; do not use it for routine work. **One standing exception:** a platform fix that builds and deploys from Linux through fbuild and passes on a real board may be attested and merged with `--admin`, skipping the remaining CI. Follow the `attest-platform-fix` skill; it never covers sketches, CI changes or releases. See `agents/docs/workflow.md`.
+- **Don't leave dead branches behind.** When a PR merges or closes, delete its local branch, its remote branch (merged PRs auto-delete), and its worktree, then run `git fetch --prune`. Never delete unlanded commits; report them instead. The organization-wide rule, with the checks to make before removing a worktree, is in [SOUL.md](https://github.com/FastLED/.github/blob/main/SOUL.md). See `agents/docs/workflow.md` → "Don't Leave Dead Branches Behind".
 - **Recovery pattern for uncommitted changes on `master`:**
   1. `git status` — confirm scope
   2. `git checkout -b <descriptive-branch>` — changes follow to new branch
