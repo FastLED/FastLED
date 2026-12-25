@@ -112,7 +112,7 @@ FASTLED_FORCE_INLINE FL_IRAM void store_f32_4(float* ptr, simd_f32x4 vec) FL_NO_
 
 #if FL_XTENSA_HAS_PIE
 
-// Loads a into q0 and b into q1, runs OPS, then stores q0. OPS may use q2-q7.
+// Loads a into q0 and b into q1, runs OPS, then stores q0. OPS may also use q2.
 // GCC has no clobber names for the q registers and never keeps values in them.
 #define FL_XTENSA_PIE_BINARY(result, a, b, OPS)                              \
     asm("ee.vld.128.ip q0, %[pa], 0\n"                                       \
@@ -134,25 +134,28 @@ FASTLED_FORCE_INLINE FL_IRAM void store_f32_4(float* ptr, simd_f32x4 vec) FL_NO_
         : [pa] "r"((a).data), [pb] "r"((b).data), [pr] "r"((result).data),   \
           [pbias] "r"(&bias), "m"(a), "m"(b), "m"(bias))
 
-// q0 = max(q0 - q1, 0) on u8, for use in FL_XTENSA_PIE_BINARY_BIASED. PIE only
+// u8 saturating q0 + q1 and q0 - q1, for FL_XTENSA_PIE_BINARY_BIASED. PIE only
 // saturates signed bytes, so a is biased and b, which may not fit in a signed
-// byte, is subtracted in two parts. The compare clears lanes where a <= b, so the
-// result does not depend on the low clamp: the TRM says -128, but Espressif's
-// QEMU 20261109 clamps to -127, and the hardware has not been checked.
+// byte, is applied in two parts.
+//
+// Needs a hardware check: these rely on the low clamp being -128, as the TRM says.
+// Espressif's QEMU clamps to -127 (espressif/qemu#161), so there a lane that
+// reaches the limit comes out one too high.
+#define FL_XTENSA_PIE_ADD_SAT_U8                                             \
+    "ee.andq q2, q1, q3\n"  /* b & 0x80, which is -128 or 0 */               \
+    "ee.xorq q1, q1, q2\n"  /* b & 0x7f */                                   \
+    "ee.xorq q0, q0, q3\n"  /* a - 128 */                                    \
+    "ee.vadds.s8 q0, q0, q1\n"                                               \
+    "ee.vsubs.s8 q0, q0, q2\n"                                               \
+    "ee.xorq q0, q0, q3\n"
+
 #define FL_XTENSA_PIE_SUB_SAT_U8                                             \
-    "ee.xorq q0, q0, q3\n"        /* a - 128 */                              \
-    "ee.xorq q4, q1, q3\n"        /* b - 128 */                              \
-    "ee.vcmp.gt.s8 q4, q0, q4\n"  /* a > b */                                \
-    "ee.andq q2, q1, q3\n"        /* b & 0x80, which is -128 or 0 */         \
-    "ee.xorq q1, q1, q2\n"        /* b & 0x7f */                             \
+    "ee.andq q2, q1, q3\n"  /* b & 0x80, which is -128 or 0 */               \
+    "ee.xorq q1, q1, q2\n"  /* b & 0x7f */                                   \
+    "ee.xorq q0, q0, q3\n"  /* a - 128 */                                    \
     "ee.vsubs.s8 q0, q0, q1\n"                                               \
     "ee.vadds.s8 q0, q0, q2\n"                                               \
-    "ee.xorq q0, q0, q3\n"                                                   \
-    "ee.andq q0, q0, q4\n"
-
-// q0 = min(q0 + q1, 255) on u8, as 255 - max((255 - q0) - q1, 0).
-#define FL_XTENSA_PIE_ADD_SAT_U8                                             \
-    "ee.notq q0, q0\n" FL_XTENSA_PIE_SUB_SAT_U8 "ee.notq q0, q0\n"
+    "ee.xorq q0, q0, q3\n"
 
 #endif  // FL_XTENSA_HAS_PIE
 
