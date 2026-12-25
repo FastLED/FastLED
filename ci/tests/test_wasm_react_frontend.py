@@ -935,6 +935,51 @@ def test_regex_log_search_cannot_freeze_the_page(
     expect(rows).to_contain_text("beta x")
 
 
+def test_regex_log_search_without_a_worker_matches_plain_text(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    # The page's policy forbids workers made from a blob, as the search's is.
+    page.add_init_script(
+        """
+        const RealWorker = window.Worker;
+        window.Worker = function (url, options) {
+          if (String(url).startsWith('blob:')) throw new Error('blocked');
+          return new RealWorker(url, options);
+        };
+        """
+    )
+    _open_sketch(page, mock_server_url)
+    page.locator(DOCK_BUTTON).click()
+    rows = page.locator(f"{DOCK_LOG} .fl-log-row")
+    search = page.get_by_label("Search logs")
+    _emit(page, "stdout", "alpha 12")
+    _emit(page, "stdout", "literal (a|a)*$ text")
+    _emit(page, "stdout", "a" * 40 + "!")
+
+    page.get_by_role("button", name="Regular expression search").click()
+    search.fill("(a|a)*$")
+    # Not run on the UI thread either: the page answers at once.
+    page.get_by_role("button", name="Pause").click()
+    expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible(
+        timeout=5_000
+    )
+    expect(search).to_have_attribute("aria-invalid", "true")
+    expect(search).to_have_attribute("title", re.compile("need a web worker"))
+    expect(rows).to_have_count(1)
+    expect(rows).to_contain_text("literal (a|a)*$ text")
+    # An invalid pattern still says what is wrong with it.
+    search.fill("[x")
+    expect(search).to_have_attribute(
+        "title", re.compile("unterminated|invalid", re.IGNORECASE)
+    )
+    # Plain search is unaffected.
+    page.get_by_role("button", name="Regular expression search").click()
+    search.fill("ALPHA")
+    expect(search).to_have_attribute("aria-invalid", "false")
+    expect(rows).to_have_count(1)
+
+
 def test_followed_log_stays_at_its_end_when_narrowed(
     fresh_page: Page, mock_server_url: str
 ) -> None:
