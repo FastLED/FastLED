@@ -14,7 +14,7 @@ This directory contains the ESP32-specific implementation of FastLED's SPI chann
 | **ESP32-S2** | Flash cache | Flash | ✅ General | ✅ General | **2 hosts** (SPI2+SPI3) | ✅ **Enabled** |
 | **ESP32-S3** | Flash cache | Flash | ✅ General | ✅ General | **2 hosts** (SPI2+SPI3) | ✅ **Enabled** |
 | **ESP32-C3** | Flash cache | Flash | ✅ General | ❌ N/A | **1 host** (SPI2) | ✅ **Enabled** (limited) |
-| **ESP32-C6** | Flash cache | Flash | ✅ General | ❌ N/A | **1 host** (SPI2) | ❌ **Disabled** (RMT5 used) |
+| **ESP32-C6** | Flash cache | Flash | ✅ General | ❌ N/A | **1 host** (SPI2) | ✅ **Enabled** (lowest priority, limited length) |
 | **ESP32-H2** | Flash cache | Flash | ✅ General | ❌ N/A | **1 host** (SPI2) | ❌ **Disabled** (RMT5 used) |
 | **ESP32-P4** | Flash cache | Flash | ✅ General | ✅ General | **2 hosts** (SPI2+SPI3) | ✅ **Enabled** + Octal |
 
@@ -24,17 +24,15 @@ This directory contains the ESP32-specific implementation of FastLED's SPI chann
 2. **SPI2/SPI3** are general-purpose SPI hosts available for peripherals like LEDs
 3. **ESP-IDF explicitly prohibits** using SPI0/SPI1 via `spi_bus_initialize()` API
 
-### ESP32-C6 and ESP32-H2 - Why No SPI Engine?
+### ESP32-H2 - Why No SPI Engine?
 
-**Answer**: These chips **DO have SPI2 available**, but FastLED intentionally doesn't use it:
+**Answer**: The chip **does have SPI2 available**, but FastLED intentionally doesn't use it:
 
 **Reasons:**
 - **Limited scalability**: Only 1 SPI host (vs 2-3 on other ESP32 chips)
 - **Better alternative**: RMT5 provides superior performance with nanosecond-precise timing
 - **Preserves resources**: Leaves SPI2 available for other user peripherals
 - **Simplified architecture**: RMT5-only chips use a single, optimized code path
-
-**Misconception**: Earlier comments stated "ESP32-C6 does not have available SPI hosts (max 0 hosts)" - this was **imprecise**. The accurate statement is: "ESP32-C6 has 1 SPI host (SPI2), but RMT5 is the preferred driver for LED control."
 
 ### ESP32-C6: one DMA transfer per strip
 
@@ -51,8 +49,11 @@ on a C6 with 1000 WS2812B-V5 LEDs, 50 frames per case:
 
 | Case | Gap at LED 682, min / median / max |
 |---|---|
-| Wi-Fi off | 598 / 1320 / 1428 us |
-| Wi-Fi scanning | 609 / 2260 / over 3000 us |
+| Wi-Fi off | 1321 / 1503 / 1523 us (598 us minimum in an earlier run) |
+| SoftAP on | 616 / 2122 / at least 3000 us |
+| Sketch busy for 30 ms after `show()` | at least 3000 us in all 41 usable frames |
+
+3000 us is the longest gap the test can measure.
 
 With 600 LEDs there was no gap. The C6 numbers do not apply to other chips: the
 rest queue two transfers ahead, are not limited, and have not been measured.
@@ -230,7 +231,7 @@ Debug messages include:
 
 ## Known Limitations
 
-1. **ESP32-C6/H2**: SPI driver disabled (see explanation above)
+1. **ESP32-H2**: SPI driver disabled. **ESP32-C6**: one DMA transfer per strip (see both explanations above)
 2. **PARLIO on ESP32-C6**: Clock gating bug in ESP-IDF ≤ v5.4.1 (may be fixed in future releases)
 3. **SPI1 usage**: Generally avoided due to flash conflict
 4. **Quad-SPI on RISC-V**: ESP32-C3/C6/H2 support dual-lane max (hardware limitation)
