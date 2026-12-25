@@ -211,6 +211,7 @@ static void kf_bfly_generic(
     int Norig = st->nfft;
 
     kiss_fft_cpx * scratch = (kiss_fft_cpx*)KISS_FFT_TMP_ALLOC(sizeof(kiss_fft_cpx)*p);
+    if (!scratch) return;  /* out of memory: the result is wrong */
 
     for ( u=0; u<m; ++u ) {
         k=u;

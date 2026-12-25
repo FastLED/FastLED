@@ -1907,6 +1907,22 @@ FL_TEST_CASE("insert works for a type without a copy constructor") {
     }
 }
 
+FL_TEST_CASE("copy assignment that runs out of memory leaves a usable map") {
+    SmallMap big;
+    for (int i = 0; i < 20; ++i) {
+        big.insert(i, i);
+    }
+    LimitedResource resource(0);
+    SmallMap m(&resource);
+    m.insert(1, 1);
+    m = big;
+    FL_CHECK_EQ(m.size(), 0u);
+    FL_CHECK(m.find(1) == m.end());
+    resource.budget = 1000;
+    m = big;
+    FL_CHECK(m == big);
+}
+
 FL_TEST_CASE("a moved value is still there when the map refuses it") {
     LimitedResource resource(0);
     fl::unordered_map<int, fl::string> m(&resource);

@@ -16,6 +16,8 @@
 #include "fl/stl/stdint.h"
 #include "fl/stl/string.h"
 #include "fl/stl/strstream.h"
+#include "fl/stl/malloc.h"
+#include "fl/stl/thread.h"
 #include "fl/stl/vector.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
@@ -50,7 +52,7 @@ FL_TEST_CASE("an FFT that cannot run writes silence and is not cached") {
             FL_REQUIRE_GT(earlier, 0.0f);
             fft.clear();
             fft.run(fl::span<const fl::i16>(tone.data(), samples), &out,
-                    Args(samples, 4, 100.0f, 5000.0f, 22050, mode));
+                    Args(samples, 4, 200.0f, 4000.0f, 44100, mode));
             FL_CHECK_EQ(fft.size(), 0u);
             FL_REQUIRE_EQ(out.raw().size(), 4u);
             FL_REQUIRE_EQ(out.linear().size(), 4u);
@@ -58,13 +60,68 @@ FL_TEST_CASE("an FFT that cannot run writes silence and is not cached") {
                 FL_CHECK_EQ(out.raw()[i], 0.0f);
                 FL_CHECK_EQ(out.linear()[i], 0.0f);
             }
-            FL_CHECK_EQ(out.fmin(), 100.0f);
-            FL_CHECK_EQ(out.fmax(), 5000.0f);
-            FL_CHECK_EQ(out.sampleRate(), 22050);
-            FL_CHECK_EQ(out.linearFmin(), 100.0f);
-            FL_CHECK_EQ(out.linearFmax(), 5000.0f);
+            FL_CHECK_EQ(out.fmin(), 200.0f);
+            FL_CHECK_EQ(out.fmax(), 4000.0f);
+            FL_CHECK_EQ(out.sampleRate(), 44100);
+            FL_CHECK_EQ(out.linearFmin(), 200.0f);
+            FL_CHECK_EQ(out.linearFmax(), 4000.0f);
         }
     }
+}
+
+namespace {
+int gMallocsLeft = -1;  // negative: no limit
+bool gMallocRefused = false;
+bool allowMalloc(size_t) FL_NO_EXCEPT {
+    if (gMallocsLeft < 0) return true;
+    if (gMallocsLeft == 0) {
+        gMallocRefused = true;
+        return false;
+    }
+    --gMallocsLeft;
+    return true;
+}
+
+// Runs one FFT that gets `budget` allocations. Returns false when that was
+// enough. A new thread has no scratch buffers yet.
+bool runShortOfMemory(fl::audio::fft::Mode mode, int samples, int budget) {
+    using namespace fl::audio::fft;
+    const fl::vector<fl::i16> tone(samples, 1000);
+    FFT fft;
+    fft.clear();
+    Bins out(24);
+    fl::thread worker([&]() {
+        gMallocRefused = false;
+        gMallocsLeft = budget;
+        fft.run(tone, &out, Args(samples, 24, 100.0f, 5000.0f, 22050, mode));
+        out.db();
+        out.rawNormalized();
+        gMallocsLeft = -1;
+    });
+    worker.join();
+    FL_CHECK_EQ(out.raw().size(), out.linear().size());
+    return gMallocRefused;
+}
+} // namespace
+
+FL_TEST_CASE("an FFT survives every failing allocation") {
+    using namespace fl::audio::fft;
+    fl::libc_impl::set_malloc_hook(allowMalloc);
+    const Mode modes[] = {Mode::LOG_REBIN, Mode::CQ_NAIVE, Mode::CQ_OCTAVE,
+                          Mode::CQ_HYBRID};
+    for (Mode mode : modes) {
+        int budget = 0;
+        while (budget < 1000 && runShortOfMemory(mode, 512, budget)) {
+            ++budget;
+        }
+        FL_CHECK_GT(budget, 5);
+        FL_CHECK_LT(budget, 1000);
+    }
+    // 448 = 2^6 * 7 needs the butterfly that allocates while it runs.
+    for (int budget = 0; budget < 40; ++budget) {
+        runShortOfMemory(Mode::LOG_REBIN, 448, budget);
+    }
+    fl::libc_impl::set_malloc_hook(nullptr);
 }
 
 FL_TEST_CASE("fft tester 512") {
