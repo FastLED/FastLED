@@ -183,11 +183,11 @@ void WaveSimulation1D_Real::update() FL_NO_EXCEPT {
     whichGrid ^= 1;
 }
 
-WaveSimulation2D_Real::WaveSimulation2D_Real(u32 W, u32 H,
-                                             float speed, float dampening) FL_NO_EXCEPT
+WaveSimulation2D_Real::WaveSimulation2D_Real(memory_resource* grids,
+                                             u32 W, u32 H, float speed,
+                                             float dampening) FL_NO_EXCEPT
     : width(W), height(H), stride(W + 2),
-      grid1((W + 2) * (H + 2)),
-      grid2((W + 2) * (H + 2)), whichGrid(0),
+      grid1(grids), grid2(grids), whichGrid(0),
       // CFL stability bound for the explicit leapfrog 5-point stencil in 2D
       // is C^2 <= 1/2. Negative speed has no physical meaning. Clamp at the
       // boundary to keep the Q15 fixed-point kernel both stable and within
@@ -195,25 +195,78 @@ WaveSimulation2D_Real::WaveSimulation2D_Real(u32 W, u32 H,
       mCourantSq(wave_detail::float_to_fixed(fl::clamp(speed, 0.0f, 0.5f))),
       // Dampening exponent; e.g., 6 means a factor of 2^6 = 64.
       mDampening(static_cast<int>(dampening)),
-      mDampDecayQ15(wave_detail::compute_damp_decay_q15(static_cast<int>(dampening))) {}
-
-// PSRAM-backed overload. Identical to the SRAM constructor above but
-// constructs grid1 / grid2 with the PSRAM memory resource so the
-// (potentially large) cell buffers don't compete with SRAM. The grids
-// then `resize()` to the requested cell count from PSRAM.
-WaveSimulation2D_Real::WaveSimulation2D_Real(PsramStorage,
-                                             u32 W, u32 H,
-                                             float speed,
-                                             float dampening) FL_NO_EXCEPT
-    : width(W), height(H), stride(W + 2),
-      grid1(psram_memory_resource()),
-      grid2(psram_memory_resource()), whichGrid(0),
-      mCourantSq(wave_detail::float_to_fixed(fl::clamp(speed, 0.0f, 0.5f))),
-      mDampening(static_cast<int>(dampening)),
       mDampDecayQ15(wave_detail::compute_damp_decay_q15(static_cast<int>(dampening))) {
-    grid1.resize((W + 2) * (H + 2));
-    grid2.resize((W + 2) * (H + 2));
+    // W + 2, H + 2 and the size in bytes must not wrap around.
+    constexpr u32 kMaxSide = 0xFFFFFFFFu - 2;
+    constexpr fl::size kMaxCells = static_cast<fl::size>(-1) / sizeof(i16);
+    fl::size cells = 0;
+    if (W <= kMaxSide && H <= kMaxSide && H + 2 <= kMaxCells / (W + 2)) {
+        cells = static_cast<fl::size>(W + 2) * (H + 2);
+        grid1.resize(cells);
+        grid2.resize(cells);
+    }
+    requireCells(cells);
 }
+
+void WaveSimulation2D_Real::requireCells(fl::size cells) FL_NO_EXCEPT {
+    if (cells == 0 || grid1.size() != cells || grid2.size() != cells) {
+        FL_WARN("WaveSimulation2D: no memory for a " << width << "x" << height
+                                                     << " grid");
+        width = 0;
+        height = 0;
+    }
+}
+
+WaveSimulation2D_Real::WaveSimulation2D_Real(
+    const WaveSimulation2D_Real& other) FL_NO_EXCEPT
+    : width(other.width), height(other.height), stride(other.stride),
+      grid1(other.grid1), grid2(other.grid2), whichGrid(other.whichGrid),
+      mCourantSq(other.mCourantSq), mDampening(other.mDampening),
+      mDampDecayQ15(other.mDampDecayQ15), mHalfDuplex(other.mHalfDuplex),
+      mXCylindrical(other.mXCylindrical), mStencil(other.mStencil) {
+    if (other.valid()) {
+        requireCells(other.grid1.size());
+    }
+}
+
+WaveSimulation2D_Real& WaveSimulation2D_Real::operator=(
+    const WaveSimulation2D_Real& other) FL_NO_EXCEPT {
+    if (this == &other) {
+        return *this;
+    }
+    width = other.width;
+    height = other.height;
+    stride = other.stride;
+    grid1 = other.grid1;
+    grid2 = other.grid2;
+    whichGrid = other.whichGrid;
+    mCourantSq = other.mCourantSq;
+    mDampening = other.mDampening;
+    mDampDecayQ15 = other.mDampDecayQ15;
+    mHalfDuplex = other.mHalfDuplex;
+    mXCylindrical = other.mXCylindrical;
+    mStencil = other.mStencil;
+    if (other.valid()) {
+        requireCells(other.grid1.size());
+    }
+    return *this;
+}
+
+bool WaveSimulation2D_Real::valid() const FL_NO_EXCEPT {
+    return width > 0 && height > 0;
+}
+
+WaveSimulation2D_Real::WaveSimulation2D_Real(u32 W, u32 H,
+                                             float speed, float dampening) FL_NO_EXCEPT
+    : WaveSimulation2D_Real(default_memory_resource(), W, H, speed, dampening) {}
+
+WaveSimulation2D_Real::WaveSimulation2D_Real(PsramStorage, u32 W, u32 H,
+                                             float speed, float dampening) FL_NO_EXCEPT
+    : WaveSimulation2D_Real(psram_memory_resource(), W, H, speed, dampening) {}
+
+WaveSimulation2D_Real::WaveSimulation2D_Real(InternalStorage, u32 W, u32 H,
+                                             float speed, float dampening) FL_NO_EXCEPT
+    : WaveSimulation2D_Real(internal_memory_resource(), W, H, speed, dampening) {}
 
 void WaveSimulation2D_Real::setSpeed(float something) FL_NO_EXCEPT {
     // See constructor for clamp rationale.
@@ -277,6 +330,7 @@ void WaveSimulation2D_Real::seti16(fl::size x, fl::size y, i16 value) FL_NO_EXCE
 }
 
 void WaveSimulation2D_Real::update() FL_NO_EXCEPT {
+    if (!valid()) return;
     i16 *curr = (whichGrid == 0 ? grid1.data() : grid2.data());
     i16 *next = (whichGrid == 0 ? grid2.data() : grid1.data());
 

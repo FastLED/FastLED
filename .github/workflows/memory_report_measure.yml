@@ -116,7 +116,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2  # The merge commit and its parents.
 
       # One uv cache per host is shared by all jobs there, and has lost files under
       # running jobs. Keep ours next to the checkout, off the small RUNNER_TEMP.

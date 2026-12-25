@@ -288,26 +288,19 @@ declare global {
     _pendingSpilloverConfig: any;
 
     // UI Recording and Playback
-    UIRecorder: any;
-    UIPlayback: any;
-    uiRecorder: any;
-    uiPlayback: any;
-    startUIRecording: () => void;
-    stopUIRecording: () => void;
+    startUIRecording: (metadata?: Record<string, unknown>) => string | null;
+    stopUIRecording: () => any;
     getUIRecordingStatus: () => any;
     exportUIRecording: () => any;
     clearUIRecording: () => void;
-    loadUIRecordingForPlayback: (data: any) => void;
-    startUIPlayback: () => void;
+    loadUIRecordingForPlayback: (data: any) => boolean;
+    startUIPlayback: () => boolean;
     pauseUIPlayback: () => void;
     resumeUIPlayback: () => void;
     stopUIPlayback: () => void;
+    seekUIPlayback: (timestamp: number) => void;
     setUIPlaybackSpeed: (speed: number) => void;
     getUIPlaybackStatus: () => any;
-
-    // UI Test Functions
-    runUIRecorderTests: () => void;
-    demonstrateUIRecording: () => void;
   }
 
   interface Performance {

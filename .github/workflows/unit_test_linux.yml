@@ -37,10 +37,106 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
 jobs:
+  # A merge from the queue makes the commit that the queue has tested the head of
+  # master. Take over what passed there instead of testing the commit again.
+  #
+  # Only a queue run of this repository for this very commit counts. Its code is
+  # the code that is now on master, so it could do no more than a test run here.
+  # A pull request cannot start such a run. A commit that was merged past the
+  # queue has none and is tested below. So is one whose records are missing,
+  # incomplete or from an earlier UTC day.
+  take-queue-passes:
+    name: Take over the queue's passes
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      taken: ${{ steps.decide.outputs.taken == 'true' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Find the queue run of this commit
+        id: find
+        continue-on-error: true  # Then the commit is tested as before.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&event=merge_group" \
+            | jq -r --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              [.workflow_runs[]
+               | select(.path == ".github/workflows/ci-labels.yml"
+                        and .event == "merge_group" and .head_sha == $sha
+                        and .head_repository.full_name == $repo)
+               | .id][0] // empty')"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "Queue run of this commit: ${run:-none, so it is tested now}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Download its passes
+        id: download
+        if: steps.find.outputs.run != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: queue-passes
+          run-id: ${{ steps.find.outputs.run }}
+          github-token: ${{ github.token }}
+      # An artifact does not keep the permission to execute.
+      - name: Make the linter executable
+        id: linter
+        if: steps.download.outcome == 'success'
+        continue-on-error: true
+        run: chmod +x ci/lint_cpp_rs/target/*/debug/fastled-lint
+      # template_unit_test.yml restores both by these paths and the start of the key.
+      - name: Save the Rust C++ linter binary
+        if: steps.linter.outcome == 'success'
+        continue-on-error: true  # An earlier push may have saved the same key.
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ci/lint_cpp_rs/target/*/debug/fastled-lint
+            .cache/rust_lint_binary.fingerprint
+          key: rust-lint-binary-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'ci/lint_cpp_rs/Cargo.*', 'ci/lint_cpp_rs/*.yaml', 'ci/lint_cpp_rs/*.txt', 'ci/lint_cpp_rs/src/**') }}
+      # `queue` in the key: if the test below runs after all, its own passes need
+      # the key without it, and a key cannot be used twice.
+      - name: Save the passes
+        id: save
+        if: steps.linter.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/ci-passes
+          key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}-queue-${{ github.run_attempt }}
+      # A failed upload is only a warning in the step above.
+      - name: Confirm the passes
+        id: confirm
+        if: steps.save.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-passes
+          key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}-queue-${{ github.run_attempt }}
+          lookup-only: true
+      # The queue writes the day of its records here if none is missing. This
+      # comes last, so that midnight cannot pass before the decision.
+      - name: Take them only if they are complete and from today
+        id: decide
+        if: steps.confirm.outputs.cache-hit == 'true'
+        continue-on-error: true
+        run: |
+          if [ "$(cat .cache/ci-passes-complete)" = "$(date -u +%F)" ]; then
+            echo "taken=true" >> "$GITHUB_OUTPUT"
+          fi
+
   reserve-runner:
     name: Reserve unit test runner
+    needs: take-queue-passes
     if: >-
-      vars.FORGE_POOL_LEASE_CLASS != ''
+      !cancelled()
+      && needs.take-queue-passes.outputs.taken != 'true'
+      && vars.FORGE_POOL_LEASE_CLASS != ''
       && vars.FORGE_POOL_LABELS != ''
       && vars.FORGE_POOL_MODE != 'hosted'
       && (github.event_name == 'workflow_dispatch'
@@ -125,10 +221,11 @@ jobs:
           lease-job: test
 
   test:
-    needs: reserve-runner
+    needs: [take-queue-passes, reserve-runner]
     # Hard-block external-fork pull requests (no exceptions per #2757).
     if: >-
       !cancelled()
+      && needs.take-queue-passes.outputs.taken != 'true'
       && (github.event.pull_request == null
           || github.event.pull_request.head.repo.full_name == github.repository)
     uses: ./.github/workflows/template_unit_test.yml
