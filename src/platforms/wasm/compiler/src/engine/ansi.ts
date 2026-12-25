@@ -19,9 +19,10 @@ export interface AnsiSpan {
 const ESC = '\u001b';
 const BEL = '\u0007';
 
-// CSI (ESC [ params final), OSC (ESC ] ... BEL or ESC \), and two-byte escapes.
+// CSI (ESC [ params final), OSC (ESC ] ... BEL or ESC \), then every other
+// escape: optional intermediate bytes and one final byte, as in ESC ( B.
 const ESCAPE_RE = new RegExp(
-  `${ESC}(?:\\[([0-?]*)[ -/]*([@-~])|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)?|[@-Z\\\\^_])`,
+  `${ESC}(?:\\[([0-?]*)[ -/]*([@-~])|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)?|[ -/]*[0-~])`,
   'g',
 );
 

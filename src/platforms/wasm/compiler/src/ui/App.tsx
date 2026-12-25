@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { fastledRuntime } from '../engine/runtime.ts';
 import { engineStore } from '../engine/store.ts';
 import { CanvasViewport, toggleCanvasFullscreen } from './CanvasViewport.tsx';
-import { useLogMode } from './LogView.tsx';
+import { HiddenLogOutput, useLogMode } from './LogView.tsx';
 import { countRender } from './renderCount.ts';
 import { ShortcutsModal } from './ShortcutsModal.tsx';
 import { isPlainKey, isTypingTarget, isWidgetKeyTarget } from './shortcuts.ts';
@@ -165,6 +165,8 @@ export function App() {
         onTabChange={handleTabChange}
         onClose={handleCloseDrawer}
       />
+
+      <HiddenLogOutput />
 
       <VideoSettingsModal
         open={videoSettingsOpen}

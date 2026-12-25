@@ -339,7 +339,7 @@ function LogControls({ snapshot, view, entries, matcher }: FilteredLog) {
   );
 }
 
-/** The log pane docked below the canvas. `#output` is what test harnesses read. */
+/** The log pane docked below the canvas. Harnesses read `#output`, not this list. */
 export function LogDockPanel() {
   countRender('LogDockPanel');
   const log = useFilteredLog();
@@ -347,7 +347,7 @@ export function LogDockPanel() {
     <div className="fl-log-dock">
       <LogControls {...log} />
       <LogList
-        id="output"
+        id="fl-log-dock-list"
         entries={log.entries}
         timestamps={log.view.timestamps}
         emptyText={emptyLogText(log.view, log.snapshot.entries.length)}
@@ -360,9 +360,10 @@ export function LogDockPanel() {
 const HIDDEN_OUTPUT_MAX_LINES = 2000;
 
 /**
- * Sketch Serial output as plain text in a hidden `#output`, for harnesses that
- * read it while the docked pane is closed. A repeated line is written once
- * per occurrence, so a harness counting lines sees what the sketch printed.
+ * Sketch Serial output as plain text in a hidden `#output`, for test
+ * harnesses. It is the same in every log mode: never filtered, and a
+ * repeated line is written once per occurrence, so a harness counting lines
+ * sees what the sketch printed whatever the log view is showing.
  */
 export function HiddenLogOutput() {
   const snapshot = useConsoleSnapshot();

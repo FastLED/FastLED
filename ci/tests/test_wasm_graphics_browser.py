@@ -396,7 +396,7 @@ def test_log_ansi_and_format_helpers(graphics_page: Page) -> None:
         const out = {};
         out.plain = parseAnsi('no escapes');
         out.sgr = parseAnsi(`${E}[1;31mERR${E}[0m ok ${E}[38;5;46mgreen${E}[39m ${E}[48;2;1;2;3mbg`);
-        out.stripped = stripAnsi(`${E}[2J${E}[H${E}]0;title\u0007a${E}[32mb${E}[0m<img src=x>`);
+        out.stripped = stripAnsi(`${E}[2J${E}[H${E}]0;title\u0007a${E}[32mb${E}[0m${E}(B${E}=<img src=x>`);
         const entry = (id, channel, level, plain, count = 1) =>
           ({ id, channel, level, text: plain, plain, timestamp: 1500 + id, count });
         const entries = [
@@ -413,6 +413,10 @@ def test_log_ansi_and_format_helpers(graphics_page: Page) -> None:
           literalBracket: ids('all', '[x', false), badRegex: ids('all', '[x', true),
         };
         out.badRegexReported = fmt.buildLogMatcher('[x', true).error !== null;
+        // A pattern that backtracks exponentially is refused, not run on the UI thread.
+        const slow = fmt.buildLogMatcher('(a+)+$', true);
+        const t0 = performance.now();
+        out.slowRegex = [slow.error !== null, slow.test('a'.repeat(40) + '!'), performance.now() - t0 < 200];
         out.sameArrayWhenUnfiltered = fmt.filterLogEntries(entries, 'all', fmt.buildLogMatcher('', false)) === entries;
         out.text = fmt.formatLogText(entries, 'relative', 1000);
         out.file = fmt.logFileName('Flow Ring / v2', new Date(2026, 0, 2, 3, 4, 5));
@@ -441,6 +445,7 @@ def test_log_ansi_and_format_helpers(graphics_page: Page) -> None:
             "badRegex": [2],
         },
         "badRegexReported": True,
+        "slowRegex": [True, False, True],
         "sameArrayWhenUnfiltered": True,
         "text": "+0.501s Hello World\n+0.502s [error] boom [x] (x3)\n+0.503s [engine] [warn] engine note",
         "file": "Flow-Ring-v2-20260102-030405.log",
