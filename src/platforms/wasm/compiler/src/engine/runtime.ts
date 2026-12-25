@@ -237,6 +237,7 @@ export class FastLEDRuntime {
   private mainRenderer: RendererBackend | null = null;
   /** The pixel inspector's frame source when this thread does the drawing. */
   private readonly pixelProbe = new PixelProbe();
+  private lastMainFrame: FrameDataWithMap | null = null;
   private lastScreenMaps: ScreenMapDict = {};
   private readonly pending = new Map<string, PendingMessage>();
   private messageCounter = 0;
@@ -629,6 +630,9 @@ export class FastLEDRuntime {
           this.rebuildMainRenderer(st.gfxMode, st.autoBloom);
         }
         this.mainRenderer?.updateCanvas(frameData);
+        // A reference to the frame just drawn, not a copy: the inspector may
+        // be turned on while the sketch is paused and no further frame comes.
+        this.lastMainFrame = frameData;
         this.pixelProbe.retain(frameData);
         this.mainRenderTimes.push(performance.now());
         this.handleFrameRendered({ frameNumber: latest.frameNumber ?? 0 });
@@ -707,6 +711,9 @@ export class FastLEDRuntime {
   /** Turns on keeping the latest frame so `readPixel` has colours to return. */
   setPixelProbe(enabled: boolean): void {
     this.pixelProbe.setEnabled(enabled);
+    if (enabled && this.renderOnMainThread && this.lastMainFrame) {
+      this.pixelProbe.retain(this.lastMainFrame);
+    }
     if (!this.renderOnMainThread && this.worker && this.isWorkerActive) {
       this.worker.postMessage({ type: 'set_pixel_probe', payload: { enabled } });
     }
@@ -775,6 +782,7 @@ export class FastLEDRuntime {
     this.mainRenderer = null;
     this.mainRenderTimes = [];
     this.lastScreenMaps = {};
+    this.lastMainFrame = null;
     this.lastWorkerError = '';
     // setup() will announce the sketch's own audio track again; forget the
     // old one so it reloads and plays from the start, in step with frame 0.
