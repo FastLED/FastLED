@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+import yaml
 from running_process import PIPE, RunningProcess, TimeoutExpired
 
 from ci import ci_skip
@@ -235,3 +236,34 @@ def test_the_nightly_run_is_a_full_run() -> None:
     declared = template.split("      full-suite:\n")[1].split("description:")[0]
     assert "default: true" in declared
     assert '--full "${{ inputs.full-suite }}"' in template
+
+
+def test_the_cpp_lint_step_always_runs() -> None:
+    """`rust_lint_tests` ignores most of src/ because this step checks it."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = [
+        step
+        for job in workflow["jobs"].values()
+        for step in job["steps"]
+        if step.get("run", "").strip() == "bash lint --cpp"
+    ]
+    assert len(steps) == 1, "ci_skip.py needs one step that runs `bash lint --cpp`"
+    assert "if" not in steps[0]
+    assert "continue-on-error" not in steps[0]
+
+
+def test_the_cpp_lint_applies_every_rule_that_scans_src() -> None:
+    """A new `real_tree` test needs a rule in the lint, or "src/**" as an input."""
+    sources = PROJECT_ROOT / "ci/lint_cpp_rs/src"
+    scanning: set[str] = set()
+    production = ""
+    for path in sources.rglob("*.rs"):
+        code, _, tests = path.read_text(encoding="utf-8").partition("#[cfg(test)]")
+        production += code
+        if re.search(r"fn real_tree\w*\(", tests):
+            scanning.add(path.stem)
+    assert scanning == {"adl_barrier", "libc_backstop", "libc_mirror"}
+    # Each rule is defined once and used at least once outside the tests.
+    for rule in ("adl_barrier_pass(", "libc_backstop_pass(", "LibcMirrorChecker)"):
+        uses = production.count(rule) - production.count(f"fn {rule}")
+        assert uses >= 1, rule

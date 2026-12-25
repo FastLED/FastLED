@@ -60,8 +60,13 @@ class Check:
 
 CHECKS = {
     # The linter's own tests. Most use inline snippets; the files under src/ and
-    # tests/ are the ones they read. Its three `real_tree` tests also scan all of
-    # src/, but they apply rules that `bash lint --cpp` applies on every run.
+    # tests/ are the ones they read.
+    #
+    # Exception: its three `real_tree` tests also scan all of src/, and a change
+    # in src/ alone does not make them run. That is safe only while the step
+    # "C++ lint (Rust path)" runs `bash lint --cpp` in the same job every time:
+    # it applies the same three rules to src/. test_ci_skip.py checks that. To
+    # remove that step or make it skippable, first add "src/**" here.
     "rust_lint_tests": Check(
         (
             "ci/lint_cpp_rs/**",
