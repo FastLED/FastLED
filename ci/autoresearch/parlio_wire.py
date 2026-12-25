@@ -48,7 +48,7 @@ class WireCase:
     # Largest free DMA block to leave; 0 leaves the heap alone.
     max_block: int = 0
     one_transfer: bool = True
-    # Strips are sent in groups: how long the whole frame takes at most. Every
+    # Strips are sent in groups: how long to capture at least. Every
     # strip is checked in turn.
     span_ms: int = 0
     # A length for each strip, instead of `leds` for all.

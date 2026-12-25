@@ -350,11 +350,13 @@ class HeapFragmenter {
             }
             blocks.push_back(block);
         }
+        // Give back the larger half: with one block less, the ring for 2,720
+        // LEDs does not fit, and a few bytes of heap decided between the two.
         for (size_t i = 0; i < blocks.size(); ++i) {
             if (i % 2 == 0) {
-                mHeld.push_back(blocks[i]);
-            } else {
                 heap_caps_free(blocks[i]); // ok platform specific - free block of the wanted size
+            } else {
+                mHeld.push_back(blocks[i]);
             }
         }
         // A freed block can join free space next to it: split those again.
@@ -385,7 +387,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
     //   lanePins: more strips, of ledCount LEDs each. Only one pin is captured.
     //   ledCounts: a length for each strip instead, txPin first.
     //   watch:    strip to capture, 0 = txPin.
-    //   spanMs:   length of the whole frame if strips are sent in groups. All
+    //   spanMs:   least length of the whole frame if strips are sent in groups. All
     //             of it is captured, so a pulse on a waiting pin counts as bad.
     //   frames:   how often to go through the windows of a frame.
     //   maxBlock: if set, leave no free DMA block larger than this, so that
@@ -528,6 +530,11 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         FastLED.show(); // the driver allocates its buffers on the first frame
         FastLED.wait(1000);
         FastLED.watchdog().feed();
+        const u32 warm_up_at = fl::micros();
+        FastLED.show();
+        FastLED.wait(1000);
+        const u32 whole_frame_us = static_cast<u32>(fl::micros() - warm_up_at);
+        FastLED.watchdog().feed();
         PadInput pad;
         if (!pad.start(watch_pin)) {
             response.set("error", "CaptureSetupFailed");
@@ -539,7 +546,10 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         // Window 0 starts before show(), window k a little over k - 1 steps
         // after it returns. Bits take 1.225 us.
         const u32 want_bits = static_cast<u32>(count) * 24;
-        const u32 frame_us = span_ms > 0 ? static_cast<u32>(span_ms) * 1000 : want_bits * 1225 / 1000;
+        // With little memory the driver makes more groups, so go by the time it
+        // really took.
+        const u32 frame_us = span_ms > 0 ? fl::max(static_cast<u32>(span_ms) * 1000, whole_frame_us)
+                                         : want_bits * 1225 / 1000;
         const u32 windows = 1 + frame_us / kWindowStepUs;
         int good_windows = 0;
         u32 min_transfers = 0xffffffff; // the engine counts per transmission
