@@ -20,6 +20,10 @@ class IramFunction:
     # function was renamed or dropped, and the check has stopped covering it.
     required_in: tuple[tuple[str, str], ...] = ()
 
+    def is_required(self, board: str, example: str) -> bool:
+        """True for listed builds. `example` may be a name or a sketch path."""
+        return (board, Path(example).name) in self.required_in
+
     def matches(self, symbol: str) -> bool:
         """True for this function's symbol and for compiler clones of it."""
         # extern "C" keeps the plain name; a clone adds a suffix such as ".part.0".
@@ -93,7 +97,7 @@ def find_iram_placement_errors(
     errors: list[str] = []
     for function in IRAM_FUNCTIONS:
         matches = {n: a for n, a in symbols.items() if function.matches(n)}
-        if not matches and (board, example) in function.required_in:
+        if not matches and function.is_required(board, example):
             errors.append(
                 f"{function.name} is not in the {board} {example} image; "
                 "update ci/util/iram_placement.py if it was renamed"
@@ -112,7 +116,7 @@ def find_iram_placement_errors(
 def check_elf(elf: Path | None, board: str, example: str) -> list[str]:
     """Check one linked image. A read failure is an error, never an exception."""
     if elf is None:
-        if any((board, example) in f.required_in for f in IRAM_FUNCTIONS):
+        if any(f.is_required(board, example) for f in IRAM_FUNCTIONS):
             return [f"no firmware.elf found for {board} {example}"]
         return []
     try:

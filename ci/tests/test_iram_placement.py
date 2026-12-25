@@ -84,6 +84,14 @@ def test_unrelated_symbol_is_ignored() -> None:
     assert find_iram_placement_errors(symbols, "esp32c3", "Blink") == []
 
 
+@pytest.mark.parametrize(
+    "example", ["AutoResearch/", "examples/AutoResearch", "/repo/examples/AutoResearch"]
+)
+def test_required_build_is_recognised_by_path(example: str) -> None:
+    assert len(check_elf(None, "esp32s3", example)) == 1
+    assert len(find_iram_placement_errors(IRAM, "esp32s3", example)) == 1
+
+
 def test_missing_elf_fails_only_where_required() -> None:
     assert check_elf(None, "uno", "Blink") == []
     assert len(check_elf(None, "esp32s3", "AutoResearch")) == 1
