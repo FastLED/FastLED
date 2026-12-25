@@ -34,6 +34,37 @@ import type {
 
 const VIDEO_SETTINGS_STORAGE_KEY = 'fastled.videoSettings.v1';
 const LOG_VIEW_STORAGE_KEY = 'fastled.logView.v1';
+const PLAYBACK_STORAGE_KEY = 'fastled.playback.v1';
+
+/** Target frame rates the transport offers; 0 is uncapped. 60 is normal speed. */
+export const FRAME_RATE_CHOICES: readonly number[] = [15, 30, 60, 120, 0];
+export const DEFAULT_FRAME_RATE = 60;
+
+/** The frame rate is kept for the browser session, not across sessions. */
+function loadSessionFrameRate(): number {
+  if (typeof window === 'undefined') {
+    return DEFAULT_FRAME_RATE;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(PLAYBACK_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as { frameRate?: unknown }) : null;
+    const rate = parsed?.frameRate;
+    return typeof rate === 'number' && FRAME_RATE_CHOICES.includes(rate) ? rate : DEFAULT_FRAME_RATE;
+  } catch {
+    return DEFAULT_FRAME_RATE;
+  }
+}
+
+function persistSessionFrameRate(frameRate: number): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.sessionStorage.setItem(PLAYBACK_STORAGE_KEY, JSON.stringify({ frameRate }));
+  } catch {
+    // Ignore storage restrictions.
+  }
+}
 const MAX_INSPECTOR_EVENTS = 250;
 
 export const DEFAULT_VIDEO_SETTINGS: VideoSettings = {
@@ -200,6 +231,8 @@ export class FastLEDEngineStore {
       status: 'booting',
       errorMessage: null,
       running: false,
+      frameRate: loadSessionFrameRate(),
+      canvasEpoch: 0,
       title: 'FastLED',
       description: '',
       gfxMode: detectInitialGfxMode(),
@@ -289,6 +322,32 @@ export class FastLEDEngineStore {
       return;
     }
     this.update({ running });
+  }
+
+  setFrameRate(frameRate: number): void {
+    if (!FRAME_RATE_CHOICES.includes(frameRate) || this.state.frameRate === frameRate) {
+      return;
+    }
+    persistSessionFrameRate(frameRate);
+    this.update({ frameRate });
+  }
+
+  /**
+   * Returns the store to its pre-setup() state for a sketch restart. The log
+   * is kept, and so are the user's renderer, video and log-view choices.
+   */
+  resetSketch(): void {
+    this.pendingUiChanges = {};
+    this.setPerf({ fps: 0, renderFps: 0, frameTimeMs: 0, frameCount: 0 });
+    this.update({
+      status: 'booting',
+      errorMessage: null,
+      running: false,
+      strips: [],
+      uiElements: [],
+      uiValues: {},
+      canvasEpoch: this.state.canvasEpoch + 1,
+    });
   }
 
   setCapabilities(capabilities: WorkerCapabilities, renderOnMainThread: boolean): void {

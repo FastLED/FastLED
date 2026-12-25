@@ -141,6 +141,7 @@ function LogList({
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const lastScrollTop = useRef(0);
+  const lastClientHeight = useRef(0);
   const [following, setFollowing] = useState(true);
   const [pausedAfterId, setPausedAfterId] = useState(0);
 
@@ -151,11 +152,37 @@ function LogList({
     }
     el.scrollTop = el.scrollHeight;
     lastScrollTop.current = el.scrollTop;
+    lastClientHeight.current = el.clientHeight;
   }, [entries, following, timestamps]);
+
+  // Resizing the pane fires no scroll event when it shrinks, so re-pin here.
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || !following || typeof ResizeObserver === 'undefined') {
+      return undefined;
+    }
+    const observer = new ResizeObserver(() => {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTop.current = el.scrollTop;
+      lastClientHeight.current = el.clientHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [following]);
 
   const handleScroll = () => {
     const el = listRef.current;
     if (!el) {
+      return;
+    }
+    if (el.clientHeight !== lastClientHeight.current) {
+      // The pane was resized, which can move scrollTop either way. That is not
+      // the reader scrolling: keep following if we were.
+      lastClientHeight.current = el.clientHeight;
+      if (following) {
+        el.scrollTop = el.scrollHeight;
+      }
+      lastScrollTop.current = el.scrollTop;
       return;
     }
     const top = el.scrollTop;

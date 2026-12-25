@@ -231,6 +231,10 @@ export interface EngineState {
   status: 'booting' | 'ready' | 'error';
   errorMessage: string | null;
   running: boolean;
+  /** Target loop() rate in frames per second; 0 is uncapped. */
+  frameRate: number;
+  /** Raised by each sketch reset; the canvas element is replaced when it changes. */
+  canvasEpoch: number;
   title: string;
   description: string;
   gfxMode: GfxMode;

@@ -832,7 +832,9 @@ def test_log_modes_persist_and_show_live_output(
     expect(jump).to_have_count(0)
     page.locator(OUTPUT).evaluate("(el) => { el.scrollTop -= 10; }")
     expect(jump).to_be_visible()
-    scroll_top = page.locator(OUTPUT).evaluate("(el) => el.scrollTop")
+    scroll_top: object = page.locator(OUTPUT).evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "(el) => el.scrollTop"
+    )
     _emit(page, "stdout", "arrived while reading")
     expect(jump).to_have_text("Jump to latest (1 new)")
     assert page.locator(OUTPUT).evaluate("(el) => el.scrollTop") == scroll_top
@@ -918,6 +920,23 @@ def test_log_dock_resizes_within_bounds(
     drag(3000)
     assert dock_height() == 120
     assert _number(page, _OVERFLOW_X) <= 0
+
+    # Resizing is not scrolling: a log that was following still shows its last line.
+    for i in range(60):
+        _emit(page, "stdout", f"filler {i}")
+    expect(page.locator(f"{OUTPUT} .fl-log-row").last).to_have_text("filler 59")
+    for dy in (-90, 60):
+        drag(dy)
+        page.wait_for_timeout(200)
+        expect(
+            page.get_by_role("button", name=re.compile("Jump to latest"))
+        ).to_have_count(0)
+        pinned: object = page.locator(OUTPUT).evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+            "(el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2"
+        )
+        assert pinned is True, f"log left the last line after a {dy}px resize"
+    drag(3000)
+    assert dock_height() == 120
 
     # The log stays inside the dock, and the dock stays clear of the canvas.
     overlaps: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
@@ -1096,3 +1115,257 @@ def test_log_stream_does_not_rerender_controls(
     )
     scope = OUTPUT if mode_button == DOCK_BUTTON else HUD
     expect(page.locator(f"{scope} .fl-log-row").last).to_have_text("stream 99")
+
+
+# --- #5773: playback transport, single-frame stepping, frame rate, reset, shortcuts ---
+
+_FRAMES = "() => globalThis.fastLEDFrameCount ?? 0"
+_WORKER_STATS = """async () => JSON.stringify(
+    await window.fastLEDRuntime.sendMessageWithResponse({ type: 'get_performance_stats', payload: {} })
+)"""
+
+
+def _frames(page: Page) -> int:
+    return int(_number(page, _FRAMES))
+
+
+def _worker_frame_rate(page: Page) -> object:
+    raw: object = page.evaluate(_WORKER_STATS)  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+    assert isinstance(raw, str)
+    return as_object(load_json(raw)).get("frameRate")
+
+
+def _focus_page(page: Page) -> None:
+    """Move keyboard focus off any control, as clicking the canvas does."""
+    page.locator("#myCanvas").click()
+
+
+def test_paused_sketch_steps_exactly_one_frame(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    step = page.get_by_role("button", name="Step one frame")
+    expect(step).to_be_disabled()  # stepping is for a paused sketch
+
+    page.get_by_role("button", name="Pause").click()
+    expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
+    expect(step).to_be_enabled()
+    paused_at = _frames(page)
+    page.wait_for_timeout(400)
+    assert _frames(page) == paused_at, "a paused sketch kept running"
+
+    def expect_frames(expected: int) -> None:
+        page.wait_for_function(f"() => globalThis.fastLEDFrameCount === {expected}")
+        page.wait_for_timeout(250)
+        assert _frames(page) == expected, "a step ran more than one frame"
+
+    # The counter shows the frame the sketch stopped on, not stale telemetry.
+    counter = page.get_by_label("Current frame")
+    shown = counter.inner_text()
+    assert re.fullmatch(r"#\d+", shown)
+    step.click()
+    expect_frames(paused_at + 1)
+    expect(counter).to_have_text(f"#{int(shown[1:]) + 1}")
+
+    _focus_page(page)
+    page.keyboard.press(".")
+    expect_frames(paused_at + 2)
+    expect(counter).to_have_text(f"#{int(shown[1:]) + 2}")
+    page.keyboard.press("ArrowRight")
+    expect_frames(paused_at + 3)
+
+    # Space resumes; stepping is off again while the sketch runs.
+    page.keyboard.press("Space")
+    expect(page.get_by_role("button", name="Pause")).to_be_visible()
+    expect(step).to_be_disabled()
+    page.wait_for_function(f"() => globalThis.fastLEDFrameCount > {paused_at + 3}")
+
+
+def test_frame_rate_paces_the_loop_and_lasts_the_session(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    rate = page.get_by_label("Playback speed")
+    expect(rate).to_have_value("60")
+    assert _worker_frame_rate(page) == 60
+
+    rate.select_option("15")
+    page.wait_for_function(
+        "async () => (await window.fastLEDRuntime.sendMessageWithResponse("
+        "{ type: 'get_performance_stats', payload: {} })).frameRate === 15"
+    )
+    page.wait_for_timeout(300)  # let frames paced at the old rate drain
+    ran: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """async () => {
+            const before = globalThis.fastLEDFrameCount;
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            return globalThis.fastLEDFrameCount - before;
+        }"""
+    )
+    # Only the cap is timed; a loaded host may run far fewer frames than 30.
+    assert isinstance(ran, int) and ran <= 36, f"{ran} frames in 2 s at 15 fps"
+    capped = _frames(page)
+    page.wait_for_function(f"() => globalThis.fastLEDFrameCount > {capped}")
+
+    # The choice survives a reload in the same tab, and reaches the new worker.
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(rate).to_have_value("15")
+    assert _worker_frame_rate(page) == 15
+
+    # 2x runs two loop() ticks for each frame a 60 Hz display can show.
+    rate.select_option("120")
+    page.wait_for_function(
+        "async () => (await window.fastLEDRuntime.sendMessageWithResponse("
+        "{ type: 'get_performance_stats', payload: {} })).frameRate === 120"
+    )
+    ratio: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """async () => {
+            const loops = async () => (await window.fastLEDRuntime.sendMessageWithResponse(
+              { type: 'get_performance_stats', payload: {} })).frameCount;
+            const loopsBefore = await loops();
+            const drawnBefore = globalThis.fastLEDFrameCount;
+            while (globalThis.fastLEDFrameCount - drawnBefore < 10) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            const drawn = globalThis.fastLEDFrameCount - drawnBefore;
+            return ((await loops()) - loopsBefore) / drawn;
+        }"""
+    )
+    assert isinstance(ratio, (int, float)) and 1.5 <= ratio <= 2.5, ratio
+
+    rate.select_option("0")
+    page.wait_for_function(
+        "async () => (await window.fastLEDRuntime.sendMessageWithResponse("
+        "{ type: 'get_performance_stats', payload: {} })).frameRate === 0"
+    )
+    uncapped = _frames(page)
+    page.wait_for_function(f"() => globalThis.fastLEDFrameCount > {uncapped + 5}")
+
+
+def test_reset_restarts_the_sketch_without_reloading_the_page(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    page.evaluate("() => { window.__stayAlive = true; }")
+    page.get_by_label("Playback speed").select_option("15")
+    slider = page.get_by_role("slider", name="Brightness")
+    slider.fill("200")
+    expect(page.locator(OUTPUT)).to_contain_text('ui {"1":200}')
+    page.wait_for_function("() => globalThis.fastLEDFrameCount >= 3")
+
+    # The click itself restarts the frame counter, before any new frame can arrive.
+    count_after_click: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """() => {
+            const reset = [...document.querySelectorAll('.fl-transport button')]
+              .find((button) => button.textContent.trim() === 'Reset');
+            reset.click();
+            return globalThis.fastLEDFrameCount;
+        }"""
+    )
+    assert count_after_click == 0
+    # setup() runs a second time, in a new WASM instance, on a new canvas.
+    page.wait_for_function(
+        "() => (document.querySelector('#output').textContent.match(/FlowRing setup complete/g) || []).length === 2"
+    )
+    expect(slider).to_have_value("128")
+    page.wait_for_function("() => globalThis.fastLEDFrameCount >= 2")
+    expect(page.get_by_role("button", name="Pause")).to_be_visible()
+    expect(page.get_by_role("alert")).to_have_count(0)
+    assert page.evaluate("() => window.__stayAlive === true"), "the page reloaded"
+    assert _worker_frame_rate(page) == 15
+
+    # The restarted sketch takes input like the first one did.
+    slider.fill("77")
+    expect(page.locator(OUTPUT)).to_contain_text('ui {"1":77}')
+
+
+def test_keyboard_shortcuts_and_cheat_sheet(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    _focus_page(page)
+    pause = page.get_by_role("button", name="Pause")
+    play = page.get_by_role("button", name="Play", exact=True)
+    dialog = page.locator("#shortcuts-dialog")
+    record = page.locator("#record-btn")
+
+    page.keyboard.press("Space")
+    expect(play).to_be_visible()
+    page.keyboard.press("Space")
+    expect(pause).to_be_visible()
+
+    # ? opens the cheat sheet, which lists every binding and owns the keyboard while open.
+    page.keyboard.press("?")
+    expect(dialog).to_be_visible()
+    for action in (
+        "Play or pause the sketch",
+        "Step one frame while paused",
+        "Start or stop recording",
+        "Save the current frame as PNG",
+        "Toggle fullscreen",
+        "Toggle the docked log console",
+        "Toggle the log overlay on the canvas",
+    ):
+        expect(dialog).to_contain_text(action)
+    page.keyboard.press("o")
+    expect(page.locator(".fl-log-hud")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    page.get_by_role("button", name="Keyboard shortcuts").click()
+    expect(dialog).to_be_visible()
+    page.get_by_role("button", name="Close shortcuts").click()
+    expect(dialog).to_be_hidden()
+
+    _focus_page(page)
+    page.keyboard.press("f")
+    page.wait_for_function("() => document.fullscreenElement !== null")
+    page.keyboard.press("f")
+    page.wait_for_function("() => document.fullscreenElement === null")
+
+    # S asks the runtime for a PNG of the frame. The capture itself is covered
+    # by the worker tests and is slow on a loaded host, so only the binding is checked.
+    page.evaluate(
+        """() => {
+            window.__pngRequests = 0;
+            window.fastLEDRuntime.exportSnapshot = async () => { window.__pngRequests += 1; };
+        }"""
+    )
+    page.keyboard.press("s")
+    page.wait_for_function("() => window.__pngRequests === 1")
+
+    page.keyboard.press("r")
+    expect(record).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("r")
+    expect(record).to_have_attribute("aria-pressed", "false")
+
+    # Typing in a text or number field never triggers a shortcut.
+    page.keyboard.press("`")
+    search = page.get_by_label("Search logs")
+    search.click()
+    page.keyboard.type("o rsf.?")
+    expect(search).to_have_value("o rsf.?")
+    number = page.get_by_label("LED Count")
+    number.click()
+    page.keyboard.press("r")
+    page.keyboard.press("?")
+    page.wait_for_timeout(300)
+    expect(pause).to_be_visible()
+    expect(dialog).to_be_hidden()
+    expect(record).to_have_attribute("aria-pressed", "false")
+    expect(page.locator(".fl-log-hud")).to_have_count(0)
+    expect(page.locator(".fl-drawer")).to_be_visible()
+    assert page.evaluate("() => document.fullscreenElement === null")
+
+    # Space on a focused button presses that button once, not the shortcut too.
+    pause.focus()
+    page.keyboard.press("Space")
+    expect(play).to_be_visible()
+    page.wait_for_timeout(300)
+    expect(play).to_be_visible()
