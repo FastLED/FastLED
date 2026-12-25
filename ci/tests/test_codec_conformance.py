@@ -9,7 +9,7 @@ from ci.codec_conformance.run import compiler_path
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux-only provider")
-@pytest.mark.parametrize("provider", ["", "soldr"])
+@pytest.mark.parametrize("provider", ["clang-tool-chain", "soldr"])
 def test_conformance_compiler_honors_native_provider(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
@@ -24,7 +24,7 @@ def test_conformance_compiler_honors_native_provider(
     managed = tmp_path / "soldr-tool"
     managed.touch(mode=0o755)
 
-    assert compiler_path() == (managed if provider else system)
+    assert compiler_path() == (managed if provider == "soldr" else system)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux-only provider")
