@@ -192,7 +192,8 @@ jobs:
           done
           for driver in xtensa-esp32-elf-g++ riscv32-esp-elf-g++ arm-none-eabi-g++; do
             selected=''
-            mapfile -t compilers < <(find "$FBUILD_CACHE_DIR/toolchains" -type f -name "$driver" | sort)
+            find "$FBUILD_CACHE_DIR/toolchains" -type f -name "$driver" | sort > "$RUNNER_TEMP/compilers.txt"
+            mapfile -t compilers < "$RUNNER_TEMP/compilers.txt"
             for compiler in "${compilers[@]}"; do
               version="$("$compiler" -dumpversion)"
               if [[ "$driver" != arm-none-eabi-g++ && "$version" != 14* ]]; then

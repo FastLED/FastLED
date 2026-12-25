@@ -30,6 +30,8 @@ FL_DISABLE_WARNING(unused-parameter)
 #include "platforms/avr/compile_test.hpp"
 #elif defined(ESP32) || defined(ESP8266)
 #include "platforms/esp/compile_test.hpp"
+#elif defined(FL_IS_WCH)
+#include "platforms/wch/compile_test.hpp"
 #elif defined(ARDUINO_ARCH_CI13XX)
 #include "platforms/ci13xx/compile_test.hpp"
 #elif defined(FL_IS_APOLLO3)
@@ -123,6 +125,8 @@ FL_MAYBE_UNUSED static void compile_tests() FL_NO_EXCEPT {
     esp32_compile_tests();
 #elif defined(ESP8266)
     esp8266_compile_tests();
+#elif defined(FL_IS_WCH)
+    wch_compile_tests();
 #elif defined(ARDUINO_ARCH_CI13XX)
     ci13xx_compile_tests();
 #elif defined(FL_IS_APOLLO3)

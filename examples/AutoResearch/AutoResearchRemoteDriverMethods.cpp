@@ -18,6 +18,7 @@
 #include "AutoResearchOta.h"
 #include "fl/remote/transport/serial.h"
 #include "fl/system/heap.h"
+#include "fl/system/instruction_counter.h"
 #include "Common.h"
 #include "AutoResearchTest.h"
 #include "AutoResearchHelpers.h"
@@ -60,6 +61,8 @@
 #if FASTLED_RMT5 // ok platform specific - RMT5 memory manager and network detector exist only on ESP32 RMT5 targets
 #include "platforms/esp/32/drivers/rmt/rmt_5/network_detector.h" // ok platform specific - report active Wi-Fi/BT state during #5707 bench
 #include "platforms/esp/32/drivers/rmt/rmt_5/rmt_memory_manager.h" // ok platform specific - inspect and A/B test RMT5 TX word allocation (#5707)
+#include "esp_timer.h" // ok platform specific - refresh the loopback pad input during show() (#5714)
+#include "driver/gpio.h" // ok platform specific - keep the pad input enabled for same-pin RMT loopback (#5714)
 #include "esp_rom_sys.h" // ok platform specific - calibrated microsecond critical-section jitter probe for #5707 RMT5 margin bench
 #if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - Wi-Fi RF scan stress applies only to Wi-Fi-capable ESP32 chips
 #include "esp_wifi.h" // ok platform specific - trigger active Wi-Fi channel scans during #5707 RMT5 coexistence bench
@@ -1279,10 +1282,10 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         // a negative clock_hz wraps to a huge u32 that the SPI driver
         // would then clamp to the 25 MHz ceiling -- both silently produce
         // wrong-hardware behavior. Per coderabbitai review on PR #3431.
-        if (num_bytes <= 0 || num_bytes > 64) {
+        if (num_bytes <= 0 || num_bytes > 4096) {
             response.set("success", false);
             response.set("error", "InvalidArgs");
-            response.set("message", "num_bytes must be in [1, 64].");
+            response.set("message", "num_bytes must be in [1, 4096].");
             return response;
         }
         if (mosi_pin < 0 || mosi_pin > 255 ||
@@ -1333,7 +1336,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         // 3. Send a known pattern. 0xA5 = 1010 0101 — easy to read on a
         // scope to verify MSB-first ordering (high bit shifts out first).
         // Fill the rest with alternating 0xFF / 0x00 so the wire toggles.
-        fl::u8 buffer[64] = {0};
+        fl::vector<fl::u8> buffer;
+        buffer.resize(static_cast<fl::size>(num_bytes));
         for (int i = 0; i < num_bytes; ++i) {
             switch (i % 4) {
                 case 0: buffer[i] = 0xA5; break;
@@ -1344,7 +1348,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         }
 
         const fl::u32 show_start_ms = millis();
-        bool show_ok = fl::flexio_spi_show(buffer,
+        bool show_ok = fl::flexio_spi_show(buffer.data(),
                                             static_cast<fl::u32>(num_bytes));
         response.set("show_ok", show_ok);
         if (!show_ok) {
@@ -1539,6 +1543,9 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
     // forceBlocks=0 exercises the default automatic strip-count-aware planner.
     // Note: ChannelEngineRMT pools allocated HW channels by pin across calls,
     // so A/B runs that switch forceBlocks should reset the board between runs.
+    // extraTxPins adds strips on other pins, sharing the TX pool with the
+    // jumpered one; extraFirst registers them before it (#5714). Toggling
+    // startWifi between calls exercises a network change on live channels.
     remote.bind("rmtWifiStress", [this](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
 #if !defined(FL_IS_ESP32) || !FASTLED_RMT5 // ok platform specific - RMT5 Wi-Fi bench targets ESP32 RMT5 hardware only
@@ -1562,8 +1569,20 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         const int critical_us = cfg["criticalUs"].as_int().value_or(0);
         const int force_blocks = cfg["forceBlocks"].as_int().value_or(0);
         const int verify_every = cfg["verifyEvery"].as_int().value_or(1);
+        const bool extra_first = cfg["extraFirst"].as_bool().value_or(false);
+        fl::vector<int> extra_pins;
+        const fl::json& extra_cfg = cfg["extraTxPins"];
+        bool extra_pins_valid = true;
+        for (fl::size i = 0; extra_cfg.is_array() && i < extra_cfg.size(); ++i) {
+            const int pin = extra_cfg[i].as_int().value_or(-1);
+            if (pin < 0 || pin == tx_pin || pin == rx_pin || i >= 7) {
+                extra_pins_valid = false;
+                break;
+            }
+            extra_pins.push_back(pin);
+        }
 
-        if (tx_pin < 0 || rx_pin < 0 || led_count <= 0 || led_count > 1024 ||
+        if (!extra_pins_valid || tx_pin < 0 || rx_pin < 0 || led_count <= 0 || led_count > 1024 ||
             frames <= 0 || verify_every <= 0 || critical_us < 0 ||
             critical_us > 200 || force_blocks < 0) {
             response.set("success", false);
@@ -1584,7 +1603,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         size_t saved_idle = 2;
         size_t saved_net = 3;
         mem_mgr.getMemoryBlockStrategy(saved_idle, saved_net);
-        const bool was_ap_active = getNetState().wifi_ap_active;
+        const bool was_ap_active =
+            getNetState().ap_owner != AutoResearchApOwner::NONE;
         bool wifi_ready = was_ap_active;
 #if defined(SOC_WIFI_SUPPORTED) && SOC_WIFI_SUPPORTED // ok platform specific - Wi-Fi mode restoration only on Wi-Fi-capable ESP32 chips
         bool restored_wifi_mode = false;
@@ -1644,7 +1664,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
                     mMemMgr->setMemoryBlockStrategy(mSavedIdle, mSavedNet);
                 }
                 FastLED.setBrightness(mSavedBrightness);
-                if (mStartedNetHere && getNetState().wifi_ap_active) {
+                if (mStartedNetHere &&
+                    getNetState().ap_owner == AutoResearchApOwner::NET) {
                     stopNet();
                 }
                 if (mSelf->mState->rx_factory) {
@@ -1675,7 +1696,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         // reuse it directly so cleanup never disrupts STA or leaks an HTTP server.
         if (start_wifi && !wifi_ready) {
             (void)startNetServer();
-            wifi_ready = getNetState().wifi_ap_active;
+            wifi_ready = getNetState().ap_owner == AutoResearchApOwner::NET;
             cleanup.mStartedNetHere = wifi_ready;
             if (!wifi_ready) {
                 response.set("success", false);
@@ -1733,7 +1754,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         rx_cfg.edge_capacity = fl::validation::captureEdgeCapacity(
             decoded.size(), expected.size(), fl::RxBackend::RMT);
         rx_cfg.use_dma = false;
-        rx_cfg.io_loop_back = false;
+        // One GPIO for both uses RMT's same-pin loopback, so no jumper is needed.
+        rx_cfg.io_loop_back = tx_pin == rx_pin;
         rx_channel = fl::RxChannel::create(rx_cfg);
         if (!rx_channel) {
             response.set("success", false);
@@ -1751,8 +1773,35 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
             leds_buf,
             GRB,
             opts);
+        // Extra strips carry the inverted pattern, so data sent on the wrong
+        // pin or with the wrong buffer shows up as mismatches.
+        struct ExtraStrips {
+            fl::vector<CRGB> leds;
+            fl::vector<fl::ChannelPtr> channels;
+            ~ExtraStrips() {
+                for (auto& ch : channels) {
+                    FastLED.remove(ch);
+                }
+            }
+        } extra;
+        extra.leds.reserve(leds_buf.size());
+        for (const CRGB& c : leds_buf) {
+            extra.leds.push_back(CRGB(c.r ^ 0x3Fu, c.g ^ 0x3Fu, c.b ^ 0x3Fu));
+        }
+        auto add_extra = [&]() {
+            for (const int pin : extra_pins) {
+                fl::ChannelPtr ch = FastLED.add(
+                    fl::ChannelConfig(pin, resolved_timing, extra.leds, GRB, opts));
+                if (!ch) {
+                    return false;
+                }
+                extra.channels.push_back(ch);
+            }
+            return true;
+        };
+        const bool extra_added_first = !extra_first || add_extra();
         tx_channel = FastLED.add(tx_cfg);
-        if (!tx_channel) {
+        if (!extra_added_first || !tx_channel || (!extra_first && !add_extra())) {
             response.set("success", false);
             response.set("error", "TxAddFailed");
             return response;
@@ -1763,6 +1812,46 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         FastLED.show();
         FastLED.wait(1000);
         const size_t allocated_tx_words = mem_mgr.getAllocatedTxWords();
+        fl::json tx_channel_words = fl::json::array();
+        for (int id = 0; id < 32; ++id) {
+            const size_t words = mem_mgr.getAllocatedWords(static_cast<u8>(id), true);
+            if (words > 0) {
+                tx_channel_words.push_back(static_cast<int64_t>(words));
+            }
+        }
+
+        // A TX channel shared by several strips leaves each pin as a plain output,
+        // which turns off the input that same-pin loopback reads. The strip may be
+        // reached in the middle of show(), so a timer keeps the input on.
+        // Only strips that share a channel need this. The timer itself delays TX
+        // refills, and with one 48-word channel per strip that corrupts frames.
+        const bool strips_share_channel =
+            tx_channel_words.size() < extra_pins.size() + 1u;
+        struct PadInputKeeper {
+            esp_timer_handle_t timer = nullptr; // ok platform specific - periodic pad-input refresh for same-pin RMT loopback
+            ~PadInputKeeper() { stop(); }
+            void stop() {
+                if (timer) {
+                    (void)esp_timer_stop(timer); // ok platform specific - stop pad-input refresh
+                    (void)esp_timer_delete(timer); // ok platform specific - release pad-input refresh timer
+                    timer = nullptr;
+                }
+            }
+        } pad_input;
+        if (tx_pin == rx_pin && strips_share_channel) {
+            esp_timer_create_args_t timer_args{}; // ok platform specific - pad-input refresh timer configuration
+            timer_args.callback = [](void* pin) {
+                (void)gpio_input_enable(static_cast<gpio_num_t>(fl::ptr_to_int(pin))); // ok platform specific - re-enable the loopback pad input
+            };
+            timer_args.arg = fl::int_to_ptr<void>(static_cast<fl::uptr>(rx_pin));
+            timer_args.name = "rmt_pad_in";
+            if (esp_timer_create(&timer_args, &pad_input.timer) != ESP_OK || // ok platform specific - create pad-input refresh timer
+                esp_timer_start_periodic(pad_input.timer, 50) != ESP_OK) { // ok platform specific - refresh well inside one strip
+                response.set("success", false);
+                response.set("error", "PadInputTimerFailed");
+                return response;
+            }
+        }
 
         // Optional concurrent background load task:
         //  - active non-blocking Wi-Fi RF scans (no fl::json cross-task use)
@@ -1852,7 +1941,8 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         const fl::ChipsetTiming4Phase rx_timing =
             fl::make4PhaseTiming(ws2812_timing);
         const u32 wait_ms =
-            static_cast<u32>((static_cast<u64>(led_count) * 35u) / 1000u + 25u);
+            static_cast<u32>((static_cast<u64>(led_count) * 35u *
+                              (extra_pins.size() + 1u)) / 1000u + 25u);
 
         int frames_verified = 0;
         int frames_passed = 0;
@@ -1944,6 +2034,7 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
             FastLED.watchdog().feed();
         }
         const u32 elapsed_ms = fl::millis() - t0_ms;
+        pad_input.stop();  // keep it out of the cost probe below
 
         if (load_task_started) {
             load_ctx->mStop.store(true, fl::memory_order_release);
@@ -1964,7 +2055,35 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
 #endif
         }
 
+        // Per-call cost of the network query and of show() (#5713). The load task
+        // has stopped; Wi-Fi is still up when it was requested.
         const bool net_active = fl::NetworkDetector::isAnyNetworkActive();
+        const int kProbeCalls = 200;
+        const u32 cycles_per_us = static_cast<u32>(getCpuFrequencyMhz());
+        fl::platforms::InstructionCounter counter;
+        const u32 query_t0 = fl::micros();
+        for (int i = 0; i < kProbeCalls; ++i) {
+            (void)fl::NetworkDetector::isAnyNetworkActive();
+        }
+        const u32 query_us = fl::micros() - query_t0;
+        counter.start();
+        const u32 query_t1 = fl::micros();
+        for (int i = 0; i < kProbeCalls; ++i) {
+            (void)fl::NetworkDetector::isAnyNetworkActive();
+        }
+        const u32 query_instr = counter.stop((fl::micros() - query_t1) * cycles_per_us);
+        u64 show_instr = 0;
+        u64 show_call_us = 0;
+        for (int i = 0; i < kProbeCalls; ++i) {
+            counter.start();
+            const u32 t = fl::micros();
+            FastLED.show();
+            const u32 us = fl::micros() - t;
+            show_instr += counter.stop(us * cycles_per_us);
+            show_call_us += us;
+            FastLED.wait(1000);
+            FastLED.watchdog().feed();
+        }
         const size_t total_tx_words = mem_mgr.getTotalTxWords();
         const size_t alloc_rx_words = mem_mgr.getAllocatedRxWords();
         const size_t free_heap = fl::getFreeHeap().free_sram;
@@ -2000,6 +2119,15 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         response.set("networkActive", net_active);
         response.set("forceBlocks", force_blocks);
         response.set("allocatedTxWords", static_cast<int64_t>(allocated_tx_words));
+        response.set("txChannelWords", tx_channel_words);
+        response.set("strips", static_cast<int64_t>(extra_pins.size() + 1u));
+        response.set("networkQueryNs", static_cast<int64_t>(query_us) * 1000 / kProbeCalls);
+        response.set("networkQueryInstructions",
+                     static_cast<int64_t>(query_instr / static_cast<u32>(kProbeCalls)));
+        response.set("showCallUs", static_cast<int64_t>(show_call_us / kProbeCalls));
+        response.set("showCallInstructions", static_cast<int64_t>(show_instr / kProbeCalls));
+        response.set("instructionCounter",
+                     fl::platforms::InstructionCounter::kSupported);
         response.set("totalTxWords", static_cast<int64_t>(total_tx_words));
         response.set("allocatedRxWords", static_cast<int64_t>(alloc_rx_words));
         response.set("elapsedMs", static_cast<int64_t>(elapsed_ms));

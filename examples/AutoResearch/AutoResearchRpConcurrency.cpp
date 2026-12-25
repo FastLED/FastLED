@@ -1,8 +1,8 @@
 #include "AutoResearchRpConcurrency.h"
 
-#include "platforms/is_platform.h"
+#include "platforms/is_platform.h"  // ok platform specific - bench for the RP2040/RP2350 PIO, UART and SPI drivers
 
-#if defined(FL_IS_RP)
+#if defined(FL_IS_RP)  // ok platform specific - bench for the RP2040/RP2350 PIO, UART and SPI drivers
 
 #include <Arduino.h>
 

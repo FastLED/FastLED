@@ -39,6 +39,11 @@
     #include "platforms/generic_pin.h"
     #include "platforms/ci13xx/fastpin_ci13xx.h"
 
+#elif defined(FL_IS_WCH)
+    // WCH CH32 RISC-V microcontrollers
+    #include "platforms/generic_pin.h"
+    #include "platforms/wch/fastpin_wch_ch32.h"
+
 #elif defined(__AVR__)
     // AVR 8-bit microcontrollers (Arduino UNO, Nano, etc.)
     #include "platforms/generic_pin.h"

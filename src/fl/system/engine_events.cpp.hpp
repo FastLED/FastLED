@@ -1,9 +1,6 @@
 #include "fl/system/engine_events.h"
 #include "fl/stl/array.h"
 #include "fl/stl/int.h"
-// Note: fl/stl/cstdio.h intentionally NOT included — workaround for
-// zackees/zccache#619 (Windows PCH path-spelling drift). The comment
-// above said "for printf debug" but no printf-debug call survived.
 #include "fl/stl/noexcept.h"
 #if !FL_PLATFORM_HAS_TINY_MEMORY
 #include "fl/channels/dither_frame.h"

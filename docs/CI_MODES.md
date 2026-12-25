@@ -68,27 +68,47 @@ must prove every selected cell and every hosted Mac variant on that same SHA.
 Meson's `is_parallel` metadata. Keep smoke execution serial until selective
 parallelism has RED→GREEN exclusion tests and peak-RSS/OOM evidence.
 
-`release.yml` is manual only. After merging a release version bump, record the
-exact `master` SHA and run `GH_TOKEN=... GITHUB_REPOSITORY=FastLED/FastLED uv run
-python ci/release_gate.py dispatch-full --sha <sha>` from a trusted checkout.
-The dispatcher requires that SHA to remain the current `master` head and
-dispatches every workflow in the board/test selector catalog plus complete
-Linux, Windows, and hosted Intel and Apple Silicon macOS unit/example suites.
-Wait for these runs to finish. Then manually run `release.yml` on `master`
-with `candidate_sha=<sha>` and `dry_run=true`. Its evidence gate reads each
-workflow's completed dispatch run, requires the same SHA and successful jobs,
-and requires both hosted macOS variants. After the dry run passes, repeat with
-`dry_run=false` to create the tag and release at that SHA. The real run
-re-fetches `origin/master` immediately before the tag step and refuses a
-candidate that has since been superseded. The check narrows, but cannot
-eliminate, the network race between fetching and GitHub accepting the tag.
-An ordinary version push, a green fractional run, or an individual board
-dispatch cannot tag.
+## Release attempts
 
-The package registry crawler may read a new default-branch version before
-the tag exists. The release gate prevents an untested GitHub tag/release, but
-cannot prevent that external crawler from reading the merged version while
-the exact-SHA full sweep runs. Plan release timing with that constraint.
+`release.yml` is manual only. A version push, a green routine run, or an
+individual board dispatch cannot tag. `RELEASE.md` has the commands; this
+section says what they guarantee.
+
+**The candidate is frozen, not `master`.** `ci/release_gate.py start` pins
+the release commit on a `release-candidate/<version>-<sha>` branch. The full
+sweep is dispatched on that branch, and the evidence check and the tag use
+the same SHA, so ordinary merges no longer invalidate a finished sweep.
+
+**One issue records the attempt.** `start` opens an issue labeled
+`release-attempt` that states the version, candidate SHA, branch, required
+workflows and expected artifacts. Each dispatch, release run (with its
+evidence run IDs) and the final release is added as a comment. Only one
+attempt can be open at a time. Running `start` again for the same commit
+resumes it, and closing the issue abandons it.
+
+The sweep covers every workflow in the board/test selector catalog plus the
+complete Linux, Windows, and hosted Intel and Apple Silicon macOS unit and
+example suites. `release.yml` refuses to tag unless:
+
+- the issue is open, labeled, and names the candidate SHA it was given;
+- every required job succeeded in a dispatch run on exactly that SHA;
+- the branch still points at the candidate, which is still part of `master`;
+- `master` still shows the candidate's version;
+- the version's tag does not exist, or already points at the candidate.
+
+It repeats all but the job evidence check immediately before the tag step.
+That narrows, but cannot remove, the race with a push landing at that moment.
+
+**Workflow changes during an attempt.** GitHub does not let `release.yml`'s
+token tag a commit whose workflow files differ from `master`. If such a
+change merges mid-attempt, `release_gate.py tag` creates the tag with the
+maintainer's token after the same checks, and `release.yml` then publishes it.
+
+**Registry crawler.** The package registry can publish a version as soon as
+`library.json` on `master` shows it, before the tag exists. The tagged commit
+has to be on `master`, because `bash release check` compares against tags
+reachable from there, so the interval between the merge and the tag cannot be
+removed. Keep it short: start the attempt as soon as the release PR merges.
 
 ## Gap: in-place upgrades keep deleted sources (FastLED #4704)
 

@@ -19,7 +19,11 @@
 
 #include "test.h"
 
+#include "fl/audio/audio.h"
+#include "fl/codec/mp3.h"
 #include "fl/fs/fs.h"
+#include "fl/fx/video.h"
+#include "fl/math/screenmap.h"
 #ifdef FASTLED_TESTING
 #include "platforms/stub/fs_stub.hpp"
 #include "fl/stl/stdint.h"
@@ -297,6 +301,98 @@ FL_TEST_CASE("FileSystem test with binary file loading") {
     fs.end();
 
     // TestRootGuard destructor clears global state
+}
+
+// The decoder or Video returned by an open*() helper reads the file after the
+// helper has returned, so the file must still be open then.
+FL_TEST_CASE("FileSystem::openVideo returns a video that can read its file") {
+    const char* dir = "test_fs_open_video";
+    TestDirGuard guard(dir);
+    // Two 4-pixel raw RGB frames: all 'A' (65), then all 'a' (97).
+    const fl::string path = fl::string(dir) + "/clip.rgb";
+    FL_REQUIRE(fl::StubFileSystem::createTextFile(
+        path.c_str(), "AAAAAAAAAAAAaaaaaaaaaaaa"));
+    guard.addFile(path);
+    fl::setTestFileSystemRoot(dir);
+
+    fl::FileSystem fs;
+    FL_REQUIRE(fs.beginSd(5));
+    fl::Video video = fs.openVideo("clip.rgb", 4, 1.0f, 2);
+    FL_CHECK(video.error().empty());
+    video.setFade(0, 0);
+    fl::CRGB leds[4];
+    FL_CHECK(video.draw(1000, leds));
+    FL_CHECK_EQ(leds[0], fl::CRGB(65, 65, 65));
+    FL_CHECK_EQ(leds[3], fl::CRGB(65, 65, 65));
+    FL_CHECK(video.draw(1500, leds));
+    FL_CHECK_GT(static_cast<int>(leds[0].r), 65);
+    FL_CHECK_LT(static_cast<int>(leds[0].r), 97);
+}
+
+FL_TEST_CASE("FileSystem::openMp3 returns a decoder that can read its file") {
+    TestRootGuard guard("tests");
+    fl::FileSystem fs;
+    FL_REQUIRE(fs.beginSd(5));
+    fl::string error;
+    fl::Mp3DecoderPtr decoder =
+        fs.openMp3("data/codec/jazzy_percussion.mp3", &error);
+    FL_REQUIRE(decoder);
+    fl::audio::Sample sample;
+    int frames = 0;
+    while (frames < 3 && decoder->decodeNextFrame(&sample)) {
+        ++frames;
+    }
+    FL_CHECK_EQ(frames, 3);
+}
+
+FL_TEST_CASE("FileSystem::openMpeg1Video returns a video that can read its file") {
+    TestRootGuard guard("tests");
+    fl::FileSystem fs;
+    FL_REQUIRE(fs.beginSd(5));
+    fl::Video video = fs.openMpeg1Video("data/codec/file.mpeg", 4, 30.0f, 2);
+    FL_CHECK(video.error().empty());
+    video.setFade(0, 0);
+    fl::CRGB leds[4];
+    FL_CHECK(video.draw(1000, leds));
+    int total = 0;
+    for (const fl::CRGB& led : leds) {
+        total += led.r + led.g + led.b;
+    }
+    FL_CHECK_GT(total, 0);
+
+    // Later frames must be decoded too; the clip's frames differ.
+    const fl::CRGB first = leds[0];
+    bool changed = false;
+    for (int i = 1; i < 20 && !changed; ++i) {
+        FL_CHECK(video.draw(1000 + i * 20, leds));
+        changed = leds[0] != first;
+    }
+    FL_CHECK(changed);
+}
+
+FL_TEST_CASE("FileSystem::openMpeg1Video rejects a clip smaller than the display") {
+    TestRootGuard guard("tests");
+    fl::FileSystem fs;
+    FL_REQUIRE(fs.beginSd(5));
+    // The clip is 2x2.
+    fl::Video video = fs.openMpeg1Video("data/codec/file.mpeg", 4096, 30.0f, 2);
+    FL_CHECK_FALSE(video.error().empty());
+}
+
+FL_TEST_CASE("FileSystem::readScreenMap reports bad JSON without an error string") {
+    const char* dir = "test_fs_bad_screenmap";
+    TestDirGuard guard(dir);
+    const fl::string path = fl::string(dir) + "/map.json";
+    FL_REQUIRE(fl::StubFileSystem::createTextFile(path.c_str(), "not json"));
+    guard.addFile(path);
+    fl::setTestFileSystemRoot(dir);
+
+    fl::FileSystem fs;
+    FL_REQUIRE(fs.beginSd(5));
+    fl::ScreenMap map;
+    fl::flat_map<fl::string, fl::ScreenMap> maps;
+    FL_CHECK_FALSE(fs.readScreenMap("map.json", "strip1", &map));
+    FL_CHECK_FALSE(fs.readScreenMaps("map.json", &maps));
 }
 
 } // FL_TEST_FILE

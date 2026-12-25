@@ -1633,7 +1633,11 @@ void checkNetworkPoolFrame(ChannelEngineRMT& driver, Rmt5PeripheralMock& mock,
 
 } // namespace
 
-FL_TEST_CASE("RMT5 driver - network buffering wins over parallel channels (#5712)") {
+// Intended behaviour, not a tuning detail: with Wi-Fi on, the driver drops to the
+// channels that fit with full buffers (1 on-chip, 2 on classic ESP32) and strips
+// take turns. It was added in 4d200aa2c4 and lost unnoticed in 859738363c, which
+// shrank the buffers instead. Do not relax these checks to make a change pass.
+FL_TEST_CASE("RMT5 driver - Wi-Fi reduces channels and strips take turns on full buffers (#5712)") {
     for (const bool activeFromFrame1 : {true, false}) {
         for (const auto& c : kNetworkPools) {
             FL_CAPTURE(c.chip);
@@ -1673,6 +1677,38 @@ FL_TEST_CASE("RMT5 driver - network buffering wins over parallel channels (#5712
     }
 }
 
+// #1873: a second strip on an ESP32-C3 must never fail to get a channel, with
+// Wi-Fi off, on, or changing between any two frames.
+FL_TEST_CASE("RMT5 driver - ESP32-C3 sends every strip each frame while Wi-Fi toggles (#5712, #1873)") {
+    for (const size_t stripCount : {size_t(2), size_t(5)}) {
+        FL_CAPTURE(stripCount);
+        resetMock();
+        auto& mock = Rmt5PeripheralMock::instance();
+        auto& network = fl::detail::NetworkStateTracker::instance();
+        auto& memMgr = RmtMemoryManager::instance();
+        auto cleanup = fl::make_scope_exit([&] {
+            network.setActive(false);
+            network.hasChanged();
+            memMgr.resetPool();
+        });
+        memMgr.configurePool(96, 48, 2);
+
+        fl::vector<ChannelDataPtr> strips;
+        for (size_t i = 0; i < stripCount; ++i) {
+            strips.push_back(createChannelData(18 + static_cast<int>(i), 10));
+        }
+        auto driver = ChannelEngineRMT::create();
+        for (int frame = 0; frame < 20; ++frame) {
+            FL_CAPTURE(frame);
+            const bool wifi = (frame / 3) % 2 == 1;
+            network.setActive(wifi);
+            checkNetworkPoolFrame(*driver, mock, strips, wifi ? 1 : 2,
+                                  wifi ? 96 : 48);
+        }
+        driver.reset();
+    }
+}
+
 FL_TEST_CASE("RMT5 driver - strips added under Wi-Fi queue instead of shrinking buffers (#5712)") {
     resetMock();
     auto& mock = Rmt5PeripheralMock::instance();
@@ -1694,7 +1730,7 @@ FL_TEST_CASE("RMT5 driver - strips added under Wi-Fi queue instead of shrinking 
     driver.reset();
 }
 
-FL_TEST_CASE("RMT5 driver - ESP32-S3 keeps DMA plus one 3x on-chip channel under Wi-Fi (#5712)") {
+FL_TEST_CASE("RMT5 driver - Wi-Fi reduces ESP32-S3 to DMA plus one 3x on-chip channel (#5712)") {
     resetMock();
     auto& mock = Rmt5PeripheralMock::instance();
     auto& network = fl::detail::NetworkStateTracker::instance();

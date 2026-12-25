@@ -91,31 +91,23 @@ struct ParlioBufferCalculator {
         return 8; // Fallback
     }
 
-    /// @brief Calculate boundary padding bytes (front/back padding for signal stability)
-    /// @return Bytes needed for boundary padding (1 Wave8Byte per lane = 8 bytes)
+    /// @brief Idle-low bytes sent before the first LED bit of a frame
     ///
-    /// Phase 1: Adds front and back padding to eliminate boundary bit-flips.
-    /// - Front padding: 1 Wave8Byte (8 bytes) of zeros before LED data
-    /// - Back padding: 1 Wave8Byte (8 bytes) of zeros after LED data
-    /// - Total: 16 bytes per lane (8 front + 8 back)
+    /// On an ESP32-C6 the first tick of a 16-bit wide transfer stays on the
+    /// pins about 300 ns too long and corrupts the first LED bit (measured on
+    /// lane 0). One wave unit of zeros gives that tick nothing to stretch.
+    /// 1- to 8-bit buses do not show it, so they send no lead-in.
+    size_t FL_IRAM frontPaddingBytes() const FL_NO_EXCEPT {
+        return mDataWidth == 16 ? transposeBlockSize() : 0;
+    }
+
+    /// @brief Bytes of zeros sent around the LED data (lead-in plus trailer)
     ///
-    /// For multi-lane (mDataWidth > 1), each lane gets its own padding.
+    /// The trailer is one wave unit per lane; transmission is not stable
+    /// without it.
     size_t boundaryPaddingBytes() const FL_NO_EXCEPT {
-        // ITERATION 18: Zero front padding, keep back padding
-        // Front padding caused phase shift (75% improvement when removed)
-        // Back padding is REQUIRED for stable transmission (removing it makes things worse)
-        constexpr size_t FRONT_PAD_PER_LANE = 0;  // NO front padding (causes phase shift)
-
-        if (mUseWave3) {
-            // Wave3: 1 Wave3Byte (3 bytes) back padding per lane
-            constexpr size_t BYTES_PER_WAVE3 = 3;
-            constexpr size_t BACK_PAD_PER_LANE = BYTES_PER_WAVE3;
-            return (FRONT_PAD_PER_LANE + BACK_PAD_PER_LANE) * mDataWidth;
-        }
-
-        constexpr size_t BYTES_PER_WAVE8 = 8;
-        constexpr size_t BACK_PAD_PER_LANE = BYTES_PER_WAVE8;   // 1 Wave8Byte (REQUIRED)
-        return (FRONT_PAD_PER_LANE + BACK_PAD_PER_LANE) * mDataWidth;
+        const size_t back_padding = (mUseWave3 ? 3 : 8) * mDataWidth;
+        return frontPaddingBytes() + back_padding;
     }
 
     /// @brief Calculate DMA buffer size for given input bytes (includes boundary + reset padding)

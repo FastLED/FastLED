@@ -6,8 +6,8 @@ Commands:
   check    The in-tree version strings are in a releasable state. Read-only.
   prepare  Bump every version string one step past the newest tag and make the
            release-notes heading final. With --pr: branch, commit, push, open
-           the release PR. After merge, dispatch exact-SHA full CI and run
-           release.yml manually once the evidence gate passes.
+           the release PR. After merge, start a release attempt
+           (ci/release_gate.py start); see RELEASE.md.
   notes    Print one version's section of release_notes.md.
   check-tag  A pushed X.Y.Z tag names the version the tree has, with final
            notes. Runs on tag push (see .github/workflows/check_tag.yml).
@@ -560,10 +560,10 @@ def cmd_prepare(root: Path, bump: str, open_pr: bool) -> int:
     _git(["push", "-u", "origin", branch], root)
     body = (
         f"Release {version}.\n\n"
-        "Merging this PR **is** the release: the `release` workflow tags the merge "
-        "commit and creates the GitHub release from the notes below. The tag puts "
-        "it in the Arduino index; the package registry's crawler picks the new "
-        "version up from `library.json` on master.\n\n"
+        "Merging this PR does not tag or release anything, but the package "
+        "registry's crawler can publish the new version from `library.json` as "
+        "soon as it is on master. Start the release attempt right after merging; "
+        "see `RELEASE.md`.\n\n"
         f"`bash release check --releasing` passes on this branch."
     )
     result = RunningProcess.run(

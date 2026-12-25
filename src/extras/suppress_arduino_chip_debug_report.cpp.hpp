@@ -3,23 +3,18 @@
 // =============================================================================
 // Suppress the Arduino-ESP32 boot-banner code path. (#2886 Stage 2 / #2893)
 //
-// On ESP32 targets, the Arduino-ESP32 core's `cores/esp32/main.cpp:43`
-// declares:
+// The Arduino-ESP32 core's `cores/esp32/main.cpp` calls
+// `printBeforeSetupInfo()` and `printAfterSetupInfo()` when the weak hook
+// `shouldPrintChipDebugReport()` returns true. The hook already returns false
+// by default, but the compiler cannot fold a weak function, so the report
+// printers and their strings stay linked in every sketch that never prints
+// them: 4,956 B of flash on ESP32-S3 Blink (Arduino 3.3.11).
 //
-//   __attribute__((weak)) bool shouldPrintChipDebugReport(void);
-//
-// and unconditionally references `printBeforeSetupInfo()` from the
-// `if (shouldPrintChipDebugReport())` branches at main.cpp:55 and :63.
-// Even at `ARDUHAL_LOG_LEVEL=0` (release default), the linker keeps
-// `printBeforeSetupInfo()` and its ~1-2 KB of formatted-stream rodata
-// alive because those call sites are reachable.
-//
-// Setting `-DFASTLED_SUPPRESS_ARDUINO_CHIP_DEBUG_REPORT=1` in build
-// flags emits a strong override of the weak vendor symbol below. The
-// optimizer folds both `if (shouldPrintChipDebugReport())` branches to
-// dead code, and `--gc-sections` drops `printBeforeSetupInfo()`
-// (~1,464 B at top-25 row #21 of #2886) plus its rodata carrier
-// strings — ~3 KB of flash on a typical ESP32-S3 NEOPIXEL build.
+// Setting `-DFASTLED_SUPPRESS_ARDUINO_CHIP_DEBUG_REPORT=1` provides empty
+// printers. Libraries link ahead of the core archive, so the core's
+// `chip-debug-report.cpp` object is then never extracted. The definitions are
+// weak: a toolchain that links the core first keeps the vendor printers
+// instead of failing with a duplicate symbol.
 //
 // USAGE (one option):
 //
@@ -39,6 +34,7 @@
 // file expands to nothing.
 // =============================================================================
 
+#include "fl/stl/compiler_control.h"
 #include "platforms/esp/is_esp.h"  // ok platform headers - for FL_IS_ESP32
 
 #if defined(FL_IS_ESP32) && defined(FASTLED_SUPPRESS_ARDUINO_CHIP_DEBUG_REPORT) \
@@ -46,5 +42,9 @@
 
 // C++ linkage: Arduino.h declares it outside its extern "C" block.
 bool shouldPrintChipDebugReport(void) { return false; }
+
+// Declared in the core's chip-debug-report.h, also with C++ linkage.
+FL_LINK_WEAK void printBeforeSetupInfo(void) {}
+FL_LINK_WEAK void printAfterSetupInfo(void) {}
 
 #endif  // FL_IS_ESP32 && FASTLED_SUPPRESS_ARDUINO_CHIP_DEBUG_REPORT

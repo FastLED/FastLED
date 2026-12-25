@@ -56,6 +56,7 @@ def _make_ctx(
         net_peer_mode=False,
         ota_mode=False,
         ble_mode=False,
+        ble_lifecycle=False,
         decode_mode=False,
         gpio_only_mode=False,
         parallel_mode=False,

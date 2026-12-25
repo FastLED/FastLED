@@ -1378,6 +1378,43 @@ FL_TEST_CASE("ParlioEngine - max lanes configuration with data capture") {
     FL_CHECK(tx.bit_count > 0);
 }
 
+// On an ESP32-C6 the first tick of a 16-bit wide transfer stays on the pins
+// about 300 ns too long, so it must be idle-low, not the first LED bit.
+FL_TEST_CASE("ParlioEngine - 16-bit bus starts with an idle-low lead-in") {
+    // Lane bytes are all 0xFF, so without a lead-in the first tick is high.
+    auto leadingZeroBytes = [](size_t num_lanes, const ChipsetTimingConfig& timing) -> size_t {
+        resetMockHistory();
+        auto& driver = ParlioEngine::getInstance();
+        fl::vector<int> pins;
+        for (size_t i = 0; i < num_lanes; i++) {
+            pins.push_back(static_cast<int>(i) + 1);
+        }
+        const size_t lane_bytes = 3;
+        FL_REQUIRE(driver.initialize(num_lanes, pins, timing, 1));
+        fl::vector<uint8_t> scratch(num_lanes * lane_bytes, 0xFF);
+        FL_REQUIRE(driver.beginTransmission(scratch.data(), scratch.size(),
+                                            num_lanes, lane_bytes));
+        const auto& history = ParlioPeripheralMock::instance().getTransmissionHistory();
+        FL_REQUIRE(history.size() > 0);
+        const auto& sent = history[0].buffer_copy;
+        size_t zeros = 0;
+        while (zeros < sent.size() && sent[zeros] == 0) {
+            zeros++;
+        }
+        return zeros;
+    };
+
+    const ChipsetTimingConfig wave3 = getWS2812Timing();
+    const ChipsetTimingConfig wave8(225, 355, 645, 280, "WS2812B-V5");
+    // One wave unit per lane: 8 bits x 3 or 8 ticks, 2 bytes per tick.
+    FL_CHECK_EQ(leadingZeroBytes(16, wave3), 48);
+    FL_CHECK_EQ(leadingZeroBytes(16, wave8), 128);
+    // Narrower buses do not show the stretch and keep their layout.
+    FL_CHECK_EQ(leadingZeroBytes(8, wave3), 0);
+    FL_CHECK_EQ(leadingZeroBytes(8, wave8), 0);
+    FL_CHECK_EQ(leadingZeroBytes(1, wave8), 0);
+}
+
 FL_TEST_CASE("ParlioEngine - two channels with different lengths (padding test)") {
     resetMockHistory();
 
@@ -1763,6 +1800,25 @@ FL_TEST_CASE("ChannelDriverPARLIO - canHandle accepts clockless channel data") {
     FL_CHECK(parlioDriver.canHandle(channelData));
 }
 
+// Same T1/T2/T3, so one bus transfer. The chip that refuses wave3 decides.
+FL_TEST_CASE("ChannelDriverPARLIO - WS2813 and WS2814 lanes share one frame") {
+    resetMockFull();
+    fl::ChannelDriverPARLIO parlioDriver;
+    auto enqueue = [&](int pin, const fl::ChipsetTimingConfig& timing) {
+        fl::vector_psram<u8> bytes(12);
+        parlioDriver.enqueue(fl::ChannelData::create(pin, timing, fl::move(bytes)));
+    };
+    enqueue(1, fl::makeTimingConfig<fl::TIMING_WS2813>());
+    enqueue(2, fl::makeTimingConfig<fl::TIMING_WS2814>());
+    parlioDriver.show();
+    waitForDriverReady(parlioDriver);
+
+    auto& mock = ParlioPeripheralMock::instance();
+    FL_REQUIRE_EQ(mock.getTransmissionHistory().size(), 1);
+    FL_CHECK_EQ(mock.getConfig().data_width, 2);
+    FL_CHECK_EQ(mock.getConfig().clock_freq_hz, (u32)6250000); // wave8
+}
+
 FL_TEST_CASE("ChannelDriverPARLIO - capabilities support both clockless and SPI") {
     fl::ChannelDriverPARLIO parlioDriver;
     auto caps = parlioDriver.getCapabilities();
@@ -2101,7 +2157,7 @@ FL_TEST_CASE("ParlioBufferCalculator - boundaryPaddingBytes for all data widths"
 
     FL_SUBCASE("data_width = 16") {
         ParlioBufferCalculator calc{16};
-        FL_CHECK(calc.boundaryPaddingBytes() == 128);
+        FL_CHECK(calc.boundaryPaddingBytes() == 256); // 128 lead-in + 128 trailer
     }
 }
 
@@ -2197,7 +2253,7 @@ FL_TEST_CASE("ParlioBufferCalculator - dmaBufferSize basic calculations") {
 
     FL_SUBCASE("16 lanes, 1 LED per lane, no reset") {
         ParlioBufferCalculator calc{16};
-        FL_CHECK(calc.dmaBufferSize(48, 0) == 6272);
+        FL_CHECK(calc.dmaBufferSize(48, 0) == 6400);
     }
 }
 
@@ -2255,8 +2311,8 @@ FL_TEST_CASE("ParlioBufferCalculator - calculateRingBufferCapacity") {
                                                            FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES_PSRAM);
         // Full frame fits in one buffer using per-lane input bytes:
         // dmaBufferSize(768, 280) + 128
-        // = (48 + 768*48 + 84) + 128 = 36996 + 128 = 37124
-        FL_CHECK(capacity == 37124);
+        // = (48 + 48 + 768*48 + 84) + 128 = 37044 + 128 = 37172
+        FL_CHECK(capacity == 37172);
     }
 }
 
@@ -2948,6 +3004,24 @@ FL_TEST_CASE("PARLIO mode switches preserve the encoded waveform") {
         }
         FL_CHECK_EQ(driver.poll(), ParlioEngineState::READY);
     }
+}
+
+// WS2813 and WS2814 request the same T1/T2/T3, but only the WS2813 datasheet
+// accepts the pulses wave3 makes of it (FastLED#5764).
+FL_TEST_CASE("Wave3 integration - datasheet limits choose the encoding") {
+    resetMockHistory();
+    auto& engine = ParlioEngine::getInstance();
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::vector<int> pins = {1};
+
+    FL_REQUIRE(engine.initialize(1, pins, fl::makeTimingConfig<fl::TIMING_WS2813>(), 1));
+    FL_CHECK_EQ(mock.getConfig().clock_freq_hz, (u32)2343750); // 3 ticks per 1280 ns
+
+    FL_REQUIRE(engine.initialize(1, pins, fl::makeTimingConfig<fl::TIMING_WS2814>(), 1));
+    FL_CHECK_EQ(mock.getConfig().clock_freq_hz, (u32)6250000); // 8 ticks per 1280 ns
+
+    FL_REQUIRE(engine.initialize(1, pins, fl::makeTimingConfig<fl::TIMING_WS2813>(), 1));
+    FL_CHECK_EQ(mock.getConfig().clock_freq_hz, (u32)2343750);
 }
 
 FL_TEST_CASE("Wave3 corner case - mode switch wave3 to wave8") {

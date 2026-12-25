@@ -300,6 +300,10 @@ void AutoResearchRemoteControl::bindNetworkMethods(fl::Remote& remote) {
         }
         const bool ok = fl::net::wifi::startAp(ssid.c_str(), pass.c_str(),
                                                static_cast<fl::u8>(channel));
+        if (ok) {
+            // This replaced any Net/OTA test AP with the caller's SSID.
+            getNetState().ap_owner = AutoResearchApOwner::NONE;
+        }
         response.set("success", ok);
         response.set("apIp", fl::net::wifi::apIpAddress().c_str());
         return response;
@@ -320,10 +324,9 @@ void AutoResearchRemoteControl::bindNetworkMethods(fl::Remote& remote) {
     remote.bind("wifiStop", [](const fl::json& args) -> fl::json {
         fl::net::wifi::stop();
         // The shared stop also tears down any AP started by startNetClient /
-        // startNetServer / startOta, so drop their cached "AP up" flags or
-        // the next start would early-return without restarting the AP.
-        getNetState().wifi_ap_active = false;
-        getOtaState().wifi_ap_active = false;
+        // startNetServer / startOta, so release it or the next start would
+        // early-return without restarting the AP.
+        getNetState().ap_owner = AutoResearchApOwner::NONE;
         fl::json response = fl::json::object();
         response.set("success", true);
         return response;

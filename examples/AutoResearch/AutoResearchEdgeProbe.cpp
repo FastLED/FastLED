@@ -8,9 +8,9 @@
 #include "AutoResearchEdgeProbe.h"
 #include "fl/stl/singleton.h"
 
-#include "platforms/is_platform.h"
+#include "platforms/is_platform.h"  // ok platform specific - raw ESP32 GPIO edge capture, below any core API
 
-#ifdef FL_IS_ESP32
+#ifdef FL_IS_ESP32  // ok platform specific - raw ESP32 GPIO edge capture, below any core API
 
 #include <Arduino.h>
 #include "freertos/FreeRTOS.h"
@@ -127,7 +127,7 @@ void edgeProbeArmMode(int pin, bool passive) {
         }
         if (triggered) {
             g_probe_state = 2;
-#if defined(CONFIG_IDF_TARGET_ESP32C6)
+#if defined(CONFIG_IDF_TARGET_ESP32C6)  // ok platform specific - raw ESP32 GPIO edge capture, below any core API
             // Live RMT-RX registers at the instant the waveform is on
             // the wire (FastLED#3586).
             g_rmt_live[0] = *reinterpret_cast<volatile fl::u32 *>(0x60006038); // ok reinterpret cast - RMT_INT_RAW
@@ -156,7 +156,7 @@ void edgeProbeArmMode(int pin, bool passive) {
                 }
             }
             g_count = idx;
-#if defined(CONFIG_IDF_TARGET_ESP32C6)
+#if defined(CONFIG_IDF_TARGET_ESP32C6)  // ok platform specific - raw ESP32 GPIO edge capture, below any core API
             // Second snapshot ~8 ms later (post-frame): did the RMT
             // receiver's interrupt lines fire at all during the frame?
             g_rmt_live[4] = *reinterpret_cast<volatile fl::u32 *>(0x60006038); // ok reinterpret cast - RMT_INT_RAW post

@@ -59,7 +59,9 @@
 // The companion C++ glue gates this implementation on MCPWM-capable RISC-V
 // targets. The edge ISR is the sole producer, so aligned loads/stores plus a
 // release fence are sufficient for its single-producer circular buffer.
-#if defined(__riscv)
+// RV32E cores (WCH CH32V003) have no t3-t6, so this cannot assemble there; no
+// ESP32 is RV32E (#3755).
+#if defined(__riscv) && !defined(__riscv_abi_rve)
 
 // ============================================================================
 // Section Placement
@@ -203,4 +205,4 @@ gpio_fast_edge_isr:
 
 .size gpio_fast_edge_isr, .-gpio_fast_edge_isr
 
-#endif // __riscv
+#endif // __riscv && !__riscv_abi_rve

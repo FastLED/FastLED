@@ -584,8 +584,10 @@
 # (+148 B, +8 B RAM). show() and the channel wait loops no longer make a
 # synchronous lwIP call per query while an interface exists. Pin = previous
 # hosted pin + 148.
-# #5712 (2026-12-24): +144 B caps on-chip RMT channels at what the chip's
-# word pool holds while a network is active, so frames multiplex instead of
-# failing allocation. Merged master builds 321483 locally; hosted runs 28 B
-# larger, so pin = 321511.
-321511
+# #5764 per-chipset wave3 permission. Matched local builds measure
+# 321331 -> 321351 B (+20 B). ChipsetTimingConfig carries one more field, which
+# keeps WS2814 and others off an encoding their datasheets rule out. Pin =
+# previous hosted pin + 20.
+#
+# #5712 PLACEHOLDER
+321527
