@@ -104,11 +104,29 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
             }
         }
 
+        using autoresearch::simd_check::SimdTaskResult;
+        fl::u32 calls_interrupted = 0;
+        const SimdTaskResult across_tasks =
+            autoresearch::simd_check::checkSimdStateAcrossTasks(&calls_interrupted);
+        const char* across_tasks_name = "vector state across tasks";
+        fl::json skipped = fl::json::array();
+        if (across_tasks == SimdTaskResult::Passed) {
+            passed_count++;
+        } else if (across_tasks == SimdTaskResult::Failed) {
+            failed_count++;
+            failures.push_back(fl::string(across_tasks_name));
+        } else {
+            skipped.push_back(fl::string(across_tasks_name));
+        }
+
         response.set("success", true);
         response.set("passed", failed_count == 0);
-        response.set("totalTests", static_cast<int64_t>(num_tests));
+        response.set("totalTests", static_cast<int64_t>(passed_count + failed_count));
         response.set("passedTests", static_cast<int64_t>(passed_count));
         response.set("failedTests", static_cast<int64_t>(failed_count));
+        response.set("vectorCallsInterrupted",
+                     static_cast<int64_t>(calls_interrupted));
+        response.set("skipped", skipped);
         if (failed_count > 0) {
             response.set("failures", failures);
         }
@@ -167,6 +185,9 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
         div.set("s16x16_us", result.div_s16x16_us);
         div.set("u16x16_us", result.div_u16x16_us);
         response.set("div", div);
+
+        response.set("vector_vs_scalar",
+                     autoresearch::simd_check::runVectorVsScalarBenchmark(iters / 10 + 1));
 
         return response;
     });
