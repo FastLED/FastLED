@@ -49,6 +49,11 @@ export class RegexSearch {
   private queue: string[] = [];
   private readonly queued = new Set<string>();
   private inFlight: string[] | null = null;
+  /** The in-flight batch holds a line that is no longer wanted. */
+  private inFlightStale = false;
+  private restartedSinceReply = false;
+  /** The lines of the latest `request`. */
+  private wanted: ReadonlySet<string> = new Set();
   private seq = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private version = 0;
@@ -113,11 +118,25 @@ export class RegexSearch {
     for (const { plain: line } of entries) {
       current.add(line);
     }
-    if (this.inFlight && !this.inFlight.some((line) => current.has(line))) {
-      // Nobody wants the batch being matched: do not let it hold up, or time
-      // out, the lines that are wanted.
-      this.stopWorker();
-      this.inFlight = null;
+    this.wanted = current;
+    if (this.inFlight) {
+      const kept = this.inFlight.filter((line) => current.has(line));
+      if (kept.length < this.inFlight.length) {
+        // The batch being matched holds a line nobody wants any more. It must
+        // not hold up, or time out, the lines that are wanted.
+        if (kept.length === 0 || !this.restartedSinceReply) {
+          this.stopWorker();
+          this.inFlight = null;
+          this.inFlightStale = false;
+          this.queue = [...kept, ...this.queue];
+          // Once per answered batch: under a steady stream every batch soon
+          // holds an evicted line, and restarting each time would let none
+          // finish. A later stale batch is dealt with if it misses the deadline.
+          this.restartedSinceReply = this.restartedSinceReply || kept.length > 0;
+        } else {
+          this.inFlightStale = true;
+        }
+      }
     }
     this.queue = this.queue.filter((line) => current.has(line));
     this.queued.clear();
@@ -198,7 +217,30 @@ export class RegexSearch {
     this.inFlight = batch;
     this.seq += 1;
     this.worker.postMessage({ seq: this.seq, lines: batch });
-    this.timer = setTimeout(() => this.giveUp('timedOut'), this.deadlineMs);
+    this.inFlightStale = false;
+    this.timer = setTimeout(() => this.onDeadline(), this.deadlineMs);
+  }
+
+  private onDeadline(): void {
+    const batch = this.inFlight;
+    if (!batch || !this.inFlightStale) {
+      this.giveUp('timedOut');
+      return;
+    }
+    // The slow line may be one that is no longer wanted: try the others again
+    // without it before giving the pattern up.
+    this.stopWorker();
+    this.inFlight = null;
+    this.inFlightStale = false;
+    const kept = batch.filter((line) => this.wanted.has(line));
+    for (const line of batch) {
+      this.queued.delete(line);
+    }
+    for (const line of kept) {
+      this.queued.add(line);
+    }
+    this.queue = [...kept, ...this.queue];
+    this.pump();
   }
 
   private onReply(reply: { seq: number; hits: boolean[] }): void {
@@ -211,6 +253,8 @@ export class RegexSearch {
       this.timer = null;
     }
     this.inFlight = null;
+    this.inFlightStale = false;
+    this.restartedSinceReply = false;
     for (let i = 0; i < batch.length; i += 1) {
       this.verdicts.set(batch[i], reply.hits[i] === true);
       this.queued.delete(batch[i]);
