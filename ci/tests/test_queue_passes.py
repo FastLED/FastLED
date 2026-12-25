@@ -23,17 +23,11 @@ def test_master_takes_only_the_passes_of_a_queue_run_of_the_same_commit() -> Non
     find = take["steps"][1]["run"]
     assert '.event == "merge_group" and .head_sha == $sha' in find
     assert ".head_repository.full_name == $repo" in find
-    # Incomplete or old records must not take the key that the test saves under.
-    steps = {step.get("id", step.get("name")): step for step in take["steps"][1:]}
-    accept = steps["accept"]["run"]
-    assert f'"$(cat {ci_skip.COMPLETE})" = "$(date -u +%F)"' in accept
-    accepted = "steps.accept.outputs.accepted == 'true'"
-    assert steps["Save the Rust C++ linter binary"]["if"] == accepted
-    assert steps["save"]["if"] == accepted
-    # Saving a cache can fail without failing its step.
-    assert steps["confirm"]["if"] == "steps.save.outcome == 'success'"
-    taken = "${{ steps.confirm.outputs.cache-hit == 'true' }}"
-    assert take["outputs"] == {"taken": taken}
+    # The day is read last. Saving a cache can fail without failing its step.
+    decide = take["steps"][-1]
+    assert decide["if"] == "steps.confirm.outputs.cache-hit == 'true'"
+    assert f'"$(cat {ci_skip.COMPLETE})" = "$(date -u +%F)"' in decide["run"]
+    assert take["outputs"] == {"taken": "${{ steps.decide.outputs.taken == 'true' }}"}
     # Without them, or after any error, the commit is tested as before.
     for step in take["steps"][1:]:
         assert "true" in step["continue-on-error"], step["name"]
@@ -43,17 +37,22 @@ def test_master_takes_only_the_passes_of_a_queue_run_of_the_same_commit() -> Non
         assert condition.startswith("!cancelled()")
         assert "needs.take-queue-passes.outputs.taken != 'true'" in condition
 
-    # GitHub finds a cache only by the same paths and the same key.
+    # GitHub finds a cache only by the same paths and the start of its key.
     text = (WORKFLOWS / "unit_test_linux.yml").read_text(encoding="utf-8")
     template = (WORKFLOWS / "template_unit_test.yml").read_text(encoding="utf-8")
-    for here, there in (
-        ("Save the Rust C++ linter binary", "Restore the Rust C++ linter binary"),
-        ("Save the passes", "Save passes recorded on master"),
-        ("Confirm the passes", "Save passes recorded on master"),
-    ):
-        assert _cache_entry(text, here) == _cache_entry(template, there)
+    linter = _cache_entry(text, "Save the Rust C++ linter binary")
+    assert linter == _cache_entry(template, "Restore the Rust C++ linter binary")
+    saved = _cache_entry(text, "Save the passes")
+    assert saved == _cache_entry(text, "Confirm the passes")
+    paths, own = _cache_entry(template, "Save passes recorded on master")
+    assert saved[0] == paths
+    start = "ci-passes-v1-${{ runner.os }}-"
+    assert f"restore-keys: {start}\n" in template
+    assert saved[1].startswith(start) and own.startswith(start)
+    # A second save under the same key fails, and the test's own passes count.
+    assert saved[1] != own
     kept = template.split("name: queue-passes\n")[1].split("include-hidden-files")[0]
-    for path in _cache_entry(text, "Save the Rust C++ linter binary")[0]:
+    for path in linter[0]:
         assert path in kept
     assert f"{ci_skip.RECORDS}\n" in kept
     assert f"{ci_skip.COMPLETE}\n" in kept

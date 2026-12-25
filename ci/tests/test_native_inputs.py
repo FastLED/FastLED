@@ -225,7 +225,8 @@ def test_files_that_no_compiler_reports_are_inputs() -> None:
     def covered(check: str, name: str) -> bool:
         path = PROJECT_ROOT / name
         assert path.is_file()
-        return any(path in PROJECT_ROOT.glob(rule) for rule in CHECKS[check].include)
+        rules = CHECKS[check].include
+        return any(path in ci_skip._expand(rule, PROJECT_ROOT) for rule in rules)
 
     assert covered("native_tests", "tests/profile/meson.build")
     assert covered("native_tests", "tests/lsan_suppressions.txt")

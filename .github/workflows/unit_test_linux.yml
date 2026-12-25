@@ -54,7 +54,7 @@ jobs:
       contents: read
       actions: read
     outputs:
-      taken: ${{ steps.confirm.outputs.cache-hit == 'true' }}
+      taken: ${{ steps.decide.outputs.taken == 'true' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -83,21 +83,15 @@ jobs:
           name: queue-passes
           run-id: ${{ steps.find.outputs.run }}
           github-token: ${{ github.token }}
-      # The queue writes the day of its records here if none is missing. Look
-      # before saving: the test below could not save under a key already in use.
-      # An artifact does not keep the linter's permission to execute.
-      - name: Accept them only if they are complete and from today
-        id: accept
+      # An artifact does not keep the permission to execute.
+      - name: Make the linter executable
+        id: linter
         if: steps.download.outcome == 'success'
         continue-on-error: true
-        run: |
-          if [ "$(cat .cache/ci-passes-complete)" = "$(date -u +%F)" ]; then
-            chmod +x ci/lint_cpp_rs/target/*/debug/fastled-lint
-            echo "accepted=true" >> "$GITHUB_OUTPUT"
-          fi
-      # The names and paths are the ones that template_unit_test.yml restores.
+        run: chmod +x ci/lint_cpp_rs/target/*/debug/fastled-lint
+      # template_unit_test.yml restores both by these paths and the start of the key.
       - name: Save the Rust C++ linter binary
-        if: steps.accept.outputs.accepted == 'true'
+        if: steps.linter.outcome == 'success'
         continue-on-error: true  # An earlier push may have saved the same key.
         uses: actions/cache/save@v6
         with:
@@ -105,14 +99,16 @@ jobs:
             ci/lint_cpp_rs/target/*/debug/fastled-lint
             .cache/rust_lint_binary.fingerprint
           key: rust-lint-binary-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'ci/lint_cpp_rs/Cargo.*', 'ci/lint_cpp_rs/*.yaml', 'ci/lint_cpp_rs/*.txt', 'ci/lint_cpp_rs/src/**') }}
+      # `queue` in the key: if the test below runs after all, its own passes need
+      # the key without it, and a key cannot be used twice.
       - name: Save the passes
         id: save
-        if: steps.accept.outputs.accepted == 'true'
+        if: steps.linter.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: .cache/ci-passes
-          key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
+          key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}-queue-${{ github.run_attempt }}
       # A failed upload is only a warning in the step above.
       - name: Confirm the passes
         id: confirm
@@ -121,8 +117,18 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .cache/ci-passes
-          key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}
+          key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}-queue-${{ github.run_attempt }}
           lookup-only: true
+      # The queue writes the day of its records here if none is missing. This
+      # comes last, so that midnight cannot pass before the decision.
+      - name: Take them only if they are complete and from today
+        id: decide
+        if: steps.confirm.outputs.cache-hit == 'true'
+        continue-on-error: true
+        run: |
+          if [ "$(cat .cache/ci-passes-complete)" = "$(date -u +%F)" ]; then
+            echo "taken=true" >> "$GITHUB_OUTPUT"
+          fi
 
   reserve-runner:
     name: Reserve unit test runner
