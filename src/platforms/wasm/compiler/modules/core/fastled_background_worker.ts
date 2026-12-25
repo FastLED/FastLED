@@ -506,8 +506,11 @@ async function captureCanvasPng(): Promise<CapturePngResult> {
   let varied = false;
 
   try {
-    const gl = (state.canvas.getContext('webgl2') ??
-      state.canvas.getContext('webgl')) as WebGLRenderingContext | null;
+    // Bloom creates its context with the first picture. If the capture comes
+    // first, its attributes stay for good, so they must be the ones Bloom uses.
+    const attributes = { antialias: false, preserveDrawingBuffer: true };
+    const gl = (state.canvas.getContext('webgl2', attributes) ??
+      state.canvas.getContext('webgl', attributes)) as WebGLRenderingContext | null;
     if (gl && width > 0 && height > 0) {
       const pixels = new Uint8Array(width * height * 4);
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);

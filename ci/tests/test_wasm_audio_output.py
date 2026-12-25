@@ -67,13 +67,9 @@ def _wav(left: float, right: float, tone_seconds: float, total_seconds: float) -
     return header + b"data" + struct.pack("<I", len(frames)) + bytes(frames)
 
 
-@pytest.fixture
-def sketch(fresh_page: Page, mock_server_url: str) -> Iterator[Page]:
-    """A running sketch with an audio control and a layout that arrives late."""
-    page = fresh_page
-    page.request.get(f"{mock_server_url}/_mode/controls")
-    page.add_init_script(PROBES)
-    body = (
+def _sketch_js() -> str:
+    """A sketch with an audio control and a layout that arrives late."""
+    return (
         _mock_wasm_js(True)
         .replace("{ id: 5,", "{ id: 9, name: 'Audio', type: 'audio' }, { id: 5,")
         .replace("event: 'set_canvas_map'", "event: 'none'")
@@ -91,9 +87,17 @@ def sketch(fresh_page: Page, mock_server_url: str) -> Iterator[Page]:
       if (""",
         )
     )
+
+
+@pytest.fixture
+def sketch(fresh_page: Page, mock_server_url: str) -> Iterator[Page]:
+    """The sketch of `_sketch_js`, running."""
+    page = fresh_page
+    page.request.get(f"{mock_server_url}/_mode/controls")
+    page.add_init_script(PROBES)
     page.route(
         "**/fastled.js",
-        lambda route: route.fulfill(body=body, content_type="text/javascript"),
+        lambda route: route.fulfill(body=_sketch_js(), content_type="text/javascript"),
     )
     page.goto(f"{mock_server_url}/")
     page.wait_for_function("globalThis.fastLEDFrameCount > 3")
@@ -203,6 +207,50 @@ def test_png_capture_finishes_when_playback_stops(sketch: Page) -> None:
           return picture.stats.nonBlackPixels > 0;
         }"""
     )
+
+
+def test_png_saved_before_the_first_picture_does_not_spoil_later_ones(
+    sketch: Page,
+) -> None:
+    """The first user of the canvas decides for good if its picture is kept."""
+    # The sketch shows its first LEDs only after the first capture request.
+    held = (
+        _sketch_js()
+        .replace(
+            "if (name === 'getFrameData') {",
+            """if (name === 'getFrameData' && !globalThis.sawCapture) {
+        globalThis.addEventListener('message', (event) => {
+          if (event.data.type === 'fastled_test_capture') globalThis.sawCapture = true;
+        });
+      }
+      if (name === 'getFrameData') {""",
+        )
+        .replace(
+            "JSON.stringify([{ strip_id: 0, type: 'r8g8b8' }])",
+            "globalThis.sawCapture ? JSON.stringify([{ strip_id: 0, type: 'r8g8b8' }]) : '[]'",
+        )
+    )
+    assert held.count("sawCapture") == 3
+    sketch.route(
+        "**/fastled.js",
+        lambda route: route.fulfill(body=held, content_type="text/javascript"),
+    )
+    sketch.reload()
+    sketch.wait_for_function(
+        "window.pageConsole.some((line) => line.includes('FlowRing frame 1'))"
+    )
+    assert sketch.evaluate(
+        """async () => {
+          const { stats } = await window.fastLEDRuntime.sendMessageWithResponse(
+            { type: 'fastled_test_capture' }, [], 30000);
+          window.drawnBefore = globalThis.fastLEDFrameCount;
+          return stats.nonBlackPixels === 0;
+        }"""
+    )
+    sketch.wait_for_function("globalThis.fastLEDFrameCount > window.drawnBefore + 3")
+    sketch.get_by_role("button", name="Pause", exact=True).click()
+    sketch.wait_for_timeout(500)
+    _expect_lit_saved_picture(sketch)
 
 
 def test_late_layout_is_reported_on_the_page_console(sketch: Page) -> None:
