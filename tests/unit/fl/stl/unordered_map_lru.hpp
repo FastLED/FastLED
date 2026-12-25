@@ -229,3 +229,57 @@ FL_TEST_CASE("HashMapLru takes keys that refer to its own values") {
     FL_CHECK(lru.remove(*lru.find_value(20)));
     FL_CHECK(lru.empty());
 }
+
+namespace {
+struct LruReentrant {
+    using Map = fl::HashMapLru<int, fl::shared_ptr<LruReentrant>>;
+    Map* lru;
+    explicit LruReentrant(Map* m) FL_NO_EXCEPT : lru(m) {}
+    ~LruReentrant() FL_NO_EXCEPT {
+        // Grows the map while the removed value is being destroyed.
+        for (int i = 100; lru && i < 130; ++i) {
+            lru->insert(i, fl::make_shared<LruReentrant>(nullptr));
+        }
+    }
+};
+} // namespace
+
+FL_TEST_CASE("HashMapLru can be used by the destructor of a removed value") {
+    LruReentrant::Map lru(64);
+    lru.insert(1, fl::make_shared<LruReentrant>(&lru));
+    FL_REQUIRE_EQ(lru.size(), 1u);
+    FL_CHECK(lru.remove(1));
+    FL_CHECK_EQ(lru.size(), 30u);
+    for (int i = 100; i < 130; ++i) {
+        FL_REQUIRE(lru.find_value(i) != nullptr);
+        FL_CHECK(*lru.find_value(i));
+    }
+}
+
+namespace {
+struct LruAssignOnlyKey {
+    int k = 0;
+    LruAssignOnlyKey() = default;
+    LruAssignOnlyKey(const LruAssignOnlyKey&) = delete;
+    LruAssignOnlyKey(LruAssignOnlyKey&&) = default;
+    LruAssignOnlyKey& operator=(const LruAssignOnlyKey&) = default;
+    LruAssignOnlyKey& operator=(LruAssignOnlyKey&&) = default;
+    bool operator==(const LruAssignOnlyKey& o) const FL_NO_EXCEPT { return k == o.k; }
+};
+struct LruAssignOnlyKeyHash {
+    fl::u32 operator()(const LruAssignOnlyKey& key) const FL_NO_EXCEPT {
+        return static_cast<fl::u32>(key.k);
+    }
+};
+} // namespace
+
+FL_TEST_CASE("HashMapLru works for a key without a copy constructor") {
+    fl::HashMapLru<LruAssignOnlyKey, int, LruAssignOnlyKeyHash> lru(1);
+    LruAssignOnlyKey key;
+    lru.insert(key, 5);
+    key.k = 1;
+    lru[key] = 6;
+    FL_CHECK_EQ(lru.size(), 1u);
+    FL_REQUIRE(lru.find_value(key) != nullptr);
+    FL_CHECK_EQ(*lru.find_value(key), 6);
+}

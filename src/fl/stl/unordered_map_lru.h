@@ -72,7 +72,8 @@ class HashMapLru {
             return;
         }
         // Copy both first: they may refer to the entry that is evicted.
-        const Key new_key = key;
+        Key new_key;
+        new_key = key;
         ValueWithTimestamp vwt(value, curr);
         if (mMap.size() >= mMaxSize) {
             evictOldest();
@@ -110,7 +111,8 @@ class HashMapLru {
             return entry->value;
         }
 
-        const Key new_key = key; // may refer to the entry that is evicted
+        Key new_key;
+        new_key = key; // may refer to the entry that is evicted
         if (mMap.size() >= mMaxSize) {
             evictOldest();
         }
@@ -129,9 +131,11 @@ class HashMapLru {
             return false;
         }
         mMap.remove(key);
-        // The map keeps a removed value until its bucket is used again. Reset
-        // it last: `key` may refer to it.
-        vwt->value = T();
+        // The map keeps a removed value until its bucket is used again, so
+        // take it out. `key` may refer to it, and its destructor may use this
+        // map: it goes last.
+        T released = T();
+        fl::swap(released, vwt->value);
         return true;
     }
 

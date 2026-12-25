@@ -37,7 +37,7 @@ FL_TEST_CASE("an FFT that cannot run writes silence and is not cached") {
     for (int samples = 0; samples <= 511; samples += 511) {
         for (Mode mode : modes) {
             FFT fft;
-            Bins out(4);
+            Bins out(8); // the result has as many bands as Args asks for
             fft.clear();
             fft.run(fl::span<const fl::i16>(tone.data(), samples), &out,
                     Args(samples, 4, 100.0f, 5000.0f, 22050, mode));

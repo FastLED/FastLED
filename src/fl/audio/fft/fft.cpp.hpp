@@ -263,9 +263,10 @@ void FFT::run(const span<const fl::i16> &sample, Bins *out,
     fl::shared_ptr<Impl> impl = globalCache().get_or_create(args2);
     if (!impl) {
         FL_WARN("FFT: no context (out of memory, or a bad sample count)");
+        const fl::size bands = args.bands > 0 ? args.bands : 0;
         out->clear();
-        out->raw_mut().resize(out->bands(), 0.0f);
-        out->linear_mut().resize(out->bands(), 0.0f);
+        out->raw_mut().resize(bands, 0.0f);
+        out->linear_mut().resize(bands, 0.0f);
         if (out->raw().size() != out->linear().size()) {
             out->clear(); // out of memory: both have the same size
         }
