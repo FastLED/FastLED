@@ -67,6 +67,29 @@ FL_TEST_CASE("an FFT that cannot run writes silence and is not cached") {
     }
 }
 
+FL_TEST_CASE("an FFT that cannot run writes silence with a shared cache too") {
+    using namespace fl::audio::fft;
+    fl::vector<fl::i16> tone(512);
+    for (int i = 0; i < 512; ++i) {
+        tone[i] = static_cast<fl::i16>(8000.0f * fl::sinf(0.1f * i));
+    }
+    const Args args(512, 4, 100.0f, 5000.0f, 22050, Mode::LOG_REBIN);
+    FFT fft;
+    SpectraCache cache;
+    Bins before(4), odd(4), after(4);
+    fft.run(tone, &before, args, cache);
+    // The cache holds a transform now; it must not stand in for this one.
+    fft.run(fl::span<const fl::i16>(tone.data(), 511), &odd, args, cache);
+    fft.run(tone, &after, args, cache);
+    float loudest = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        loudest = fl::max(loudest, before.raw()[i]);
+        FL_CHECK_EQ(odd.raw()[i], 0.0f);
+        FL_CHECK_EQ(after.raw()[i], before.raw()[i]);
+    }
+    FL_CHECK_GT(loudest, 0.0f);
+}
+
 FL_TEST_CASE("fft tester 512") {
     int16_t buffer[512] = {0};
     const int n = 512;
