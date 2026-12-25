@@ -10,6 +10,7 @@ import pytest
 import yaml
 from running_process import RunningProcess
 
+from ci.cross_build import TARGETS
 from ci.native_ci import CPP_SMOKE, PY_SMOKE, main
 
 
@@ -55,20 +56,39 @@ def test_smoke_cli_emits_binary_lf_for_windows_bash_mapfile(monkeypatch) -> None
 def test_full_label_retriggers_exact_sha_native_suites() -> None:
     for filename in (
         "unit_test_linux.yml",
-        "unit_test_windows.yml",
         "example_test_linux.yml",
-        "example_test_windows.yml",
     ):
         data = workflow(filename)
         assert {"labeled", "unlabeled", "synchronize"} <= set(
             data["on"]["pull_request"]["types"]
         )
-    for filename in ("unit_test_linux.yml", "unit_test_windows.yml"):
-        data = workflow(filename)
-        assert "full-suite" in data["jobs"]["test"]["with"]
-    windows_unit = workflow("unit_test_windows.yml")
-    assert "ci-full" in windows_unit["jobs"]["test"]["with"]["full-suite"]
-    assert "ci-full" in workflow("example_test_windows.yml")["jobs"]["test"]["if"]
+    unit = workflow("unit_test_linux.yml")["jobs"]["test"]["with"]
+    assert "ci-full" in unit["full-suite"]
+
+
+def test_no_workflow_uses_a_windows_machine() -> None:
+    """Windows is compiled on Linux by ci/cross_build.py."""
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            code = line.split("#", 1)[0]
+            assert not re.search(r"\bwindows-(latest|\d)", code), (path.name, line)
+
+
+def test_linux_job_compiles_for_windows() -> None:
+    source = (WORKFLOWS / "template_unit_test.yml").read_text(encoding="utf-8")
+    step = source.split("- name: Compile the tests for Windows\n")[1].split("- name:")[
+        0
+    ]
+    assert "if: runner.os == 'Linux' && inputs.compile-for-windows" in step
+    for path in WORKFLOWS.glob("*.yml"):
+        if "compile-for-windows: false" in path.read_text(encoding="utf-8"):
+            # A sanitizer backstop: it finds run-time faults, not build breaks.
+            assert path.name == "full_sanitizer_linux.yml"
+    assert "continue-on-error" not in step
+    # The full suite compiles everything; no target may be left out by hand.
+    assert "inputs.full-suite && '--full'" in step
+    assert "--target" not in step
+    assert set(TARGETS) == {"windows-x64"}
 
 
 def test_reusable_unit_template_has_distinct_full_and_smoke_paths() -> None:
@@ -97,15 +117,10 @@ def test_ci_platforms_unit_test_opens_every_host_suite() -> None:
     # OSes, exactly where ci-full opens them -- and nowhere else.
     host = {
         "unit_test_linux.yml": ("test", "full-suite"),
-        "unit_test_windows.yml": ("test", "full-suite"),
     }
     for name, (job, key) in host.items():
         assert "ci-platforms-unit-test" in workflow(name)["jobs"][job]["with"][key]
-    for name in (
-        "unit_test_macos.yml",
-        "example_test_macos.yml",
-        "example_test_windows.yml",
-    ):
+    for name in ("unit_test_macos.yml", "example_test_macos.yml"):
         jobs = workflow(name)["jobs"]
         assert all("ci-platforms-unit-test" in job["if"] for job in jobs.values()), name
 

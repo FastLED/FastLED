@@ -6,7 +6,7 @@ on:
       os:
         required: true
         type: string
-        description: 'Runner OS (ubuntu-latest, macos-latest, or windows-latest)'
+        description: 'Runner OS (a Linux or macOS image)'
       build-mode:
         required: false
         type: string
@@ -17,6 +17,11 @@ on:
         type: boolean
         default: true
         description: 'Run every native/Python test; false uses ci/native_ci.py smoke inventory'
+      compile-for-windows:
+        required: false
+        type: boolean
+        default: true
+        description: 'On Linux, also compile the selected tests for Windows'
       reserved-runs-on:
         required: false
         type: string
@@ -39,7 +44,8 @@ jobs:
       FASTLED_NATIVE_CLANG: ${{ startsWith(inputs.os, 'ubuntu') && 'soldr' || '' }}
       ZCCACHE_PATH_REMAP: auto
       ZCCACHE_DURABILITY: none
-    timeout-minutes: 45
+    # Full runs take up to 35 minutes before the full Windows compile.
+    timeout-minutes: ${{ inputs.full-suite && 60 || 45 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -281,6 +287,16 @@ jobs:
           for target in "${smoke_cpp[@]}"; do
             ./test --clang --no-parallel --unit "$target" --verbose --build-mode "$FASTLED_BUILD_MODE" --log-failures failures 2>&1 | tee -a test.log
           done
+        shell: bash
+
+      # CI has no Windows machines. This compiles and links the same tests and
+      # examples for Windows; only the Linux build above runs anything.
+      - name: Compile the tests for Windows
+        if: runner.os == 'Linux' && inputs.compile-for-windows
+        env:
+          CROSS_SCOPE: ${{ inputs.full-suite && '--full' || '' }}
+        run: |
+          uv run ci/cross_build.py $CROSS_SCOPE
         shell: bash
 
       - name: Linux native build bytes
