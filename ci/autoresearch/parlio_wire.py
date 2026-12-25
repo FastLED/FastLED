@@ -116,9 +116,17 @@ CASES = (
 @dataclass(frozen=True)
 class ClockedCase:
     leds: int
-    clock_hz: int
+    clock_hz: int  # 0: the chipset's default
     max_block: int = 0  # > 0: sent in pieces
     take_pin: bool = False
+    chipset: str = "ws2801"
+
+    def wire_bits(self) -> int:
+        """Clock edges of one frame."""
+        if self.chipset == "ws2801":
+            return self.leds * 24
+        # Start frame, 4 bytes per LED, end frame of at least half a clock per LED.
+        return 8 * (4 + self.leds * 4 + (self.leds // 32 + 1) * 4)
 
 
 CLOCKED_CASES = (
@@ -126,6 +134,17 @@ CLOCKED_CASES = (
     ClockedCase(256, 6_000_000),
     ClockedCase(256, 6_000_000, max_block=2048),
     ClockedCase(100, 1_000_000, take_pin=True),
+    # 6 MHz is the default of APA102, 12 MHz that of SK9822. A frame of 100 LEDs
+    # is so small that it often finds a block that holds all of it.
+    *(
+        ClockedCase(leds, clock_hz, max_block, chipset="apa102")
+        for clock_hz in (1_000_000, 0)
+        for leds, max_block in ((100, 0), (256, 0), (256, 2048), (520, 0), (520, 6144))
+    ),
+    *(
+        ClockedCase(leds, 0, max_block, chipset="sk9822")
+        for leds, max_block in ((100, 0), (520, 0), (520, 6144))
+    ),
 )
 
 
@@ -218,7 +237,9 @@ def extra_pins(case: WireCase, tx: int | None, rx: int | None) -> list[int]:
 
 def evaluate_clocked(case: ClockedCase, result: JsonObject) -> WireVerdict:
     """Data must be right on every rising edge and set up well before it."""
-    label = f"clocked, {case.leds} LEDs at {case.clock_hz / 1e6:g} MHz"
+    clock_hz = case.clock_hz or _int(result, "clockHz")
+    label = f"clocked, {case.leds} {case.chipset.upper()} at "
+    label += f"{clock_hz / 1e6:g} MHz" if clock_hz > 0 else "the default clock"
     if case.max_block:
         label += f", no free block over {case.max_block} bytes"
     if case.take_pin:
@@ -238,9 +259,13 @@ def evaluate_clocked(case: ClockedCase, result: JsonObject) -> WireVerdict:
         f"DMA heap free {_int(result, 'freeBefore')} -> {_int(result, 'freeAfter')}"
     )
     # Half a clock period is ideal. Allow two samples of rounding.
-    quarter_period_ns = 1e9 / case.clock_hz / 4
+    quarter_period_ns = 1e9 / clock_hz / 4
     return WireVerdict(
-        frames > 0 and good == frames and setup_ns >= quarter_period_ns and in_pieces,
+        frames > 0
+        and good == frames
+        and _int(result, "wantBits") == case.wire_bits()
+        and setup_ns >= quarter_period_ns
+        and in_pieces,
         summary,
     )
 
@@ -295,6 +320,7 @@ async def run_wire_check(
                 "frames": CLOCKED_FRAMES,
                 "maxBlock": clocked.max_block,
                 "takePin": clocked.take_pin,
+                "chipset": clocked.chipset,
             },
             timeout=RPC_TIMEOUT_S,
         )
