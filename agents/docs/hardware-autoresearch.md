@@ -322,6 +322,7 @@ bash autoresearch esp32c6 --parlio --upload-port <port> --timeout 120s
 bash autoresearch esp32s3 --net --upload-port <port> --timeout 120s
 bash autoresearch esp32s3 --ota --upload-port <port> --timeout 120s
 bash autoresearch esp32s3 --ble --upload-port <port> --timeout 120s
+bash autoresearch rp2350w --ble --ble-lifecycle --upload-port <port>  # also reconnect and stop/restart
 
 # LPC low-memory bring-up and targeted validation.
 bash autoresearch lpc845 --upload-port <port> --timeout 120s --skip-lint
