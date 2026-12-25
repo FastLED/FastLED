@@ -31,8 +31,15 @@ from typing import cast
 
 from running_process import TimeoutExpired
 
+from ci import native_inputs
 from ci.fingerprint.core import _find_zccache_fp, _run_fp_command
-from ci.util.json_types import JsonValue, as_object
+from ci.util.json_types import (
+    JsonValue,
+    as_object,
+    get_object,
+    get_str,
+    get_str_list,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -45,6 +52,7 @@ SKIPPING_EVENTS = frozenset({"pull_request", "merge_group", "push"})
 SHARED_INPUTS = (
     ".github/workflows/template_unit_test.yml",
     "ci/ci_skip.py",
+    "ci/native_inputs.py",
     "ci/fingerprint/**/*.py",
     "pyproject.toml",
 )
@@ -56,6 +64,8 @@ class Check:
 
     include: tuple[str, ...]
     exclude: tuple[str, ...] = ()
+    # Also compare the files that the build read (ci/native_inputs.py).
+    native: bool = False
 
 
 CHECKS = {
@@ -94,6 +104,24 @@ CHECKS = {
         ),
         ("**/node_modules/**", "**/dist/**"),
     ),
+    # C++ smoke tests, the example gate and their Windows build.
+    "native_tests": Check(native_inputs.RULES, ("**/__pycache__/**",), native=True),
+    # The Windows step also parses sources that no target compiles.
+    "windows_sources": Check(
+        (
+            "src/**/*.h",
+            "src/**/*.hpp",
+            "src/**/*.cpp",
+            "ci/cross_build.py",
+            "ci/lint_cpp/**",
+            "ci/tools/*.py",
+            "ci/tools/_*_tu.cpp",
+            "ci/tools/*_baseline.txt",
+            "ci/meson/**",
+            "ci/util/**/*.py",
+        ),
+        ("**/__pycache__/**",),
+    ),
 }
 
 
@@ -121,6 +149,8 @@ def context(name: str) -> str:
         release.read_text(encoding="utf-8") if release.exists() else "",
         *packages,
     ]
+    if CHECKS[name].native:
+        facts += native_inputs.machine()
     return hashlib.sha256("\0".join(facts).encode("utf-8")).hexdigest()[:20]
 
 
@@ -134,6 +164,7 @@ class Record:
 
     def __init__(self, name: str, records: Path) -> None:
         self.file: Path = records / f"{name}-{context(name)}.json"
+        self.inputs: Path = self.file.with_suffix(".inputs")
 
     def _run(self, *args: str) -> int:
         self.file.parent.mkdir(parents=True, exist_ok=True)
@@ -171,6 +202,38 @@ class Record:
         """Store the inputs `unchanged` saw. False when it never looked."""
         return self._run("mark-success") == 0
 
+    def native_files(self, root: Path) -> tuple[list[str], str]:
+        """Files the last native build read, or why they cannot be compared."""
+        if not self.inputs.exists():
+            return [], "no pass is recorded for these tools and this machine"
+        text = self.inputs.read_text(encoding="utf-8")
+        data = as_object(cast(JsonValue, json.loads(text)))
+        if get_str(data, "names") != native_inputs.names_digest(root):
+            return [], "a source file was added, deleted or renamed"
+        system = {k: str(v) for k, v in get_object(data, "system").items()}
+        changed = native_inputs.changed_system_file(system)
+        if changed is not None:
+            return [], f"{changed} changed"
+        files = get_str_list(data, "files")
+        return files, "" if files else "the record names no files"
+
+    def native_passed(self, root: Path, check: Check) -> bool:
+        """Record what the finished native build read."""
+        self.file.unlink(missing_ok=True)
+        self.inputs.unlink(missing_ok=True)
+        found = native_inputs.collect(root)
+        include = [*check.include, *SHARED_INPUTS, *found.files]
+        self.unchanged(root, include, [*check.exclude])
+        if not self.passed():
+            return False
+        data = {
+            "files": found.files,
+            "names": native_inputs.names_digest(root),
+            "system": found.system,
+        }
+        self.inputs.write_text(json.dumps(data), encoding="utf-8")
+        return True
+
 
 def _unmatched(check: Check, root: Path) -> str | None:
     """The first pattern that names no file, or None."""
@@ -200,8 +263,13 @@ def decide(
         return False, f"no file matches the input {missing!r}"
     record = Record(name, records)
     known = record.file.exists()
+    files: list[str] = []
+    if check.native:
+        files, problem = record.native_files(root)
+        if problem:
+            return False, problem
     unchanged = record.unchanged(
-        root, [*check.include, *SHARED_INPUTS], [*check.exclude]
+        root, [*check.include, *SHARED_INPUTS, *files], [*check.exclude]
     )
     if not known:
         return False, "no pass is recorded for these tools"
@@ -258,7 +326,11 @@ def main() -> int:
     for name in args.checks:
         # The check has passed; a record that cannot be written must not fail it.
         try:
-            saved = Record(name, records).passed()
+            record, check = Record(name, records), CHECKS[name]
+            if check.native:
+                saved = record.native_passed(PROJECT_ROOT, check)
+            else:
+                saved = record.passed()
         except (OSError, RuntimeError, ValueError, TimeoutExpired) as exc:
             print(f"{name}: pass not recorded: {exc}")
             continue

@@ -23,6 +23,7 @@ from running_process import RunningProcess
 
 from ci.meson.build_config import perform_ninja_maintenance, setup_meson_build
 from ci.meson.compiler import check_meson_installed, get_meson_executable
+from ci.meson.meson_setup_phases import MarkerPaths
 from ci.meson.mtime_stabilizer import restore_executable_bits
 from ci.meson.sanitizer_env import setup_sanitizer_env
 from ci.meson.test_execution import MesonTestResult
@@ -452,6 +453,22 @@ def run_examples(
         )
 
 
+def _is_unit_test_build(build_dir: Path) -> bool:
+    """Whether `bash test` configured this directory with every target."""
+    if not (build_dir / "build.ninja").is_file():
+        return False
+    markers = MarkerPaths.for_build_dir(build_dir)
+    options = (
+        markers.enable_unit_tests,
+        markers.enable_examples,
+        markers.enable_full_examples,
+    )
+    return all(
+        path.is_file() and path.read_text(encoding="utf-8").strip() == "True"
+        for path in options
+    )
+
+
 def run_meson_examples(
     source_dir: Path,
     build_dir: Path,
@@ -520,8 +537,15 @@ def run_meson_examples(
     # This enables caching per mode when source unchanged but flags differ
     # Example: .build/meson -> .build/meson-debug
     original_build_dir = build_dir
-    suffix = "-compile-tests" if example_group == "CompileTests" else ""
-    build_dir = build_dir.parent / f"{build_dir.name}-{build_mode}{suffix}"
+    unit_dir = build_dir.parent / f"{build_dir.name}-{build_mode}"
+    # The compile gate needs one program and the library. A unit test build has
+    # the target and has built the library, so use it when there is one. CI
+    # does: it runs the gate after the unit tests, in the same job.
+    shared = example_group == "CompileTests" and _is_unit_test_build(unit_dir)
+    if example_group == "CompileTests" and not shared:
+        build_dir = build_dir.parent / f"{unit_dir.name}-compile-tests"
+    else:
+        build_dir = unit_dir
 
     # Build directory removed from output - build mode already shown in Config line
     # and full path rarely useful to users (just noise)
@@ -595,8 +619,9 @@ def run_meson_examples(
         reconfigure=force_reconfigure,
         build_mode=build_mode,
         verbose=verbose,
-        enable_unit_tests=False,
-        enable_full_examples=example_group != "CompileTests",
+        # A shared directory keeps the options of the unit test build.
+        enable_unit_tests=shared,
+        enable_full_examples=shared or example_group != "CompileTests",
     ):
         return MesonTestResult(
             success=False,

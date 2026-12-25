@@ -84,6 +84,7 @@ jobs:
           fi
 
       - name: Sync Python environment
+        id: sync
         # Use `uv sync` instead of `./install` in CI: `./install`
         # creates a second Python 3.11 venv, runs `uv sync --refresh` twice,
         # configures an unused `.build/meson-quick` tree, and downloads JS tools
@@ -120,6 +121,7 @@ jobs:
         continue-on-error: true
         run: |
           uv run python -m ci.ci_skip plan rust_lint_tests js_lint \
+            native_tests windows_sources \
             --full "${{ inputs.full-suite }}"
         shell: bash
 
@@ -314,7 +316,7 @@ jobs:
 
       - name: Run Native Unit Smoke
         id: run_smoke
-        if: '!inputs.full-suite'
+        if: ${{ !inputs.full-suite && steps.plan.outputs.native_tests != 'skip' }}
         env:
           FASTLED_BUILD_MODE: ${{ inputs.build-mode }}
         run: |
@@ -329,14 +331,70 @@ jobs:
           done
         shell: bash
 
+      # Reuses the library that the unit tests have just built. It also runs
+      # when they or an earlier check failed, so that one push shows both results.
+      - name: Compile and run the example gate
+        id: run_examples
+        if: >-
+          !cancelled() && runner.os == 'Linux' && steps.sync.outcome == 'success'
+          && steps.plan.outputs.native_tests != 'skip'
+        env:
+          FASTLED_BUILD_MODE: ${{ inputs.build-mode }}
+        run: |
+          # Hosted runners have 4 CPUs and 16 GB; more jobs run out of memory if
+          # the library has to be built here.
+          if [[ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" && "${FORGE_NODE_CACHE:-}" != "1" ]]; then
+            export FASTLED_EXAMPLE_JOBS=2
+          fi
+          ./test --clang --examples --example-group CompileTests --verbose --build-mode "$FASTLED_BUILD_MODE"
+        shell: bash
+
       # CI has no Windows machines. This compiles and links the same tests and
       # examples for Windows; only the Linux build above runs anything.
       - name: Compile the tests for Windows
-        if: runner.os == 'Linux' && inputs.compile-for-windows
+        id: run_windows
+        if: >-
+          runner.os == 'Linux' && inputs.compile-for-windows
+          && (steps.plan.outputs.native_tests != 'skip'
+              || steps.plan.outputs.windows_sources != 'skip')
         env:
-          CROSS_SCOPE: ${{ inputs.full-suite && '--full' || '' }}
+          CROSS_SCOPE: ${{ inputs.full-suite && '--full' || steps.plan.outputs.native_tests == 'skip' && '--sources-only' || '' }}
         run: |
           uv run ci/cross_build.py $CROSS_SCOPE
+        shell: bash
+
+      # Only a run that did all three parts may say that they passed.
+      - name: Record the native pass
+        if: >-
+          steps.run_smoke.outcome == 'success' && steps.run_examples.outcome == 'success'
+          && steps.run_windows.outcome == 'success'
+        run: uv run python -m ci.ci_skip passed native_tests
+        shell: bash
+
+      - name: Record the Windows source check
+        if: steps.run_windows.outcome == 'success' && !inputs.full-suite
+        run: uv run python -m ci.ci_skip passed windows_sources
+        shell: bash
+
+      - name: Results by part
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          UNIT: ${{ inputs.full-suite && steps.run_tests.outcome || steps.run_smoke.outcome }}
+          EXAMPLES: ${{ steps.run_examples.outcome }}
+          WINDOWS: ${{ steps.run_windows.outcome }}
+        run: |
+          {
+            echo "### Native results"
+            echo
+            echo "| Part | Result |"
+            echo "|---|---|"
+            echo "| C++ unit tests | $UNIT |"
+            echo "| Examples | $EXAMPLES |"
+            echo "| Windows build | $WINDOWS |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$UNIT" == failure ]]; then echo "::error title=C++ unit tests::failed"; fi
+          if [[ "$EXAMPLES" == failure ]]; then echo "::error title=Examples::failed"; fi
+          if [[ "$WINDOWS" == failure ]]; then echo "::error title=Windows build::failed"; fi
         shell: bash
 
       - name: Linux native build bytes

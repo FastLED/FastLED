@@ -7,6 +7,7 @@ Linux build runs its tests.
 
     uv run ci/cross_build.py                      # smoke inventory
     uv run ci/cross_build.py --full               # every unit test and example
+    uv run ci/cross_build.py --sources-only       # only the parsed lint rules
 """
 
 import argparse
@@ -253,6 +254,7 @@ def check_sources() -> None:
 class Args(argparse.Namespace):
     target: list[str] | None = None
     full: bool = False
+    sources_only: bool = False
     jobs: int = 2
     keep_going: bool = False
 
@@ -261,6 +263,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", action="append", choices=tuple(TARGETS))
     parser.add_argument("--full", action="store_true")
+    parser.add_argument("--sources-only", action="store_true")
     parser.add_argument("--jobs", type=int, default=effective_cpu_count())
     parser.add_argument("--keep-going", action="store_true")
     args = parser.parse_args(namespace=Args())
@@ -272,14 +275,21 @@ def main() -> int:
         started = time.monotonic()
         try:
             check_sources()
-            build(name, full=args.full, jobs=args.jobs, keep_going=args.keep_going)
+            if not args.sources_only:
+                build(
+                    name,
+                    full=args.full,
+                    jobs=args.jobs,
+                    keep_going=args.keep_going,
+                )
         except RuntimeError as error:
             print(f"[cross] {name}: FAILED: {error}", file=sys.stderr, flush=True)
             failed.append(name)
         else:
             elapsed = time.monotonic() - started
+            done = "checked" if args.sources_only else "checked, compiled and linked"
             print(
-                f"[cross] {name}: checked, compiled and linked in {elapsed:.0f}s",
+                f"[cross] {name}: {done} in {elapsed:.0f}s",
                 flush=True,
             )
     return 1 if failed else 0
