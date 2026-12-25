@@ -15,7 +15,6 @@ Usage:
 
 import argparse
 import asyncio
-import http.server
 import multiprocessing
 import os
 import socket
@@ -25,17 +24,22 @@ import time
 from pathlib import Path
 
 from playwright.async_api import ConsoleMessage, async_playwright
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from rich.console import Console
 from rich.panel import Panel
 from running_process import RunningProcess
 
 from ci.util.global_interrupt_handler import handle_keyboard_interrupt
+from ci.wasm_audio_url_test import tone_wav
+from ci.wasm_server import IsolatedRequestHandler
 
 
 HERE = Path(__file__).parent
 PROJECT_ROOT = HERE.parent
 
 console = Console()
+
+INIT_TIMEOUT_MS = 90_000
 
 
 def parse_args():
@@ -117,20 +121,7 @@ class _ReuseAddrTCPServer(socketserver.TCPServer):
 def _run_http_server(port: int, directory: str) -> None:
     os.chdir(directory)
 
-    class _MimeHandler(http.server.SimpleHTTPRequestHandler):
-        extensions_map = {
-            **http.server.SimpleHTTPRequestHandler.extensions_map,
-            ".js": "application/javascript",
-            ".mjs": "application/javascript",
-            ".wasm": "application/wasm",
-            ".json": "application/json",
-            ".css": "text/css",
-        }
-
-        def log_message(self, format, *args):  # noqa: A002
-            pass
-
-    with _ReuseAddrTCPServer(("", port), _MimeHandler) as httpd:
+    with _ReuseAddrTCPServer(("", port), IsolatedRequestHandler) as httpd:
         httpd.serve_forever()
 
 
@@ -435,20 +426,21 @@ async def main() -> None:
                     """
                 )
 
-                # If we have a local MP3 and example uses URL auto-load,
-                # intercept the SoundHelix URL
-                if mp3_path and args.example == "AudioUrl":
-                    file_bytes = mp3_path.read_bytes()
+                # If the example uses URL auto-load, intercept the SoundHelix URL:
+                # an isolated page cannot play it without CORS headers.
+                if directory.parent.name == "AudioUrl":
+                    file_bytes = mp3_path.read_bytes() if mp3_path else tone_wav()
+                    content_type = "audio/mpeg" if mp3_path else "audio/wav"
 
                     async def handle_soundhelix(route):
                         await route.fulfill(
                             body=file_bytes,
-                            content_type="audio/mpeg",
+                            content_type=content_type,
                         )
 
                     await page.route("**/SoundHelix*", handle_soundhelix)
                     console.print(
-                        f"[cyan]Routing SoundHelix URL -> local MP3:[/cyan] {mp3_path}"
+                        f"[cyan]Routing SoundHelix URL ->[/cyan] {mp3_path or 'generated tone'}"
                     )
 
                 test_url = f"http://localhost:{port}"
@@ -459,36 +451,19 @@ async def main() -> None:
                     wait_until="domcontentloaded",
                 )
 
-                # Wait for FastLED to initialize
+                # Startup includes downloading the sketch's assets, so wait for
+                # rendered frames instead of a fixed time.
                 console.print("[dim]Waiting for FastLED init...[/dim]")
-                await page.wait_for_timeout(5000)
-
-                # Check FastLED is alive
-                result = await page.evaluate(
-                    """(() => {
-                        const frameCount = globalThis.fastLEDFrameCount || 0;
-                        const controllerRunning = !!(
-                            window.fastLEDController &&
-                            window.fastLEDController.running
-                        );
-                        const workerActive = !!(
-                            window.fastLEDWorkerManager &&
-                            window.fastLEDWorkerManager.isWorkerActive
-                        );
-                        return { frameCount, controllerRunning, workerActive };
-                    })()"""
-                )
-                is_alive = (
-                    result.get("frameCount", 0) > 0
-                    or result.get("controllerRunning", False)
-                    or result.get("workerActive", False)
-                )
-
-                if not is_alive:
-                    console.print(
-                        "[bold red]Error:[/bold red] FastLED.js failed to initialize within 5 seconds"
+                try:
+                    await page.wait_for_function(
+                        "() => (globalThis.fastLEDFrameCount || 0) > 0",
+                        timeout=INIT_TIMEOUT_MS,
                     )
-                    raise Exception("FastLED.js failed to initialize")
+                except PlaywrightTimeoutError:
+                    console.print(
+                        "[bold red]Error:[/bold red] FastLED.js failed to initialize"
+                    )
+                    raise
 
                 console.print("[green]FastLED initialized OK[/green]")
 
@@ -521,7 +496,7 @@ async def main() -> None:
                     frame_counts.append((time.time(), fc))
 
                     # Check if we've seen the key diagnostic messages
-                    if saw_audio_flushed and saw_cpp_received:
+                    if saw_audio_flushed and saw_cpp_received and saw_cpp_consumed:
                         console.print("[green]Audio pipeline verified![/green]")
                         break
 
@@ -738,8 +713,7 @@ async def main() -> None:
                         "[green]PASS:[/green] C++ sketch consumed first audio block"
                     )
                 else:
-                    # This is a softer check - the sketch might not have consumed yet
-                    warnings.append(
+                    failures.append(
                         "No 'WasmAudioInput: First audio block consumed by sketch' message seen"
                     )
 
