@@ -133,10 +133,9 @@ jobs:
     runs-on: ${{ fromJSON(needs.pool.outputs.runs-on || '"ubuntu-24.04"') }}
     env:
       FASTLED_NATIVE_CLANG: soldr
-      # Prevent fbuild's 5% disk budget from evicting active toolchains on Dell's 8 GiB RUNNER_TEMP tmpfs.
-      FBUILD_CACHE_INSTALLED_BUDGET: 5G
-      FBUILD_CACHE_ARCHIVE_BUDGET: 2G
-      FBUILD_CACHE_HIGH_WATERMARK: 6G
+      # The audit runs the cross compilers after fbuild has finished with them.
+      # Background GC evicted one before it was measured (FastLED/fbuild#2556).
+      FBUILD_DISABLE_BACKGROUND_GC: "1"
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -176,6 +175,12 @@ jobs:
 
       - name: Install project
         run: uv sync
+
+      # Other jobs' fbuild daemons also evict from the host-wide cache.
+      - name: Isolate fbuild on self-hosted runners
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "FBUILD_CACHE_DIR=$(dirname "$GITHUB_WORKSPACE")/fbuild-cache" >> "$GITHUB_ENV"
 
       - name: Set up fbuild (install + cache)
         uses: FastLED/fbuild/.github/actions/setup@main

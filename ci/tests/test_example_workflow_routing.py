@@ -361,6 +361,37 @@ def test_self_hosted_native_jobs_isolate_uv_before_setup(suite: str) -> None:
     )
 
 
+PRIVATE_UV_CACHE = {
+    'echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >> "$GITHUB_ENV"',
+    'echo "UV_CACHE_DIR=$(dirname "$GITHUB_WORKSPACE")/uv-cache" >> "$GITHUB_ENV"',
+}
+# setup-uv's default, "auto", restores only on GitHub-hosted runners.
+UV_RESTORE_OFF = {
+    "auto",
+    "false",
+    "${{ runner.environment != 'self-hosted' }}",
+}
+
+
+def test_mp3_audit_keeps_its_cross_compilers_until_it_has_measured() -> None:
+    # The audit runs the compilers itself, long after the builds that fetched
+    # them. fbuild's background GC, ours or another job's, may evict them.
+    workflow = (WORKFLOWS / "mp3_cpu_audit.yml").read_text(encoding="utf-8")
+    data = _as_dict(cast(object, yaml.load(workflow, Loader=yaml.BaseLoader)))
+    job = _as_dict(_as_dict(data["jobs"])["audit"])
+    assert _as_dict(job["env"])["FBUILD_DISABLE_BACKGROUND_GC"] == "1"
+    steps = [_as_dict(step) for step in _as_list(job["steps"])]
+    setup = next(
+        i for i, step in enumerate(steps) if "FastLED/fbuild/" in str(step.get("uses"))
+    )
+    assert any(
+        step.get("if") == "runner.environment == 'self-hosted'"
+        and str(step.get("run")).strip()
+        == 'echo "FBUILD_CACHE_DIR=$(dirname "$GITHUB_WORKSPACE")/fbuild-cache" >> "$GITHUB_ENV"'
+        for step in steps[:setup]
+    )
+
+
 def test_every_self_hosted_job_uses_a_private_uv_cache() -> None:
     # The runners' UV_CACHE_DIR is one directory per host, shared by all jobs.
     # Restores and prunes by one job leave others with missing files, such as
@@ -380,13 +411,21 @@ def test_every_self_hosted_job_uses_a_private_uv_cache() -> None:
                 if "astral-sh/setup-uv@" not in str(step.get("uses")):
                     continue
                 where = f"{path.name}:{name}"
-                assert any(
-                    earlier.get("if") == "runner.environment == 'self-hosted'"
-                    and "UV_CACHE_DIR=" in str(earlier.get("run"))
-                    for earlier in steps[:i]
-                ), f"{where} uses the shared uv cache"
+                isolated = [
+                    k
+                    for k, earlier in enumerate(steps[:i])
+                    if earlier.get("if") == "runner.environment == 'self-hosted'"
+                    and str(earlier.get("run")).strip() in PRIVATE_UV_CACHE
+                ]
+                assert isolated, f"{where} uses the shared uv cache"
+                if "failure()" in str(step.get("if")):
+                    # A failed step skips everything after it, isolation too.
+                    assert all(
+                        "actions/checkout@" in str(before.get("uses"))
+                        for before in steps[: isolated[0]]
+                    ), f"{where} may skip isolation, then set up uv"
                 options = _as_dict(step.get("with", {}))
-                assert options.get("enable-cache") != "true", (
+                assert options.get("enable-cache", "auto") in UV_RESTORE_OFF, (
                     f"{where} restores a uv cache on self-hosted runners"
                 )
                 checked.append(where)
