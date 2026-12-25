@@ -52,5 +52,11 @@ Typical pitfalls:
 - For high throughput, reduce logging (see `esp_log_control.h`) and pin RMT tasks to a core with fewer interrupts.
 
 ## Behavior and constraints
-- ESP32 default for WS2812-type strips (`ClocklessController` in `clockless.h`): PARLIO on P4, C5, C6 and H2; otherwise RMT if the chip has it and `FASTLED_ESP32_USE_CLOCKLESS_SPI` is not defined; otherwise SPI on ESP-IDF 5 and newer; otherwise the blocking controller. The `FASTLED_ESP32_HAS_*` macros say which drivers are available, not which one is used.
+- ESP32 default for WS2812-type strips: `ClocklessController` in `clockless.h` takes the first driver that applies.
+  1. PARLIO on P4, C5, C6 and H2, if `FASTLED_ESP32_HAS_PARLIO` is 1.
+  2. RMT, if `FASTLED_ESP32_HAS_RMT` is 1 and `FASTLED_ESP32_USE_CLOCKLESS_SPI` is not defined.
+  3. SPI, if `FASTLED_ESP32_HAS_CLOCKLESS_SPI` is 1.
+  4. The blocking controller.
+
+  The `FASTLED_ESP32_HAS_*` macros default to what the chip and the ESP-IDF version support. PARLIO and SPI need ESP-IDF 5 or newer.
 - ESP8266 path uses cycle‑counter‑based timing; NMIs and interrupt durations can force frame retries or early aborts to maintain signal quality.
