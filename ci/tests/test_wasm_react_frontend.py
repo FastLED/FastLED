@@ -954,6 +954,25 @@ def test_log_dock_resizes_within_bounds(
             "(el) => el.scrollHeight - el.scrollTop - el.clientHeight < 2"
         )
         assert pinned is True, f"log left the last line after a {dy}px resize"
+    # A small scroll up in the same moment as a resize is still the reader's.
+    grow = """([sel, dy]) => {
+        const list = document.querySelector(sel);
+        const drawer = document.querySelector('.fl-drawer');
+        list.scrollTop -= dy;
+        drawer.style.height = `${drawer.getBoundingClientRect().height + 30}px`;
+    }"""
+    jump_now = page.get_by_role("button", name=re.compile("Jump to latest"))
+    page.evaluate(grow, [DOCK_LOG, 0])
+    page.wait_for_timeout(300)
+    expect(jump_now).to_have_count(0)
+    # 45px up while the pane grows 30px leaves the list 15px short of its end:
+    # inside the at-end slack, and still a scroll the reader made.
+    page.evaluate(grow, [DOCK_LOG, 45])
+    expect(jump_now).to_be_visible()
+    page.evaluate("() => { document.querySelector('.fl-drawer').style.height = ''; }")
+    jump_now.click()
+    expect(jump_now).to_have_count(0)
+
     # Paused, a resize does not stop the reader getting back to the end.
     page.locator(DOCK_LOG).evaluate("(el) => { el.scrollTop -= 200; }")
     jump = page.get_by_role("button", name=re.compile("Jump to latest"))
