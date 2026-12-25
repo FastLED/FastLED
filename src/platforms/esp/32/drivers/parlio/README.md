@@ -37,12 +37,11 @@ each clocked strip, take turns on the one PARLIO unit.
 | Wanted | How |
 |---|---|
 | One strip on RMT | `FastLED.addLeds<WS2812, PIN, GRB, fl::Bus::RMT>(leds, n)` |
-| All `addLeds` strips on RMT | build flag `-DFL_ESP32_LEGACY_CLOCKLESS_USE_RMT=1` |
+| All clockless `addLeds` strips on RMT | build flag `-DFL_ESP32_LEGACY_CLOCKLESS_USE_RMT=1` |
 | APA102 on native SPI | pass `fl::Esp32SpiBus::HOST2` to `addLeds` |
 
-A driver that no strip names is not linked. The size check in
-`ci/compiled_size.py` fails if the default ESP32-C6 Blink or Apa102 links RMT or
-SPI.
+A driver that no strip names is not linked. `bash compile esp32c6` fails if the
+default Blink or Apa102 links RMT or SPI (`ci/util/linked_drivers.py`).
 
 ## Waveform
 
@@ -129,10 +128,13 @@ logs an out-of-memory warning once.
 | Flag | Effect |
 |---|---|
 | `FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL` | caps the one-transfer buffer, see above |
-| `FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES` | caps all buffers together |
+| `FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES` | caps all buffers together, in internal RAM |
+| `FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES_PSRAM` | the same cap on a board whose PSRAM can be used for DMA; the driver tries this one first |
 | `FL_PARLIO_EAGER_QUEUE=0` | queue one piece at a time |
 
 ## Troubleshooting
+
+Default builds leave the warnings out. Build with `-DFL_LOG_LEVEL=2` to see them.
 
 - **Nothing lights up, and the log says "out of DMA memory":** use shorter or
   fewer strips, or set `FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL`.
