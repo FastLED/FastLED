@@ -1847,8 +1847,9 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         // reached in the middle of show(), so a timer keeps the input on.
         // Only strips that share a channel need this. The timer itself delays TX
         // refills, and with one 48-word channel per strip that corrupts frames.
+        // PARLIO uses no RMT channels, so the count says nothing about it.
         const bool strips_share_channel =
-            tx_channel_words.size() < extra_pins.size() + 1u;
+            !use_parlio && tx_channel_words.size() < extra_pins.size() + 1u;
         struct PadInputKeeper {
             esp_timer_handle_t timer = nullptr; // ok platform specific - periodic pad-input refresh for same-pin RMT loopback
             ~PadInputKeeper() { stop(); }

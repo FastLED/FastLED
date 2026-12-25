@@ -166,10 +166,12 @@ FL_EXTERN_C_END
 #define FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE 3  // Triple-buffer for network activity
 #endif
 
-// Enable/disable Network-aware dynamic channel reduction
-// When enabled, the RMT driver will automatically reduce the number of active
-// channels when network is detected (WiFi, Ethernet, or Bluetooth), freeing up memory
-// for the remaining channels to use triple-buffering. This prevents visual glitches during network activity.
+// Network-aware channel reduction (#5712)
+// While a network is active (WiFi, Ethernet, or Bluetooth), the RMT driver caps
+// on-chip channels at the number that fit with full network-mode buffers and
+// sends the remaining strips one after another. This prevents visual glitches
+// at the cost of a longer multi-strip frame. Set to 0 to keep all strips
+// parallel on smaller buffers.
 #ifndef FASTLED_RMT_NETWORK_REDUCE_CHANNELS
 #define FASTLED_RMT_NETWORK_REDUCE_CHANNELS 1  // Default: enabled
 #endif
@@ -186,7 +188,8 @@ FL_EXTERN_C_END
 // memory-pressure detection, network-aware buffering, single-buffer
 // fallback, and detailed failure diagnostics. Correct for any sketch that
 // has multiple strips, calls removeLeds()/addLeds() dynamically, or runs
-// WiFi/Ethernet/Bluetooth.
+// WiFi/Ethernet/Bluetooth. Single-strip and WiFi buffering are handled
+// automatically here; 1 is only a flash-size trim, never a flicker fix.
 //
 // Opt in (1): the planner collapses to a constant. calculateMemoryBlocks
 // returns FASTLED_RMT_MEM_BLOCKS unconditionally, allocateTx skips the
@@ -205,8 +208,7 @@ FL_EXTERN_C_END
 //
 // Prefer FL_RMT_STATIC_ALLOCATION for new code and build flags. The legacy
 // FASTLED_RMT_STATIC_ALLOCATION setting remains a compatibility alias.
-// In exchange the user gets ~2-3 KB shaved off the .text segment on
-// ESP32-S3 NEOPIXEL Blink (additive on top of FASTLED_LOG_VERBOSITY=0).
+// In exchange ESP32-S3 NEOPIXEL Blink shrinks by ~2.4 KB of flash.
 // See FastLED #2773 item 2.5 for the design notes.
 // === Platform-Specific Signal Routing ===
 

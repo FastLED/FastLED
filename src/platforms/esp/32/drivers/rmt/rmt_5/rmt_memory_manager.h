@@ -312,14 +312,15 @@ public:
     /// @brief Always true on real ESP32 RMT5 (stub defaults to false until configurePool())
     static constexpr bool hasManagedPool() FL_NO_EXCEPT { return true; }
 
-    /// @brief True when idle and network-active modes request different RMT
-    /// memory block counts. When false, polling network state every frame
-    /// cannot trigger any channel reconfiguration (#5356).
+    /// @brief True when a network change can alter RMT buffers or the on-chip
+    /// channel count. When false, polling network state every frame cannot
+    /// trigger any channel reconfiguration (#5356). Equal multi-block
+    /// strategies still differ: only network mode caps channels (#5712).
     bool hasDistinctNetworkBlockStrategy() const FL_NO_EXCEPT {
 #if FL_RMT_STATIC_ALLOCATION
         return false;
 #else
-        return mIdleBlocks != mNetworkBlocks;
+        return mIdleBlocks != mNetworkBlocks || mNetworkBlocks > 1;
 #endif
     }
 
