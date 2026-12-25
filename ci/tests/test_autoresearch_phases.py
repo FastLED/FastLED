@@ -165,6 +165,7 @@ def _make_args(**overrides) -> Args:
         max_power_mw=None,
         spi_gap=False,
         wifi_load=False,
+        wire_check=False,
         tight_timing=False,
         tight_timing_iterations=8,
         tight_timing_max_overhead_us=2000,

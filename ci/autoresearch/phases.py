@@ -36,6 +36,7 @@ from ci.autoresearch.gpio import (
     run_pin_discovery,
     run_pin_discovery_segmented,
 )
+from ci.autoresearch.parlio_wire import run_wire_check
 from ci.autoresearch.power_check import check_power_frames, display_power_frames
 from ci.autoresearch.show_latency import resolve_gate, run_show_latency_gate
 from ci.autoresearch.spi_gap import run_spi_gap
@@ -5384,6 +5385,21 @@ async def _run_rpc_tests(ctx: RunContext, qctx: QuietContext) -> int:
                 qctx.emit("FAILURE class=crash-or-timeout method=spiGapBench")
                 gap_ok = False
             if not gap_ok:
+                test_failed = True
+                stop_word_found = "ERROR"
+
+        # FastLED#5803: long PARLIO frames, compared bit by bit.
+        if ctx.args.wire_check and not test_failed and stop_word_found == "OK":
+            extend_autoresearch_watchdog_deadline(ctx, 120.0)
+            try:
+                wire_ok = await run_wire_check(ctx, client, qctx)
+            except (RpcCrashError, RpcTimeoutError) as exc:
+                print(
+                    f"{Fore.RED}\u274c PARLIO wire check: {type(exc).__name__}{Style.RESET_ALL}"
+                )
+                qctx.emit("FAILURE class=crash-or-timeout method=parlioWireCheck")
+                wire_ok = False
+            if not wire_ok:
                 test_failed = True
                 stop_word_found = "ERROR"
 

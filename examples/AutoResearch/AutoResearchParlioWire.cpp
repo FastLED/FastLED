@@ -1,0 +1,672 @@
+// "parlioWireCheck" RPC: compares a PARLIO frame on the wire, bit by bit, with
+// the LED data, and reports the longest LOW inside it (#5803).
+//
+// The normal loopback test cannot do this on an ESP32-C6: its capture stops at
+// about 100 LEDs, and its decoder accepts gaps up to 100 us. This samples the
+// TX pad itself (no jumper) at 8 MHz with the PARLIO RX unit, one bit per
+// sample. A 2,720-LED frame would need 80 KB, so each frame captures one 24 KB
+// window, a later one every time. The LED data is random, so the bits seen in a
+// window show where in the frame they belong. The host picks the cases and
+// judges them (ci/autoresearch/parlio_wire.py).
+
+#include "fl/system/sketch_macros.h"
+#if FL_PLATFORM_HAS_LARGE_MEMORY
+
+#include "AutoResearchRemote.h"
+#include "AutoResearchTest.h"
+#include "Common.h"
+#include "fl/channels/config.h"
+#include "fl/channels/rx.h"
+#include "fl/stl/atomic.h"
+#include "fl/stl/json.h"
+#include "fl/stl/vector.h"
+#include <Arduino.h>
+#include "platforms/esp/32/feature_flags/enabled.h" // ok platform specific - the check needs the ESP32 PARLIO driver
+
+#if defined(FL_IS_ESP32) && FASTLED_ESP32_HAS_PARLIO // ok platform specific - the check needs the ESP32 PARLIO driver
+#include "soc/soc_caps.h" // ok platform specific - not every PARLIO chip can receive
+#include "esp_idf_version.h" // ok platform specific - parlio_rx.h needs ESP-IDF 5.3
+#if defined(SOC_PARLIO_RX_UNITS_PER_GROUP) && SOC_PARLIO_RX_UNITS_PER_GROUP > 0 && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0) // ok platform specific - no core API samples a pin into DMA
+#define FL_PARLIO_WIRE_CHECK 1
+#include "driver/parlio_rx.h" // ok platform specific - samples the TX pin
+#include "driver/gpio.h" // ok platform specific - reads back the driven TX pad
+#include "esp_timer.h" // ok platform specific - keeps the pad input on
+#include "esp_heap_caps.h" // ok platform specific - DMA buffer and heap figures
+#include "platforms/esp/32/drivers/parlio/parlio_engine.h" // ok platform specific - only this driver counts its transfers
+#endif
+#endif
+#ifndef FL_PARLIO_WIRE_CHECK
+#define FL_PARLIO_WIRE_CHECK 0
+#endif
+
+#if FL_PARLIO_WIRE_CHECK
+namespace {
+
+constexpr u32 kSampleHz = 8000000; // one captured byte per microsecond
+constexpr u32 kSampleNs = 125;
+constexpr int kMaxLeds = 2800;
+constexpr size_t kWindowBytes = 24 * 1024; // 24.6 ms
+constexpr u32 kWindowStepUs = 10000;
+// ESP-IDF does not clear the RX FIFO between captures, so a window that follows
+// one cut off inside a frame begins with samples of that older frame.
+constexpr int kStaleBytes = 64;
+constexpr int kMaxLanes = 16;
+constexpr u32 kDmaCaps = MALLOC_CAP_DMA | MALLOC_CAP_8BIT; // ok platform specific - heap the PARLIO driver allocates from
+
+/// Samples one pin into a DMA buffer for a fixed time.
+class WireSampler {
+  public:
+    bool open(int pin, size_t bytes) {
+        mBytes = bytes;
+        mBuffer = static_cast<u8*>(heap_caps_malloc(bytes, kDmaCaps)); // ok platform specific - DMA buffer
+        if (mBuffer == nullptr) {
+            return false;
+        }
+        parlio_rx_unit_config_t unit = {}; // ok platform specific - no core API samples a pin into DMA
+        unit.trans_queue_depth = 1;
+        unit.max_recv_size = bytes;
+        unit.data_width = 1;
+        unit.clk_src = PARLIO_CLK_SRC_DEFAULT; // ok platform specific - no core API samples a pin into DMA
+        unit.exp_clk_freq_hz = kSampleHz;
+        unit.clk_in_gpio_num = GPIO_NUM_NC;
+        unit.clk_out_gpio_num = GPIO_NUM_NC;
+        unit.valid_gpio_num = GPIO_NUM_NC;
+        for (size_t i = 0; i < SOC_PARLIO_RX_UNIT_MAX_DATA_WIDTH; ++i) { // ok platform specific - no core API samples a pin into DMA
+            unit.data_gpio_nums[i] = GPIO_NUM_NC;
+        }
+        unit.data_gpio_nums[0] = static_cast<gpio_num_t>(pin);
+        parlio_rx_soft_delimiter_config_t delimiter = {}; // ok platform specific - no core API samples a pin into DMA
+        delimiter.sample_edge = PARLIO_SAMPLE_EDGE_POS; // ok platform specific - no core API samples a pin into DMA
+        delimiter.bit_pack_order = PARLIO_BIT_PACK_ORDER_MSB; // ok platform specific - no core API samples a pin into DMA
+        delimiter.eof_data_len = bytes;
+        return parlio_new_rx_unit(&unit, &mUnit) == ESP_OK && // ok platform specific - no core API samples a pin into DMA
+               parlio_new_rx_soft_delimiter(&delimiter, &mDelimiter) == ESP_OK; // ok platform specific - no core API samples a pin into DMA
+    }
+
+    bool start() {
+        parlio_receive_config_t receive = {}; // ok platform specific - no core API samples a pin into DMA
+        receive.delimiter = mDelimiter;
+        mRunning = parlio_rx_unit_enable(mUnit, true) == ESP_OK; // ok platform specific - no core API samples a pin into DMA
+        return mRunning &&
+               parlio_rx_soft_delimiter_start_stop(mUnit, mDelimiter, true) == ESP_OK && // ok platform specific - no core API samples a pin into DMA
+               parlio_rx_unit_receive(mUnit, mBuffer, mBytes, &receive) == ESP_OK; // ok platform specific - no core API samples a pin into DMA
+    }
+
+    bool finish() {
+        const bool done = parlio_rx_unit_wait_all_done(mUnit, 200) == ESP_OK; // ok platform specific - no core API samples a pin into DMA
+        stop();
+        return done;
+    }
+
+    fl::span<const u8> samples() const { return fl::span<const u8>(mBuffer, mBytes); }
+
+    ~WireSampler() {
+        if (mUnit != nullptr) {
+            stop();
+        }
+        if (mDelimiter != nullptr) {
+            parlio_del_rx_delimiter(mDelimiter); // ok platform specific - no core API samples a pin into DMA
+        }
+        if (mUnit != nullptr) {
+            parlio_del_rx_unit(mUnit); // ok platform specific - no core API samples a pin into DMA
+        }
+        heap_caps_free(mBuffer); // ok platform specific - DMA buffer
+    }
+
+  private:
+    void stop() {
+        if (mRunning) {
+            parlio_rx_soft_delimiter_start_stop(mUnit, mDelimiter, false); // ok platform specific - no core API samples a pin into DMA
+            parlio_rx_unit_disable(mUnit); // ok platform specific - no core API samples a pin into DMA
+            mRunning = false;
+        }
+    }
+
+    size_t mBytes = 0;
+    u8* mBuffer = nullptr;
+    parlio_rx_unit_handle_t mUnit = nullptr; // ok platform specific - no core API samples a pin into DMA
+    parlio_rx_delimiter_handle_t mDelimiter = nullptr; // ok platform specific - no core API samples a pin into DMA
+    bool mRunning = false;
+};
+
+/// ESP-IDF switches the input of a pin off when it sets the pin up for sending,
+/// which the driver does for every group of strips. The driver encodes for more
+/// than a millisecond after that, so a timer turns the input on again in time.
+/// Every 50 us would make show() 1.6 times slower.
+/// It also starts a capture at a set time: the loop cannot, it is busy for
+/// milliseconds whenever the driver encodes a group.
+class PadInput {
+  public:
+    bool start(int pin) {
+        esp_timer_create_args_t args{}; // ok platform specific - periodic pad-input refresh
+        args.callback = [](void* arg) {
+            auto* self = static_cast<PadInput*>(arg);
+            if (self->mStop.load(fl::memory_order_acquire)) {
+                (void)esp_timer_stop(self->mTimer); // ok platform specific - periodic pad-input refresh
+                self->mStopped.store(true, fl::memory_order_release); // last use of self
+                return;
+            }
+            (void)gpio_input_enable(static_cast<gpio_num_t>(self->mPin)); // ok platform specific - read back the driven pad
+            WireSampler* sampler = self->mSampler.load(fl::memory_order_acquire);
+            if (sampler != nullptr && static_cast<i32>(fl::micros() - self->mStartAt) >= 0) {
+                self->mStarted = sampler->start();
+                self->mSampler.store(nullptr, fl::memory_order_release);
+            }
+        };
+        mPin = pin;
+        args.arg = this;
+        args.name = "wire_pad";
+        mRunning = esp_timer_create(&args, &mTimer) == ESP_OK && // ok platform specific - periodic pad-input refresh
+                   esp_timer_start_periodic(mTimer, 250) == ESP_OK; // ok platform specific - periodic pad-input refresh
+        return mRunning;
+    }
+    ~PadInput() {
+        if (mRunning) {
+            // esp_timer_stop() does not wait for a callback that is running on
+            // the other core, so the callback stops the timer itself.
+            mStop.store(true, fl::memory_order_release);
+            while (!mStopped.load(fl::memory_order_acquire)) {
+                fl::delay(1);
+            }
+        }
+        if (mTimer != nullptr) {
+            (void)esp_timer_delete(mTimer); // ok platform specific - periodic pad-input refresh
+        }
+    }
+
+    void captureAt(WireSampler& sampler, u32 at) {
+        mStartAt = at;
+        mSampler.store(&sampler, fl::memory_order_release); // arms it
+    }
+    bool captureStarted() {
+        while (mSampler.load(fl::memory_order_acquire) != nullptr) {
+            fl::delay(1);
+        }
+        return mStarted;
+    }
+
+  private:
+    int mPin = -1;
+    // Set by the loop, cleared by the timer. It hands over the two below.
+    fl::atomic<WireSampler*> mSampler{nullptr};
+    u32 mStartAt = 0;
+    bool mStarted = false;
+    bool mRunning = false;
+    fl::atomic_bool mStop{false};
+    fl::atomic_bool mStopped{false};
+    esp_timer_handle_t mTimer = nullptr; // ok platform specific - periodic pad-input refresh
+};
+
+struct WireWindow {
+    bool placed = false;  // the bits were found in the frame
+    bool idle = false;    // no pulse at all: the strip was waiting its turn
+    u32 firstBit = 0;     // range of frame bits seen
+    u32 endBit = 0;
+    u32 badBits = 0;      // wrong bits, and 1 bits after the end of the frame
+    u32 longestLowNs = 0; // between two bits of the frame
+    u32 longestLowBit = 0; // frame bits before it
+    int firstBadBit = -1;
+    u64 afterBad = 0;      // the 64 bits on the wire from there
+    u32 afterBadCount = 0;
+    // Pulse widths in samples around the last LOW of over 5 us before the
+    // first wrong bit: LOW, HIGH, ... with that LOW at index 4.
+    u16 gapRuns[12] = {};
+    u32 gapRunCount = 0;
+};
+
+/// Compares the pulses in a window with the frame. A HIGH of four or more
+/// samples is a 1: WS2812B-V5 sends 306 ns or less for a 0 and 612 ns for a 1.
+/// Up to `paddingBits` zeros may follow the last bit; every other pulse is wrong.
+WireWindow checkWindow(fl::span<const u8> samples, fl::span<const u8> expected, u32 paddingBits) {
+    WireWindow out;
+    const u32 total = static_cast<u32>(expected.size()) * 8;
+    // A strip that is shorter than its group is followed by 0 bits.
+    auto frameBit = [&](u32 n) {
+        return n < total ? (expected[n / 8] >> (7 - n % 8)) & 1 : 0;
+    };
+    u32 padding = 0;     // bits seen after the last one of the strip
+    u64 head = 0;        // the first 64 bits, used to place the window
+    u32 seen = 0;
+    u32 low_run = 0;     // since the previous bit
+    u32 head_low = 0;    // longest LOW within the first 64 bits
+    u32 head_low_bit = 0;
+    u32 run = 0;
+    bool level = (samples[0] & 0x80) != 0;
+    bool partial = level; // the window starts inside a pulse
+    u16 recent[4] = {};
+    for (size_t i = 0; i < samples.size(); ++i) {
+        for (int shift = 7; shift >= 0; --shift) {
+            const bool now = ((samples[i] >> shift) & 1) != 0;
+            if (now == level) {
+                ++run;
+                continue;
+            }
+            const u16 width = static_cast<u16>(fl::min<u32>(run, 65535));
+            if (!level && run > 40 && seen > 0 && out.firstBadBit < 0) {
+                for (int k = 0; k < 4; ++k) {
+                    out.gapRuns[k] = recent[k];
+                }
+                out.gapRunCount = 4;
+            }
+            if (out.gapRunCount >= 4 && out.gapRunCount < 12) {
+                out.gapRuns[out.gapRunCount++] = width;
+            }
+            for (int k = 0; k < 3; ++k) {
+                recent[k] = recent[k + 1];
+            }
+            recent[3] = width;
+            if (!level) {
+                low_run = run;
+            } else if (partial) {
+                partial = false;
+            } else {
+                const u32 bit = run >= 4 ? 1 : 0;
+                if (seen < 64) {
+                    if (seen > 0 && low_run > head_low) {
+                        head_low = low_run;
+                        head_low_bit = seen;
+                    }
+                    head = (head << 1) | bit;
+                    if (++seen == 64) {
+                        u64 rolling = 0;
+                        for (u32 n = 0; n < total + 64; ++n) {
+                            rolling = (rolling << 1) | static_cast<u64>(frameBit(n));
+                            if (n >= 63 && rolling == head) {
+                                out.placed = true;
+                                out.firstBit = fl::min(n - 63, total);
+                                out.endBit = fl::min(n + 1, total);
+                                padding = n + 1 - out.endBit;
+                                break;
+                            }
+                        }
+                        if (!out.placed) {
+                            return out;
+                        }
+                        if (padding > paddingBits) {
+                            out.badBits += padding - paddingBits;
+                        }
+                        out.longestLowNs = head_low * kSampleNs;
+                        out.longestLowBit = out.firstBit + head_low_bit;
+                    }
+                } else if (out.endBit >= total) {
+                    // a longer strip in the group sends 0s here
+                    out.badBits += bit != 0 || ++padding > paddingBits ? 1 : 0;
+                } else {
+                    if (low_run * kSampleNs > out.longestLowNs) {
+                        out.longestLowNs = low_run * kSampleNs;
+                        out.longestLowBit = out.endBit;
+                    }
+                    if (bit != frameBit(out.endBit)) {
+                        ++out.badBits;
+                        if (out.firstBadBit < 0) {
+                            out.firstBadBit = static_cast<int>(out.endBit);
+                        }
+                    }
+                    if (out.firstBadBit >= 0 && out.afterBadCount < 64) {
+                        out.afterBad = (out.afterBad << 1) | bit;
+                        ++out.afterBadCount;
+                    }
+                    ++out.endBit;
+                }
+            }
+            level = now;
+            run = 1;
+        }
+    }
+    out.idle = seen == 0 && !level;
+    if (seen > 0 && seen < 64) { // the window caught only the start or the end
+        const u64 mask = (u64(1) << seen) - 1;
+        u64 rolling = 0;
+        for (u32 n = 0; n < total; ++n) {
+            rolling = (rolling << 1) | static_cast<u64>(frameBit(n));
+            if ((n + 1 == seen || n + 1 == total) && (rolling & mask) == head) {
+                out.placed = true;
+                out.firstBit = n + 1 - seen;
+                out.endBit = n + 1;
+                out.longestLowNs = head_low * kSampleNs;
+                out.longestLowBit = out.firstBit + head_low_bit;
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+/// Bit index of a 64-bit pattern in the LED data of all strips, or -1.
+int findBits(fl::span<const u8> data, u64 pattern) {
+    u64 rolling = 0;
+    for (size_t n = 0; n < data.size() * 8; ++n) {
+        rolling = (rolling << 1) | static_cast<u64>((data[n / 8] >> (7 - n % 8)) & 1);
+        if (n >= 63 && rolling == pattern) {
+            return static_cast<int>(n) - 63;
+        }
+    }
+    return -1;
+}
+
+/// Splits the DMA heap into free blocks of at most `limit` bytes by taking all
+/// of it in blocks of that size and giving back every second one.
+class HeapFragmenter {
+  public:
+    void limitBlocks(size_t limit) {
+        fl::vector<void*> blocks;
+        blocks.reserve(64);
+        mHeld.reserve(64);
+        while (heap_caps_get_largest_free_block(kDmaCaps) > limit) { // ok platform specific - heap state
+            void* block = heap_caps_malloc(limit, kDmaCaps); // ok platform specific - hold heap
+            if (block == nullptr) {
+                break;
+            }
+            blocks.push_back(block);
+        }
+        // Give back the larger half: with one block less, the ring for 2,720
+        // LEDs does not fit, and a few bytes of heap decided between the two.
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            if (i % 2 == 0) {
+                heap_caps_free(blocks[i]); // ok platform specific - free block of the wanted size
+            } else {
+                mHeld.push_back(blocks[i]);
+            }
+        }
+        // A freed block can join free space next to it: split those again.
+        while (heap_caps_get_largest_free_block(kDmaCaps) > limit) { // ok platform specific - heap state
+            void* block = heap_caps_malloc(limit, kDmaCaps); // ok platform specific - hold heap
+            if (block == nullptr) {
+                break;
+            }
+            mHeld.push_back(block);
+        }
+    }
+    ~HeapFragmenter() {
+        for (void* block : mHeld) {
+            heap_caps_free(block); // ok platform specific - release held heap
+        }
+    }
+
+  private:
+    fl::vector<void*> mHeld;
+};
+
+} // namespace
+#endif // FL_PARLIO_WIRE_CHECK
+
+void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
+    // Args: {txPin, lanePins, ledCount, ledCounts, watch, spanMs, frames, maxBlock,
+    //        skipBytes, mixedTiming}
+    //   lanePins: more strips, of ledCount LEDs each. Only one pin is captured.
+    //   ledCounts: a length for each strip instead, txPin first.
+    //   watch:    strip to capture, 0 = txPin.
+    //   spanMs:   least length of the whole frame if strips are sent in groups. All
+    //             of it is captured, so a pulse on a waiting pin counts as bad.
+    //   frames:   how often to go through the windows of a frame.
+    //   maxBlock: if set, leave no free DMA block larger than this, so that
+    //             the driver has to stream the frame. The last lane pin is
+    //             then only used to get there, not for the frame.
+    //   skipBytes: samples / 8 to ignore at the start of a window.
+    //   mixedTiming: all strips but the first are WS2813, so they are sent in
+    //             a group of their own. Watch strip 0 only.
+    // One capture is shorter than a long frame, so each frame is sampled in one
+    // window only. Together the windows of a round cover every bit, but a rare
+    // fault outside the window of its own frame is not seen.
+    remote.bind("parlioWireCheck", [this](const fl::json& args) -> fl::json {
+        fl::json response = fl::json::object();
+        response.set("success", false);
+#if !FL_PARLIO_WIRE_CHECK
+        (void)this;
+        (void)args;
+        response.set("error", "UnsupportedPlatform");
+        return response;
+#else
+        const fl::json cfg =
+            (args.is_array() && args.size() >= 1 && args[0].is_object())
+                ? args[0]
+                : args;
+        const int tx_pin = cfg["txPin"].as_int().value_or(mState->pin_tx);
+        const int led_count = cfg["ledCount"].as_int().value_or(1000);
+        const int frames = cfg["frames"].as_int().value_or(10);
+        const int max_block = cfg["maxBlock"].as_int().value_or(0);
+        const int skip_bytes = cfg["skipBytes"].as_int().value_or(kStaleBytes);
+        const int watch = cfg["watch"].as_int().value_or(0);
+        const int span_ms = cfg["spanMs"].as_int().value_or(0);
+        const bool mixed_timing = cfg["mixedTiming"].as_bool().value_or(false);
+        fl::vector<int> pins; // fl-lint: int-template-ok GPIO numbers
+        pins.push_back(tx_pin);
+        const fl::json extra = cfg["lanePins"];
+        for (size_t i = 0; extra.is_array() && i < extra.size(); ++i) {
+            pins.push_back(static_cast<int>(extra[i].as_int().value_or(-1)));
+        }
+        if (tx_pin < 0 || led_count <= 0 ||
+            led_count > kMaxLeds || frames <= 0 || frames > 20 ||
+            skip_bytes < 0 || skip_bytes > 1024 || span_ms < 0 || span_ms > 200 ||
+            watch < 0 || static_cast<size_t>(watch) >= pins.size() ||
+            pins.size() > static_cast<size_t>(kMaxLanes) || max_block < 0 ||
+            (mixed_timing && watch != 0) ||
+            (max_block > 0 && pins.size() < 2)) {
+            response.set("error", "InvalidArgs");
+            return response;
+        }
+
+        struct Restore {
+            AutoResearchRemoteControl* self;
+            u8 brightness;
+            fl::vector<fl::ChannelPtr> tx;
+            ~Restore() {
+                FastLED.wait(1000);
+                for (const auto& channel : tx) {
+                    FastLED.remove(channel);
+                }
+                FastLED.setBrightness(brightness);
+                if (self->mState->rx_factory) {
+                    self->mState->rx_channel =
+                        self->mState->rx_factory(self->mState->pin_rx);
+                }
+            }
+        };
+        fl::vector<size_t> starts; // of each strip in leds, and the end
+        starts.push_back(0);
+        const fl::json counts = cfg["ledCounts"];
+        for (size_t i = 0; i < pins.size() - (max_block > 0 ? 1 : 0); ++i) {
+            const int n = counts.is_array() && i < counts.size()
+                              ? static_cast<int>(counts[i].as_int().value_or(0))
+                              : led_count;
+            if (n <= 0 || n > kMaxLeds) {
+                response.set("error", "InvalidArgs");
+                return response;
+            }
+            starts.push_back(starts[i] + static_cast<size_t>(n));
+        }
+        fl::vector<CRGB> leds(starts[starts.size() - 1]);
+        const size_t watched = static_cast<size_t>(watch);
+        if (watched + 1 >= starts.size()) {
+            response.set("error", "InvalidArgs");
+            return response;
+        }
+        const size_t count = starts[watched + 1] - starts[watched];
+        const int watch_pin = pins[watched];
+        // The normal loopback channel owns the only PARLIO RX unit.
+        mState->rx_channel.reset();
+        Restore restore{this, FastLED.getBrightness(), {}};
+        FastLED.setBrightness(255);
+
+        WireSampler sampler;
+        if (!sampler.open(watch_pin, kWindowBytes)) {
+            response.set("error", "CaptureSetupFailed");
+            return response;
+        }
+
+        fl::ChannelOptions opts;
+        opts.mBus = fl::Bus::FLEX_IO; // PARLIO on every chip that gets here
+        opts.mDitherMode = DISABLE_DITHER;
+        auto add = [&](int pin, fl::span<CRGB> strip) {
+            fl::ChannelPtr channel = FastLED.add(fl::ChannelConfig(
+                pin,
+                mixed_timing && pin != tx_pin ? fl::makeTimingConfig<fl::TIMING_WS2813>()
+                                              : fl::makeTimingConfig<fl::TIMING_WS2812B_V5>(),
+                strip, RGB, opts));
+            if (channel) {
+                restore.tx.push_back(channel);
+            }
+            return static_cast<bool>(channel);
+        };
+        HeapFragmenter fragmenter;
+        if (max_block > 0) {
+            // The driver keeps a buffer that is large enough. One LED on each
+            // of two pins makes it replace that buffer by a small one.
+            CRGB two[2];
+            if (!add(pins[0], fl::span<CRGB>(two, 1)) || !add(pins[1], fl::span<CRGB>(two + 1, 1))) {
+                response.set("error", "TxAddFailed");
+                return response;
+            }
+            FastLED.show();
+            FastLED.wait(1000);
+            for (const auto& channel : restore.tx) {
+                FastLED.remove(channel);
+            }
+            restore.tx.clear();
+            pins.pop_back();
+            fragmenter.limitBlocks(static_cast<size_t>(max_block));
+        }
+        for (size_t lane = 0; lane < pins.size(); ++lane) {
+            if (!add(pins[lane], fl::span<CRGB>(leds.data() + starts[lane], starts[lane + 1] - starts[lane]))) {
+                response.set("error", "TxAddFailed");
+                return response;
+            }
+        }
+
+        response.set("freeBefore", static_cast<int64_t>(heap_caps_get_free_size(kDmaCaps))); // ok platform specific - DMA heap figures
+        response.set("largestBefore", static_cast<int64_t>(heap_caps_get_largest_free_block(kDmaCaps))); // ok platform specific - DMA heap figures
+        FastLED.watchdog().feed();
+        FastLED.show(); // the driver allocates its buffers on the first frame
+        FastLED.wait(1000);
+        FastLED.watchdog().feed();
+        const u32 warm_up_at = fl::micros();
+        FastLED.show();
+        FastLED.wait(1000);
+        const u32 whole_frame_us = static_cast<u32>(fl::micros() - warm_up_at);
+        FastLED.watchdog().feed();
+        PadInput pad;
+        if (!pad.start(watch_pin)) {
+            response.set("error", "CaptureSetupFailed");
+            return response;
+        }
+        response.set("freeAfter", static_cast<int64_t>(heap_caps_get_free_size(kDmaCaps))); // ok platform specific - DMA heap figures
+        response.set("largestAfter", static_cast<int64_t>(heap_caps_get_largest_free_block(kDmaCaps))); // ok platform specific - DMA heap figures
+
+        // Window 0 starts before show(), window k a little over k - 1 steps
+        // after it returns. Bits take 1.225 us.
+        const u32 want_bits = static_cast<u32>(count) * 24;
+        // A strip in a group is padded with zeros to the longest one in it. The
+        // driver picks the groups, so allow for the longest strip of all. With
+        // two timings, the watched strip is alone in its group.
+        size_t longest = count;
+        for (size_t i = 0; !mixed_timing && i + 1 < starts.size(); ++i) {
+            longest = fl::max(longest, starts[i + 1] - starts[i]);
+        }
+        const u32 padding_bits = static_cast<u32>(longest - count) * 24;
+        // With little memory the driver makes more groups, so go by the time it
+        // really took.
+        const u32 frame_us = span_ms > 0 ? fl::max(static_cast<u32>(span_ms) * 1000, whole_frame_us)
+                                         : want_bits * 1225 / 1000;
+        const u32 windows = 1 + frame_us / kWindowStepUs;
+        int good_windows = 0;
+        u32 min_transfers = 0xffffffff; // the engine counts per transmission
+        u32 max_transfers = 0;
+        u32 covered = 0; // frame bits checked without a hole, from the first
+        u32 worst_bad = 0;
+        u32 worst_low_ns = 0;
+        u32 worst_low_bit = 0;
+        u32 max_show_us = 0;
+        u32 unplaced = 0;     // windows whose bits are not in the frame
+        u32 idle = 0;         // windows without a pulse
+        u32 frame_time_us = 0; // show() until the last bit is out
+        u32 min_free = 0xffffffff;
+        int first_bad_bit = -1;
+        fl::json gap_runs = fl::json::array(); // around the gap before the first wrong bit
+        int bad_bits_from = -1; // where those bits do occur: strip * wantBits + bit
+        const int total_windows = frames * static_cast<int>(windows);
+        for (int f = 0; f < total_windows; ++f) {
+            const u32 window = static_cast<u32>(f) % windows;
+            u32 seed = static_cast<u32>(f) * 7919u + 1u;
+            for (auto& led : leds) {
+                seed = seed * 1664525u + 1013904223u;
+                led = CRGB(static_cast<u8>(seed >> 24), static_cast<u8>(seed >> 16),
+                           static_cast<u8>(seed >> 8));
+            }
+            bool started = window > 0 || sampler.start();
+            const u32 t0 = fl::micros();
+            FastLED.show();
+            const u32 shown = fl::micros();
+            max_show_us = fl::max(max_show_us, shown - t0);
+            if (window > 0) {
+                pad.captureAt(sampler, shown + (window - 1) * kWindowStepUs + 2000);
+            }
+            const bool sent = FastLED.wait(1000); // also starts the next groups
+            if (window == 0) { // the others wait for their window
+                frame_time_us = fl::max(frame_time_us, static_cast<u32>(fl::micros() - t0));
+            }
+            min_free = fl::min(min_free, static_cast<u32>(heap_caps_get_free_size(kDmaCaps))); // ok platform specific - DMA heap figures
+            if (window > 0) {
+                started = pad.captureStarted();
+            }
+            const bool captured = sampler.finish();
+            const u32 sent_in = static_cast<u32>(fl::detail::ParlioEngine::getInstance().getDebugMetrics().mTxDoneCount); // ok platform specific - no core API counts transfers
+            min_transfers = fl::min(min_transfers, sent_in);
+            max_transfers = fl::max(max_transfers, sent_in);
+            const WireWindow wire = checkWindow(
+                sampler.samples().subspan(static_cast<size_t>(skip_bytes)), fl::span<const u8>(leds[starts[watched]].raw, count * 3), padding_bits);
+            if (window == 0) {
+                covered = 0;
+            }
+            const bool checked = wire.idle || (wire.placed && wire.badBits == 0 &&
+                                               wire.firstBit <= covered);
+            if (checked && !wire.idle) {
+                covered = fl::max(covered, wire.endBit);
+            }
+            const bool good = started && sent && captured && checked &&
+                              (window + 1 < windows || covered == want_bits);
+            good_windows += good ? 1 : 0;
+            idle += wire.idle ? 1 : 0;
+            unplaced += wire.placed || wire.idle ? 0 : 1;
+            if (wire.firstBadBit >= 0 && first_bad_bit < 0) {
+                for (u32 k = 0; k < wire.gapRunCount; ++k) {
+                    gap_runs.push_back(fl::json(static_cast<int64_t>(wire.gapRuns[k])));
+                }
+                first_bad_bit = wire.firstBadBit;
+                bad_bits_from = findBits(
+                    fl::span<const u8>(leds[0].raw, leds.size() * 3), wire.afterBad);
+            }
+            worst_bad = fl::max(worst_bad, wire.placed || wire.idle ? wire.badBits : want_bits);
+            if (wire.longestLowNs > worst_low_ns) {
+                worst_low_ns = wire.longestLowNs;
+                worst_low_bit = wire.longestLowBit;
+            }
+            FastLED.watchdog().feed();
+        }
+
+        const auto metrics = fl::detail::ParlioEngine::getInstance().getDebugMetrics(); // ok platform specific - no core API counts transfers
+        response.set("success", true);
+        response.set("driver", restore.tx[0]->getEngineName());
+        response.set("windows", static_cast<int64_t>(total_windows));
+        response.set("goodWindows", static_cast<int64_t>(good_windows));
+        response.set("wantBits", static_cast<int64_t>(want_bits));
+        response.set("coveredBits", static_cast<int64_t>(covered));
+        response.set("worstBadBits", static_cast<int64_t>(worst_bad));
+        response.set("idle", static_cast<int64_t>(idle));
+        response.set("frameUs", static_cast<int64_t>(frame_time_us));
+        response.set("minFree", static_cast<int64_t>(min_free));
+        response.set("unplaced", static_cast<int64_t>(unplaced));
+        response.set("firstBadBit", static_cast<int64_t>(first_bad_bit));
+        response.set("gapRuns", gap_runs);
+        response.set("badBitsFrom", static_cast<int64_t>(bad_bits_from));
+        response.set("longestLowNs", static_cast<int64_t>(worst_low_ns));
+        response.set("longestLowBit", static_cast<int64_t>(worst_low_bit));
+        response.set("minTransfers", static_cast<int64_t>(min_transfers));
+        response.set("maxTransfers", static_cast<int64_t>(max_transfers));
+        response.set("isrRefills", static_cast<int64_t>(metrics.mWorkerIsrCount));
+        response.set("maxShowUs", static_cast<int64_t>(max_show_us));
+        return response;
+#endif
+    });
+}
+
+#endif // FL_PLATFORM_HAS_LARGE_MEMORY

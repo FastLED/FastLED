@@ -390,6 +390,7 @@ void AutoResearchRemoteControl::registerFunctions(fl::shared_ptr<AutoResearchSta
     bindSystemMethods(*mRemote);
     bindDriverMethods(*mRemote);
     bindSpiGapMethods(*mRemote);
+    bindParlioWireMethods(*mRemote);
     bindPinMethods(*mRemote);
     bindMathMethods(*mRemote);
     bindNetworkMethods(*mRemote);
