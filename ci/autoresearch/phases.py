@@ -3566,10 +3566,9 @@ async def _run_simd_tests(ctx: RunContext) -> int:
             for name in failures:
                 print(f"     - {name}")
 
-        if response.get("skipped"):
-            print(
-                f"   {Fore.YELLOW}Skipped: {response.get('skipped')}{Style.RESET_ALL}"
-            )
+        skipped = cast("list[str]", response.get("skipped", []))
+        if skipped:
+            print(f"   {Fore.YELLOW}Skipped: {skipped}{Style.RESET_ALL}")
 
         print()
         simd_passed = response.get("passed", False)
