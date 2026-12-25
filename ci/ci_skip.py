@@ -211,11 +211,16 @@ class Record:
         if get_str(data, "names") != native_inputs.names_digest(root):
             return [], "a source file was added, deleted or renamed"
         system = {k: str(v) for k, v in get_object(data, "system").items()}
+        files = get_str_list(data, "files")
+        if not system or not files:  # Every build reads some of both.
+            return [], "the record is incomplete"
         changed = native_inputs.changed_system_file(system)
         if changed is not None:
             return [], f"{changed} changed"
-        files = get_str_list(data, "files")
-        return files, "" if files else "the record names no files"
+        # A new package can take the place of a module that is still there.
+        if not native_inputs.python_files(root) <= set(files):
+            return [], "the build scripts import another file"
+        return files, ""
 
     def native_passed(self, root: Path, check: Check) -> bool:
         """Record what the finished native build read."""

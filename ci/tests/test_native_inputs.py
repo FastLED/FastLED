@@ -1,15 +1,19 @@
 """The native tests may be skipped only when nothing the build read has changed."""
 
 import ast
+import json
 import re
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from ci import ci_skip, native_inputs
 from ci.ci_skip import CHECKS, PROJECT_ROOT, Check, Record, decide
+from ci.meson.meson_setup_phases import MarkerPaths
 from ci.native_inputs import Inputs
+from ci.util.meson_example_runner import is_unit_test_build
 
 
 READ = "src/read.h"
@@ -27,7 +31,8 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "tests/data/a.gif": "d",
         "examples/Blink/Blink.ino": "e",
         "examples/Blink/notes.md": "n",
-        "ci/meson/build.py": "import os\n",
+        "ci/meson/build.py": "import ci.helper\n",
+        "ci/helper.py": "",
         "meson.build": "flags",
         "tools.toml": "x",
         "system/stdio.h": "s",
@@ -37,7 +42,9 @@ def tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     system = root / "system/stdio.h"
-    found = Inputs([READ], {str(system): native_inputs.digest(system)})
+    python = native_inputs.python_files(root)
+    assert "ci/helper.py" in python
+    found = Inputs(sorted({READ, *python}), {str(system): native_inputs.digest(system)})
 
     def collect(_root: Path) -> Inputs:
         return found
@@ -71,6 +78,11 @@ def write(name: str) -> Callable[[Path], object]:
     return lambda root: (root / name).write_text("changed")
 
 
+def add_package(root: Path) -> None:
+    (root / "ci/helper").mkdir()
+    (root / "ci/helper/__init__.py").write_text("")
+
+
 def test_nothing_changed(tree: Path) -> None:
     assert skips(tree)
     assert skips(tree, "merge_group")
@@ -99,6 +111,8 @@ def test_a_file_the_build_never_read_does_not_matter(tree: Path, name: str) -> N
         lambda root: (root / UNREAD).unlink(),
         lambda root: (root / UNREAD).rename(root / "src/platforms/renamed.h"),
         lambda root: (root / "system/stdio.h").unlink(),
+        # A package wins over a module of the same name.
+        add_package,
     ],
 )
 def test_a_changed_input_runs(tree: Path, change: Callable[[Path], object]) -> None:
@@ -114,6 +128,17 @@ def test_a_damaged_input_list_runs(tree: Path, text: str) -> None:
         assert not skips(tree)
     except ValueError:
         pass  # `plan` turns this into "run".
+
+
+@pytest.mark.parametrize("system", [None, [], {}, "x"])
+def test_a_record_without_system_files_runs(tree: Path, system: object) -> None:
+    (inputs,) = (tree / "records").glob("*.inputs")
+    data = cast(dict[str, object], json.loads(inputs.read_text()))
+    assert data.pop("system")
+    inputs.write_text(json.dumps(data))
+    assert not skips(tree)
+    inputs.write_text(json.dumps({**data, "system": system}))
+    assert not skips(tree)
 
 
 def test_another_machine_runs(tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -214,3 +239,23 @@ def test_the_build_directories_are_the_ones_ci_uses() -> None:
     assert f".build/meson-{mode}" in native_inputs.BUILD_DIRS
     cross = (PROJECT_ROOT / "ci/cross_build.py").read_text("utf-8")
     assert 'PROJECT_ROOT / ".build" / f"cross-{name}"' in cross
+
+
+def test_the_example_gate_reuses_only_a_complete_unit_test_build(
+    tmp_path: Path,
+) -> None:
+    assert not is_unit_test_build(tmp_path)
+    (tmp_path / "build.ninja").touch()
+    markers = MarkerPaths.for_build_dir(tmp_path)
+    options = (
+        markers.enable_unit_tests,
+        markers.enable_examples,
+        markers.enable_full_examples,
+    )
+    for path in options:
+        assert not is_unit_test_build(tmp_path)
+        path.write_text("True")
+    assert is_unit_test_build(tmp_path)
+    for damaged in (b"False", b"\xff"):
+        options[0].write_bytes(damaged)
+        assert not is_unit_test_build(tmp_path)

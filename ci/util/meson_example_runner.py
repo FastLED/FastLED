@@ -453,7 +453,7 @@ def run_examples(
         )
 
 
-def _is_unit_test_build(build_dir: Path) -> bool:
+def is_unit_test_build(build_dir: Path) -> bool:
     """Whether `bash test` configured this directory with every target."""
     if not (build_dir / "build.ninja").is_file():
         return False
@@ -463,10 +463,12 @@ def _is_unit_test_build(build_dir: Path) -> bool:
         markers.enable_examples,
         markers.enable_full_examples,
     )
-    return all(
-        path.is_file() and path.read_text(encoding="utf-8").strip() == "True"
-        for path in options
-    )
+    try:
+        return all(
+            path.read_text(encoding="utf-8").strip() == "True" for path in options
+        )
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def run_meson_examples(
@@ -541,7 +543,10 @@ def run_meson_examples(
     # The compile gate needs one program and the library. A unit test build has
     # the target and has built the library, so use it when there is one. CI
     # does: it runs the gate after the unit tests, in the same job.
-    shared = example_group == "CompileTests" and _is_unit_test_build(unit_dir)
+    # `--clean` deletes the directory, so it never gets the one of the unit tests.
+    shared = (
+        example_group == "CompileTests" and not clean and is_unit_test_build(unit_dir)
+    )
     if example_group == "CompileTests" and not shared:
         build_dir = build_dir.parent / f"{unit_dir.name}-compile-tests"
     else:
