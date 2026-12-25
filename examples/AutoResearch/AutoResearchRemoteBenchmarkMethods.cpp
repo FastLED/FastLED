@@ -39,6 +39,7 @@
 #include "fl/math/simd.h"
 #include "AutoResearchSimd.h"
 #include "AutoResearchAnimartrixBench.h"
+#include "AutoResearchAudioFps.h"
 #include "AutoResearchWave8Expand.h"
 #include "AutoResearchParlioEncode.h"
 #include "AutoResearchTimingDrift.h"
@@ -555,6 +556,14 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
         response.set("instructions_per_update",
                      static_cast<int64_t>(bench.instructions_per_update));
         return response;
+    });
+
+    // LED frame rate with the audio pipeline off and on (#2359).
+    remote.bind("audioFpsPerf", [](const fl::json& args) -> fl::json {
+        return autoresearch::audio_fps::request(args);
+    });
+    remote.bind("audioFpsResult", [](const fl::json&) -> fl::json {
+        return autoresearch::audio_fps::result();
     });
 
 #if FL_COLOR_PIPELINE_SHARED
