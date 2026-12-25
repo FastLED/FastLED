@@ -161,10 +161,17 @@ void Percussion::computeFeatures(const fft::Bins& fft) FL_NO_EXCEPT {
     // Mid:  300–2000 Hz  (snare body, tom)
     // Treble: 2000+ Hz   (click transients, hi-hat, cymbals)
     // Click: 1500–4500 Hz (kick beater attack, snare crack)
-    int bassCutBin = fl::max(1, fft.freqToBin(300.0f));
-    int trebleCutBin = fl::max(bassCutBin + 1, fft.freqToBin(2000.0f));
-    int clickLoBin = fl::max(bassCutBin, fft.freqToBin(1500.0f));
-    int clickHiBin = fl::min(n - 1, fft.freqToBin(4500.0f));
+    if (mCutBinCount != n) { // freqToBin() uses logf
+        mBassCutBin = fl::max(1, fft.freqToBin(300.0f));
+        mTrebleCutBin = fl::max(mBassCutBin + 1, fft.freqToBin(2000.0f));
+        mClickLoBin = fl::max(mBassCutBin, fft.freqToBin(1500.0f));
+        mClickHiBin = fl::min(n - 1, fft.freqToBin(4500.0f));
+        mCutBinCount = n;
+    }
+    const int bassCutBin = mBassCutBin;
+    const int trebleCutBin = mTrebleCutBin;
+    const int clickLoBin = mClickLoBin;
+    const int clickHiBin = mClickHiBin;
 
     float bassSum = 0.0f;
     for (int i = 0; i <= bassCutBin; ++i) bassSum += bins[i];

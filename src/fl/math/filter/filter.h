@@ -39,8 +39,8 @@
 //
 //   Filter                       | update()  | Memory | Notes
 //   -----------------------------|-----------|--------|-------------------------------
-//   ExponentialSmoother<T>       | O(1)      | 2T     | exp() per call, time-aware
-//   AttackDecayFilter<T>         | O(1)      | 3T     | exp() per call, asymmetric tau
+//   ExponentialSmoother<T>       | O(1)      | 5T     | exp() when dt changes, time-aware
+//   AttackDecayFilter<T>         | O(1)      | 6T     | exp() when dt or tau changes, asymmetric tau
 //   DCBlocker<T>                 | O(1)      | 2T     | 1 mul + 2 adds, no exp()
 //   LeakyIntegrator<T, K>        | O(1)      | 1T     | bit-shift only, very cheap
 //   CascadedEMA<T, S>            | O(S)      | S*T    | S stages, exp() per call

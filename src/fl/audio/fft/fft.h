@@ -1,5 +1,6 @@
 #pragma once
 
+#include "fl/stl/shared_ptr.h"
 #include "fl/stl/span.h"
 #include "fl/stl/vector.h"
 #include "fl/math/math.h"
@@ -156,6 +157,10 @@ struct Args {
     bool operator!=(const Args &other) const FL_NO_EXCEPT { return !(*this == other); }
 };
 
+// The transforms of one audio block. Runs on the same block that differ only in
+// how they group the bins share them, see FFT::run().
+struct Spectra;
+
 class FFT {
   public:
     FFT() FL_NO_EXCEPT = default;
@@ -168,6 +173,13 @@ class FFT {
 
     void run(const span<const i16> &sample, Bins *out,
              const Args &args = Args()) FL_NO_EXCEPT;
+
+    // Same result, but takes the transform of `sample` from `spectra` when an
+    // earlier run already computed it. Created on first use. The caller must
+    // call forget() before it passes another block.
+    void run(const span<const i16> &sample, Bins *out, const Args &args,
+             fl::shared_ptr<Spectra> &spectra) FL_NO_EXCEPT;
+    static void forget(const fl::shared_ptr<Spectra> &spectra) FL_NO_EXCEPT;
 
     void clear() FL_NO_EXCEPT;
     fl::size size() const FL_NO_EXCEPT;

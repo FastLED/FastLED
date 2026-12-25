@@ -16,8 +16,13 @@ class ExponentialSmootherImpl {
             mY = input;  // No smoothing when tau <= 0
             return mY;
         }
-        T decay = fl::exp(-(dt_seconds / mTau));
-        mY = input + (mY - input) * decay;
+        // The time step rarely changes and exp() is slow without a double FPU.
+        if (!(dt_seconds == mDecayDt && mTau == mDecayTau)) {
+            mDecayDt = dt_seconds;
+            mDecayTau = mTau;
+            mDecay = fl::exp(-(dt_seconds / mTau));
+        }
+        mY = input + (mY - input) * mDecay;
         return mY;
     }
 
@@ -28,6 +33,10 @@ class ExponentialSmootherImpl {
   private:
     T mTau;
     T mY;
+    // exp(-mDecayDt / mDecayTau); a tau of 0 never gets here, so it marks "none".
+    T mDecayDt = T(0);
+    T mDecayTau = T(0);
+    T mDecay = T(0);
 };
 
 } // namespace detail
