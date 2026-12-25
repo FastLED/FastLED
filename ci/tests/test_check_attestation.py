@@ -154,6 +154,15 @@ def test_a_retitled_attestation_does_not_revive_the_older_one(title: str) -> Non
     assert problems(comments(attestation(), newer)) != []
 
 
+def test_a_removed_heading_does_not_revive_the_older_attestation() -> None:
+    older = comments(attestation())
+    newer = comments("Do not merge this yet.", editor="member")
+    nodes = [
+        cast(dict[str, list[object]], c["comments"])["nodes"][0] for c in (older, newer)
+    ]
+    assert problems({"comments": {"nodes": nodes}}) != []
+
+
 @pytest.mark.parametrize(
     "slow", ["", "; ci/tests slow: 2/3", "; ci/tests slow: 0/0", "; slow tests passed"]
 )

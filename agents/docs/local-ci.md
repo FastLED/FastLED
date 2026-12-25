@@ -32,7 +32,7 @@ before the push.
 | Docs, skills, agent files | nothing | lint stamp |
 | Python in `ci/` | `uv run pytest ci/tests/test_<name>.py`, and the tests that `git grep -l <module> ci/tests` finds | `uv run pytest ci/tests -n 8 --dist loadgroup`, lint stamp |
 | Shared C++: `src/fl`, other `src/`, `tests/` | `bash test <TestName>` | `bash test --cpp`, lint stamp |
-| One platform's directory | `bash test <TestName>` for its host tests | `bash compile <board> --examples Blink` with the board that `ci/changed_targets.py` names, `bash test --cpp`, lint stamp; the real board if one is attached |
+| One platform's directory | `bash test <TestName>` for its host tests | `bash compile <board> --examples Blink` for each board that `ci/changed_targets.py` names (it can be two, as for I2S), `bash test --cpp`, lint stamp; the real board if one is attached |
 | `examples/AutoResearch` | `bash compile esp32s3 --examples AutoResearch` | the same on the final commit, `bash compile lpc845 --examples AutoResearch` if small boards compile the changed code, lint stamp |
 | WASM frontend | its `ci/tests/test_wasm_*.py`, with `--runslow` | the same tests, `bash lint --js`, `bash compile wasm --examples Blink`, lint stamp |
 
@@ -105,14 +105,17 @@ conflicts between the PRs, which single runs cannot.
    Every PR must also work without the later ones, because the batch may stop
    between two merges. Write down every full SHA.
 2. Run lint, `ci/tests`, `bash test --cpp` and the Windows cross build once on the
-   result. Build the boards for the combined file list: write
+   result. Add `bash test --unit --debug-thin` on Linux: the queue runs the unit tests
+   with these sanitizers, and `--cpp` alone does not. Build the boards for the combined file list: write
    `git diff --name-only --no-renames origin/master <combined commit>` to a file and pass it to
    `uv run ci/changed_targets.py --changed-file <file> --boards`. That list counts
    AutoResearch as shared code, so add its builds from the table above if a PR
    changes it.
 3. A head that changed afterwards is not covered. Compare each PR's head with the SHA
-   that you wrote down. If it differs, `git diff <old head> <new head>` must be empty,
-   as it is when only a lint stamp was added.
+   that you wrote down. If one differs, repeat step 1 with the new heads. Only if
+   `git diff <tested commit> <new combined commit>` is empty, as after adding a lint
+   stamp, does the result still count. Comparing the two heads is not enough, because
+   they may start from different states of `master`.
 4. If a PR drops out, the tested tree is no longer the one that lands. Build and
    test the smaller tree.
 

@@ -181,8 +181,9 @@ def attestation_comments(pr: dict) -> list[tuple[str, str]]:
     """Return author and text of every attestation by a member, oldest first.
 
     A comment that somebody else edited is not its author's word. It keeps its place
-    without its text, so that an older attestation does not count again. For the same
-    reason, any heading that names a hardware attestation is kept here.
+    without its text, so that an older attestation does not count again. That holds for
+    any such comment, because the edit may have removed the heading; a new attestation
+    solves it. For the same reason, any heading that names one is kept here.
     """
     return [
         (
@@ -192,7 +193,7 @@ def attestation_comments(pr: dict) -> list[tuple[str, str]]:
         for c in pr["comments"]["nodes"]
         if c["author"]
         and c["authorAssociation"] in MEMBERS
-        and TITLE.match(c["body"].lstrip())
+        and (c["editor"] not in (None, c["author"]) or TITLE.match(c["body"].lstrip()))
     ]
 
 
