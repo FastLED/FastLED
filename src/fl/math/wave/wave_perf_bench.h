@@ -31,9 +31,10 @@ namespace wave_perf {
 struct WavePerfResult {
     bool success = false;
     const char* error = "";  // Set when success is false.
-    // Bytes the grids took from each heap; 0 where the heap cannot be read.
-    u32 grid_sram_bytes = 0;
-    u32 grid_psram_bytes = 0;
+    // Bytes the simulation (grids and object) took from each heap; 0 where the
+    // heap cannot be read.
+    u32 sim_sram_bytes = 0;
+    u32 sim_psram_bytes = 0;
     u32 total_us = 0;
     double us_per_update = 0.0;
     double us_per_cell_per_update = 0.0;
@@ -114,7 +115,7 @@ inline fl::unique_ptr<WaveSimulation2D_Real> makeBenchSim(
     return sim;
 }
 
-// makeBenchSim(), and record in `r` which heap the grids came from. PSRAM is a
+// makeBenchSim(), and record in `r` what it took from each heap. PSRAM is a
 // wish: without enough of it the grids go to internal RAM.
 inline fl::unique_ptr<WaveSimulation2D_Real> makeMeasuredSim(
     u32 W, u32 H, LaplacianStencil stencil, GridStorage storage,
@@ -127,10 +128,10 @@ inline fl::unique_ptr<WaveSimulation2D_Real> makeMeasuredSim(
     }
     const HeapInfo after = getFreeHeap();
     if (before.free_sram > after.free_sram) {
-        r.grid_sram_bytes = static_cast<u32>(before.free_sram - after.free_sram);
+        r.sim_sram_bytes = static_cast<u32>(before.free_sram - after.free_sram);
     }
     if (before.free_psram > after.free_psram) {
-        r.grid_psram_bytes = static_cast<u32>(before.free_psram - after.free_psram);
+        r.sim_psram_bytes = static_cast<u32>(before.free_psram - after.free_psram);
     }
     return sim;
 }
@@ -191,7 +192,8 @@ inline WavePerfResult runWavePerf(
     if (!sim) {
         return r;
     }
-    constexpr u32 kCountRounds = 8;  // two updates each
+    // Two updates each.
+    constexpr u32 kCountRounds = InstructionCounter::kSupported ? 8 : 0;
     const u32 trial = fl::micros();
     sim->update();
     const u32 now = fl::micros();

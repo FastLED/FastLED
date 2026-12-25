@@ -296,7 +296,7 @@ If the project agrees with this report, file the following as focused sub-issues
 4. ~~**`perf(wave): tile-level active-region tracking in WaveSimulation2D update`**~~ (measured, no clear win) — §G1 above. Extends the existing `useChangeGrid` infrastructure. Win is biggest on ESP32-S3 with PSRAM-backed large grids.
 5. ~~**`perf(wave): Q7 grid storage option for memory-constrained targets`**~~ (measured, visible errors) — §H1 above. Templated `Storage = i16 | i8` parameter on the inner classes.
 
-**SIMD work:** this survey originally asked for #3106 / #3107 / #3108 to stay on hold behind items 1, 2 and 4. Item 1 is void and item 2 landed in #3145. The host backend (#3106) has landed; #3107 (ESP32-S3 PIE) and #3108 (Teensy 4 DSP) still need on-device measurements.
+**SIMD work:** this survey originally asked for #3106 / #3107 / #3108 to stay on hold behind items 1, 2 and 4. Item 1 is void and item 2 landed in #3145. The host backend (#3106) has landed; #3107 (ESP32-S3 PIE) is measured in `wave2d_perf_baselines_2026q4.md`, in a build with FastLED#5791, which implements it; #3108 (Teensy 4 DSP) still needs on-device measurements.
 
 Device baselines for the ESP32-C6 and ESP32-S3: [wave2d_perf_baselines_2026q4.md](wave2d_perf_baselines_2026q4.md).
 

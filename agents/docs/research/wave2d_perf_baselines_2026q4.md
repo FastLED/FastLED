@@ -28,8 +28,9 @@ The 9-point stencil needs three times the instructions of the 5-point one.
 Chip revision v0.2, environment `esp32s3_opi_psram8` (octal PSRAM). FastLED has
 no instruction counter for Xtensa.
 
-**The default grids are in PSRAM on this board.** `wave2dPerf` reports which heap
-the grids took: with `storage: "default"` it was PSRAM only. FastLED#3117 meant to
+**The default grids are in PSRAM on this board.** `wave2dPerf` reports what
+the simulation took from each heap: with `storage: "default"` a 64x64 one took
+17,928 bytes of PSRAM and 112 of internal RAM, which is the object without grids. FastLED#3117 meant to
 move them to internal RAM, but `fl::vector` allocates through `fl::Malloc`, which
 tries PSRAM first on ESP32. `WaveSimulation2D_Real::InternalStorage` forces
 internal RAM.
