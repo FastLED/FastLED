@@ -146,6 +146,19 @@ def frame_gaps(case: GapCase, result: JsonObject) -> list[int | None]:
     return gaps
 
 
+def nothing_was_sent(result: JsonObject) -> bool:
+    """True if every frame has a working capture of a silent line."""
+    spans, line_idles, captures_ok = (
+        _ints(result, key) for key in ("spanUs", "lineIdle", "captureOk")
+    )
+    return (
+        len(spans) == len(line_idles) == len(captures_ok) > 0
+        and not any(spans)
+        and all(line_idles)
+        and all(captures_ok)
+    )
+
+
 def evaluate(
     case: GapCase, wifi: bool, result: JsonObject, refuses_long: bool = False
 ) -> GapVerdict:
@@ -164,7 +177,7 @@ def evaluate(
             f"{label}: no Wi-Fi scan started (esp_err {result.get('wifiScanError')})",
         )
 
-    if refuses_long and case.crosses_chunk and not any(_ints(result, "spanUs")):
+    if refuses_long and case.crosses_chunk and nothing_was_sent(result):
         return GapVerdict(True, f"{label}: not sent, too long for SPI on this chip")
 
     frames = frame_gaps(case, result)

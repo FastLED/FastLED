@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+
+from ci.autoresearch.args import SKIPS_DRIVER_TESTS_FLAGS, Args
 from ci.autoresearch.spi_gap import CASES, CHUNK_US, GapCase, evaluate
 from ci.util.json_types import JsonObject
 
@@ -25,6 +28,7 @@ def _result(gaps_ns: list[int], span_us: int = PAST_BOUNDARY_US) -> JsonObject:
         "idleMidFrame": [0 for _ in gaps_ns],
         "truncated": [0 for _ in gaps_ns],
         "lineIdle": [0 for _ in gaps_ns],
+        "captureOk": [1 for _ in gaps_ns],
     }
 
 
@@ -79,12 +83,37 @@ def test_second_boundary_is_judged_at_its_own_time() -> None:
 
 def test_silence_is_expected_only_where_long_strips_are_refused() -> None:
     silent = _result([0] * 4, 0)
+    silent["lineIdle"] = [1] * 4
     assert evaluate(TWO_CHUNKS, False, silent, refuses_long=True).ok
     assert not evaluate(TWO_CHUNKS, False, silent).ok
     assert not evaluate(ONE_CHUNK, False, silent, refuses_long=True).ok
     # A gap still fails there.
     gap = _result([600_000] * 4)
     assert not evaluate(TWO_CHUNKS, False, gap, refuses_long=True).ok
+
+
+def test_a_failed_capture_is_no_proof_that_the_strip_was_refused() -> None:
+    silent = _result([0] * 4, 0)
+    silent["lineIdle"] = [1] * 4
+    for key, value in (
+        ("captureOk", [1, 1, 0, 1]),  # the receiver or the driver failed once
+        ("captureOk", []),  # older firmware
+        ("lineIdle", [1, 1, 0, 1]),  # something was sent
+    ):
+        broken: JsonObject = {**silent, key: list(value)}
+        assert not evaluate(TWO_CHUNKS, False, broken, refuses_long=True).ok
+
+
+@pytest.mark.parametrize("name", ["simd", "net", "usb_console"])
+def test_spi_gap_rejects_modes_that_skip_it(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert name in SKIPS_DRIVER_TESTS_FLAGS
+    mode = "--" + name.replace("_", "-")
+    assert Args.parse_args(["esp32c6", "--spi", "--spi-gap"]).spi_gap
+    with pytest.raises(SystemExit):
+        Args.parse_args(["esp32c6", "--spi", "--spi-gap", mode])
+    assert f"--spi-gap would not run with: {mode}" in capsys.readouterr().err
 
 
 def test_capture_ending_before_the_boundary_proves_nothing() -> None:

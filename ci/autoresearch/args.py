@@ -79,8 +79,8 @@ MEMORY_BENCH_CONFLICT_FLAGS = (
 )
 
 
-# Modes that return before the normal test matrix, where the wire check runs.
-WIRE_CHECK_CONFLICT_FLAGS = (
+# Modes that return before the normal test matrix, where --wire-check and --spi-gap run.
+SKIPS_DRIVER_TESTS_FLAGS = (
     "simd",
     "coroutine",
     "ieee754",
@@ -1211,15 +1211,15 @@ See Also:
         wire_check = bench_values["wire_check"] is True
         if wire_check and not bench_values["parlio"]:
             parser.error("--wire-check requires --parlio")
-        if wire_check:
+        if wire_check or spi_gap:
             skipping = [
                 name
-                for name in WIRE_CHECK_CONFLICT_FLAGS
+                for name in SKIPS_DRIVER_TESTS_FLAGS
                 if bench_values.get(name) not in (None, False)
             ]
             if skipping:
                 parser.error(
-                    "--wire-check would not run with: "
+                    f"--{'wire-check' if wire_check else 'spi-gap'} would not run with: "
                     + ", ".join("--" + name.replace("_", "-") for name in skipping)
                 )
         ble_lifecycle = bench_values["ble_lifecycle"] is True

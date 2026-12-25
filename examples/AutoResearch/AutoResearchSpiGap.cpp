@@ -134,6 +134,7 @@ struct GapFrame {
     GapCapture cap;
     bool idle;
     bool lineIdle;
+    bool captureOk;
 };
 
 // getRawEdgeTimes() walks the whole capture on every call, so `chunk` is large.
@@ -173,6 +174,7 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
     // when the capture buffer filled up first; the data then ends early.
     // lineIdle is 1 when nothing was being sent as the capture was armed: the
     // receiver then starts at some later edge, so its times mean nothing.
+    // captureOk is 0 when the receiver or the driver failed in that frame.
     remote.bind("spiGapBench", [this](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
         response.set("success", false);
@@ -300,7 +302,7 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
                 rx->wait(20);
                 cap = scanCapture(*rx, edges);
             }
-            captures.push_back(GapFrame{armed, cap, idle, line_idle});
+            captures.push_back(GapFrame{armed, cap, idle, line_idle, ok && done});
             FastLED.watchdog().feed();
         }
 
@@ -325,6 +327,7 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
         fl::json idle_mid_frame = fl::json::array();
         fl::json truncated = fl::json::array();
         fl::json line_idle = fl::json::array();
+        fl::json capture_ok = fl::json::array();
         for (const GapFrame& f : captures) {
             armed_us.push_back(static_cast<int64_t>(f.armedUs));
             span_us.push_back(static_cast<int64_t>(f.cap.spanNs / 1000u));
@@ -334,6 +337,7 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
             idle_mid_frame.push_back(f.idle ? 1 : 0);
             truncated.push_back(f.cap.edges > 0 && !f.cap.endsInIdle ? 1 : 0);
             line_idle.push_back(f.lineIdle ? 1 : 0);
+            capture_ok.push_back(f.captureOk ? 1 : 0);
         }
         response.set("armedUs", armed_us);
         response.set("spanUs", span_us);
@@ -342,6 +346,7 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
         response.set("idleMidFrame", idle_mid_frame);
         response.set("truncated", truncated);
         response.set("lineIdle", line_idle);
+        response.set("captureOk", capture_ok);
         return response;
 #endif
     });
