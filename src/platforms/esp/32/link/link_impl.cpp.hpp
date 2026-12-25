@@ -305,7 +305,6 @@ private:
 struct WorkerContext {
     explicit WorkerContext(fl::shared_ptr<CallbackSet> cbs) FL_NO_EXCEPT
         : mCallbacks(fl::move(cbs)),
-          mStaNetif(nullptr),
           mNvsHandle(0),
           mNvsOpen(false),
           mManageWifi(false),
@@ -753,11 +752,11 @@ struct WorkerContext {
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
             return false;
         }
-        mStaNetif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-        if (!mStaNetif) {
-            mStaNetif = esp_netif_create_default_wifi_sta();
+        esp_netif_t* sta_netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+        if (!sta_netif) {
+            sta_netif = esp_netif_create_default_wifi_sta();
         }
-        if (!mStaNetif) {
+        if (!sta_netif) {
             return false;
         }
         wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -776,7 +775,7 @@ struct WorkerContext {
             }
         }
         if (hostname && hostname[0] != '\0') {
-            esp_netif_set_hostname(mStaNetif, hostname);
+            esp_netif_set_hostname(sta_netif, hostname);
         }
         if (ssid && ssid[0] != '\0') {
             wifi_config_t wifi_cfg = {};
@@ -805,13 +804,8 @@ struct WorkerContext {
     }
 
     bool hasIpAddress() FL_NO_EXCEPT {
-        esp_netif_t* netif = mStaNetif;
-        if (!netif) {
-            netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-            if (netif) {
-                mStaNetif = netif;
-            }
-        }
+        // Looked up each time: turning Wi-Fi off frees the interface.
+        esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
         if (netifHasUsableIp(netif)) {
             return true;
         }
@@ -1319,7 +1313,6 @@ struct WorkerContext {
     fl::shared_ptr<WorkerContext> mSelfKeepAlive;
     fl::shared_ptr<CallbackSet> mCallbacks;
 
-    esp_netif_t* mStaNetif;
     nvs_handle_t mNvsHandle;
     bool mNvsOpen;
     bool mManageWifi;
@@ -1543,8 +1536,6 @@ private:
                 ctx->reportError("Wi-Fi initialization failed");
                 return false;
             }
-        } else {
-            ctx->mStaNetif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
         }
 
         // Generate boot nonce and (if needed) device key AFTER Wi-Fi/RF or

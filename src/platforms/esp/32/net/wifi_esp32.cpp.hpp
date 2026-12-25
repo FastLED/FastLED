@@ -253,8 +253,17 @@ void stop() FL_NO_EXCEPT {
     state.ap_active = false;
     if (state.driver_started) {
         esp_wifi_stop();
+        applyMode();  // both flags are clear: WIFI_MODE_NULL
         state.driver_started = false;
     }
+    // Release the interfaces too, as Arduino's WiFi.mode(WIFI_OFF) does. The RMT
+    // driver takes a registered Wi-Fi interface as "Wi-Fi active", so keeping
+    // them would hold strips on the reduced channel count for good (#5712).
+    // Destroying a null interface does nothing.
+    esp_netif_destroy_default_wifi(state.sta_netif);
+    esp_netif_destroy_default_wifi(state.ap_netif);
+    state.sta_netif = nullptr;
+    state.ap_netif = nullptr;
     state.status = Status::IDLE;
 }
 
