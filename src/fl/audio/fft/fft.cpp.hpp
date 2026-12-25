@@ -257,6 +257,19 @@ FFT::ImplCache &FFT::globalCache() FL_NO_EXCEPT {
 
 void FFT::run(const span<const fl::i16> &sample, Bins *out,
               const Args &args) FL_NO_EXCEPT {
+    runWith(sample, out, args, nullptr);
+}
+
+void FFT::run(const span<const fl::i16> &sample, Bins *out, const Args &args,
+              SpectraCache &cache) FL_NO_EXCEPT {
+    if (!cache.mSpectra) {
+        cache.mSpectra = Impl::makeSpectra();
+    }
+    runWith(sample, out, args, cache.mSpectra.get());
+}
+
+void FFT::runWith(const span<const fl::i16> &sample, Bins *out,
+                  const Args &args, Spectra *spectra) FL_NO_EXCEPT {
     Args args2 = args;
     args2.samples = sample.size();
     // Fetch cached impl (thread-safe), then run FFT outside the lock.
@@ -274,18 +287,7 @@ void FFT::run(const span<const fl::i16> &sample, Bins *out,
         out->setLinearParams(args.fmin, args.fmax);
         return;
     }
-    impl->run(sample, out);
-}
-
-void FFT::run(const span<const fl::i16> &sample, Bins *out, const Args &args,
-              SpectraCache &cache) FL_NO_EXCEPT {
-    if (!cache.mSpectra) {
-        cache.mSpectra = Impl::makeSpectra();
-    }
-    Args args2 = args;
-    args2.samples = sample.size();
-    fl::shared_ptr<Impl> impl = globalCache().get_or_create(args2);
-    impl->run(sample, out, cache.mSpectra.get());
+    impl->run(sample, out, spectra);
 }
 
 void FFT::clear() FL_NO_EXCEPT { globalCache().clear(); }

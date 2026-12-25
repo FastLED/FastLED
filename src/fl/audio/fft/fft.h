@@ -205,6 +205,10 @@ class FFT {
 
   private:
     struct ImplCache;
+    // Null `spectra`: share nothing. Writes silence when there is no FFT for
+    // this sample count.
+    static void runWith(const span<const i16> &sample, Bins *out,
+                        const Args &args, Spectra *spectra) FL_NO_EXCEPT;
     // Global LRU kernel cache — shared across all FFT / AudioContext instances.
     static ImplCache &globalCache() FL_NO_EXCEPT;
 };
