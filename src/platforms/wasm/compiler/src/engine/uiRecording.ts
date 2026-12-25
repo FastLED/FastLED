@@ -127,11 +127,14 @@ export interface UIRecorderStatus {
 
 export class UIRecorder {
   private startedAt: number | null = null;
+  /** Same moment as `startedAt`, on a clock that never steps backwards. */
+  private startedTick = 0;
   private recordingId: string | null = null;
   private extraMetadata: Record<string, unknown> = {};
   private events: UIRecordingEvent[] = [];
   private known = new Map<string, Record<string, unknown>>();
   private last: UIRecording | null = null;
+  private overflowed = false;
 
   constructor(
     private readonly surface: ControlSurface,
@@ -153,9 +156,10 @@ export class UIRecorder {
       return this.recordingId;
     }
     this.recordingId = `ui_recording_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
-    this.startedAt = Date.now();
+    this.markStart();
     this.extraMetadata = { ...metadata };
     this.events = [];
+    this.overflowed = false;
     this.known.clear();
     this.last = null;
     this.log('log', `[UIRecorder] Recording started: ${this.recordingId}`);
@@ -167,7 +171,7 @@ export class UIRecorder {
     if (this.startedAt === null) {
       return null;
     }
-    const recording = this.snapshot(Date.now());
+    const recording = this.snapshot(true);
     this.startedAt = null;
     this.last = recording;
     this.log(
@@ -179,7 +183,7 @@ export class UIRecorder {
 
   /** The recording in progress, or else the last finished or imported one. */
   current(): UIRecording | null {
-    return this.startedAt !== null ? this.snapshot(null) : this.last;
+    return this.startedAt !== null ? this.snapshot(false) : this.last;
   }
 
   exportJson(): string | null {
@@ -200,7 +204,7 @@ export class UIRecorder {
     this.known.clear();
     this.last = null;
     if (this.startedAt !== null) {
-      this.startedAt = Date.now();
+      this.markStart();
       this.syncElements();
     }
     this.log('log', '[UIRecorder] Recording cleared');
@@ -252,33 +256,42 @@ export class UIRecorder {
     };
   }
 
+  private markStart(): void {
+    this.startedAt = Date.now();
+    this.startedTick = performance.now();
+  }
+
   private elapsed(): number {
-    return this.startedAt === null ? 0 : Date.now() - this.startedAt;
+    return this.startedAt === null ? 0 : Math.round(performance.now() - this.startedTick);
   }
 
   private push(event: UIRecordingEvent): void {
     this.events.push(event);
     if (this.events.length > MAX_EVENTS) {
-      if (this.events.length === MAX_EVENTS + 1) {
-        this.log('warn', `[UIRecorder] More than ${MAX_EVENTS} events; dropping the oldest`);
+      if (!this.overflowed) {
+        this.overflowed = true;
+        this.log('warn', `[UIRecorder] More than ${MAX_EVENTS} events; dropping the oldest changes`);
       }
-      this.events.shift();
+      // Replay needs the `add` events: they hold the values recording began with.
+      const oldest = this.events.findIndex((candidate) => candidate.type === 'update');
+      this.events.splice(Math.max(0, oldest), 1);
     }
   }
 
-  private snapshot(endedAt: number | null): UIRecording {
+  private snapshot(finished: boolean): UIRecording {
     const startedAt = this.startedAt ?? Date.now();
+    const totalDuration = this.elapsed();
     return {
       recording: {
         version: FORMAT_VERSION,
         startTime: new Date(startedAt).toISOString(),
-        ...(endedAt === null ? {} : { endTime: new Date(endedAt).toISOString() }),
+        ...(finished ? { endTime: new Date(startedAt + totalDuration).toISOString() } : {}),
         metadata: {
           layoutMode: 'unknown',
           ...this.extraMetadata,
           recordingId: this.recordingId ?? '',
           eventCount: this.events.length,
-          ...(endedAt === null ? { status: 'in_progress' } : { totalDuration: endedAt - startedAt }),
+          ...(finished ? { totalDuration } : { status: 'in_progress' }),
         },
       },
       events: [...this.events],
@@ -324,6 +337,12 @@ export class UIPlayer {
     this.onChange();
   }
 
+  unload(): void {
+    this.stop();
+    this.recording = null;
+    this.onChange();
+  }
+
   start(): boolean {
     if (!this.recording) {
       this.log('warn', '[UIPlayback] No recording loaded');
@@ -333,7 +352,7 @@ export class UIPlayer {
       this.resume();
     } else if (this.state === 'stopped') {
       this.state = 'playing';
-      this.anchoredAt = Date.now();
+      this.anchoredAt = performance.now();
       this.log('log', `[UIPlayback] Playback started from event ${this.index} at speed ${this.speed}x`);
       this.onChange();
       this.schedule();
@@ -353,7 +372,7 @@ export class UIPlayer {
   resume(): void {
     if (this.state !== 'paused') return;
     this.state = 'playing';
-    this.anchoredAt = Date.now();
+    this.anchoredAt = performance.now();
     this.log('log', '[UIPlayback] Playback resumed');
     this.onChange();
     this.schedule();
@@ -375,18 +394,24 @@ export class UIPlayer {
     this.cancelTimer();
     const target = Math.min(this.duration(), Math.max(0, timestamp));
     const { events } = this.recording;
-    const latest = new Map<string, UIRecordingEvent>();
-    this.index = 0;
-    while (this.index < events.length && events[this.index].timestamp <= target) {
-      const event = events[this.index];
-      latest.set(event.elementId, event);
-      this.index += 1;
-    }
-    for (const event of latest.values()) {
-      this.execute(event);
+    const nextIndex = events.findIndex((event) => event.timestamp > target);
+    this.index = nextIndex === -1 ? events.length : nextIndex;
+    const values = new Map<string, unknown>();
+    events.forEach((event, i) => {
+      if (event.type === 'remove') return;
+      if (i < this.index) {
+        const value = event.type === 'update' ? event.data.value : event.data.elementConfig?.value;
+        if (value !== undefined) values.set(event.elementId, value);
+      } else if (event.type === 'update' && !values.has(event.elementId)) {
+        // Not changed yet at the target: what it was before its first change.
+        values.set(event.elementId, event.data.previousValue);
+      }
+    });
+    for (const [elementId, value] of values) {
+      this.restore(elementId, value, 'SEEK', true);
     }
     this.position = target;
-    this.anchoredAt = Date.now();
+    this.anchoredAt = performance.now();
     this.log('log', `[UIPlayback] Seeked to ${target}ms (event ${this.index})`);
     this.onChange();
     if (this.state === 'playing') this.schedule();
@@ -420,17 +445,18 @@ export class UIPlayer {
     if (!this.recording) return 0;
     const { events, recording } = this.recording;
     const declared = recording.metadata.totalDuration;
-    return Math.max(typeof declared === 'number' ? declared : 0, events[events.length - 1]?.timestamp ?? 0);
+    const usable = typeof declared === 'number' && Number.isFinite(declared) ? declared : 0;
+    return Math.max(usable, events[events.length - 1]?.timestamp ?? 0);
   }
 
   /** Position in the recording right now. */
   private now(): number {
-    return this.state === 'playing' ? this.position + (Date.now() - this.anchoredAt) * this.speed : this.position;
+    return this.state === 'playing' ? this.position + (performance.now() - this.anchoredAt) * this.speed : this.position;
   }
 
   private reanchor(): void {
     this.position = this.now();
-    this.anchoredAt = Date.now();
+    this.anchoredAt = performance.now();
   }
 
   private cancelTimer(): void {
@@ -468,8 +494,16 @@ export class UIPlayer {
       return;
     }
     // An `add` carries the value the control had, so replay starts from the same state.
-    const recorded = event.type === 'update' ? event.data.value : event.data.elementConfig?.value;
-    if (recorded === undefined) {
+    if (event.type === 'update') {
+      this.restore(elementId, event.data.value, 'UPDATE', false);
+    } else {
+      this.restore(elementId, event.data.elementConfig?.value, 'ADD', true);
+    }
+  }
+
+  private restore(elementId: string, recorded: unknown, reason: string, onlyIfDifferent: boolean): void {
+    // Labels, help and audio controls have no value; a damaged file may hold anything.
+    if (!isUIValue(recorded)) {
       return;
     }
     const element = this.surface.elements().find((candidate) => String(candidate.id) === elementId);
@@ -482,10 +516,10 @@ export class UIPlayer {
       this.log('warn', `[UIPlayback] ${element.name || elementId} cannot take ${JSON.stringify(recorded)}; skipped`);
       return;
     }
-    if (event.type === 'add' && this.surface.value(elementId) === value) {
+    if (onlyIfDifferent && this.surface.value(elementId) === value) {
       return;
     }
     this.surface.apply(elementId, value);
-    this.log('log', `[UIPlayback] Replayed ${event.type.toUpperCase()}: ${elementId} = ${value}`);
+    this.log('log', `[UIPlayback] Replayed ${reason}: ${elementId} = ${value}`);
   }
 }

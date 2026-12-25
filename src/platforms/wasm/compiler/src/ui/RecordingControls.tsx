@@ -71,7 +71,7 @@ export function RecordingControls() {
           const file = event.target.files?.[0];
           // Allows the same file to be chosen again.
           event.target.value = '';
-          if (file) void file.text().then((text) => uiRecordingSession.loadRecording(text));
+          if (file) void uiRecordingSession.loadFile(file);
         }}
       />
     </div>
