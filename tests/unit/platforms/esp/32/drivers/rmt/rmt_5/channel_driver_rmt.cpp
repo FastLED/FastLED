@@ -1036,9 +1036,10 @@ FL_TEST_CASE("RMT5 driver - failed submission releases the frame") {
     FL_SUBCASE("single strip") {}
     FL_SUBCASE("multiple strips") {
         driver->enqueue(second);
-        // Rebinding the idle channel in-place keeps the original handle.
+        // Both channels exist before the first strip starts (#5712), so the
+        // second strip keeps its own.
         retry = second;
-        retryHandle = 1;
+        retryHandle = 2;
     }
     driver->show();
     mock.setTransmitFailure(false);
@@ -1617,6 +1618,10 @@ void checkNetworkPoolFrame(ChannelEngineRMT& driver, Rmt5PeripheralMock& mock,
     driver.show();
     FL_CHECK_EQ(mock.getTransmissionHistory().size() - before, channels);
     FL_CHECK_EQ(mock.getChannelCount(), channels);
+    // Creating a channel while a strip is sending can corrupt that strip, so
+    // every channel must exist before the first one starts.
+    FL_REQUIRE_GT(mock.getTransmissionHistory().size(), before);
+    FL_CHECK_EQ(mock.getTransmissionHistory()[before].channel_count, channels);
     drainFrame(driver, mock);
     FL_CHECK(driver.poll() == DriverState::READY);
 
