@@ -19,6 +19,7 @@
 #include "fl/stl/cstring.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/singleton.h"
+#include "platforms/esp/32/net/netif_ip.h"
 
 FL_EXTERN_C_BEGIN
 // IWYU pragma: begin_keep
@@ -125,17 +126,13 @@ bool applyMode() FL_NO_EXCEPT {
     return true;
 }
 
-fl::string netifIp(esp_netif_t *netif) FL_NO_EXCEPT {
-    if (netif == nullptr) {
-        return fl::string();
-    }
-    esp_netif_ip_info_t info;
-    if (esp_netif_get_ip_info(netif, &info) != ESP_OK ||
-        info.ip.addr == 0) {
+fl::string netifIp(const char *if_key) FL_NO_EXCEPT {
+    const fl::platforms::NetifIp state = fl::platforms::readNetifIp(if_key);
+    if (state.ip.addr == 0) {
         return fl::string();
     }
     char buf[16];
-    esp_ip4addr_ntoa(&info.ip, buf, sizeof(buf));
+    esp_ip4addr_ntoa(&state.ip, buf, sizeof(buf));
     return fl::string(buf);
 }
 
@@ -259,11 +256,14 @@ void stop() FL_NO_EXCEPT {
     // Release the interfaces too, as Arduino's WiFi.mode(WIFI_OFF) does. The RMT
     // driver takes a registered Wi-Fi interface as "Wi-Fi active", so keeping
     // them would hold strips on the reduced channel count for good (#5712).
-    // Destroying a null interface does nothing.
+    // Before ESP-IDF 5.2 freeing one can race a reader on another task, so they
+    // stay registered there. Destroying a null interface does nothing.
+#if FL_NETIF_DESTROY_IS_SERIALIZED
     esp_netif_destroy_default_wifi(state.sta_netif);
     esp_netif_destroy_default_wifi(state.ap_netif);
     state.sta_netif = nullptr;
     state.ap_netif = nullptr;
+#endif
     state.status = Status::IDLE;
 }
 
@@ -276,11 +276,11 @@ bool isConnected() FL_NO_EXCEPT {
 }
 
 fl::string ipAddress() FL_NO_EXCEPT {
-    return netifIp(wifiState().sta_netif);
+    return wifiState().sta_netif ? netifIp("WIFI_STA_DEF") : fl::string();
 }
 
 fl::string apIpAddress() FL_NO_EXCEPT {
-    return netifIp(wifiState().ap_netif);
+    return wifiState().ap_netif ? netifIp("WIFI_AP_DEF") : fl::string();
 }
 
 } // namespace wifi

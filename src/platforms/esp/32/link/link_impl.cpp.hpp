@@ -3,6 +3,7 @@
 /// @file platforms/esp/32/link/link_impl.cpp.hpp
 /// @brief Pure ESP-IDF FastLED Link implementation (zero Arduino/cJSON/sprintf/crt_bundle bloat).
 
+#include "platforms/esp/32/net/netif_ip.h"
 #include "platforms/esp/32/ota_slot_lock.h"
 #include "platforms/esp/32/sntp_lock.h"
 #include "platforms/link.h"
@@ -190,14 +191,6 @@ inline bool copyCString(fl::vector<char>& dst, const char* src) FL_NO_EXCEPT {
 
 inline const char* cStrOrEmpty(const fl::vector<char>& buf) FL_NO_EXCEPT {
     return buf.empty() ? "" : buf.data();
-}
-
-inline bool netifHasUsableIp(esp_netif_t* netif) FL_NO_EXCEPT {
-    if (!netif || !esp_netif_is_netif_up(netif)) {
-        return false;
-    }
-    esp_netif_ip_info_t ip = {};
-    return esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0;
 }
 
 /// Thread-safe callback holder shared between ESP32Link and its worker context.
@@ -804,24 +797,18 @@ struct WorkerContext {
     }
 
     bool hasIpAddress() FL_NO_EXCEPT {
-        // Looked up each time: turning Wi-Fi off frees the interface.
-        esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-        if (netifHasUsableIp(netif)) {
+        if (netifHasUsableIp("WIFI_STA_DEF")) {
             return true;
         }
         // For externally configured networks (e.g., Ethernet), fall back to the
         // default netif (IDF 5.1+) or ETH_DEF (IDF < 5.1) when WIFI_STA_DEF has no IP.
         if (!mManageWifi) {
-            esp_netif_t* alt = nullptr;
 #if defined(ESP_IDF_VERSION) && defined(ESP_IDF_VERSION_VAL) && \
     (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 1, 0))
-            alt = esp_netif_get_default_netif();
+            return netifHasUsableIp(nullptr);
 #else
-            alt = esp_netif_get_handle_from_ifkey("ETH_DEF");
+            return netifHasUsableIp("ETH_DEF");
 #endif
-            if (alt && alt != netif && netifHasUsableIp(alt)) {
-                return true;
-            }
         }
         return false;
     }

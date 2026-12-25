@@ -8,6 +8,7 @@
 ///        - Self-deleting FreeRTOS worker frees stack RAM once synced & cached.
 
 #include "platforms/esp/32/fastled_root_certs.h"
+#include "platforms/esp/32/net/netif_ip.h"
 #include "platforms/esp/32/sntp_lock.h"
 #include "platforms/world_clock.h"
 
@@ -243,12 +244,7 @@ inline void applyPosixTzToLibc(const char* posix_tz, i32 utc_offset_sec) FL_NO_E
 }
 
 inline bool staHasIp() FL_NO_EXCEPT {
-    esp_netif_t* sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-    if (!sta || !esp_netif_is_netif_up(sta)) {
-        return false;
-    }
-    esp_netif_ip_info_t ip = {};
-    return esp_netif_get_ip_info(sta, &ip) == ESP_OK && ip.ip.addr != 0;
+    return netifHasUsableIp("WIFI_STA_DEF");
 }
 
 inline u32 currentStaSsidHash() FL_NO_EXCEPT {
