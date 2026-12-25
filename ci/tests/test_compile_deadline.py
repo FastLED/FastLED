@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
+import psutil
 import pytest
 from running_process import RunningProcess
 
@@ -25,6 +26,15 @@ def _short_thresholds(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(compile_mod, "load_scale", lambda: 1.0)
 
 
+# Outlives the test run: only a kill ends it, however slow the host is.
+_HANGING_CHILD = [sys.executable, "-c", "import time; time.sleep(3600)"]
+
+
+def _was_killed(proc: RunningProcess) -> bool:
+    """True when the process has ended, and not by itself."""
+    return proc.poll() not in (None, 0)
+
+
 def test_silent_child_is_diagnosed_and_killed_before_deadline_returns(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -33,31 +43,136 @@ def test_silent_child_is_diagnosed_and_killed_before_deadline_returns(
     monkeypatch.setattr(
         "ci.util.test_env.dump_thread_stacks", lambda: dumps.append("dumped")
     )
-    proc = RunningProcess(
-        [
-            sys.executable,
-            "-c",
-            "import time; time.sleep(10)",
-        ],
-        auto_run=True,
-        check=False,
-    )
-    started = time.monotonic()
+    proc = RunningProcess(_HANGING_CHILD, auto_run=True, check=False)
     with pytest.raises(compile_mod._CompileDeadlineExceeded):
         list(
             compile_mod._monitored_compile_lines(
-                proc, command=["meson", "compile"], target="smoke", started=started
+                proc,
+                command=["meson", "compile"],
+                target="smoke",
+                started=time.monotonic(),
             )
         )
-    # Process-tree cleanup can take several seconds on a loaded runner.
-    assert time.monotonic() - started < 8
-    assert proc.poll() is not None
+    assert _was_killed(proc)
     stderr = capsys.readouterr().err
     assert stderr.count("Compiler still quiet") == 1
     assert stderr.count("Sustained silence") == 1
     assert "Hard compilation deadline exceeded" in stderr
     assert "PID" in stderr and "target=smoke" in stderr
     assert dumps == ["dumped"]
+
+
+_CHILD_WITH_GRANDCHILD = """
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
+print(child.pid, flush=True)
+time.sleep(3600)
+"""
+
+
+# Like Ninja: the wrapper leads its own process group, and stays uncollected
+# as long as the compiler it left behind holds the output pipe.
+_CHILD_WITH_ORPHAN = """
+import subprocess, sys, time
+wrapper = (
+    "import subprocess, sys; print(subprocess.Popen("
+    "[sys.executable, '-c', 'import time; time.sleep(3600)']).pid, flush=True)"
+)
+subprocess.Popen([sys.executable, "-c", wrapper], start_new_session=True)
+time.sleep(3600)
+"""
+
+
+def _has_ended(process: psutil.Process) -> bool:
+    try:
+        # An init that reaps late may leave a zombie, which runs nothing.
+        process.wait(timeout=60)
+        return True
+    except psutil.TimeoutExpired:
+        return process.status() == psutil.STATUS_ZOMBIE
+
+
+def _hang_with_grandchild(
+    monkeypatch: pytest.MonkeyPatch, child: str = _CHILD_WITH_GRANDCHILD
+) -> psutil.Process:
+    """Run into the deadline and return the grandchild, a stand-in compiler."""
+    _short_thresholds(monkeypatch)
+    monkeypatch.setattr("ci.util.test_env.dump_thread_stacks", lambda: None)
+    proc = RunningProcess([sys.executable, "-c", child], auto_run=True, check=False)
+    grandchild = psutil.Process(int(proc.get_next_line(timeout=60)))
+    with pytest.raises(compile_mod._CompileDeadlineExceeded):
+        list(
+            compile_mod._monitored_compile_lines(
+                proc,
+                command=["meson", "compile"],
+                target="smoke",
+                started=time.monotonic(),
+            )
+        )
+    assert _was_killed(proc)
+    return grandchild
+
+
+def test_deadline_also_ends_the_compilers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    grandchild = _hang_with_grandchild(monkeypatch)
+    # An init that reaps late may leave a zombie, which runs nothing.
+    assert not grandchild.is_running() or grandchild.status() == psutil.STATUS_ZOMBIE
+    assert "Still running" not in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_deadline_also_ends_a_compiler_whose_wrapper_has_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    orphan = _hang_with_grandchild(monkeypatch, _CHILD_WITH_ORPHAN)
+    try:
+        assert _has_ended(orphan)
+    finally:
+        if orphan.is_running():
+            orphan.kill()
+
+
+def test_diagnostics_are_loaded_before_the_build_can_hang() -> None:
+    script = """
+import sys, time
+from running_process import RunningProcess
+from ci.meson import compile as compile_mod
+needed = {"psutil", "ci.util.test_env"}
+assert not needed & set(sys.modules), "nothing left to prove"
+proc = RunningProcess([sys.executable, "-c", "print(1)"], auto_run=True, check=False)
+next(compile_mod._monitored_compile_lines(
+    proc, command=[], target=None, started=time.monotonic()))
+assert needed <= set(sys.modules)
+"""
+    done = RunningProcess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).parents[2],
+        check=False,
+        capture_output=False,
+        timeout=120,
+    )
+    assert done.returncode == 0
+
+
+def test_a_compiler_that_survives_the_kill_is_named(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    waits: list[float] = []
+
+    def nothing_ends(
+        procs: list[psutil.Process], timeout: float
+    ) -> tuple[list[psutil.Process], list[psutil.Process]]:
+        waits.append(timeout)
+        return [], procs
+
+    monkeypatch.setattr(psutil, "wait_procs", nothing_ends)
+    grandchild = _hang_with_grandchild(monkeypatch)
+    assert f"Still running after the kill: PID {grandchild.pid}" in (
+        capsys.readouterr().err
+    )
+    assert waits == [compile_mod._COMPILE_KILL_WAIT_SECONDS]
 
 
 def test_progressing_child_can_be_quiet_for_more_than_warning_threshold(
@@ -123,11 +238,7 @@ def test_compile_timeout_is_a_nonretryable_failure(
     real_process = RunningProcess
 
     def slow_process(*_args: object, **_kwargs: object) -> RunningProcess:
-        return real_process(
-            [sys.executable, "-c", "import time; time.sleep(10)"],
-            auto_run=True,
-            check=False,
-        )
+        return real_process(_HANGING_CHILD, auto_run=True, check=False)
 
     monkeypatch.setattr(compile_mod, "RunningProcess", slow_process)
     result = compile_mod.compile_meson(build_dir, target="smoke", quiet=True)
@@ -265,11 +376,7 @@ def test_retry_uses_original_compile_deadline(
     children: list[RunningProcess] = []
 
     def slow_retry(*_args: object, **_kwargs: object) -> RunningProcess:
-        child = real_process(
-            [sys.executable, "-c", "import time; time.sleep(10)"],
-            auto_run=True,
-            check=False,
-        )
+        child = real_process(_HANGING_CHILD, auto_run=True, check=False)
         children.append(child)
         return child
 
@@ -290,7 +397,7 @@ def test_retry_uses_original_compile_deadline(
             output_formatter=None,
         )
     assert len(children) == 1
-    assert children[0].poll() is not None
+    assert _was_killed(children[0])
 
 
 def test_streaming_full_build_enforces_deadline_while_child_is_silent(
@@ -305,23 +412,15 @@ def test_streaming_full_build_enforces_deadline_while_child_is_silent(
     children: list[RunningProcess] = []
 
     def slow_process(*_args: object, **_kwargs: object) -> RunningProcess:
-        child = real_process(
-            [sys.executable, "-c", "import time; time.sleep(10)"],
-            auto_run=True,
-            check=False,
-        )
+        child = real_process(_HANGING_CHILD, auto_run=True, check=False)
         children.append(child)
         return child
 
     monkeypatch.setattr(streaming, "RunningProcess", slow_process)
-    started = time.monotonic()
     result = streaming.stream_compile_only(build_dir, compile_timeout=0.2)
-    # Match the direct monitor test: process-tree cleanup has its own grace
-    # period, but must still finish before the child's natural ten-second exit.
-    assert time.monotonic() - started < 8
     assert not result.success
     assert "Hard compilation deadline exceeded" in result.compile_output
-    assert len(children) == 1 and children[0].poll() is not None
+    assert len(children) == 1 and _was_killed(children[0])
 
 
 def test_streaming_stale_recovery_gets_only_remaining_compile_time(

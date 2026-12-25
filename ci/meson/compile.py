@@ -3,6 +3,7 @@
 import math
 import os
 import re
+import signal
 import sys
 import time
 from collections import deque
@@ -11,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, cast
 
-from running_process import RunningProcess, terminate_process_tree
+from running_process import RunningProcess
 
 from ci.compile_pch import is_stale_pch_error, purge_pch_artifacts
 from ci.early_exit_cache import native_source_content_hash
@@ -69,6 +70,8 @@ _COMPILE_CI_ABSOLUTE_CAP_SECONDS = 2400.0
 _COMPILE_QUIET_WARNING_SECONDS = 300.0
 _COMPILE_QUIET_DUMP_SECONDS = 600.0
 _COMPILE_POLL_SECONDS = 1.0
+# How long to wait for killed compilers to disappear.
+_COMPILE_KILL_WAIT_SECONDS = 3.0
 
 
 class _CompileDeadlineExceeded(RuntimeError):
@@ -105,6 +108,66 @@ def _compile_process_tree(pid: int | None) -> str:
         return f"Process tree unavailable for PID {pid}: {exc}"
 
 
+def _kill_compile_tree(pid: int) -> None:
+    """Kill Meson and its compilers, and name those that do not go away.
+
+    Not ``running_process.terminate_process_tree``: before and after its kill
+    it reads arguments, environment and threads of every process on the host,
+    and its timeout does not cover that.
+
+    Ninja gives each command its own process group. That still finds a
+    compiler whose wrapper has ended, which is no longer in the tree.
+    """
+    import psutil  # noqa: PLC0415 - failure path only
+
+    try:
+        parent = psutil.Process(pid)
+        compilers = parent.children(recursive=True)
+    except psutil.NoSuchProcess:
+        return
+    groups: set[int] = set()
+    # Missing on Windows, which has no process groups of this kind.
+    getpgid: Callable[[int], int] | None = getattr(os, "getpgid", None)
+    killpg: Callable[[int, int], None] | None = getattr(os, "killpg", None)
+    sigkill: int | None = getattr(signal, "SIGKILL", None)
+    if getpgid is not None:
+        tree = {process.pid for process in compilers}
+        for compiler in compilers:
+            try:
+                group = getpgid(compiler.pid)
+            except ProcessLookupError:
+                continue
+            # Only groups led from inside the tree, never our own.
+            if group in tree:
+                groups.add(group)
+    # The parent first, so that it starts no further compiler.
+    for process in [parent, *compilers]:
+        try:
+            process.kill()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    if killpg is not None and sigkill is not None:
+        for group in groups:
+            try:
+                killpg(group, sigkill)
+            except (ProcessLookupError, PermissionError):
+                pass
+    _, alive = psutil.wait_procs(compilers, timeout=_COMPILE_KILL_WAIT_SECONDS)
+    pids: list[str] = []
+    for process in alive:
+        try:
+            # A zombie runs nothing; it only waits to be collected.
+            if process.status() != psutil.STATUS_ZOMBIE:
+                pids.append(f"PID {process.pid}")
+        except psutil.NoSuchProcess:
+            pass
+    if pids:
+        _ts_print(
+            f"[BUILD] Still running after the kill: {', '.join(pids)}",
+            file=sys.stderr,
+        )
+
+
 def _monitored_compile_lines(
     proc: RunningProcess,
     *,
@@ -122,6 +185,12 @@ def _monitored_compile_lines(
     """
     if deadline_seconds is None:
         deadline_seconds = _COMPILE_HARD_TIMEOUT_SECONDS
+    # Loaded while the build starts: on a slow disk the import takes seconds,
+    # and during a hang it would hold up the deadline check.
+    import psutil  # noqa: F401, PLC0415 - diagnostic-only import
+
+    from ci.util.test_env import dump_thread_stacks  # noqa: PLC0415
+
     absolute_cap = _absolute_compile_cap(deadline_seconds)
     last_output = time.monotonic()
     last_milestone = "starting Meson compile"
@@ -161,7 +230,7 @@ def _monitored_compile_lines(
                 _ts_print(_compile_process_tree(proc.pid), file=sys.stderr)
                 try:
                     if proc.pid is not None:
-                        terminate_process_tree(proc.pid, timeout_seconds=3.0)
+                        _kill_compile_tree(proc.pid)
                 except KeyboardInterrupt as ki:
                     handle_keyboard_interrupt(ki)
                     raise
@@ -195,8 +264,6 @@ def _monitored_compile_lines(
                     file=sys.stderr,
                 )
                 _ts_print(_compile_process_tree(proc.pid), file=sys.stderr)
-                from ci.util.test_env import dump_thread_stacks
-
                 try:
                     dump_thread_stacks()
                 except KeyboardInterrupt as ki:
