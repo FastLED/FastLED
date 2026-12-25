@@ -381,7 +381,7 @@ class HeapFragmenter {
 
 void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
     // Args: {txPin, lanePins, ledCount, ledCounts, watch, spanMs, frames, maxBlock,
-    //        skipBytes}
+    //        skipBytes, mixedTiming}
     //   lanePins: more strips, of ledCount LEDs each. Only one pin is captured.
     //   ledCounts: a length for each strip instead, txPin first.
     //   watch:    strip to capture, 0 = txPin.
@@ -392,6 +392,8 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
     //             the driver has to stream the frame. The last lane pin is
     //             then only used to get there, not for the frame.
     //   skipBytes: samples / 8 to ignore at the start of a window.
+    //   mixedTiming: all strips but the first are WS2813, so they are sent in
+    //             a group of their own. Watch strip 0 only.
     // One capture is shorter than a long frame, so each frame is sampled in one
     // window only. Together the windows of a round cover every bit, but a rare
     // fault outside the window of its own frame is not seen.
@@ -415,6 +417,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         const int skip_bytes = cfg["skipBytes"].as_int().value_or(kStaleBytes);
         const int watch = cfg["watch"].as_int().value_or(0);
         const int span_ms = cfg["spanMs"].as_int().value_or(0);
+        const bool mixed_timing = cfg["mixedTiming"].as_bool().value_or(false);
         fl::vector<int> pins; // fl-lint: int-template-ok GPIO numbers
         pins.push_back(tx_pin);
         const fl::json extra = cfg["lanePins"];
@@ -426,6 +429,7 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             skip_bytes < 0 || skip_bytes > 1024 || span_ms < 0 || span_ms > 200 ||
             watch < 0 || static_cast<size_t>(watch) >= pins.size() ||
             pins.size() > static_cast<size_t>(kMaxLanes) || max_block < 0 ||
+            (mixed_timing && watch != 0) ||
             (max_block > 0 && pins.size() < 2)) {
             response.set("error", "InvalidArgs");
             return response;
@@ -484,7 +488,10 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         opts.mDitherMode = DISABLE_DITHER;
         auto add = [&](int pin, fl::span<CRGB> strip) {
             fl::ChannelPtr channel = FastLED.add(fl::ChannelConfig(
-                pin, fl::makeTimingConfig<fl::TIMING_WS2812B_V5>(), strip, RGB, opts));
+                pin,
+                mixed_timing && pin != tx_pin ? fl::makeTimingConfig<fl::TIMING_WS2813>()
+                                              : fl::makeTimingConfig<fl::TIMING_WS2812B_V5>(),
+                strip, RGB, opts));
             if (channel) {
                 restore.tx.push_back(channel);
             }

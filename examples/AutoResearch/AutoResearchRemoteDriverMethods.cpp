@@ -1828,6 +1828,11 @@ void AutoResearchRemoteControl::bindDriverMethods(fl::Remote& remote) {
         // on frame 0 and allocates the RMT TX channel immediately).
         FastLED.show();
         FastLED.wait(1000);
+        if (rx_pin != tx_pin) {
+            // PARLIO keeps the strip pins of an earlier run LOW once it moves
+            // to new ones, which it did just now.
+            (void)gpio_set_direction(static_cast<gpio_num_t>(rx_pin), GPIO_MODE_INPUT); // ok platform specific - release the RX pad
+        }
         const size_t allocated_tx_words = mem_mgr.getAllocatedTxWords();
         fl::json tx_channel_words = fl::json::array();
         for (int id = 0; id < 32; ++id) {

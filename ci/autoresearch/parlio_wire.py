@@ -53,6 +53,9 @@ class WireCase:
     span_ms: int = 0
     # A length for each strip, instead of `leds` for all.
     counts: tuple[int, ...] = ()
+    # The other strips have WS2813 timing, so they are a group of their own.
+    # Only the first strip is checked.
+    mixed: bool = False
 
 
 CASES = (
@@ -83,6 +86,9 @@ CASES = (
     WireCase(1000, lanes=4, span_ms=110),
     WireCase(1000, lanes=8, span_ms=60, counts=(100, 100, 100, 1000) + (100,) * 4),
     WireCase(700, lanes=6, span_ms=90, counts=(300, 12, 700, 33, 301, 150)),
+    # Two timings: used to send nothing for some of the strips (#5769).
+    WireCase(100, lanes=2, span_ms=20, mixed=True),
+    WireCase(100, lanes=4, span_ms=20, mixed=True),
     # Fits one transfer, but not the memory that is left.
     WireCase(300, lanes=8, max_block=32 * 1024, span_ms=60),
 )
@@ -103,6 +109,8 @@ def evaluate(case: WireCase, result: JsonObject, watch: int = 0) -> WireVerdict:
     label = f"{case.lanes} x {case.leds} LEDs"
     if case.counts:
         label = f"{'+'.join(str(n) for n in case.counts)} LEDs"
+    if case.mixed:
+        label += ", two timings"
     if case.span_ms:
         label += f", strip {watch + 1}"
     if case.max_block:
@@ -153,7 +161,7 @@ async def run_wire_check(
     passed = True
     for case in CASES:
         lane_pins: list[JsonValue] = [*extra_pins(case, tx, rx)]
-        for watch in range(case.lanes if case.span_ms else 1):
+        for watch in range(case.lanes if case.span_ms and not case.mixed else 1):
             response = await client.send(
                 "parlioWireCheck",
                 args={
@@ -165,6 +173,7 @@ async def run_wire_check(
                     "spanMs": case.span_ms,
                     "frames": ROUNDS,
                     "maxBlock": case.max_block,
+                    "mixedTiming": case.mixed,
                 },
                 timeout=RPC_TIMEOUT_S,
             )
