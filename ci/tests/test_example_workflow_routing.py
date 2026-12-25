@@ -375,21 +375,11 @@ UV_RESTORE_OFF = {
 
 def test_mp3_audit_keeps_its_cross_compilers_until_it_has_measured() -> None:
     # The audit runs the compilers itself, long after the builds that fetched
-    # them. fbuild's background GC, ours or another job's, may evict them.
+    # them, and fbuild's background GC may evict a package that looks idle.
     workflow = (WORKFLOWS / "mp3_cpu_audit.yml").read_text(encoding="utf-8")
     data = _as_dict(cast(object, yaml.load(workflow, Loader=yaml.BaseLoader)))
     job = _as_dict(_as_dict(data["jobs"])["audit"])
     assert _as_dict(job["env"])["FBUILD_DISABLE_BACKGROUND_GC"] == "1"
-    steps = [_as_dict(step) for step in _as_list(job["steps"])]
-    setup = next(
-        i for i, step in enumerate(steps) if "FastLED/fbuild/" in str(step.get("uses"))
-    )
-    assert any(
-        step.get("if") == "runner.environment == 'self-hosted'"
-        and str(step.get("run")).strip()
-        == 'echo "FBUILD_CACHE_DIR=$(dirname "$GITHUB_WORKSPACE")/fbuild-cache" >> "$GITHUB_ENV"'
-        for step in steps[:setup]
-    )
 
 
 def test_every_self_hosted_job_uses_a_private_uv_cache() -> None:

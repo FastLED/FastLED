@@ -135,6 +135,7 @@ jobs:
       FASTLED_NATIVE_CLANG: soldr
       # The audit runs the cross compilers after fbuild has finished with them.
       # Background GC evicted one before it was measured (FastLED/fbuild#2556).
+      # Later jobs in the same runner slot still trim the cache to its budget.
       FBUILD_DISABLE_BACKGROUND_GC: "1"
     timeout-minutes: 45
     steps:
@@ -175,12 +176,6 @@ jobs:
 
       - name: Install project
         run: uv sync
-
-      # Other jobs' fbuild daemons also evict from the host-wide cache.
-      - name: Isolate fbuild on self-hosted runners
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        run: echo "FBUILD_CACHE_DIR=$(dirname "$GITHUB_WORKSPACE")/fbuild-cache" >> "$GITHUB_ENV"
 
       - name: Set up fbuild (install + cache)
         uses: FastLED/fbuild/.github/actions/setup@main
