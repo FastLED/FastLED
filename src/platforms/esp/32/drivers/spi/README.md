@@ -36,6 +36,28 @@ This directory contains the ESP32-specific implementation of FastLED's SPI chann
 
 **Misconception**: Earlier comments stated "ESP32-C6 does not have available SPI hosts (max 0 hosts)" - this was **imprecise**. The accurate statement is: "ESP32-C6 has 1 SPI host (SPI2), but RMT5 is the preferred driver for LED control."
 
+### ESP32-C6: one DMA transfer per strip
+
+`ChannelEngineSpi` (clockless strips such as WS2812 over SPI) sends at most one
+16 KB DMA transfer per strip on the C6. That is 2048 LED data bytes: 682 RGB,
+512 RGBW or 409 RGBWW LEDs. A longer strip goes to RMT if that driver is enabled.
+Otherwise the strip is not shown and a warning names the limit. PARLIO is not
+used for this yet, because it may leave gaps in long strips too (#5803).
+
+**Reason (#2304):** the C6 cannot queue SPI transfers ahead, so the next one
+starts only after FastLED has seen the last one end and encoded more data. In
+that gap the data line stays LOW, and a WS2812B-V5 resets after 280 us. Measured
+on a C6 with 1000 WS2812B-V5 LEDs, 50 frames per case:
+
+| Case | Gap at LED 682, min / median / max |
+|---|---|
+| Wi-Fi off | 598 / 1320 / 1428 us |
+| Wi-Fi scanning | 609 / 2260 / over 3000 us |
+
+With 600 LEDs there was no gap. The C6 numbers do not apply to other chips: the
+rest queue two transfers ahead, are not limited, and have not been measured.
+Clocked strips such as APA102 use a different driver and have no reset gap.
+
 ## File Overview
 
 | File | Purpose |
