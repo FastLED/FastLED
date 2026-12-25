@@ -29,6 +29,7 @@
 #define FL_PARLIO_WIRE_CHECK 1
 #include "driver/parlio_rx.h" // ok platform specific - samples the TX pin
 #include "driver/gpio.h" // ok platform specific - reads back the driven TX pad
+#include "esp_timer.h" // ok platform specific - keeps the pad input on
 #include "esp_heap_caps.h" // ok platform specific - DMA buffer and heap figures
 #include "platforms/esp/32/drivers/parlio/parlio_engine.h" // ok platform headers - transfer counters
 #endif
@@ -125,6 +126,32 @@ class WireSampler {
     parlio_rx_unit_handle_t mUnit = nullptr;
     parlio_rx_delimiter_handle_t mDelimiter = nullptr;
     bool mRunning = false;
+};
+
+/// ESP-IDF switches the input of a pin off when it sets the pin up for sending,
+/// which the driver does for every group of strips. The driver encodes for more
+/// than a millisecond after that, so a timer turns the input on again in time.
+class PadInput {
+  public:
+    bool start(int pin) {
+        esp_timer_create_args_t args{}; // ok platform specific - periodic pad-input refresh
+        args.callback = [](void* arg) {
+            (void)gpio_input_enable(static_cast<gpio_num_t>(fl::ptr_to_int(arg))); // ok platform specific - read back the driven pad
+        };
+        args.arg = fl::int_to_ptr<void>(static_cast<fl::uptr>(pin));
+        args.name = "wire_pad";
+        return esp_timer_create(&args, &mTimer) == ESP_OK && // ok platform specific - periodic pad-input refresh
+               esp_timer_start_periodic(mTimer, 50) == ESP_OK; // ok platform specific - periodic pad-input refresh
+    }
+    ~PadInput() {
+        if (mTimer != nullptr) {
+            (void)esp_timer_stop(mTimer); // ok platform specific - periodic pad-input refresh
+            (void)esp_timer_delete(mTimer); // ok platform specific - periodic pad-input refresh
+        }
+    }
+
+  private:
+    esp_timer_handle_t mTimer = nullptr; // ok platform specific - periodic pad-input refresh
 };
 
 struct WireWindow {
@@ -448,7 +475,11 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
         FastLED.show(); // the driver allocates its buffers on the first frame
         FastLED.wait(1000);
         FastLED.watchdog().feed();
-        gpio_input_enable(static_cast<gpio_num_t>(watch_pin)); // ok platform specific - read back the driven pad
+        PadInput pad;
+        if (!pad.start(watch_pin)) {
+            response.set("error", "CaptureSetupFailed");
+            return response;
+        }
         response.set("freeAfter", static_cast<int64_t>(heap_caps_get_free_size(kDmaCaps))); // ok platform specific - DMA heap figures
         response.set("largestAfter", static_cast<int64_t>(heap_caps_get_largest_free_block(kDmaCaps))); // ok platform specific - DMA heap figures
 
@@ -482,16 +513,19 @@ void AutoResearchRemoteControl::bindParlioWireMethods(fl::Remote& remote) {
             bool started = window > 0 || sampler.start();
             const u32 t0 = fl::micros();
             FastLED.show();
-            max_show_us = fl::max(max_show_us, static_cast<u32>(fl::micros() - t0));
+            const u32 shown = fl::micros();
+            max_show_us = fl::max(max_show_us, shown - t0);
             if (window > 0) {
                 // wait() also starts the next group when one has ended.
-                while (fl::micros() - t0 < (window - 1) * kWindowStepUs + 5000) {
+                while (fl::micros() - shown < (window - 1) * kWindowStepUs + 5000) {
                     FastLED.wait(1);
                 }
                 started = sampler.start();
             }
             const bool sent = FastLED.wait(1000);
-            frame_time_us = fl::max(frame_time_us, static_cast<u32>(fl::micros() - t0));
+            if (window == 0) { // the others wait for their window
+                frame_time_us = fl::max(frame_time_us, static_cast<u32>(fl::micros() - t0));
+            }
             min_free = fl::min(min_free, static_cast<u32>(heap_caps_get_free_size(kDmaCaps))); // ok platform specific - DMA heap figures
             const bool captured = sampler.finish();
             const WireWindow wire = checkWindow(
