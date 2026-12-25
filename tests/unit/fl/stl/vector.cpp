@@ -920,6 +920,17 @@ FL_TEST_CASE("fl::vector - assign from a pointer range") {
     w.assign(words, words + 2);
     FL_REQUIRE_EQ(w.size(), 2u);
     FL_CHECK_EQ(w[1], words[1]);
+    w.push_back("third");
+    w.push_back("fourth, also too long to fit inline in the object itself, so on the heap");
+    w.push_back("fifth");
+    const fl::string kept = w[3];
+    w.assign(w.begin() + 1, w.begin() + 4); // a range inside itself
+    FL_REQUIRE_EQ(w.size(), 3u);
+    FL_CHECK_EQ(w[0], words[1]);
+    FL_CHECK_EQ(w[1], fl::string("third"));
+    FL_CHECK_EQ(w[2], kept);
+    w.assign(w.begin(), w.end());
+    FL_CHECK_EQ(w.size(), 3u);
 }
 
 } // FL_TEST_FILE

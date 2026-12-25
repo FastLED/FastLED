@@ -52,7 +52,9 @@ shared_ptr<const fft::Bins> Context::getFFT(int bands, float fmin, float fmax, f
     // Not cached — try to recycle a previously-used fft::Bins with matching band count
     shared_ptr<fft::Bins> bins;
     for (size i = 0; i < mRecyclePool.size(); i++) {
-        if (static_cast<int>(mRecyclePool[i]->bands()) == bands) {
+        // A copy of this Context holds the same pool: only take unshared bins.
+        if (mRecyclePool[i].use_count() == 1 &&
+            static_cast<int>(mRecyclePool[i]->bands()) == bands) {
             bins = fl::move(mRecyclePool[i]);
             mRecyclePool.erase(mRecyclePool.begin() + i);
             bins->clear(); // Vectors keep capacity — zero allocs
@@ -194,7 +196,7 @@ void Context::setSample(const Sample& sample) FL_NO_EXCEPT {
     }
 
     mSample = sample;
-    fft::FFT::forget(mSpectra);
+    mSpectra.forget();
     mChromaValid = false;
     // Clear per-frame fft::FFT cache (new sample = new data)
     mFFTCache.clear();
@@ -209,7 +211,7 @@ void Context::clearCache() FL_NO_EXCEPT {
     mFFTHistory.clear();
     mFFTHistoryDepth = 0;
     mFFTHistoryIndex = 0;
-    mSpectra.reset();
+    mSpectra = fft::SpectraCache();
     mChromaValid = false;
 }
 
