@@ -51,7 +51,7 @@ template <typename T> inline T sqrt_newton_(T value) FL_NO_EXCEPT {
         return sqrt_newton_<T>(value * T(Traits::kScaleUp)) *
                T(Traits::kScaleRootDown);
     }
-    // Halving the exponent gives a guess within 3.5 %. Each Newton step
+    // Halving the exponent gives a guess within 4.5 %. Each Newton step
     // about squares that error.
     T x = fl::bit_cast<T>(static_cast<Bits>(Traits::kMagic + (bits >> 1)));
     for (int i = 0; i < Traits::kSteps; ++i) {
