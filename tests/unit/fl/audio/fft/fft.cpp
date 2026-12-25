@@ -28,6 +28,35 @@ FL_TEST_FILE(FL_FILEPATH) {
 
 
 
+FL_TEST_CASE("an FFT that cannot run writes silence and is not cached") {
+    using namespace fl::audio::fft;
+    const fl::vector<fl::i16> tone(511, 1000);
+    const Mode modes[] = {Mode::LOG_REBIN, Mode::CQ_NAIVE, Mode::CQ_OCTAVE,
+                          Mode::CQ_HYBRID};
+    // There is no plan for an odd number of samples.
+    for (int samples = 0; samples <= 511; samples += 511) {
+        for (Mode mode : modes) {
+            FFT fft;
+            Bins out(8); // the result has as many bands as Args asks for
+            fft.clear();
+            fft.run(fl::span<const fl::i16>(tone.data(), samples), &out,
+                    Args(samples, 4, 100.0f, 5000.0f, 22050, mode));
+            FL_CHECK_EQ(fft.size(), 0u);
+            FL_REQUIRE_EQ(out.raw().size(), 4u);
+            FL_REQUIRE_EQ(out.linear().size(), 4u);
+            for (int i = 0; i < 4; ++i) {
+                FL_CHECK_EQ(out.raw()[i], 0.0f);
+                FL_CHECK_EQ(out.linear()[i], 0.0f);
+            }
+            FL_CHECK_EQ(out.fmin(), 100.0f);
+            FL_CHECK_EQ(out.fmax(), 5000.0f);
+            FL_CHECK_EQ(out.sampleRate(), 22050);
+            FL_CHECK_EQ(out.linearFmin(), 100.0f);
+            FL_CHECK_EQ(out.linearFmax(), 5000.0f);
+        }
+    }
+}
+
 FL_TEST_CASE("fft tester 512") {
     int16_t buffer[512] = {0};
     const int n = 512;
