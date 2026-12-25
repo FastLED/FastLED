@@ -55,6 +55,11 @@ class JsonUiManager : fl::EngineEvents::Listener {
     fl::mutex mMutex;
 
     bool mItemsAdded = false;
+    // Changes received since the last frame, merged so the last value per
+    // control wins. A press overwritten by its release is kept separately and
+    // applied first, so the button still sees it. Both are bounded by the
+    // number of controls.
+    fl::json mPendingPresses;
     fl::json mPendingJsonUpdate;
     bool mHasPendingUpdate = false;
 };
