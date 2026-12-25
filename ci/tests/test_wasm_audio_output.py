@@ -1,5 +1,6 @@
 """Audio playback, level meter, PNG capture and worker log delivery (#5731)."""
 
+import base64
 import math
 import struct
 from collections.abc import Iterator
@@ -66,13 +67,9 @@ def _wav(left: float, right: float, tone_seconds: float, total_seconds: float) -
     return header + b"data" + struct.pack("<I", len(frames)) + bytes(frames)
 
 
-@pytest.fixture
-def sketch(fresh_page: Page, mock_server_url: str) -> Iterator[Page]:
-    """A running sketch with an audio control and a layout that arrives late."""
-    page = fresh_page
-    page.request.get(f"{mock_server_url}/_mode/controls")
-    page.add_init_script(PROBES)
-    body = (
+def _sketch_js() -> str:
+    """A sketch with an audio control and a layout that arrives late."""
+    return (
         _mock_wasm_js(True)
         .replace("{ id: 5,", "{ id: 9, name: 'Audio', type: 'audio' }, { id: 5,")
         .replace("event: 'set_canvas_map'", "event: 'none'")
@@ -90,9 +87,17 @@ def sketch(fresh_page: Page, mock_server_url: str) -> Iterator[Page]:
       if (""",
         )
     )
+
+
+@pytest.fixture
+def sketch(fresh_page: Page, mock_server_url: str) -> Iterator[Page]:
+    """The sketch of `_sketch_js`, running."""
+    page = fresh_page
+    page.request.get(f"{mock_server_url}/_mode/controls")
+    page.add_init_script(PROBES)
     page.route(
         "**/fastled.js",
-        lambda route: route.fulfill(body=body, content_type="text/javascript"),
+        lambda route: route.fulfill(body=_sketch_js(), content_type="text/javascript"),
     )
     page.goto(f"{mock_server_url}/")
     page.wait_for_function("globalThis.fastLEDFrameCount > 3")
@@ -146,6 +151,106 @@ def test_concurrent_png_captures_each_get_a_picture(sketch: Page) -> None:
           return results.every((r) => r.bytes.byteLength > 0);
         }"""
     )
+
+
+def _expect_lit_saved_picture(page: Page) -> None:
+    """Press Save PNG and look for a lit pixel in the downloaded file."""
+    # Software rendering of the 2048 x 2048 canvas takes seconds on a busy host.
+    with page.expect_download(timeout=60000) as download:
+        page.get_by_role("button", name="Save PNG").click()
+    png = base64.b64encode(download.value.path().read_bytes()).decode()
+    assert page.evaluate(
+        """async (png) => {
+          const file = await fetch('data:image/png;base64,' + png);
+          const picture = await createImageBitmap(await file.blob());
+          const canvas = document.createElement('canvas');
+          canvas.width = picture.width;
+          canvas.height = picture.height;
+          const context = canvas.getContext('2d');
+          context.drawImage(picture, 0, 0);
+          const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+          return data.some((value, i) => i % 4 < 3 && value > 4);
+        }""",
+        png,
+    )
+
+
+@pytest.mark.parametrize("renderer", ["Bloom", "Tile"])
+def test_saved_png_of_a_paused_sketch_is_not_black(sketch: Page, renderer: str) -> None:
+    sketch.get_by_role("button", name=renderer, exact=True).click()
+    sketch.evaluate("window.drawnBefore = globalThis.fastLEDFrameCount")
+    sketch.wait_for_function("globalThis.fastLEDFrameCount > window.drawnBefore + 3")
+    sketch.get_by_role("button", name="Pause", exact=True).click()
+    sketch.wait_for_timeout(500)
+    _expect_lit_saved_picture(sketch)
+
+
+def test_saved_png_is_not_black_when_the_page_draws(sketch: Page) -> None:
+    """WebKitGTK has no WebGL2 in workers, so the page itself draws there."""
+    sketch.add_init_script("OffscreenCanvas.prototype.getContext = () => null;")
+    sketch.reload()
+    sketch.wait_for_function(
+        "globalThis.fastLEDFrameCount > 3 && window.fastLEDRuntime.renderOnMainThread"
+    )
+    sketch.wait_for_timeout(500)
+    _expect_lit_saved_picture(sketch)
+
+
+def test_png_capture_finishes_when_playback_stops(sketch: Page) -> None:
+    assert sketch.evaluate(
+        """async () => {
+          const runtime = window.fastLEDRuntime;
+          const capture = runtime.sendMessageWithResponse(
+            { type: 'fastled_test_capture' }, [], 30000);
+          const stop = runtime.sendMessageWithResponse({ type: 'stop' }, [], 5000);
+          const [picture] = await Promise.all([capture, stop]);
+          return picture.stats.nonBlackPixels > 0;
+        }"""
+    )
+
+
+def test_png_saved_before_the_first_picture_does_not_spoil_later_ones(
+    sketch: Page,
+) -> None:
+    """The first user of the canvas decides for good if its picture is kept."""
+    # The sketch shows its first LEDs only after the first capture request.
+    held = (
+        _sketch_js()
+        .replace(
+            "if (name === 'getFrameData') {",
+            """if (name === 'getFrameData' && !globalThis.sawCapture) {
+        globalThis.addEventListener('message', (event) => {
+          if (event.data.type === 'fastled_test_capture') globalThis.sawCapture = true;
+        });
+      }
+      if (name === 'getFrameData') {""",
+        )
+        .replace(
+            "JSON.stringify([{ strip_id: 0, type: 'r8g8b8' }])",
+            "globalThis.sawCapture ? JSON.stringify([{ strip_id: 0, type: 'r8g8b8' }]) : '[]'",
+        )
+    )
+    assert held.count("sawCapture") == 3
+    sketch.route(
+        "**/fastled.js",
+        lambda route: route.fulfill(body=held, content_type="text/javascript"),
+    )
+    sketch.reload()
+    sketch.wait_for_function(
+        "window.pageConsole.some((line) => line.includes('FlowRing frame 1'))"
+    )
+    assert sketch.evaluate(
+        """async () => {
+          const { stats } = await window.fastLEDRuntime.sendMessageWithResponse(
+            { type: 'fastled_test_capture' }, [], 30000);
+          window.drawnBefore = globalThis.fastLEDFrameCount;
+          return stats.nonBlackPixels === 0;
+        }"""
+    )
+    sketch.wait_for_function("globalThis.fastLEDFrameCount > window.drawnBefore + 3")
+    sketch.get_by_role("button", name="Pause", exact=True).click()
+    sketch.wait_for_timeout(500)
+    _expect_lit_saved_picture(sketch)
 
 
 def test_late_layout_is_reported_on_the_page_console(sketch: Page) -> None:

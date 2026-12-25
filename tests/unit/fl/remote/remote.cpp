@@ -51,6 +51,32 @@ struct TestIO {
     }
 };
 
+FL_TEST_CASE("Remote: an async call keeps its request ID while other methods run") {
+    // Each request with an ID is stored and removed again, so other methods
+    // leave deleted buckets in the table that holds the pending call.
+    for (int others = 0; others <= 40; ++others) {
+        TestIO io;
+        fl::Remote remote(
+            [&io]() { return io.pullRequest(); },
+            [&io](const fl::json& r) { io.pushResponse(r); }
+        );
+        remote.bind("slow", []() {}, fl::RpcMode::ASYNC);
+        remote.processRpc(makeRequest("slow", fl::json::array(), 42));
+        for (int i = 0; i < others; ++i) {
+            fl::string name("other");
+            name.append(i);
+            remote.bind(name.c_str(), []() { return 1; });
+            remote.processRpc(makeRequest(name.c_str(), fl::json::array(), 100 + i));
+        }
+
+        io.responses.clear();
+        remote.sendAsyncResponse("slow", fl::json(7));
+        FL_REQUIRE_EQ(io.responses.size(), 1u);
+        FL_CHECK_EQ(io.responses[0]["id"].as_int().value_or(0), 42);
+        FL_CHECK_EQ(io.responses[0]["result"].as_int().value_or(0), 7);
+    }
+}
+
 // =============================================================================
 // Construction Tests
 // =============================================================================

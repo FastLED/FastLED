@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from pathlib import Path
 
 from running_process import RunningProcess
 
@@ -39,8 +40,10 @@ async def run_case(port: str, active_host: int, dummy_first: bool) -> bool:
     return passed
 
 
-async def reset_board(environment: str, port: str) -> None:
-    command = ["fbuild", "reset", "-e", environment, "-p", port]
+async def reset_board(environment: str, port: str, project: Path) -> None:
+    """Reset the board. ``project`` must hold the platformio.ini that defines
+    ``environment``; the root one covers only a few of the supported boards."""
+    command = ["fbuild", "reset", str(project), "-e", environment, "-p", port]
     for attempt in range(12):
         result = RunningProcess.run(
             command,
@@ -63,7 +66,7 @@ async def run(port: str, environment: str) -> int:
     passed = True
     for active_host in (2, 3):
         for dummy_first in (True, False):
-            await reset_board(environment, port)
+            await reset_board(environment, port, Path.cwd())
             if not await run_case(port, active_host, dummy_first):
                 passed = False
     return 0 if passed else 1

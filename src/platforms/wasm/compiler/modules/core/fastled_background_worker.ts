@@ -95,10 +95,6 @@ const state: {
   audioQueue: BufferedAudioPacket[];
   isCapturingFrames: boolean;
   captureInFlight: boolean;
-  pendingCaptures: Array<{
-    resolve: (result: CapturePngResult) => void;
-    reject: (err: Error) => void;
-  }>;
 } = {
   initialized: false,
   running: false,
@@ -137,7 +133,6 @@ const state: {
   audioQueue: [],
   isCapturingFrames: false,
   captureInFlight: false,
-  pendingCaptures: [],
 };
 
 function workerLog(level: 'LOG' | 'WARN' | 'ERROR', module: string, message: string): void {
@@ -513,18 +508,6 @@ function stepFrame(now: number, render = true): void {
         state.renderMs += performance.now() - extracted;
         pixelProbe.retain(frameData);
         state.renderCount += 1;
-        if (state.pendingCaptures.length > 0) {
-          const batch = state.pendingCaptures.splice(0, state.pendingCaptures.length);
-          void captureCanvasPngNow()
-            .then((res) => {
-              // Each reply transfers its bytes, which detaches them for the others.
-              for (const req of batch) req.resolve({ ...res, bytes: res.bytes.slice(0) });
-            })
-            .catch((err: unknown) => {
-              const e = err instanceof Error ? err : new Error(String(err));
-              for (const req of batch) req.reject(e);
-            });
-        }
         if (state.isCapturingFrames) {
           void captureAndTransferBitmap();
         }
@@ -616,7 +599,7 @@ function stopLoop(): void {
   }
 }
 
-async function captureCanvasPngNow(): Promise<CapturePngResult> {
+async function captureCanvasPng(): Promise<CapturePngResult> {
   if (!state.canvas) {
     throw new Error('Worker has no OffscreenCanvas to capture');
   }
@@ -626,8 +609,11 @@ async function captureCanvasPngNow(): Promise<CapturePngResult> {
   let varied = false;
 
   try {
-    const gl = (state.canvas.getContext('webgl2') ??
-      state.canvas.getContext('webgl')) as WebGLRenderingContext | null;
+    // Bloom creates its context with the first picture. If the capture comes
+    // first, its attributes stay for good, so they must be the ones Bloom uses.
+    const attributes = { antialias: false, preserveDrawingBuffer: true };
+    const gl = (state.canvas.getContext('webgl2', attributes) ??
+      state.canvas.getContext('webgl', attributes)) as WebGLRenderingContext | null;
     if (gl && width > 0 && height > 0) {
       const pixels = new Uint8Array(width * height * 4);
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
@@ -662,18 +648,6 @@ async function captureCanvasPngNow(): Promise<CapturePngResult> {
       varied,
     },
   };
-}
-
-function captureCanvasPng(): Promise<CapturePngResult> {
-  if (!state.canvas) {
-    return Promise.reject(new Error('Worker has no OffscreenCanvas to capture'));
-  }
-  if (state.running && !state.renderOnMainThread && state.renderer) {
-    return new Promise<CapturePngResult>((resolve, reject) => {
-      state.pendingCaptures.push({ resolve, reject });
-    });
-  }
-  return captureCanvasPngNow();
 }
 
 self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
