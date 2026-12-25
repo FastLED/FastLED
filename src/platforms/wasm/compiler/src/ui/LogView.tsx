@@ -82,6 +82,8 @@ const versionZero = (): number => 0;
  * its verdict arrives, a frame or two later, and a pattern that misses its
  * deadline is matched as plain text from then on.
  */
+const NO_SEARCH: LogMatcher = { test: null, error: null };
+
 function useLogMatcher(view: LogViewState, entries: readonly ConsoleEntry[]): LogMatcher {
   const search = useMemo(
     () => (view.regex && view.query !== '' ? RegexSearch.create(view.query) : null),
@@ -95,9 +97,11 @@ function useLogMatcher(view: LogViewState, entries: readonly ConsoleEntry[]): Lo
     if (!search) {
       return undefined;
     }
-    search.request(entries);
+    // Only the lines the level filter shows: a hidden line must not cost
+    // time, or be the one the pattern gives up on.
+    search.request(filterLogEntries(entries, view.filter, NO_SEARCH));
     return undefined;
-  }, [search, entries]);
+  }, [search, entries, view.filter]);
   useEffect(() => () => search?.dispose(), [search]);
   return useMemo(() => {
     if (!search || search.state === 'unavailable') {
@@ -222,8 +226,16 @@ function LogList({
       return undefined;
     }
     const observer = new ResizeObserver(() => {
+      const widthChanged = el.clientWidth !== lastClientWidth;
+      lastClientWidth = el.clientWidth;
       if (el.clientHeight === lastClientHeight.current) {
-        return; // The first report, or a change in width only.
+        // A change in width only rewraps the lines: the list is as high as
+        // it was, but its end has moved.
+        if (widthChanged && followingRef.current) {
+          el.scrollTop = el.scrollHeight;
+          lastScrollTop.current = el.scrollTop;
+        }
+        return; // Otherwise the first report, or a height the scroll handler has dealt with.
       }
       lastClientHeight.current = el.clientHeight;
       if (followingRef.current) {
@@ -240,6 +252,7 @@ function LogList({
       lastScrollTop.current = el.scrollTop;
     });
     lastClientHeight.current = el.clientHeight;
+    let lastClientWidth = el.clientWidth;
     observer.observe(el);
     return () => observer.disconnect();
   }, []);

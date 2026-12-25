@@ -785,6 +785,25 @@ def test_regex_search_runs_in_a_worker_with_a_deadline(graphics_page: Page) -> N
         slow.request(lines('later'));
         out.slowStaysOff = slow.getVersion() === version;
 
+        // A line that is no longer wanted (filtered out, or evicted) is not
+        // waited for: it cannot make the pattern give up on the others.
+        const drop = RegexSearch.create('(a|a)*$', undefined, 5000);
+        drop.request(lines('a'.repeat(40) + '!'));
+        drop.request(lines('sensor fault'));
+        await settled(drop, () => drop.matches('sensor fault') || drop.state !== 'ready', 'drop');
+        out.dropped = [drop.state, drop.matches('sensor fault')];
+        drop.dispose();
+
+        // Lines queued behind a batch and then discarded are never sent.
+        posted = [];
+        const many = RegexSearch.create('x', counting, 20000);
+        const texts = Array.from({ length: 1200 }, (_, i) => 'line ' + i);
+        many.request(lines(...texts));
+        many.request(lines('line 0', 'kept x'));
+        await settled(many, () => many.matches('kept x'), 'many');
+        out.discarded = posted.slice();
+        many.dispose();
+
         // A page that may not start workers.
         const none = RegexSearch.create('a', () => { throw new Error('blocked'); });
         none.request(lines('a'));
@@ -800,6 +819,8 @@ def test_regex_search_runs_in_a_worker_with_a_deadline(graphics_page: Page) -> N
         "posted": [3, 1],
         "state": "ready",
         "workers": 2,
+        "dropped": ["ready", True],
+        "discarded": [500, 1],
         "requestReturnedAtOnce": True,
         "slow": ["timedOut", False],
         "slowStaysOff": True,
