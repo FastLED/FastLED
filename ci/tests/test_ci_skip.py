@@ -117,7 +117,7 @@ def test_plan_runs_on_an_error(tree: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert output.read_text() == "demo=run\n"
 
 
-@pytest.mark.parametrize("name", ["rust_lint_tests", "js_lint"])
+@pytest.mark.parametrize("name", sorted(CHECKS))
 def test_real_inputs_exist(name: str) -> None:
     check = Check((*CHECKS[name].include, *SHARED_INPUTS))
     assert ci_skip._unmatched(check, PROJECT_ROOT) is None
@@ -145,7 +145,7 @@ def test_only_a_push_to_master_saves_records() -> None:
     assert "always()" not in save
 
 
-@pytest.mark.parametrize("name", ["rust_lint_tests", "js_lint"])
+@pytest.mark.parametrize("name", sorted(CHECKS))
 def test_steps_run_unless_told_to_skip(name: str) -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     assert f"steps.plan.outputs.{name} != 'skip'" in text
@@ -187,7 +187,7 @@ def test_an_unwritable_record_does_not_fail_a_check_that_passed(
 
 
 def test_a_pass_expires_with_the_day(monkeypatch: pytest.MonkeyPatch) -> None:
-    today = ci_skip.context("demo")
+    today = ci_skip.context("js_lint")
 
     class Tomorrow(datetime):
         @classmethod
@@ -195,7 +195,7 @@ def test_a_pass_expires_with_the_day(monkeypatch: pytest.MonkeyPatch) -> None:
             return cls(2999, 1, 1, tzinfo=tz)
 
     monkeypatch.setattr(ci_skip, "datetime", Tomorrow)
-    assert ci_skip.context("demo") != today
+    assert ci_skip.context("js_lint") != today
 
 
 def test_js_inputs_cover_every_module_the_lint_command_imports() -> None:

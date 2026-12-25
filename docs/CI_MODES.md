@@ -56,9 +56,17 @@ They run a named native unit smoke inventory from `ci/native_ci.py`, the small
 Python color/CI guard smoke inventory, and the `CompileTests` examples, all on
 Linux. Full native unit/Python breadth moves to `ci-full`. Run
 `bash ci-native cpp` or `bash ci-native py` to inspect the exact smoke list.
-The three C++ smoke targets share one Meson build and its `fastled.so`, while
-the standalone Linux example lane still builds separately; further sharing
-requires measured benefit and memory safety.
+One Linux job runs all of it. The C++ smoke targets and the example gate share
+one Meson build and its `fastled.so`. The job summary lists the unit tests, the
+examples and the Windows build separately, and the examples run even when the
+unit tests fail.
+
+**Skipped checks.** A check is skipped when none of its inputs has changed since
+it passed on `master` (`ci/ci_skip.py`). For the C++ tests, the examples and the
+Windows build, the inputs are the files that the compiler recorded, the scripts
+that build and run them, the compiler and system headers, and the processor
+(`ci/native_inputs.py`). A new, deleted or renamed source file always counts as a
+change. The nightly run, manual runs and `ci-full` never skip.
 
 **Windows.** CI has no Windows machines. `ci/cross_build.py` compiles and links
 the FastLED library, the test runner, the unit tests and the example test for
