@@ -12,6 +12,9 @@ Cases:
   * ``two-chunks``: 1000 LEDs, FastLED serviced all the time (``wait()``).
   * ``busy-loop``: 1000 LEDs, the sketch works for 30 ms after ``show()``
     without servicing FastLED. Reported, but it does not fail the run.
+  * ``three-chunks`` and ``busy-three``: the same at the second boundary, with
+    1500 LEDs. ESP32-S3 and C3 queue two chunks ahead, so there the third is the
+    first one that has to wait for FastLED.
 
 ``--wifi-load`` repeats them with a SoftAP up and channel scans running. There
 is no HTTP traffic. The no-Wi-Fi pass goes first because Wi-Fi stays up.
@@ -37,9 +40,20 @@ CHUNK_BYTES = 2048
 # WS2812B-V5 bits are 1225 ns; the SPI clock divider makes that 1200 ns.
 BIT_US = 1.2
 CHUNK_US = CHUNK_BYTES * 8 * BIT_US
-# How far the real boundary may be from CHUNK_US after show() returns.
-BOUNDARY_SLACK_US = 1000
-ARM_US = int(CHUNK_US) - 3000
+# How far the real boundary may be from that time after show() returns. A C6 is
+# up to 1.1 ms early, because sending starts before show() returns.
+BOUNDARY_SLACK_US = 1500
+ARM_BEFORE_US = 3000
+
+FRAME_KEYS = (
+    "armedUs",
+    "spanUs",
+    "gapNs",
+    "gapAtUs",
+    "idleMidFrame",
+    "truncated",
+    "lineIdle",
+)
 
 # The longest LOW inside normal data is one bit's LOW, under 1.3 us.
 NO_GAP_NS = 2_000
@@ -56,16 +70,27 @@ class GapCase:
     leds: int
     busy_us: int = 0
     informational: bool = False
+    boundary: int = 1  # which chunk boundary to look at
 
     @property
     def crosses_chunk(self) -> bool:
         return self.leds * 3 > CHUNK_BYTES
+
+    @property
+    def boundary_us(self) -> float:
+        return self.boundary * CHUNK_US
+
+    @property
+    def arm_us(self) -> int:
+        return int(self.boundary_us) - ARM_BEFORE_US if self.crosses_chunk else 11_000
 
 
 CASES = (
     GapCase("one-chunk", 600),
     GapCase("two-chunks", 1000),
     GapCase("busy-loop", 1000, busy_us=30_000, informational=True),
+    GapCase("three-chunks", 1500, boundary=2),
+    GapCase("busy-three", 1500, busy_us=50_000, informational=True, boundary=2),
 )
 
 
@@ -87,31 +112,34 @@ def frame_gaps(case: GapCase, result: JsonObject) -> list[int | None]:
 
     The receiver stops at a LOW longer than ``limitNs``. A capture that ends at
     the chunk boundary is a gap of at least that length, but only if the device
-    saw the receiver stop there (``idleMidFrame``): a full capture buffer ends
-    the data too. Any other capture that misses the boundary proves nothing.
+    saw the receiver stop there (``idleMidFrame``) and the capture buffer had not
+    filled up before (``truncated``). Any other capture that misses the boundary
+    proves nothing, and so does one armed while the line was silent
+    (``lineIdle``).
     """
     limit = result.get("limitNs")
     limit_ns = int(limit) if isinstance(limit, (int, float)) else 0
     gaps: list[int | None] = []
-    for armed, span, gap, gap_at, idle in zip(
-        _ints(result, "armedUs"),
-        _ints(result, "spanUs"),
-        _ints(result, "gapNs"),
-        _ints(result, "gapAtUs"),
-        _ints(result, "idleMidFrame"),
-        strict=True,
+    boundary = case.boundary_us
+    armed_us, span_us, gap_ns, gap_at_us, idles, truncations, line_idles = (
+        _ints(result, key) for key in FRAME_KEYS
+    )
+    times = zip(armed_us, span_us, gap_ns, gap_at_us, strict=True)
+    flags = zip(idles, truncations, line_idles, strict=True)
+    for (armed, span, gap, gap_at), (idle, truncated, line_idle) in zip(
+        times, flags, strict=True
     ):
         end = armed + span
-        at_boundary = abs(gap_at - CHUNK_US) <= BOUNDARY_SLACK_US
-        if span == 0 or armed > CHUNK_US - BOUNDARY_SLACK_US:
+        at_boundary = abs(gap_at - boundary) <= BOUNDARY_SLACK_US
+        if span == 0 or line_idle or armed > boundary - BOUNDARY_SLACK_US:
             gaps.append(None)
         elif not case.crosses_chunk:
             gaps.append(gap)
         elif gap >= NO_GAP_NS and at_boundary:
             gaps.append(gap)
-        elif end > CHUNK_US + BOUNDARY_SLACK_US:
+        elif end > boundary + BOUNDARY_SLACK_US:
             gaps.append(gap)
-        elif idle and end >= CHUNK_US - BOUNDARY_SLACK_US:
+        elif idle and not truncated and end >= boundary - BOUNDARY_SLACK_US:
             gaps.append(max(limit_ns, gap))
         else:
             gaps.append(None)
@@ -178,7 +206,7 @@ async def run_spi_gap(
                     "rxPin": ctx.effective_rx_pin,
                     "ledCount": case.leds,
                     "frames": 50,
-                    "armUs": ARM_US if case.crosses_chunk else 11_000,
+                    "armUs": case.arm_us,
                     "busyUs": case.busy_us,
                     "wifi": wifi,
                 },

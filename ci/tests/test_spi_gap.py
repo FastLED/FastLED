@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from ci.autoresearch.spi_gap import ARM_US, CASES, CHUNK_US, GapCase, evaluate
+from ci.autoresearch.spi_gap import CASES, CHUNK_US, GapCase, evaluate
 from ci.util.json_types import JsonObject
 
 
-ONE_CHUNK, TWO_CHUNKS, BUSY = CASES
+ONE_CHUNK, TWO_CHUNKS, BUSY, THREE_CHUNKS, _ = CASES
+ARM_US = TWO_CHUNKS.arm_us
 PAST_BOUNDARY_US = int(CHUNK_US) - ARM_US + 5000
 
 
@@ -22,6 +23,8 @@ def _result(gaps_ns: list[int], span_us: int = PAST_BOUNDARY_US) -> JsonObject:
         "gapNs": list(gaps_ns),
         "gapAtUs": [int(CHUNK_US) for _ in gaps_ns],
         "idleMidFrame": [0 for _ in gaps_ns],
+        "truncated": [0 for _ in gaps_ns],
+        "lineIdle": [0 for _ in gaps_ns],
     }
 
 
@@ -50,8 +53,28 @@ def test_capture_ending_at_the_boundary_is_an_over_limit_gap() -> None:
 def test_full_buffer_near_the_boundary_is_not_a_gap() -> None:
     """Low heap shortens the capture; its end alone is no evidence of a LOW."""
     truncated = _result([800] * 4, 2_400)
+    truncated["truncated"] = [1] * 4
     verdict = evaluate(TWO_CHUNKS, False, truncated)
     assert "0 of 4 captures usable" in verdict.message
+    # The receiver may still stop on a later LOW, after the buffer filled.
+    truncated["idleMidFrame"] = [1] * 4
+    verdict = evaluate(TWO_CHUNKS, False, truncated)
+    assert "0 of 4 captures usable" in verdict.message
+
+
+def test_capture_armed_on_a_silent_line_proves_nothing() -> None:
+    stalled = _result([1_000] * 4)
+    stalled["lineIdle"] = [1] * 4
+    assert "0 of 4 captures usable" in evaluate(TWO_CHUNKS, False, stalled).message
+
+
+def test_second_boundary_is_judged_at_its_own_time() -> None:
+    first = _result([600_000] * 4)
+    assert "0 of 4 captures usable" in evaluate(THREE_CHUNKS, False, first).message
+    second = _result([600_000] * 4)
+    second["armedUs"] = [THREE_CHUNKS.arm_us + 300] * 4
+    second["gapAtUs"] = [int(2 * CHUNK_US)] * 4
+    assert "4 >= 280 us" in evaluate(THREE_CHUNKS, False, second).message
 
 
 def test_silence_is_expected_only_where_long_strips_are_refused() -> None:

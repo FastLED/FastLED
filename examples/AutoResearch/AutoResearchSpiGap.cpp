@@ -17,6 +17,7 @@
 #include "AutoResearchTest.h"
 #include "Common.h"
 #include "fl/channels/config.h"
+#include "fl/channels/manager.h"
 #include "fl/channels/rx.h"
 #include "fl/stl/json.h"
 #include "fl/stl/vector.h"
@@ -96,12 +97,16 @@ class SpiGapWifiLoad {
     int scans() const { return mScans; }
     int lastScanError() const { return mLastScanError; }
 
-    ~SpiGapWifiLoad() {
+    ~SpiGapWifiLoad() { stop(); }
+
+    // Gives the heap back. Safe to call twice.
+    void stop() {
 #if FL_SPI_GAP_WIFI
         if (mStarted) {
             (void)esp_wifi_scan_stop(); // ok platform specific - end a scan in flight
             (void)esp_wifi_clear_ap_list(); // ok platform specific - free the scan records
             stopNet();
+            mStarted = false;
         }
 #endif
     }
@@ -118,6 +123,17 @@ struct GapCapture {
     u32 spanNs = 0;      // total time captured
     u32 longestLowNs = 0;
     u32 longestAtNs = 0; // start of that LOW, from the first captured edge
+    // The receiver stopped on a LOW longer than kGapLimitNs. It then stores a
+    // HIGH with no LOW after it; a full buffer ends with a complete pair.
+    bool endsInIdle = false;
+};
+
+// Kept small: with Wi-Fi up a C6 has too little heap for the JSON arrays.
+struct GapFrame {
+    u32 armedUs;
+    GapCapture cap;
+    bool idle;
+    bool lineIdle;
 };
 
 // getRawEdgeTimes() walks the whole capture on every call, so `chunk` is large.
@@ -133,6 +149,9 @@ GapCapture scanCapture(fl::RxChannel& rx, fl::vector<fl::EdgeTime>& chunk) {
             out.spanNs += chunk[i].ns;
         }
         out.edges += static_cast<u32>(n);
+        if (n > 0) {
+            out.endsInIdle = chunk[n - 1].high && out.edges % 2 == 1;
+        }
         if (n < chunk.size()) {
             return out;
         }
@@ -149,9 +168,11 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
     //   busyUs: keep the CPU busy this long after show() returns, without
     //           servicing FastLED, like a sketch doing work in loop().
     // Returns one entry per frame in armedUs/spanUs/gapNs/gapAtUs; times are
-    // from the return of show(). idleMidFrame is 1 when the receiver had already
-    // stopped by the end of the frame. Only a LOW longer than limitNs does that:
-    // a capture that merely runs out of buffer keeps listening.
+    // from the return of show(). idleMidFrame is 1 when a LOW longer than
+    // limitNs stopped the receiver before the end of the frame. truncated is 1
+    // when the capture buffer filled up first; the data then ends early.
+    // lineIdle is 1 when nothing was being sent as the capture was armed: the
+    // receiver then starts at some later edge, so its times mean nothing.
     remote.bind("spiGapBench", [this](const fl::json& args) -> fl::json {
         fl::json response = fl::json::object();
         response.set("success", false);
@@ -245,11 +266,8 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
                                   ? static_cast<u32>(arm_us) - arm_cost_us
                                   : 0u;
 
-        fl::json armed_us = fl::json::array();
-        fl::json span_us = fl::json::array();
-        fl::json gap_ns = fl::json::array();
-        fl::json gap_at_us = fl::json::array();
-        fl::json idle_mid_frame = fl::json::array();
+        fl::vector<GapFrame> captures;
+        captures.reserve(static_cast<size_t>(frames));
         fl::vector<fl::EdgeTime> edges(1024);
         u32 max_show_us = 0;
         u32 max_frame_us = 0;
@@ -259,9 +277,16 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
             FastLED.show();
             const u32 sent = fl::micros();
             while (fl::micros() - sent < arm_at_us) {
+                if (busy_us == 0) {
+                    fl::ChannelManager::registry().poll(); // as FastLED.wait() does
+                }
             }
             const bool ok = rx->begin(rx_cfg);
             const u32 armed = fl::micros() - sent;
+            bool line_idle = true; // every bit starts with a HIGH
+            while (line_idle && fl::micros() - sent < armed + 50u) {
+                line_idle = digitalRead(rx_pin) == LOW;
+            }
             while (fl::micros() - sent < static_cast<u32>(busy_us)) {
             }
             const bool done = FastLED.wait(1000);
@@ -275,12 +300,7 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
                 rx->wait(20);
                 cap = scanCapture(*rx, edges);
             }
-            armed_us.push_back(static_cast<int64_t>(armed));
-            span_us.push_back(static_cast<int64_t>(cap.spanNs / 1000u));
-            gap_ns.push_back(static_cast<int64_t>(cap.longestLowNs));
-            gap_at_us.push_back(
-                static_cast<int64_t>(armed + cap.longestAtNs / 1000u));
-            idle_mid_frame.push_back(idle ? 1 : 0);
+            captures.push_back(GapFrame{armed, cap, idle, line_idle});
             FastLED.watchdog().feed();
         }
 
@@ -295,11 +315,33 @@ void AutoResearchRemoteControl::bindSpiGapMethods(fl::Remote& remote) {
         response.set("maxFrameUs", static_cast<int64_t>(max_frame_us));
         response.set("freeHeap",
                      static_cast<int64_t>(fl::getFreeHeap().free_sram));
+        // The arrays need more heap than Wi-Fi and the capture buffer leave.
+        load.stop();
+        rx.reset();
+        fl::json armed_us = fl::json::array();
+        fl::json span_us = fl::json::array();
+        fl::json gap_ns = fl::json::array();
+        fl::json gap_at_us = fl::json::array();
+        fl::json idle_mid_frame = fl::json::array();
+        fl::json truncated = fl::json::array();
+        fl::json line_idle = fl::json::array();
+        for (const GapFrame& f : captures) {
+            armed_us.push_back(static_cast<int64_t>(f.armedUs));
+            span_us.push_back(static_cast<int64_t>(f.cap.spanNs / 1000u));
+            gap_ns.push_back(static_cast<int64_t>(f.cap.longestLowNs));
+            gap_at_us.push_back(
+                static_cast<int64_t>(f.armedUs + f.cap.longestAtNs / 1000u));
+            idle_mid_frame.push_back(f.idle ? 1 : 0);
+            truncated.push_back(f.cap.edges > 0 && !f.cap.endsInIdle ? 1 : 0);
+            line_idle.push_back(f.lineIdle ? 1 : 0);
+        }
         response.set("armedUs", armed_us);
         response.set("spanUs", span_us);
         response.set("gapNs", gap_ns);
         response.set("gapAtUs", gap_at_us);
         response.set("idleMidFrame", idle_mid_frame);
+        response.set("truncated", truncated);
+        response.set("lineIdle", line_idle);
         return response;
 #endif
     });
