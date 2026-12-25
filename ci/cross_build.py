@@ -242,7 +242,7 @@ def check_sources() -> None:
         del os.environ[AST_TARGET_ENV]
     found = [
         f"{path}:{violation.line_number}: {violation.content}"
-        for result in results
+        for result in (results.noexcept, results.array_param, results.dynamic_init)
         for path, file in result.violations.items()
         for violation in file.violations
     ]
