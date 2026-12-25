@@ -122,19 +122,19 @@ float DynamicsAnalyzer::calculateTrend() FL_NO_EXCEPT {
     float recentSum = 0.0f;
     float olderSum = 0.0f;
 
-    // Recent half
+    // Older half
     for (fl::size i = 0; i < halfSize; i++) {
         fl::size idx = (mHistoryIndex + i) % mRMSHistory.size();
         olderSum += mRMSHistory[idx];
     }
 
-    // Older half
+    // Recent half, one longer when the history has an odd length
     for (fl::size i = halfSize; i < mRMSHistory.size(); i++) {
         fl::size idx = (mHistoryIndex + i) % mRMSHistory.size();
         recentSum += mRMSHistory[idx];
     }
 
-    float recentAvg = recentSum / halfSize;
+    float recentAvg = recentSum / (mRMSHistory.size() - halfSize);
     float olderAvg = olderSum / halfSize;
 
     // Avoid division by zero

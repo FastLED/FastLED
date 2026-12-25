@@ -29,6 +29,23 @@ FL_TEST_CASE("audio::detector::DynamicsAnalyzer - a full history replaces every 
     FL_CHECK_EQ(analyzer.getAverageRMS(), 0.0f);
 }
 
+FL_TEST_CASE("audio::detector::DynamicsAnalyzer - constant loudness has no trend") {
+    // 11 is an odd full history; 86 passes through every odd fill count.
+    const int histories[] = {11, 86};
+    for (int history : histories) {
+        audio::detector::DynamicsAnalyzer analyzer;
+        analyzer.setHistorySize(history);
+        int crescendos = 0;
+        analyzer.onCrescendo.add([&crescendos]() { ++crescendos; });
+        for (int i = 0; i < history * 2; ++i) {
+            analyzer.update(fl::make_shared<audio::Context>(makeSample(440.0f, i * 12)));
+            analyzer.fireCallbacks();
+            FL_CHECK_CLOSE(analyzer.getDynamicTrend(), 0.0f, 0.001f);
+        }
+        FL_CHECK_EQ(crescendos, 0);
+    }
+}
+
 // A history of zero or fewer blocks keeps one: the average is the last block.
 FL_TEST_CASE("audio::detector - a history size below one keeps one block") {
     audio::detector::DynamicsAnalyzer dynamics;
