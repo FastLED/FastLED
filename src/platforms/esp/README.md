@@ -16,10 +16,9 @@ ESP platform support covering ESP8266 and ESP32 (Xtensa and RISC‑V variants), 
   - `core/fastled_esp32.h`: Aggregator; selects one of the clockless drivers based on IDF features/macros.
   - Clockless drivers:
     - `drivers/rmt/clockless_rmt_esp32.h`: RMT backend; dispatches to `drivers/rmt/rmt_4/` (IDF4) or `drivers/rmt/rmt_5/` (IDF5) implementations.
-    - `drivers/i2s/clockless_i2s_esp32.h`: I2S‑parallel backend; can drive up to 24 strips in parallel (same timings).
+    - `drivers/i2s/` (ESP32) and `drivers/lcd_spi/` (ESP32-S3): parallel backends, up to 16 strips (same timings).
     - `clockless_spi_esp32.h`: Clockless over SPI pipeline for WS2812‑class LEDs (uses `spi_ws2812/`).
   - RMT5 interface: `drivers/rmt/rmt_5/idf5_rmt.h` and helpers.
-  - I2S support: `drivers/i2s/` setup and DMA buffer management invoked by the I2S driver.
   - Pin/SPI headers: `fastpin_esp32.h`, `fastspi_esp32.h` (included conditionally).
 
 - `8266/` (ESP8266 family)
@@ -35,8 +34,8 @@ Pick one backend explicitly via preprocessor defines, then include `fastled_esp3
 - RMT (recommended for most projects): define `FASTLED_ESP32_HAS_RMT`.
   - IDF 4.x uses `drivers/rmt/rmt_4/`, IDF 5.x uses `drivers/rmt/rmt_5/` automatically via `ESP_IDF_VERSION`.
   - Best choice when strips have differing timings or when you want per‑channel independence.
-- I2S parallel (many strips, same timing): define `FASTLED_ESP32_I2S`.
-  - Drives up to 24 strips in parallel with identical WS281x timings. All strips must share the same protocol/timing.
+- I2S parallel (many strips, same timing): name `fl::Bus::FLEX_IO` in `addLeds`.
+  - Drives up to 16 strips in parallel with identical WS281x timings. All strips must share the same protocol/timing.
   - Good for LED matrices/walls when memory for DMA buffers is available.
 - Clockless over SPI (WS2812‑class only): define `FASTLED_ESP32_HAS_CLOCKLESS_SPI`.
   - Uses SPI to approximate WS2812 timings; lower CPU overhead than bit‑bang, but limited to WS2812‑compatible LEDs.
@@ -53,5 +52,5 @@ Typical pitfalls:
 - For high throughput, reduce logging (see `esp_log_control.h`) and pin RMT tasks to a core with fewer interrupts.
 
 ## Behavior and constraints
-- ESP32 driver selection: `FASTLED_ESP32_HAS_RMT` vs `FASTLED_ESP32_HAS_CLOCKLESS_SPI` (or `FASTLED_ESP32_I2S`) determines backend; `fastled_esp32.h` chooses based on macros/IDF version.
+- ESP32 driver selection: `FASTLED_ESP32_HAS_RMT` vs `FASTLED_ESP32_HAS_CLOCKLESS_SPI` determines backend; `fastled_esp32.h` chooses based on macros/IDF version.
 - ESP8266 path uses cycle‑counter‑based timing; NMIs and interrupt durations can force frame retries or early aborts to maintain signal quality.

@@ -51,6 +51,19 @@
 #warning "-DFASTLED_ESP32_I2S is removed (FastLED#3526 Phase 2e). Drop the flag; the modern I2S engine is now on Bus::FLEX_IO, 0. Runtime select via FastLED.setExclusiveDriver<fl::Bus::FLEX_IO, 0>()."
 #endif
 
+// ESP32 driver switches that stopped working in 3.10.4 (FastLED#5852). Drivers
+// no longer register themselves, so there is no priority left to raise.
+#if !defined(FASTLED_INTERNAL) &&                                              \
+    (defined(FASTLED_USES_ESP32S3_I2S) || defined(FASTLED_ESP32_LCD_DRIVER) || \
+     defined(FASTLED_ESP32_FORCE_I2S_LCD_CAM) ||                               \
+     defined(FASTLED_ESP32_FORCE_LCD_CLOCKLESS))
+#warning "FASTLED_USES_ESP32S3_I2S, FASTLED_ESP32_LCD_DRIVER, FASTLED_ESP32_FORCE_I2S_LCD_CAM and FASTLED_ESP32_FORCE_LCD_CLOCKLESS have no effect (FastLED#5852). Name the parallel driver instead: FastLED.addLeds<WS2812, PIN, GRB, fl::Bus::FLEX_IO>(leds, NUM_LEDS)."
+#endif
+#if !defined(FASTLED_INTERNAL) && (defined(FASTLED_ESP32_FORCE_I2S_SPI) ||     \
+                                   defined(FASTLED_ESP32_FORCE_LCD_SPI))
+#warning "FASTLED_ESP32_FORCE_I2S_SPI and FASTLED_ESP32_FORCE_LCD_SPI have no effect (FastLED#5852). Remove them: APA102 and other clocked strips already use the parallel driver by default."
+#endif
+
 // Pre-4.0 Teensy boards are end-of-life.
 //
 // Teensy LC and 3.0-3.6 are discontinued. FastLED still compiles for them and

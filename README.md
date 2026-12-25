@@ -673,8 +673,8 @@ power supply, include that A/B result in a FastLED bug report.
 |--------------|---------------------------|----------------------|
 | **Teensy 4.1** | 50 parallel strips | Current record holder - [Example](examples/SpecialDrivers/Teensy/ObjectFLED/TeensyMassiveParallel/TeensyMassiveParallel.ino) |
 | **Teensy 4.0** | 42 parallel strips | High-performance ARM Cortex-M7 |
-| **ESP32DEV** | 24 via I2S + 8 via RMT | [I2S Example](examples/SpecialDrivers/ESP/I2S/EspI2SDemo/EspI2SDemo.ino) |
-| **ESP32-S3** | 16 via LCD/I2S + 4 via RMT | [LCD/I80 Example](examples/SpecialDrivers/ESP/LCD_I80/LCD_I80.ino) (NEW!), [I2S Example](examples/SpecialDrivers/ESP/I2S/Esp32S3I2SDemo/Esp32S3I2SDemo.ino) |
+| **ESP32DEV** | 16 via I2S + 8 via RMT | See the ESP32 I2S Driver section below |
+| **ESP32-S3** | 16 via LCD + 4 via RMT | See the ESP32 LCD Driver section below |
 | **ESP32-P4** | 16 via LCD (RGB or I80) + RMT | [See LCD docs](#-esp32-lcd-driver---new-memory-efficient-parallel-output-using-lcd-peripheral-recommended) - Supports both RGB and I80 modes |
 
 *Note: The new **LCD driver** is recommended over I2S for better Serial debugging support and memory efficiency. ESP32-P4 supports both RGB and I80 LCD modes. Some ESP32 Arduino core versions (3.10+) have compatibility issues with I2S. Older versions work better - see [issue #1903](https://github.com/FastLED/FastLED/issues/1903)*
@@ -846,19 +846,19 @@ The **LCD driver** is a high-performance parallel output driver for ESP32 boards
 - **Future ESP32 variants**: Any chip with RGB or I80 LCD peripheral support
 
 ### Configuration
-To use the LCD driver instead of I2S, define `FASTLED_ESP32_LCD_DRIVER` before including FastLED:
+On ESP32-S3, WS2812-type strips use RMT unless the sketch names the LCD driver. Its name is `fl::Bus::FLEX_IO`:
 
 ```cpp
-#define FASTLED_ESP32_LCD_DRIVER
 #include <FastLED.h>
+
+#define NUM_LEDS 60
 
 CRGB leds1[NUM_LEDS];
 CRGB leds2[NUM_LEDS];
 
 void setup() {
-    // Standard FastLED API - LCD driver auto-selected
-    FastLED.addLeds<WS2812, 2>(leds1, NUM_LEDS);  // WS2812 on pin 2
-    FastLED.addLeds<WS2811, 4>(leds2, NUM_LEDS);  // WS2811 on pin 4 (slower timing)
+    FastLED.addLeds<WS2812, 2, GRB, fl::Bus::FLEX_IO>(leds1, NUM_LEDS);
+    FastLED.addLeds<WS2812, 4, GRB, fl::Bus::FLEX_IO>(leds2, NUM_LEDS);
 }
 
 void loop() {
@@ -867,7 +867,9 @@ void loop() {
 }
 ```
 
-**Without the define**, FastLED defaults to the I2S driver (legacy behavior).
+APA102 and other clocked strips use the LCD peripheral on ESP32-S3 by default.
+
+`FASTLED_ESP32_LCD_DRIVER` has no effect any more and gives a compile warning.
 
 ### Performance
 - **Up to 16 parallel strips** (all must use the same chipset)
@@ -888,58 +890,24 @@ void loop() {
 </details>
 
 <details>
-<summary><b>🔧 ESP32-S3 I2S Driver</b> - Legacy parallel output using I2S peripheral</summary>
+<summary><b>🔧 ESP32-S3 I2S Driver</b> - Replaced by the LCD driver</summary>
 
-### Overview
-
-The ESP32-S3 I2S driver leverages the I2S peripheral for high-performance parallel WS2812 output on ESP32-S3 boards. This driver is a dedicated clockless implementation.
-
-**Note:** The **LCD driver** (above) is now recommended for new projects on ESP32-S3 due to better memory efficiency and Serial debugging support.
-
-### Configuration
-To use this driver, you must define `FASTLED_USES_ESP32S3_I2S` before including the FastLED header.
-
-```cpp
-#define FASTLED_USES_ESP32S3_I2S
-#include <FastLED.h>
-```
-
-Then, use `WS2812` as the chipset type in your `addLeds` call. The data pin will be configured by the I2S driver.
-
-```cpp
-FastLED.addLeds<WS2812, DATA_PIN, GRB>(leds, NUM_LEDS);
-```
-
-**Note:** This driver requires a compatible Arduino-ESP32 core/IDF.
+This driver no longer exists, and `FASTLED_USES_ESP32S3_I2S` has no effect except a compile warning. Remove the define and use the **LCD driver** (above).
 
 </details>
 
 <details>
-<summary><b>📡 Generic ESP32 I2S Driver</b> - Universal I2S support for ESP32</summary>
+<summary><b>📡 ESP32 I2S Driver</b> - Parallel output on the original ESP32</summary>
 
-### Overview
-The generic ESP32 I2S driver provides parallel WS2812 output for various ESP32 boards (e.g., ESP32-DevKitC). It uses the I2S peripheral for efficient data transmission.
-
-### Configuration
-To use this driver, you must define `FASTLED_ESP32_I2S` before including the FastLED header.
+On the original ESP32 (e.g., ESP32-DevKitC), WS2812-type strips use RMT unless the sketch names the parallel I2S driver. Its name is `fl::Bus::FLEX_IO`:
 
 ```cpp
-#define FASTLED_ESP32_I2S
 #include <FastLED.h>
+
+FastLED.addLeds<WS2812, DATA_PIN, GRB, fl::Bus::FLEX_IO>(leds, NUM_LEDS);
 ```
 
-Then, use `WS2812` as the chipset type in your `addLeds` call:
-
-```cpp
-FastLED.addLeds<WS2812, DATA_PIN, GRB>(leds, NUM_LEDS);
-```
-
-### DMA Buffer Configuration
-For improved resilience under interrupt load (e.g., Wi-Fi activity), you can increase the number of I2S DMA buffers:
-
-```cpp
-#define FASTLED_ESP32_I2S_NUM_DMA_BUFFERS 4
-```
+`FASTLED_ESP32_I2S` is no longer needed and gives a compile warning. `FASTLED_ESP32_I2S_NUM_DMA_BUFFERS` has no effect.
 
 </details>
 
@@ -1001,15 +969,15 @@ ESP32 FastLED now supports **runtime control of hardware LED drivers** through t
 
 ### Available Drivers
 
-ESP32 platforms support multiple hardware drivers with automatic priority-based selection:
+| **Driver** | **`fl::Bus`** | **Priority** | **Best For** | **Availability** |
+|------------|---------------|--------------|--------------|------------------|
+| **PARLIO** | `FLEX_IO` | 4 | Parallel strips | ESP32-P4, C5, C6, H2 |
+| **LCD** | `FLEX_IO` | 4 | Parallel strips | ESP32-S3 |
+| **I2S** | `FLEX_IO` | 4 | Parallel strips | Original ESP32 |
+| **RMT** | `RMT` | 2 | Flexibility, per-strip timing | All except ESP32-C2 |
+| **SPI** | `SPI` | 1 | High speed, stable timing | ESP-IDF 5 and newer |
 
-| **Driver** | **Priority** | **Best For** | **Availability** |
-|------------|--------------|--------------|------------------|
-| **PARLIO** | 50 (highest) | Maximum throughput, parallel strips | ESP32-P4, C5, C6, H2 |
-| **SPI** | 40 | High speed, stable timing | All ESP32 variants |
-| **RMT** | 30 | Flexibility, per-strip timing | All ESP32 variants |
-
-By default, FastLED automatically selects the highest-priority available driver. If that driver fails (e.g., out of channels), it automatically falls back to the next priority.
+WS2812-type strips use PARLIO on ESP32-P4, C5, C6 and H2, and RMT on most others. Only the drivers that a sketch uses are built in. The priorities decide only when a sketch registers more than one, for example with `FastLED.enableAllDrivers()`.
 
 ### API Methods
 
