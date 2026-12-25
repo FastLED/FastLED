@@ -16,4 +16,8 @@ Use `bash test` wrapper (NEVER bare `python`). Common invocations:
 - `bash test TestName` — run a specific test
 - `bash test --clean` — clean build then test
 
+While working, run only the tests the change can break, and the full suite once at
+the end. Run the Python tests with `uv run pytest ci/tests -n 8 --dist loadgroup`.
+See `agents/docs/local-ci.md`.
+
 Report results in a clear, actionable format showing pass/fail counts and any error details.

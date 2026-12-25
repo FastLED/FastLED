@@ -27,10 +27,10 @@ All of these:
 - Local `bash lint` passes on that commit. `bash test --cpp` also passes if the
   change touches code that other platforms compile, meaning anything in `src/`
   outside that platform's own directory.
-- If the change touches anything in `ci/`, `uv run pytest ci/tests` passes on that
-  commit too, and `Host checks` gives its result. PR and merge queue CI run only a
-  small part of those tests, so nothing else would notice a failure before the
-  nightly run.
+- If the change touches anything in `ci/`, all of `ci/tests` passes on that commit
+  too (`uv run pytest ci/tests -n 8 --dist loadgroup`), and `Host checks` gives the
+  result. PR and merge queue CI run only a small part of those tests, so nothing
+  else would notice a failure before the nightly run.
 - No reviewer has requested changes, and no review thread is open.
 - No CI check has failed on that commit. The skill skips checks that are waiting,
   never ones that failed. If the log shows a runner or network fault, say so in

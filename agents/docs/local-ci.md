@@ -1,0 +1,128 @@
+# Fast Local CI
+
+What to run on a developer machine, how to run it quickly, and when a local
+result replaces a hosted check. Which boards CI builds is in
+[CI modes](../../docs/CI_MODES.md).
+
+## Where the time goes
+
+Each number is one run on 2026-12-25, on a shared 128-thread Linux machine under
+load. Treat them as proportions, not promises.
+
+| Step | Time |
+|---|---|
+| `bash lint` | 27 s |
+| `bash test --cpp` after a change to shared headers | 248 s: 237 s compiling and linking, 8 s running 387 tests and 98 examples |
+| `uv run pytest ci/tests`, one process | over 574 s (stopped reading at about 55%) |
+| The same with `-n 8 --dist loadgroup` | 149 s |
+| Build and deploy of one ESP32 AutoResearch image | 96 s |
+
+So the C++ suite is a compile job: run it once, on the final state. In the
+Python suite three tests take 60 to 112 seconds each, so more than eight
+processes gain little.
+
+## What to run
+
+While you work, run only what the change can break. Run the last column once,
+before the push.
+
+| Change | While working | Before the push |
+|---|---|---|
+| Docs, skills, agent files | nothing | lint stamp |
+| Python in `ci/` | `uv run pytest ci/tests/test_<name>.py`, and the tests that `git grep -l <module> ci/tests` finds | `uv run pytest ci/tests -n 8 --dist loadgroup`, lint stamp |
+| Shared C++: `src/fl`, other `src/`, `tests/` | `bash test <TestName>` | `bash test --cpp`, lint stamp |
+| One platform's directory | `bash test <TestName>` for its host tests | `bash compile <board> --examples Blink`, `bash test --cpp`, lint stamp; the real board if one is attached |
+| `examples/AutoResearch` | `bash compile esp32s3 --examples AutoResearch` | the same on the final commit, lint stamp |
+| WASM frontend | its `ci/tests/test_wasm_*.py` | `bash lint --js`, `bash compile wasm --examples Blink`, lint stamp |
+
+- **AutoResearch needs its own build.** Its `@filter` leaves out `uno`, and CI
+  compiles only `Blink` for a board. A green hosted board check says nothing
+  about AutoResearch changes.
+- **Shared code needs one platform.** FastLED normalizes compiler differences, so
+  code in `src/fl` that compiles on one platform is taken to compile on all. The
+  nightly run covers the exceptions.
+- **Reuse earlier work.** Leave fingerprint caching on, and use `--clean` only for
+  a proven stale build: it throws away the compile work that takes most of the
+  C++ suite's time.
+- **A test that fails only with `-n 8` is a bug in the test.** Fix it or mark it
+  `serial`. Do not repeat the run until it passes.
+
+## Stamp before you push
+
+`prooft` records a lint pass in the commit message, bound to that exact commit.
+Adding it later makes a new commit: the PR leaves the merge queue and its hosted
+checks start again. On 2026-12-25 a missing stamp kept 14 finished PRs out of a
+batch that was allowed to skip the queue.
+
+- **New branch:** `./push` lints, stamps, pushes and opens the PR.
+- **Open PR:** commit, run `prooft` without arguments, check the stamp, then
+  `git push`. It rewrites only that last commit, so do it before the push. Never
+  use `./push` there, because it force-pushes.
+- **Check:** `prooft verify` must print `valid general/linux-x64/lint`. Read the
+  text: it exits 0 even when the stamp is missing (forge-ci/prooft#37).
+
+## Check for build files before you queue
+
+`.coderabbit.yaml` asks for a maintainer's directive, on the PR or its issue, for
+each change to a build file: build scripts and configuration, CI workflows,
+compiler and linker flags, `src/fl/build/*` and `_build.cpp.hpp`. Treat version
+floors in `pyproject.toml` the same way. List the PR's files with
+`gh pr diff <N> --name-only` before you queue it. If one of these is among them,
+link the directive first.
+
+The author account is no proof, because agents post from it too. An approving
+review does not replace the directive either.
+
+## Run checks side by side
+
+- Lint, `ci/tests` and one build may run at the same time **in different
+  worktrees**. Two builds in one worktree wait for the same lock and can fail
+  tests that have nothing to do with the change.
+- Run one large build at a time per machine: `nice`d, at most 12 jobs, and only
+  with at least 25% of the CPU idle and 60 GB of memory available. Scale these
+  numbers down on a smaller machine.
+
+## One combined tree for several PRs
+
+One full round on the merged result replaces a round for each PR. It also finds
+conflicts between the PRs, which single runs cannot.
+
+1. In a spare worktree, start at `origin/master` and merge each PR head in the
+   order you mean to land them. Write down every full SHA.
+2. Run lint, `ci/tests`, `bash test --cpp` and the Windows cross build once on the
+   result, plus one board build for each platform that the PRs touch.
+3. A head that changed afterwards is not covered. To test whether the tree still
+   holds a head, run `git merge-tree --write-tree <tree> <head>`: the first line
+   must be the ID that `git rev-parse <tree>^{tree}` prints.
+4. If a PR drops out, the tested tree is no longer the one that lands. Build and
+   test the smaller tree.
+
+This proves the merged code. It does not replace the lint stamp on each head.
+
+## When local proof replaces a hosted check
+
+| PR | May it skip the queue? |
+|---|---|
+| Platform fix that passed on a real board | Yes, with the `attest-platform-fix` skill |
+| Any other single PR | No, use the merge queue |
+| Several stamped PRs that one combined tree covers | Only when a maintainer asks for that batch |
+| Lint stamp missing, checks running or failed, or review threads open | No |
+| Build file without a directive, or a sketch outside `examples/AutoResearch` | No, ask the maintainer |
+
+For a batch that a maintainer asked for: pin every head with
+`--match-head-commit`, and name the skipped checks on each PR. Merge without
+pauses, because each merge restarts the queue. Afterwards compare the tree of
+`master` with the tested one, and watch the `master` run to its end.
+
+## Where every test still runs
+
+Skipping a check on a PR only moves it:
+
+- **Every day, on `master`:** every board build, the size, QEMU, AVR8JS and WASM
+  workflows, and the complete C++ and Python suites, the C++ one with full
+  sanitizers. Until then only your local run covers most of `ci/tests`: PRs and
+  the merge queue run a small selection.
+- **Before a release:** the full sweep, with the complete C++ and Python suites,
+  runs on the exact release commit. `release.yml` refuses to tag without it.
+- **Never in CI:** Windows programs are compiled but not run, and no real board is
+  attached. Name both in an attestation when they matter.

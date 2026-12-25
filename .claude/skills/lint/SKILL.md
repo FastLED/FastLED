@@ -9,4 +9,7 @@ Run linting and formatting checks across the codebase using `bash lint`.
 
 Report results in a clear, actionable format showing any formatting or linting violations found.
 
+To record a pass before a push, commit and run `prooft` instead, then
+check that `prooft verify` prints `valid`. See `agents/docs/local-ci.md`.
+
 For JavaScript files, also run `bash lint --js`.
