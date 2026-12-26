@@ -263,6 +263,7 @@ class Context {
         }
         if (mMode != Mode::CQ_HYBRID && !fits(s.spectrum.fft, N)) return false;
         if (mMode == Mode::CQ_NAIVE) return true;
+        if (mMode != Mode::CQ_OCTAVE && !fits(out->norm_mut(), bands)) return false;
         if (!fits(s.windowed, N) || !fits(s.rawBinsI, bands)) return false;
         return mMode != Mode::CQ_OCTAVE ||
                (fits(s.cqSnapshot, bands) && fits(s.coverageMaxQueue, bands));

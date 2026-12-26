@@ -250,30 +250,6 @@ void kf_work(
     const int m=*factors++; /* stage's fft length/p */
     const kiss_fft_cpx * Fout_end = Fout + p*m;
 
-#ifdef _OPENMP
-    // use openmp extensions at the 
-    // top-level (not recursive)
-    if (fstride==1 && p<=5)
-    {
-        int k;
-
-        // execute the p different work units in different threads
-#       pragma omp parallel for
-        for (k=0;k<p;++k) 
-            kf_work( Fout +k*m, f+ fstride*in_stride*k,fstride*p,in_stride,factors,st);
-        // all threads have joined by this point
-
-        switch (p) {
-            case 2: kf_bfly2(Fout,fstride,st,m); break;
-            case 3: kf_bfly3(Fout,fstride,st,m); break; 
-            case 4: kf_bfly4(Fout,fstride,st,m); break;
-            case 5: kf_bfly5(Fout,fstride,st,m); break; 
-            default: kf_bfly_generic(Fout,fstride,st,m,p); break;
-        }
-        return;
-    }
-#endif
-
     if (m==1) {
         do{
             *Fout = *f;
@@ -335,7 +311,7 @@ void kf_factor(int n,int * facbuf) FL_NO_EXCEPT
     } while (n > 1);
 }
 
-/* Largest radix that needs kf_bfly_generic, or 0. */
+/* Largest radix that needs kf_bfly_generic, or 0. It is 1 for n == 1. */
 static int kf_generic_radix(int n) FL_NO_EXCEPT
 {
     int facbuf[2*MAXFACTORS];
@@ -343,7 +319,7 @@ static int kf_generic_radix(int n) FL_NO_EXCEPT
     int radix = 0;
     kf_factor(n,facbuf);
     do {
-        if (f[0] > 5 && f[0] > radix) radix = f[0];
+        if ((f[0] < 2 || f[0] > 5) && f[0] > radix) radix = f[0];
         f += 2;
     } while (f[-1] > 1);
     return radix;

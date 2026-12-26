@@ -106,6 +106,7 @@ class Bins {
     void setLinearParams(float linearFmin, float linearFmax) FL_NO_EXCEPT;
 
     // Copy data into the existing buffer to reuse pooled capacity.
+    fl::vector<float>& norm_mut() FL_NO_EXCEPT;
     void setNormFactors(const fl::vector<float>& factors) FL_NO_EXCEPT;
 
     fl::size mBands;

@@ -155,15 +155,19 @@ void Bins::setLinearParams(float linearFmin, float linearFmax) FL_NO_EXCEPT {
     mLinearFmax = linearFmax;
 }
 
-void Bins::setNormFactors(const fl::vector<float>& factors) FL_NO_EXCEPT {
+fl::vector<float>& Bins::norm_mut() FL_NO_EXCEPT {
     if (mNormFactors.capacity() == 0) {
         mNormFactors = pool().acquire(mBands);
     }
-    mNormFactors.resize(factors.size());
+    mNormalizedDirty = true;
+    return mNormFactors;
+}
+
+void Bins::setNormFactors(const fl::vector<float>& factors) FL_NO_EXCEPT {
+    norm_mut().resize(factors.size());
     for (fl::size i = 0; i < mNormFactors.size(); ++i) {
         mNormFactors[i] = factors[i];
     }
-    mNormalizedDirty = true;
 }
 
 FloatVectorPool& Bins::pool() FL_NO_EXCEPT {
