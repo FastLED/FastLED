@@ -44,6 +44,29 @@ inline u32 json_ieee754_float_bits_from_double_bits(u64 bits) FL_NO_EXCEPT;
 inline u64 json_ieee754_double_bits_from_float_bits(u32 bits) FL_NO_EXCEPT;
 inline float json_double_to_float(double value) FL_NO_EXCEPT;
 inline double json_float_to_double(float value) FL_NO_EXCEPT;
+template <typename To, typename From>
+inline To json_bit_copy(const From& value) FL_NO_EXCEPT;
+
+// Nearest float to an i64, with integer operations only. A direct cast would link
+// libgcc-nofp's `_floatdisf.o` and with it ~5 KB of soft-double helpers on no-FPU
+// targets (FastLED #3076).
+inline float json_i64_to_float(i64 value) FL_NO_EXCEPT {
+    if (value >= -2147483647LL - 1 && value <= 2147483647LL) {
+        return static_cast<float>(static_cast<fl::i32>(value));
+    }
+    u64 magnitude = value < 0 ? 0u - static_cast<u64>(value) : static_cast<u64>(value);
+    u32 halvings = 0;
+    while (magnitude > 0x7FFFFFFFu) {
+        // The lowest bit stays set once a set bit is shifted out, so the
+        // conversion below rounds as it would for the whole number.
+        magnitude = (magnitude >> 1) | (magnitude & 1u);
+        ++halvings;
+    }
+    // Undo the halvings in the exponent, which starts at bit 23.
+    u32 bits = json_bit_copy<u32>(static_cast<float>(static_cast<fl::i32>(magnitude)));
+    bits += halvings << 23;
+    return json_bit_copy<float>(value < 0 ? bits | 0x80000000u : bits);
+}
 
 } // namespace detail
 
@@ -454,19 +477,8 @@ struct float_conversion_visitor {
     }
     
     void operator()(const i64& value) FL_NO_EXCEPT {
-        // AUTO CONVERT INT TO FLOAT. Route through int32 first to avoid the
-        // direct (FloatType)i64 cast — libgcc-nofp's `__aeabi_l2f` helper lives
-        // in `_floatdisf.o` which anchors `__aeabi_dadd / dmul / i2d / ui2d / d2f`
-        // (soft-double helpers, ~5 KB on no-FPU targets). Values fitting in
-        // int32 cover every value the integer-only LowMemory JSON-RPC contract
-        // emits; larger magnitudes saturate at INT32_MIN/MAX. See FastLED #3076.
-        if (value > 2147483647LL) {
-            result = static_cast<FloatType>(2147483647);
-        } else if (value < -2147483648LL) {
-            result = static_cast<FloatType>(-2147483648);
-        } else {
-            result = static_cast<FloatType>(static_cast<fl::i32>(value));
-        }
+        // AUTO CONVERT INT TO FLOAT
+        result = static_cast<FloatType>(detail::json_i64_to_float(value));
     }
 
     void operator()(const bool& value) FL_NO_EXCEPT {
@@ -575,13 +587,16 @@ struct float_conversion_visitor<double> {
         // libgcc-nofp's `_floatdisf.o` soft-double cascade on no-FPU targets.
         // The double path (`as_double()`) is DCE'd from LowMemory builds today,
         // but keep the int32-route here as defense-in-depth. See FastLED #3076.
-        if (value > 2147483647LL) {
-            result = static_cast<double>(2147483647);
-        } else if (value < -2147483648LL) {
-            result = static_cast<double>(-2147483648);
-        } else {
+        if (value >= -2147483647LL - 1 && value <= 2147483647LL) {
             result = static_cast<double>(static_cast<fl::i32>(value));
+            return;
         }
+#if FL_PLATFORM_HAS_LARGE_MEMORY
+        result = static_cast<double>(value);
+#else
+        // Right magnitude, with the precision of a float.
+        result = detail::json_float_to_double(detail::json_i64_to_float(value));
+#endif
     }
     
     void operator()(const bool& value) FL_NO_EXCEPT {
