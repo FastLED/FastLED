@@ -283,6 +283,8 @@ export class FastLEDRuntime {
   private lastPerfEmit = 0;
   private disposed = false;
   private attaching = false;
+  /** Number of the latest start; an earlier one that is still under way must stop. */
+  private startId = 0;
   /** True once every sketch file is in the WASM filesystem, so setup() may run. */
   private assetsInstalled = false;
   private lastWorkerError = '';
@@ -328,6 +330,8 @@ export class FastLEDRuntime {
       return;
     }
     this.attaching = true;
+    this.startId += 1;
+    const startId = this.startId;
     this.canvas = canvas;
     this.disposed = false;
     this.startBuildStream();
@@ -386,13 +390,13 @@ export class FastLEDRuntime {
         30_000,
       )) as { success?: boolean };
 
-      if (this.disposed) return;
+      if (startId !== this.startId) return;
       if (!initResp?.success) {
         throw new Error('Worker initialization did not succeed.');
       }
 
       await this.sendMessageWithResponse({ type: 'ping', payload: {} }, [], 10_000);
-      if (this.disposed) return;
+      if (startId !== this.startId) return;
       this.isWorkerActive = true;
 
       fastLEDEvents.emit('worker:initialized', {
@@ -402,7 +406,7 @@ export class FastLEDRuntime {
       });
 
       const assets = await loadAssetEntries();
-      if (this.disposed) return;
+      if (startId !== this.startId) return;
       if (assets.length > 0) {
         const fileTransfer: Transferable[] = [];
         const payloadFiles = assets.map((entry) => {
@@ -412,7 +416,7 @@ export class FastLEDRuntime {
           return { path: entry.path, size: entry.size ?? entry.data?.byteLength ?? 0, data: entry.data };
         });
         await this.sendMessageWithResponse({ type: 'load_files', payload: { files: payloadFiles } }, fileTransfer, 20_000);
-        if (this.disposed) return;
+        if (startId !== this.startId) return;
         reportAsset('log', `${assets.length} embedded asset(s) loaded completely before setup()`);
       }
 
@@ -425,7 +429,7 @@ export class FastLEDRuntime {
           type: 'set_gfx_mode',
           payload: { mode: currentState.gfxMode, autoBloom: currentState.autoBloom },
         });
-        if (this.disposed) return;
+        if (startId !== this.startId) return;
       }
 
       if (this.pixelProbe.enabled && !this.renderOnMainThread) {
@@ -442,18 +446,18 @@ export class FastLEDRuntime {
           type: 'update_frame_rate',
           payload: { frameRate },
         });
-        if (this.disposed) return;
+        if (startId !== this.startId) return;
       }
 
       this.assetsInstalled = true;
       await this.sendMessageWithResponse({ type: 'start', payload: {} }, [], 20_000);
-      if (this.disposed) return;
+      if (startId !== this.startId) return;
       reportAsset('log', 'Sketch setup() completed');
       this.setSketchReady(true);
       engineStore.setStatus('ready', null);
       engineStore.setRunning(true);
     } catch (error) {
-      if (this.disposed) return;
+      if (startId !== this.startId) return;
       const message = error instanceof Error ? error.message : String(error);
       console.error(`Startup failed: ${message}`);
       engineStore.appendConsole('debug', 'error', `Startup failed: ${message}`);
@@ -462,7 +466,7 @@ export class FastLEDRuntime {
       // finish setup() behind the error message.
       this.releaseWorker('Startup failed');
     } finally {
-      this.attaching = false;
+      if (startId === this.startId) this.attaching = false;
     }
   }
 
@@ -1259,6 +1263,7 @@ export class FastLEDRuntime {
     if (this.disposed) {
       return;
     }
+    this.startId += 1;
     this.disposed = true;
     this.attaching = false;
     this.closeBuildStream?.();

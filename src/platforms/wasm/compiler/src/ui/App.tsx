@@ -241,8 +241,6 @@ export function App() {
       <UtilityDrawer
         open={panel !== null || logMode === 'dock'}
         tab={panel ?? 'console'}
-        inspectorEvents={state.inspectorEvents}
-        inspectorPaused={state.inspectorPaused}
         terminalAvailable={state.terminalAvailable}
         terminalHostRef={setTerminalHost}
         onTabChange={handleTabChange}
