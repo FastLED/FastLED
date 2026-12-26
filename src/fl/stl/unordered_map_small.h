@@ -260,12 +260,15 @@ class unordered_map_small {
         idx = do_insert(fl::move(kv));
         if (idx == npos()) {
             // Shared dummy: what a caller writes here is lost.
-            static Value default_value{};
-            // Reset without requiring Value to support move assignment.
-            default_value.~Value();
-            ::new (static_cast<void*>(&default_value)) Value();
+            // Reset the wrapper without requiring Value assignment or operator&.
+            struct Dummy {
+                Value value{};
+            };
+            static Dummy dummy{};
+            dummy.~Dummy();
+            ::new (static_cast<void*>(&dummy)) Dummy();
             FASTLED_ASSERT(false, "unordered_map_small::operator[]: insert failed");
-            return default_value;
+            return dummy.value;
         }
         return mData[idx].second;
     }

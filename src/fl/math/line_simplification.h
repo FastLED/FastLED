@@ -159,8 +159,8 @@ template <typename NumberT = float> class LineSimplifier {
 
         // explicit stack of (start,end) index pairs
         indexStack.clear();
-        // indexStack.reserve(64);
         indexStack.push_back({0, n - 1});
+        if (indexStack.empty()) return false;
 
         // process segments
         while (!indexStack.empty()) {
@@ -198,8 +198,10 @@ template <typename NumberT = float> class LineSimplifier {
 
             if (maxDist2 > minDist2) {
                 // need to keep that split point and recurse on both halves
+                const auto expected = indexStack.size() + 2;
                 indexStack.push_back({i0, split});
                 indexStack.push_back({split, i1});
+                if (indexStack.size() != expected) return false;
             } else {
                 // drop all interior points in this segment
                 for (int i = i0 + 1; i < i1; ++i) {
@@ -209,16 +211,14 @@ template <typename NumberT = float> class LineSimplifier {
         }
 
         // collect survivors
-        mSimplified.clear();
         mSimplified.reserve(n);
-        fl::size kept = 0;
+        if (mSimplified.capacity() < static_cast<fl::size>(n)) return false;
         for (int i = 0; i < n; ++i) {
             if (keep[i]) {
                 mSimplified.push_back(polyLine[i]);
-                ++kept;
             }
         }
-        return mSimplified.size() == kept;
+        return true;
     }
 
   private:

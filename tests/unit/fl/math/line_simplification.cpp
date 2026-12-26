@@ -265,6 +265,44 @@ FL_TEST_CASE("a line in place is simplified or unchanged when memory runs out #5
     }
 }
 
+FL_TEST_CASE("a refused split stack spill preserves the original line #5881") {
+    fl::LineSimplifier<float> ls(0.1f);
+    // Warm the output workspace so the only growth is the split stack.
+    auto warmup = straightLine(180);
+    ls.simplifyInplace(&warmup);
+    fl::vector<fl::vec2<float>> points;
+    for (int i = 0; i < 150; ++i) {
+        // Each split leaves the short left segment pending on the stack.
+        points.push_back({static_cast<float>(i), static_cast<float>(i % 2)});
+        if (i == 10) points.push_back({10.5f, 0.5f});
+    }
+    const auto original = points;
+    gLineMallocOnlyOne = true;
+    gLineMallocBudget = 0;
+    gLineMallocRefused = false;
+    fl::libc_impl::set_malloc_hook(allowLineMalloc);
+    ls.simplifyInplace(&points);
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE(gLineMallocRefused);
+    FL_CHECK(points == original);
+    ls.simplifyInplace(&points);
+    FL_CHECK_EQ(points.size(), 150u);
+}
+
+FL_TEST_CASE("a refused survivor buffer preserves the original line #5881") {
+    fl::LineSimplifier<float> ls(0.1f);
+    auto points = straightLine(40);
+    const auto original = points;
+    gLineMallocOnlyOne = true;
+    gLineMallocBudget = 0;
+    gLineMallocRefused = false;
+    fl::libc_impl::set_malloc_hook(allowLineMalloc);
+    ls.simplifyInplace(&points);
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE(gLineMallocRefused);
+    FL_CHECK(points == original);
+}
+
 FL_TEST_CASE("a line never partially overwrites a separate output on OOM #5881") {
     const auto points = straightLine(300);
     auto previous = straightLine(1);
