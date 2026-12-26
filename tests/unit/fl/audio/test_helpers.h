@@ -10,12 +10,40 @@
 #include "fl/math/math.h"
 #include "fl/math/math.h"
 #include "fl/math/random.h"
+#include "fl/stl/allocator.h"
+#include "fl/stl/malloc.h"
+#include "fl/stl/singleton.h"
 #include "fl/stl/span.h"
 #include "fl/stl/vector.h"
 
 namespace fl {
 namespace audio {
 namespace test {
+
+/// While one exists, every new allocation fails. fl::realloc() still works.
+class FullHeap {
+  public:
+    FullHeap() {
+        refusals() = 0;
+        SetPSRamAllocator(refuse, release);
+    }
+    ~FullHeap() { SetPSRamAllocator(fl::malloc, release); }
+    FullHeap(const FullHeap &) = delete;
+    FullHeap &operator=(const FullHeap &) = delete;
+
+    /// Number of allocations refused so far
+    static int &refusals() { return fl::SingletonShared<Count>::instance().value; }
+
+  private:
+    struct Count {
+        int value = 0;
+    };
+    static void *refuse(fl::size) {
+        ++refusals();
+        return nullptr;
+    }
+    static void release(void *ptr) { fl::free(ptr); }
+};
 
 // ============================================================================
 // Audio Sample Generators
