@@ -258,6 +258,8 @@ export class FastLEDRuntime {
   private sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private closeBuildStream: (() => void) | null = null;
   private buildEvents = 0;
+  /** Which build the status file described when this page last asked; null when it does not say. */
+  private buildId: string | null = null;
   private reloadAfterRecording = false;
   /**
    * Run before the page reloads for a new build. Each saves what a reload
@@ -1068,6 +1070,11 @@ export class FastLEDRuntime {
       }
       const build = engineStore.getBuild();
       const event = { ...(body as object), type: 'status' };
+      // A cli that numbers its builds lets the page tell one success from the next.
+      const rawId = (body as Record<string, unknown> | null)?.build;
+      const id = typeof rawId === 'number' || typeof rawId === 'string' ? String(rawId) : null;
+      const known = this.buildId;
+      this.buildId = id;
       if (first) {
         // "success" is the build this page loaded.
         if ((status === 'compiling' || status === 'error') && build.status === 'live') {
@@ -1076,8 +1083,9 @@ export class FastLEDRuntime {
       } else if ((status === 'error' || status === 'compiling') && build.status !== status) {
         // A build started, or the one this page saw start failed, while the stream was down.
         engineStore.setBuild(reduceBuildEvent(build, event));
-      } else if (status === 'success' && build.status !== 'live') {
-        // It, or the retry of a failed one, finished while the stream was down.
+      } else if (status === 'success' && (build.status !== 'live' || (known !== null && id !== null && id !== known))) {
+        // A build finished while the stream was down: the one this page saw
+        // start, the retry of a failed one, or one it saw nothing of at all.
         this.handleBuildEvent(event);
       }
     } catch {
