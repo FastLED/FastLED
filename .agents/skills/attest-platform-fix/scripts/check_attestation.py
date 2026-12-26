@@ -22,26 +22,13 @@ FIELDS = (
     "Not covered",
 )
 HEADING = "## Hardware attestation"
+TITLE = re.compile(r"#+ .*hardware attestation", re.IGNORECASE)
 # GitHub knows no role for anyone else, and answers that question with an error.
 MEMBERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 MAINTAINER_ROLES = {"admin", "maintain"}
-ELIGIBLE = (
-    "src/",
-    "tests/",
-    "examples/AutoResearch/",
-    "ci/autoresearch/",
-    "ci/tests/",
-    "docs/",
-    "agents/docs/",
-)
-# Every other type, such as .toml, .json or .cmake, may configure a build.
-SOURCE_SUFFIXES = (".h", ".hpp", ".c", ".cpp", ".S", ".ino", ".py", ".md")
-# These write the board's platformio.ini, so they are build files.
-BUILD_SCRIPTS = {
-    "ci/autoresearch/embedded_fs.py",
-    "ci/autoresearch/spi_provider.py",
-    "ci/autoresearch/staging.py",
-}
+ELIGIBLE = ("src/", "tests/", "examples/AutoResearch/", "docs/", "agents/docs/")
+# Every other type, such as .toml, .json, .cmake or .py, may configure a build.
+SOURCE_SUFFIXES = (".h", ".hpp", ".c", ".cpp", ".S", ".ino", ".md")
 FAILED = {"failure", "timed_out", "startup_failure", "action_required", "error"}
 QUERY = """
 query($number: Int!) {
@@ -60,9 +47,9 @@ query($number: Int!) {
 
 
 def field(body: str, name: str) -> str:
-    """Return the text after `name:` on its own line, or an empty string."""
-    match = re.search(rf"^{re.escape(name)}:[ \t]*(.*)$", body, re.MULTILINE)
-    return match.group(1).strip() if match else ""
+    """Return the text after `name:` on its own line; empty if missing or repeated."""
+    found = re.findall(rf"^{re.escape(name)}:[ \t]*(.*)$", body, re.MULTILINE)
+    return found[0].strip() if len(found) == 1 else ""
 
 
 def gh(*args: str) -> str:
@@ -92,25 +79,30 @@ def changed_paths(files: list[dict]) -> list[str]:
 def is_source(path: str) -> bool:
     """Tell source and docs from build files, including the unity build lists."""
     return (
-        path.endswith(SOURCE_SUFFIXES)
+        path.startswith(ELIGIBLE)
+        and path.endswith(SOURCE_SUFFIXES)
         and not path.rpartition("/")[2].startswith("_build.")
         and not path.startswith("src/fl/build/")
-        and path not in BUILD_SCRIPTS
     )
 
 
 def attestation_comments(pr: dict) -> list[tuple[str, str]]:
     """Return author and text of every attestation by a member, oldest first.
 
-    A comment that somebody else edited is not its author's word, so it is left out.
+    A comment that somebody else edited is not its author's word. It keeps its place
+    without its text, so that an older attestation does not count again. That holds for
+    any such comment, because the edit may have removed the heading; a new attestation
+    solves it. For the same reason, any heading that names one is kept here.
     """
     return [
-        (c["author"]["login"], c["body"])
+        (
+            c["author"]["login"],
+            c["body"].strip() if c["editor"] in (None, c["author"]) else HEADING,
+        )
         for c in pr["comments"]["nodes"]
         if c["author"]
         and c["authorAssociation"] in MEMBERS
-        and c["editor"] in (None, c["author"])
-        and c["body"].lstrip().startswith(HEADING)
+        and (c["editor"] not in (None, c["author"]) or TITLE.match(c["body"].lstrip()))
     ]
 
 
@@ -125,6 +117,8 @@ def failures(commit: str) -> list[str]:
     base = f"repos/{REPO}/commits/{commit}"
     pages = json.loads(gh(f"{base}/check-runs?per_page=100", "--paginate", "--slurp"))
     results = [(c["name"], c["conclusion"]) for p in pages for c in p["check_runs"]]
+    if len(results) != pages[0]["total_count"]:
+        sys.exit("not every check run could be read; run the check again")
     # The combined status keeps only the newest result of each context.
     pages = json.loads(gh(f"{base}/status?per_page=100", "--paginate", "--slurp"))
     statuses = [(c["context"], c["state"]) for p in pages for c in p["statuses"]]
@@ -153,14 +147,25 @@ def failed_attempts(commit: str) -> Counter[str]:
 def without_infra(
     failed: list[str], excused: list[str], attempts: Counter[str]
 ) -> list[str]:
-    """Drop excused checks, but keep a name that failed more than once."""
-    return [n for n in failed if n not in excused or attempts[n] > 1]
+    """List every name that failed, also before a repeat passed.
+
+    Leave out excused checks, but only names that failed exactly once.
+    """
+    names = sorted({*failed, *attempts})
+    return [n for n in names if n not in excused or attempts[n] != 1]
+
+
+def unexcused_failures(commit: str, excused: list[str]) -> list[str]:
+    """Name every check that failed on a commit and is not a single, excused fault."""
+    # Count last: a retry that fails in between must raise the count.
+    newest = failures(commit)
+    return without_infra(newest, excused, failed_attempts(commit))
 
 
 def problems(
     pr: dict,
     files: list[dict],
-    master_paths: list[str],
+    behind_by: int,
     failed_checks: list[str],
     maintainers: set[str],
 ) -> list[str]:
@@ -187,15 +192,14 @@ def problems(
     paths = changed_paths(files)
     if len(files) != pr["changedFiles"]:
         found.append("not every changed file could be read")
-    for path in paths:
-        if not path.startswith(ELIGIBLE) or not is_source(path):
-            found.append(f"{path} has to go through the merge queue")
+    queue = [path for path in paths if not is_source(path)]
+    if queue:
+        found.append(f"these files need the merge queue: {', '.join(queue)}")
     if not any(p.startswith("src/") for p in paths):
         found.append("the PR changes nothing in src/")
-    directories = {p.rpartition("/")[0] for p in paths if p.startswith("src/")}
-    if directories & {p.rpartition("/")[0] for p in master_paths}:
+    if behind_by:
         found.append(
-            "master has since changed the same directories: merge it and retest"
+            f"the branch lacks {behind_by} commits of master: merge it and test again"
         )
 
     attestations = [
@@ -205,9 +209,11 @@ def problems(
         found.append("a maintainer has not posted a '## Hardware attestation' comment")
         return found
     latest = attestations[-1]
+    if latest.splitlines()[0].strip() != HEADING:
+        found.append(f"the newest attestation is not titled exactly '{HEADING}'")
     missing = [name for name in FIELDS if not field(latest, name)]
     if missing:
-        found.append(f"the attestation lacks: {', '.join(missing)}")
+        found.append(f"the attestation lacks or repeats: {', '.join(missing)}")
     if field(latest, "Commit").strip("`") != pr["headRefOid"]:
         found.append("the attested commit is not the PR's current head")
     if field(latest, "Tree").lower() != "clean":
@@ -230,19 +236,11 @@ def main() -> int:
     pr = json.loads(raw)["data"]["repository"]["pullRequest"]
     pages = gh(f"repos/{REPO}/pulls/{args.pr}/files", "--paginate", "--slurp")
     files = [f for page in json.loads(pages) for f in page]
-    # Reversed on purpose: this lists what master gained since the PR branched.
-    compare = json.loads(gh(f"repos/{REPO}/compare/{pr['headRefOid']}...master"))
-    if len(compare["files"]) >= 300:
-        print("The branch is too far behind master: merge it and retest.")
-        return 1
-    master_paths = changed_paths(compare["files"])
-    failed = failures(pr["headRefOid"])
-    if args.infra_failure:
-        attempts = failed_attempts(pr["headRefOid"])
-        failed = without_infra(failed, args.infra_failure, attempts)
+    compare = json.loads(gh(f"repos/{REPO}/compare/master...{pr['headRefOid']}"))
+    failed = unexcused_failures(pr["headRefOid"], args.infra_failure)
     authors = {login for login, _ in attestation_comments(pr)}
     maintainers = {login for login in authors if is_maintainer(login)}
-    found = problems(pr, files, master_paths, failed, maintainers)
+    found = problems(pr, files, compare["behind_by"], failed, maintainers)
     if found:
         print(f"PR #{args.pr} may not be merged past the queue:")
         for item in found:

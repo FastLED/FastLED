@@ -70,7 +70,7 @@ which boards were present and why none of them applied.
 
 ## Landing PRs Through the Merge Queue
 
-`master` is protected by the `main merge queue` ruleset (squash, required `CI summary`). Land every PR with `gh pr merge <N> --squash` once `CI summary` is green; GitHub adds it to the queue, runs `ci-labels.yml` plus the native smoke jobs on the exact merge result, and merges on success. A failed queue run ejects the PR, so fix and enqueue again. `--admin` bypasses the queue: reserve it for repairing a broken queue, a human-approved emergency, or a platform fix attested on a real board (see the `attest-platform-fix` skill).
+`master` is protected by the `main merge queue` ruleset (squash, required `CI summary`). Before you queue a PR, stamp its lint pass and check it for build files that need a maintainer's directive (`agents/docs/local-ci.md`). Land every PR with `gh pr merge <N> --squash` once `CI summary` is green; GitHub adds it to the queue, runs `ci-labels.yml` plus the native smoke jobs on the exact merge result, and merges on success. A failed queue run ejects the PR, so fix and enqueue again. `--admin` bypasses the queue: reserve it for repairing a broken queue, a human-approved emergency, or a platform fix attested on a real board (see the `attest-platform-fix` skill).
 
 ## Don't Leave Dead Branches Behind
 
