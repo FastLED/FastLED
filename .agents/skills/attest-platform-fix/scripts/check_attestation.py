@@ -238,8 +238,12 @@ def failed_attempts(commit: str) -> Counter[str]:
 def without_infra(
     failed: list[str], excused: list[str], attempts: Counter[str]
 ) -> list[str]:
-    """Drop excused checks, but only names that failed exactly once."""
-    return [n for n in failed if n not in excused or attempts[n] != 1]
+    """List every name that failed, also before a repeat passed.
+
+    Leave out excused checks, but only names that failed exactly once.
+    """
+    names = sorted({*failed, *attempts})
+    return [n for n in names if n not in excused or attempts[n] != 1]
 
 
 def problems(
@@ -326,10 +330,8 @@ def main() -> int:
     # Reversed on purpose: this lists what master gained since the PR branched.
     compare = json.loads(gh(f"repos/{REPO}/compare/{pr['headRefOid']}...master"))
     master_paths = changed_on_master(compare)
-    failed = failures(pr["headRefOid"])
-    if args.infra_failure:
-        attempts = failed_attempts(pr["headRefOid"])
-        failed = without_infra(failed, args.infra_failure, attempts)
+    attempts = failed_attempts(pr["headRefOid"])
+    failed = without_infra(failures(pr["headRefOid"]), args.infra_failure, attempts)
     authors = {login for login, _ in attestation_comments(pr)}
     maintainers = {login for login in authors if is_maintainer(login)}
     found = problems(pr, files, master_paths, failed, maintainers)

@@ -49,8 +49,8 @@ before the push.
 - **Slow tests are skipped by default.** The browser tests and the lock recovery
   tests are marked `slow`, and no hosted run passes `--runslow`. Run the ones that
   cover your change yourself: `uv run pytest ci/tests/test_<name>.py --runslow`,
-  without `-n`. For all of them, add `-m slow` to a run of `ci/tests`. Other tests skip when a tool or a setting is missing; `-rs` prints
-  the reasons.
+  without `-n`. For all of them, add `-m slow` to a run of `ci/tests`. Other tests
+  skip when a tool or a setting is missing; `-rs` prints the reasons.
 - **A test that fails only with `-n 8` shares something with another test.** Give
   each its own file or port, or mark **every** test that shares it `serial`. That
   mark only keeps the marked tests in one process; all others still run beside
@@ -79,8 +79,8 @@ batch that was allowed to skip the queue.
 each change to a build file: build scripts and configuration, CI workflows,
 compiler and linker flags, `src/fl/build/*` and `_build.cpp.hpp`. Treat version
 floors in `pyproject.toml` the same way. List the PR's files with
-`git diff --name-only --no-renames origin/master...<head>` before you queue it. If one of these is among them,
-link the directive first.
+`git diff --name-only --no-renames origin/master...<head>` before you queue it. If
+one of these is among them, link the directive first.
 
 The author account is no proof, because agents post from it too. An approving
 review does not replace the directive either.
@@ -106,10 +106,11 @@ conflicts between the PRs, which single runs cannot.
    between two merges. Write down every full SHA.
 2. Run lint, `ci/tests`, `bash test --cpp` and the Windows cross build once on the
    result. Add `bash test --unit --debug-thin` on Linux: the queue runs the unit tests
-   with these sanitizers, and `--cpp` alone does not. Build the boards for the combined file list: write
-   `git diff --name-only --no-renames origin/master <combined commit>` to a file and pass it to
-   `uv run ci/changed_targets.py --changed-file <file> --boards`. That list counts
-   AutoResearch as shared code, so add its builds from the table above if a PR
+   with these sanitizers, and `--cpp` alone does not. Build the boards for the
+   combined file list: write
+   `git diff --name-only --no-renames origin/master <combined commit>` to a file and
+   pass it to `uv run ci/changed_targets.py --changed-file <file> --boards`. That list
+   counts AutoResearch as shared code, so add its builds from the table above if a PR
    changes it.
 3. A head that changed afterwards is not covered. Compare each PR's head with the SHA
    that you wrote down. If one differs, repeat step 1 with the new heads. Only if
@@ -125,10 +126,10 @@ This proves the merged code. It does not replace the lint stamp on each head.
 
 | PR | May it skip the queue? |
 |---|---|
-| Platform fix that passed on a real board | Yes, with the `attest-platform-fix` skill |
+| Platform fix that passed on a real board | Yes, with the `attest-platform-fix` skill, which has its own list of checks |
 | Any other single PR | No, use the merge queue. `agents/docs/workflow.md` names the emergencies |
 | Several stamped PRs that one combined tree covers | Only when a maintainer asks to merge that batch past the queue. A request to test them together is not enough |
-| Lint stamp missing, checks running or failed, or review threads open | No |
+| A PR of such a batch with no lint stamp, with checks that run or have failed, or with open review threads | No |
 | Build file without a directive, or a sketch outside `examples/AutoResearch` | No, ask the maintainer |
 
 For a batch that a maintainer asked to merge past the queue:

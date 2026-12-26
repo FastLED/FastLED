@@ -408,12 +408,13 @@ def test_only_a_single_failure_can_be_excused() -> None:
 @pytest.mark.parametrize(
     ("results", "failed", "kept"),
     [
-        (["failure", "success"], [], []),
+        (["success", "success"], [], []),
+        (["failure", "success"], ["build"], []),
         (["failure", "failure"], ["build"], ["build"]),
         (["success", "failure"], ["build"], []),
     ],
 )
-def test_replaced_runs_count_against_an_excuse(
+def test_a_failure_that_a_later_run_replaced_still_counts(
     monkeypatch: pytest.MonkeyPatch,
     results: list[str],
     failed: list[str],
@@ -430,8 +431,9 @@ def test_replaced_runs_count_against_an_excuse(
         return json.dumps([{"total_count": len(chosen), "check_runs": chosen}])
 
     monkeypatch.setattr(checker, "gh", answer)
-    assert failures(HEAD) == failed
-    assert without_infra(failed, ["build"], failed_attempts(HEAD)) == kept
+    newest, attempts = failures(HEAD), failed_attempts(HEAD)
+    assert without_infra(newest, [], attempts) == failed
+    assert without_infra(newest, ["build"], attempts) == kept
 
 
 @pytest.mark.parametrize(
