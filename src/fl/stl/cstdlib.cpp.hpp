@@ -1,6 +1,7 @@
 #include "fl/stl/cstdlib.h"
 #include "fl/stl/bit_cast.h"  // fl::reinterpret_cast_
 #include "fl/stl/cstring.h"
+#include "fl/stl/malloc.h"
 #include "platforms/is_platform.h"  // IWYU pragma: keep
 
 // IWYU pragma: begin_keep
@@ -59,6 +60,9 @@ void aligned_free_via_malloc(void *ptr) FL_NO_EXCEPT {
 // ============================================================================
 
 void *libc_impl::aligned_alloc(fl::size_t alignment, fl::size_t size) FL_NO_EXCEPT {
+#if defined(FASTLED_TESTING)
+    if (malloc_refused(size)) return nullptr;
+#endif
 #if defined(FL_IS_AVR) || defined(FL_IS_ESP8266) || defined(FL_IS_ARM) || \
     defined(FL_IS_APOLLO3) || defined(FL_IS_CI13XX) || \
     defined(FL_IS_WCH)

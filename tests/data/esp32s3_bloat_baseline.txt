@@ -602,4 +602,7 @@
 # #2304 The SPI strip-too-long message became an error with a new hint. It is not
 # in this image. The gate measures 321483 B on this change merged with
 # e098a26838 (pin 321491 B). Pin = the measured image.
-321483
+# #5873 fl::json keeps 64-bit integers. The gate measures 321483 -> 321491 B
+# (+8 B) on this change merged with #5874. Before, a number above 32 bits
+# wrapped without a sign of it. Pin = the measured image.
+321491

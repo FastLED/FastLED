@@ -137,6 +137,13 @@ float parseFloat(const char *str, fl::size len) FL_NO_EXCEPT;
 /// @return The parsed integer value (0 if parsing fails)
 int parseInt(const char *str, fl::size len) FL_NO_EXCEPT;
 
+/// @brief Parse a 64-bit integer from a character buffer
+/// @param str The character buffer to parse
+/// @param len The length of the buffer
+/// @return The parsed integer value (0 if parsing fails). A value that does
+///         not fit is clamped to the smallest or largest i64.
+i64 parseInt64(const char *str, fl::size len) FL_NO_EXCEPT;
+
 /// @brief Parse an integer from a null-terminated string
 /// @param str The null-terminated string to parse
 /// @return The parsed integer value (0 if parsing fails)
