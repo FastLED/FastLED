@@ -6,6 +6,7 @@
 #include "fl/stl/cstdio.h"
 #include "fl/stl/charconv.h"
 #include "fl/stl/cstring.h"
+#include "fl/stl/limits.h"
 #include "fl/stl/stdio.h"
 #include "fl/stl/string.h"
 #include "fl/stl/chrono.h"
@@ -241,8 +242,10 @@ size_t SerialPort::readBytesUntil(char delimiter, u8* buffer, size_t length) FL_
 
 long SerialPort::parseInt() FL_NO_EXCEPT {
     bool negative = false;
-    long value = 0;
+    unsigned long value = 0;
     bool foundDigit = false;
+    const unsigned long maxPos = static_cast<unsigned long>((fl::numeric_limits<long>::max)());
+    const unsigned long maxNeg = 0UL - static_cast<unsigned long>((fl::numeric_limits<long>::min)());
     u32 startTime = fl::millis();
 
     // Skip non-numeric characters
@@ -270,7 +273,7 @@ long SerialPort::parseInt() FL_NO_EXCEPT {
         }
     }
 
-    // Parse digits
+    // Parse digits using unsigned magnitude and clamp to [LONG_MIN, LONG_MAX]
     startTime = fl::millis();
     while (fl::millis() - startTime < mTimeoutMs) {
         if (available() > 0) {
@@ -280,7 +283,13 @@ long SerialPort::parseInt() FL_NO_EXCEPT {
             }
 
             if (c >= '0' && c <= '9') {
-                value = value * 10 + (c - '0');
+                const unsigned long limit = negative ? maxNeg : maxPos;
+                const unsigned long digit = static_cast<unsigned long>(c - '0');
+                if (value > (limit - digit) / 10UL) {
+                    value = limit;
+                } else {
+                    value = value * 10UL + digit;
+                }
                 read();  // Consume the digit
                 foundDigit = true;
                 startTime = fl::millis();  // Reset timeout
@@ -290,14 +299,24 @@ long SerialPort::parseInt() FL_NO_EXCEPT {
         }
     }
 
-    return foundDigit ? (negative ? -value : value) : 0;
+    if (!foundDigit) {
+        return 0;
+    }
+    if (negative) {
+        if (value == maxNeg) {
+            return (fl::numeric_limits<long>::min)();
+        }
+        return -static_cast<long>(value);
+    }
+    return static_cast<long>(value);
 }
 
 float SerialPort::parseFloat() FL_NO_EXCEPT {
     bool negative = false;
-    long intPart = 0;
-    long fracPart = 0;
-    int fracDigits = 0;
+    double value = 0.0;
+    unsigned long fracInt = 0;
+    double fracDiv = 1.0;
+    bool fracAccum = true;
     bool foundDigit = false;
     bool inFraction = false;
     u32 startTime = fl::millis();
@@ -329,7 +348,7 @@ float SerialPort::parseFloat() FL_NO_EXCEPT {
         }
     }
 
-    // Parse digits (integer and fractional parts)
+    // Parse digits (integer and fractional parts) without overflowing long
     startTime = fl::millis();
     while (fl::millis() - startTime < mTimeoutMs) {
         if (available() > 0) {
@@ -344,11 +363,20 @@ float SerialPort::parseFloat() FL_NO_EXCEPT {
                 foundDigit = true;  // Decimal point counts as finding a number
                 startTime = fl::millis();  // Reset timeout
             } else if (c >= '0' && c <= '9') {
+                const double digit = static_cast<double>(c - '0');
                 if (inFraction) {
-                    fracPart = fracPart * 10 + (c - '0');
-                    fracDigits++;
+                    if (fracAccum) {
+                        const unsigned long udigit = static_cast<unsigned long>(c - '0');
+                        if (fracDiv <= (fl::numeric_limits<double>::max)() / 10.0 &&
+                            fracInt <= ((fl::numeric_limits<unsigned long>::max)() - udigit) / 10UL) {
+                            fracInt = fracInt * 10UL + udigit;
+                            fracDiv *= 10.0;
+                        } else {
+                            fracAccum = false;
+                        }
+                    }
                 } else {
-                    intPart = intPart * 10 + (c - '0');
+                    value = value * 10.0 + digit;
                 }
                 read();  // Consume the digit
                 foundDigit = true;
@@ -363,17 +391,15 @@ float SerialPort::parseFloat() FL_NO_EXCEPT {
         return 0.0f;
     }
 
-    // Calculate float value
-    float value = static_cast<float>(intPart);
-    if (fracDigits > 0) {
-        float divisor = 1.0f;
-        for (int i = 0; i < fracDigits; i++) {
-            divisor *= 10.0f;
-        }
-        value += static_cast<float>(fracPart) / divisor;
+    if (fracInt > 0) {
+        value += static_cast<double>(fracInt) / fracDiv;
     }
 
-    return negative ? -value : value;
+    const double maxFloat = static_cast<double>((fl::numeric_limits<float>::max)());
+    const float result = (value > maxFloat)
+        ? (fl::numeric_limits<float>::infinity)()
+        : static_cast<float>(value);
+    return negative ? -result : result;
 }
 
 // ============================================================================
