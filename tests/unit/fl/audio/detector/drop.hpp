@@ -32,13 +32,6 @@ template <typename Detector> void checkDetectorWithoutBins() {
     const fl::vector<fl::i16> tone(512, 1000);
     auto context = fl::make_shared<fl::audio::Context>(fl::audio::Sample(tone, 0));
     Detector detector;
-    // Bins reuse up to 32 old buffers. Take them all, so that none is left for
-    // the detector.
-    fl::vector<fl::audio::fft::Bins> taken(32, fl::audio::fft::Bins(16));
-    for (auto &bins : taken) {
-        fl::audio::fft::FFT().run(fl::span<const fl::i16>(), &bins,
-                                  fl::audio::fft::Args(0, 16));
-    }
     gRefusedMallocs = 0;
     fl::libc_impl::set_malloc_hook(refuseMalloc);
     detector.update(context);
@@ -51,6 +44,13 @@ template <typename Detector> void checkDetectorWithoutBins() {
 
 FL_TEST_CASE("every detector survives an FFT without bins") {
     using namespace fl::audio::detector;
+    // Bins reuse up to 32 old buffers. Take them all, so that none is left for
+    // a detector.
+    fl::vector<fl::audio::fft::Bins> taken(32, fl::audio::fft::Bins(16));
+    for (auto &bins : taken) {
+        fl::audio::fft::FFT().run(fl::span<const fl::i16>(), &bins,
+                                  fl::audio::fft::Args(0, 16));
+    }
     checkDetectorWithoutBins<Backbeat>();
     checkDetectorWithoutBins<Beat>();
     checkDetectorWithoutBins<BuildupDetector>();
