@@ -12,6 +12,7 @@ import { GraphicsManager2D } from '../../src/engine/graphics2d.ts';
 import { GraphicsManagerGfx } from '../../src/engine/graphicsGfx.ts';
 import { PixelProbe } from '../../src/engine/ledLayout.ts';
 import { findStripsMissingLayout } from '../../src/engine/screenmapSync.ts';
+import { estimateMilliamps } from '../../src/engine/telemetry.ts';
 import { buildFileManifest, jsAppendFileUint8, type EmscriptenFsModule } from '../../src/engine/vfsBridge.ts';
 import type {
   FrameDataWithMap,
@@ -68,7 +69,16 @@ const state: {
   frameCount: number;
   loopCount: number;
   renderCount: number;
+  extractCount: number;
+  /** Time spent in each part of a frame since the last telemetry report. */
+  loopMs: number;
+  extractMs: number;
+  renderMs: number;
+  /** loop() ticks that were due and not run, since the sketch started. */
+  droppedFrames: number;
+  currentMilliamps: number;
   lastStatsAt: number;
+  lastEstimateAt: number;
   startTime: number;
   frameTimes: number[];
   rafId: number | null;
@@ -100,7 +110,14 @@ const state: {
   frameCount: 0,
   loopCount: 0,
   renderCount: 0,
+  extractCount: 0,
+  loopMs: 0,
+  extractMs: 0,
+  renderMs: 0,
+  droppedFrames: 0,
+  currentMilliamps: 0,
   lastStatsAt: performance.now(),
+  lastEstimateAt: 0,
   startTime: performance.now(),
   frameTimes: [],
   rafId: null,
@@ -423,21 +440,48 @@ function maybeReportPerf(frameDurationMs: number): void {
   const renderFps = state.renderCount / seconds;
   const averageFrameTime =
     state.frameTimes.reduce((acc, v) => acc + v, 0) / Math.max(1, state.frameTimes.length);
+  const ticks = Math.max(1, state.loopCount);
+  // Frames that were extracted: every drawn one, here or on the main thread.
+  const drawn = Math.max(1, state.renderOnMainThread ? state.extractCount : state.renderCount);
+
+  const payload = {
+    fps: loopFps,
+    loopFps,
+    renderFps,
+    averageFrameTime,
+    frameCount: state.frameCount,
+    loopMs: state.loopMs / ticks,
+    extractMs: state.extractMs / drawn,
+    renderMs: state.renderOnMainThread ? null : state.renderMs / drawn,
+    droppedFrames: state.droppedFrames,
+    currentMilliamps: state.currentMilliamps,
+    // Wall-clock, so the main thread can tell how long the message waited for it.
+    sentAt: performance.timeOrigin + performance.now(),
+  };
 
   state.loopCount = 0;
   state.renderCount = 0;
+  state.extractCount = 0;
+  state.loopMs = 0;
+  state.extractMs = 0;
+  state.renderMs = 0;
   state.lastStatsAt = now;
 
-  self.postMessage({
-    type: 'performance_stats',
-    payload: {
-      fps: loopFps,
-      loopFps,
-      renderFps,
-      averageFrameTime,
-      frameCount: state.frameCount,
-    },
-  });
+  self.postMessage({ type: 'performance_stats', payload });
+}
+
+/**
+ * Whether this frame's current draw should be estimated. It has its own
+ * clock: tied to the report's, a frame that starts before the report is due
+ * and ends after it would go out with the estimate of an earlier frame.
+ */
+function currentEstimateIsDue(): boolean {
+  const now = performance.now();
+  if (now - state.lastEstimateAt < 500) {
+    return false;
+  }
+  state.lastEstimateAt = now;
+  return true;
 }
 
 /**
@@ -452,6 +496,8 @@ function stepFrame(now: number, render = true): void {
   try {
     flushAudioSamples();
     state.externLoop?.();
+    const loopDone = performance.now();
+    state.loopMs += loopDone - t0;
     if (!render) {
       return;
     }
@@ -459,10 +505,18 @@ function stepFrame(now: number, render = true): void {
     const frameData = extractFrameData();
     if (frameData) {
       refreshScreenMapsIfIncomplete(frameData);
+      if (currentEstimateIsDue()) {
+        // Twice a second, and before the pixel buffers are handed away.
+        state.currentMilliamps = estimateMilliamps(frameData);
+      }
+      const extracted = performance.now();
+      state.extractMs += extracted - loopDone;
+      state.extractCount += 1;
       if (state.renderOnMainThread) {
         postFrameToMainThread(frameData);
       } else if (state.renderer) {
         state.renderer.updateCanvas(frameData);
+        state.renderMs += performance.now() - extracted;
         pixelProbe.retain(frameData);
         state.renderCount += 1;
         if (state.isCapturingFrames) {
@@ -487,6 +541,7 @@ const DISPLAY_BASE_RATE = 60;
 
 function startLoop(): void {
   let lastTick = performance.now();
+  let pacedRate = state.frameRate;
 
   const tick = (now: number): void => {
     if (!state.running) {
@@ -494,6 +549,12 @@ function startLoop(): void {
     }
     // Read every tick, so a new frame rate applies to a loop that is running.
     const rate = state.frameRate;
+    if (rate !== pacedRate) {
+      // The time since the last tick was paced by the old rate; measured
+      // against the new interval it would look like a run of missed ticks.
+      pacedRate = rate;
+      lastTick = now;
+    }
     if (rate <= 0) {
       // Uncapped: one loop() per animation frame, whatever the display's rate.
       stepFrame(now);
@@ -513,8 +574,16 @@ function startLoop(): void {
         // Keep the remainder, so the average rate is the target even when
         // the display's rate is not a multiple of it (120 on a 144 Hz
         // panel). After a stall the backlog is dropped, not replayed.
+        const gap = now - lastTick;
         lastTick += due * interval;
-        if (now - lastTick > interval) {
+        const behind = now - lastTick;
+        if (behind > interval) {
+          // Ticks the target rate called for and the sketch could not keep
+          // up with. A gap of a second or more is a hidden tab, not a slow
+          // frame, and is not counted.
+          if (gap < 1000) {
+            state.droppedFrames += Math.floor(behind / interval);
+          }
           lastTick = now;
         }
       }

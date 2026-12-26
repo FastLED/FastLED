@@ -97,6 +97,7 @@ public:
     u32 getPinRouting(int pin) FL_NO_EXCEPT override;
     bool isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCEPT override;
     PinRebindResult rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT override;
+    void holdPin(int pin, bool hold) FL_NO_EXCEPT override;
 
     //=========================================================================
     // Mock-Specific API
@@ -131,6 +132,9 @@ public:
         mShouldFailPinRebind = should_fail;
     }
     size_t getPinRebindCount() const FL_NO_EXCEPT override;
+    size_t getUnheldPinReleaseCount() const FL_NO_EXCEPT override;
+    size_t getForeignPinHoldCount() const FL_NO_EXCEPT override;
+    bool isPinHeld(int pin) const FL_NO_EXCEPT override;
     size_t getPinRoutingQueryCount() const FL_NO_EXCEPT override;
     const fl::vector<TransmissionRecord>& getTransmissionHistory() const FL_NO_EXCEPT override;
     void clearTransmissionHistory() FL_NO_EXCEPT override;
@@ -169,6 +173,9 @@ private:
     bool mShouldFailPinRebindDisable = false;
     bool mShouldFailPinRebind = false;
     size_t mPinRebindCount;
+    size_t mUnheldPinReleaseCount = 0;
+    size_t mForeignPinHoldCount = 0;
+    fl::flat_map<fl::i32, bool> mPinHeld;
     size_t mPinRoutingQueryCount = 0;
     size_t mEnableCount;
     size_t mWaitAllDoneCount;
@@ -368,6 +375,9 @@ bool Rmt5PeripheralMockImpl::deleteChannel(void* channel_handle) FL_NO_EXCEPT {
         return false;
     }
 
+    if (!isPinHeld(channel->config.gpio_num)) {
+        ++mUnheldPinReleaseCount;
+    }
     int id = channel->id;
     delete channel;  // Free the allocated memory  // ok bare allocation
     mChannels.erase(id);
@@ -634,6 +644,9 @@ IRMT5Peripheral::PinRebindResult Rmt5PeripheralMockImpl::rebindTxPin(void* chann
     if (mShouldFailPinRebind) {
         return PinRebindResult::Disabled;
     }
+    if (channel->config.gpio_num != pin && !isPinHeld(channel->config.gpio_num)) {
+        ++mUnheldPinReleaseCount;
+    }
     channel->config.gpio_num = pin;
     mPinRouting[pin] = static_cast<u32>(channel->id);
     mPinRebindCount++;
@@ -677,6 +690,26 @@ void Rmt5PeripheralMockImpl::setMaxChannels(size_t max_channels) FL_NO_EXCEPT {
 
 void Rmt5PeripheralMockImpl::simulatePinReroute(int pin) FL_NO_EXCEPT {
     mPinRouting[pin] = kOtherPeripheral;
+}
+
+void Rmt5PeripheralMockImpl::holdPin(int pin, bool hold) FL_NO_EXCEPT {
+    if (hold && isPinRoutingCurrent(pin, kOtherPeripheral)) {
+        ++mForeignPinHoldCount;
+    }
+    mPinHeld[pin] = hold;
+}
+
+size_t Rmt5PeripheralMockImpl::getUnheldPinReleaseCount() const FL_NO_EXCEPT {
+    return mUnheldPinReleaseCount;
+}
+
+size_t Rmt5PeripheralMockImpl::getForeignPinHoldCount() const FL_NO_EXCEPT {
+    return mForeignPinHoldCount;
+}
+
+bool Rmt5PeripheralMockImpl::isPinHeld(int pin) const FL_NO_EXCEPT {
+    auto it = mPinHeld.find(pin);
+    return it != mPinHeld.end() && it->second;
 }
 
 size_t Rmt5PeripheralMockImpl::getPinRebindCount() const FL_NO_EXCEPT {
@@ -758,9 +791,12 @@ void Rmt5PeripheralMockImpl::reset() FL_NO_EXCEPT {
     mMaxChannels = 0;
     mMaxSymbolsPerChannel = 0;
     mPinRouting.clear();
+    mForeignPinHoldCount = 0;
     mShouldFailPinRebindDisable = false;
     mShouldFailPinRebind = false;
     mPinRebindCount = 0;
+    mUnheldPinReleaseCount = 0;
+    mPinHeld.clear();
     mPinRoutingQueryCount = 0;
     mEnableCount = 0;
     mWaitAllDoneCount = 0;
