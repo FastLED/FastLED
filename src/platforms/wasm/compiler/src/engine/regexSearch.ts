@@ -140,7 +140,9 @@ export class RegexSearch {
           // holds an evicted line, and restarting each time would let none
           // finish. A later stale batch is dealt with if it misses the deadline.
           this.restartedSinceReply = this.restartedSinceReply || kept.length > 0;
-        } else if (!this.inFlightIsRetry) {
+        } else {
+          // A retry too: with a line nobody wants, missing its deadline says
+          // nothing about the lines that are wanted.
           this.inFlightStale = true;
         }
       }

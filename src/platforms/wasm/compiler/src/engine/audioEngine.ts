@@ -25,6 +25,8 @@ export class FastLEDAudioEngine {
   private workletNode: AudioWorkletNode | null = null;
   private scriptNode: ScriptProcessorNode | null = null;
   private sourceNode: MediaElementAudioSourceNode | MediaStreamAudioSourceNode | null = null;
+  /** Who chose the track that is loaded: the sketch (`fl::UIAudio(name, url)`) or the user. */
+  sourceOwner: 'sketch' | 'user' | null = null;
   private mediaStream: MediaStream | null = null;
   private audioElement: HTMLAudioElement | null = null;
   private objectUrl: string | null = null;
@@ -168,6 +170,7 @@ export class FastLEDAudioEngine {
     this.stop();
     const gen = this.opGen;
     this.inUse = true;
+    this.sourceOwner = 'user';
     try {
       const ctx = await this.ensureAudioContext();
       if (gen !== this.opGen) return;
@@ -184,6 +187,7 @@ export class FastLEDAudioEngine {
     this.stop();
     const gen = this.opGen;
     this.inUse = true;
+    this.sourceOwner = 'sketch';
     console.log(`Auto-loading audio from URL: ${url}`);
     try {
       const target = new URL(url, window.location.href);
@@ -375,6 +379,7 @@ export class FastLEDAudioEngine {
   stop(): void {
     this.opGen += 1;
     this.inUse = false;
+    this.sourceOwner = null;
     this.disconnectNodes();
     if (this.audioElement) {
       this.audioElement.pause();

@@ -44,6 +44,8 @@ class UIRecordingSession {
   private readonly recorder = new UIRecorder(surface, log);
   private readonly player = new UIPlayer(surface, log, () => this.publish());
   private fileLoads = 0;
+  /** True while actions recorded on this page exist nowhere but in memory. */
+  private unsaved = false;
   private state: UIRecordingState = {
     recording: false,
     playback: 'stopped',
@@ -53,6 +55,7 @@ class UIRecordingSession {
   };
 
   constructor() {
+    fastledRuntime.beforeBuildReload.push(() => this.preserveForReload());
     fastLEDEvents.on<UiChangedDetail>('ui:changed', ({ elementId, value, previousValue }) => {
       // A replay letting go of its buttons is not a user action.
       if (this.player.claimChange(elementId)) return;
@@ -105,13 +108,43 @@ class UIRecordingSession {
 
   stopRecording(): UIRecording | null {
     const recording = this.recorder.stop();
-    if (recording) this.player.load(recording);
+    if (recording) {
+      this.player.load(recording);
+      this.unsaved = this.recorder.changeCount > 0;
+    }
     this.publish();
     return recording;
   }
 
+  /** Downloads the recording as a file. False when there is none. */
+  saveToFile(): boolean {
+    const json = this.recorder.exportJson();
+    if (json === null) return false;
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `ui-recording-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+    link.click();
+    // The download reads the URL after click() returns.
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    this.unsaved = false;
+    return true;
+  }
+
+  /**
+   * Before the page reloads for a new build: ends a recording in progress
+   * and saves actions that were never saved. True when a file was written.
+   */
+  private preserveForReload(): boolean {
+    if (this.recorder.isRecording) {
+      this.stopRecording();
+    }
+    return this.unsaved && this.saveToFile();
+  }
+
   clearRecording(): void {
     this.fileLoads += 1;
+    this.unsaved = false;
     this.recorder.clear();
     this.player.unload();
     this.publishRecording();
@@ -132,6 +165,7 @@ class UIRecordingSession {
       this.fileLoads += 1;
       this.recorder.import(recording);
       this.player.load(recording);
+      this.unsaved = false;
       this.publish();
       return true;
     } catch (error) {
