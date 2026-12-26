@@ -6,13 +6,14 @@ result replaces a hosted check. Which boards CI builds is in
 
 ## Where the time goes
 
-Each number is one run on 2026-12-25, on a shared 128-thread Linux machine under
+Each number is one run on 2026-12-25 or 26, on a shared 128-thread Linux machine under
 load. Treat them as proportions, not promises.
 
 | Step | Time |
 |---|---|
 | `bash lint` | 27 s |
 | `bash test --cpp` after a change to shared headers | 248 s: 237 s compiling and linking, 8 s running 387 tests and 98 examples |
+| `bash test --unit --debug-thin`, the queue's sanitizer mode, first build on 12 CPUs | 251 s: 231 s compiling and linking, 10 s running 388 tests |
 | `uv run pytest ci/tests`, one process | 756 s |
 | The same with `-n 8 --dist loadgroup` | 149 s |
 | The 111 slow tests, which both leave out: `uv run pytest ci/tests -m slow --runslow` | 195 s |
