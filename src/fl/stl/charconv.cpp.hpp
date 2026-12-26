@@ -285,7 +285,7 @@ int parseInt(const char *str, fl::size len) FL_NO_EXCEPT {
     return static_cast<int>(sign < 0 ? 0u - result : result);
 }
 
-i64 parseInt64(const char *str, fl::size len) FL_NO_EXCEPT {
+i64 parseInt64(const char *str, fl::size len, bool *clamped) FL_NO_EXCEPT {
     fl::size pos = 0;
     while (pos < len &&
            (str[pos] == ' ' || str[pos] == '\t' || str[pos] == '\n' ||
@@ -301,16 +301,15 @@ i64 parseInt64(const char *str, fl::size len) FL_NO_EXCEPT {
     const u64 limit = negative ? kMax + 1 : kMax;
     u64 result = 0;
     for (; pos < len && str[pos] >= '0' && str[pos] <= '9'; pos++) {
-        // result * 10 + 9 fits a u64 up to here, so nothing wraps.
-        if (result > kMax / 10) {
+        const u64 digit = static_cast<u64>(str[pos] - '0');
+        if (result > (limit - digit) / 10u) {
             result = limit;
+            if (clamped) {
+                *clamped = true;
+            }
             break;
         }
-        result = result * 10u + static_cast<u64>(str[pos] - '0');
-        if (result > limit) {
-            result = limit;
-            break;
-        }
+        result = result * 10u + digit;
     }
     if (!negative) {
         return static_cast<i64>(result);

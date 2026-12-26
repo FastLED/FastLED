@@ -14,6 +14,17 @@ namespace fl { namespace net { namespace http { class ChunkedReader; } } }
 
 namespace fl {
 
+namespace detail {
+// Reads one Content-Length value: decimal digits only, and it must fit a
+// size_t. `known` holds the length from an earlier header of the same message.
+// Returns false when the value is wrong or differs from `known`; the message
+// must then be refused, because its end is unknown.
+bool readContentLength(const fl::string& value, fl::optional<size_t>& known) FL_NO_EXCEPT;
+
+// Reads a status code, which is exactly three digits.
+bool readStatusCode(const fl::string& value, int& out) FL_NO_EXCEPT;
+} // namespace detail
+
 // HTTP request structure
 struct HttpRequest {
     fl::string method;           // "GET", "POST", etc.
@@ -52,6 +63,10 @@ public:
     // Get parsed request as shared_ptr (zero-copy handoff, returns null if not complete)
     HttpRequestPtrConst getRequest() FL_NO_EXCEPT;
 
+    // True once the message is refused: Content-Length is not a number, does
+    // not fit or is repeated with another value, or a chunk size is wrong.
+    bool isInvalid() const FL_NO_EXCEPT { return mState == INVALID; }
+
     // Reset state
     void reset() FL_NO_EXCEPT;
 
@@ -60,13 +75,14 @@ public:
         READ_REQUEST_LINE,  // "POST /rpc HTTP/1.1\r\n"
         READ_HEADERS,       // "Header: Value\r\n" ... "\r\n"
         READ_BODY,          // Body content (chunked or Content-Length)
-        COMPLETE            // Request fully parsed
+        COMPLETE,           // Request fully parsed
+        INVALID             // Refused; stays so until reset()
     };
 
     // Debug getters (public for testing)
     State getState() const FL_NO_EXCEPT { return mState; }
     size_t getBufferSize() const FL_NO_EXCEPT { return mBuffer.size(); }
-    size_t getContentLength() const FL_NO_EXCEPT { return mContentLength; }
+    size_t getContentLength() const FL_NO_EXCEPT { return mContentLength.value_or(0); }
     bool getIsChunked() const FL_NO_EXCEPT { return mIsChunked; }
 
 private:
@@ -75,7 +91,7 @@ private:
     fl::vector<u8> mBuffer;
     fl::shared_ptr<HttpRequest> mRequest;
     fl::shared_ptr<net::http::ChunkedReader> mChunkedReader;  // For Transfer-Encoding: chunked
-    size_t mContentLength;
+    fl::optional<size_t> mContentLength;
     bool mIsChunked;
 
     HttpRequest& req() FL_NO_EXCEPT { return *mRequest; }
@@ -86,6 +102,9 @@ private:
 
     // Parse headers: "Header: Value\r\n" ... "\r\n"
     bool parseHeaders() FL_NO_EXCEPT;
+
+    // Give the message up and drop what is buffered
+    void refuse() FL_NO_EXCEPT;
 
     // Parse body (chunked or Content-Length)
     void parseBody() FL_NO_EXCEPT;
@@ -115,6 +134,11 @@ public:
     // Get parsed response as shared_ptr (zero-copy handoff, returns null if not complete)
     HttpResponsePtrConst getResponse() FL_NO_EXCEPT;
 
+    // True once the message is refused: Content-Length is not a number, does
+    // not fit or is repeated with another value, or a chunk size or the status
+    // code is wrong.
+    bool isInvalid() const FL_NO_EXCEPT { return mState == INVALID; }
+
     // Reset state
     void reset() FL_NO_EXCEPT;
 
@@ -123,13 +147,14 @@ public:
         READ_STATUS_LINE,   // "HTTP/1.1 200 OK\r\n"
         READ_HEADERS,       // "Header: Value\r\n" ... "\r\n"
         READ_BODY,          // Body content (chunked or Content-Length)
-        COMPLETE            // Response fully parsed
+        COMPLETE,           // Response fully parsed
+        INVALID             // Refused; stays so until reset()
     };
 
     // Debug getters (public for testing)
     State getState() const FL_NO_EXCEPT { return mState; }
     size_t getBufferSize() const FL_NO_EXCEPT { return mBuffer.size(); }
-    size_t getContentLength() const FL_NO_EXCEPT { return mContentLength; }
+    size_t getContentLength() const FL_NO_EXCEPT { return mContentLength.value_or(0); }
     bool getIsChunked() const FL_NO_EXCEPT { return mIsChunked; }
 
 private:
@@ -138,7 +163,7 @@ private:
     fl::vector<u8> mBuffer;
     fl::shared_ptr<HttpResponse> mResponse;
     fl::shared_ptr<net::http::ChunkedReader> mChunkedReader;
-    size_t mContentLength;
+    fl::optional<size_t> mContentLength;
     bool mIsChunked;
 
     HttpResponse& resp() FL_NO_EXCEPT { return *mResponse; }
@@ -149,6 +174,9 @@ private:
 
     // Parse headers: "Header: Value\r\n" ... "\r\n"
     bool parseHeaders() FL_NO_EXCEPT;
+
+    // Give the message up and drop what is buffered
+    void refuse() FL_NO_EXCEPT;
 
     // Parse body (chunked or Content-Length)
     void parseBody() FL_NO_EXCEPT;

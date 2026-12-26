@@ -4,6 +4,7 @@
 #pragma once
 
 #include "fl/stl/asio/http/server.h"
+#include "fl/stl/asio/http/http_parser.h"  // for detail::readContentLength
 #include "fl/stl/stdio.h"  // fl::snprintf — avoids _svfprintf_r (#2773 item 1.1)
 #include "fl/stl/atomic.h"
 #include "fl/task/executor.h"
@@ -447,7 +448,14 @@ size_t Server::process_requests() FL_NO_EXCEPT {
         ClientConnection& client = mClientSockets[index];
 
         // Try to read request
-        optional<Request> req = read_request(client);
+        bool refused = false;
+        optional<Request> req = read_request(client, refused);
+        if (refused) {
+            send_response(client.fd, Response::bad_request("Invalid Content-Length"));
+            close_client(index);
+            requests_processed++;
+            continue;
+        }
         if (!req) {
             continue; // No complete request yet
         }
@@ -476,7 +484,7 @@ size_t Server::process_requests() FL_NO_EXCEPT {
     return requests_processed;
 }
 
-optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
+optional<Request> Server::read_request(ClientConnection& client, bool& refused) FL_NO_EXCEPT {
     // Read data from socket
     char buffer[4096];
 
@@ -539,6 +547,7 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
     req.mHttpVersion = parts[2];
 
     // Parse headers
+    optional<size_t> body_len;
     for (size_t i = 1; i < lines.size(); ++i) {
         string line = trim(lines[i]);
         if (line.empty()) continue;
@@ -547,24 +556,23 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
         if (colon_pos != string::npos) {
             string name = trim(line.substr(0, colon_pos));
             string value = trim(line.substr(colon_pos + 1));
+            if (iequals(name, "Content-Length") &&
+                !fl::detail::readContentLength(value, body_len)) {
+                refused = true;
+                return nullopt;
+            }
             req.mHeaders[name] = value;
         }
     }
 
     // Read body if Content-Length present
-    optional<string> content_length = req.header("Content-Length");
-    if (content_length) {
-        int body_len = atoi(content_length->c_str());
-        if (body_len > 0) {
-            size_t body_start = header_end + 4;
-            size_t total_needed = body_start + static_cast<size_t>(body_len);
-
-            if (client.buffer.size() < total_needed) {
-                return nullopt; // Body not complete yet
-            }
-
-            req.mBody = client.buffer.substr(body_start, static_cast<size_t>(body_len));
+    if (body_len && *body_len > 0) {
+        const size_t body_start = header_end + 4;
+        // Compared this way round because body_start + *body_len can wrap.
+        if (client.buffer.size() - body_start < *body_len) {
+            return nullopt; // Body not complete yet
         }
+        req.mBody = client.buffer.substr(body_start, *body_len);
     }
 
     return req;

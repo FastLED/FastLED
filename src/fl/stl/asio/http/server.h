@@ -257,7 +257,8 @@ private:
     bool setup_listen_socket(int port) FL_NO_EXCEPT;
     void accept_connections() FL_NO_EXCEPT;
     size_t process_requests() FL_NO_EXCEPT;
-    optional<Request> read_request(ClientConnection& client) FL_NO_EXCEPT;
+    // `refused` is set when the request is complete enough to see that it is wrong.
+    optional<Request> read_request(ClientConnection& client, bool& refused) FL_NO_EXCEPT;
     bool send_response(int client_fd, const Response& response) FL_NO_EXCEPT;
     optional<RouteHandler> find_handler(const string& method, const string& path) const FL_NO_EXCEPT;
     void close_client(size_t index) FL_NO_EXCEPT;

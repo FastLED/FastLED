@@ -412,4 +412,79 @@ FL_TEST_CASE("HttpResponseParser - Header value trimming") {
     FL_CHECK(res->headers.at("Server") == "nginx");
 }
 
+// Feeds one POST with the given Content-Length lines and a five byte body.
+static void feedPost(HttpRequestParser& parser, const char* lengthLines) {
+    fl::string request("POST /rpc HTTP/1.1\r\n");
+    request += lengthLines;
+    request += "\r\nhello";
+    parser.feed(asSpan(request.c_str()));
+}
+
+// Same for a response.
+static void feedOk(HttpResponseParser& parser, const char* lengthLines) {
+    fl::string response("HTTP/1.1 200 OK\r\n");
+    response += lengthLines;
+    response += "\r\nhello";
+    parser.feed(asSpan(response.c_str()));
+}
+
+FL_TEST_CASE("HTTP parsers - a wrong Content-Length is refused") {
+    const char* const bad[] = {
+        "Content-Length: 4294967301\r\nContent-Length: 5\r\n",   // two numbers
+        "Content-Length: 5\r\ncontent-length: 3\r\n",            // two numbers
+        "Content-Length: 18446744073709551621\r\n",              // 2^64 + 5
+        "Content-Length: 99999999999999999999999999999999\r\n",  // far too large
+        "Content-Length: -1\r\n",
+        "Content-Length: -5\r\n",
+        "Content-Length: +5\r\n",
+        "Content-Length: 5, 5\r\n",
+        "Content-Length: 5x\r\n",
+        "Content-Length:\r\n",
+    };
+    for (const char* lines : bad) {
+        FL_CAPTURE(lines);
+        HttpRequestParser request;
+        feedPost(request, lines);
+        FL_CHECK_FALSE(request.isComplete());
+        FL_CHECK_FALSE(request.getRequest());
+
+        HttpResponseParser response;
+        feedOk(response, lines);
+        FL_CHECK_FALSE(response.isComplete());
+        FL_CHECK_FALSE(response.getResponse());
+    }
+}
+
+FL_TEST_CASE("HTTP parsers - a Content-Length beyond 32 bits does not wrap") {
+    HttpRequestParser request;
+    feedPost(request, "Content-Length: 4294967301\r\n");  // 2^32 + 5
+    FL_CHECK_FALSE(request.isComplete());
+
+    HttpResponseParser response;
+    feedOk(response, "Content-Length: 4294967301\r\n");
+    FL_CHECK_FALSE(response.isComplete());
+}
+
+FL_TEST_CASE("HTTP parsers - the same Content-Length twice is accepted") {
+    HttpRequestParser parser;
+    feedPost(parser, "Content-Length: 5\r\ncontent-length: 005\r\n");
+    FL_REQUIRE(parser.isComplete());
+    FL_CHECK_EQ(parser.getRequest()->body.size(), 5u);
+}
+
+FL_TEST_CASE("HttpResponseParser - a status code that is not three digits is refused") {
+    const char* const bad[] = {
+        "HTTP/1.1 4294967496 OK\r\n\r\n",  // 2^32 + 200
+        "HTTP/1.1 0200 OK\r\n\r\n",
+        "HTTP/1.1 20 OK\r\n\r\n",
+        "HTTP/1.1 -200 OK\r\n\r\n",
+    };
+    for (const char* text : bad) {
+        FL_CAPTURE(text);
+        HttpResponseParser parser;
+        parser.feed(asSpan(text));
+        FL_CHECK_FALSE(parser.isComplete());
+    }
+}
+
 } // FL_TEST_FILE

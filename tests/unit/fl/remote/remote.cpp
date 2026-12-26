@@ -1739,4 +1739,32 @@ FL_TEST_CASE("Remote: Async RPC - Sync vs Async behavior difference") {
         FL_REQUIRE(ackResult["acknowledged"].as_bool().value() == true);
     }
 }
+
+FL_TEST_CASE("Remote: an async response carries the request ID unchanged") {
+    const char* const ids[] = {"5000000000", "-5000000000", "\"job-7\"", "42"};
+    for (const char* id : ids) {
+        FL_CAPTURE(id);
+        TestIO io;
+        fl::Remote remote(
+            [&io]() { return io.pullRequest(); },
+            [&io](const fl::json& r) { io.pushResponse(r); }
+        );
+        remote.bind("slow", []() {}, fl::RpcMode::ASYNC);
+        fl::string text("{\"method\":\"slow\",\"params\":[],\"id\":");
+        text += id;
+        text += "}";
+        remote.processRpc(fl::json::parse(text));
+
+        io.responses.clear();
+        remote.sendStreamUpdate("slow", fl::json(1));
+        remote.sendStreamFinal("slow", fl::json(2));
+        remote.processRpc(fl::json::parse(text));
+        remote.sendAsyncResponse("slow", fl::json(3));
+        FL_REQUIRE_GE(io.responses.size(), 3u);
+        for (fl::size i = 0; i < io.responses.size(); ++i) {
+            FL_CHECK_EQ(io.responses[i]["id"].to_string(), fl::string(id));
+        }
+    }
+}
+
 } // FL_TEST_FILE

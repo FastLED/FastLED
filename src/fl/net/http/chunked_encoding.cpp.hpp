@@ -3,7 +3,7 @@
 #include "fl/net/http/chunked_encoding.h"
 #include "fl/stl/stdio.h"  // fl::snprintf — avoids _svfprintf_r (#2773 item 1.1)
 #include "fl/stl/string.h"
-#include "fl/stl/cstdlib.h"
+#include "fl/stl/limits.h"
 #include "fl/stl/noexcept.h"
 
 namespace fl {
@@ -17,6 +17,9 @@ ChunkedReader::ChunkedReader() FL_NO_EXCEPT
 }
 
 void ChunkedReader::feed(fl::span<const u8> data) FL_NO_EXCEPT {
+    if (mState == STATE_INVALID) {
+        return;
+    }
     mBuffer.insert(mBuffer.end(), data.begin(), data.end());
 
     // Process buffer based on current state
@@ -35,7 +38,7 @@ void ChunkedReader::feed(fl::span<const u8> data) FL_NO_EXCEPT {
                     mBytesRead = 0;
                 }
             } else {
-                // Not enough data to parse size
+                // Not enough data to parse size, or the size is wrong
                 return;
             }
             break;
@@ -74,6 +77,7 @@ void ChunkedReader::feed(fl::span<const u8> data) FL_NO_EXCEPT {
             break;
         }
         case STATE_FINAL:
+        case STATE_INVALID:
             // No more processing
             return;
         }
@@ -112,6 +116,10 @@ bool ChunkedReader::isFinal() const FL_NO_EXCEPT {
     return mState == STATE_FINAL;
 }
 
+bool ChunkedReader::isInvalid() const FL_NO_EXCEPT {
+    return mState == STATE_INVALID;
+}
+
 void ChunkedReader::reset() FL_NO_EXCEPT {
     mState = READ_SIZE;
     mBuffer.clear();
@@ -126,21 +134,36 @@ bool ChunkedReader::parseChunkSize(size_t& outSize) FL_NO_EXCEPT {
     for (size_t i = 0; i + 1 < mBuffer.size(); i++) {
         if (mBuffer[i] == '\r' && mBuffer[i + 1] == '\n') {
             // Found CRLF, parse hex size
-            fl::string sizeStr(reinterpret_cast<const char*>(mBuffer.data()), i); // ok reinterpret cast
-
-            // Parse hex (ignore chunk extensions after ';')
-            size_t semicolon = sizeStr.find(';');
-            if (semicolon != fl::string::npos) {
-                sizeStr = sizeStr.substr(0, semicolon);
+            // Hex digits with optional blanks around them. Anything else, or a
+            // size that does not fit, leaves the end of the chunk unknown.
+            const auto isBlank = [this](size_t at) { return mBuffer[at] == ' ' || mBuffer[at] == '\t'; };
+            size_t pos = 0;
+            while (pos < i && isBlank(pos)) pos++;
+            const size_t first = pos;
+            size_t size = 0;
+            bool fits = true;
+            for (; pos < i; pos++) {
+                const u8 c = mBuffer[pos];
+                u8 digit;
+                if (c >= '0' && c <= '9') digit = static_cast<u8>(c - '0');
+                else if (c >= 'a' && c <= 'f') digit = static_cast<u8>(c - 'a' + 10);
+                else if (c >= 'A' && c <= 'F') digit = static_cast<u8>(c - 'A' + 10);
+                else break;
+                if (size > (fl::numeric_limits<size_t>::max() >> 4)) {
+                    fits = false;
+                    break;
+                }
+                size = (size << 4) | digit;
             }
-
-            // Convert hex to size_t
-            char* end = nullptr;
-            outSize = static_cast<size_t>(strtoul(sizeStr.c_str(), &end, 16));
-            if (end == sizeStr.c_str()) {
-                // Invalid hex
+            const bool hasDigits = pos > first;
+            while (pos < i && isBlank(pos)) pos++;
+            // Chunk extensions follow a ';' and are ignored.
+            if (!fits || !hasDigits || (pos < i && mBuffer[pos] != ';')) {
+                mState = STATE_INVALID;
+                mBuffer.clear();
                 return false;
             }
+            outSize = size;
 
             // Consume size line + CRLF
             consume(i + 2);

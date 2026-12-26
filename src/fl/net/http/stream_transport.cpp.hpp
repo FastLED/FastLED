@@ -134,6 +134,11 @@ void HttpStreamTransport::parseChunkedMessages() FL_NO_EXCEPT {
         // Not matched - add to incoming queue for readRequest()
         mIncomingQueue.push_back(fl::move(json));
     }
+
+    // After a wrong chunk size nothing more can be read from this connection.
+    if (mReader.isInvalid()) {
+        disconnectWithError("Invalid chunk size");
+    }
 }
 
 bool HttpStreamTransport::resolveRpc(const fl::json& msg, const fl::string& idKey) FL_NO_EXCEPT {

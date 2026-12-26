@@ -279,4 +279,19 @@ FL_TEST_CASE("ChunkedReader/Writer: Round-trip test") {
     FL_REQUIRE(reader.isFinal());
 }
 
+FL_TEST_CASE("ChunkedReader - a chunk size that does not fit does not wrap") {
+    const char* const bad[] = {
+        "10000000000000005\r\nhello\r\n0\r\n\r\n",  // 2^64 + 5
+        "-5\r\nhello\r\n0\r\n\r\n",
+    };
+    for (const char* text : bad) {
+        FL_CAPTURE(text);
+        fl::net::http::ChunkedReader reader;
+        reader.feed(fl::span<const fl::u8>(
+            reinterpret_cast<const fl::u8*>(text), fl::strlen(text))); // ok reinterpret cast
+        FL_CHECK_FALSE(reader.hasChunk());
+        FL_CHECK_FALSE(reader.isFinal());
+    }
+}
+
 } // FL_TEST_FILE

@@ -7,6 +7,7 @@
 #include "fl/stl/algorithm.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/cctype.h"
+#include "fl/stl/limits.h"
 #include "fl/stl/noexcept.h"
 namespace fl {
 namespace {
@@ -37,22 +38,43 @@ fl::string http_parser_trim(const fl::string& str) FL_NO_EXCEPT {
     return str.substr(start, end - start);
 }
 
-// Helper: Parse integer from string
-bool parseInt(const fl::string& str, int& out) FL_NO_EXCEPT {
-    if (str.empty()) return false;
-
-    int value = 0;
-    for (size_t i = 0; i < str.size(); i++) {
-        if (!fl::isdigit(str[i])) {
-            return false;
-        }
-        value = value * 10 + (str[i] - '0');
-    }
-
-    out = value;
-    return true;
+bool isContentLength(const fl::string& name) FL_NO_EXCEPT {
+    return toLower(name) == "content-length";
 }
 } // anonymous namespace
+
+namespace detail {
+
+bool readContentLength(const fl::string& value, fl::optional<size_t>& known) FL_NO_EXCEPT {
+    if (value.empty()) return false;
+
+    const size_t most = fl::numeric_limits<size_t>::max();
+    size_t length = 0;
+    for (size_t i = 0; i < value.size(); i++) {
+        if (value[i] < '0' || value[i] > '9') return false;
+        const size_t digit = static_cast<size_t>(value[i] - '0');
+        if (length > (most - digit) / 10) return false;
+        length = length * 10 + digit;
+    }
+    if (known.has_value() && known.value() != length) return false;
+
+    known = length;
+    return true;
+}
+
+bool readStatusCode(const fl::string& value, int& out) FL_NO_EXCEPT {
+    if (value.size() != 3) return false;
+
+    int code = 0;
+    for (size_t i = 0; i < 3; i++) {
+        if (value[i] < '0' || value[i] > '9') return false;
+        code = code * 10 + (value[i] - '0');
+    }
+    out = code;
+    return true;
+}
+
+} // namespace detail
 
 //==============================================================================
 // HttpRequestParser
@@ -62,7 +84,7 @@ HttpRequestParser::HttpRequestParser() FL_NO_EXCEPT
     : mState(READ_REQUEST_LINE)
     , mRequest(fl::make_shared<HttpRequest>())
     , mChunkedReader(fl::make_shared<net::http::ChunkedReader>())
-    , mContentLength(0)
+    , mContentLength()
     , mIsChunked(false)
 {
 }
@@ -70,6 +92,9 @@ HttpRequestParser::HttpRequestParser() FL_NO_EXCEPT
 HttpRequestParser::~HttpRequestParser() FL_NO_EXCEPT = default;
 
 void HttpRequestParser::feed(fl::span<const u8> data) FL_NO_EXCEPT {
+    if (mState == INVALID) {
+        return;
+    }
     mBuffer.insert(mBuffer.end(), data.begin(), data.end());
 
     // State machine: parse incrementally
@@ -92,22 +117,14 @@ void HttpRequestParser::feed(fl::span<const u8> data) FL_NO_EXCEPT {
                 if (parseHeaders()) {
 
                     // Check if body is expected
-                    auto contentLength = getHeader("Content-Length");
                     auto transferEncoding = getHeader("Transfer-Encoding");
 
                     if (transferEncoding.has_value() &&
                         toLower(transferEncoding.value()).find("chunked") != fl::string::npos) {
                         mIsChunked = true;
                         mState = READ_BODY;
-                    } else if (contentLength.has_value()) {
-                        int contentLengthInt = 0;
-                        if (parseInt(contentLength.value(), contentLengthInt)) {
-                            mContentLength = static_cast<size_t>(contentLengthInt);
-                            mState = READ_BODY;
-                        } else {
-                            // Invalid Content-Length, skip to complete
-                            mState = COMPLETE;
-                        }
+                    } else if (mContentLength.has_value()) {
+                        mState = READ_BODY;
                     } else {
                         // No body
                         mState = COMPLETE;
@@ -128,6 +145,7 @@ void HttpRequestParser::feed(fl::span<const u8> data) FL_NO_EXCEPT {
                 break;
 
             case COMPLETE:
+            case INVALID:
                 // Nothing to do
                 break;
         }
@@ -154,7 +172,7 @@ void HttpRequestParser::reset() FL_NO_EXCEPT {
     mBuffer.clear();
     mRequest = fl::make_shared<HttpRequest>();
     mChunkedReader->reset();
-    mContentLength = 0;
+    mContentLength = fl::nullopt;
     mIsChunked = false;
 }
 
@@ -213,8 +231,17 @@ bool HttpRequestParser::parseHeaders() FL_NO_EXCEPT {
         fl::string name = http_parser_trim(line.substr(0, colonPos));
         fl::string value = http_parser_trim(line.substr(colonPos + 1));
 
+        if (isContentLength(name) && !detail::readContentLength(value, mContentLength)) {
+            refuse();
+            return false;
+        }
         req().headers[name] = value;
     }
+}
+
+void HttpRequestParser::refuse() FL_NO_EXCEPT {
+    mState = INVALID;
+    mBuffer.clear();
 }
 
 void HttpRequestParser::parseBody() FL_NO_EXCEPT {
@@ -238,14 +265,17 @@ void HttpRequestParser::parseBody() FL_NO_EXCEPT {
         // Check if final chunk received
         if (mChunkedReader->isFinal()) {
             mState = COMPLETE;
+        } else if (mChunkedReader->isInvalid()) {
+            refuse();
         }
     } else {
         // Read Content-Length bytes
-        if (mBuffer.size() >= mContentLength) {
+        const size_t length = mContentLength.value_or(0);
+        if (mBuffer.size() >= length) {
             req().body.insert(req().body.end(),
                               mBuffer.begin(),
-                              mBuffer.begin() + mContentLength);
-            consume(mContentLength);
+                              mBuffer.begin() + length);
+            consume(length);
             mState = COMPLETE;
         }
     }
@@ -290,7 +320,7 @@ HttpResponseParser::HttpResponseParser() FL_NO_EXCEPT
     : mState(READ_STATUS_LINE)
     , mResponse(fl::make_shared<HttpResponse>())
     , mChunkedReader(fl::make_shared<net::http::ChunkedReader>())
-    , mContentLength(0)
+    , mContentLength()
     , mIsChunked(false)
 {
 }
@@ -298,6 +328,9 @@ HttpResponseParser::HttpResponseParser() FL_NO_EXCEPT
 HttpResponseParser::~HttpResponseParser() FL_NO_EXCEPT = default;
 
 void HttpResponseParser::feed(fl::span<const u8> data) FL_NO_EXCEPT {
+    if (mState == INVALID) {
+        return;
+    }
     mBuffer.insert(mBuffer.end(), data.begin(), data.end());
 
     // State machine: parse incrementally
@@ -320,22 +353,14 @@ void HttpResponseParser::feed(fl::span<const u8> data) FL_NO_EXCEPT {
                 if (parseHeaders()) {
 
                     // Check if body is expected
-                    auto contentLength = getHeader("Content-Length");
                     auto transferEncoding = getHeader("Transfer-Encoding");
 
                     if (transferEncoding.has_value() &&
                         toLower(transferEncoding.value()).find("chunked") != fl::string::npos) {
                         mIsChunked = true;
                         mState = READ_BODY;
-                    } else if (contentLength.has_value()) {
-                        int contentLengthInt = 0;
-                        if (parseInt(contentLength.value(), contentLengthInt)) {
-                            mContentLength = static_cast<size_t>(contentLengthInt);
-                            mState = READ_BODY;
-                        } else {
-                            // Invalid Content-Length, skip to complete
-                            mState = COMPLETE;
-                        }
+                    } else if (mContentLength.has_value()) {
+                        mState = READ_BODY;
                     } else {
                         // No body
                         mState = COMPLETE;
@@ -356,6 +381,7 @@ void HttpResponseParser::feed(fl::span<const u8> data) FL_NO_EXCEPT {
                 break;
 
             case COMPLETE:
+            case INVALID:
                 // Nothing to do
                 break;
         }
@@ -382,7 +408,7 @@ void HttpResponseParser::reset() FL_NO_EXCEPT {
     mBuffer.clear();
     mResponse = fl::make_shared<HttpResponse>();
     mChunkedReader->reset();
-    mContentLength = 0;
+    mContentLength = fl::nullopt;
     mIsChunked = false;
 }
 
@@ -411,8 +437,9 @@ bool HttpResponseParser::parseStatusLine() FL_NO_EXCEPT {
     resp().version = line.substr(0, versionEnd);
     fl::string statusStr = line.substr(versionEnd + 1, statusEnd - versionEnd - 1);
 
-    if (!parseInt(statusStr, resp().statusCode)) {
-        return false;  // Invalid status code
+    if (!detail::readStatusCode(statusStr, resp().statusCode)) {
+        refuse();
+        return false;
     }
 
     if (statusEnd < line.size()) {
@@ -448,8 +475,17 @@ bool HttpResponseParser::parseHeaders() FL_NO_EXCEPT {
         fl::string name = http_parser_trim(line.substr(0, colonPos));
         fl::string value = http_parser_trim(line.substr(colonPos + 1));
 
+        if (isContentLength(name) && !detail::readContentLength(value, mContentLength)) {
+            refuse();
+            return false;
+        }
         resp().headers[name] = value;
     }
+}
+
+void HttpResponseParser::refuse() FL_NO_EXCEPT {
+    mState = INVALID;
+    mBuffer.clear();
 }
 
 void HttpResponseParser::parseBody() FL_NO_EXCEPT {
@@ -473,14 +509,17 @@ void HttpResponseParser::parseBody() FL_NO_EXCEPT {
         // Check if final chunk received
         if (mChunkedReader->isFinal()) {
             mState = COMPLETE;
+        } else if (mChunkedReader->isInvalid()) {
+            refuse();
         }
     } else {
         // Read Content-Length bytes
-        if (mBuffer.size() >= mContentLength) {
+        const size_t length = mContentLength.value_or(0);
+        if (mBuffer.size() >= length) {
             resp().body.insert(resp().body.end(),
                                mBuffer.begin(),
-                               mBuffer.begin() + mContentLength);
-            consume(mContentLength);
+                               mBuffer.begin() + length);
+            consume(length);
             mState = COMPLETE;
         }
     }

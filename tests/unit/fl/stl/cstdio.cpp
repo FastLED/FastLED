@@ -633,5 +633,49 @@ FL_TEST_CASE("fl::fl_serial.wait delegates to fl::serial_wait") {
     fl::clear_time_provider();
 }
 
+// Runs one SerialPort parse function over the given input.
+template <typename Fn>
+static auto parseSerial(const char* text, Fn fn) -> decltype(fn(fl::declval<fl::SerialPort&>())) {
+    const fl::size length = fl::strlen(text);
+    fl::size pos = 0;
+    fl::inject_available_handler([&]() { return static_cast<int>(length - pos); });
+    fl::inject_peek_handler([&]() { return pos < length ? static_cast<int>(text[pos]) : -1; });
+    fl::inject_read_handler([&]() { return pos < length ? static_cast<int>(text[pos++]) : -1; });
+    fl::SerialPort port;
+    port.setTimeout(5);
+    auto value = fn(port);
+    fl::clear_io_handlers();
+    return value;
+}
+
+FL_TEST_CASE("SerialPort::parseInt clamps a number that does not fit") {
+    auto parse = [](const char* text) {
+        return parseSerial(text, [](fl::SerialPort& port) { return port.parseInt(); });
+    };
+    const long most = fl::numeric_limits<long>::max();
+    const long least = fl::numeric_limits<long>::min();
+    FL_CHECK_EQ(parse("x 1234;"), 1234L);
+    FL_CHECK_EQ(parse("-1234;"), -1234L);
+    FL_CHECK_EQ(parse("+7;"), 7L);
+    FL_CHECK_EQ(parse("none;"), 0L);
+    FL_CHECK_EQ(parse((fl::to_string(static_cast<fl::i64>(most)) + ";").c_str()), most);
+    FL_CHECK_EQ(parse((fl::to_string(static_cast<fl::i64>(least)) + ";").c_str()), least);
+    FL_CHECK_EQ(parse("9223372036854775808;"), most);    // 2^63
+    FL_CHECK_EQ(parse("18446744073709551632;"), most);   // 2^64 + 16
+    FL_CHECK_EQ(parse("-9223372036854775809;"), least);
+    FL_CHECK_EQ(parse("-99999999999999999999999;"), least);
+}
+
+FL_TEST_CASE("SerialPort::parseFloat keeps numbers with many digits") {
+    auto parse = [](const char* text) {
+        return parseSerial(text, [](fl::SerialPort& port) { return port.parseFloat(); });
+    };
+    FL_CHECK_CLOSE(parse("1.5;"), 1.5f, 1e-6f);
+    FL_CHECK_CLOSE(parse("-12.25;"), -12.25f, 1e-6f);
+    FL_CHECK_CLOSE(parse("0.1234567890123456789012;"), 0.12345679f, 1e-6f);
+    FL_CHECK_CLOSE(parse("0.1234567890123456789012345678901234567890123456;"), 0.12345679f, 1e-6f);
+    FL_CHECK_CLOSE(parse("100000000000000000000;") / 1e20f, 1.0f, 1e-5f);
+}
+
 } // FL_TEST_FILE
 

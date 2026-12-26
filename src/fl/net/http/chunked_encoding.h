@@ -50,6 +50,9 @@ public:
     // Check if final chunk (size 0) received
     bool isFinal() const FL_NO_EXCEPT;
 
+    // True once a chunk size is not a number or does not fit; stays so until reset()
+    bool isInvalid() const FL_NO_EXCEPT;
+
     // Reset state
     void reset() FL_NO_EXCEPT;
 
@@ -58,7 +61,8 @@ private:
         READ_SIZE,      // Reading chunk size (hex + CRLF)
         READ_DATA,      // Reading chunk data
         READ_TRAILER,   // Reading trailing CRLF
-        STATE_FINAL     // Final chunk received
+        STATE_FINAL,    // Final chunk received
+        STATE_INVALID   // Wrong chunk size, the rest cannot be read
     };
 
     State mState;

@@ -357,6 +357,17 @@ FL_TEST_CASE("HttpStreamTransport: Error Handling") {
         auto request = transport.readRequest();
         FL_CHECK(!request);  // Partial chunk, no complete request
     }
+
+    FL_SUBCASE("A wrong chunk size ends the connection after the last good chunk") {
+        transport.injectRecvChunk(R"({"jsonrpc":"2.0","method":"add","id":1})");
+        const uint8_t wrong[] = "FFFFFFFFFFFFFFFFFF\r\nhello\r\n";
+        transport.injectRecvData(wrong, sizeof(wrong) - 1);
+
+        auto request = transport.readRequest();
+        FL_REQUIRE(request);
+        FL_CHECK((*request)["id"].as_int() == 1);
+        FL_CHECK_FALSE(transport.isConnected());
+    }
 }
 
 } // FL_TEST_FILE

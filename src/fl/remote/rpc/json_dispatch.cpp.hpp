@@ -7,7 +7,8 @@
 #include "fl/remote/rpc/json_dispatch.h"
 #include "fl/stl/json/types.h"
 #include "fl/stl/string.h"
-#include "fl/stl/cstdlib.h"  // fl::strtol
+#include "fl/stl/cctype.h"
+#include "fl/stl/charconv.h"  // fl::parseInt64
 #include "fl/system/sketch_macros.h"  // FL_PLATFORM_HAS_LARGE_MEMORY
 
 namespace fl {
@@ -41,10 +42,18 @@ TypeConversionResult json_convert_to_i64_core(const json_value& val,
         return result;
     }
     if (auto* p = val.data.template ptr<fl::string>()) {
-        char* end = nullptr;
-        long parsed = fl::strtol(p->c_str(), &end, 10);
-        if (end != p->c_str() && *end == '\0') {
-            *out_value = static_cast<i64>(parsed);
+        // The whole string must be one integer that fits an i64.
+        const char* text = p->c_str();
+        const fl::size length = p->size();
+        fl::size pos = 0;
+        while (pos < length && fl::isspace(text[pos])) pos++;
+        if (pos < length && (text[pos] == '-' || text[pos] == '+')) pos++;
+        const fl::size firstDigit = pos;
+        while (pos < length && fl::isdigit(text[pos])) pos++;
+        bool clamped = false;
+        const i64 parsed = fl::parseInt64(text, length, &clamped);
+        if (pos == length && pos > firstDigit && !clamped) {
+            *out_value = parsed;
             result.addWarning(fl::string("string '") + *p + "' parsed to int " + fl::to_string(*out_value));
         } else {
             result.setError(fl::string("cannot parse string '") + *p + "' as integer");

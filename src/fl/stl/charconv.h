@@ -142,7 +142,8 @@ int parseInt(const char *str, fl::size len) FL_NO_EXCEPT;
 /// @param len The length of the buffer
 /// @return The parsed integer value (0 if parsing fails). A value that does
 ///         not fit is clamped to the smallest or largest i64.
-i64 parseInt64(const char *str, fl::size len) FL_NO_EXCEPT;
+/// @param clamped Set to true when the value did not fit; otherwise left alone
+i64 parseInt64(const char *str, fl::size len, bool *clamped = nullptr) FL_NO_EXCEPT;
 
 /// @brief Parse an integer from a null-terminated string
 /// @param str The null-terminated string to parse

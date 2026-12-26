@@ -64,6 +64,11 @@ static read_handler_t& get_read_handler() FL_NO_EXCEPT {
     return handler;
 }
 
+static peek_handler_t& get_peek_handler() FL_NO_EXCEPT {
+    static peek_handler_t handler;
+    return handler;
+}
+
 static flush_handler_t& get_flush_handler() FL_NO_EXCEPT {
     static flush_handler_t handler;
     return handler;
@@ -127,6 +132,14 @@ int available() FL_NO_EXCEPT {
 }
 
 int peek() FL_NO_EXCEPT {
+#ifdef FASTLED_TESTING
+    // Check for injected handler first
+    if (get_peek_handler()) {
+        return get_peek_handler()();
+    }
+#endif
+
+    // Delegate to platform implementation
     return platforms::peek();
 }
 
@@ -305,6 +318,10 @@ void inject_read_handler(const read_handler_t& handler) FL_NO_EXCEPT {
     get_read_handler() = handler;
 }
 
+void inject_peek_handler(const peek_handler_t& handler) FL_NO_EXCEPT {
+    get_peek_handler() = handler;
+}
+
 void inject_flush_handler(const flush_handler_t& handler) FL_NO_EXCEPT {
     get_flush_handler() = handler;
 }
@@ -323,6 +340,7 @@ void clear_io_handlers() FL_NO_EXCEPT {
     get_println_handler() = println_handler_t{};
     get_available_handler() = available_handler_t{};
     get_read_handler() = read_handler_t{};
+    get_peek_handler() = peek_handler_t{};
     get_flush_handler() = flush_handler_t{};
     get_write_bytes_handler() = write_bytes_handler_t{};
     get_serial_ready_handler() = serial_ready_handler_t{};
@@ -343,6 +361,10 @@ void clear_available_handler() FL_NO_EXCEPT {
 
 void clear_read_handler() FL_NO_EXCEPT {
     get_read_handler() = read_handler_t{};
+}
+
+void clear_peek_handler() FL_NO_EXCEPT {
+    get_peek_handler() = peek_handler_t{};
 }
 
 void clear_flush_handler() FL_NO_EXCEPT {

@@ -501,3 +501,26 @@ FL_TEST_CASE("JsonArgConverter - Edge cases") {
         }
     }
 }
+
+FL_TEST_CASE("RPC: an integer sent as a string keeps its value or is refused") {
+    auto toI64 = [](const char* text) {
+        return fl::detail::JsonToType<fl::i64>::convert(fl::json(fl::string(text)));
+    };
+    auto good = toI64("4294967312");
+    FL_CHECK(fl::get<1>(good).ok());
+    FL_CHECK_EQ(fl::get<0>(good), static_cast<fl::i64>(4294967312ll));
+    auto low = toI64("-9223372036854775808");
+    FL_CHECK(fl::get<1>(low).ok());
+    FL_CHECK_EQ(fl::get<0>(low), fl::numeric_limits<fl::i64>::min());
+
+    const char* const bad[] = {
+        "9223372036854775808",   // 2^63
+        "-9223372036854775809",
+        "18446744073709551632",  // 2^64 + 16
+        "16x", "", "-", "+", " ",
+    };
+    for (const char* text : bad) {
+        FL_CAPTURE(text);
+        FL_CHECK_FALSE(fl::get<1>(toI64(text)).ok());
+    }
+}

@@ -6,6 +6,7 @@
 #include "fl/stl/cstdio.h"
 #include "fl/stl/charconv.h"
 #include "fl/stl/cstring.h"
+#include "fl/stl/limits.h"
 #include "fl/stl/stdio.h"
 #include "fl/stl/string.h"
 #include "fl/stl/chrono.h"
@@ -241,7 +242,7 @@ size_t SerialPort::readBytesUntil(char delimiter, u8* buffer, size_t length) FL_
 
 long SerialPort::parseInt() FL_NO_EXCEPT {
     bool negative = false;
-    long value = 0;
+    unsigned long value = 0;
     bool foundDigit = false;
     u32 startTime = fl::millis();
 
@@ -270,6 +271,10 @@ long SerialPort::parseInt() FL_NO_EXCEPT {
         }
     }
 
+    // A number that does not fit is clamped to the smallest or largest long.
+    const unsigned long most = static_cast<unsigned long>(fl::numeric_limits<long>::max());
+    const unsigned long limit = negative ? most + 1ul : most;
+
     // Parse digits
     startTime = fl::millis();
     while (fl::millis() - startTime < mTimeoutMs) {
@@ -280,7 +285,8 @@ long SerialPort::parseInt() FL_NO_EXCEPT {
             }
 
             if (c >= '0' && c <= '9') {
-                value = value * 10 + (c - '0');
+                const unsigned long digit = static_cast<unsigned long>(c - '0');
+                value = value > (limit - digit) / 10ul ? limit : value * 10ul + digit;
                 read();  // Consume the digit
                 foundDigit = true;
                 startTime = fl::millis();  // Reset timeout
@@ -290,7 +296,11 @@ long SerialPort::parseInt() FL_NO_EXCEPT {
         }
     }
 
-    return foundDigit ? (negative ? -value : value) : 0;
+    if (!foundDigit || value == 0) {
+        return 0;
+    }
+    // -value, also for the smallest long, which has no positive counterpart.
+    return negative ? -static_cast<long>(value - 1ul) - 1L : static_cast<long>(value);
 }
 
 float SerialPort::parseFloat() FL_NO_EXCEPT {
@@ -298,6 +308,8 @@ float SerialPort::parseFloat() FL_NO_EXCEPT {
     long intPart = 0;
     long fracPart = 0;
     int fracDigits = 0;
+    int extraDigits = 0;  // Integer digits that did not fit intPart
+    const long roomForDigit = (fl::numeric_limits<long>::max() - 9L) / 10L;
     bool foundDigit = false;
     bool inFraction = false;
     u32 startTime = fl::millis();
@@ -344,11 +356,16 @@ float SerialPort::parseFloat() FL_NO_EXCEPT {
                 foundDigit = true;  // Decimal point counts as finding a number
                 startTime = fl::millis();  // Reset timeout
             } else if (c >= '0' && c <= '9') {
+                // Digits that no longer fit are beyond the precision of a float.
                 if (inFraction) {
-                    fracPart = fracPart * 10 + (c - '0');
-                    fracDigits++;
-                } else {
+                    if (fracPart <= roomForDigit) {
+                        fracPart = fracPart * 10 + (c - '0');
+                        fracDigits++;
+                    }
+                } else if (extraDigits == 0 && intPart <= roomForDigit) {
                     intPart = intPart * 10 + (c - '0');
+                } else {
+                    extraDigits++;
                 }
                 read();  // Consume the digit
                 foundDigit = true;
@@ -365,6 +382,9 @@ float SerialPort::parseFloat() FL_NO_EXCEPT {
 
     // Calculate float value
     float value = static_cast<float>(intPart);
+    for (int i = 0; i < extraDigits; i++) {
+        value *= 10.0f;
+    }
     if (fracDigits > 0) {
         float divisor = 1.0f;
         for (int i = 0; i < fracDigits; i++) {

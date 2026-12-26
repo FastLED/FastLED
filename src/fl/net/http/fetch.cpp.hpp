@@ -22,7 +22,7 @@
 
 // Native networking includes
 #if defined(FASTLED_HAS_NETWORKING) && !defined(FL_IS_WASM)
-#include "fl/stl/cstdlib.h"  // for atoi
+#include "fl/stl/asio/http/http_parser.h"  // for detail::readStatusCode
 #include "fl/stl/int.h"  // for u16
 
 #ifdef FL_IS_WIN
@@ -304,7 +304,12 @@ response perform_http_request(const fl::string& url, const FetchOptions& request
 
     size_t code_end = status_line.find(' ', code_start + 1);
     fl::string code_str = status_line.substr(code_start + 1, code_end - code_start - 1);
-    int status_code = atoi(code_str.c_str());
+    int status_code = 0;
+    if (!fl::detail::readStatusCode(code_str, status_code)) {
+        response resp(500, "Internal Server Error");
+        resp.set_body("Invalid status line");
+        return resp;
+    }
 
     fl::string status_text = (code_end != fl::string::npos)
         ? status_line.substr(code_end + 1)

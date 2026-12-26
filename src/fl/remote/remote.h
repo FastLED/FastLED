@@ -212,7 +212,7 @@ protected:
     // declarations entirely on Low-memory to recover several hundred bytes
     // of .bss per Remote instance.
     struct AsyncRequest {
-        int requestId;
+        fl::json requestId;  // Number or string, sent back unchanged
         u32 timestamp;
     };
 #if FL_PLATFORM_HAS_LARGE_MEMORY
