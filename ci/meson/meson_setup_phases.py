@@ -15,7 +15,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Optional, cast
 
 from ci.meson.cache_utils import get_max_dir_mtime
 from ci.meson.meson_cleanup import cleanup_build_artifacts
@@ -390,8 +390,24 @@ def check_reconfigure_markers(
     return decision
 
 
+def _recorded_meson_inputs(build_dir: Path) -> list[Path]:
+    """Every file that makes ninja reconfigure, as Meson recorded them.
+
+    Empty if there is no record. Raises ValueError if it cannot be read.
+    """
+    record = build_dir / "meson-info" / "intro-buildsystem_files.json"
+    if not record.exists():
+        return []
+    names = cast(list[str], json.loads(record.read_text(encoding="utf-8")))
+    return [Path(name) for name in names]
+
+
 def check_meson_build_modified(source_dir: Path, build_dir: Path) -> bool:
-    """Return True if a Meson configuration input is newer than build.ninja."""
+    """Return True if a Meson configuration input is newer than build.ninja.
+
+    A missed input makes ninja reconfigure by itself during the build. That
+    skips the path normalization, and relative paths stay in the build files.
+    """
     build_ninja_path = build_dir / "build.ninja"
     if not build_ninja_path.exists():
         return False
@@ -405,22 +421,21 @@ def check_meson_build_modified(source_dir: Path, build_dir: Path) -> bool:
             source_dir / "ci" / "examples" / "example_groups.py",
             source_dir / "ci" / "meson" / "compile_tests" / "meson.build",
         ]
+        meson_build_files += _recorded_meson_inputs(build_dir)
         for meson_file in meson_build_files:
             if not meson_file.exists():
-                _ts_print(
-                    f"[MESON] ⚠️  Missing configuration input: {meson_file.relative_to(source_dir)}"
-                )
+                _ts_print(f"[MESON] ⚠️  Missing configuration input: {meson_file}")
                 return True
             meson_file_mtime = meson_file.stat().st_mtime
             if meson_file_mtime > build_ninja_mtime:
                 _ts_print(
-                    f"[MESON] ⚠️  Detected modified configuration input: {meson_file.relative_to(source_dir)}"
+                    f"[MESON] ⚠️  Detected modified configuration input: {meson_file}"
                 )
                 _ts_print(
                     f"[MESON]     File mtime: {meson_file_mtime:.6f} > build.ninja mtime: {build_ninja_mtime:.6f}"
                 )
                 return True
-    except (OSError, IOError) as e:
+    except (OSError, ValueError) as e:
         _ts_print(f"[MESON] Warning: Could not check Meson input timestamps: {e}")
         return True
     return False
