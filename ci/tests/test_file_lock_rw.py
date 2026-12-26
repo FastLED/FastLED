@@ -41,7 +41,7 @@ class TestProcessAlive(unittest.TestCase):
         """Invalid PIDs should be detected as dead"""
         self.assertFalse(is_process_alive(0))
         self.assertFalse(is_process_alive(-1))
-        self.assertFalse(is_process_alive(999999))  # Unlikely to exist
+        self.assertFalse(is_process_alive(99999999))  # above every PID limit
 
     @patch("ci.util.file_lock_rw_util.platform.system", return_value="Linux")
     @patch(
@@ -97,7 +97,7 @@ class TestStaleLockDetection(unittest.TestCase):
     def test_dead_pid_is_stale(self) -> None:
         """Lock with dead PID should be detected as stale"""
         lock_path = Path(self.temp_dir) / "test.lock"
-        self.db.try_acquire(str(lock_path), 999999, "localhost", "test")
+        self.db.try_acquire(str(lock_path), 99999999, "localhost", "test")
         self.assertTrue(is_lock_stale(lock_path))
 
 
@@ -122,7 +122,7 @@ class TestBreakStaleLock(unittest.TestCase):
     def test_break_stale_lock_success(self) -> None:
         """Successfully break a stale lock"""
         lock_path = Path(self.temp_dir) / "test.lock"
-        self.db.try_acquire(str(lock_path), 999999, "localhost", "test")
+        self.db.try_acquire(str(lock_path), 99999999, "localhost", "test")
 
         result = break_stale_lock(lock_path)
         self.assertTrue(result)
@@ -237,7 +237,7 @@ class TestLockBreakingRecovery(unittest.TestCase):
         lock_path = Path(self.temp_dir) / "test.lock"
 
         # Create a stale lock in the DB (dead PID)
-        self.db.try_acquire(str(lock_path), 999999, "localhost", "test")
+        self.db.try_acquire(str(lock_path), 99999999, "localhost", "test")
 
         # Try to acquire lock - should break stale lock and succeed
         lock = FileLock(lock_path, timeout=2.0, operation="test")
