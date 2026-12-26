@@ -230,6 +230,8 @@ async function loadAssetEntries(): Promise<AssetManifestEntry[]> {
 export class FastLEDRuntime {
   public worker: Worker | null = null;
   public isWorkerActive = false;
+  /** True from the end of the sketch's setup() until its worker is gone. */
+  public isSketchReady = false;
   public renderOnMainThread = false;
   public readonly capabilities: WorkerCapabilities;
   public readonly audio: FastLEDAudioEngine;
@@ -295,6 +297,9 @@ export class FastLEDRuntime {
     this.attaching = true;
     this.canvas = canvas;
     this.disposed = false;
+    if (this.worker) {
+      this.releaseWorker('Sketch replaced');
+    }
 
     try {
       engineStore.setStatus('booting', null);
@@ -308,7 +313,6 @@ export class FastLEDRuntime {
         type: 'module',
         name: 'fastled-background-worker',
       });
-      fastLEDEvents.emit('worker:created', {});
       this.worker.onmessage = (event: MessageEvent<WorkerResponseMessage>) => this.handleWorkerMessage(event);
       this.worker.onerror = (event: ErrorEvent) => {
         const msg = event.message || 'FastLED worker error';
@@ -408,6 +412,7 @@ export class FastLEDRuntime {
       await this.sendMessageWithResponse({ type: 'start', payload: {} }, [], 20_000);
       if (this.disposed) return;
       reportAsset('log', 'Sketch setup() completed');
+      this.setSketchReady(true);
       engineStore.setStatus('ready', null);
       engineStore.setRunning(true);
     } catch (error) {
@@ -1022,7 +1027,6 @@ export class FastLEDRuntime {
         this.mainFrameRafId = null;
       }
     }
-    this.queuedUiChanges = {};
     this.pendingMainFrame = null;
     this.recorder.stop();
     this.audio.dispose();
@@ -1041,6 +1045,15 @@ export class FastLEDRuntime {
     this.worker = null;
     this.isWorkerActive = false;
     this.assetsInstalled = false;
+    // Meant for this sketch, not for the next one.
+    this.queuedUiChanges = {};
+    this.setSketchReady(false);
+  }
+
+  private setSketchReady(ready: boolean): void {
+    this.isSketchReady = ready;
+    // `false` is sent even if startup never got as far as `true`.
+    fastLEDEvents.emit('sketch:ready', { ready });
   }
 }
 

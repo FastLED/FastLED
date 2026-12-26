@@ -330,6 +330,12 @@ export class UIPlayer {
   private anchoredAt = 0;
   /** Changes when a listener stops, seeks or loads while controls are being restored. */
   private restoreId = 0;
+  /** Buttons that this replay pressed and has not released. */
+  private readonly held = new Set<string>();
+  /** The control this replay is changing right now, until that change is reported. */
+  private applying: string | null = null;
+  /** True while `releaseHeld()` runs. Nothing may start from its callbacks. */
+  private releasing = false;
 
   constructor(
     private readonly surface: ControlSurface,
@@ -337,26 +343,46 @@ export class UIPlayer {
     private readonly onChange: () => void = () => {},
   ) {}
 
+  /** Also true while an ended replay is still letting go of its buttons. */
   get isActive(): boolean {
-    return this.state !== 'stopped';
+    return this.state !== 'stopped' || this.releasing;
+  }
+
+  /**
+   * Call once per reported change. True if the replay made it; otherwise the
+   * user has taken over this control, and the replay must not release it.
+   */
+  claimChange(elementId: string): boolean {
+    if (this.applying === elementId) {
+      // A listener may answer with a change of the same control.
+      this.applying = null;
+      return true;
+    }
+    this.held.delete(elementId);
+    return false;
   }
 
   load(recording: UIRecording): void {
-    this.stop();
+    // First, so that a recording loaded by a listener during stop() stays.
     this.recording = recording;
+    this.stop();
     this.log('log', `[UIPlayback] Loaded recording: ${recording.events.length} events, ${this.duration()}ms`);
     this.onChange();
   }
 
   unload(): void {
-    this.stop();
     this.recording = null;
+    this.stop();
     this.onChange();
   }
 
   start(): boolean {
     if (!this.recording) {
       this.log('warn', '[UIPlayback] No recording loaded');
+      return false;
+    }
+    if (this.releasing) {
+      this.log('warn', '[UIPlayback] The last replay is still ending; not started');
       return false;
     }
     if (this.state === 'paused') {
@@ -397,12 +423,17 @@ export class UIPlayer {
     this.position = 0;
     if (this.state === 'stopped') return;
     this.state = 'stopped';
+    this.releaseHeld();
     this.log('log', '[UIPlayback] Playback stopped');
     this.onChange();
   }
 
   /** Jumps to a time, leaving every control as the recording had it then. */
   seek(timestamp: number): void {
+    if (this.releasing) {
+      this.log('warn', '[UIPlayback] The last replay is still ending; not moved');
+      return;
+    }
     if (!this.recording || !Number.isFinite(timestamp)) return;
     this.cancelTimer();
     const target = Math.min(this.duration(), Math.max(0, timestamp));
@@ -518,6 +549,7 @@ export class UIPlayer {
       this.state = 'stopped';
       this.index = 0;
       this.position = 0;
+      this.releaseHeld();
       this.log('log', '[UIPlayback] Playback completed');
       this.onChange();
       return;
@@ -553,6 +585,19 @@ export class UIPlayer {
     }
   }
 
+  /** A button left down would not count the next real click. */
+  private releaseHeld(): void {
+    this.releasing = true;
+    try {
+      for (const elementId of [...this.held]) {
+        // A listener may have taken this one over.
+        if (this.held.delete(elementId)) this.restore(elementId, false, 'RELEASE', true);
+      }
+    } finally {
+      this.releasing = false;
+    }
+  }
+
   private restore(elementId: string, recorded: unknown, reason: string, onlyIfDifferent: boolean): void {
     // Labels, help and audio controls have no value; a damaged file may hold anything.
     if (!isUIValue(recorded)) {
@@ -571,7 +616,22 @@ export class UIPlayer {
     if (onlyIfDifferent && this.surface.value(elementId) === value) {
       return;
     }
-    this.surface.apply(elementId, value);
+    if (reason !== 'UPDATE' && element.type === 'button' && value === true) {
+      // Pressing makes the sketch act, which is more than restoring a state.
+      this.log('log', `[UIPlayback] ${element.name || elementId} was held down here; not pressed`);
+      return;
+    }
+    if (element.type === 'button') {
+      if (value) this.held.add(elementId);
+      else this.held.delete(elementId);
+    }
+    const outer = this.applying;
+    this.applying = elementId;
+    try {
+      this.surface.apply(elementId, value);
+    } finally {
+      this.applying = outer;
+    }
     this.log('log', `[UIPlayback] Replayed ${reason}: ${elementId} = ${value}`);
   }
 }
