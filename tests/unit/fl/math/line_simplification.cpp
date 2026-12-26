@@ -214,12 +214,14 @@ FL_TEST_CASE("Known bad") {
 namespace {
 int gLineMallocBudget = 0;
 bool gLineMallocRefused = false;
+bool gLineMallocOnlyOne = false;
 bool allowLineMalloc(size_t) FL_NO_EXCEPT {
     if (gLineMallocBudget > 0) {
         --gLineMallocBudget;
         return true;
     }
     gLineMallocRefused = true;
+    if (gLineMallocOnlyOne) gLineMallocBudget = 1000000;
     return false;
 }
 
@@ -237,7 +239,10 @@ fl::vector<fl::vec2<float>> straightLine(int n) {
 
 FL_TEST_CASE("a line in place is simplified or unchanged when memory runs out #5881") {
     // 1 and 40 points fit into the inline bits, 300 do not.
-    for (int n : {1, 40, 300}) {
+    for (int n : {1, 40, 300, -1, -40, -300}) {
+        // Refuse one allocation alone, or with all later ones.
+        gLineMallocOnlyOne = n < 0;
+        n = n < 0 ? -n : n;
         const fl::vector<fl::vec2<float>> original = straightLine(n);
         int budget = 0;
         for (bool refused = true; refused; ++budget) {
