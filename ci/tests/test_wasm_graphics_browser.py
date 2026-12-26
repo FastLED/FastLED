@@ -192,6 +192,12 @@ def test_control_preset_helpers(graphics_page: Page) -> None:
         ];
         const out = {};
         out.keys = Array.from(m.controlKeys(elements).entries());
+        // A key made from a group cannot take the name of another control.
+        out.uniqueKeys = Array.from(m.controlKeys([
+          {id: 1, name: 'Speed', group: 'Motor', type: 'slider', value: 1, min: 0, max: 2},
+          {id: 2, name: 'Speed', group: 'Fan', type: 'slider', value: 1, min: 0, max: 2},
+          {id: 3, name: 'Motor/Speed', type: 'slider', value: 1, min: 0, max: 2},
+        ]).values());
         const current = {1: 7, 2: 5, 3: 1, 4: true, 5: 3, 7: 1.5};
         const defaults = {1: 5, 2: 5, 3: 0, 4: false, 5: 3, 7: 1};
         out.all = m.captureControlValues(elements, (id) => current[id]);
@@ -221,6 +227,7 @@ def test_control_preset_helpers(graphics_page: Page) -> None:
     changed = {"A/Speed": 7, "Mode": 1, "Flip": True, "Größe ✓": 1.5}
     everything = {**changed, "B/Speed": 5, "Count": 3}
     assert result == {
+        "uniqueKeys": ["Motor/Speed#1", "Fan/Speed", "Motor/Speed"],
         "keys": [
             ["1", "A/Speed"],
             ["2", "B/Speed"],
@@ -896,6 +903,21 @@ def test_regex_search_runs_in_a_worker_with_a_deadline(graphics_page: Page) -> N
         await settled(stuck, () => stuck.state !== 'ready', 'stuck');
         clearInterval(feeder);
         out.stuck = [stuck.state, performance.now() - stuckStart < 4000];
+        stuck.dispose();
+
+        // A retry whose slow line stops being wanted is not final either:
+        // the lines still wanted get their verdict without it.
+        const late = RegexSearch.create('(a|a)*$', undefined, 600);
+        const slowA = 'a'.repeat(40) + '!';
+        const slowB = 'a'.repeat(41) + '!';
+        late.request(lines('b'.repeat(40) + '!', 'one'));
+        late.request(lines(slowA, slowB, 'one'));
+        late.request(lines(slowB, 'one'));
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        late.request(lines('one'));
+        await settled(late, () => late.matches('one') || late.state !== 'ready', 'late');
+        out.retryDropped = [late.state, late.matches('one')];
+        late.dispose();
 
         // Lines queued behind a batch and then discarded are never sent, and
         // the batch itself is stopped: its one wanted line goes out again.
@@ -927,9 +949,242 @@ def test_regex_search_runs_in_a_worker_with_a_deadline(graphics_page: Page) -> N
         "mixed": ["ready", True, True],
         "again": ["ready", True, True],
         "stuck": ["timedOut", True],
+        "retryDropped": ["ready", True],
         "discarded": [500, 2],
         "requestReturnedAtOnce": True,
         "slow": ["timedOut", False],
         "slowStaysOff": True,
         "unavailable": "unavailable",
+    }
+
+
+def test_telemetry_and_recording_helpers(graphics_page: Page) -> None:
+    result = cast(
+        dict[str, object],
+        graphics_page.evaluate(
+            """async () => {
+        const t = await import('/src/engine/telemetry.ts');
+        const v = await import('/src/engine/videoRecorder.ts');
+        const out = {};
+        const history = new t.TelemetryHistory();
+        const buf = new Float32Array(t.TELEMETRY_SAMPLES);
+        out.empty = [history.length, history.read('fps', buf)];
+        history.push(60, 2);
+        history.push(30, 4);
+        history.push(NaN, Infinity);
+        out.three = [history.read('fps', buf), Array.from(buf.slice(0, 3)),
+                     history.read('frameMs', buf), Array.from(buf.slice(0, 3))];
+        for (let i = 0; i < 100; i += 1) history.push(i, i * 2);
+        const count = history.read('fps', buf);
+        // A full ring holds the newest 60, oldest first.
+        out.full = [history.length, count, buf[0], buf[59], history.version];
+        const short = new Float32Array(4);
+        out.short = [history.read('fps', short), Array.from(short)];
+        history.clear();
+        out.cleared = [history.length, history.read('fps', buf)];
+
+        const strip = (bytes) => ({strip_id: 0, pixel_data: new Uint8Array(bytes)});
+        out.current = [
+          t.estimateMilliamps([]),
+          t.estimateMilliamps([strip([255, 255, 255])]),
+          t.estimateMilliamps([strip([255, 0, 0]), strip([0, 0, 0, 0, 0, 255])]),
+        ];
+        out.currentText = [t.formatCurrent(0), t.formatCurrent(-3), t.formatCurrent(59.6),
+                           t.formatCurrent(999.4), t.formatCurrent(1000), t.formatCurrent(12345)];
+        out.elapsed = [t.formatElapsed(-5), t.formatElapsed(0), t.formatElapsed(14999), t.formatElapsed(61000),
+                       t.formatElapsed(3599999), t.formatElapsed(3600000), t.formatElapsed(3725000)];
+
+        // The sparkline puts the newest sample at the right edge and fits the tallest value.
+        const canvas = document.createElement('canvas');
+        canvas.width = 120; canvas.height = 40;
+        const ctx = canvas.getContext('2d');
+        const inked = () => {
+          const d = ctx.getImageData(0, 0, 120, 40).data;
+          let minX = 999, maxX = -1, n = 0;
+          for (let i = 3; i < d.length; i += 4) {
+            if (d[i] > 0) { const x = ((i - 3) / 4) % 120; minX = Math.min(minX, x); maxX = Math.max(maxX, x); n += 1; }
+          }
+          return [n > 0, minX, maxX];
+        };
+        t.drawSparkline(ctx, 120, 40, [{values: new Float32Array(60), count: 0, color: '#fff'}]);
+        out.sparkEmpty = inked()[0];
+        const few = new Float32Array(60); few.set([1, 5, 3]);
+        t.drawSparkline(ctx, 120, 40, [{values: few, count: 3, color: '#fff'}]);
+        const [any, minX, maxX] = inked();
+        out.sparkFew = [any, minX > 100, maxX >= 116];
+        const flat = new Float32Array(60);
+        t.drawSparkline(ctx, 120, 40, [{values: flat, count: 60, color: '#fff'}]);
+        out.sparkFlat = inked()[0];
+
+        const webmOnly = (mime) => mime.startsWith('video/webm') && !mime.includes('av1');
+        out.probed = v.probeVideoCodecs(webmOnly).map((c) => [c.mime, c.supported]);
+        out.pick = [
+          v.pickSupportedMimeType('video/webm;codecs=vp8', webmOnly),
+          v.pickSupportedMimeType('video/mp4;codecs=avc1.42E01E', webmOnly),
+          v.pickSupportedMimeType('video/mp4;codecs=avc1.42E01E', (m) => m === 'video/webm'),
+          v.pickSupportedMimeType('video/webm', () => false),
+          v.pickSupportedMimeType('', webmOnly),
+        ];
+        const base = {videoCodec: 'video/webm', audioCodec: 'opus'};
+        out.presets = v.QUALITY_PRESETS.map((p) => [p.id, p.label, v.matchingQualityPreset({...base, ...p})?.id]);
+        out.noPreset = v.matchingQualityPreset({...base, videoBitrate: 8, audioBitrate: 128, fps: 60});
+        return out;
+    }"""
+        ),
+    )
+    assert result == {
+        "empty": [0, 0],
+        "three": [3, [60, 30, 0], 3, [2, 4, 0]],
+        "full": [60, 60, 40, 99, 103],
+        "short": [4, [96, 97, 98, 99]],
+        "cleared": [0, 0],
+        "current": [0, 60, 40],
+        "currentText": ["0 mA", "0 mA", "60 mA", "999 mA", "1.00 A", "12.35 A"],
+        "elapsed": ["00:00", "00:00", "00:14", "01:01", "59:59", "1:00:00", "1:02:05"],
+        "sparkEmpty": False,
+        "sparkFew": [True, True, True],
+        "sparkFlat": True,
+        "probed": [
+            ["video/mp4;codecs=avc1.42E01E", False],
+            ["video/webm;codecs=vp8", True],
+            ["video/webm;codecs=vp9", True],
+            ["video/webm", True],
+            ["video/webm;codecs=av1", False],
+        ],
+        "pick": [
+            "video/webm;codecs=vp8",
+            "video/webm;codecs=vp9",
+            "video/webm",
+            "",
+            "video/webm;codecs=vp9",
+        ],
+        "presets": [
+            ["web-720p", "Web 720p", "web-720p"],
+            ["high-1080p", "High 1080p", "high-1080p"],
+            ["lossless-like", "Lossless-like", "lossless-like"],
+        ],
+        "noPreset": None,
+    }
+
+
+def test_build_stream_events_reduce_to_badge_and_diagnostics(
+    graphics_page: Page,
+) -> None:
+    result = cast(
+        dict[str, object],
+        graphics_page.evaluate(
+            """async () => {
+        const b = await import('/src/engine/buildStream.ts');
+        const s = await import('/src/engine/sessionState.ts');
+        const out = {};
+        out.parsed = [
+          'src/a.cpp:12:5: error: no such thing',
+          'C:\\\\proj\\\\a.cpp:7: warning: unused',
+          '/x/y.h:3:1: fatal error: missing.h: No such file',
+          '\\u001b[1ma.ino:1:2: \\u001b[35mnote: \\u001b[0mhere',
+          'In file included from a.cpp:1:',
+          'error: linker failed',
+          '12:30:01 building: error: not a location',
+        ].map((line) => {
+          const d = b.parseDiagnostic(line);
+          return d && [d.file, d.line, d.column, d.severity, d.message];
+        });
+
+        const feed = (state, events) => events.reduce(b.reduceBuildEvent, state);
+        const status = (status, message) => ({ type: 'status', status, message });
+        const log = (line) => ({ type: 'log', line, stream: 'stderr' });
+        let st = b.INITIAL_BUILD_STATE;
+        out.ignored = [null, 3, 'x', {}, { type: 'other' }, status('unknown', '')]
+          .every((event) => b.reduceBuildEvent(st, event) === st);
+        st = feed(st, [status('compiling', 'Building...'), log('one'), log('a.cpp:1:2: error: bad')]);
+        out.compiling = [st.status, st.message, st.log.length, st.diagnostics.length];
+        // A second `compiling` of the same build keeps what it has collected.
+        st = feed(st, [status('compiling', 'Linking...')]);
+        out.stillCompiling = [st.message, st.log.length];
+        st = feed(st, [status('error', '')]);
+        out.error = [st.status, st.message, st.errorDismissed];
+        out.copy = b.formatBuildError(st);
+        out.copyRaw = b.formatBuildError({ ...st, diagnostics: [] });
+        const dismissed = { ...st, errorDismissed: true };
+        const next = feed(dismissed, [status('compiling', '')]);
+        out.next = [next.status, next.message, next.log.length, next.diagnostics.length, next.errorDismissed];
+        const live = feed(next, [status('success', 'Done')]);
+        out.live = [live.status, live.log.length];
+        out.rebuilt = [status('success', ''), status('ready', ''), status('error', ''), status('compiling', ''), log('success'), null].map(b.isRebuilt);
+        const linkFail = feed(b.INITIAL_BUILD_STATE, [status('compiling', ''), log('f.h:4: warning: unused'), log('wasm-ld: error: undefined symbol: loop'), status('error', 'Link failed')]);
+        out.linkCopy = b.formatBuildError(linkFail);
+        out.located = [b.hasLocatedError(linkFail), b.hasLocatedError(st)];
+        out.ready = feed(next, [status('ready', '')]).status;
+
+        let many = feed(b.INITIAL_BUILD_STATE, [status('compiling', '')]);
+        for (let i = 0; i < b.BUILD_LOG_LIMIT + 50; i += 1) {
+          many = b.reduceBuildEvent(many, log(`f.cpp:${i + 1}: error: e${i}`));
+        }
+        out.capped = [many.log.length, many.log[0], many.diagnostics.length];
+        // The error a build failed on is kept when warnings have filled the list.
+        let noisy = feed(b.INITIAL_BUILD_STATE, [status('compiling', '')]);
+        for (let i = 0; i < b.BUILD_DIAGNOSTIC_LIMIT + 5; i += 1) {
+          noisy = b.reduceBuildEvent(noisy, log(`f.cpp:${i + 1}: warning: w${i}`));
+        }
+        noisy = feed(noisy, [log('sketch.cpp:7:1: error: broken'), status('error', '')]);
+        const lastDiagnostic = noisy.diagnostics[noisy.diagnostics.length - 1];
+        out.errorKept = [noisy.diagnostics.length, lastDiagnostic.message, b.hasLocatedError(noisy),
+          b.formatBuildError(noisy).includes('sketch.cpp:7:1: error: broken')];
+
+        sessionStorage.clear();
+        out.emptySession = s.loadSessionState();
+        s.saveSessionState({ controls: { '/': { Speed: 3, On: true } }, panel: 'terminal' });
+        s.saveSessionState({ terminalPlacement: 'dialog', terminalDialogOpen: true });
+        out.session = s.loadSessionState();
+        sessionStorage.setItem('fastled.session.v1', JSON.stringify({
+          controls: { '/': { Speed: 'fast', Bad: null, Big: 1e999, Ok: 2 }, '/x': 5 },
+          panel: 'nonsense', terminalPlacement: 7, terminalDialogOpen: 'yes',
+        }));
+        out.sanitized = s.loadSessionState();
+        sessionStorage.setItem('fastled.session.v1', '{not json');
+        out.corrupt = s.loadSessionState();
+        sessionStorage.clear();
+        return out;
+      }"""
+        ),
+    )
+    empty_session = {
+        "controls": {},
+        "panel": None,
+        "terminalPlacement": "dock",
+        "terminalDialogOpen": False,
+    }
+    assert result == {
+        "parsed": [
+            ["src/a.cpp", 12, 5, "error", "no such thing"],
+            ["C:\\proj\\a.cpp", 7, None, "warning", "unused"],
+            ["/x/y.h", 3, 1, "error", "missing.h: No such file"],
+            ["a.ino", 1, 2, "note", "here"],
+            None,
+            None,
+            None,
+        ],
+        "ignored": True,
+        "compiling": ["compiling", "Building...", 2, 1],
+        "stillCompiling": ["Linking...", 2],
+        "error": ["error", "Compilation failed", False],
+        "copy": "Compilation failed\na.cpp:1:2: error: bad",
+        "copyRaw": "Compilation failed\none",
+        "next": ["compiling", "Compiling…", 0, 0, False],
+        "live": ["live", 0],
+        "rebuilt": [True, True, False, False, False, False],
+        "linkCopy": "Link failed\nf.h:4: warning: unused\nwasm-ld: error: undefined symbol: loop",
+        "located": [False, True],
+        "ready": "live",
+        "capped": [400, "f.cpp:51: error: e50", 100],
+        "errorKept": [100, "broken", True, True],
+        "emptySession": empty_session,
+        "session": {
+            "controls": {"/": {"Speed": 3, "On": True}},
+            "panel": "terminal",
+            "terminalPlacement": "dialog",
+            "terminalDialogOpen": True,
+        },
+        "sanitized": {**empty_session, "controls": {"/": {"Ok": 2}}},
+        "corrupt": empty_session,
     }

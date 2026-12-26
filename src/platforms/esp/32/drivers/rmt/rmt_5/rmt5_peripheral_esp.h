@@ -103,6 +103,7 @@ public:
     u32 getPinRouting(int pin) FL_NO_EXCEPT override = 0;
     bool isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCEPT override = 0;
     PinRebindResult rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT override = 0;
+    void holdPin(int pin, bool hold) FL_NO_EXCEPT override = 0;
 
 protected:
     /// @brief Protected constructor for singleton

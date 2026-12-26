@@ -20,6 +20,8 @@ interface UiChangedDetail {
 export interface UIRecordingState {
   recording: boolean;
   playback: 'stopped' | 'playing' | 'paused';
+  /** False while no sketch runs that could take the changes of a replay. */
+  sketchReady: boolean;
   /** True when there is something to replay or save. */
   available: boolean;
   /** Control changes recorded, not counting the initial snapshot. */
@@ -42,16 +44,30 @@ class UIRecordingSession {
   private readonly recorder = new UIRecorder(surface, log);
   private readonly player = new UIPlayer(surface, log, () => this.publish());
   private fileLoads = 0;
-  private state: UIRecordingState = { recording: false, playback: 'stopped', available: false, changeCount: 0 };
+  /** True while actions recorded on this page exist nowhere but in memory. */
+  private unsaved = false;
+  private state: UIRecordingState = {
+    recording: false,
+    playback: 'stopped',
+    sketchReady: false,
+    available: false,
+    changeCount: 0,
+  };
 
   constructor() {
+    fastledRuntime.beforeBuildReload.push(() => this.preserveForReload());
     fastLEDEvents.on<UiChangedDetail>('ui:changed', ({ elementId, value, previousValue }) => {
+      // A replay letting go of its buttons is not a user action.
+      if (this.player.claimChange(elementId)) return;
       if (!this.recorder.isRecording) return;
       this.recorder.recordUpdate(elementId, value, previousValue);
       this.publishRecording();
     });
-    // A replay must not go on in a sketch that takes the place of the first one.
-    fastLEDEvents.on('worker:created', () => this.player.stop());
+    // Neither may go on when the sketch is gone or another takes its place.
+    fastLEDEvents.on<{ ready: boolean }>('sketch:ready', ({ ready }) => {
+      if (!ready) this.endForSketchChange();
+      this.publish();
+    });
     let elements = engineStore.getSnapshot().uiElements;
     engineStore.subscribe(() => {
       const next = engineStore.getSnapshot().uiElements;
@@ -77,6 +93,11 @@ class UIRecordingSession {
       log('warn', '[UIRecorder] Stop the replay before recording');
       return null;
     }
+    if (!fastledRuntime.isSketchReady && surface.elements().length > 0) {
+      // They belong to a sketch that is gone or has not finished setup().
+      log('warn', '[UIRecorder] The sketch is not running; not recording its controls');
+      return null;
+    }
     this.fileLoads += 1;
     // Ends a seek that is still putting controls back; those are not user actions.
     this.player.stop();
@@ -87,13 +108,43 @@ class UIRecordingSession {
 
   stopRecording(): UIRecording | null {
     const recording = this.recorder.stop();
-    if (recording) this.player.load(recording);
+    if (recording) {
+      this.player.load(recording);
+      this.unsaved = this.recorder.changeCount > 0;
+    }
     this.publish();
     return recording;
   }
 
+  /** Downloads the recording as a file. False when there is none. */
+  saveToFile(): boolean {
+    const json = this.recorder.exportJson();
+    if (json === null) return false;
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `ui-recording-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+    link.click();
+    // The download reads the URL after click() returns.
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    this.unsaved = false;
+    return true;
+  }
+
+  /**
+   * Before the page reloads for a new build: ends a recording in progress
+   * and saves actions that were never saved. True when a file was written.
+   */
+  private preserveForReload(): boolean {
+    if (this.recorder.isRecording) {
+      this.stopRecording();
+    }
+    return this.unsaved && this.saveToFile();
+  }
+
   clearRecording(): void {
     this.fileLoads += 1;
+    this.unsaved = false;
     this.recorder.clear();
     this.player.unload();
     this.publishRecording();
@@ -114,6 +165,7 @@ class UIRecordingSession {
       this.fileLoads += 1;
       this.recorder.import(recording);
       this.player.load(recording);
+      this.unsaved = false;
       this.publish();
       return true;
     } catch (error) {
@@ -141,6 +193,7 @@ class UIRecordingSession {
   }
 
   startPlayback(): boolean {
+    if (!this.canReplay()) return false;
     if (this.recorder.isRecording) {
       this.stopRecording();
     }
@@ -166,6 +219,7 @@ class UIRecordingSession {
       log('warn', '[UIPlayback] Stop recording before seeking');
       return;
     }
+    if (!this.canReplay()) return;
     this.player.seek(timestamp);
   }
 
@@ -175,6 +229,23 @@ class UIRecordingSession {
 
   playbackStatus(): UIPlaybackStatus {
     return this.player.getStatus();
+  }
+
+  private canReplay(): boolean {
+    if (!fastledRuntime.isSketchReady) {
+      log('warn', '[UIPlayback] The sketch is not running; nothing was replayed');
+    }
+    return fastledRuntime.isSketchReady;
+  }
+
+  private endForSketchChange(): void {
+    this.player.stop();
+    // A recording started before any sketch has nothing in it yet, and goes on.
+    if (this.recorder.isRecording && this.recorder.getStatus().eventCount > 0) {
+      log('warn', '[UIRecorder] The sketch was stopped or replaced; its recording ends here');
+      engineStore.showToast('Recording stopped: the sketch was stopped or replaced');
+      this.stopRecording();
+    }
   }
 
   private publishRecording(): void {
@@ -191,6 +262,7 @@ class UIRecordingSession {
     this.state = {
       recording: this.recorder.isRecording,
       playback: playback.isPaused ? 'paused' : playback.isPlaying ? 'playing' : 'stopped',
+      sketchReady: fastledRuntime.isSketchReady,
       available: this.recorder.current() !== null,
       changeCount: this.recorder.changeCount,
     };

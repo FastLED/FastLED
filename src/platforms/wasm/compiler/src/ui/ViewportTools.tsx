@@ -40,7 +40,7 @@ export function viewTransformStyle(view: ViewportState): string | undefined {
 }
 
 /** Parts of the frame that keep the wheel and pointer for themselves. */
-const FRAME_CHROME = '.fl-canvas-hud, .fl-log-hud, .fl-canvas-overlay';
+const FRAME_CHROME = '.fl-canvas-hud, .fl-log-hud, .fl-canvas-overlay, .fl-build-error';
 const WHEEL_ZOOM_RATE = 0.0015;
 const PINCH_ZOOM_RATE = 0.01;
 const WHEEL_LINE_PX = 16;
@@ -476,9 +476,13 @@ export function PixelInspector({
     let cancelled = false;
     const read = (): void => {
       void fastledRuntime.readPixel(stripId, ledIndex).then((next) => {
-        if (!cancelled && next) {
-          setRgb((prev) => (prev && prev[0] === next[0] && prev[1] === next[1] && prev[2] === next[2] ? prev : next));
+        if (cancelled) {
+          return;
         }
+        // Null when the frame no longer has this LED: its last colour is not its colour now.
+        setRgb((prev) =>
+          prev && next && prev[0] === next[0] && prev[1] === next[1] && prev[2] === next[2] ? prev : next,
+        );
       });
     };
     read();

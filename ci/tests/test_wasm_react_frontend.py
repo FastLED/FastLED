@@ -749,7 +749,8 @@ def test_terminal_keyboard_focus_release(
     expect(page.locator("#terminal-copy")).to_be_focused()
     page.locator("#terminal-close").focus()
     page.keyboard.press("Enter")
-    expect(page.locator("#terminal-dialog")).not_to_be_visible()
+    expect(page.locator("#terminal-container")).not_to_be_visible()
+    expect(page.locator("#terminal-open")).to_be_focused()
 
 
 # --- #5772: real-time sketch logs, docked below the canvas or overlaid on it ---
@@ -1590,6 +1591,27 @@ def _led_position(page: Page, led: int) -> tuple[float, float]:
     return _as_float(x), _as_float(y)
 
 
+def test_viewport_buttons_fit_a_phone_frame_while_recording(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    _open_sketch(page, mock_server_url)
+    page.locator("#record-btn").click()
+    expect(page.locator(".fl-rec-timer")).to_be_visible()
+    # The timer makes the row wider than the frame; it wraps instead of
+    # pushing the zoom readout and the inspector out of reach.
+    left, _, width, _ = _box(page, ".fl-canvas-frame")
+    children = page.locator(".fl-canvas-hud > *").all()
+    assert len(children) >= 3
+    for child in children:
+        box = child.bounding_box()
+        assert box is not None
+        assert box["x"] >= left and box["x"] + box["width"] <= left + width, box
+    page.locator("#record-btn").click()
+    expect(page.locator(".fl-rec-timer")).to_have_count(0)
+
+
 @pytest.mark.parametrize(("width", "height"), [(1280, 800), (390, 844)])
 def test_wheel_zoom_pans_and_resets_inside_the_frame(
     fresh_page: Page, mock_server_url: str, width: int, height: int
@@ -2241,6 +2263,749 @@ def test_theme_switch_persists(fresh_page: Page, mock_server_url: str) -> None:
     for name in ("Keyboard shortcuts", "Controls sidebar"):
         expect(page.get_by_role("button", name=name)).to_be_visible()
     expect(page.locator(".fl-group-header svg.fl-icon")).to_have_count(2)
+
+
+def test_telemetry_popover_shows_live_metrics(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    pill = page.get_by_role("button", name="Performance telemetry")
+    popover = page.get_by_role("dialog", name="Performance telemetry")
+    spark = popover.locator("canvas.fl-telemetry-spark")
+    expect(pill).to_have_attribute("aria-expanded", "false")
+    expect(popover).to_have_count(0)
+
+    pill.click()
+    expect(popover).to_be_visible()
+    expect(pill).to_have_attribute("aria-expanded", "true")
+
+    # The sparkline has samples and ink, and keeps receiving samples.
+    page.wait_for_function(
+        "() => Number(document.querySelector('.fl-telemetry-spark')?.dataset.samples) >= 2",
+        timeout=STARTUP_TIMEOUT_MS,
+    )
+    inked = """() => {
+        const c = document.querySelector('.fl-telemetry-spark');
+        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        for (let i = 3; i < d.length; i += 4) { if (d[i] > 0) return true; }
+        return false;
+    }"""
+    assert page.evaluate(inked) is True
+    # The count stops at the ring's size; the version goes up with every sample.
+    version = _number(
+        page,
+        "() => Number(document.querySelector('.fl-telemetry-spark').dataset.version)",
+    )
+    page.wait_for_function(
+        "(n) => Number(document.querySelector('.fl-telemetry-spark').dataset.version) > n",
+        arg=version,
+        timeout=STARTUP_TIMEOUT_MS,
+    )
+
+    # Live timing: the sketch is running, so its frame rate is not zero.
+    expect(popover.locator(".fl-telemetry-legend .fps")).to_have_text(
+        re.compile(r"^[1-9]\d* fps$"), timeout=STARTUP_TIMEOUT_MS
+    )
+    rows: object = popover.locator(".fl-telemetry-metric").evaluate_all(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "(els) => els.map((el) => [el.querySelector('dt').textContent, el.querySelector('dd').textContent])"
+    )
+    labels = [cast(list[str], row)[0] for row in cast(list[object], rows)]
+    assert labels == [
+        "WASM loop()",
+        "WebGL render",
+        "Main thread / transfer",
+        "Dropped frames",
+    ]
+    for row in cast(list[list[str]], rows)[:3]:
+        assert re.fullmatch(r"\d+\.\d+ ms", row[1]), row
+    assert re.fullmatch(r"\d+", cast(list[list[str]], rows)[3][1])
+
+    # The badges describe this environment.
+    on_main: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "() => window.fastLEDRuntime.renderOnMainThread"
+    )
+    expect(popover.locator("[data-badge='mode']")).to_have_text(
+        "Main-Thread Fallback" if on_main else "OffscreenCanvas Worker"
+    )
+    expect(popover.locator("[data-badge='webgl']")).to_have_text(
+        "No WebGL2" if on_main else "WebGL2"
+    )
+    expect(popover.locator("[data-badge='renderer']")).to_have_text("Bloom")
+    expect(popover.locator("[data-badge='leds']")).to_have_text("4 LEDs")
+    expect(popover.locator("[data-badge='current']")).to_have_text(
+        re.compile(r"^≈ \d+(\.\d+)? m?A at 5 V$")
+    )
+
+    # It stays inside the window and adds no horizontal scroll.
+    box = popover.bounding_box()
+    assert box is not None
+    assert box["x"] >= 0 and box["x"] + box["width"] <= 1280
+    assert page.evaluate(_OVERFLOW_X) <= 0
+
+    # Telemetry re-renders the popover's numbers, not the application.
+    page.evaluate("() => { window.__fastledRenderCounts = {}; }")
+    before = _render_counts(page)
+    page.wait_for_function(
+        "(n) => (window.__fastledRenderCounts.TelemetryMetrics ?? 0) >= n + 2",
+        arg=before.get("TelemetryMetrics", 0),
+        timeout=STARTUP_TIMEOUT_MS,
+    )
+    after = _render_counts(page)
+    for name in ("App", "Toolbar", "SketchControls", "CanvasViewport"):
+        assert after.get(name, 0) == before.get(name, 0), name
+
+    # Escape closes it and gives the focus back; it does nothing else.
+    running = page.get_by_role("button", name="Pause")
+    expect(running).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(popover).to_have_count(0)
+    expect(pill).to_be_focused()
+    expect(running).to_be_visible()
+
+    # A click anywhere else closes it too, and that click still does its job.
+    pill.click()
+    expect(popover).to_be_visible()
+    page.click("button:has-text('Tile')")
+    expect(popover).to_have_count(0)
+    pill.click()
+    expect(popover.locator("[data-badge='renderer']")).to_have_text("Tile")
+    # A click inside leaves it open; the pill toggles it.
+    popover.locator(".fl-telemetry-metrics").click()
+    expect(popover).to_be_visible()
+    pill.click()
+    expect(popover).to_have_count(0)
+
+    # Moving the focus to another control with the keyboard closes it, so
+    # that control's own keys, Escape included, are never taken from it.
+    pill.click()
+    expect(popover).to_be_visible()
+    page.keyboard.press("Tab")
+    expect(pill).not_to_be_focused()
+    expect(popover).to_have_count(0)
+
+    # At phone width the pill is hidden, and an open popover goes with it.
+    pill.click()
+    expect(popover).to_be_visible()
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(popover).to_have_count(0)
+    assert page.evaluate(_OVERFLOW_X) <= 0
+    page.set_viewport_size({"width": 1280, "height": 800})
+
+    # Closed, the sparkline's drawing loop is gone with its canvas.
+    assert page.locator(".fl-telemetry-spark").count() == 0
+
+
+def test_video_settings_mark_unsupported_codecs_and_apply_presets(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    # A browser that records WebM, and neither MP4 nor AV1.
+    page.add_init_script(
+        """
+        if (typeof MediaRecorder !== 'undefined') {
+          MediaRecorder.isTypeSupported = (mime) => mime.startsWith('video/webm') && !mime.includes('av1');
+        }
+        """
+    )
+    _open_sketch(page, mock_server_url)
+    saved = (
+        "() => JSON.parse(localStorage.getItem('fastled.videoSettings.v1') || 'null')"
+    )
+    assert page.evaluate(saved) is None
+
+    page.click("button:has-text('Video')")
+    page.wait_for_selector("#video-settings-popup[open]")
+    codec = page.locator("#video-codec")
+    options: object = codec.locator("option").evaluate_all(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "(els) => els.map((el) => [el.value, el.disabled, el.textContent])"
+    )
+    assert options == [
+        [
+            "video/mp4;codecs=avc1.42E01E",
+            True,
+            "H.264 Baseline (MP4) — not supported by this browser",
+        ],
+        ["video/webm;codecs=vp8", False, "VP8 (WebM — Fast)"],
+        ["video/webm;codecs=vp9", False, "VP9 (WebM — Balanced)"],
+        ["video/webm", False, "WebM (Auto)"],
+        [
+            "video/webm;codecs=av1",
+            True,
+            "AV1 (WebM — High Quality) — not supported by this browser",
+        ],
+    ]
+    # The default is H.264 in MP4; a codec that can be recorded takes its place.
+    expect(codec).to_have_value("video/webm;codecs=vp9")
+    note = page.locator("#video-codec-note")
+    expect(note).to_have_text(
+        "H.264 Baseline (MP4) is not supported by this browser. Using VP9 (WebM — Balanced)."
+    )
+    # Choosing a codec by hand ends the notice.
+    codec.select_option("video/webm;codecs=vp8")
+    expect(note).to_have_text("")
+    # The defaults name H.264 again, and the usable codec replaces it again.
+    page.click("#video-settings-reset")
+    expect(codec).to_have_value("video/webm;codecs=vp9")
+    expect(note).to_have_text(
+        "H.264 Baseline (MP4) is not supported by this browser. Using VP9 (WebM — Balanced)."
+    )
+    codec.select_option("video/webm;codecs=vp8")
+    expect(note).to_have_text("")
+
+    # One click sets a bitrate and frame rate.
+    lossless = page.get_by_role("button", name="Lossless-like")
+    expect(lossless).to_have_attribute("aria-pressed", "false")
+    lossless.click()
+    expect(lossless).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#video-bitrate")).to_have_value("50")
+    expect(page.locator("#video-fps")).to_have_value("60")
+    page.get_by_role("button", name="Web 720p").click()
+    expect(lossless).to_have_attribute("aria-pressed", "false")
+    expect(page.locator("#video-bitrate")).to_have_value("5")
+    expect(page.locator("#video-fps")).to_have_value("30")
+    # Moving a slider off the preset's value leaves no preset selected.
+    page.locator("#video-bitrate").fill("6")
+    expect(page.get_by_role("button", name="Web 720p")).to_have_attribute(
+        "aria-pressed", "false"
+    )
+    page.get_by_role("button", name="High 1080p").click()
+    page.click("#video-settings-apply")
+    assert page.evaluate(saved) == {
+        "videoCodec": "video/webm;codecs=vp8",
+        "videoBitrate": 12,
+        "audioCodec": "aac",
+        "audioBitrate": 192,
+        "fps": 60,
+    }
+
+    # Cancelling keeps what was saved, the replaced codec included.
+    page.evaluate(
+        """() => {
+            const s = JSON.parse(localStorage.getItem('fastled.videoSettings.v1'));
+            s.videoCodec = 'video/webm;codecs=av1';
+            localStorage.setItem('fastled.videoSettings.v1', JSON.stringify(s));
+        }"""
+    )
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    page.click("button:has-text('Video')")
+    page.wait_for_selector("#video-settings-popup[open]")
+    expect(page.locator("#video-codec")).to_have_value("video/webm;codecs=vp9")
+    expect(page.locator("#video-codec-note")).to_contain_text(
+        "AV1 (WebM — High Quality) is not supported"
+    )
+    page.click("#video-settings-cancel")
+    stored = cast(dict[str, object], page.evaluate(saved))
+    assert stored["videoCodec"] == "video/webm;codecs=av1"
+
+
+def test_recording_shows_an_elapsed_timer(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    timer = page.locator(".fl-rec-timer")
+    record = page.locator("#record-btn")
+    expect(timer).to_have_count(0)
+
+    record.click()
+    expect(record).to_have_attribute("aria-pressed", "true")
+    expect(timer).to_have_text(re.compile(r"^REC 00:0[01]$"))
+    expect(timer).to_have_attribute("role", "timer")
+    # It counts, and it pulses.
+    expect(timer).to_have_text(re.compile(r"^REC 00:0[2-9]$"), timeout=20_000)
+    animation: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "() => getComputedStyle(document.querySelector('.fl-rec-dot')).animationName"
+    )
+    assert animation == "fl-rec-pulse"
+    # The pill sits inside the canvas frame, so fullscreen shows it too.
+    inside: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "() => !!document.querySelector('.fl-canvas-frame .fl-rec-timer')"
+    )
+    assert inside is True
+    assert page.evaluate(_OVERFLOW_X) <= 0
+
+    record.click()
+    expect(record).to_have_attribute("aria-pressed", "false")
+    expect(timer).to_have_count(0)
+
+    # A second recording starts its clock again.
+    record.click()
+    expect(timer).to_have_text(re.compile(r"^REC 00:0[01]$"))
+    record.click()
+    expect(timer).to_have_count(0)
+
+
+# --- #5777: FastLED/cli live development ---
+
+
+def _terminal_inputs(sent: list[str]) -> str:
+    messages = [as_object(load_json(m)) for m in sent]
+    return "".join(get_str(m, "data") for m in messages if m.get("type") == "input")
+
+
+@pytest.mark.parametrize(("width", "height"), [(1280, 800), (390, 844)])
+def test_terminal_docks_below_the_canvas_and_pops_out(
+    fresh_page: Page, mock_server_url: str, width: int, height: int
+) -> None:
+    page = fresh_page
+    page.set_viewport_size({"width": width, "height": height})
+    _serve_controls(page, mock_server_url)
+    sent: list[str] = []
+    shells: list[WebSocketRoute] = []
+
+    def shell(ws: WebSocketRoute) -> None:
+        shells.append(ws)
+        ws.on_message(lambda message: sent.append(str(message)))
+        ws.send(b"prompt$ ")
+
+    page.route_web_socket("**/terminal/ws", shell)
+    page.goto(f"{mock_server_url}/?terminal=1")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    dialog_open = "() => document.getElementById('terminal-dialog').open"
+    docked = page.locator(".fl-drawer #terminal-container")
+    popped = page.locator("#terminal-dialog #terminal-container")
+
+    # The Terminal button opens it in the drawer, with the canvas still in view.
+    page.click("#terminal-open")
+    expect(docked).to_be_visible()
+    expect(page.locator("#terminal-status")).to_contain_text("Connected")
+    expect(docked).to_contain_text("prompt$")
+    expect(page.locator("#fl-tab-terminal")).to_have_attribute("aria-selected", "true")
+    assert page.evaluate(dialog_open) is False
+    canvas = page.locator("#myCanvas").bounding_box()
+    drawer = page.locator(".fl-drawer").bounding_box()
+    assert canvas is not None and drawer is not None
+    assert canvas["height"] > 40
+    assert canvas["y"] + canvas["height"] <= drawer["y"] + 1
+    assert page.evaluate(_OVERFLOW_X) <= 0
+
+    # Keys go to the shell, not to the page's shortcuts.
+    page.keyboard.type("ls r")
+    expect(page.get_by_role("button", name="Pause")).to_be_visible()
+    page.wait_for_timeout(100)
+    assert _terminal_inputs(sent) == "ls r"
+
+    # Popped out, it is the same terminal on the same connection.
+    page.click("#terminal-popout")
+    expect(popped).to_be_visible()
+    expect(popped).to_contain_text("prompt$")
+    assert page.evaluate(dialog_open) is True
+    expect(page.locator(".fl-drawer")).to_have_count(0)
+    expect(page.locator("#terminal-popout")).to_have_text("Dock")
+    page.keyboard.type("a")
+    shells[0].send(b"more output")
+    expect(popped).to_contain_text("more output")
+
+    # Docked again, still the same one.
+    page.click("#terminal-popout")
+    expect(docked).to_be_visible()
+    expect(docked).to_contain_text("more output")
+    assert page.evaluate(dialog_open) is False
+    expect(page.locator("#terminal-popout")).to_have_text("Pop Out")
+    page.keyboard.type("b")
+    page.wait_for_timeout(100)
+    assert _terminal_inputs(sent) == "ls rab"
+
+    # Another tab, then back: the shell kept running and kept its screen.
+    page.click("#fl-tab-inspector")
+    expect(page.locator("#terminal-container")).not_to_be_visible()
+    shells[0].send(b" while away")
+    page.click("#fl-tab-terminal")
+    expect(docked).to_contain_text("while away")
+
+    # Close hides it and returns the focus; the button brings it back as it was.
+    page.click("#terminal-close")
+    expect(page.locator(".fl-drawer")).to_have_count(0)
+    expect(page.locator("#terminal-open")).to_be_focused()
+    page.click("#terminal-open")
+    expect(docked).to_contain_text("while away")
+
+    # Popped out and closed, the drawer's Terminal tab docks it again.
+    page.click("#terminal-popout")
+    expect(popped).to_be_visible()
+    page.click("#terminal-close")
+    page.locator(DOCK_BUTTON).click()
+    page.click("#fl-tab-terminal")
+    expect(docked).to_contain_text("while away")
+    assert page.evaluate(dialog_open) is False
+    assert len(shells) == 1
+    assert page.evaluate(_OVERFLOW_X) <= 0
+
+
+# A stand-in for the browser's EventSource: the test delivers the events.
+_FAKE_EVENT_SOURCE = """
+window.__buildStreams = [];
+window.EventSource = class {
+  constructor(url) {
+    this.url = String(url);
+    this.readyState = 0;
+    this.onopen = this.onmessage = this.onerror = null;
+    window.__buildStreams.push(this);
+    setTimeout(() => { this.readyState = 1; if (this.onopen) this.onopen(new Event('open')); }, 0);
+  }
+  close() { this.readyState = 2; }
+};
+window.__build = (event) => {
+  const stream = window.__buildStreams[window.__buildStreams.length - 1];
+  stream.onmessage(new MessageEvent('message', { data: JSON.stringify(event) }));
+};
+"""
+
+
+def _build(page: Page, **event: str) -> None:
+    page.evaluate("(event) => window.__build(event)", event)
+
+
+def test_build_stream_badge_and_compile_error_overlay(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.add_init_script(_FAKE_EVENT_SOURCE)
+    page.add_init_script(
+        """
+        window.__copied = null;
+        Object.defineProperty(navigator, 'clipboard', {
+          value: { writeText: async (text) => { window.__copied = text; } },
+        });
+        """
+    )
+    _serve_controls(page, mock_server_url)
+    badge = page.locator(".fl-build-badge")
+    overlay = page.get_by_role("alert", name="Build error")
+
+    # Not served by FastLED/cli: no stream is opened and no badge is shown.
+    page.goto(f"{mock_server_url}/")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    assert page.evaluate("() => window.__buildStreams.length") == 0
+    expect(badge).to_have_count(0)
+
+    page.goto(f"{mock_server_url}/?terminal=1")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    assert page.evaluate("() => window.__buildStreams.map((s) => s.url)") == [
+        "/build-stream"
+    ]
+    expect(badge).to_have_text("Live")
+    expect(badge).to_have_attribute("data-status", "live")
+    expect(overlay).to_have_count(0)
+
+    _build(page, type="status", status="compiling", message="Building...")
+    expect(badge).to_have_text("Compiling…")
+    _build(page, type="log", line="Compiling sketch.ino.cpp", stream="stdout")
+    _build(
+        page,
+        type="log",
+        line="\x1b[1msrc/sketch.ino.cpp:12:5: \x1b[31merror: \x1b[0m'leds' was not declared in this scope",
+        stream="stderr",
+    )
+    _build(
+        page,
+        type="log",
+        line="src/sketch.ino.cpp:12:5: note: suggested alternative: 'led'",
+        stream="stderr",
+    )
+    _build(
+        page,
+        type="log",
+        line="src/fx.h:40: warning: unused variable 'hue'",
+        stream="stderr",
+    )
+    expect(overlay).to_have_count(0)
+    _build(page, type="status", status="error", message="Compilation failed")
+
+    expect(badge).to_have_text("Build Error")
+    expect(badge).to_have_attribute("data-status", "error")
+    expect(overlay).to_be_visible()
+    expect(overlay.locator("strong")).to_have_text("Compilation failed")
+    expect(overlay.locator(".fl-build-error-counts")).to_have_text("1 error, 1 warning")
+    rows: object = overlay.locator(".fl-build-diagnostic").evaluate_all(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """(els) => els.map((el) => [
+            el.dataset.severity,
+            el.querySelector('.file').textContent,
+            el.querySelector('.line').textContent,
+            el.querySelector('.column')?.textContent ?? null,
+            el.querySelector('.message').textContent,
+        ])"""
+    )
+    assert rows == [
+        [
+            "error",
+            "src/sketch.ino.cpp",
+            "12",
+            "5",
+            "'leds' was not declared in this scope",
+        ],
+        ["note", "src/sketch.ino.cpp", "12", "5", "suggested alternative: 'led'"],
+        ["warning", "src/fx.h", "40", None, "unused variable 'hue'"],
+    ]
+
+    # The overlay is inside the canvas frame, and the last good build keeps running.
+    assert page.evaluate(
+        "() => !!document.querySelector('.fl-canvas-frame .fl-build-error')"
+    )
+    frames = _frames(page)
+    page.wait_for_function("(n) => globalThis.fastLEDFrameCount > n", arg=frames)
+    assert page.evaluate(_OVERFLOW_X) <= 0
+    page.set_viewport_size({"width": 390, "height": 844})
+    expect(overlay).to_be_visible()
+    assert page.evaluate(_OVERFLOW_X) <= 0
+    page.set_viewport_size({"width": 1280, "height": 800})
+
+    overlay.get_by_role("button", name="Copy error").click()
+    expect(overlay.get_by_role("button", name="Copied")).to_be_visible()
+    assert page.evaluate("() => window.__copied") == (
+        "Compilation failed\n"
+        "src/sketch.ino.cpp:12:5: error: 'leds' was not declared in this scope\n"
+        "src/sketch.ino.cpp:12:5: note: suggested alternative: 'led'\n"
+        "src/fx.h:40: warning: unused variable 'hue'"
+    )
+
+    # Dismissed, the badge brings it back.
+    overlay.get_by_role("button", name="Dismiss build error").click()
+    expect(overlay).to_have_count(0)
+    expect(badge).to_have_text("Build Error")
+    badge.get_by_role("button", name="Build Error").click()
+    expect(overlay).to_be_visible()
+
+    # The next build clears it; an error with nothing to parse shows the raw output.
+    _build(page, type="status", status="compiling", message="Building...")
+    expect(overlay).to_have_count(0)
+    expect(badge).to_have_text("Compiling…")
+    _build(
+        page, type="log", line="wasm-ld: error: undefined symbol: loop", stream="stderr"
+    )
+    _build(page, type="log", line="src/fx.h:40: warning: unused", stream="stderr")
+    _build(page, type="status", status="error", message="Link failed")
+    expect(overlay.locator(".fl-build-diagnostic")).to_have_count(1)
+    expect(overlay.locator(".fl-build-log")).to_have_text(
+        "wasm-ld: error: undefined symbol: loop"
+    )
+
+    # The wheel scrolls the overlay; it does not zoom the canvas under it.
+    overlay.hover()
+    page.mouse.wheel(0, -300)
+    page.wait_for_timeout(100)
+    assert _zoom(page) == 1
+
+    # A good build reloads the page onto it, and the error is gone. The page
+    # need not have seen that build start.
+    with page.expect_navigation(timeout=NAVIGATION_TIMEOUT_MS):
+        _build(page, type="status", status="success", message="Done")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(badge).to_have_text("Live")
+    expect(overlay).to_have_count(0)
+
+
+def _reopen_build_stream(page: Page) -> None:
+    """The stream reconnecting after a drop: EventSource opens again."""
+    page.evaluate(
+        "() => { const s = window.__buildStreams.at(-1); s.onopen(new Event('open')); }"
+    )
+
+
+def test_build_stream_reconnect_catches_up_with_missed_builds(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.add_init_script(_FAKE_EVENT_SOURCE)
+    _serve_controls(page, mock_server_url)
+    status: dict[str, str] = {"status": "success", "message": ""}
+    page.route("**/build-status.json", lambda route: route.fulfill(json=status))
+    badge = page.locator(".fl-build-badge")
+    page.goto(f"{mock_server_url}/?terminal=1")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(badge).to_have_text("Live")
+
+    # The stream replays nothing. A build that failed while it was down is
+    # found by asking for the status when it opens again.
+    _build(page, type="status", status="compiling", message="Building...")
+    expect(badge).to_have_text("Compiling…")
+    status.update(status="error", message="Compilation failed")
+    _reopen_build_stream(page)
+    expect(badge).to_have_text("Build Error")
+
+    # Reconnecting with nothing missed changes nothing, and does not reload.
+    page.evaluate("() => { window.__stayAlive = true; }")
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), "the page reloaded"
+    expect(badge).to_have_text("Build Error")
+
+    # So is one that succeeded: the page reloads onto it, once.
+    status.update(status="success", message="")
+    with page.expect_navigation(timeout=NAVIGATION_TIMEOUT_MS):
+        _reopen_build_stream(page)
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(badge).to_have_text("Live")
+    page.evaluate("() => { window.__stayAlive = true; }")
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), "the page reloaded again"
+
+    # A whole build can pass while the stream is down: the page is "Live"
+    # before and after. A cli that numbers its builds gives that away.
+    status.update(build="41")
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), "an unnumbered build"
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), "the same build"
+    status.update(build="42")
+    with page.expect_navigation(timeout=NAVIGATION_TIMEOUT_MS):
+        _reopen_build_stream(page)
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(badge).to_have_text("Live")
+    page.evaluate("() => { window.__stayAlive = true; }")
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), (
+        "reloaded for build 42 twice"
+    )
+
+
+def test_new_build_saves_recorded_actions_before_reloading(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.add_init_script(_FAKE_EVENT_SOURCE)
+    _serve_controls(page, mock_server_url)
+    page.goto(f"{mock_server_url}/?terminal=1")
+    slider = page.locator("#ui-controls input[type='range']").first
+    slider.wait_for(timeout=STARTUP_TIMEOUT_MS)
+    page.get_by_role("button", name="Record actions", exact=True).click()
+    slider.focus()
+    page.keyboard.press("ArrowRight")
+    expect(page.locator(".fl-ui-recording")).to_contain_text("1")
+
+    # The actions are only in memory, and Save is disabled while recording:
+    # the reload for a new build writes them to a file first.
+    with page.expect_navigation(timeout=NAVIGATION_TIMEOUT_MS):
+        with page.expect_download(timeout=NAVIGATION_TIMEOUT_MS) as download:
+            _build(page, type="status", status="success", message="Done")
+    name = download.value.suggested_filename
+    assert name.startswith("ui-recording-") and name.endswith(".json"), name
+
+
+def test_hot_reload_keeps_controls_log_mode_and_terminal(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.add_init_script(_FAKE_EVENT_SOURCE)
+    _serve_controls(page, mock_server_url)
+    urls: list[str] = []
+
+    def shell(ws: WebSocketRoute) -> None:
+        urls.append(ws.url)
+        ws.send('{"reattach": "token-1"}')
+        ws.send(b"prompt$ ")
+
+    page.route_web_socket("**/terminal/ws**", shell)
+    brightness = page.get_by_role("slider", name="Brightness")
+    palette = page.get_by_label("Palette")
+    output = page.locator(OUTPUT)
+    docked = page.locator(".fl-drawer #terminal-container")
+
+    page.goto(f"{mock_server_url}/?terminal=1")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    brightness.fill("77")
+    palette.select_option("2")
+    page.locator(HUD_BUTTON).click()
+    page.click("#terminal-open")
+    expect(docked).to_contain_text("prompt$")
+    expect(output).to_contain_text('"1":77')
+
+    # Saving the sketch: FastLED/cli rebuilds it and the page reloads.
+    _build(page, type="status", status="compiling", message="Building...")
+    with page.expect_navigation(timeout=NAVIGATION_TIMEOUT_MS):
+        _build(page, type="status", status="success", message="Done")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+
+    # The controls are where they were, and the new sketch has been told.
+    expect(brightness).to_have_value("77")
+    expect(palette).to_have_value("2")
+    expect(output).to_contain_text('"1":77')
+    expect(page.get_by_role("button", name="Reset Brightness to 128")).to_be_visible()
+    # So is the log mode, and the terminal: docked, on the same shell session.
+    assert _stored_log_mode(page) == "hud"
+    expect(page.locator(HUD)).to_be_visible()
+    expect(docked).to_contain_text("prompt$")
+    assert len(urls) == 2
+    assert "reattach" not in urls[0]
+    assert urls[1].endswith("reattach=token-1")
+    # This cli printed a plain link: no per-run token is sent.
+    assert "token=" not in urls[0]
+
+    # A link with a per-run token: the token goes to the shell's address, and
+    # out of the page's, while a share link in the same fragment still applies.
+    page.evaluate(
+        """() => {
+            const ui = btoa(JSON.stringify({ Brightness: 33 }));
+            location.hash = `fastled-terminal=run-7&ui=${ui}`;
+        }"""
+    )
+    page.wait_for_function("() => !location.hash.includes('fastled-terminal')")
+    expect(brightness).to_have_value("33")
+    page.evaluate(
+        "() => history.replaceState(null, '', location.pathname + location.search)"
+    )
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(docked).to_contain_text("prompt$")
+    assert len(urls) == 3
+    assert "token=run-7" in urls[2]
+    expect(brightness).to_have_value("33")
+    assert page.evaluate("() => sessionStorage.getItem('fastled.terminal.run')") == (
+        "run-7"
+    )
+
+    # A control put back to its default stays there after the next reload.
+    page.get_by_role("button", name="Reset Brightness to 128").click()
+    expect(brightness).to_have_value("128")
+    page.wait_for_timeout(400)
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(brightness).to_have_value("128")
+    expect(palette).to_have_value("2")
+
+    # A page that FastLED/cli does not serve starts from the sketch's defaults.
+    page.goto(f"{mock_server_url}/")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    palette.select_option("1")
+    page.wait_for_timeout(400)
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(palette).to_have_value("0")
+    expect(page.locator(".fl-drawer")).to_have_count(0)
 
 
 def test_terminal_sends_the_run_token_of_the_link(

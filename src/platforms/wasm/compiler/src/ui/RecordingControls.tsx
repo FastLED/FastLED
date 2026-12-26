@@ -1,21 +1,9 @@
 import { useRef, useSyncExternalStore } from 'react';
 import { uiRecordingSession } from '../engine/uiRecordingSession.ts';
 
-function saveRecording(): void {
-  const json = uiRecordingSession.exportRecording();
-  if (json === null) return;
-  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `ui-recording-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
-  link.click();
-  // The download reads the URL after click() returns.
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
-
 /** Record, replay, save and load the changes made to the sketch's controls. */
 export function RecordingControls() {
-  const { recording, playback, available, changeCount } = useSyncExternalStore(
+  const { recording, playback, sketchReady, available, changeCount } = useSyncExternalStore(
     uiRecordingSession.subscribe,
     uiRecordingSession.getSnapshot,
   );
@@ -36,13 +24,13 @@ export function RecordingControls() {
         type="button"
         className={`fl-btn${recording ? ' active' : ''}`}
         aria-pressed={recording}
-        disabled={playback !== 'stopped'}
+        disabled={playback !== 'stopped' || (!recording && !sketchReady)}
         onClick={() => (recording ? uiRecordingSession.stopRecording() : uiRecordingSession.startRecording())}
         title="Record changes made to the controls"
       >
         {recording ? `Stop (${changeCount})` : 'Record actions'}
       </button>
-      <button type="button" className="fl-btn" disabled={recording || !available} onClick={onReplay}>
+      <button type="button" className="fl-btn" disabled={recording || !available || !sketchReady} onClick={onReplay}>
         {replayLabel}
       </button>
       {playback !== 'stopped' && (
@@ -50,7 +38,7 @@ export function RecordingControls() {
           Stop replay
         </button>
       )}
-      <button type="button" className="fl-btn" disabled={recording || !available} onClick={saveRecording}>
+      <button type="button" className="fl-btn" disabled={recording || !available} onClick={() => uiRecordingSession.saveToFile()}>
         Save actions
       </button>
       <button

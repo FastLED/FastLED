@@ -11,6 +11,7 @@
  */
 
 import { IDENTITY_VIEW } from './ledLayout.ts';
+import { INITIAL_BUILD_STATE, type BuildState } from './buildStream.ts';
 import { ConsoleLog } from './consoleLog.ts';
 
 import type {
@@ -119,6 +120,18 @@ function persistSessionFrameRate(frameRate: number): void {
   }
 }
 const MAX_INSPECTOR_EVENTS = 250;
+
+const EMPTY_PERF: PerfStats = {
+  fps: 0,
+  renderFps: 0,
+  frameTimeMs: 0,
+  frameCount: 0,
+  loopMs: 0,
+  renderMs: 0,
+  transferMs: 0,
+  droppedFrames: 0,
+  currentMilliamps: 0,
+};
 
 export const DEFAULT_VIDEO_SETTINGS: VideoSettings = {
   videoCodec: 'video/mp4;codecs=avc1.42E01E',
@@ -318,8 +331,11 @@ export class FastLEDEngineStore {
   /** The first value each control arrived with: what Reset goes back to. */
   private uiDefaults: Record<string, UIValue> = {};
   private readonly viewportListeners = new Set<Listener>();
-  private perf: PerfStats = { fps: 0, renderFps: 0, frameTimeMs: 0, frameCount: 0 };
+  private perf: PerfStats = { ...EMPTY_PERF };
   private readonly perfListeners = new Set<Listener>();
+  private build: BuildState = INITIAL_BUILD_STATE;
+  private readonly buildListeners = new Set<Listener>();
+  private recordingStartedAt = 0;
   private nextInspectorId = 1;
   private pendingUiChanges: Record<string, UIValue> = {};
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -438,7 +454,7 @@ export class FastLEDEngineStore {
   resetSketch(): void {
     this.pendingUiChanges = {};
     this.uiDefaults = {};
-    this.setPerf({ fps: 0, renderFps: 0, frameTimeMs: 0, frameCount: 0 });
+    this.setPerf({ ...EMPTY_PERF });
     this.update({
       status: 'booting',
       errorMessage: null,
@@ -491,10 +507,14 @@ export class FastLEDEngineStore {
     }
   }
 
+  /** `performance.now()` when the current recording began. */
+  getRecordingStartedAt = (): number => this.recordingStartedAt;
+
   setRecording(recording: boolean): void {
     if (this.state.recording === recording) {
       return;
     }
+    this.recordingStartedAt = performance.now();
     this.update({ recording });
   }
 
@@ -673,6 +693,26 @@ export class FastLEDEngineStore {
 
   /** The value a control had when the sketch created it. */
   getUiDefault = (id: string | number): UIValue | undefined => this.uiDefaults[String(id)];
+
+  /** The build status has its own listeners: compiler output arrives line by line. */
+  subscribeBuild = (listener: Listener): (() => void) => {
+    this.buildListeners.add(listener);
+    return () => {
+      this.buildListeners.delete(listener);
+    };
+  };
+
+  getBuild = (): BuildState => this.build;
+
+  setBuild(build: BuildState): void {
+    if (build === this.build) {
+      return;
+    }
+    this.build = build;
+    for (const listener of this.buildListeners) {
+      listener();
+    }
+  }
 
   subscribeChrome = (listener: Listener): (() => void) => {
     this.chromeListeners.add(listener);

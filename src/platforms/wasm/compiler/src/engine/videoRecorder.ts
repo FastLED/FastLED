@@ -4,23 +4,109 @@
 
 import type { VideoSettings } from './types.ts';
 
-function pickSupportedMimeType(preferred: string): string {
-  if (typeof MediaRecorder === 'undefined') {
-    return '';
+export interface VideoCodec {
+  mime: string;
+  label: string;
+}
+
+/** The codecs offered in Video Settings, in the order they are listed. */
+export const VIDEO_CODECS: readonly VideoCodec[] = [
+  { mime: 'video/mp4;codecs=avc1.42E01E', label: 'H.264 Baseline (MP4)' },
+  { mime: 'video/webm;codecs=vp8', label: 'VP8 (WebM — Fast)' },
+  { mime: 'video/webm;codecs=vp9', label: 'VP9 (WebM — Balanced)' },
+  { mime: 'video/webm', label: 'WebM (Auto)' },
+  { mime: 'video/webm;codecs=av1', label: 'AV1 (WebM — High Quality)' },
+];
+
+/** What is tried, in order, when the chosen codec cannot be recorded here. */
+const FALLBACK_MIME_TYPES: readonly string[] = [
+  'video/webm;codecs=vp9',
+  'video/webm;codecs=vp8',
+  'video/mp4;codecs=avc1.42E01E',
+  'video/webm',
+];
+
+export type MimeSupport = (mime: string) => boolean;
+
+/** Asks this browser's MediaRecorder; a browser without one records nothing. */
+export const browserMimeSupport: MimeSupport = (mime) => {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return false;
   }
-  const candidates = [
-    preferred,
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/mp4;codecs=avc1.42E01E',
-    'video/webm',
-  ];
-  for (const mime of candidates) {
-    if (mime && MediaRecorder.isTypeSupported(mime)) {
+  try {
+    return MediaRecorder.isTypeSupported(mime);
+  } catch {
+    return false;
+  }
+};
+
+export interface ProbedVideoCodec extends VideoCodec {
+  supported: boolean;
+}
+
+export function probeVideoCodecs(isSupported: MimeSupport = browserMimeSupport): ProbedVideoCodec[] {
+  return VIDEO_CODECS.map((codec) => ({ ...codec, supported: isSupported(codec.mime) }));
+}
+
+/** `preferred` when it can be recorded, else the first fallback that can, else ''. */
+export function pickSupportedMimeType(preferred: string, isSupported: MimeSupport = browserMimeSupport): string {
+  for (const mime of [preferred, ...FALLBACK_MIME_TYPES]) {
+    if (mime && isSupported(mime)) {
       return mime;
     }
   }
   return '';
+}
+
+export interface QualityPreset {
+  id: string;
+  label: string;
+  hint: string;
+  videoBitrate: number;
+  audioBitrate: number;
+  fps: number;
+}
+
+/**
+ * One-click bitrate and frame-rate choices. A recording always has the
+ * canvas's own resolution; the names say what picture size each bitrate
+ * suits, not a size the recording is scaled to.
+ */
+export const QUALITY_PRESETS: readonly QualityPreset[] = [
+  {
+    id: 'web-720p',
+    label: 'Web 720p',
+    hint: '5 Mbps at 30 fps: small files for sharing',
+    videoBitrate: 5,
+    audioBitrate: 128,
+    fps: 30,
+  },
+  {
+    id: 'high-1080p',
+    label: 'High 1080p',
+    hint: '12 Mbps at 60 fps',
+    videoBitrate: 12,
+    audioBitrate: 192,
+    fps: 60,
+  },
+  {
+    id: 'lossless-like',
+    label: 'Lossless-like',
+    hint: '50 Mbps at 60 fps: the highest bitrate, large files',
+    videoBitrate: 50,
+    audioBitrate: 320,
+    fps: 60,
+  },
+];
+
+/** The preset whose values `settings` has, if any. */
+export function matchingQualityPreset(settings: VideoSettings): QualityPreset | null {
+  return (
+    QUALITY_PRESETS.find(
+      (p) =>
+        p.videoBitrate === settings.videoBitrate && p.audioBitrate === settings.audioBitrate && p.fps === settings.fps,
+    ) ?? null
+  );
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {
@@ -122,8 +208,9 @@ export class VideoRecorderController {
 
     const blob = await new Promise<Blob | null>((resolve) => {
       // A canvas whose control went to a worker may never call back; give up
-      // rather than leave the export without an answer.
-      const giveUp = setTimeout(() => resolve(null), 3000);
+      // rather than leave the export without an answer. The page's own canvas
+      // always answers, and software rendering can take longer than this.
+      const giveUp = workerCapture ? setTimeout(() => resolve(null), 3000) : undefined;
       try {
         canvas.toBlob((result) => {
           clearTimeout(giveUp);
