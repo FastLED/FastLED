@@ -38,13 +38,13 @@
 #include "AutoResearchParlioStream.h"
 #include "platforms/arm/teensy/teensy4_common/drivers/objectfled/objectfled_diagnostics.h"
 #include "platforms/arm/rp/is_rp.h"
-#if defined(FL_IS_TEENSY_4X)
+#if defined(FL_IS_TEENSY_4X)  // ok platform specific - FlexPWM and FlexIO diagnostics exist only on Teensy 4.x
 #include "platforms/arm/teensy/teensy4_common/rx_flexpwm_channel.h"
 #include "platforms/arm/teensy/teensy4_common/drivers/flexio/flexio_driver.h"
 #endif
 #include "fl/chipsets/spi.h"
 #include "fl/channels/config.h"
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
+#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - PIO and UART bus diagnostics exist only on RP
 #include "platforms/arm/rp/rpcommon/rp_pio_tx_bus_traits.h"
 #include "platforms/arm/rp/rpcommon/rp_uart_bus_traits.h"
 #include "platforms/arm/rp/rpcommon/rx_pio_channel.h"
@@ -163,7 +163,7 @@ class StandingRxChannelSwap {
     bool mReleased;
 };
 
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
+#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - checks the RP UART and PIO wire encoding
 
 /// @brief UCS7604 protocol mode behind an encoder selector, if it is one.
 ///
@@ -265,7 +265,7 @@ class ScopedFastLedBrightness {
 };
 
 bool contaminateTxMuxWithPwm(int pin) {
-#if defined(FL_IS_TEENSY_4X)
+#if defined(FL_IS_TEENSY_4X)  // ok platform specific - Teensy 4.x PWM leaves the pin mux in the state this test needs
     analogWriteFrequency(pin, 1000.0f);
     analogWrite(pin, 128);
     delay(2);
@@ -286,7 +286,7 @@ fl::json probeStandardGpioPad(int tx_pin, int rx_pin) {
     probe.set("supported", false);
     probe.set("txPin", static_cast<int64_t>(tx_pin));
     probe.set("rxPin", static_cast<int64_t>(rx_pin));
-#if !defined(FL_IS_TEENSY_4X)
+#if !defined(FL_IS_TEENSY_4X)  // ok platform specific - the probe writes the IOMUXC and GPIO registers of Teensy 4.x
     probe.set("message", "Teensy 4.x only");
     return probe;
 #else
@@ -1183,7 +1183,7 @@ fl::json AutoResearchRemoteControl::runSingleTestImpl(const fl::json& args) {
     // while the GPIO input sees every edge (FastLED#3586). Keep explicit
     // backend overrides available for diagnostics, but use the independent
     // GPIO ISR timestamp path for normal C6 PARLIO wire validation.
-#if defined(FL_IS_ESP_32C6)
+#if defined(FL_IS_ESP_32C6)  // ok platform specific - only the ESP32-C6 RMT receiver merges the PARLIO waveform (#3586)
     constexpr bool is_esp32_c6 = true;
 #else
     constexpr bool is_esp32_c6 = false;
@@ -1234,7 +1234,7 @@ fl::json AutoResearchRemoteControl::runSingleTestImpl(const fl::json& args) {
         }
     }
 
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
+#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - the limit is the static RP PIO capture buffer
     // The `laneSizes` guard above bounds the request with
     // `rx_buffer.size() / 32`, which measures the wrong thing: `rx_buffer` is
     // the decode *output*, and 32 has no relation to the capture. It advertised
@@ -1491,7 +1491,7 @@ fl::json AutoResearchRemoteControl::runSingleTestImpl(const fl::json& args) {
         pins_response.push_back(static_cast<int64_t>(channel.getDataPin()));
     }
     response.set("lanePins", pins_response);
-#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)
+#if defined(FL_IS_RP2040) || defined(FL_IS_RP2350)  // ok platform specific - PIO and UART bus diagnostics exist only on RP
     if (driver_name == "UART0" || driver_name == "UART1") {
         auto& uart = driver_name == "UART0"
                          ? fl::BusTraits<fl::Bus::UART, 0>::instance()
@@ -1514,7 +1514,7 @@ fl::json AutoResearchRemoteControl::runSingleTestImpl(const fl::json& args) {
         response.set("rpPioStartSucceeded", rp_pio.lastStartSucceeded());
         response.set("rpPioWordCount", static_cast<int64_t>(rp_pio.lastWordCount()));
     }
-    #if defined(FL_IS_RP2350)
+    #if defined(FL_IS_RP2350)  // ok platform specific - only the RP2350 has a third PIO block
     if (driver_name == "PIO2") {
         auto& rp_pio = fl::BusTraits<fl::Bus::FLEX_IO, 2>::instance();
         response.set("rpPioActive", rp_pio.isActive());
@@ -1558,7 +1558,7 @@ fl::json AutoResearchRemoteControl::runSingleTestImpl(const fl::json& args) {
                      fl::objectFledDiagnosticsToJson());
         response.set("standardGpioPadProbe", standard_gpio_pad_probe);
     }
-#if defined(FL_IS_TEENSY_4X)
+#if defined(FL_IS_TEENSY_4X)  // ok platform specific - the streaming counters belong to the FlexPWM receiver of Teensy 4.x
     // Streaming RX/TX counters (ISR cost, ring overruns/underruns). A handful
     // of integers, emitted for every Teensy run so soaks can report them.
     {

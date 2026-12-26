@@ -1,6 +1,27 @@
 // FL_AGENT_ALLOW_NEW_EXAMPLE
 // @filter: (memory is large)
 
+// fbuild:ini begin
+// [env:xiao]
+// board = seeed_xiao_esp32c6
+// platform = https://github.com/pioarduino/platform-espressif32/releases/download/55.03.35/platform-espressif32.zip
+// framework = arduino
+// board_build.partitions = min_spiffs.csv
+// build_unflags = -DARDUINO_USB_CDC_ON_BOOT=1
+// build_flags =
+//     -DARDUINO_USB_MODE=1
+//     -DARDUINO_USB_CDC_ON_BOOT=0
+//     -DARDUINO_LOOP_STACK_SIZE=16384
+//     -DNUM_LEDS=512
+//     -DFLOWRING_LINK=1
+//     -fno-exceptions
+// lib_ldf_mode = chain
+// [env:check]
+// extends = env:xiao
+// build_unflags = -DARDUINO_USB_CDC_ON_BOOT=0
+// build_flags = ${env:xiao.build_flags} -DARDUINO_USB_CDC_ON_BOOT=1 -DFLOWRING_CHECK=1
+// fbuild:ini end
+
 /// @file    FlowRing.ino
 /// @brief   Ten slow, flowing colour-wave moods for a 25 ft LED ring, with
 ///          sound reactivity that swells instead of flashes.
@@ -33,10 +54,16 @@
 ///    .wav. With no audio the sketch plays a built-in simulated song so the
 ///    sound response is always visible ("Sound Source" -> Auto).
 
+/// XIAO ESP32-C6 kitchen build: see README.md for the parts and wiring.
+/// Override pins in hardware.h or via -D. Start with FLOWRING_CHECK=1
+/// to blink four red pixels and monitor the PIR and microphone at 115200.
+#include "hardware.h"
+#if !FLOWRING_KITCHEN
 #define FASTLED_ESP32_USE_CLOCKLESS_SPI
+#endif
 
-// FastLED.h must be included first to trigger precompiled headers for
-// FastLED's build system.
+// hardware.h is preprocessor-only (pin/feature defaults), so FastLED.h remains
+// the first real header included for precompiled headers.
 #include "FastLED.h"
 
 #if defined(FL_IS_TEENSY)
@@ -73,8 +100,33 @@ FASTLED_TITLE("FlowRing");
 #define NUM_LEDS static_cast<int>(RING_FEET * 0.3048f * PIXELS_PER_METER)
 #endif
 
-#ifndef PIN_DATA
-#define PIN_DATA FL_PIN_CLOCKLESS_1
+#if FLOWRING_KITCHEN
+#include "fl/audio/input.h"
+#include "fl/system/pin.h"
+#include "motion.h"
+fl::shared_ptr<fl::audio::IInput> kitchenMic;
+#if FLOWRING_LINK
+#include "fl/net/link.h"
+#include "fl/net/world_clock.h"
+#include "fl/time/schedule.h"
+#if defined(ARDUINO_XIAO_ESP32C6)
+#include <Arduino.h> // WIFI_ENABLE and WIFI_ANT_CONFIG from the XIAO variant
+constexpr bool availableForFlowRing(int pin) {
+    return pin != WIFI_ENABLE && pin != WIFI_ANT_CONFIG;
+}
+FL_STATIC_ASSERT(availableForFlowRing(PIN_DATA) &&
+                 availableForFlowRing(FLOWRING_PIR_PIN) &&
+                 availableForFlowRing(FLOWRING_I2S_WS) &&
+                 availableForFlowRing(FLOWRING_I2S_BCLK) &&
+                 availableForFlowRing(FLOWRING_I2S_SD),
+                 "Reserve XIAO GPIO3 and GPIO14 for Wi-Fi antenna control");
+#endif
+fl::net::Link kitchenLink;
+fl::net::WorldClock kitchenClock;
+#endif
+#if FLOWRING_CHECK
+FL_STATIC_ASSERT(NUM_LEDS >= 4, "FlowRing checkout needs at least four pixels");
+#endif
 #endif
 
 // Physical layout for the preview, in centimetres.
@@ -116,13 +168,19 @@ fl::UIDropdown mood("Mood", {"1 Tidepool (serene)",
                              "9 Twin Currents (balance)",
                              "10 Spectral Halo (joy)",
                              "Showcase (auto-cycle all ten)"});
-fl::UISlider showcaseSeconds("Showcase Seconds Per Mood", 40, 10, 180, 5);
-fl::UISlider crossfadeSeconds("Crossfade Seconds", 3.5f, 0.5f, 10.0f, 0.5f);
+fl::UISlider showcaseSeconds("Showcase Seconds Per Mood", 45, 10, 180, 5);
+fl::UISlider crossfadeSeconds("Crossfade Seconds", 4.5f, 0.5f, 10.0f, 0.5f);
 fl::UISlider flowSpeed("Flow Speed", 1.0f, 0.1f, 3.0f, 0.05f);
-fl::UISlider brightness("Brightness", 160, 0, 255, 1);
+fl::UISlider brightness("Brightness", 175, 0, 255, 1);
 fl::UICheckbox dither("Dither 8.8 -> 8-bit", true);
+#if FLOWRING_KITCHEN && FLOWRING_LINK
+fl::UICheckbox duskToDawnEnabled("Dusk to Dawn Only", true);
+fl::UIGroup lookGroup("Look", mood, showcaseSeconds, crossfadeSeconds,
+                      flowSpeed, brightness, dither, duskToDawnEnabled);
+#else
 fl::UIGroup lookGroup("Look", mood, showcaseSeconds, crossfadeSeconds,
                       flowSpeed, brightness, dither);
+#endif
 
 fl::UIAudio audio("Audio Input");
 fl::UIDropdown soundSource("Sound Source",
@@ -139,6 +197,9 @@ fl::UIGroup soundGroup("Sound", soundSource, reactivity, attackMs, releaseMs,
 
 fl::shared_ptr<fl::audio::Processor> gProcessor;
 fl::shared_ptr<flowring::Swell> gSwell;
+#if FLOWRING_KITCHEN && FLOWRING_LINK
+fl::DuskToDawn gDuskToDawn;
+#endif
 bool gAutoPump = false;
 
 int gCurrent = 0;       // concept on screen
@@ -155,20 +216,86 @@ void setup() {
     // quantizeFrame() (TypicalLEDStrip below). Letting FastLED scale the
     // 8-bit output again would re-quantize it to fewer levels, and its own
     // temporal dither would beat against ours, so both are neutral here.
-    FastLED.addLeds<WS2812, PIN_DATA>(leds, NUM_LEDS)
-        .setCorrection(UncorrectedColor)
-        .setScreenMap(makeDisplayMap());
+#if FLOWRING_KITCHEN
+    fl::pinMode(FLOWRING_PIR_PIN, fl::PinMode::InputPulldown);
+    auto &strip = FastLED.addLeds<WS2812B, PIN_DATA, GRB, fl::Bus::RMT>(leds, NUM_LEDS);
+#else
+    auto &strip = FastLED.addLeds<WS2812, PIN_DATA>(leds, NUM_LEDS);
+#endif
+    strip.setCorrection(UncorrectedColor).setScreenMap(makeDisplayMap());
     FastLED.setBrightness(255);
     FastLED.setDither(DISABLE_DITHER);
 
+#if FLOWRING_KITCHEN
+    FastLED.clear(true); // clear any colors latched before the controller rebooted
+#if FLOWRING_LINK
+#if defined(ARDUINO_XIAO_ESP32C6)
+    // Select the built-in antenna even when the core links a weak, empty
+    // initVariant() instead of the XIAO board's antenna setup.
+    fl::pinMode(WIFI_ENABLE, fl::PinMode::Output);
+    fl::digitalWrite(WIFI_ENABLE, fl::PinValue::Low);
+    fl::pinMode(WIFI_ANT_CONFIG, fl::PinMode::Output);
+    fl::digitalWrite(WIFI_ANT_CONFIG, FLOWRING_EXTERNAL_ANTENNA
+                                          ? fl::PinValue::High : fl::PinValue::Low);
+#endif
+    if (!kitchenLink.beginWiFi(nullptr, nullptr))
+        Serial.println("FlowRing: Link startup failed; local lighting still active");
+    {
+        fl::DuskToDawnConfig sunCfg;
+        sunCfg.mTwilight = fl::Twilight::CIVIL;
+        sunCfg.mCurve = fl::RampCurve::SMOOTHSTEP;
+        sunCfg.mDayGain = 0.0f;
+        sunCfg.mNightGain = 1.0f;
+        sunCfg.mFallbackGain = 1.0f; // fail-open until UTC + location sync
+        gDuskToDawn.setConfig(sunCfg);
+    }
+    kitchenClock.onReady([](const fl::net::world_clock::Snapshot &snap) {
+        if (snap.mLocationValid) {
+            gDuskToDawn.setLocation(snap.mLocation);
+            fl::printf("FlowRing: WorldClock ready utc=%lld lat=%.4f lon=%.4f tz=%s\n",
+                       static_cast<long long>(snap.mUtcEpoch),
+                       snap.mLocation.mLatitude, snap.mLocation.mLongitude,
+                       snap.mPosixTz);
+        }
+    });
+    if (kitchenClock.begin()) {
+        if (kitchenClock.hasLocation()) {
+            gDuskToDawn.setLocation(kitchenClock.location());
+        }
+    } else {
+        Serial.println("FlowRing: WorldClock startup failed; failing open");
+    }
+#endif
+#endif
     flowring::buildConcepts(NUM_LEDS);
+#if FLOWRING_KITCHEN
+    // Auto-cycle all ten FlowRing styles on standalone kitchen hardware.
+    mood.setSelectedIndex(kShowcaseIndex);
+#endif
 
+#if FLOWRING_KITCHEN
+#if FASTLED_HAS_AUDIO_INPUT
+    const auto channel = FLOWRING_MIC_RIGHT ? fl::audio::AudioChannel::Right
+                                            : fl::audio::AudioChannel::Left;
+    kitchenMic = fl::audio::IInput::create(fl::audio::Config::CreateInmp441(
+        FLOWRING_I2S_WS, FLOWRING_I2S_SD, FLOWRING_I2S_BCLK, channel, 16000));
+    if (kitchenMic) {
+        kitchenMic->start();
+        gProcessor = fl::make_shared<fl::audio::Processor>();
+        gProcessor->setSampleRate(16000);
+        gProcessor->setMicProfile(fl::audio::MicProfile::INMP441);
+    }
+#endif
+    if (!kitchenMic)
+        Serial.println("FlowRing: I2S microphone unavailable");
+#else
     // Prefer FastLED's auto-pumped audio; fall back to pumping by hand.
     auto input = audio.audioInput();
     if (input) {
         gProcessor = FastLED.add(input);
         gAutoPump = static_cast<bool>(gProcessor);
     }
+#endif
     if (!gProcessor) {
         gProcessor = fl::make_shared<fl::audio::Processor>();
         gAutoPump = false;
@@ -218,14 +345,94 @@ void loop() {
         dtMs = 100.0f; // a stall plays out as one slow frame, not a jump
     gLastMs = now;
 
+    flowring::SwellTuning &tune = gSwell->tuning;
+#if FLOWRING_KITCHEN
+    float sunGain = 1.0f;
+#if FLOWRING_LINK
+    kitchenLink.poll();
+    kitchenClock.poll();
+    // Retry geolocation on a 5-minute backoff if an initial lookup hit a
+    // transient network outage before a location was cached in NVS.
+    static fl::u32 lastGeoRetryMs = 0;
+    if (!kitchenClock.hasLocation() &&
+        kitchenClock.status() == fl::net::world_clock::Status::ERROR &&
+        (now - lastGeoRetryMs) >= 300000UL) {
+        lastGeoRetryMs = now;
+        kitchenClock.refreshLocation();
+    }
+    if (duskToDawnEnabled.value()) {
+        sunGain = gDuskToDawn.gain(kitchenClock.utcEpoch());
+    }
+#endif
+    const bool motion = fl::digitalRead(FLOWRING_PIR_PIN) == fl::PinValue::High;
+    static flowring::MotionLight light;
+    const float motionGain = light.update(now, motion);
+    static int previous = -1;
+    static fl::u32 lastReport = 0;
+    static float peak = 0;
+    // Drain the mic even in darkness, but bound work so rendering and PIR
+    // sampling cannot starve if the processor falls behind the input.
+    static fl::u32 samples = 0;
+    static fl::u32 lastBlock = 0;
+    for (int i = 0; kitchenMic && i < 4; ++i) {
+        auto sample = kitchenMic->read();
+        if (!sample.isValid())
+            break;
+        ++samples;
+        lastBlock = now;
+        const float level = sample.rms();
+        if (level > peak)
+            peak = level;
+        gProcessor->update(sample);
+    }
+    if (motion != previous || now - lastReport >= 500) {
+        Serial.print("ms=");
+        Serial.print(now);
+        Serial.print(" PIR=");
+        Serial.print(int(motion));
+        Serial.print(" gain=");
+        Serial.print(motionGain, 4);
+#if FLOWRING_LINK
+        Serial.print(" wifi=");
+        Serial.print(int(kitchenLink.isConnected()));
+        Serial.print(" claimed=");
+        Serial.print(int(kitchenLink.isClaimed()));
+        Serial.print(" link=");
+        Serial.print(int(kitchenLink.status()));
+        Serial.print(" sun=");
+        Serial.print(sunGain, 3);
+        Serial.print(" wc=");
+        Serial.print(int(kitchenClock.status()));
+#endif
+        Serial.print(" blocks=");
+        Serial.print(samples);
+        Serial.print(" mic=");
+        if (!kitchenMic)
+            Serial.print("unavailable");
+        else if (!samples || now - lastBlock > 1000)
+            Serial.print(now < 1000 ? "starting" : "stalled");
+        else
+            Serial.print("I2S");
+        Serial.print(" level=");
+        Serial.println(peak, 4);
+        peak = 0;
+        previous = motion;
+        lastReport = now;
+    }
+#if FLOWRING_CHECK
+    fill_solid(leds, 4, (now / 500) % 2 ? CRGB::Black : CRGB(fl::u8(255 * motionGain), 0, 0));
+    FastLED.show();
+    return;
+#endif
+    tune.source = kitchenMic ? flowring::SoundSource::Live : flowring::SoundSource::Off;
+#else
     if (!gAutoPump) {
         fl::audio::Sample sample = audio.next();
         if (sample.isValid())
             gProcessor->update(sample);
     }
-
-    flowring::SwellTuning &tune = gSwell->tuning;
     tune.source = static_cast<flowring::SoundSource>(soundSource.as_int());
+#endif
     tune.reactivity = reactivity.value();
     tune.attackMs = attackMs.value();
     tune.releaseMs = releaseMs.value();
@@ -250,14 +457,21 @@ void loop() {
         flowring::conceptAt(gCurrent)
             ->render(frame, fl::span<flowring::CRGB16>(gFadeTo, NUM_LEDS));
         const float e = fadeT * fadeT * (3.0f - 2.0f * fadeT);
+        const fl::u32 eRaw = flowring::hdGainRaw(e);
         for (int i = 0; i < NUM_LEDS; ++i)
-            gFrame[i] = flowring::hdLerp(gFadeFrom[i], gFadeTo[i], e);
+            gFrame[i] = flowring::hdLerpRaw(gFadeFrom[i], gFadeTo[i], eRaw);
     }
 
     // The one and only 8.8 -> 8-bit conversion.
     static fl::u8 sFrame = 0;
+    float gain = brightness.value() / 255.0f;
+#if FLOWRING_KITCHEN
+    // Still render and show black frames so live audio, PIR, Link OTA,
+    // and WorldClock keep running 24/7 during daytime or PIR darkness.
+    gain *= motionGain * sunGain;
+#endif
     flowring::quantizeFrame(fl::span<const flowring::CRGB16>(gFrame, NUM_LEDS),
-                            leds, brightness.value() / 255.0f,
+                            leds, gain,
                             CRGB(TypicalLEDStrip), dither.value(), sFrame++);
 
     if (printSound.value()) {

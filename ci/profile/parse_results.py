@@ -29,6 +29,8 @@ class ResultAnalyzer:
         self.results_file = results_file
         self.results: list[ProfileResult] = []
         self.variants: dict[str, list[ProfileResult]] = {}
+        # One analyzer per target: different targets are different workloads.
+        self.targets: dict[str, "ResultAnalyzer"] = {}
 
     def load_results(self) -> None:
         """Load and parse JSON results"""
@@ -37,11 +39,15 @@ class ResultAnalyzer:
 
         for entry in data:
             result = ProfileResult(**entry)
-            self.results.append(result)
-            # Group by variant for comparison tests
-            if result.variant not in self.variants:
-                self.variants[result.variant] = []
-            self.variants[result.variant].append(result)
+            self._add(result)
+            if result.target not in self.targets:
+                self.targets[result.target] = ResultAnalyzer(self.results_file)
+            self.targets[result.target]._add(result)
+
+    def _add(self, result: ProfileResult) -> None:
+        self.results.append(result)
+        # Group by variant for comparison tests
+        self.variants.setdefault(result.variant, []).append(result)
 
     def compute_statistics(
         self, results: list[ProfileResult] | None = None
@@ -71,6 +77,9 @@ class ResultAnalyzer:
 
     def generate_report(self) -> str:
         """Generate markdown report for AI consumption"""
+        if len(self.targets) > 1:
+            return "\n".join(a.generate_report() for a in self.targets.values())
+
         target = self.results[0].target if self.results else "unknown"
 
         # Check if this is a comparison test (multiple variants)
@@ -184,6 +193,11 @@ class ResultAnalyzer:
 
     def export_for_ai(self) -> dict[str, Any]:
         """Export structured data for AI consumption"""
+        if len(self.targets) > 1:
+            return {
+                "targets": {name: a.export_for_ai() for name, a in self.targets.items()}
+            }
+
         target = self.results[0].target if self.results else "unknown"
 
         # Handle comparison tests

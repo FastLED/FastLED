@@ -17,11 +17,6 @@ int FrequencyBands::getPrivateFFTCount() FL_NO_EXCEPT { return sFrequencyBandsFF
 void FrequencyBands::resetPrivateFFTCount() FL_NO_EXCEPT { sFrequencyBandsFFTCount = 0; }
 
 namespace {
-// Number of fft::FFT bins — higher count gives better frequency resolution
-// and cleaner band separation. With 64 bins, the CQ kernel provides
-// good frequency isolation for all three bands (bass, mid, treble).
-constexpr int kNumBands = 64;
-
 // fft::FFT frequency range covering bass through treble.
 // Range [100, 10000] covers the bass (20-250), mid (250-4000), and treble
 // (4000-20000) ranges with good CQ kernel resolution. The ratio of 100x
@@ -58,9 +53,10 @@ void FrequencyBands::update(shared_ptr<Context> context) FL_NO_EXCEPT {
     span<const i16> pcm = context->getPCM();
 
     // Calculate energy for each band using fractional bin overlap
-    float bassEnergy = calculateBandEnergy(fftBins, mBassMin, mBassMax, kFFTMinFreq, kFFTMaxFreq);
-    float midEnergy = calculateBandEnergy(fftBins, mMidMin, mMidMax, kFFTMinFreq, kFFTMaxFreq);
-    float trebleEnergy = calculateBandEnergy(fftBins, mTrebleMin, mTrebleMax, kFFTMinFreq, kFFTMaxFreq);
+    updateBinEdges(fftBins, kFFTMinFreq, kFFTMaxFreq);
+    float bassEnergy = calculateBandEnergy(fftBins, mBassMin, mBassMax);
+    float midEnergy = calculateBandEnergy(fftBins, mMidMin, mMidMax);
+    float trebleEnergy = calculateBandEnergy(fftBins, mTrebleMin, mTrebleMax);
 
     // Compute dt from actual audio buffer duration: pcmSize / sampleRate
     const float dt = computeAudioDt(pcm.size(), mSampleRate);
@@ -110,10 +106,24 @@ void FrequencyBands::reset() FL_NO_EXCEPT {
     mTrebleNorm = 0.0f;
 }
 
-float FrequencyBands::calculateBandEnergy(const fft::Bins& fft, float minFreq, float maxFreq,
-                                           float fftMinFreq, float fftMaxFreq) FL_NO_EXCEPT {
+void FrequencyBands::updateBinEdges(const fft::Bins& fft, float fftMinFreq,
+                                    float fftMaxFreq) FL_NO_EXCEPT {
+    if (mBinEdgesValid || fft.raw().size() != kNumBands) {
+        return;
+    }
+    mBinEdgesValid = true;
+    // Log-spaced boundaries that match the CQ kernel's actual frequency layout.
+    mBinEdges[0] = fftMinFreq;
+    for (int i = 1; i < kNumBands; ++i) {
+        mBinEdges[i] = fft.binBoundary(i - 1);
+    }
+    mBinEdges[kNumBands] = fftMaxFreq;
+}
+
+float FrequencyBands::calculateBandEnergy(const fft::Bins& fft, float minFreq,
+                                          float maxFreq) FL_NO_EXCEPT {
     const int numBins = static_cast<int>(fft.raw().size());
-    if (numBins <= 1) {
+    if (numBins != kNumBands) { // the FFT ran out of memory
         return 0.0f;
     }
 
@@ -121,20 +131,8 @@ float FrequencyBands::calculateBandEnergy(const fft::Bins& fft, float minFreq, f
     float totalWeight = 0.0f;
 
     for (int i = 0; i < numBins; i++) {
-        // Compute the frequency range for this CQ bin using log-spaced
-        // boundaries that match the CQ kernel's actual frequency layout.
-        float binLow;
-        float binHigh;
-        if (i == 0) {
-            binLow = fftMinFreq;
-        } else {
-            binLow = fft.binBoundary(i - 1);
-        }
-        if (i == numBins - 1) {
-            binHigh = fftMaxFreq;
-        } else {
-            binHigh = fft.binBoundary(i);
-        }
+        const float binLow = mBinEdges[i];
+        const float binHigh = mBinEdges[i + 1];
 
         // Calculate fractional overlap between this bin and the target band
         float overlapMin = fl::max(binLow, minFreq);

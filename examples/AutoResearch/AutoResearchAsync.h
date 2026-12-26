@@ -62,7 +62,7 @@ inline fl::task::Handle setupRpcAsyncTask(AutoResearchRemoteControl& remote_cont
 inline void maybeRegisterStubAutorun(
         AutoResearchRemoteControl& /*remote*/,
         fl::shared_ptr<AutoResearchState> state) {
-#ifdef FL_IS_STUB
+#ifdef FL_IS_STUB  // ok platform specific - only the host build has no RPC client and must start the tests itself
     // Register a task that runs on the next async_run() cycle (during loop()).
     fl::task::every_ms(0, FL_TRACE).then([state]() {
         if (!state || state->drivers_available.empty()) {

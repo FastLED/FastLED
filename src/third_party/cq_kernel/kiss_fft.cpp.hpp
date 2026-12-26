@@ -210,7 +210,7 @@ static void kf_bfly_generic(
     kiss_fft_cpx t;
     int Norig = st->nfft;
 
-    kiss_fft_cpx * scratch = (kiss_fft_cpx*)KISS_FFT_TMP_ALLOC(sizeof(kiss_fft_cpx)*p);
+    kiss_fft_cpx * scratch = twiddles + Norig;
 
     for ( u=0; u<m; ++u ) {
         k=u;
@@ -233,7 +233,6 @@ static void kf_bfly_generic(
             k += m;
         }
     }
-    KISS_FFT_TMP_FREE(scratch);
 }
 
 static
@@ -250,30 +249,6 @@ void kf_work(
     const int p=*factors++; /* the radix  */
     const int m=*factors++; /* stage's fft length/p */
     const kiss_fft_cpx * Fout_end = Fout + p*m;
-
-#ifdef _OPENMP
-    // use openmp extensions at the 
-    // top-level (not recursive)
-    if (fstride==1 && p<=5)
-    {
-        int k;
-
-        // execute the p different work units in different threads
-#       pragma omp parallel for
-        for (k=0;k<p;++k) 
-            kf_work( Fout +k*m, f+ fstride*in_stride*k,fstride*p,in_stride,factors,st);
-        // all threads have joined by this point
-
-        switch (p) {
-            case 2: kf_bfly2(Fout,fstride,st,m); break;
-            case 3: kf_bfly3(Fout,fstride,st,m); break; 
-            case 4: kf_bfly4(Fout,fstride,st,m); break;
-            case 5: kf_bfly5(Fout,fstride,st,m); break; 
-            default: kf_bfly_generic(Fout,fstride,st,m,p); break;
-        }
-        return;
-    }
-#endif
 
     if (m==1) {
         do{
@@ -336,6 +311,20 @@ void kf_factor(int n,int * facbuf) FL_NO_EXCEPT
     } while (n > 1);
 }
 
+/* Largest radix that needs kf_bfly_generic, or 0. It is 1 for n == 1. */
+static int kf_generic_radix(int n) FL_NO_EXCEPT
+{
+    int facbuf[2*MAXFACTORS];
+    const int * f = facbuf;
+    int radix = 0;
+    kf_factor(n,facbuf);
+    do {
+        if ((f[0] < 2 || f[0] > 5) && f[0] > radix) radix = f[0];
+        f += 2;
+    } while (f[-1] > 1);
+    return radix;
+}
+
 /*
  *
  * User-callable function to allocate all necessary storage space for the fft.
@@ -364,7 +353,8 @@ kiss_fft_cfg kiss_fft_alloc(int nfft,int inverse_fft,void * mem,size_t * lenmem 
 { // ok no noexcept: preserve vendor C declaration (#4773)
     kiss_fft_cfg st=NULL;
     size_t memneeded = sizeof(struct kiss_fft_state)
-        + sizeof(kiss_fft_cpx)*(nfft-1); /* twiddle factors*/
+        + sizeof(kiss_fft_cpx)*(nfft-1) /* twiddle factors*/
+        + sizeof(kiss_fft_cpx)*kf_generic_radix(nfft);
 
     if ( lenmem==NULL ) {
         st = (kiss_fft_cfg) KISS_FFT_MALLOC( memneeded );
