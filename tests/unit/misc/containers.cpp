@@ -1703,6 +1703,20 @@ bool allowContainerMalloc(size_t) FL_NO_EXCEPT {
 }
 } // namespace
 
+FL_TEST_CASE("unordered_map_small subscript accepts copy-only assignment #5881") {
+    struct Value {
+        int n = 0;
+        Value() = default;
+        Value(const Value&) = default;
+        Value(Value&&) = default;
+        Value& operator=(const Value&) = default;
+        Value& operator=(Value&&) = delete;
+    };
+    fl::unordered_map_small<int, Value> m;
+    m[1].n = 42;
+    FL_CHECK_EQ(m.at(1).n, 42);
+}
+
 FL_TEST_CASE("unordered_map_small survives every failing allocation #5881") {
     using Map = fl::unordered_map_small<int, int>;
     int budget = 0;

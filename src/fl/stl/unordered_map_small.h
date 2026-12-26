@@ -9,6 +9,7 @@
 #include "fl/stl/bitset_dynamic.h"
 #include "fl/stl/memory_resource.h"
 #include "fl/stl/move.h"
+#include "fl/stl/new.h"
 #include "fl/stl/noexcept.h"
 #include "platforms/assert_defs.h"
 
@@ -260,7 +261,9 @@ class unordered_map_small {
         if (idx == npos()) {
             // Shared dummy: what a caller writes here is lost.
             static Value default_value{};
-            default_value = Value();
+            // Reset without requiring Value to support move assignment.
+            default_value.~Value();
+            ::new (static_cast<void*>(&default_value)) Value();
             FASTLED_ASSERT(false, "unordered_map_small::operator[]: insert failed");
             return default_value;
         }

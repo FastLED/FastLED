@@ -119,19 +119,24 @@ template <typename NumberT = float> class LineSimplifier {
 
     template <typename VectorType>
     void simplifyT(const fl::span<const Point> &polyLine, VectorType *out) FL_NO_EXCEPT {
-        // run the simplification algorithm
-        if (!simplifyInternal(polyLine)) {
-            // Out of memory: the line stays as it is. In place, it is there
-            // already, and copying it could lose points.
+        const bool simplified = simplifyInternal(polyLine);
+        if (!simplified && !out->empty()) {
+            // An aliased input is already in place; assign would destroy it.
             const Point *begin = out->data();
-            if (polyLine.data() < begin || polyLine.data() >= begin + out->size()) {
-                out->assign(polyLine.data(), polyLine.data() + polyLine.size());
+            if (polyLine.data() >= begin && polyLine.data() < begin + out->size()) {
+                return;
             }
-            return;
         }
-
-        // copy the result to the output slice
-        out->assign(mSimplified.begin(), mSimplified.end());
+        // assign clears first. Make room for the entire result (or the
+        // original line on failure) before discarding the previous output.
+        const fl::size count = simplified ? mSimplified.size() : polyLine.size();
+        out->reserve(count);
+        if (out->capacity() < count) return;
+        if (simplified) {
+            out->assign(mSimplified.begin(), mSimplified.end());
+        } else {
+            out->assign(polyLine.data(), polyLine.data() + count);
+        }
     }
     // Runs in O(n) allocations: one bool‐array + one index stack + one output
     // vector. Returns false when out of memory; mSimplified is then incomplete.

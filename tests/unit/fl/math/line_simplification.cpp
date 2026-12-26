@@ -265,6 +265,24 @@ FL_TEST_CASE("a line in place is simplified or unchanged when memory runs out #5
     }
 }
 
+FL_TEST_CASE("a line never partially overwrites a separate output on OOM #5881") {
+    const auto points = straightLine(300);
+    auto previous = straightLine(1);
+    previous[0].x = -1.0f;
+    for (bool only_one : {false, true}) {
+        fl::LineSimplifier<float> ls(0.1f);
+        auto output = previous;
+        gLineMallocOnlyOne = only_one;
+        gLineMallocBudget = 0;
+        gLineMallocRefused = false;
+        fl::libc_impl::set_malloc_hook(allowLineMalloc);
+        ls.simplify(points, &output);
+        fl::libc_impl::set_malloc_hook(nullptr);
+        FL_REQUIRE(gLineMallocRefused);
+        FL_CHECK(output == (only_one ? points : previous));
+    }
+}
+
 FL_TEST_CASE("a line keeps all its points when it cannot mark them #5881") {
     fl::LineSimplifier<float> ls;
     ls.setMinimumDistance(0.1f);
