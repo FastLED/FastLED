@@ -599,4 +599,7 @@
 # with the five copies of the channel teardown in one function. Local builds now
 # equal the hosted ones: both give 321283 B on 23c5e43ded, 100 B under the pin of
 # that commit. The pin is therefore the measured image, not a sum.
-321491
+# #2304 The SPI strip-too-long message became an error with a new hint. It is not
+# in this image. The gate measures 321483 B on this change merged with
+# e098a26838 (pin 321491 B). Pin = the measured image.
+321483

@@ -192,6 +192,12 @@ def test_control_preset_helpers(graphics_page: Page) -> None:
         ];
         const out = {};
         out.keys = Array.from(m.controlKeys(elements).entries());
+        // A key made from a group cannot take the name of another control.
+        out.uniqueKeys = Array.from(m.controlKeys([
+          {id: 1, name: 'Speed', group: 'Motor', type: 'slider', value: 1, min: 0, max: 2},
+          {id: 2, name: 'Speed', group: 'Fan', type: 'slider', value: 1, min: 0, max: 2},
+          {id: 3, name: 'Motor/Speed', type: 'slider', value: 1, min: 0, max: 2},
+        ]).values());
         const current = {1: 7, 2: 5, 3: 1, 4: true, 5: 3, 7: 1.5};
         const defaults = {1: 5, 2: 5, 3: 0, 4: false, 5: 3, 7: 1};
         out.all = m.captureControlValues(elements, (id) => current[id]);
@@ -221,6 +227,7 @@ def test_control_preset_helpers(graphics_page: Page) -> None:
     changed = {"A/Speed": 7, "Mode": 1, "Flip": True, "Größe ✓": 1.5}
     everything = {**changed, "B/Speed": 5, "Count": 3}
     assert result == {
+        "uniqueKeys": ["Motor/Speed#1", "Fan/Speed", "Motor/Speed"],
         "keys": [
             ["1", "A/Speed"],
             ["2", "B/Speed"],
@@ -896,6 +903,21 @@ def test_regex_search_runs_in_a_worker_with_a_deadline(graphics_page: Page) -> N
         await settled(stuck, () => stuck.state !== 'ready', 'stuck');
         clearInterval(feeder);
         out.stuck = [stuck.state, performance.now() - stuckStart < 4000];
+        stuck.dispose();
+
+        // A retry whose slow line stops being wanted is not final either:
+        // the lines still wanted get their verdict without it.
+        const late = RegexSearch.create('(a|a)*$', undefined, 600);
+        const slowA = 'a'.repeat(40) + '!';
+        const slowB = 'a'.repeat(41) + '!';
+        late.request(lines('b'.repeat(40) + '!', 'one'));
+        late.request(lines(slowA, slowB, 'one'));
+        late.request(lines(slowB, 'one'));
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        late.request(lines('one'));
+        await settled(late, () => late.matches('one') || late.state !== 'ready', 'late');
+        out.retryDropped = [late.state, late.matches('one')];
+        late.dispose();
 
         // Lines queued behind a batch and then discarded are never sent, and
         // the batch itself is stopped: its one wanted line goes out again.
@@ -927,6 +949,7 @@ def test_regex_search_runs_in_a_worker_with_a_deadline(graphics_page: Page) -> N
         "mixed": ["ready", True, True],
         "again": ["ready", True, True],
         "stuck": ["timedOut", True],
+        "retryDropped": ["ready", True],
         "discarded": [500, 2],
         "requestReturnedAtOnce": True,
         "slow": ["timedOut", False],
@@ -1098,6 +1121,15 @@ def test_build_stream_events_reduce_to_badge_and_diagnostics(
           many = b.reduceBuildEvent(many, log(`f.cpp:${i + 1}: error: e${i}`));
         }
         out.capped = [many.log.length, many.log[0], many.diagnostics.length];
+        // The error a build failed on is kept when warnings have filled the list.
+        let noisy = feed(b.INITIAL_BUILD_STATE, [status('compiling', '')]);
+        for (let i = 0; i < b.BUILD_DIAGNOSTIC_LIMIT + 5; i += 1) {
+          noisy = b.reduceBuildEvent(noisy, log(`f.cpp:${i + 1}: warning: w${i}`));
+        }
+        noisy = feed(noisy, [log('sketch.cpp:7:1: error: broken'), status('error', '')]);
+        const lastDiagnostic = noisy.diagnostics[noisy.diagnostics.length - 1];
+        out.errorKept = [noisy.diagnostics.length, lastDiagnostic.message, b.hasLocatedError(noisy),
+          b.formatBuildError(noisy).includes('sketch.cpp:7:1: error: broken')];
 
         sessionStorage.clear();
         out.emptySession = s.loadSessionState();
@@ -1145,6 +1177,7 @@ def test_build_stream_events_reduce_to_badge_and_diagnostics(
         "located": [False, True],
         "ready": "live",
         "capped": [400, "f.cpp:51: error: e50", 100],
+        "errorKept": [100, "broken", True, True],
         "emptySession": empty_session,
         "session": {
             "controls": {"/": {"Speed": 3, "On": True}},

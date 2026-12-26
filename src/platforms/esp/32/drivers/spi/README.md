@@ -38,9 +38,14 @@ This directory contains the ESP32-specific implementation of FastLED's SPI chann
 
 `ChannelEngineSpi` (clockless strips such as WS2812 over SPI) sends at most one
 16 KB DMA transfer per strip on the C6. That is 2048 LED data bytes: 682 RGB,
-512 RGBW or 409 RGBWW LEDs. A longer strip goes to RMT if that driver is enabled.
-Otherwise the strip is not shown and a warning names the limit. PARLIO is not
-used for this yet, because it may leave gaps in long strips too (#5803).
+512 RGBW or 409 RGBWW LEDs. A longer strip goes to RMT if that driver exists
+and is enabled, for example because another strip uses `fl::Bus::RMT` or after
+`FastLED.enableAllDrivers()`. `FastLED.enable<fl::Bus::RMT>()` alone is not enough:
+`addLeds()` does not create the driver it names. Otherwise the strip is not shown
+and an error names the limit. A sketch without
+`fl::Bus::SPI` uses PARLIO on the C6, which has no such limit: its pauses in long
+strips are well under the reset time (#5844). Moving a strip from SPI to PARLIO
+automatically is untested, so SPI does not do it.
 
 **Reason (#2304):** the C6 cannot queue SPI transfers ahead, so the next one
 starts only after FastLED has seen the last one end and encoded more data. In
