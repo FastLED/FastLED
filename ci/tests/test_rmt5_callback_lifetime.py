@@ -46,6 +46,7 @@ SDK = r"""
 #define FL_FALLTHROUGH [[fallthrough]]
 #define FL_NO_INLINE __attribute__((noinline))
 #define SOC_GPIO_PIN_COUNT 40
+#define RMT_SIG_OUT0_IDX 81
 #define GPIO_IS_VALID_GPIO(pin) ((pin) >= 0 && (pin) < SOC_GPIO_PIN_COUNT)
 #define GPIO_FUNC0_OUT_SEL_CFG_REG 0u
 #define GPIO_FUNC0_OUT_SEL_M 0x1FFu
@@ -374,7 +375,19 @@ int main(int argc, char**) {
     gpio_registers[GPIO_ENABLE1_REG/4]=1u<<3;
     REQUIRE(peripheral.getPinRouting(35)==0x10005u);
 #else
-    REQUIRE(peripheral.getPinRouting(7)==~0u);
+    // Too old to move a channel, so the routing is not reported. A pin still
+    // counts as the driver's only while it is an output for an RMT signal.
+    const auto unknown=peripheral.getPinRouting(7);
+    REQUIRE(unknown==~0u);
+    gpio_registers[GPIO_ENABLE_REG/4]=1u<<7;
+    for (unsigned signal : {80u, 81u, 84u, 85u, 256u}) {
+        gpio_registers[7]=signal;
+        REQUIRE(peripheral.isPinRoutingCurrent(7,unknown)==(signal==81 || signal==84));
+    }
+    gpio_registers[7]=81;
+    gpio_registers[GPIO_ENABLE_REG/4]=0;
+    REQUIRE(!peripheral.isPinRoutingCurrent(7,unknown));
+    REQUIRE(!peripheral.isPinRoutingCurrent(-1,unknown));
 #endif
     REQUIRE(peripheral.getPinRouting(-1)==~0u);
     REQUIRE(peripheral.getPinRouting(SOC_GPIO_PIN_COUNT)==~0u);

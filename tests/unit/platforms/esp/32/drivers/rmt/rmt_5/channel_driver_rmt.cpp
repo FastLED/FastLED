@@ -795,9 +795,11 @@ FL_TEST_CASE("RMT5 driver - a pin is held LOW while its channel moves away (#571
         mock.setChannelDeletionFailure(true);
         moves = false;
     }
+    (fl::digitalWrite)(18, fl::PinValue::High);
     driver->enqueue(createChannelData(19, 1));
     driver->show();
     FL_CHECK_EQ(mock.getTransmissionCount(), moves ? 2u : 1u);
+    FL_CHECK(((fl::digitalRead)(18) == fl::PinValue::Low) == moves);
     FL_CHECK_EQ(mock.getUnheldPinReleaseCount(), 0u);
     // A pin left on hold would ignore everything that is sent to it later.
     FL_CHECK_FALSE(mock.isPinHeld(18));

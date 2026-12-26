@@ -983,7 +983,6 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
     /// @return The pin, or -1 when the sketch or another driver has taken it
     /// over meanwhile: then it must stay as they set it up.
     int holdOwnPin(const ChannelState *state) FL_NO_EXCEPT {
-        // Where the routing cannot be read, both sides are kPinRoutingUnknown.
         if (!mPeripheral.isPinRoutingCurrent(state->pin, state->pinRouting)) {
             return -1;
         }

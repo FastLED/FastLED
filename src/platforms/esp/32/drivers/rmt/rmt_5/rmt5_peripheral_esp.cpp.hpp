@@ -822,6 +822,20 @@ void Rmt5PeripheralESPImpl::freeDmaBuffer(u8* buffer) FL_NO_EXCEPT {
 // older cores keep the previous behaviour.
 #define FL_RMT5_CAN_REBIND_PIN (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0))
 
+static inline u32 readOutputSignal(int pin) FL_NO_EXCEPT {
+    return REG_GET_FIELD(GPIO_FUNC0_OUT_SEL_CFG_REG + pin * 4, GPIO_FUNC0_OUT_SEL);
+}
+
+static inline u32 readOutputEnable(int pin) FL_NO_EXCEPT {
+    u32 enableRegister = GPIO_ENABLE_REG;
+#if SOC_GPIO_PIN_COUNT > 32
+    if (pin >= 32) {
+        enableRegister = GPIO_ENABLE1_REG;
+    }
+#endif
+    return (REG_READ(enableRegister) >> (pin & 31)) & 1u;
+}
+
 u32 Rmt5PeripheralESPImpl::getPinRouting(int pin) FL_NO_EXCEPT {
 #if FL_RMT5_CAN_REBIND_PIN
     if (!GPIO_IS_VALID_GPIO(pin)) {
@@ -837,15 +851,8 @@ u32 Rmt5PeripheralESPImpl::getPinRouting(int pin) FL_NO_EXCEPT {
     const u32 function = REG_GET_FIELD(muxRegister, MCU_SEL);
 #endif
     // Keep the three-field token identical to the SPI peripheral's snapshot.
-    const u32 signal = REG_GET_FIELD(GPIO_FUNC0_OUT_SEL_CFG_REG + pin * 4, GPIO_FUNC0_OUT_SEL);
-    u32 enableRegister = GPIO_ENABLE_REG;
-#if SOC_GPIO_PIN_COUNT > 32
-    if (pin >= 32) {
-        enableRegister = GPIO_ENABLE1_REG;
-    }
-#endif
-    const u32 enabled = (REG_READ(enableRegister) >> (pin & 31)) & 1u;
-    return (signal & 0xFFFFu) | (enabled << 16) | ((function & 0xFFu) << 20);
+    return (readOutputSignal(pin) & 0xFFFFu) | (readOutputEnable(pin) << 16) |
+           ((function & 0xFFu) << 20);
 #else
     (void)pin;
     return kPinRoutingUnknown;
@@ -853,7 +860,20 @@ u32 Rmt5PeripheralESPImpl::getPinRouting(int pin) FL_NO_EXCEPT {
 }
 
 bool Rmt5PeripheralESPImpl::isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCEPT {
+#if FL_RMT5_CAN_REBIND_PIN
     return Rmt5PeripheralESPImpl::getPinRouting(pin) == routing;
+#else
+    // There is no routing to compare. The pin is still the driver's if it is an
+    // output for an RMT signal.
+    (void)routing;
+#if defined(RMT_SIG_PAD_OUT0_IDX)
+    const u32 firstSignal = RMT_SIG_PAD_OUT0_IDX;  // ESP32-P4
+#else
+    const u32 firstSignal = RMT_SIG_OUT0_IDX;
+#endif
+    return GPIO_IS_VALID_GPIO(pin) && readOutputEnable(pin) != 0 &&
+           readOutputSignal(pin) - firstSignal < kTxCallbackSlots;
+#endif
 }
 
 #if !defined(CONFIG_FREERTOS_UNICORE)
