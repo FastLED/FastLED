@@ -72,7 +72,7 @@ struct FluidFloatOps {
     using Cell = float;
     static constexpr u16 kMaxDim = 65533u; // +2 ghost cells must fit u16
 
-    static float densityToFloat(Cell d) FL_NO_EXCEPT { return d; }
+    static float toFloat(Cell d) FL_NO_EXCEPT { return d; }
     static Cell average(Cell a, Cell b) FL_NO_EXCEPT { return 0.5f * (a + b); }
 
     /// Multiplies every density cell by a decay factor in [0, 1].
@@ -189,7 +189,7 @@ struct FluidFixedOps {
     static constexpr i32 kHalf = static_cast<i32>(static_cast<u32>(1) << (kFracBits - 1));
     static constexpr i32 kCellMax = static_cast<i32>((static_cast<u32>(1) << 29) - 1u);
 
-    static float densityToFloat(Cell d) FL_NO_EXCEPT {
+    static float toFloat(Cell d) FL_NO_EXCEPT {
         return static_cast<float>(d) / unit(kFracBits);
     }
     static Cell average(Cell a, Cell b) FL_NO_EXCEPT { return (a + b) >> 1; }
@@ -370,7 +370,6 @@ struct FluidFixedOps {
         int mShift = 0;
     };
 
-  private:
     static constexpr i32 kOneQ30 = static_cast<i32>(static_cast<u32>(1) << 30);
 
     /// 2^bits as a float.
@@ -407,8 +406,19 @@ struct FluidFixedOps {
     }
 };
 
+/// Default Vorticity policy: no confinement, no state and no code.
+/// The alternative is VorticityConfinement in vorticity_confinement.h.
+class NoVorticity {
+  protected:
+    template <typename Solver> void afterAdvect(Solver &, float) FL_NO_EXCEPT {}
+};
+
 /// Stable-Fluids grid on a padded (W+2)x(H+2) layout with 8 cell fields.
-template <typename Ops> class FluidSolver {
+template <typename Ops, typename Vorticity = NoVorticity>
+class FluidSolver : public Vorticity {
+    friend Vorticity;
+    friend struct FluidSolverTestAccess; // defined by the unit tests
+
   public:
     using Cell = typename Ops::Cell;
 
@@ -460,7 +470,16 @@ template <typename Ops> class FluidSolver {
         return mD[ix(static_cast<u16>(x + 1u), static_cast<u16>(y + 1u))];
     }
     float density(u16 x, u16 y) const FL_NO_EXCEPT {
-        return Ops::densityToFloat(cell(x, y));
+        return Ops::toFloat(cell(x, y));
+    }
+    /// Velocity of the interior cell at 0-based (x, y); no bounds check.
+    float velocityX(u16 x, u16 y) const FL_NO_EXCEPT {
+        return Ops::toFloat(
+            mU[ix(static_cast<u16>(x + 1u), static_cast<u16>(y + 1u))]);
+    }
+    float velocityY(u16 x, u16 y) const FL_NO_EXCEPT {
+        return Ops::toFloat(
+            mV[ix(static_cast<u16>(x + 1u), static_cast<u16>(y + 1u))]);
     }
 
     void addForce(float dt, float x, float y, float fx, float fy,
@@ -496,6 +515,7 @@ template <typename Ops> class FluidSolver {
         project(mU0, mV0, iter);
         advect(1, mU, mU0, mU0, mV0, dt);
         advect(2, mV, mV0, mU0, mV0, dt);
+        Vorticity::afterAdvect(*this, dt);
         project(mU, mV, iter);
 
         diffuse(0, mD0, mD, diffusion, dt, iter);
