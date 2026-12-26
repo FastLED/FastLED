@@ -2,6 +2,8 @@
  * Core strict TypeScript interfaces for the FastLED WASM engine and UI store.
  */
 
+import type { LedLayout } from './ledLayout.ts';
+
 export type GfxMode = 'bloom' | 'tile';
 
 export interface WorkerCapabilities {
@@ -227,6 +229,20 @@ export interface AudioState {
   error: string | null;
 }
 
+export type Backdrop = 'black' | 'studio' | 'grid' | 'ambient';
+
+/** The canvas viewport: pan and zoom, and the opt-in debugging aids. */
+export interface ViewportState {
+  zoom: number;
+  panX: number;
+  panY: number;
+  /** Pixel inspector: hover an LED to read its strip, index and colour. */
+  inspector: boolean;
+  /** ScreenMap overlay: strip outlines, LED indices and coordinate range. */
+  overlay: boolean;
+  backdrop: Backdrop;
+}
+
 export interface EngineState {
   status: 'booting' | 'ready' | 'error';
   errorMessage: string | null;
@@ -262,6 +278,8 @@ export interface AssetManifestEntry {
 
 export interface RendererBackend {
   auto_bloom_enabled?: boolean;
+  /** Where each LED is drawn, or null before the first frame of a layout. */
+  getLedLayout?(): LedLayout | null;
   updateScreenMap(screenMaps: ScreenMapDict): void;
   updateCanvas(frameData: FrameDataWithMap): void;
   dispose(): void;

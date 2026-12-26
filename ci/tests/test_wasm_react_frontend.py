@@ -8,6 +8,7 @@ import threading
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlparse
 
 import pytest
@@ -109,6 +110,9 @@ async function fastled(moduleConfig = {{}}) {{
         return () => {{
           if (moduleConfig.print) {{
             moduleConfig.print('FlowRing setup complete');
+          }}
+          if (typeof globalThis.FastLED_onStripAdded === 'function') {{
+            globalThis.FastLED_onStripAdded(0, 4);
           }}
           if (typeof globalThis.FastLED_onStripUpdate === 'function') {{
             globalThis.FastLED_onStripUpdate({{
@@ -1527,6 +1531,343 @@ def test_keyboard_shortcuts_and_cheat_sheet(
     expect(play).to_be_visible()
     page.wait_for_timeout(300)
     expect(play).to_be_visible()
+
+
+VIEWPORT_KEY = "fastled.viewport.v1"
+STAGE = ".fl-canvas-stage"
+ZOOM_READOUT = ".fl-zoom-readout"
+
+_BOX = """(sel) => {
+    const r = document.querySelector(sel).getBoundingClientRect();
+    return [r.left, r.top, r.width, r.height];
+}"""
+
+
+def _as_float(value: object) -> float:
+    assert isinstance(value, (int, float)), value
+    return float(value)
+
+
+def _box(page: Page, selector: str) -> list[float]:
+    raw: object = page.evaluate(_BOX, selector)  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+    assert isinstance(raw, list)
+    return [_as_float(v) for v in cast(list[object], raw)]
+
+
+def _zoom(page: Page) -> float:
+    """The scale the stage is drawn at, from its transform matrix."""
+    raw: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """(sel) => {
+            const t = getComputedStyle(document.querySelector(sel)).transform;
+            return t === 'none' ? 1 : new DOMMatrixReadOnly(t).a;
+        }""",
+        STAGE,
+    )
+    return _as_float(raw)
+
+
+def _led_position(page: Page, led: int) -> tuple[float, float]:
+    """Where an LED is on the page, from the renderer's layout and the canvas box."""
+    raw: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        """async (led) => {
+            let layout = null;
+            for (let i = 0; i < 100 && !layout; i++) {
+              layout = await window.fastLEDRuntime.getLedLayout();
+              if (!layout) await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            if (!layout) return null;
+            const r = document.querySelector('#myCanvas').getBoundingClientRect();
+            const boxAspect = r.width / r.height;
+            const w = boxAspect > layout.aspect ? r.height * layout.aspect : r.width;
+            const h = boxAspect > layout.aspect ? r.height : r.width / layout.aspect;
+            const left = r.left + (r.width - w) / 2, top = r.top + (r.height - h) / 2;
+            return [left + layout.u[led] * w, top + layout.v[led] * h];
+        }""",
+        led,
+    )
+    assert isinstance(raw, list), "the renderer reported no LED layout"
+    x, y = cast(list[object], raw)
+    return _as_float(x), _as_float(y)
+
+
+@pytest.mark.parametrize(("width", "height"), [(1280, 800), (390, 844)])
+def test_wheel_zoom_pans_and_resets_inside_the_frame(
+    fresh_page: Page, mock_server_url: str, width: int, height: int
+) -> None:
+    page = fresh_page
+    page.set_viewport_size({"width": width, "height": height})
+    page.add_init_script("window.__fastledRenderCounts = {};")
+    _open_sketch(page, mock_server_url)
+    outer = _box(page, ".fl-canvas-frame")
+    # The picture fills the frame inside its 1px border.
+    frame = [outer[0] + 1, outer[1] + 1, outer[2] - 2, outer[3] - 2]
+    controls = _box(page, "#ui-controls")
+    expect(page.locator(ZOOM_READOUT)).to_have_text("100%")
+    # The viewport buttons fit inside the frame, on a phone too.
+    hud = _box(page, ".fl-canvas-hud")
+    assert hud[0] >= outer[0] and hud[0] + hud[2] <= outer[0] + outer[2], (hud, outer)
+    assert (
+        page.evaluate(
+            "(sel) => getComputedStyle(document.querySelector(sel)).transform", STAGE
+        )
+        == "none"
+    ), "the default view sets no transform"
+
+    counts_before: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "() => ({ ...window.__fastledRenderCounts })"
+    )
+
+    # Zoom in about a point off-centre: that point of the picture stays put.
+    px, py = frame[0] + frame[2] * 0.7, frame[1] + frame[3] * 0.3
+    page.mouse.move(px, py)
+    page.mouse.wheel(0, -400)
+    page.wait_for_function(
+        "(sel) => getComputedStyle(document.querySelector(sel)).transform !== 'none'",
+        arg=STAGE,
+    )
+    zoom = _zoom(page)
+    assert 1.5 < zoom < 2.2, zoom
+    expect(page.locator(ZOOM_READOUT)).to_have_text(f"{round(zoom * 100)}%")
+    canvas = _box(page, "#myCanvas")
+    assert canvas[2] == pytest.approx(frame[2] * zoom, abs=2)
+    assert (px - canvas[0]) / canvas[2] == pytest.approx(0.7, abs=0.01)
+    assert (py - canvas[1]) / canvas[3] == pytest.approx(0.3, abs=0.01)
+
+    # The zoomed picture is clipped to the frame: nothing moves or overflows.
+    assert _box(page, ".fl-canvas-frame") == outer
+    assert _box(page, "#ui-controls") == controls
+    assert _number(page, _OVERFLOW_X) <= 0
+    sized: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "() => { const c = document.querySelector('#myCanvas'); return c.style.width + c.style.height; }"
+    )
+    assert sized == "", "zoom must not set the canvas's own size"
+
+    # Zooming re-renders the viewport only.
+    counts_after: object = page.evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "() => ({ ...window.__fastledRenderCounts })"
+    )
+    before = cast(dict[str, int], counts_before)
+    after = cast(dict[str, int], counts_after)
+    for name in ("App", "Toolbar", "SketchControls", "SliderControl"):
+        assert after.get(name, 0) == before.get(name, 0), f"{name} re-rendered on zoom"
+
+    # Dragging pans, and stops at the picture's edge.
+    page.mouse.move(frame[0] + frame[2] / 2, frame[1] + frame[3] / 2)
+    page.mouse.down()
+    page.mouse.move(frame[0] + frame[2] / 2 + 40, frame[1] + frame[3] / 2 + 25, steps=4)
+    page.mouse.up()
+    panned = _box(page, "#myCanvas")
+    assert panned[0] == pytest.approx(canvas[0] + 40, abs=1.5)
+    assert panned[1] == pytest.approx(min(frame[1], canvas[1] + 25), abs=1.5)
+    page.mouse.down()
+    page.mouse.move(
+        frame[0] + frame[2] / 2 + 4000, frame[1] + frame[3] / 2 + 4000, steps=4
+    )
+    page.mouse.up()
+    edge = _box(page, "#myCanvas")
+    assert edge[0] == pytest.approx(frame[0], abs=1.5)
+    assert edge[1] == pytest.approx(frame[1], abs=1.5)
+
+    # The range is 50% to 800%; zoomed out, the picture is centred.
+    page.mouse.move(px, py)
+    for _ in range(12):
+        page.mouse.wheel(0, -600)
+    expect(page.locator(ZOOM_READOUT)).to_have_text("800%")
+    # At a limit the wheel is left alone, so it can scroll the page.
+    wheel = """(dy) => !document.querySelector('#myCanvas').dispatchEvent(
+        new WheelEvent('wheel', { deltaY: dy, bubbles: true, cancelable: true, clientX: %f, clientY: %f }))""" % (
+        px,
+        py,
+    )
+    assert page.evaluate(wheel, -100) is False, "zoom-in at 800% took the wheel"
+    assert page.evaluate(wheel, 100) is True, (
+        "zoom-out from 800% did not take the wheel"
+    )
+    for _ in range(20):
+        page.mouse.wheel(0, 600)
+    expect(page.locator(ZOOM_READOUT)).to_have_text("50%")
+    # Past the limit the wheel scrolled the page on a phone; measure from where the frame is now.
+    now = _box(page, ".fl-canvas-frame")
+    small = _box(page, "#myCanvas")
+    assert small[2] == pytest.approx(frame[2] / 2, abs=2)
+    assert small[0] - (now[0] + 1) == pytest.approx(frame[2] / 4, abs=2)
+    assert small[1] - (now[1] + 1) == pytest.approx(frame[3] / 4, abs=2)
+    page.evaluate("() => window.scrollTo(0, 0)")
+
+    # Three ways back to 100%: the 0 key, a double-click, and the readout.
+    _focus_page(page)
+    page.keyboard.press("0")
+    expect(page.locator(ZOOM_READOUT)).to_have_text("100%")
+    page.mouse.move(px, py)
+    page.mouse.wheel(0, -400)
+    expect(page.locator(ZOOM_READOUT)).not_to_have_text("100%")
+    page.mouse.dblclick(px, py)
+    expect(page.locator(ZOOM_READOUT)).to_have_text("100%")
+    page.mouse.wheel(0, -400)
+    expect(page.locator(ZOOM_READOUT)).not_to_have_text("100%")
+    page.locator(ZOOM_READOUT).click()
+    expect(page.locator(ZOOM_READOUT)).to_have_text("100%")
+    now = _box(page, ".fl-canvas-frame")
+    assert _box(page, "#myCanvas") == pytest.approx(
+        [now[0] + 1, now[1] + 1, frame[2], frame[3]], abs=1.5
+    )
+
+
+@pytest.mark.parametrize("query", ["", "?gfx=0"], ids=["bloom", "tile"])
+def test_pixel_inspector_reads_the_led_under_the_pointer(
+    fresh_page: Page, mock_server_url: str, query: str
+) -> None:
+    page = fresh_page
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    _serve_controls(page, mock_server_url)
+    page.goto(f"{mock_server_url}/{query}")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    page.wait_for_function("() => globalThis.fastLEDFrameCount >= 2")
+    chip = page.locator(".fl-pixel-chip")
+    toggle = page.get_by_role("button", name="Pixel inspector")
+
+    # Off by default: hovering the canvas shows nothing.
+    x2, y2 = _led_position(page, 2)
+    page.mouse.move(x2, y2)
+    expect(toggle).to_have_attribute("aria-pressed", "false")
+    expect(chip).to_have_count(0)
+
+    # The mock sketch has four LEDs at (0,0) (1,0) (2,1) (3,1), all rgb(255, 80, 30).
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-pressed", "true")
+    page.mouse.move(x2 + 3, y2 - 2)
+    expect(chip).to_have_attribute("data-led", "2")
+    expect(chip).to_have_attribute("data-strip", "0")
+    expect(chip).to_have_attribute("data-hex", "#FF501E")
+    expect(chip).to_have_text("Strip #0 · LED 2 · (2, 1) · rgb(255, 80, 30) #FF501E")
+    swatch: object = page.locator(".fl-pixel-swatch").evaluate(  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+        "(el) => getComputedStyle(el).backgroundColor"
+    )
+    assert swatch == "rgb(255, 80, 30)"
+
+    x0, y0 = _led_position(page, 0)
+    assert x0 < x2, "LED 0 is drawn left of LED 2"
+    page.mouse.move(x0, y0)
+    expect(chip).to_contain_text("Strip #0 · LED 0 · (0, 0)")
+
+    # Zoomed about LED 3, the pointer still maps back to the right LEDs.
+    x3, y3 = _led_position(page, 3)
+    spread = x3 - x2
+    page.mouse.move(x3, y3)
+    page.mouse.wheel(0, -500)
+    expect(page.locator(ZOOM_READOUT)).not_to_have_text("100%")
+    expect(chip).to_contain_text("Strip #0 · LED 3 · (3, 1)")
+    expect(chip).to_have_attribute("data-hex", "#FF501E")
+    x2, y2 = _led_position(page, 2)
+    assert _led_position(page, 3) == pytest.approx((x3, y3), abs=2)
+    assert x3 - x2 > spread * 1.8, "zoom spread the LEDs apart"
+    page.mouse.move(x2, y2)
+    expect(chip).to_contain_text("Strip #0 · LED 2 · (2, 1)")
+
+    # With the pointer still, undoing the zoom moves LED 2 out from under it.
+    page.keyboard.press("0")
+    expect(page.locator(ZOOM_READOUT)).to_have_text("100%")
+    page.wait_for_function(
+        "() => document.querySelector('.fl-pixel-chip')?.dataset.led !== '2'"
+    )
+
+    # LED 3 is by the frame's right edge; the readout opens leftward and fits.
+    x3, y3 = _led_position(page, 3)
+    page.mouse.move(x3, y3)
+    expect(chip).to_contain_text("rgb(255, 80, 30) #FF501E")
+    frame_box = _box(page, ".fl-canvas-frame")
+    chip_box = _box(page, ".fl-pixel-chip")
+    assert (
+        chip_box[0] >= frame_box[0]
+        and chip_box[0] + chip_box[2] <= frame_box[0] + frame_box[2]
+    ), chip_box
+    assert (
+        chip_box[1] >= frame_box[1]
+        and chip_box[1] + chip_box[3] <= frame_box[1] + frame_box[3]
+    ), chip_box
+    marker = _box(page, ".fl-pixel-marker")
+    assert marker[0] + marker[2] / 2 == pytest.approx(x3, abs=2)
+    assert marker[1] + marker[3] / 2 == pytest.approx(y3, abs=2)
+
+    # A click copies the colour.
+    page.mouse.click(x3, y3)
+    expect(page.locator(".fl-toast")).to_have_text("Copied #FF501E")
+    assert page.evaluate("() => navigator.clipboard.readText()") == "#FF501E"
+
+    # Turned on while the sketch is paused, it reads the frame on screen.
+    page.keyboard.press("i")
+    expect(chip).to_have_count(0)
+    page.get_by_role("button", name="Pause").click()
+    expect(page.get_by_role("button", name="Play", exact=True)).to_be_visible()
+    toggle.click()
+    page.mouse.move(x3 - 2, y3 + 2)
+    expect(chip).to_have_attribute("data-hex", "#FF501E")
+
+    # Away from every LED there is nothing to report.
+    frame = _box(page, ".fl-canvas-frame")
+    page.mouse.move(frame[0] + 6, frame[1] + frame[3] - 6)
+    expect(chip).to_have_count(0)
+
+    # The I key turns the inspector off again.
+    page.keyboard.press("i")
+    expect(toggle).to_have_attribute("aria-pressed", "false")
+    page.mouse.move(x3, y3)
+    expect(chip).to_have_count(0)
+
+
+def test_backdrop_and_screenmap_overlay(fresh_page: Page, mock_server_url: str) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    frame = page.locator(".fl-canvas-frame")
+    backdrop = page.get_by_label("Backdrop")
+    blend = "() => getComputedStyle(document.querySelector('#myCanvas')).mixBlendMode"
+    stage_image = (
+        "(sel) => getComputedStyle(document.querySelector(sel)).backgroundImage"
+    )
+
+    expect(page.locator(".fl-led-badge")).to_have_text("4 LEDs · 1 strip")
+    expect(frame).to_have_attribute("data-backdrop", "black")
+    assert page.evaluate(blend) == "normal"
+    assert page.evaluate(f"() => localStorage.getItem('{VIEWPORT_KEY}')") is None
+
+    backdrop.select_option(label="Subtle Grid")
+    expect(frame).to_have_attribute("data-backdrop", "grid")
+    assert page.evaluate(blend) == "screen"
+    assert "linear-gradient" in str(page.evaluate(stage_image, STAGE))  # pyright: ignore[reportAny] -- Playwright evaluate returns Any
+    assert (
+        page.evaluate(
+            f"() => JSON.parse(localStorage.getItem('{VIEWPORT_KEY}')).backdrop"
+        )
+        == "grid"
+    )
+
+    # The overlay draws the strip from the same layout the inspector reads.
+    overlay = page.locator(".fl-map-overlay")
+    expect(overlay).to_have_count(0)
+    page.get_by_role("button", name="ScreenMap overlay").click()
+    expect(overlay).to_have_attribute("data-leds", "4")
+    expect(overlay.locator("[data-strip='0'] .fl-map-strip")).to_have_text("Strip #0")
+    expect(overlay.locator(".fl-map-index")).to_have_text(["0", "1", "2", "3"])
+    expect(overlay.locator(".fl-map-axis")).to_have_text(["x 0", "x 3", "y 0", "y 1"])
+    x1, y1 = _led_position(page, 1)
+    dot = overlay.locator(".fl-map-dot").nth(1).bounding_box()
+    assert dot is not None
+    assert dot["x"] + dot["width"] / 2 == pytest.approx(x1, abs=1.5)
+    assert dot["y"] + dot["height"] / 2 == pytest.approx(y1, abs=1.5)
+    assert _number(page, _OVERFLOW_X) <= 0
+
+    # The backdrop is kept for the next visit; the overlay is not.
+    page.reload()
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(frame).to_have_attribute("data-backdrop", "grid")
+    expect(backdrop).to_have_value("grid")
+    expect(overlay).to_have_count(0)
+    backdrop.select_option(label="Pure Black")
+    assert page.evaluate(blend) == "normal"
 
 
 def test_terminal_sends_the_run_token_of_the_link(

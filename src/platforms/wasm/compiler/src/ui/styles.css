@@ -347,6 +347,187 @@ select:focus-visible {
   object-fit: contain;
 }
 
+/* The layer pan and zoom move. The backdrop is its background, so it moves with the LEDs. */
+.fl-canvas-stage {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+  background: #000;
+}
+
+.fl-canvas-frame[data-zoomed='true'] .fl-canvas-stage {
+  cursor: grab;
+}
+
+.fl-canvas-frame[data-panning='true'] .fl-canvas-stage {
+  cursor: grabbing;
+}
+
+.fl-canvas-frame[data-inspecting='true'] .fl-canvas-stage {
+  cursor: crosshair;
+}
+
+/*
+ * Backdrops. The canvas is opaque black where no LED is lit, so on any
+ * backdrop but black it is blended as light over the backdrop. Captures
+ * read the canvas itself and are not affected.
+ */
+.fl-canvas-frame:not([data-backdrop='black']) #myCanvas {
+  mix-blend-mode: screen;
+}
+
+.fl-canvas-frame[data-backdrop='studio'] {
+  background: #0b0e14;
+}
+
+.fl-canvas-frame[data-backdrop='studio'] .fl-canvas-stage {
+  background: radial-gradient(circle at 50% 38%, #232a38 0%, #121620 55%, #0b0e14 100%);
+}
+
+.fl-canvas-frame[data-backdrop='grid'] {
+  background: #0d0f13;
+}
+
+.fl-canvas-frame[data-backdrop='grid'] .fl-canvas-stage {
+  background-color: #0d0f13;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+  background-size: 5% 5%;
+}
+
+.fl-canvas-frame[data-backdrop='ambient'] {
+  background: #2b2a2e;
+}
+
+.fl-canvas-frame[data-backdrop='ambient'] .fl-canvas-stage {
+  background: linear-gradient(180deg, #34333a 0%, #26252a 100%);
+}
+
+.fl-map-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  font-family: var(--fl-font-mono);
+}
+
+.fl-map-bounds {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.45);
+  stroke-width: 1;
+  stroke-dasharray: 5 5;
+  vector-effect: non-scaling-stroke;
+}
+
+.fl-map-path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-opacity: 0.8;
+  vector-effect: non-scaling-stroke;
+}
+
+.fl-map-dot {
+  fill: currentColor;
+}
+
+.fl-map-index,
+.fl-map-strip,
+.fl-map-axis {
+  fill: currentColor;
+  font-size: 20px;
+  paint-order: stroke;
+  stroke: rgba(0, 0, 0, 0.85);
+  stroke-width: 4px;
+}
+
+.fl-map-strip {
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.fl-map-axis {
+  fill: rgba(255, 255, 255, 0.8);
+}
+
+.fl-led-badge {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(12, 13, 16, 0.6);
+  color: var(--fl-text-muted);
+  font-size: 0.72rem;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0.75;
+}
+
+.fl-pixel-marker {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+
+.fl-pixel-chip {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(12, 13, 16, 0.92);
+  color: var(--fl-text);
+  font-family: var(--fl-font-mono);
+  font-size: 0.72rem;
+  line-height: 1.35;
+  pointer-events: none;
+}
+
+.fl-pixel-swatch {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+}
+
+.fl-zoom-readout {
+  width: auto;
+  min-width: 46px;
+  padding: 0 8px;
+  border-radius: 17px;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.fl-hud-btn[aria-pressed='true'] {
+  border-color: var(--fl-accent);
+  color: var(--fl-accent);
+  background: rgba(56, 189, 248, 0.2);
+}
+
+.fl-hud-select {
+  height: 34px;
+  max-width: 112px;
+  padding: 0 6px;
+  border-radius: 17px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(12, 13, 16, 0.78);
+  color: var(--fl-text);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
 .fl-canvas-hud {
   position: absolute;
   top: 10px;

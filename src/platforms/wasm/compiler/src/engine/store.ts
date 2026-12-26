@@ -10,10 +10,12 @@
  * a sketch that prints every frame re-renders the log view and nothing else.
  */
 
+import { IDENTITY_VIEW } from './ledLayout.ts';
 import { ConsoleLog } from './consoleLog.ts';
 
 import type {
   AudioState,
+  Backdrop,
   ConsoleChannel,
   ConsoleLevel,
   ConsoleSnapshot,
@@ -30,10 +32,12 @@ import type {
   UIValue,
   VideoSettings,
   WorkerCapabilities,
+  ViewportState,
 } from './types.ts';
 
 const VIDEO_SETTINGS_STORAGE_KEY = 'fastled.videoSettings.v1';
 const LOG_VIEW_STORAGE_KEY = 'fastled.logView.v1';
+const VIEWPORT_STORAGE_KEY = 'fastled.viewport.v1';
 const PLAYBACK_STORAGE_KEY = 'fastled.playback.v1';
 
 /** Target frame rates the transport offers; 0 is uncapped. 60 is normal speed. */
@@ -203,6 +207,45 @@ function persistLogView(view: LogViewState): void {
   }
 }
 
+export const BACKDROPS: ReadonlyArray<{ id: Backdrop; label: string }> = [
+  { id: 'black', label: 'Pure Black' },
+  { id: 'studio', label: 'Dark Studio' },
+  { id: 'grid', label: 'Subtle Grid' },
+  { id: 'ambient', label: 'Dim Ambient' },
+];
+
+const DEFAULT_VIEWPORT: ViewportState = {
+  ...IDENTITY_VIEW,
+  inspector: false,
+  overlay: false,
+  backdrop: 'black',
+};
+
+/** Only the backdrop is kept: zoom and the debugging aids start off each visit. */
+function loadPersistedViewport(): ViewportState {
+  if (typeof window === 'undefined') {
+    return { ...DEFAULT_VIEWPORT };
+  }
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(VIEWPORT_STORAGE_KEY) ?? '{}') as { backdrop?: unknown };
+    const backdrop = BACKDROPS.find((b) => b.id === parsed.backdrop)?.id ?? DEFAULT_VIEWPORT.backdrop;
+    return { ...DEFAULT_VIEWPORT, backdrop };
+  } catch {
+    return { ...DEFAULT_VIEWPORT };
+  }
+}
+
+function persistViewport(view: ViewportState): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(VIEWPORT_STORAGE_KEY, JSON.stringify({ backdrop: view.backdrop }));
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
+
 function detectInitialGfxMode(): GfxMode {
   if (typeof window === 'undefined') {
     return 'bloom';
@@ -220,6 +263,8 @@ export class FastLEDEngineStore {
   private readonly consoleLog = new ConsoleLog();
   private logView: LogViewState = loadPersistedLogView();
   private readonly logViewListeners = new Set<Listener>();
+  private viewport: ViewportState = loadPersistedViewport();
+  private readonly viewportListeners = new Set<Listener>();
   private perf: PerfStats = { fps: 0, renderFps: 0, frameTimeMs: 0, frameCount: 0 };
   private readonly perfListeners = new Set<Listener>();
   private nextInspectorId = 1;
@@ -564,6 +609,35 @@ export class FastLEDEngineStore {
     persistLogView(next);
     this.consoleLog.setUnreadTracking(next.mode === 'hidden');
     for (const listener of this.logViewListeners) {
+      listener();
+    }
+  }
+
+  subscribeViewport = (listener: Listener): (() => void) => {
+    this.viewportListeners.add(listener);
+    return () => {
+      this.viewportListeners.delete(listener);
+    };
+  };
+
+  getViewport = (): ViewportState => this.viewport;
+
+  /** Pan and zoom arrive already clamped to the frame by the caller. */
+  setViewport(patch: Partial<ViewportState>): void {
+    const next: ViewportState = { ...this.viewport, ...patch };
+    if (!BACKDROPS.some((b) => b.id === next.backdrop)) {
+      next.backdrop = this.viewport.backdrop;
+    }
+    const keys = Object.keys(next) as Array<keyof ViewportState>;
+    if (keys.every((key) => next[key] === this.viewport[key])) {
+      return;
+    }
+    const backdropChanged = next.backdrop !== this.viewport.backdrop;
+    this.viewport = next;
+    if (backdropChanged) {
+      persistViewport(next);
+    }
+    for (const listener of this.viewportListeners) {
       listener();
     }
   }

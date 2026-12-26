@@ -10,6 +10,7 @@
 
 import { GraphicsManager2D } from '../../src/engine/graphics2d.ts';
 import { GraphicsManagerGfx } from '../../src/engine/graphicsGfx.ts';
+import { PixelProbe } from '../../src/engine/ledLayout.ts';
 import { findStripsMissingLayout } from '../../src/engine/screenmapSync.ts';
 import { buildFileManifest, jsAppendFileUint8, type EmscriptenFsModule } from '../../src/engine/vfsBridge.ts';
 import type {
@@ -49,6 +50,9 @@ interface CapturePngResult {
 }
 
 const MAX_SCREENMAP_REFRESH_ATTEMPTS = 5;
+
+/** Keeps the latest frame for the pixel inspector, only while that is on. */
+const pixelProbe = new PixelProbe();
 
 const state: {
   initialized: boolean;
@@ -459,6 +463,7 @@ function stepFrame(now: number, render = true): void {
         postFrameToMainThread(frameData);
       } else if (state.renderer) {
         state.renderer.updateCanvas(frameData);
+        pixelProbe.retain(frameData);
         state.renderCount += 1;
         if (state.isCapturingFrames) {
           void captureAndTransferBitmap();
@@ -785,6 +790,33 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
           },
           { transfer: [result.bytes] },
         );
+        break;
+      }
+
+      case 'get_led_layout': {
+        const layout = state.renderer?.getLedLayout?.() ?? null;
+        self.postMessage({ id, type: 'get_led_layout_response', payload: { layout } });
+        break;
+      }
+
+      case 'set_pixel_probe': {
+        pixelProbe.setEnabled(payload?.enabled === true);
+        if (pixelProbe.enabled && !state.running && state.setupCalled) {
+          // A paused sketch draws no new frame; read back the one on screen.
+          const current = extractFrameData();
+          if (current) {
+            pixelProbe.retain(current);
+          }
+        }
+        if (id) {
+          self.postMessage({ id, type: 'set_pixel_probe_response', payload: { enabled: pixelProbe.enabled } });
+        }
+        break;
+      }
+
+      case 'read_pixel': {
+        const rgb = pixelProbe.read(Number(payload?.stripId), Number(payload?.index));
+        self.postMessage({ id, type: 'read_pixel_response', payload: { rgb, frameCount: state.frameCount } });
         break;
       }
 

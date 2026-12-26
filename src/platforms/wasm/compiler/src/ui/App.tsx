@@ -9,6 +9,7 @@ import { isPlainKey, isTypingTarget, isWidgetKeyTarget } from './shortcuts.ts';
 import { SketchControls } from './SketchControls.tsx';
 import { TerminalDialog } from './TerminalDialog.tsx';
 import { Toolbar } from './Toolbar.tsx';
+import { resetViewportZoom } from './ViewportTools.tsx';
 import { UtilityDrawer, VideoSettingsModal } from './UtilityDrawer.tsx';
 
 export function App() {
@@ -108,6 +109,17 @@ export function App() {
         case 'o':
         case 'O':
           engineStore.toggleLogMode('hud');
+          break;
+        case '0':
+          resetViewportZoom();
+          break;
+        case 'i':
+        case 'I':
+          engineStore.setViewport({ inspector: !engineStore.getViewport().inspector });
+          break;
+        case 'm':
+        case 'M':
+          engineStore.setViewport({ overlay: !engineStore.getViewport().overlay });
           break;
         case '?':
           setShortcutsOpen(true);

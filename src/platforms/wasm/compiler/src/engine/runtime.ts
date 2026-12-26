@@ -7,6 +7,7 @@
  * (`window.fastLEDWorkerManager` and `window.fastLEDEvents`).
  */
 
+import { PixelProbe, type LedLayout, type Rgb } from './ledLayout.ts';
 import { FastLEDAudioEngine } from './audioEngine.ts';
 import { fastLEDEvents } from './events.ts';
 import { GraphicsManager2D } from './graphics2d.ts';
@@ -234,6 +235,9 @@ export class FastLEDRuntime {
 
   private canvas: HTMLCanvasElement | null = null;
   private mainRenderer: RendererBackend | null = null;
+  /** The pixel inspector's frame source when this thread does the drawing. */
+  private readonly pixelProbe = new PixelProbe();
+  private lastMainFrame: FrameDataWithMap | null = null;
   private lastScreenMaps: ScreenMapDict = {};
   private readonly pending = new Map<string, PendingMessage>();
   private messageCounter = 0;
@@ -377,6 +381,11 @@ export class FastLEDRuntime {
           payload: { mode: currentState.gfxMode, autoBloom: currentState.autoBloom },
         });
         if (this.disposed) return;
+      }
+
+      if (this.pixelProbe.enabled && !this.renderOnMainThread) {
+        // A pixel inspector left on across a sketch reset keeps working.
+        this.worker?.postMessage({ type: 'set_pixel_probe', payload: { enabled: true } });
       }
 
       if (currentState.frameRate !== state.frameRate) {
@@ -631,6 +640,10 @@ export class FastLEDRuntime {
           this.rebuildMainRenderer(st.gfxMode, st.autoBloom);
         }
         this.mainRenderer?.updateCanvas(frameData);
+        // A reference to the frame just drawn, not a copy: the inspector may
+        // be turned on while the sketch is paused and no further frame comes.
+        this.lastMainFrame = frameData;
+        this.pixelProbe.retain(frameData);
         this.mainRenderTimes.push(performance.now());
         this.handleFrameRendered({ frameNumber: latest.frameNumber ?? 0 });
       });
@@ -687,6 +700,53 @@ export class FastLEDRuntime {
     }
   }
 
+  /** Where each LED is drawn on the canvas, or null until a layout has been drawn. */
+  async getLedLayout(): Promise<LedLayout | null> {
+    if (this.renderOnMainThread) {
+      return this.mainRenderer?.getLedLayout?.() ?? null;
+    }
+    if (!this.worker || !this.isWorkerActive) {
+      return null;
+    }
+    try {
+      const resp = (await this.sendMessageWithResponse({ type: 'get_led_layout', payload: {} })) as {
+        layout?: LedLayout | null;
+      };
+      return resp?.layout ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Turns on keeping the latest frame so `readPixel` has colours to return. */
+  setPixelProbe(enabled: boolean): void {
+    this.pixelProbe.setEnabled(enabled);
+    if (enabled && this.renderOnMainThread && this.lastMainFrame) {
+      this.pixelProbe.retain(this.lastMainFrame);
+    }
+    if (!this.renderOnMainThread && this.worker && this.isWorkerActive) {
+      this.worker.postMessage({ type: 'set_pixel_probe', payload: { enabled } });
+    }
+  }
+
+  /** The colour LED `index` of strip `stripId` had in the latest frame. */
+  async readPixel(stripId: number, index: number): Promise<Rgb | null> {
+    if (this.renderOnMainThread) {
+      return this.pixelProbe.read(stripId, index);
+    }
+    if (!this.worker || !this.isWorkerActive) {
+      return null;
+    }
+    try {
+      const resp = (await this.sendMessageWithResponse({ type: 'read_pixel', payload: { stripId, index } })) as {
+        rgb?: Rgb | null;
+      };
+      return resp?.rgb ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Sets the target loop() rate; 0 is uncapped. Kept for the browser session. */
   async setFrameRate(frameRate: number): Promise<void> {
     engineStore.setFrameRate(frameRate);
@@ -732,6 +792,7 @@ export class FastLEDRuntime {
     this.mainRenderer = null;
     this.mainRenderTimes = [];
     this.lastScreenMaps = {};
+    this.lastMainFrame = null;
     this.lastWorkerError = '';
     // setup() will announce the sketch's own audio track again; forget the
     // old one so it reloads and plays from the start, in step with frame 0.
