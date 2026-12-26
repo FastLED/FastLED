@@ -401,6 +401,17 @@ FL_TEST_CASE("test_isr_shutdown_stops_thread_with_attached_handler") {
 
     // Detaching after shutdown still releases the handle cleanly.
     FL_CHECK_EQ(isr::detach_handler(handle), 0);
+
+    // A restarted worker must observe the live interrupt flag, not its value
+    // at startup. Restore interrupts before any fatal assertion.
+    interruptsDisable();
+    const int result = isr::attach_timer_handler(config, &handle);
+    auto fired = [count_after_shutdown](){ return g_isr_call_count.load() > count_after_shutdown; };
+    FL_CHECK_FALSE(wait_for_condition(fired, std::chrono::milliseconds(15))); // okay std namespace
+    interruptsEnable();
+    FL_REQUIRE_EQ(result, 0);
+    FL_CHECK(wait_for_condition(fired, std::chrono::milliseconds(2000))); // okay std namespace
+    FL_CHECK_EQ(isr::detach_handler(handle), 0);
 }
 
 // =============================================================================
