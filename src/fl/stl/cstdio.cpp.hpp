@@ -374,6 +374,7 @@ namespace cstdio_init {
     }
 }
 
+// FL_LINT_ALLOW_GLOBAL(FASTLED_TESTING only, never in firmware: builds the I/O handlers before an allocation callback can reach them and recurse)
 FL_INIT(cstdio_init_wrapper, cstdio_init::init_io_handlers)
 
 #endif // FASTLED_TESTING

@@ -70,6 +70,14 @@ static void test_isr_handler(void* user_data) {
 // Test Cases
 // =============================================================================
 
+FL_TEST_CASE("fl::isr::handle is constant-initialized (#5785)") {
+    // Compile-time check: a namespace-scope handle must not need startup code.
+    static constexpr fl::isr::handle empty;
+    FL_STATIC_ASSERT(empty.platform_handle == nullptr, "must be a constant");
+    FL_STATIC_ASSERT(empty.handler == nullptr, "must be a constant");
+    FL_CHECK_FALSE(empty.is_valid());
+}
+
 FL_TEST_CASE("test_isr_platform_info") {
     const char* platform = isr::get_platform_name();
     FL_REQUIRE(platform != nullptr);

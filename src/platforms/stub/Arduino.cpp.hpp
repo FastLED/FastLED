@@ -48,6 +48,7 @@ long random(long max) FL_NO_EXCEPT {
 
 // Analog value storage for test injection
 // Key: pin number, Value: analog value (or -1 for unset/random)
+// FL_LINT_ALLOW_GLOBAL(host stub only: analogRead() values injected by tests; never in device firmware)
 static fl::flat_map<int, int> g_analog_values;
 
 int analogRead(int pin) FL_NO_EXCEPT {

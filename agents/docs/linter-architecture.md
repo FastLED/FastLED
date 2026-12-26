@@ -160,6 +160,7 @@ FL_LINT_AB=1 bash lint --cpp                      # A/B parity check vs Python o
 As of PR #3293, **all single-file content checkers and cross-file structural checks run in the Rust crate** (`ci/lint_cpp_rs/`). The Python tier is reserved exclusively for Tier-4 AST checks that need libclang / clang-query, which the Rust binary cannot model today:
 
 - **AST checks only**: `run_noexcept_ast_check` and `run_array_param_ast_check` in `ci/lint_cpp/run_all_checkers.py`, backed by `ci/tools/check_noexcept.py` and `ci/tools/check_array_params.py`. Missing `FL_NO_EXCEPT` annotations fail directly, with no grandfathered baseline or baseline-writing option. The array-parameter check retains its separate baseline ratchet. The host inventory includes root source APIs and canonical unity units; platform-specific branches also require target compiler validation.
+- **Startup code**: `ci/tools/check_dynamic_init.py` adds `-Wglobal-constructors` to the same clang-query pass and reports namespace-scope objects that need code at startup (`DynamicInitChecker`, #5785). It also drops `SingletonElisionChecker` findings that the host parse proves constant-initialized. Code compiled only for a chip is never seen, so there the text rule stands alone.
 
 Everything else — unity-build structure, test aggregation, PCH file shape, `BareLibmChecker`, `BareNoInlineChecker`, `BareSnprintfChecker`, `LegacyLogMacroChecker`, `MacroPrefixChecker`, `PublicSettingsPatternChecker`, `FlNoUnderscoreChecker`, etc. — now lives under `ci/lint_cpp_rs/src/checkers/`.
 
