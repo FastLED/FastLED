@@ -272,6 +272,13 @@ double fmod_impl_double(double x, double y) FL_NO_EXCEPT;
 namespace detail {
 float fmod_fallback_float(float x, float y) FL_NO_EXCEPT;
 double fmod_fallback_double(double x, double y) FL_NO_EXCEPT;
+// The versions for targets without libm, compiled everywhere for the tests.
+float sin_fallback_float(float value) FL_NO_EXCEPT;
+double sin_fallback_double(double value) FL_NO_EXCEPT;
+float cos_fallback_float(float value) FL_NO_EXCEPT;
+double cos_fallback_double(double value) FL_NO_EXCEPT;
+float pow_fallback_float(float base, float exponent) FL_NO_EXCEPT;
+double pow_fallback_double(double base, double exponent) FL_NO_EXCEPT;
 }  // namespace detail
 float atan2_impl_float(float y, float x) FL_NO_EXCEPT;
 double atan2_impl_double(double y, double x) FL_NO_EXCEPT;
