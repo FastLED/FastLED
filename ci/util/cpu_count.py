@@ -124,7 +124,8 @@ def effective_cpu_count() -> int:
 
 def cpu_count() -> int:
     """Get the number of CPUs to use for parallel work."""
-    # Force sequential execution if NO_PARALLEL is set, to any value.
-    if os.environ.get("NO_PARALLEL"):
+    # Force sequential execution if NO_PARALLEL is set
+    no_parallel = os.environ.get("NO_PARALLEL", "0") in ["1", "true", "True"]
+    if no_parallel:
         return 1
     return effective_cpu_count()

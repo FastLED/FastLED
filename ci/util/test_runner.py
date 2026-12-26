@@ -647,8 +647,10 @@ def create_python_test_process(
         "ci/tests",  # Test directory
     ]
 
-    # One worker if NO_PARALLEL is set; a container's CPU limit counts too.
-    workers = min(PYTHON_TEST_WORKERS, cpu_count())
+    # Any value of NO_PARALLEL means one process here, as in run_test_processes().
+    # Otherwise, cpu_count() respects a container's CPU limit.
+    one_process = bool(os.environ.get("NO_PARALLEL"))
+    workers = 1 if one_process else min(PYTHON_TEST_WORKERS, cpu_count())
 
     # Add verbose flags only if requested
     if verbose:
