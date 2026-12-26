@@ -102,6 +102,7 @@ inline fl::json measure(const fl::json& args) {
     const char* const prefixes[] = {"rows", "cells"};
     fl::vector<CRGB> leds[2];
     fl::u32 hashes[2][kWarmFrames] = {};
+    fl::u32 spent_us = 0;
     for (int cellwise = 0; cellwise < 2; ++cellwise) {
         leds[cellwise].resize(static_cast<fl::size>(W * H));
         if (leds[cellwise].size() != static_cast<fl::size>(W * H)) {
@@ -114,20 +115,26 @@ inline fl::json measure(const fl::json& args) {
             }
         }
         fl::WaveFx fx(map, fx_args);
-        fx.setf(static_cast<fl::size>(W / 3), static_cast<fl::size>(H / 2), 1.0f);
+        const fl::size x = static_cast<fl::size>(W / 3);
+        const fl::size y = static_cast<fl::size>(H / 2);
+        fx.setf(x, y, 1.0f);
+        if (fx.getu8(x, y) == 0) {  // The grids did not fit in memory.
+            return fail(out, "out_of_memory");
+        }
         // Hash the first, sparse frames for the comparison below. 64x64 at 2X
         // takes 46 ms per frame on an ESP32-C6, so many frames would trip the
         // task watchdog.
         const fl::u32 warm_us = warmUp(fx, leds[cellwise], hashes[cellwise]);
-        if (!cellwise &&
-            !fl::wave_perf::fitsTimeBudget(
-                warm_us, warm_us / kWarmFrames + 1,
-                static_cast<fl::u32>(4 * frames + kWarmFrames))) {
+        spent_us += warm_us;
+        const int frames_left = cellwise ? 2 * frames : 4 * frames + kWarmFrames;
+        if (!fl::wave_perf::fitsTimeBudget(spent_us, warm_us / kWarmFrames + 1,
+                                           static_cast<fl::u32>(frames_left))) {
             return fail(out, "duration_budget_exceeded");
         }
         const fl::u32 draw_us = drawFrames(fx, leds[cellwise], frames);
         fx.setAutoUpdate(false);
         const fl::u32 map_us = drawFrames(fx, leds[cellwise], frames);
+        spent_us += draw_us + map_us;
         fl::string key = prefixes[cellwise];
         out.set(key + "_draw_us", static_cast<double>(draw_us) / frames);
         out.set(key + "_map_us", static_cast<double>(map_us) / frames);
@@ -148,7 +155,7 @@ inline fl::json measure(const fl::json& args) {
     if (different != 0 || different_frames != 0) {
         return fail(out, "output_differs");
     }
-    if (lit == 0) {  // The grids did not fit in memory.
+    if (lit == 0) {  // Two black images would compare equal.
         return fail(out, "no_output");
     }
     out.set("success", true);

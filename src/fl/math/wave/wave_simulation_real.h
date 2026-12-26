@@ -199,7 +199,7 @@ class WaveSimulation2D_Real {
     i16 geti16Previous(fl::size x, fl::size y) const FL_NO_EXCEPT;
 
     // Inner cells of row y in Q15, the same values as geti16(). Empty if y is
-    // out of range. Valid until the next update().
+    // out of range. Valid until the next update(), assignment or destruction.
     fl::span<const i16> getRow(fl::size y) const FL_NO_EXCEPT;
 
     i8 geti8(fl::size x, fl::size y) const FL_NO_EXCEPT {

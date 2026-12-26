@@ -162,10 +162,12 @@ void WaveSimulation2D::getu8Row(fl::size x, fl::size y,
                                 fl::span<u8> out) const FL_NO_EXCEPT {
     // The grid is empty when it did not fit in memory, and real() lets a caller
     // assign one of another size. getu8() reads cells outside of it as 0.
+    // Divide, because outer size * multiplier can wrap.
+    const u32 mult = fl::max(1, mMultiplier);
     const bool in_grid = y < mOuterHeight && x <= mOuterWidth &&
                          out.size() <= mOuterWidth - x &&
-                         mSim->getWidth() >= mOuterWidth * mMultiplier &&
-                         mSim->getHeight() >= mOuterHeight * mMultiplier;
+                         mSim->getWidth() / mult >= mOuterWidth &&
+                         mSim->getHeight() / mult >= mOuterHeight;
     // The change grid overrides single cells, so it keeps the cell-wise path.
     if (in_grid && !mUseChangeGrid) {
         switch (mMultiplier) {

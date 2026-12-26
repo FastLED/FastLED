@@ -103,6 +103,37 @@ FL_TEST_CASE("WaveSimulation2D::getu8Row reads a replaced smaller grid like getu
     }
 }
 
+FL_TEST_CASE("WaveSimulation2D::getu8Row survives a wrapped grid size") {
+    // 0x80000001 * 2 wraps to a backing grid that is two cells wide.
+    WaveSimulation2D sim(0x80000001u, 1, SuperSample::SUPER_SAMPLE_2X);
+    FL_REQUIRE_EQ(sim.real().getWidth(), 2u);
+    u8 cell[1] = {1};
+    sim.getu8Row(0x80000000u, 0, cell);
+    FL_CHECK_EQ(cell[0], sim.getu8(0x80000000u, 0));
+}
+
+FL_TEST_CASE("WaveSimulation2D::getu8Row matches getu8 without a usable grid") {
+    struct Case {
+        u32 w, h;
+        int factor;
+    };
+    // No cells, a grid too large to allocate, and factors without a row path.
+    const Case cases[] = {{0, 0, 1}, {0, 3, 2}, {3, 0, 2}, {0xfffffffeu, 1, 1},
+                          {3, 3, 0}, {3, 3, 3}};
+    for (const Case &c : cases) {
+        WaveSimulation2D sim(c.w, c.h, static_cast<SuperSample>(c.factor));
+        sim.setf(1, 1, 1.0f);
+        for (u32 y = 0; y < 3; ++y) {
+            sim.getu8Row(0, y, fl::span<u8>());
+            u8 row[3] = {1, 1, 1};
+            sim.getu8Row(0, y, row);
+            for (u32 x = 0; x < 3; ++x) {
+                FL_CHECK_EQ(row[x], sim.getu8(x, y));
+            }
+        }
+    }
+}
+
 FL_TEST_CASE("WaveFx output is identical to per-pixel reads") {
     const CRGBPalette16 palette(CRGB::Black, CRGB::Blue, CRGB::Aqua, CRGB::White);
     const GradientInlined gradient(palette);

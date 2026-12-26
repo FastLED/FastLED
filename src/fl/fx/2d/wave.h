@@ -57,12 +57,13 @@ class WaveCrgbMapDefault : public WaveCrgbMap {
         const fl::u32 height = waveSim.getHeight();
         u8 values[32];
         for (fl::u32 y = 0; y < height; y++) {
-            for (fl::u32 x = 0; x < width; x += sizeof(values)) {
-                const fl::size n = fl::min<fl::size>(sizeof(values), width - x);
+            for (fl::u32 x = 0; x < width;) {
+                const fl::u32 n = fl::min<fl::u32>(sizeof(values), width - x);
                 waveSim.getu8Row(x, y, fl::span<u8>(values, n));
-                for (fl::size i = 0; i < n; i++) {
+                for (fl::u32 i = 0; i < n; i++) {
                     leds[xymap(x + i, y)] = CRGB(values[i], values[i], values[i]);
                 }
+                x += n;
             }
         }
     }
