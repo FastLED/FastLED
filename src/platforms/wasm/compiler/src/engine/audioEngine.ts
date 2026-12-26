@@ -217,6 +217,7 @@ export class FastLEDAudioEngine {
     this.stop();
     const gen = this.opGen;
     this.inUse = true;
+    this.sourceOwner = 'sketch'; // Only loadUrl() falls back to this.
     try {
       await this.playElement(null, url, name, gen);
     } catch (error) {
