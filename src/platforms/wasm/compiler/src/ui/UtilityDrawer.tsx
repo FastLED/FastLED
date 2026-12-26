@@ -18,12 +18,18 @@ import { LogDockPanel } from './LogView.tsx';
 
 export interface UtilityDrawerProps {
   open: boolean;
-  tab: 'console' | 'inspector';
+  tab: DrawerTab;
   inspectorEvents: readonly JsonInspectorEvent[];
   inspectorPaused: boolean;
-  onTabChange: (tab: 'console' | 'inspector') => void;
+  /** Adds the Terminal tab; true when FastLED/cli serves the page. */
+  terminalAvailable?: boolean;
+  /** Receives the terminal tab's panel, which the terminal is moved into. */
+  terminalHostRef?: (host: HTMLDivElement | null) => void;
+  onTabChange: (tab: DrawerTab) => void;
   onClose: () => void;
 }
+
+export type DrawerTab = 'console' | 'inspector' | 'terminal';
 
 const getDockHeight = (): number => engineStore.getLogView().dockHeight;
 const getSerialCount = (): number => engineStore.getConsoleSnapshot().serialCount;
@@ -88,13 +94,14 @@ export function UtilityDrawer({
   tab,
   inspectorEvents,
   inspectorPaused,
+  terminalAvailable = false,
+  terminalHostRef,
   onTabChange,
   onClose,
 }: UtilityDrawerProps) {
   const [filter, setFilter] = useState('');
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const consoleTabRef = useRef<HTMLButtonElement | null>(null);
-  const inspectorTabRef = useRef<HTMLButtonElement | null>(null);
+  const tablistRef = useRef<HTMLDivElement | null>(null);
   const height = useSyncExternalStore(engineStore.subscribeLogView, getDockHeight);
   const serialCount = useSyncExternalStore(engineStore.subscribeConsole, getSerialCount);
   const showInspector = open && tab === 'inspector';
@@ -122,24 +129,24 @@ export function UtilityDrawer({
       <DrawerResizer height={height} />
       <div className="fl-drawer-header">
         <div
+          ref={tablistRef}
           className="fl-drawer-tabs"
           role="tablist"
           aria-label="Utility panels"
           onKeyDown={(e) => {
             if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
               e.preventDefault();
-              const next = tab === 'console' ? 'inspector' : 'console';
+              const tabs: DrawerTab[] = terminalAvailable
+                ? ['console', 'inspector', 'terminal']
+                : ['console', 'inspector'];
+              const step = e.key === 'ArrowRight' ? 1 : tabs.length - 1;
+              const next = tabs[(Math.max(0, tabs.indexOf(tab)) + step) % tabs.length];
               onTabChange(next);
-              if (next === 'console') {
-                consoleTabRef.current?.focus();
-              } else {
-                inspectorTabRef.current?.focus();
-              }
+              tablistRef.current?.querySelector<HTMLElement>(`#fl-tab-${next}`)?.focus();
             }
           }}
         >
           <button
-            ref={consoleTabRef}
             id="fl-tab-console"
             type="button"
             role="tab"
@@ -152,7 +159,6 @@ export function UtilityDrawer({
             Serial Console ({serialCount})
           </button>
           <button
-            ref={inspectorTabRef}
             id="fl-tab-inspector"
             type="button"
             role="tab"
@@ -164,6 +170,20 @@ export function UtilityDrawer({
           >
             JSON UI Inspector ({inspectorEvents.length})
           </button>
+          {terminalAvailable && (
+            <button
+              id="fl-tab-terminal"
+              type="button"
+              role="tab"
+              className="fl-drawer-tab"
+              aria-selected={tab === 'terminal'}
+              aria-controls="fl-tabpanel-drawer"
+              tabIndex={tab === 'terminal' ? 0 : -1}
+              onClick={() => onTabChange('terminal')}
+            >
+              Terminal
+            </button>
+          )}
         </div>
 
         <div className="fl-drawer-actions">
@@ -214,6 +234,18 @@ export function UtilityDrawer({
         >
           <LogDockPanel />
         </div>
+      ) : tab === 'terminal' ? (
+        // Empty for React: the terminal's own element is moved in here. The
+        // key makes this its own element, not the other panels' one reused,
+        // so leaving the tab takes the terminal off the page with it.
+        <div
+          key="terminal"
+          id="fl-tabpanel-drawer"
+          className="fl-drawer-body fl-terminal-dock"
+          ref={terminalHostRef}
+          role="tabpanel"
+          aria-labelledby="fl-tab-terminal"
+        />
       ) : (
         <div
           id="fl-tabpanel-drawer"

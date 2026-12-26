@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from 'react';
 import { FRAME_RATE_CHOICES, THEMES, engineStore } from '../engine/store.ts';
 import type { EngineState, GfxMode } from '../engine/types.ts';
+import { BuildBadge } from './BuildStatus.tsx';
 import { InfoIcon, SidebarIcon, ThemeIcon } from './icons.tsx';
 import { LogModeButtons } from './LogView.tsx';
 import { PerfPill } from './TelemetryPopover.tsx';
@@ -166,6 +167,8 @@ export function Toolbar({
             Reset
           </button>
         </div>
+
+        {state.terminalAvailable && <BuildBadge />}
 
         <PerfPill state={state} />
 

@@ -366,6 +366,165 @@ select:focus-visible {
   color: var(--fl-text);
 }
 
+/* FastLED/cli build status */
+.fl-build-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--fl-radius-sm);
+  border: 1px solid var(--fl-border);
+  background: var(--fl-bg);
+  color: var(--fl-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.fl-build-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fl-success);
+}
+
+.fl-build-badge[data-status='compiling'] .fl-build-dot {
+  background: var(--fl-accent);
+  animation: fl-rec-pulse 1s ease-in-out infinite;
+}
+
+.fl-build-badge[data-status='error'] {
+  border-color: var(--fl-danger);
+  color: var(--fl-danger-text);
+}
+
+.fl-build-badge[data-status='error'] .fl-build-dot {
+  background: var(--fl-danger);
+}
+
+.fl-build-badge-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.fl-build-badge-btn:hover {
+  text-decoration: underline;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fl-build-dot {
+    animation: none !important;
+  }
+}
+
+/* Compile errors, over the canvas; the last good build keeps running under it */
+.fl-build-error {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  z-index: 4;
+  max-height: 70%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--fl-danger);
+  border-radius: var(--fl-radius-md);
+  background: rgba(16, 12, 14, 0.94);
+  color: var(--fl-text);
+  font-size: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+
+.fl-build-error-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fl-build-error-header strong {
+  color: var(--fl-danger-text);
+  margin-right: auto;
+}
+
+.fl-build-error-counts,
+.fl-build-error-note {
+  color: var(--fl-text-muted);
+}
+
+.fl-build-error-note {
+  margin: 0;
+}
+
+.fl-build-error-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.fl-build-diagnostics,
+.fl-build-log {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--fl-font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.fl-build-log {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fl-build-diagnostic {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.fl-build-diagnostic .file {
+  color: #7dd3fc;
+}
+
+.fl-build-diagnostic .line,
+.fl-build-diagnostic .column {
+  color: #fcd34d;
+}
+
+.fl-build-diagnostic .punct {
+  color: var(--fl-text-subtle);
+}
+
+.fl-build-diagnostic .severity {
+  font-weight: 600;
+  text-transform: uppercase;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: #fca5a5;
+}
+
+.fl-build-diagnostic[data-severity='warning'] .severity {
+  color: #fcd34d;
+}
+
+.fl-build-diagnostic[data-severity='note'] .severity {
+  color: var(--fl-text-muted);
+}
+
+.fl-build-diagnostic[data-severity='note'] {
+  padding-left: 14px;
+  color: var(--fl-text-muted);
+}
+
 /* Telemetry popover: opens under the fps | ms pill, fixed to the viewport */
 .fl-telemetry-popover {
   --fl-spark-ms: #f59e0b;
@@ -1823,7 +1982,38 @@ dialog.fl-dialog::backdrop {
 #terminal-dialog[open] {
   display: flex;
   flex-direction: column;
+}
+
+/* The terminal's one element, moved between the dialog and the drawer. */
+.terminal-panel {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
+}
+
+.fl-terminal-dock {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 12px;
+  overflow: hidden;
+}
+
+.terminal-panel[data-placement='dock'] {
+  gap: 6px;
+}
+
+/* The drawer's tab already names it, and the dock has little height to spare. */
+.terminal-panel[data-placement='dock'] #terminal-title,
+.terminal-panel[data-placement='dock'] #terminal-focus-hint {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 #terminal-dialog::backdrop {
@@ -1836,15 +2026,19 @@ dialog.fl-dialog::backdrop {
   gap: 8px;
 }
 
-#terminal-title {
-  margin-right: auto;
-}
-
 #terminal-status,
 #terminal-focus-hint {
   font-size: 12px;
   color: var(--fl-text-muted);
   min-height: 16px;
+}
+
+#terminal-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #terminal-container {

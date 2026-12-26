@@ -1042,3 +1042,116 @@ def test_telemetry_and_recording_helpers(graphics_page: Page) -> None:
         ],
         "noPreset": None,
     }
+
+
+def test_build_stream_events_reduce_to_badge_and_diagnostics(
+    graphics_page: Page,
+) -> None:
+    result = cast(
+        dict[str, object],
+        graphics_page.evaluate(
+            """async () => {
+        const b = await import('/src/engine/buildStream.ts');
+        const s = await import('/src/engine/sessionState.ts');
+        const out = {};
+        out.parsed = [
+          'src/a.cpp:12:5: error: no such thing',
+          'C:\\\\proj\\\\a.cpp:7: warning: unused',
+          '/x/y.h:3:1: fatal error: missing.h: No such file',
+          '\\u001b[1ma.ino:1:2: \\u001b[35mnote: \\u001b[0mhere',
+          'In file included from a.cpp:1:',
+          'error: linker failed',
+          '12:30:01 building: error: not a location',
+        ].map((line) => {
+          const d = b.parseDiagnostic(line);
+          return d && [d.file, d.line, d.column, d.severity, d.message];
+        });
+
+        const feed = (state, events) => events.reduce(b.reduceBuildEvent, state);
+        const status = (status, message) => ({ type: 'status', status, message });
+        const log = (line) => ({ type: 'log', line, stream: 'stderr' });
+        let st = b.INITIAL_BUILD_STATE;
+        out.ignored = [null, 3, 'x', {}, { type: 'other' }, status('unknown', '')]
+          .every((event) => b.reduceBuildEvent(st, event) === st);
+        st = feed(st, [status('compiling', 'Building...'), log('one'), log('a.cpp:1:2: error: bad')]);
+        out.compiling = [st.status, st.message, st.log.length, st.diagnostics.length];
+        // A second `compiling` of the same build keeps what it has collected.
+        st = feed(st, [status('compiling', 'Linking...')]);
+        out.stillCompiling = [st.message, st.log.length];
+        st = feed(st, [status('error', '')]);
+        out.error = [st.status, st.message, st.errorDismissed];
+        out.copy = b.formatBuildError(st);
+        out.copyRaw = b.formatBuildError({ ...st, diagnostics: [] });
+        const dismissed = { ...st, errorDismissed: true };
+        const next = feed(dismissed, [status('compiling', '')]);
+        out.next = [next.status, next.message, next.log.length, next.diagnostics.length, next.errorDismissed];
+        const live = feed(next, [status('success', 'Done')]);
+        out.live = [live.status, live.log.length];
+        out.rebuilt = [status('success', ''), status('ready', ''), status('error', ''), status('compiling', ''), log('success'), null].map(b.isRebuilt);
+        const linkFail = feed(b.INITIAL_BUILD_STATE, [status('compiling', ''), log('f.h:4: warning: unused'), log('wasm-ld: error: undefined symbol: loop'), status('error', 'Link failed')]);
+        out.linkCopy = b.formatBuildError(linkFail);
+        out.located = [b.hasLocatedError(linkFail), b.hasLocatedError(st)];
+        out.ready = feed(next, [status('ready', '')]).status;
+
+        let many = feed(b.INITIAL_BUILD_STATE, [status('compiling', '')]);
+        for (let i = 0; i < b.BUILD_LOG_LIMIT + 50; i += 1) {
+          many = b.reduceBuildEvent(many, log(`f.cpp:${i + 1}: error: e${i}`));
+        }
+        out.capped = [many.log.length, many.log[0], many.diagnostics.length];
+
+        sessionStorage.clear();
+        out.emptySession = s.loadSessionState();
+        s.saveSessionState({ controls: { '/': { Speed: 3, On: true } }, panel: 'terminal' });
+        s.saveSessionState({ terminalPlacement: 'dialog', terminalDialogOpen: true });
+        out.session = s.loadSessionState();
+        sessionStorage.setItem('fastled.session.v1', JSON.stringify({
+          controls: { '/': { Speed: 'fast', Bad: null, Big: 1e999, Ok: 2 }, '/x': 5 },
+          panel: 'nonsense', terminalPlacement: 7, terminalDialogOpen: 'yes',
+        }));
+        out.sanitized = s.loadSessionState();
+        sessionStorage.setItem('fastled.session.v1', '{not json');
+        out.corrupt = s.loadSessionState();
+        sessionStorage.clear();
+        return out;
+      }"""
+        ),
+    )
+    empty_session = {
+        "controls": {},
+        "panel": None,
+        "terminalPlacement": "dock",
+        "terminalDialogOpen": False,
+    }
+    assert result == {
+        "parsed": [
+            ["src/a.cpp", 12, 5, "error", "no such thing"],
+            ["C:\\proj\\a.cpp", 7, None, "warning", "unused"],
+            ["/x/y.h", 3, 1, "error", "missing.h: No such file"],
+            ["a.ino", 1, 2, "note", "here"],
+            None,
+            None,
+            None,
+        ],
+        "ignored": True,
+        "compiling": ["compiling", "Building...", 2, 1],
+        "stillCompiling": ["Linking...", 2],
+        "error": ["error", "Compilation failed", False],
+        "copy": "Compilation failed\na.cpp:1:2: error: bad",
+        "copyRaw": "Compilation failed\none",
+        "next": ["compiling", "Compiling…", 0, 0, False],
+        "live": ["live", 0],
+        "rebuilt": [True, True, False, False, False, False],
+        "linkCopy": "Link failed\nf.h:4: warning: unused\nwasm-ld: error: undefined symbol: loop",
+        "located": [False, True],
+        "ready": "live",
+        "capped": [400, "f.cpp:51: error: e50", 100],
+        "emptySession": empty_session,
+        "session": {
+            "controls": {"/": {"Speed": 3, "On": True}},
+            "panel": "terminal",
+            "terminalPlacement": "dialog",
+            "terminalDialogOpen": True,
+        },
+        "sanitized": {**empty_session, "controls": {"/": {"Ok": 2}}},
+        "corrupt": empty_session,
+    }

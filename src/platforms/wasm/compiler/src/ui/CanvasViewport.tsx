@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { engineStore } from '../engine/store.ts';
 import { formatElapsed } from '../engine/telemetry.ts';
 import type { EngineState } from '../engine/types.ts';
+import { BuildErrorOverlay } from './BuildStatus.tsx';
 import { LogHudOverlay } from './LogView.tsx';
 import { countRender } from './renderCount.ts';
 import {
@@ -96,6 +97,7 @@ export function CanvasViewport({ state, onCanvasReady, onToggleRecord }: CanvasV
         </div>
 
         <LedBadge strips={state.strips} />
+        {state.terminalAvailable && <BuildErrorOverlay />}
         {view.inspector && <PixelInspector layout={layout} frameRef={frameRef} canvasRef={canvasRef} />}
 
         <div className={`fl-canvas-hud${state.recording ? ' recording' : ''}`}>
