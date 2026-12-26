@@ -56,6 +56,7 @@ function Sparkline() {
         },
       ]);
       canvas.dataset.samples = String(history.length);
+      canvas.dataset.version = String(history.version);
     };
     raf = window.requestAnimationFrame(draw);
     return () => window.cancelAnimationFrame(raf);

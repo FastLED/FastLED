@@ -891,7 +891,11 @@ select:focus-visible {
   position: absolute;
   top: 10px;
   right: 10px;
+  /* On a phone the recording timer makes the row wider than the frame. */
+  max-width: calc(100% - 20px);
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 6px;
   opacity: 0.25;

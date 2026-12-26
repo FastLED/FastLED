@@ -1591,6 +1591,27 @@ def _led_position(page: Page, led: int) -> tuple[float, float]:
     return _as_float(x), _as_float(y)
 
 
+def test_viewport_buttons_fit_a_phone_frame_while_recording(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    _open_sketch(page, mock_server_url)
+    page.locator("#record-btn").click()
+    expect(page.locator(".fl-rec-timer")).to_be_visible()
+    # The timer makes the row wider than the frame; it wraps instead of
+    # pushing the zoom readout and the inspector out of reach.
+    left, _, width, _ = _box(page, ".fl-canvas-frame")
+    children = page.locator(".fl-canvas-hud > *").all()
+    assert len(children) >= 3
+    for child in children:
+        box = child.bounding_box()
+        assert box is not None
+        assert box["x"] >= left and box["x"] + box["width"] <= left + width, box
+    page.locator("#record-btn").click()
+    expect(page.locator(".fl-rec-timer")).to_have_count(0)
+
+
 @pytest.mark.parametrize(("width", "height"), [(1280, 800), (390, 844)])
 def test_wheel_zoom_pans_and_resets_inside_the_frame(
     fresh_page: Page, mock_server_url: str, width: int, height: int
@@ -2271,13 +2292,14 @@ def test_telemetry_popover_shows_live_metrics(
         return false;
     }"""
     assert page.evaluate(inked) is True
-    samples = _number(
+    # The count stops at the ring's size; the version goes up with every sample.
+    version = _number(
         page,
-        "() => Number(document.querySelector('.fl-telemetry-spark').dataset.samples)",
+        "() => Number(document.querySelector('.fl-telemetry-spark').dataset.version)",
     )
     page.wait_for_function(
-        "(n) => Number(document.querySelector('.fl-telemetry-spark').dataset.samples) > n",
-        arg=samples,
+        "(n) => Number(document.querySelector('.fl-telemetry-spark').dataset.version) > n",
+        arg=version,
         timeout=STARTUP_TIMEOUT_MS,
     )
 
@@ -2420,6 +2442,14 @@ def test_video_settings_mark_unsupported_codecs_and_apply_presets(
         "H.264 Baseline (MP4) is not supported by this browser. Using VP9 (WebM — Balanced)."
     )
     # Choosing a codec by hand ends the notice.
+    codec.select_option("video/webm;codecs=vp8")
+    expect(note).to_have_text("")
+    # The defaults name H.264 again, and the usable codec replaces it again.
+    page.click("#video-settings-reset")
+    expect(codec).to_have_value("video/webm;codecs=vp9")
+    expect(note).to_have_text(
+        "H.264 Baseline (MP4) is not supported by this browser. Using VP9 (WebM — Balanced)."
+    )
     codec.select_option("video/webm;codecs=vp8")
     expect(note).to_have_text("")
 

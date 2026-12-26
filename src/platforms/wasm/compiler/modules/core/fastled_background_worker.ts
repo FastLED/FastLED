@@ -78,6 +78,7 @@ const state: {
   droppedFrames: number;
   currentMilliamps: number;
   lastStatsAt: number;
+  lastEstimateAt: number;
   startTime: number;
   frameTimes: number[];
   rafId: number | null;
@@ -116,6 +117,7 @@ const state: {
   droppedFrames: 0,
   currentMilliamps: 0,
   lastStatsAt: performance.now(),
+  lastEstimateAt: 0,
   startTime: performance.now(),
   frameTimes: [],
   rafId: null,
@@ -468,9 +470,18 @@ function maybeReportPerf(frameDurationMs: number): void {
   self.postMessage({ type: 'performance_stats', payload });
 }
 
-/** Whether the frame being run is the one the next telemetry report follows. */
-function telemetryReportIsDue(): boolean {
-  return performance.now() - state.lastStatsAt >= 500;
+/**
+ * Whether this frame's current draw should be estimated. It has its own
+ * clock: tied to the report's, a frame that starts before the report is due
+ * and ends after it would go out with the estimate of an earlier frame.
+ */
+function currentEstimateIsDue(): boolean {
+  const now = performance.now();
+  if (now - state.lastEstimateAt < 500) {
+    return false;
+  }
+  state.lastEstimateAt = now;
+  return true;
 }
 
 /**
@@ -494,7 +505,7 @@ function stepFrame(now: number, render = true): void {
     const frameData = extractFrameData();
     if (frameData) {
       refreshScreenMapsIfIncomplete(frameData);
-      if (telemetryReportIsDue()) {
+      if (currentEstimateIsDue()) {
         // Twice a second, and before the pixel buffers are handed away.
         state.currentMilliamps = estimateMilliamps(frameData);
       }
@@ -563,13 +574,14 @@ function startLoop(): void {
         // Keep the remainder, so the average rate is the target even when
         // the display's rate is not a multiple of it (120 on a 144 Hz
         // panel). After a stall the backlog is dropped, not replayed.
+        const gap = now - lastTick;
         lastTick += due * interval;
         const behind = now - lastTick;
         if (behind > interval) {
           // Ticks the target rate called for and the sketch could not keep
           // up with. A gap of a second or more is a hidden tab, not a slow
           // frame, and is not counted.
-          if (behind < 1000) {
+          if (gap < 1000) {
             state.droppedFrames += Math.floor(behind / interval);
           }
           lastTick = now;
