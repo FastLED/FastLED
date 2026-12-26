@@ -1,31 +1,72 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
+import { FRAME_RATE_CHOICES, engineStore } from '../engine/store.ts';
 import type { EngineState, GfxMode } from '../engine/types.ts';
+import { LogModeButtons } from './LogView.tsx';
+import { countRender } from './renderCount.ts';
 
 export interface ToolbarProps {
   state: EngineState;
-  drawerOpen: boolean;
-  drawerTab: 'console' | 'inspector';
+  inspectorOpen: boolean;
   onToggleRunning: () => void;
+  onStepFrame: () => void;
+  onSetFrameRate: (frameRate: number) => void;
+  onResetSketch: () => void;
+  onOpenShortcuts: () => void;
   onSetGfxMode: (mode: GfxMode) => void;
   onToggleAutoBloom: () => void;
   onExportPng: () => void;
   onOpenVideoSettings: () => void;
-  onToggleDrawer: (tab: 'console' | 'inspector') => void;
+  onToggleInspector: () => void;
   onOpenTerminal: () => void;
+}
+
+/** Speed is relative to the normal 60 loop() ticks per second. */
+const FRAME_RATE_LABELS: Record<number, string> = {
+  15: '0.25× · 15 fps',
+  30: '0.5× · 30 fps',
+  60: '1× · 60 fps',
+  120: '2× · 120 fps',
+  0: 'Uncapped (display rate)',
+};
+
+/** Shown while paused, so each step can be seen to advance exactly one frame. */
+function FrameCounter() {
+  const perf = useSyncExternalStore(engineStore.subscribePerf, engineStore.getPerf);
+  return (
+    <span className="fl-frame-counter" aria-label="Current frame" title="Frames the sketch has run">
+      #{perf.frameCount}
+    </span>
+  );
+}
+
+/** Telemetry updates a few times a second; only this pill re-renders for it. */
+function PerfPill() {
+  const perf = useSyncExternalStore(engineStore.subscribePerf, engineStore.getPerf);
+  return (
+    <div className="fl-perf-pill" aria-label="Performance telemetry">
+      <span>{perf.fps.toFixed(0)} fps</span>
+      <span aria-hidden="true">|</span>
+      <span>{perf.frameTimeMs.toFixed(1)} ms</span>
+    </div>
+  );
 }
 
 export function Toolbar({
   state,
-  drawerOpen,
-  drawerTab,
+  inspectorOpen,
   onToggleRunning,
+  onStepFrame,
+  onSetFrameRate,
+  onResetSketch,
+  onOpenShortcuts,
   onSetGfxMode,
   onToggleAutoBloom,
   onExportPng,
   onOpenVideoSettings,
-  onToggleDrawer,
+  onToggleInspector,
   onOpenTerminal,
 }: ToolbarProps) {
+  countRender('Toolbar');
   const [infoOpen, setInfoOpen] = useState(false);
 
   return (
@@ -58,21 +99,52 @@ export function Toolbar({
       </div>
 
       <nav className="fl-toolbar-nav" aria-label="FastLED controls">
-        <button
-          type="button"
-          className={`fl-btn${state.running ? '' : ' active'}`}
-          onClick={onToggleRunning}
-          aria-pressed={!state.running}
-          title={state.running ? 'Pause sketch loop' : 'Resume sketch loop'}
-        >
-          {state.running ? 'Pause' : 'Play'}
-        </button>
-
-        <div className="fl-perf-pill" aria-label="Performance telemetry">
-          <span>{state.perf.fps.toFixed(0)} fps</span>
-          <span aria-hidden="true">|</span>
-          <span>{state.perf.frameTimeMs.toFixed(1)} ms</span>
+        <div className="fl-transport" role="group" aria-label="Playback">
+          <button
+            type="button"
+            className={`fl-btn${state.running ? '' : ' active'}`}
+            onClick={onToggleRunning}
+            aria-pressed={!state.running}
+            title={state.running ? 'Pause sketch loop (Space)' : 'Resume sketch loop (Space)'}
+          >
+            {state.running ? 'Pause' : 'Play'}
+          </button>
+          <button
+            type="button"
+            className="fl-btn"
+            onClick={onStepFrame}
+            disabled={state.running || state.status !== 'ready'}
+            aria-label="Step one frame"
+            title="Advance one frame while paused (. or →)"
+          >
+            Step +1
+          </button>
+          {!state.running && state.status === 'ready' && <FrameCounter />}
+          <select
+            className="fl-select-input fl-rate-select"
+            aria-label="Playback speed"
+            title="Target loop() rate. Frame-counted animations speed up or slow down with it; animations timed by millis() keep their pace."
+            value={state.frameRate}
+            onChange={(e) => onSetFrameRate(Number(e.target.value))}
+          >
+            {FRAME_RATE_CHOICES.map((rate) => (
+              <option key={rate} value={rate}>
+                {FRAME_RATE_LABELS[rate] ?? `${rate} fps`}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="fl-btn"
+            onClick={onResetSketch}
+            disabled={state.status === 'booting'}
+            title="Restart the sketch from setup() without reloading the page"
+          >
+            Reset
+          </button>
         </div>
+
+        <PerfPill />
 
         <div className="fl-segmented" role="group" aria-label="Renderer mode">
           <button
@@ -121,20 +193,13 @@ export function Toolbar({
           Video
         </button>
 
-        <button
-          type="button"
-          className={`fl-btn${drawerOpen && drawerTab === 'console' ? ' active' : ''}`}
-          aria-pressed={drawerOpen && drawerTab === 'console'}
-          onClick={() => onToggleDrawer('console')}
-        >
-          Console
-        </button>
+        <LogModeButtons />
 
         <button
           type="button"
-          className={`fl-btn${drawerOpen && drawerTab === 'inspector' ? ' active' : ''}`}
-          aria-pressed={drawerOpen && drawerTab === 'inspector'}
-          onClick={() => onToggleDrawer('inspector')}
+          className={`fl-btn${inspectorOpen ? ' active' : ''}`}
+          aria-pressed={inspectorOpen}
+          onClick={onToggleInspector}
         >
           UI Events
         </button>
@@ -148,6 +213,16 @@ export function Toolbar({
         >
           Mapper
         </a>
+
+        <button
+          type="button"
+          className="fl-btn icon-only"
+          onClick={onOpenShortcuts}
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+        >
+          ?
+        </button>
 
         {state.terminalAvailable && (
           <button

@@ -148,12 +148,53 @@ export interface PerfStats {
   frameCount: number;
 }
 
+export type ConsoleChannel = 'serial' | 'debug';
+export type ConsoleLevel = 'log' | 'warn' | 'error';
+
 export interface ConsoleEntry {
   id: number;
-  channel: 'serial' | 'debug';
-  level: 'log' | 'warn' | 'error';
+  channel: ConsoleChannel;
+  level: ConsoleLevel;
+  /** The line as the sketch printed it, ANSI escapes included. */
   text: string;
+  /** The line without escape sequences, for search, copy and export. */
+  plain: string;
+  /** When the line last arrived. */
   timestamp: number;
+  /** How many times in a row the line arrived. */
+  count: number;
+}
+
+export interface ConsoleSnapshot {
+  entries: readonly ConsoleEntry[];
+  serialCount: number;
+  warnCount: number;
+  errorCount: number;
+  /** Warnings and errors that arrived while no log view was showing. */
+  unreadWarn: number;
+  unreadError: number;
+}
+
+export type LogMode = 'hidden' | 'dock' | 'hud';
+export type LogFilter = 'all' | 'serial' | 'warn' | 'error' | 'engine';
+export type LogTimestampMode = 'off' | 'relative' | 'clock';
+
+export interface LogViewState {
+  mode: LogMode;
+  /** Height of the docked pane in CSS pixels. */
+  dockHeight: number;
+  /** Background opacity of the canvas overlay, 0.25 to 0.95. */
+  hudOpacity: number;
+  /** Lines the canvas overlay shows. */
+  hudLines: number;
+  /** Fade the overlay out while the sketch is quiet. */
+  hudAutoFade: boolean;
+  /** A pinned overlay takes pointer input instead of passing it to the canvas. */
+  hudPinned: boolean;
+  timestamps: LogTimestampMode;
+  filter: LogFilter;
+  query: string;
+  regex: boolean;
 }
 
 export interface JsonInspectorEvent {
@@ -190,6 +231,10 @@ export interface EngineState {
   status: 'booting' | 'ready' | 'error';
   errorMessage: string | null;
   running: boolean;
+  /** Target loop() rate in frames per second; 0 is uncapped. */
+  frameRate: number;
+  /** Raised by each sketch reset; the canvas element is replaced when it changes. */
+  canvasEpoch: number;
   title: string;
   description: string;
   gfxMode: GfxMode;
@@ -199,9 +244,6 @@ export interface EngineState {
   strips: StripInfo[];
   uiElements: UIElement[];
   uiValues: Record<string, UIValue>;
-  perf: PerfStats;
-  serialLines: ConsoleEntry[];
-  debugLines: ConsoleEntry[];
   inspectorEvents: JsonInspectorEvent[];
   inspectorPaused: boolean;
   recording: boolean;

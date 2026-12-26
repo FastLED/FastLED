@@ -58,6 +58,11 @@ function detectCapabilities(): WorkerCapabilities {
   return { offscreenCanvas, sharedArrayBuffer, transferableObjects, webgl2 };
 }
 
+/** stderr carries warnings as well as errors; a line that says which it is gets that level. */
+function classifyStderr(text: string): 'warn' | 'error' {
+  return !/\berror\b/i.test(text) && /\bwarn(?:ing)?\b/i.test(text) ? 'warn' : 'error';
+}
+
 /** Deadline for one asset candidate, covering the response body as well as headers. */
 const ASSET_FETCH_TIMEOUT_MS = 30_000;
 
@@ -242,6 +247,8 @@ export class FastLEDRuntime {
   private lastWorkerError = '';
   private lastDebugLine = '';
   private readonly autoLoadedAudioUrls = new Map<string, string>();
+  /** True once the sketch's own `fl::UIAudio(name, url)` track has been started. */
+  private sketchAudioLoaded = false;
   private queuedUiChanges: Record<string, UIValue> = {};
   private uiFlushRafId: number | null = null;
   private pendingMainFrame: Record<string, unknown> | null = null;
@@ -319,7 +326,7 @@ export class FastLEDRuntime {
           payload: {
             canvas: offscreen,
             renderOnMainThread: this.renderOnMainThread,
-            frameRate: 60,
+            frameRate: state.frameRate,
             urlParams,
             gfxMode: state.gfxMode,
             autoBloom: state.autoBloom,
@@ -368,6 +375,15 @@ export class FastLEDRuntime {
         await this.sendMessageWithResponse({
           type: 'set_gfx_mode',
           payload: { mode: currentState.gfxMode, autoBloom: currentState.autoBloom },
+        });
+        if (this.disposed) return;
+      }
+
+      if (currentState.frameRate !== state.frameRate) {
+        // Likewise for a playback speed picked while the worker was starting.
+        await this.sendMessageWithResponse({
+          type: 'update_frame_rate',
+          payload: { frameRate: currentState.frameRate },
         });
         if (this.disposed) return;
       }
@@ -442,7 +458,7 @@ export class FastLEDRuntime {
       case 'stderr': {
         const text = String(data.payload?.text ?? '');
         if (text) {
-          engineStore.appendConsole('serial', 'error', text);
+          engineStore.appendConsole('serial', classifyStderr(text), text);
           console.warn(text);
         }
         break;
@@ -510,15 +526,22 @@ export class FastLEDRuntime {
         break;
       }
       case 'animation_stopped': {
+        // The exact frame the sketch stopped on; telemetry is up to 500 ms old.
+        const frameCount = data.payload?.frameCount;
+        if (typeof frameCount === 'number') {
+          engineStore.setPerf({ ...engineStore.getPerf(), frameCount });
+        }
         engineStore.setRunning(false);
         break;
       }
       case 'error': {
         const msg = String(data.payload?.message ?? data.error ?? 'Worker error');
-        engineStore.appendConsole('debug', 'error', msg);
-        // A crashed sketch fails the same way on every frame; say so once.
+        // A crashed sketch fails the same way on every frame; say so once. The
+        // worker's own FRAME_LOOP debug line still arrives per frame, and with
+        // nothing between its repeats the log folds them into one counted row.
         if (msg !== this.lastWorkerError) {
           this.lastWorkerError = msg;
+          engineStore.appendConsole('debug', 'error', msg);
           console.error(`Worker error: ${msg}`);
         }
         break;
@@ -541,6 +564,7 @@ export class FastLEDRuntime {
         continue;
       }
       this.autoLoadedAudioUrls.set(key, element.url);
+      this.sketchAudioLoaded = true;
       void this.audio.loadUrl(element.url);
     }
   }
@@ -643,6 +667,85 @@ export class FastLEDRuntime {
       const msg = error instanceof Error ? error.message : String(error);
       engineStore.appendConsole('debug', 'error', `Failed to toggle playback: ${msg}`);
     }
+  }
+
+  /** Advances a paused sketch by exactly one loop() tick and one render. */
+  async stepFrame(): Promise<void> {
+    if (!this.worker || !this.assetsInstalled || engineStore.getSnapshot().running) {
+      return;
+    }
+    try {
+      const resp = (await this.sendMessageWithResponse({ type: 'step_frame', payload: {} })) as {
+        frameCount?: number;
+      };
+      if (typeof resp?.frameCount === 'number') {
+        engineStore.setPerf({ ...engineStore.getPerf(), frameCount: resp.frameCount });
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      engineStore.appendConsole('debug', 'error', `Frame step failed: ${msg}`);
+    }
+  }
+
+  /** Sets the target loop() rate; 0 is uncapped. Kept for the browser session. */
+  async setFrameRate(frameRate: number): Promise<void> {
+    engineStore.setFrameRate(frameRate);
+    const applied = engineStore.getSnapshot().frameRate;
+    if (!this.worker || !this.isWorkerActive) {
+      return; // The next worker start picks it up from the store.
+    }
+    try {
+      await this.sendMessageWithResponse({ type: 'update_frame_rate', payload: { frameRate: applied } });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      engineStore.appendConsole('debug', 'error', `Frame rate update failed: ${msg}`);
+    }
+  }
+
+  /**
+   * Restarts the sketch from setup() without reloading the page.
+   *
+   * The WASM module keeps its C++ globals for as long as it lives, so a clean
+   * restart needs a new worker. The old worker owns the canvas it was given,
+   * so the store also asks React for a new canvas element; mounting it calls
+   * attachCanvas() again.
+   */
+  resetSketch(): void {
+    if (this.attaching || this.disposed) {
+      return;
+    }
+    if (this.recorder.isRecording()) {
+      this.recorder.stop();
+      engineStore.setRecording(false);
+    }
+    if (this.uiFlushRafId !== null) {
+      window.cancelAnimationFrame(this.uiFlushRafId);
+      this.uiFlushRafId = null;
+    }
+    if (this.mainFrameRafId !== null) {
+      window.cancelAnimationFrame(this.mainFrameRafId);
+      this.mainFrameRafId = null;
+    }
+    this.queuedUiChanges = {};
+    this.pendingMainFrame = null;
+    this.mainRenderer?.dispose();
+    this.mainRenderer = null;
+    this.mainRenderTimes = [];
+    this.lastScreenMaps = {};
+    this.lastWorkerError = '';
+    // setup() will announce the sketch's own audio track again; forget the
+    // old one so it reloads and plays from the start, in step with frame 0.
+    // A microphone the user turned on is theirs and keeps running.
+    this.autoLoadedAudioUrls.clear();
+    if (this.sketchAudioLoaded && engineStore.getSnapshot().audio.source === 'file') {
+      this.audio.stop();
+    }
+    this.sketchAudioLoaded = false;
+    this.releaseWorker('Sketch reset');
+    this.canvas = null;
+    (globalThis as unknown as { fastLEDFrameCount?: number }).fastLEDFrameCount = 0;
+    engineStore.appendConsole('debug', 'log', 'Sketch reset: restarting from setup()');
+    engineStore.resetSketch();
   }
 
   setUiValue(id: string | number, value: UIValue, immediate = false): void {

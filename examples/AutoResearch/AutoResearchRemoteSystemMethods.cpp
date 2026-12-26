@@ -32,7 +32,7 @@
 #include "platforms/is_platform.h"
 #ifdef FL_IS_ESP32  // ok platform specific - PARLIO engine internals + raw IDF parlio_tx for parlioMetrics/parlioRawTest; no core API exposes driver ISR/DMA counters or raw peripheral TX
 #include "platforms/esp/32/feature_flags/enabled.h"
-#if FASTLED_ESP32_HAS_PARLIO
+#if FASTLED_ESP32_HAS_PARLIO  // ok platform specific - parlioMetrics reads PARLIO engine internals
 #include "platforms/esp/32/drivers/parlio/parlio_engine.h"
 FL_EXTERN_C_BEGIN
 // IWYU pragma: begin_keep

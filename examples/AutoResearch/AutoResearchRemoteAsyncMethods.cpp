@@ -84,7 +84,7 @@ void AutoResearchRemoteControl::bindAsyncMethods(fl::Remote& remote) {
 //
 // This guards the symptom. The underlying hazard is that an unbounded
 // `await()` hangs wherever a promise cannot be resolved; see FastLED#3832.
-#if defined(FL_IS_RP)
+#if defined(FL_IS_RP)  // ok platform specific - only the RP boards still select the null coroutine backend (#3832)
 #define AUTORESEARCH_DECLINE_AWAIT_ON_RP(name)                                 \
     do {                                                                       \
         fl::json r = fl::json::object();                                       \
@@ -499,7 +499,7 @@ void AutoResearchRemoteControl::bindAsyncMethods(fl::Remote& remote) {
         (void)args;
         fl::json r = fl::json::object();
 
-#if defined(FL_IS_RP)
+#if defined(FL_IS_RP)  // ok platform specific - only the RP boards still select the null coroutine backend (#3832)
         r.set("success", false);
         r.set("supported", false);
         r.set("backend", "null");

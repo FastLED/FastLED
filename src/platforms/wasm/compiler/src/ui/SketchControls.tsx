@@ -3,6 +3,7 @@ import { RecordingControls } from './RecordingControls.tsx';
 import type { CSSProperties, ReactNode } from 'react';
 import type { FastLEDRuntime } from '../engine/runtime.ts';
 import { engineStore } from '../engine/store.ts';
+import { countRender } from './renderCount.ts';
 import type {
   AudioState,
   AudioUIElement,
@@ -56,6 +57,7 @@ const SliderControl = memo(function SliderControl({
   element: SliderUIElement;
   runtime: FastLEDRuntime;
 }) {
+  countRender('SliderControl');
   const raw = useControlValue(element.id, element.value);
   const value = typeof raw === 'number' ? raw : element.value;
   const inputId = `slider-${element.id}`;
@@ -550,6 +552,7 @@ export const SketchControls = memo(function SketchControls({
   audio,
   runtime,
 }: SketchControlsProps) {
+  countRender('SketchControls');
   const groups = useMemo<ControlGroup[]>(() => {
     const map = new Map<string, UIElement[]>();
     for (const el of uiElements) {

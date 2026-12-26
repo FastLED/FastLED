@@ -1,4 +1,5 @@
 #include "fl/math/math.h"
+#include "fl/math/log_reduced.h"
 #include "fl/math/sqrt_newton.h"
 #include "fl/stl/limits.h"
 #include "fl/stl/chrono.h"
@@ -117,6 +118,58 @@ FL_TEST_CASE("fl::cos") {
         FL_CHECK(doctest::Approx(fl::cos(FL_PI)).epsilon(1e-10) == -1.0);
         FL_CHECK(doctest::Approx(fl::cos(-FL_PI)).epsilon(1e-10) == -1.0);
     }
+}
+
+FL_TEST_CASE("fl::sin and fl::cos without libm stay accurate for large angles") {
+    // The polynomial is good to 1.6e-4. Further out the error grows with the
+    // angle, about as much as the distance between neighbouring floats.
+    for (float x = 0.1f; x < 1.0e6f; x *= 1.013f) {
+        const float angles[] = {x, -x};
+        for (float angle : angles) {
+            const double exact = static_cast<double>(angle);
+            const double limit = 2.0e-4 + 6.0e-8 * ::fabs(exact);
+            FL_CHECK_LT(::fabs(fl::detail::sin_fallback_float(angle) - ::sin(exact)), limit);
+            FL_CHECK_LT(::fabs(fl::detail::cos_fallback_float(angle) - ::cos(exact)), limit);
+            FL_CHECK_LT(::fabs(fl::detail::sin_fallback_double(exact) - ::sin(exact)), 2.0e-4);
+            FL_CHECK_LT(::fabs(fl::detail::cos_fallback_double(exact) - ::cos(exact)), 2.0e-4);
+        }
+    }
+    for (float x = 1.0e6f; x < 1.0e38f; x *= 7.3f) {
+        FL_CHECK_LE(fl::abs(fl::detail::sin_fallback_float(x)), 1.001f);
+        FL_CHECK_LE(fl::abs(fl::detail::cos_fallback_float(x)), 1.001f);
+    }
+    const float nan = fl::detail::sin_fallback_float(FL_INFINITY_FLOAT);
+    FL_CHECK_TRUE(nan != nan);
+}
+
+FL_TEST_CASE("fl::floor and fl::ceil keep values beyond the integer range") {
+    const float values[] = {40000.0f, -40000.0f, 8388609.0f, 1.0e12f, -1.0e12f,
+                            3.4e38f, FL_INFINITY_FLOAT, -FL_INFINITY_FLOAT};
+    for (float value : values) {
+        FL_CHECK_EQ(fl::floorf(value), value);
+        FL_CHECK_EQ(fl::ceilf(value), value);
+        FL_CHECK_EQ(fl::floor(static_cast<double>(value)), static_cast<double>(value));
+        FL_CHECK_EQ(fl::ceil(static_cast<double>(value)), static_cast<double>(value));
+    }
+    FL_CHECK_EQ(fl::floorf(40000.5f), 40000.0f);
+    FL_CHECK_EQ(fl::ceilf(40000.5f), 40001.0f);
+    FL_CHECK_EQ(fl::floorf(-40000.5f), -40001.0f);
+    FL_CHECK_EQ(fl::ceilf(-40000.5f), -40000.0f);
+    const float nan = fl::floorf(fl::numeric_limits<float>::quiet_NaN());
+    FL_CHECK_TRUE(nan != nan);
+}
+
+FL_TEST_CASE("fl::pow without libm handles negative bases") {
+    using fl::detail::pow_fallback_double;
+    using fl::detail::pow_fallback_float;
+    FL_CHECK_EQ(pow_fallback_float(-2.0f, 3.0f), -8.0f);
+    FL_CHECK(doctest::Approx(pow_fallback_float(-2.0f, 9.0f)).epsilon(1e-4f) == -512.0f);
+    FL_CHECK(doctest::Approx(pow_fallback_float(-2.0f, 10.0f)).epsilon(1e-4f) == 1024.0f);
+    FL_CHECK(doctest::Approx(pow_fallback_double(-1.0, 101.0)).epsilon(1e-6) == -1.0);
+    // Not a real number: 0, as before.
+    FL_CHECK_EQ(pow_fallback_float(-2.0f, 0.5f), 0.0f);
+    FL_CHECK_EQ(pow_fallback_float(0.0f, 9.5f), 0.0f);
+    FL_CHECK_EQ(pow_fallback_float(0.0f, -9.5f), FL_INFINITY_FLOAT);
 }
 
 FL_TEST_CASE("fl::tan") {
@@ -546,6 +599,44 @@ void checkSqrtNewton(T smallest, T largest, T tolerance, T subnormal) {
 FL_TEST_CASE("fl::sqrt without libm is accurate over the whole range") {
     checkSqrtNewton<float>(1.2e-38f, 3.4e38f, 3e-7f, 1.4e-45f);
     checkSqrtNewton<double>(2.3e-308, 1.7e308, 1e-15, 5e-324);
+}
+
+// fl::log on low-memory targets. The host build uses libm for fl::log.
+namespace {
+
+template <typename T>
+void checkLogValue(T value, T tolerance) {
+    const T exact = static_cast<T>(::log(static_cast<double>(value)));
+    const T error = fl::abs(fl::detail::log_natural_(value) - exact);
+    FL_CHECK_LE(error, tolerance * fl::abs(exact));
+}
+
+template <typename T>
+void checkLogNatural(T smallest, T largest, T tolerance, T subnormal) {
+    using fl::detail::log_natural_;
+    for (T value = smallest; value < largest / T(1.37); value *= T(1.37)) {
+        checkLogValue(value, tolerance);
+    }
+    // Close to 1 the result is small and its sign matters: fl::pow(0.985, x)
+    // must be below 1.
+    for (T value = T(0.5); value < T(2.1); value += T(0.0043)) {
+        checkLogValue(value, tolerance);
+    }
+    checkLogValue(subnormal, tolerance);
+    FL_CHECK_EQ(log_natural_(T(1)), T(0));
+    FL_CHECK_LT(log_natural_(T(0)), T(-1e29));
+    FL_CHECK_LT(log_natural_(T(-1)), T(-1e29));
+    const T infinity = fl::numeric_limits<T>::infinity();
+    FL_CHECK_EQ(log_natural_(infinity), infinity);
+    const T nan = log_natural_(fl::numeric_limits<T>::quiet_NaN());
+    FL_CHECK_TRUE(nan != nan);
+}
+
+} // namespace
+
+FL_TEST_CASE("fl::log without libm is accurate over the whole range") {
+    checkLogNatural<float>(1.2e-38f, 3.4e38f, 3e-7f, 1.4e-45f);
+    checkLogNatural<double>(2.3e-308, 1.7e308, 1e-15, 5e-324);
 }
 
 } // FL_TEST_FILE

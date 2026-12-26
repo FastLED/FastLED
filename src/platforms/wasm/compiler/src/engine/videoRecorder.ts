@@ -23,7 +23,7 @@ function pickSupportedMimeType(preferred: string): string {
   return '';
 }
 
-function downloadBlob(blob: Blob, filename: string): void {
+export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -121,9 +121,16 @@ export class VideoRecorderController {
     }
 
     const blob = await new Promise<Blob | null>((resolve) => {
+      // A canvas whose control went to a worker may never call back; give up
+      // rather than leave the export without an answer.
+      const giveUp = setTimeout(() => resolve(null), 3000);
       try {
-        canvas.toBlob((result) => resolve(result), 'image/png');
+        canvas.toBlob((result) => {
+          clearTimeout(giveUp);
+          resolve(result);
+        }, 'image/png');
       } catch {
+        clearTimeout(giveUp);
         resolve(null);
       }
     });

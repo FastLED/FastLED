@@ -2,16 +2,28 @@
  * Reactive low-frequency state store for React via useSyncExternalStore.
  *
  * INVARIANT: The 60 FPS LED frame loop NEVER triggers store notifications.
- * Only UI schema updates, user input, playback/renderer toggles, serial/debug
- * logs, inspector events, and throttled (~2-4 Hz) telemetry notify listeners.
+ * Only UI schema updates, user input, playback/renderer toggles and inspector
+ * events notify the main listeners.
+ *
+ * Sketch logs, the log view settings and telemetry each have their own
+ * subscription (`subscribeConsole`, `subscribeLogView`, `subscribePerf`), so
+ * a sketch that prints every frame re-renders the log view and nothing else.
  */
+
+import { ConsoleLog } from './consoleLog.ts';
 
 import type {
   AudioState,
-  ConsoleEntry,
+  ConsoleChannel,
+  ConsoleLevel,
+  ConsoleSnapshot,
   EngineState,
   GfxMode,
   JsonInspectorEvent,
+  LogFilter,
+  LogMode,
+  LogTimestampMode,
+  LogViewState,
   PerfStats,
   StripInfo,
   UIElement,
@@ -21,7 +33,38 @@ import type {
 } from './types.ts';
 
 const VIDEO_SETTINGS_STORAGE_KEY = 'fastled.videoSettings.v1';
-const MAX_CONSOLE_LINES = 500;
+const LOG_VIEW_STORAGE_KEY = 'fastled.logView.v1';
+const PLAYBACK_STORAGE_KEY = 'fastled.playback.v1';
+
+/** Target frame rates the transport offers; 0 is uncapped. 60 is normal speed. */
+export const FRAME_RATE_CHOICES: readonly number[] = [15, 30, 60, 120, 0];
+export const DEFAULT_FRAME_RATE = 60;
+
+/** The frame rate is kept for the browser session, not across sessions. */
+function loadSessionFrameRate(): number {
+  if (typeof window === 'undefined') {
+    return DEFAULT_FRAME_RATE;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(PLAYBACK_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as { frameRate?: unknown }) : null;
+    const rate = parsed?.frameRate;
+    return typeof rate === 'number' && FRAME_RATE_CHOICES.includes(rate) ? rate : DEFAULT_FRAME_RATE;
+  } catch {
+    return DEFAULT_FRAME_RATE;
+  }
+}
+
+function persistSessionFrameRate(frameRate: number): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.sessionStorage.setItem(PLAYBACK_STORAGE_KEY, JSON.stringify({ frameRate }));
+  } catch {
+    // Ignore storage restrictions.
+  }
+}
 const MAX_INSPECTOR_EVENTS = 250;
 
 export const DEFAULT_VIDEO_SETTINGS: VideoSettings = {
@@ -71,6 +114,95 @@ function persistVideoSettings(settings: VideoSettings): void {
   }
 }
 
+export const LOG_DOCK_MIN_HEIGHT = 120;
+export const LOG_DOCK_DEFAULT_HEIGHT = 230;
+/** The dock may take at most this share of the viewport height. */
+export const LOG_DOCK_MAX_VIEWPORT_FRACTION = 0.55;
+export const LOG_HUD_MIN_OPACITY = 0.25;
+export const LOG_HUD_MAX_OPACITY = 0.95;
+export const LOG_HUD_LINE_CHOICES: readonly number[] = [6, 12, 24];
+
+export const DEFAULT_LOG_VIEW: LogViewState = {
+  mode: 'hidden',
+  dockHeight: LOG_DOCK_DEFAULT_HEIGHT,
+  hudOpacity: 0.72,
+  hudLines: 12,
+  hudAutoFade: false,
+  hudPinned: false,
+  timestamps: 'off',
+  filter: 'serial',
+  query: '',
+  regex: false,
+};
+
+const LOG_MODES: readonly LogMode[] = ['hidden', 'dock', 'hud'];
+const LOG_FILTERS: readonly LogFilter[] = ['all', 'serial', 'warn', 'error', 'engine'];
+const LOG_TIMESTAMP_MODES: readonly LogTimestampMode[] = ['off', 'relative', 'clock'];
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+export function maxLogDockHeight(): number {
+  if (typeof window === 'undefined') {
+    return 480;
+  }
+  return Math.max(LOG_DOCK_MIN_HEIGHT, Math.floor(window.innerHeight * LOG_DOCK_MAX_VIEWPORT_FRACTION));
+}
+
+/** Returns a complete, in-range log view from stored or caller-supplied fields. */
+function sanitizeLogView(raw: Partial<LogViewState>, base: LogViewState): LogViewState {
+  const num = (value: unknown, fallback: number): number =>
+    typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  const hudLines = num(raw.hudLines, base.hudLines);
+  return {
+    mode: LOG_MODES.includes(raw.mode as LogMode) ? (raw.mode as LogMode) : base.mode,
+    dockHeight: Math.round(clamp(num(raw.dockHeight, base.dockHeight), LOG_DOCK_MIN_HEIGHT, maxLogDockHeight())),
+    hudOpacity: clamp(num(raw.hudOpacity, base.hudOpacity), LOG_HUD_MIN_OPACITY, LOG_HUD_MAX_OPACITY),
+    hudLines: LOG_HUD_LINE_CHOICES.includes(hudLines) ? hudLines : base.hudLines,
+    hudAutoFade: typeof raw.hudAutoFade === 'boolean' ? raw.hudAutoFade : base.hudAutoFade,
+    hudPinned: typeof raw.hudPinned === 'boolean' ? raw.hudPinned : base.hudPinned,
+    timestamps: LOG_TIMESTAMP_MODES.includes(raw.timestamps as LogTimestampMode)
+      ? (raw.timestamps as LogTimestampMode)
+      : base.timestamps,
+    filter: LOG_FILTERS.includes(raw.filter as LogFilter) ? (raw.filter as LogFilter) : base.filter,
+    query: typeof raw.query === 'string' ? raw.query : base.query,
+    regex: typeof raw.regex === 'boolean' ? raw.regex : base.regex,
+  };
+}
+
+function loadPersistedLogView(): LogViewState {
+  if (typeof window === 'undefined') {
+    return { ...DEFAULT_LOG_VIEW };
+  }
+  try {
+    const raw = window.localStorage.getItem(LOG_VIEW_STORAGE_KEY);
+    if (!raw) {
+      return { ...DEFAULT_LOG_VIEW };
+    }
+    const parsed = JSON.parse(raw) as Partial<LogViewState>;
+    // The search box and the overlay pin are for the moment, not for next time.
+    return sanitizeLogView({ ...parsed, query: '', regex: false, hudPinned: false }, DEFAULT_LOG_VIEW);
+  } catch {
+    return { ...DEFAULT_LOG_VIEW };
+  }
+}
+
+function persistLogView(view: LogViewState): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    const { mode, dockHeight, hudOpacity, hudLines, hudAutoFade, timestamps, filter } = view;
+    window.localStorage.setItem(
+      LOG_VIEW_STORAGE_KEY,
+      JSON.stringify({ mode, dockHeight, hudOpacity, hudLines, hudAutoFade, timestamps, filter }),
+    );
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
+
 function detectInitialGfxMode(): GfxMode {
   if (typeof window === 'undefined') {
     return 'bloom';
@@ -85,7 +217,11 @@ export class FastLEDEngineStore {
   private state: EngineState;
   private readonly listeners = new Set<Listener>();
   private readonly uiValueListeners = new Map<string, Set<Listener>>();
-  private nextConsoleId = 1;
+  private readonly consoleLog = new ConsoleLog();
+  private logView: LogViewState = loadPersistedLogView();
+  private readonly logViewListeners = new Set<Listener>();
+  private perf: PerfStats = { fps: 0, renderFps: 0, frameTimeMs: 0, frameCount: 0 };
+  private readonly perfListeners = new Set<Listener>();
   private nextInspectorId = 1;
   private pendingUiChanges: Record<string, UIValue> = {};
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -95,6 +231,8 @@ export class FastLEDEngineStore {
       status: 'booting',
       errorMessage: null,
       running: false,
+      frameRate: loadSessionFrameRate(),
+      canvasEpoch: 0,
       title: 'FastLED',
       description: '',
       gfxMode: detectInitialGfxMode(),
@@ -109,9 +247,6 @@ export class FastLEDEngineStore {
       strips: [],
       uiElements: [],
       uiValues: {},
-      perf: { fps: 0, renderFps: 0, frameTimeMs: 0, frameCount: 0 },
-      serialLines: [],
-      debugLines: [],
       inspectorEvents: [],
       inspectorPaused: false,
       recording: false,
@@ -129,6 +264,7 @@ export class FastLEDEngineStore {
       terminalAvailable: false,
       toast: null,
     };
+    this.consoleLog.setUnreadTracking(this.logView.mode === 'hidden');
   }
 
   subscribe = (listener: Listener): (() => void) => {
@@ -188,6 +324,32 @@ export class FastLEDEngineStore {
     this.update({ running });
   }
 
+  setFrameRate(frameRate: number): void {
+    if (!FRAME_RATE_CHOICES.includes(frameRate) || this.state.frameRate === frameRate) {
+      return;
+    }
+    persistSessionFrameRate(frameRate);
+    this.update({ frameRate });
+  }
+
+  /**
+   * Returns the store to its pre-setup() state for a sketch restart. The log
+   * is kept, and so are the user's renderer, video and log-view choices.
+   */
+  resetSketch(): void {
+    this.pendingUiChanges = {};
+    this.setPerf({ fps: 0, renderFps: 0, frameTimeMs: 0, frameCount: 0 });
+    this.update({
+      status: 'booting',
+      errorMessage: null,
+      running: false,
+      strips: [],
+      uiElements: [],
+      uiValues: {},
+      canvasEpoch: this.state.canvasEpoch + 1,
+    });
+  }
+
   setCapabilities(capabilities: WorkerCapabilities, renderOnMainThread: boolean): void {
     this.update({ capabilities, renderOnMainThread });
   }
@@ -213,8 +375,20 @@ export class FastLEDEngineStore {
     this.update({ terminalAvailable });
   }
 
+  subscribePerf = (listener: Listener): (() => void) => {
+    this.perfListeners.add(listener);
+    return () => {
+      this.perfListeners.delete(listener);
+    };
+  };
+
+  getPerf = (): PerfStats => this.perf;
+
   setPerf(perf: PerfStats): void {
-    this.update({ perf });
+    this.perf = perf;
+    for (const listener of this.perfListeners) {
+      listener();
+    }
   }
 
   setRecording(recording: boolean): void {
@@ -353,37 +527,50 @@ export class FastLEDEngineStore {
     return out;
   }
 
-  appendConsole(channel: ConsoleEntry['channel'], level: ConsoleEntry['level'], text: string): void {
-    const entry: ConsoleEntry = {
-      id: this.nextConsoleId++,
-      channel,
-      level,
-      text,
-      timestamp: Date.now(),
+  subscribeConsole = (listener: Listener): (() => void) => this.consoleLog.subscribe(listener);
+
+  getConsoleSnapshot = (): ConsoleSnapshot => this.consoleLog.getSnapshot();
+
+  /** Queues a log line; subscribers see it on the next animation frame. */
+  appendConsole(channel: ConsoleChannel, level: ConsoleLevel, text: string): void {
+    this.consoleLog.append(channel, level, text);
+  }
+
+  /** Commits queued log lines immediately instead of on the next frame. */
+  flushConsole(): void {
+    this.consoleLog.flush();
+  }
+
+  clearConsole(channel?: ConsoleChannel): void {
+    this.consoleLog.clear(channel);
+  }
+
+  subscribeLogView = (listener: Listener): (() => void) => {
+    this.logViewListeners.add(listener);
+    return () => {
+      this.logViewListeners.delete(listener);
     };
-    if (channel === 'serial') {
-      const next =
-        this.state.serialLines.length >= MAX_CONSOLE_LINES
-          ? [...this.state.serialLines.slice(-(MAX_CONSOLE_LINES - 1)), entry]
-          : [...this.state.serialLines, entry];
-      this.update({ serialLines: next });
-    } else {
-      const next =
-        this.state.debugLines.length >= MAX_CONSOLE_LINES
-          ? [...this.state.debugLines.slice(-(MAX_CONSOLE_LINES - 1)), entry]
-          : [...this.state.debugLines, entry];
-      this.update({ debugLines: next });
+  };
+
+  getLogView = (): LogViewState => this.logView;
+
+  setLogView(patch: Partial<LogViewState>): void {
+    const next = sanitizeLogView({ ...this.logView, ...patch }, this.logView);
+    const keys = Object.keys(next) as Array<keyof LogViewState>;
+    if (keys.every((key) => next[key] === this.logView[key])) {
+      return;
+    }
+    this.logView = next;
+    persistLogView(next);
+    this.consoleLog.setUnreadTracking(next.mode === 'hidden');
+    for (const listener of this.logViewListeners) {
+      listener();
     }
   }
 
-  clearConsole(channel?: ConsoleEntry['channel']): void {
-    if (channel === 'serial') {
-      this.update({ serialLines: [] });
-    } else if (channel === 'debug') {
-      this.update({ debugLines: [] });
-    } else {
-      this.update({ serialLines: [], debugLines: [] });
-    }
+  /** Shows the given log view, or hides the logs if it is already showing. */
+  toggleLogMode(mode: Exclude<LogMode, 'hidden'>): void {
+    this.setLogView({ mode: this.logView.mode === mode ? 'hidden' : mode });
   }
 
   recordInspectorEvent(direction: 'in' | 'out', payload: unknown): void {
