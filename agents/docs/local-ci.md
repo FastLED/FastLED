@@ -12,9 +12,9 @@ before the push.
 |---|---|---|
 | Docs, skills, agent files | nothing | lint stamp |
 | Python in `ci/` | `uv run pytest ci/tests/test_<name>.py`, and the tests that `git grep -l <module> ci/tests` finds | `uv run pytest ci/tests -n 8 --dist loadgroup`, lint stamp |
-| Shared C++: `src/fl`, other `src/`, `tests/` | `bash test <TestName>` | `bash test --cpp`, lint stamp |
+| Shared C++: `src/fl`, other `src/`, `tests/` | `bash test <TestName>` | `bash test --cpp`, `bash compile uno --examples Blink` unless only `tests/` changed, lint stamp |
 | One platform's directory | `bash test <TestName>` for its host tests | `bash compile <board> --examples Blink` for each board that `ci/changed_targets.py` names (it can be two, as for I2S), `bash test --cpp`, lint stamp; the real board if one is attached |
-| `examples/AutoResearch` | `bash compile esp32s3 --examples AutoResearch` | the same on the final commit, `bash compile lpc845 --examples AutoResearch` if small boards compile the changed code, lint stamp |
+| `examples/AutoResearch` | `bash compile <board> --examples AutoResearch` for a board that compiles the changed code | the same on the final commit, for one board of each platform that compiles the changed code: `esp32s3` for common code, `lpc845` for the low-memory version; lint stamp |
 | WASM frontend | its `ci/tests/test_wasm_*.py`, with `--runslow` | the same tests, `bash lint --js`, `bash compile wasm --examples Blink`, lint stamp |
 
 - **One platform is enough for shared code.** FastLED normalizes compiler
@@ -39,6 +39,7 @@ under load. Treat them as proportions, not promises.
 | `uv run pytest ci/tests`, one process | 756 s |
 | The same with `-n 8 --dist loadgroup` | 149 s |
 | The 111 slow Python tests: `uv run pytest ci/tests -m slow --runslow` | 195 s |
+| `bash compile uno --examples Blink` | 28 s |
 | Build and deploy of one ESP32 AutoResearch image | 96 s |
 
 - **The C++ suite is a compile job.** Run it once, on the final state, and leave

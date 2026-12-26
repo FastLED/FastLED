@@ -56,9 +56,9 @@ threads, failed checks, the state of `master`, and the form of the attestation.
 
 ## Steps
 
-1. Run the checker from step 7 first. It may still list a missing or outdated
-   attestation and missing commits of `master`, because the next steps fix those. If
-   it lists anything else, fix that first or use the merge queue.
+1. Run the checker from step 7 first. It may still list missing commits of `master`
+   and anything about the attestation, because the next steps fix those. If it lists
+   anything else, fix that first or use the merge queue.
    Find the board with `fbuild port scan`. Claim it if other sessions share the
    machine, and select it by serial number, because port names move.
 2. Merge current `master` into the branch, because nothing else tests the merged
