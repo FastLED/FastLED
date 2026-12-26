@@ -282,9 +282,12 @@ FL_TEST_CASE("ChunkedReader/Writer: Round-trip test") {
 FL_TEST_CASE("ChunkedReader: Rejects invalid, signed, and overflowing hex sizes (#5875)") {
     const char* badChunks[] = {
         "10000000000000005\r\nHello\r\n",  // 2^64 + 5
+        "100000005\r\nHello\r\n",          // 2^32 + 5 (overflows 32-bit size_t)
         "-5\r\nHello\r\n",
         "+5\r\nHello\r\n",
         "5x\r\nHello\r\n",
+        "5 \r\nHello\r\n",                 // trailing WS without ';' (RFC 9112 §7.1.1)
+        "5\t\r\nHello\r\n",                // trailing HTAB without ';'
         "\r\nHello\r\n",
         " ;ext=1\r\nHello\r\n",
     };
@@ -292,13 +295,37 @@ FL_TEST_CASE("ChunkedReader: Rejects invalid, signed, and overflowing hex sizes 
     for (const char* chunk : badChunks) {
         fl::net::http::ChunkedReader reader;
         reader.feed(asSpan(chunk));
-        FL_CHECK_FALSE(reader.hasChunk());
-        FL_CHECK_FALSE(reader.isFinal());
+        if (sizeof(size_t) == 4 || fl::string(chunk).find("100000005") == fl::string::npos) {
+            FL_CHECK_FALSE(reader.hasChunk());
+            FL_CHECK_FALSE(reader.isFinal());
+            FL_CHECK(reader.hasError());
+            // Sticky until reset(); subsequent feeds do not recover.
+            reader.feed(asSpan("5\r\nHello\r\n"));
+            FL_CHECK_FALSE(reader.hasChunk());
+            FL_CHECK(reader.hasError());
+            reader.reset();
+            FL_CHECK_FALSE(reader.hasError());
+            reader.feed(asSpan("5\r\nHello\r\n"));
+            FL_CHECK(reader.hasChunk());
+        }
+    }
+
+    // Incomplete chunk-size line does NOT set hasError().
+    {
+        fl::net::http::ChunkedReader partial;
+        partial.feed(asSpan("5"));
+        FL_CHECK_FALSE(partial.hasError());
+        FL_CHECK_FALSE(partial.hasChunk());
+        partial.feed(asSpan("\r\nHello\r\n"));
+        FL_CHECK_FALSE(partial.hasError());
+        FL_REQUIRE(partial.hasChunk());
+        FL_CHECK_EQ(partial.nextChunkSize(), size_t(5));
     }
 
     // Trailing OWS before chunk extension is valid per RFC 9112.
     fl::net::http::ChunkedReader reader;
     reader.feed(asSpan("5 \t;ext=1\r\nHello\r\n"));
+    FL_CHECK_FALSE(reader.hasError());
     FL_REQUIRE(reader.hasChunk());
     FL_CHECK_EQ(reader.nextChunkSize(), size_t(5));
 }

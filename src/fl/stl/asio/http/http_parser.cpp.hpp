@@ -127,16 +127,17 @@ void HttpRequestParser::feed(fl::span<const u8> data) FL_NO_EXCEPT {
                 if (parseHeaders()) {
 
                     // Check if body is expected
-                    auto contentLength = getHeader("Content-Length");
                     auto transferEncoding = getHeader("Transfer-Encoding");
-                    (void)contentLength;
+                    const bool hasChunkedTE = transferEncoding.has_value() &&
+                        toLower(transferEncoding.value()).find("chunked") != fl::string::npos;
 
-                    if (mInvalidContentLength) {
+                    if (mInvalidContentLength || (mHasContentLength && hasChunkedTE)) {
+                        // RFC 9112 §6.3 rule 3: reject ambiguous Content-Length + Transfer-Encoding
                         mContentLength = 0;
+                        mIsChunked = false;
                         mHasError = true;
                         mState = COMPLETE;
-                    } else if (transferEncoding.has_value() &&
-                        toLower(transferEncoding.value()).find("chunked") != fl::string::npos) {
+                    } else if (hasChunkedTE) {
                         mIsChunked = true;
                         mState = READ_BODY;
                     } else if (mHasContentLength) {
@@ -169,6 +170,10 @@ void HttpRequestParser::feed(fl::span<const u8> data) FL_NO_EXCEPT {
 
 bool HttpRequestParser::isComplete() const FL_NO_EXCEPT {
     return mState == COMPLETE;
+}
+
+bool HttpRequestParser::hasError() const FL_NO_EXCEPT {
+    return mHasError;
 }
 
 HttpRequestPtrConst HttpRequestParser::getRequest() FL_NO_EXCEPT {
@@ -286,7 +291,12 @@ void HttpRequestParser::parseBody() FL_NO_EXCEPT {
             (void)result;
         }
 
-        // Check if final chunk received
+        // Check if chunk size parsing failed or final chunk received
+        if (mChunkedReader->hasError()) {
+            mHasError = true;
+            mState = COMPLETE;
+            return;
+        }
         if (mChunkedReader->isFinal()) {
             mState = COMPLETE;
         }
@@ -374,16 +384,17 @@ void HttpResponseParser::feed(fl::span<const u8> data) FL_NO_EXCEPT {
                 if (parseHeaders()) {
 
                     // Check if body is expected
-                    auto contentLength = getHeader("Content-Length");
                     auto transferEncoding = getHeader("Transfer-Encoding");
-                    (void)contentLength;
+                    const bool hasChunkedTE = transferEncoding.has_value() &&
+                        toLower(transferEncoding.value()).find("chunked") != fl::string::npos;
 
-                    if (mInvalidContentLength) {
+                    if (mInvalidContentLength || (mHasContentLength && hasChunkedTE)) {
+                        // RFC 9112 §6.3 rule 3: reject ambiguous Content-Length + Transfer-Encoding
                         mContentLength = 0;
+                        mIsChunked = false;
                         mHasError = true;
                         mState = COMPLETE;
-                    } else if (transferEncoding.has_value() &&
-                        toLower(transferEncoding.value()).find("chunked") != fl::string::npos) {
+                    } else if (hasChunkedTE) {
                         mIsChunked = true;
                         mState = READ_BODY;
                     } else if (mHasContentLength) {
@@ -416,6 +427,10 @@ void HttpResponseParser::feed(fl::span<const u8> data) FL_NO_EXCEPT {
 
 bool HttpResponseParser::isComplete() const FL_NO_EXCEPT {
     return mState == COMPLETE;
+}
+
+bool HttpResponseParser::hasError() const FL_NO_EXCEPT {
+    return mHasError;
 }
 
 HttpResponsePtrConst HttpResponseParser::getResponse() FL_NO_EXCEPT {
@@ -543,7 +558,12 @@ void HttpResponseParser::parseBody() FL_NO_EXCEPT {
             (void)result;
         }
 
-        // Check if final chunk received
+        // Check if chunk size parsing failed or final chunk received
+        if (mChunkedReader->hasError()) {
+            mHasError = true;
+            mState = COMPLETE;
+            return;
+        }
         if (mChunkedReader->isFinal()) {
             mState = COMPLETE;
         }

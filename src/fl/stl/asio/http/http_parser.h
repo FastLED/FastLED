@@ -46,10 +46,15 @@ public:
     // Feed raw bytes received from a socket into the parser (incremental/streaming)
     void feed(fl::span<const u8> data) FL_NO_EXCEPT;
 
-    // Check if request is complete
+    // Check if request reached terminal state (parsed or rejected; see hasError())
     bool isComplete() const FL_NO_EXCEPT;
 
-    // Get parsed request as shared_ptr (zero-copy handoff, returns null if not complete)
+    // Check if the request was rejected due to invalid framing or header values.
+    // Sticky until reset() or getRequest() consumes the terminal state.
+    bool hasError() const FL_NO_EXCEPT;
+
+    // Get parsed request as shared_ptr (zero-copy handoff; returns null and resets
+    // when complete with an error, or returns null without resetting if incomplete)
     HttpRequestPtrConst getRequest() FL_NO_EXCEPT;
 
     // Reset state
@@ -60,7 +65,7 @@ public:
         READ_REQUEST_LINE,  // "POST /rpc HTTP/1.1\r\n"
         READ_HEADERS,       // "Header: Value\r\n" ... "\r\n"
         READ_BODY,          // Body content (chunked or Content-Length)
-        COMPLETE            // Request fully parsed
+        COMPLETE            // Terminal state: request parsed or rejected (check hasError())
     };
 
     // Debug getters (public for testing)
@@ -112,10 +117,15 @@ public:
     // Feed raw bytes received from a socket into the parser (incremental/streaming)
     void feed(fl::span<const u8> data) FL_NO_EXCEPT;
 
-    // Check if response is complete
+    // Check if response reached terminal state (parsed or rejected; see hasError())
     bool isComplete() const FL_NO_EXCEPT;
 
-    // Get parsed response as shared_ptr (zero-copy handoff, returns null if not complete)
+    // Check if the response was rejected due to invalid status, framing, or header values.
+    // Sticky until reset() or getResponse() consumes the terminal state.
+    bool hasError() const FL_NO_EXCEPT;
+
+    // Get parsed response as shared_ptr (zero-copy handoff; returns null and resets
+    // when complete with an error, or returns null without resetting if incomplete)
     HttpResponsePtrConst getResponse() FL_NO_EXCEPT;
 
     // Reset state
@@ -126,7 +136,7 @@ public:
         READ_STATUS_LINE,   // "HTTP/1.1 200 OK\r\n"
         READ_HEADERS,       // "Header: Value\r\n" ... "\r\n"
         READ_BODY,          // Body content (chunked or Content-Length)
-        COMPLETE            // Response fully parsed
+        COMPLETE            // Terminal state: response parsed or rejected (check hasError())
     };
 
     // Debug getters (public for testing)

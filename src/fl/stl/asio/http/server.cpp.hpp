@@ -475,7 +475,7 @@ size_t Server::process_requests() FL_NO_EXCEPT {
         // Try to read request
         optional<Request> req = read_request(client);
         if (client.badRequest) {
-            send_response(client.fd, Response::bad_request("Invalid Content-Length"));
+            send_response(client.fd, Response::bad_request("Invalid Content-Length or Transfer-Encoding"));
             close_client(index);
             requests_processed++;
             continue;
@@ -572,6 +572,7 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
 
     // Parse headers
     bool has_content_length = false;
+    bool has_transfer_encoding = false;
     size_t content_length_val = 0;
     for (size_t i = 1; i < lines.size(); ++i) {
         string line = trim(lines[i]);
@@ -581,7 +582,9 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
         if (colon_pos != string::npos) {
             string name = trim(line.substr(0, colon_pos));
             string value = trim(line.substr(colon_pos + 1));
-            if (iequals(name, "Content-Length")) {
+            if (iequals(name, "Transfer-Encoding")) {
+                has_transfer_encoding = true;
+            } else if (iequals(name, "Content-Length")) {
                 size_t parsed_len = 0;
                 if (!parse_content_length(value, parsed_len) ||
                     (has_content_length && parsed_len != content_length_val)) {
@@ -593,6 +596,11 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
             }
             req.mHeaders[name] = value;
         }
+    }
+
+    if (has_content_length && has_transfer_encoding) {
+        client.badRequest = true;
+        return nullopt;
     }
 
     // Read body if Content-Length present
