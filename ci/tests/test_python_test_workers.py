@@ -29,8 +29,10 @@ def test_a_small_machine_gets_no_more_workers_than_processors() -> None:
     assert "-n 2 --dist loadgroup" in command(cpus=2)
 
 
-def test_no_parallel_runs_the_suite_in_one_process() -> None:
-    assert " -n " not in command(no_parallel="1")
+@pytest.mark.parametrize("value", ["1", "yes"])
+def test_no_parallel_runs_the_suite_in_one_process(value: str) -> None:
+    """Any value counts, as it does for the runner that starts this suite."""
+    assert " -n " not in command(no_parallel=value)
 
 
 def test_verbose_output_needs_one_process() -> None:
