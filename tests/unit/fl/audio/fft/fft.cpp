@@ -19,6 +19,7 @@
 #include "fl/stl/malloc.h"
 #include "fl/stl/thread.h"
 #include "fl/stl/vector.h"
+#include "third_party/cq_kernel/kiss_fft.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -82,6 +83,15 @@ bool allowMalloc(size_t) FL_NO_EXCEPT {
     return true;
 }
 
+float difference(fl::span<const float> a, fl::span<const float> b) FL_NO_EXCEPT {
+    FL_REQUIRE_EQ(a.size(), b.size());
+    float sum = 0.0f;
+    for (fl::size i = 0; i < a.size(); ++i) {
+        sum += fl::abs(a[i] - b[i]);
+    }
+    return sum;
+}
+
 // Runs one FFT that gets `budget` allocations. Returns false when that was
 // enough. A new thread has no scratch buffers yet. Afterwards, with enough
 // memory, the same FFT has to work: a half-built one must not be in the cache.
@@ -94,6 +104,11 @@ bool runShortOfMemory(fl::audio::fft::Mode mode, int samples, int budget) {
     Bins expected(24);
     fft.run(tone, &expected, args);
     fft.clear();
+    // Bins reuse up to 32 old buffers. Take them all.
+    fl::vector<Bins> taken(32, Bins(24));
+    for (Bins &bins : taken) {
+        fft.run(fl::span<const fl::i16>(), &bins, args);
+    }
     Bins out(24);
     fl::thread worker([&]() {
         gMallocRefused = false;
@@ -105,25 +120,20 @@ bool runShortOfMemory(fl::audio::fft::Mode mode, int samples, int budget) {
     });
     worker.join();
     FL_CHECK_EQ(out.raw().size(), out.linear().size());
-    FL_CHECK_EQ(out.db().size(), out.raw().size());
-    FL_CHECK_EQ(out.rawNormalized().size(), out.raw().size());
-
-    float sum = 0.0f;
-    float difference = 0.0f;
-    for (fl::size i = 0; i < out.raw().size(); ++i) {
-        sum += out.raw()[i];
-        difference += fl::abs(out.raw()[i] - expected.raw()[i]);
+    const fl::vector<float> zeros(out.raw().size(), 0.0f);
+    const bool silent = difference(out.raw(), zeros) == 0.0f;
+    if (silent) {
+        FL_CHECK_EQ(difference(out.db(), zeros), 0.0f);
+        FL_CHECK_EQ(difference(out.rawNormalized(), zeros), 0.0f);
+    } else {
+        FL_CHECK_EQ(difference(out.raw(), expected.raw()), 0.0f);
+        FL_CHECK_EQ(difference(out.db(), expected.db()), 0.0f);
+        FL_CHECK_EQ(difference(out.rawNormalized(), expected.rawNormalized()), 0.0f);
     }
-    FL_CHECK((sum == 0.0f || difference == 0.0f)); // silence or right
 
     Bins again(24);
     fft.run(tone, &again, args);
-    FL_REQUIRE_EQ(again.raw().size(), expected.raw().size());
-    difference = 0.0f;
-    for (fl::size i = 0; i < again.raw().size(); ++i) {
-        difference += fl::abs(again.raw()[i] - expected.raw()[i]);
-    }
-    FL_CHECK_EQ(difference, 0.0f);
+    FL_CHECK_EQ(difference(again.raw(), expected.raw()), 0.0f);
     return gMallocRefused;
 }
 } // namespace
@@ -150,6 +160,19 @@ FL_TEST_CASE("an FFT survives every failing allocation") {
         FL_CHECK_LT(budget, 1000);
     }
     fl::libc_impl::set_malloc_hook(nullptr);
+}
+
+FL_TEST_CASE("a one-point transform stays inside its plan") {
+    kiss_fft_cfg cfg = kiss_fft_alloc(1, 0, nullptr, nullptr);
+    FL_REQUIRE(cfg != nullptr);
+    kiss_fft_cpx in;
+    kiss_fft_cpx out;
+    in.r = 3;
+    in.i = 4;
+    kiss_fft(cfg, &in, &out); // the sanitizer build checks the bounds
+    fl::free(cfg);
+    FL_CHECK_EQ(out.r, in.r);
+    FL_CHECK_EQ(out.i, in.i);
 }
 
 FL_TEST_CASE("fft tester 512") {
