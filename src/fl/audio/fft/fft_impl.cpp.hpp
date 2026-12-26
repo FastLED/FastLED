@@ -980,7 +980,9 @@ class Context {
         mHybridSmallFs = static_cast<float>(sr) / 8.0f;
         mHybridSmallFft =
             kiss_fftr_alloc(mHybridSmallN, 0, nullptr, nullptr);
-        if (!mHybridMidFft || !mHybridSmallFft) mReady = false;
+        // There is no plan for an odd count; runHybrid() then skips the bass.
+        const bool hasBass = mHybridSmallN % 2 == 0;
+        if (!mHybridMidFft || (hasBass && !mHybridSmallFft)) mReady = false;
         mHybridSmallFftOut.resize(mHybridSmallN);
         computeWindow(mHybridBassWindow, mHybridSmallN, mWindow);
 

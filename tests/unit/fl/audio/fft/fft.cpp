@@ -162,6 +162,20 @@ FL_TEST_CASE("an FFT survives every failing allocation") {
     fl::libc_impl::set_malloc_hook(nullptr);
 }
 
+FL_TEST_CASE("CQ_HYBRID works without a bass FFT for its sample count") {
+    using namespace fl::audio::fft;
+    // 520 / 8 = 65 samples for the bass, and there is no plan for an odd count.
+    fl::vector<fl::i16> tone(520);
+    for (fl::size i = 0; i < tone.size(); ++i) {
+        tone[i] = static_cast<fl::i16>(10000 * fl::sinf(static_cast<float>(i)));
+    }
+    Bins out(24);
+    FFT().run(tone, &out, Args(520, 24, 100.0f, 5000.0f, 22050, Mode::CQ_HYBRID));
+    const fl::vector<float> zeros(24, 0.0f);
+    FL_CHECK_GT(difference(out.raw(), zeros), 0.0f);
+    FL_CHECK_GT(difference(out.linear(), zeros), 0.0f);
+}
+
 FL_TEST_CASE("a one-point transform stays inside its plan") {
     kiss_fft_cfg cfg = kiss_fft_alloc(1, 0, nullptr, nullptr);
     FL_REQUIRE(cfg != nullptr);
