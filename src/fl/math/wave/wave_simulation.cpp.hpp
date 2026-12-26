@@ -28,6 +28,20 @@ fl::u8 half_duplex_blend_linear(fl::u16 x) FL_NO_EXCEPT {
     return x >> 8;
 }
 
+fl::u8 wave_to_u8(fl::i16 value, bool half_duplex,
+                  fl::U8EasingFunction mode) FL_NO_EXCEPT {
+    if (half_duplex) {
+        const fl::u16 v2 = static_cast<fl::u16>(value);
+        switch (mode) {
+        case fl::U8EasingFunction::WAVE_U8_MODE_LINEAR:
+            return half_duplex_blend_linear(v2);
+        case fl::U8EasingFunction::WAVE_U8_MODE_SQRT:
+            return half_duplex_blend_sqrt_q15(v2);
+        }
+    }
+    return static_cast<fl::u8>((static_cast<fl::u16>(value) + 32768) >> 8);
+}
+
 } // namespace
 
 namespace fl {
@@ -141,17 +155,64 @@ i8 WaveSimulation2D::geti8(fl::size x, fl::size y) const FL_NO_EXCEPT {
 }
 
 u8 WaveSimulation2D::getu8(fl::size x, fl::size y) const FL_NO_EXCEPT {
-    i16 value = geti16(x, y);
-    if (mSim->getHalfDuplex()) {
-        u16 v2 = static_cast<u16>(value);
-        switch (mU8Mode) {
-        case U8EasingFunction::WAVE_U8_MODE_LINEAR:
-            return half_duplex_blend_linear(v2);
-        case U8EasingFunction::WAVE_U8_MODE_SQRT:
-            return half_duplex_blend_sqrt_q15(v2);
+    return wave_to_u8(geti16(x, y), mSim->getHalfDuplex(), mU8Mode);
+}
+
+void WaveSimulation2D::getu8Row(fl::size x, fl::size y,
+                                fl::span<u8> out) const FL_NO_EXCEPT {
+    // The grid is empty when it did not fit in memory, and real() lets a caller
+    // assign one of another size. getu8() reads cells outside of it as 0.
+    // Divide, because outer size * multiplier can wrap.
+    const u32 mult = fl::max(1, mMultiplier);
+    const bool in_grid = y < mOuterHeight && x <= mOuterWidth &&
+                         out.size() <= mOuterWidth - x &&
+                         mSim->getWidth() / mult >= mOuterWidth &&
+                         mSim->getHeight() / mult >= mOuterHeight;
+    // The change grid overrides single cells, so it keeps the cell-wise path.
+    if (in_grid && !mUseChangeGrid) {
+        switch (mMultiplier) {
+        case 1:
+            averageRow<1>(x, y, out);
+            return;
+        case 2:
+            averageRow<2>(x, y, out);
+            return;
+        case 4:
+            averageRow<4>(x, y, out);
+            return;
+        case 8:
+            averageRow<8>(x, y, out);
+            return;
         }
     }
-    return static_cast<u8>(((static_cast<u16>(value) + 32768)) >> 8);
+    for (fl::size i = 0; i < out.size(); ++i) {
+        out[i] = getu8(x + i, y);
+    }
+}
+
+// Averages kMultiplier x kMultiplier blocks like geti16(). The constant
+// divisor avoids a division per cell.
+template <u32 kMultiplier>
+void WaveSimulation2D::averageRow(fl::size x, fl::size y,
+                                  fl::span<u8> out) const FL_NO_EXCEPT {
+    fl::span<const i16> rows[kMultiplier];
+    for (u32 j = 0; j < kMultiplier; ++j) {
+        rows[j] = mSim->getRow(y * kMultiplier + j)
+                      .subspan(x * kMultiplier, out.size() * kMultiplier);
+    }
+    // Copies: a write through `out` could alias the members.
+    const bool half_duplex = mSim->getHalfDuplex();
+    const U8EasingFunction mode = mU8Mode;
+    for (fl::size i = 0; i < out.size(); ++i) {
+        i32 sum = 0;
+        for (u32 j = 0; j < kMultiplier; ++j) {
+            for (u32 k = 0; k < kMultiplier; ++k) {
+                sum += rows[j][i * kMultiplier + k];
+            }
+        }
+        const i32 mean = sum / static_cast<i32>(kMultiplier * kMultiplier);
+        out[i] = wave_to_u8(static_cast<i16>(mean), half_duplex, mode);
+    }
 }
 
 bool WaveSimulation2D::has(fl::size x, fl::size y) const FL_NO_EXCEPT {

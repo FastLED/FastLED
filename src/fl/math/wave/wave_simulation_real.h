@@ -10,6 +10,7 @@ Based on works and code by Shawn Silverman.
 
 #include "fl/stl/stdint.h"
 
+#include "fl/stl/span.h"
 #include "fl/stl/vector.h"
 #include "fl/stl/noexcept.h"
 
@@ -196,6 +197,10 @@ class WaveSimulation2D_Real {
     // in the range [-32768, 32767].
     i16 geti16(fl::size x, fl::size y) const FL_NO_EXCEPT;
     i16 geti16Previous(fl::size x, fl::size y) const FL_NO_EXCEPT;
+
+    // Inner cells of row y in Q15, the same values as geti16(). Empty if y is
+    // out of range. Valid until the next update(), assignment or destruction.
+    fl::span<const i16> getRow(fl::size y) const FL_NO_EXCEPT;
 
     i8 geti8(fl::size x, fl::size y) const FL_NO_EXCEPT {
         return static_cast<i8>(geti16(x, y) >> 8);
