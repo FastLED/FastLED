@@ -1,5 +1,5 @@
 import { CloseIcon } from './icons.tsx';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   DEFAULT_VIDEO_SETTINGS,
   LOG_DOCK_DEFAULT_HEIGHT,
@@ -256,23 +256,27 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
   const codecs = useMemo(() => (open ? probeVideoCodecs() : []), [open]);
   const [replaced, setReplaced] = useState<string | null>(null);
 
+  // A codec this browser cannot record would fail when recording starts;
+  // show the one that will be used instead, and say which one it replaces.
+  const showUsable = useCallback((wanted: VideoSettings) => {
+    const usable = pickSupportedMimeType(wanted.videoCodec);
+    if (usable && usable !== wanted.videoCodec) {
+      setDraft({ ...wanted, videoCodec: usable });
+      setReplaced(wanted.videoCodec);
+    } else {
+      setDraft(wanted);
+      setReplaced(null);
+    }
+  }, []);
+
   useEffect(() => {
     if (!open) {
       setDraft(settings);
       setReplaced(null);
       return;
     }
-    // A saved codec this browser cannot record would fail when recording
-    // starts; show the one that will be used instead.
-    const usable = pickSupportedMimeType(settings.videoCodec);
-    if (usable && usable !== settings.videoCodec) {
-      setDraft({ ...settings, videoCodec: usable });
-      setReplaced(settings.videoCodec);
-    } else {
-      setDraft(settings);
-      setReplaced(null);
-    }
-  }, [settings, open]);
+    showUsable(settings);
+  }, [settings, open, showUsable]);
 
   const noCodec = open && codecs.every((c) => !c.supported);
   const label = (mime: string): string => codecs.find((c) => c.mime === mime)?.label ?? mime;
@@ -451,7 +455,7 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
           id="video-settings-reset"
           type="button"
           className="fl-btn"
-          onClick={() => setDraft({ ...DEFAULT_VIDEO_SETTINGS })}
+          onClick={() => showUsable({ ...DEFAULT_VIDEO_SETTINGS })}
         >
           Reset Defaults
         </button>
