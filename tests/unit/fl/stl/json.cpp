@@ -15,6 +15,7 @@
 #include "fl/log/log.h"
 #include "fl/math/math.h"
 #include "fl/stl/allocator.h"
+#include "fl/stl/malloc.h"
 #include "fl/stl/vector.h"
 #include "fl/math/math.h"
 #include "fl/stl/move.h"
@@ -2921,6 +2922,63 @@ FL_TEST_CASE("json parse - a large integer next to a float keeps its value") {
     FL_CHECK_EQ(large[1].as_int().value_or(0), 4294967312LL);
     FL_CHECK_EQ(large[2].as_int().value_or(0), 16777217);
     FL_CHECK_EQ(large[3].as_int().value_or(0), -4294967312LL);
+}
+
+namespace {
+int gJsonMallocsLeft = -1;
+bool allowJsonMalloc(size_t) {
+    if (gJsonMallocsLeft < 0) {
+        return true;
+    }
+    if (gJsonMallocsLeft == 0) {
+        return false;
+    }
+    --gJsonMallocsLeft;
+    return true;
+}
+} // namespace
+
+FL_TEST_CASE("json parse returns no array or object with elements missing") {
+    const int count = 300;
+    const char* const elements[] = {
+        "7", "-300", "1.5", "4294967312", "\"text\"",
+    };
+    fl::vector<fl::string> texts;
+    for (const char* element : elements) {
+        fl::string text = "[0.5";
+        for (int i = 1; i < count; ++i) {
+            text.append(",");
+            text.append(element);
+        }
+        text.append("]");
+        texts.push_back(text);
+    }
+    fl::string object = "{";
+    for (int i = 0; i < count; ++i) {
+        object.append(i ? ",\"k" : "\"k");
+        object.append(i);
+        object.append("\":1");
+    }
+    object.append("}");
+    texts.push_back(object);
+
+    fl::libc_impl::set_malloc_hook(allowJsonMalloc);
+    int failed = 0;
+    for (const fl::string& text : texts) {
+        FL_REQUIRE_EQ(json::parse(text).size(), static_cast<fl::size>(count));
+        for (int budget = 0; budget < 40; ++budget) {
+            gJsonMallocsLeft = budget;
+            const json parsed = json::parse(text);
+            gJsonMallocsLeft = -1;
+            if (parsed.is_null()) {
+                ++failed;
+            } else {
+                FL_CHECK_EQ(parsed.size(), static_cast<fl::size>(count));
+            }
+        }
+    }
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_CHECK_GT(failed, 0);
 }
 
 FL_TEST_CASE("json as_float and as_double keep the size of a 64-bit integer") {

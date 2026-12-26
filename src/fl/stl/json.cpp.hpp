@@ -826,6 +826,7 @@ fl::shared_ptr<json_value> optimize_array(fl::shared_ptr<json_value> array_val) 
                 auto val = elem->as_int();
                 if (val) vec.push_back(static_cast<u8>(*val));
             }
+            if (vec.size() != arr->size()) return array_val;  // Out of memory
             return fl::make_shared<json_value>(fl::move(vec));
         }
 
@@ -836,6 +837,7 @@ fl::shared_ptr<json_value> optimize_array(fl::shared_ptr<json_value> array_val) 
                 auto val = elem->as_int();
                 if (val) vec.push_back(static_cast<i16>(*val));
             }
+            if (vec.size() != arr->size()) return array_val;  // Out of memory
             return fl::make_shared<json_value>(fl::move(vec));
         }
 
@@ -859,6 +861,7 @@ fl::shared_ptr<json_value> optimize_array(fl::shared_ptr<json_value> array_val) 
                     }
                 }
             }
+            if (vec.size() != arr->size()) return array_val;  // Out of memory
             return fl::make_shared<json_value>(fl::move(vec));
         }
 
@@ -923,6 +926,15 @@ private:
         return mInterner->intern(str);
     }
 
+    // vector::push_back drops the element when the vector cannot grow. Report
+    // that, so that no array comes out with elements missing.
+    template<typename Vector, typename T>
+    static bool append(Vector& vec, const T& value) FL_NO_EXCEPT {
+        const fl::size before = vec.size();
+        vec.push_back(value);
+        return vec.size() == before + 1;
+    }
+
     // Parse integer array directly from span into vector (zero allocations)
     template<typename T>
     bool parse_int_array(const fl::span<const char>& span, fl::vector<T>& out_vec) FL_NO_EXCEPT {
@@ -940,7 +952,7 @@ private:
             while (p < end && *p >= '0' && *p <= '9') p++;
 
             i64 val = fl::parseInt(num_start, p - num_start);
-            out_vec.push_back(static_cast<T>(val));
+            if (!append(out_vec, static_cast<T>(val))) return false;
 
             // Skip whitespace
             while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
@@ -1001,7 +1013,7 @@ private:
             } else {
                 val = static_cast<T>(fl::parseInt(num_start, p - num_start));
             }
-            out_vec.push_back(val);
+            if (!append(out_vec, val)) return false;
 
             // Skip whitespace
             while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
@@ -1029,13 +1041,16 @@ private:
                 auto obj = top.value->data.ptr<json_object>();
                 if (obj && !top.pending_key.empty()) {
                     (*obj)[top.pending_key] = val;
+                    if (obj->find(top.pending_key) == obj->end()) {
+                        return ParseState::ERROR;  // The map could not grow.
+                    }
                     top.pending_key.clear();
                 }
             } else {
                 // Attach to array
                 auto arr = top.value->data.ptr<json_array>();
-                if (arr) {
-                    arr->push_back(val);
+                if (arr && !append(*arr, val)) {
+                    return ParseState::ERROR;
                 }
             }
         }
