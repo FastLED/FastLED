@@ -119,6 +119,9 @@ void FrequencyBands::updateBinEdges(const fft::Bins& fft, float fftMinFreq,
     }
     // Log-spaced boundaries that match the CQ kernel's actual frequency layout.
     mBinEdges.resize(numBins + 1);
+    if (mBinEdges.size() != numBins + 1) {
+        return; // out of memory
+    }
     mBinEdges[0] = fftMinFreq;
     for (fl::size i = 1; i < numBins; ++i) {
         mBinEdges[i] = fft.binBoundary(static_cast<i16>(i - 1));
@@ -129,7 +132,7 @@ void FrequencyBands::updateBinEdges(const fft::Bins& fft, float fftMinFreq,
 float FrequencyBands::calculateBandEnergy(const fft::Bins& fft, float minFreq,
                                           float maxFreq) FL_NO_EXCEPT {
     const int numBins = static_cast<int>(fft.raw().size());
-    if (numBins <= 1) {
+    if (numBins <= 1 || mBinEdges.size() != fft.raw().size() + 1) {
         return 0.0f;
     }
 

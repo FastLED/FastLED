@@ -117,6 +117,9 @@ span<const float, 12> Context::getChroma() FL_NO_EXCEPT {
         return chroma;
     }
     mChromaValid = true;
+    for (float& energy : mChroma) {
+        energy = 0.0f;
+    }
     const auto fft = getFFT(32);
     const span<const float> bins = fft->linear();
     const fl::size numBins = bins.size();
@@ -126,6 +129,9 @@ span<const float, 12> Context::getChroma() FL_NO_EXCEPT {
         const float fmin = fft->linearFmin();
         const float width = (fft->linearFmax() - fmin) / static_cast<float>(numBins);
         mPitchClass.resize(numBins);
+        if (mPitchClass.size() != numBins) {
+            return chroma; // out of memory
+        }
         for (fl::size i = 0; i < numBins; ++i) {
             const float freq = fmin + (static_cast<float>(i) + 0.5f) * width;
             mPitchClass[i] = -1;
@@ -139,9 +145,6 @@ span<const float, 12> Context::getChroma() FL_NO_EXCEPT {
         }
     }
 
-    for (float& energy : mChroma) {
-        energy = 0.0f;
-    }
     for (fl::size i = 0; i < numBins; ++i) {
         if (bins[i] < 1e-6f || mPitchClass[i] < 0) continue;
         mChroma[mPitchClass[i]] += bins[i];
