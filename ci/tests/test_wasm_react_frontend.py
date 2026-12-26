@@ -2857,6 +2857,29 @@ def test_build_stream_reconnect_catches_up_with_missed_builds(
     page.wait_for_timeout(400)
     assert page.evaluate("() => window.__stayAlive === true"), "the page reloaded again"
 
+    # A whole build can pass while the stream is down: the page is "Live"
+    # before and after. A cli that numbers its builds gives that away.
+    status.update(build="41")
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), "an unnumbered build"
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), "the same build"
+    status.update(build="42")
+    with page.expect_navigation(timeout=NAVIGATION_TIMEOUT_MS):
+        _reopen_build_stream(page)
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(badge).to_have_text("Live")
+    page.evaluate("() => { window.__stayAlive = true; }")
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), (
+        "reloaded for build 42 twice"
+    )
+
 
 def test_new_build_saves_recorded_actions_before_reloading(
     fresh_page: Page, mock_server_url: str
