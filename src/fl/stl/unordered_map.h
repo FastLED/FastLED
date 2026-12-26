@@ -63,26 +63,24 @@ class FL_ALIGN unordered_map {
 
     explicit unordered_map(memory_resource* resource)
         FL_NO_EXCEPT : _buckets(resource), _size(0),
-          _tombstones(0), _occupied(next_power_of_two(FASTLED_HASHMAP_INLINED_COUNT)),
-          _deleted(next_power_of_two(FASTLED_HASHMAP_INLINED_COUNT)) {
+          _tombstones(0) {
         _buckets.resize(next_power_of_two(FASTLED_HASHMAP_INLINED_COUNT));
+        fit_bitsets(next_power_of_two(FASTLED_HASHMAP_INLINED_COUNT));
         setLoadFactor(0.7f);
     }
 
     unordered_map(fl::size initial_capacity, float max_load)
         FL_NO_EXCEPT : _buckets(next_power_of_two(initial_capacity)), _size(0),
-          _tombstones(0), _occupied(next_power_of_two(initial_capacity)),
-          _deleted(next_power_of_two(initial_capacity)) {
-        drop_partial_table(next_power_of_two(initial_capacity));
+          _tombstones(0) {
+        fit_bitsets(next_power_of_two(initial_capacity));
         setLoadFactor(max_load);
     }
 
     // Copy constructor
     unordered_map(const unordered_map& other) FL_NO_EXCEPT
         : _buckets(other._buckets.size()), _size(0), _tombstones(0),
-          mLoadFactor(other.mLoadFactor), _occupied(other._buckets.size()),
-          _deleted(other._buckets.size()), _hash(other._hash), _equal(other._equal) {
-        drop_partial_table(other._buckets.size());
+          mLoadFactor(other.mLoadFactor), _hash(other._hash), _equal(other._equal) {
+        fit_bitsets(other._buckets.size());
         if (_buckets.empty()) {
             return; // out of memory: an empty map, not a partial copy
         }
@@ -121,9 +119,8 @@ class FL_ALIGN unordered_map {
     // Constructor with hash/equal/allocator parameters
     unordered_map(fl::size n, const Hash& hf, const KeyEqual& eq)
         FL_NO_EXCEPT : _buckets(next_power_of_two(n)), _size(0), _tombstones(0),
-          _occupied(next_power_of_two(n)), _deleted(next_power_of_two(n)),
           _hash(hf), _equal(eq) {
-        drop_partial_table(next_power_of_two(n));
+        fit_bitsets(next_power_of_two(n));
         setLoadFactor(0.7f);
     }
 
@@ -137,11 +134,7 @@ class FL_ALIGN unordered_map {
             if (_buckets.size() != other._buckets.size()) {
                 _buckets.clear();
                 _buckets.assign(other._buckets.size(), Entry{});
-                _occupied.reset();
-                _occupied.resize(other._buckets.size());
-                _deleted.reset();
-                _deleted.resize(other._buckets.size());
-                drop_partial_table(other._buckets.size());
+                fit_bitsets(other._buckets.size());
             }
 
             // Copy all occupied entries
@@ -729,10 +722,12 @@ class FL_ALIGN unordered_map {
         return npos();
     }
 
-    // Out of memory while allocating `cap` buckets and their bitsets: use no
-    // buckets, as a moved-from map does. The next insert tries again.
-    void drop_partial_table(fl::size cap) FL_NO_EXCEPT {
-        if (_buckets.size() < cap || _occupied.size() < cap || _deleted.size() < cap) {
+    // Sizes the bitsets for a new table of `cap` buckets. If memory ran out for
+    // them or for the buckets, use no buckets, as a moved-from map does; the
+    // next insert tries again.
+    void fit_bitsets(fl::size cap) FL_NO_EXCEPT {
+        if (_buckets.size() < cap ||
+            !detail::unordered_map_resize_bitsets(_occupied, _deleted, cap)) {
             _buckets.clear();
         }
     }
@@ -751,7 +746,7 @@ class FL_ALIGN unordered_map {
     // loop stack (#4926) and used 3.7 KB of the ESP32-C6 loop task's 8 KB
     // (#2993).
     Buckets* new_table(fl::size cap) FL_NO_EXCEPT {
-        if (!_occupied.resize(cap) || !_deleted.resize(cap)) {
+        if (!detail::unordered_map_resize_bitsets(_occupied, _deleted, cap)) {
             return nullptr;
         }
         fl::memory_resource* resource = scratch_resource();

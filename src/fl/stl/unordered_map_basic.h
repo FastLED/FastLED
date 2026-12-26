@@ -30,6 +30,7 @@
 //
 // See FastLED #3235 Tier 1C.
 
+#include "fl/stl/bitset.h"
 #include "fl/stl/int.h"
 #include "fl/stl/cstddef.h"
 #include "fl/stl/compiler_control.h"  // for FL_NO_INLINE
@@ -55,6 +56,17 @@ enum {
 FL_NO_INLINE
 fl::size unordered_map_probe_idx(fl::size h, fl::size i,
                                  fl::size mask, fl::size cap) FL_NO_EXCEPT;
+
+// Makes room for `cap` buckets in a map's two bitsets. Shared, because their
+// type is the same for every map. Returns false when out of memory; the bits
+// that were there stay valid. Defined here because in its own source file GCC
+// adds a second copy of bitset::resize() (1.3 KB on ESP32-S3).
+FL_NO_INLINE
+inline bool unordered_map_resize_bitsets(fl::bitset<1024>& occupied,
+                                         fl::bitset<1024>& deleted,
+                                         fl::size cap) FL_NO_EXCEPT {
+    return occupied.resize(cap) && deleted.resize(cap);
+}
 
 } // namespace detail
 } // namespace fl
