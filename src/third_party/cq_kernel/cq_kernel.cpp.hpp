@@ -64,11 +64,13 @@ void _generate_guassian(kiss_fft_scalar window[], int N) FL_NO_EXCEPT {
     }
 }
 
-void _generate_kernel(kiss_fft_cpx kernel[], kiss_fftr_cfg cfg, enum window_type window_type, float f, float fmin, float fs, int N) { // ok no noexcept: preserve vendor C declaration (#4773)
+// Returns 0 when out of memory.
+int _generate_kernel(kiss_fft_cpx kernel[], kiss_fftr_cfg cfg, enum window_type window_type, float f, float fmin, float fs, int N) { // ok no noexcept: preserve vendor C declaration (#4773)
     // Generates window in the center and zero everywhere else
     float factor = f/fmin;
     int N_window = N/factor; // Scales inversely with frequency (see CQT paper)
     kiss_fft_scalar *time_K = (kiss_fft_scalar*)fl::calloc(N, sizeof(kiss_fft_scalar));
+    if (!time_K) return 0;
 
     switch(window_type){
         case HAMMING:
@@ -94,6 +96,7 @@ void _generate_kernel(kiss_fft_cpx kernel[], kiss_fftr_cfg cfg, enum window_type
     #endif
 
     fl::free(time_K);
+    return 1;
 }
 
 kiss_fft_scalar _mag(kiss_fft_cpx x) { // ok no noexcept: preserve vendor C declaration (#4773)
@@ -102,17 +105,21 @@ kiss_fft_scalar _mag(kiss_fft_cpx x) { // ok no noexcept: preserve vendor C decl
 
 struct sparse_arr* generate_kernels(struct cq_kernel_cfg cfg) { // ok no noexcept: preserve vendor C declaration (#4773)
     float *freq = (float*)fl::malloc(cfg.bands * sizeof(float));
-    _generate_center_freqs(freq, cfg.bands, cfg.fmin, cfg.fmax);
-
     kiss_fftr_cfg fft_cfg = kiss_fftr_alloc(cfg.samples, 0, nullptr, nullptr);
-    struct sparse_arr* kernels = (struct sparse_arr*)fl::malloc(cfg.bands*sizeof(struct sparse_arr));
+    struct sparse_arr* kernels = (struct sparse_arr*)fl::calloc(cfg.bands, sizeof(struct sparse_arr));
     kiss_fft_cpx *temp_kernel = (kiss_fft_cpx*)fl::malloc(cfg.samples*sizeof(kiss_fft_cpx));
 
-    for(int i = 0; i < cfg.bands; i++){
+    bool ok = freq && fft_cfg && kernels && temp_kernel;
+    if (ok) _generate_center_freqs(freq, cfg.bands, cfg.fmin, cfg.fmax);
+
+    for(int i = 0; ok && i < cfg.bands; i++){
         // Clears temp_kernel before calling _generate_kernel on it
         for(int i = 0; i < cfg.samples; i++) temp_kernel[i].r = temp_kernel[i].i = 0;
 
-        _generate_kernel(temp_kernel, fft_cfg, cfg.window_type, freq[i], cfg.fmin, cfg.fs, cfg.samples);
+        if (!_generate_kernel(temp_kernel, fft_cfg, cfg.window_type, freq[i], cfg.fmin, cfg.fs, cfg.samples)) {
+            ok = false;
+            break;
+        }
 
         // Counts number of elements with a complex magnitude above cfg.min_val in temp_kernel
         int n_elems = 0;
@@ -121,6 +128,10 @@ struct sparse_arr* generate_kernels(struct cq_kernel_cfg cfg) { // ok no noexcep
         // Generates sparse_arr holding n_elems sparse_arr_elem's
         kernels[i].n_elems = n_elems;
         kernels[i].elems = (struct sparse_arr_elem*)fl::malloc(n_elems*sizeof(struct sparse_arr_elem));
+        if (n_elems > 0 && !kernels[i].elems) {
+            ok = false;
+            break;
+        }
 
         // Generates sparse_arr_elem's from complex values counted before
         int k = 0;
@@ -137,6 +148,10 @@ struct sparse_arr* generate_kernels(struct cq_kernel_cfg cfg) { // ok no noexcep
     fl::free(temp_kernel);
     fl::free(freq);
 
+    if (!ok && kernels) {
+        free_kernels(kernels, cfg);
+        kernels = nullptr;
+    }
     return kernels;
 }
 

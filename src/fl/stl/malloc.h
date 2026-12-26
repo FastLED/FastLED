@@ -14,6 +14,11 @@ namespace fl {
     void free(void* ptr) FL_NO_EXCEPT;
     void* calloc(size_t nmemb, size_t size) FL_NO_EXCEPT;
     void* realloc(void* ptr, size_t new_size) FL_NO_EXCEPT;
+#if defined(FASTLED_TESTING)
+    // Test hook: malloc, calloc and realloc fail when `allow` returns false.
+    // Null removes the hook.
+    void set_malloc_hook(bool (*allow)(size_t size)) FL_NO_EXCEPT;
+#endif
     }  // namespace libc_impl
 
     // Function declarations for memory management

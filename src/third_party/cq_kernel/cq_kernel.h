@@ -62,7 +62,7 @@ typedef struct sparse_arr *cq_kernels_t;
 void _generate_center_freqs(float freq[], int bands, float fmin, float fmax);
 void _generate_hamming(kiss_fft_scalar window[], int N);
 void _generate_gaussian(kiss_fft_scalar window[], int N);
-void _generate_kernel(kiss_fft_cpx K[], kiss_fftr_cfg cfg, enum window_type window_type, float f, float fmin, float fs, int N);
+int _generate_kernel(kiss_fft_cpx K[], kiss_fftr_cfg cfg, enum window_type window_type, float f, float fmin, float fs, int N);
 kiss_fft_scalar _mag(kiss_fft_cpx x);
 
 // public functions
@@ -70,6 +70,8 @@ kiss_fft_scalar _mag(kiss_fft_cpx x);
  *  generate_kernels - generates constant q kernels from cfg
  *  
  *  typical usage: cq_kernels_t kernels = generate_kernels(cfg);
+ *
+ *  Returns null when out of memory.
  * 
  *  Beware massive memory usage, uses more than 3*cfg.samples*sizeof(kiss_fft_scalar) bytes at a time
  *  to calculate all of the kernels. However, it will return sparse arrays that use much less memory.
