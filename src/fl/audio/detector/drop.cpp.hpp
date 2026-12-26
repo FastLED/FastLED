@@ -105,6 +105,7 @@ void DropDetector::reset() FL_NO_EXCEPT {
 }
 
 float DropDetector::getBassEnergy(const fft::Bins& fft) const FL_NO_EXCEPT {
+    if (fft.raw().empty()) return 0.0f; // the FFT ran out of memory
     // Bass = first 25% of bins (sub-bass and bass)
     int endBin = fl::max(1, static_cast<int>(fft.raw().size() / 4));
     float energy = 0.0f;

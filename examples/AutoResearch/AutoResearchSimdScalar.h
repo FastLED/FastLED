@@ -196,7 +196,7 @@ inline bool test_wave_row_vs_scalar() {
 
 // Whether this target runs coroutines at all (see platforms/coroutine.impl.cpp.hpp:
 // the others get TaskCoroutineNull), and whether it preempts equal priorities.
-#if defined(FL_IS_ESP32)
+#if defined(FL_IS_ESP32)  // ok platform specific - no capability macro says whether tasks run and preempt
 constexpr bool kTasksRun = true;
 constexpr bool kTasksPreempt = true;
 #elif defined(FL_IS_WASM) || defined(FASTLED_STUB_IMPL) || defined(FL_IS_TEENSY_4X)

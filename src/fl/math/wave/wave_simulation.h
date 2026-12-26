@@ -19,6 +19,7 @@ Based on works and code by Shawn Silverman.
 #include "fl/stl/unique_ptr.h"  // For unique_ptr
 #include "fl/math/supersample.h"
 #include "fl/stl/int.h"
+#include "fl/stl/span.h"
 #include "fl/stl/noexcept.h"
 
 namespace fl {
@@ -194,6 +195,10 @@ class WaveSimulation2D {
     // Ease out functions are applied to this when in half duplex mode.
     u8 getu8(fl::size x, fl::size y) const FL_NO_EXCEPT;
 
+    // out[i] = getu8(x + i, y) for the whole span, but much faster than one
+    // call per cell.
+    void getu8Row(fl::size x, fl::size y, fl::span<u8> out) const FL_NO_EXCEPT;
+
     // Check if (x,y) is within the bounds of the outer (downsampled) grid.
     bool has(fl::size x, fl::size y) const FL_NO_EXCEPT;
 
@@ -220,6 +225,9 @@ class WaveSimulation2D {
     WaveSimulation2D_Real &real() FL_NO_EXCEPT { return *mSim; }
 
   private:
+    template <u32 kMultiplier>
+    void averageRow(fl::size x, fl::size y, fl::span<u8> out) const FL_NO_EXCEPT;
+
     u32 mOuterWidth;  // Width of the downsampled (outer) grid.
     u32 mOuterHeight; // Height of the downsampled (outer) grid.
     u8 mExtraFrames = 0;

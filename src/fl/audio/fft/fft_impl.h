@@ -35,6 +35,8 @@ class Impl {
     ~Impl() FL_NO_EXCEPT;
 
     fl::size sampleSize() const FL_NO_EXCEPT;
+    // False when the FFT could not be set up; run() then fails.
+    bool ready() const FL_NO_EXCEPT;
     // Note that the sample sizes MUST match the samples size passed into the
     // constructor.
     Result run(const Sample &sample, Bins *out) FL_NO_EXCEPT;

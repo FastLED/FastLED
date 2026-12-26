@@ -7,6 +7,7 @@
  */
 
 import { createGfxCore } from '@fastled/gfx/core';
+import { buildLedLayout, collectLayoutStrips, type LedLayout } from './ledLayout.ts';
 import type {
   FrameDataWithMap,
   RendererBackend,
@@ -17,6 +18,8 @@ import type {
 } from './types.ts';
 
 interface GfxCoreInstance {
+  /** The layout as drawn: one [x, y] per LED in pane units, y down. */
+  readonly screenmap: { points: ReadonlyArray<readonly [number, number]> };
   setBloom(config: { mode: 'auto' | 'off' }): void;
   setScreenmap(screenmap: unknown): void;
   pushFrame(frame: Uint8Array): void;
@@ -258,6 +261,8 @@ export class GraphicsManagerGfx implements RendererBackend {
         paneSize: this.paneSize,
         diameter: this.diameter,
         bloom: this._autoBloom ? { mode: 'auto' } : { mode: 'off' },
+        // Save PNG reads the canvas at any time, also while the sketch is paused.
+        preserveDrawingBuffer: true,
       }) as unknown as GfxCoreInstance;
       this.appliedLayout = JSON.stringify(screenmap);
       clearInlineCanvasSizing(this.canvas);
@@ -268,6 +273,24 @@ export class GraphicsManagerGfx implements RendererBackend {
       return;
     }
     this.core.pushFrame(frame);
+  }
+
+  getLedLayout(): LedLayout | null {
+    const points = this.core?.screenmap.points;
+    if (!points) {
+      return null;
+    }
+    const strips = collectLayoutStrips(this.screenMaps);
+    let total = 0;
+    for (const strip of strips) {
+      total += Math.min(strip.xs.length, strip.ys.length);
+    }
+    // A layout with shapes, or one the core has not taken yet, cannot be matched up.
+    if (total !== points.length) {
+      return null;
+    }
+    const pane = this.paneSize;
+    return buildLedLayout(strips, 1, (_x, _y, flat) => [points[flat][0] / pane, points[flat][1] / pane]);
   }
 
   dispose(): void {

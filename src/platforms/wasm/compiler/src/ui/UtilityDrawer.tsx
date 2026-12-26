@@ -1,82 +1,152 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_VIDEO_SETTINGS, engineStore } from '../engine/store.ts';
-import type { EngineState, VideoSettings } from '../engine/types.ts';
+import { CloseIcon } from './icons.tsx';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  DEFAULT_VIDEO_SETTINGS,
+  LOG_DOCK_DEFAULT_HEIGHT,
+  LOG_DOCK_MIN_HEIGHT,
+  engineStore,
+  maxLogDockHeight,
+} from '../engine/store.ts';
+import type { JsonInspectorEvent, VideoSettings } from '../engine/types.ts';
+import {
+  QUALITY_PRESETS,
+  matchingQualityPreset,
+  pickSupportedMimeType,
+  probeVideoCodecs,
+} from '../engine/videoRecorder.ts';
+import { LogDockPanel } from './LogView.tsx';
 
 export interface UtilityDrawerProps {
-  state: EngineState;
   open: boolean;
-  tab: 'console' | 'inspector';
-  onTabChange: (tab: 'console' | 'inspector') => void;
+  tab: DrawerTab;
+  inspectorEvents: readonly JsonInspectorEvent[];
+  inspectorPaused: boolean;
+  /** Adds the Terminal tab; true when FastLED/cli serves the page. */
+  terminalAvailable?: boolean;
+  /** Receives the terminal tab's panel, which the terminal is moved into. */
+  terminalHostRef?: (host: HTMLDivElement | null) => void;
+  onTabChange: (tab: DrawerTab) => void;
   onClose: () => void;
 }
 
-export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: UtilityDrawerProps) {
-  const [showDebug, setShowDebug] = useState(false);
-  const [autoScroll, setAutoScroll] = useState(true);
+export type DrawerTab = 'console' | 'inspector' | 'terminal';
+
+const getDockHeight = (): number => engineStore.getLogView().dockHeight;
+const getSerialCount = (): number => engineStore.getConsoleSnapshot().serialCount;
+/** Arrow keys resize the dock by this many pixels. */
+const RESIZE_KEY_STEP = 16;
+
+/** The drag handle on the dock's top edge. Double-click restores the default height. */
+function DrawerResizer({ height }: { height: number }) {
+  const drag = useRef<{ startY: number; startHeight: number } | null>(null);
+  // CSS caps the dock at 55vh, so after the window shrinks the dock can be
+  // shorter than the stored height. Resizing starts from what is on screen.
+  const visibleHeight = (handle: HTMLElement): number =>
+    Math.round(handle.parentElement?.getBoundingClientRect().height ?? height);
+  return (
+    <div
+      className="fl-drawer-resizer"
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Resize dock"
+      aria-valuemin={LOG_DOCK_MIN_HEIGHT}
+      aria-valuemax={maxLogDockHeight()}
+      aria-valuenow={height}
+      tabIndex={0}
+      title="Drag to resize; double-click to reset"
+      onPointerDown={(e) => {
+        if (e.button !== 0) {
+          return;
+        }
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag.current = { startY: e.clientY, startHeight: visibleHeight(e.currentTarget) };
+      }}
+      onPointerMove={(e) => {
+        if (drag.current) {
+          // The store clamps to 120px..55vh.
+          engineStore.setLogView({ dockHeight: drag.current.startHeight + (drag.current.startY - e.clientY) });
+        }
+      }}
+      onPointerUp={() => {
+        drag.current = null;
+      }}
+      onPointerCancel={() => {
+        drag.current = null;
+      }}
+      onDoubleClick={() => engineStore.setLogView({ dockHeight: LOG_DOCK_DEFAULT_HEIGHT })}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          const step = e.key === 'ArrowUp' ? RESIZE_KEY_STEP : -RESIZE_KEY_STEP;
+          engineStore.setLogView({ dockHeight: visibleHeight(e.currentTarget) + step });
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          engineStore.setLogView({ dockHeight: LOG_DOCK_DEFAULT_HEIGHT });
+        }
+      }}
+    />
+  );
+}
+
+export function UtilityDrawer({
+  open,
+  tab,
+  inspectorEvents,
+  inspectorPaused,
+  terminalAvailable = false,
+  terminalHostRef,
+  onTabChange,
+  onClose,
+}: UtilityDrawerProps) {
   const [filter, setFilter] = useState('');
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const consoleTabRef = useRef<HTMLButtonElement | null>(null);
-  const inspectorTabRef = useRef<HTMLButtonElement | null>(null);
-
-  const consoleText = useMemo(() => {
-    const entries = showDebug
-      ? [...state.serialLines, ...state.debugLines].sort((a, b) => a.id - b.id)
-      : state.serialLines;
-    if (entries.length === 0) {
-      return showDebug ? '(no serial or engine logs yet)' : '(no sketch Serial output yet)';
-    }
-    return entries
-      .map((entry) => (entry.channel === 'debug' ? `[debug] ${entry.text}` : entry.text))
-      .join('\n');
-  }, [state.serialLines, state.debugLines, showDebug]);
+  const tablistRef = useRef<HTMLDivElement | null>(null);
+  const height = useSyncExternalStore(engineStore.subscribeLogView, getDockHeight);
+  const serialCount = useSyncExternalStore(engineStore.subscribeConsole, getSerialCount);
+  const showInspector = open && tab === 'inspector';
 
   const filteredEvents = useMemo(() => {
     const needle = filter.trim().toLowerCase();
     if (!needle) {
-      return state.inspectorEvents;
+      return inspectorEvents;
     }
-    return state.inspectorEvents.filter((ev) => JSON.stringify(ev.payload).toLowerCase().includes(needle));
-  }, [state.inspectorEvents, filter]);
+    return inspectorEvents.filter((ev) => JSON.stringify(ev.payload).toLowerCase().includes(needle));
+  }, [inspectorEvents, filter]);
 
   useEffect(() => {
-    if (!open || !autoScroll || !bodyRef.current) {
-      return;
+    if (showInspector && bodyRef.current) {
+      bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
     }
-    bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
-  }, [open, autoScroll, consoleText, filteredEvents.length]);
+  }, [showInspector, filteredEvents.length]);
 
   if (!open) {
-    // Keep a visually-hidden #output node synced with sketch serial output for
-    // external test harnesses that read #output without opening the drawer.
-    return (
-      <pre id="output" style={{ display: 'none' }} aria-hidden="true">
-        {consoleText}
-      </pre>
-    );
+    return null;
   }
 
   return (
-    <section className="fl-drawer" aria-label="Developer utilities">
+    <section className="fl-drawer" aria-label="Developer utilities" style={{ height }}>
+      <DrawerResizer height={height} />
       <div className="fl-drawer-header">
         <div
+          ref={tablistRef}
           className="fl-drawer-tabs"
           role="tablist"
           aria-label="Utility panels"
           onKeyDown={(e) => {
             if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
               e.preventDefault();
-              const next = tab === 'console' ? 'inspector' : 'console';
+              const tabs: DrawerTab[] = terminalAvailable
+                ? ['console', 'inspector', 'terminal']
+                : ['console', 'inspector'];
+              const step = e.key === 'ArrowRight' ? 1 : tabs.length - 1;
+              const next = tabs[(Math.max(0, tabs.indexOf(tab)) + step) % tabs.length];
               onTabChange(next);
-              if (next === 'console') {
-                consoleTabRef.current?.focus();
-              } else {
-                inspectorTabRef.current?.focus();
-              }
+              tablistRef.current?.querySelector<HTMLElement>(`#fl-tab-${next}`)?.focus();
             }
           }}
         >
           <button
-            ref={consoleTabRef}
             id="fl-tab-console"
             type="button"
             role="tab"
@@ -86,10 +156,9 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
             tabIndex={tab === 'console' ? 0 : -1}
             onClick={() => onTabChange('console')}
           >
-            Serial Console ({state.serialLines.length})
+            Serial Console ({serialCount})
           </button>
           <button
-            ref={inspectorTabRef}
             id="fl-tab-inspector"
             type="button"
             role="tab"
@@ -99,50 +168,26 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
             tabIndex={tab === 'inspector' ? 0 : -1}
             onClick={() => onTabChange('inspector')}
           >
-            JSON UI Inspector ({state.inspectorEvents.length})
+            JSON UI Inspector ({inspectorEvents.length})
           </button>
+          {terminalAvailable && (
+            <button
+              id="fl-tab-terminal"
+              type="button"
+              role="tab"
+              className="fl-drawer-tab"
+              aria-selected={tab === 'terminal'}
+              aria-controls="fl-tabpanel-drawer"
+              tabIndex={tab === 'terminal' ? 0 : -1}
+              onClick={() => onTabChange('terminal')}
+            >
+              Terminal
+            </button>
+          )}
         </div>
 
         <div className="fl-drawer-actions">
-          {tab === 'console' ? (
-            <>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={showDebug}
-                  onChange={(e) => setShowDebug(e.target.checked)}
-                />
-                <span>Engine debug</span>
-              </label>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={autoScroll}
-                  onChange={(e) => setAutoScroll(e.target.checked)}
-                />
-                <span>Follow</span>
-              </label>
-              <button
-                type="button"
-                className="fl-btn"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(consoleText).then(
-                    () => engineStore.showToast('Console copied'),
-                    () => engineStore.showToast('Clipboard unavailable'),
-                  );
-                }}
-              >
-                Copy
-              </button>
-              <button
-                type="button"
-                className="fl-btn"
-                onClick={() => engineStore.clearConsole(showDebug ? undefined : 'serial')}
-              >
-                Clear
-              </button>
-            </>
-          ) : (
+          {tab === 'inspector' && (
             <>
               <input
                 type="search"
@@ -155,10 +200,10 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
               />
               <button
                 type="button"
-                className={`fl-btn${state.inspectorPaused ? ' active' : ''}`}
-                onClick={() => engineStore.setInspectorPaused(!state.inspectorPaused)}
+                className={`fl-btn${inspectorPaused ? ' active' : ''}`}
+                onClick={() => engineStore.setInspectorPaused(!inspectorPaused)}
               >
-                {state.inspectorPaused ? 'Resume' : 'Pause'}
+                {inspectorPaused ? 'Resume' : 'Pause'}
               </button>
               <button
                 type="button"
@@ -175,23 +220,40 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
             aria-label="Close utility drawer"
             onClick={onClose}
           >
-            ×
+            <CloseIcon />
           </button>
         </div>
       </div>
 
-      <div
-        id="fl-tabpanel-drawer"
-        className="fl-drawer-body"
-        ref={bodyRef}
-        role="tabpanel"
-        aria-labelledby={tab === 'console' ? 'fl-tab-console' : 'fl-tab-inspector'}
-      >
-        {tab === 'console' ? (
-          <pre id="output" className="fl-console-output">
-            {consoleText}
-          </pre>
-        ) : (
+      {tab === 'console' ? (
+        <div
+          id="fl-tabpanel-drawer"
+          className="fl-drawer-body fl-drawer-body-log"
+          role="tabpanel"
+          aria-labelledby="fl-tab-console"
+        >
+          <LogDockPanel />
+        </div>
+      ) : tab === 'terminal' ? (
+        // Empty for React: the terminal's own element is moved in here. The
+        // key makes this its own element, not the other panels' one reused,
+        // so leaving the tab takes the terminal off the page with it.
+        <div
+          key="terminal"
+          id="fl-tabpanel-drawer"
+          className="fl-drawer-body fl-terminal-dock"
+          ref={terminalHostRef}
+          role="tabpanel"
+          aria-labelledby="fl-tab-terminal"
+        />
+      ) : (
+        <div
+          id="fl-tabpanel-drawer"
+          className="fl-drawer-body"
+          ref={bodyRef}
+          role="tabpanel"
+          aria-labelledby="fl-tab-inspector"
+        >
           <div className="fl-inspector-list">
             {filteredEvents.length === 0 ? (
               <span style={{ color: 'var(--fl-text-muted)' }}>No UI JSON events captured yet.</span>
@@ -206,8 +268,8 @@ export function UtilityDrawer({ state, open, tab, onTabChange, onClose }: Utilit
               ))
             )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </section>
   );
 }
@@ -222,10 +284,35 @@ export interface VideoSettingsModalProps {
 export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSettingsModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [draft, setDraft] = useState<VideoSettings>(settings);
+  // Asked each time the dialog opens: the answer belongs to this browser.
+  const codecs = useMemo(() => (open ? probeVideoCodecs() : []), [open]);
+  const [replaced, setReplaced] = useState<string | null>(null);
+
+  // A codec this browser cannot record would fail when recording starts;
+  // show the one that will be used instead, and say which one it replaces.
+  const showUsable = useCallback((wanted: VideoSettings) => {
+    const usable = pickSupportedMimeType(wanted.videoCodec);
+    if (usable && usable !== wanted.videoCodec) {
+      setDraft({ ...wanted, videoCodec: usable });
+      setReplaced(wanted.videoCodec);
+    } else {
+      setDraft(wanted);
+      setReplaced(null);
+    }
+  }, []);
 
   useEffect(() => {
-    setDraft(settings);
-  }, [settings, open]);
+    if (!open) {
+      setDraft(settings);
+      setReplaced(null);
+      return;
+    }
+    showUsable(settings);
+  }, [settings, open, showUsable]);
+
+  const noCodec = open && codecs.every((c) => !c.supported);
+  const label = (mime: string): string => codecs.find((c) => c.mime === mime)?.label ?? mime;
+  const preset = matchingQualityPreset(draft);
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -265,11 +352,31 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
           aria-label="Close video settings"
           onClick={onClose}
         >
-          ×
+          <CloseIcon />
         </button>
       </div>
 
       <div className="fl-dialog-body">
+        <div className="fl-control">
+          <span className="fl-control-label" id="video-quality-label">
+            Quality
+          </span>
+          <div className="fl-segmented" role="group" aria-labelledby="video-quality-label">
+            {QUALITY_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                aria-pressed={preset?.id === p.id}
+                title={`${p.hint}. The recording keeps the canvas's resolution.`}
+                onClick={() =>
+                  setDraft((d) => ({ ...d, videoBitrate: p.videoBitrate, audioBitrate: p.audioBitrate, fps: p.fps }))
+                }
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="fl-control">
           <label className="fl-control-label" htmlFor="video-codec">
             Video Codec
@@ -278,14 +385,25 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
             id="video-codec"
             className="fl-select-input"
             value={draft.videoCodec}
-            onChange={(e) => setDraft((d) => ({ ...d, videoCodec: e.target.value }))}
+            aria-describedby="video-codec-note"
+            onChange={(e) => {
+              setReplaced(null);
+              setDraft((d) => ({ ...d, videoCodec: e.target.value }));
+            }}
           >
-            <option value="video/mp4;codecs=avc1.42E01E">H.264 Baseline (MP4)</option>
-            <option value="video/webm;codecs=vp8">VP8 (WebM — Fast)</option>
-            <option value="video/webm;codecs=vp9">VP9 (WebM — Balanced)</option>
-            <option value="video/webm">WebM (Auto)</option>
-            <option value="video/webm;codecs=av1">AV1 (WebM — High Quality)</option>
+            {codecs.map((c) => (
+              <option key={c.mime} value={c.mime} disabled={!c.supported}>
+                {c.supported ? c.label : `${c.label} — not supported by this browser`}
+              </option>
+            ))}
           </select>
+          <p id="video-codec-note" className="fl-control-note" role="status">
+            {noCodec
+              ? 'This browser cannot record any of these codecs.'
+              : replaced
+                ? `${label(replaced)} is not supported by this browser. Using ${label(draft.videoCodec)}.`
+                : ''}
+          </p>
         </div>
 
         <div className="fl-control">
@@ -369,7 +487,7 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
           id="video-settings-reset"
           type="button"
           className="fl-btn"
-          onClick={() => setDraft({ ...DEFAULT_VIDEO_SETTINGS })}
+          onClick={() => showUsable({ ...DEFAULT_VIDEO_SETTINGS })}
         >
           Reset Defaults
         </button>

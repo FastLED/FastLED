@@ -37,6 +37,7 @@
 #include "platforms/esp/32/drivers/spi/channel_driver_spi.h"
 #include "platforms/memory_barrier.h"
 #include "platforms/esp/32/drivers/spi/wave8_encoder_spi.h"
+#include "fl/channels/manager.h"
 #include "fl/chipsets/led_timing.h"
 #include "fl/log/log.h"
 #include "fl/system/delay.h"
@@ -96,6 +97,12 @@ inline u32 gcd(u32 a, u32 b) FL_NO_EXCEPT {
 /// @brief Number of SPI bytes per LED color byte (8:1 wave8 expansion)
 constexpr size_t WAVE8_BYTES_PER_COLOR_BYTE = 8;
 
+/// @brief DMA staging buffer size, the largest single SPI transfer
+constexpr size_t kStagingBytes = 16384;
+
+/// @brief Encoded LED bytes that fit in one transfer (682 RGB or 512 RGBW LEDs)
+constexpr size_t kMaxLedBytesPerChunk = kStagingBytes / WAVE8_BYTES_PER_COLOR_BYTE;
+
 /// @brief Calculate SPI clock frequency for wave8 encoding from chipset timing
 /// @param total_period_ns Total LED bit period (T1+T2+T3) in nanoseconds
 /// @return SPI clock frequency in Hz (8 pulses per LED bit period)
@@ -120,6 +127,17 @@ constexpr u32 calculateWave8SpiClockHz(u32 total_period_ns) FL_NO_EXCEPT {
 constexpr bool kSpiUsePolling = true;
 #else
 constexpr bool kSpiUsePolling = false;
+#endif
+
+/// @brief Driver that takes strips too long for one transfer. Not PARLIO: it
+/// may leave a gap in long strips too. Change this when #5803 has measured it.
+constexpr const char* kLongStripDriver = "RMT";
+
+/// @brief Compile the long-strip check only where it can be switched on
+#ifdef FASTLED_STUB_IMPL
+constexpr bool kHasOneChunkMode = true;
+#else
+constexpr bool kHasOneChunkMode = kSpiUsePolling;
 #endif
 
 /// @brief Start an SPI transaction (non-blocking on both paths)
@@ -162,7 +180,10 @@ ChannelEngineSpi::ChannelEngineSpi() FL_NO_EXCEPT
     : ChannelEngineSpi(defaultSpiPeripheral()) {}
 
 ChannelEngineSpi::ChannelEngineSpi(detail::ISpiPeripheral& peripheral) FL_NO_EXCEPT
-    : mPeripheral(peripheral), mAllocationFailed(false), mLastRetryFrame(0) {
+    : ChannelEngineSpi(peripheral, kSpiUsePolling) {}
+
+ChannelEngineSpi::ChannelEngineSpi(detail::ISpiPeripheral& peripheral, bool oneChunkPerFrame) FL_NO_EXCEPT
+    : mPeripheral(peripheral), mAllocationFailed(false), mOneChunkPerFrame(oneChunkPerFrame), mLastRetryFrame(0) {
     FL_DBG("ChannelEngineSpi: Constructor called");
 }
 
@@ -328,7 +349,34 @@ void ChannelEngineSpi::enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT {
         return;
     }
 
+    // Checked here and not in canHandle(), which runs before the frame is
+    // encoded and so cannot know its size.
+    if (kHasOneChunkMode && mOneChunkPerFrame &&
+        channelData->getSize() > kMaxLedBytesPerChunk) {
+        rerouteLongStrip(channelData);
+        return;
+    }
+
     mEnqueuedChannels.push_back(channelData);
+}
+
+void ChannelEngineSpi::rerouteLongStrip(const ChannelDataPtr& channelData) FL_NO_EXCEPT {
+    const size_t bytes_per_led = fl::max<size_t>(channelData->getBytesPerPixel(), 1);
+    const size_t leds = channelData->getSize() / bytes_per_led;
+    const size_t max_leds = kMaxLedBytesPerChunk / bytes_per_led;
+    const auto& manager = ChannelManager::registry();
+    auto other = manager.findDriverByName(fl::string::from_literal(kLongStripDriver));
+    if (other && manager.isDriverEnabled(*other) && other->canHandle(channelData)) {
+        FL_WARN_ONCE("SPI: the strip on pin " << channelData->getPin() << " has " << leds
+                     << " LEDs, but on this chip SPI can send at most " << max_leds
+                     << " without a gap that resets the strip. Using " << kLongStripDriver << " instead.");
+        other->enqueue(channelData);
+        return;
+    }
+    FL_WARN_ONCE("SPI: the strip on pin " << channelData->getPin() << " is not shown. It has "
+                 << leds << " LEDs, but on this chip SPI can send at most " << max_leds
+                 << " without a gap that resets the strip. Fix: FastLED.enable<fl::Bus::"
+                 << kLongStripDriver << ">(), or use shorter strips.");
 }
 
 void ChannelEngineSpi::show() FL_NO_EXCEPT {
@@ -843,7 +891,7 @@ bool ChannelEngineSpi::reinitSpiHardware(SpiChannelState *state, int pin,
     // first 170 LEDs and leave the rest dark (the "black frame between
     // displays" bug in #2254). 16384 bytes lets ESP-IDF's SPI DMA descriptor
     // chain produce continuous output for a single transaction.
-    const size_t staging_size = 16384;
+    const size_t staging_size = kStagingBytes;
     const size_t spiBufferSize = dataSize * WAVE8_BYTES_PER_COLOR_BYTE;
     state->useDMA = (spiBufferSize > 64);
 
@@ -922,7 +970,7 @@ bool ChannelEngineSpi::createChannel(SpiChannelState *state, int pin,
     // between displays" bug reported in #2254. 16 KB matches the per-channel
     // internal-SRAM cost (2x double-buffered = 32 KB) - tight but acceptable
     // on ESP32-S3 (~320 KB internal SRAM).
-    const size_t staging_size = 16384;
+    const size_t staging_size = kStagingBytes;
 
     // Determine if we should use DMA
     // Use DMA for larger buffers (>64 bytes)
