@@ -1,5 +1,6 @@
 #include "fl/audio/signal_conditioner.h"
 #include "fl/stl/algorithm.h"
+#include "fl/stl/cstring.h"
 #include "fl/stl/new.h"
 #include "fl/stl/shared_ptr.h"
 #include "fl/math/math.h"
@@ -38,20 +39,22 @@ Sample SignalConditioner::processSample(const Sample& sample) FL_NO_EXCEPT {
     const auto pcm = sample.pcm();
     const size sampleCount = pcm.size();
 
-    // Reserve buffers to avoid repeated allocations
-    mValidMask.clear();
-    mValidMask.reserve(sampleCount);
-    mTempBuffer.clear();
-    mTempBuffer.reserve(sampleCount);
-    mOutputBuffer.clear();
-    mOutputBuffer.reserve(sampleCount);
+    // Size the buffers once; the stages below write them by index. push_back()
+    // is an out-of-line call per sample, far more than the work itself.
+    mValidMask.resize(sampleCount);
+    mTempBuffer.resize(sampleCount);
+    mOutputBuffer.resize(sampleCount);
+    if (mValidMask.size() != sampleCount || mTempBuffer.size() != sampleCount ||
+        mOutputBuffer.size() != sampleCount) {
+        return Sample();  // Out of memory
+    }
 
     // Stage 1: Spike filtering (if enabled)
     if (mConfig.enableSpikeFilter) {
         filterSpikes(pcm, mValidMask);
     } else {
         // All samples valid if spike filtering disabled
-        mValidMask.assign(sampleCount, true);
+        fl::fill(mValidMask.begin(), mValidMask.end(), true);
     }
 
     // Stage 2: DC offset removal (if enabled)
@@ -63,7 +66,7 @@ Sample SignalConditioner::processSample(const Sample& sample) FL_NO_EXCEPT {
         removeDCOffset(pcm, dcOffset, mTempBuffer);
     } else {
         // Copy samples to temp buffer without DC removal
-        mTempBuffer.assign(pcm.begin(), pcm.end());
+        fl::memcpy(mTempBuffer.data(), pcm.data(), sampleCount * sizeof(i16));
     }
 
     // Stage 3: Noise gate (if enabled)
@@ -71,7 +74,8 @@ Sample SignalConditioner::processSample(const Sample& sample) FL_NO_EXCEPT {
         applyNoiseGate(mTempBuffer, mOutputBuffer);
     } else {
         // Copy temp buffer to output without gating
-        mOutputBuffer = mTempBuffer;
+        fl::memcpy(mOutputBuffer.data(), mTempBuffer.data(),
+                   sampleCount * sizeof(i16));
     }
 
     // Update stats
@@ -87,8 +91,8 @@ Sample SignalConditioner::processSample(const Sample& sample) FL_NO_EXCEPT {
 
 size SignalConditioner::filterSpikes(span<const i16> pcm, vector<bool>& validMask) FL_NO_EXCEPT {
     const size count = pcm.size();
-    validMask.clear();
-    validMask.reserve(count);
+    validMask.resize(count);
+    bool *valid = validMask.data();
 
     size validCount = 0;
     const i16 threshold = mConfig.spikeThreshold;
@@ -96,7 +100,7 @@ size SignalConditioner::filterSpikes(span<const i16> pcm, vector<bool>& validMas
     for (size i = 0; i < count; ++i) {
         const i16 sample = pcm[i];
         const bool isValid = (sample > -threshold) && (sample < threshold);
-        validMask.push_back(isValid);
+        valid[i] = isValid;
         if (isValid) {
             validCount++;
         }
@@ -134,13 +138,14 @@ i32 SignalConditioner::calculateDCOffset(span<const i16> pcm, const vector<bool>
 
 void SignalConditioner::removeDCOffset(span<const i16> pcm, i32 dcOffset, vector<i16>& output) FL_NO_EXCEPT {
     const size count = pcm.size();
-    output.clear();
-    output.reserve(count);
+    output.resize(count);
+    i16 *out = output.data();
+    const bool *valid = mValidMask.data();
 
     for (size i = 0; i < count; ++i) {
         // Zero out samples that were marked as spikes
-        if (i < mValidMask.size() && !mValidMask[i]) {
-            output.push_back(0);
+        if (!valid[i]) {
+            out[i] = 0;
             continue;
         }
 
@@ -150,14 +155,14 @@ void SignalConditioner::removeDCOffset(span<const i16> pcm, i32 dcOffset, vector
         if (sample32 > 32767) sample32 = 32767;
         if (sample32 < -32768) sample32 = -32768;
 
-        output.push_back(static_cast<i16>(sample32));
+        out[i] = static_cast<i16>(sample32);
     }
 }
 
 void SignalConditioner::applyNoiseGate(span<const i16> pcm, vector<i16>& output) FL_NO_EXCEPT {
     const size count = pcm.size();
-    output.clear();
-    output.reserve(count);
+    output.resize(count);
+    i16 *out = output.data();
 
     const i16 openThreshold = mConfig.noiseGateOpenThreshold;
     const i16 closeThreshold = mConfig.noiseGateCloseThreshold;
@@ -181,7 +186,7 @@ void SignalConditioner::applyNoiseGate(span<const i16> pcm, vector<i16>& output)
         }
 
         // Output sample if gate is open, else zero
-        output.push_back(mNoiseGateOpen ? sample : 0);
+        out[i] = mNoiseGateOpen ? sample : i16(0);
     }
 }
 

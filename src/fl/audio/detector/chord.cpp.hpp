@@ -1,6 +1,6 @@
 #include "fl/audio/detector/chord.h"
 #include "fl/audio/audio_context.h"
-#include "fl/audio/fft/fft.h"
+#include "fl/stl/cstring.h"
 #include "fl/math/math.h"
 #include "fl/log/log.h"
 #include "fl/stl/noexcept.h"
@@ -59,12 +59,11 @@ void ChordDetector::initializeTemplateMap() FL_NO_EXCEPT {
 }
 
 void ChordDetector::update(shared_ptr<Context> context) FL_NO_EXCEPT {
-    mRetainedFFT = context->getFFT(32);  // Higher resolution for pitch detection
-    const fft::Bins& fft = *mRetainedFFT;
     u32 timestamp = context->getTimestamp();
 
     // Calculate chroma features
-    calculateChroma(fft);
+    fl::memcpy(mChroma, context->getChroma().data(), sizeof(mChroma));
+    normalizeChroma(mChroma);
 
     // Detect current chord
     Chord detected = detectChord(mChroma, timestamp);
@@ -134,45 +133,6 @@ void ChordDetector::reset() FL_NO_EXCEPT {
         mChroma[i] = 0.0f;
         mPrevChroma[i] = 0.0f;
     }
-}
-
-void ChordDetector::calculateChroma(const fft::Bins& fft) FL_NO_EXCEPT {
-    // Clear chroma
-    for (int i = 0; i < 12; i++) {
-        mChroma[i] = 0.0f;
-    }
-
-    // Map fft::FFT bins to pitch classes (chroma) using linearly-rebinned magnitudes.
-    // Linear bins give evenly-spaced frequency mapping: freq = fmin + bin * binWidth.
-    fl::span<const float> linearBins = fft.linear();
-    const fl::size numBins = linearBins.size();
-    const float fmin = fft.linearFmin();
-    const float fmax = fft.linearFmax();
-    const float linearBinWidth = (numBins > 0) ? (fmax - fmin) / static_cast<float>(numBins) : 1.0f;
-
-    for (fl::size binIdx = 0; binIdx < numBins; binIdx++) {
-        float magnitude = linearBins[binIdx];
-        if (magnitude < 1e-6f) continue;
-
-        // Calculate frequency for this linearly-spaced bin
-        float freq = fmin + (static_cast<float>(binIdx) + 0.5f) * linearBinWidth;
-
-        // Skip frequencies below 60Hz (too low for chord detection)
-        if (freq < 60.0f) continue;
-
-        // Convert frequency to MIDI note number (A4 = 440Hz = MIDI 69)
-        float midiNote = 69.0f + 12.0f * (fl::logf(freq / 440.0f) / fl::logf(2.0f));
-
-        // Get pitch class (0-11)
-        int pitchClass = static_cast<int>(midiNote + 0.5f) % 12;
-        if (pitchClass < 0) pitchClass += 12;
-
-        // Accumulate magnitude into chroma
-        mChroma[pitchClass] += magnitude;
-    }
-
-    // Normalize chroma
-    normalizeChroma(mChroma);
 }
 
 Chord ChordDetector::detectChord(const float* chroma, u32 timestamp) FL_NO_EXCEPT {

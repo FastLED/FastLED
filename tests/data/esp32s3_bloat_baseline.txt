@@ -602,6 +602,8 @@
 # #2304 The SPI strip-too-long message became an error with a new hint. It is not
 # in this image. The gate measures 321483 B on this change merged with
 # e098a26838 (pin 321491 B). Pin = the measured image.
-# #5881 bitset_dynamic::resize() uses realloc and reports a failure. The gate
-# measures 321483 -> 321479 B (-4 B). Pin = the measured image.
-321479
+# #2359 Audio detectors share their FFT work. Blink has no audio: the sum of all
+# symbols is unchanged (302270 B), only the alignment of a few RMT5, Wi-Fi and
+# string functions moved. The gate measures 321483 -> 321487 B (+4 B) on
+# 3dce52e937. Pin = the measured image.
+321487

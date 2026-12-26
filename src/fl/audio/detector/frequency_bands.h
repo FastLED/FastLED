@@ -83,8 +83,18 @@ private:
     // Retained FFT from context (keeps shared_ptr alive during update)
     shared_ptr<const fft::Bins> mRetainedFFT;
 
-    float calculateBandEnergy(const fft::Bins& fft, float minFreq, float maxFreq,
-                              float fftMinFreq, float fftMaxFreq) FL_NO_EXCEPT;
+    // Number of fft::FFT bins — higher count gives better frequency resolution
+    // and cleaner band separation. With 64 bins, the CQ kernel provides
+    // good frequency isolation for all three bands (bass, mid, treble).
+    static constexpr int kNumBands = 64;
+
+    // Boundaries of bin i are mBinEdges[i] and mBinEdges[i + 1]. They are the
+    // same for every block.
+    float mBinEdges[kNumBands + 1] = {};
+    bool mBinEdgesValid = false;
+    void updateBinEdges(const fft::Bins& fft, float fftMinFreq, float fftMaxFreq) FL_NO_EXCEPT;
+
+    float calculateBandEnergy(const fft::Bins& fft, float minFreq, float maxFreq) FL_NO_EXCEPT;
 };
 
 } // namespace detector

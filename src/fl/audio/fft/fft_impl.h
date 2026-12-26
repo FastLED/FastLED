@@ -3,6 +3,7 @@
 #include "fl/stl/span.h"
 #include "fl/stl/string.h"
 #include "fl/stl/unique_ptr.h"
+#include "fl/stl/shared_ptr.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/int.h"
 
@@ -15,6 +16,7 @@ namespace fft {
 
 class Context;
 struct Args;
+struct Spectra;
 
 // Example:
 //   Impl fft(512, 16);
@@ -40,7 +42,10 @@ class Impl {
     // Note that the sample sizes MUST match the samples size passed into the
     // constructor.
     Result run(const Sample &sample, Bins *out) FL_NO_EXCEPT;
-    Result run(span<const i16> sample, Bins *out) FL_NO_EXCEPT;
+    // `spectra`, when given, must hold no transform of any other block.
+    Result run(span<const i16> sample, Bins *out,
+               Spectra *spectra = nullptr) FL_NO_EXCEPT;
+    static fl::shared_ptr<Spectra> makeSpectra() FL_NO_EXCEPT;
     // Info on what the frequency the bins represent
     fl::string info() const FL_NO_EXCEPT;
 

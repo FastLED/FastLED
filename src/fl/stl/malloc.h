@@ -15,9 +15,11 @@ namespace fl {
     void* calloc(size_t nmemb, size_t size) FL_NO_EXCEPT;
     void* realloc(void* ptr, size_t new_size) FL_NO_EXCEPT;
 #if defined(FASTLED_TESTING)
-    // Test hook: malloc, calloc and realloc fail when `allow` returns false.
+    // Test hook: malloc, calloc, realloc and aligned_alloc fail when `allow`
+    // returns false.
     // Null removes the hook.
     void set_malloc_hook(bool (*allow)(size_t size)) FL_NO_EXCEPT;
+    bool malloc_refused(size_t size) FL_NO_EXCEPT;
 #endif
     }  // namespace libc_impl
 
