@@ -29,7 +29,10 @@ template <typename Detector> void checkDetectorWithoutBins() {
     gRefusedMallocs = 0;
     fl::libc_impl::set_malloc_hook(refuseMalloc);
     detector.update(context);
+    fl::audio::fft::Bins bins(16);
+    fl::audio::fft::FFT().run(tone, &bins, fl::audio::fft::Args(512, 16));
     fl::libc_impl::set_malloc_hook(nullptr);
+    FL_CHECK(bins.raw().empty());
     FL_CHECK_GT(gRefusedMallocs, 0);
 }
 

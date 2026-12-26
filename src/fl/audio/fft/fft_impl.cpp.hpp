@@ -73,7 +73,7 @@ class Context {
             return;
         }
 
-        mReady = true; // the CQ paths take it back without their kernels
+        mReady = true; // the CQ paths take it back when out of memory
         switch (mMode) {
         case Mode::LOG_REBIN:
             initLogRebin();
@@ -979,6 +979,7 @@ class Context {
         mHybridSmallFs = static_cast<float>(sr) / 8.0f;
         mHybridSmallFft =
             kiss_fftr_alloc(mHybridSmallN, 0, nullptr, nullptr);
+        if (!mHybridMidFft || !mHybridSmallFft) mReady = false;
         mHybridSmallFftOut.resize(mHybridSmallN);
         computeWindow(mHybridBassWindow, mHybridSmallN, mWindow);
 

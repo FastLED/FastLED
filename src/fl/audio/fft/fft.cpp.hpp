@@ -75,7 +75,7 @@ fl::span<const float> Bins::db() const FL_NO_EXCEPT {
         float x = mBinsRaw[i];
         mBinsDb[i] = (x > 0.0f) ? 20.0f * fl::log10f(x) : 0.0f;
     }
-    mDbDirty = false;
+    mDbDirty = mBinsDb.size() != mBinsRaw.size(); // out of memory: try again
     return mBinsDb;
 }
 
@@ -91,7 +91,7 @@ fl::span<const float> Bins::rawNormalized() const FL_NO_EXCEPT {
         float norm = (i < mNormFactors.size()) ? mNormFactors[i] : 1.0f;
         mBinsRawNormalized[i] = mBinsRaw[i] * norm;
     }
-    mNormalizedDirty = false;
+    mNormalizedDirty = mBinsRawNormalized.size() != mBinsRaw.size();
     return mBinsRawNormalized;
 }
 

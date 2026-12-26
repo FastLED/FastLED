@@ -210,8 +210,7 @@ static void kf_bfly_generic(
     kiss_fft_cpx t;
     int Norig = st->nfft;
 
-    kiss_fft_cpx * scratch = (kiss_fft_cpx*)KISS_FFT_TMP_ALLOC(sizeof(kiss_fft_cpx)*p);
-    if (!scratch) return;  /* out of memory: the result is wrong */
+    kiss_fft_cpx * scratch = twiddles + Norig;
 
     for ( u=0; u<m; ++u ) {
         k=u;
@@ -234,7 +233,6 @@ static void kf_bfly_generic(
             k += m;
         }
     }
-    KISS_FFT_TMP_FREE(scratch);
 }
 
 static
@@ -337,6 +335,20 @@ void kf_factor(int n,int * facbuf) FL_NO_EXCEPT
     } while (n > 1);
 }
 
+/* Largest radix that needs kf_bfly_generic, or 0. */
+static int kf_generic_radix(int n) FL_NO_EXCEPT
+{
+    int facbuf[2*MAXFACTORS];
+    const int * f = facbuf;
+    int radix = 0;
+    kf_factor(n,facbuf);
+    do {
+        if (f[0] > 5 && f[0] > radix) radix = f[0];
+        f += 2;
+    } while (f[-1] > 1);
+    return radix;
+}
+
 /*
  *
  * User-callable function to allocate all necessary storage space for the fft.
@@ -365,7 +377,8 @@ kiss_fft_cfg kiss_fft_alloc(int nfft,int inverse_fft,void * mem,size_t * lenmem 
 { // ok no noexcept: preserve vendor C declaration (#4773)
     kiss_fft_cfg st=NULL;
     size_t memneeded = sizeof(struct kiss_fft_state)
-        + sizeof(kiss_fft_cpx)*(nfft-1); /* twiddle factors*/
+        + sizeof(kiss_fft_cpx)*(nfft-1) /* twiddle factors*/
+        + sizeof(kiss_fft_cpx)*kf_generic_radix(nfft);
 
     if ( lenmem==NULL ) {
         st = (kiss_fft_cfg) KISS_FFT_MALLOC( memneeded );

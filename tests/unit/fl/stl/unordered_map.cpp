@@ -1917,10 +1917,10 @@ FL_TEST_CASE("copy assignment that runs out of memory leaves a usable map") {
     m.insert(1, 1);
     m = big;
     FL_CHECK_EQ(m.size(), 0u);
-    FL_CHECK(m.find(1) == m.end());
+    FL_CHECK_EQ(m.find(1), m.end());
     resource.budget = 1000;
     m = big;
-    FL_CHECK(m == big);
+    FL_CHECK_EQ(m, big);
 }
 
 FL_TEST_CASE("a moved value is still there when the map refuses it") {

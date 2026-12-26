@@ -83,23 +83,47 @@ bool allowMalloc(size_t) FL_NO_EXCEPT {
 }
 
 // Runs one FFT that gets `budget` allocations. Returns false when that was
-// enough. A new thread has no scratch buffers yet.
+// enough. A new thread has no scratch buffers yet. Afterwards, with enough
+// memory, the same FFT has to work: a half-built one must not be in the cache.
 bool runShortOfMemory(fl::audio::fft::Mode mode, int samples, int budget) {
     using namespace fl::audio::fft;
     const fl::vector<fl::i16> tone(samples, 1000);
+    const Args args(samples, 24, 100.0f, 5000.0f, 22050, mode);
     FFT fft;
+    fft.clear();
+    Bins expected(24);
+    fft.run(tone, &expected, args);
     fft.clear();
     Bins out(24);
     fl::thread worker([&]() {
         gMallocRefused = false;
         gMallocsLeft = budget;
-        fft.run(tone, &out, Args(samples, 24, 100.0f, 5000.0f, 22050, mode));
+        fft.run(tone, &out, args);
         out.db();
         out.rawNormalized();
         gMallocsLeft = -1;
     });
     worker.join();
     FL_CHECK_EQ(out.raw().size(), out.linear().size());
+    FL_CHECK_EQ(out.db().size(), out.raw().size());
+    FL_CHECK_EQ(out.rawNormalized().size(), out.raw().size());
+
+    float sum = 0.0f;
+    float difference = 0.0f;
+    for (fl::size i = 0; i < out.raw().size(); ++i) {
+        sum += out.raw()[i];
+        difference += fl::abs(out.raw()[i] - expected.raw()[i]);
+    }
+    FL_CHECK((sum == 0.0f || difference == 0.0f)); // silence or right
+
+    Bins again(24);
+    fft.run(tone, &again, args);
+    FL_REQUIRE_EQ(again.raw().size(), expected.raw().size());
+    difference = 0.0f;
+    for (fl::size i = 0; i < again.raw().size(); ++i) {
+        difference += fl::abs(again.raw()[i] - expected.raw()[i]);
+    }
+    FL_CHECK_EQ(difference, 0.0f);
     return gMallocRefused;
 }
 } // namespace
@@ -117,9 +141,13 @@ FL_TEST_CASE("an FFT survives every failing allocation") {
         FL_CHECK_GT(budget, 5);
         FL_CHECK_LT(budget, 1000);
     }
-    // 448 = 2^6 * 7 needs the butterfly that allocates while it runs.
-    for (int budget = 0; budget < 40; ++budget) {
-        runShortOfMemory(Mode::LOG_REBIN, 448, budget);
+    // 448 = 2^6 * 7 needs the butterfly for any radix.
+    for (Mode mode : modes) {
+        int budget = 0;
+        while (budget < 1000 && runShortOfMemory(mode, 448, budget)) {
+            ++budget;
+        }
+        FL_CHECK_LT(budget, 1000);
     }
     fl::libc_impl::set_malloc_hook(nullptr);
 }
