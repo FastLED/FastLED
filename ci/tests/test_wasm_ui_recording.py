@@ -515,29 +515,41 @@ def _hold_two_buttons(page: Page) -> None:
         page,
         Update(0, "5", True, False),
         Update(0, "10", True, False),
-        Update(60000, "5", False, True),
+        Update(60000, "1", 7, 5),
     )
     page.evaluate("window.startUIPlayback()")
     _wait_for_changes(page, 2)
 
 
-def test_recording_started_while_a_replay_lets_go_holds_none_of_it(
-    sketch: Page,
-) -> None:
+@pytest.mark.parametrize("end", ["stop", "completion"])
+def test_nothing_starts_while_a_replay_lets_go(sketch: Page, end: str) -> None:
+    """A recording or replay started there would mix with the buttons let go."""
     page = sketch
     _hold_two_buttons(page)
-    assert page.evaluate("""() => {
-          const released = [];
+    page.evaluate("""() => {
+          window.attempts = [];
           window.fastLEDEvents.on('ui:changed', ({ elementId, value }) => {
-            released.push([elementId, value]);
-            if (released.length === 1) window.startUIRecording();
+            if (value !== false) return;
+            window.seekUIPlayback(1);
+            window.attempts.push([elementId, value,
+              window.startUIRecording(), window.startUIPlayback()]);
           });
-          window.stopUIPlayback();
-          const { events } = window.stopUIRecording();
-          return [released, events.filter((event) => event.type === 'update').length,
-            events.filter((event) => ['5', '10'].includes(event.elementId))
-              .map((event) => event.data.elementConfig.value)];
-        }""") == [[["5", False], ["10", False]], 0, [False, False]]
+        }""")
+    if end == "stop":
+        page.evaluate("window.stopUIPlayback()")
+    else:
+        page.evaluate("window.setUIPlaybackSpeed(10)")
+    page.wait_for_function("window.attempts.length === 2")
+    assert page.evaluate("window.attempts") == [
+        ["5", False, None, False],
+        ["10", False, None, False],
+    ]
+    assert not page.evaluate("window.getUIPlaybackStatus().isPlaying")
+    assert not page.evaluate("window.getUIRecordingStatus().isRecording")
+    # Both work again afterwards.
+    assert page.evaluate("window.startUIPlayback()")
+    page.evaluate("window.stopUIPlayback()")
+    assert page.evaluate("window.startUIRecording()")
 
 
 def test_button_taken_over_while_a_replay_lets_go_stays_down(sketch: Page) -> None:
@@ -561,22 +573,70 @@ def test_button_taken_over_while_a_replay_lets_go_stays_down(sketch: Page) -> No
         }""") == [["10", False], ["10", True]]
 
 
-def test_live_change_made_in_answer_to_a_release_is_recorded(sketch: Page) -> None:
-    """Only the replay's own change of a control is left out."""
+@pytest.mark.parametrize("outer", ["load", "clear"])
+def test_recording_loaded_while_a_replay_lets_go_is_kept(
+    sketch: Page, outer: str
+) -> None:
+    """Save and Replay must mean the same recording."""
     page = sketch
     _hold_two_buttons(page)
-    assert page.evaluate("""() => {
+    assert page.evaluate(
+        """(outer) => {
+          const recording = (value) => ({
+            recording: { version: '1.0', metadata: {} },
+            events: [{ timestamp: value, type: 'update', elementId: '1',
+              data: { value, previousValue: 5 } }],
+          });
           let done = false;
           window.fastLEDEvents.on('ui:changed', () => {
             if (done) return;
             done = true;
-            window.startUIRecording();
+            window.loadUIRecordingForPlayback(recording(200));
+          });
+          if (outer === 'load') window.loadUIRecordingForPlayback(recording(100));
+          else window.clearUIRecording();
+          return [JSON.parse(window.exportUIRecording()).events[0].timestamp,
+            window.getUIPlaybackStatus().totalDuration];
+        }""",
+        outer,
+    ) == [200, 200]
+
+
+def test_change_not_yet_sent_does_not_reach_the_next_sketch(sketch: Page) -> None:
+    """A hidden page draws no frames, so it can wait until that sketch runs."""
+    page = sketch
+    page.evaluate("""async () => {
+          const runtime = window.fastLEDRuntime;
+          const frames = [];
+          const real = window.requestAnimationFrame;
+          window.requestAnimationFrame = (callback) => frames.push(callback);
+          runtime.setUiValue('1', 77);
+          window.requestAnimationFrame = real;
+          await runtime.attachCanvas(document.createElement('canvas'));
+          frames.forEach((callback) => callback(performance.now()));
+          runtime.setUiValue('3', 2, true);
+        }""")
+    _wait_for_changes(page, 1)
+    assert _received(page) == [("3", 2)]
+
+
+def test_button_pressed_again_in_answer_to_the_replay_stays_down(sketch: Page) -> None:
+    """Only the replay's own change of a control counts as the replay's."""
+    page = sketch
+    _load(page, Update(0, "5", True, False), Update(60000, "5", False, True))
+    page.evaluate("""() => {
+          let done = false;
+          window.fastLEDEvents.on('ui:changed', () => {
+            if (done) return;
+            done = true;
+            window.fastLEDRuntime.setUiValue('5', false, true);
             window.fastLEDRuntime.setUiValue('5', true, true);
           });
-          window.stopUIPlayback();
-          return window.stopUIRecording().events.filter((event) => event.type === 'update')
-            .map((event) => [event.elementId, event.data.value]);
-        }""") == [["5", True]]
+          window.startUIPlayback();
+        }""")
+    _wait_for_changes(page, 3)
+    page.evaluate("window.stopUIPlayback()")
+    assert _received(page) == [("5", True), ("5", False), ("5", True)]
 
 
 def test_seek_does_not_press_a_button(sketch: Page) -> None:

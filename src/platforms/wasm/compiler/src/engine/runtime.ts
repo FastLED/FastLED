@@ -790,7 +790,6 @@ export class FastLEDRuntime {
         this.mainFrameRafId = null;
       }
     }
-    this.queuedUiChanges = {};
     this.pendingMainFrame = null;
     this.recorder.stop();
     this.audio.dispose();
@@ -809,6 +808,8 @@ export class FastLEDRuntime {
     this.worker = null;
     this.isWorkerActive = false;
     this.assetsInstalled = false;
+    // Meant for this sketch, not for the next one.
+    this.queuedUiChanges = {};
     this.setSketchReady(false);
   }
 

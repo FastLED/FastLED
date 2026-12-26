@@ -334,6 +334,8 @@ export class UIPlayer {
   private readonly held = new Set<string>();
   /** The control this replay is changing right now, until that change is reported. */
   private applying: string | null = null;
+  /** True while `releaseHeld()` runs. Nothing may start from its callbacks. */
+  private releasing = false;
 
   constructor(
     private readonly surface: ControlSurface,
@@ -341,8 +343,9 @@ export class UIPlayer {
     private readonly onChange: () => void = () => {},
   ) {}
 
+  /** Also true while an ended replay is still letting go of its buttons. */
   get isActive(): boolean {
-    return this.state !== 'stopped';
+    return this.state !== 'stopped' || this.releasing;
   }
 
   /**
@@ -360,15 +363,16 @@ export class UIPlayer {
   }
 
   load(recording: UIRecording): void {
-    this.stop();
+    // First, so that a recording loaded by a listener during stop() stays.
     this.recording = recording;
+    this.stop();
     this.log('log', `[UIPlayback] Loaded recording: ${recording.events.length} events, ${this.duration()}ms`);
     this.onChange();
   }
 
   unload(): void {
-    this.stop();
     this.recording = null;
+    this.stop();
     this.onChange();
   }
 
@@ -377,10 +381,13 @@ export class UIPlayer {
       this.log('warn', '[UIPlayback] No recording loaded');
       return false;
     }
+    if (this.releasing) {
+      this.log('warn', '[UIPlayback] The last replay is still ending; not started');
+      return false;
+    }
     if (this.state === 'paused') {
       this.resume();
     } else if (this.state === 'stopped') {
-      this.releaseHeld();
       this.state = 'playing';
       this.anchoredAt = performance.now();
       this.log('log', `[UIPlayback] Playback started from event ${this.index} at speed ${this.speed}x`);
@@ -414,17 +421,19 @@ export class UIPlayer {
     this.restoreId += 1;
     this.index = 0;
     this.position = 0;
-    const wasStopped = this.state === 'stopped';
+    if (this.state === 'stopped') return;
     this.state = 'stopped';
-    // Also when stopped: a listener may call this while the buttons are let go.
     this.releaseHeld();
-    if (wasStopped) return;
     this.log('log', '[UIPlayback] Playback stopped');
     this.onChange();
   }
 
   /** Jumps to a time, leaving every control as the recording had it then. */
   seek(timestamp: number): void {
+    if (this.releasing) {
+      this.log('warn', '[UIPlayback] The last replay is still ending; not moved');
+      return;
+    }
     if (!this.recording || !Number.isFinite(timestamp)) return;
     this.cancelTimer();
     const target = Math.min(this.duration(), Math.max(0, timestamp));
@@ -578,9 +587,14 @@ export class UIPlayer {
 
   /** A button left down would not count the next real click. */
   private releaseHeld(): void {
-    for (const elementId of [...this.held]) {
-      // A listener may have taken this one over or released it already.
-      if (this.held.delete(elementId)) this.restore(elementId, false, 'RELEASE', true);
+    this.releasing = true;
+    try {
+      for (const elementId of [...this.held]) {
+        // A listener may have taken this one over.
+        if (this.held.delete(elementId)) this.restore(elementId, false, 'RELEASE', true);
+      }
+    } finally {
+      this.releasing = false;
     }
   }
 

@@ -183,7 +183,7 @@ void JsonUiManager::updateUiComponents(const char* jsonStr) FL_NO_EXCEPT {
         mHasPendingUpdate = true;
     }
     for (const auto &idOrName : incoming.keys()) {
-        const fl::json value = incoming[idOrName];
+        fl::json value = incoming[idOrName];
         // One key per control, however the message names it.
         fl::string key = idOrName;
         if (auto component = findUiComponent(idOrName.c_str())) {
@@ -192,7 +192,10 @@ void JsonUiManager::updateUiComponents(const char* jsonStr) FL_NO_EXCEPT {
         }
         if (mPendingJsonUpdate.contains(key)) {
             const fl::json previous = mPendingJsonUpdate[key];
-            if (previous.is_bool() && (value.is_bool() || value.is_number()) &&
+            if (previous.is_bool() && value.is_number()) {
+                value = fl::json(value | false); // Stays an on/off control.
+            }
+            if (previous.is_bool() && value.is_bool() &&
                 (previous | false) != (value | false)) {
                 // At the limit it drops a pair, which keeps on and off in step.
                 const int flips = mPendingFlips[key] | 0;

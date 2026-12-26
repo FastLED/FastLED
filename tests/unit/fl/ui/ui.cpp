@@ -471,6 +471,14 @@ FL_TEST_CASE("quick button presses within one frame all count") {
     runLoops(2);
     FL_CHECK_EQ(button.clickedCount(), 7);
     FL_CHECK_FALSE(button.isPressed());
+
+    // Also when another press follows it.
+    sendUiChange(send, button.id(), "true");
+    sendUiChange(send, button.id(), "0");
+    sendUiChange(send, button.id(), "true");
+    runLoops(4);
+    FL_CHECK_EQ(button.clickedCount(), 9);
+    FL_CHECK_TRUE(button.isPressed());
 }
 
 FL_TEST_CASE("button press survives a sketch that shows twice per loop") {
