@@ -219,6 +219,11 @@ export interface JsonInspectorEvent {
   payload: unknown;
 }
 
+export interface InspectorState {
+  events: readonly JsonInspectorEvent[];
+  paused: boolean;
+}
+
 export interface VideoSettings {
   videoCodec: string;
   videoBitrate: number;
@@ -282,8 +287,6 @@ export interface EngineState {
   strips: StripInfo[];
   uiElements: UIElement[];
   uiValues: Record<string, UIValue>;
-  inspectorEvents: JsonInspectorEvent[];
-  inspectorPaused: boolean;
   recording: boolean;
   recordingSupported: boolean;
   videoSettings: VideoSettings;
