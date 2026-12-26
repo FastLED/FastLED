@@ -45,6 +45,7 @@ FL_EXTERN_C_BEGIN
 // IWYU pragma: begin_keep
 #include "soc/gpio_sig_map.h"
 // IWYU pragma: end_keep
+#include "platforms/esp/32/core/release_output_pin.h"
 #include "platforms/esp/esp_version.h"
 FL_EXTERN_C_END
 
@@ -407,6 +408,10 @@ void I2sSpiPeripheralEsp::deinitialize() FL_NO_EXCEPT {
     // in initialize()). Guarded to avoid ref-count underflow if
     // deinitialize() is called when already deinitialized.
     if (mInitialized) {
+        for (int i = 0; i < mConfig.num_lanes; i++) {
+            releaseOutputPin(mConfig.data_gpios[i], I2S0O_DATA_OUT0_IDX + i + 8);
+        }
+        releaseOutputPin(mConfig.clock_gpio, I2S0O_BCK_OUT_IDX);
         periph_module_disable(PERIPH_I2S0_MODULE);
     }
     i2sPortRelease(0, kI2sSpiOwner);
