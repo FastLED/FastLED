@@ -127,7 +127,6 @@ span<const float, 12> Context::getChroma() FL_NO_EXCEPT {
     if (mChromaValid) {
         return chroma;
     }
-    mChromaValid = true;
     for (float& energy : mChroma) {
         energy = 0.0f;
     }
@@ -135,8 +134,9 @@ span<const float, 12> Context::getChroma() FL_NO_EXCEPT {
     const span<const float> bins = fft->linear();
     const fl::size numBins = bins.size();
     if (numBins != sizeof(mPitchClass)) {
-        return chroma; // the FFT ran out of memory
+        return chroma; // the FFT ran out of memory; the next call tries again
     }
+    mChromaValid = true;
 
     if (!mPitchClassValid) {
         mPitchClassValid = true;

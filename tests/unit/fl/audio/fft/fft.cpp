@@ -242,6 +242,34 @@ FL_TEST_CASE("an FFT survives every failing allocation") {
     fl::libc_impl::set_malloc_hook(nullptr);
 }
 
+FL_TEST_CASE("bins without values take no buffers of others") {
+    using namespace fl::audio::fft;
+    const fl::vector<fl::i16> tone(512, 1000);
+    const Args args(512, 24, 100.0f, 5000.0f, 22050, Mode::LOG_REBIN);
+    Bins expected(24);
+    {
+        // Gives the pool all the buffers it holds.
+        fl::vector<Bins> used(12, Bins(24));
+        for (Bins &bins : used) {
+            FFT().run(tone, &bins, args);
+        }
+        expected = used[0];
+    }
+    const fl::vector<Bins> empty(40, Bins(0));
+    Bins out(24);
+    fl::libc_impl::set_malloc_hook(allowMalloc);
+    gMallocsLeft = 0;
+    for (const Bins &bins : empty) {
+        bins.db();
+        bins.rawNormalized();
+    }
+    FFT().run(tone, &out, args);
+    gMallocsLeft = -1;
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE_EQ(out.raw().size(), expected.raw().size());
+    FL_CHECK_EQ(difference(out.raw(), expected.raw()), 0.0f);
+}
+
 FL_TEST_CASE("CQ_HYBRID works without a bass FFT for its sample count") {
     using namespace fl::audio::fft;
     // 520 / 8 = 65 samples for the bass, and there is no plan for an odd count.

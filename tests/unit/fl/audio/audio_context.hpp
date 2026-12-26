@@ -364,4 +364,9 @@ FL_TEST_CASE("audio::Context - an FFT result without memory has no bins") {
         total += bin;
     }
     FL_CHECK_GT(total, 0.0f);
+    total = 0.0f;
+    for (float pitchClass : context.getChroma()) {
+        total += pitchClass;
+    }
+    FL_CHECK_GT(total, 0.0f);
 }

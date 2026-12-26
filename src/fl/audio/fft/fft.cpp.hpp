@@ -64,6 +64,9 @@ fl::size Bins::bands() const FL_NO_EXCEPT { return mBands; }
 fl::span<const float> Bins::raw() const FL_NO_EXCEPT { return mBinsRaw; }
 
 fl::span<const float> Bins::db() const FL_NO_EXCEPT {
+    if (mBinsRaw.empty()) {
+        return {}; // takes no buffer from the pool
+    }
     if (!mDbDirty) {
         return mBinsDb;
     }
@@ -80,6 +83,9 @@ fl::span<const float> Bins::db() const FL_NO_EXCEPT {
 }
 
 fl::span<const float> Bins::rawNormalized() const FL_NO_EXCEPT {
+    if (mBinsRaw.empty()) {
+        return {};
+    }
     if (!mNormalizedDirty) {
         return mBinsRawNormalized;
     }
