@@ -554,6 +554,7 @@ class FL_ALIGN unordered_map {
         const fl::size idx = find_or_add(false, key, EmplaceTag{}).first;
         if (idx == npos()) {
             static T default_value{};
+            default_value = T(); // forget what the last caller wrote
             FASTLED_ASSERT(false, "unordered_map::operator[]: Failed to allocate after rehash");
             return default_value;
         }

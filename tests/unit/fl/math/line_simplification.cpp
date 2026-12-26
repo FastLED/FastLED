@@ -212,23 +212,63 @@ FL_TEST_CASE("Known bad") {
 // }
 
 namespace {
+int gLineMallocBudget = 0;
+bool gLineMallocRefused = false;
+bool allowLineMalloc(size_t) FL_NO_EXCEPT {
+    if (gLineMallocBudget > 0) {
+        --gLineMallocBudget;
+        return true;
+    }
+    gLineMallocRefused = true;
+    return false;
+}
+
 // 300 points need a 38 byte bitset; everything else here is larger.
 bool refuseKeepBits(size_t size) FL_NO_EXCEPT { return size != 38; }
-} // namespace
 
-FL_TEST_CASE("a line keeps all its points when memory runs out #5881") {
-    fl::LineSimplifier<float> ls;
-    ls.setMinimumDistance(0.1f);
+fl::vector<fl::vec2<float>> straightLine(int n) {
     fl::vector<fl::vec2<float>> points;
-    for (int i = 0; i < 300; ++i) {
+    for (int i = 0; i < n; ++i) {
         points.push_back({static_cast<float>(i), static_cast<float>(i)});
     }
+    return points;
+}
+} // namespace
+
+FL_TEST_CASE("a line in place is simplified or unchanged when memory runs out #5881") {
+    // 1 and 40 points fit into the inline bits, 300 do not.
+    for (int n : {1, 40, 300}) {
+        const fl::vector<fl::vec2<float>> original = straightLine(n);
+        int budget = 0;
+        for (bool refused = true; refused; ++budget) {
+            FL_REQUIRE_LT(budget, 100);
+            fl::LineSimplifier<float> ls;
+            ls.setMinimumDistance(0.1f);
+            fl::vector<fl::vec2<float>> points = original;
+            gLineMallocBudget = budget;
+            gLineMallocRefused = false;
+            fl::libc_impl::set_malloc_hook(allowLineMalloc);
+            ls.simplifyInplace(&points);
+            fl::libc_impl::set_malloc_hook(nullptr);
+            refused = gLineMallocRefused;
+            if (refused) {
+                FL_CHECK((points == original || points.size() == 2u));
+            } else {
+                FL_CHECK_EQ(points.size(), n == 1 ? 1u : 2u);
+            }
+        }
+    }
+}
+
+FL_TEST_CASE("a line keeps all its points when it cannot mark them #5881") {
+    fl::LineSimplifier<float> ls;
+    ls.setMinimumDistance(0.1f);
+    const fl::vector<fl::vec2<float>> points = straightLine(300);
     fl::vector<fl::vec2<float>> output;
     fl::libc_impl::set_malloc_hook(refuseKeepBits);
     ls.simplify(points, &output);
     fl::libc_impl::set_malloc_hook(nullptr);
-    FL_REQUIRE_EQ(output.size(), 300u);
-    FL_CHECK_EQ(output[299], points[299]);
+    FL_CHECK(output == points);
     ls.simplify(points, &output);
     FL_CHECK_EQ(output.size(), 2u);
 }

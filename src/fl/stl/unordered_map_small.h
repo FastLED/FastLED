@@ -258,7 +258,9 @@ class unordered_map_small {
         value_type kv(key, Value());
         idx = do_insert(fl::move(kv));
         if (idx == npos()) {
+            // Shared dummy: what a caller writes here is lost.
             static Value default_value{};
+            default_value = Value();
             FASTLED_ASSERT(false, "unordered_map_small::operator[]: insert failed");
             return default_value;
         }
