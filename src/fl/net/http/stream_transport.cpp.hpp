@@ -475,6 +475,10 @@ bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
 
     // Feed data to chunked reader
     mReader.feed(rxSpan.subspan(0, static_cast<size_t>(bytesRead)));
+    if (mReader.hasError()) {
+        disconnectWithError("Malformed chunk size");
+        return false;
+    }
 
     return true;
 }
