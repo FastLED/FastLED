@@ -279,4 +279,28 @@ FL_TEST_CASE("ChunkedReader/Writer: Round-trip test") {
     FL_REQUIRE(reader.isFinal());
 }
 
+FL_TEST_CASE("ChunkedReader: Rejects invalid, signed, and overflowing hex sizes (#5875)") {
+    const char* badChunks[] = {
+        "10000000000000005\r\nHello\r\n",  // 2^64 + 5
+        "-5\r\nHello\r\n",
+        "+5\r\nHello\r\n",
+        "5x\r\nHello\r\n",
+        "\r\nHello\r\n",
+        " ;ext=1\r\nHello\r\n",
+    };
+
+    for (const char* chunk : badChunks) {
+        fl::net::http::ChunkedReader reader;
+        reader.feed(asSpan(chunk));
+        FL_CHECK_FALSE(reader.hasChunk());
+        FL_CHECK_FALSE(reader.isFinal());
+    }
+
+    // Trailing OWS before chunk extension is valid per RFC 9112.
+    fl::net::http::ChunkedReader reader;
+    reader.feed(asSpan("5 \t;ext=1\r\nHello\r\n"));
+    FL_REQUIRE(reader.hasChunk());
+    FL_CHECK_EQ(reader.nextChunkSize(), size_t(5));
+}
+
 } // FL_TEST_FILE

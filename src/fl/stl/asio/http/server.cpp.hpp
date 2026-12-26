@@ -127,6 +127,32 @@ map<string, string> parse_query_string(const string& query) FL_NO_EXCEPT {
     return params;
 }
 
+// Helper: Strictly parse unsigned decimal Content-Length without overflow.
+// Bounded to min(size_t::max, u32::max) so 2^32+5 is refused with 400
+// consistently on both 32-bit MCUs and 64-bit hosts.
+bool parse_content_length(const string& str, size_t& out) FL_NO_EXCEPT {
+    if (str.empty()) return false;
+
+    const size_t sizeMax = (fl::numeric_limits<size_t>::max)();
+    const size_t u32Max = static_cast<size_t>((fl::numeric_limits<u32>::max)());
+    const size_t maxVal = sizeMax < u32Max ? sizeMax : u32Max;
+    size_t value = 0;
+    for (size_t i = 0; i < str.size(); ++i) {
+        char c = str[i];
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        size_t digit = static_cast<size_t>(c - '0');
+        if (value > (maxVal - digit) / 10) {
+            return false;
+        }
+        value = value * 10 + digit;
+    }
+
+    out = value;
+    return true;
+}
+
 // Helper: Get HTTP status text
 const char* status_text(int code) FL_NO_EXCEPT {
     switch (code) {
@@ -448,6 +474,12 @@ size_t Server::process_requests() FL_NO_EXCEPT {
 
         // Try to read request
         optional<Request> req = read_request(client);
+        if (client.badRequest) {
+            send_response(client.fd, Response::bad_request("Invalid Content-Length"));
+            close_client(index);
+            requests_processed++;
+            continue;
+        }
         if (!req) {
             continue; // No complete request yet
         }
@@ -539,6 +571,8 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
     req.mHttpVersion = parts[2];
 
     // Parse headers
+    bool has_content_length = false;
+    size_t content_length_val = 0;
     for (size_t i = 1; i < lines.size(); ++i) {
         string line = trim(lines[i]);
         if (line.empty()) continue;
@@ -547,23 +581,28 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
         if (colon_pos != string::npos) {
             string name = trim(line.substr(0, colon_pos));
             string value = trim(line.substr(colon_pos + 1));
+            if (iequals(name, "Content-Length")) {
+                size_t parsed_len = 0;
+                if (!parse_content_length(value, parsed_len) ||
+                    (has_content_length && parsed_len != content_length_val)) {
+                    client.badRequest = true;
+                    return nullopt;
+                }
+                has_content_length = true;
+                content_length_val = parsed_len;
+            }
             req.mHeaders[name] = value;
         }
     }
 
     // Read body if Content-Length present
-    optional<string> content_length = req.header("Content-Length");
-    if (content_length) {
-        int body_len = atoi(content_length->c_str());
-        if (body_len > 0) {
-            size_t body_start = header_end + 4;
-            size_t total_needed = body_start + static_cast<size_t>(body_len);
-
-            if (client.buffer.size() < total_needed) {
-                return nullopt; // Body not complete yet
-            }
-
-            req.mBody = client.buffer.substr(body_start, static_cast<size_t>(body_len));
+    if (has_content_length) {
+        size_t body_start = header_end + 4;
+        if (client.buffer.size() - body_start < content_length_val) {
+            return nullopt; // Body not complete yet
+        }
+        if (content_length_val > 0) {
+            req.mBody = client.buffer.substr(body_start, content_length_val);
         }
     }
 

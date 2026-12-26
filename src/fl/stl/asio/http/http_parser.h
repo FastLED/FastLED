@@ -77,6 +77,9 @@ private:
     fl::shared_ptr<net::http::ChunkedReader> mChunkedReader;  // For Transfer-Encoding: chunked
     size_t mContentLength;
     bool mIsChunked;
+    bool mHasContentLength;
+    bool mInvalidContentLength;
+    bool mHasError;
 
     HttpRequest& req() FL_NO_EXCEPT { return *mRequest; }
     const HttpRequest& req() const FL_NO_EXCEPT { return *mRequest; }
@@ -140,6 +143,9 @@ private:
     fl::shared_ptr<net::http::ChunkedReader> mChunkedReader;
     size_t mContentLength;
     bool mIsChunked;
+    bool mHasContentLength;
+    bool mInvalidContentLength;
+    bool mHasError;
 
     HttpResponse& resp() FL_NO_EXCEPT { return *mResponse; }
     const HttpResponse& resp() const FL_NO_EXCEPT { return *mResponse; }

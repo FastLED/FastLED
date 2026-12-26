@@ -360,10 +360,20 @@ Response FetchRequest::parse_http_response(const fl::string& raw) FL_NO_EXCEPT {
         return Response(500, "Internal Server Error");
     }
 
-    // Parse status code from digits without allocating
+    // Strictly parse 3-digit HTTP status code (100..599) without overflow
+    const size_t code_len = second_space - (first_space + 1);
+    if (code_len != 3) {
+        return Response(500, "Internal Server Error");
+    }
     int status_code = 0;
     for (size_t i = first_space + 1; i < second_space; ++i) {
+        if (data[i] < '0' || data[i] > '9') {
+            return Response(500, "Internal Server Error");
+        }
         status_code = status_code * 10 + (data[i] - '0');
+    }
+    if (status_code < 100 || status_code > 599) {
+        return Response(500, "Internal Server Error");
     }
 
     // Status text ends at first \r\n

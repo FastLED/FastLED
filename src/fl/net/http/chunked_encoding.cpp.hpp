@@ -4,6 +4,7 @@
 #include "fl/stl/stdio.h"  // fl::snprintf — avoids _svfprintf_r (#2773 item 1.1)
 #include "fl/stl/string.h"
 #include "fl/stl/cstdlib.h"
+#include "fl/stl/limits.h"
 #include "fl/stl/noexcept.h"
 
 namespace fl {
@@ -128,19 +129,40 @@ bool ChunkedReader::parseChunkSize(size_t& outSize) FL_NO_EXCEPT {
             // Found CRLF, parse hex size
             fl::string sizeStr(reinterpret_cast<const char*>(mBuffer.data()), i); // ok reinterpret cast
 
-            // Parse hex (ignore chunk extensions after ';')
+            // Parse hex (ignore chunk extensions after ';' and trailing OWS)
             size_t semicolon = sizeStr.find(';');
             if (semicolon != fl::string::npos) {
                 sizeStr = sizeStr.substr(0, semicolon);
             }
-
-            // Convert hex to size_t
-            char* end = nullptr;
-            outSize = static_cast<size_t>(strtoul(sizeStr.c_str(), &end, 16));
-            if (end == sizeStr.c_str()) {
-                // Invalid hex
+            while (!sizeStr.empty() &&
+                   (sizeStr[sizeStr.size() - 1] == ' ' || sizeStr[sizeStr.size() - 1] == '\t')) {
+                sizeStr = sizeStr.substr(0, sizeStr.size() - 1);
+            }
+            if (sizeStr.empty()) {
                 return false;
             }
+
+            // Strictly parse unsigned hex without overflow, sign, or trailing junk
+            const size_t maxSize = (fl::numeric_limits<size_t>::max)();
+            size_t parsedSize = 0;
+            for (size_t j = 0; j < sizeStr.size(); j++) {
+                char c = sizeStr[j];
+                size_t digit = 0;
+                if (c >= '0' && c <= '9') {
+                    digit = static_cast<size_t>(c - '0');
+                } else if (c >= 'a' && c <= 'f') {
+                    digit = static_cast<size_t>(c - 'a') + 10;
+                } else if (c >= 'A' && c <= 'F') {
+                    digit = static_cast<size_t>(c - 'A') + 10;
+                } else {
+                    return false;
+                }
+                if (parsedSize > (maxSize - digit) / 16) {
+                    return false;
+                }
+                parsedSize = parsedSize * 16 + digit;
+            }
+            outSize = parsedSize;
 
             // Consume size line + CRLF
             consume(i + 2);
