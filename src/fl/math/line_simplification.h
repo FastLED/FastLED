@@ -140,6 +140,11 @@ template <typename NumberT = float> class LineSimplifier {
 
         // mark all points as “kept” initially
         keep.assign(n, 1);
+        if (keep.size() < static_cast<fl::u32>(n)) {
+            // Out of memory: keep every point.
+            mSimplified.assign(polyLine.data(), polyLine.data() + n);
+            return;
+        }
 
         // explicit stack of (start,end) index pairs
         indexStack.clear();

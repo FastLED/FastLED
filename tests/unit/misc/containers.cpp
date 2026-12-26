@@ -177,6 +177,7 @@
 #include "fl/stl/map.h"
 #include "fl/stl/unordered_map.h"
 #include "fl/stl/unordered_map_small.h"
+#include "fl/stl/malloc.h"
 #include "fl/stl/multi_map.h"
 #include "fl/stl/circular_buffer.h"
 #include "fl/stl/shared_ptr.h"
@@ -1687,6 +1688,61 @@ FL_TEST_CASE("PMR allocation - destructor deallocates through memory_resource") 
     FL_SUBCASE("fl::deque") { test_pmr_destructor_deallocates<PmrDequeFactory>(); }
     FL_SUBCASE("fl::list") { test_pmr_destructor_deallocates<PmrListFactory>(); }
     FL_SUBCASE("fl::circular_buffer") { test_pmr_destructor_deallocates<PmrCircularBufferFactory>(); }
+}
+
+namespace {
+int gContainerMallocBudget = 0;
+bool gContainerMallocRefused = false;
+bool allowContainerMalloc(size_t) FL_NO_EXCEPT {
+    if (gContainerMallocBudget > 0) {
+        --gContainerMallocBudget;
+        return true;
+    }
+    gContainerMallocRefused = true;
+    return false;
+}
+} // namespace
+
+FL_TEST_CASE("unordered_map_small survives every failing allocation #5881") {
+    using Map = fl::unordered_map_small<int, int>;
+    int budget = 0;
+    for (bool refused = true; refused; ++budget) {
+        FL_REQUIRE_LT(budget, 100);
+        gContainerMallocBudget = budget;
+        gContainerMallocRefused = false;
+        fl::libc_impl::set_malloc_hook(allowContainerMalloc);
+        Map m;
+        int n = 0;
+        for (; n < 40; ++n) {
+            auto added = m.insert(fl::pair<int, int>(n, n + 1));
+            if (!added.second) {
+                FL_CHECK(added.first == m.end());
+                break;
+            }
+        }
+        Map copy(m);
+        Map assigned;
+        assigned = m;
+        fl::libc_impl::set_malloc_hook(nullptr);
+        refused = gContainerMallocRefused;
+
+        FL_CHECK_EQ(m.size(), static_cast<fl::size>(n));
+        FL_CHECK((copy == m || copy.empty()));
+        FL_CHECK((assigned == m || assigned.empty()));
+        for (Map* map : {&m, &copy, &assigned}) {
+            for (int i = 0; i < 40; ++i) {
+                map->update(i, i + 1);
+            }
+            FL_CHECK_EQ(map->size(), 40u);
+            map->erase(0);
+            map->compact();
+            FL_CHECK_EQ(map->size(), 39u);
+            for (int i = 1; i < 40; ++i) {
+                FL_CHECK_EQ(map->get(i, 0), i + 1);
+            }
+        }
+    }
+    FL_CHECK_GT(budget, 4);
 }
 
 } // FL_TEST_FILE

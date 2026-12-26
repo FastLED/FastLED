@@ -7,6 +7,7 @@
 #include "test.h"
 #include "fl/math/geometry.h"
 #include "fl/math/math.h"
+#include "fl/stl/malloc.h"
 #include "fl/stl/span.h"
 #include "fl/stl/move.h"
 
@@ -209,5 +210,27 @@ FL_TEST_CASE("Known bad") {
 
 //     MESSAGE("Completed 1000 trials of random 5→3 simplification");
 // }
+
+namespace {
+// 300 points need a 38 byte bitset; everything else here is larger.
+bool refuseKeepBits(size_t size) FL_NO_EXCEPT { return size != 38; }
+} // namespace
+
+FL_TEST_CASE("a line keeps all its points when memory runs out #5881") {
+    fl::LineSimplifier<float> ls;
+    ls.setMinimumDistance(0.1f);
+    fl::vector<fl::vec2<float>> points;
+    for (int i = 0; i < 300; ++i) {
+        points.push_back({static_cast<float>(i), static_cast<float>(i)});
+    }
+    fl::vector<fl::vec2<float>> output;
+    fl::libc_impl::set_malloc_hook(refuseKeepBits);
+    ls.simplify(points, &output);
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE_EQ(output.size(), 300u);
+    FL_CHECK_EQ(output[299], points[299]);
+    ls.simplify(points, &output);
+    FL_CHECK_EQ(output.size(), 2u);
+}
 
 } // FL_TEST_FILE
