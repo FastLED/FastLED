@@ -850,7 +850,7 @@ build_flags =
 - **DMA Support**: Not available
 
 #### ESP32-S3 (Xtensa LX7)
-- **Channels**: up to 4 on-chip, or 1 when network ON; a DMA channel comes on top and takes one block
+- **Channels**: network OFF: 4 on-chip, or 1 DMA + 3 on-chip; network ON: 1 on-chip, or 1 DMA + 1 on-chip
 - **Memory**: 192 TX words shared by all channels, 48 per block
 - **Interrupt Priority**: Remains LEVEL3 (assembly support needed for boost)
 - **DMA Support**: 1 channel (always allocated first)
