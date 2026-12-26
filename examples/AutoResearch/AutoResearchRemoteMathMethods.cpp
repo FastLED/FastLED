@@ -44,6 +44,7 @@
 #include "AutoResearchMathExp.h"
 #include "AutoResearchMp3.h"
 #include "fl/chipsets/spi.h"
+#include "fl/wdt/watchdog.h"
 #include "fl/channels/config.h"
 #include <Arduino.h>
 
@@ -54,13 +55,17 @@
 #include "fl/stl/detail/memory_file_handle.h"
 #include "fl/fx/frame.h"
 #include "fl/fx/2d/fluid_sim.h"
+#include "fl/fx/2d/vorticity_confinement.h"
 
 namespace {
 
 // Microseconds per solver step() with the default FluidSim settings, for one
-// cell type. Rendering and jet injection are not included.
-template <typename Ops> double fluidStepUs(int w, int h, int frames) {
-    fl::detail::FluidSolver<Ops> solver;
+// cell type, with or without vorticity confinement. Rendering and jet injection
+// are not included.
+template <typename Ops, typename Vorticity = fl::detail::NoVorticity>
+double fluidStepUs(int w, int h, int frames) {
+    fl::Watchdog::instance().feed();
+    fl::detail::FluidSolver<Ops, Vorticity> solver;
     if (!solver.resize(static_cast<fl::u16>(w), static_cast<fl::u16>(h))) {
         return -1.0;
     }
@@ -240,6 +245,9 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
     // solver step with float and with fixed-point cells, so one run shows
     // which suits this core. Args: {W, H, frames, compare} (optional).
     remote.bind("fluidSimPerf", [](const fl::json& args) -> fl::json {
+        // Calls sent back to back run inside one loop() pass, which feeds the
+        // watchdog only once. Give each call its own time.
+        fl::Watchdog::instance().feed();
         int W = 48;
         int H = 32;
         int frames = 60;
@@ -278,13 +286,26 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
         if (compare) {
             // Before FluidSim exists: a second solver may not fit beside it.
             // Two steps are enough, since every step does the same work, and
-            // a float step takes 0.25 s on an ESP32-C6: with more of them
-            // this call would outlast the 5 s task watchdog.
+            // a float step takes 0.25 s on an ESP32-C6: many of them would
+            // outlast the 5 s task watchdog.
             response.set("step_float_us",
                          fluidStepUs<fl::detail::FluidFloatOps>(W, H, 2));
             response.set("step_fixed_us",
                          fluidStepUs<fl::detail::FluidFixedOps>(W, H, 2));
+            // Independent of FL_FLUIDSIM_VORTICITY_CONFINEMENT.
+            using fl::detail::VorticityConfinement;
+            response.set(
+                "step_float_vorticity_us",
+                fluidStepUs<fl::detail::FluidFloatOps,
+                            VorticityConfinement<fl::detail::FluidFloatOps>>(
+                    W, H, 2));
+            response.set(
+                "step_fixed_vorticity_us",
+                fluidStepUs<fl::detail::FluidFixedOps,
+                            VorticityConfinement<fl::detail::FluidFixedOps>>(
+                    W, H, 2));
         }
+        fl::Watchdog::instance().feed();
         fl::FluidSim sim(xy);
         fl::vector<CRGB> leds(static_cast<fl::size>(W * H));
         fl::span<CRGB> span(leds.data(), leds.size());

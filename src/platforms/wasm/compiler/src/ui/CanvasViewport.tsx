@@ -2,6 +2,16 @@ import { useEffect, useRef } from 'react';
 import type { EngineState } from '../engine/types.ts';
 import { LogHudOverlay } from './LogView.tsx';
 import { countRender } from './renderCount.ts';
+import {
+  LedBadge,
+  PixelInspector,
+  ScreenMapOverlay,
+  ViewportControls,
+  useLedLayout,
+  useViewport,
+  useViewportGestures,
+  viewTransformStyle,
+} from './ViewportTools.tsx';
 
 export interface CanvasViewportProps {
   state: EngineState;
@@ -24,6 +34,13 @@ export function toggleCanvasFullscreen(): void {
 export function CanvasViewport({ state, onCanvasReady, onToggleRecord }: CanvasViewportProps) {
   countRender('CanvasViewport');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const view = useViewport();
+  useViewportGestures(frameRef);
+  // The layout is fetched only for the inspector and the overlay, and again
+  // when the sketch restarts, the renderer changes or strips are added.
+  const scene = `${state.canvasEpoch}|${state.gfxMode}|${state.strips.map((s) => `${s.id}:${s.numLeds}`).join(',')}`;
+  const layout = useLedLayout(view.inspector || view.overlay, scene);
 
   // A sketch reset replaces the canvas element (see the key below), and each
   // new element is handed to the runtime once. The runtime ignores a repeat
@@ -36,17 +53,31 @@ export function CanvasViewport({ state, onCanvasReady, onToggleRecord }: CanvasV
 
   return (
     <main className="fl-canvas-main" aria-label="LED simulation viewport">
-      <div className="fl-canvas-frame">
-        <canvas
-          key={state.canvasEpoch}
-          id="myCanvas"
-          ref={canvasRef}
-          width={640}
-          height={640}
-          aria-label={`${state.title} LED canvas`}
-        />
+      <div
+        className="fl-canvas-frame"
+        ref={frameRef}
+        data-backdrop={view.backdrop}
+        data-zoomed={view.zoom > 1}
+        data-inspecting={view.inspector}
+      >
+        {/* Pan and zoom move this layer; the canvas's own size is never set. */}
+        <div className="fl-canvas-stage" style={{ transform: viewTransformStyle(view) }}>
+          <canvas
+            key={state.canvasEpoch}
+            id="myCanvas"
+            ref={canvasRef}
+            width={640}
+            height={640}
+            aria-label={`${state.title} LED canvas`}
+          />
+          {view.overlay && layout && <ScreenMapOverlay layout={layout} />}
+        </div>
+
+        <LedBadge strips={state.strips} />
+        {view.inspector && <PixelInspector layout={layout} frameRef={frameRef} canvasRef={canvasRef} />}
 
         <div className={`fl-canvas-hud${state.recording ? ' recording' : ''}`}>
+          <ViewportControls view={view} />
           {state.recordingSupported && (
             <button
               id="record-btn"

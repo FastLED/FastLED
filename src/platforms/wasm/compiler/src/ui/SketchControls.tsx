@@ -2,7 +2,17 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExterna
 import { RecordingControls } from './RecordingControls.tsx';
 import type { CSSProperties, ReactNode } from 'react';
 import type { FastLEDRuntime } from '../engine/runtime.ts';
-import { engineStore } from '../engine/store.ts';
+import {
+  captureControlValues,
+  encodeShareHash,
+  isValueControl,
+  loadPresets,
+  presetStorageKey,
+  savePresets,
+  type PresetMap,
+} from '../engine/controlPresets.ts';
+import { INSPECTOR_DEFAULT_WIDTH, INSPECTOR_MAX_WIDTH, INSPECTOR_MIN_WIDTH, engineStore } from '../engine/store.ts';
+import { ChevronIcon, CloseIcon, LinkIcon, ResetIcon, SearchIcon } from './icons.tsx';
 import { countRender } from './renderCount.ts';
 import type {
   AudioState,
@@ -50,6 +60,17 @@ function formatDuration(sec: number): string {
   return `${mins}:${rem.toString().padStart(2, '0')}`;
 }
 
+/** `raw` as a value this slider can take: on a step, inside its range. */
+function snapSliderValue(element: SliderUIElement, raw: number): number {
+  let value = raw;
+  if (typeof element.step === 'number' && element.step > 0) {
+    value = element.min + Math.round((raw - element.min) / element.step) * element.step;
+    // Keep step arithmetic from leaving 0.30000000000000004 behind.
+    value = Number(value.toFixed(6));
+  }
+  return Math.min(element.max, Math.max(element.min, value));
+}
+
 const SliderControl = memo(function SliderControl({
   element,
   runtime,
@@ -67,14 +88,84 @@ const SliderControl = memo(function SliderControl({
   const span = element.max - element.min;
   const pct = span > 0 ? Math.max(0, Math.min(100, ((value - element.min) / span) * 100)) : 0;
   const sliderStyle = { '--fl-slider-pct': `${pct.toFixed(2)}%` } as CSSProperties;
+  const shown = formatSliderValue(value, displayStep);
+
+  // The value the sketch created the slider with; it never changes, so it
+  // needs no subscription.
+  const storedDefault = engineStore.getUiDefault(element.id);
+  const initial = typeof storedDefault === 'number' ? storedDefault : element.value;
+  const modified = value !== initial;
+  const reset = () => runtime.setUiValue(element.id, initial, true);
+
+  const [editing, setEditing] = useState(false);
+  const cancelled = useRef(false);
+  const commit = (text: string) => {
+    setEditing(false);
+    const parsed = Number.parseFloat(text);
+    // Text left as it was is not an edit: the readout is rounded, and
+    // sending it back would change the value.
+    if (!cancelled.current && text.trim() !== shown && Number.isFinite(parsed)) {
+      runtime.setUiValue(element.id, snapSliderValue(element, parsed), true);
+    }
+  };
 
   return (
-    <div className="fl-control ui-control slider-control">
+    <div className="fl-control ui-control slider-control" data-modified={modified}>
       <div className="fl-control-row">
-        <label className="fl-control-label" htmlFor={inputId} title={element.name}>
+        <label
+          className="fl-control-label"
+          htmlFor={inputId}
+          title={`${element.name} (double-click to reset)`}
+          onDoubleClick={reset}
+        >
           {element.name}
         </label>
-        <span className="fl-control-value">{formatSliderValue(value, displayStep)}</span>
+        <span className="fl-control-readout">
+          {modified && (
+            <button
+              type="button"
+              className="fl-control-reset"
+              aria-label={`Reset ${element.name} to ${formatSliderValue(initial, displayStep)}`}
+              title={`Reset to ${formatSliderValue(initial, displayStep)}`}
+              onClick={reset}
+            >
+              <ResetIcon size={12} />
+            </button>
+          )}
+          {editing ? (
+            <input
+              className="fl-control-value fl-control-value-input"
+              type="text"
+              inputMode="decimal"
+              aria-label={`${element.name} value`}
+              defaultValue={shown}
+              autoFocus
+              onFocus={(event) => event.target.select()}
+              onBlur={(event) => commit(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.currentTarget.blur();
+                } else if (event.key === 'Escape') {
+                  cancelled.current = true;
+                  event.currentTarget.blur();
+                }
+              }}
+            />
+          ) : (
+            <button
+              type="button"
+              className="fl-control-value"
+              aria-label={`${element.name} value ${shown}. Edit`}
+              title="Click to type a value"
+              onClick={() => {
+                cancelled.current = false;
+                setEditing(true);
+              }}
+            >
+              {shown}
+            </button>
+          )}
+        </span>
       </div>
       <input
         id={inputId}
@@ -86,6 +177,7 @@ const SliderControl = memo(function SliderControl({
         step={inputStep}
         value={value}
         onChange={(event) => runtime.setUiValue(element.id, Number.parseFloat(event.target.value))}
+        onDoubleClick={reset}
       />
     </div>
   );
@@ -489,25 +581,27 @@ interface ControlGroup {
 
 const GroupCard = memo(function GroupCard({
   group,
+  expanded,
+  onToggle,
   audio,
   runtime,
 }: {
   group: ControlGroup;
+  expanded: boolean;
+  onToggle: (name: string) => void;
   audio: AudioState;
   runtime: FastLEDRuntime;
 }) {
-  const [expanded, setExpanded] = useState(true);
-
   return (
     <section className="fl-group-card" aria-label={group.name}>
       <button
         type="button"
         className="fl-group-header"
         aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={() => onToggle(group.name)}
       >
         <span>{group.name}</span>
-        <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+        <ChevronIcon open={expanded} />
       </button>
 
       {expanded && (
@@ -541,13 +635,269 @@ const GroupCard = memo(function GroupCard({
 
 export interface SketchControlsProps {
   uiElements: ReadonlyArray<UIElement>;
+  title: string;
   description: string;
   audio: AudioState;
   runtime: FastLEDRuntime;
 }
 
+/** A sketch with this many controls gets a search box and expand/collapse all. */
+const MANY_CONTROLS = 8;
+const RESIZE_KEY_STEP = 16;
+
+/** The handle between the canvas and the controls; drag it to size the sidebar. */
+function InspectorResizer() {
+  const chrome = useSyncExternalStore(engineStore.subscribeChrome, engineStore.getChrome);
+  const drag = useRef<{ startX: number; startWidth: number; width: number; moved: boolean } | null>(null);
+  return (
+    <div
+      className="fl-inspector-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize controls sidebar"
+      aria-valuemin={INSPECTOR_MIN_WIDTH}
+      aria-valuemax={INSPECTOR_MAX_WIDTH}
+      aria-valuenow={chrome.inspectorWidth}
+      tabIndex={0}
+      title="Drag to resize the controls; double-click to reset"
+      onPointerDown={(e) => {
+        if (e.button !== 0) {
+          return;
+        }
+        e.preventDefault();
+        // Start from the width on screen: a narrow window may be showing less than is stored.
+        const shown = e.currentTarget.nextElementSibling?.getBoundingClientRect().width ?? chrome.inspectorWidth;
+        drag.current = { startX: e.clientX, startWidth: shown, width: shown, moved: false };
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        const d = drag.current;
+        if (!d) {
+          return;
+        }
+        if (e.clientX === d.startX && !d.moved) {
+          return;
+        }
+        d.moved = true;
+        d.width = Math.min(INSPECTOR_MAX_WIDTH, Math.max(INSPECTOR_MIN_WIDTH, d.startWidth + d.startX - e.clientX));
+        // Set straight on the layout while dragging; the store hears once, at the end.
+        e.currentTarget.parentElement?.style.setProperty('--fl-inspector-width', `${d.width}px`);
+      }}
+      onPointerUp={(e) => {
+        const d = drag.current;
+        drag.current = null;
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+        // A click that never moved keeps the stored width, which a narrow window may be capping.
+        if (d?.moved) {
+          engineStore.setChrome({ inspectorWidth: d.width });
+        }
+      }}
+      onPointerCancel={(e) => {
+        drag.current = null;
+        e.currentTarget.parentElement?.style.setProperty('--fl-inspector-width', `${chrome.inspectorWidth}px`);
+      }}
+      onDoubleClick={() => engineStore.setChrome({ inspectorWidth: INSPECTOR_DEFAULT_WIDTH })}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          const step = e.key === 'ArrowLeft' ? RESIZE_KEY_STEP : -RESIZE_KEY_STEP;
+          engineStore.setChrome({ inspectorWidth: chrome.inspectorWidth + step });
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          engineStore.setChrome({ inspectorWidth: INSPECTOR_DEFAULT_WIDTH });
+        }
+      }}
+    />
+  );
+}
+
+/** Reset, presets and the share link. */
+const ControlTools = memo(function ControlTools({
+  uiElements,
+  title,
+  runtime,
+}: {
+  uiElements: ReadonlyArray<UIElement>;
+  title: string;
+  runtime: FastLEDRuntime;
+}) {
+  const storageKey = useMemo(() => presetStorageKey(title, uiElements), [title, uiElements]);
+  const [presets, setPresets] = useState<PresetMap>(() => loadPresets(storageKey));
+  const [selected, setSelected] = useState('');
+  const [naming, setNaming] = useState(false);
+  const [name, setName] = useState('');
+
+  useEffect(() => {
+    setPresets(loadPresets(storageKey));
+    setSelected('');
+  }, [storageKey]);
+
+  const store = (next: PresetMap): boolean => {
+    if (!savePresets(storageKey, next)) {
+      engineStore.showToast('Could not save presets in this browser');
+      return false;
+    }
+    setPresets(next);
+    return true;
+  };
+
+  const saveAs = () => {
+    const trimmed = name.trim();
+    if (!trimmed || trimmed === '__proto__') {
+      return;
+    }
+    const values = captureControlValues(uiElements, engineStore.getUiValue.bind(engineStore));
+    if (store({ ...presets, [trimmed]: values })) {
+      setSelected(trimmed);
+      setNaming(false);
+      setName('');
+      engineStore.showToast(`Preset "${trimmed}" saved`);
+    }
+  };
+
+  const copyShareLink = () => {
+    const values = captureControlValues(
+      uiElements,
+      engineStore.getUiValue.bind(engineStore),
+      engineStore.getUiDefault,
+    );
+    const url = new URL(window.location.href);
+    url.hash = Object.keys(values).length > 0 ? encodeShareHash(values) : '';
+    const clipboard = navigator.clipboard;
+    if (!clipboard) {
+      engineStore.showToast('Clipboard unavailable');
+      return;
+    }
+    void clipboard.writeText(url.toString()).then(
+      () => engineStore.showToast('Share link copied'),
+      () => engineStore.showToast('Clipboard unavailable'),
+    );
+  };
+
+  const names = Object.keys(presets).sort((a, b) => a.localeCompare(b));
+  return (
+    <div className="fl-control-tools" role="group" aria-label="Presets and reset">
+      <div className="fl-control-tools-row">
+        <select
+          className="fl-select-input fl-preset-select"
+          aria-label="Preset"
+          title="Load a saved preset"
+          value={selected}
+          onChange={(e) => {
+            const next = e.target.value;
+            setSelected(next);
+            if (next && presets[next]) {
+              runtime.applyControlValues(presets[next]);
+            }
+          }}
+        >
+          <option value="">{names.length > 0 ? 'Presets…' : 'No presets yet'}</option>
+          {names.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="fl-btn"
+          title="Save the current control values as a named preset"
+          onClick={() => {
+            setName(selected);
+            setNaming(true);
+          }}
+        >
+          Save
+        </button>
+        {selected && (
+          <button
+            type="button"
+            className="fl-btn"
+            aria-label={`Load preset ${selected}`}
+            title={`Set the controls to preset "${selected}" again`}
+            onClick={() => runtime.applyControlValues(presets[selected] ?? {})}
+          >
+            Load
+          </button>
+        )}
+        {selected && (
+          <button
+            type="button"
+            className="fl-btn icon-only"
+            aria-label={`Delete preset ${selected}`}
+            title={`Delete preset "${selected}"`}
+            onClick={() => {
+              const next = { ...presets };
+              delete next[selected];
+              if (store(next)) {
+                setSelected('');
+              }
+            }}
+          >
+            <CloseIcon />
+          </button>
+        )}
+      </div>
+      {naming && (
+        <form
+          className="fl-control-tools-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveAs();
+          }}
+        >
+          <input
+            className="fl-text-input"
+            type="text"
+            aria-label="Preset name"
+            placeholder="Preset name"
+            maxLength={40}
+            autoFocus
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setNaming(false);
+              }
+            }}
+          />
+          <button type="submit" className="fl-btn" disabled={name.trim() === ''}>
+            Save preset
+          </button>
+        </form>
+      )}
+      <div className="fl-control-tools-row">
+        <button
+          type="button"
+          className="fl-btn"
+          title="Put every control back to the value the sketch started with"
+          onClick={() => {
+            const count = runtime.resetControls();
+            engineStore.showToast(count > 0 ? `${count} control${count === 1 ? '' : 's'} reset` : 'Already at defaults');
+          }}
+        >
+          <ResetIcon size={14} />
+          <span>Reset Defaults</span>
+        </button>
+        <button
+          type="button"
+          className="fl-btn"
+          title="Copy a link that opens this sketch with the current control values"
+          onClick={copyShareLink}
+        >
+          <LinkIcon />
+          <span>Copy Share Link</span>
+        </button>
+      </div>
+    </div>
+  );
+});
+
 export const SketchControls = memo(function SketchControls({
   uiElements,
+  title,
   description,
   audio,
   runtime,
@@ -571,17 +921,92 @@ export const SketchControls = memo(function SketchControls({
     return Array.from(map.entries()).map(([name, items]) => ({ name, items }));
   }, [uiElements]);
 
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [query, setQuery] = useState('');
+  const toggleGroup = useCallback((name: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(name)) {
+        next.add(name);
+      }
+      return next;
+    });
+  }, []);
+
+  const needle = query.trim().toLowerCase();
+  const visibleGroups = useMemo<ControlGroup[]>(() => {
+    if (!needle) {
+      return groups;
+    }
+    const out: ControlGroup[] = [];
+    for (const group of groups) {
+      // A match on the group's name keeps the whole group.
+      const items = group.name.toLowerCase().includes(needle)
+        ? group.items
+        : group.items.filter((el) => (el.name ?? '').toLowerCase().includes(needle));
+      if (items.length > 0) {
+        out.push({ name: group.name, items });
+      }
+    }
+    return out;
+  }, [groups, needle]);
+
   if (groups.length === 0) {
     return null;
   }
 
+  const many = uiElements.filter((el) => el.type !== 'help').length >= MANY_CONTROLS;
+  const allCollapsed = groups.every((group) => collapsed.has(group.name));
+  const hasValues = uiElements.some(isValueControl);
+
   return (
-    <aside id="ui-controls" className="fl-inspector" aria-label="Sketch controls">
-      {description && <div className="fl-sketch-summary">{description}</div>}
-      <RecordingControls />
-      {groups.map((group) => (
-        <GroupCard key={group.name} group={group} audio={audio} runtime={runtime} />
-      ))}
-    </aside>
+    <>
+      <InspectorResizer />
+      <aside id="ui-controls" className="fl-inspector" aria-label="Sketch controls">
+        {description && <div className="fl-sketch-summary">{description}</div>}
+        <RecordingControls />
+        {many && (
+          <div className="fl-control-tools-row fl-control-search">
+            <label className="fl-search-field">
+              <SearchIcon />
+              <input
+                className="fl-text-input"
+                type="search"
+                aria-label="Search controls"
+                placeholder="Search controls…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="fl-btn"
+              aria-pressed={allCollapsed}
+              title={allCollapsed ? 'Expand every group' : 'Collapse every group'}
+              onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(groups.map((g) => g.name)))}
+            >
+              {allCollapsed ? 'Expand all' : 'Collapse all'}
+            </button>
+          </div>
+        )}
+        {hasValues && <ControlTools uiElements={uiElements} title={title} runtime={runtime} />}
+        {visibleGroups.map((group) => (
+          <GroupCard
+            key={group.name}
+            group={group}
+            // A search shows its matches whatever is collapsed.
+            expanded={needle !== '' || !collapsed.has(group.name)}
+            onToggle={toggleGroup}
+            audio={audio}
+            runtime={runtime}
+          />
+        ))}
+        {visibleGroups.length === 0 && (
+          <div className="fl-control-empty" role="status">
+            No control matches “{query.trim()}”
+          </div>
+        )}
+      </aside>
+    </>
   );
 });

@@ -7,6 +7,8 @@
  * (`window.fastLEDWorkerManager` and `window.fastLEDEvents`).
  */
 
+import { decodeShareHash, isValueControl, resolveControlValues, type ControlValues } from './controlPresets.ts';
+import { PixelProbe, type LedLayout, type Rgb } from './ledLayout.ts';
 import { FastLEDAudioEngine } from './audioEngine.ts';
 import { fastLEDEvents } from './events.ts';
 import { GraphicsManager2D } from './graphics2d.ts';
@@ -234,6 +236,14 @@ export class FastLEDRuntime {
 
   private canvas: HTMLCanvasElement | null = null;
   private mainRenderer: RendererBackend | null = null;
+  /** Control values from a `#ui=...` share link, until their controls exist. */
+  private sharedControlValues: ControlValues | null =
+    typeof window === 'undefined' ? null : decodeShareHash(window.location.hash);
+  /** The shared values already given to this run of the sketch. */
+  private sharedApplied = new Set<string>();
+  /** The pixel inspector's frame source when this thread does the drawing. */
+  private readonly pixelProbe = new PixelProbe();
+  private lastMainFrame: FrameDataWithMap | null = null;
   private lastScreenMaps: ScreenMapDict = {};
   private readonly pending = new Map<string, PendingMessage>();
   private messageCounter = 0;
@@ -274,6 +284,7 @@ export class FastLEDRuntime {
       win.fastLEDWorkerManager = this;
       win.fastLEDRuntime = this;
       window.addEventListener('pagehide', this.onPageHide);
+      window.addEventListener('hashchange', this.onHashChange);
     }
   }
 
@@ -377,6 +388,11 @@ export class FastLEDRuntime {
           payload: { mode: currentState.gfxMode, autoBloom: currentState.autoBloom },
         });
         if (this.disposed) return;
+      }
+
+      if (this.pixelProbe.enabled && !this.renderOnMainThread) {
+        // A pixel inspector left on across a sketch reset keeps working.
+        this.worker?.postMessage({ type: 'set_pixel_probe', payload: { enabled: true } });
       }
 
       if (currentState.frameRate !== state.frameRate) {
@@ -491,6 +507,7 @@ export class FastLEDRuntime {
         if (Array.isArray(elements)) {
           engineStore.addUiElements(elements);
           this.autoLoadAudio(elements);
+          this.applySharedControlValues();
         }
         break;
       }
@@ -631,6 +648,10 @@ export class FastLEDRuntime {
           this.rebuildMainRenderer(st.gfxMode, st.autoBloom);
         }
         this.mainRenderer?.updateCanvas(frameData);
+        // A reference to the frame just drawn, not a copy: the inspector may
+        // be turned on while the sketch is paused and no further frame comes.
+        this.lastMainFrame = frameData;
+        this.pixelProbe.retain(frameData);
         this.mainRenderTimes.push(performance.now());
         this.handleFrameRendered({ frameNumber: latest.frameNumber ?? 0 });
       });
@@ -687,6 +708,53 @@ export class FastLEDRuntime {
     }
   }
 
+  /** Where each LED is drawn on the canvas, or null until a layout has been drawn. */
+  async getLedLayout(): Promise<LedLayout | null> {
+    if (this.renderOnMainThread) {
+      return this.mainRenderer?.getLedLayout?.() ?? null;
+    }
+    if (!this.worker || !this.isWorkerActive) {
+      return null;
+    }
+    try {
+      const resp = (await this.sendMessageWithResponse({ type: 'get_led_layout', payload: {} })) as {
+        layout?: LedLayout | null;
+      };
+      return resp?.layout ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Turns on keeping the latest frame so `readPixel` has colours to return. */
+  setPixelProbe(enabled: boolean): void {
+    this.pixelProbe.setEnabled(enabled);
+    if (enabled && this.renderOnMainThread && this.lastMainFrame) {
+      this.pixelProbe.retain(this.lastMainFrame);
+    }
+    if (!this.renderOnMainThread && this.worker && this.isWorkerActive) {
+      this.worker.postMessage({ type: 'set_pixel_probe', payload: { enabled } });
+    }
+  }
+
+  /** The colour LED `index` of strip `stripId` had in the latest frame. */
+  async readPixel(stripId: number, index: number): Promise<Rgb | null> {
+    if (this.renderOnMainThread) {
+      return this.pixelProbe.read(stripId, index);
+    }
+    if (!this.worker || !this.isWorkerActive) {
+      return null;
+    }
+    try {
+      const resp = (await this.sendMessageWithResponse({ type: 'read_pixel', payload: { stripId, index } })) as {
+        rgb?: Rgb | null;
+      };
+      return resp?.rgb ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Sets the target loop() rate; 0 is uncapped. Kept for the browser session. */
   async setFrameRate(frameRate: number): Promise<void> {
     engineStore.setFrameRate(frameRate);
@@ -714,6 +782,8 @@ export class FastLEDRuntime {
     if (this.attaching || this.disposed) {
       return;
     }
+    // The restarted sketch gets a share link's values again, as on page load.
+    this.sharedApplied.clear();
     if (this.recorder.isRecording()) {
       this.recorder.stop();
       engineStore.setRecording(false);
@@ -732,6 +802,7 @@ export class FastLEDRuntime {
     this.mainRenderer = null;
     this.mainRenderTimes = [];
     this.lastScreenMaps = {};
+    this.lastMainFrame = null;
     this.lastWorkerError = '';
     // setup() will announce the sketch's own audio track again; forget the
     // old one so it reloads and plays from the start, in step with frame 0.
@@ -765,6 +836,69 @@ export class FastLEDRuntime {
     // Last, because a listener may change this control again.
     fastLEDEvents.emit('ui:changed', { elementId: key, value, previousValue });
   }
+
+  /** Sets every control that `values` names; unknown names are ignored. Returns how many were set. */
+  applyControlValues(values: ControlValues): number {
+    // Only what changes is sent to the sketch.
+    const resolved = resolveControlValues(engineStore.getSnapshot().uiElements, values).filter(
+      ({ id, value }) => engineStore.getUiValue(id) !== value,
+    );
+    for (const { id, value } of resolved) {
+      this.setUiValue(id, value);
+    }
+    if (resolved.length > 0) {
+      this.setUiValue(resolved[0].id, resolved[0].value, true); // Send them now, as one batch.
+    }
+    return resolved.length;
+  }
+
+  /** Puts controls back to the values the sketch created them with: all of them, or the given ids. */
+  resetControls(ids?: ReadonlyArray<string | number>): number {
+    const wanted = ids ? new Set(ids.map(String)) : null;
+    let last: { id: string | number; value: UIValue } | null = null;
+    let count = 0;
+    for (const element of engineStore.getSnapshot().uiElements) {
+      if (!isValueControl(element) || (wanted && !wanted.has(String(element.id)))) {
+        continue;
+      }
+      const value = engineStore.getUiDefault(element.id);
+      if (value === undefined || engineStore.getUiValue(element.id) === value) {
+        continue;
+      }
+      this.setUiValue(element.id, value);
+      last = { id: element.id, value };
+      count += 1;
+    }
+    if (last) {
+      this.setUiValue(last.id, last.value, true);
+    }
+    return count;
+  }
+
+  /** A share link's values are applied once, as the controls they name arrive. */
+  private applySharedControlValues(): void {
+    const shared = this.sharedControlValues;
+    if (!shared) {
+      return;
+    }
+    for (const { id, key, value } of resolveControlValues(engineStore.getSnapshot().uiElements, shared)) {
+      if (!this.sharedApplied.has(key)) {
+        this.sharedApplied.add(key);
+        this.setUiValue(id, value);
+      }
+    }
+  }
+
+  /** A share link opened in a tab already showing the sketch changes only the fragment. */
+  private onHashChange = (): void => {
+    const shared = decodeShareHash(window.location.hash);
+    if (!shared) {
+      return;
+    }
+    this.sharedControlValues = shared;
+    this.sharedApplied = new Set(Object.keys(shared));
+    this.applyControlValues(shared);
+  };
 
   async setGfxMode(mode: GfxMode): Promise<void> {
     engineStore.setGfxMode(mode);

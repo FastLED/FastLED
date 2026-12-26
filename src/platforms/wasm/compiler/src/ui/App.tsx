@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { fastledRuntime } from '../engine/runtime.ts';
 import { engineStore } from '../engine/store.ts';
@@ -9,6 +10,7 @@ import { isPlainKey, isTypingTarget, isWidgetKeyTarget } from './shortcuts.ts';
 import { SketchControls } from './SketchControls.tsx';
 import { TerminalDialog } from './TerminalDialog.tsx';
 import { Toolbar } from './Toolbar.tsx';
+import { resetViewportZoom } from './ViewportTools.tsx';
 import { UtilityDrawer, VideoSettingsModal } from './UtilityDrawer.tsx';
 
 export function App() {
@@ -109,6 +111,17 @@ export function App() {
         case 'O':
           engineStore.toggleLogMode('hud');
           break;
+        case '0':
+          resetViewportZoom();
+          break;
+        case 'i':
+        case 'I':
+          engineStore.setViewport({ inspector: !engineStore.getViewport().inspector });
+          break;
+        case 'm':
+        case 'M':
+          engineStore.setViewport({ overlay: !engineStore.getViewport().overlay });
+          break;
         case '?':
           setShortcutsOpen(true);
           break;
@@ -124,6 +137,7 @@ export function App() {
   }, []);
 
   const hasControls = state.uiElements.length > 0;
+  const chrome = useSyncExternalStore(engineStore.subscribeChrome, engineStore.getChrome);
 
   return (
     <div className="fl-app">
@@ -143,7 +157,10 @@ export function App() {
         onOpenTerminal={() => setTerminalOpen(true)}
       />
 
-      <div className={`fl-workspace${hasControls ? '' : ' no-controls'}`}>
+      <div
+        className={`fl-workspace${hasControls ? '' : ' no-controls'}${chrome.inspectorCollapsed ? ' inspector-collapsed' : ''}`}
+        style={{ '--fl-inspector-width': `${chrome.inspectorWidth}px` } as CSSProperties}
+      >
         <CanvasViewport
           state={state}
           onCanvasReady={handleCanvasReady}
@@ -151,6 +168,7 @@ export function App() {
         />
         <SketchControls
           uiElements={state.uiElements}
+          title={state.title}
           description={state.description}
           audio={state.audio}
           runtime={fastledRuntime}
