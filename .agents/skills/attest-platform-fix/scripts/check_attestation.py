@@ -26,40 +26,9 @@ TITLE = re.compile(r"#+ .*hardware attestation", re.IGNORECASE)
 # GitHub knows no role for anyone else, and answers that question with an error.
 MEMBERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 MAINTAINER_ROLES = {"admin", "maintain"}
-ELIGIBLE = (
-    "src/",
-    "tests/",
-    "examples/AutoResearch/",
-    "ci/autoresearch/",
-    "ci/tests/",
-    "docs/",
-    "agents/docs/",
-)
-# Every other type, such as .toml, .json or .cmake, may configure a build.
-SOURCE_SUFFIXES = (".h", ".hpp", ".c", ".cpp", ".S", ".ino", ".py", ".md")
-# These write the board's platformio.ini or choose the tests that run.
-BUILD_SCRIPTS = {
-    "ci/autoresearch/embedded_fs.py",
-    "ci/autoresearch/spi_provider.py",
-    "ci/autoresearch/staging.py",
-    "ci/tests/conftest.py",
-}
-# A change here on master gives every board a different build or test run.
-BOARD_RUN = (
-    "autoresearch",
-    "ci/autoresearch/",
-    "ci/boards.py",
-    "ci/compiler/",
-    "ci/rpc_client.py",
-    "ci/util/",
-    "component.mk",
-    "examples/AutoResearch/",
-    "idf_component.yml",
-    "library.json",
-    "library.properties",
-    "platformio.ini",
-    "pyproject.toml",
-)
+ELIGIBLE = ("src/", "tests/", "examples/AutoResearch/", "docs/", "agents/docs/")
+# Every other type, such as .toml, .json, .cmake or .py, may configure a build.
+SOURCE_SUFFIXES = (".h", ".hpp", ".c", ".cpp", ".S", ".ino", ".md")
 FAILED = {"failure", "timed_out", "startup_failure", "action_required", "error"}
 QUERY = """
 query($number: Int!) {
@@ -100,19 +69,6 @@ def gh(*args: str) -> str:
     return result.stdout
 
 
-# Directories below src/platforms/ whose files only one family of chips compiles.
-# Any other directory, such as arduino/ or shared/, counts as shared code.
-CHIP_FAMILIES = {
-    "apollo3": "apollo3",
-    "arm": "arm",
-    "avr": "avr",
-    "ci13xx": "ci13xx",
-    "esp": "esp",
-    "teensy": "arm",
-    "wch": "wch",
-}
-
-
 def changed_paths(files: list[dict]) -> list[str]:
     """Return every changed path, with the old name too when a file moved."""
     return [
@@ -120,66 +76,14 @@ def changed_paths(files: list[dict]) -> list[str]:
     ]
 
 
-def changed_on_master(compare: dict) -> list[str]:
-    """Return what master gained since the PR branched, or stop if it is cut off."""
-    files = compare["files"]
-    if len(files) >= 300 or (compare["ahead_by"] and not files):
-        sys.exit("not every change on master could be read: merge master and retest")
-    return changed_paths(files)
-
-
 def is_source(path: str) -> bool:
     """Tell source and docs from build files, including the unity build lists."""
     return (
-        path.endswith(SOURCE_SUFFIXES)
+        path.startswith(ELIGIBLE)
+        and path.endswith(SOURCE_SUFFIXES)
         and not path.rpartition("/")[2].startswith("_build.")
         and not path.startswith("src/fl/build/")
-        and path not in BUILD_SCRIPTS
-        # Python elsewhere builds the library or finds its tests.
-        and (not path.endswith(".py") or path.startswith("ci/"))
     )
-
-
-def platform_of(path: str) -> str | None:
-    """Return the chip family that alone compiles this file, or None if others may."""
-    parts = path.split("/")
-    if len(parts) > 3 and parts[:2] == ["src", "platforms"]:
-        return CHIP_FAMILIES.get(parts[2])
-    return None
-
-
-def makes_test_outdated(master_path: str, paths: list[str]) -> bool:
-    """Tell whether a change on master may alter the code that the board ran.
-
-    Everything in src/ may, except the directory of another platform than the PR's.
-    A PR that changes shared code, or nothing in src/, does not tell which platform
-    the board ran, so then there is no exception. Outside src/, a change matters if
-    it alters the board's build or test run, or tests that belong together with the PR's tests.
-    The Python tests read files all over the repository, so a run of them, which a PR
-    that changes ci/ needs, is outdated by any change there.
-    """
-    if not master_path.startswith("src/") and any(p.startswith("ci/") for p in paths):
-        return True
-    if master_path.endswith(".md"):
-        return False
-    if master_path.startswith(BOARD_RUN):
-        return True
-    if not master_path.startswith("src/"):
-        return master_path.startswith("tests/") and any(
-            p.startswith("tests/") for p in paths
-        )
-    platform = platform_of(master_path)
-    ran = {platform_of(p) for p in paths if p.startswith("src/")}
-    return platform is None or None in ran or not ran or platform in ran
-
-
-def python_suite_passed(host_checks: str) -> bool:
-    """Require equal numbers for the normal run and for the separate slow run."""
-    for name in ("ci/tests", "ci/tests slow"):
-        runs = re.findall(rf"\b{name}: (\d+)/(\d+)\b", host_checks)
-        if not runs or any(p != total or int(p) == 0 for p, total in runs):
-            return False
-    return True
 
 
 def attestation_comments(pr: dict) -> list[tuple[str, str]]:
@@ -261,7 +165,7 @@ def unexcused_failures(commit: str, excused: list[str]) -> list[str]:
 def problems(
     pr: dict,
     files: list[dict],
-    master_paths: list[str],
+    behind_by: int,
     failed_checks: list[str],
     maintainers: set[str],
 ) -> list[str]:
@@ -288,14 +192,14 @@ def problems(
     paths = changed_paths(files)
     if len(files) != pr["changedFiles"]:
         found.append("not every changed file could be read")
-    for path in paths:
-        if not path.startswith(ELIGIBLE) or not is_source(path):
-            found.append(f"{path} has to go through the merge queue")
+    queue = [path for path in paths if not is_source(path)]
+    if queue:
+        found.append(f"these files need the merge queue: {', '.join(queue)}")
     if not any(p.startswith("src/") for p in paths):
         found.append("the PR changes nothing in src/")
-    if any(makes_test_outdated(p, paths) for p in master_paths):
+    if behind_by:
         found.append(
-            "master has since changed code that was tested: merge it and retest"
+            f"the branch lacks {behind_by} commits of master: merge it and test again"
         )
 
     attestations = [
@@ -314,13 +218,6 @@ def problems(
         found.append("the attested commit is not the PR's current head")
     if field(latest, "Tree").lower() != "clean":
         found.append("the attested tree was not clean")
-    if any(p.startswith("ci/") for p in paths) and not python_suite_passed(
-        field(latest, "Host checks")
-    ):
-        found.append(
-            "the PR changes Python code in ci/, but 'Host checks' shows no complete, "
-            "passing runs as 'ci/tests: <passed>/<total>; ci/tests slow: <passed>/<total>'"
-        )
     return found
 
 
@@ -339,13 +236,11 @@ def main() -> int:
     pr = json.loads(raw)["data"]["repository"]["pullRequest"]
     pages = gh(f"repos/{REPO}/pulls/{args.pr}/files", "--paginate", "--slurp")
     files = [f for page in json.loads(pages) for f in page]
-    # Reversed on purpose: this lists what master gained since the PR branched.
-    compare = json.loads(gh(f"repos/{REPO}/compare/{pr['headRefOid']}...master"))
-    master_paths = changed_on_master(compare)
+    compare = json.loads(gh(f"repos/{REPO}/compare/master...{pr['headRefOid']}"))
     failed = unexcused_failures(pr["headRefOid"], args.infra_failure)
     authors = {login for login, _ in attestation_comments(pr)}
     maintainers = {login for login in authors if is_maintainer(login)}
-    found = problems(pr, files, master_paths, failed, maintainers)
+    found = problems(pr, files, compare["behind_by"], failed, maintainers)
     if found:
         print(f"PR #{args.pr} may not be merged past the queue:")
         for item in found:

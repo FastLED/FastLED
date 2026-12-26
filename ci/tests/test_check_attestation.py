@@ -20,7 +20,7 @@ checker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(checker)
 Files = list[dict[str, str]]
 check = cast(
-    Callable[[dict[str, object], Files, list[str], list[str], set[str]], list[str]],
+    Callable[[dict[str, object], Files, int, list[str], set[str]], list[str]],
     checker.problems,
 )
 failures = cast(Callable[[str], list[str]], checker.failures)
@@ -32,18 +32,14 @@ without_infra = cast(
 unexcused_failures = cast(
     Callable[[str, list[str]], list[str]], checker.unexcused_failures
 )
-changed_on_master = cast(
-    Callable[[dict[str, object]], list[str]], checker.changed_on_master
-)
 FIELDS = cast(tuple[str, ...], checker.FIELDS)
 
 HEAD = "a" * 40
-PYTHON_RUN = "lint passed; ci/tests: 10/10; ci/tests slow: 3/3"
 
 
 def attestation(commit: str = HEAD, tree: str = "clean") -> str:
     values = {name: "text" for name in FIELDS}
-    values |= {"Commit": commit, "Tree": tree, "Host checks": PYTHON_RUN}
+    values |= {"Commit": commit, "Tree": tree}
     lines = [f"{name}: {value}" for name, value in values.items()]
     return "\n".join(["## Hardware attestation", *lines])
 
@@ -72,7 +68,7 @@ DRIVER: Files = [{"filename": "src/platforms/esp/32/driver.h"}]
 def problems(
     changes: dict[str, object] | None = None,
     files: Files = DRIVER,
-    master: tuple[str, ...] = (),
+    behind_by: int = 0,
     failed: tuple[str, ...] = (),
 ) -> list[str]:
     pr: dict[str, object] = {
@@ -88,7 +84,7 @@ def problems(
         **comments(attestation()),
         **(changes or {}),
     }
-    return check(pr, files, list(master), list(failed), {"maintainer"})
+    return check(pr, files, behind_by, list(failed), {"maintainer"})
 
 
 def test_a_complete_attestation_passes() -> None:
@@ -166,42 +162,8 @@ def test_a_removed_heading_does_not_revive_the_older_attestation() -> None:
     assert problems({"comments": {"nodes": nodes}}) != []
 
 
-@pytest.mark.parametrize(
-    "slow", ["", "; ci/tests slow: 2/3", "; ci/tests slow: 0/0", "; slow tests passed"]
-)
-def test_python_changes_need_a_run_of_the_slow_tests(slow: str) -> None:
-    files = [*DRIVER, {"filename": "ci/autoresearch/args.py"}]
-    body = attestation().replace("; ci/tests slow: 3/3", slow)
-    assert problems(files=files) == []
-    assert problems(comments(body), files=files) != []
-
-
 def test_an_author_may_correct_an_attestation() -> None:
     assert problems(comments(attestation(), editor="maintainer")) == []
-
-
-def test_python_changes_need_a_python_test_run() -> None:
-    files: Files = [*DRIVER, {"filename": "ci/autoresearch/args.py"}]
-    without = attestation().replace(PYTHON_RUN, "lint passed")
-    assert problems(files=files) == []
-    assert problems(comments(without), files=files) != []
-    assert problems(comments(without)) == []
-
-
-@pytest.mark.parametrize(
-    "run",
-    [
-        "lint passed; ci/tests: 6 failed",
-        "lint passed; ci/tests: 4/10",
-        "lint passed; ci/tests: 0/0",
-        "lint passed; ci/tests/test_check_attestation.py: 10/10",
-        "ci/tests: 4/10; ci/tests: 10/10",
-    ],
-)
-def test_partial_or_failed_python_runs_do_not_count(run: str) -> None:
-    files: Files = [*DRIVER, {"filename": "ci/autoresearch/args.py"}]
-    body = attestation().replace(PYTHON_RUN, run)
-    assert problems(comments(body), files=files) != []
 
 
 def test_a_failed_check_blocks_the_merge() -> None:
@@ -212,8 +174,6 @@ def test_a_failed_check_blocks_the_merge() -> None:
     "path",
     [
         "examples/AutoResearch/AutoResearch.ino",
-        "ci/autoresearch/phases.py",
-        "ci/tests/test_phases.py",
         "tests/fl/driver.cpp",
     ],
 )
@@ -241,130 +201,23 @@ def test_tests_may_change_with_the_fix(path: str) -> None:
         {"filename": "src/platforms/wasm/compiler/package.json"},
         {"filename": "src/a.h", "previous_filename": "src/extra.cmake"},
         {"filename": "test"},
-        {"filename": "ci/autoresearch/staging.py"},
-        {"filename": "ci/autoresearch/spi_provider.py"},
-        {"filename": "ci/autoresearch/embedded_fs.py"},
-        {
-            "filename": "ci/autoresearch/stage.py",
-            "previous_filename": "ci/autoresearch/staging.py",
-        },
-        {"filename": "src/moved.py", "previous_filename": "ci/moved.py"},
+        {"filename": "ci/autoresearch/phases.py"},
+        {"filename": "ci/tests/test_phases.py"},
+        {"filename": "src/moved.h", "previous_filename": "ci/moved.h"},
         {"filename": "src/platforms/wasm/compiler/build.py"},
         {"filename": "tests/discover_tests.py"},
-        {"filename": "ci/tests/conftest.py"},
     ],
 )
 def test_other_files_use_the_merge_queue(changed: dict[str, str]) -> None:
     assert problems(files=[*DRIVER, changed]) != []
 
 
+def test_a_branch_without_the_newest_master_is_refused() -> None:
+    assert problems(behind_by=1) != []
+
+
 def test_a_change_without_library_code_is_refused() -> None:
     assert problems(files=[{"filename": "tests/a.cpp"}]) != []
-
-
-def test_newer_master_changes_to_the_same_code_need_a_retest() -> None:
-    assert problems(master=("src/platforms/esp/32/other.h",)) != []
-    assert problems(master=("src/fl/wdt/watchdog.h",)) != []
-    assert problems(master=("src/platforms/shared/spi.h",)) != []
-    assert problems(master=("src/platforms/spi.h",)) != []
-    assert problems(master=("src/platforms/avr/other.h",)) == []
-    assert problems(master=("docs/readme.md",)) == []
-
-
-def test_a_shared_change_does_not_tell_which_platform_the_board_ran() -> None:
-    shared = [{"filename": "src/fl/wdt/watchdog.h"}]
-    for files in (shared, [*shared, *DRIVER]):
-        assert problems(files=files) == []
-        assert problems(files=files, master=("src/platforms/arm/lpc/a.h",)) != []
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "src/platforms/arduino/spi.h",
-        "src/platforms/adafruit/clockless.h",
-        "src/platforms/posix/thread.h",
-    ],
-)
-def test_a_directory_that_several_platforms_include_counts_as_shared(path: str) -> None:
-    assert problems(master=(path,)) != []
-
-
-def test_teensy_files_belong_to_arm() -> None:
-    teensy = [{"filename": "src/platforms/teensy/a.h"}]
-    assert problems(files=teensy) == []
-    assert problems(files=teensy, master=("src/platforms/arm/k20/a.h",)) != []
-
-
-def test_a_python_run_is_outdated_when_master_changed_ci() -> None:
-    python = [*DRIVER, {"filename": "ci/tests/test_a.py"}]
-    assert problems(files=python) == []
-    assert problems(files=python, master=("ci/lint/stages.py",)) != []
-    assert problems(master=("ci/lint/stages.py",)) == []
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        "ci/boards.py",
-        "ci/compiler/project_ini.py",
-        "ci/autoresearch/staging.py",
-        "ci/autoresearch/phases.py",
-        "ci/util/fbuild_runner.py",
-        "ci/rpc_client.py",
-        "autoresearch",
-        "examples/AutoResearch/AutoResearch.ino",
-        "platformio.ini",
-        "pyproject.toml",
-        "library.json",
-    ],
-)
-def test_a_new_board_run_on_master_needs_a_retest(path: str) -> None:
-    assert problems(master=(path,)) != []
-
-
-def test_changed_tests_need_a_retest_with_the_tests_on_master() -> None:
-    files = [*DRIVER, {"filename": "tests/a.cpp"}]
-    assert problems(files=files, master=("tests/test.h",)) != []
-    assert problems(master=("tests/test.h",)) == []
-
-
-@pytest.mark.parametrize(
-    "path",
-    [
-        ".agents/skills/attest-platform-fix/scripts/check_attestation.py",
-        ".github/workflows/build.yml",
-        "AGENTS.md",
-    ],
-)
-def test_a_python_run_is_outdated_when_any_file_it_may_read_changed(path: str) -> None:
-    files = [*DRIVER, {"filename": "ci/tests/test_check_attestation.py"}]
-    assert problems(files=files) == []
-    assert problems(files=files, master=(path,)) != []
-    assert problems(master=(path,)) == []
-
-
-def test_documentation_in_src_needs_no_retest() -> None:
-    assert problems(master=("src/platforms/esp/README.md",)) == []
-
-
-@pytest.mark.parametrize(
-    ("ahead", "files"), [(3, []), (400, [{"filename": "docs/a.md"}] * 300)]
-)
-def test_an_incomplete_comparison_with_master_stops_the_check(
-    ahead: int, files: Files
-) -> None:
-    with pytest.raises(SystemExit):
-        changed_on_master({"ahead_by": ahead, "files": files})
-
-
-def test_a_complete_comparison_with_master_lists_both_names() -> None:
-    moved = {"filename": "src/new.h", "previous_filename": "src/old.h"}
-    assert changed_on_master({"ahead_by": 0, "files": []}) == []
-    assert changed_on_master({"ahead_by": 1, "files": [moved]}) == [
-        "src/new.h",
-        "src/old.h",
-    ]
 
 
 def test_a_missing_check_run_stops_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
