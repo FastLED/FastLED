@@ -2807,6 +2807,80 @@ def test_build_stream_badge_and_compile_error_overlay(
     expect(overlay).to_have_count(0)
 
 
+def _reopen_build_stream(page: Page) -> None:
+    """The stream reconnecting after a drop: EventSource opens again."""
+    page.evaluate(
+        "() => { const s = window.__buildStreams.at(-1); s.onopen(new Event('open')); }"
+    )
+
+
+def test_build_stream_reconnect_catches_up_with_missed_builds(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.add_init_script(_FAKE_EVENT_SOURCE)
+    _serve_controls(page, mock_server_url)
+    status: dict[str, str] = {"status": "success", "message": ""}
+    page.route("**/build-status.json", lambda route: route.fulfill(json=status))
+    badge = page.locator(".fl-build-badge")
+    page.goto(f"{mock_server_url}/?terminal=1")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(badge).to_have_text("Live")
+
+    # The stream replays nothing. A build that failed while it was down is
+    # found by asking for the status when it opens again.
+    _build(page, type="status", status="compiling", message="Building...")
+    expect(badge).to_have_text("Compiling…")
+    status.update(status="error", message="Compilation failed")
+    _reopen_build_stream(page)
+    expect(badge).to_have_text("Build Error")
+
+    # Reconnecting with nothing missed changes nothing, and does not reload.
+    page.evaluate("() => { window.__stayAlive = true; }")
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), "the page reloaded"
+    expect(badge).to_have_text("Build Error")
+
+    # So is one that succeeded: the page reloads onto it, once.
+    status.update(status="success", message="")
+    with page.expect_navigation(timeout=NAVIGATION_TIMEOUT_MS):
+        _reopen_build_stream(page)
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(badge).to_have_text("Live")
+    page.evaluate("() => { window.__stayAlive = true; }")
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), "the page reloaded again"
+
+
+def test_new_build_saves_recorded_actions_before_reloading(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.add_init_script(_FAKE_EVENT_SOURCE)
+    _serve_controls(page, mock_server_url)
+    page.goto(f"{mock_server_url}/?terminal=1")
+    slider = page.locator("#ui-controls input[type='range']").first
+    slider.wait_for(timeout=STARTUP_TIMEOUT_MS)
+    page.get_by_role("button", name="Record actions", exact=True).click()
+    slider.focus()
+    page.keyboard.press("ArrowRight")
+    expect(page.locator(".fl-ui-recording")).to_contain_text("1")
+
+    # The actions are only in memory, and Save is disabled while recording:
+    # the reload for a new build writes them to a file first.
+    with page.expect_navigation(timeout=NAVIGATION_TIMEOUT_MS):
+        with page.expect_download(timeout=NAVIGATION_TIMEOUT_MS) as download:
+            _build(page, type="status", status="success", message="Done")
+    name = download.value.suggested_filename
+    assert name.startswith("ui-recording-") and name.endswith(".json"), name
+
+
 def test_hot_reload_keeps_controls_log_mode_and_terminal(
     fresh_page: Page, mock_server_url: str
 ) -> None:

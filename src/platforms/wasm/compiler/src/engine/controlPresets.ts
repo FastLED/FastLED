@@ -41,10 +41,17 @@ export function controlKeys(elements: ReadonlyArray<UIElement>): Map<string, str
   const grouped = controls.map((el) => `${el.group ?? ''}/${el.name}`);
   const byGroup = count(grouped);
   const out = new Map<string, string>();
+  // A name nobody shares is its own key. Those are taken first, so that a key
+  // made from a group cannot take the name of another control ("Motor/Speed").
+  const used = new Set(controls.filter((el) => byName.get(el.name) === 1).map((el) => el.name));
   controls.forEach((el, i) => {
     let key = el.name;
     if ((byName.get(el.name) ?? 0) > 1) {
       key = (byGroup.get(grouped[i]) ?? 0) > 1 ? `${grouped[i]}#${el.id}` : grouped[i];
+      while (used.has(key)) {
+        key = `${key}#${el.id}`;
+      }
+      used.add(key);
     }
     out.set(String(el.id), key);
   });

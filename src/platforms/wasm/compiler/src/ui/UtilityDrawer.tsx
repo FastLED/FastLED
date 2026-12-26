@@ -118,7 +118,8 @@ export function UtilityDrawer({
     if (showInspector && bodyRef.current) {
       bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
     }
-  }, [showInspector, filteredEvents.length]);
+    // The list itself, not its length: a full buffer replaces events one for one.
+  }, [showInspector, filteredEvents]);
 
   if (!open) {
     return null;
