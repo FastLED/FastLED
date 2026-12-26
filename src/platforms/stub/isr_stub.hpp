@@ -131,7 +131,12 @@ public:
         // Start timer thread if not already running
         if (!mTimerThread) {
             mShouldStop = false;
-            mTimerThread = fl::make_unique<fl::thread>(&TimerThreadManager::timer_thread_func, this);
+            // Resolve the process-lifetime atomic here: the shared singleton
+            // registry isn't synchronized with registrations on the caller.
+            auto& interrupt_state = getGlobalInterruptState();
+            mTimerThread = fl::make_unique<fl::thread>([this, &interrupt_state]() {
+                timer_thread_func(interrupt_state);
+            });
         } else {
             // Wake up the timer thread to process the new handler
             mCondVar.notify_one();
@@ -214,7 +219,7 @@ private:
         return static_cast<u64>(tp.time_since_epoch().count());
     }
 
-    void timer_thread_func() FL_NO_EXCEPT {
+    void timer_thread_func(const fl::atomic<bool>& interrupt_state) FL_NO_EXCEPT {
         fl::unique_lock<fl::mutex> lock(mMutex);
 
         while (!mShouldStop) {
@@ -223,7 +228,7 @@ private:
             bool has_enabled_handlers = false;
 
             // Check global interrupt state
-            bool interrupts_enabled = getGlobalInterruptState().load();
+            bool interrupts_enabled = interrupt_state.load();
 
             // Execute all handlers that are due
             for (auto* handler : mHandlers) {
