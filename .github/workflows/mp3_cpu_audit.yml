@@ -181,7 +181,7 @@ jobs:
         uses: FastLED/fbuild/.github/actions/setup@main
         with:
           save: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
-          fbuild-version: "2.5.60"
+          fbuild-version: "2.5.61"
           cache-version: v3-mp3-cpu-audit-${{ hashFiles('pyproject.toml', 'ci/boards.py') }}
 
       # The target-codegen audit needs the xtensa-esp32, riscv32-esp and

@@ -136,7 +136,7 @@ jobs:
         uses: FastLED/fbuild/.github/actions/setup@main
         with:
           save: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
-          fbuild-version: "2.5.60"
+          fbuild-version: "2.5.61"
           cache-version: v3-kitchensink-${{ hashFiles('ci/kitchensink/platformio.ini', 'library.json', 'pyproject.toml') }}
 
       # The kitchensink project pulls AsyncTCP, ESPAsyncWebServer, ArduinoJson,
