@@ -46,7 +46,8 @@ class HashMapLru {
     void setMaxSize(fl::size max_size) {
         mMaxSize = max_size < 1 ? 1 : max_size;
         while (mMap.size() > mMaxSize) {
-            evictOldest();
+            T released = T();
+            evictOldest(released);
         }
     }
 
@@ -71,13 +72,16 @@ class HashMapLru {
             vwt.last_access_time = curr;
             return;
         }
-        if (mMap.size() >= mMaxSize) {
-            evictOldest();
-        }
-
-        // Insert or update the value with current timestamp
+        // Copy both first: they may refer to the entry that is evicted.
+        Key new_key;
+        new_key = key;
         ValueWithTimestamp vwt(value, curr);
-        mMap.insert(key, vwt);
+        // Its destructor may insert into this map, so it goes last.
+        T released = T();
+        if (mMap.size() >= mMaxSize) {
+            evictOldest(released);
+        }
+        mMap.insert(new_key, vwt);
     }
 
     // Get value for key, returns nullptr if not found
@@ -110,19 +114,28 @@ class HashMapLru {
             return entry->value;
         }
 
+        Key new_key;
+        new_key = key; // may refer to the entry that is evicted
         if (mMap.size() >= mMaxSize) {
-            evictOldest();
+            // Take the free slot before the evicted value is destroyed: its
+            // destructor may insert into this map.
+            T released = T();
+            evictOldest(released);
+            mMap[new_key].last_access_time = curr;
         }
 
         // Get or create entry and update timestamp
         // mCurrentTime++;
-        ValueWithTimestamp &vwt = mMap[key];
+        ValueWithTimestamp &vwt = mMap[new_key];
         vwt.last_access_time = curr;
         return vwt.value;
     }
 
     // Remove a key
-    bool remove(const Key &key) { return mMap.remove(key); }
+    bool remove(const Key &key) {
+        T released = T();
+        return take(key, released);
+    }
 
     // Clear the map
     void clear() {
@@ -137,8 +150,21 @@ class HashMapLru {
     memory_resource* get_memory_resource() const { return mMap.get_memory_resource(); }
 
   private:
+    // Remove a key and move its value out. The map would keep a removed value
+    // until its bucket is used again. The caller destroys `released` last:
+    // `key` may refer to it, and its destructor may use this map.
+    bool take(const Key &key, T &released) {
+        ValueWithTimestamp *vwt = mMap.find_value(key);
+        if (!vwt) {
+            return false;
+        }
+        mMap.remove(key);
+        fl::swap(released, vwt->value);
+        return true;
+    }
+
     // Evict the least recently used item
-    void evictOldest() {
+    void evictOldest(T &released) {
         if (mMap.empty())
             return;
 
@@ -162,7 +188,7 @@ class HashMapLru {
 
         // Remove the oldest entry
         if (found) {
-            mMap.remove(oldest_key);
+            take(oldest_key, released);
         }
     }
 
