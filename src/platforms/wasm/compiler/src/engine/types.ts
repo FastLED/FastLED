@@ -148,6 +148,19 @@ export interface PerfStats {
   renderFps: number;
   frameTimeMs: number;
   frameCount: number;
+  /** Average time in the sketch's `loop()`, per tick. */
+  loopMs: number;
+  /** Average time drawing a frame, in the worker or on the main thread. */
+  renderMs: number;
+  /**
+   * Average time reading a frame out of the sketch, plus how long the
+   * worker's last report waited for the main thread to pick it up.
+   */
+  transferMs: number;
+  /** `loop()` ticks the target frame rate called for that were skipped. */
+  droppedFrames: number;
+  /** Estimated current of the last frame at 5 V; see `estimateMilliamps`. */
+  currentMilliamps: number;
 }
 
 export type ConsoleChannel = 'serial' | 'debug';

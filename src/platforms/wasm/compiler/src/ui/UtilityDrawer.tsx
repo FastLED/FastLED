@@ -1,5 +1,5 @@
 import { CloseIcon } from './icons.tsx';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   DEFAULT_VIDEO_SETTINGS,
   LOG_DOCK_DEFAULT_HEIGHT,
@@ -8,16 +8,28 @@ import {
   maxLogDockHeight,
 } from '../engine/store.ts';
 import type { JsonInspectorEvent, VideoSettings } from '../engine/types.ts';
+import {
+  QUALITY_PRESETS,
+  matchingQualityPreset,
+  pickSupportedMimeType,
+  probeVideoCodecs,
+} from '../engine/videoRecorder.ts';
 import { LogDockPanel } from './LogView.tsx';
 
 export interface UtilityDrawerProps {
   open: boolean;
-  tab: 'console' | 'inspector';
+  tab: DrawerTab;
   inspectorEvents: readonly JsonInspectorEvent[];
   inspectorPaused: boolean;
-  onTabChange: (tab: 'console' | 'inspector') => void;
+  /** Adds the Terminal tab; true when FastLED/cli serves the page. */
+  terminalAvailable?: boolean;
+  /** Receives the terminal tab's panel, which the terminal is moved into. */
+  terminalHostRef?: (host: HTMLDivElement | null) => void;
+  onTabChange: (tab: DrawerTab) => void;
   onClose: () => void;
 }
+
+export type DrawerTab = 'console' | 'inspector' | 'terminal';
 
 const getDockHeight = (): number => engineStore.getLogView().dockHeight;
 const getSerialCount = (): number => engineStore.getConsoleSnapshot().serialCount;
@@ -82,13 +94,14 @@ export function UtilityDrawer({
   tab,
   inspectorEvents,
   inspectorPaused,
+  terminalAvailable = false,
+  terminalHostRef,
   onTabChange,
   onClose,
 }: UtilityDrawerProps) {
   const [filter, setFilter] = useState('');
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const consoleTabRef = useRef<HTMLButtonElement | null>(null);
-  const inspectorTabRef = useRef<HTMLButtonElement | null>(null);
+  const tablistRef = useRef<HTMLDivElement | null>(null);
   const height = useSyncExternalStore(engineStore.subscribeLogView, getDockHeight);
   const serialCount = useSyncExternalStore(engineStore.subscribeConsole, getSerialCount);
   const showInspector = open && tab === 'inspector';
@@ -116,24 +129,24 @@ export function UtilityDrawer({
       <DrawerResizer height={height} />
       <div className="fl-drawer-header">
         <div
+          ref={tablistRef}
           className="fl-drawer-tabs"
           role="tablist"
           aria-label="Utility panels"
           onKeyDown={(e) => {
             if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
               e.preventDefault();
-              const next = tab === 'console' ? 'inspector' : 'console';
+              const tabs: DrawerTab[] = terminalAvailable
+                ? ['console', 'inspector', 'terminal']
+                : ['console', 'inspector'];
+              const step = e.key === 'ArrowRight' ? 1 : tabs.length - 1;
+              const next = tabs[(Math.max(0, tabs.indexOf(tab)) + step) % tabs.length];
               onTabChange(next);
-              if (next === 'console') {
-                consoleTabRef.current?.focus();
-              } else {
-                inspectorTabRef.current?.focus();
-              }
+              tablistRef.current?.querySelector<HTMLElement>(`#fl-tab-${next}`)?.focus();
             }
           }}
         >
           <button
-            ref={consoleTabRef}
             id="fl-tab-console"
             type="button"
             role="tab"
@@ -146,7 +159,6 @@ export function UtilityDrawer({
             Serial Console ({serialCount})
           </button>
           <button
-            ref={inspectorTabRef}
             id="fl-tab-inspector"
             type="button"
             role="tab"
@@ -158,6 +170,20 @@ export function UtilityDrawer({
           >
             JSON UI Inspector ({inspectorEvents.length})
           </button>
+          {terminalAvailable && (
+            <button
+              id="fl-tab-terminal"
+              type="button"
+              role="tab"
+              className="fl-drawer-tab"
+              aria-selected={tab === 'terminal'}
+              aria-controls="fl-tabpanel-drawer"
+              tabIndex={tab === 'terminal' ? 0 : -1}
+              onClick={() => onTabChange('terminal')}
+            >
+              Terminal
+            </button>
+          )}
         </div>
 
         <div className="fl-drawer-actions">
@@ -208,6 +234,18 @@ export function UtilityDrawer({
         >
           <LogDockPanel />
         </div>
+      ) : tab === 'terminal' ? (
+        // Empty for React: the terminal's own element is moved in here. The
+        // key makes this its own element, not the other panels' one reused,
+        // so leaving the tab takes the terminal off the page with it.
+        <div
+          key="terminal"
+          id="fl-tabpanel-drawer"
+          className="fl-drawer-body fl-terminal-dock"
+          ref={terminalHostRef}
+          role="tabpanel"
+          aria-labelledby="fl-tab-terminal"
+        />
       ) : (
         <div
           id="fl-tabpanel-drawer"
@@ -246,10 +284,35 @@ export interface VideoSettingsModalProps {
 export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSettingsModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [draft, setDraft] = useState<VideoSettings>(settings);
+  // Asked each time the dialog opens: the answer belongs to this browser.
+  const codecs = useMemo(() => (open ? probeVideoCodecs() : []), [open]);
+  const [replaced, setReplaced] = useState<string | null>(null);
+
+  // A codec this browser cannot record would fail when recording starts;
+  // show the one that will be used instead, and say which one it replaces.
+  const showUsable = useCallback((wanted: VideoSettings) => {
+    const usable = pickSupportedMimeType(wanted.videoCodec);
+    if (usable && usable !== wanted.videoCodec) {
+      setDraft({ ...wanted, videoCodec: usable });
+      setReplaced(wanted.videoCodec);
+    } else {
+      setDraft(wanted);
+      setReplaced(null);
+    }
+  }, []);
 
   useEffect(() => {
-    setDraft(settings);
-  }, [settings, open]);
+    if (!open) {
+      setDraft(settings);
+      setReplaced(null);
+      return;
+    }
+    showUsable(settings);
+  }, [settings, open, showUsable]);
+
+  const noCodec = open && codecs.every((c) => !c.supported);
+  const label = (mime: string): string => codecs.find((c) => c.mime === mime)?.label ?? mime;
+  const preset = matchingQualityPreset(draft);
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -295,6 +358,26 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
 
       <div className="fl-dialog-body">
         <div className="fl-control">
+          <span className="fl-control-label" id="video-quality-label">
+            Quality
+          </span>
+          <div className="fl-segmented" role="group" aria-labelledby="video-quality-label">
+            {QUALITY_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                aria-pressed={preset?.id === p.id}
+                title={`${p.hint}. The recording keeps the canvas's resolution.`}
+                onClick={() =>
+                  setDraft((d) => ({ ...d, videoBitrate: p.videoBitrate, audioBitrate: p.audioBitrate, fps: p.fps }))
+                }
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="fl-control">
           <label className="fl-control-label" htmlFor="video-codec">
             Video Codec
           </label>
@@ -302,14 +385,25 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
             id="video-codec"
             className="fl-select-input"
             value={draft.videoCodec}
-            onChange={(e) => setDraft((d) => ({ ...d, videoCodec: e.target.value }))}
+            aria-describedby="video-codec-note"
+            onChange={(e) => {
+              setReplaced(null);
+              setDraft((d) => ({ ...d, videoCodec: e.target.value }));
+            }}
           >
-            <option value="video/mp4;codecs=avc1.42E01E">H.264 Baseline (MP4)</option>
-            <option value="video/webm;codecs=vp8">VP8 (WebM — Fast)</option>
-            <option value="video/webm;codecs=vp9">VP9 (WebM — Balanced)</option>
-            <option value="video/webm">WebM (Auto)</option>
-            <option value="video/webm;codecs=av1">AV1 (WebM — High Quality)</option>
+            {codecs.map((c) => (
+              <option key={c.mime} value={c.mime} disabled={!c.supported}>
+                {c.supported ? c.label : `${c.label} — not supported by this browser`}
+              </option>
+            ))}
           </select>
+          <p id="video-codec-note" className="fl-control-note" role="status">
+            {noCodec
+              ? 'This browser cannot record any of these codecs.'
+              : replaced
+                ? `${label(replaced)} is not supported by this browser. Using ${label(draft.videoCodec)}.`
+                : ''}
+          </p>
         </div>
 
         <div className="fl-control">
@@ -393,7 +487,7 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
           id="video-settings-reset"
           type="button"
           className="fl-btn"
-          onClick={() => setDraft({ ...DEFAULT_VIDEO_SETTINGS })}
+          onClick={() => showUsable({ ...DEFAULT_VIDEO_SETTINGS })}
         >
           Reset Defaults
         </button>

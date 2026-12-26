@@ -15,7 +15,7 @@ function saveRecording(): void {
 
 /** Record, replay, save and load the changes made to the sketch's controls. */
 export function RecordingControls() {
-  const { recording, playback, available, changeCount } = useSyncExternalStore(
+  const { recording, playback, sketchReady, available, changeCount } = useSyncExternalStore(
     uiRecordingSession.subscribe,
     uiRecordingSession.getSnapshot,
   );
@@ -36,13 +36,13 @@ export function RecordingControls() {
         type="button"
         className={`fl-btn${recording ? ' active' : ''}`}
         aria-pressed={recording}
-        disabled={playback !== 'stopped'}
+        disabled={playback !== 'stopped' || (!recording && !sketchReady)}
         onClick={() => (recording ? uiRecordingSession.stopRecording() : uiRecordingSession.startRecording())}
         title="Record changes made to the controls"
       >
         {recording ? `Stop (${changeCount})` : 'Record actions'}
       </button>
-      <button type="button" className="fl-btn" disabled={recording || !available} onClick={onReplay}>
+      <button type="button" className="fl-btn" disabled={recording || !available || !sketchReady} onClick={onReplay}>
         {replayLabel}
       </button>
       {playback !== 'stopped' && (

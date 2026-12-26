@@ -6,7 +6,7 @@ export function isTypingTarget(target: EventTarget | null): boolean {
   if (target instanceof HTMLElement && target.isContentEditable) {
     return true;
   }
-  return target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], #terminal-dialog, .xterm') !== null;
+  return target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], #terminal-dialog, #terminal-container, .xterm') !== null;
 }
 
 /** True for a bare key press: no Ctrl, Alt or Meta, and not a held-down repeat. */

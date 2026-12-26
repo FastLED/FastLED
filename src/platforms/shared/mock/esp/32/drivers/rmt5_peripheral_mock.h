@@ -130,6 +130,7 @@ public:
     u32 getPinRouting(int pin) FL_NO_EXCEPT override = 0;
     bool isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCEPT override = 0;
     PinRebindResult rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT override = 0;
+    void holdPin(int pin, bool hold) FL_NO_EXCEPT override = 0;
 
     //=========================================================================
     // Mock-Specific API (for unit tests)
@@ -207,6 +208,17 @@ public:
 
     /// @brief Number of successful rebindTxPin() calls
     virtual size_t getPinRebindCount() const FL_NO_EXCEPT = 0;
+
+    /// @brief Number of times a channel left a pin that was not held, so the
+    /// line floated
+    virtual size_t getUnheldPinReleaseCount() const FL_NO_EXCEPT = 0;
+
+    /// @brief Number of times holdPin() latched a pin that another peripheral
+    /// or the sketch had taken over, see simulatePinReroute()
+    virtual size_t getForeignPinHoldCount() const FL_NO_EXCEPT = 0;
+
+    /// @brief True while holdPin() keeps @p pin latched
+    virtual bool isPinHeld(int pin) const FL_NO_EXCEPT = 0;
     virtual size_t getPinRoutingQueryCount() const FL_NO_EXCEPT = 0;
 
     //-------------------------------------------------------------------------

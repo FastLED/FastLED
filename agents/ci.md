@@ -123,6 +123,8 @@ Read the `.ai.json` file for:
 - Calls per second
 - Performance recommendations
 
+A profile with several targets has one such entry per target under `targets`.
+
 **5. Create Optimization Variant:**
 - Implement optimized version (e.g., `sincos16_optimized`)
 - Generate profiler for optimized version

@@ -1,7 +1,7 @@
 // Performance benchmark RPC bindings — the autoresearch perf framework
 // itself: perfProbeMemcpy (SRAM bandwidth), perfProbeNop (probe overhead
-// floor), perfProbeRepeat (probe variance), and wave2dPerf (Wave2D solver
-// benchmark). Sanity probes gate trust in subsequent perf numbers.
+// floor), perfProbeRepeat (probe variance), wave2dPerf (Wave2D solver
+// benchmark) and waveFxPerf (whole WaveFx frames). Sanity probes gate trust in subsequent perf numbers.
 // Extracted from AutoResearchRemote.cpp as part of #3132 / meta #3127.
 
 #include "fl/system/sketch_macros.h"
@@ -41,6 +41,7 @@
 #include "AutoResearchAnimartrixBench.h"
 #include "AutoResearchAudioFps.h"
 #include "AutoResearchWave8Expand.h"
+#include "AutoResearchWaveFx.h"
 #include "AutoResearchParlioEncode.h"
 #include "AutoResearchTimingDrift.h"
 #include "AutoResearchParlioStream.h"
@@ -556,6 +557,11 @@ void AutoResearchRemoteControl::bindBenchmarkMethods(fl::Remote& remote) {
         response.set("instructions_per_update",
                      static_cast<int64_t>(bench.instructions_per_update));
         return response;
+    });
+
+    // WaveFx::draw(), reading the grid by rows and by pixels (#3113).
+    remote.bind("waveFxPerf", [](const fl::json& args) -> fl::json {
+        return autoresearch::wave_fx::measure(args);
     });
 
     // LED frame rate with the audio pipeline off and on (#2359).

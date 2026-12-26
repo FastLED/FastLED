@@ -311,6 +311,14 @@ i16 WaveSimulation2D_Real::geti16Previous(fl::size x, fl::size y) const FL_NO_EX
     return prev[(y + 1) * stride + (x + 1)];
 }
 
+fl::span<const i16> WaveSimulation2D_Real::getRow(fl::size y) const FL_NO_EXCEPT {
+    if (y >= height) {
+        return {};
+    }
+    const fl::vector<i16> &curr = whichGrid == 0 ? grid1 : grid2;
+    return fl::span<const i16>(curr.data() + (y + 1) * stride + 1, width);
+}
+
 bool WaveSimulation2D_Real::has(fl::size x, fl::size y) const FL_NO_EXCEPT {
     return (x < width && y < height);
 }

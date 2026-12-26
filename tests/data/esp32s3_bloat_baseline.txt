@@ -594,4 +594,9 @@
 # #5712 Create every channel before the first strip starts. Matched local builds
 # measure 321423 -> 321567 B (+144 B). Without it the first frame after Wi-Fi
 # goes off sends a 48-word block twice. Pin = previous hosted pin + 144.
-321671
+# #5712 Keep a pin LOW while its RMT channel moves away. Matched local builds
+# measure 321571 -> 321707 B (+136 B) for the pad latch, then 321491 B (-216 B)
+# with the five copies of the channel teardown in one function. Local builds now
+# equal the hosted ones: both give 321283 B on 23c5e43ded, 100 B under the pin of
+# that commit. The pin is therefore the measured image, not a sum.
+321491

@@ -774,6 +774,44 @@ FL_TEST_CASE("RMT5 driver - failed pin changes leave a reusable slot") {
     }
 }
 
+FL_TEST_CASE("RMT5 driver - a pin is held LOW while its channel moves away (#5712)") {
+    resetMock();
+    auto& mock = Rmt5PeripheralMock::instance();
+    auto driver = ChannelEngineRMT::create();
+    driver->enqueue(createChannelData(18, 1));
+    driver->show();
+    mock.simulateTransmitDone(reinterpret_cast<void*>(1));
+    FL_REQUIRE(driver->poll() == DriverState::READY);
+
+    bool moves = true;
+    int handle = 1;
+    FL_SUBCASE("the channel is switched to the new pin") {}
+    FL_SUBCASE("the channel is recreated on the new pin") {
+        mock.setPinRebindFailure(true);
+        handle = 2;
+    }
+    FL_SUBCASE("the channel cannot leave the old pin") {
+        mock.setPinRebindFailure(true);
+        mock.setChannelDeletionFailure(true);
+        moves = false;
+    }
+    (fl::digitalWrite)(18, fl::PinValue::High);
+    driver->enqueue(createChannelData(19, 1));
+    driver->show();
+    FL_CHECK_EQ(mock.getTransmissionCount(), moves ? 2u : 1u);
+    FL_CHECK(((fl::digitalRead)(18) == fl::PinValue::Low) == moves);
+    FL_CHECK_EQ(mock.getUnheldPinReleaseCount(), 0u);
+    // A pin left on hold would ignore everything that is sent to it later.
+    FL_CHECK_FALSE(mock.isPinHeld(18));
+    FL_CHECK_FALSE(mock.isPinHeld(19));
+    mock.setChannelDeletionFailure(false);
+    mock.setPinRebindFailure(false);
+    if (moves) {
+        mock.simulateTransmitDone(reinterpret_cast<void*>(handle));
+    }
+    FL_CHECK(driver->poll() == DriverState::READY);
+}
+
 FL_TEST_CASE("RMT5 driver - failed pin change keeps the original pin channel reusable") {
     resetMock();
     auto& mock = Rmt5PeripheralMock::instance();
@@ -1677,8 +1715,58 @@ FL_TEST_CASE("RMT5 driver - Wi-Fi reduces channels and strips take turns on full
             network.setActive(false);
             checkNetworkPoolFrame(*driver, mock, strips, c.idleChannels,
                                   c.idleWords);
+            // Neither moving nor recreating a channel may let a line float.
+            FL_CHECK_EQ(mock.getUnheldPinReleaseCount(), 0u);
+            const auto noPinHeld = [&] {
+                for (size_t k = 0; k < c.strips; ++k) {
+                    if (mock.isPinHeld(18 + static_cast<int>(k))) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            // The sketch or another driver may use the pins from here on.
+            FL_CHECK(noPinHeld());
             driver.reset();
+            FL_CHECK(noPinHeld());
+            FL_CHECK_EQ(mock.getUnheldPinReleaseCount(), 0u);
         }
+    }
+}
+
+FL_TEST_CASE("RMT5 driver - leaves a pin alone that the sketch took over (#5712)") {
+    for (const bool shutdown : {true, false}) {
+        FL_CAPTURE(shutdown);
+        resetMock();
+        auto& mock = Rmt5PeripheralMock::instance();
+        auto& network = fl::detail::NetworkStateTracker::instance();
+        auto& memMgr = RmtMemoryManager::instance();
+        auto cleanup = fl::make_scope_exit([&] {
+            network.setActive(false);
+            network.hasChanged();
+            memMgr.resetPool();
+        });
+        memMgr.configurePool(96, 48, 2);
+        fl::vector<ChannelDataPtr> strips;
+        strips.push_back(createChannelData(18, 10));
+        strips.push_back(createChannelData(19, 10));
+        auto driver = ChannelEngineRMT::create();
+        checkNetworkPoolFrame(*driver, mock, strips, 2, 48);
+
+        // The sketch makes both pins inputs. Deleting the idle channels must
+        // not turn them into outputs.
+        mock.simulatePinReroute(18);
+        mock.simulatePinReroute(19);
+        if (shutdown) {
+            driver.reset();
+            FL_CHECK_EQ(mock.getChannelCount(), 0u);
+        } else {
+            strips.erase(strips.begin());
+            network.setActive(true);
+            checkNetworkPoolFrame(*driver, mock, strips, 1, 96);
+        }
+        FL_CHECK_EQ(mock.getForeignPinHoldCount(), 0u);
+        driver.reset();
     }
 }
 

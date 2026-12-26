@@ -437,6 +437,13 @@ public:
     /// Failed means the caller should retain its previous enabled state.
     virtual PinRebindResult rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT = 0;
 
+    /// @brief Latch @p pin at its present level, or release it again
+    ///
+    /// ESP-IDF turns a pin's output off when a channel leaves it. Without the
+    /// latch the line floats until the driver takes the pin over as a plain
+    /// output, and a pull-up on the line makes that a pulse (#5712).
+    virtual void holdPin(int pin, bool hold) FL_NO_EXCEPT = 0;
+
     static constexpr u32 kPinRoutingUnknown = 0xFFFFFFFFu;
 };
 

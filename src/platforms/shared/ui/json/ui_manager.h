@@ -32,6 +32,7 @@ class JsonUiManager : fl::EngineEvents::Listener {
     // Internal representation.
     void updateUiComponents(const char *jsonStr) FL_NO_EXCEPT;
     void executeUiUpdates(const fl::json &doc) FL_NO_EXCEPT;
+    void executeUiFlips(const fl::json &flips, const fl::json &updates) FL_NO_EXCEPT;
 
     void resetCallback(Callback updateJs) FL_NO_EXCEPT {
       mUpdateJs = updateJs;
@@ -54,12 +55,15 @@ class JsonUiManager : fl::EngineEvents::Listener {
     JsonUIRefSet mComponents;
     fl::mutex mMutex;
 
+    // More changes of one control than this in one frame are not all replayed.
+    static constexpr int kMaxFlips = 1000;
+
     bool mItemsAdded = false;
     // Changes received since the last frame, merged so the last value per
-    // control wins. A press overwritten by its release is kept separately and
-    // applied first, so the button still sees it. Both are bounded by the
-    // number of controls.
-    fl::json mPendingPresses;
+    // control wins. For an on/off control the overwritten changes are kept as
+    // a count of flips and applied first, so a button still sees every press.
+    // Both are bounded by the number of controls.
+    fl::json mPendingFlips;
     fl::json mPendingJsonUpdate;
     bool mHasPendingUpdate = false;
 };

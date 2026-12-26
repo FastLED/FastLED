@@ -1,11 +1,12 @@
 # Wave2D performance baselines, 2026 Q4
 
-Baselines for `WaveSimulation2D_Real::update()` on real boards (FastLED#3113).
+Baselines for `WaveSimulation2D_Real::update()` on real boards and on a host
+(FastLED#3113).
 Compare a change against these numbers on the same board. On the ESP32-C6, judge
 it by instruction count, because wall time moves with code layout.
 
-All runs: full duplex, a checkerboard start state, 100 timed updates (fewer for
-the largest grids). Kernel arithmetic does not depend on the cell values, apart
+All `update()` runs: full duplex and a checkerboard start state. Boards: 100 timed updates
+(fewer for the largest grids). Kernel arithmetic does not depend on the cell values, apart
 from predictable branches.
 
 ## ESP32-C6, 160 MHz, scalar kernel, internal RAM
@@ -49,11 +50,55 @@ internal RAM.
 Up to 64x64 both grids fit in the cache and PSRAM costs nothing. At 128x128 it
 makes the PIE kernel 2.3 times slower (5-point) or 1.7 times (9-point), and the
 scalar kernel 1.26 or 1.07 times. A 64x64 panel with 2X super-sampling uses a
-128x128 grid. "PIE" is this branch with FastLED#5791 merged, "scalar" is without.
+128x128 grid. "PIE" is the kernel of FastLED#5791, "scalar" is the build before it.
 
 Smaller grids with the PIE kernel, default storage: 16x16 takes 32.4 (5-point)
 and 43.7 (9-point), 32x32 takes 83.8 and 119.0. Wider rows cost less per cell,
 because each row has a fixed set-up cost.
+
+## Host reference, x86-64
+
+AMD Threadripper 3990X, clang 21, release build (`-O3 -march=native`, AVX2).
+µs per update, boundary handling included, best of 25 trials in each of 8 runs.
+The median of the 8 runs is within 4% of the best one. "Scalar" is the same step
+with `updateWaveRowScalar()`, which clang vectorises by itself in this build.
+Both end in the same cells, bit for bit.
+
+| Grid | 5-point, `update()` | 5-point, scalar | 9-point, `update()` | 9-point, scalar |
+|---|---|---|---|---|
+| 16x16 | 0.32 | 0.42 | 0.39 | 0.48 |
+| 32x32 | 0.78 | 1.27 | 1.06 | 1.57 |
+| 64x64 | 2.33 | 4.60 | 3.50 | 5.87 |
+| 128x128 | 8.09 | 17.66 | 12.46 | 22.63 |
+| 200x200 | 19.15 | 43.25 | 30.20 | 56.40 |
+
+Use these numbers to compare changes on one host. They do not predict a board:
+at 64x64 the 9-point stencil costs 1.5 times the 5-point one here and 3.5 times
+on the ESP32-C6. For other build flags, without boundary handling, see
+[wave_pde_alternatives.md](wave_pde_alternatives.md#host-simd-measurements-3106).
+
+## Whole WaveFx frames
+
+`WaveFx::draw()` with the default grayscale map: update, read the grid, write the
+LEDs. "Cells" is one `getu8()` call per pixel, as before FastLED#3113; "rows" is
+`getu8Row()`, which `WaveFx` uses now. Both write the same LED data. The kernel is
+PIE on the ESP32-S3 (PSRAM board, default storage), scalar on the ESP32-C6 and
+AVX2 on the host. Unlike the `update()` runs, these are half duplex and start
+from one lit pixel. µs per frame:
+
+| Target | Panel | 1X, cells | 1X, rows | 2X, cells | 2X, rows |
+|---|---|---|---|---|---|
+| ESP32-C6 | 16x16 | 480 | 292 | 2,919 | 2,558 |
+| ESP32-C6 | 32x32 | 1,879 | 1,096 | 11,502 | 10,008 |
+| ESP32-C6 | 64x64 | 7,442 | 4,310 | 45,467 | 39,491 |
+| ESP32-S3 | 16x16 | 237 | 142 | 600 | 362 |
+| ESP32-S3 | 32x32 | 888 | 505 | 2,169 | 1,203 |
+| ESP32-S3 | 64x64 | 3,474 | 1,923 | 10,968 | 7,144 |
+| Host | 64x64 | 64.5 | 44.4 | 110.3 | 78.2 |
+
+At 1X the wave update is still the smaller part: 1.3 of 4.3 ms on the ESP32-C6
+and 0.25 of 1.9 ms on the ESP32-S3 at 64x64. The rest reads the grid, looks up
+the `XYMap` and writes the LEDs.
 
 ## Can the numbers be trusted?
 
@@ -79,7 +124,10 @@ ESP32-P4 and Teensy 4: no board was available.
 
 ## Repeat it
 
+Host: `bash profile wave2d_update --no-generate`.
+
 `bash autoresearch <board> --perf-wave2d 64x64` runs the probes, then both
 stencils. For one case, send the `wave2dPerf` RPC with `storage` set to
 `default`, `internal` or `psram`. It returns `out_of_memory` when the grids do
 not fit and `duration_budget_exceeded` when the run would block for more than 3 s.
+For whole frames, send `waveFxPerf` with `W`, `H`, `frames` and `super_sample`.
