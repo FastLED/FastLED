@@ -245,7 +245,7 @@ long SerialPort::parseInt() FL_NO_EXCEPT {
     unsigned long value = 0;
     bool foundDigit = false;
     const unsigned long maxPos = static_cast<unsigned long>((fl::numeric_limits<long>::max)());
-    const unsigned long maxNeg = static_cast<unsigned long>(-((fl::numeric_limits<long>::min)() + 1L)) + 1UL;
+    const unsigned long maxNeg = 0UL - static_cast<unsigned long>((fl::numeric_limits<long>::min)());
     u32 startTime = fl::millis();
 
     // Skip non-numeric characters
@@ -314,7 +314,9 @@ long SerialPort::parseInt() FL_NO_EXCEPT {
 float SerialPort::parseFloat() FL_NO_EXCEPT {
     bool negative = false;
     double value = 0.0;
-    double fracScale = 0.1;
+    unsigned long fracInt = 0;
+    double fracDiv = 1.0;
+    bool fracAccum = true;
     bool foundDigit = false;
     bool inFraction = false;
     u32 startTime = fl::millis();
@@ -363,9 +365,15 @@ float SerialPort::parseFloat() FL_NO_EXCEPT {
             } else if (c >= '0' && c <= '9') {
                 const double digit = static_cast<double>(c - '0');
                 if (inFraction) {
-                    if (fracScale > 0.0) {
-                        value += digit * fracScale;
-                        fracScale *= 0.1;
+                    if (fracAccum) {
+                        const unsigned long udigit = static_cast<unsigned long>(c - '0');
+                        if (fracDiv <= (fl::numeric_limits<double>::max)() / 10.0 &&
+                            fracInt <= ((fl::numeric_limits<unsigned long>::max)() - udigit) / 10UL) {
+                            fracInt = fracInt * 10UL + udigit;
+                            fracDiv *= 10.0;
+                        } else {
+                            fracAccum = false;
+                        }
                     }
                 } else {
                     value = value * 10.0 + digit;
@@ -383,7 +391,14 @@ float SerialPort::parseFloat() FL_NO_EXCEPT {
         return 0.0f;
     }
 
-    const float result = static_cast<float>(value);
+    if (fracInt > 0) {
+        value += static_cast<double>(fracInt) / fracDiv;
+    }
+
+    const double maxFloat = static_cast<double>((fl::numeric_limits<float>::max)());
+    const float result = (value > maxFloat)
+        ? (fl::numeric_limits<float>::infinity)()
+        : static_cast<float>(value);
     return negative ? -result : result;
 }
 

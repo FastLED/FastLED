@@ -96,6 +96,10 @@ FL_TEST_CASE("SerialPort::parseFloat handles long integer and fractional parts")
             FL_CHECK_EQ(m.data[m.pos], 'x');
         }
         {
+            SerialMock m("3.14159");
+            FL_CHECK_EQ(port.parseFloat(), 3.14159f);
+        }
+        {
             SerialMock m("-.5");
             FL_CHECK_CLOSE(port.parseFloat(), -0.5f, 1e-6f);
         }
@@ -122,6 +126,25 @@ FL_TEST_CASE("SerialPort::parseFloat handles long integer and fractional parts")
         SerialMock m("99999999999999999999999.5");
         const float v = port.parseFloat();
         FL_CHECK(v > 9.9e22f && v < 1.01e23f);
+    }
+
+    FL_SUBCASE("values above FLT_MAX saturate to signed infinity") {
+        if (sizeof(double) > sizeof(float)) {
+            {
+                SerialMock m("340282350000000000000000000000000000000!");
+                FL_CHECK_EQ(port.parseFloat(), (fl::numeric_limits<float>::infinity)());
+                FL_CHECK_EQ(m.data[m.pos], '!');
+            }
+            {
+                SerialMock m("-340282350000000000000000000000000000000!");
+                FL_CHECK_EQ(port.parseFloat(), -(fl::numeric_limits<float>::infinity)());
+                FL_CHECK_EQ(m.data[m.pos], '!');
+            }
+        }
+        {
+            SerialMock m("3.5");
+            FL_CHECK_CLOSE(port.parseFloat(), 3.5f, 1e-6f);
+        }
     }
 }
 
