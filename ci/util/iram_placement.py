@@ -57,8 +57,10 @@ IRAM_FUNCTIONS: tuple[IramFunction, ...] = (
     IramFunction("fastled_riscv_experimental_handler"),
     IramFunction("fastled_riscv_rmt_official_handler"),
     IramFunction("fastled_riscv_rmt_experimental_handler"),
-    # RMT5: add the encoder and TX-done callbacks here once they carry
-    # IRAM_ATTR (#5754).
+    # RMT5 encoder refill/reset and TX completion (#5779)
+    IramFunction("Rmt5EncoderImpl::encodeCallback"),
+    IramFunction("Rmt5EncoderImpl::resetCallback"),
+    IramFunction("txDoneCallbackWrapper"),
 )
 
 

@@ -46,6 +46,27 @@ def test_real_symbol_names_are_recognised(symbol: str) -> None:
     assert len(find_iram_placement_errors(symbols, "esp32dev", "Blink")) == 1
 
 
+@pytest.mark.parametrize(
+    "symbol",
+    [
+        # ESP32-S3 and C6 firmware. The TX-done wrapper has internal linkage.
+        "_ZN2fl6detail15Rmt5EncoderImpl14encodeCallbackEP13rmt_encoder_t"
+        "P13rmt_channel_tPKvjP18rmt_encode_state_t",
+        "_ZN2fl6detail15Rmt5EncoderImpl13resetCallbackEP13rmt_encoder_t",
+        "_ZN2fl6detailL21txDoneCallbackWrapperEP13rmt_channel_tPK24rmt_tx_done_event_data_tPv",
+    ],
+)
+def test_rmt5_interrupt_callbacks_must_be_in_ram(symbol: str) -> None:
+    # Encoder destruction runs outside the interrupt and may remain in flash.
+    delete = "_ZN2fl6detail15Rmt5EncoderImpl11delCallbackEP13rmt_encoder_t"
+    symbols = {**IRAM, symbol: 0x40380000, delete: 0x42006268}
+    assert find_iram_placement_errors(symbols, "esp32s3", "Blink") == []
+    symbols[symbol] = 0x42010000
+    errors = find_iram_placement_errors(symbols, "esp32s3", "Blink")
+    assert len(errors) == 1
+    assert f"{symbol} is at 0x42010000, outside RAM" in errors[0]
+
+
 def test_compiler_clone_in_flash_fails() -> None:
     symbols = {
         **IRAM,
