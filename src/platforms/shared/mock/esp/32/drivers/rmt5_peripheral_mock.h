@@ -213,6 +213,10 @@ public:
     /// line floated
     virtual size_t getUnheldPinReleaseCount() const FL_NO_EXCEPT = 0;
 
+    /// @brief Number of times holdPin() latched a pin that another peripheral
+    /// or the sketch had taken over, see simulatePinReroute()
+    virtual size_t getForeignPinHoldCount() const FL_NO_EXCEPT = 0;
+
     /// @brief True while holdPin() keeps @p pin latched
     virtual bool isPinHeld(int pin) const FL_NO_EXCEPT = 0;
     virtual size_t getPinRoutingQueryCount() const FL_NO_EXCEPT = 0;

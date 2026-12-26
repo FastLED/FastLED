@@ -1727,7 +1727,44 @@ FL_TEST_CASE("RMT5 driver - Wi-Fi reduces channels and strips take turns on full
             FL_CHECK(noPinHeld());
             driver.reset();
             FL_CHECK(noPinHeld());
+            FL_CHECK_EQ(mock.getUnheldPinReleaseCount(), 0u);
         }
+    }
+}
+
+FL_TEST_CASE("RMT5 driver - leaves a pin alone that the sketch took over (#5712)") {
+    for (const bool shutdown : {true, false}) {
+        FL_CAPTURE(shutdown);
+        resetMock();
+        auto& mock = Rmt5PeripheralMock::instance();
+        auto& network = fl::detail::NetworkStateTracker::instance();
+        auto& memMgr = RmtMemoryManager::instance();
+        auto cleanup = fl::make_scope_exit([&] {
+            network.setActive(false);
+            network.hasChanged();
+            memMgr.resetPool();
+        });
+        memMgr.configurePool(96, 48, 2);
+        fl::vector<ChannelDataPtr> strips;
+        strips.push_back(createChannelData(18, 10));
+        strips.push_back(createChannelData(19, 10));
+        auto driver = ChannelEngineRMT::create();
+        checkNetworkPoolFrame(*driver, mock, strips, 2, 48);
+
+        // The sketch makes both pins inputs. Deleting the idle channels must
+        // not turn them into outputs.
+        mock.simulatePinReroute(18);
+        mock.simulatePinReroute(19);
+        if (shutdown) {
+            driver.reset();
+            FL_CHECK_EQ(mock.getChannelCount(), 0u);
+        } else {
+            strips.erase(strips.begin());
+            network.setActive(true);
+            checkNetworkPoolFrame(*driver, mock, strips, 1, 96);
+        }
+        FL_CHECK_EQ(mock.getForeignPinHoldCount(), 0u);
+        driver.reset();
     }
 }
 

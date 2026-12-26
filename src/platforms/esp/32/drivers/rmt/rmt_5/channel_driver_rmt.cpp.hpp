@@ -973,17 +973,32 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             }
             state->enabled = false;
         }
-        mPeripheral.holdPin(state->pin, true);
+        const int held = holdOwnPin(state);
         const bool deleted = mPeripheral.deleteChannel(state->channel);
-        releaseHeldPin(state->pin, deleted);
+        releaseHeldPin(held, deleted);
         return deleted;
     }
 
-    /// @brief Release a pin latched by holdPin()
+    /// @brief Latch the pin that a channel is about to leave
+    /// @return The pin, or -1 when the sketch or another driver has taken it
+    /// over meanwhile: then it must stay as they set it up.
+    int holdOwnPin(const ChannelState *state) FL_NO_EXCEPT {
+        // Where the routing cannot be read, both sides are kPinRoutingUnknown.
+        if (!mPeripheral.isPinRoutingCurrent(state->pin, state->pinRouting)) {
+            return -1;
+        }
+        mPeripheral.holdPin(state->pin, true);
+        return state->pin;
+    }
+
+    /// @brief Release a pin latched by holdOwnPin(), if it did
     /// @param driveLow The channel left the pin, so take it over as a plain
     /// LOW output first. Otherwise a level shifter (e.g. 74AHCT245) floats, and
     /// a pull-up on the line sends a pulse to the strip.
     void releaseHeldPin(int pin, bool driveLow) FL_NO_EXCEPT {
+        if (pin < 0) {
+            return;
+        }
         if (driveLow) {
             (fl::digitalWrite)(pin, fl::PinValue::Low);
             (fl::pinMode)(pin, fl::PinMode::Output);
@@ -1028,9 +1043,9 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             }
 
             // Keep driving the old pin while no output owns it.
-            mPeripheral.holdPin(oldPin, true);
+            const int held = holdOwnPin(state);
             const auto rebindResult = mPeripheral.rebindTxPin(state->channel, pin);
-            releaseHeldPin(oldPin, rebindResult == IRMT5Peripheral::PinRebindResult::Rebound);
+            releaseHeldPin(held, rebindResult == IRMT5Peripheral::PinRebindResult::Rebound);
             if (rebindResult != IRMT5Peripheral::PinRebindResult::Failed) {
                 state->enabled = false;
             }

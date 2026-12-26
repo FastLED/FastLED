@@ -595,7 +595,7 @@
 # measure 321423 -> 321567 B (+144 B). Without it the first frame after Wi-Fi
 # goes off sends a 48-word block twice. Pin = previous hosted pin + 144.
 # #5712 Keep a pin LOW while its RMT channel moves away. Matched local builds
-# measure 321571 -> 321687 B (+116 B) for the pad latch. Local builds now equal
+# measure 321571 -> 321707 B (+136 B) for the pad latch. Local builds now equal
 # the hosted ones: both give 321283 B on 23c5e43ded, 100 B under the pin of that
-# commit. The pin is therefore the measured image, not the previous pin + 116.
-321687
+# commit. The pin is therefore the measured image, not the previous pin + 136.
+321707
