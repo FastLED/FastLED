@@ -2929,6 +2929,10 @@ FL_TEST_CASE("json as_float and as_double keep the size of a 64-bit integer") {
         4294967296LL, -4294967312LL, 1700000000000LL, 9007199254740993LL,
         // Halfway between two floats, and one above and below it.
         6442451200LL, 6442451199LL, 6442451201LL, 6442451712LL, -6442451201LL,
+        // The same for two doubles, and one that rounds up to a power of two.
+        9007199254740991LL, 9007199254740992LL, 9007199254740995LL,
+        -36028797018963974LL, 36028797018963971LL, 36028797018963973LL,
+        36028797018963967LL,
         fl::numeric_limits<i64>::max(), fl::numeric_limits<i64>::min(),
     };
     for (const i64 value : values) {
@@ -2936,6 +2940,8 @@ FL_TEST_CASE("json as_float and as_double keep the size of a 64-bit integer") {
         const json number = json::parse(fl::to_string(value));
         FL_CHECK_EQ(number.as_float().value_or(0.5f), static_cast<float>(value));
         FL_CHECK_EQ(number.as_double().value_or(0.5), static_cast<double>(value));
+        FL_CHECK_EQ(number.as<long double>().value_or(0.5L),
+                    static_cast<long double>(value));
     }
 }
 

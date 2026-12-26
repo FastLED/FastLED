@@ -895,9 +895,13 @@ private:
     // Pushes a container frame. Frames past the inline buffer spill to the
     // heap, and vector::push_back silently drops the element when that
     // allocation fails; continuing would let closing tokens pop the wrong
-    // frames, so report the failure and abort the parse instead.
+    // frames, so report the failure and abort the parse instead. An empty value
+    // means that the container itself could not be allocated.
     bool push_frame(StackFrame::Type type,
                     const fl::shared_ptr<json_value>& value) FL_NO_EXCEPT {
+        if (!value) {
+            return false;
+        }
         const fl::size before = mStack.size();
         mStack.push_back({type, value, ""});
         if (mStack.size() != before + 1) {
@@ -1009,7 +1013,12 @@ private:
         return true;
     }
 
-    void push_value(const fl::shared_ptr<json_value>& val) FL_NO_EXCEPT {
+    // An empty value means that its allocation failed. Report it: other code
+    // dereferences the elements of an array without a check.
+    ParseState push_value(const fl::shared_ptr<json_value>& val) FL_NO_EXCEPT {
+        if (!val) {
+            return ParseState::ERROR;
+        }
         if (mStack.empty()) {
             mRoot = val;
         } else {
@@ -1030,6 +1039,7 @@ private:
                 }
             }
         }
+        return ParseState::KEEP_GOING;
     }
 
 public:
@@ -1056,24 +1066,21 @@ public:
                 fl::vector<u8> vec;
                 if (!parse_int_array(value, vec)) return ParseState::ERROR;
                 auto arr_val = fl::make_shared<json_value>(fl::move(vec));
-                push_value(arr_val);
-                return ParseState::KEEP_GOING;
+                return push_value(arr_val);
             }
 
             case JsonToken::ARRAY_INT16: {
                 fl::vector<i16> vec;
                 if (!parse_int_array(value, vec)) return ParseState::ERROR;
                 auto arr_val = fl::make_shared<json_value>(fl::move(vec));
-                push_value(arr_val);
-                return ParseState::KEEP_GOING;
+                return push_value(arr_val);
             }
 
             case JsonToken::ARRAY_FLOAT: {
                 fl::vector<float> vec;
                 if (!parse_float_array(value, vec)) return ParseState::ERROR;
                 auto arr_val = fl::make_shared<json_value>(fl::move(vec));
-                push_value(arr_val);
-                return ParseState::KEEP_GOING;
+                return push_value(arr_val);
             }
 #endif
 
@@ -1092,7 +1099,7 @@ public:
                     mStack.pop_back();
                     mDepth--;
                     // Push to parent after object is complete
-                    push_value(obj_val);
+                    return push_value(obj_val);
                 }
                 return ParseState::KEEP_GOING;
             }
@@ -1113,7 +1120,7 @@ public:
                     mStack.pop_back();
                     mDepth--;
                     // Push optimized array to parent
-                    push_value(arr_val);
+                    return push_value(arr_val);
                 }
                 return ParseState::KEEP_GOING;
             }
@@ -1137,7 +1144,7 @@ public:
                         str = intern(value);
                     }
                     auto str_val = fl::make_shared<json_value>(str);
-                    push_value(str_val);
+                    return push_value(str_val);
                 }
 
                 return ParseState::KEEP_GOING;
@@ -1179,21 +1186,17 @@ public:
                 num_val = fl::make_shared<json_value>(i64_val);
 #endif
 
-                push_value(num_val);
-                return ParseState::KEEP_GOING;
+                return push_value(num_val);
             }
 
             case JsonToken::TRUE:
-                push_value(fl::make_shared<json_value>(true));
-                return ParseState::KEEP_GOING;
+                return push_value(fl::make_shared<json_value>(true));
 
             case JsonToken::FALSE:
-                push_value(fl::make_shared<json_value>(false));
-                return ParseState::KEEP_GOING;
+                return push_value(fl::make_shared<json_value>(false));
 
             case JsonToken::NULL_VALUE:
-                push_value(fl::make_shared<json_value>(nullptr));
-                return ParseState::KEEP_GOING;
+                return push_value(fl::make_shared<json_value>(nullptr));
 
             case JsonToken::COLON:
             case JsonToken::COMMA:

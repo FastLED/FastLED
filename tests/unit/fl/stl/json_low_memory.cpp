@@ -38,8 +38,9 @@ int main() {
         if (number.as_string().value_or("") != c.text) return 40 + line;
         if (fl::to_string(c.value) != c.text) return 60 + line;
         if (number.as_float().value_or(0.5f) != static_cast<float>(c.value)) return 80 + line;
+        if (number.as_double().value_or(0.5) != static_cast<double>(c.value)) return 100 + line;
     }
     fl::string largest;
     largest.append(fl::numeric_limits<fl::u64>::max());
-    return largest == "18446744073709551615" ? 0 : 100;
+    return largest == "18446744073709551615" ? 0 : 120;
 }

@@ -68,6 +68,53 @@ inline float json_i64_to_float(i64 value) FL_NO_EXCEPT {
     return json_bit_copy<float>(value < 0 ? bits | 0x80000000u : bits);
 }
 
+// Nearest double to an i64, with integer operations only, for the same reason.
+inline double json_i64_to_double(i64 value) FL_NO_EXCEPT {
+    if (sizeof(double) == sizeof(float)) {
+        return json_float_to_double(json_i64_to_float(value));
+    }
+    if (value == 0) {
+        return 0;
+    }
+    u64 magnitude = value < 0 ? 0u - static_cast<u64>(value) : static_cast<u64>(value);
+    const u64 hidden_bit = static_cast<u64>(1) << 52;
+    u32 exponent = 1023 + 52;
+    for (; magnitude < hidden_bit; magnitude <<= 1) {
+        --exponent;
+    }
+    int shift = 0;
+    while ((magnitude >> shift) >= 2 * hidden_bit) {
+        ++shift;
+    }
+    if (shift > 0) {
+        const u64 half = static_cast<u64>(1) << (shift - 1);
+        const u64 rest = magnitude & (2 * half - 1);
+        magnitude >>= shift;
+        if (rest > half || (rest == half && (magnitude & 1u))) {
+            ++magnitude;
+        }
+        exponent += shift;
+    }
+    // Adding, not or-ing: a mantissa that was rounded up to 2^53 carries into
+    // the exponent.
+    u64 bits = (static_cast<u64>(exponent) << 52) + (magnitude - hidden_bit);
+    if (value < 0) {
+        bits |= static_cast<u64>(1) << 63;
+    }
+    return json_bit_copy<double>(bits);
+}
+
+inline void json_i64_convert(i64 value, float* out) FL_NO_EXCEPT {
+    *out = json_i64_to_float(value);
+}
+inline void json_i64_convert(i64 value, double* out) FL_NO_EXCEPT {
+    *out = json_i64_to_double(value);
+}
+template <typename T>
+inline void json_i64_convert(i64 value, T* out) FL_NO_EXCEPT {
+    *out = static_cast<T>(value);
+}
+
 } // namespace detail
 
 struct json_value;
@@ -478,7 +525,9 @@ struct float_conversion_visitor {
     
     void operator()(const i64& value) FL_NO_EXCEPT {
         // AUTO CONVERT INT TO FLOAT
-        result = static_cast<FloatType>(detail::json_i64_to_float(value));
+        FloatType converted;
+        detail::json_i64_convert(value, &converted);
+        result = converted;
     }
 
     void operator()(const bool& value) FL_NO_EXCEPT {
@@ -583,20 +632,8 @@ struct float_conversion_visitor<double> {
     }
     
     void operator()(const i64& value) FL_NO_EXCEPT {
-        // AUTO CONVERT INT TO FLOAT. Route through int32 to avoid pulling
-        // libgcc-nofp's `_floatdisf.o` soft-double cascade on no-FPU targets.
-        // The double path (`as_double()`) is DCE'd from LowMemory builds today,
-        // but keep the int32-route here as defense-in-depth. See FastLED #3076.
-        if (value >= -2147483647LL - 1 && value <= 2147483647LL) {
-            result = static_cast<double>(static_cast<fl::i32>(value));
-            return;
-        }
-#if FL_PLATFORM_HAS_LARGE_MEMORY
-        result = static_cast<double>(value);
-#else
-        // Right magnitude, with the precision of a float.
-        result = detail::json_float_to_double(detail::json_i64_to_float(value));
-#endif
+        // AUTO CONVERT INT TO FLOAT
+        result = detail::json_i64_to_double(value);
     }
     
     void operator()(const bool& value) FL_NO_EXCEPT {
