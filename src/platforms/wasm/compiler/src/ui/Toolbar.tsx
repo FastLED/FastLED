@@ -74,39 +74,6 @@ function ChromeButtons({ hasControls }: { hasControls: boolean }) {
   );
 }
 
-/** The controls-sidebar toggle and the theme switch; they follow their own slice of the store. */
-function ChromeButtons({ hasControls }: { hasControls: boolean }) {
-  const chrome = useSyncExternalStore(engineStore.subscribeChrome, engineStore.getChrome);
-  const index = THEMES.findIndex((t) => t.id === chrome.theme);
-  const theme = THEMES[Math.max(0, index)];
-  const next = THEMES[(Math.max(0, index) + 1) % THEMES.length];
-  return (
-    <>
-      {hasControls && (
-        <button
-          type="button"
-          className={`fl-btn icon-only${chrome.inspectorCollapsed ? '' : ' active'}`}
-          aria-label="Controls sidebar"
-          aria-pressed={!chrome.inspectorCollapsed}
-          title={chrome.inspectorCollapsed ? 'Show the sketch controls' : 'Hide the sketch controls'}
-          onClick={() => engineStore.setChrome({ inspectorCollapsed: !chrome.inspectorCollapsed })}
-        >
-          <SidebarIcon />
-        </button>
-      )}
-      <button
-        type="button"
-        className="fl-btn icon-only"
-        aria-label={`Theme: ${theme.label}`}
-        title={`Theme: ${theme.label}. Click for ${next.label}`}
-        onClick={() => engineStore.setChrome({ theme: next.id })}
-      >
-        <ThemeIcon />
-      </button>
-    </>
-  );
-}
-
 export function Toolbar({
   state,
   inspectorOpen,
