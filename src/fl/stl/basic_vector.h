@@ -51,6 +51,9 @@ class vector_basic {
     void shrink_to_fit_impl() FL_NO_EXCEPT;
 
     // ======= ELEMENT OPERATIONS =======
+    // Replace the content with `count` elements at `src`.
+    void assign_impl(const void* src, fl::size count) FL_NO_EXCEPT;
+
     void push_back_copy_impl(const void* element) FL_NO_EXCEPT;
     void push_back_move_impl(void* element) FL_NO_EXCEPT;
     void pop_back_impl() FL_NO_EXCEPT;

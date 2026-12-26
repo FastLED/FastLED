@@ -93,6 +93,13 @@ private:
     float mHiHatThreshold;
     float mTomThreshold;
 
+    // Band boundaries as bins, for an FFT of mCutBinCount bins
+    int mCutBinCount = -1;
+    int mBassCutBin = 0;
+    int mTrebleCutBin = 0;
+    int mClickLoBin = 0;
+    int mClickHiBin = 0;
+
     // Envelope followers for onset detection
     AttackDecayFilter<float> mTotalEnvelope{0.15f, 0.005f};
 

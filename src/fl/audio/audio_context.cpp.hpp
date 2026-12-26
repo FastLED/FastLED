@@ -1,8 +1,17 @@
 #include "fl/audio/audio_context.h"
+#include "fl/math/math.h"
 #include "fl/stl/noexcept.h"
+#include "fl/stl/singleton.h"
 
 namespace fl {
 namespace audio {
+
+namespace {
+// What getFFT() returns when there is no memory for a result.
+struct NoBins {
+    const fft::Bins bins{0};
+};
+} // namespace
 
 fl::size Context::hashFFTArgs(const fft::Args& args) FL_NO_EXCEPT {
     // Create a hash from fft::Args for O(1) cache lookup
@@ -51,7 +60,9 @@ shared_ptr<const fft::Bins> Context::getFFT(int bands, float fmin, float fmax, f
     // Not cached — try to recycle a previously-used fft::Bins with matching band count
     shared_ptr<fft::Bins> bins;
     for (size i = 0; i < mRecyclePool.size(); i++) {
-        if (static_cast<int>(mRecyclePool[i]->bands()) == bands) {
+        // A copy of this Context holds the same pool: only take unshared bins.
+        if (mRecyclePool[i].use_count() == 1 &&
+            static_cast<int>(mRecyclePool[i]->bands()) == bands) {
             bins = fl::move(mRecyclePool[i]);
             mRecyclePool.erase(mRecyclePool.begin() + i);
             bins->clear(); // Vectors keep capacity — zero allocs
@@ -60,10 +71,13 @@ shared_ptr<const fft::Bins> Context::getFFT(int bands, float fmin, float fmax, f
     }
     if (!bins) {
         bins = fl::make_shared<fft::Bins>(bands);
+        if (!bins) { // out of memory
+            return fl::make_shared_no_tracking(Singleton<NoBins>::instance().bins);
+        }
     }
 
     fl::span<const fl::i16> sample = mSample.pcm();
-    mFFT.run(sample, bins.get(), args);
+    mFFT.run(sample, bins.get(), args, mSpectra);
 
     // Evict oldest if at capacity
     if (static_cast<int>(mFFTCache.size()) >= MAX_FFT_CACHE_ENTRIES) {
@@ -106,6 +120,47 @@ BandEnergy Context::getBandEnergy() FL_NO_EXCEPT {
 shared_ptr<const fft::Bins> Context::getFFT16(fft::Mode mode, fft::Window window) FL_NO_EXCEPT {
     return getFFT(16, fft::Args::DefaultMinFrequency(),
                   fft::Args::DefaultMaxFrequency(), mode, window);
+}
+
+span<const float, 12> Context::getChroma() FL_NO_EXCEPT {
+    const span<const float, 12> chroma(mChroma);
+    if (mChromaValid) {
+        return chroma;
+    }
+    for (float& energy : mChroma) {
+        energy = 0.0f;
+    }
+    const auto fft = getFFT(32);
+    const span<const float> bins = fft->linear();
+    const fl::size numBins = bins.size();
+    if (numBins != sizeof(mPitchClass)) {
+        return chroma; // the FFT ran out of memory; the next call tries again
+    }
+    mChromaValid = true;
+
+    if (!mPitchClassValid) {
+        mPitchClassValid = true;
+        // Linear bins are evenly spaced: freq = fmin + (bin + 0.5) * width.
+        const float fmin = fft->linearFmin();
+        const float width = (fft->linearFmax() - fmin) / static_cast<float>(numBins);
+        for (fl::size i = 0; i < numBins; ++i) {
+            const float freq = fmin + (static_cast<float>(i) + 0.5f) * width;
+            mPitchClass[i] = -1;
+            if (freq < 60.0f) continue; // Below C2
+            // MIDI note = 69 + 12 * log2(freq / 440)
+            const float midiNote =
+                69.0f + 12.0f * (fl::logf(freq / 440.0f) / fl::logf(2.0f));
+            i16 pitchClass = static_cast<i16>(midiNote + 0.5f) % 12;
+            if (pitchClass < 0) pitchClass += 12;
+            mPitchClass[i] = static_cast<i8>(pitchClass);
+        }
+    }
+
+    for (fl::size i = 0; i < numBins; ++i) {
+        if (bins[i] < 1e-6f || mPitchClass[i] < 0) continue;
+        mChroma[mPitchClass[i]] += bins[i];
+    }
+    return chroma;
 }
 
 void Context::setFFTHistoryDepth(int depth) FL_NO_EXCEPT {
@@ -155,6 +210,8 @@ void Context::setSample(const Sample& sample) FL_NO_EXCEPT {
     }
 
     mSample = sample;
+    mSpectra.forget();
+    mChromaValid = false;
     // Clear per-frame fft::FFT cache (new sample = new data)
     mFFTCache.clear();
     // Reset silence flag — pipeline must re-populate after NFT update this frame.
@@ -168,6 +225,8 @@ void Context::clearCache() FL_NO_EXCEPT {
     mFFTHistory.clear();
     mFFTHistoryDepth = 0;
     mFFTHistoryIndex = 0;
+    mSpectra = fft::SpectraCache();
+    mChromaValid = false;
 }
 
 } // namespace audio

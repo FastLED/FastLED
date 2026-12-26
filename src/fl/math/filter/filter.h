@@ -39,8 +39,8 @@
 //
 //   Filter                       | update()  | Memory | Notes
 //   -----------------------------|-----------|--------|-------------------------------
-//   ExponentialSmoother<T>       | O(1)      | 2T     | exp() per call, time-aware
-//   AttackDecayFilter<T>         | O(1)      | 3T     | exp() per call, asymmetric tau
+//   ExponentialSmoother<T>       | O(1)      | 5T     | exp() when dt or tau changes, time-aware
+//   AttackDecayFilter<T>         | O(1)      | 6T     | exp() when dt or tau changes, asymmetric tau
 //   DCBlocker<T>                 | O(1)      | 2T     | 1 mul + 2 adds, no exp()
 //   LeakyIntegrator<T, K>        | O(1)      | 1T     | bit-shift only, very cheap
 //   CascadedEMA<T, S>            | O(S)      | S*T    | S stages, exp() per call
@@ -166,9 +166,9 @@ namespace fl {
 // ============================================================================
 
 // First-order exponential (RC low-pass) smoother. Time-aware: takes dt so
-// it works at any sample rate. Requires one exp() call per update.
+// it works at any sample rate. Calls exp() only when dt or tau changes.
 //
-// update(): O(1)   Memory: 2T
+// update(): O(1)   Memory: 5T
 //
 //   ExponentialSmoother<float> ema(0.1f);   // tau = 100 ms
 //   void loop() {
@@ -198,9 +198,10 @@ class ExponentialSmoother {
 // Asymmetric exponential smoother with separate time constants for rising
 // (attack) and falling (decay) signals. Picks the appropriate tau on each
 // update based on whether the input is above or below the current value.
-// Same exponential math as ExponentialSmoother, one exp() call per update.
+// Same exponential math as ExponentialSmoother; exp() only when dt or the tau
+// in use changes.
 //
-// update(): O(1)   Memory: 3T
+// update(): O(1)   Memory: 6T
 //
 //   AttackDecayFilter<float> env(0.01f, 0.5f);  // attack=10ms, decay=500ms
 //   void loop() {

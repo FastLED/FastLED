@@ -93,11 +93,8 @@ private:
     // Maps ChordType (as int) to ChordTemplate pointer for fast template lookups
     flat_map<int, const ChordTemplate*> mTemplateMap;
 
-    shared_ptr<const fft::Bins> mRetainedFFT;
-
     // Detection methods
     void initializeTemplateMap() FL_NO_EXCEPT;  // Pre-compute template lookups
-    void calculateChroma(const fft::Bins& fft) FL_NO_EXCEPT;
     Chord detectChord(const float* chroma, u32 timestamp) FL_NO_EXCEPT;
     float matchChordPattern(const float* chroma, int root, ChordType type) FL_NO_EXCEPT;
     bool isSimilarChord(const Chord& a, const Chord& b) FL_NO_EXCEPT;
