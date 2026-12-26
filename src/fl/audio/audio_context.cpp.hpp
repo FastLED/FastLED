@@ -1,9 +1,17 @@
 #include "fl/audio/audio_context.h"
 #include "fl/math/math.h"
 #include "fl/stl/noexcept.h"
+#include "fl/stl/singleton.h"
 
 namespace fl {
 namespace audio {
+
+namespace {
+// What getFFT() returns when there is no memory for a result.
+struct NoBins {
+    const fft::Bins bins{0};
+};
+} // namespace
 
 fl::size Context::hashFFTArgs(const fft::Args& args) FL_NO_EXCEPT {
     // Create a hash from fft::Args for O(1) cache lookup
@@ -63,6 +71,9 @@ shared_ptr<const fft::Bins> Context::getFFT(int bands, float fmin, float fmax, f
     }
     if (!bins) {
         bins = fl::make_shared<fft::Bins>(bands);
+        if (!bins) { // out of memory
+            return fl::make_shared_no_tracking(Singleton<NoBins>::instance().bins);
+        }
     }
 
     fl::span<const fl::i16> sample = mSample.pcm();

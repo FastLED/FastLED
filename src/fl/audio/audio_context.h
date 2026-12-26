@@ -33,6 +33,7 @@ public:
     // Results are kept until setSample() or clearCache(). Copies of a Sample
     // share its PCM: after changing it in place, e.g. with Sample::applyGain(),
     // call setSample() again.
+    // Never null. The result has no bins when out of memory.
     shared_ptr<const fft::Bins> getFFT(
         int bands = 16,
         float fmin = fft::Args::DefaultMinFrequency(),

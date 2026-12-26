@@ -4,6 +4,7 @@
 #include "fl/audio/audio_context.h"
 #include "fl/audio/fft/fft.h"
 #include "fl/stl/int.h"
+#include "fl/stl/malloc.h"
 #include "fl/math/math.h"
 #include "fl/math/math.h"
 #include "fl/stl/span.h"
@@ -338,6 +339,29 @@ FL_TEST_CASE("audio::Context - chroma of a computed FFT needs no memory") {
     for (int i = 0; i < 12; ++i) {
         FL_CHECK_EQ(context.getChroma()[i], expected[i]);
         total += expected[i];
+    }
+    FL_CHECK_GT(total, 0.0f);
+}
+
+FL_TEST_CASE("audio::Context - an FFT result without memory has no bins") {
+    audio::Context context(makeSineAudioSample(1000.0f, 0));
+    fl::libc_impl::set_malloc_hook([](size_t) { return false; });
+    const auto none = context.getFFT(16);
+    const audio::BandEnergy energy = context.getBandEnergy();
+    const float chroma = context.getChroma()[0];
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE(none);
+    FL_CHECK(none->raw().empty());
+    FL_CHECK(none->linear().empty());
+    FL_CHECK_EQ(energy.bass, 0.0f);
+    FL_CHECK_EQ(chroma, 0.0f);
+
+    // Not cached: the next call computes it.
+    const auto fft = context.getFFT(16);
+    FL_REQUIRE_EQ(fft->raw().size(), 16u);
+    float total = 0.0f;
+    for (float bin : fft->raw()) {
+        total += bin;
     }
     FL_CHECK_GT(total, 0.0f);
 }

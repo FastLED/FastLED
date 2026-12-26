@@ -121,7 +121,7 @@ class FL_ALIGN unordered_map {
         setLoadFactor(0.7f);
     }
 
-    // Copy assignment operator
+    // Copy assignment operator. Out of memory: the map ends up empty.
     unordered_map& operator=(const unordered_map& other) FL_NO_EXCEPT {
         if (this != &other) {
             // Clear current content
@@ -131,6 +131,9 @@ class FL_ALIGN unordered_map {
             if (_buckets.size() != other._buckets.size()) {
                 _buckets.clear();
                 _buckets.assign(other._buckets.size(), Entry{});
+                if (_buckets.size() < other._buckets.size()) {
+                    _buckets.clear(); // out of memory
+                }
                 _occupied.reset();
                 _occupied.resize(other._buckets.size());
                 _deleted.reset();
@@ -138,7 +141,7 @@ class FL_ALIGN unordered_map {
             }
 
             // Copy all occupied entries
-            for (fl::size i = 0; i < other._buckets.size(); ++i) {
+            for (fl::size i = 0; i < _buckets.size(); ++i) {
                 if (other.is_occupied(i)) {
                     _buckets[i] = other._buckets[i];
                     mark_occupied(i);
