@@ -235,7 +235,7 @@ def insert_tool_aliases(
 # ---------------------------------------------------------------------------
 
 
-def _fbuild_output_dir(build_dir: Path) -> Optional[Path]:
+def fbuild_output_dir(build_dir: Path) -> Optional[Path]:
     """Newest of ``.fbuild/build/{release,debug}`` that holds a firmware.elf."""
     root = build_dir / ".fbuild" / "build"
     candidates = [
@@ -379,7 +379,7 @@ def generate_build_info_json_from_existing_build(
         True if the file was written
     """
     try:
-        out_dir = _fbuild_output_dir(build_dir)
+        out_dir = fbuild_output_dir(build_dir)
         if out_dir is None:
             print(
                 f"Warning: no fbuild firmware.elf under {build_dir / '.fbuild' / 'build'}; "

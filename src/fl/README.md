@@ -435,7 +435,7 @@ Basic timer interrupt example:
 // Counter updated from ISR (use atomic or volatile for shared state)
 static volatile uint32_t tick_count = 0;
 
-// ISR handler - must be fast and IRAM-safe on ESP32
+// ISR handler - must be fast
 static void my_timer_isr(void* user_data) {
     tick_count++;
 }
@@ -447,7 +447,6 @@ void setup() {
     config.user_data = nullptr;
     config.frequency_hz = 1000;  // 1 kHz
     config.priority = fl::isr::ISR_PRIORITY_MEDIUM;
-    config.flags = fl::isr::ISR_FLAG_IRAM_SAFE;  // Required for ESP32
 
     fl::isr::handle handle;
     int result = fl::isr::attach_timer_handler(config, &handle);
@@ -487,7 +486,6 @@ void example_with_control() {
     config.user_data = &ctx;
     config.frequency_hz = 10000;  // 10 kHz
     config.priority = fl::isr::ISR_PRIORITY_HIGH;
-    config.flags = fl::isr::ISR_FLAG_IRAM_SAFE;
 
     fl::isr::handle handle;
     if (fl::isr::attach_timer_handler(config, &handle) == 0) {
@@ -560,7 +558,7 @@ void print_platform_info() {
 - Must execute quickly (typically <10μs)
 - No blocking operations (no delay, sleep, or waiting for locks)
 - No dynamic memory allocation (malloc/free)
-- On ESP32: mark as IRAM-safe and use `ISR_FLAG_IRAM_SAFE` flag
+- On ESP32: set `ISR_FLAG_IRAM_SAFE` only if the handler and everything it calls or reads is in RAM (`IRAM_ATTR`, `DRAM_ATTR`); otherwise a flash write during the interrupt crashes
 - Use atomic types or proper synchronization for shared state
 - Platform-specific restrictions may apply (see `fl/isr.h` for details)
 

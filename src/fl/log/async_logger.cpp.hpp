@@ -172,7 +172,7 @@ bool AsyncLogger::enableBackgroundFlush(fl::u32 interval_ms, fl::size messages_p
     config.user_data = &state;
     config.frequency_hz = 1000 / interval_ms;  // Convert ms to Hz
     config.priority = fl::isr::ISR_PRIORITY_LOW;  // Low priority to avoid interfering with LED timing
-    config.flags = fl::isr::ISR_FLAG_IRAM_SAFE;
+    // No ISR_FLAG_IRAM_SAFE: the handler calls code in flash.
 
     // Attach timer ISR (returns 0 on success, negative on error)
     if (fl::isr::attach_timer_handler(config, &state.mTimerHandle) != 0) {
