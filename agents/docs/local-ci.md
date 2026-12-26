@@ -107,7 +107,9 @@ conflicts between the PRs, which single runs cannot.
    between two merges. Write down every full SHA.
 2. Run lint, `ci/tests`, `bash test --cpp` and the Windows cross build once on the
    result. Add `bash test --unit --debug-thin` on Linux: the queue runs the unit tests
-   with these sanitizers, and `--cpp` alone does not. Build the boards for the
+   with these sanitizers, and `--cpp` alone does not. If a PR of the batch changes
+   `ci/` or the WASM frontend, also run the slow tests, without `-n`:
+   `uv run pytest ci/tests -m slow --runslow`. Build the boards for the
    combined file list: write
    `git diff --name-only --no-renames origin/master <combined commit>` to a file and
    pass it to `uv run ci/changed_targets.py --changed-file <file> --boards`. That list

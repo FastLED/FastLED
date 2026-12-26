@@ -153,7 +153,11 @@ def makes_test_outdated(master_path: str, paths: list[str]) -> bool:
     A PR that changes shared code, or nothing in src/, does not tell which platform
     the board ran, so then there is no exception. Outside src/, a change matters if
     it alters the board's build, or tests that belong together with the PR's tests.
+    The Python tests read files all over the repository, so a run of them, which a PR
+    that changes ci/ needs, is outdated by any change there.
     """
+    if not master_path.startswith("src/") and any(p.startswith("ci/") for p in paths):
+        return True
     if master_path.endswith(".md"):
         return False
     if master_path.startswith(BOARD_BUILD):

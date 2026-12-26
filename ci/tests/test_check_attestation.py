@@ -331,6 +331,21 @@ def test_changed_tests_need_a_retest_with_the_tests_on_master(
     assert problems(master=(master,)) == []
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".agents/skills/attest-platform-fix/scripts/check_attestation.py",
+        ".github/workflows/build.yml",
+        "AGENTS.md",
+    ],
+)
+def test_a_python_run_is_outdated_when_any_file_it_may_read_changed(path: str) -> None:
+    files = [*DRIVER, {"filename": "ci/tests/test_check_attestation.py"}]
+    assert problems(files=files) == []
+    assert problems(files=files, master=(path,)) != []
+    assert problems(master=(path,)) == []
+
+
 def test_documentation_in_src_needs_no_retest() -> None:
     assert problems(master=("src/platforms/esp/README.md",)) == []
 
