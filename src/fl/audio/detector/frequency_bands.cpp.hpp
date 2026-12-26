@@ -17,11 +17,6 @@ int FrequencyBands::getPrivateFFTCount() FL_NO_EXCEPT { return sFrequencyBandsFF
 void FrequencyBands::resetPrivateFFTCount() FL_NO_EXCEPT { sFrequencyBandsFFTCount = 0; }
 
 namespace {
-// Number of fft::FFT bins — higher count gives better frequency resolution
-// and cleaner band separation. With 64 bins, the CQ kernel provides
-// good frequency isolation for all three bands (bass, mid, treble).
-constexpr int kNumBands = 64;
-
 // fft::FFT frequency range covering bass through treble.
 // Range [100, 10000] covers the bass (20-250), mid (250-4000), and treble
 // (4000-20000) ranges with good CQ kernel resolution. The ratio of 100x
@@ -113,26 +108,22 @@ void FrequencyBands::reset() FL_NO_EXCEPT {
 
 void FrequencyBands::updateBinEdges(const fft::Bins& fft, float fftMinFreq,
                                     float fftMaxFreq) FL_NO_EXCEPT {
-    const fl::size numBins = fft.raw().size();
-    if (numBins == 0 || mBinEdges.size() == numBins + 1) {
+    if (mBinEdgesValid || fft.raw().size() != kNumBands) {
         return;
     }
+    mBinEdgesValid = true;
     // Log-spaced boundaries that match the CQ kernel's actual frequency layout.
-    mBinEdges.resize(numBins + 1);
-    if (mBinEdges.size() != numBins + 1) {
-        return; // out of memory
-    }
     mBinEdges[0] = fftMinFreq;
-    for (fl::size i = 1; i < numBins; ++i) {
-        mBinEdges[i] = fft.binBoundary(static_cast<i16>(i - 1));
+    for (int i = 1; i < kNumBands; ++i) {
+        mBinEdges[i] = fft.binBoundary(i - 1);
     }
-    mBinEdges[numBins] = fftMaxFreq;
+    mBinEdges[kNumBands] = fftMaxFreq;
 }
 
 float FrequencyBands::calculateBandEnergy(const fft::Bins& fft, float minFreq,
                                           float maxFreq) FL_NO_EXCEPT {
     const int numBins = static_cast<int>(fft.raw().size());
-    if (numBins <= 1 || mBinEdges.size() != fft.raw().size() + 1) {
+    if (numBins != kNumBands) { // the FFT ran out of memory
         return 0.0f;
     }
 

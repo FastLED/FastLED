@@ -165,11 +165,8 @@ struct Spectra;
 class SpectraCache {
   public:
     SpectraCache() FL_NO_EXCEPT = default;
-    SpectraCache(const SpectraCache &) FL_NO_EXCEPT {}
-    SpectraCache &operator=(const SpectraCache &) FL_NO_EXCEPT {
-        mSpectra.reset();
-        return *this;
-    }
+    SpectraCache(const SpectraCache &) FL_NO_EXCEPT;
+    SpectraCache &operator=(const SpectraCache &) FL_NO_EXCEPT;
     void forget() FL_NO_EXCEPT;
 
   private:
@@ -206,7 +203,7 @@ class FFT {
   private:
     struct ImplCache;
     // Null `spectra`: share nothing. Writes silence when there is no FFT for
-    // this sample count.
+    // this sample count, or no memory for it.
     static void runWith(const span<const i16> &sample, Bins *out,
                         const Args &args, Spectra *spectra) FL_NO_EXCEPT;
     // Global LRU kernel cache — shared across all FFT / AudioContext instances.

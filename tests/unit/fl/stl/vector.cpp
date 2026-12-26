@@ -913,7 +913,7 @@ FL_TEST_CASE("fl::vector - assign from a pointer range") {
     FL_CHECK_EQ(v[0], 3);
     FL_CHECK_EQ(v[2], 5);
     v.assign(source, source);
-    FL_CHECK(v.empty());
+    FL_CHECK_TRUE(v.empty());
 
     const fl::string words[] = {"a", "a longer string that does not fit inline in the object itself"};
     fl::vector<fl::string> w;

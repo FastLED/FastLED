@@ -274,8 +274,8 @@ void FFT::runWith(const span<const fl::i16> &sample, Bins *out,
     args2.samples = sample.size();
     // Fetch cached impl (thread-safe), then run FFT outside the lock.
     fl::shared_ptr<Impl> impl = globalCache().get_or_create(args2);
-    if (!impl) {
-        FL_WARN("FFT: no context (out of memory, or a bad sample count)");
+    if (!impl || !impl->run(sample, out, spectra).ok) {
+        FL_WARN("FFT: no result (out of memory, or a bad sample count)");
         const fl::size bands = args.bands > 0 ? args.bands : 0;
         out->clear();
         out->raw_mut().resize(bands, 0.0f);
@@ -285,9 +285,7 @@ void FFT::runWith(const span<const fl::i16> &sample, Bins *out,
         }
         out->setParams(args.fmin, args.fmax, args.sample_rate);
         out->setLinearParams(args.fmin, args.fmax);
-        return;
     }
-    impl->run(sample, out, spectra);
 }
 
 void FFT::clear() FL_NO_EXCEPT { globalCache().clear(); }

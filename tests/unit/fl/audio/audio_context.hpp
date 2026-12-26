@@ -323,21 +323,21 @@ FL_TEST_CASE("audio::Context - chroma follows the block") {
     }
 }
 
-FL_TEST_CASE("audio::Context - no memory for the pitch classes gives an empty chroma") {
+FL_TEST_CASE("audio::Context - chroma of a computed FFT needs no memory") {
     const audio::Sample sample = makeSineAudioSample(3000.0f, 0);
+    audio::Context reference(sample);
+    const auto expected = reference.getChroma();
     audio::Context context(sample);
-    context.getFFT(32); // only the table of pitch classes is still missing
+    context.getFFT(32);
     {
         fl::audio::test::FullHeap heap;
-        for (float energy : context.getChroma()) {
-            FL_CHECK_EQ(energy, 0.0f);
-        }
-        FL_CHECK_GT(heap.refusals(), 0);
+        context.getChroma();
+        FL_CHECK_EQ(heap.refusals(), 0);
     }
-    context.setSample(sample); // the next block has memory again
     float total = 0.0f;
-    for (float energy : context.getChroma()) {
-        total += energy;
+    for (int i = 0; i < 12; ++i) {
+        FL_CHECK_EQ(context.getChroma()[i], expected[i]);
+        total += expected[i];
     }
     FL_CHECK_GT(total, 0.0f);
 }

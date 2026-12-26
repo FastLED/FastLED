@@ -123,15 +123,15 @@ span<const float, 12> Context::getChroma() FL_NO_EXCEPT {
     const auto fft = getFFT(32);
     const span<const float> bins = fft->linear();
     const fl::size numBins = bins.size();
+    if (numBins != sizeof(mPitchClass)) {
+        return chroma; // the FFT ran out of memory
+    }
 
-    if (mPitchClass.size() != numBins) {
+    if (!mPitchClassValid) {
+        mPitchClassValid = true;
         // Linear bins are evenly spaced: freq = fmin + (bin + 0.5) * width.
         const float fmin = fft->linearFmin();
         const float width = (fft->linearFmax() - fmin) / static_cast<float>(numBins);
-        mPitchClass.resize(numBins);
-        if (mPitchClass.size() != numBins) {
-            return chroma; // out of memory
-        }
         for (fl::size i = 0; i < numBins; ++i) {
             const float freq = fmin + (static_cast<float>(i) + 0.5f) * width;
             mPitchClass[i] = -1;

@@ -30,6 +30,9 @@ public:
     u32 getTimestamp() const FL_NO_EXCEPT { return mSample.timestamp(); }
 
     // ----- Lazy fft::FFT Computation (with shared_ptr caching + recycling) -----
+    // Results are kept until setSample() or clearCache(). Copies of a Sample
+    // share its PCM: after changing it in place, e.g. with Sample::applyGain(),
+    // call setSample() again.
     shared_ptr<const fft::Bins> getFFT(
         int bands = 16,
         float fmin = fft::Args::DefaultMinFrequency(),
@@ -96,7 +99,8 @@ private:
     fft::SpectraCache mSpectra; // Transforms of mSample, shared by all getFFT() calls
     float mChroma[12] = {};
     bool mChromaValid = false;
-    vector<i8> mPitchClass; // Per linear bin of getFFT(32), -1 below 60 Hz
+    bool mPitchClassValid = false;
+    i8 mPitchClass[32] = {}; // Per linear bin of getFFT(32), -1 below 60 Hz
     vector<FFTCacheEntry> mFFTCache; // Strong cache: co-owned with callers
     flat_map<fl::size, int> mFFTCacheMap; // Maps args hash to index in mFFTCache
     vector<shared_ptr<fft::Bins>> mRecyclePool; // Recycled bins for zero-alloc reuse

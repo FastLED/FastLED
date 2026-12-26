@@ -230,18 +230,14 @@ FL_TEST_CASE("audio::detector::FrequencyBands - private FFT counter tracks updat
     FL_CHECK_EQ(audio::detector::FrequencyBands::getPrivateFFTCount(), 0);
 }
 
-FL_TEST_CASE("audio::detector::FrequencyBands - no memory for the band edges reads as silence") {
+FL_TEST_CASE("audio::detector::FrequencyBands - bands of a computed FFT need no memory") {
     audio::detector::FrequencyBands detector;
     auto ctx = fl::make_shared<audio::Context>(makeSample(1000.0f, 0));
     ctx->getFFT(64, 100.0f, 10000.0f); // what update() asks for
     {
         fl::audio::test::FullHeap heap;
         detector.update(ctx);
-        FL_CHECK_GT(heap.refusals(), 0);
+        FL_CHECK_EQ(heap.refusals(), 0);
     }
-    FL_CHECK_EQ(detector.getBass(), 0.0f);
-    FL_CHECK_EQ(detector.getMid(), 0.0f);
-    FL_CHECK_EQ(detector.getTreble(), 0.0f);
-    detector.update(ctx); // memory is back
     FL_CHECK_GT(detector.getMid(), 0.0f);
 }

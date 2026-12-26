@@ -15,8 +15,10 @@
 #include "fl/stl/span.h"
 #include "fl/stl/stdint.h"
 #include "fl/stl/string.h"
+#include "fl/stl/thread.h"
 #include "fl/stl/strstream.h"
 #include "fl/stl/vector.h"
+#include "tests/unit/fl/audio/test_helpers.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -88,6 +90,47 @@ FL_TEST_CASE("an FFT that cannot run writes silence with a shared cache too") {
         FL_CHECK_EQ(after.raw()[i], before.raw()[i]);
     }
     FL_CHECK_GT(loudest, 0.0f);
+}
+
+FL_TEST_CASE("a shared transform without memory of its own") {
+    using namespace fl::audio::fft;
+    const fl::audio::Sample sample = fl::audio::test::makeSample(1000.0f, 0);
+    const fl::span<const fl::i16> tone = sample.pcm();
+    for (Mode mode : {Mode::LOG_REBIN, Mode::CQ_NAIVE}) {
+        const Args args(512, 16, 100.0f, 5000.0f, 44100, mode);
+        FFT fft;
+        Bins expected(16);
+        Bins out(16);
+        fft.run(tone, &expected, args); // sizes the buffers of this thread
+        fft.run(tone, &out, args);
+        {
+            // The buffers of this thread serve instead.
+            SpectraCache cache;
+            fl::audio::test::FullHeap heap;
+            fft.run(tone, &out, args, cache);
+            FL_CHECK_GT(heap.refusals(), 0);
+        }
+        FL_REQUIRE_EQ(out.raw().size(), 16u);
+        FL_REQUIRE_EQ(out.linear().size(), 16u);
+        for (int i = 0; i < 16; ++i) {
+            FL_CHECK_EQ(out.raw()[i], expected.raw()[i]);
+            FL_CHECK_EQ(out.linear()[i], expected.linear()[i]);
+        }
+        {
+            // A new thread has none either: silence.
+            SpectraCache cache;
+            fl::audio::test::FullHeap heap;
+            fl::thread worker([&]() { fft.run(tone, &out, args, cache); });
+            worker.join();
+            FL_CHECK_GT(heap.refusals(), 0);
+        }
+        FL_REQUIRE_EQ(out.raw().size(), 16u);
+        FL_REQUIRE_EQ(out.linear().size(), 16u);
+        for (int i = 0; i < 16; ++i) {
+            FL_CHECK_EQ(out.raw()[i], 0.0f);
+            FL_CHECK_EQ(out.linear()[i], 0.0f);
+        }
+    }
 }
 
 FL_TEST_CASE("fft tester 512") {

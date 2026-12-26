@@ -20,6 +20,8 @@ namespace fl {
 namespace audio {
 namespace test {
 
+namespace {
+
 /// While one exists, every new allocation fails. fl::realloc() still works.
 class FullHeap {
   public:
@@ -44,6 +46,8 @@ class FullHeap {
     }
     static void release(void *ptr) { fl::free(ptr); }
 };
+
+} // namespace
 
 // ============================================================================
 // Audio Sample Generators
