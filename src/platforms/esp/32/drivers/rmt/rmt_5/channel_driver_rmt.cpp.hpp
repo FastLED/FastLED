@@ -1050,39 +1050,19 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
                 state->enabled = false;
             }
             if (rebindResult == IRMT5Peripheral::PinRebindResult::Rebound) {
-                if (static_cast<u32>(oldPin) < mChannelForPin.size() &&
-                    mChannelForPin[oldPin] == state->memoryChannelId + 1) {
-                    mChannelForPin[oldPin] = 0;
-                }
                 state->pin = pin;
                 state->pinRouting = mPeripheral.getPinRouting(pin);
             } else {
                 FL_LOG_RMT("Pin changed from " << oldPin << " to " << pin << ", recreating channel");
 
                 // Fallback (ESP-IDF < 5.5 or rebind failure): destroy and recreate channel.
-                if (!deleteHwChannel(state)) {
+                if (!rollbackChannel(state)) {
                     return false;
                 }
-                state->channel = nullptr;
-                if (state->encoder) {
-                    mPeripheral.deleteEncoder(state->encoder);
-                    state->encoder = nullptr;
-                }
-                if (static_cast<u32>(oldPin) < mChannelForPin.size() &&
-                    mChannelForPin[oldPin] == state->memoryChannelId + 1) {
-                    mChannelForPin[oldPin] = 0;
-                }
-
-                // Free DMA and memory allocation
-                auto &memMgr = RmtMemoryManager::instance();
-                if (state->useDMA) {
-                    memMgr.rollbackDMA(state->memoryChannelId,
-                                       true); // true = TX channel
-                    mDMAChannelsInUse--;
-                }
-                memMgr.rollbackAllocation(state->memoryChannelId, true);
-
-                state->useDMA = false;
+            }
+            if (static_cast<u32>(oldPin) < mChannelForPin.size() &&
+                mChannelForPin[oldPin] == state->memoryChannelId + 1) {
+                mChannelForPin[oldPin] = 0;
             }
         }
 
@@ -1121,7 +1101,7 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             // here)
             if (!registerChannelCallback(state)) {
                 FL_WARN("Failed to register callback after reconfiguration");
-                rollbackUnregisteredChannel(*state);
+                rollbackChannel(state);
                 return false;
             }
         }
@@ -1267,26 +1247,30 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
 #else
         (void)channel_index;
 #endif
-        rollbackUnregisteredChannel(state);
+        rollbackChannel(&state);
     }
 
-    FL_NO_INLINE FL_COLD void rollbackUnregisteredChannel(
-        ChannelState &state) FL_NO_EXCEPT {
-        if (!deleteHwChannel(&state)) {
-            return;
+    /// @brief Delete an idle channel with its encoder, and give back its DMA
+    /// slot and RMT memory so that it can be created again
+    /// @return false when the hardware channel could not be deleted; nothing
+    /// else is released then
+    FL_NO_INLINE bool rollbackChannel(ChannelState *state) FL_NO_EXCEPT {
+        if (!deleteHwChannel(state)) {
+            return false;
         }
-        state.channel = nullptr;
+        state->channel = nullptr;
+        if (state->encoder) {
+            mPeripheral.deleteEncoder(state->encoder);
+            state->encoder = nullptr;
+        }
         auto &memMgr = RmtMemoryManager::instance();
-        if (state.encoder) {
-            mPeripheral.deleteEncoder(state.encoder);
-            state.encoder = nullptr;
-        }
-        if (state.useDMA) {
-            memMgr.rollbackDMA(state.memoryChannelId, true);
+        if (state->useDMA) {
+            memMgr.rollbackDMA(state->memoryChannelId, true);
             mDMAChannelsInUse--;
-            state.useDMA = false;
+            state->useDMA = false;
         }
-        memMgr.rollbackAllocation(state.memoryChannelId, true);
+        memMgr.rollbackAllocation(state->memoryChannelId, true);
+        return true;
     }
 
 #if !FL_RMT_STATIC_ALLOCATION
@@ -1379,16 +1363,10 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
                 continue;
             }
             if (state.inUse || !mPeripheral.waitAllDone(state.channel, 100) ||
-                !deleteHwChannel(&state)) {
+                !rollbackChannel(&state)) {
                 deferredBusy = true;
                 continue;
             }
-            state.channel = nullptr;
-            if (state.encoder) {
-                mPeripheral.deleteEncoder(state.encoder);
-                state.encoder = nullptr;
-            }
-            memMgr.rollbackAllocation(state.memoryChannelId, true);
             toRecreate.push_back(i);
         }
 
@@ -1479,19 +1457,10 @@ class ChannelEngineRMTImpl : public ChannelEngineRMT {
             }
 
             if (state.inUse || !mPeripheral.waitAllDone(state.channel, 100) ||
-                !deleteHwChannel(&state)) {
+                !rollbackChannel(&state)) {
                 mNetworkReconfigurationPending = true;
                 continue;
             }
-            state.channel = nullptr;
-            if (state.encoder) {
-                mPeripheral.deleteEncoder(state.encoder);
-                state.encoder = nullptr;
-            }
-
-            // Free memory allocation
-            memMgr.rollbackAllocation(state.memoryChannelId,
-                                      true);  // true = TX channel
             toRecreate.push_back(i);
         }
 
@@ -2058,7 +2027,7 @@ ChannelEngineRMTImpl::ChannelState *ChannelEngineRMTImpl::acquireChannelSlow(
         if (!registerChannelCallback(stablePtr)) {
             FL_WARN("Failed to register callback for new channel");
             stablePtr->inUse = false;
-            rollbackUnregisteredChannel(*stablePtr);
+            rollbackChannel(stablePtr);
             if (!stablePtr->channel) {
                 mChannels.pop_back();
             }
@@ -2151,26 +2120,10 @@ bool ChannelEngineRMTImpl::destroyChannel(ChannelState *state) FL_NO_EXCEPT {
     }
 
     if (!mPeripheral.waitAllDone(state->channel, 100) ||
-        !deleteHwChannel(state)) {
+        !rollbackChannel(state)) {
         FL_WARN("destroyChannel: Failed to delete channel");
         return false;
     }
-    state->channel = nullptr;
-
-    if (state->encoder) {
-        mPeripheral.deleteEncoder(state->encoder);
-        state->encoder = nullptr;
-    }
-
-    // Free memory resources
-    auto &memMgr = RmtMemoryManager::instance();
-    if (state->useDMA) {
-        memMgr.freeDMA(state->memoryChannelId, true); // true = TX channel
-        mDMAChannelsInUse--;
-    }
-    memMgr.free(state->memoryChannelId, true); // true = TX channel
-
-    state->useDMA = false;
 
     FL_LOG_RMT("Destroyed channel on pin " << (static_cast<int>(state->pin)) << " (memoryChannelId: " << (static_cast<int>(state->memoryChannelId)) << ")");
     return true;
