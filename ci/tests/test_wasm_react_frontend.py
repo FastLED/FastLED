@@ -1967,7 +1967,8 @@ def test_slider_readout_edits_and_controls_reset(
     expect(output).to_contain_text('ui {"1":133}')
     after = _render_counts(page)
     for name in ("App", "Toolbar", "SketchControls", "CanvasViewport"):
-        assert after.get(name, 0) == before.get(name, 0), f"{name} re-rendered"
+        assert before[name] > 0, f"{name} render counter was not active"
+        assert after[name] == before[name], f"{name} re-rendered"
     assert after["SliderControl"] - before["SliderControl"] == 5
 
     # Reset Defaults puts every kind of control back.
@@ -2009,7 +2010,8 @@ def test_json_inspector_follows_a_slider_without_rerendering_the_page(
     page.wait_for_timeout(1500)
     after = _render_counts(page)
     for name in ("App", "Toolbar", "SketchControls", "CanvasViewport"):
-        assert after.get(name, 0) == before.get(name, 0), f"{name} re-rendered"
+        assert before[name] > 0, f"{name} render counter was not active"
+        assert after[name] == before[name], f"{name} re-rendered"
 
     # Paused, it lets changes pass; cleared, it is empty and then goes on.
     drawer = page.locator(".fl-drawer-actions")
