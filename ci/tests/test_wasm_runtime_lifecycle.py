@@ -38,7 +38,9 @@ START_TWICE = """async (interrupt) => {
   });
   try {
     const first = attach();
-    await loading;
+    // A start that fails early never fetches a file.
+    const reached = await Promise.race([loading.then(() => true), first.then(() => false)]);
+    if (!reached) throw new Error(`the first start ended before ${interrupt}`);
     runtime.dispose();
     const second = attach();
     const worker = runtime.worker;
