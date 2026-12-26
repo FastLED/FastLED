@@ -661,45 +661,49 @@ long read_hex4(const fl::span<const char>& span, size_t pos) FL_NO_EXCEPT {
     return value;
 }
 
-void append_utf8(fl::string& out, unsigned long cp) FL_NO_EXCEPT {
+void append_utf8(fl::vector<char>& out, unsigned long cp) FL_NO_EXCEPT {
     if (cp < 0x80) {
-        out += static_cast<char>(cp);
+        out.push_back(static_cast<char>(cp));
     } else if (cp < 0x800) {
-        out += static_cast<char>(0xC0 | (cp >> 6));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
     } else if (cp < 0x10000) {
-        out += static_cast<char>(0xE0 | (cp >> 12));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
     } else {
-        out += static_cast<char>(0xF0 | (cp >> 18));
-        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
     }
 }
 
-// Helper: Unescape JSON string (only call if has_escape_sequences() returns true)
-fl::string unescape_string(const fl::span<const char>& span) FL_NO_EXCEPT {
-    fl::string result;
+// Helper: Unescape JSON string (only call if has_escape_sequences() returns true).
+// Returns false if there is no memory for it.
+bool unescape_string(const fl::span<const char>& span, fl::vector<char>& result) FL_NO_EXCEPT {
+    // No escape sequence is shorter than its text, so this never grows.
     result.reserve(span.size());
+    if (result.capacity() < span.size()) {
+        return false;
+    }
 
     for (size_t i = 0; i < span.size(); i++) {
         if (span[i] == '\\' && i + 1 < span.size()) {
             char next = span[i + 1];
             switch (next) {
-                case '"':  result += '"'; i++; break;
-                case '\\': result += '\\'; i++; break;
-                case '/':  result += '/'; i++; break;
-                case 'b':  result += '\b'; i++; break;
-                case 'f':  result += '\f'; i++; break;
-                case 'n':  result += '\n'; i++; break;
-                case 'r':  result += '\r'; i++; break;
-                case 't':  result += '\t'; i++; break;
+                case '"':  result.push_back('"'); i++; break;
+                case '\\': result.push_back('\\'); i++; break;
+                case '/':  result.push_back('/'); i++; break;
+                case 'b':  result.push_back('\b'); i++; break;
+                case 'f':  result.push_back('\f'); i++; break;
+                case 'n':  result.push_back('\n'); i++; break;
+                case 'r':  result.push_back('\r'); i++; break;
+                case 't':  result.push_back('\t'); i++; break;
                 case 'u': {
                     long cp = read_hex4(span, i + 2);
                     if (cp < 0) {
-                        result += span[i];  // Malformed: pass through
+                        result.push_back(span[i]);  // Malformed: pass through
                         break;
                     }
                     size_t consumed = 5;
@@ -720,14 +724,14 @@ fl::string unescape_string(const fl::span<const char>& span) FL_NO_EXCEPT {
                     i += consumed;
                     break;
                 }
-                default:   result += span[i]; break;  // Pass through unknown escapes
+                default:   result.push_back(span[i]); break;  // Pass through unknown escapes
             }
         } else {
-            result += span[i];
+            result.push_back(span[i]);
         }
     }
 
-    return result;
+    return true;
 }
 
 // Array optimization helpers (Milestone 9)
@@ -923,7 +927,21 @@ private:
         if (!mInterner) {
             mInterner = fl::make_unique<fl::StringInterner>();
         }
-        return mInterner->intern(str);
+        return mInterner ? mInterner->intern(str) : fl::string();
+    }
+
+    // Text of a string token. Returns false if there is no memory for it.
+    bool read_text(const fl::span<const char>& token, fl::string& out) FL_NO_EXCEPT {
+        if (!has_escape_sequences(token)) {
+            out = intern(token);
+            return out.size() == token.size();
+        }
+        fl::vector<char> text;
+        if (!unescape_string(token, text)) {
+            return false;
+        }
+        out = intern(fl::span<const char>(text.data(), text.size()));
+        return out.size() == text.size();
     }
 
     // vector::push_back drops the element when the vector cannot grow. Report
@@ -1044,7 +1062,8 @@ private:
                     if (obj->find(top.pending_key) == obj->end()) {
                         return ParseState::ERROR;  // The map could not grow.
                     }
-                    top.pending_key.clear();
+                    // clear() would first copy a long key, which it shares with the map.
+                    top.pending_key = fl::string();
                 }
             } else {
                 // Attach to array
@@ -1145,18 +1164,14 @@ public:
                 if (!mStack.empty() && mStack.back().type == StackFrame::OBJECT &&
                     mStack.back().pending_key.empty()) {
                     // Key: handle escape sequences, then intern (StringInterner handles SSO internally)
-                    if (has_escape_sequences(value)) {
-                        mStack.back().pending_key = intern(unescape_string(value));
-                    } else {
-                        mStack.back().pending_key = intern(value);
+                    if (!read_text(value, mStack.back().pending_key)) {
+                        return ParseState::ERROR;
                     }
                 } else {
                     // Value: handle escape sequences, then intern (StringInterner handles SSO internally)
                     fl::string str;
-                    if (has_escape_sequences(value)) {
-                        str = intern(unescape_string(value));
-                    } else {
-                        str = intern(value);
+                    if (!read_text(value, str)) {
+                        return ParseState::ERROR;
                     }
                     auto str_val = fl::make_shared<json_value>(str);
                     return push_value(str_val);

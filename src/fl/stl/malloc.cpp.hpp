@@ -13,7 +13,10 @@ namespace fl {
     void libc_impl::set_malloc_hook(bool (*allow)(size_t size)) FL_NO_EXCEPT {
         gAllowMalloc = allow;
     }
-#define FL_MALLOC_REFUSED(size) (gAllowMalloc && !gAllowMalloc(size))
+    bool libc_impl::malloc_refused(size_t size) FL_NO_EXCEPT {
+        return gAllowMalloc && !gAllowMalloc(size);
+    }
+#define FL_MALLOC_REFUSED(size) malloc_refused(size)
 #else
 #define FL_MALLOC_REFUSED(size) false
 #endif

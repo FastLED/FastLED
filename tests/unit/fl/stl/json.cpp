@@ -2925,60 +2925,83 @@ FL_TEST_CASE("json parse - a large integer next to a float keeps its value") {
 }
 
 namespace {
-int gJsonMallocsLeft = -1;
+// Refuses one allocation, or that one and all later ones.
+int gJsonMallocIndex = -1;
+int gJsonMallocCount = 0;
+bool gJsonMallocOnce = false;
 bool allowJsonMalloc(size_t) {
-    if (gJsonMallocsLeft < 0) {
+    if (gJsonMallocIndex < 0) {
         return true;
     }
-    if (gJsonMallocsLeft == 0) {
-        return false;
+    const int index = gJsonMallocCount++;
+    return index < gJsonMallocIndex || (gJsonMallocOnce && index > gJsonMallocIndex);
+}
+
+fl::string repeated(const char* element, int count) {
+    fl::string text = "[0.5";
+    for (int i = 1; i < count; ++i) {
+        text.append(",");
+        text.append(element);
     }
-    --gJsonMallocsLeft;
-    return true;
+    text.append("]");
+    return text;
 }
 } // namespace
 
-FL_TEST_CASE("json parse returns no array or object with elements missing") {
-    const int count = 300;
-    const char* const elements[] = {
-        "7", "-300", "1.5", "4294967312", "\"text\"",
-    };
-    fl::vector<fl::string> texts;
-    for (const char* element : elements) {
-        fl::string text = "[0.5";
-        for (int i = 1; i < count; ++i) {
-            text.append(",");
-            text.append(element);
-        }
-        text.append("]");
-        texts.push_back(text);
+FL_TEST_CASE("json parse gives the whole document or null when any allocation fails") {
+    const char* const long_text =
+        "\"a string that is much too long for the inline buffer of fl::string, "
+        "which holds up to 64 characters and no more\"";
+    fl::vector<fl::string> documents;
+    documents.push_back(repeated("7", 100));
+    documents.push_back(repeated("-300", 100));
+    documents.push_back(repeated("1.5", 100));
+    documents.push_back(repeated("4294967312", 40));
+    documents.push_back("[1,200,3,-4,5000]");
+    documents.push_back(long_text);
+    fl::string mixed = "{\"numbers\":[1.5,4294967312,-7,16777217],\"bytes\":[1,2,255],"
+                       "\"words\":[true,false,null,\"x\",{}],"
+                       "\"deep\":[[[[[[[[[[{\"end\":[]}]]]]]]]]]],"
+                       "\"escaped\":\"tab\\t, \\u00e9, \\ud83d\\ude00 and enough text to "
+                       "leave the inline buffer of the string behind\",";
+    mixed.append(long_text);
+    mixed.append(":");
+    mixed.append(long_text);
+    for (int i = 0; i < 20; ++i) {
+        mixed.append(",\"key");
+        mixed.append(i);
+        mixed.append("\":-9223372036854775808");
     }
-    fl::string object = "{";
-    for (int i = 0; i < count; ++i) {
-        object.append(i ? ",\"k" : "\"k");
-        object.append(i);
-        object.append("\":1");
-    }
-    object.append("}");
-    texts.push_back(object);
+    mixed.append("}");
+    documents.push_back(mixed);
 
     fl::libc_impl::set_malloc_hook(allowJsonMalloc);
-    int failed = 0;
-    for (const fl::string& text : texts) {
-        FL_REQUIRE_EQ(json::parse(text).size(), static_cast<fl::size>(count));
-        for (int budget = 0; budget < 40; ++budget) {
-            gJsonMallocsLeft = budget;
-            const json parsed = json::parse(text);
-            gJsonMallocsLeft = -1;
-            if (parsed.is_null()) {
-                ++failed;
-            } else {
-                FL_CHECK_EQ(parsed.size(), static_cast<fl::size>(count));
+    for (const fl::string& document : documents) {
+        FL_CAPTURE(document);
+        const fl::string expected = json::parse(document).to_string();
+        FL_REQUIRE(expected != "null");
+        for (const bool once : {false, true}) {
+            gJsonMallocOnce = once;
+            bool refused = true;
+            int index = 0;
+            for (; refused && index < 2000; ++index) {
+                gJsonMallocCount = 0;
+                gJsonMallocIndex = index;
+                const json parsed = json::parse(document);
+                gJsonMallocIndex = -1;
+                refused = gJsonMallocCount > index;
+                const fl::string text = parsed.to_string();
+                if (text != "null" && text != expected) {
+                    FL_CAPTURE(index);
+                    FL_CAPTURE(once);
+                    FL_CHECK_EQ(text, expected);
+                }
             }
+            FL_CHECK_GT(index, 1);
+            FL_CHECK_LT(index, 2000);
         }
     }
     fl::libc_impl::set_malloc_hook(nullptr);
-    FL_CHECK_GT(failed, 0);
 }
 
 FL_TEST_CASE("json as_float and as_double keep the size of a 64-bit integer") {

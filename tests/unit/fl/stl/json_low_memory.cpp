@@ -3,10 +3,45 @@
 #include "FastLED.h"
 #include "fl/stl/json.h"
 #include "fl/stl/limits.h"
+#include "fl/stl/malloc.h"
 
 #if FL_PLATFORM_HAS_LARGE_MEMORY
 #error "This test must be compiled for the low-memory tier"
 #endif
+
+namespace {
+int gFailAt = -1;  // Refuse this allocation and all later ones.
+int gCount = 0;
+bool allowMalloc(size_t) {
+    return gFailAt < 0 || gCount++ < gFailAt;
+}
+
+// Every allocation of the parser fails once: the result is the whole document or
+// null. Returns the number of allocations, or -1.
+int failEveryAllocation() {
+    const fl::string document =
+        "{\"numbers\":[4294967312,-7,16777217,1,2,3,4,5,6,7,8,9],\"deep\":[[[[{\"end\":[]}]]]],"
+        "\"words\":[true,false,null,\"x\",{}],\"escaped\":\"tab\\t, \\u00e9 and enough text to leave "
+        "the inline buffer of the string behind, on every tier\","
+        "\"a key that is much too long for the inline buffer of fl::string on every tier\":"
+        "\"a value that is much too long for the inline buffer of fl::string, too\"}";
+    const fl::string expected = fl::json::parse(document).to_string();
+    fl::libc_impl::set_malloc_hook(allowMalloc);
+    int result = expected == "null" ? -1 : 0;
+    bool refused = true;
+    for (int index = 0; result >= 0 && refused; ++index) {
+        gCount = 0;
+        gFailAt = index;
+        const fl::json parsed = fl::json::parse(document);
+        gFailAt = -1;
+        refused = gCount > index;
+        const fl::string text = parsed.to_string();
+        result = text == "null" || text == expected ? index : -1;
+    }
+    fl::libc_impl::set_malloc_hook(nullptr);
+    return result;
+}
+} // namespace
 
 // allow-test-main: the TINY ABI cannot link the host-tier shared test objects
 int main() {
@@ -40,6 +75,7 @@ int main() {
         if (number.as_float().value_or(0.5f) != static_cast<float>(c.value)) return 80 + line;
         if (number.as_double().value_or(0.5) != static_cast<double>(c.value)) return 100 + line;
     }
+    if (failEveryAllocation() < 10) return 121;
     fl::string largest;
     largest.append(fl::numeric_limits<fl::u64>::max());
     return largest == "18446744073709551615" ? 0 : 120;
