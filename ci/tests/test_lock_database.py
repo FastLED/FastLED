@@ -234,14 +234,14 @@ class TestStaleDetection(unittest.TestCase):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def test_stale_detection_dead_pid(self) -> None:
-        """Lock with dead PID (999999) detected as stale."""
-        dead_pid = 999999
+        """Lock with dead PID (99999999) detected as stale."""
+        dead_pid = 99999999
         self.db.try_acquire("stale_lock", dead_pid, "localhost", "dead_op")
         self.assertTrue(self.db.is_lock_stale("stale_lock"))
 
     def test_break_stale_lock(self) -> None:
         """Stale lock successfully broken."""
-        dead_pid = 999999
+        dead_pid = 99999999
         self.db.try_acquire("stale_lock", dead_pid, "localhost", "dead_op")
 
         broken = self.db.break_stale_lock("stale_lock")
@@ -260,7 +260,7 @@ class TestStaleDetection(unittest.TestCase):
     def test_cleanup_stale_locks(self) -> None:
         """Batch cleanup removes only dead-PID locks."""
         pid = os.getpid()
-        dead_pid = 999999
+        dead_pid = 99999999
 
         self.db.try_acquire("active", pid, "localhost", "active_op")
         self.db.try_acquire("stale1", dead_pid, "localhost", "dead_op1")
