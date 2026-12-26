@@ -12,13 +12,20 @@ from ci.util.test_runner import PYTHON_TEST_WORKERS, create_python_test_process
 pytest_plugins = ["pytester"]
 
 
-def command(*, verbose: bool = False, cpus: int = 64, no_parallel: str = "") -> str:
+def command(
+    *,
+    verbose: bool = False,
+    run_slow: bool = False,
+    cpus: int = 64,
+    no_parallel: str = "",
+) -> str:
     with (
         patch.object(os, "cpu_count", return_value=cpus),
         patch.object(cpu_count_module, "_cgroup_cpu_limit", return_value=None),
         patch.dict(os.environ, {"NO_PARALLEL": no_parallel}),
     ):
-        return str(create_python_test_process(False, verbose=verbose).command)
+        process = create_python_test_process(False, run_slow, verbose)
+        return str(process.command)
 
 
 def test_the_suite_runs_in_several_processes() -> None:
@@ -33,6 +40,11 @@ def test_a_small_machine_gets_no_more_workers_than_processors() -> None:
 def test_no_parallel_runs_the_suite_in_one_process(value: str) -> None:
     """Any value counts, as it does for the runner that starts this suite."""
     assert " -n " not in command(no_parallel=value)
+
+
+def test_slow_tests_need_one_process() -> None:
+    """Browser tests build into the same folder and wait for real time."""
+    assert " -n " not in command(run_slow=True)
 
 
 def test_verbose_output_needs_one_process() -> None:
