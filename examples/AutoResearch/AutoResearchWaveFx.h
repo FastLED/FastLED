@@ -66,10 +66,18 @@ inline fl::json fail(fl::json out, const char* error) {
     return out;
 }
 
+// A value that is no integer or does not fit an int becomes -1, which
+// measure() rejects.
 inline int intArg(const fl::json& cfg, const char* name, int fallback) {
-    return cfg.contains(name) && cfg[name].is_int()
-               ? static_cast<int>(cfg[name].as_int().value())
-               : fallback;
+    if (!cfg.contains(name)) {
+        return fallback;
+    }
+    if (!cfg[name].is_int()) {
+        return -1;
+    }
+    const fl::i64 value = cfg[name].as_int().value();
+    const int narrow = static_cast<int>(value);
+    return narrow == value ? narrow : -1;
 }
 
 // Args: { W, H (4 to 64), frames (1 to 200), super_sample (1 or 2) }
@@ -110,9 +118,11 @@ inline fl::json measure(const fl::json& args) {
         }
         if (cellwise) {
             fx_args.crgbMap = fl::make_shared<CellwiseMap>();
-            if (!fx_args.crgbMap) {  // WaveFx would use its default map.
-                return fail(out, "out_of_memory");
-            }
+        } else {
+            fx_args.crgbMap = fl::make_shared<fl::WaveCrgbMapDefault>();
+        }
+        if (!fx_args.crgbMap) {  // WaveFx does not check its map.
+            return fail(out, "out_of_memory");
         }
         fl::WaveFx fx(map, fx_args);
         const fl::size x = static_cast<fl::size>(W / 3);
