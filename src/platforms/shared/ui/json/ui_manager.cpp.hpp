@@ -62,14 +62,12 @@ void JsonUiManager::processPendingUpdates() FL_NO_EXCEPT {
     if (mHasPendingUpdate) {
         // Take the pending changes first, so that one arriving while a
         // component handles its update waits for the next frame.
-        const fl::json presses = mPendingPresses;
+        const fl::json flips = mPendingFlips;
         const fl::json updates = mPendingJsonUpdate;
-        mPendingPresses = fl::json();
+        mPendingFlips = fl::json();
         mPendingJsonUpdate = fl::json();
         mHasPendingUpdate = false;
-        if (presses.is_object()) {
-            executeUiUpdates(presses);
-        }
+        executeUiFlips(flips, updates);
         executeUiUpdates(updates);
     }
 
@@ -180,12 +178,12 @@ void JsonUiManager::updateUiComponents(const char* jsonStr) FL_NO_EXCEPT {
     }
 
     if (!mHasPendingUpdate) {
-        mPendingPresses = fl::json::object();
+        mPendingFlips = fl::json::object();
         mPendingJsonUpdate = fl::json::object();
         mHasPendingUpdate = true;
     }
     for (const auto &idOrName : incoming.keys()) {
-        const fl::json value = incoming[idOrName];
+        fl::json value = incoming[idOrName];
         // One key per control, however the message names it.
         fl::string key = idOrName;
         if (auto component = findUiComponent(idOrName.c_str())) {
@@ -194,8 +192,14 @@ void JsonUiManager::updateUiComponents(const char* jsonStr) FL_NO_EXCEPT {
         }
         if (mPendingJsonUpdate.contains(key)) {
             const fl::json previous = mPendingJsonUpdate[key];
-            if (previous.is_bool() && (previous | false) && !(value | false)) {
-                mPendingPresses.set(key, true);
+            if (previous.is_bool() && value.is_number()) {
+                value = fl::json(value | false); // Stays an on/off control.
+            }
+            if (previous.is_bool() && value.is_bool() &&
+                (previous | false) != (value | false)) {
+                // At the limit it drops a pair, which keeps on and off in step.
+                const int flips = mPendingFlips[key] | 0;
+                mPendingFlips.set(key, flips < kMaxFlips ? flips + 1 : flips - 1);
             }
         }
         mPendingJsonUpdate.set(key, value);
@@ -204,6 +208,24 @@ void JsonUiManager::updateUiComponents(const char* jsonStr) FL_NO_EXCEPT {
     // FL_WARN("*** BACKEND SET mHasPendingUpdate = true, waiting for onEndFrame()");
 }
 
+
+// Replays the overwritten changes of on/off controls. They alternate, so their
+// number and the last value, which is applied later, say what they were.
+void JsonUiManager::executeUiFlips(const fl::json &flips, const fl::json &updates) FL_NO_EXCEPT {
+    if (!flips.is_object()) {
+        return;
+    }
+    for (const auto &key : flips.keys()) {
+        auto component = findUiComponent(key.c_str());
+        if (!component) {
+            continue; // executeUiUpdates() reports it
+        }
+        const bool last = updates[key] | false;
+        for (int left = flips[key] | 0; left > 0; --left) {
+            component->updateInternal(fl::json(left % 2 == 0 ? last : !last));
+        }
+    }
+}
 
 void JsonUiManager::executeUiUpdates(const fl::json &doc) FL_NO_EXCEPT {
 
