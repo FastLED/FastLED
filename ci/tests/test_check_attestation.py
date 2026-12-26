@@ -29,6 +29,9 @@ is_maintainer = cast(Callable[[str], bool], checker.is_maintainer)
 without_infra = cast(
     Callable[[list[str], list[str], Counter[str]], list[str]], checker.without_infra
 )
+unexcused_failures = cast(
+    Callable[[str, list[str]], list[str]], checker.unexcused_failures
+)
 changed_on_master = cast(
     Callable[[dict[str, object]], list[str]], checker.changed_on_master
 )
@@ -296,8 +299,8 @@ def test_teensy_files_belong_to_arm() -> None:
 def test_a_python_run_is_outdated_when_master_changed_ci() -> None:
     python = [*DRIVER, {"filename": "ci/tests/test_a.py"}]
     assert problems(files=python) == []
-    assert problems(files=python, master=("ci/util/test_runner.py",)) != []
-    assert problems(master=("ci/util/test_runner.py",)) == []
+    assert problems(files=python, master=("ci/lint/stages.py",)) != []
+    assert problems(master=("ci/lint/stages.py",)) == []
 
 
 @pytest.mark.parametrize(
@@ -306,29 +309,24 @@ def test_a_python_run_is_outdated_when_master_changed_ci() -> None:
         "ci/boards.py",
         "ci/compiler/project_ini.py",
         "ci/autoresearch/staging.py",
+        "ci/autoresearch/phases.py",
+        "ci/util/fbuild_runner.py",
+        "ci/rpc_client.py",
+        "autoresearch",
+        "examples/AutoResearch/AutoResearch.ino",
         "platformio.ini",
         "pyproject.toml",
         "library.json",
     ],
 )
-def test_a_new_board_build_on_master_needs_a_retest(path: str) -> None:
+def test_a_new_board_run_on_master_needs_a_retest(path: str) -> None:
     assert problems(master=(path,)) != []
 
 
-@pytest.mark.parametrize(
-    ("changed", "master"),
-    [
-        ("tests/a.cpp", "tests/test.h"),
-        ("examples/AutoResearch/a.h", "examples/AutoResearch/b.h"),
-        ("examples/AutoResearch/a.h", "ci/autoresearch/phases.py"),
-    ],
-)
-def test_changed_tests_need_a_retest_with_the_tests_on_master(
-    changed: str, master: str
-) -> None:
-    files = [*DRIVER, {"filename": changed}]
-    assert problems(files=files, master=(master,)) != []
-    assert problems(master=(master,)) == []
+def test_changed_tests_need_a_retest_with_the_tests_on_master() -> None:
+    files = [*DRIVER, {"filename": "tests/a.cpp"}]
+    assert problems(files=files, master=("tests/test.h",)) != []
+    assert problems(master=("tests/test.h",)) == []
 
 
 @pytest.mark.parametrize(
@@ -449,6 +447,25 @@ def test_a_failure_that_a_later_run_replaced_still_counts(
     newest, attempts = failures(HEAD), failed_attempts(HEAD)
     assert without_infra(newest, [], attempts) == failed
     assert without_infra(newest, ["build"], attempts) == kept
+
+
+def test_a_retry_that_fails_during_the_check_is_not_excused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs = [{"name": "build", "conclusion": "failure"}]
+
+    def answer(path: str, *_args: str) -> str:
+        if "/statuses" in path:
+            return json.dumps([[]])
+        if "/status" in path:
+            return json.dumps([{"state": "pending", "total_count": 0, "statuses": []}])
+        chosen = list(runs) if "filter=all" in path else runs[-1:]
+        if len(runs) == 1:  # the retry ends after the checker's first request
+            runs.append({"name": "build", "conclusion": "failure"})
+        return json.dumps([{"total_count": len(chosen), "check_runs": chosen}])
+
+    monkeypatch.setattr(checker, "gh", answer)
+    assert unexcused_failures(HEAD, ["build"]) == ["build"]
 
 
 @pytest.mark.parametrize(

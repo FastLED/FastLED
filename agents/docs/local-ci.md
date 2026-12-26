@@ -103,13 +103,11 @@ conflicts between the PRs, which single runs cannot.
 1. In a spare worktree, start at `origin/master` and add each PR head in the order
    you mean to land them. Use `git merge --squash <head>` and a commit for each,
    because GitHub squashes too, and stacked PRs can end up different otherwise.
-   Every PR must also work without the later ones, because the batch may stop
-   between two merges. Write down every full SHA.
+   Write down every full SHA.
 2. Run lint, `ci/tests`, `bash test --cpp` and the Windows cross build once on the
    result. Add `bash test --unit --debug-thin` on Linux: the queue runs the unit tests
-   with these sanitizers, and `--cpp` alone does not. If a PR of the batch changes
-   `ci/` or the WASM frontend, also run the slow tests, without `-n`:
-   `uv run pytest ci/tests -m slow --runslow`. Build the boards for the
+   with these sanitizers, and `--cpp` alone does not. Run the slow Python tests too,
+   without `-n`: `uv run pytest ci/tests -m slow --runslow`. Build the boards for the
    combined file list: write
    `git diff --name-only --no-renames origin/master <combined commit>` to a file and
    pass it to `uv run ci/changed_targets.py --changed-file <file> --boards`. That list
@@ -120,7 +118,11 @@ conflicts between the PRs, which single runs cannot.
    `git diff <tested commit> <new combined commit>` is empty, as after adding a lint
    stamp, does the result still count. Comparing the two heads is not enough, because
    they may start from different states of `master`.
-4. If a PR drops out, the tested tree is no longer the one that lands. Build and
+4. The batch may stop between two merges, so every tree on the way must work too. Run
+   the tests that cover the changed code after each PR that shares files, or code it
+   calls, with an earlier one. If such a tree fails, change the order or leave the PR
+   out. A PR that shares nothing with the others needs no run of its own here.
+5. If a PR drops out, the tested tree is no longer the one that lands. Build and
    test the smaller tree.
 
 This proves the merged code. It does not replace the lint stamp on each head.
@@ -138,15 +140,16 @@ This proves the merged code. It does not replace the lint stamp on each head.
 For a batch that a maintainer asked to merge past the queue:
 
 1. Check that `master` is still the tested base. If it moved, compare the new merged
-   tree with the tested one. Test again if the difference touches code.
+   tree with the tested one. Test again if anything but Markdown differs: build files,
+   workflows and check settings change what the tests prove, just as code does.
 2. Take the queued PRs of the batch out of the queue, all of them and before the first
    merge. A queued PR has to leave the queue before an admin merge anyway, and doing it
    one at a time starts queue runs that are outdated at once.
 3. Merge in the tested order, without pauses, because each merge restarts the queue.
    Pin every head with `--match-head-commit`, and name the skipped checks on each PR.
 4. Stop at the first PR that is refused, or if anything else lands in between. What
-   has merged by then was not tested on its own, so send the rest through the queue
-   and watch the next `master` run.
+   has merged by then had no full round of its own, so run one on `master` at once and
+   revert what fails. Send the rest through the queue.
 5. Afterwards compare the tree of `master` with the tested one, and watch the
    `master` run to its end.
 

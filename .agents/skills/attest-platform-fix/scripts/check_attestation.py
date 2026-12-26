@@ -44,20 +44,22 @@ BUILD_SCRIPTS = {
     "ci/autoresearch/staging.py",
     "ci/tests/conftest.py",
 }
-# A change here on master gives every board a different build.
-BOARD_BUILD = (
-    *BUILD_SCRIPTS,
+# A change here on master gives every board a different build or test run.
+BOARD_RUN = (
+    "autoresearch",
+    "ci/autoresearch/",
     "ci/boards.py",
     "ci/compiler/",
+    "ci/rpc_client.py",
+    "ci/util/",
     "component.mk",
+    "examples/AutoResearch/",
     "idf_component.yml",
     "library.json",
     "library.properties",
     "platformio.ini",
     "pyproject.toml",
 )
-# Tests outside src/. A PR that changes one group was tested with that whole group.
-TEST_GROUPS = (("tests/",), ("ci/", "examples/AutoResearch/"))
 FAILED = {"failure", "timed_out", "startup_failure", "action_required", "error"}
 QUERY = """
 query($number: Int!) {
@@ -152,7 +154,7 @@ def makes_test_outdated(master_path: str, paths: list[str]) -> bool:
     Everything in src/ may, except the directory of another platform than the PR's.
     A PR that changes shared code, or nothing in src/, does not tell which platform
     the board ran, so then there is no exception. Outside src/, a change matters if
-    it alters the board's build, or tests that belong together with the PR's tests.
+    it alters the board's build or test run, or tests that belong together with the PR's tests.
     The Python tests read files all over the repository, so a run of them, which a PR
     that changes ci/ needs, is outdated by any change there.
     """
@@ -160,12 +162,11 @@ def makes_test_outdated(master_path: str, paths: list[str]) -> bool:
         return True
     if master_path.endswith(".md"):
         return False
-    if master_path.startswith(BOARD_BUILD):
+    if master_path.startswith(BOARD_RUN):
         return True
     if not master_path.startswith("src/"):
-        return any(
-            master_path.startswith(group) and any(p.startswith(group) for p in paths)
-            for group in TEST_GROUPS
+        return master_path.startswith("tests/") and any(
+            p.startswith("tests/") for p in paths
         )
     platform = platform_of(master_path)
     ran = {platform_of(p) for p in paths if p.startswith("src/")}
@@ -248,6 +249,13 @@ def without_infra(
     """
     names = sorted({*failed, *attempts})
     return [n for n in names if n not in excused or attempts[n] != 1]
+
+
+def unexcused_failures(commit: str, excused: list[str]) -> list[str]:
+    """Name every check that failed on a commit and is not a single, excused fault."""
+    # Count last: a retry that fails in between must raise the count.
+    newest = failures(commit)
+    return without_infra(newest, excused, failed_attempts(commit))
 
 
 def problems(
@@ -334,8 +342,7 @@ def main() -> int:
     # Reversed on purpose: this lists what master gained since the PR branched.
     compare = json.loads(gh(f"repos/{REPO}/compare/{pr['headRefOid']}...master"))
     master_paths = changed_on_master(compare)
-    attempts = failed_attempts(pr["headRefOid"])
-    failed = without_infra(failures(pr["headRefOid"]), args.infra_failure, attempts)
+    failed = unexcused_failures(pr["headRefOid"], args.infra_failure)
     authors = {login for login, _ in attestation_comments(pr)}
     maintainers = {login for login in authors if is_maintainer(login)}
     found = problems(pr, files, master_paths, failed, maintainers)
