@@ -257,4 +257,14 @@ FL_TEST_CASE("ftoa - a mantissa that rounds to ten carries the exponent") {
     FL_CHECK_EQ(ftoaOf(5.0e19f, 1), fl::string("5.0e+19"));
 }
 
+FL_TEST_CASE("fl::parseInt keeps its result for 32-bit input") {
+    FL_CHECK_EQ(parseInt("42"), 42);
+    FL_CHECK_EQ(parseInt(" -42x"), -42);
+    FL_CHECK_EQ(parseInt("+7"), 7);
+    FL_CHECK_EQ(parseInt(""), 0);
+    FL_CHECK_EQ(parseInt("abc"), 0);
+    FL_CHECK_EQ(parseInt("2147483647"), 2147483647);
+    FL_CHECK_EQ(parseInt("-2147483648"), -2147483647 - 1);
+}
+
 } // FL_TEST_FILE

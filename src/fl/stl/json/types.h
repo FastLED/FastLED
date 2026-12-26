@@ -262,8 +262,7 @@ struct int_conversion_visitor {
         
         // If it looks like a valid integer, try to parse it
         if (isValidInt && str.length() > 0) {
-            int parsed = fl::parseInt(str.c_str(), str.length());
-            result = static_cast<IntType>(parsed);
+            (*this)(fl::parseInt64(str.c_str(), str.length()));
         }
     }
     
@@ -338,8 +337,7 @@ struct int_conversion_visitor<i64> {
         
         // If it looks like a valid integer, try to parse it
         if (isValidInt && str.length() > 0) {
-            int parsed = fl::parseInt(str.c_str(), str.length());
-            result = static_cast<i64>(parsed);
+            result = fl::parseInt64(str.c_str(), str.length());
         }
     }
     

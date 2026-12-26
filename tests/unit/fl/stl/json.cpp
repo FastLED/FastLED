@@ -2851,5 +2851,83 @@ FL_TEST_CASE("json parse - unpaired surrogates become U+FFFD") {
     FL_CHECK(s == "\xEF\xBF\xBD" "x" "\xEF\xBF\xBD");
 }
 
+FL_TEST_CASE("json parse - integers keep all 64 bits") {
+    struct Case {
+        const char* text;
+        i64 value;
+    };
+    const i64 kMax = fl::numeric_limits<i64>::max();
+    const i64 kMin = fl::numeric_limits<i64>::min();
+    const Case cases[] = {
+        {"0", 0},
+        {"-0", 0},
+        {"-7", -7},
+        {"32768", 32768},  // Outside a 16-bit int (AVR).
+        {"2147483646", 2147483646},
+        {"2147483647", 2147483647},
+        {"2147483648", 2147483648LL},
+        {"-2147483647", -2147483647},
+        {"-2147483648", -2147483648LL},
+        {"-2147483649", -2147483649LL},
+        {"4294967295", 4294967295LL},
+        {"4294967296", 4294967296LL},
+        {"4294967312", 4294967312LL},
+        {"1700000000000", 1700000000000LL},  // Unix time in ms.
+        {"9223372036854775799", kMax - 8},
+        {"9223372036854775806", kMax - 1},
+        {"9223372036854775807", kMax},
+        {"-9223372036854775807", -kMax},
+        {"-9223372036854775808", kMin},
+        // Beyond 64 bits: clamped, never wrapped.
+        {"9223372036854775808", kMax},
+        {"9223372036854775810", kMax},
+        {"-9223372036854775809", kMin},
+        {"-9223372036854775810", kMin},
+        {"18446744073709551616", kMax},
+        {"18446744073709551617", kMax},
+        {"-18446744073709551617", kMin},
+        {"100000000000000000000000000000000000000001", kMax},
+        {"-100000000000000000000000000000000000000001", kMin},
+        {"0000000000000000000000000000000000000000012", 12},
+    };
+    for (const Case& c : cases) {
+        FL_CAPTURE(c.text);
+        const json number = json::parse(c.text);
+        FL_CHECK(number.is_int());
+        FL_CHECK_EQ(number.as_int().value_or(1), c.value);
+        // The same number in an object, in an array and as a string.
+        const fl::string text(c.text);
+        const json object = json::parse(fl::string("{\"v\":") + text + "}");
+        FL_CHECK_EQ(object["v"].as_int().value_or(1), c.value);
+        const json array = json::parse(fl::string("[1,") + text + ",-2]");
+        FL_REQUIRE_EQ(array.size(), 3u);
+        FL_CHECK_EQ(array[0].as_int().value_or(0), 1);
+        FL_CHECK_EQ(array[1].as_int().value_or(1), c.value);
+        FL_CHECK_EQ(array[2].as_int().value_or(0), -2);
+        const json quoted = json::parse(fl::string("\"") + text + "\"");
+        FL_CHECK_EQ(quoted.as_int().value_or(1), c.value);
+        // What was parsed is also what is written.
+        FL_CHECK_EQ(json::parse(number.to_string()).as_int().value_or(1), c.value);
+    }
+}
+
+FL_TEST_CASE("json parse - a large integer next to a float keeps its value") {
+    const json small = json::parse("[1.5, 16777216, -16777216]");
+    FL_CHECK(small.is_floats());
+    const json large = json::parse("[1.5, 4294967312, 16777217, -4294967312]");
+    FL_CHECK_FALSE(large.is_floats());
+    FL_REQUIRE_EQ(large.size(), 4u);
+    FL_CHECK_EQ(large[0].as_float().value_or(0.0f), 1.5f);
+    FL_CHECK_EQ(large[1].as_int().value_or(0), 4294967312LL);
+    FL_CHECK_EQ(large[2].as_int().value_or(0), 16777217);
+    FL_CHECK_EQ(large[3].as_int().value_or(0), -4294967312LL);
+}
+
+FL_TEST_CASE("json parse - unsigned 32-bit values convert from numbers and strings") {
+    FL_CHECK_EQ(json::parse("4294967295").as<u32>().value_or(0), 4294967295u);
+    FL_CHECK_EQ(json::parse("\"4294967295\"").as<u32>().value_or(0), 4294967295u);
+    FL_CHECK_EQ(json::parse("\"-5\"").as<i32>().value_or(0), -5);
+}
+
 } // FL_TEST_FILE
 

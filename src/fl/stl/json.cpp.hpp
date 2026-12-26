@@ -107,6 +107,11 @@ enum class JsonToken : u8 {
     ARRAY_MIXED    // (unused, falls back to slow path)
 };
 
+// A float holds every integer up to 2^24 exactly.
+inline bool fits_float_integer_precision(i64 min_val, i64 max_val) FL_NO_EXCEPT {
+    return min_val >= -16777216 && max_val <= 16777216;
+}
+
 // Visitor return value
 enum class ParseState : u8 { KEEP_GOING = 0, ERROR = 1 };
 
@@ -233,8 +238,8 @@ private:
                 } else {
                     has_int = true;
                     // Parse actual value to get accurate range
-                    // fl::parseInt doesn't allocate (Phase 1 test confirms zero allocations)
-                    i64 val = fl::parseInt(&mInput[num_start], mPos - num_start);
+                    // fl::parseInt64 doesn't allocate (Phase 1 test confirms zero allocations)
+                    i64 val = fl::parseInt64(&mInput[num_start], mPos - num_start);
                     if (val < int_min) int_min = val;
                     if (val > int_max) int_max = val;
                 }
@@ -285,8 +290,9 @@ private:
         // Only emit specialized tokens for types json_value supports
         if (type_count == 1 || (type_count == 2 && has_int && has_float)) {
             if (has_float || (has_int && has_float)) {
-                // Don't optimize floats beyond integer precision
-                if (has_float_beyond_precision) {
+                // Don't optimize numbers beyond a float's integer precision
+                if (has_float_beyond_precision ||
+                    (has_int && !fits_float_integer_precision(int_min, int_max))) {
                     return JsonToken::LBRACKET;  // Use slow path
                 }
                 return JsonToken::ARRAY_FLOAT;  // vector<float>
@@ -775,8 +781,9 @@ ArrayType classify_array(const json_array& arr) FL_NO_EXCEPT {
 
     // Classification
     if (has_float) {
-        // If floats are beyond integer precision, don't optimize
-        if (has_float_beyond_precision) {
+        // If numbers are beyond a float's integer precision, don't optimize
+        if (has_float_beyond_precision ||
+            (min_val <= max_val && !fits_float_integer_precision(min_val, max_val))) {
             return GENERIC_ARRAY;
         }
         return ALL_FLOATS;
@@ -794,7 +801,7 @@ ArrayType classify_array(const json_array& arr) FL_NO_EXCEPT {
 #if FL_PLATFORM_HAS_LARGE_MEMORY
     // Large integers (>32767 or <-32768) that don't fit in int16 but can be represented as float
     // Convert to float if within float's integer precision range (+/-2^24)
-    if (min_val >= -16777216 && max_val <= 16777216) {
+    if (fits_float_integer_precision(min_val, max_val)) {
         return ALL_FLOATS;
     }
 #endif
@@ -1156,8 +1163,7 @@ public:
                     const u32 bits = fl::ieee754_parse_decimal(value.data(), value.size());
                     num_val = fl::make_shared<json_value>(fl::bit_cast<float>(bits));
                 } else {
-                    int i = fl::parseInt(value.data(), value.size());
-                    i64 i64_val = static_cast<i64>(i);
+                    i64 i64_val = fl::parseInt64(value.data(), value.size());
                     num_val = fl::make_shared<json_value>(i64_val);
                 }
 #else
@@ -1169,8 +1175,7 @@ public:
                 // never instantiates a `make_shared<json_value>(float)` or
                 // `make_shared<json_value>(vector<float>)` path.
                 (void)is_float;
-                int i = fl::parseInt(value.data(), value.size());
-                i64 i64_val = static_cast<i64>(i);
+                i64 i64_val = fl::parseInt64(value.data(), value.size());
                 num_val = fl::make_shared<json_value>(i64_val);
 #endif
 
