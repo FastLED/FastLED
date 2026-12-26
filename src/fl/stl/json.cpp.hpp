@@ -940,7 +940,7 @@ private:
         if (!unescape_string(token, text)) {
             return false;
         }
-        out = intern(fl::span<const char>(text.data(), text.size()));
+        out = intern(fl::span<const char>(text));
         return out.size() == text.size();
     }
 
