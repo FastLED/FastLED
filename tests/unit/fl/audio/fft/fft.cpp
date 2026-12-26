@@ -30,7 +30,10 @@ FL_TEST_FILE(FL_FILEPATH) {
 
 FL_TEST_CASE("an FFT that cannot run writes silence and is not cached") {
     using namespace fl::audio::fft;
-    const fl::vector<fl::i16> tone(511, 1000);
+    fl::vector<fl::i16> tone(512, 1000);
+    for (fl::size i = 0; i < tone.size(); i += 8) {
+        tone[i] = -1000; // so that no mode sees only a constant level
+    }
     const Mode modes[] = {Mode::LOG_REBIN, Mode::CQ_NAIVE, Mode::CQ_OCTAVE,
                           Mode::CQ_HYBRID};
     // There is no plan for an odd number of samples.
@@ -38,6 +41,13 @@ FL_TEST_CASE("an FFT that cannot run writes silence and is not cached") {
         for (Mode mode : modes) {
             FFT fft;
             Bins out(8); // the result has as many bands as Args asks for
+            // The silence must replace the result of an earlier run.
+            fft.run(tone, &out, Args(512, 4, 100.0f, 5000.0f, 22050, mode));
+            float earlier = 0.0f;
+            for (float bin : out.raw()) {
+                earlier += bin;
+            }
+            FL_REQUIRE_GT(earlier, 0.0f);
             fft.clear();
             fft.run(fl::span<const fl::i16>(tone.data(), samples), &out,
                     Args(samples, 4, 100.0f, 5000.0f, 22050, mode));

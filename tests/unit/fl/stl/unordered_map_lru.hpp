@@ -264,3 +264,40 @@ FL_TEST_CASE("HashMapLru can insert a copy of the value that it evicts") {
     FL_REQUIRE(lru.find_value(3) && *lru.find_value(3));
     FL_CHECK_EQ(**lru.find_value(3), 1);
 }
+
+namespace {
+struct InsertsWhenFreed;
+using ReentrantLru = fl::HashMapLru<int, fl::shared_ptr<InsertsWhenFreed>>;
+struct InsertsWhenFreed {
+    ReentrantLru *lru = nullptr;
+    int key = 0;
+    ~InsertsWhenFreed() {
+        if (lru) {
+            lru->insert(key, fl::make_shared<InsertsWhenFreed>());
+        }
+    }
+};
+} // namespace
+
+FL_TEST_CASE("HashMapLru stays within its size when an evicted value inserts") {
+    for (const bool useIndex : {false, true}) {
+        FL_CAPTURE(useIndex);
+        ReentrantLru lru(2);
+        auto value = fl::make_shared<InsertsWhenFreed>();
+        value->lru = &lru;
+        value->key = 9;
+        lru.insert(1, value);
+        lru.insert(2, fl::make_shared<InsertsWhenFreed>());
+        value.reset();
+        // Evicts 1, whose destructor inserts 9, which evicts 2.
+        if (useIndex) {
+            lru[3] = fl::make_shared<InsertsWhenFreed>();
+        } else {
+            lru.insert(3, fl::make_shared<InsertsWhenFreed>());
+        }
+        FL_CHECK_EQ(lru.size(), 2u);
+        FL_REQUIRE(lru.find_value(3) != nullptr);
+        FL_CHECK(*lru.find_value(3) != nullptr);
+        FL_CHECK(lru.find_value(9) != nullptr);
+    }
+}
