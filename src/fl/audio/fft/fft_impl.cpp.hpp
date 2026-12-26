@@ -68,11 +68,12 @@ class Context {
         fl::memset(&mCqCfg, 0, sizeof(mCqCfg));
 
         mFftrCfg = kiss_fftr_alloc(samples, 0, nullptr, nullptr);
-        if (!mFftrCfg) {
+        if (!mFftrCfg || !reserveSetup()) {
             FL_WARN("Failed to allocate Impl context");
             return;
         }
 
+        mReady = true; // the CQ paths take it back when out of memory
         switch (mMode) {
         case Mode::LOG_REBIN:
             initLogRebin();
@@ -114,10 +115,14 @@ class Context {
 
     fl::size sampleSize() const FL_NO_EXCEPT { return mInputSamples; }
 
-    // False when there is no FFT plan: out of memory, or an odd sample count.
-    bool ready() const FL_NO_EXCEPT { return mFftrCfg != nullptr; }
+    // False when out of memory, or for an odd sample count.
+    bool ready() const FL_NO_EXCEPT { return mReady; }
 
-    void run(span<const i16> buffer, Bins *out) FL_NO_EXCEPT {
+    // Returns false when out of memory.
+    bool run(span<const i16> buffer, Bins *out) FL_NO_EXCEPT {
+        if (!reserveRun(out)) {
+            return false;
+        }
         switch (mMode) {
         case Mode::LOG_REBIN:
             runLogRebin(buffer, out);
@@ -135,6 +140,7 @@ class Context {
             FL_WARN("Mode::AUTO should have been resolved");
             break;
         }
+        return true;
     }
 
     fl::string info() const FL_NO_EXCEPT {
@@ -179,6 +185,58 @@ class Context {
 
     static FftScratch &scratch() FL_NO_EXCEPT {
         return SingletonThreadLocal<FftScratch>::instance();
+    }
+
+    template <typename V>
+    static bool fits(V &v, fl::size n) FL_NO_EXCEPT {
+        v.reserve(n);
+        return v.capacity() >= n;
+    }
+
+    // Allocates the buffers that the setup of this mode fills, so that it can
+    // resize and index them freely. Returns false when out of memory.
+    bool reserveSetup() FL_NO_EXCEPT {
+        const int N = mInputSamples;
+        const int rawBins = N / 2 + 1;
+        const int bands = mTotalBands;
+        if (!fits(mLinearBinLut, rawBins)) return false;
+        if (mMode == Mode::CQ_NAIVE) return true;
+
+        if (!fits(mLogBinEdges, bands + 1) || !fits(mLogBinEdgesQ16, bands + 1) ||
+            !fits(mLogBinLut, rawBins) || !fits(mWindowBuf, N)) {
+            return false;
+        }
+        if (mMode != Mode::CQ_HYBRID && !fits(mLogBinNormFactors, bands)) return false;
+        if (mMode == Mode::LOG_REBIN) return true;
+
+        if (!fits(mWorkBuf, N) || !fits(mFftOut, N)) return false;
+        if (mMode == Mode::CQ_OCTAVE) {
+            return fits(mCoverageFirst, bands) && fits(mCoverageLast, bands);
+        }
+        // The mid tier has N / 4 samples, padded to N / 2; the bass has N / 8.
+        return fits(mHybridMidFftOut, N / 2) && fits(mHybridMidWindow, N / 4) &&
+               fits(mLogBinLutMid, N / 4 + 1) && fits(mHybridSmallFftOut, N / 8) &&
+               fits(mHybridBassWindow, N / 8) && fits(mLogBinLutBass, N / 16 + 1) &&
+               fits(mHybridNormUpper, bands) && fits(mHybridNormMid, bands) &&
+               fits(mHybridNormBass, bands) && fits(mHybridMergedNorm, bands);
+    }
+
+    // The same for the buffers that run() fills.
+    bool reserveRun(Bins *out) FL_NO_EXCEPT {
+        const int N = mInputSamples;
+        const int rawBins = N / 2 + 1;
+        const int bands = mTotalBands;
+        FftScratch &s = scratch();
+        if (!fits(s.re, rawBins) || !fits(s.im, rawBins) || !fits(s.mag, rawBins) ||
+            !fits(out->raw_mut(), bands) || !fits(out->linear_mut(), bands)) {
+            return false;
+        }
+        if (mMode != Mode::CQ_HYBRID && !fits(s.fftOut, N)) return false;
+        if (mMode == Mode::CQ_NAIVE) return true;
+        if (mMode != Mode::CQ_OCTAVE && !fits(out->norm_mut(), bands)) return false;
+        if (!fits(s.windowed, N) || !fits(s.rawBinsI, bands)) return false;
+        return mMode != Mode::CQ_OCTAVE ||
+               (fits(s.cqSnapshot, bands) && fits(s.coverageMaxQueue, bands));
     }
 
     // ---- Log-rebin path (fast, no CQ kernels) ----
@@ -299,6 +357,7 @@ class Context {
         mCqCfg.fs = sr;
         mCqCfg.min_val = FL_FFT_MIN_VAL;
         mKernels = generate_kernels(mCqCfg);
+        if (!mKernels) mReady = false;
         buildLinearBinLut(mLinearBinLut, samples);
         // Note: CQ kernels already apply Hamming windowing in frequency domain.
         // Adding time-domain Hanning would double-window and over-attenuate.
@@ -616,6 +675,10 @@ class Context {
 
         // Build per-octave CQ kernel sets
         mOctaves.resize(numOctaves);
+        if (mOctaves.size() < static_cast<fl::size>(numOctaves)) {
+            mReady = false;
+            return;
+        }
         mMaxBinsPerOctave = 0;
         for (int oct = 0; oct < numOctaves; oct++) {
             int first = -1, last = -1;
@@ -658,6 +721,7 @@ class Context {
             oi.cfg.min_val = FL_FFT_MIN_VAL;
 
             oi.kernels = generate_kernels(oi.cfg);
+            if (!oi.kernels) mReady = false;
         }
 
         // Pre-allocate reusable buffers
@@ -916,6 +980,9 @@ class Context {
         mHybridSmallFs = static_cast<float>(sr) / 8.0f;
         mHybridSmallFft =
             kiss_fftr_alloc(mHybridSmallN, 0, nullptr, nullptr);
+        // There is no plan for an odd count; runHybrid() then skips the bass.
+        const bool hasBass = mHybridSmallN % 2 == 0;
+        if (!mHybridMidFft || (hasBass && !mHybridSmallFft)) mReady = false;
         mHybridSmallFftOut.resize(mHybridSmallN);
         computeWindow(mHybridBassWindow, mHybridSmallN, mWindow);
 
@@ -1171,6 +1238,7 @@ class Context {
     // ---- Member variables ----
 
     // Shared
+    bool mReady = false;
     kiss_fftr_cfg mFftrCfg;
     int mInputSamples;
 
@@ -1269,7 +1337,9 @@ Impl::Result Impl::run(span<const i16> sample, Bins *out) FL_NO_EXCEPT {
         FL_WARN("Impl sample size mismatch");
         return Impl::Result(false, "Impl sample size mismatch");
     }
-    mContext->run(sample, out);
+    if (!mContext->run(sample, out)) {
+        return Impl::Result(false, "Out of memory");
+    }
     return Impl::Result(true, "");
 }
 

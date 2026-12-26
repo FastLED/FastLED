@@ -114,11 +114,14 @@ export function UtilityDrawer({
     return inspectorEvents.filter((ev) => JSON.stringify(ev.payload).toLowerCase().includes(needle));
   }, [inspectorEvents, filter]);
 
+  const newestShownId = filteredEvents.length > 0 ? filteredEvents[filteredEvents.length - 1].id : null;
   useEffect(() => {
     if (showInspector && bodyRef.current) {
       bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
     }
-  }, [showInspector, filteredEvents.length]);
+    // The newest event shown, not the count: a full buffer replaces events
+    // one for one, and an event the filter hides is no reason to move.
+  }, [showInspector, newestShownId]);
 
   if (!open) {
     return null;
