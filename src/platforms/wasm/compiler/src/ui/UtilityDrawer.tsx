@@ -1,3 +1,4 @@
+import { CloseIcon } from './icons.tsx';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   DEFAULT_VIDEO_SETTINGS,
@@ -193,7 +194,7 @@ export function UtilityDrawer({
             aria-label="Close utility drawer"
             onClick={onClose}
           >
-            ×
+            <CloseIcon />
           </button>
         </div>
       </div>
@@ -288,7 +289,7 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
           aria-label="Close video settings"
           onClick={onClose}
         >
-          ×
+          <CloseIcon />
         </button>
       </div>
 

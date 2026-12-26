@@ -7,6 +7,7 @@
  * (`window.fastLEDWorkerManager` and `window.fastLEDEvents`).
  */
 
+import { decodeShareHash, isValueControl, resolveControlValues, type ControlValues } from './controlPresets.ts';
 import { PixelProbe, type LedLayout, type Rgb } from './ledLayout.ts';
 import { FastLEDAudioEngine } from './audioEngine.ts';
 import { fastLEDEvents } from './events.ts';
@@ -235,6 +236,11 @@ export class FastLEDRuntime {
 
   private canvas: HTMLCanvasElement | null = null;
   private mainRenderer: RendererBackend | null = null;
+  /** Control values from a `#ui=...` share link, until their controls exist. */
+  private sharedControlValues: ControlValues | null =
+    typeof window === 'undefined' ? null : decodeShareHash(window.location.hash);
+  /** The shared values already given to this run of the sketch. */
+  private sharedApplied = new Set<string>();
   /** The pixel inspector's frame source when this thread does the drawing. */
   private readonly pixelProbe = new PixelProbe();
   private lastMainFrame: FrameDataWithMap | null = null;
@@ -278,6 +284,7 @@ export class FastLEDRuntime {
       win.fastLEDWorkerManager = this;
       win.fastLEDRuntime = this;
       window.addEventListener('pagehide', this.onPageHide);
+      window.addEventListener('hashchange', this.onHashChange);
     }
   }
 
@@ -500,6 +507,7 @@ export class FastLEDRuntime {
         if (Array.isArray(elements)) {
           engineStore.addUiElements(elements);
           this.autoLoadAudio(elements);
+          this.applySharedControlValues();
         }
         break;
       }
@@ -774,6 +782,8 @@ export class FastLEDRuntime {
     if (this.attaching || this.disposed) {
       return;
     }
+    // The restarted sketch gets a share link's values again, as on page load.
+    this.sharedApplied.clear();
     if (this.recorder.isRecording()) {
       this.recorder.stop();
       engineStore.setRecording(false);
@@ -826,6 +836,69 @@ export class FastLEDRuntime {
     // Last, because a listener may change this control again.
     fastLEDEvents.emit('ui:changed', { elementId: key, value, previousValue });
   }
+
+  /** Sets every control that `values` names; unknown names are ignored. Returns how many were set. */
+  applyControlValues(values: ControlValues): number {
+    // Only what changes is sent to the sketch.
+    const resolved = resolveControlValues(engineStore.getSnapshot().uiElements, values).filter(
+      ({ id, value }) => engineStore.getUiValue(id) !== value,
+    );
+    for (const { id, value } of resolved) {
+      this.setUiValue(id, value);
+    }
+    if (resolved.length > 0) {
+      this.setUiValue(resolved[0].id, resolved[0].value, true); // Send them now, as one batch.
+    }
+    return resolved.length;
+  }
+
+  /** Puts controls back to the values the sketch created them with: all of them, or the given ids. */
+  resetControls(ids?: ReadonlyArray<string | number>): number {
+    const wanted = ids ? new Set(ids.map(String)) : null;
+    let last: { id: string | number; value: UIValue } | null = null;
+    let count = 0;
+    for (const element of engineStore.getSnapshot().uiElements) {
+      if (!isValueControl(element) || (wanted && !wanted.has(String(element.id)))) {
+        continue;
+      }
+      const value = engineStore.getUiDefault(element.id);
+      if (value === undefined || engineStore.getUiValue(element.id) === value) {
+        continue;
+      }
+      this.setUiValue(element.id, value);
+      last = { id: element.id, value };
+      count += 1;
+    }
+    if (last) {
+      this.setUiValue(last.id, last.value, true);
+    }
+    return count;
+  }
+
+  /** A share link's values are applied once, as the controls they name arrive. */
+  private applySharedControlValues(): void {
+    const shared = this.sharedControlValues;
+    if (!shared) {
+      return;
+    }
+    for (const { id, key, value } of resolveControlValues(engineStore.getSnapshot().uiElements, shared)) {
+      if (!this.sharedApplied.has(key)) {
+        this.sharedApplied.add(key);
+        this.setUiValue(id, value);
+      }
+    }
+  }
+
+  /** A share link opened in a tab already showing the sketch changes only the fragment. */
+  private onHashChange = (): void => {
+    const shared = decodeShareHash(window.location.hash);
+    if (!shared) {
+      return;
+    }
+    this.sharedControlValues = shared;
+    this.sharedApplied = new Set(Object.keys(shared));
+    this.applyControlValues(shared);
+  };
 
   async setGfxMode(mode: GfxMode): Promise<void> {
     engineStore.setGfxMode(mode);

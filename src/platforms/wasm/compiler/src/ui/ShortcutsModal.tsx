@@ -1,3 +1,4 @@
+import { CloseIcon } from './icons.tsx';
 import { useEffect, useRef } from 'react';
 import { SHORTCUTS } from './shortcuts.ts';
 
@@ -43,7 +44,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
           Keyboard Shortcuts
         </h2>
         <button type="button" className="fl-btn icon-only" aria-label="Close shortcuts" onClick={onClose}>
-          ×
+          <CloseIcon />
         </button>
       </div>
       <div className="fl-dialog-body">

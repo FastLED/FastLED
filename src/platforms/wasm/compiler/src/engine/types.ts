@@ -229,6 +229,15 @@ export interface AudioState {
   error: string | null;
 }
 
+export type Theme = 'dark' | 'contrast' | 'light';
+
+/** Window chrome the user arranges: the controls sidebar and the colour theme. */
+export interface ChromeState {
+  inspectorWidth: number;
+  inspectorCollapsed: boolean;
+  theme: Theme;
+}
+
 export type Backdrop = 'black' | 'studio' | 'grid' | 'ambient';
 
 /** The canvas viewport: pan and zoom, and the opt-in debugging aids. */

@@ -175,6 +175,75 @@ def test_tile_led_layout_matches_what_is_drawn(graphics_page: Page) -> None:
     assert result["xy"] == [[0, 1, 2, 3, 5, 5], [0, 0, 1, 2, 0, 2]]
 
 
+def test_control_preset_helpers(graphics_page: Page) -> None:
+    result = cast(
+        dict[str, object],
+        graphics_page.evaluate(
+            """async () => {
+        const m = await import('/src/engine/controlPresets.ts');
+        const elements = [
+          {id: 1, name: 'Speed', type: 'slider', value: 5, min: 0, max: 10, group: 'A'},
+          {id: 2, name: 'Speed', type: 'slider', value: 5, min: 0, max: 10, group: 'B'},
+          {id: 3, name: 'Mode', type: 'dropdown', value: 0, options: ['x', 'y']},
+          {id: 4, name: 'Flip', type: 'checkbox', value: false},
+          {id: 5, name: 'Count', type: 'number', value: 3, min: 1},
+          {id: 6, name: 'Go', type: 'button'},
+          {id: 7, name: 'Größe ✓', type: 'slider', value: 1, min: 0, max: 2},
+        ];
+        const out = {};
+        out.keys = Array.from(m.controlKeys(elements).entries());
+        const current = {1: 7, 2: 5, 3: 1, 4: true, 5: 3, 7: 1.5};
+        const defaults = {1: 5, 2: 5, 3: 0, 4: false, 5: 3, 7: 1};
+        out.all = m.captureControlValues(elements, (id) => current[id]);
+        out.changed = m.captureControlValues(elements, (id) => current[id], (id) => defaults[id]);
+        const hash = m.encodeShareHash(out.changed);
+        out.hashShape = /^ui=[A-Za-z0-9_-]+$/.test(hash);
+        out.roundTrip = m.decodeShareHash('#' + hash);
+        out.withOthers = m.decodeShareHash('#gfx=0&' + hash);
+        out.junk = [m.decodeShareHash('#ui=!!!'), m.decodeShareHash('#terminal-open'), m.decodeShareHash(''),
+                    m.decodeShareHash('#ui=' + btoa('[1,2]'))];
+        // Values are checked against the control they land on.
+        out.resolved = m.resolveControlValues(elements, {
+          'A/Speed': 99, 'B/Speed': 'fast', Mode: 5, Flip: 1, Count: -4, Go: true, Missing: 1, 'Größe ✓': 0.25,
+        }).map((r) => [r.id, r.value]);
+        out.sameKey = m.presetStorageKey('Sketch', elements) === m.presetStorageKey('Sketch', [...elements].reverse());
+        out.otherKey = m.presetStorageKey('Sketch', elements) !== m.presetStorageKey('Sketch', elements.slice(1));
+        const key = m.presetStorageKey('Sketch', elements);
+        out.saved = m.savePresets(key, {warm: out.all, bad: {x: 'no', y: 2}});
+        localStorage.setItem(key + '-broken', '{not json');
+        out.loaded = [m.loadPresets(key), m.loadPresets(key + '-broken'), m.loadPresets(key + '-none')];
+        m.savePresets(key, {});
+        out.removed = localStorage.getItem(key);
+        return out;
+    }"""
+        ),
+    )
+    changed = {"A/Speed": 7, "Mode": 1, "Flip": True, "Größe ✓": 1.5}
+    everything = {**changed, "B/Speed": 5, "Count": 3}
+    assert result == {
+        "keys": [
+            ["1", "A/Speed"],
+            ["2", "B/Speed"],
+            ["3", "Mode"],
+            ["4", "Flip"],
+            ["5", "Count"],
+            ["7", "Größe ✓"],
+        ],
+        "all": everything,
+        "changed": changed,
+        "hashShape": True,
+        "roundTrip": changed,
+        "withOthers": changed,
+        "junk": [None, None, None, None],
+        "resolved": [[1, 10], [5, 1], [7, 0.25]],
+        "sameKey": True,
+        "otherKey": True,
+        "saved": True,
+        "loaded": [{"warm": everything, "bad": {"y": 2}}, {}, {}],
+        "removed": None,
+    }
+
+
 def test_viewport_and_inspector_math(graphics_page: Page) -> None:
     result = cast(
         dict[str, object],
