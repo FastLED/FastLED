@@ -16,10 +16,9 @@ ESP platform support covering ESP8266 and ESP32 (Xtensa and RISC‑V variants), 
   - `core/fastled_esp32.h`: Aggregator; selects one of the clockless drivers based on IDF features/macros.
   - Clockless drivers:
     - `drivers/rmt/clockless_rmt_esp32.h`: RMT backend; dispatches to `drivers/rmt/rmt_4/` (IDF4) or `drivers/rmt/rmt_5/` (IDF5) implementations.
-    - `drivers/i2s/clockless_i2s_esp32.h`: I2S‑parallel backend; can drive up to 24 strips in parallel (same timings).
+    - `drivers/i2s/` (ESP32) and `drivers/lcd_spi/` (ESP32-S3): parallel backends, up to 16 strips (same timings).
     - `clockless_spi_esp32.h`: Clockless over SPI pipeline for WS2812‑class LEDs (uses `spi_ws2812/`).
   - RMT5 interface: `drivers/rmt/rmt_5/idf5_rmt.h` and helpers.
-  - I2S support: `drivers/i2s/` setup and DMA buffer management invoked by the I2S driver.
   - Pin/SPI headers: `fastpin_esp32.h`, `fastspi_esp32.h` (included conditionally).
 
 - `8266/` (ESP8266 family)
@@ -30,15 +29,15 @@ ESP platform support covering ESP8266 and ESP32 (Xtensa and RISC‑V variants), 
 
 ## Backend selection quick guide
 
-Pick one backend explicitly via preprocessor defines, then include `fastled_esp32.h`:
+`addLeds` uses the default driver of the chip. To pick another one:
 
-- RMT (recommended for most projects): define `FASTLED_ESP32_HAS_RMT`.
+- RMT (recommended for most projects): name `fl::Bus::RMT` in `addLeds`.
   - IDF 4.x uses `drivers/rmt/rmt_4/`, IDF 5.x uses `drivers/rmt/rmt_5/` automatically via `ESP_IDF_VERSION`.
   - Best choice when strips have differing timings or when you want per‑channel independence.
-- I2S parallel (many strips, same timing): define `FASTLED_ESP32_I2S`.
-  - Drives up to 24 strips in parallel with identical WS281x timings. All strips must share the same protocol/timing.
+- I2S parallel (original ESP32 only; many strips, same timing): name `fl::Bus::FLEX_IO` in `addLeds`.
+  - Drives up to 16 strips in parallel with identical WS281x timings. All strips must share the same protocol/timing.
   - Good for LED matrices/walls when memory for DMA buffers is available.
-- Clockless over SPI (WS2812‑class only): define `FASTLED_ESP32_HAS_CLOCKLESS_SPI`.
+- Clockless over SPI (WS2812‑class only, ESP-IDF 5 and newer): name `fl::Bus::SPI` in `addLeds`.
   - Uses SPI to approximate WS2812 timings; lower CPU overhead than bit‑bang, but limited to WS2812‑compatible LEDs.
 
 IDF version notes:
@@ -53,5 +52,11 @@ Typical pitfalls:
 - For high throughput, reduce logging (see `esp_log_control.h`) and pin RMT tasks to a core with fewer interrupts.
 
 ## Behavior and constraints
-- ESP32 driver selection: `FASTLED_ESP32_HAS_RMT` vs `FASTLED_ESP32_HAS_CLOCKLESS_SPI` (or `FASTLED_ESP32_I2S`) determines backend; `fastled_esp32.h` chooses based on macros/IDF version.
+- ESP32 default for WS2812-type strips: `ClocklessController` in `clockless.h` takes the first driver that applies.
+  1. PARLIO on P4, C5, C6 and H2, if `FASTLED_ESP32_HAS_PARLIO` is 1.
+  2. RMT, if `FASTLED_ESP32_HAS_RMT` is 1 and `FASTLED_ESP32_USE_CLOCKLESS_SPI` is not defined.
+  3. SPI, if `FASTLED_ESP32_HAS_CLOCKLESS_SPI` is 1.
+  4. The blocking controller.
+
+  The `FASTLED_ESP32_HAS_*` macros default to what the chip and the ESP-IDF version support. PARLIO and SPI need ESP-IDF 5 or newer.
 - ESP8266 path uses cycle‑counter‑based timing; NMIs and interrupt durations can force frame retries or early aborts to maintain signal quality.

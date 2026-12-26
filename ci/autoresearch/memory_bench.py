@@ -154,7 +154,7 @@ async def run_memory_bench(args: Args) -> int:
     chipsets = ("apa102", "sk9822") if args.spi_streaming else ("clockless",)
     for index, chipset in enumerate(chipsets):
         if index:
-            await reset_board(environment, port)
+            await reset_board(environment, port, project)
         async with RpcClient(
             port,
             serial_interface=create_serial_interface(port),

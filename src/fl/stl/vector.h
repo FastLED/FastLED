@@ -636,10 +636,10 @@ class FL_ALIGN vector : public vector_basic {
     template <typename InputIt,
               typename = fl::enable_if_t<!fl::is_integral<InputIt>::value>>
     void assign(InputIt first, InputIt last) FL_NO_EXCEPT {
-        clear();
-        for (auto it = first; it != last; ++it) {
-            push_back(*it);
-        }
+        assign_range(first, last,
+                     fl::integral_constant<bool,
+                         fl::is_same<InputIt, const T *>::value ||
+                         fl::is_same<InputIt, T *>::value>());
     }
 
     void assign(fl::size new_cap, const T &value) FL_NO_EXCEPT {
@@ -650,6 +650,20 @@ class FL_ALIGN vector : public vector_basic {
         }
     }
 
+  private:
+    // Pointers to T: one copy instead of a call per element, when T allows it.
+    void assign_range(const T *first, const T *last, fl::true_type) FL_NO_EXCEPT {
+        assign_impl(first, static_cast<fl::size>(last - first));
+    }
+    template <typename InputIt>
+    void assign_range(InputIt first, InputIt last, fl::false_type) FL_NO_EXCEPT {
+        clear();
+        for (auto it = first; it != last; ++it) {
+            push_back(*it);
+        }
+    }
+
+  public:
     // ======= ITERATORS =======
 
     iterator begin() FL_NO_EXCEPT {

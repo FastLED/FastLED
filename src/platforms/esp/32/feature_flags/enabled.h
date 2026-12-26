@@ -205,25 +205,4 @@ FL_EXTERN_C_END
 #endif
 #endif
 
-// ============================================================================
-// Channel driver force macros
-// ============================================================================
-// These macros force a specific channel driver to be the highest priority,
-// overriding the default priority-based selection. Define before including
-// FastLED.h to force a specific driver for all LED output.
-//
-// FASTLED_ESP32_FORCE_I2S_LCD_CAM - Force I2S LCD_CAM driver (ESP32-S3 clockless)
-// FASTLED_ESP32_FORCE_I2S_SPI    - Force I2S parallel SPI driver (ESP32dev, true SPI chipsets)
-// FASTLED_ESP32_FORCE_LCD_SPI    - Force LCD_CAM SPI driver (ESP32-S3, true SPI chipsets)
-
-// Legacy macro migration: map old macros to new channel driver force macros
-// FASTLED_USES_ESP32S3_I2S (removed) → now forces I2S LCD_CAM channel driver
-// FASTLED_ESP32_LCD_DRIVER (broken)  → now forces I2S LCD_CAM channel driver
-#if defined(FASTLED_USES_ESP32S3_I2S) && !defined(FASTLED_ESP32_FORCE_I2S_LCD_CAM)
-#define FASTLED_ESP32_FORCE_I2S_LCD_CAM 1
-#endif
-#if defined(FASTLED_ESP32_LCD_DRIVER) && !defined(FASTLED_ESP32_FORCE_I2S_LCD_CAM)
-#define FASTLED_ESP32_FORCE_I2S_LCD_CAM 1
-#endif
-
 #endif  // FL_IS_ESP32

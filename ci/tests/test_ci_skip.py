@@ -5,7 +5,7 @@ import re
 import shutil
 import sys
 from collections.abc import Callable
-from datetime import datetime, tzinfo
+from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import cast
 
@@ -153,6 +153,28 @@ def test_steps_run_unless_told_to_skip(name: str) -> None:
     assert f"ci.ci_skip passed {name}" in text
 
 
+def test_records_are_complete_only_when_every_check_would_skip(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "merge_group")
+    monkeypatch.setitem(CHECKS, "other", Check(("docs/**",)))
+    marker = tree / "complete"
+
+    def complete(*names: str) -> bool:
+        done = ci_skip.complete(
+            [*names], root=tree, records=tree / "records", marker=marker
+        )
+        assert marker.exists() == done  # An earlier answer never stays.
+        return done
+
+    assert complete("demo")
+    assert marker.read_text() == f"{datetime.now(timezone.utc).date()}\n"
+    assert not complete("demo", "other")  # Passed, but nothing was recorded.
+    assert complete("demo")
+    (tree / "src/a.h").write_text("edited")  # An old record is not enough.
+    assert not complete("demo")
+
+
 def test_a_pass_is_portable_between_checkouts(tree: Path) -> None:
     """The next machine has another path and other file times."""
     other = tree.parent / "elsewhere"
@@ -187,7 +209,7 @@ def test_an_unwritable_record_does_not_fail_a_check_that_passed(
 
 
 def test_a_pass_expires_with_the_day(monkeypatch: pytest.MonkeyPatch) -> None:
-    today = ci_skip.context("js_lint")
+    today = {name: ci_skip.context(name) for name in CHECKS}
 
     class Tomorrow(datetime):
         @classmethod
@@ -195,7 +217,13 @@ def test_a_pass_expires_with_the_day(monkeypatch: pytest.MonkeyPatch) -> None:
             return cls(2999, 1, 1, tzinfo=tz)
 
     monkeypatch.setattr(ci_skip, "datetime", Tomorrow)
-    assert ci_skip.context("js_lint") != today
+    expired = {name for name in CHECKS if ci_skip.context(name) != today[name]}
+    assert expired == set(CHECKS) - {"rust_lint_tests"}
+
+
+def test_a_pass_that_does_not_expire_needs_a_pinned_rust() -> None:
+    text = (PROJECT_ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
+    assert re.search(r'^channel = "\d+\.\d+\.\d+"$', text, re.MULTILINE)
 
 
 def test_js_inputs_cover_every_module_the_lint_command_imports() -> None:

@@ -387,9 +387,19 @@ private:
     shared_ptr<detector::Vibe> getVibeDetector() FL_NO_EXCEPT;
 
     // Auto-pump support (used by CFastLED::add(Config))
-    fl::task::Handle mAutoTask;
+    // Stops the pump together with its Processor. The pump feeds only the
+    // Processor it was created for, so a copy does not take it over.
+    struct AutoTask {
+        fl::task::Handle mHandle;
+        AutoTask() FL_NO_EXCEPT = default;
+        AutoTask(const AutoTask&) FL_NO_EXCEPT;
+        AutoTask& operator=(const AutoTask&) FL_NO_EXCEPT;
+        ~AutoTask() FL_NO_EXCEPT;
+    };
+    AutoTask mAutoTask;
     fl::shared_ptr<IInput> mAudioInput;
 
+    // Returns null when out of memory.
     static fl::shared_ptr<Processor> createWithAutoInput(
         fl::shared_ptr<IInput> input) FL_NO_EXCEPT;
     friend class AudioManager;
