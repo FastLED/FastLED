@@ -5,7 +5,12 @@ import sys
 import time
 from pathlib import Path
 
-from running_process import CompletedProcess, RunningProcess
+from running_process import (
+    CompletedProcess,
+    RunningProcess,
+    TimeoutExpired,
+    kill_process_tree,
+)
 
 from ci.cpp_lint_cache import (
     check_cpp_files_changed,
@@ -150,6 +155,37 @@ def run_noexcept_check(run_tidy: bool) -> bool:
         "ci/tools/check_noexcept.py and ci/tools/check_array_params.py"
     )
     return True
+
+
+# A cold build took 11 minutes on a busy CI runner.
+LINTER_BUILD_TIMEOUT = 1800.0
+LINTER_BUILD_COMMAND = ["uv", "run", "python", "-m", "ci.lint_cpp.rust_binary_cache"]
+
+
+def build_cpp_linter(no_fingerprint: bool, use_rust_cpp_lint: bool) -> None:
+    """Build the Rust C++ linter if run_cpp_lint() will need it.
+
+    Separate from run_cpp_lint() so that a cold build does not use up the time
+    limit of the checks. It is its own process so that a stuck build is stopped
+    with everything it started; a survivor would keep the build lock.
+    """
+    if not use_rust_cpp_lint:
+        return
+    if not no_fingerprint and not check_cpp_files_changed():
+        return
+    try:
+        result = RunningProcess.run(
+            LINTER_BUILD_COMMAND,
+            capture_output=False,
+            timeout=LINTER_BUILD_TIMEOUT,
+            on_timeout=lambda process: kill_process_tree(process.pid),
+        )
+    except TimeoutExpired:
+        raise RuntimeError(
+            f"building the Rust C++ linter took more than {LINTER_BUILD_TIMEOUT:.0f}s"
+        )
+    if result.returncode != 0:
+        raise RuntimeError("the Rust C++ linter could not be built")
 
 
 def run_cpp_lint(

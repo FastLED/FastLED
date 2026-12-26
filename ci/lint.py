@@ -25,6 +25,7 @@ from ci.lint.root_project_ini_lockdown import (
 )
 from ci.lint.root_project_ini_lockdown import check as run_root_ini_lockdown_lint
 from ci.lint.stage_impls import (
+    build_cpp_linter,
     run_clang_tidy,
     run_cpp_lint,
     run_cpp_lint_single_file,
@@ -229,6 +230,9 @@ def create_stages(args: LintArgs) -> list[LintStage]:
                 name="cpp_linting",
                 display_name="C++ LINTING",
                 run_fn=run_cpp_and_iwyu,
+                prepare_fn=lambda: build_cpp_linter(
+                    args.no_fingerprint, args.use_rust_cpp_lint
+                ),
                 timeout=600.0,  # Combined timeout for C++ + IWYU + clang-tidy
             )
         )

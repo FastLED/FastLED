@@ -3,8 +3,10 @@
 import _thread  # noqa: F401 - Required for KBI linter
 import os
 import tempfile
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
 
 from ci.lint.duration_tracker import DurationTracker
@@ -35,6 +37,7 @@ class LintOrchestrator:
         self.parallel = parallel
         self.tmpdir: Path | None = None
         self.stage_futures: dict[str, Future[tuple[bool, str]]] = {}
+        self.stage_prepared = {stage.name: threading.Event() for stage in stages}
         self.stage_metadata: dict[str, dict[str, str]] = {}
 
     def run(self) -> bool:
@@ -92,6 +95,7 @@ class LintOrchestrator:
 
                 future = self.stage_futures[stage.name]
                 try:
+                    self.stage_prepared[stage.name].wait()
                     success, detail = future.result(timeout=stage.timeout)
                     if success:
                         print(f"  ✅ {stage.name} completed")
@@ -99,14 +103,14 @@ class LintOrchestrator:
                         suffix = f": {detail}" if detail else ""
                         print(f"  ❌ {stage.name} FAILED{suffix}")
                         failed_stages.append(stage.name)
-                except TimeoutError:
+                except FutureTimeoutError:  # Not the built-in before Python 3.11.
                     print(f"  ❌ {stage.name} TIMEOUT (>{stage.timeout}s)")
                     failed_stages.append(stage.name)
                 except KeyboardInterrupt:
                     _thread.interrupt_main()
                     raise
                 except Exception as e:
-                    print(f"  ❌ {stage.name} ERROR: {e}")
+                    print(f"  ❌ {stage.name} ERROR: {e!r}")
                     failed_stages.append(stage.name)
 
         parallel_duration = time.time() - parallel_start
@@ -137,6 +141,12 @@ class LintOrchestrator:
             self.tracker.start_stage(stage.name)
 
             # Run the stage
+            try:
+                if stage.prepare_fn is not None:
+                    stage.prepare_fn()
+            except RuntimeError as e:
+                print(f"  ❌ {stage.name} FAILED: Exception: {e}")
+                return False
             success = stage.run_fn()
 
             # End the stage and record duration
@@ -161,6 +171,11 @@ class LintOrchestrator:
 
         try:
             # Execute the stage
+            try:
+                if stage.prepare_fn is not None:
+                    stage.prepare_fn()
+            finally:
+                self.stage_prepared[stage.name].set()  # Its time limit starts now.
             success = stage.run_fn()
 
             # Record duration in metadata
