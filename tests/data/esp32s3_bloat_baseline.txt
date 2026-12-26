@@ -606,4 +606,7 @@
 # symbols is unchanged (302270 B), only the alignment of a few RMT5, Wi-Fi and
 # string functions moved. The gate measures 321483 -> 321487 B (+4 B) on
 # 3dce52e937. Pin = the measured image.
-321487
+# #5881 Preserve bitsets, maps and lines on allocation failure. Matched Blink
+# builds on 707ec75cae and 5f07c5ab09 measure 321487 -> 321495 B (+8 B),
+# with size changes in string and vector helpers. RAM stays at 22679 B.
+321495

@@ -119,27 +119,43 @@ template <typename NumberT = float> class LineSimplifier {
 
     template <typename VectorType>
     void simplifyT(const fl::span<const Point> &polyLine, VectorType *out) FL_NO_EXCEPT {
-        // run the simplification algorithm
-        simplifyInternal(polyLine);
-
-        // copy the result to the output slice
-        out->assign(mSimplified.begin(), mSimplified.end());
+        const bool simplified = simplifyInternal(polyLine);
+        if (!simplified && !out->empty()) {
+            // An aliased input is already in place; assign would destroy it.
+            const Point *begin = out->data();
+            if (polyLine.data() >= begin && polyLine.data() < begin + out->size()) {
+                return;
+            }
+        }
+        // assign clears first. Make room for the entire result (or the
+        // original line on failure) before discarding the previous output.
+        const fl::size count = simplified ? mSimplified.size() : polyLine.size();
+        out->reserve(count);
+        if (out->capacity() < count) return;
+        if (simplified) {
+            out->assign(mSimplified.begin(), mSimplified.end());
+        } else {
+            out->assign(polyLine.data(), polyLine.data() + count);
+        }
     }
     // Runs in O(n) allocations: one bool‐array + one index stack + one output
-    // vector
-    void simplifyInternal(const fl::span<const Point> &polyLine) FL_NO_EXCEPT {
+    // vector. Returns false when out of memory; mSimplified is then incomplete.
+    bool simplifyInternal(const fl::span<const Point> &polyLine) FL_NO_EXCEPT {
         mSimplified.clear();
         int n = polyLine.size();
         if (n < 2) {
             if (n) {
                 mSimplified.assign(polyLine.data(), polyLine.data() + n);
             }
-            return;
+            return mSimplified.size() == static_cast<fl::size>(n);
         }
         const NumberT minDist2 = mMinDistance * mMinDistance;
 
         // mark all points as “kept” initially
         keep.assign(n, 1);
+        if (keep.size() < static_cast<fl::u32>(n)) {
+            return false;
+        }
 
         // explicit stack of (start,end) index pairs
         indexStack.clear();
@@ -195,10 +211,14 @@ template <typename NumberT = float> class LineSimplifier {
         // collect survivors
         mSimplified.clear();
         mSimplified.reserve(n);
+        fl::size kept = 0;
         for (int i = 0; i < n; ++i) {
-            if (keep[i])
+            if (keep[i]) {
                 mSimplified.push_back(polyLine[i]);
+                ++kept;
+            }
         }
+        return mSimplified.size() == kept;
     }
 
   private:

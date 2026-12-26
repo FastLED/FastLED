@@ -1,6 +1,7 @@
 // test.cpp
 // g++ --std=c++11 test.cpp -o test && ./test
 
+#include "fl/stl/malloc.h"
 #include "fl/stl/set.h"
 
 #include "fl/stl/unordered_map.h"
@@ -1904,6 +1905,110 @@ FL_TEST_CASE("insert works for a type without a copy constructor") {
         value.v = i;
         FL_REQUIRE(m.insert(1, value).first != m.end());
         FL_CHECK_EQ(m.at(1).v, i);
+    }
+}
+
+namespace {
+int gMapMallocBudget = 0;
+bool gMapMallocRefused = false;
+bool gMapMallocOnlyOne = false;
+bool allowMapMalloc(size_t) FL_NO_EXCEPT {
+    if (gMapMallocBudget > 0) {
+        --gMapMallocBudget;
+        return true;
+    }
+    gMapMallocRefused = true;
+    if (gMapMallocOnlyOne) gMapMallocBudget = 1000000;
+    return false;
+}
+
+// Runs `f` and refuses the allocation after the first `budget` ones, alone or
+// with all later ones. Returns whether one was refused.
+template <typename F> bool withMallocBudget(int budget, bool only_one, F f) {
+    gMapMallocOnlyOne = only_one;
+    gMapMallocBudget = budget;
+    gMapMallocRefused = false;
+    fl::libc_impl::set_malloc_hook(allowMapMalloc);
+    f();
+    fl::libc_impl::set_malloc_hook(nullptr);
+    return gMapMallocRefused;
+}
+
+// The map holds exactly the keys 0..n-1 with value key + 1, and can still grow.
+void checkMapIntact(SmallMap& m, int n) {
+    FL_REQUIRE_EQ(m.size(), static_cast<fl::size>(n));
+    int seen = 0;
+    for (const auto& kv : m) {
+        FL_REQUIRE_EQ(kv.second, kv.first + 1);
+        ++seen;
+    }
+    FL_REQUIRE_EQ(seen, n);
+    for (int i = 0; i < n; ++i) {
+        FL_REQUIRE(m.contains(i));
+    }
+    for (int i = n; i < 3000; ++i) {
+        FL_REQUIRE(m.insert(i, i + 1).second);
+    }
+    FL_CHECK_EQ(m.size(), 3000u);
+    for (int i = 0; i < 3000; ++i) {
+        FL_REQUIRE(m.contains(i));
+    }
+}
+} // namespace
+
+// Above 1024 buckets the map's bitsets live on the heap.
+FL_TEST_CASE("a map survives every failing allocation above 1024 buckets #5881") {
+    for (bool only_one : {false, true}) {
+        int budget = 0;
+        for (bool refused = true; refused; ++budget) {
+            FL_REQUIRE_LT(budget, 100);
+            SmallMap m;
+            for (int i = 0; i < 600; ++i) m.insert(i, i + 1);
+            FL_REQUIRE_EQ(m.bucket_count(), 1024u);
+            int n = 600;
+            refused = withMallocBudget(budget, only_one, [&]() {
+                while (n < 3000 && m.insert(n, n + 1).second) ++n;
+            });
+            FL_CHECK_GE(n, 1024);  // the old table is used up first
+            checkMapIntact(m, n);
+        }
+        FL_CHECK_GT(budget, 4);
+    }
+}
+
+FL_TEST_CASE("map copies above 1024 buckets are whole or empty without memory #5881") {
+    SmallMap big;
+    for (int i = 0; i < 1500; ++i) big.insert(i, i + 1);
+    FL_REQUIRE_GT(big.bucket_count(), 1024u);
+    for (bool only_one : {false, true}) {
+        int budget = 0;
+        for (bool refused = true; refused; ++budget) {
+            FL_REQUIRE_LT(budget, 100);
+            SmallMap assigned;
+            assigned.insert(1, 2);
+            refused = withMallocBudget(budget, only_one, [&]() { assigned = big; });
+            // One refused allocation can be made up for by a later one.
+            FL_CHECK((assigned.size() == 1500u || (refused && assigned.empty())));
+            checkMapIntact(assigned, static_cast<int>(assigned.size()));
+        }
+        FL_CHECK_GT(budget, 3);
+        budget = 0;
+        for (bool refused = true; refused; ++budget) {
+            FL_REQUIRE_LT(budget, 100);
+            bool inserted = false, sized_empty = false;
+            bool copied = false, copy_empty = false;
+            refused = withMallocBudget(budget, only_one, [&]() {
+                SmallMap sized(2048);
+                sized.insert(7, 8);
+                inserted = sized.size() == 1u && sized.contains(7) && sized.at(7) == 8;
+                sized_empty = sized.empty() && !sized.contains(7);
+                SmallMap copy(big);
+                copied = copy == big;
+                copy_empty = copy.empty();
+            });
+            FL_CHECK((inserted || (refused && sized_empty)));
+            FL_CHECK((copied || (refused && copy_empty)));
+        }
     }
 }
 
