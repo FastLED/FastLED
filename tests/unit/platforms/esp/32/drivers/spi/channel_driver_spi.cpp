@@ -111,7 +111,10 @@ FL_TEST_CASE("ChannelEngineSpi - one-chunk mode sends only strips that fit in on
     const auto first = log.find("ERROR: SPI: the strip on pin");
     FL_CHECK(first != fl::string::npos);
     FL_CHECK(log.find("ERROR: SPI: the strip on pin", first + 1) == fl::string::npos);
-    FL_CHECK(log.find("Fix: leave fl::Bus::SPI out of the sketch") != fl::string::npos);
+    // Not FastLED.enable<fl::Bus::RMT>(): addLeds() never constructs that driver.
+    FL_CHECK(log.find("Fix: leave fl::Bus::SPI out of the sketch or replace it with "
+                      "fl::Bus::RMT") != fl::string::npos);
+    FL_CHECK(log.find("enable<") == fl::string::npos);
     mock.reset();
 }
 

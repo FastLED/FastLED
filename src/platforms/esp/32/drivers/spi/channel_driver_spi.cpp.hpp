@@ -380,9 +380,9 @@ void ChannelEngineSpi::rerouteLongStrip(const ChannelDataPtr& channelData) FL_NO
         reported = true;
         FL_ERROR("SPI: the strip on pin " << channelData->getPin() << " is not shown. It has "
                  << leds << " LEDs, but on this chip SPI can send at most " << max_leds
-                 << " without a gap that resets the strip. Fix: leave fl::Bus::SPI out of the sketch,"
-                 << " or call FastLED.enable<fl::Bus::" << kLongStripDriver
-                 << ">(), or use shorter strips.");
+                 << " without a gap that resets the strip. Fix: leave fl::Bus::SPI out of the sketch"
+                 << " or replace it with fl::Bus::" << kLongStripDriver
+                 << ", or use shorter strips.");
     }
 }
 
