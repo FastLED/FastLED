@@ -606,4 +606,7 @@
 # symbols is unchanged (302270 B), only the alignment of a few RMT5, Wi-Fi and
 # string functions moved. The gate measures 321483 -> 321487 B (+4 B) on
 # 3dce52e937. Pin = the measured image.
-321487
+# #5873 Preserve 64-bit JSON integers and reject incomplete parses on allocation
+# failure. Blink image_flash on 707ec75cae -> db89e03cab measures 321487 ->
+# 321503 B (+16 B). RAM is unchanged at 22679 B.
+321503
