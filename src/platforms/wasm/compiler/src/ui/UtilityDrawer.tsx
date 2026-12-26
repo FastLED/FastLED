@@ -1,5 +1,5 @@
 import { CloseIcon } from './icons.tsx';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   DEFAULT_VIDEO_SETTINGS,
   LOG_DOCK_DEFAULT_HEIGHT,
@@ -8,6 +8,12 @@ import {
   maxLogDockHeight,
 } from '../engine/store.ts';
 import type { JsonInspectorEvent, VideoSettings } from '../engine/types.ts';
+import {
+  QUALITY_PRESETS,
+  matchingQualityPreset,
+  pickSupportedMimeType,
+  probeVideoCodecs,
+} from '../engine/videoRecorder.ts';
 import { LogDockPanel } from './LogView.tsx';
 
 export interface UtilityDrawerProps {
@@ -246,10 +252,35 @@ export interface VideoSettingsModalProps {
 export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSettingsModalProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [draft, setDraft] = useState<VideoSettings>(settings);
+  // Asked each time the dialog opens: the answer belongs to this browser.
+  const codecs = useMemo(() => (open ? probeVideoCodecs() : []), [open]);
+  const [replaced, setReplaced] = useState<string | null>(null);
+
+  // A codec this browser cannot record would fail when recording starts;
+  // show the one that will be used instead, and say which one it replaces.
+  const showUsable = useCallback((wanted: VideoSettings) => {
+    const usable = pickSupportedMimeType(wanted.videoCodec);
+    if (usable && usable !== wanted.videoCodec) {
+      setDraft({ ...wanted, videoCodec: usable });
+      setReplaced(wanted.videoCodec);
+    } else {
+      setDraft(wanted);
+      setReplaced(null);
+    }
+  }, []);
 
   useEffect(() => {
-    setDraft(settings);
-  }, [settings, open]);
+    if (!open) {
+      setDraft(settings);
+      setReplaced(null);
+      return;
+    }
+    showUsable(settings);
+  }, [settings, open, showUsable]);
+
+  const noCodec = open && codecs.every((c) => !c.supported);
+  const label = (mime: string): string => codecs.find((c) => c.mime === mime)?.label ?? mime;
+  const preset = matchingQualityPreset(draft);
 
   useEffect(() => {
     const dlg = dialogRef.current;
@@ -295,6 +326,26 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
 
       <div className="fl-dialog-body">
         <div className="fl-control">
+          <span className="fl-control-label" id="video-quality-label">
+            Quality
+          </span>
+          <div className="fl-segmented" role="group" aria-labelledby="video-quality-label">
+            {QUALITY_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                aria-pressed={preset?.id === p.id}
+                title={`${p.hint}. The recording keeps the canvas's resolution.`}
+                onClick={() =>
+                  setDraft((d) => ({ ...d, videoBitrate: p.videoBitrate, audioBitrate: p.audioBitrate, fps: p.fps }))
+                }
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="fl-control">
           <label className="fl-control-label" htmlFor="video-codec">
             Video Codec
           </label>
@@ -302,14 +353,25 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
             id="video-codec"
             className="fl-select-input"
             value={draft.videoCodec}
-            onChange={(e) => setDraft((d) => ({ ...d, videoCodec: e.target.value }))}
+            aria-describedby="video-codec-note"
+            onChange={(e) => {
+              setReplaced(null);
+              setDraft((d) => ({ ...d, videoCodec: e.target.value }));
+            }}
           >
-            <option value="video/mp4;codecs=avc1.42E01E">H.264 Baseline (MP4)</option>
-            <option value="video/webm;codecs=vp8">VP8 (WebM — Fast)</option>
-            <option value="video/webm;codecs=vp9">VP9 (WebM — Balanced)</option>
-            <option value="video/webm">WebM (Auto)</option>
-            <option value="video/webm;codecs=av1">AV1 (WebM — High Quality)</option>
+            {codecs.map((c) => (
+              <option key={c.mime} value={c.mime} disabled={!c.supported}>
+                {c.supported ? c.label : `${c.label} — not supported by this browser`}
+              </option>
+            ))}
           </select>
+          <p id="video-codec-note" className="fl-control-note" role="status">
+            {noCodec
+              ? 'This browser cannot record any of these codecs.'
+              : replaced
+                ? `${label(replaced)} is not supported by this browser. Using ${label(draft.videoCodec)}.`
+                : ''}
+          </p>
         </div>
 
         <div className="fl-control">
@@ -393,7 +455,7 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
           id="video-settings-reset"
           type="button"
           className="fl-btn"
-          onClick={() => setDraft({ ...DEFAULT_VIDEO_SETTINGS })}
+          onClick={() => showUsable({ ...DEFAULT_VIDEO_SETTINGS })}
         >
           Reset Defaults
         </button>

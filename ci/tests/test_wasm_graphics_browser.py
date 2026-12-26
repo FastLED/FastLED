@@ -933,3 +933,112 @@ def test_regex_search_runs_in_a_worker_with_a_deadline(graphics_page: Page) -> N
         "slowStaysOff": True,
         "unavailable": "unavailable",
     }
+
+
+def test_telemetry_and_recording_helpers(graphics_page: Page) -> None:
+    result = cast(
+        dict[str, object],
+        graphics_page.evaluate(
+            """async () => {
+        const t = await import('/src/engine/telemetry.ts');
+        const v = await import('/src/engine/videoRecorder.ts');
+        const out = {};
+        const history = new t.TelemetryHistory();
+        const buf = new Float32Array(t.TELEMETRY_SAMPLES);
+        out.empty = [history.length, history.read('fps', buf)];
+        history.push(60, 2);
+        history.push(30, 4);
+        history.push(NaN, Infinity);
+        out.three = [history.read('fps', buf), Array.from(buf.slice(0, 3)),
+                     history.read('frameMs', buf), Array.from(buf.slice(0, 3))];
+        for (let i = 0; i < 100; i += 1) history.push(i, i * 2);
+        const count = history.read('fps', buf);
+        // A full ring holds the newest 60, oldest first.
+        out.full = [history.length, count, buf[0], buf[59], history.version];
+        const short = new Float32Array(4);
+        out.short = [history.read('fps', short), Array.from(short)];
+        history.clear();
+        out.cleared = [history.length, history.read('fps', buf)];
+
+        const strip = (bytes) => ({strip_id: 0, pixel_data: new Uint8Array(bytes)});
+        out.current = [
+          t.estimateMilliamps([]),
+          t.estimateMilliamps([strip([255, 255, 255])]),
+          t.estimateMilliamps([strip([255, 0, 0]), strip([0, 0, 0, 0, 0, 255])]),
+        ];
+        out.currentText = [t.formatCurrent(0), t.formatCurrent(-3), t.formatCurrent(59.6),
+                           t.formatCurrent(999.4), t.formatCurrent(1000), t.formatCurrent(12345)];
+        out.elapsed = [t.formatElapsed(-5), t.formatElapsed(0), t.formatElapsed(14999), t.formatElapsed(61000),
+                       t.formatElapsed(3599999), t.formatElapsed(3600000), t.formatElapsed(3725000)];
+
+        // The sparkline puts the newest sample at the right edge and fits the tallest value.
+        const canvas = document.createElement('canvas');
+        canvas.width = 120; canvas.height = 40;
+        const ctx = canvas.getContext('2d');
+        const inked = () => {
+          const d = ctx.getImageData(0, 0, 120, 40).data;
+          let minX = 999, maxX = -1, n = 0;
+          for (let i = 3; i < d.length; i += 4) {
+            if (d[i] > 0) { const x = ((i - 3) / 4) % 120; minX = Math.min(minX, x); maxX = Math.max(maxX, x); n += 1; }
+          }
+          return [n > 0, minX, maxX];
+        };
+        t.drawSparkline(ctx, 120, 40, [{values: new Float32Array(60), count: 0, color: '#fff'}]);
+        out.sparkEmpty = inked()[0];
+        const few = new Float32Array(60); few.set([1, 5, 3]);
+        t.drawSparkline(ctx, 120, 40, [{values: few, count: 3, color: '#fff'}]);
+        const [any, minX, maxX] = inked();
+        out.sparkFew = [any, minX > 100, maxX >= 116];
+        const flat = new Float32Array(60);
+        t.drawSparkline(ctx, 120, 40, [{values: flat, count: 60, color: '#fff'}]);
+        out.sparkFlat = inked()[0];
+
+        const webmOnly = (mime) => mime.startsWith('video/webm') && !mime.includes('av1');
+        out.probed = v.probeVideoCodecs(webmOnly).map((c) => [c.mime, c.supported]);
+        out.pick = [
+          v.pickSupportedMimeType('video/webm;codecs=vp8', webmOnly),
+          v.pickSupportedMimeType('video/mp4;codecs=avc1.42E01E', webmOnly),
+          v.pickSupportedMimeType('video/mp4;codecs=avc1.42E01E', (m) => m === 'video/webm'),
+          v.pickSupportedMimeType('video/webm', () => false),
+          v.pickSupportedMimeType('', webmOnly),
+        ];
+        const base = {videoCodec: 'video/webm', audioCodec: 'opus'};
+        out.presets = v.QUALITY_PRESETS.map((p) => [p.id, p.label, v.matchingQualityPreset({...base, ...p})?.id]);
+        out.noPreset = v.matchingQualityPreset({...base, videoBitrate: 8, audioBitrate: 128, fps: 60});
+        return out;
+    }"""
+        ),
+    )
+    assert result == {
+        "empty": [0, 0],
+        "three": [3, [60, 30, 0], 3, [2, 4, 0]],
+        "full": [60, 60, 40, 99, 103],
+        "short": [4, [96, 97, 98, 99]],
+        "cleared": [0, 0],
+        "current": [0, 60, 40],
+        "currentText": ["0 mA", "0 mA", "60 mA", "999 mA", "1.00 A", "12.35 A"],
+        "elapsed": ["00:00", "00:00", "00:14", "01:01", "59:59", "1:00:00", "1:02:05"],
+        "sparkEmpty": False,
+        "sparkFew": [True, True, True],
+        "sparkFlat": True,
+        "probed": [
+            ["video/mp4;codecs=avc1.42E01E", False],
+            ["video/webm;codecs=vp8", True],
+            ["video/webm;codecs=vp9", True],
+            ["video/webm", True],
+            ["video/webm;codecs=av1", False],
+        ],
+        "pick": [
+            "video/webm;codecs=vp8",
+            "video/webm;codecs=vp9",
+            "video/webm",
+            "",
+            "video/webm;codecs=vp9",
+        ],
+        "presets": [
+            ["web-720p", "Web 720p", "web-720p"],
+            ["high-1080p", "High 1080p", "high-1080p"],
+            ["lossless-like", "Lossless-like", "lossless-like"],
+        ],
+        "noPreset": None,
+    }

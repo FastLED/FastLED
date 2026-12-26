@@ -58,6 +58,10 @@
   --fl-track: rgba(15, 23, 42, 0.18);
 }
 
+:root[data-theme='light'] .fl-telemetry-popover {
+  --fl-spark-ms: #b45309;
+}
+
 /*
  * The canvas, the log and inspector drawer and the terminal are dark in
  * every theme: their own colours (log levels, ANSI, LEDs) are chosen for a
@@ -353,6 +357,113 @@ select:focus-visible {
   color: var(--fl-text-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.fl-perf-pill:hover,
+.fl-perf-pill.open {
+  border-color: var(--fl-border-strong);
+  color: var(--fl-text);
+}
+
+/* Telemetry popover: opens under the fps | ms pill, fixed to the viewport */
+.fl-telemetry-popover {
+  --fl-spark-ms: #f59e0b;
+  position: fixed;
+  z-index: 70;
+  width: 290px;
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: 12px;
+  border: 1px solid var(--fl-border-strong);
+  border-radius: var(--fl-radius-md, 8px);
+  background: var(--fl-surface-elevated);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+  color: var(--fl-text);
+  font-size: 12px;
+}
+
+.fl-telemetry-spark {
+  display: block;
+  max-width: 100%;
+  border: 1px solid var(--fl-border);
+  border-radius: var(--fl-radius-sm);
+  background: var(--fl-bg);
+}
+
+.fl-telemetry-legend {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0 10px;
+  font-family: var(--fl-font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fl-telemetry-legend .fps {
+  color: var(--fl-accent);
+}
+
+.fl-telemetry-legend .ms {
+  color: var(--fl-spark-ms);
+}
+
+.fl-telemetry-metrics {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 10px;
+}
+
+.fl-telemetry-metric {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fl-telemetry-metric dt {
+  color: var(--fl-text-muted);
+}
+
+.fl-telemetry-metric dd {
+  margin: 0;
+  font-family: var(--fl-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.fl-telemetry-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fl-telemetry-badges li {
+  padding: 2px 7px;
+  border: 1px solid var(--fl-border);
+  border-radius: 999px;
+  background: var(--fl-bg);
+  color: var(--fl-text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.fl-telemetry-badges li.off {
+  color: var(--fl-danger-text);
+}
+
+.fl-control-note {
+  min-height: 1.3em;
+  margin: 4px 0 0;
+  color: var(--fl-text-muted);
+  font-size: 11.5px;
+}
+
+.fl-select-input option:disabled {
+  color: var(--fl-text-subtle);
 }
 
 /* Workspace Grid: Canvas + Optional Inspector Sidebar */
@@ -621,7 +732,11 @@ select:focus-visible {
   position: absolute;
   top: 10px;
   right: 10px;
+  /* On a phone the recording timer makes the row wider than the frame. */
+  max-width: calc(100% - 20px);
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 6px;
   opacity: 0.25;
@@ -656,6 +771,49 @@ select:focus-visible {
   border-color: var(--fl-danger);
   color: var(--fl-danger);
   background: rgba(239, 68, 68, 0.22);
+}
+
+/* REC 00:14 while a recording runs */
+.fl-rec-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--fl-danger);
+  background: rgba(12, 13, 16, 0.78);
+  color: #fecaca;
+  font-family: var(--fl-font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.fl-rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fl-danger);
+  animation: fl-rec-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes fl-rec-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fl-rec-dot {
+    animation: none;
+  }
 }
 
 .fl-canvas-overlay {
