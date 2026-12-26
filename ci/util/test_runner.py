@@ -42,6 +42,7 @@ else:
 
 
 from ci.util.color_output import print_cache_hit
+from ci.util.cpu_count import cpu_count
 
 
 if TYPE_CHECKING:
@@ -646,13 +647,15 @@ def create_python_test_process(
         "ci/tests",  # Test directory
     ]
 
+    # One worker if NO_PARALLEL is set; a container's CPU limit counts too.
+    workers = min(PYTHON_TEST_WORKERS, cpu_count())
+
     # Add verbose flags only if requested
     if verbose:
         # Live output needs one process: xdist workers cannot pass it on.
         cmd.extend(["-s", "-v"])
-    else:
+    elif workers > 1:
         # loadgroup keeps tests marked `serial` in one worker (see conftest.py).
-        workers = min(PYTHON_TEST_WORKERS, os.cpu_count() or 1)
         cmd.extend(["-n", str(workers), "--dist", "loadgroup"])
 
     # Always show test durations

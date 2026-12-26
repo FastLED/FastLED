@@ -5,14 +5,19 @@ from unittest.mock import patch
 
 import pytest
 
+from ci.util import cpu_count as cpu_count_module
 from ci.util.test_runner import PYTHON_TEST_WORKERS, create_python_test_process
 
 
 pytest_plugins = ["pytester"]
 
 
-def command(*, verbose: bool = False, cpus: int = 64) -> str:
-    with patch.object(os, "cpu_count", return_value=cpus):
+def command(*, verbose: bool = False, cpus: int = 64, no_parallel: str = "") -> str:
+    with (
+        patch.object(os, "cpu_count", return_value=cpus),
+        patch.object(cpu_count_module, "_cgroup_cpu_limit", return_value=None),
+        patch.dict(os.environ, {"NO_PARALLEL": no_parallel}),
+    ):
         return str(create_python_test_process(False, verbose=verbose).command)
 
 
@@ -22,6 +27,10 @@ def test_the_suite_runs_in_several_processes() -> None:
 
 def test_a_small_machine_gets_no_more_workers_than_processors() -> None:
     assert "-n 2 --dist loadgroup" in command(cpus=2)
+
+
+def test_no_parallel_runs_the_suite_in_one_process() -> None:
+    assert " -n " not in command(no_parallel="1")
 
 
 def test_verbose_output_needs_one_process() -> None:
