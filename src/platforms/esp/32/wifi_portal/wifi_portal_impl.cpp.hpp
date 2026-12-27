@@ -27,6 +27,10 @@
 #include <nvs_flash.h>
 // IWYU pragma: end_keep
 
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+extern "C" void phy_bbpll_en_usb(bool en);
+#endif
+
 #include "fl/log/log.h"
 #include "fl/net/wifi_portal/protocol.h"
 #include "fl/net/wifi_portal/wifi_portal.h"
@@ -432,6 +436,7 @@ struct SharedState {
     Credentials mShareCreds;
     PeerInfo mShareTarget;
     u32 mSharePhaseStartMs = 0u;
+    u32 mLastShareRetryMs = 0u;
     u8 mShareAttempts = 0u;
     u8 mShareMaxAttempts = kMaxShareAttemptsPerPass;
     int mShareFd = -1;
@@ -451,6 +456,9 @@ struct SharedState {
 
     esp_event_handler_instance_t mWifiEventInst = nullptr;
     esp_event_handler_instance_t mIpEventInst = nullptr;
+    esp_netif_t* mOwnedStaNetif = nullptr;
+    esp_netif_t* mOwnedApNetif = nullptr;
+    bool mOwnedWifiInit = false;
 };
 
 class Esp32WifiPortal : public IWifiPortal {
@@ -631,11 +639,36 @@ class Esp32WifiPortal : public IWifiPortal {
         if (was_portal) {
             esp_wifi_set_mode(WIFI_MODE_STA);
         }
-        esp_wifi_set_storage(WIFI_STORAGE_FLASH);
-        if (rollback_on_stop) {
-            esp_wifi_disconnect();
-            esp_wifi_set_config(WIFI_IF_STA, &prev_cfg);
-            esp_wifi_connect();
+        esp_netif_t* owned_ap = nullptr;
+        esp_netif_t* owned_sta = nullptr;
+        bool owned_wifi = false;
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            owned_ap = mState->mOwnedApNetif;
+            mState->mOwnedApNetif = nullptr;
+            if (!rollback_on_stop && mState->mOwnedWifiInit) {
+                owned_wifi = true;
+                mState->mOwnedWifiInit = false;
+                owned_sta = mState->mOwnedStaNetif;
+                mState->mOwnedStaNetif = nullptr;
+            }
+        }
+        if (owned_ap) {
+            esp_netif_destroy_default_wifi(owned_ap);
+        }
+        if (owned_wifi) {
+            esp_wifi_stop();
+            esp_wifi_deinit();
+            if (owned_sta) {
+                esp_netif_destroy_default_wifi(owned_sta);
+            }
+        } else {
+            esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+            if (rollback_on_stop) {
+                esp_wifi_disconnect();
+                esp_wifi_set_config(WIFI_IF_STA, &prev_cfg);
+                esp_wifi_connect();
+            }
         }
         scrubBuffer(&prev_cfg, sizeof(prev_cfg));
     }
@@ -1168,7 +1201,9 @@ class Esp32WifiPortal : public IWifiPortal {
             return false;
         }
         if (!esp_netif_get_handle_from_ifkey("WIFI_STA_DEF")) {
-            esp_netif_create_default_wifi_sta();
+            esp_netif_t* sta = esp_netif_create_default_wifi_sta();
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            mState->mOwnedStaNetif = sta;
         }
 
         wifi_mode_t mode = WIFI_MODE_NULL;
@@ -1176,6 +1211,13 @@ class Esp32WifiPortal : public IWifiPortal {
             wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
             if (esp_wifi_init(&cfg) != ESP_OK) {
                 return false;
+            }
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+            phy_bbpll_en_usb(true);
+#endif
+            {
+                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                mState->mOwnedWifiInit = true;
             }
             if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK) {
                 return false;
@@ -1235,7 +1277,9 @@ class Esp32WifiPortal : public IWifiPortal {
         }
 
         if (!esp_netif_get_handle_from_ifkey("WIFI_AP_DEF")) {
-            esp_netif_create_default_wifi_ap();
+            esp_netif_t* ap = esp_netif_create_default_wifi_ap();
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            mState->mOwnedApNetif = ap;
         }
 
         wifi_config_t ap_cfg = {};
@@ -1274,13 +1318,21 @@ class Esp32WifiPortal : public IWifiPortal {
     void stopSetupPortal() FL_NO_EXCEPT {
         closePortalSockets();
         esp_wifi_set_mode(WIFI_MODE_STA);
-        fl::unique_lock<fl::mutex> lock(mState->mMutex);
-        mState->mSnapshot.mPortalActive = false;
-        mState->mPortalTeardownPending = false;
-        if (mState->mSnapshot.mWifiConnected && mState->mSharePhase == SharePhase::NONE) {
-            mState->mSnapshot.mStatus = Status::ONLINE;
+        esp_netif_t* owned_ap = nullptr;
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            owned_ap = mState->mOwnedApNetif;
+            mState->mOwnedApNetif = nullptr;
+            mState->mSnapshot.mPortalActive = false;
+            mState->mPortalTeardownPending = false;
+            if (mState->mSnapshot.mWifiConnected && mState->mSharePhase == SharePhase::NONE) {
+                mState->mSnapshot.mStatus = Status::ONLINE;
+            }
+            mState->mStatusDirty = true;
         }
-        mState->mStatusDirty = true;
+        if (owned_ap) {
+            esp_netif_destroy_default_wifi(owned_ap);
+        }
     }
 
     void openPortalSockets() FL_NO_EXCEPT {
@@ -1885,6 +1937,7 @@ class Esp32WifiPortal : public IWifiPortal {
                     mState->mSnapshot.mStatus = Status::SHARING_PEERS;
                     mState->mSharePhase = SharePhase::JOIN_PEER;
                     mState->mSharePhaseStartMs = now;
+                    mState->mLastShareRetryMs = now;
                     start_periodic_heal = true;
                 }
             }
@@ -1940,6 +1993,7 @@ class Esp32WifiPortal : public IWifiPortal {
                 copyFixedStr(mState->mSnapshot.mIp, sizeof(mState->mSnapshot.mIp), ip_str);
                 mState->mCredTable.markConnected(conn_ssid);
                 mState->mRoam.onConnected(conn_ssid, rssi, now);
+                mState->mHealSched.onOnline(now);
                 mState->mSharePhase = SharePhase::NONE;
                 mState->mPortalTeardownPending = true;
                 mState->mPortalHoldUntilMs = now;
@@ -1991,6 +2045,10 @@ class Esp32WifiPortal : public IWifiPortal {
                 }
                 mState->mRoam.onConnected(conn_ssid, rssi, now);
                 mState->mHealSched.onOnline(now);
+                if (const NetworkRecord* rec = mState->mCredTable.find(conn_ssid)) {
+                    copyToWifiConfig(rec->mSsid, rec->mPass, mState->mHomeWifiCfg);
+                    mState->mHasHomeWifiCfg = true;
+                }
                 if (mState->mSnapshot.mPortalActive) {
                     mState->mPortalTeardownPending = true;
                     mState->mPortalHoldUntilMs = now + mState->mOptions.portal_hold_after_save_ms;
@@ -2050,7 +2108,8 @@ class Esp32WifiPortal : public IWifiPortal {
                 mState->mSharePhase == SharePhase::CHALLENGE_RECV ||
                 mState->mSharePhase == SharePhase::CONNECT_HTTP ||
                 mState->mSharePhase == SharePhase::SEND_HTTP ||
-                mState->mSharePhase == SharePhase::RECV_HTTP) {
+                mState->mSharePhase == SharePhase::RECV_HTTP ||
+                mState->mSharePhase == SharePhase::RESTORE_HOME) {
                 return;
             }
             if (mState->mTxn.isActive()) {
@@ -2323,9 +2382,11 @@ class Esp32WifiPortal : public IWifiPortal {
                     mState->mSnapshot.mIp[0] = '\0';
                     mState->mSharePhase = SharePhase::JOIN_PEER;
                     mState->mSharePhaseStartMs = now;
+                    mState->mLastShareRetryMs = now;
                 } else if (any_attempts) {
                     mState->mSharePhase = SharePhase::RESTORE_HOME;
                     mState->mSharePhaseStartMs = now;
+                    mState->mLastShareRetryMs = now;
                 }
             }
             if (found) {
@@ -2346,12 +2407,23 @@ class Esp32WifiPortal : public IWifiPortal {
         }
 
         if (phase == SharePhase::JOIN_PEER) {
-            if (static_cast<u32>(now - start_ms) >= kPeerJoinTimeoutMs) {
+            bool retry_connect = false;
+            {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                mState->mPeers.markShared(mState->mShareTarget.mApSsid,
-                                          mState->mShareCreds.mGeneration);
-                mState->mSharePhase = SharePhase::PICK_NEXT;
-                mState->mSharePhaseStartMs = now;
+                if (static_cast<u32>(now - start_ms) >= kPeerJoinTimeoutMs) {
+                    mState->mPeers.markShared(mState->mShareTarget.mApSsid,
+                                              mState->mShareCreds.mGeneration);
+                    mState->mHealSched.recordAttempt(mState->mShareTarget.mApSsid, false, now,
+                                                     mState->mOptions.peer_heal_cooldown_ms);
+                    mState->mSharePhase = SharePhase::PICK_NEXT;
+                    mState->mSharePhaseStartMs = now;
+                } else if (static_cast<u32>(now - mState->mLastShareRetryMs) >= kTxnRetryIntervalMs) {
+                    mState->mLastShareRetryMs = now;
+                    retry_connect = true;
+                }
+            }
+            if (retry_connect) {
+                esp_wifi_connect();
             }
             return;
         }
@@ -2626,8 +2698,21 @@ class Esp32WifiPortal : public IWifiPortal {
         }
 
         if (phase == SharePhase::RESTORE_HOME) {
-            if (static_cast<u32>(now - start_ms) >= 12000u) {
+            bool timed_out = false;
+            bool retry_connect = false;
+            {
+                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                if (static_cast<u32>(now - start_ms) >= 12000u) {
+                    timed_out = true;
+                } else if (static_cast<u32>(now - mState->mLastShareRetryMs) >= kTxnRetryIntervalMs) {
+                    mState->mLastShareRetryMs = now;
+                    retry_connect = true;
+                }
+            }
+            if (timed_out) {
                 finishPeerSharing(now);
+            } else if (retry_connect) {
+                esp_wifi_connect();
             }
         }
     }
@@ -2659,6 +2744,7 @@ class Esp32WifiPortal : public IWifiPortal {
             }
             scrubBuffer(&mState->mShareCreds, sizeof(mState->mShareCreds));
             mState->mSharePhaseStartMs = now;
+            mState->mLastShareRetryMs = now;
         }
         esp_wifi_disconnect();
         esp_wifi_set_storage(WIFI_STORAGE_FLASH);
@@ -2803,6 +2889,7 @@ class Esp32WifiPortal : public IWifiPortal {
             // Try the highest-priority non-backed-off saved network safely in RAM
             wifi_config_t cfg = {};
             copyToWifiConfig(failover_cand.mSsid, failover_cand.mPass, cfg);
+            esp_wifi_disconnect();
             esp_wifi_set_storage(WIFI_STORAGE_RAM);
             esp_wifi_set_config(WIFI_IF_STA, &cfg);
             esp_wifi_set_storage(WIFI_STORAGE_FLASH);
