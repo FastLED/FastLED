@@ -369,12 +369,16 @@ class ScopedFlashGate {
 class ScopedHttpClient {
 public:
     ScopedHttpClient(const char* url, bool use_tls, const char* root_cert_pem,
-                     const char* bearer_header, int timeout_ms) FL_NO_EXCEPT
+                     const char* bearer_header, int timeout_ms,
+                     int rx_buffer_size = 0) FL_NO_EXCEPT
         : mHandle(nullptr) {
         esp_http_client_config_t cfg = {};
         cfg.url = url;
         cfg.timeout_ms = timeout_ms;
         cfg.disable_auto_redirect = true;
+        if (rx_buffer_size > 0) {
+            cfg.buffer_size = rx_buffer_size;
+        }
         if (use_tls) {
             cfg.cert_pem = root_cert_pem ? root_cert_pem
                                          : link_detail::defaultRootCertPem();
@@ -1202,7 +1206,7 @@ struct WorkerContext {
             url = job.lan;
             use_tls = false;
             auth = nullptr;  // Security rule: never send device key to LAN peer!
-            timeout_ms = 3000;
+            timeout_ms = 8000;
         } else {
             if (!joinUrl(download_url, sizeof(download_url), cStrOrEmpty(mBaseUrl), "download")) {
                 return false;
@@ -1210,14 +1214,15 @@ struct WorkerContext {
             url = download_url;
             use_tls = mUsesTls;
             auth = mBearer;
-            timeout_ms = 12000;
+            timeout_ms = 25000;
         }
 
         setStatus(fl::net::link::Status::DOWNLOADING);
         if (mStopRequested.load()) {
             return false;
         }
-        ScopedHttpClient http{url, use_tls, customCertOrNull(), auth, timeout_ms};
+        ScopedHttpClient http{url, use_tls, customCertOrNull(), auth, timeout_ms,
+                              static_cast<i32>(kChunkBytes)};
         if (!http.handle()) {
             return false;
         }
