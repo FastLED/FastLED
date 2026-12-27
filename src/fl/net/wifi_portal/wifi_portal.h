@@ -49,8 +49,16 @@ namespace fl {
 namespace net {
 namespace wifi_portal {
 
-/// Maximum number of sibling peers tracked simultaneously (fixed, zero heap).
+/// Maximum number of discovered sibling peers held in the partial peer view.
 static constexpr size_t kMaxPeers = 12u;
+
+/// Fixed RAM cache size for concurrent bidirectional P2P session keys.
+/// Swarms of any size N > 8 degrade gracefully via partial peer views,
+/// tenure-protected LRU rotation, and on-demand session key regeneration.
+static constexpr u8 kMaxPeerSessions = 8u;
+
+/// Maximum payload bytes in a single bidirectional authenticated P2P message.
+static constexpr size_t kMaxPeerMessageLen = 160u;
 
 /// Maximum number of saved Wi-Fi networks in the multi-Wi-Fi credential table.
 static constexpr size_t kMaxSavedNetworks = 6u;
@@ -119,7 +127,11 @@ struct Snapshot {
     bool mHasFleetKey = false;     ///< True when a SHA-256 fleet secret key is loaded
     i8 mRssi = 0;
     u8 mSavedNetworkCount = 0u;
-    u8 mPeerCount = 0u;
+    u8 mPeerCount = 0u;            ///< Partial-view count of discovered peers (<= kMaxPeers)
+    u8 mPeerSessionCount = 0u;     ///< Active RAM-only P2P session keys (<= kMaxPeerSessions)
+    u16 mEstimatedSwarmSize = 0u;  ///< Heuristic swarm size estimate across partial views (IP-deduped)
+    u8 mQuarantinedIpCount = 0u;   ///< Active bad-actor / flood-quarantined source IPs
+    u32 mDroppedFloodPackets = 0u; ///< Total packets dropped by flood/Sybil hardening
     u8 mPeersNeedingWifi = 0u;
     u8 mPeersSharedCount = 0u;
     char mDeviceName[25] = {};
@@ -175,6 +187,20 @@ struct Options {
     /// Permissively discover `FastLED-*-Setup` siblings and share verified
     /// Wi-Fi credentials with them automatically after receiving new creds.
     bool enable_peer_sharing = true;
+
+    /// Periodically scan while online (after `min_dwell_ms`, with per-device
+    /// jitter and OTA inhibit guard) to find distressed `FastLED-*-Setup`
+    /// siblings and autonomously self-heal them with verified credentials.
+    bool enable_periodic_peer_heal = true;
+
+    /// Base interval (ms) between periodic distressed-peer self-heal scans
+    /// while steadily online (0..30 s deterministic per-device stagger added).
+    u32 peer_heal_scan_interval_ms = 120000u;
+
+    /// Base cooldown (ms) per distressed Setup AP after a heal attempt (doubles
+    /// exponentially on repeat/rejected attempts up to 15 min to prevent
+    /// evil-twin or broken-node loops).
+    u32 peer_heal_cooldown_ms = 180000u;
 
     /// Test new credentials in RAM before committing to NVS flash; restore
     /// previous working credentials on failure/timeout.
@@ -273,11 +299,28 @@ class WifiPortal {
     /// Return true if a 32-byte SHA-256 fleet secret key is currently loaded.
     bool hasFleetKey() const FL_NO_EXCEPT;
 
+    /// Send an authenticated bidirectional P2P message over an established
+    /// RAM peer session (unicast by peer_name, or nullptr/"*" to broadcast to
+    /// all established peers). Triggers on-demand challenge-response rekeying
+    /// if a discovered peer does not yet have an established session.
+    bool sendPeerMessage(const char* peer_name, const char* payload) FL_NO_EXCEPT;
+
+    /// Return true if an established RAM-only bidirectional session exists for `peer_name`.
+    bool hasPeerSession(const char* peer_name) const FL_NO_EXCEPT;
+
+    /// Return the heuristic swarm size estimate (distinct non-quarantined peers
+    /// observed across the sliding window, even when swarm size N > 8).
+    u16 estimatedSwarmSize() const FL_NO_EXCEPT;
+
     using StatusCallback = fl::function<void(const wifi_portal::Snapshot&)>;
     using CredentialsSavedCallback = fl::function<void(const char* ssid)>;
+    using PeerMessageCallback = fl::function<void(const char* from_peer, const char* payload)>;
+    using PeerSessionCallback = fl::function<void(const char* peer_name, bool established)>;
 
     void onStatus(StatusCallback cb) FL_NO_EXCEPT;
     void onCredentialsSaved(CredentialsSavedCallback cb) FL_NO_EXCEPT;
+    void onPeerMessage(PeerMessageCallback cb) FL_NO_EXCEPT;
+    void onPeerSession(PeerSessionCallback cb) FL_NO_EXCEPT;
 
   private:
     fl::shared_ptr<fl::platforms::IWifiPortal> mImpl;

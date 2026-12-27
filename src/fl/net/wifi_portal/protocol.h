@@ -25,20 +25,41 @@ namespace wifi_portal {
 
 static constexpr size_t kMaxSsidLen = 32u;
 static constexpr size_t kMaxPassLen = 64u;
-static constexpr size_t kStatusBufCap = 448u;
+static constexpr size_t kStatusBufCap = 512u;
 static constexpr size_t kScanBufCap = 1280u;
 static constexpr size_t kPeersBufCap = 1024u;
 static constexpr size_t kNetworksBufCap = 768u;
 static constexpr size_t kPeerPostBufCap = 480u;
 static constexpr size_t kChallengeBufCap = 320u;
-static constexpr size_t kBeaconBufCap = 192u;
+static constexpr size_t kBeaconBufCap = 384u;
 static constexpr size_t kMaxScanEntries = 14u;
 static constexpr u32 kPeerExpiryMs = 90000u;
+static constexpr u32 kPeerSessionPendingTtlMs = 10000u;
+static constexpr u32 kPeerSessionMinTenureMs = 30000u;
+static constexpr u32 kPeerSessionExpiryMs = 180000u;
+static constexpr u8 kMaxPendingPeerSessions = 2u;
+static constexpr u32 kSwarmEpochMs = 60000u;
+static constexpr size_t kMaxTrackedIps = 8u;
+static constexpr size_t kMaxBackoffPeers = 8u;
+static constexpr u32 kFloodBurstWindowMs = 10000u;
+static constexpr u8 kFloodMaxPktsPerWindow = 12u;
+static constexpr u32 kSybilNameWindowMs = 60000u;
+static constexpr u8 kSybilMaxNamesPerIp = 2u;
+static constexpr u32 kQuarantineBaseMs = 60000u;
+static constexpr u32 kQuarantineMaxMs = 300000u;
+static constexpr u8 kGlobalMaxHandshakesPerWindow = 8u;
+static constexpr u8 kGlobalMaxRekeysPerWindow = 4u;
+static constexpr u32 kRejoinBackoffBaseMs = 5000u;
+static constexpr u32 kRejoinBackoffMaxMs = 60000u;
+static constexpr size_t kMaxHealCooldownEntries = 8u;
+static constexpr u32 kPeerHealMaxCooldownMs = 900000u;  // 15 min cap
+static constexpr u32 kPeerHealStaggerMaxMs = 30000u;    // 0..30 s per-device jitter
 static constexpr size_t kCredentialBlobCap = 12u + kMaxSavedNetworks * 100u + 4u;
 static constexpr size_t kFleetKeyBytes = 32u;
 static constexpr size_t kFleetKeyHexLen = 64u;
 static constexpr size_t kPeerProofBytes = 16u;
 static constexpr size_t kPeerProofHexLen = 32u;
+static constexpr size_t kKeyHalfHexLen = 32u;
 static constexpr size_t kChallengeNonceHexLen = 32u;
 static constexpr size_t kMaxChallengeClientLen = 64u;
 static constexpr u32 kChallengeNonceTtlMs = 30000u;
@@ -94,6 +115,54 @@ struct BeaconMessage {
     char mName[25] = {};
     char mIp[16] = {};
     i8 mRssi = 0;
+};
+
+/// Bidirectional RAM-only peer session lifecycle state (never persisted to NVS).
+enum class PeerSessionState : u8 {
+    EMPTY = 0,
+    PENDING = 1,      ///< Challenge accepted; awaiting peer ACK
+    ESTABLISHED = 2,  ///< Bidirectional session key active in RAM
+};
+
+/// Single ephemeral bidirectional peer session stored in RAM only.
+/// Any live host can reproduce the session key on demand after reboot.
+struct PeerSession {
+    char mName[25] = {};
+    char mIp[16] = {};
+    u8 mSessionKey[kFleetKeyBytes] = {};
+    char mNonce[kChallengeNonceHexLen + 1u] = {};
+    u32 mTxSeq = 0u;
+    u32 mLastRxSeq = 0u;
+    u32 mLastActiveMs = 0u;
+    PeerSessionState mState = PeerSessionState::EMPTY;
+};
+
+/// Unified LAN UDP P2P packet types carried on `beacon_port` (default 41927).
+enum class PeerPacketType : u8 {
+    UNKNOWN = 0,
+    BEACON = 1,     ///< "fl_peer": periodic LAN discovery beacon
+    CHALLENGE = 2,  ///< "fl_chal": initiator sends client challenge + ephemeral key half
+    RESPONSE = 3,   ///< "fl_resp": responder proves fleet key + sends nonce + key half
+    ACK = 4,        ///< "fl_ack":  initiator proves derived session key -> bidirectional open
+    MESSAGE = 5,    ///< "fl_msg":  authenticated bidirectional P2P message with seq
+    REKEY = 6,      ///< "fl_rekey": peer lost RAM session (e.g. reboot) -> trigger re-handshake
+    DENY = 7,       ///< "fl_deny": peer session cap reached (locked at 8 unless Link-unlocked)
+};
+
+/// Parsed LAN UDP packet (beacon, handshake, or authenticated P2P message).
+struct PeerPacket {
+    PeerPacketType mType = PeerPacketType::UNKNOWN;
+    char mFrom[25] = {};
+    char mTo[25] = {};
+    char mIp[16] = {};
+    char mClient[kMaxChallengeClientLen + 1u] = {};
+    char mNonce[kChallengeNonceHexLen + 1u] = {};
+    char mKeyHalf[kKeyHalfHexLen + 1u] = {};
+    char mProof[kPeerProofHexLen + 1u] = {};
+    char mPayload[kMaxPeerMessageLen + 1u] = {};
+    u32 mSeq = 0u;
+    i8 mRssi = 0;
+    bool mHasAuth = false;
 };
 
 /// Transaction decision returned by CredentialTxn.
@@ -280,6 +349,222 @@ class PeerTable {
     u32 mShareGeneration = 0u;
 };
 
+/// Fixed 8-slot RAM-only bidirectional peer session key cache with anti-thrash
+/// eviction hardening. Supports arbitrarily large swarms (N > 8) via graceful
+/// partial-view LRU rotation and on-demand session key regeneration:
+///   - Never stores peer keys in NVS (live hosts reproduce keys on demand).
+///   - At most `kMaxPendingPeerSessions` (2) slots may be PENDING simultaneously,
+///     permanently protecting >= 6 slots from half-open handshake floods.
+///   - Uncompleted PENDING handshakes can NEVER evict an ESTABLISHED peer.
+///   - ESTABLISHED peers are protected by a minimum tenure (`30 s`) so N > 8
+///     swarms rotate cleanly without eviction-thrashing or rejoin storms.
+class PeerSessionTable {
+  public:
+    PeerSessionTable() FL_NO_EXCEPT = default;
+
+    void clear() FL_NO_EXCEPT;
+
+    /// Insert or update a PENDING session (responder side after accepting challenge).
+    /// Enforces `kMaxPendingPeerSessions` and never evicts ESTABLISHED peers.
+    /// Returns false (busy) if no eligible slot is available.
+    bool upsertPending(const char* peer_name, const char* ip,
+                       fl::span<const u8, kFleetKeyBytes> session_key,
+                       const char* server_nonce, u32 now_ms) FL_NO_EXCEPT;
+
+    /// Insert or update an ESTABLISHED session (initiator side after verifying
+    /// challenge response). Evicts expired slots first, then PENDING, then an
+    /// LRU ESTABLISHED peer idle >= `min_tenure_ms` (30 s default).
+    bool upsertEstablished(const char* peer_name, const char* ip,
+                           fl::span<const u8, kFleetKeyBytes> session_key,
+                           const char* server_nonce, u32 now_ms,
+                           u32 min_tenure_ms = kPeerSessionMinTenureMs) FL_NO_EXCEPT;
+
+    /// Promote a PENDING session to ESTABLISHED after verifying initiator ACK.
+    bool promoteToEstablished(const char* peer_name, u32 now_ms) FL_NO_EXCEPT;
+
+    /// Lookup session by peer name (PENDING or ESTABLISHED).
+    const PeerSession* find(const char* peer_name) const FL_NO_EXCEPT;
+    const PeerSession* findEstablished(const char* peer_name) const FL_NO_EXCEPT;
+
+    /// Allocate next monotonic outbound sequence number for an ESTABLISHED session.
+    bool nextTxSeq(const char* peer_name, u32& out_seq, u32 now_ms) FL_NO_EXCEPT;
+
+    /// Validate and advance monotonic inbound sequence number (anti-replay).
+    bool acceptRxSeq(const char* peer_name, u32 seq, const char* ip, u32 now_ms) FL_NO_EXCEPT;
+
+    /// Refresh liveness & IP from LAN beacon (keeps active session alive).
+    void touch(const char* peer_name, const char* ip, u32 now_ms) FL_NO_EXCEPT;
+
+    /// Remove and scrub a peer session from RAM.
+    bool remove(const char* peer_name) FL_NO_EXCEPT;
+
+    /// Expire stale PENDING (10 s) and inactive ESTABLISHED (180 s) sessions,
+    /// scrubbing all expired session keys from RAM.
+    size_t pruneExpired(u32 now_ms,
+                        u32 pending_ttl_ms = kPeerSessionPendingTtlMs,
+                        u32 session_ttl_ms = kPeerSessionExpiryMs) FL_NO_EXCEPT;
+
+    u8 countEstablished() const FL_NO_EXCEPT;
+    u8 countPending() const FL_NO_EXCEPT;
+    u8 countActive() const FL_NO_EXCEPT;
+    const PeerSession* slots() const FL_NO_EXCEPT { return mSlots; }
+
+  private:
+    PeerSession mSlots[kMaxPeerSessions];
+};
+
+/// 20-byte RAM Linear-Counting swarm size estimator (2-epoch 64-bit sketch).
+/// Tracks distinct non-quarantined peer IPs (immune to single-IP name flooding)
+/// and distinct verified peer names, allowing accurate swarm size heuristics
+/// even when N >> 8 and only a partial view of 8 keys is cached in RAM.
+class SwarmEstimator {
+  public:
+    SwarmEstimator() FL_NO_EXCEPT = default;
+
+    void clear() FL_NO_EXCEPT;
+    void tick(u32 now_ms) FL_NO_EXCEPT;
+
+    /// Record a beacon/packet from a non-quarantined source IP.
+    void observeIp(const char* ip, u32 now_ms) FL_NO_EXCEPT;
+
+    /// Record an authenticated/verified peer name.
+    void observeVerifiedPeer(const char* peer_name, u32 now_ms) FL_NO_EXCEPT;
+
+    /// Heuristic count of distinct peers observed across the 2-epoch sliding window.
+    u16 estimateObserved(u32 now_ms) const FL_NO_EXCEPT;
+    u16 estimateVerified(u32 now_ms) const FL_NO_EXCEPT;
+    u16 estimateSwarmSize(u32 now_ms) const FL_NO_EXCEPT;
+
+  private:
+    u64 mCurrIpMask = 0u;
+    u64 mPrevIpMask = 0u;
+    u64 mCurrAuthMask = 0u;
+    u64 mPrevAuthMask = 0u;
+    u32 mEpochStartMs = 0u;
+    bool mInitialized = false;
+};
+
+/// Mesh-stability & bad-actor hardening controller (pure RAM, zero heap):
+///   1) Per-source-IP Sybil / name-flood guard: quarantines any IP advertising
+///      > 2 distinct device names in 60 s or bursting > 12 packets in 10 s
+///      (exponential quarantine 60 s -> 300 s, self-healing on expiry).
+///   2) Global handshake & rekey token buckets: caps node-wide handshake rate
+///      (8 / 10 s) and rekey rate (4 / 10 s) to prevent mesh rejoin storms.
+///   3) Per-peer exponential rejoin backoff (5 s -> 60 s + jitter) on busy/deny.
+class PeerFloodGuard {
+  public:
+    PeerFloodGuard() FL_NO_EXCEPT = default;
+
+    void clear() FL_NO_EXCEPT;
+
+    /// Check per-IP flood & rapid name-change Sybil rules. Returns false if the
+    /// packet should be silently dropped (source IP quarantined or tripped).
+    bool allowInbound(const char* src_ip, const char* claimed_name, u32 now_ms) FL_NO_EXCEPT;
+
+    /// Global rate limits against distributed thundering-herd rejoin storms.
+    bool allowGlobalHandshake(u32 now_ms) FL_NO_EXCEPT;
+    bool allowGlobalRekey(u32 now_ms) FL_NO_EXCEPT;
+
+    /// Per-peer exponential backoff for outbound handshake / rejoin attempts.
+    bool isPeerBackedOff(const char* peer_name, u32 now_ms) const FL_NO_EXCEPT;
+    void recordPeerBackoff(const char* peer_name, u32 now_ms) FL_NO_EXCEPT;
+    void clearPeerBackoff(const char* peer_name) FL_NO_EXCEPT;
+
+    /// Expire elapsed quarantines and backoffs (self-healing).
+    void prune(u32 now_ms) FL_NO_EXCEPT;
+
+    bool isIpQuarantined(const char* src_ip, u32 now_ms) const FL_NO_EXCEPT;
+    u8 quarantinedIpCount(u32 now_ms) const FL_NO_EXCEPT;
+    u32 droppedPackets() const FL_NO_EXCEPT { return mDroppedPackets; }
+
+  private:
+    struct IpRecord {
+        char mIp[16] = {};
+        u32 mBurstStartMs = 0u;
+        u8 mBurstCount = 0u;
+        u32 mNameWindowStartMs = 0u;
+        u32 mNameHashes[kSybilMaxNamesPerIp] = {};
+        u8 mDistinctNames = 0u;
+        u32 mQuarantineStartMs = 0u;
+        u32 mQuarantineDurationMs = 0u;
+        u8 mStrikes = 0u;
+        u32 mLastSeenMs = 0u;
+        bool mInUse = false;
+        bool mQuarantined = false;
+    };
+
+    struct PeerBackoffRecord {
+        char mName[25] = {};
+        u32 mStartMs = 0u;
+        u32 mDurationMs = 0u;
+        u8 mAttempts = 0u;
+        bool mInUse = false;
+    };
+
+    IpRecord mIps[kMaxTrackedIps];
+    PeerBackoffRecord mBackoffs[kMaxBackoffPeers];
+    u32 mGlobalHsWindowMs = 0u;
+    u8 mGlobalHsCount = 0u;
+    u32 mGlobalRekeyWindowMs = 0u;
+    u8 mGlobalRekeyCount = 0u;
+    u32 mDroppedPackets = 0u;
+};
+
+/// Autonomous periodic distressed-peer self-heal scheduler (pure RAM, zero heap).
+/// Periodically triggers a background 2.4 GHz scan while online to detect
+/// distressed `FastLED-*-Setup` siblings and verify whether they can be healed
+/// with the host's verified Wi-Fi credentials.
+/// Anti-wedge / anti-storm invariants:
+///   - Honors `min_dwell_ms` after connecting so boot SNTP/OTA confirmation finishes.
+///   - Honors `inhibited` lock (never scans or hops during Link OTA downloads).
+///   - Adds deterministic 0..30 s per-device stagger so N online siblings never
+///     synchronized-hop to a distressed node at the same instant.
+///   - Enforces per-AP exponential cooldown (3 min -> 6 min -> 15 min) after every
+///     heal attempt or failed challenge-response so evil twins / broken nodes
+///     cannot repeatedly pull an online device off Home Wi-Fi.
+class PeerHealScheduler {
+  public:
+    PeerHealScheduler() FL_NO_EXCEPT = default;
+
+    void reset(const char* device_name, u32 now_ms) FL_NO_EXCEPT;
+    void onOnline(u32 now_ms) FL_NO_EXCEPT;
+    void onOffline() FL_NO_EXCEPT;
+
+    /// Return true when a periodic distressed-peer scan should be launched now.
+    bool shouldStartScan(u32 now_ms, bool online, bool inhibited,
+                         const Options& opts) FL_NO_EXCEPT;
+
+    /// Pick the strongest distressed `FastLED-*-Setup` peer in `peers` that is
+    /// not currently on heal cooldown. Returns false if none need healing.
+    bool selectDistressedPeer(const PeerTable& peers, u32 now_ms,
+                              PeerInfo& out_peer) const FL_NO_EXCEPT;
+
+    /// Record a heal attempt on `ap_ssid` (succeeded, failed, or evil-twin
+    /// rejected) and apply exponential per-AP cooldown.
+    void recordAttempt(const char* ap_ssid, bool succeeded, u32 now_ms,
+                       u32 base_cooldown_ms) FL_NO_EXCEPT;
+
+    bool isOnCooldown(const char* ap_ssid, u32 now_ms) const FL_NO_EXCEPT;
+    void prune(u32 now_ms) FL_NO_EXCEPT;
+    u32 staggerMs() const FL_NO_EXCEPT { return mStaggerMs; }
+
+  private:
+    struct CooldownEntry {
+        char mApSsid[kMaxSsidLen + 1u] = {};
+        u32 mStartMs = 0u;
+        u32 mDurationMs = 0u;
+        u8 mFailures = 0u;
+        bool mInUse = false;
+    };
+
+    CooldownEntry mCooldowns[kMaxHealCooldownEntries];
+    u32 mOnlineSinceMs = 0u;
+    u32 mLastScanMs = 0u;
+    u32 mStaggerMs = 0u;
+    bool mOnline = false;
+    bool mHasScannedOnce = false;
+};
+
 /// Sanitize `device_name` (alphanumeric, '-', '_') into `out` (<= 18 chars).
 void sanitizeDeviceName(const char* raw_name, char* out, size_t cap) FL_NO_EXCEPT;
 
@@ -381,10 +666,67 @@ size_t formatPeersJson(const PeerTable& peers, char* out, size_t cap) FL_NO_EXCE
 size_t formatSavedNetworksJson(const CredentialTable& table, u32 now_ms,
                                char* out, size_t cap) FL_NO_EXCEPT;
 
-/// Format and parse lightweight LAN UDP fleet discovery beacons.
+/// Format and parse lightweight LAN UDP fleet discovery beacons & P2P frames.
 size_t formatBeaconJson(const char* device_name, const char* ip, i8 rssi,
                         char* out, size_t cap) FL_NO_EXCEPT;
 bool parseBeaconJson(fl::span<const u8> payload, BeaconMessage& out) FL_NO_EXCEPT;
+
+/// Derive a 256-bit ephemeral bidirectional peer session key in RAM from the
+/// accepted challenge-response + exchanged ephemeral key halves.
+bool derivePeerSessionKey(fl::span<const u8, kFleetKeyBytes> fleet_key,
+                          bool has_fleet_key,
+                          const char* initiator_name,
+                          const char* responder_name,
+                          const char* client_str,
+                          const char* server_nonce,
+                          const char* client_key_half,
+                          const char* server_key_half,
+                          fl::span<u8, kFleetKeyBytes> out_session_key) FL_NO_EXCEPT;
+
+/// Compute & verify initiator ACK proof using the newly derived session key.
+bool computePeerAckProof(fl::span<const u8, kFleetKeyBytes> session_key,
+                         const char* initiator_name,
+                         const char* responder_name,
+                         const char* server_nonce,
+                         fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT;
+bool verifyPeerAckProof(fl::span<const u8, kFleetKeyBytes> session_key,
+                        const char* initiator_name,
+                        const char* responder_name,
+                        const char* server_nonce,
+                        const char* proof_hex) FL_NO_EXCEPT;
+
+/// Compute & verify authenticated bidirectional P2P message proof (with monotonic seq).
+bool computePeerMsgProof(fl::span<const u8, kFleetKeyBytes> session_key,
+                         const char* from_peer,
+                         const char* to_peer,
+                         u32 seq,
+                         const char* payload,
+                         fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT;
+bool verifyPeerMsgProof(fl::span<const u8, kFleetKeyBytes> session_key,
+                        const char* from_peer,
+                        const char* to_peer,
+                        u32 seq,
+                        const char* payload,
+                        const char* proof_hex) FL_NO_EXCEPT;
+
+/// Format & parse unified LAN UDP P2P handshake, message, and control frames.
+size_t formatPeerChallengeUdp(const char* from_peer, const char* to_peer,
+                              const char* client_str, const char* client_key_half,
+                              char* out, size_t cap) FL_NO_EXCEPT;
+size_t formatPeerResponseUdp(const char* from_peer, const char* to_peer,
+                             const char* client_str, const char* server_nonce,
+                             const char* server_key_half, const char* proof_hex,
+                             char* out, size_t cap) FL_NO_EXCEPT;
+size_t formatPeerAckUdp(const char* from_peer, const char* to_peer,
+                        const char* server_nonce, const char* ack_proof_hex,
+                        char* out, size_t cap) FL_NO_EXCEPT;
+size_t formatPeerMessageUdp(const char* from_peer, const char* to_peer,
+                            u32 seq, const char* payload, const char* proof_hex,
+                            char* out, size_t cap) FL_NO_EXCEPT;
+size_t formatPeerControlUdp(const char* type_tag, const char* from_peer,
+                            const char* to_peer, const char* reason,
+                            char* out, size_t cap) FL_NO_EXCEPT;
+bool parsePeerPacket(fl::span<const u8> payload, PeerPacket& out) FL_NO_EXCEPT;
 
 /// Return the embedded zero-dependency captive portal HTML page.
 const char* portalHtml() FL_NO_EXCEPT;

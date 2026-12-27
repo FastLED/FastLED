@@ -1039,7 +1039,9 @@ void PeerTable::upsertOnlinePeer(const char* name, const char* ip, i8 rssi, u32 
     if (!name || name[0] == '\0') return;
     size_t idx = mCount;
     for (size_t i = 0u; i < mCount; ++i) {
-        if (fl::strcmp(mPeers[i].mName, name) == 0) {
+        if (fl::strcmp(mPeers[i].mName, name) == 0 ||
+            (!mPeers[i].mNeedsWifi && ip && ip[0] != '\0' &&
+             fl::strcmp(mPeers[i].mIp, ip) == 0)) {
             idx = i;
             break;
         }
@@ -2042,6 +2044,14 @@ size_t formatStatusJson(const Snapshot& snap, char* out, size_t cap) FL_NO_EXCEP
     w.appendU32(snap.mSavedNetworkCount);
     w.appendStr(",\"peers\":");
     w.appendU32(snap.mPeerCount);
+    w.appendStr(",\"peer_sessions\":");
+    w.appendU32(snap.mPeerSessionCount);
+    w.appendStr(",\"swarm_est\":");
+    w.appendU32(snap.mEstimatedSwarmSize);
+    w.appendStr(",\"quarantined_ips\":");
+    w.appendU32(snap.mQuarantinedIpCount);
+    w.appendStr(",\"dropped_flood\":");
+    w.appendU32(snap.mDroppedFloodPackets);
     w.appendStr(",\"shared\":");
     w.appendU32(snap.mPeersSharedCount);
     w.appendStr(",\"ssid\":");
@@ -2197,6 +2207,1139 @@ bool parseBeaconJson(fl::span<const u8> payload, BeaconMessage& out) FL_NO_EXCEP
         }
     }
     return valid_type && out.mName[0] != '\0';
+}
+
+// ---------------------------------------------------------------------------
+// Fixed 8-Slot RAM PeerSessionTable (Tenure-Protected Anti-Thrash LRU Cache)
+// ---------------------------------------------------------------------------
+
+void PeerSessionTable::clear() FL_NO_EXCEPT {
+    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+        scrubMem(mSlots[i].mSessionKey, sizeof(mSlots[i].mSessionKey));
+        mSlots[i] = PeerSession{};
+    }
+}
+
+bool PeerSessionTable::upsertPending(const char* peer_name, const char* ip,
+                                     fl::span<const u8, kFleetKeyBytes> session_key,
+                                     const char* server_nonce, u32 now_ms) FL_NO_EXCEPT {
+    if (!peer_name || peer_name[0] == '\0') return false;
+    pruneExpired(now_ms);
+
+    size_t existing = kMaxPeerSessions;
+    size_t free_slot = kMaxPeerSessions;
+    size_t oldest_pending = kMaxPeerSessions;
+    u32 oldest_pending_age = 0u;
+    u8 pending_count = 0u;
+
+    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+        if (mSlots[i].mState == PeerSessionState::EMPTY) {
+            if (free_slot >= kMaxPeerSessions) free_slot = i;
+            continue;
+        }
+        if (fl::strcmp(mSlots[i].mName, peer_name) == 0) {
+            existing = i;
+        }
+        if (mSlots[i].mState == PeerSessionState::PENDING) {
+            ++pending_count;
+            const u32 age = static_cast<u32>(now_ms - mSlots[i].mLastActiveMs);
+            if (oldest_pending >= kMaxPeerSessions || age > oldest_pending_age) {
+                oldest_pending = i;
+                oldest_pending_age = age;
+            }
+        }
+    }
+
+    size_t idx = existing;
+    if (idx >= kMaxPeerSessions) {
+        // Hard cap on concurrent half-open PENDING handshakes (<= 2) prevents
+        // Sybil / half-open floods from ever starving ESTABLISHED sessions.
+        if (pending_count >= kMaxPendingPeerSessions) {
+            if (oldest_pending < kMaxPeerSessions && oldest_pending_age >= 2000u) {
+                idx = oldest_pending;
+            } else {
+                return false;
+            }
+        } else if (free_slot < kMaxPeerSessions) {
+            idx = free_slot;
+        } else if (oldest_pending < kMaxPeerSessions && oldest_pending_age >= 2000u) {
+            // Never allow an uncompleted PENDING handshake to evict an ESTABLISHED peer
+            idx = oldest_pending;
+        } else {
+            return false;
+        }
+    }
+
+    if (mSlots[idx].mState != PeerSessionState::EMPTY) {
+        scrubMem(mSlots[idx].mSessionKey, sizeof(mSlots[idx].mSessionKey));
+    }
+
+    PeerSession& s = mSlots[idx];
+    s = PeerSession{};
+    copyStr(s.mName, sizeof(s.mName), peer_name);
+    copyStr(s.mIp, sizeof(s.mIp), ip ? ip : "");
+    fl::memcpy(s.mSessionKey, session_key.data(), kFleetKeyBytes);
+    copyStr(s.mNonce, sizeof(s.mNonce), server_nonce ? server_nonce : "");
+    s.mTxSeq = 0u;
+    s.mLastRxSeq = 0u;
+    s.mLastActiveMs = now_ms;
+    s.mState = PeerSessionState::PENDING;
+    return true;
+}
+
+bool PeerSessionTable::upsertEstablished(const char* peer_name, const char* ip,
+                                         fl::span<const u8, kFleetKeyBytes> session_key,
+                                         const char* server_nonce, u32 now_ms,
+                                         u32 min_tenure_ms) FL_NO_EXCEPT {
+    if (!peer_name || peer_name[0] == '\0') return false;
+    pruneExpired(now_ms);
+
+    size_t existing = kMaxPeerSessions;
+    size_t free_slot = kMaxPeerSessions;
+    size_t oldest_pending = kMaxPeerSessions;
+    u32 oldest_pending_age = 0u;
+    size_t lru_evictable = kMaxPeerSessions;
+    u32 lru_idle_age = 0u;
+
+    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+        if (mSlots[i].mState == PeerSessionState::EMPTY) {
+            if (free_slot >= kMaxPeerSessions) free_slot = i;
+            continue;
+        }
+        if (fl::strcmp(mSlots[i].mName, peer_name) == 0) {
+            existing = i;
+            break;
+        }
+        const u32 age = static_cast<u32>(now_ms - mSlots[i].mLastActiveMs);
+        if (mSlots[i].mState == PeerSessionState::PENDING) {
+            if (oldest_pending >= kMaxPeerSessions || age > oldest_pending_age) {
+                oldest_pending = i;
+                oldest_pending_age = age;
+            }
+        } else if (age >= min_tenure_ms) {
+            // Tenure-protected LRU: only peers idle >= 30 s may be rotated out
+            if (lru_evictable >= kMaxPeerSessions || age > lru_idle_age) {
+                lru_evictable = i;
+                lru_idle_age = age;
+            }
+        }
+    }
+
+    size_t idx = existing;
+    if (idx >= kMaxPeerSessions) {
+        if (free_slot < kMaxPeerSessions) {
+            idx = free_slot;
+        } else if (oldest_pending < kMaxPeerSessions) {
+            idx = oldest_pending;
+        } else if (lru_evictable < kMaxPeerSessions) {
+            idx = lru_evictable;
+        } else {
+            // All 8 slots are actively serving live peers within min_tenure_ms:
+            // decline gracefully instead of triggering an eviction/rejoin storm!
+            return false;
+        }
+    }
+
+    if (mSlots[idx].mState != PeerSessionState::EMPTY) {
+        scrubMem(mSlots[idx].mSessionKey, sizeof(mSlots[idx].mSessionKey));
+    }
+
+    PeerSession& s = mSlots[idx];
+    s = PeerSession{};
+    copyStr(s.mName, sizeof(s.mName), peer_name);
+    copyStr(s.mIp, sizeof(s.mIp), ip ? ip : "");
+    fl::memcpy(s.mSessionKey, session_key.data(), kFleetKeyBytes);
+    copyStr(s.mNonce, sizeof(s.mNonce), server_nonce ? server_nonce : "");
+    s.mTxSeq = 0u;
+    s.mLastRxSeq = 0u;
+    s.mLastActiveMs = now_ms;
+    s.mState = PeerSessionState::ESTABLISHED;
+    return true;
+}
+
+bool PeerSessionTable::promoteToEstablished(const char* peer_name, u32 now_ms) FL_NO_EXCEPT {
+    if (!peer_name || peer_name[0] == '\0') return false;
+    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+        if (mSlots[i].mState != PeerSessionState::EMPTY &&
+            fl::strcmp(mSlots[i].mName, peer_name) == 0) {
+            mSlots[i].mState = PeerSessionState::ESTABLISHED;
+            mSlots[i].mLastActiveMs = now_ms;
+            return true;
+        }
+    }
+    return false;
+}
+
+const PeerSession* PeerSessionTable::find(const char* peer_name) const FL_NO_EXCEPT {
+    if (!peer_name || peer_name[0] == '\0') return nullptr;
+    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+        if (mSlots[i].mState != PeerSessionState::EMPTY &&
+            fl::strcmp(mSlots[i].mName, peer_name) == 0) {
+            return &mSlots[i];
+        }
+    }
+    return nullptr;
+}
+
+const PeerSession* PeerSessionTable::findEstablished(const char* peer_name) const FL_NO_EXCEPT {
+    const PeerSession* s = find(peer_name);
+    return (s && s->mState == PeerSessionState::ESTABLISHED) ? s : nullptr;
+}
+
+bool PeerSessionTable::nextTxSeq(const char* peer_name, u32& out_seq, u32 now_ms) FL_NO_EXCEPT {
+    if (!peer_name || peer_name[0] == '\0') return false;
+    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+        if (mSlots[i].mState == PeerSessionState::ESTABLISHED &&
+            fl::strcmp(mSlots[i].mName, peer_name) == 0) {
+            ++mSlots[i].mTxSeq;
+            if (mSlots[i].mTxSeq == 0u) {
+                mSlots[i].mTxSeq = 1u;
+            }
+            mSlots[i].mLastActiveMs = now_ms;
+            out_seq = mSlots[i].mTxSeq;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool PeerSessionTable::acceptRxSeq(const char* peer_name, u32 seq,
+                                   const char* ip, u32 now_ms) FL_NO_EXCEPT {
+    if (!peer_name || peer_name[0] == '\0' || seq == 0u) return false;
+    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+        if (mSlots[i].mState == PeerSessionState::ESTABLISHED &&
+            fl::strcmp(mSlots[i].mName, peer_name) == 0) {
+            if (seq <= mSlots[i].mLastRxSeq) {
+                return false;  // Replay or out-of-order rejected
+            }
+            mSlots[i].mLastRxSeq = seq;
+            mSlots[i].mLastActiveMs = now_ms;
+            if (ip && ip[0] != '\0') {
+                copyStr(mSlots[i].mIp, sizeof(mSlots[i].mIp), ip);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+void PeerSessionTable::touch(const char* peer_name, const char* ip, u32 now_ms) FL_NO_EXCEPT {
+    if (!peer_name || peer_name[0] == '\0') return;
+    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+        if (mSlots[i].mState == PeerSessionState::ESTABLISHED &&
+            fl::strcmp(mSlots[i].mName, peer_name) == 0) {
+            mSlots[i].mLastActiveMs = now_ms;
+            if (ip && ip[0] != '\0') {
+                copyStr(mSlots[i].mIp, sizeof(mSlots[i].mIp), ip);
+            }
+            return;
+        }
+    }
+}
+
+bool PeerSessionTable::remove(const char* peer_name) FL_NO_EXCEPT {
+    if (!peer_name || peer_name[0] == '\0') return false;
+    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+        if (mSlots[i].mState != PeerSessionState::EMPTY &&
+            fl::strcmp(mSlots[i].mName, peer_name) == 0) {
+            scrubMem(mSlots[i].mSessionKey, sizeof(mSlots[i].mSessionKey));
+            mSlots[i] = PeerSession{};
+            return true;
+        }
+    }
+    return false;
+}
+
+size_t PeerSessionTable::pruneExpired(u32 now_ms, u32 pending_ttl_ms,
+                                      u32 session_ttl_ms) FL_NO_EXCEPT {
+    size_t pruned = 0u;
+    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+        if (mSlots[i].mState == PeerSessionState::EMPTY) continue;
+        const u32 ttl = (mSlots[i].mState == PeerSessionState::PENDING)
+                            ? pending_ttl_ms
+                            : session_ttl_ms;
+        if (static_cast<u32>(now_ms - mSlots[i].mLastActiveMs) > ttl) {
+            scrubMem(mSlots[i].mSessionKey, sizeof(mSlots[i].mSessionKey));
+            mSlots[i] = PeerSession{};
+            ++pruned;
+        }
+    }
+    return pruned;
+}
+
+u8 PeerSessionTable::countEstablished() const FL_NO_EXCEPT {
+    u8 n = 0u;
+    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+        if (mSlots[i].mState == PeerSessionState::ESTABLISHED) ++n;
+    }
+    return n;
+}
+
+u8 PeerSessionTable::countPending() const FL_NO_EXCEPT {
+    u8 n = 0u;
+    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+        if (mSlots[i].mState == PeerSessionState::PENDING) ++n;
+    }
+    return n;
+}
+
+u8 PeerSessionTable::countActive() const FL_NO_EXCEPT {
+    u8 n = 0u;
+    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+        if (mSlots[i].mState != PeerSessionState::EMPTY) ++n;
+    }
+    return n;
+}
+
+// ---------------------------------------------------------------------------
+// 64-Bit 2-Epoch Linear-Counting Swarm Size Estimator (Zero Float Math)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+inline u8 popcount64(u64 x) FL_NO_EXCEPT {
+    u8 c = 0u;
+    while (x != 0u) {
+        x &= (x - 1u);
+        ++c;
+    }
+    return c;
+}
+
+inline u16 linearCount64(u64 mask) FL_NO_EXCEPT {
+    // Exact round(-64 * ln((64 - k) / 64)) for k = 0..64 set bits
+    static constexpr u16 kLcTable[65] = {
+        0u,   1u,   2u,   3u,   4u,   5u,   6u,   7u,   9u,   10u,  11u,
+        12u,  13u,  15u,  16u,  17u,  18u,  20u,  21u,  23u,  24u,  25u,
+        27u,  28u,  30u,  32u,  33u,  35u,  37u,  39u,  40u,  42u,  44u,
+        46u,  48u,  51u,  53u,  55u,  58u,  60u,  63u,  65u,  68u,  71u,
+        74u,  78u,  81u,  85u,  89u,  93u,  97u,  102u, 107u, 113u, 119u,
+        126u, 133u, 142u, 151u, 163u, 177u, 196u, 222u, 266u, 266u,
+    };
+    const u8 bits = popcount64(mask);
+    return kLcTable[bits <= 64u ? bits : 64u];
+}
+
+inline u32 hashStrAligned32(const char* s, u32 seed) FL_NO_EXCEPT {
+    if (!s || s[0] == '\0') return 0u;
+    u32 buf[16] = {};
+    const size_t raw_len = fl::strlen(s);
+    const size_t len = raw_len < sizeof(buf) ? raw_len : sizeof(buf);
+    fl::memcpy(buf, s, len);
+    return fl::MurmurHash3_x86_32(buf, len, seed);
+}
+
+}  // namespace
+
+void SwarmEstimator::clear() FL_NO_EXCEPT {
+    mCurrIpMask = 0u;
+    mPrevIpMask = 0u;
+    mCurrAuthMask = 0u;
+    mPrevAuthMask = 0u;
+    mEpochStartMs = 0u;
+    mInitialized = false;
+}
+
+void SwarmEstimator::tick(u32 now_ms) FL_NO_EXCEPT {
+    if (!mInitialized) {
+        mEpochStartMs = now_ms;
+        mInitialized = true;
+        return;
+    }
+    const u32 elapsed = static_cast<u32>(now_ms - mEpochStartMs);
+    if (elapsed >= kSwarmEpochMs * 2u) {
+        mPrevIpMask = 0u;
+        mCurrIpMask = 0u;
+        mPrevAuthMask = 0u;
+        mCurrAuthMask = 0u;
+        mEpochStartMs = now_ms;
+    } else if (elapsed >= kSwarmEpochMs) {
+        mPrevIpMask = mCurrIpMask;
+        mCurrIpMask = 0u;
+        mPrevAuthMask = mCurrAuthMask;
+        mCurrAuthMask = 0u;
+        mEpochStartMs += kSwarmEpochMs;
+    }
+}
+
+void SwarmEstimator::observeIp(const char* ip, u32 now_ms) FL_NO_EXCEPT {
+    if (!ip || ip[0] == '\0') return;
+    tick(now_ms);
+    const u32 h = hashStrAligned32(ip, 0x517CC1B7u);
+    mCurrIpMask |= (static_cast<u64>(1u) << (h & 63u));
+}
+
+void SwarmEstimator::observeVerifiedPeer(const char* peer_name, u32 now_ms) FL_NO_EXCEPT {
+    if (!peer_name || peer_name[0] == '\0') return;
+    tick(now_ms);
+    const u32 h = hashStrAligned32(peer_name, 0x9E3779B9u);
+    mCurrAuthMask |= (static_cast<u64>(1u) << (h & 63u));
+}
+
+u16 SwarmEstimator::estimateObserved(u32 now_ms) const FL_NO_EXCEPT {
+    if (!mInitialized) return 0u;
+    const u32 elapsed = static_cast<u32>(now_ms - mEpochStartMs);
+    if (elapsed >= kSwarmEpochMs * 2u) return 0u;
+    const u64 mask = (elapsed >= kSwarmEpochMs) ? mCurrIpMask : (mCurrIpMask | mPrevIpMask);
+    return linearCount64(mask);
+}
+
+u16 SwarmEstimator::estimateVerified(u32 now_ms) const FL_NO_EXCEPT {
+    if (!mInitialized) return 0u;
+    const u32 elapsed = static_cast<u32>(now_ms - mEpochStartMs);
+    if (elapsed >= kSwarmEpochMs * 2u) return 0u;
+    const u64 mask = (elapsed >= kSwarmEpochMs) ? mCurrAuthMask : (mCurrAuthMask | mPrevAuthMask);
+    return linearCount64(mask);
+}
+
+u16 SwarmEstimator::estimateSwarmSize(u32 now_ms) const FL_NO_EXCEPT {
+    const u16 obs = estimateObserved(now_ms);
+    const u16 ver = estimateVerified(now_ms);
+    return ver > obs ? ver : obs;
+}
+
+// ---------------------------------------------------------------------------
+// PeerFloodGuard (Sybil Name-Flood Quarantine + Storm Rate Limits + Backoff)
+// ---------------------------------------------------------------------------
+
+void PeerFloodGuard::clear() FL_NO_EXCEPT {
+    for (size_t i = 0u; i < kMaxTrackedIps; ++i) {
+        mIps[i] = IpRecord{};
+    }
+    for (size_t i = 0u; i < kMaxBackoffPeers; ++i) {
+        mBackoffs[i] = PeerBackoffRecord{};
+    }
+    mGlobalHsWindowMs = 0u;
+    mGlobalHsCount = 0u;
+    mGlobalRekeyWindowMs = 0u;
+    mGlobalRekeyCount = 0u;
+    mDroppedPackets = 0u;
+}
+
+bool PeerFloodGuard::allowInbound(const char* src_ip, const char* claimed_name,
+                                  u32 now_ms) FL_NO_EXCEPT {
+    if (!src_ip || src_ip[0] == '\0') return true;
+    prune(now_ms);
+
+    size_t idx = kMaxTrackedIps;
+    size_t free_slot = kMaxTrackedIps;
+    size_t lru_normal = kMaxTrackedIps;
+    u32 lru_age = 0u;
+
+    for (size_t i = 0u; i < kMaxTrackedIps; ++i) {
+        if (!mIps[i].mInUse) {
+            if (free_slot >= kMaxTrackedIps) free_slot = i;
+            continue;
+        }
+        if (fl::strcmp(mIps[i].mIp, src_ip) == 0) {
+            idx = i;
+            break;
+        }
+        // Prefer evicting non-quarantined entries so bad actors stay quarantined
+        if (!mIps[i].mQuarantined) {
+            const u32 age = static_cast<u32>(now_ms - mIps[i].mLastSeenMs);
+            if (lru_normal >= kMaxTrackedIps || age > lru_age) {
+                lru_normal = i;
+                lru_age = age;
+            }
+        }
+    }
+
+    if (idx >= kMaxTrackedIps) {
+        if (free_slot < kMaxTrackedIps) {
+            idx = free_slot;
+        } else if (lru_normal < kMaxTrackedIps) {
+            idx = lru_normal;
+        } else {
+            // All 8 tracker slots hold active quarantined bad actors -> fail safe by
+            // resetting the oldest entry only if none free, keeping protection bounded.
+            idx = 0u;
+            u32 oldest = 0u;
+            for (size_t i = 0u; i < kMaxTrackedIps; ++i) {
+                const u32 age = static_cast<u32>(now_ms - mIps[i].mLastSeenMs);
+                if (age >= oldest) {
+                    oldest = age;
+                    idx = i;
+                }
+            }
+        }
+        mIps[idx] = IpRecord{};
+        mIps[idx].mInUse = true;
+        copyStr(mIps[idx].mIp, sizeof(mIps[idx].mIp), src_ip);
+        mIps[idx].mBurstStartMs = now_ms;
+        mIps[idx].mNameWindowStartMs = now_ms;
+    }
+
+    IpRecord& rec = mIps[idx];
+    rec.mLastSeenMs = now_ms;
+
+    if (rec.mQuarantined) {
+        if (static_cast<u32>(now_ms - rec.mQuarantineStartMs) < rec.mQuarantineDurationMs) {
+            if (mDroppedPackets < 0xFFFFFFFFu) ++mDroppedPackets;
+            return false;
+        }
+        // Self-heal: quarantine expired cleanly
+        rec.mQuarantined = false;
+        rec.mBurstStartMs = now_ms;
+        rec.mBurstCount = 0u;
+        rec.mNameWindowStartMs = now_ms;
+        rec.mDistinctNames = 0u;
+    }
+
+    const auto quarantineNow = [&]() {
+        if (rec.mStrikes < 5u) ++rec.mStrikes;
+        const u32 shift = (rec.mStrikes > 1u) ? static_cast<u32>(rec.mStrikes - 1u) : 0u;
+        u32 dur = kQuarantineBaseMs << (shift < 3u ? shift : 3u);
+        if (dur > kQuarantineMaxMs || dur < kQuarantineBaseMs) dur = kQuarantineMaxMs;
+        rec.mQuarantined = true;
+        rec.mQuarantineStartMs = now_ms;
+        rec.mQuarantineDurationMs = dur;
+        if (mDroppedPackets < 0xFFFFFFFFu) ++mDroppedPackets;
+    };
+
+    // 1) Per-IP burst rate limit (> 12 packets / 10 s -> quarantine)
+    if (static_cast<u32>(now_ms - rec.mBurstStartMs) >= kFloodBurstWindowMs) {
+        rec.mBurstStartMs = now_ms;
+        rec.mBurstCount = 0u;
+    }
+    if (rec.mBurstCount >= kFloodMaxPktsPerWindow) {
+        quarantineNow();
+        return false;
+    }
+    ++rec.mBurstCount;
+
+    // 2) Sybil rapid name-flood detection (> 2 distinct names from 1 IP in 60 s -> quarantine)
+    if (claimed_name && claimed_name[0] != '\0') {
+        if (static_cast<u32>(now_ms - rec.mNameWindowStartMs) >= kSybilNameWindowMs) {
+            rec.mNameWindowStartMs = now_ms;
+            rec.mDistinctNames = 0u;
+        }
+        const u32 nh = hashStrAligned32(claimed_name, 0x27D4EB2Fu);
+        bool seen = false;
+        for (u8 i = 0u; i < rec.mDistinctNames && i < kSybilMaxNamesPerIp; ++i) {
+            if (rec.mNameHashes[i] == nh) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) {
+            if (rec.mDistinctNames >= kSybilMaxNamesPerIp) {
+                quarantineNow();
+                return false;
+            }
+            rec.mNameHashes[rec.mDistinctNames++] = nh;
+        }
+    }
+
+    return true;
+}
+
+bool PeerFloodGuard::allowGlobalHandshake(u32 now_ms) FL_NO_EXCEPT {
+    if (mGlobalHsCount == 0u ||
+        static_cast<u32>(now_ms - mGlobalHsWindowMs) >= kFloodBurstWindowMs) {
+        mGlobalHsWindowMs = now_ms;
+        mGlobalHsCount = 1u;
+        return true;
+    }
+    if (mGlobalHsCount >= kGlobalMaxHandshakesPerWindow) {
+        if (mDroppedPackets < 0xFFFFFFFFu) ++mDroppedPackets;
+        return false;
+    }
+    ++mGlobalHsCount;
+    return true;
+}
+
+bool PeerFloodGuard::allowGlobalRekey(u32 now_ms) FL_NO_EXCEPT {
+    if (mGlobalRekeyCount == 0u ||
+        static_cast<u32>(now_ms - mGlobalRekeyWindowMs) >= kFloodBurstWindowMs) {
+        mGlobalRekeyWindowMs = now_ms;
+        mGlobalRekeyCount = 1u;
+        return true;
+    }
+    if (mGlobalRekeyCount >= kGlobalMaxRekeysPerWindow) {
+        if (mDroppedPackets < 0xFFFFFFFFu) ++mDroppedPackets;
+        return false;
+    }
+    ++mGlobalRekeyCount;
+    return true;
+}
+
+bool PeerFloodGuard::isPeerBackedOff(const char* peer_name, u32 now_ms) const FL_NO_EXCEPT {
+    if (!peer_name || peer_name[0] == '\0') return false;
+    for (size_t i = 0u; i < kMaxBackoffPeers; ++i) {
+        if (mBackoffs[i].mInUse && fl::strcmp(mBackoffs[i].mName, peer_name) == 0) {
+            return static_cast<u32>(now_ms - mBackoffs[i].mStartMs) < mBackoffs[i].mDurationMs;
+        }
+    }
+    return false;
+}
+
+void PeerFloodGuard::recordPeerBackoff(const char* peer_name, u32 now_ms) FL_NO_EXCEPT {
+    if (!peer_name || peer_name[0] == '\0') return;
+    size_t idx = kMaxBackoffPeers;
+    size_t free_slot = kMaxBackoffPeers;
+    size_t oldest = 0u;
+    u32 oldest_age = 0u;
+    for (size_t i = 0u; i < kMaxBackoffPeers; ++i) {
+        if (!mBackoffs[i].mInUse) {
+            if (free_slot >= kMaxBackoffPeers) free_slot = i;
+            continue;
+        }
+        if (fl::strcmp(mBackoffs[i].mName, peer_name) == 0) {
+            idx = i;
+            break;
+        }
+        const u32 age = static_cast<u32>(now_ms - mBackoffs[i].mStartMs);
+        if (age >= oldest_age) {
+            oldest_age = age;
+            oldest = i;
+        }
+    }
+    if (idx >= kMaxBackoffPeers) {
+        idx = (free_slot < kMaxBackoffPeers) ? free_slot : oldest;
+        mBackoffs[idx] = PeerBackoffRecord{};
+        mBackoffs[idx].mInUse = true;
+        copyStr(mBackoffs[idx].mName, sizeof(mBackoffs[idx].mName), peer_name);
+    }
+    PeerBackoffRecord& rec = mBackoffs[idx];
+    if (rec.mAttempts < 6u) ++rec.mAttempts;
+    const u32 shift = (rec.mAttempts > 1u)
+                          ? ((rec.mAttempts - 1u) < 4u ? static_cast<u32>(rec.mAttempts - 1u) : 4u)
+                          : 0u;
+    u32 delay = kRejoinBackoffBaseMs << shift;
+    if (delay > kRejoinBackoffMaxMs || delay < kRejoinBackoffBaseMs) delay = kRejoinBackoffMaxMs;
+    const u32 jitter = (delay * ((hashSsidSmall(peer_name) + rec.mAttempts) & 0x0Fu)) / 100u;
+    u32 total = delay + jitter;
+    if (total > kRejoinBackoffMaxMs) total = kRejoinBackoffMaxMs;
+    rec.mStartMs = now_ms;
+    rec.mDurationMs = total;
+}
+
+void PeerFloodGuard::clearPeerBackoff(const char* peer_name) FL_NO_EXCEPT {
+    if (!peer_name || peer_name[0] == '\0') return;
+    for (size_t i = 0u; i < kMaxBackoffPeers; ++i) {
+        if (mBackoffs[i].mInUse && fl::strcmp(mBackoffs[i].mName, peer_name) == 0) {
+            mBackoffs[i] = PeerBackoffRecord{};
+            return;
+        }
+    }
+}
+
+void PeerFloodGuard::prune(u32 now_ms) FL_NO_EXCEPT {
+    for (size_t i = 0u; i < kMaxTrackedIps; ++i) {
+        if (!mIps[i].mInUse) continue;
+        if (mIps[i].mQuarantined &&
+            static_cast<u32>(now_ms - mIps[i].mQuarantineStartMs) >= mIps[i].mQuarantineDurationMs) {
+            mIps[i].mQuarantined = false;
+            mIps[i].mBurstCount = 0u;
+            mIps[i].mDistinctNames = 0u;
+            mIps[i].mBurstStartMs = now_ms;
+            mIps[i].mNameWindowStartMs = now_ms;
+        } else if (!mIps[i].mQuarantined &&
+                   static_cast<u32>(now_ms - mIps[i].mLastSeenMs) > kQuarantineMaxMs) {
+            mIps[i] = IpRecord{};
+        }
+    }
+    for (size_t i = 0u; i < kMaxBackoffPeers; ++i) {
+        if (mBackoffs[i].mInUse &&
+            static_cast<u32>(now_ms - mBackoffs[i].mStartMs) >= mBackoffs[i].mDurationMs) {
+            mBackoffs[i] = PeerBackoffRecord{};
+        }
+    }
+}
+
+bool PeerFloodGuard::isIpQuarantined(const char* src_ip, u32 now_ms) const FL_NO_EXCEPT {
+    if (!src_ip || src_ip[0] == '\0') return false;
+    for (size_t i = 0u; i < kMaxTrackedIps; ++i) {
+        if (mIps[i].mInUse && mIps[i].mQuarantined && fl::strcmp(mIps[i].mIp, src_ip) == 0) {
+            return static_cast<u32>(now_ms - mIps[i].mQuarantineStartMs) <
+                   mIps[i].mQuarantineDurationMs;
+        }
+    }
+    return false;
+}
+
+u8 PeerFloodGuard::quarantinedIpCount(u32 now_ms) const FL_NO_EXCEPT {
+    u8 n = 0u;
+    for (size_t i = 0u; i < kMaxTrackedIps; ++i) {
+        if (mIps[i].mInUse && mIps[i].mQuarantined &&
+            static_cast<u32>(now_ms - mIps[i].mQuarantineStartMs) < mIps[i].mQuarantineDurationMs) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+// ---------------------------------------------------------------------------
+// PeerHealScheduler (Periodic Autonomous Distressed-Peer Self-Heal)
+// ---------------------------------------------------------------------------
+
+void PeerHealScheduler::reset(const char* device_name, u32 now_ms) FL_NO_EXCEPT {
+    for (size_t i = 0u; i < kMaxHealCooldownEntries; ++i) {
+        mCooldowns[i] = CooldownEntry{};
+    }
+    mOnlineSinceMs = now_ms;
+    mLastScanMs = now_ms;
+    mStaggerMs = (hashSsidSmall(device_name ? device_name : "Node") % 31u) * 1000u;
+    if (mStaggerMs > kPeerHealStaggerMaxMs) {
+        mStaggerMs = kPeerHealStaggerMaxMs;
+    }
+    mOnline = false;
+    mHasScannedOnce = false;
+}
+
+void PeerHealScheduler::onOnline(u32 now_ms) FL_NO_EXCEPT {
+    if (!mOnline) {
+        mOnline = true;
+        mOnlineSinceMs = now_ms;
+        mLastScanMs = now_ms;
+        mHasScannedOnce = false;
+    }
+}
+
+void PeerHealScheduler::onOffline() FL_NO_EXCEPT {
+    mOnline = false;
+}
+
+bool PeerHealScheduler::shouldStartScan(u32 now_ms, bool online, bool inhibited,
+                                        const Options& opts) FL_NO_EXCEPT {
+    if (!online || inhibited || !opts.enable_peer_sharing || !opts.enable_periodic_peer_heal) {
+        return false;
+    }
+    if (!mOnline) {
+        onOnline(now_ms);
+    }
+    const u32 dwell_needed = opts.min_dwell_ms + mStaggerMs;
+    if (static_cast<u32>(now_ms - mOnlineSinceMs) < dwell_needed) {
+        return false;
+    }
+    const u32 interval = (opts.peer_heal_scan_interval_ms == 0u)
+                             ? 120000u
+                             : opts.peer_heal_scan_interval_ms;
+    const u32 cadence = interval + mStaggerMs;
+    if (!mHasScannedOnce || static_cast<u32>(now_ms - mLastScanMs) >= cadence) {
+        mLastScanMs = now_ms;
+        mHasScannedOnce = true;
+        return true;
+    }
+    return false;
+}
+
+bool PeerHealScheduler::selectDistressedPeer(const PeerTable& peers, u32 now_ms,
+                                             PeerInfo& out_peer) const FL_NO_EXCEPT {
+    bool found = false;
+    i8 best_rssi = -128;
+    const PeerInfo* data = peers.data();
+    for (size_t i = 0u; i < peers.count(); ++i) {
+        const PeerInfo& p = data[i];
+        if (!p.mNeedsWifi || p.mApSsid[0] == '\0') continue;
+        if (isOnCooldown(p.mApSsid, now_ms)) continue;
+        if (!found || p.mRssi > best_rssi) {
+            best_rssi = p.mRssi;
+            out_peer = p;
+            found = true;
+        }
+    }
+    return found;
+}
+
+void PeerHealScheduler::recordAttempt(const char* ap_ssid, bool succeeded, u32 now_ms,
+                                      u32 base_cooldown_ms) FL_NO_EXCEPT {
+    if (!ap_ssid || ap_ssid[0] == '\0') return;
+    if (base_cooldown_ms == 0u) base_cooldown_ms = 180000u;
+
+    size_t idx = kMaxHealCooldownEntries;
+    size_t free_slot = kMaxHealCooldownEntries;
+    size_t oldest = 0u;
+    u32 oldest_age = 0u;
+    for (size_t i = 0u; i < kMaxHealCooldownEntries; ++i) {
+        if (!mCooldowns[i].mInUse) {
+            if (free_slot >= kMaxHealCooldownEntries) free_slot = i;
+            continue;
+        }
+        if (fl::strcmp(mCooldowns[i].mApSsid, ap_ssid) == 0) {
+            idx = i;
+            break;
+        }
+        const u32 age = static_cast<u32>(now_ms - mCooldowns[i].mStartMs);
+        if (age >= oldest_age) {
+            oldest_age = age;
+            oldest = i;
+        }
+    }
+    if (idx >= kMaxHealCooldownEntries) {
+        idx = (free_slot < kMaxHealCooldownEntries) ? free_slot : oldest;
+        mCooldowns[idx] = CooldownEntry{};
+        mCooldowns[idx].mInUse = true;
+        copyStr(mCooldowns[idx].mApSsid, sizeof(mCooldowns[idx].mApSsid), ap_ssid);
+    }
+
+    CooldownEntry& e = mCooldowns[idx];
+    if (succeeded) {
+        // Give healed peer one base cooldown window to join Home Wi-Fi and shut down AP
+        e.mFailures = 0u;
+        e.mDurationMs = base_cooldown_ms;
+    } else {
+        if (e.mFailures < 5u) ++e.mFailures;
+        const u32 shift = (e.mFailures > 1u)
+                              ? ((e.mFailures - 1u) < 3u ? static_cast<u32>(e.mFailures - 1u) : 3u)
+                              : 0u;
+        u32 dur = base_cooldown_ms << shift;
+        if (dur > kPeerHealMaxCooldownMs || dur < base_cooldown_ms) {
+            dur = kPeerHealMaxCooldownMs;
+        }
+        e.mDurationMs = dur;
+    }
+    e.mStartMs = now_ms;
+}
+
+bool PeerHealScheduler::isOnCooldown(const char* ap_ssid, u32 now_ms) const FL_NO_EXCEPT {
+    if (!ap_ssid || ap_ssid[0] == '\0') return false;
+    for (size_t i = 0u; i < kMaxHealCooldownEntries; ++i) {
+        if (mCooldowns[i].mInUse && fl::strcmp(mCooldowns[i].mApSsid, ap_ssid) == 0) {
+            return static_cast<u32>(now_ms - mCooldowns[i].mStartMs) < mCooldowns[i].mDurationMs;
+        }
+    }
+    return false;
+}
+
+void PeerHealScheduler::prune(u32 now_ms) FL_NO_EXCEPT {
+    for (size_t i = 0u; i < kMaxHealCooldownEntries; ++i) {
+        if (mCooldowns[i].mInUse &&
+            static_cast<u32>(now_ms - mCooldowns[i].mStartMs) >= mCooldowns[i].mDurationMs) {
+            mCooldowns[i] = CooldownEntry{};
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bidirectional Ephemeral Session Key Derivation & Message Authentication
+// ---------------------------------------------------------------------------
+
+bool derivePeerSessionKey(fl::span<const u8, kFleetKeyBytes> fleet_key,
+                          bool has_fleet_key,
+                          const char* initiator_name,
+                          const char* responder_name,
+                          const char* client_str,
+                          const char* server_nonce,
+                          const char* client_key_half,
+                          const char* server_key_half,
+                          fl::span<u8, kFleetKeyBytes> out_session_key) FL_NO_EXCEPT {
+    if (!initiator_name || initiator_name[0] == '\0' ||
+        !responder_name || responder_name[0] == '\0' ||
+        !client_str || client_str[0] == '\0' ||
+        !server_nonce || server_nonce[0] == '\0' ||
+        !client_key_half || client_key_half[0] == '\0' ||
+        !server_key_half || server_key_half[0] == '\0') {
+        return false;
+    }
+    static constexpr u8 kOpenSeed[kFleetKeyBytes] = {
+        0x24u, 0x3Fu, 0x6Au, 0x88u, 0x85u, 0xA3u, 0x08u, 0xD3u,
+        0x13u, 0x19u, 0x8Au, 0x2Eu, 0x03u, 0x70u, 0x73u, 0x44u,
+        0xA4u, 0x09u, 0x38u, 0x22u, 0x29u, 0x9Fu, 0x31u, 0xD0u,
+        0x08u, 0x2Eu, 0xFAu, 0x98u, 0xECu, 0x4Eu, 0x6Cu, 0x89u,
+    };
+    const fl::span<const u8, kFleetKeyBytes> base_key =
+        has_fleet_key ? fleet_key : fl::span<const u8, kFleetKeyBytes>(kOpenSeed);
+
+    const auto runHalf = [&](const char* domain, fl::span<u8, kPeerProofBytes> dst) {
+        XorMurmurState ctx;
+        ctx.init(base_key);
+        ctx.updateStr(domain);
+        ctx.updateStr(initiator_name);
+        ctx.updateStr(":");
+        ctx.updateStr(responder_name);
+        ctx.updateStr(":");
+        ctx.updateStr(client_str);
+        ctx.updateStr(":");
+        ctx.updateStr(server_nonce);
+        ctx.updateStr(":");
+        ctx.updateStr(client_key_half);
+        ctx.updateStr(":");
+        ctx.updateStr(server_key_half);
+        ctx.finish(dst);
+    };
+    runHalf("fastled-sess-a:", fl::span<u8, kPeerProofBytes>(out_session_key.data(), kPeerProofBytes));
+    runHalf("fastled-sess-b:",
+            fl::span<u8, kPeerProofBytes>(out_session_key.data() + kPeerProofBytes, kPeerProofBytes));
+    return true;
+}
+
+bool computePeerAckProof(fl::span<const u8, kFleetKeyBytes> session_key,
+                         const char* initiator_name,
+                         const char* responder_name,
+                         const char* server_nonce,
+                         fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT {
+    out_hex[0] = '\0';
+    if (!initiator_name || initiator_name[0] == '\0' ||
+        !responder_name || responder_name[0] == '\0' ||
+        !server_nonce || server_nonce[0] == '\0') {
+        return false;
+    }
+    XorMurmurState ctx;
+    ctx.init(session_key);
+    ctx.updateStr("fastled-ack-v1:");
+    ctx.updateStr(initiator_name);
+    ctx.updateStr(":");
+    ctx.updateStr(responder_name);
+    ctx.updateStr(":");
+    ctx.updateStr(server_nonce);
+    u8 sig[kPeerProofBytes];
+    ctx.finish(fl::span<u8, kPeerProofBytes>(sig));
+    const bool ok = bytesToLowerHex(fl::span<const u8>(sig, sizeof(sig)),
+                                    fl::span<char>(out_hex));
+    scrubMem(sig, sizeof(sig));
+    return ok;
+}
+
+bool verifyPeerAckProof(fl::span<const u8, kFleetKeyBytes> session_key,
+                        const char* initiator_name,
+                        const char* responder_name,
+                        const char* server_nonce,
+                        const char* proof_hex) FL_NO_EXCEPT {
+    if (!proof_hex || fl::strlen(proof_hex) != kPeerProofHexLen) return false;
+    u8 provided[kPeerProofBytes];
+    if (!hexToBytes(proof_hex, fl::span<u8>(provided, sizeof(provided)))) {
+        return false;
+    }
+    char expected_hex[kPeerProofHexLen + 1u] = {};
+    if (!computePeerAckProof(session_key, initiator_name, responder_name, server_nonce,
+                             fl::span<char, kPeerProofHexLen + 1u>(expected_hex))) {
+        scrubMem(provided, sizeof(provided));
+        return false;
+    }
+    u8 expected[kPeerProofBytes];
+    const bool ok = hexToBytes(expected_hex, fl::span<u8>(expected, sizeof(expected))) &&
+                    constantTimeEquals(fl::span<const u8>(provided, sizeof(provided)),
+                                       fl::span<const u8>(expected, sizeof(expected)));
+    scrubMem(provided, sizeof(provided));
+    scrubMem(expected, sizeof(expected));
+    scrubMem(expected_hex, sizeof(expected_hex));
+    return ok;
+}
+
+bool computePeerMsgProof(fl::span<const u8, kFleetKeyBytes> session_key,
+                         const char* from_peer,
+                         const char* to_peer,
+                         u32 seq,
+                         const char* payload,
+                         fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT {
+    out_hex[0] = '\0';
+    if (!from_peer || from_peer[0] == '\0' || !to_peer || to_peer[0] == '\0' || seq == 0u) {
+        return false;
+    }
+    char seq_str[16] = {};
+    StrWriter sw(seq_str, sizeof(seq_str));
+    sw.appendU32(seq);
+
+    XorMurmurState ctx;
+    ctx.init(session_key);
+    ctx.updateStr("fastled-p2p-v1:");
+    ctx.updateStr(from_peer);
+    ctx.updateStr(":");
+    ctx.updateStr(to_peer);
+    ctx.updateStr(":");
+    ctx.updateStr(seq_str);
+    ctx.updateStr(":");
+    ctx.updateStr(payload ? payload : "");
+    u8 sig[kPeerProofBytes];
+    ctx.finish(fl::span<u8, kPeerProofBytes>(sig));
+    const bool ok = bytesToLowerHex(fl::span<const u8>(sig, sizeof(sig)),
+                                    fl::span<char>(out_hex));
+    scrubMem(sig, sizeof(sig));
+    return ok;
+}
+
+bool verifyPeerMsgProof(fl::span<const u8, kFleetKeyBytes> session_key,
+                        const char* from_peer,
+                        const char* to_peer,
+                        u32 seq,
+                        const char* payload,
+                        const char* proof_hex) FL_NO_EXCEPT {
+    if (!proof_hex || fl::strlen(proof_hex) != kPeerProofHexLen) return false;
+    u8 provided[kPeerProofBytes];
+    if (!hexToBytes(proof_hex, fl::span<u8>(provided, sizeof(provided)))) {
+        return false;
+    }
+    char expected_hex[kPeerProofHexLen + 1u] = {};
+    if (!computePeerMsgProof(session_key, from_peer, to_peer, seq, payload,
+                             fl::span<char, kPeerProofHexLen + 1u>(expected_hex))) {
+        scrubMem(provided, sizeof(provided));
+        return false;
+    }
+    u8 expected[kPeerProofBytes];
+    const bool ok = hexToBytes(expected_hex, fl::span<u8>(expected, sizeof(expected))) &&
+                    constantTimeEquals(fl::span<const u8>(provided, sizeof(provided)),
+                                       fl::span<const u8>(expected, sizeof(expected)));
+    scrubMem(provided, sizeof(provided));
+    scrubMem(expected, sizeof(expected));
+    scrubMem(expected_hex, sizeof(expected_hex));
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// Unified LAN UDP P2P Packet Codec (fl_peer / fl_chal / fl_resp / fl_ack / fl_msg)
+// ---------------------------------------------------------------------------
+
+size_t formatPeerChallengeUdp(const char* from_peer, const char* to_peer,
+                              const char* client_str, const char* client_key_half,
+                              char* out, size_t cap) FL_NO_EXCEPT {
+    StrWriter w(out, cap);
+    w.appendStr("{\"v\":1,\"t\":\"fl_chal\",\"from\":");
+    w.appendJsonString(from_peer ? from_peer : "");
+    w.appendStr(",\"to\":");
+    w.appendJsonString(to_peer ? to_peer : "");
+    w.appendStr(",\"c\":");
+    w.appendJsonString(client_str ? client_str : "");
+    w.appendStr(",\"k\":");
+    w.appendJsonString(client_key_half ? client_key_half : "");
+    w.appendChar('}');
+    return w.len();
+}
+
+size_t formatPeerResponseUdp(const char* from_peer, const char* to_peer,
+                             const char* client_str, const char* server_nonce,
+                             const char* server_key_half, const char* proof_hex,
+                             char* out, size_t cap) FL_NO_EXCEPT {
+    const bool has_proof = (proof_hex && proof_hex[0] != '\0');
+    StrWriter w(out, cap);
+    w.appendStr("{\"v\":1,\"t\":\"fl_resp\",\"from\":");
+    w.appendJsonString(from_peer ? from_peer : "");
+    w.appendStr(",\"to\":");
+    w.appendJsonString(to_peer ? to_peer : "");
+    w.appendStr(",\"c\":");
+    w.appendJsonString(client_str ? client_str : "");
+    w.appendStr(",\"n\":");
+    w.appendJsonString(server_nonce ? server_nonce : "");
+    w.appendStr(",\"k\":");
+    w.appendJsonString(server_key_half ? server_key_half : "");
+    w.appendStr(",\"auth\":");
+    w.appendJsonString(has_proof ? "xor-murmur3" : "none");
+    w.appendStr(",\"p\":");
+    w.appendJsonString(has_proof ? proof_hex : "");
+    w.appendChar('}');
+    return w.len();
+}
+
+size_t formatPeerAckUdp(const char* from_peer, const char* to_peer,
+                        const char* server_nonce, const char* ack_proof_hex,
+                        char* out, size_t cap) FL_NO_EXCEPT {
+    StrWriter w(out, cap);
+    w.appendStr("{\"v\":1,\"t\":\"fl_ack\",\"from\":");
+    w.appendJsonString(from_peer ? from_peer : "");
+    w.appendStr(",\"to\":");
+    w.appendJsonString(to_peer ? to_peer : "");
+    w.appendStr(",\"n\":");
+    w.appendJsonString(server_nonce ? server_nonce : "");
+    w.appendStr(",\"p\":");
+    w.appendJsonString(ack_proof_hex ? ack_proof_hex : "");
+    w.appendChar('}');
+    return w.len();
+}
+
+size_t formatPeerMessageUdp(const char* from_peer, const char* to_peer,
+                            u32 seq, const char* payload, const char* proof_hex,
+                            char* out, size_t cap) FL_NO_EXCEPT {
+    StrWriter w(out, cap);
+    w.appendStr("{\"v\":1,\"t\":\"fl_msg\",\"from\":");
+    w.appendJsonString(from_peer ? from_peer : "");
+    w.appendStr(",\"to\":");
+    w.appendJsonString(to_peer ? to_peer : "");
+    w.appendStr(",\"seq\":");
+    w.appendU32(seq);
+    w.appendStr(",\"d\":");
+    w.appendJsonString(payload ? payload : "");
+    w.appendStr(",\"p\":");
+    w.appendJsonString(proof_hex ? proof_hex : "");
+    w.appendChar('}');
+    return w.len();
+}
+
+size_t formatPeerControlUdp(const char* type_tag, const char* from_peer,
+                            const char* to_peer, const char* reason,
+                            char* out, size_t cap) FL_NO_EXCEPT {
+    StrWriter w(out, cap);
+    w.appendStr("{\"v\":1,\"t\":");
+    w.appendJsonString(type_tag ? type_tag : "fl_rekey");
+    w.appendStr(",\"from\":");
+    w.appendJsonString(from_peer ? from_peer : "");
+    w.appendStr(",\"to\":");
+    w.appendJsonString(to_peer ? to_peer : "");
+    if (reason && reason[0] != '\0') {
+        w.appendStr(",\"d\":");
+        w.appendJsonString(reason);
+    }
+    w.appendChar('}');
+    return w.len();
+}
+
+bool parsePeerPacket(fl::span<const u8> payload, PeerPacket& out) FL_NO_EXCEPT {
+    out = PeerPacket{};
+    if (payload.empty()) return false;
+    const char* raw = static_cast<const char*>(static_cast<const void*>(payload.data()));
+    JsonScanner sc(raw, payload.size());
+    if (!sc.consume('\x7b')) return false;
+    bool trunc = false;
+    if (!sc.consume('\x7d')) {
+        while (true) {
+            char key[16] = {};
+            if (!sc.readString(key, sizeof(key), trunc) || !sc.consume(':')) return false;
+            if (fl::strcmp(key, "t") == 0) {
+                char tag[16] = {};
+                if (!sc.readString(tag, sizeof(tag), trunc)) return false;
+                if (fl::strcmp(tag, "fl_peer") == 0) {
+                    out.mType = PeerPacketType::BEACON;
+                } else if (fl::strcmp(tag, "fl_chal") == 0) {
+                    out.mType = PeerPacketType::CHALLENGE;
+                } else if (fl::strcmp(tag, "fl_resp") == 0) {
+                    out.mType = PeerPacketType::RESPONSE;
+                } else if (fl::strcmp(tag, "fl_ack") == 0) {
+                    out.mType = PeerPacketType::ACK;
+                } else if (fl::strcmp(tag, "fl_msg") == 0) {
+                    out.mType = PeerPacketType::MESSAGE;
+                } else if (fl::strcmp(tag, "fl_rekey") == 0) {
+                    out.mType = PeerPacketType::REKEY;
+                } else if (fl::strcmp(tag, "fl_deny") == 0) {
+                    out.mType = PeerPacketType::DENY;
+                }
+            } else if (fl::strcmp(key, "name") == 0 || fl::strcmp(key, "from") == 0) {
+                if (!sc.readString(out.mFrom, sizeof(out.mFrom), trunc)) return false;
+            } else if (fl::strcmp(key, "to") == 0) {
+                if (!sc.readString(out.mTo, sizeof(out.mTo), trunc)) return false;
+            } else if (fl::strcmp(key, "ip") == 0) {
+                if (!sc.readString(out.mIp, sizeof(out.mIp), trunc)) return false;
+            } else if (fl::strcmp(key, "c") == 0) {
+                if (!sc.readString(out.mClient, sizeof(out.mClient), trunc)) return false;
+            } else if (fl::strcmp(key, "n") == 0) {
+                if (!sc.readString(out.mNonce, sizeof(out.mNonce), trunc) || trunc) return false;
+            } else if (fl::strcmp(key, "k") == 0) {
+                if (!sc.readString(out.mKeyHalf, sizeof(out.mKeyHalf), trunc) || trunc) return false;
+            } else if (fl::strcmp(key, "auth") == 0) {
+                char mode[24] = {};
+                if (!sc.readString(mode, sizeof(mode), trunc)) return false;
+                out.mHasAuth = (fl::strcmp(mode, "xor-murmur3") == 0);
+            } else if (fl::strcmp(key, "p") == 0) {
+                if (!sc.readString(out.mProof, sizeof(out.mProof), trunc) || trunc) return false;
+            } else if (fl::strcmp(key, "d") == 0) {
+                if (!sc.readString(out.mPayload, sizeof(out.mPayload), trunc) || trunc) return false;
+            } else if (fl::strcmp(key, "seq") == 0) {
+                i64 v = 0;
+                if (!sc.readInt(v) || v < 0 || v > 0xFFFFFFFFll) return false;
+                out.mSeq = static_cast<u32>(v);
+            } else if (fl::strcmp(key, "rssi") == 0) {
+                i64 r = 0;
+                if (!sc.readInt(r)) return false;
+                if (r < -127) r = -127;
+                if (r > 0) r = 0;
+                out.mRssi = static_cast<i8>(r);
+            } else {
+                if (!sc.skipValue()) return false;
+            }
+            if (sc.consume('\x7d')) break;
+            if (!sc.consume(',')) return false;
+        }
+    }
+    return out.mType != PeerPacketType::UNKNOWN && out.mFrom[0] != '\0';
 }
 
 const char* portalHtml() FL_NO_EXCEPT {

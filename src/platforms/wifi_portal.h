@@ -58,8 +58,14 @@ class IWifiPortal {
     virtual bool clearFleetToken() FL_NO_EXCEPT = 0;
     virtual bool hasFleetKey() const FL_NO_EXCEPT = 0;
 
+    virtual bool sendPeerMessage(const char* peer_name, const char* payload) FL_NO_EXCEPT = 0;
+    virtual bool hasPeerSession(const char* peer_name) const FL_NO_EXCEPT = 0;
+    virtual u16 estimatedSwarmSize() const FL_NO_EXCEPT = 0;
+
     virtual void onStatus(fl::net::WifiPortal::StatusCallback cb) FL_NO_EXCEPT = 0;
     virtual void onCredentialsSaved(fl::net::WifiPortal::CredentialsSavedCallback cb) FL_NO_EXCEPT = 0;
+    virtual void onPeerMessage(fl::net::WifiPortal::PeerMessageCallback cb) FL_NO_EXCEPT = 0;
+    virtual void onPeerSession(fl::net::WifiPortal::PeerSessionCallback cb) FL_NO_EXCEPT = 0;
 };
 
 fl::shared_ptr<IWifiPortal> platform_create_wifi_portal() FL_NO_EXCEPT;

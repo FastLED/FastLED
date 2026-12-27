@@ -581,3 +581,306 @@ FL_TEST_CASE("wifi_portal - rotating-XOR + MurmurHash3 challenge-response and mu
                                   in_creds.mFromPeer, in_creds.mNonce,
                                   in_creds.mSsid, in_creds.mPass, in_creds.mProof));
 }
+
+FL_TEST_CASE("wifi_portal - bidirectional P2P session key exchange and 8-device lock") {
+    constexpr const char* kOwnerShaKey =
+        "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    u8 fleet_key[kFleetKeyBytes] = {};
+    FL_REQUIRE(deriveFleetKeyFromToken(kOwnerShaKey,
+                                       fl::span<u8, kFleetKeyBytes>(fleet_key)));
+
+    FL_SUBCASE("3-way handshake derives matching RAM session key and authenticates both directions") {
+        // 1. Demo -> Kitchen: fl_chal
+        char pkt_buf[kBeaconBufCap] = {};
+        const char* c_str = "Demo-a1b2c3d4";
+        const char* k_client = "11112222333344445555666677778888";
+        size_t len = formatPeerChallengeUdp("Demo", "Kitchen", c_str, k_client,
+                                            pkt_buf, sizeof(pkt_buf));
+        FL_REQUIRE(len > 0u);
+        PeerPacket chal_pkt;
+        FL_REQUIRE(parsePeerPacket(
+            fl::span<const u8>(
+                static_cast<const u8*>(static_cast<const void*>(pkt_buf)), len),
+            chal_pkt));
+        FL_CHECK_EQ(chal_pkt.mType, PeerPacketType::CHALLENGE);
+        FL_CHECK_EQ(fl::strcmp(chal_pkt.mFrom, "Demo"), 0);
+        FL_CHECK_EQ(fl::strcmp(chal_pkt.mTo, "Kitchen"), 0);
+
+        // 2. Kitchen computes challenge proof + derives RAM session key (PENDING) -> sends fl_resp
+        const char* srv_nonce = "aaaabbbbccccddddeeeeffff00001111";
+        const char* k_server = "99998888777766665555444433332222";
+        char resp_proof[kPeerProofHexLen + 1u] = {};
+        FL_REQUIRE(computeChallengeProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
+                                         "Kitchen", chal_pkt.mClient,
+                                         fl::span<char, kPeerProofHexLen + 1u>(resp_proof)));
+        u8 kitchen_sess_key[kFleetKeyBytes] = {};
+        FL_REQUIRE(derivePeerSessionKey(
+            fl::span<const u8, kFleetKeyBytes>(fleet_key), true,
+            "Demo", "Kitchen", chal_pkt.mClient, srv_nonce,
+            chal_pkt.mKeyHalf, k_server,
+            fl::span<u8, kFleetKeyBytes>(kitchen_sess_key)));
+
+        PeerSessionTable kitchen_tbl;
+        FL_REQUIRE(kitchen_tbl.upsertPending("Demo", "192.168.1.117",
+                                             fl::span<const u8, kFleetKeyBytes>(kitchen_sess_key),
+                                             srv_nonce, 1000u));
+        FL_CHECK_EQ(kitchen_tbl.countEstablished(), 0u);
+
+        len = formatPeerResponseUdp("Kitchen", "Demo", chal_pkt.mClient, srv_nonce,
+                                    k_server, resp_proof, pkt_buf, sizeof(pkt_buf));
+        PeerPacket resp_pkt;
+        FL_REQUIRE(parsePeerPacket(
+            fl::span<const u8>(
+                static_cast<const u8*>(static_cast<const void*>(pkt_buf)), len),
+            resp_pkt));
+        FL_CHECK_EQ(resp_pkt.mType, PeerPacketType::RESPONSE);
+        FL_CHECK(resp_pkt.mHasAuth);
+        FL_REQUIRE(verifyChallengeProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
+                                        resp_pkt.mFrom, resp_pkt.mClient, resp_pkt.mProof));
+
+        // 3. Demo derives identical RAM session key, establishes session, sends fl_ack
+        u8 demo_sess_key[kFleetKeyBytes] = {};
+        FL_REQUIRE(derivePeerSessionKey(
+            fl::span<const u8, kFleetKeyBytes>(fleet_key), true,
+            "Demo", "Kitchen", resp_pkt.mClient, resp_pkt.mNonce,
+            k_client, resp_pkt.mKeyHalf,
+            fl::span<u8, kFleetKeyBytes>(demo_sess_key)));
+        FL_CHECK(constantTimeEquals(fl::span<const u8>(demo_sess_key, sizeof(demo_sess_key)),
+                                    fl::span<const u8>(kitchen_sess_key, sizeof(kitchen_sess_key))));
+
+        PeerSessionTable demo_tbl;
+        FL_REQUIRE(demo_tbl.upsertEstablished("Kitchen", "192.168.1.33",
+                                              fl::span<const u8, kFleetKeyBytes>(demo_sess_key),
+                                              resp_pkt.mNonce, 1010u));
+        char ack_proof[kPeerProofHexLen + 1u] = {};
+        FL_REQUIRE(computePeerAckProof(fl::span<const u8, kFleetKeyBytes>(demo_sess_key),
+                                       "Demo", "Kitchen", resp_pkt.mNonce,
+                                       fl::span<char, kPeerProofHexLen + 1u>(ack_proof)));
+        len = formatPeerAckUdp("Demo", "Kitchen", resp_pkt.mNonce, ack_proof,
+                               pkt_buf, sizeof(pkt_buf));
+        PeerPacket ack_pkt;
+        FL_REQUIRE(parsePeerPacket(
+            fl::span<const u8>(
+                static_cast<const u8*>(static_cast<const void*>(pkt_buf)), len),
+            ack_pkt));
+        FL_CHECK_EQ(ack_pkt.mType, PeerPacketType::ACK);
+        FL_REQUIRE(verifyPeerAckProof(fl::span<const u8, kFleetKeyBytes>(kitchen_sess_key),
+                                      "Demo", "Kitchen", ack_pkt.mNonce, ack_pkt.mProof));
+        FL_REQUIRE(kitchen_tbl.promoteToEstablished("Demo", 1020u));
+        FL_CHECK_EQ(kitchen_tbl.countEstablished(), 1u);
+
+        // 4. Bidirectional P2P messages: Demo -> Kitchen AND Kitchen -> Demo
+        u32 seq_ab = 0u;
+        FL_REQUIRE(demo_tbl.nextTxSeq("Kitchen", seq_ab, 2000u));
+        char msg_proof[kPeerProofHexLen + 1u] = {};
+        FL_REQUIRE(computePeerMsgProof(fl::span<const u8, kFleetKeyBytes>(demo_sess_key),
+                                       "Demo", "Kitchen", seq_ab, "sync:fire=1",
+                                       fl::span<char, kPeerProofHexLen + 1u>(msg_proof)));
+        len = formatPeerMessageUdp("Demo", "Kitchen", seq_ab, "sync:fire=1",
+                                   msg_proof, pkt_buf, sizeof(pkt_buf));
+        PeerPacket msg_pkt;
+        FL_REQUIRE(parsePeerPacket(
+            fl::span<const u8>(
+                static_cast<const u8*>(static_cast<const void*>(pkt_buf)), len),
+            msg_pkt));
+        FL_CHECK_EQ(msg_pkt.mType, PeerPacketType::MESSAGE);
+        FL_CHECK(verifyPeerMsgProof(fl::span<const u8, kFleetKeyBytes>(kitchen_sess_key),
+                                    msg_pkt.mFrom, msg_pkt.mTo, msg_pkt.mSeq,
+                                    msg_pkt.mPayload, msg_pkt.mProof));
+        FL_CHECK(kitchen_tbl.acceptRxSeq("Demo", msg_pkt.mSeq, "192.168.1.117", 2005u));
+        // Replay of same seq must be rejected!
+        FL_CHECK(!kitchen_tbl.acceptRxSeq("Demo", msg_pkt.mSeq, "192.168.1.117", 2006u));
+        // Tampered payload must fail verification!
+        FL_CHECK(!verifyPeerMsgProof(fl::span<const u8, kFleetKeyBytes>(kitchen_sess_key),
+                                     msg_pkt.mFrom, msg_pkt.mTo, msg_pkt.mSeq,
+                                     "sync:fire=0", msg_pkt.mProof));
+
+        // Reverse direction: Kitchen -> Demo
+        u32 seq_ba = 0u;
+        FL_REQUIRE(kitchen_tbl.nextTxSeq("Demo", seq_ba, 2100u));
+        FL_REQUIRE(computePeerMsgProof(fl::span<const u8, kFleetKeyBytes>(kitchen_sess_key),
+                                       "Kitchen", "Demo", seq_ba, "ack:bright=200",
+                                       fl::span<char, kPeerProofHexLen + 1u>(msg_proof)));
+        FL_CHECK(verifyPeerMsgProof(fl::span<const u8, kFleetKeyBytes>(demo_sess_key),
+                                    "Kitchen", "Demo", seq_ba, "ack:bright=200", msg_proof));
+        FL_CHECK(demo_tbl.acceptRxSeq("Kitchen", seq_ba, "192.168.1.33", 2105u));
+    }
+
+    FL_SUBCASE("8-key tenure-protected LRU cache prevents thrash and protects ESTABLISHED peers") {
+        PeerSessionTable tbl;
+        // Fill 8 established peers at t=1000
+        for (u8 i = 0u; i < 8u; ++i) {
+            char name[16] = "Node0";
+            name[4] = static_cast<char>('0' + i);
+            FL_CHECK(tbl.upsertEstablished(name, "192.168.1.10",
+                                           fl::span<const u8, kFleetKeyBytes>(fleet_key),
+                                           "0123456789abcdef0123456789abcdef", 1000u));
+        }
+        FL_CHECK_EQ(tbl.countEstablished(), 8u);
+
+        // Within 30 s min tenure (t=5000): 9th peer must NOT cause thrashing eviction
+        FL_CHECK(!tbl.upsertEstablished("Node8", "192.168.1.18",
+                                        fl::span<const u8, kFleetKeyBytes>(fleet_key),
+                                        "0123456789abcdef0123456789abcdef", 5000u));
+        // Uncompleted PENDING handshake flood must NEVER evict an ESTABLISHED peer
+        FL_CHECK(!tbl.upsertPending("Attacker", "192.168.1.99",
+                                    fl::span<const u8, kFleetKeyBytes>(fleet_key),
+                                    "0123456789abcdef0123456789abcdef", 40000u));
+
+        // Keep Node1..Node7 active at t=30000 while Node0 stays idle since t=1000
+        for (u8 i = 1u; i < 8u; ++i) {
+            char name[16] = "Node0";
+            name[4] = static_cast<char>('0' + i);
+            tbl.touch(name, "192.168.1.10", 30000u);
+        }
+
+        // At t=35000 (Node0 idle 34 s >= 30 s tenure): Node8 gracefully rotates out Node0!
+        FL_CHECK(tbl.upsertEstablished("Node8", "192.168.1.18",
+                                       fl::span<const u8, kFleetKeyBytes>(fleet_key),
+                                       "0123456789abcdef0123456789abcdef", 35000u));
+        FL_CHECK_EQ(tbl.countEstablished(), 8u);
+        FL_CHECK(tbl.findEstablished("Node0") == nullptr);
+        FL_CHECK(tbl.findEstablished("Node8") != nullptr);
+        FL_CHECK(tbl.findEstablished("Node1") != nullptr);
+
+        // Pending handshake cap: at most kMaxPendingPeerSessions (2) concurrent PENDING slots
+        PeerSessionTable fresh;
+        FL_CHECK(fresh.upsertPending("P1", "192.168.1.21",
+                                     fl::span<const u8, kFleetKeyBytes>(fleet_key),
+                                     "0123456789abcdef0123456789abcdef", 1000u));
+        FL_CHECK(fresh.upsertPending("P2", "192.168.1.22",
+                                     fl::span<const u8, kFleetKeyBytes>(fleet_key),
+                                     "0123456789abcdef0123456789abcdef", 1000u));
+        FL_CHECK(!fresh.upsertPending("P3", "192.168.1.23",
+                                      fl::span<const u8, kFleetKeyBytes>(fleet_key),
+                                      "0123456789abcdef0123456789abcdef", 1500u));
+        FL_CHECK_EQ(fresh.countPending(), 2u);
+
+        // Inactive sessions expire cleanly after TTL (reproducible on demand)
+        FL_CHECK_EQ(tbl.pruneExpired(35000u + kPeerSessionExpiryMs + 1u), 8u);
+        FL_CHECK_EQ(tbl.countEstablished(), 0u);
+    }
+
+    FL_SUBCASE("SwarmEstimator tracks N > 8 swarm size and resists single-IP spam") {
+        SwarmEstimator est;
+        // 20 real peers on 20 distinct IPs -> estimate ~20 even with only 8 keys cached
+        for (int i = 0; i < 20; ++i) {
+            char ip[16] = {};
+            fl::snprintf(ip, sizeof(ip), "192.168.1.%d", 10 + i);
+            est.observeIp(ip, 1000u);
+        }
+        const u16 sz = est.estimateSwarmSize(2000u);
+        FL_CHECK(sz >= 14u);
+        FL_CHECK(sz <= 28u);
+
+        // Self-healing decay after 2 full epochs of silence
+        FL_CHECK_EQ(est.estimateSwarmSize(1000u + kSwarmEpochMs * 2u + 1u), 0u);
+
+        // Single bad-actor IP spamming 100 beacons only sets 1 bit
+        SwarmEstimator spam_est;
+        for (int i = 0; i < 100; ++i) {
+            spam_est.observeIp("192.168.1.99", 5000u);
+        }
+        FL_CHECK_EQ(spam_est.estimateObserved(5000u), 1u);
+    }
+
+    FL_SUBCASE("PeerFloodGuard quarantines bad-actor rapid name-flood and self-heals") {
+        PeerFloodGuard guard;
+        // Bad actor on 192.168.1.99 advertises 3 distinct names rapidly -> quarantined on #3!
+        FL_CHECK(guard.allowInbound("192.168.1.99", "Fake-01", 1000u));
+        FL_CHECK(guard.allowInbound("192.168.1.99", "Fake-02", 1100u));
+        FL_CHECK(!guard.allowInbound("192.168.1.99", "Fake-03", 1200u));
+        FL_CHECK(guard.isIpQuarantined("192.168.1.99", 1200u));
+        FL_CHECK_EQ(guard.quarantinedIpCount(1200u), 1u);
+
+        // Further spam packets are dropped immediately
+        for (int i = 4; i < 20; ++i) {
+            char nm[16] = {};
+            fl::snprintf(nm, sizeof(nm), "Fake-%02d", i);
+            FL_CHECK(!guard.allowInbound("192.168.1.99", nm, 1200u + static_cast<u32>(i * 10)));
+        }
+        FL_CHECK(guard.droppedPackets() >= 17u);
+
+        // Legitimate neighbor on a different IP is completely unaffected
+        FL_CHECK(guard.allowInbound("192.168.1.50", "Kitchen", 1500u));
+        FL_CHECK(!guard.isIpQuarantined("192.168.1.50", 1500u));
+
+        // Self-healing: after 60 s quarantine expires, IP is allowed again
+        const u32 healed_t = 1200u + kQuarantineBaseMs + 100u;
+        FL_CHECK(!guard.isIpQuarantined("192.168.1.99", healed_t));
+        FL_CHECK(guard.allowInbound("192.168.1.99", "RecoveredNode", healed_t));
+
+        // Global handshake & rekey token buckets cap storm rates
+        for (u8 i = 0u; i < kGlobalMaxHandshakesPerWindow; ++i) {
+            FL_CHECK(guard.allowGlobalHandshake(200000u));
+        }
+        FL_CHECK(!guard.allowGlobalHandshake(200100u));
+        for (u8 i = 0u; i < kGlobalMaxRekeysPerWindow; ++i) {
+            FL_CHECK(guard.allowGlobalRekey(200000u));
+        }
+        FL_CHECK(!guard.allowGlobalRekey(200100u));
+
+        // Per-peer exponential rejoin backoff on busy/deny
+        guard.recordPeerBackoff("BusyNode", 300000u);
+        FL_CHECK(guard.isPeerBackedOff("BusyNode", 301000u));
+        FL_CHECK(!guard.isPeerBackedOff("BusyNode", 300000u + kRejoinBackoffMaxMs + 1u));
+    }
+
+    FL_SUBCASE("PeerTable deduplicates online peers by IP against single-IP name spam") {
+        PeerTable pt;
+        pt.upsertOnlinePeer("Real1", "192.168.1.11", -55, 1000u);
+        pt.upsertOnlinePeer("SpamA", "192.168.1.99", -60, 1000u);
+        pt.upsertOnlinePeer("SpamB", "192.168.1.99", -60, 1010u);
+        pt.upsertOnlinePeer("SpamC", "192.168.1.99", -60, 1020u);
+        FL_CHECK_EQ(pt.count(), 2u);
+    }
+
+    FL_SUBCASE("PeerHealScheduler periodic self-heal dwell, OTA inhibit, stagger, and evil-twin cooldown") {
+        Options opts;
+        opts.enable_peer_sharing = true;
+        opts.enable_periodic_peer_heal = true;
+        opts.min_dwell_ms = 60000u;
+        opts.peer_heal_scan_interval_ms = 120000u;
+        opts.peer_heal_cooldown_ms = 180000u;
+
+        PeerHealScheduler sched;
+        sched.reset("Demo", 0u);
+        sched.onOnline(1000u);
+        const u32 stagger = sched.staggerMs();
+        FL_CHECK(stagger <= kPeerHealStaggerMaxMs);
+
+        // Must NOT scan during initial online dwell
+        FL_CHECK(!sched.shouldStartScan(1000u + 30000u, true, false, opts));
+        // Must NOT scan while OTA inhibit is active
+        FL_CHECK(!sched.shouldStartScan(1000u + opts.min_dwell_ms + stagger + 1000u,
+                                        true, true, opts));
+        // Once dwell + stagger passes and not inhibited -> triggers periodic self-heal scan!
+        const u32 first_scan = 1000u + opts.min_dwell_ms + stagger + 1000u;
+        FL_CHECK(sched.shouldStartScan(first_scan, true, false, opts));
+        // Immediately afterward -> respects peer_heal_scan_interval_ms + stagger
+        FL_CHECK(!sched.shouldStartScan(first_scan + 60000u, true, false, opts));
+        FL_CHECK(sched.shouldStartScan(first_scan + opts.peer_heal_scan_interval_ms + stagger,
+                                       true, false, opts));
+
+        // Selects strongest distressed FastLED-*-Setup peer not on cooldown
+        PeerTable pt;
+        pt.upsertSetupPeer("Hallway", "FastLED-Hallway-Setup", -58, first_scan);
+        pt.upsertSetupPeer("Garage", "FastLED-Garage-Setup", -74, first_scan);
+        PeerInfo chosen;
+        FL_REQUIRE(sched.selectDistressedPeer(pt, first_scan, chosen));
+        FL_CHECK_EQ(fl::strcmp(chosen.mApSsid, "FastLED-Hallway-Setup"), 0);
+
+        // Failed / evil-twin challenge puts Hallway on exponential cooldown -> picks Garage next
+        sched.recordAttempt("FastLED-Hallway-Setup", false, first_scan, opts.peer_heal_cooldown_ms);
+        FL_CHECK(sched.isOnCooldown("FastLED-Hallway-Setup", first_scan + 10000u));
+        FL_REQUIRE(sched.selectDistressedPeer(pt, first_scan + 10000u, chosen));
+        FL_CHECK_EQ(fl::strcmp(chosen.mApSsid, "FastLED-Garage-Setup"), 0);
+
+        // Second consecutive failure doubles cooldown (180 s -> 360 s)
+        const u32 t2 = first_scan + opts.peer_heal_cooldown_ms + 100u;
+        FL_CHECK(!sched.isOnCooldown("FastLED-Hallway-Setup", t2));
+        sched.recordAttempt("FastLED-Hallway-Setup", false, t2, opts.peer_heal_cooldown_ms);
+        FL_CHECK(sched.isOnCooldown("FastLED-Hallway-Setup", t2 + 250000u));
+        FL_CHECK(!sched.isOnCooldown("FastLED-Hallway-Setup", t2 + 360001u));
+    }
+}

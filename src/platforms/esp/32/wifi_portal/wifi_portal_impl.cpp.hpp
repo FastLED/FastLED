@@ -54,23 +54,39 @@ using fl::net::wifi_portal::NetworkRecord;
 using fl::net::wifi_portal::Options;
 using fl::net::wifi_portal::PeerAuthMode;
 using fl::net::wifi_portal::PeerChallengeResponse;
+using fl::net::wifi_portal::PeerFloodGuard;
+using fl::net::wifi_portal::PeerHealScheduler;
 using fl::net::wifi_portal::PeerInfo;
+using fl::net::wifi_portal::PeerPacket;
+using fl::net::wifi_portal::PeerPacketType;
+using fl::net::wifi_portal::PeerSession;
+using fl::net::wifi_portal::PeerSessionState;
+using fl::net::wifi_portal::PeerSessionTable;
 using fl::net::wifi_portal::PeerTable;
 using fl::net::wifi_portal::RoamController;
 using fl::net::wifi_portal::SavedNetworkInfo;
 using fl::net::wifi_portal::ScanEntry;
 using fl::net::wifi_portal::Snapshot;
 using fl::net::wifi_portal::Status;
+using fl::net::wifi_portal::SwarmEstimator;
 using fl::net::wifi_portal::TxnAction;
 using fl::net::wifi_portal::buildCaptiveDnsResponse;
 using fl::net::wifi_portal::bytesToLowerHex;
 using fl::net::wifi_portal::computeChallengeProof;
+using fl::net::wifi_portal::computePeerAckProof;
+using fl::net::wifi_portal::computePeerMsgProof;
 using fl::net::wifi_portal::computePeerWifiProof;
 using fl::net::wifi_portal::constantTimeEquals;
 using fl::net::wifi_portal::deriveFleetKeyFromToken;
+using fl::net::wifi_portal::derivePeerSessionKey;
 using fl::net::wifi_portal::extractQueryParam;
 using fl::net::wifi_portal::formatBeaconJson;
+using fl::net::wifi_portal::formatPeerAckUdp;
 using fl::net::wifi_portal::formatPeerChallengeJson;
+using fl::net::wifi_portal::formatPeerChallengeUdp;
+using fl::net::wifi_portal::formatPeerControlUdp;
+using fl::net::wifi_portal::formatPeerMessageUdp;
+using fl::net::wifi_portal::formatPeerResponseUdp;
 using fl::net::wifi_portal::formatPeerWifiJson;
 using fl::net::wifi_portal::formatPeersJson;
 using fl::net::wifi_portal::formatSavedNetworksJson;
@@ -87,11 +103,15 @@ using fl::net::wifi_portal::kChallengeNonceTtlMs;
 using fl::net::wifi_portal::kCredentialBlobCap;
 using fl::net::wifi_portal::kFleetKeyBytes;
 using fl::net::wifi_portal::kFleetKeyHexLen;
+using fl::net::wifi_portal::kKeyHalfHexLen;
 using fl::net::wifi_portal::kMaxChallengeClientLen;
+using fl::net::wifi_portal::kMaxPeerMessageLen;
+using fl::net::wifi_portal::kMaxPeerSessions;
 using fl::net::wifi_portal::kMaxScanEntries;
 using fl::net::wifi_portal::kNetworksBufCap;
 using fl::net::wifi_portal::kPeerPostBufCap;
 using fl::net::wifi_portal::kPeerProofHexLen;
+using fl::net::wifi_portal::kPeerSessionPendingTtlMs;
 using fl::net::wifi_portal::kPeersBufCap;
 using fl::net::wifi_portal::kScanBufCap;
 using fl::net::wifi_portal::kStatusBufCap;
@@ -99,6 +119,7 @@ using fl::net::wifi_portal::parseBeaconJson;
 using fl::net::wifi_portal::parseForgetPostJson;
 using fl::net::wifi_portal::parseHttpRequest;
 using fl::net::wifi_portal::parsePeerChallengeJson;
+using fl::net::wifi_portal::parsePeerPacket;
 using fl::net::wifi_portal::parsePeerWifiJson;
 using fl::net::wifi_portal::parseSetupApSsid;
 using fl::net::wifi_portal::parseWifiPostJson;
@@ -106,6 +127,8 @@ using fl::net::wifi_portal::portalHtml;
 using fl::net::wifi_portal::portalHtmlLen;
 using fl::net::wifi_portal::sanitizeDeviceName;
 using fl::net::wifi_portal::verifyChallengeProof;
+using fl::net::wifi_portal::verifyPeerAckProof;
+using fl::net::wifi_portal::verifyPeerMsgProof;
 using fl::net::wifi_portal::verifyPeerWifiProof;
 
 constexpr u16 kMaxScanApRecords = 18u;
@@ -123,6 +146,10 @@ constexpr size_t kHttpTxCap = 1536u;
 constexpr u32 kHttpClientIdleMs = 4000u;
 constexpr u8 kMaxShareAttemptsPerPass = 4u;
 constexpr u32 kFleetKeyRefreshIntervalMs = 30000u;
+constexpr u32 kPeerHandshakeRetryMs = 15000u;
+constexpr u32 kFloodLogIntervalMs = 30000u;
+constexpr size_t kMaxPendingHandshakes = 4u;
+constexpr size_t kMaxQueuedPeerEvents = 4u;
 constexpr const char* kNvsTableBlobKey = "creds_v1";
 constexpr const char* kNvsFleetKeyName = "fkey";
 
@@ -192,14 +219,42 @@ inline void closeSocket(int& fd) FL_NO_EXCEPT {
     }
 }
 
-inline void formatIpv4(const esp_ip4_addr_t& ip, char* out, size_t cap) FL_NO_EXCEPT {
+inline void formatIpv4U32(u32 a, char* out, size_t cap) FL_NO_EXCEPT {
     if (!out || cap == 0u) return;
-    const u32 a = ip.addr;
     fl::snprintf(out, cap, "%u.%u.%u.%u",
                  static_cast<unsigned>(a & 0xFFu),
                  static_cast<unsigned>((a >> 8) & 0xFFu),
                  static_cast<unsigned>((a >> 16) & 0xFFu),
                  static_cast<unsigned>((a >> 24) & 0xFFu));
+}
+
+inline void formatIpv4(const esp_ip4_addr_t& ip, char* out, size_t cap) FL_NO_EXCEPT {
+    formatIpv4U32(ip.addr, out, cap);
+}
+
+inline bool parseIpv4ToNetOrder(const char* ip_str, u32& out_addr) FL_NO_EXCEPT {
+    if (!ip_str || ip_str[0] == '\0') return false;
+    u32 octets[4] = {};
+    const char* p = ip_str;
+    for (size_t i = 0u; i < 4u; ++i) {
+        if (*p < '0' || *p > '9') return false;
+        u32 val = 0u;
+        int digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            if (++digits > 3) return false;
+            val = val * 10u + static_cast<u32>(*p - '0');
+            ++p;
+        }
+        if (val > 255u) return false;
+        octets[i] = val;
+        if (i < 3u) {
+            if (*p != '.') return false;
+            ++p;
+        }
+    }
+    if (*p != '\0') return false;
+    out_addr = octets[0] | (octets[1] << 8) | (octets[2] << 16) | (octets[3] << 24);
+    return true;
 }
 
 inline bool isStrictPasswordFailure(u8 reason) FL_NO_EXCEPT {
@@ -261,6 +316,34 @@ struct HttpClientSlot {
     }
 };
 
+struct PendingOutboundHandshake {
+    char mPeer[25] = {};
+    char mIp[16] = {};
+    char mClient[kMaxChallengeClientLen + 1u] = {};
+    char mKeyHalf[kKeyHalfHexLen + 1u] = {};
+    u32 mSentMs = 0u;
+    bool mActive = false;
+
+    void reset() FL_NO_EXCEPT {
+        scrubBuffer(mKeyHalf, sizeof(mKeyHalf));
+        mPeer[0] = '\0';
+        mIp[0] = '\0';
+        mClient[0] = '\0';
+        mSentMs = 0u;
+        mActive = false;
+    }
+};
+
+struct QueuedPeerMessage {
+    char mFrom[25] = {};
+    char mPayload[kMaxPeerMessageLen + 1u] = {};
+};
+
+struct QueuedPeerSessionEvent {
+    char mPeer[25] = {};
+    bool mEstablished = false;
+};
+
 struct SharedState {
     fl::mutex mMutex;
     Options mOptions;
@@ -268,6 +351,12 @@ struct SharedState {
     CredentialTable mCredTable;
     RoamController mRoam;
     PeerTable mPeers;
+    PeerSessionTable mSessions;
+    SwarmEstimator mSwarm;
+    PeerFloodGuard mFloodGuard;
+    PeerHealScheduler mHealSched;
+    u32 mLastFloodLogMs = 0u;
+    u32 mLastLoggedDropped = 0u;
     CredentialTxn mTxn;
 
     bool mActive = false;
@@ -299,6 +388,7 @@ struct SharedState {
     bool mReqApplyCreds = false;
     bool mReqTriggerShare = false;
     bool mPendingRoamEval = false;
+    bool mPendingHealEval = false;
     char mFailoverAttemptSsid[33] = {};
     Credentials mQueuedCreds;
 
@@ -331,6 +421,11 @@ struct SharedState {
     int mHttpListenFd = -1;
     int mBeaconFd = -1;
     HttpClientSlot mClients[kMaxHttpClients];
+    PendingOutboundHandshake mOutHandshakes[kMaxPendingHandshakes];
+    QueuedPeerMessage mRxMsgQueue[kMaxQueuedPeerEvents];
+    size_t mRxMsgCount = 0u;
+    QueuedPeerSessionEvent mSessEvtQueue[kMaxQueuedPeerEvents];
+    size_t mSessEvtCount = 0u;
 
     // Non-blocking sibling sharing state machine
     SharePhase mSharePhase = SharePhase::NONE;
@@ -338,6 +433,7 @@ struct SharedState {
     PeerInfo mShareTarget;
     u32 mSharePhaseStartMs = 0u;
     u8 mShareAttempts = 0u;
+    u8 mShareMaxAttempts = kMaxShareAttemptsPerPass;
     int mShareFd = -1;
     char mShareClientStr[kMaxChallengeClientLen + 1u] = {};
     char mSharePeerNonce[kChallengeNonceHexLen + 1u] = {};
@@ -350,6 +446,8 @@ struct SharedState {
     // Registered callbacks
     fl::net::WifiPortal::StatusCallback mStatusCb;
     fl::net::WifiPortal::CredentialsSavedCallback mSavedCb;
+    fl::net::WifiPortal::PeerMessageCallback mPeerMsgCb;
+    fl::net::WifiPortal::PeerSessionCallback mPeerSessCb;
 
     esp_event_handler_instance_t mWifiEventInst = nullptr;
     esp_event_handler_instance_t mIpEventInst = nullptr;
@@ -379,6 +477,16 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mCredTable.clear();
             mState->mRoam.reset();
             mState->mPeers.clear();
+            mState->mSessions.clear();
+            mState->mSwarm.clear();
+            mState->mFloodGuard.clear();
+            mState->mLastFloodLogMs = now;
+            mState->mLastLoggedDropped = 0u;
+            for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
+                mState->mOutHandshakes[i].reset();
+            }
+            mState->mRxMsgCount = 0u;
+            mState->mSessEvtCount = 0u;
             mState->mTxn.cancel();
             mState->mActive = true;
             mState->mStatusDirty = true;
@@ -393,6 +501,8 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mPortalHoldUntilMs = 0u;
             mState->mPortalTeardownPending = false;
             mState->mPendingRoamEval = false;
+            mState->mPendingHealEval = false;
+            mState->mShareMaxAttempts = kMaxShareAttemptsPerPass;
             mState->mFailoverAttemptSsid[0] = '\0';
             mState->mSharePhase = SharePhase::NONE;
             mState->mScanNetCount = 0u;
@@ -425,6 +535,7 @@ class Esp32WifiPortal : public IWifiPortal {
             formatSetupApSsid(mState->mSnapshot.mDeviceName,
                               mState->mSnapshot.mApSsid,
                               sizeof(mState->mSnapshot.mApSsid));
+            mState->mHealSched.reset(mState->mSnapshot.mDeviceName, now);
         }
 
         // Load CRC32-protected multi-Wi-Fi credential table from NVS ("fl_wifi")
@@ -486,6 +597,14 @@ class Esp32WifiPortal : public IWifiPortal {
             }
             was_portal = mState->mSnapshot.mPortalActive;
             mState->mTxn.cancel();
+            mState->mSessions.clear();
+            mState->mSwarm.clear();
+            mState->mFloodGuard.clear();
+            for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
+                mState->mOutHandshakes[i].reset();
+            }
+            mState->mRxMsgCount = 0u;
+            mState->mSessEvtCount = 0u;
             scrubBuffer(&mState->mQueuedCreds, sizeof(mState->mQueuedCreds));
             scrubBuffer(&mState->mShareCreds, sizeof(mState->mShareCreds));
             scrubBuffer(mState->mFleetKey, sizeof(mState->mFleetKey));
@@ -744,6 +863,75 @@ class Esp32WifiPortal : public IWifiPortal {
         return mState->mHasFleetKey;
     }
 
+    bool sendPeerMessage(const char* peer_name, const char* payload) FL_NO_EXCEPT override {
+        if (!mState || !payload) return false;
+        if (fl::strlen(payload) > kMaxPeerMessageLen) return false;
+        const u32 now = nowMs32();
+
+        const bool broadcast = (!peer_name || peer_name[0] == '\0' ||
+                                (peer_name[0] == '*' && peer_name[1] == '\0'));
+        if (broadcast) {
+            // Snapshot established peer names and send each a signed unicast frame
+            char targets[kMaxPeerSessions][25] = {};
+            size_t count = 0u;
+            {
+                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                if (!mState->mActive || !mState->mSnapshot.mWifiConnected) return false;
+                const PeerSession* slots = mState->mSessions.slots();
+                for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+                    if (slots[i].mState == PeerSessionState::ESTABLISHED &&
+                        slots[i].mIp[0] != '\0') {
+                        copyFixedStr(targets[count], sizeof(targets[count]), slots[i].mName);
+                        ++count;
+                    }
+                }
+            }
+            bool any_sent = false;
+            for (size_t i = 0u; i < count; ++i) {
+                if (sendSignedPeerMsg(targets[i], payload, now)) {
+                    any_sent = true;
+                }
+            }
+            return any_sent;
+        }
+
+        if (sendSignedPeerMsg(peer_name, payload, now)) {
+            return true;
+        }
+        // If peer is known online on LAN without a RAM session yet, reproduce
+        // the session key on demand via challenge-response.
+        char peer_ip[16] = {};
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            if (!mState->mActive || !mState->mSnapshot.mWifiConnected) return false;
+            const PeerInfo* pdata = mState->mPeers.data();
+            for (size_t i = 0u; i < mState->mPeers.count(); ++i) {
+                if (!pdata[i].mNeedsWifi && fl::strcmp(pdata[i].mName, peer_name) == 0 &&
+                    pdata[i].mIp[0] != '\0') {
+                    copyFixedStr(peer_ip, sizeof(peer_ip), pdata[i].mIp);
+                    break;
+                }
+            }
+        }
+        if (peer_ip[0] != '\0') {
+            sendPeerChallengeUdp(peer_name, peer_ip, now);
+        }
+        return false;
+    }
+
+    bool hasPeerSession(const char* peer_name) const FL_NO_EXCEPT override {
+        if (!mState || !peer_name || peer_name[0] == '\0') return false;
+        fl::unique_lock<fl::mutex> lock(mState->mMutex);
+        return mState->mSessions.findEstablished(peer_name) != nullptr;
+    }
+
+    u16 estimatedSwarmSize() const FL_NO_EXCEPT override {
+        if (!mState) return 0u;
+        const u32 now = nowMs32();
+        fl::unique_lock<fl::mutex> lock(mState->mMutex);
+        return mState->mSwarm.estimateSwarmSize(now);
+    }
+
     void onStatus(fl::net::WifiPortal::StatusCallback cb) FL_NO_EXCEPT override {
         if (!mState) return;
         fl::unique_lock<fl::mutex> lock(mState->mMutex);
@@ -754,6 +942,18 @@ class Esp32WifiPortal : public IWifiPortal {
         if (!mState) return;
         fl::unique_lock<fl::mutex> lock(mState->mMutex);
         mState->mSavedCb = fl::move(cb);
+    }
+
+    void onPeerMessage(fl::net::WifiPortal::PeerMessageCallback cb) FL_NO_EXCEPT override {
+        if (!mState) return;
+        fl::unique_lock<fl::mutex> lock(mState->mMutex);
+        mState->mPeerMsgCb = fl::move(cb);
+    }
+
+    void onPeerSession(fl::net::WifiPortal::PeerSessionCallback cb) FL_NO_EXCEPT override {
+        if (!mState) return;
+        fl::unique_lock<fl::mutex> lock(mState->mMutex);
+        mState->mPeerSessCb = fl::move(cb);
     }
 
   private:
@@ -1018,6 +1218,7 @@ class Esp32WifiPortal : public IWifiPortal {
             formatIpv4(ip_info.ip, mState->mSnapshot.mIp, sizeof(mState->mSnapshot.mIp));
             mState->mCredTable.markConnected(mState->mSnapshot.mSsid);
             mState->mRoam.onConnected(mState->mSnapshot.mSsid, ap.rssi, now);
+            mState->mHealSched.onOnline(now);
             mState->mStatusDirty = true;
         } else {
             mState->mSnapshot.mWifiConnected = false;
@@ -1576,6 +1777,8 @@ class Esp32WifiPortal : public IWifiPortal {
         }
 
         bool run_roam_eval = false;
+        bool start_periodic_heal = false;
+        PeerInfo heal_target;
         NetworkRecord roam_target;
         bool start_roam_switch = false;
 
@@ -1621,8 +1824,11 @@ class Esp32WifiPortal : public IWifiPortal {
                 }
             }
 
-            syncPeerCountersLocked();
+            syncPeerCountersLocked(now);
             mState->mStatusDirty = true;
+
+            const bool want_heal = mState->mPendingHealEval;
+            mState->mPendingHealEval = false;
 
             if (mState->mSharePhase == SharePhase::WAIT_SCAN) {
                 mState->mSharePhase = SharePhase::PICK_NEXT;
@@ -1648,6 +1854,40 @@ class Esp32WifiPortal : public IWifiPortal {
                                                         mState->mOptions.max_switches_per_window,
                                                         mState->mOptions.switch_window_ms);
             }
+
+            // Periodic autonomous peer self-heal: if scan found a distressed
+            // FastLED-*-Setup sibling not on cooldown and we are steadily online
+            // with verified credentials (and not inhibited by OTA), help it!
+            if (!start_roam_switch && want_heal &&
+                mState->mOptions.enable_peer_sharing &&
+                mState->mOptions.enable_periodic_peer_heal &&
+                mState->mSnapshot.mWifiConnected && !mState->mSnapshot.mPortalActive &&
+                !mState->mTxn.isActive() && mState->mSharePhase == SharePhase::NONE &&
+                !mState->mRoam.isInhibited() && mState->mHasHomeWifiCfg) {
+                mState->mHealSched.prune(now);
+                if (mState->mHealSched.selectDistressedPeer(mState->mPeers, now, heal_target)) {
+                    mState->mShareCreds = Credentials{};
+                    copySsidBytes(mState->mShareCreds.mSsid, sizeof(mState->mShareCreds.mSsid),
+                                  mState->mHomeWifiCfg.sta.ssid,
+                                  sizeof(mState->mHomeWifiCfg.sta.ssid));
+                    copySsidBytes(mState->mShareCreds.mPass, sizeof(mState->mShareCreds.mPass),
+                                  mState->mHomeWifiCfg.sta.password,
+                                  sizeof(mState->mHomeWifiCfg.sta.password));
+                    mState->mShareCreds.mGeneration = ++mState->mGenerationCounter;
+                    mState->mShareCreds.mHopsLeft = mState->mOptions.max_share_hops;
+                    mState->mShareCreds.mShareWithPeers = true;
+                    mState->mShareTarget = heal_target;
+                    mState->mShareAttempts = 1u;
+                    mState->mShareMaxAttempts = 1u;  // 1 sibling per periodic pass
+                    mState->mSnapshot.mWifiConnected = false;
+                    mState->mSnapshot.mIp[0] = '\0';
+                    mState->mSnapshot.mSharingPeers = true;
+                    mState->mSnapshot.mStatus = Status::SHARING_PEERS;
+                    mState->mSharePhase = SharePhase::JOIN_PEER;
+                    mState->mSharePhaseStartMs = now;
+                    start_periodic_heal = true;
+                }
+            }
         }
 
         if (start_roam_switch) {
@@ -1660,6 +1900,15 @@ class Esp32WifiPortal : public IWifiPortal {
             rc.mIsRoamSwitch = true;
             beginCredentialTest(rc, now);
             scrubBuffer(&rc, sizeof(rc));
+        } else if (start_periodic_heal) {
+            FL_DBG("[WifiPortal] periodic self-heal -> checking distressed sibling "
+                   << heal_target.mApSsid);
+            wifi_config_t peer_cfg = {};
+            copyToWifiConfig(heal_target.mApSsid, "", peer_cfg);
+            esp_wifi_disconnect();
+            esp_wifi_set_storage(WIFI_STORAGE_RAM);
+            esp_wifi_set_config(WIFI_IF_STA, &peer_cfg);
+            esp_wifi_connect();
         }
         scrubBuffer(&roam_target, sizeof(roam_target));
     }
@@ -1719,6 +1968,7 @@ class Esp32WifiPortal : public IWifiPortal {
                 persist_table = true;
 
                 mState->mRoam.onConnected(conn_ssid, rssi, now);
+                mState->mHealSched.onOnline(now);
                 mState->mSnapshot.mTestingCredentials = false;
                 mState->mSnapshot.mRolledBack = false;
                 mState->mSnapshot.mWifiConnected = true;
@@ -1740,6 +1990,7 @@ class Esp32WifiPortal : public IWifiPortal {
                     persist_table = true;
                 }
                 mState->mRoam.onConnected(conn_ssid, rssi, now);
+                mState->mHealSched.onOnline(now);
                 if (mState->mSnapshot.mPortalActive) {
                     mState->mPortalTeardownPending = true;
                     mState->mPortalHoldUntilMs = now + mState->mOptions.portal_hold_after_save_ms;
@@ -1771,6 +2022,7 @@ class Esp32WifiPortal : public IWifiPortal {
                     mState->mSharePhase = SharePhase::START_SCAN;
                     mState->mSharePhaseStartMs = now + mState->mOptions.portal_hold_after_save_ms;
                     mState->mShareAttempts = 0u;
+                    mState->mShareMaxAttempts = kMaxShareAttemptsPerPass;
                     mState->mSnapshot.mSharingPeers = true;
                     mState->mSnapshot.mStatus = Status::SHARING_PEERS;
                 } else {
@@ -1827,6 +2079,7 @@ class Esp32WifiPortal : public IWifiPortal {
                     mState->mFailoverAttemptSsid[0] = '\0';
                 }
                 mState->mRoam.onDisconnected();
+                mState->mHealSched.onOffline();
                 mState->mSnapshot.mWifiConnected = false;
                 mState->mSnapshot.mIp[0] = '\0';
                 mState->mSnapshot.mRssi = 0;
@@ -1898,6 +2151,7 @@ class Esp32WifiPortal : public IWifiPortal {
                 mState->mSharePhase = SharePhase::START_SCAN;
                 mState->mSharePhaseStartMs = now;
                 mState->mShareAttempts = 0u;
+                mState->mShareMaxAttempts = kMaxShareAttemptsPerPass;
                 mState->mSnapshot.mSharingPeers = true;
                 mState->mSnapshot.mStatus = Status::SHARING_PEERS;
                 mState->mStatusDirty = true;
@@ -2058,7 +2312,7 @@ class Esp32WifiPortal : public IWifiPortal {
             bool any_attempts = false;
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                if (mState->mShareAttempts < kMaxShareAttemptsPerPass) {
+                if (mState->mShareAttempts < mState->mShareMaxAttempts) {
                     found = mState->mPeers.nextUnsharedSetupPeer(next_peer);
                 }
                 any_attempts = (mState->mShareAttempts > 0u);
@@ -2383,10 +2637,12 @@ class Esp32WifiPortal : public IWifiPortal {
         scrubBuffer(mState->mShareTx, sizeof(mState->mShareTx));
         fl::unique_lock<fl::mutex> lock(mState->mMutex);
         mState->mPeers.markShared(mState->mShareTarget.mApSsid, mState->mShareCreds.mGeneration);
+        mState->mHealSched.recordAttempt(mState->mShareTarget.mApSsid, delivered, now,
+                                         mState->mOptions.peer_heal_cooldown_ms);
         if (delivered) {
             ++mState->mSnapshot.mPeersSharedCount;
         }
-        syncPeerCountersLocked();
+        syncPeerCountersLocked(now);
         mState->mSharePhase = SharePhase::PICK_NEXT;
         mState->mSharePhaseStartMs = now;
         mState->mStatusDirty = true;
@@ -2454,34 +2710,45 @@ class Esp32WifiPortal : public IWifiPortal {
                 if (mState->mSnapshot.mPortalActive && mState->mPortalTeardownPending &&
                     static_cast<i32>(now - mState->mPortalHoldUntilMs) >= 0) {
                     should_stop_portal = true;
-                } else if (!mState->mSnapshot.mPortalActive && mState->mOptions.enable_multi_wifi) {
-                    if (static_cast<u32>(now - mState->mLastRssiSampleMs) >= kRssiSampleIntervalMs) {
-                        mState->mLastRssiSampleMs = now;
-                        should_sample_rssi = true;
-                    }
-                    // Only trigger periodic background roam scans when we have >1 saved
-                    // network AND either a higher-priority AP exists or current EWMA RSSI
-                    // is below the sticky comfort floor (-67 dBm), AND not inhibited/frozen.
-                    const bool frozen =
-                        mState->mRoam.isInhibited() ||
-                        mState->mRoam.isFlapBudgetExhausted(
-                            now, mState->mOptions.max_switches_per_window,
-                            mState->mOptions.switch_window_ms);
-                    mState->mSnapshot.mRoamingFrozen = frozen;
-                    if (!frozen && !mState->mSnapshot.mScanning &&
-                        mState->mCredTable.count() > 1u &&
-                        static_cast<u32>(now - mState->mLastRoamScanMs) >=
-                            mState->mOptions.roam_scan_interval_ms) {
-                        const bool wants_promotion =
-                            mState->mCredTable.hasHigherPriorityThan(mState->mSnapshot.mSsid);
-                        const bool weak_link =
-                            mState->mRoam.ewmaRssi() < mState->mOptions.sticky_rssi_dbm;
-                        if (wants_promotion || weak_link) {
-                            mState->mLastRoamScanMs = now;
-                            mState->mPendingRoamEval = true;
-                            mState->mReqScan = true;
-                            should_roam_scan = true;
+                } else if (!mState->mSnapshot.mPortalActive) {
+                    if (mState->mOptions.enable_multi_wifi) {
+                        if (static_cast<u32>(now - mState->mLastRssiSampleMs) >= kRssiSampleIntervalMs) {
+                            mState->mLastRssiSampleMs = now;
+                            should_sample_rssi = true;
                         }
+                        // Only trigger periodic background roam scans when we have >1 saved
+                        // network AND either a higher-priority AP exists or current EWMA RSSI
+                        // is below the sticky comfort floor (-67 dBm), AND not inhibited/frozen.
+                        const bool frozen =
+                            mState->mRoam.isInhibited() ||
+                            mState->mRoam.isFlapBudgetExhausted(
+                                now, mState->mOptions.max_switches_per_window,
+                                mState->mOptions.switch_window_ms);
+                        mState->mSnapshot.mRoamingFrozen = frozen;
+                        if (!frozen && !mState->mSnapshot.mScanning &&
+                            mState->mCredTable.count() > 1u &&
+                            static_cast<u32>(now - mState->mLastRoamScanMs) >=
+                                mState->mOptions.roam_scan_interval_ms) {
+                            const bool wants_promotion =
+                                mState->mCredTable.hasHigherPriorityThan(mState->mSnapshot.mSsid);
+                            const bool weak_link =
+                                mState->mRoam.ewmaRssi() < mState->mOptions.sticky_rssi_dbm;
+                            if (wants_promotion || weak_link) {
+                                mState->mLastRoamScanMs = now;
+                                mState->mPendingRoamEval = true;
+                                mState->mReqScan = true;
+                                should_roam_scan = true;
+                            }
+                        }
+                    }
+                    // Periodic autonomous distressed-peer self-heal scan (staggered
+                    // per device, inhibited during OTA, honors min_dwell_ms)
+                    if (!should_roam_scan && !mState->mSnapshot.mScanning &&
+                        !mState->mReqScan &&
+                        mState->mHealSched.shouldStartScan(
+                            now, true, mState->mRoam.isInhibited(), mState->mOptions)) {
+                        mState->mPendingHealEval = true;
+                        mState->mReqScan = true;
                     }
                 }
             } else {
@@ -2579,7 +2846,7 @@ class Esp32WifiPortal : public IWifiPortal {
                 mState->mLastPruneMs = now;
                 prune_due = true;
             }
-            if (online && !mState->mHasFleetKey &&
+            if (online &&
                 static_cast<u32>(now - mState->mLastFleetKeyRefreshMs) >= kFleetKeyRefreshIntervalMs) {
                 mState->mLastFleetKeyRefreshMs = now;
                 refresh_key_due = true;
@@ -2587,13 +2854,42 @@ class Esp32WifiPortal : public IWifiPortal {
         }
 
         if (refresh_key_due) {
-            loadFleetKeyFromNvs(nullptr);
+            if (!hasFleetKey()) {
+                loadFleetKeyFromNvs(nullptr);
+            }
         }
 
         if (prune_due) {
-            fl::unique_lock<fl::mutex> lock(mState->mMutex);
-            mState->mPeers.pruneExpired(now);
-            syncPeerCountersLocked();
+            u32 dropped_delta = 0u;
+            u8 q_ips = 0u;
+            {
+                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                mState->mPeers.pruneExpired(now);
+                mState->mSessions.pruneExpired(now);
+                mState->mSwarm.tick(now);
+                mState->mFloodGuard.prune(now);
+                for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
+                    if (mState->mOutHandshakes[i].mActive &&
+                        static_cast<u32>(now - mState->mOutHandshakes[i].mSentMs) >
+                            kPeerSessionPendingTtlMs) {
+                        mState->mOutHandshakes[i].reset();
+                    }
+                }
+                syncPeerCountersLocked(now);
+                if (static_cast<u32>(now - mState->mLastFloodLogMs) >= kFloodLogIntervalMs) {
+                    const u32 cur_dropped = mState->mFloodGuard.droppedPackets();
+                    if (cur_dropped > mState->mLastLoggedDropped) {
+                        dropped_delta = cur_dropped - mState->mLastLoggedDropped;
+                        q_ips = mState->mFloodGuard.quarantinedIpCount(now);
+                        mState->mLastLoggedDropped = cur_dropped;
+                        mState->mLastFloodLogMs = now;
+                    }
+                }
+            }
+            if (dropped_delta > 0u) {
+                FL_WARN("[WifiPortal] flood guard dropped " << dropped_delta
+                        << " pkt(s), quarantined_ips=" << static_cast<unsigned>(q_ips));
+            }
         }
 
         if (!online) {
@@ -2635,30 +2931,433 @@ class Esp32WifiPortal : public IWifiPortal {
         }
 
         u8 rx[kBeaconBufCap];
-        for (int iter = 0; iter < 4; ++iter) {
-            const ssize_t n = lwip_recv(mState->mBeaconFd, rx, sizeof(rx), 0);
+        for (int iter = 0; iter < 6; ++iter) {
+            struct sockaddr_in src = {};
+            socklen_t src_len = sizeof(src);
+            const ssize_t n = lwip_recvfrom(
+                mState->mBeaconFd, rx, sizeof(rx), 0, asSockaddr(&src), &src_len);
             if (n <= 0) break;
-            BeaconMessage msg;
-            if (parseBeaconJson(fl::span<const u8>(rx, static_cast<size_t>(n)), msg)) {
-                fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                if (fl::strcmp(msg.mName, mState->mSnapshot.mDeviceName) != 0) {
-                    mState->mPeers.upsertOnlinePeer(msg.mName, msg.mIp, msg.mRssi, now);
-                    syncPeerCountersLocked();
-                }
+            char src_ip[16] = {};
+            formatIpv4U32(src.sin_addr.s_addr, src_ip, sizeof(src_ip));
+            PeerPacket pkt;
+            if (parsePeerPacket(fl::span<const u8>(rx, static_cast<size_t>(n)), pkt)) {
+                handleInboundPeerPacket(pkt, src_ip, port, now);
             }
         }
     }
 
-    void syncPeerCountersLocked() FL_NO_EXCEPT {
+    bool sendUdpToIp(const char* dst_ip, u16 port, const char* data, size_t len) FL_NO_EXCEPT {
+        if (mState->mBeaconFd < 0 || !dst_ip || !data || len == 0u) return false;
+        u32 net_ip = 0u;
+        if (!parseIpv4ToNetOrder(dst_ip, net_ip)) return false;
+        struct sockaddr_in dst = {};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(port);
+        dst.sin_addr.s_addr = net_ip;
+        return lwip_sendto(mState->mBeaconFd, data, len, 0,
+                           asConstSockaddr(&dst), sizeof(dst)) > 0;
+    }
+
+    bool sendPeerChallengeUdp(const char* target_peer, const char* target_ip, u32 now) FL_NO_EXCEPT {
+        if (!target_peer || target_peer[0] == '\0' || !target_ip || target_ip[0] == '\0') {
+            return false;
+        }
+        u8 rand_c[8] = {};
+        u8 rand_k[kKeyHalfHexLen / 2u] = {};
+        fillRandomHexBytes(rand_c, sizeof(rand_c));
+        fillRandomHexBytes(rand_k, sizeof(rand_k));
+        char c_hex[17] = {};
+        char k_hex[kKeyHalfHexLen + 1u] = {};
+        bytesToLowerHex(fl::span<const u8>(rand_c, sizeof(rand_c)),
+                        fl::span<char>(c_hex, sizeof(c_hex)));
+        bytesToLowerHex(fl::span<const u8>(rand_k, sizeof(rand_k)),
+                        fl::span<char>(k_hex, sizeof(k_hex)));
+        scrubBuffer(rand_c, sizeof(rand_c));
+        scrubBuffer(rand_k, sizeof(rand_k));
+
+        char my_name[25] = {};
+        char client_str[kMaxChallengeClientLen + 1u] = {};
+        u16 port = 41927u;
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            if (mState->mFloodGuard.isPeerBackedOff(target_peer, now)) {
+                scrubBuffer(k_hex, sizeof(k_hex));
+                return false;
+            }
+            if (!mState->mFloodGuard.allowGlobalHandshake(now)) {
+                scrubBuffer(k_hex, sizeof(k_hex));
+                return false;
+            }
+            // Rate-limit repeated handshakes to the same peer
+            size_t slot = kMaxPendingHandshakes;
+            for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
+                PendingOutboundHandshake& hs = mState->mOutHandshakes[i];
+                if (hs.mActive && fl::strcmp(hs.mPeer, target_peer) == 0) {
+                    if (static_cast<u32>(now - hs.mSentMs) < kPeerHandshakeRetryMs) {
+                        scrubBuffer(k_hex, sizeof(k_hex));
+                        return false;
+                    }
+                    slot = i;
+                    break;
+                }
+                if (!hs.mActive && slot >= kMaxPendingHandshakes) {
+                    slot = i;
+                }
+            }
+            if (slot >= kMaxPendingHandshakes) {
+                slot = 0u;
+            }
+            copyFixedStr(my_name, sizeof(my_name), mState->mSnapshot.mDeviceName);
+            port = mState->mOptions.beacon_port;
+            fl::snprintf(client_str, sizeof(client_str), "%s-%s", my_name, c_hex);
+
+            PendingOutboundHandshake& hs = mState->mOutHandshakes[slot];
+            hs.reset();
+            copyFixedStr(hs.mPeer, sizeof(hs.mPeer), target_peer);
+            copyFixedStr(hs.mIp, sizeof(hs.mIp), target_ip);
+            copyFixedStr(hs.mClient, sizeof(hs.mClient), client_str);
+            copyFixedStr(hs.mKeyHalf, sizeof(hs.mKeyHalf), k_hex);
+            hs.mSentMs = now;
+            hs.mActive = true;
+        }
+
+        char buf[kBeaconBufCap] = {};
+        const size_t len = formatPeerChallengeUdp(
+            my_name, target_peer, client_str, k_hex, buf, sizeof(buf));
+        scrubBuffer(k_hex, sizeof(k_hex));
+        return sendUdpToIp(target_ip, port, buf, len);
+    }
+
+    bool sendSignedPeerMsg(const char* target_peer, const char* payload, u32 now) FL_NO_EXCEPT {
+        char my_name[25] = {};
+        char target_ip[16] = {};
+        u8 sess_key[kFleetKeyBytes] = {};
+        u32 seq = 0u;
+        u16 port = 41927u;
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            if (!mState->mActive || !mState->mSnapshot.mWifiConnected) return false;
+            const PeerSession* s = mState->mSessions.findEstablished(target_peer);
+            if (!s || s->mIp[0] == '\0') return false;
+            fl::memcpy(sess_key, s->mSessionKey, sizeof(sess_key));
+            copyFixedStr(target_ip, sizeof(target_ip), s->mIp);
+            copyFixedStr(my_name, sizeof(my_name), mState->mSnapshot.mDeviceName);
+            port = mState->mOptions.beacon_port;
+            if (!mState->mSessions.nextTxSeq(target_peer, seq, now)) {
+                scrubBuffer(sess_key, sizeof(sess_key));
+                return false;
+            }
+        }
+        char proof[kPeerProofHexLen + 1u] = {};
+        const bool ok = computePeerMsgProof(
+            fl::span<const u8, kFleetKeyBytes>(sess_key),
+            my_name, target_peer, seq, payload,
+            fl::span<char, kPeerProofHexLen + 1u>(proof));
+        scrubBuffer(sess_key, sizeof(sess_key));
+        if (!ok) return false;
+
+        char buf[kBeaconBufCap] = {};
+        const size_t len = formatPeerMessageUdp(
+            my_name, target_peer, seq, payload, proof, buf, sizeof(buf));
+        return sendUdpToIp(target_ip, port, buf, len);
+    }
+
+    void queueSessionEventLocked(const char* peer_name, bool established) FL_NO_EXCEPT {
+        if (mState->mSessEvtCount >= kMaxQueuedPeerEvents) return;
+        QueuedPeerSessionEvent& ev = mState->mSessEvtQueue[mState->mSessEvtCount++];
+        copyFixedStr(ev.mPeer, sizeof(ev.mPeer), peer_name);
+        ev.mEstablished = established;
+    }
+
+    void handleInboundPeerPacket(const PeerPacket& pkt, const char* src_ip,
+                                 u16 port, u32 now) FL_NO_EXCEPT {
+        char my_name[25] = {};
+        bool allowed = false;
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            copyFixedStr(my_name, sizeof(my_name), mState->mSnapshot.mDeviceName);
+            if (fl::strcmp(pkt.mFrom, my_name) == 0) return;
+            // Hardening gate: per-IP Sybil name-flood & burst quarantine BEFORE
+            // touching PeerTable, PeerSessionTable, SwarmEstimator, or logs!
+            allowed = mState->mFloodGuard.allowInbound(src_ip, pkt.mFrom, now);
+            if (!allowed) {
+                mState->mSnapshot.mDroppedFloodPackets = mState->mFloodGuard.droppedPackets();
+                mState->mSnapshot.mQuarantinedIpCount = mState->mFloodGuard.quarantinedIpCount(now);
+                return;
+            }
+        }
+
+        if (pkt.mType == PeerPacketType::BEACON) {
+            const char* peer_ip = (pkt.mIp[0] != '\0') ? pkt.mIp : src_ip;
+            bool should_initiate = false;
+            {
+                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                mState->mSwarm.observeIp(peer_ip, now);
+                mState->mPeers.upsertOnlinePeer(pkt.mFrom, peer_ip, pkt.mRssi, now);
+                mState->mSessions.touch(pkt.mFrom, peer_ip, now);
+                syncPeerCountersLocked(now);
+                // Deterministic tie-breaker so only one peer initiates automatically
+                // on discovery when a RAM slot is free (no proactive eviction storm!).
+                if (!mState->mSessions.findEstablished(pkt.mFrom) &&
+                    !mState->mFloodGuard.isPeerBackedOff(pkt.mFrom, now) &&
+                    mState->mSessions.countActive() < kMaxPeerSessions &&
+                    fl::strcmp(my_name, pkt.mFrom) < 0) {
+                    should_initiate = true;
+                }
+            }
+            if (should_initiate) {
+                sendPeerChallengeUdp(pkt.mFrom, peer_ip, now);
+            }
+            return;
+        }
+
+        // All non-beacon packets are addressed unicast to `pkt.mTo`
+        if (pkt.mTo[0] != '\0' && fl::strcmp(pkt.mTo, my_name) != 0) return;
+
+        if (pkt.mType == PeerPacketType::CHALLENGE) {
+            if (pkt.mClient[0] == '\0' || pkt.mKeyHalf[0] == '\0') return;
+            {
+                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                if (!mState->mFloodGuard.allowGlobalHandshake(now)) {
+                    mState->mSnapshot.mDroppedFloodPackets = mState->mFloodGuard.droppedPackets();
+                    return;
+                }
+            }
+            u8 raw_nonce[kChallengeNonceHexLen / 2u] = {};
+            u8 raw_half[kKeyHalfHexLen / 2u] = {};
+            fillRandomHexBytes(raw_nonce, sizeof(raw_nonce));
+            fillRandomHexBytes(raw_half, sizeof(raw_half));
+            char srv_nonce[kChallengeNonceHexLen + 1u] = {};
+            char srv_half[kKeyHalfHexLen + 1u] = {};
+            bytesToLowerHex(fl::span<const u8>(raw_nonce, sizeof(raw_nonce)),
+                            fl::span<char>(srv_nonce, sizeof(srv_nonce)));
+            bytesToLowerHex(fl::span<const u8>(raw_half, sizeof(raw_half)),
+                            fl::span<char>(srv_half, sizeof(srv_half)));
+            scrubBuffer(raw_nonce, sizeof(raw_nonce));
+            scrubBuffer(raw_half, sizeof(raw_half));
+
+            char proof[kPeerProofHexLen + 1u] = {};
+            u8 sess_key[kFleetKeyBytes] = {};
+            bool accepted = false;
+            {
+                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                const bool has_key = mState->mHasFleetKey;
+                if (has_key) {
+                    computeChallengeProof(
+                        fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
+                        my_name, pkt.mClient,
+                        fl::span<char, kPeerProofHexLen + 1u>(proof));
+                }
+                if (derivePeerSessionKey(
+                        fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
+                        has_key, pkt.mFrom, my_name, pkt.mClient, srv_nonce,
+                        pkt.mKeyHalf, srv_half,
+                        fl::span<u8, kFleetKeyBytes>(sess_key))) {
+                    accepted = mState->mSessions.upsertPending(
+                        pkt.mFrom, src_ip,
+                        fl::span<const u8, kFleetKeyBytes>(sess_key),
+                        srv_nonce, now);
+                }
+                syncPeerCountersLocked(now);
+            }
+            scrubBuffer(sess_key, sizeof(sess_key));
+
+            char buf[kBeaconBufCap] = {};
+            size_t len = 0u;
+            if (accepted) {
+                len = formatPeerResponseUdp(
+                    my_name, pkt.mFrom, pkt.mClient, srv_nonce, srv_half, proof,
+                    buf, sizeof(buf));
+            } else {
+                len = formatPeerControlUdp("fl_deny", my_name, pkt.mFrom, "busy",
+                                           buf, sizeof(buf));
+            }
+            scrubBuffer(srv_half, sizeof(srv_half));
+            sendUdpToIp(src_ip, port, buf, len);
+            return;
+        }
+
+        if (pkt.mType == PeerPacketType::RESPONSE) {
+            if (pkt.mClient[0] == '\0' || pkt.mNonce[0] == '\0' || pkt.mKeyHalf[0] == '\0') return;
+            char ack_proof[kPeerProofHexLen + 1u] = {};
+            bool send_ack = false;
+            bool send_deny = false;
+            {
+                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                size_t hs_idx = kMaxPendingHandshakes;
+                for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
+                    const PendingOutboundHandshake& hs = mState->mOutHandshakes[i];
+                    if (hs.mActive && fl::strcmp(hs.mPeer, pkt.mFrom) == 0 &&
+                        fl::strcmp(hs.mClient, pkt.mClient) == 0) {
+                        hs_idx = i;
+                        break;
+                    }
+                }
+                if (hs_idx >= kMaxPendingHandshakes) return;
+
+                const PeerAuthMode mode = mState->mOptions.peer_auth_mode;
+                const bool need_auth =
+                    (mode == PeerAuthMode::REQUIRED) ||
+                    (mode == PeerAuthMode::AUTO && mState->mHasFleetKey);
+                if (need_auth) {
+                    if (!mState->mHasFleetKey || !pkt.mHasAuth ||
+                        !verifyChallengeProof(
+                            fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
+                            pkt.mFrom, pkt.mClient, pkt.mProof)) {
+                        mState->mOutHandshakes[hs_idx].reset();
+                        mState->mFloodGuard.recordPeerBackoff(pkt.mFrom, now);
+                        return;
+                    }
+                }
+
+                u8 sess_key[kFleetKeyBytes] = {};
+                const bool derived = derivePeerSessionKey(
+                    fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
+                    mState->mHasFleetKey, my_name, pkt.mFrom, pkt.mClient, pkt.mNonce,
+                    mState->mOutHandshakes[hs_idx].mKeyHalf, pkt.mKeyHalf,
+                    fl::span<u8, kFleetKeyBytes>(sess_key));
+                mState->mOutHandshakes[hs_idx].reset();
+
+                if (derived) {
+                    if (mState->mSessions.upsertEstablished(
+                            pkt.mFrom, src_ip,
+                            fl::span<const u8, kFleetKeyBytes>(sess_key),
+                            pkt.mNonce, now)) {
+                        send_ack = computePeerAckProof(
+                            fl::span<const u8, kFleetKeyBytes>(sess_key),
+                            my_name, pkt.mFrom, pkt.mNonce,
+                            fl::span<char, kPeerProofHexLen + 1u>(ack_proof));
+                        mState->mSwarm.observeVerifiedPeer(pkt.mFrom, now);
+                        mState->mFloodGuard.clearPeerBackoff(pkt.mFrom);
+                        queueSessionEventLocked(pkt.mFrom, true);
+                        mState->mStatusDirty = true;
+                    } else {
+                        mState->mFloodGuard.recordPeerBackoff(pkt.mFrom, now);
+                        send_deny = true;
+                    }
+                }
+                scrubBuffer(sess_key, sizeof(sess_key));
+                syncPeerCountersLocked(now);
+            }
+            char buf[kBeaconBufCap] = {};
+            if (send_ack) {
+                const size_t len = formatPeerAckUdp(
+                    my_name, pkt.mFrom, pkt.mNonce, ack_proof, buf, sizeof(buf));
+                sendUdpToIp(src_ip, port, buf, len);
+            } else if (send_deny) {
+                const size_t len = formatPeerControlUdp(
+                    "fl_deny", my_name, pkt.mFrom, "busy", buf, sizeof(buf));
+                sendUdpToIp(src_ip, port, buf, len);
+            }
+            return;
+        }
+
+        if (pkt.mType == PeerPacketType::ACK) {
+            if (pkt.mNonce[0] == '\0' || pkt.mProof[0] == '\0') return;
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            const PeerSession* s = mState->mSessions.find(pkt.mFrom);
+            if (!s || s->mState != PeerSessionState::PENDING) return;
+            if (fl::strcmp(s->mNonce, pkt.mNonce) != 0) return;
+            if (!verifyPeerAckProof(
+                    fl::span<const u8, kFleetKeyBytes>(s->mSessionKey, kFleetKeyBytes),
+                    pkt.mFrom, my_name, pkt.mNonce, pkt.mProof)) {
+                return;
+            }
+            if (mState->mSessions.promoteToEstablished(pkt.mFrom, now)) {
+                mState->mSwarm.observeVerifiedPeer(pkt.mFrom, now);
+                mState->mFloodGuard.clearPeerBackoff(pkt.mFrom);
+                queueSessionEventLocked(pkt.mFrom, true);
+                syncPeerCountersLocked(now);
+                mState->mStatusDirty = true;
+            }
+            return;
+        }
+
+        if (pkt.mType == PeerPacketType::MESSAGE) {
+            bool need_rekey = false;
+            {
+                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                const PeerSession* s = mState->mSessions.findEstablished(pkt.mFrom);
+                if (!s) {
+                    // Live host has no RAM session (e.g. rebooted or rotated out) ->
+                    // rate-limited rekey request so sender reproduces key without storm!
+                    need_rekey = mState->mFloodGuard.allowGlobalRekey(now);
+                } else if (verifyPeerMsgProof(
+                               fl::span<const u8, kFleetKeyBytes>(s->mSessionKey, kFleetKeyBytes),
+                               pkt.mFrom, my_name, pkt.mSeq, pkt.mPayload, pkt.mProof) &&
+                           mState->mSessions.acceptRxSeq(pkt.mFrom, pkt.mSeq, src_ip, now)) {
+                    mState->mSwarm.observeVerifiedPeer(pkt.mFrom, now);
+                    if (mState->mRxMsgCount < kMaxQueuedPeerEvents) {
+                        QueuedPeerMessage& q = mState->mRxMsgQueue[mState->mRxMsgCount++];
+                        copyFixedStr(q.mFrom, sizeof(q.mFrom), pkt.mFrom);
+                        copyFixedStr(q.mPayload, sizeof(q.mPayload), pkt.mPayload);
+                    }
+                }
+            }
+            if (need_rekey) {
+                char buf[kBeaconBufCap] = {};
+                const size_t len = formatPeerControlUdp(
+                    "fl_rekey", my_name, pkt.mFrom, "no_session", buf, sizeof(buf));
+                sendUdpToIp(src_ip, port, buf, len);
+            }
+            return;
+        }
+
+        if (pkt.mType == PeerPacketType::REKEY) {
+            bool can_rekey = false;
+            {
+                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                mState->mSessions.remove(pkt.mFrom);
+                for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
+                    if (mState->mOutHandshakes[i].mActive &&
+                        fl::strcmp(mState->mOutHandshakes[i].mPeer, pkt.mFrom) == 0) {
+                        mState->mOutHandshakes[i].reset();
+                    }
+                }
+                can_rekey = !mState->mFloodGuard.isPeerBackedOff(pkt.mFrom, now);
+                syncPeerCountersLocked(now);
+            }
+            if (can_rekey) {
+                // Reproduce a fresh RAM session key on demand (rate-limited inside)
+                sendPeerChallengeUdp(pkt.mFrom, src_ip, now);
+            }
+            return;
+        }
+
+        if (pkt.mType == PeerPacketType::DENY) {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
+                if (mState->mOutHandshakes[i].mActive &&
+                    fl::strcmp(mState->mOutHandshakes[i].mPeer, pkt.mFrom) == 0) {
+                    mState->mOutHandshakes[i].reset();
+                }
+            }
+            // Exponential backoff on busy/deny so N > 8 peers never hammer each other
+            mState->mFloodGuard.recordPeerBackoff(pkt.mFrom, now);
+        }
+    }
+
+    void syncPeerCountersLocked(u32 now = 0u) FL_NO_EXCEPT {
+        const u32 ts = (now != 0u) ? now : nowMs32();
         mState->mSnapshot.mPeerCount = static_cast<u8>(mState->mPeers.count());
+        mState->mSnapshot.mPeerSessionCount = mState->mSessions.countEstablished();
+        mState->mSnapshot.mEstimatedSwarmSize = mState->mSwarm.estimateSwarmSize(ts);
+        mState->mSnapshot.mQuarantinedIpCount = mState->mFloodGuard.quarantinedIpCount(ts);
+        mState->mSnapshot.mDroppedFloodPackets = mState->mFloodGuard.droppedPackets();
         mState->mSnapshot.mPeersNeedingWifi = mState->mPeers.countNeedingWifi();
     }
 
     void dispatchCallbacks() FL_NO_EXCEPT {
         fl::net::WifiPortal::StatusCallback status_cb;
         fl::net::WifiPortal::CredentialsSavedCallback saved_cb;
+        fl::net::WifiPortal::PeerMessageCallback msg_cb;
+        fl::net::WifiPortal::PeerSessionCallback sess_cb;
         Snapshot snap;
         char saved_ssid[33] = {};
+        QueuedPeerMessage rx_msgs[kMaxQueuedPeerEvents];
+        size_t rx_msg_count = 0u;
+        QueuedPeerSessionEvent sess_evts[kMaxQueuedPeerEvents];
+        size_t sess_evt_count = 0u;
         bool fire_status = false;
         bool fire_saved = false;
 
@@ -2676,6 +3375,22 @@ class Esp32WifiPortal : public IWifiPortal {
                 saved_cb = mState->mSavedCb;
                 mState->mSavedCallbackPending = false;
             }
+            if (mState->mRxMsgCount > 0u) {
+                msg_cb = mState->mPeerMsgCb;
+                rx_msg_count = mState->mRxMsgCount;
+                for (size_t i = 0u; i < rx_msg_count; ++i) {
+                    rx_msgs[i] = mState->mRxMsgQueue[i];
+                }
+                mState->mRxMsgCount = 0u;
+            }
+            if (mState->mSessEvtCount > 0u) {
+                sess_cb = mState->mPeerSessCb;
+                sess_evt_count = mState->mSessEvtCount;
+                for (size_t i = 0u; i < sess_evt_count; ++i) {
+                    sess_evts[i] = mState->mSessEvtQueue[i];
+                }
+                mState->mSessEvtCount = 0u;
+            }
         }
 
         if (fire_status && status_cb) {
@@ -2683,6 +3398,16 @@ class Esp32WifiPortal : public IWifiPortal {
         }
         if (fire_saved && saved_cb) {
             saved_cb(saved_ssid);
+        }
+        if (sess_cb) {
+            for (size_t i = 0u; i < sess_evt_count; ++i) {
+                sess_cb(sess_evts[i].mPeer, sess_evts[i].mEstablished);
+            }
+        }
+        if (msg_cb) {
+            for (size_t i = 0u; i < rx_msg_count; ++i) {
+                msg_cb(rx_msgs[i].mFrom, rx_msgs[i].mPayload);
+            }
         }
     }
 };

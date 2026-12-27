@@ -50,9 +50,14 @@ class NullWifiPortal : public IWifiPortal {
     bool setFleetToken(const char*) FL_NO_EXCEPT override { return false; }
     bool clearFleetToken() FL_NO_EXCEPT override { return false; }
     bool hasFleetKey() const FL_NO_EXCEPT override { return false; }
+    bool sendPeerMessage(const char*, const char*) FL_NO_EXCEPT override { return false; }
+    bool hasPeerSession(const char*) const FL_NO_EXCEPT override { return false; }
+    u16 estimatedSwarmSize() const FL_NO_EXCEPT override { return 0u; }
 
     void onStatus(fl::net::WifiPortal::StatusCallback) FL_NO_EXCEPT override {}
     void onCredentialsSaved(fl::net::WifiPortal::CredentialsSavedCallback) FL_NO_EXCEPT override {}
+    void onPeerMessage(fl::net::WifiPortal::PeerMessageCallback) FL_NO_EXCEPT override {}
+    void onPeerSession(fl::net::WifiPortal::PeerSessionCallback) FL_NO_EXCEPT override {}
 };
 
 fl::shared_ptr<IWifiPortal> platform_create_wifi_portal() FL_NO_EXCEPT {
@@ -176,6 +181,21 @@ bool WifiPortal::hasFleetKey() const FL_NO_EXCEPT {
     return impl ? impl->hasFleetKey() : false;
 }
 
+bool WifiPortal::sendPeerMessage(const char* peer_name, const char* payload) FL_NO_EXCEPT {
+    fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
+    return impl ? impl->sendPeerMessage(peer_name, payload) : false;
+}
+
+bool WifiPortal::hasPeerSession(const char* peer_name) const FL_NO_EXCEPT {
+    fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
+    return impl ? impl->hasPeerSession(peer_name) : false;
+}
+
+u16 WifiPortal::estimatedSwarmSize() const FL_NO_EXCEPT {
+    fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
+    return impl ? impl->estimatedSwarmSize() : 0u;
+}
+
 void WifiPortal::onStatus(StatusCallback cb) FL_NO_EXCEPT {
     if (!mImpl) {
         mImpl = platforms::IWifiPortal::create();
@@ -193,6 +213,26 @@ void WifiPortal::onCredentialsSaved(CredentialsSavedCallback cb) FL_NO_EXCEPT {
     fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
     if (impl) {
         impl->onCredentialsSaved(fl::move(cb));
+    }
+}
+
+void WifiPortal::onPeerMessage(PeerMessageCallback cb) FL_NO_EXCEPT {
+    if (!mImpl) {
+        mImpl = platforms::IWifiPortal::create();
+    }
+    fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
+    if (impl) {
+        impl->onPeerMessage(fl::move(cb));
+    }
+}
+
+void WifiPortal::onPeerSession(PeerSessionCallback cb) FL_NO_EXCEPT {
+    if (!mImpl) {
+        mImpl = platforms::IWifiPortal::create();
+    }
+    fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
+    if (impl) {
+        impl->onPeerSession(fl::move(cb));
     }
 }
 
