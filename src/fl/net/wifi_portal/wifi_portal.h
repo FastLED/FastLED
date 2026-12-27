@@ -1,0 +1,284 @@
+#pragma once
+
+/// @file fl/net/wifi_portal/wifi_portal.h
+/// @brief Auto-AP captive portal Wi-Fi recovery, multi-Wi-Fi preferential
+///        credential table with anti-hysteresis / anti-wedge safeguards, and
+///        permissive fleet credential sharing (zero Bluetooth/NimBLE).
+///
+/// Mirrors fl::net::Link and fl::net::WorldClock:
+///   - Platform-specific ESP-IDF Wi-Fi AP/STA + non-blocking DNS/HTTP/UDP
+///     logic lives in an isolated translation unit
+///     (fl/build/platforms.esp.32.wifi_portal+.cpp) so sketches that do not
+///     reference fl::net::WifiPortal pay 0 bytes flash/RAM.
+///   - Zero NimBLE/Bluetooth footprint: works on every Wi-Fi ESP32 variant
+///     (including ESP32-S2) and opens natively on iOS/Android/desktop via OS
+///     captive-portal auto-detection.
+///   - Idiomatic Setup AP convention: `FastLED-<Name>-Setup` (e.g.
+///     `FastLED-Kitchen-Setup`, `FastLED-Demo-Setup`), only brought up when
+///     STA has no saved SSID or stays offline past `offline_grace_ms`.
+///   - Multi-Wi-Fi credential table ("fl_wifi" NVS namespace, CRC32-checked)
+///     with preferential priority ranking, EWMA RSSI filtering, 3GPP Event A3
+///     hysteresis + Time-to-Trigger (TTT), minimum dwell timer, sliding-window
+///     anti-flap circuit breaker, and truncated binary exponential backoff.
+///   - Anti-brick / anti-wedge guarantees:
+///       1) Every credential update and proactive roam runs through RAM-test +
+///          automatic rollback to the last verified config on failure/timeout.
+///       2) Proactive roaming is inhibited during OTA (`setRoamingInhibited`),
+///          active portal sessions, credential tests, and sibling sharing.
+///       3) ESP-IDF's native WIFI_STORAGE_FLASH STA config stays synced to the
+///          last-known-good network and NVS is never erased (`nvs_flash_erase`
+///          is never called).
+///   - Permissive fleet sharing: once a device verifies new credentials, it
+///     scans for nearby `FastLED-*-Setup` siblings, hands off the verified
+///     credentials via HTTP `POST /api/peer-wifi` (with hop limit & generation
+///     dedup), and returns to STA mode.
+
+#include "fl/stl/function.h"
+#include "fl/stl/noexcept.h"
+#include "fl/stl/shared_ptr.h"
+#include "fl/stl/span.h"
+#include "fl/stl/stdint.h"
+
+namespace fl {
+namespace platforms {
+class IWifiPortal;
+}  // namespace platforms
+}  // namespace fl
+
+namespace fl {
+namespace net {
+namespace wifi_portal {
+
+/// Maximum number of sibling peers tracked simultaneously (fixed, zero heap).
+static constexpr size_t kMaxPeers = 12u;
+
+/// Maximum number of saved Wi-Fi networks in the multi-Wi-Fi credential table.
+static constexpr size_t kMaxSavedNetworks = 6u;
+
+/// Lifecycle state of the Wi-Fi captive portal & fleet provisioner.
+enum class Status : u8 {
+    IDLE = 0,
+    ONLINE = 1,          ///< STA connected; setup AP dormant; LAN beacons active
+    PORTAL_ACTIVE = 2,   ///< Offline past grace period; Setup AP + captive portal live
+    SCANNING = 3,        ///< Scanning 2.4 GHz networks & sibling Setup APs
+    TESTING_WIFI = 4,    ///< RAM-testing candidate STA credentials
+    SHARING_PEERS = 5,   ///< Propagating verified credentials to sibling Setup APs
+    ROLLED_BACK = 6,     ///< Candidate credentials failed; previous config restored
+    ERROR = 7,
+};
+
+/// Peer authentication policy for sibling credential sharing
+/// (`GET /api/peer-challenge` + `POST /api/peer-wifi`).
+enum class PeerAuthMode : u8 {
+    /// Automatic (default): if a fleet secret key (SHA-256 token hash from
+    /// fbuild/fastled.dev pairing or setFleetToken()) is present, require
+    /// mutual HMAC-SHA256 challenge-response; if unpaired, share permissively.
+    AUTO = 0,
+    /// Fail closed: require valid mutual HMAC-SHA256 challenge-response on
+    /// every peer handoff; never send or accept unauthenticated peer creds.
+    REQUIRED = 1,
+    /// Permissive: still answer `GET /api/peer-challenge` with the keyed
+    /// SHA-256 proof whenever a secret key is present, but allow peer handoff
+    /// even if the sibling is unpaired.
+    PERMISSIVE = 2,
+};
+
+/// Discovered sibling FastLED device (either online on LAN or in Setup AP mode).
+struct PeerInfo {
+    char mName[25] = {};      ///< Link / device name (e.g. "Kitchen", "Demo")
+    char mApSsid[33] = {};    ///< Setup AP SSID when mNeedsWifi is true
+    char mIp[16] = {};        ///< LAN IPv4 address when online
+    i8 mRssi = 0;             ///< Signal strength in dBm
+    bool mNeedsWifi = false;  ///< True if seen advertising FastLED-<Name>-Setup
+    bool mShared = false;     ///< True if credentials were shared in current gen
+    u32 mLastSeenMs = 0u;     ///< Monotonic timestamp (ms) of last observation
+};
+
+/// Public metadata for a saved Wi-Fi network (never exposes plaintext password).
+struct SavedNetworkInfo {
+    char mSsid[33] = {};
+    u8 mPriority = 100u;           ///< Higher = more preferred (0..255)
+    bool mLastGood = false;        ///< Most recently verified working network
+    bool mBackedOff = false;       ///< Temporarily quarantined after failures
+    u8 mConsecutiveFailures = 0u;  ///< RAM-only failure count
+    i8 mLastSeenRssi = 0;          ///< Last observed scan RSSI (dBm)
+};
+
+/// Thread-safe value snapshot exposed to sketches and serialized to /api/status.
+struct Snapshot {
+    Status mStatus = Status::IDLE;
+    bool mPortalActive = false;
+    bool mWifiConnected = false;
+    bool mTestingCredentials = false;
+    bool mSharingPeers = false;
+    bool mRolledBack = false;
+    bool mScanning = false;
+    bool mRoamingFrozen = false;   ///< True when anti-flap budget exhausted or inhibited
+    bool mHasFleetKey = false;     ///< True when a SHA-256 fleet secret key is loaded
+    i8 mRssi = 0;
+    u8 mSavedNetworkCount = 0u;
+    u8 mPeerCount = 0u;
+    u8 mPeersNeedingWifi = 0u;
+    u8 mPeersSharedCount = 0u;
+    char mDeviceName[25] = {};
+    char mApSsid[33] = {};
+    char mSsid[33] = {};
+    char mIp[16] = {};
+    char mLastError[48] = {};
+};
+
+/// Configuration options for fl::net::WifiPortal.
+struct Options {
+    /// Device / Link name used in `FastLED-<Name>-Setup` and fleet beacons.
+    /// If nullptr or empty, falls back to "Node-XXXX" from the chip MAC.
+    const char* device_name = nullptr;
+
+    /// Dedicated NVS namespace for the CRC32-protected multi-Wi-Fi credential
+    /// table (strictly separate from "fl_link" and "fl_time").
+    const char* wifi_table_namespace = "fl_wifi";
+
+    /// Read-only NVS namespace where fl::net::Link stores the pairing token
+    /// hash ("fkey") obtained from fbuild / fastled.dev pairing.
+    const char* link_nvs_namespace = "fl_link";
+
+    /// Optional explicit fleet pairing token (hashed via SHA-256 into a 32-byte
+    /// secret key; never stored in plaintext). Overrides NVS when non-empty.
+    const char* fleet_token = nullptr;
+
+    /// Challenge-response authentication mode for sibling credential sharing.
+    PeerAuthMode peer_auth_mode = PeerAuthMode::AUTO;
+
+    /// Wait this long while STA is disconnected before bringing up Setup AP.
+    /// Avoids flashing an AP during brief router reboots. When no saved SSID
+    /// exists in NVS, Setup AP starts immediately regardless of grace period.
+    u32 offline_grace_ms = 25000u;
+
+    /// Maximum wait for DHCP IP when RAM-testing candidate Wi-Fi credentials.
+    u32 connect_timeout_ms = 15000u;
+
+    /// Keep Setup AP alive briefly after committing credentials so the phone's
+    /// captive portal UI receives the final "connected" status JSON cleanly.
+    u32 portal_hold_after_save_ms = 4000u;
+
+    /// Periodic LAN UDP broadcast beacon interval while STA is online.
+    u32 beacon_interval_ms = 10000u;
+
+    /// UDP port for permissive LAN fleet discovery beacons.
+    u16 beacon_port = 41927u;
+
+    /// Maximum multi-hop propagation depth when sharing credentials to
+    /// `FastLED-*-Setup` siblings (prevents infinite relay loops).
+    u8 max_share_hops = 3u;
+
+    /// Permissively discover `FastLED-*-Setup` siblings and share verified
+    /// Wi-Fi credentials with them automatically after receiving new creds.
+    bool enable_peer_sharing = true;
+
+    /// Test new credentials in RAM before committing to NVS flash; restore
+    /// previous working credentials on failure/timeout.
+    bool rollback_on_failure = true;
+
+    /// Enable multi-Wi-Fi credential table failover & conservative preferential
+    /// promotion (protected by dwell, EWMA, hysteresis, TTT, and flap budget).
+    bool enable_multi_wifi = true;
+
+    /// Minimum dwell time (ms) after connecting to any working network before
+    /// proactive preferential switching is considered.
+    u32 min_dwell_ms = 60000u;
+
+    /// Background scan cadence (ms) while connected to a backup (non-top) AP
+    /// to check if a higher-priority preferred AP has returned.
+    u32 roam_scan_interval_ms = 30000u;
+
+    /// 3GPP Event A3 Time-to-Trigger: consecutive scans a candidate must
+    /// qualify across before initiating a proactive RAM-tested switch.
+    u8 roam_ttt_scans = 3u;
+
+    /// Minimum RSSI (dBm) required on a higher-priority candidate before
+    /// proactively leaving a working backup AP.
+    i8 promote_min_rssi_dbm = -72;
+
+    /// Sticky comfort floor (dBm): when already on a comfortable link
+    /// (>= -67 dBm), never proactively roam to an equal-priority AP.
+    i8 sticky_rssi_dbm = -67;
+
+    /// Hysteresis margin (dB) required for an equal-priority AP to beat the
+    /// current EWMA-smoothed RSSI.
+    i8 rssi_hysteresis_dbm = 10;
+
+    /// Anti-flap circuit breaker: max proactive switches allowed per sliding
+    /// window before proactive roaming freezes until the window clears.
+    u8 max_switches_per_window = 3u;
+    u32 switch_window_ms = 900000u;
+
+    /// Truncated binary exponential backoff bounds (ms) for failed APs.
+    u32 backoff_base_ms = 10000u;
+    u32 backoff_max_ms = 300000u;
+};
+
+}  // namespace wifi_portal
+
+/// High-level Wi-Fi captive portal recovery, multi-Wi-Fi credential table, and
+/// permissive fleet sharing service.
+class WifiPortal {
+  public:
+    WifiPortal() FL_NO_EXCEPT;
+    ~WifiPortal() FL_NO_EXCEPT;
+
+    /// Start the Wi-Fi portal, multi-Wi-Fi table, and fleet discovery service.
+    bool begin(const wifi_portal::Options& options = wifi_portal::Options()) FL_NO_EXCEPT;
+
+    /// Stop Setup AP, close portal/beacon sockets, and unregister Wi-Fi hooks.
+    void stop() FL_NO_EXCEPT;
+
+    /// Drive non-blocking DNS/HTTP portal, STA failover/roam, beacons, and sharing.
+    void poll() FL_NO_EXCEPT;
+
+    bool isActive() const FL_NO_EXCEPT;
+    bool isPortalActive() const FL_NO_EXCEPT;
+    bool isWifiConnected() const FL_NO_EXCEPT;
+    wifi_portal::Status status() const FL_NO_EXCEPT;
+    wifi_portal::Snapshot snapshot() const FL_NO_EXCEPT;
+
+    /// Add or update a saved Wi-Fi network in the multi-Wi-Fi table (priority 0..255).
+    /// Persists safely with CRC32 without dropping an active connection.
+    bool addNetwork(const char* ssid, const char* pass, u8 priority = 100u) FL_NO_EXCEPT;
+
+    /// Remove a saved Wi-Fi network from the multi-Wi-Fi table.
+    bool removeNetwork(const char* ssid) FL_NO_EXCEPT;
+
+    /// Copy saved networks into `out` (passwords never exposed).
+    size_t copySavedNetworks(fl::span<wifi_portal::SavedNetworkInfo> out) const FL_NO_EXCEPT;
+
+    /// Copy discovered fleet peers into `out`.
+    size_t copyPeers(fl::span<wifi_portal::PeerInfo> out) const FL_NO_EXCEPT;
+
+    /// Manually initiate a sibling scan & Wi-Fi credential share pass (when online).
+    bool triggerPeerShare() FL_NO_EXCEPT;
+
+    /// Inhibit all proactive preferential switching (e.g. during Link OTA download).
+    void setRoamingInhibited(bool inhibited) FL_NO_EXCEPT;
+
+    /// Hash `token` with SHA-256 and store the resulting 32-byte digest as the
+    /// fleet challenge-response secret key (persisted in `wifi_table_namespace`).
+    bool setFleetToken(const char* token) FL_NO_EXCEPT;
+
+    /// Clear any explicitly saved fleet key from `wifi_table_namespace` and
+    /// fall back to `"fl_link"` NVS if paired.
+    bool clearFleetToken() FL_NO_EXCEPT;
+
+    /// Return true if a 32-byte SHA-256 fleet secret key is currently loaded.
+    bool hasFleetKey() const FL_NO_EXCEPT;
+
+    using StatusCallback = fl::function<void(const wifi_portal::Snapshot&)>;
+    using CredentialsSavedCallback = fl::function<void(const char* ssid)>;
+
+    void onStatus(StatusCallback cb) FL_NO_EXCEPT;
+    void onCredentialsSaved(CredentialsSavedCallback cb) FL_NO_EXCEPT;
+
+  private:
+    fl::shared_ptr<fl::platforms::IWifiPortal> mImpl;
+};
+
+}  // namespace net
+}  // namespace fl

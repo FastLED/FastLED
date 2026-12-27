@@ -20,6 +20,7 @@ static constexpr size_t kKeyHexLen = 32;
 static constexpr size_t kJobIdHexLen = 32;
 static constexpr size_t kBootNonceHexLen = 32;
 static constexpr size_t kSha256HexLen = 64;
+static constexpr size_t kMaxFleetTokenLen = 128;
 static constexpr size_t kMaxLanUrlLen = 96;
 static constexpr u16 kLanPort = 8131;
 static constexpr u32 kMaxFirmwareSize = 8u * 1024u * 1024u;
@@ -34,14 +35,18 @@ struct PollReport {
     bool relay_fallback = false;
 };
 
-/// @brief Parsed job returned by POST /api/link/poll.
+/// @brief Parsed job (and optional fleet key/token) returned by POST /api/link/poll or /claim.
 struct PollJob {
     bool has_job = false;
     bool has_lan = false;
+    bool has_fleet_key = false;
+    bool has_fleet_token = false;
     u32 size = 0;
     char id[kJobIdHexLen + 1] = {};
     char sha[kSha256HexLen + 1] = {};
     char lan[kMaxLanUrlLen + 1] = {};
+    char fleet_key[kSha256HexLen + 1] = {};
+    char fleet_token[kMaxFleetTokenLen + 1] = {};
 };
 
 /// @brief Encode bytes to lowercase hexadecimal + NUL terminator.
@@ -80,11 +85,18 @@ size_t buildClaimRequest(char* out, size_t out_cap, const char* invite_code) FL_
 
 /// @brief Parse POST /api/link/poll JSON response without cJSON/heap.
 ///
-/// - Idle response "{}" sets out.has_job = false and returns true.
+/// - Idle response "{}" (or metadata-only such as {"fleet_key":"..."}) sets
+///   out.has_job = false and returns true.
 /// - Active job response validates id (32 hex), sha (64 hex), size (1..8MiB),
 ///   and optional lan (null or valid private-IPv4:8131 URL).
+/// - Optional fleet_key (64-char lowercase hex SHA-256) or fleet_token
+///   (non-empty string, hashed on device) is extracted when present.
 /// - Rejects duplicate known keys, malformed JSON, or invalid fields.
 bool parsePollResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT;
+
+/// @brief Parse POST /api/link/claim JSON response (accepts "{}" or optional
+///        "fleet_key" / "fleet_token" for WifiPortal challenge-response auth).
+bool parseClaimResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT;
 
 /// @brief Decision returned by LinkState::evaluateJob().
 enum class JobAction : u8 {

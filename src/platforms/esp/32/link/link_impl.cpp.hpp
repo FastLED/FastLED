@@ -857,6 +857,59 @@ struct WorkerContext {
         }
     }
 
+    void persistFleetKeyFromJob(const fl::net::link::PollJob& job) FL_NO_EXCEPT {
+        if (!mNvsOpen) {
+            return;
+        }
+        char desired_hex[fl::net::link::kSha256HexLen + 1] = {};
+        if (job.has_fleet_key &&
+            fl::net::link::isLowerHex(job.fleet_key, fl::net::link::kSha256HexLen)) {
+            fl::memcpy(desired_hex, job.fleet_key, fl::net::link::kSha256HexLen + 1);
+        } else if (job.has_fleet_token && job.fleet_token[0] != '\0') {
+            if (!hashStringSha256(job.fleet_token,
+                                  fl::span<char, fl::net::link::kSha256HexLen + 1>(desired_hex))) {
+                return;
+            }
+        } else {
+            return;
+        }
+
+        char existing_hex[fl::net::link::kSha256HexLen + 1] = {};
+        size_t existing_len = sizeof(existing_hex);
+        const bool same =
+            (nvs_get_str(mNvsHandle, "fkey", existing_hex, &existing_len) == ESP_OK &&
+             fl::strcmp(existing_hex, desired_hex) == 0);
+        if (!same) {
+            if (nvs_set_str(mNvsHandle, "fkey", desired_hex) == ESP_OK) {
+                nvs_commit(mNvsHandle);
+            }
+        }
+        volatile char* vp = desired_hex;
+        for (size_t i = 0; i < sizeof(desired_hex); ++i) {
+            vp[i] = '\0';
+        }
+        volatile char* ve = existing_hex;
+        for (size_t i = 0; i < sizeof(existing_hex); ++i) {
+            ve[i] = '\0';
+        }
+    }
+
+    void clearStoredFleetKey() FL_NO_EXCEPT {
+        if (!mNvsOpen) {
+            return;
+        }
+        char existing[fl::net::link::kSha256HexLen + 1] = {};
+        size_t existing_len = sizeof(existing);
+        if (nvs_get_str(mNvsHandle, "fkey", existing, &existing_len) == ESP_OK) {
+            nvs_erase_key(mNvsHandle, "fkey");
+            nvs_commit(mNvsHandle);
+        }
+        volatile char* ve = existing;
+        for (size_t i = 0; i < sizeof(existing); ++i) {
+            ve[i] = '\0';
+        }
+    }
+
     /// Isolated in a non-inlined frame so poll_url/body/reply stack buffers
     /// unwind completely before applyFirmware() starts a TLS handshake.
     FL_NO_INLINE bool fetchPollJob(fl::net::link::PollJob& out_job) FL_NO_EXCEPT {
@@ -905,6 +958,12 @@ struct WorkerContext {
                         if (claim_status == 200) {
                             // Single-use invite consumed; clear from RAM.
                             mInviteCode.clear();
+                            fl::net::link::PollJob claim_meta;
+                            if (claim_reply_len > 0 &&
+                                fl::net::link::parseClaimResponse(reply, claim_reply_len,
+                                                                  claim_meta)) {
+                                persistFleetKeyFromJob(claim_meta);
+                            }
                         } else if (claim_status == 400 || claim_status == 401) {
                             // Permanently invalid/expired/reused invite code.
                             mInviteCode.clear();
@@ -912,6 +971,9 @@ struct WorkerContext {
                         }
                     }
                 }
+            } else {
+                // Broker rejected device key (unpaired): remove cached fleet key.
+                clearStoredFleetKey();
             }
             return false;
         }
@@ -929,6 +991,9 @@ struct WorkerContext {
 
         if (!fl::net::link::parsePollResponse(reply, reply_len, out_job)) {
             return false;
+        }
+        if (out_job.has_fleet_key || out_job.has_fleet_token) {
+            persistFleetKeyFromJob(out_job);
         }
         return true;
     }

@@ -565,6 +565,8 @@ bool parsePollResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT 
     bool saw_size = false;
     bool saw_lan_field = false;
     bool saw_lan_value = false;
+    bool saw_fleet_key = false;
+    bool saw_fleet_token = false;
 
     while (true) {
         char key[24];
@@ -619,6 +621,42 @@ bool parsePollResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT 
                 }
                 saw_lan_value = (vlen > 0);
             }
+        } else if (!key_truncated && fl::strcmp(key, "fleet_key") == 0) {
+            if (saw_fleet_key) {
+                return false;
+            }
+            saw_fleet_key = true;
+            cur.skipWs();
+            if (cur.consumeLiteral("null")) {
+                out.fleet_key[0] = '\0';
+            } else {
+                size_t vlen = 0;
+                if (!cur.parseString(out.fleet_key, sizeof(out.fleet_key), vlen)) {
+                    return false;
+                }
+                if (vlen > 0) {
+                    if (!isLowerHex(out.fleet_key, kSha256HexLen)) {
+                        clearPollJob(out);
+                        return false;
+                    }
+                    out.has_fleet_key = true;
+                }
+            }
+        } else if (!key_truncated && fl::strcmp(key, "fleet_token") == 0) {
+            if (saw_fleet_token) {
+                return false;
+            }
+            saw_fleet_token = true;
+            cur.skipWs();
+            if (cur.consumeLiteral("null")) {
+                out.fleet_token[0] = '\0';
+            } else {
+                size_t vlen = 0;
+                if (!cur.parseString(out.fleet_token, sizeof(out.fleet_token), vlen)) {
+                    return false;
+                }
+                out.has_fleet_token = (vlen > 0);
+            }
         } else {
             if (!cur.skipValue()) {
                 return false;
@@ -638,10 +676,15 @@ bool parsePollResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT 
         return false;
     }
 
-    // If none of the job fields were present (e.g. an object with only unknown
-    // metadata), treat as idle.
+    // If none of the job fields were present (e.g. "{}" or metadata-only such
+    // as {"fleet_key":"..."}), treat as idle while preserving fleet key fields.
     if (!saw_id && !saw_sha && !saw_size && !saw_lan_field) {
-        clearPollJob(out);
+        out.has_job = false;
+        out.has_lan = false;
+        out.size = 0;
+        out.id[0] = '\0';
+        out.sha[0] = '\0';
+        out.lan[0] = '\0';
         return true;
     }
 
@@ -665,6 +708,20 @@ bool parsePollResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT 
         out.has_lan = true;
     }
     out.has_job = true;
+    return true;
+}
+
+bool parseClaimResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT {
+    if (!parsePollResponse(json, len, out)) {
+        return false;
+    }
+    // Claim replies carry optional fleet_key / fleet_token metadata only.
+    out.has_job = false;
+    out.has_lan = false;
+    out.size = 0;
+    out.id[0] = '\0';
+    out.sha[0] = '\0';
+    out.lan[0] = '\0';
     return true;
 }
 

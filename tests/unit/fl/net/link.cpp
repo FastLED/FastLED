@@ -366,4 +366,36 @@ FL_TEST_CASE("link stub: fl::net::Link safe no-op behavior and callbacks on host
     FL_CHECK_EQ(link.status(), Status::IDLE);
 }
 
+FL_TEST_CASE("link protocol: optional fleet_key and fleet_token in claim and poll responses") {
+    constexpr const char* kFleetSha =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // Idle poll response carrying fleet_key stays idle while extracting fleet_key
+    PollJob job;
+    const char* idle_fk =
+        "{\"fleet_key\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}";
+    FL_REQUIRE(parsePollResponse(idle_fk, fl::strlen(idle_fk), job));
+    FL_CHECK_FALSE(job.has_job);
+    FL_CHECK_TRUE(job.has_fleet_key);
+    FL_CHECK_FALSE(job.has_fleet_token);
+    FL_CHECK_EQ(fl::strcmp(job.fleet_key, kFleetSha), 0);
+
+    // Claim response carrying raw fleet_token (hashed to SHA-256 on device)
+    const char* claim_ft = "{\"fleet_token\":\"owner-pairing-secret-token\"}";
+    FL_REQUIRE(parseClaimResponse(claim_ft, fl::strlen(claim_ft), job));
+    FL_CHECK_FALSE(job.has_job);
+    FL_CHECK_TRUE(job.has_fleet_token);
+    FL_CHECK_EQ(fl::strcmp(job.fleet_token, "owner-pairing-secret-token"), 0);
+
+    // Legacy empty claim response "{}" remains valid
+    FL_REQUIRE(parseClaimResponse("{}", 2u, job));
+    FL_CHECK_FALSE(job.has_job);
+    FL_CHECK_FALSE(job.has_fleet_key);
+    FL_CHECK_FALSE(job.has_fleet_token);
+
+    // Malformed fleet_key (not 64 lowercase hex) is rejected
+    const char* bad_fk = "{\"fleet_key\":\"not-valid-hex\"}";
+    FL_CHECK_FALSE(parsePollResponse(bad_fk, fl::strlen(bad_fk), job));
+}
+
 }  // FL_TEST_FILE
