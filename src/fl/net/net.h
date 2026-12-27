@@ -19,4 +19,5 @@
 #include "fl/net/ota.h"          // IWYU pragma: export
 #include "fl/net/rpc.h"          // IWYU pragma: export
 #include "fl/net/ble.h"          // IWYU pragma: export
+#include "fl/net/ble_wifi.h"     // IWYU pragma: export
 #include "fl/net/world_clock.h"  // IWYU pragma: export
