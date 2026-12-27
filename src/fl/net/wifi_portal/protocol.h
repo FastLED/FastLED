@@ -37,6 +37,8 @@ static constexpr u32 kPeerExpiryMs = 90000u;
 static constexpr size_t kCredentialBlobCap = 12u + kMaxSavedNetworks * 100u + 4u;
 static constexpr size_t kFleetKeyBytes = 32u;
 static constexpr size_t kFleetKeyHexLen = 64u;
+static constexpr size_t kPeerProofBytes = 16u;
+static constexpr size_t kPeerProofHexLen = 32u;
 static constexpr size_t kChallengeNonceHexLen = 32u;
 static constexpr size_t kMaxChallengeClientLen = 64u;
 static constexpr u32 kChallengeNonceTtlMs = 30000u;
@@ -52,7 +54,7 @@ struct Credentials {
     char mPass[kMaxPassLen + 1u] = {};
     char mFromPeer[25] = {};
     char mNonce[kChallengeNonceHexLen + 1u] = {};
-    char mProof[kFleetKeyHexLen + 1u] = {};
+    char mProof[kPeerProofHexLen + 1u] = {};
     u32 mGeneration = 0u;
     u8 mPriority = 150u;
     u8 mHopsLeft = 0u;
@@ -65,7 +67,7 @@ struct PeerChallengeResponse {
     char mName[25] = {};
     char mClient[kMaxChallengeClientLen + 1u] = {};
     char mNonce[kChallengeNonceHexLen + 1u] = {};
-    char mProof[kFleetKeyHexLen + 1u] = {};
+    char mProof[kPeerProofHexLen + 1u] = {};
     bool mHasAuth = false;
 };
 
@@ -300,37 +302,42 @@ bool parseHttpRequest(fl::span<const char> buf, HttpRequest& out) FL_NO_EXCEPT;
 /// Extract a URL-safe query parameter (e.g. `c` from `c=Demo-ab12&x=1`).
 bool extractQueryParam(const char* query, const char* key, char* out, size_t cap) FL_NO_EXCEPT;
 
-/// Portable zero-heap SHA-256 (FIPS 180-4) and HMAC-SHA256 (RFC 2104).
-void sha256(fl::span<const u8> data, fl::span<u8, kFleetKeyBytes> out) FL_NO_EXCEPT;
-void hmacSha256(fl::span<const u8> key, fl::span<const u8> data,
-                fl::span<u8, kFleetKeyBytes> out) FL_NO_EXCEPT;
+/// Lightweight MCU-universal keyed hash: rotating XOR into the 256-bit high-entropy
+/// secret key followed by 4 key-seeded MurmurHash3_x86_32 lanes (128-bit signature).
+/// Pulls in zero external cryptographic libraries.
+void xorMurmurHash128(fl::span<const u8, kFleetKeyBytes> key,
+                      fl::span<const u8> data,
+                      fl::span<u8, kPeerProofBytes> out) FL_NO_EXCEPT;
 bool constantTimeEquals(fl::span<const u8> a, fl::span<const u8> b) FL_NO_EXCEPT;
 bool bytesToLowerHex(fl::span<const u8> bytes, fl::span<char> out_hex) FL_NO_EXCEPT;
 bool hexToBytes(const char* hex, fl::span<u8> out_bytes) FL_NO_EXCEPT;
 
-/// Derive the 32-byte fleet secret key from a pairing token: SHA-256(token).
+/// Derive a 32-byte fleet secret key from `token`:
+///   - If `token` is already a 64-char hex SHA-256 key (from fbuild/fastled.dev),
+///     decodes those 32 bytes directly.
+///   - Otherwise expands `token` into 32 bytes via rotating-XOR + MurmurHash3.
 bool deriveFleetKeyFromToken(const char* token,
                              fl::span<u8, kFleetKeyBytes> out_key) FL_NO_EXCEPT;
 
 /// Compute & verify Setup AP challenge response:
-///   HMAC-SHA256(secret_key, "fastled-peer-v1:" + device_name + ":" + client_str)
+///   xorMurmurHash128(secret_key, "fastled-peer-v1:" + device_name + ":" + client_str)
 bool computeChallengeProof(fl::span<const u8, kFleetKeyBytes> key,
                            const char* device_name,
                            const char* client_str,
-                           fl::span<char, kFleetKeyHexLen + 1u> out_hex) FL_NO_EXCEPT;
+                           fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT;
 bool verifyChallengeProof(fl::span<const u8, kFleetKeyBytes> key,
                           const char* device_name,
                           const char* client_str,
                           const char* proof_hex) FL_NO_EXCEPT;
 
 /// Compute & verify mutual sender proof for POST /api/peer-wifi:
-///   HMAC-SHA256(secret_key, "fastled-wifi-v1:" + from_peer + ":" + nonce + ":" + ssid + ":" + pass)
+///   xorMurmurHash128(secret_key, "fastled-wifi-v1:" + from_peer + ":" + nonce + ":" + ssid + ":" + pass)
 bool computePeerWifiProof(fl::span<const u8, kFleetKeyBytes> key,
                           const char* from_peer,
                           const char* nonce,
                           const char* ssid,
                           const char* pass,
-                          fl::span<char, kFleetKeyHexLen + 1u> out_hex) FL_NO_EXCEPT;
+                          fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT;
 bool verifyPeerWifiProof(fl::span<const u8, kFleetKeyBytes> key,
                          const char* from_peer,
                          const char* nonce,

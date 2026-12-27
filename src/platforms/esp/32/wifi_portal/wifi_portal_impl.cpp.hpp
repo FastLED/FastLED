@@ -91,6 +91,7 @@ using fl::net::wifi_portal::kMaxChallengeClientLen;
 using fl::net::wifi_portal::kMaxScanEntries;
 using fl::net::wifi_portal::kNetworksBufCap;
 using fl::net::wifi_portal::kPeerPostBufCap;
+using fl::net::wifi_portal::kPeerProofHexLen;
 using fl::net::wifi_portal::kPeersBufCap;
 using fl::net::wifi_portal::kScanBufCap;
 using fl::net::wifi_portal::kStatusBufCap;
@@ -1414,7 +1415,7 @@ class Esp32WifiPortal : public IWifiPortal {
             scrubBuffer(raw_nonce, sizeof(raw_nonce));
 
             char dev_name[25] = {};
-            char proof_hex[kFleetKeyHexLen + 1u] = {};
+            char proof_hex[kPeerProofHexLen + 1u] = {};
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
                 copyFixedStr(dev_name, sizeof(dev_name), mState->mSnapshot.mDeviceName);
@@ -1424,7 +1425,7 @@ class Esp32WifiPortal : public IWifiPortal {
                     computeChallengeProof(
                         fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
                         dev_name, client_str,
-                        fl::span<char, kFleetKeyHexLen + 1u>(proof_hex));
+                        fl::span<char, kPeerProofHexLen + 1u>(proof_hex));
                 }
             }
             char buf[kChallengeBufCap] = {};
@@ -2243,7 +2244,7 @@ class Esp32WifiPortal : public IWifiPortal {
                 }
             }
             if (!allow_post) {
-                FL_WARN("[WifiPortal] sibling AP failed SHA-256 challenge-response; skipping "
+                FL_WARN("[WifiPortal] sibling AP failed challenge-response; skipping "
                         << mState->mShareTarget.mApSsid);
                 advanceAfterPeerPost(false, now);
             }
@@ -2276,7 +2277,7 @@ class Esp32WifiPortal : public IWifiPortal {
                         out_creds.mNonce,
                         out_creds.mSsid,
                         out_creds.mPass,
-                        fl::span<char, kFleetKeyHexLen + 1u>(out_creds.mProof));
+                        fl::span<char, kPeerProofHexLen + 1u>(out_creds.mProof));
                 }
                 body_len = formatPeerWifiJson(out_creds,
                                               mState->mSnapshot.mDeviceName,

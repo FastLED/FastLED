@@ -448,68 +448,55 @@ FL_TEST_CASE("wifi_portal - embedded portal HTML and host NullWifiPortal sanity"
     FL_CHECK_EQ(portal.status(), Status::IDLE);
 }
 
-FL_TEST_CASE("wifi_portal - SHA-256 and HMAC-SHA256 standard test vectors") {
-    FL_SUBCASE("FIPS 180-4 SHA-256 vectors") {
-        u8 digest[kFleetKeyBytes] = {};
-        char hex[kFleetKeyHexLen + 1u] = {};
+FL_TEST_CASE("wifi_portal - rotating-XOR + MurmurHash3 keyed hash properties") {
+    constexpr const char* kSha256HexKey =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    u8 key_a[kFleetKeyBytes] = {};
+    u8 key_b[kFleetKeyBytes] = {};
+    FL_REQUIRE(deriveFleetKeyFromToken(kSha256HexKey, fl::span<u8, kFleetKeyBytes>(key_a)));
+    FL_CHECK_EQ(key_a[0], 0x01u);
+    FL_CHECK_EQ(key_a[31], 0xefu);
 
-        // Empty string
-        sha256(fl::span<const u8>(), fl::span<u8, kFleetKeyBytes>(digest));
-        FL_REQUIRE(bytesToLowerHex(fl::span<const u8>(digest, sizeof(digest)),
-                                   fl::span<char>(hex, sizeof(hex))));
-        FL_CHECK_EQ(fl::strcmp(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), 0);
+    // Single-bit key flip must produce a completely different 128-bit signature
+    fl::memcpy(key_b, key_a, sizeof(key_a));
+    key_b[17] ^= 0x01u;
 
-        // "abc"
-        const u8 abc[] = {'a', 'b', 'c'};
-        sha256(fl::span<const u8>(abc, sizeof(abc)), fl::span<u8, kFleetKeyBytes>(digest));
-        FL_REQUIRE(bytesToLowerHex(fl::span<const u8>(digest, sizeof(digest)),
-                                   fl::span<char>(hex, sizeof(hex))));
-        FL_CHECK_EQ(fl::strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"), 0);
+    const char* msg = "fastled-peer-v1:Kitchen:Demo-deadbeef";
+    const fl::span<const u8> msg_span(
+        static_cast<const u8*>(static_cast<const void*>(msg)), fl::strlen(msg));
+    u8 sig1[kPeerProofBytes] = {};
+    u8 sig2[kPeerProofBytes] = {};
+    u8 sig_bad_key[kPeerProofBytes] = {};
+    xorMurmurHash128(fl::span<const u8, kFleetKeyBytes>(key_a), msg_span,
+                     fl::span<u8, kPeerProofBytes>(sig1));
+    xorMurmurHash128(fl::span<const u8, kFleetKeyBytes>(key_a), msg_span,
+                     fl::span<u8, kPeerProofBytes>(sig2));
+    xorMurmurHash128(fl::span<const u8, kFleetKeyBytes>(key_b), msg_span,
+                     fl::span<u8, kPeerProofBytes>(sig_bad_key));
+    FL_CHECK(constantTimeEquals(fl::span<const u8>(sig1, sizeof(sig1)),
+                                fl::span<const u8>(sig2, sizeof(sig2))));
+    FL_CHECK(!constantTimeEquals(fl::span<const u8>(sig1, sizeof(sig1)),
+                                 fl::span<const u8>(sig_bad_key, sizeof(sig_bad_key))));
 
-        // 56-byte multi-block boundary vector
-        const char* msg56 = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
-        sha256(fl::span<const u8>(
-                   static_cast<const u8*>(static_cast<const void*>(msg56)), fl::strlen(msg56)),
-               fl::span<u8, kFleetKeyBytes>(digest));
-        FL_REQUIRE(bytesToLowerHex(fl::span<const u8>(digest, sizeof(digest)),
-                                   fl::span<char>(hex, sizeof(hex))));
-        FL_CHECK_EQ(fl::strcmp(hex, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"), 0);
-    }
-
-    FL_SUBCASE("RFC 4231 HMAC-SHA256 test vectors") {
-        u8 mac[kFleetKeyBytes] = {};
-        char hex[kFleetKeyHexLen + 1u] = {};
-
-        // Case 1: key = 20 bytes of 0x0b, data = "Hi There"
-        u8 key1[20];
-        fl::memset(key1, 0x0bu, sizeof(key1));
-        const char* data1 = "Hi There";
-        hmacSha256(fl::span<const u8>(key1, sizeof(key1)),
-                   fl::span<const u8>(
-                       static_cast<const u8*>(static_cast<const void*>(data1)), fl::strlen(data1)),
-                   fl::span<u8, kFleetKeyBytes>(mac));
-        FL_REQUIRE(bytesToLowerHex(fl::span<const u8>(mac, sizeof(mac)),
-                                   fl::span<char>(hex, sizeof(hex))));
-        FL_CHECK_EQ(fl::strcmp(hex, "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"), 0);
-
-        // Case 2: key = "Jefe", data = "what do ya want for nothing?"
-        const char* key2 = "Jefe";
-        const char* data2 = "what do ya want for nothing?";
-        hmacSha256(fl::span<const u8>(
-                       static_cast<const u8*>(static_cast<const void*>(key2)), fl::strlen(key2)),
-                   fl::span<const u8>(
-                       static_cast<const u8*>(static_cast<const void*>(data2)), fl::strlen(data2)),
-                   fl::span<u8, kFleetKeyBytes>(mac));
-        FL_REQUIRE(bytesToLowerHex(fl::span<const u8>(mac, sizeof(mac)),
-                                   fl::span<char>(hex, sizeof(hex))));
-        FL_CHECK_EQ(fl::strcmp(hex, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"), 0);
-    }
+    // Single-character input change must change signature
+    const char* msg_flip = "fastled-peer-v1:Kitchen:Demo-deadbeee";
+    u8 sig_flip[kPeerProofBytes] = {};
+    xorMurmurHash128(fl::span<const u8, kFleetKeyBytes>(key_a),
+                     fl::span<const u8>(
+                         static_cast<const u8*>(static_cast<const void*>(msg_flip)),
+                         fl::strlen(msg_flip)),
+                     fl::span<u8, kPeerProofBytes>(sig_flip));
+    FL_CHECK(!constantTimeEquals(fl::span<const u8>(sig1, sizeof(sig1)),
+                                 fl::span<const u8>(sig_flip, sizeof(sig_flip))));
 }
 
-FL_TEST_CASE("wifi_portal - cryptographic challenge-response and mutual peer-wifi proof") {
+FL_TEST_CASE("wifi_portal - rotating-XOR + MurmurHash3 challenge-response and mutual peer-wifi proof") {
+    // High-entropy 256-bit SHA-256 key from fbuild/fastled.dev pairing
+    constexpr const char* kOwnerShaKey =
+        "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
     u8 fleet_key[kFleetKeyBytes] = {};
     u8 wrong_key[kFleetKeyBytes] = {};
-    FL_REQUIRE(deriveFleetKeyFromToken("fastled-owner-pairing-token-42",
+    FL_REQUIRE(deriveFleetKeyFromToken(kOwnerShaKey,
                                        fl::span<u8, kFleetKeyBytes>(fleet_key)));
     FL_REQUIRE(deriveFleetKeyFromToken("attacker-different-token",
                                        fl::span<u8, kFleetKeyBytes>(wrong_key)));
@@ -525,11 +512,12 @@ FL_TEST_CASE("wifi_portal - cryptographic challenge-response and mutual peer-wif
     FL_REQUIRE(extractQueryParam(req.mQuery, "c", client_str, sizeof(client_str)));
     FL_CHECK_EQ(fl::strcmp(client_str, "Demo-deadbeef"), 0);
 
-    // Setup AP responds to client_str with keyed SHA-256 challenge proof
-    char chal_proof[kFleetKeyHexLen + 1u] = {};
+    // Setup AP responds to client_str with rotating-XOR + MurmurHash3 proof
+    char chal_proof[kPeerProofHexLen + 1u] = {};
     FL_REQUIRE(computeChallengeProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
                                      "Kitchen", client_str,
-                                     fl::span<char, kFleetKeyHexLen + 1u>(chal_proof)));
+                                     fl::span<char, kPeerProofHexLen + 1u>(chal_proof)));
+    FL_CHECK_EQ(fl::strlen(chal_proof), kPeerProofHexLen);
     FL_CHECK(verifyChallengeProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
                                   "Kitchen", client_str, chal_proof));
     // Evil twin / wrong key / wrong name / wrong client string must fail
@@ -540,12 +528,13 @@ FL_TEST_CASE("wifi_portal - cryptographic challenge-response and mutual peer-wif
     FL_CHECK(!verifyChallengeProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
                                    "Kitchen", "Demo-00000000", chal_proof));
 
-    // JSON round-trip for GET /api/peer-challenge response
+    // JSON round-trip for GET /api/peer-challenge response ("auth":"xor-murmur3")
     char chal_json[kChallengeBufCap] = {};
     const char* server_nonce = "0123456789abcdef0123456789abcdef";
     const size_t cj_len = formatPeerChallengeJson("Kitchen", client_str, server_nonce,
                                                   chal_proof, chal_json, sizeof(chal_json));
     FL_REQUIRE(cj_len > 0u);
+    FL_CHECK(fl::strstr(chal_json, "\"auth\":\"xor-murmur3\"") != nullptr);
     PeerChallengeResponse parsed_chal;
     FL_REQUIRE(parsePeerChallengeJson(
         fl::span<const u8>(
@@ -566,7 +555,7 @@ FL_TEST_CASE("wifi_portal - cryptographic challenge-response and mutual peer-wif
     out_creds.mPriority = 180u;
     FL_REQUIRE(computePeerWifiProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
                                     "Demo", out_creds.mNonce, out_creds.mSsid, out_creds.mPass,
-                                    fl::span<char, kFleetKeyHexLen + 1u>(out_creds.mProof)));
+                                    fl::span<char, kPeerProofHexLen + 1u>(out_creds.mProof)));
 
     char post_json[kPeerPostBufCap] = {};
     const size_t pj_len = formatPeerWifiJson(out_creds, "Demo", 2u, post_json, sizeof(post_json));

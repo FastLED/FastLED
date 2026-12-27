@@ -10,6 +10,7 @@
 #include "fl/net/wifi_portal/protocol.h"
 
 #include "fl/stl/cstring.h"
+#include "fl/stl/hash.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/stdint.h"
 
@@ -1432,117 +1433,38 @@ bool extractQueryParam(const char* query, const char* key, char* out, size_t cap
 }
 
 // ---------------------------------------------------------------------------
-// Portable Zero-Heap SHA-256 (FIPS 180-4) & HMAC-SHA256 (RFC 2104)
+// Lightweight MCU-Universal Rotating-XOR + MurmurHash3 Keyed Hash (Zero Crypto Libs)
 // ---------------------------------------------------------------------------
 
 namespace {
 
-inline u32 rotr32(u32 x, u32 n) FL_NO_EXCEPT {
-    return (x >> n) | (x << (32u - n));
+inline u8 rotl8(u8 x, u8 shift) FL_NO_EXCEPT {
+    const u8 s = shift & 7u;
+    return (s == 0u) ? x : static_cast<u8>((static_cast<u32>(x) << s) | (static_cast<u32>(x) >> (8u - s)));
 }
 
-struct Sha256State {
-    u32 mH[8];
-    u8 mBuf[64];
-    u64 mTotalBytes;
-    size_t mBufLen;
+/// Streaming rotating-XOR mixer into a 32-byte high-entropy key state,
+/// finalized into a 128-bit signature via 4 key-seeded MurmurHash3_x86_32 lanes.
+struct XorMurmurState {
+    u8 mKey[kFleetKeyBytes];
+    u8 mState[kFleetKeyBytes];
+    u32 mPos;
 
-    void init() FL_NO_EXCEPT {
-        mH[0] = 0x6a09e667u;
-        mH[1] = 0xbb67ae85u;
-        mH[2] = 0x3c6ef372u;
-        mH[3] = 0xa54ff53au;
-        mH[4] = 0x510e527fu;
-        mH[5] = 0x9b05688cu;
-        mH[6] = 0x1f83d9abu;
-        mH[7] = 0x5be0cd19u;
-        mTotalBytes = 0u;
-        mBufLen = 0u;
-    }
-
-    void compress(fl::span<const u8, 64> block) FL_NO_EXCEPT {
-        static constexpr u32 kK[64] = {
-            0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
-            0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-            0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
-            0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-            0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
-            0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-            0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
-            0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-            0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
-            0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-            0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
-            0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-            0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
-            0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-            0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
-            0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
-        };
-        u32 w[64];
-        for (size_t i = 0u; i < 16u; ++i) {
-            const size_t j = i * 4u;
-            w[i] = (static_cast<u32>(block[j]) << 24) |
-                   (static_cast<u32>(block[j + 1u]) << 16) |
-                   (static_cast<u32>(block[j + 2u]) << 8) |
-                   static_cast<u32>(block[j + 3u]);
-        }
-        for (size_t i = 16u; i < 64u; ++i) {
-            const u32 s0 = rotr32(w[i - 15u], 7u) ^ rotr32(w[i - 15u], 18u) ^ (w[i - 15u] >> 3);
-            const u32 s1 = rotr32(w[i - 2u], 17u) ^ rotr32(w[i - 2u], 19u) ^ (w[i - 2u] >> 10);
-            w[i] = w[i - 16u] + s0 + w[i - 7u] + s1;
-        }
-        u32 a = mH[0], b = mH[1], c = mH[2], d = mH[3];
-        u32 e = mH[4], f = mH[5], g = mH[6], h = mH[7];
-        for (size_t i = 0u; i < 64u; ++i) {
-            const u32 s1 = rotr32(e, 6u) ^ rotr32(e, 11u) ^ rotr32(e, 25u);
-            const u32 ch = (e & f) ^ ((~e) & g);
-            const u32 t1 = h + s1 + ch + kK[i] + w[i];
-            const u32 s0 = rotr32(a, 2u) ^ rotr32(a, 13u) ^ rotr32(a, 22u);
-            const u32 maj = (a & b) ^ (a & c) ^ (b & c);
-            const u32 t2 = s0 + maj;
-            h = g;
-            g = f;
-            f = e;
-            e = d + t1;
-            d = c;
-            c = b;
-            b = a;
-            a = t1 + t2;
-        }
-        mH[0] += a;
-        mH[1] += b;
-        mH[2] += c;
-        mH[3] += d;
-        mH[4] += e;
-        mH[5] += f;
-        mH[6] += g;
-        mH[7] += h;
-        scrubMem(w, sizeof(w));
+    void init(fl::span<const u8, kFleetKeyBytes> key) FL_NO_EXCEPT {
+        fl::memcpy(mKey, key.data(), kFleetKeyBytes);
+        fl::memcpy(mState, key.data(), kFleetKeyBytes);
+        mPos = 0u;
     }
 
     void update(fl::span<const u8> data) FL_NO_EXCEPT {
-        size_t pos = 0u;
-        mTotalBytes += data.size();
-        if (mBufLen > 0u) {
-            const size_t need = 64u - mBufLen;
-            const size_t take = data.size() < need ? data.size() : need;
-            fl::memcpy(mBuf + mBufLen, data.data(), take);
-            mBufLen += take;
-            pos += take;
-            if (mBufLen == 64u) {
-                compress(fl::span<const u8, 64>(mBuf));
-                mBufLen = 0u;
-            }
-        }
-        while (pos + 64u <= data.size()) {
-            compress(fl::span<const u8, 64>(data.data() + pos, 64u));
-            pos += 64u;
-        }
-        if (pos < data.size()) {
-            const size_t rem = data.size() - pos;
-            fl::memcpy(mBuf, data.data() + pos, rem);
-            mBufLen = rem;
+        for (size_t i = 0u; i < data.size(); ++i) {
+            const u32 slot = mPos & 31u;
+            const u8 rot = static_cast<u8>((mPos & 7u) + 1u);
+            const u8 mixed = rotl8(static_cast<u8>(mState[slot] ^ data[i]), rot);
+            mState[slot] = mixed;
+            const u32 cross = (slot + 13u) & 31u;
+            mState[cross] = static_cast<u8>(mState[cross] ^ static_cast<u8>(mixed + static_cast<u8>(mPos)));
+            ++mPos;
         }
     }
 
@@ -1555,85 +1477,43 @@ struct Sha256State {
         }
     }
 
-    void finish(fl::span<u8, kFleetKeyBytes> out) FL_NO_EXCEPT {
-        const u64 bit_len = mTotalBytes * 8u;
-        mBuf[mBufLen++] = 0x80u;
-        if (mBufLen > 56u) {
-            while (mBufLen < 64u) mBuf[mBufLen++] = 0u;
-            compress(fl::span<const u8, 64>(mBuf));
-            mBufLen = 0u;
-        }
-        while (mBufLen < 56u) mBuf[mBufLen++] = 0u;
-        for (int i = 7; i >= 0; --i) {
-            mBuf[mBufLen++] = static_cast<u8>((bit_len >> (static_cast<u32>(i) * 8u)) & 0xFFu);
-        }
-        compress(fl::span<const u8, 64>(mBuf));
-        for (size_t i = 0u; i < 8u; ++i) {
-            out[i * 4u] = static_cast<u8>((mH[i] >> 24) & 0xFFu);
-            out[i * 4u + 1u] = static_cast<u8>((mH[i] >> 16) & 0xFFu);
-            out[i * 4u + 2u] = static_cast<u8>((mH[i] >> 8) & 0xFFu);
-            out[i * 4u + 3u] = static_cast<u8>(mH[i] & 0xFFu);
-        }
-        scrubMem(mBuf, sizeof(mBuf));
-        scrubMem(mH, sizeof(mH));
-    }
-};
+    void finish(fl::span<u8, kPeerProofBytes> out) FL_NO_EXCEPT {
+        // Fold total message length into state to prevent length collisions
+        mState[0] ^= static_cast<u8>(mPos & 0xFFu);
+        mState[1] ^= static_cast<u8>((mPos >> 8) & 0xFFu);
+        mState[2] ^= static_cast<u8>((mPos >> 16) & 0xFFu);
+        mState[3] ^= static_cast<u8>((mPos >> 24) & 0xFFu);
 
-struct HmacSha256State {
-    Sha256State mInner;
-    u8 mOpad[64];
+        // Copy into 4-byte aligned u32 words so MurmurHash3_x86_32 never unaligned-reads
+        u32 aligned_state[8];
+        fl::memcpy(aligned_state, mState, sizeof(aligned_state));
 
-    void init(fl::span<const u8> key) FL_NO_EXCEPT {
-        u8 k0[64] = {};
-        if (key.size() > 64u) {
-            sha256(key, fl::span<u8, kFleetKeyBytes>(k0, kFleetKeyBytes));
-        } else if (!key.empty()) {
-            fl::memcpy(k0, key.data(), key.size());
+        static constexpr u32 kLaneMix[4] = {
+            0x9E3779B9u, 0x85EBCA6Bu, 0xC2B2AE35u, 0x27D4EB2Fu,
+        };
+        for (size_t lane = 0u; lane < 4u; ++lane) {
+            const u32 k_lo = readU32Le(mKey + lane * 8u);
+            const u32 k_hi = readU32Le(mKey + lane * 8u + 4u);
+            const u32 seed = k_lo ^ k_hi ^ kLaneMix[lane];
+            const u32 h1 = fl::MurmurHash3_x86_32(aligned_state, sizeof(aligned_state), seed);
+            u32 fold[2] = {h1, readU32Le(mKey + ((lane + 2u) & 3u) * 8u) ^ mPos};
+            const u32 sig = fl::MurmurHash3_x86_32(fold, sizeof(fold), seed ^ 0xA5A55A5Au);
+            writeU32Le(out.data() + lane * 4u, sig);
+            scrubMem(fold, sizeof(fold));
         }
-        u8 ipad[64];
-        for (size_t i = 0u; i < 64u; ++i) {
-            ipad[i] = static_cast<u8>(k0[i] ^ 0x36u);
-            mOpad[i] = static_cast<u8>(k0[i] ^ 0x5Cu);
-        }
-        mInner.init();
-        mInner.update(fl::span<const u8>(ipad, sizeof(ipad)));
-        scrubMem(k0, sizeof(k0));
-        scrubMem(ipad, sizeof(ipad));
-    }
 
-    void update(fl::span<const u8> data) FL_NO_EXCEPT {
-        mInner.update(data);
-    }
-
-    void updateStr(const char* s) FL_NO_EXCEPT {
-        mInner.updateStr(s);
-    }
-
-    void finish(fl::span<u8, kFleetKeyBytes> out) FL_NO_EXCEPT {
-        u8 inner_hash[kFleetKeyBytes];
-        mInner.finish(fl::span<u8, kFleetKeyBytes>(inner_hash));
-        Sha256State outer;
-        outer.init();
-        outer.update(fl::span<const u8>(mOpad, sizeof(mOpad)));
-        outer.update(fl::span<const u8>(inner_hash, sizeof(inner_hash)));
-        outer.finish(out);
-        scrubMem(inner_hash, sizeof(inner_hash));
-        scrubMem(mOpad, sizeof(mOpad));
+        scrubMem(aligned_state, sizeof(aligned_state));
+        scrubMem(mState, sizeof(mState));
+        scrubMem(mKey, sizeof(mKey));
     }
 };
 
 }  // namespace
 
-void sha256(fl::span<const u8> data, fl::span<u8, kFleetKeyBytes> out) FL_NO_EXCEPT {
-    Sha256State ctx;
-    ctx.init();
-    ctx.update(data);
-    ctx.finish(out);
-}
-
-void hmacSha256(fl::span<const u8> key, fl::span<const u8> data,
-                fl::span<u8, kFleetKeyBytes> out) FL_NO_EXCEPT {
-    HmacSha256State ctx;
+void xorMurmurHash128(fl::span<const u8, kFleetKeyBytes> key,
+                      fl::span<const u8> data,
+                      fl::span<u8, kPeerProofBytes> out) FL_NO_EXCEPT {
+    XorMurmurState ctx;
     ctx.init(key);
     ctx.update(data);
     ctx.finish(out);
@@ -1685,31 +1565,51 @@ bool deriveFleetKeyFromToken(const char* token,
                              fl::span<u8, kFleetKeyBytes> out_key) FL_NO_EXCEPT {
     if (!token || token[0] == '\0') return false;
     const size_t len = fl::strlen(token);
-    sha256(fl::span<const u8>(
-               static_cast<const u8*>(static_cast<const void*>(token)), len),
-           out_key);
+    // If already a 64-hex SHA-256 key (from fbuild / fastled.dev), decode directly
+    if (len == kFleetKeyHexLen && hexToBytes(token, fl::span<u8>(out_key))) {
+        return true;
+    }
+    // Otherwise expand arbitrary pairing token into 32 bytes via rotating-XOR + MurmurHash3
+    static constexpr u8 kSeedA[kFleetKeyBytes] = {
+        0x6Au, 0x09u, 0xE6u, 0x67u, 0xBBu, 0x67u, 0xAEu, 0x85u,
+        0x3Cu, 0x6Eu, 0xF3u, 0x72u, 0xA5u, 0x4Fu, 0xF5u, 0x3Au,
+        0x51u, 0x0Eu, 0x52u, 0x7Fu, 0x9Bu, 0x05u, 0x68u, 0x8Cu,
+        0x1Fu, 0x83u, 0xD9u, 0xABu, 0x5Bu, 0xE0u, 0xCDu, 0x19u,
+    };
+    static constexpr u8 kSeedB[kFleetKeyBytes] = {
+        0xCBu, 0xBBu, 0x9Du, 0x5Du, 0x62u, 0x9Au, 0x29u, 0x2Au,
+        0x91u, 0x59u, 0x01u, 0x5Au, 0x15u, 0x2Fu, 0xECu, 0xD8u,
+        0x67u, 0x33u, 0x26u, 0x67u, 0x8Eu, 0xB4u, 0x4Au, 0x87u,
+        0xDBu, 0x0Cu, 0x2Eu, 0x0Du, 0x47u, 0xB5u, 0x48u, 0x1Du,
+    };
+    const fl::span<const u8> tok_bytes(
+        static_cast<const u8*>(static_cast<const void*>(token)), len);
+    xorMurmurHash128(fl::span<const u8, kFleetKeyBytes>(kSeedA), tok_bytes,
+                     fl::span<u8, kPeerProofBytes>(out_key.data(), kPeerProofBytes));
+    xorMurmurHash128(fl::span<const u8, kFleetKeyBytes>(kSeedB), tok_bytes,
+                     fl::span<u8, kPeerProofBytes>(out_key.data() + kPeerProofBytes, kPeerProofBytes));
     return true;
 }
 
 bool computeChallengeProof(fl::span<const u8, kFleetKeyBytes> key,
                            const char* device_name,
                            const char* client_str,
-                           fl::span<char, kFleetKeyHexLen + 1u> out_hex) FL_NO_EXCEPT {
+                           fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT {
     out_hex[0] = '\0';
     if (!device_name || device_name[0] == '\0' || !client_str || client_str[0] == '\0') {
         return false;
     }
-    HmacSha256State ctx;
-    ctx.init(fl::span<const u8>(key));
+    XorMurmurState ctx;
+    ctx.init(key);
     ctx.updateStr("fastled-peer-v1:");
     ctx.updateStr(device_name);
     ctx.updateStr(":");
     ctx.updateStr(client_str);
-    u8 mac[kFleetKeyBytes];
-    ctx.finish(fl::span<u8, kFleetKeyBytes>(mac));
-    const bool ok = bytesToLowerHex(fl::span<const u8>(mac, sizeof(mac)),
+    u8 sig[kPeerProofBytes];
+    ctx.finish(fl::span<u8, kPeerProofBytes>(sig));
+    const bool ok = bytesToLowerHex(fl::span<const u8>(sig, sizeof(sig)),
                                     fl::span<char>(out_hex));
-    scrubMem(mac, sizeof(mac));
+    scrubMem(sig, sizeof(sig));
     return ok;
 }
 
@@ -1717,18 +1617,18 @@ bool verifyChallengeProof(fl::span<const u8, kFleetKeyBytes> key,
                           const char* device_name,
                           const char* client_str,
                           const char* proof_hex) FL_NO_EXCEPT {
-    if (!proof_hex || fl::strlen(proof_hex) != kFleetKeyHexLen) return false;
-    u8 provided[kFleetKeyBytes];
+    if (!proof_hex || fl::strlen(proof_hex) != kPeerProofHexLen) return false;
+    u8 provided[kPeerProofBytes];
     if (!hexToBytes(proof_hex, fl::span<u8>(provided, sizeof(provided)))) {
         return false;
     }
-    char expected_hex[kFleetKeyHexLen + 1u] = {};
+    char expected_hex[kPeerProofHexLen + 1u] = {};
     if (!computeChallengeProof(key, device_name, client_str,
-                               fl::span<char, kFleetKeyHexLen + 1u>(expected_hex))) {
+                               fl::span<char, kPeerProofHexLen + 1u>(expected_hex))) {
         scrubMem(provided, sizeof(provided));
         return false;
     }
-    u8 expected[kFleetKeyBytes];
+    u8 expected[kPeerProofBytes];
     const bool ok = hexToBytes(expected_hex, fl::span<u8>(expected, sizeof(expected))) &&
                     constantTimeEquals(fl::span<const u8>(provided, sizeof(provided)),
                                        fl::span<const u8>(expected, sizeof(expected)));
@@ -1743,13 +1643,13 @@ bool computePeerWifiProof(fl::span<const u8, kFleetKeyBytes> key,
                           const char* nonce,
                           const char* ssid,
                           const char* pass,
-                          fl::span<char, kFleetKeyHexLen + 1u> out_hex) FL_NO_EXCEPT {
+                          fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT {
     out_hex[0] = '\0';
     if (!nonce || nonce[0] == '\0' || !ssid || ssid[0] == '\0') {
         return false;
     }
-    HmacSha256State ctx;
-    ctx.init(fl::span<const u8>(key));
+    XorMurmurState ctx;
+    ctx.init(key);
     ctx.updateStr("fastled-wifi-v1:");
     ctx.updateStr(from_peer ? from_peer : "");
     ctx.updateStr(":");
@@ -1758,11 +1658,11 @@ bool computePeerWifiProof(fl::span<const u8, kFleetKeyBytes> key,
     ctx.updateStr(ssid);
     ctx.updateStr(":");
     ctx.updateStr(pass ? pass : "");
-    u8 mac[kFleetKeyBytes];
-    ctx.finish(fl::span<u8, kFleetKeyBytes>(mac));
-    const bool ok = bytesToLowerHex(fl::span<const u8>(mac, sizeof(mac)),
+    u8 sig[kPeerProofBytes];
+    ctx.finish(fl::span<u8, kPeerProofBytes>(sig));
+    const bool ok = bytesToLowerHex(fl::span<const u8>(sig, sizeof(sig)),
                                     fl::span<char>(out_hex));
-    scrubMem(mac, sizeof(mac));
+    scrubMem(sig, sizeof(sig));
     return ok;
 }
 
@@ -1772,18 +1672,18 @@ bool verifyPeerWifiProof(fl::span<const u8, kFleetKeyBytes> key,
                          const char* ssid,
                          const char* pass,
                          const char* proof_hex) FL_NO_EXCEPT {
-    if (!proof_hex || fl::strlen(proof_hex) != kFleetKeyHexLen) return false;
-    u8 provided[kFleetKeyBytes];
+    if (!proof_hex || fl::strlen(proof_hex) != kPeerProofHexLen) return false;
+    u8 provided[kPeerProofBytes];
     if (!hexToBytes(proof_hex, fl::span<u8>(provided, sizeof(provided)))) {
         return false;
     }
-    char expected_hex[kFleetKeyHexLen + 1u] = {};
+    char expected_hex[kPeerProofHexLen + 1u] = {};
     if (!computePeerWifiProof(key, from_peer, nonce, ssid, pass,
-                              fl::span<char, kFleetKeyHexLen + 1u>(expected_hex))) {
+                              fl::span<char, kPeerProofHexLen + 1u>(expected_hex))) {
         scrubMem(provided, sizeof(provided));
         return false;
     }
-    u8 expected[kFleetKeyBytes];
+    u8 expected[kPeerProofBytes];
     const bool ok = hexToBytes(expected_hex, fl::span<u8>(expected, sizeof(expected))) &&
                     constantTimeEquals(fl::span<const u8>(provided, sizeof(provided)),
                                        fl::span<const u8>(expected, sizeof(expected)));
@@ -1807,7 +1707,7 @@ size_t formatPeerChallengeJson(const char* device_name,
     w.appendStr(",\"nonce\":");
     w.appendJsonString(server_nonce ? server_nonce : "");
     w.appendStr(",\"auth\":");
-    w.appendJsonString(has_proof ? "hmac-sha256" : "none");
+    w.appendJsonString(has_proof ? "xor-murmur3" : "none");
     w.appendStr(",\"proof\":");
     w.appendJsonString(has_proof ? proof_hex : "");
     w.appendChar('}');
@@ -1835,7 +1735,7 @@ bool parsePeerChallengeJson(fl::span<const u8> payload,
             } else if (fl::strcmp(key, "auth") == 0) {
                 char mode[24] = {};
                 if (!sc.readString(mode, sizeof(mode), trunc)) return false;
-                out.mHasAuth = (fl::strcmp(mode, "hmac-sha256") == 0);
+                out.mHasAuth = (fl::strcmp(mode, "xor-murmur3") == 0);
             } else if (fl::strcmp(key, "proof") == 0) {
                 if (!sc.readString(out.mProof, sizeof(out.mProof), trunc) || trunc) return false;
             } else {

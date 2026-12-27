@@ -70,16 +70,18 @@ enum class Status : u8 {
 /// Peer authentication policy for sibling credential sharing
 /// (`GET /api/peer-challenge` + `POST /api/peer-wifi`).
 enum class PeerAuthMode : u8 {
-    /// Automatic (default): if a fleet secret key (SHA-256 token hash from
+    /// Automatic (default): if a fleet secret key (256-bit SHA-256 key from
     /// fbuild/fastled.dev pairing or setFleetToken()) is present, require
-    /// mutual HMAC-SHA256 challenge-response; if unpaired, share permissively.
+    /// mutual rotating-XOR + MurmurHash3 challenge-response; if unpaired,
+    /// share permissively.
     AUTO = 0,
-    /// Fail closed: require valid mutual HMAC-SHA256 challenge-response on
-    /// every peer handoff; never send or accept unauthenticated peer creds.
+    /// Fail closed: require valid mutual rotating-XOR + MurmurHash3
+    /// challenge-response on every peer handoff; never send or accept
+    /// unauthenticated peer creds.
     REQUIRED = 1,
     /// Permissive: still answer `GET /api/peer-challenge` with the keyed
-    /// SHA-256 proof whenever a secret key is present, but allow peer handoff
-    /// even if the sibling is unpaired.
+    /// proof whenever a secret key is present, but allow peer handoff even
+    /// if the sibling is unpaired.
     PERMISSIVE = 2,
 };
 
@@ -259,8 +261,9 @@ class WifiPortal {
     /// Inhibit all proactive preferential switching (e.g. during Link OTA download).
     void setRoamingInhibited(bool inhibited) FL_NO_EXCEPT;
 
-    /// Hash `token` with SHA-256 and store the resulting 32-byte digest as the
-    /// fleet challenge-response secret key (persisted in `wifi_table_namespace`).
+    /// Derive a 32-byte fleet secret key from `token` (64-hex SHA-256 keys are
+    /// decoded directly; arbitrary tokens are hashed into 32 bytes via
+    /// rotating-XOR + MurmurHash3) and persist in `wifi_table_namespace`.
     bool setFleetToken(const char* token) FL_NO_EXCEPT;
 
     /// Clear any explicitly saved fleet key from `wifi_table_namespace` and
