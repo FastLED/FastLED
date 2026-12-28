@@ -5,6 +5,7 @@
 
 #include "platforms/esp/32/ota_slot_lock.h"
 #include "platforms/esp/32/sntp_lock.h"
+#include "platforms/esp/32/wifi_sta_lock.h"
 #include "platforms/link.h"
 
 #ifdef FL_LINK_HAS_PLATFORM_IMPL
@@ -949,6 +950,12 @@ struct WorkerContext {
                                              : sizeof(wifi_cfg.sta.password);
                 fl::memcpy(wifi_cfg.sta.password, wifi_pass, copy_pass);
             }
+            // Anti-wedge Eero 6 / multi-BSSID mesh hygiene
+            wifi_cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+            wifi_cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+            wifi_cfg.sta.bssid_set = false;
+            wifi_cfg.sta.pmf_cfg.capable = true;
+            wifi_cfg.sta.pmf_cfg.required = false;
             if (esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg) != ESP_OK) {
                 return false;
             }
@@ -957,6 +964,7 @@ struct WorkerContext {
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
             return false;
         }
+        esp_wifi_set_ps(WIFI_PS_NONE);
         esp_wifi_connect();
         return true;
     }
@@ -1080,8 +1088,12 @@ struct WorkerContext {
 
     /// Isolated in a non-inlined frame so poll_url/body/reply stack buffers
     /// unwind completely before applyFirmware() starts a TLS handshake.
-    FL_NO_INLINE bool fetchPollJob(fl::net::link::PollJob& out_job) FL_NO_EXCEPT {
+    FL_NO_INLINE bool fetchPollJob(fl::net::link::PollJob& out_job,
+                                   bool* out_transport_failed = nullptr) FL_NO_EXCEPT {
         out_job = fl::net::link::PollJob{};
+        if (out_transport_failed) {
+            *out_transport_failed = false;
+        }
         char poll_url[256];
         if (!joinUrl(poll_url, sizeof(poll_url), cStrOrEmpty(mBaseUrl), "poll")) {
             return false;
@@ -1103,6 +1115,18 @@ struct WorkerContext {
         if (mStopRequested.load()) {
             return false;
         }
+
+        // Only transport/DNS/TLS errors (http_status <= 0) indicate L3 zombie
+        // Wi-Fi. Any HTTP status (> 0, including 401 unpaired or 5xx broker
+        // errors) proves L3 + TCP + TLS succeeded and must NEVER thrash Wi-Fi!
+        if (http_status <= 0) {
+            if (out_transport_failed) {
+                *out_transport_failed = true;
+            }
+            esp32_wifi_sta::recordLinkPollHealth(false);
+            return false;
+        }
+        esp32_wifi_sta::recordLinkPollHealth(true);
 
         if (http_status == 401) {
             mClaimed.store(false);
@@ -1455,31 +1479,26 @@ struct WorkerContext {
         return true;
     }
 
-    void pollBrokerOnce() FL_NO_EXCEPT {
-        fl::net::link::PollJob job;
-        if (!fetchPollJob(job)) {
-            return;
+    FL_NO_INLINE void flushStaForStandaloneRecovery() FL_NO_EXCEPT {
+        wifi_config_t cur = {};
+        if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK && cur.sta.ssid[0] != 0u) {
+            cur.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+            cur.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+            cur.sta.bssid_set = false;
+            cur.sta.pmf_cfg.capable = true;
+            cur.sta.pmf_cfg.required = false;
+            esp_wifi_disconnect();
+            esp_wifi_set_storage(WIFI_STORAGE_RAM);
+            esp_wifi_set_config(WIFI_IF_STA, &cur);
+            esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+            esp_wifi_connect();
+        } else {
+            esp_wifi_disconnect();
+            esp_wifi_connect();
         }
-        // Defer applying a newer OTA job until any startup pending-image hash
-        // has been resolved and the current trial boot's rollback confirmation
-        // and NVS promotion have completed, so the inactive rollback partition
-        // and pending metadata stay intact.
-        if (mPendingPromotion || mPendingHashUnresolved) {
-            return;
-        }
-        if (!job.has_job) {
-            mState.markIdle();
-            return;
-        }
-
-        const fl::net::link::JobAction action = mState.evaluateJob(job, mAllowLan);
-        if (action == fl::net::link::JobAction::APPLY_LAN) {
-            bool slot_busy = false;
-            if (!applyFirmware(job, true, &slot_busy) && !slot_busy) {
-                mState.markLanFailed(job.id);
-            }
-        } else if (action == fl::net::link::JobAction::APPLY_RELAY) {
-            applyFirmware(job, false);
+        volatile u8* p = static_cast<volatile u8*>(static_cast<void*>(&cur));
+        for (size_t i = 0u; i < sizeof(cur); ++i) {
+            p[i] = 0u;
         }
     }
 
@@ -1488,19 +1507,24 @@ struct WorkerContext {
         bool wifi_retried_once = false;
         u64 last_wifi_retry_ms = nowMs();
         u64 last_sntp_retry_ms = 0;
+        u64 sntp_wait_start_ms = 0;
         u64 last_poll_ms = 0;
+        u8 consecutive_poll_fails = 0;
 
         while (!mStopRequested.load()) {
             const u64 now = nowMs();
 
             if (!hasIpAddress()) {
                 mConnected.store(false);
+                sntp_wait_start_ms = 0;
+                consecutive_poll_fails = 0;
                 setStatus(fl::net::link::Status::WAITING_NETWORK);
                 if (mStopRequested.load()) {
                     break;
                 }
                 const u32 retry_wait = wifi_retried_once ? mNetworkRetryMs : kInitialWifiRetryMs;
-                if (mManageWifi && (now - last_wifi_retry_ms) >= retry_wait) {
+                if (mManageWifi && !esp32_wifi_sta::isPortalStaOwned() &&
+                    (now - last_wifi_retry_ms) >= retry_wait) {
                     last_wifi_retry_ms = now;
                     wifi_retried_once = true;
                     esp_wifi_connect();
@@ -1517,7 +1541,20 @@ struct WorkerContext {
                 if (mStopRequested.load()) {
                     break;
                 }
+                if (sntp_wait_start_ms == 0) {
+                    sntp_wait_start_ms = now;
+                }
                 if (!sntp_started || (now - last_sntp_retry_ms) >= mSntpRetryMs) {
+                    if (sntp_started && (now - sntp_wait_start_ms) >= mSntpRetryMs) {
+                        // Signal sustained SNTP failure so WifiPortal's zombie L3
+                        // watchdog can escalate instead of deadlocking forever.
+                        esp32_wifi_sta::recordLinkPollHealth(false);
+                        if (mManageWifi && !esp32_wifi_sta::isPortalActive() &&
+                            (now - sntp_wait_start_ms) >= (static_cast<u64>(mSntpRetryMs) * 3u)) {
+                            sntp_wait_start_ms = now;
+                            flushStaForStandaloneRecovery();
+                        }
+                    }
                     if (esp32_sntp::tryAcquire(mSntpRetryMs)) {
                         startSntp();
                         esp32_sntp::release(true);
@@ -1528,6 +1565,7 @@ struct WorkerContext {
                 vTaskDelay(pdMS_TO_TICKS(250));
                 continue;
             }
+            sntp_wait_start_ms = 0;
 
             const u32 interval = mState.relayFallback()
                                      ? (mPollIntervalMs < 1500 ? mPollIntervalMs : 1500)
@@ -1541,7 +1579,41 @@ struct WorkerContext {
                     }
                 }
                 if (!mPendingHashUnresolved) {
-                    pollBrokerOnce();
+                    fl::net::link::PollJob job;
+                    bool transport_failed = false;
+                    if (!fetchPollJob(job, &transport_failed)) {
+                        if (transport_failed) {
+                            if (consecutive_poll_fails < 250u) {
+                                ++consecutive_poll_fails;
+                            }
+                            if (mManageWifi && !esp32_wifi_sta::isPortalActive() &&
+                                consecutive_poll_fails >= 6u) {
+                                consecutive_poll_fails = 0;
+                                flushStaForStandaloneRecovery();
+                            }
+                        } else {
+                            // HTTP response received (e.g. 401 unpaired or 5xx): L3 is alive.
+                            consecutive_poll_fails = 0;
+                        }
+                    } else {
+                        consecutive_poll_fails = 0;
+                        if (!mPendingPromotion && !mPendingHashUnresolved) {
+                            if (!job.has_job) {
+                                mState.markIdle();
+                            } else {
+                                const fl::net::link::JobAction action =
+                                    mState.evaluateJob(job, mAllowLan);
+                                if (action == fl::net::link::JobAction::APPLY_LAN) {
+                                    bool slot_busy = false;
+                                    if (!applyFirmware(job, true, &slot_busy) && !slot_busy) {
+                                        mState.markLanFailed(job.id);
+                                    }
+                                } else if (action == fl::net::link::JobAction::APPLY_RELAY) {
+                                    applyFirmware(job, false);
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

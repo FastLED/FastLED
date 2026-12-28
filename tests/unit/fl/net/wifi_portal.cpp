@@ -884,3 +884,301 @@ FL_TEST_CASE("wifi_portal - bidirectional P2P session key exchange and 8-device 
         FL_CHECK(!sched.isOnCooldown("FastLED-Hallway-Setup", t2 + 360001u));
     }
 }
+
+FL_TEST_CASE("wifi_portal - Round 1 Anti-Wedge: LinkHealthWatchdog and pinned golden credentials") {
+    FL_SUBCASE("LinkHealthWatchdog progressive escalation, OTA inhibit, cooldown, and recovery") {
+        Options opts;
+        opts.zombie_timeout_ms = 90000u;
+        opts.zombie_fail_threshold = 3u;
+        opts.health_escalation_cooldown_ms = 60000u;
+
+        LinkHealthWatchdog wd;
+        wd.onOnline(1000u);
+        FL_CHECK(!wd.isZombie());
+        FL_CHECK_EQ(wd.escalationLevel(), 0u);
+
+        // Healthy reports keep watchdog calm
+        wd.reportHealth(true, 10000u);
+        FL_CHECK_EQ(wd.evaluate(10000u, true, false, opts), HealthAction::NONE);
+
+        // Failures below threshold or before zombie_timeout_ms do not trigger yet
+        wd.reportHealth(false, 20000u);
+        wd.reportHealth(false, 40000u);
+        FL_CHECK_EQ(wd.evaluate(40000u, true, false, opts), HealthAction::NONE);
+        wd.reportHealth(false, 60000u);  // 3rd failure, only 40 s elapsed since first fail
+        FL_CHECK_EQ(wd.evaluate(60000u, true, false, opts), HealthAction::NONE);
+
+        // Inhibited (e.g. active OTA download) must NEVER interrupt even past timeout
+        FL_CHECK_EQ(wd.evaluate(120000u, true, true, opts), HealthAction::NONE);
+
+        // Past zombie_timeout_ms (20000 + 90000 = 110000) and >= 3 failures -> Level 1 SOFT_RECONNECT
+        FL_CHECK_EQ(wd.evaluate(120000u, true, false, opts), HealthAction::SOFT_RECONNECT);
+        FL_CHECK(wd.isZombie());
+        FL_CHECK_EQ(wd.escalationLevel(), 1u);
+
+        // Within cooldown (60 s) -> suppressed (no thrashing)
+        wd.reportHealth(false, 130000u);
+        FL_CHECK_EQ(wd.evaluate(150000u, true, false, opts), HealthAction::NONE);
+
+        // After cooldown + still failing -> Level 2 RADIO_CYCLE_FAILOVER
+        wd.reportHealth(false, 185000u);
+        FL_CHECK_EQ(wd.evaluate(185000u, true, false, opts), HealthAction::RADIO_CYCLE_FAILOVER);
+        FL_CHECK_EQ(wd.escalationLevel(), 2u);
+
+        // After cooldown + still failing -> Level 3 OPEN_PORTAL_SOS
+        wd.reportHealth(false, 250000u);
+        FL_CHECK_EQ(wd.evaluate(250000u, true, false, opts), HealthAction::OPEN_PORTAL_SOS);
+        FL_CHECK_EQ(wd.escalationLevel(), 3u);
+
+        // Any healthy report immediately clears zombie state and escalation
+        wd.reportHealth(true, 260000u);
+        FL_CHECK(!wd.isZombie());
+        FL_CHECK_EQ(wd.escalationLevel(), 0u);
+        FL_CHECK_EQ(wd.consecutiveFailures(), 0u);
+    }
+
+    FL_SUBCASE("CredentialTable pinned golden credential survives eviction and v2/v1 blob round-trip") {
+        CredentialTable tbl;
+        FL_REQUIRE(tbl.upsert("GoldenHome", "homepass", 50u, false));
+        FL_REQUIRE(tbl.pin("GoldenHome", true));
+        FL_REQUIRE(tbl.upsert("TempGuest", "guestpass", 180u, true));
+        FL_REQUIRE(tbl.upsert("Net2", "p2", 100u, false));
+        FL_REQUIRE(tbl.upsert("Net3", "p3", 110u, false));
+        FL_REQUIRE(tbl.upsert("Net4", "p4", 120u, false));
+        FL_REQUIRE(tbl.upsert("Net5", "p5", 130u, false));
+        FL_CHECK_EQ(tbl.count(), kMaxSavedNetworks);
+
+        // Adding a 7th network must NOT evict GoldenHome (pinned) OR TempGuest (mLastGood);
+        // it must evict Net2 (lowest priority unpinned non-last-good).
+        FL_REQUIRE(tbl.upsert("Net6", "p6", 200u, false));
+        const NetworkRecord* g_before = tbl.find("GoldenHome");
+        FL_REQUIRE(g_before != nullptr);
+        FL_CHECK(g_before->mPinned);
+        FL_CHECK(tbl.find("TempGuest") != nullptr);
+        FL_CHECK(tbl.find("Net2") == nullptr);
+
+        // v2 CRC32 blob round-trip preserves mPinned
+        fl::u8 blob[kCredentialBlobCap] = {};
+        const size_t blen = tbl.encodeBlob(fl::span<fl::u8>(blob, sizeof(blob)));
+        FL_REQUIRE(blen > 0u);
+
+        CredentialTable loaded;
+        FL_REQUIRE(loaded.decodeBlob(fl::span<const fl::u8>(blob, blen)));
+        const NetworkRecord* g = loaded.find("GoldenHome");
+        FL_REQUIRE(g != nullptr);
+        FL_CHECK(g->mPinned);
+        const NetworkRecord* t = loaded.find("TempGuest");
+        FL_REQUIRE(t != nullptr);
+        FL_CHECK(!t->mPinned);
+        FL_CHECK(t->mLastGood);
+    }
+}
+
+FL_TEST_CASE("wifi_portal - Round 2 SSID Bulletin Punch-Through (FLB1-*), Single-AP Mux, and Non-Duplicate SSIDs") {
+    u8 fleet_key[kFleetKeyBytes] = {};
+    u8 rogue_key[kFleetKeyBytes] = {};
+    FL_REQUIRE(deriveFleetKeyFromToken("fastled-fleet-secret-2026",
+                                       fl::span<u8, kFleetKeyBytes>(fleet_key)));
+    FL_REQUIRE(deriveFleetKeyFromToken("wrong-rogue-key-9999",
+                                       fl::span<u8, kFleetKeyBytes>(rogue_key)));
+
+    FL_SUBCASE("FLB1-* SSID encode/decode fits <=32 ASCII bytes and authenticates with fleet key") {
+        char ssid[33] = {};
+        const u16 src_hash = bulletinNodeHash("Demo");
+        const u16 target_hash = bulletinNodeHash("Bathroom-Hallway");
+        FL_CHECK(src_hash != 0u);
+        FL_CHECK(target_hash != 0u);
+
+        const size_t n = formatBulletinSsid(
+            BulletinOp::RECONNECT_NUDGE, 0x002Au, src_hash, target_hash,
+            fl::span<const u8, kFleetKeyBytes>(fleet_key), true,
+            ssid, sizeof(ssid));
+        FL_REQUIRE(n > 0u);
+        FL_CHECK(n <= 32u);
+        FL_CHECK(isBulletinSsid(ssid));
+        FL_CHECK(!isBulletinSsid("FastLED-Demo-Setup"));
+        FL_CHECK(!isBulletinSsid("Zackee.NET"));
+
+        BulletinMessage msg;
+        FL_REQUIRE(parseBulletinSsid(ssid, -63, msg));
+        FL_CHECK_EQ(msg.mOp, BulletinOp::RECONNECT_NUDGE);
+        FL_CHECK_EQ(msg.mSeq, 0x002Au);
+        FL_CHECK_EQ(msg.mSourceHash, src_hash);
+        FL_CHECK_EQ(msg.mArg, target_hash);
+        FL_CHECK_EQ(msg.mRssi, -63);
+
+        // Valid fleet key verifies; rogue key and tampered bytes fail closed!
+        FL_CHECK(verifyBulletinSignature(
+            fl::span<const u8, kFleetKeyBytes>(fleet_key), msg));
+        FL_CHECK(!verifyBulletinSignature(
+            fl::span<const u8, kFleetKeyBytes>(rogue_key), msg));
+
+        BulletinMessage tampered = msg;
+        tampered.mArg ^= 0x0001u;
+        FL_CHECK(!verifyBulletinSignature(
+            fl::span<const u8, kFleetKeyBytes>(fleet_key), tampered));
+    }
+
+    FL_SUBCASE("BulletinInbox rejects forged control beacons, replays, self-echo, and 500-beacon floods") {
+        BulletinInbox inbox;
+        const u16 my_hash = bulletinNodeHash("Bathroom-Hallway");
+        const u16 peer_hash = bulletinNodeHash("Demo");
+        const u16 other_hash = bulletinNodeHash("Kitchen");
+
+        // 1. Forged RECONNECT_NUDGE signed with rogue key MUST be rejected
+        char forged[33] = {};
+        FL_REQUIRE(formatBulletinSsid(
+            BulletinOp::RECONNECT_NUDGE, 1u, peer_hash, my_hash,
+            fl::span<const u8, kFleetKeyBytes>(rogue_key), true,
+            forged, sizeof(forged)) > 0u);
+        BulletinMessage parsed;
+        FL_REQUIRE(parseBulletinSsid(forged, -55, parsed));
+        FL_CHECK(!inbox.accept(parsed, my_hash,
+                               fl::span<const u8, kFleetKeyBytes>(fleet_key), true, 1000u));
+
+        // 2. Valid fleet-signed RECONNECT_NUDGE directed to another node is ignored
+        char for_other[33] = {};
+        FL_REQUIRE(formatBulletinSsid(
+            BulletinOp::RECONNECT_NUDGE, 1u, peer_hash, other_hash,
+            fl::span<const u8, kFleetKeyBytes>(fleet_key), true,
+            for_other, sizeof(for_other)) > 0u);
+        FL_REQUIRE(parseBulletinSsid(for_other, -55, parsed));
+        FL_CHECK(!inbox.accept(parsed, my_hash,
+                               fl::span<const u8, kFleetKeyBytes>(fleet_key), true, 1100u));
+
+        // 3. Valid fleet-signed RECONNECT_NUDGE directed to us (or broadcast 0x0000) is accepted!
+        char valid_nudge[33] = {};
+        FL_REQUIRE(formatBulletinSsid(
+            BulletinOp::RECONNECT_NUDGE, 1u, peer_hash, my_hash,
+            fl::span<const u8, kFleetKeyBytes>(fleet_key), true,
+            valid_nudge, sizeof(valid_nudge)) > 0u);
+        FL_REQUIRE(parseBulletinSsid(valid_nudge, -58, parsed));
+        FL_CHECK(inbox.accept(parsed, my_hash,
+                              fl::span<const u8, kFleetKeyBytes>(fleet_key), true, 1200u));
+        FL_CHECK(parsed.mAuthenticated);
+
+        // 4. Replay of same seq=1 is rejected!
+        FL_CHECK(!inbox.accept(parsed, my_hash,
+                               fl::span<const u8, kFleetKeyBytes>(fleet_key), true, 1300u));
+
+        // 5. Self-echo (source == my_hash) is always rejected
+        char self_echo[33] = {};
+        FL_REQUIRE(formatBulletinSsid(
+            BulletinOp::BULLETIN_CHECK, 2u, my_hash, 0x0042u,
+            fl::span<const u8, kFleetKeyBytes>(fleet_key), true,
+            self_echo, sizeof(self_echo)) > 0u);
+        FL_REQUIRE(parseBulletinSsid(self_echo, -40, parsed));
+        FL_CHECK(!inbox.accept(parsed, my_hash,
+                               fl::span<const u8, kFleetKeyBytes>(fleet_key), true, 1400u));
+
+        // 6. Signed BULLETIN_CHECK with topic code 0x0042 punches through cleanly!
+        char valid_check[33] = {};
+        FL_REQUIRE(formatBulletinSsid(
+            BulletinOp::BULLETIN_CHECK, 2u, peer_hash, 0x0042u,
+            fl::span<const u8, kFleetKeyBytes>(fleet_key), true,
+            valid_check, sizeof(valid_check)) > 0u);
+        FL_REQUIRE(parseBulletinSsid(valid_check, -62, parsed));
+        FL_CHECK(inbox.accept(parsed, my_hash,
+                              fl::span<const u8, kFleetKeyBytes>(fleet_key), true, 1500u));
+        FL_CHECK_EQ(parsed.mArg, 0x0042u);
+
+        // 7. Unkeyed SOS_NEED_CREDS is discoverable (with mAuthenticated == false)
+        char open_sos[33] = {};
+        FL_REQUIRE(formatBulletinSsid(
+            BulletinOp::SOS_NEED_CREDS, 1u, other_hash, 0u,
+            fl::span<const u8, kFleetKeyBytes>(fleet_key), false,
+            open_sos, sizeof(open_sos)) > 0u);
+        FL_REQUIRE(parseBulletinSsid(open_sos, -70, parsed));
+        FL_CHECK(inbox.accept(parsed, my_hash,
+                              fl::span<const u8, kFleetKeyBytes>(fleet_key), true, 1600u));
+        FL_CHECK(!parsed.mAuthenticated);
+
+        // 8. 500-beacon unauthenticated SOS flood in one scan is strictly capped
+        //    AND CANNOT starve or evict authenticated fleet-signed beacons!
+        inbox.beginScan();
+        u32 accepted_in_flood = 0u;
+        for (u16 i = 10u; i < 510u; ++i) {
+            char flood_ssid[33] = {};
+            const u16 fake_src = static_cast<u16>(0x1000u + i);
+            formatBulletinSsid(BulletinOp::SOS_NEED_CREDS, 1u, fake_src, 0u,
+                               fl::span<const u8, kFleetKeyBytes>(fleet_key), false,
+                               flood_ssid, sizeof(flood_ssid));
+            BulletinMessage fm;
+            if (parseBulletinSsid(flood_ssid, -75, fm) &&
+                inbox.accept(fm, my_hash,
+                             fl::span<const u8, kFleetKeyBytes>(fleet_key), true, 2000u)) {
+                ++accepted_in_flood;
+            }
+        }
+        FL_CHECK(accepted_in_flood <= kMaxBulletinsPerScan);
+
+        // Even right after 500 unauthenticated SOS beacons in the SAME scan:
+        // (a) A legitimate signed BULLETIN_CHECK (seq=3) MUST STILL be accepted (not starved!)
+        char signed_after_flood[33] = {};
+        FL_REQUIRE(formatBulletinSsid(
+            BulletinOp::BULLETIN_CHECK, 3u, peer_hash, 0x0077u,
+            fl::span<const u8, kFleetKeyBytes>(fleet_key), true,
+            signed_after_flood, sizeof(signed_after_flood)) > 0u);
+        FL_REQUIRE(parseBulletinSsid(signed_after_flood, -60, parsed));
+        FL_CHECK(inbox.accept(parsed, my_hash,
+                              fl::span<const u8, kFleetKeyBytes>(fleet_key), true, 2005u));
+        // (b) Replaying old seq=1 RECONNECT_NUDGE MUST STILL be rejected (mAuthDedup untouched!)
+        FL_REQUIRE(parseBulletinSsid(valid_nudge, -58, parsed));
+        FL_CHECK(!inbox.accept(parsed, my_hash,
+                               fl::span<const u8, kFleetKeyBytes>(fleet_key), true, 2010u));
+
+        // 9. Anti-thrash nudge cooldown prevents rapid reconnect storms
+        FL_CHECK(inbox.canExecuteNudge(5000u));
+        inbox.recordNudgeExecuted(5000u);
+        FL_CHECK(!inbox.canExecuteNudge(10000u));
+        FL_CHECK(inbox.canExecuteNudge(5000u + kBulletinNudgeCooldownMs + 1u));
+    }
+
+    FL_SUBCASE("SoftApBeaconMux time-slices single SoftAP without kicking connected clients") {
+        SoftApBeaconMux mux;
+        mux.reset(1000u);
+
+        // Starts in SETUP_PORTAL mode
+        FL_CHECK_EQ(mux.activeRole(), SoftApRole::SETUP_PORTAL);
+        // After 25 s with ZERO clients and ZERO recent HTTP -> switches to SOS_BULLETIN
+        FL_CHECK(mux.tick(27000u, true, 0u, false));
+        FL_CHECK_EQ(mux.activeRole(), SoftApRole::SOS_BULLETIN);
+        // After 5 s in SOS_BULLETIN -> returns cleanly to SETUP_PORTAL
+        FL_CHECK(mux.tick(33000u, true, 0u, false));
+        FL_CHECK_EQ(mux.activeRole(), SoftApRole::SETUP_PORTAL);
+
+        // When a phone or sibling IS connected (ap_sta_count > 0) or HTTP is active ->
+        // MUST NEVER switch away from SETUP_PORTAL!
+        FL_CHECK(!mux.tick(70000u, true, 1u, false));
+        FL_CHECK_EQ(mux.activeRole(), SoftApRole::SETUP_PORTAL);
+        FL_CHECK(!mux.tick(95000u, true, 0u, true));
+        FL_CHECK_EQ(mux.activeRole(), SoftApRole::SETUP_PORTAL);
+    }
+
+    FL_SUBCASE("CredentialTable::selectAlternateCandidate handles non-duplicate distinct SSIDs") {
+        CredentialTable tbl;
+        FL_REQUIRE(tbl.upsert("HomeNet-A", "pass1", 200u, true));
+        FL_REQUIRE(tbl.upsert("HomeNet-B", "pass2", 180u, false));
+        FL_REQUIRE(tbl.upsert("GuestBackup", "pass3", 80u, false));
+
+        ScanEntry scan[3];
+        fl::memcpy(scan[0].mSsid, "HomeNet-A", 10u);
+        scan[0].mRssi = -50;
+        fl::memcpy(scan[1].mSsid, "HomeNet-B", 10u);
+        scan[1].mRssi = -42;
+        fl::memcpy(scan[2].mSsid, "GuestBackup", 12u);
+        scan[2].mRssi = -60;
+
+        // Currently wedged on HomeNet-A -> selects highest-priority DISTINCT SSID (HomeNet-B)
+        NetworkRecord alt;
+        FL_REQUIRE(tbl.selectAlternateCandidate(
+            "HomeNet-A", 1000u, fl::span<const ScanEntry>(scan, 3u), alt));
+        FL_CHECK_EQ(fl::strcmp(alt.mSsid, "HomeNet-B"), 0);
+
+        // If only HomeNet-A exists, returns false so caller does a radio-cycle reconnect on same SSID
+        CredentialTable single;
+        FL_REQUIRE(single.upsert("HomeNet-A", "pass1", 200u, true));
+        FL_CHECK(!single.selectAlternateCandidate(
+            "HomeNet-A", 1000u, fl::span<const ScanEntry>(scan, 3u), alt));
+    }
+}

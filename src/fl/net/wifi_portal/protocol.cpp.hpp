@@ -21,7 +21,10 @@ namespace wifi_portal {
 namespace {
 
 constexpr u32 kCredBlobMagic = 0x464C5731u;  // "FLW1"
-constexpr u8 kCredBlobVersion = 1u;
+constexpr u8 kCredBlobVersionV1 = 1u;
+constexpr u8 kCredBlobVersion = 2u;
+constexpr u8 kCredFlagLastGood = 1u;
+constexpr u8 kCredFlagPinned = 2u;
 constexpr i8 kFastRecoveryMinRssi = -75;
 
 inline void scrubMem(void* ptr, size_t len) FL_NO_EXCEPT {
@@ -528,14 +531,27 @@ bool CredentialTable::upsert(const char* ssid, const char* pass, u8 priority,
     }
 
     if (idx >= kMaxSavedNetworks) {
-        // Anti-brick eviction: NEVER evict `mLastGood`; evict lowest-priority non-last-good slot
+        // Anti-brick eviction: NEVER evict `mPinned` or `mLastGood` when an
+        // unpinned non-last-good slot exists; evict lowest-priority eligible slot.
         size_t victim = kMaxSavedNetworks;
         u8 min_prio = 255u;
         for (size_t i = 0u; i < mCount; ++i) {
-            if (mEntries[i].mLastGood) continue;
+            if (mEntries[i].mLastGood || mEntries[i].mPinned) continue;
             if (victim >= kMaxSavedNetworks || mEntries[i].mPriority <= min_prio) {
                 min_prio = mEntries[i].mPriority;
                 victim = i;
+            }
+        }
+        // Fallback if all remaining non-last-good slots are pinned: still never evict mPinned
+        // unless every single slot is pinned.
+        if (victim >= kMaxSavedNetworks) {
+            min_prio = 255u;
+            for (size_t i = 0u; i < mCount; ++i) {
+                if (mEntries[i].mPinned) continue;
+                if (victim >= kMaxSavedNetworks || mEntries[i].mPriority <= min_prio) {
+                    min_prio = mEntries[i].mPriority;
+                    victim = i;
+                }
             }
         }
         if (victim >= kMaxSavedNetworks) {
@@ -577,6 +593,17 @@ bool CredentialTable::remove(const char* ssid) FL_NO_EXCEPT {
             --mCount;
             scrubMem(mEntries[mCount].mPass, sizeof(mEntries[mCount].mPass));
             mEntries[mCount] = NetworkRecord{};
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CredentialTable::pin(const char* ssid, bool pinned) FL_NO_EXCEPT {
+    if (!ssid || ssid[0] == '\0') return false;
+    for (size_t i = 0u; i < mCount; ++i) {
+        if (fl::strcmp(mEntries[i].mSsid, ssid) == 0) {
+            mEntries[i].mPinned = pinned;
             return true;
         }
     }
@@ -763,6 +790,55 @@ bool CredentialTable::selectFailoverCandidate(u32 now_ms, fl::span<const ScanEnt
     return found;
 }
 
+bool CredentialTable::selectAlternateCandidate(const char* exclude_ssid, u32 now_ms,
+                                               fl::span<const ScanEntry> scan,
+                                               NetworkRecord& out) const FL_NO_EXCEPT {
+    // Pass 1: Prefer visible scanned saved SSIDs != exclude_ssid (priority DESC, RSSI DESC)
+    bool found = false;
+    u8 best_prio = 0u;
+    i8 best_rssi = -128;
+    for (size_t i = 0u; i < mCount; ++i) {
+        const NetworkRecord& rec = mEntries[i];
+        if (exclude_ssid && exclude_ssid[0] != '\0' &&
+            fl::strcmp(rec.mSsid, exclude_ssid) == 0) {
+            continue;
+        }
+        if (isBackedOff(rec, now_ms)) continue;
+        for (size_t s = 0u; s < scan.size(); ++s) {
+            if (fl::strcmp(rec.mSsid, scan[s].mSsid) == 0) {
+                if (!found || rec.mPriority > best_prio ||
+                    (rec.mPriority == best_prio && scan[s].mRssi > best_rssi)) {
+                    found = true;
+                    best_prio = rec.mPriority;
+                    best_rssi = scan[s].mRssi;
+                    out = rec;
+                    out.mLastSeenRssi = scan[s].mRssi;
+                    out.mHasScanRssi = true;
+                }
+                break;
+            }
+        }
+    }
+    if (found) return true;
+
+    // Pass 2: Fallback to any unscanned non-backed-off saved SSID != exclude_ssid
+    best_prio = 0u;
+    for (size_t i = 0u; i < mCount; ++i) {
+        const NetworkRecord& rec = mEntries[i];
+        if (exclude_ssid && exclude_ssid[0] != '\0' &&
+            fl::strcmp(rec.mSsid, exclude_ssid) == 0) {
+            continue;
+        }
+        if (isBackedOff(rec, now_ms)) continue;
+        if (!found || rec.mPriority > best_prio) {
+            found = true;
+            best_prio = rec.mPriority;
+            out = rec;
+        }
+    }
+    return found;
+}
+
 size_t CredentialTable::copyInfo(fl::span<SavedNetworkInfo> out,
                                  u32 now_ms) const FL_NO_EXCEPT {
     if (out.empty()) return 0u;
@@ -772,6 +848,7 @@ size_t CredentialTable::copyInfo(fl::span<SavedNetworkInfo> out,
         copyStr(info.mSsid, sizeof(info.mSsid), mEntries[i].mSsid);
         info.mPriority = mEntries[i].mPriority;
         info.mLastGood = mEntries[i].mLastGood;
+        info.mPinned = mEntries[i].mPinned;
         info.mBackedOff = isBackedOff(mEntries[i], now_ms);
         info.mConsecutiveFailures = mEntries[i].mConsecutiveFailures;
         info.mLastSeenRssi = mEntries[i].mLastSeenRssi;
@@ -801,7 +878,10 @@ size_t CredentialTable::encodeBlob(fl::span<u8> out) const FL_NO_EXCEPT {
         fl::memcpy(out.data() + off, mEntries[i].mSsid, 33u);
         fl::memcpy(out.data() + off + 33u, mEntries[i].mPass, 65u);
         out[off + 98u] = mEntries[i].mPriority;
-        out[off + 99u] = mEntries[i].mLastGood ? 1u : 0u;
+        u8 flags = 0u;
+        if (mEntries[i].mLastGood) flags |= kCredFlagLastGood;
+        if (mEntries[i].mPinned) flags |= kCredFlagPinned;
+        out[off + 99u] = flags;
         off += kEntrySize;
     }
     const u32 crc = crc32Compute(fl::span<const u8>(out.data(), off));
@@ -814,7 +894,8 @@ bool CredentialTable::decodeBlob(fl::span<const u8> blob) FL_NO_EXCEPT {
     constexpr size_t kEntrySize = 100u;
     if (blob.size() < kHdrSize + 4u) return false;
     if (readU32Le(blob.data()) != kCredBlobMagic) return false;
-    if (blob[4] != kCredBlobVersion) return false;
+    const u8 ver = blob[4];
+    if (ver != kCredBlobVersionV1 && ver != kCredBlobVersion) return false;
     const size_t n = blob[5];
     if (n > kMaxSavedNetworks) return false;
     const size_t expected = kHdrSize + n * kEntrySize + 4u;
@@ -834,12 +915,103 @@ bool CredentialTable::decodeBlob(fl::span<const u8> blob) FL_NO_EXCEPT {
         fl::memcpy(pass, blob.data() + off + 33u, 64u);
         pass[64] = '\0';
         const u8 prio = blob[off + 98u];
-        const bool last_good = (blob[off + 99u] & 1u) != 0u;
-        upsert(ssid, pass, prio, last_good);
+        const u8 flags = blob[off + 99u];
+        const bool last_good = (flags & kCredFlagLastGood) != 0u;
+        const bool pinned = (ver >= kCredBlobVersion) && ((flags & kCredFlagPinned) != 0u);
+        if (upsert(ssid, pass, prio, last_good) && pinned) {
+            pin(ssid, true);
+        }
         scrubMem(pass, sizeof(pass));
         off += kEntrySize;
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// LinkHealthWatchdog (Anti-Wedge L3 / Zombie-Connected Escalation Engine)
+// ---------------------------------------------------------------------------
+
+void LinkHealthWatchdog::reset() FL_NO_EXCEPT {
+    mFirstFailureMs = 0u;
+    mLastEscalationMs = 0u;
+    mConsecutiveFailures = 0u;
+    mEscalationLevel = 0u;
+    mOnline = false;
+    mHasFailureWindow = false;
+    mHasEscalated = false;
+}
+
+void LinkHealthWatchdog::onOnline(u32 now_ms) FL_NO_EXCEPT {
+    (void)now_ms;
+    mOnline = true;
+    // Keep mEscalationLevel across brief Level 1/2 reconnects so a chronically
+    // zombie AP still escalates cleanly to Level 2 -> Level 3; clear only on a
+    // verified healthy L3 report!
+    mConsecutiveFailures = 0u;
+    mHasFailureWindow = false;
+}
+
+void LinkHealthWatchdog::onOffline() FL_NO_EXCEPT {
+    mOnline = false;
+    mConsecutiveFailures = 0u;
+    mHasFailureWindow = false;
+}
+
+void LinkHealthWatchdog::reportHealth(bool healthy, u32 now_ms) FL_NO_EXCEPT {
+    if (!mOnline) return;
+    if (healthy) {
+        mConsecutiveFailures = 0u;
+        mEscalationLevel = 0u;
+        mHasFailureWindow = false;
+        mHasEscalated = false;
+        return;
+    }
+    if (!mHasFailureWindow) {
+        mFirstFailureMs = now_ms;
+        mHasFailureWindow = true;
+    }
+    if (mConsecutiveFailures < 250u) {
+        ++mConsecutiveFailures;
+    }
+}
+
+HealthAction LinkHealthWatchdog::evaluate(u32 now_ms, bool wifi_connected, bool inhibited,
+                                          const Options& opts) FL_NO_EXCEPT {
+    if (!wifi_connected || !mOnline || inhibited || opts.zombie_timeout_ms == 0u) {
+        return HealthAction::NONE;
+    }
+    if (!mHasFailureWindow) {
+        return HealthAction::NONE;
+    }
+    const u8 min_fails = (opts.zombie_fail_threshold == 0u) ? 1u : opts.zombie_fail_threshold;
+    if (mConsecutiveFailures < min_fails && mEscalationLevel == 0u) {
+        return HealthAction::NONE;
+    }
+    if (mEscalationLevel == 0u) {
+        if (static_cast<u32>(now_ms - mFirstFailureMs) < opts.zombie_timeout_ms) {
+            return HealthAction::NONE;
+        }
+    } else if (mHasEscalated) {
+        const u32 cooldown = (opts.health_escalation_cooldown_ms == 0u)
+                                 ? 60000u
+                                 : opts.health_escalation_cooldown_ms;
+        if (static_cast<u32>(now_ms - mLastEscalationMs) < cooldown) {
+            return HealthAction::NONE;
+        }
+    }
+
+    mLastEscalationMs = now_ms;
+    mHasEscalated = true;
+    if (mEscalationLevel < 3u) {
+        ++mEscalationLevel;
+    }
+    if (mEscalationLevel == 1u) {
+        return HealthAction::SOFT_RECONNECT;
+    }
+    if (mEscalationLevel == 2u) {
+        return HealthAction::RADIO_CYCLE_FAILOVER;
+    }
+    return HealthAction::OPEN_PORTAL_SOS;
 }
 
 // ---------------------------------------------------------------------------
@@ -3348,6 +3520,328 @@ const char* portalHtml() FL_NO_EXCEPT {
 
 size_t portalHtmlLen() FL_NO_EXCEPT {
     return portalHtmlSpan().size();
+}
+
+// ---------------------------------------------------------------------------
+// 802.11 SSID Bulletin-Board "Punch-Through" Broadcast Beacon (`FLB1-*`)
+// and Single-SoftAP Time-Sliced Multiplexer
+// ---------------------------------------------------------------------------
+
+namespace {
+
+inline char bulletinOpToChar(BulletinOp op) FL_NO_EXCEPT {
+    switch (op) {
+        case BulletinOp::SOS_NEED_CREDS: return 'S';
+        case BulletinOp::CREDS_READY: return 'R';
+        case BulletinOp::RECONNECT_NUDGE: return 'N';
+        case BulletinOp::BULLETIN_CHECK: return 'B';
+        default: return '\0';
+    }
+}
+
+inline BulletinOp charToBulletinOp(char c) FL_NO_EXCEPT {
+    switch (c) {
+        case 'S': return BulletinOp::SOS_NEED_CREDS;
+        case 'R': return BulletinOp::CREDS_READY;
+        case 'N': return BulletinOp::RECONNECT_NUDGE;
+        case 'B': return BulletinOp::BULLETIN_CHECK;
+        default: return BulletinOp::UNKNOWN;
+    }
+}
+
+inline bool parseHexU16(const char* s, u16& out) FL_NO_EXCEPT {
+    if (!s) return false;
+    u16 v = 0u;
+    for (size_t i = 0u; i < 4u; ++i) {
+        const int d = hexDigit(s[i]);
+        if (d < 0) return false;
+        v = static_cast<u16>((v << 4) | static_cast<u16>(d));
+    }
+    out = v;
+    return true;
+}
+
+inline void writeHexU16(u16 v, char* dst) FL_NO_EXCEPT {
+    static constexpr char kHex[] = "0123456789abcdef";
+    dst[0] = kHex[(v >> 12) & 0x0Fu];
+    dst[1] = kHex[(v >> 8) & 0x0Fu];
+    dst[2] = kHex[(v >> 4) & 0x0Fu];
+    dst[3] = kHex[v & 0x0Fu];
+}
+
+void computeBulletinTagHex(fl::span<const u8, kFleetKeyBytes> fleet_key,
+                           BulletinOp op, u16 seq, u16 src_hash, u16 arg,
+                           fl::span<char, 9u> out_tag) FL_NO_EXCEPT {
+    char msg[32] = {};
+    msg[0] = 'f';
+    msg[1] = 'l';
+    msg[2] = 'b';
+    msg[3] = '1';
+    msg[4] = ':';
+    msg[5] = bulletinOpToChar(op);
+    msg[6] = ':';
+    writeHexU16(seq, msg + 7);
+    msg[11] = ':';
+    writeHexU16(src_hash, msg + 12);
+    msg[16] = ':';
+    writeHexU16(arg, msg + 17);
+    msg[21] = '\0';
+
+    u8 digest[kPeerProofBytes] = {};
+    xorMurmurHash128(
+        fleet_key,
+        fl::span<const u8>(static_cast<const u8*>(static_cast<const void*>(msg)), 21u),
+        fl::span<u8, kPeerProofBytes>(digest));
+    // Encode first 4 bytes (32 bits -> 8 lowercase hex chars)
+    bytesToLowerHex(fl::span<const u8>(digest, 4u), fl::span<char>(out_tag));
+    scrubMem(digest, sizeof(digest));
+}
+
+}  // namespace
+
+u16 bulletinNodeHash(const char* device_name) FL_NO_EXCEPT {
+    char clean[25] = {};
+    sanitizeDeviceName(device_name, clean, sizeof(clean));
+    const u32 h = hashSsidSmall(clean);
+    const u16 fold = static_cast<u16>((h ^ (h >> 16)) & 0xFFFFu);
+    return (fold == 0u) ? 1u : fold;
+}
+
+bool isBulletinSsid(const char* ssid) FL_NO_EXCEPT {
+    if (!ssid) return false;
+    return fl::strncmp(ssid, kBulletinSsidPrefix, 5u) == 0;
+}
+
+size_t formatBulletinSsid(BulletinOp op, u16 seq, u16 source_hash, u16 arg,
+                          fl::span<const u8, kFleetKeyBytes> fleet_key,
+                          bool has_fleet_key,
+                          char* out, size_t cap) FL_NO_EXCEPT {
+    constexpr size_t kTotalLen = 29u;
+    if (!out || cap <= kTotalLen) {
+        if (out && cap > 0u) out[0] = '\0';
+        return 0u;
+    }
+    const char opc = bulletinOpToChar(op);
+    if (opc == '\0' || source_hash == 0u) {
+        out[0] = '\0';
+        return 0u;
+    }
+    // Control opcodes require a fleet key so forged beacons are never generated
+    if (!has_fleet_key && op != BulletinOp::SOS_NEED_CREDS) {
+        out[0] = '\0';
+        return 0u;
+    }
+
+    char tag[9] = "00000000";
+    if (has_fleet_key) {
+        computeBulletinTagHex(fleet_key, op, seq, source_hash, arg,
+                              fl::span<char, 9u>(tag));
+    }
+
+    // Format: FLB1-<O><SSSS>-<NNNN>-<TTTTTTTT>-<AAAA> (29 chars)
+    fl::memcpy(out, kBulletinSsidPrefix, 5u);
+    out[5] = opc;
+    writeHexU16(seq, out + 6);
+    out[10] = '-';
+    writeHexU16(source_hash, out + 11);
+    out[15] = '-';
+    fl::memcpy(out + 16, tag, 8u);
+    out[24] = '-';
+    writeHexU16(arg, out + 25);
+    out[29] = '\0';
+    return kTotalLen;
+}
+
+bool parseBulletinSsid(const char* ssid, i8 rssi, BulletinMessage& out) FL_NO_EXCEPT {
+    out = BulletinMessage{};
+    if (!ssid || !isBulletinSsid(ssid)) return false;
+    if (fl::strlen(ssid) != 29u) return false;
+    if (ssid[10] != '-' || ssid[15] != '-' || ssid[24] != '-') return false;
+
+    const BulletinOp op = charToBulletinOp(ssid[5]);
+    if (op == BulletinOp::UNKNOWN) return false;
+
+    u16 seq = 0u;
+    u16 src = 0u;
+    u16 arg = 0u;
+    if (!parseHexU16(ssid + 6, seq) || !parseHexU16(ssid + 11, src) ||
+        !parseHexU16(ssid + 25, arg)) {
+        return false;
+    }
+    if (src == 0u) return false;
+
+    for (size_t i = 0u; i < 8u; ++i) {
+        const char c = ssid[16u + i];
+        if (hexDigit(c) < 0) return false;
+        out.mTagHex[i] = toLowerAscii(c);
+    }
+    out.mTagHex[8] = '\0';
+
+    out.mOp = op;
+    out.mSeq = seq;
+    out.mSourceHash = src;
+    out.mArg = arg;
+    out.mRssi = rssi;
+    out.mAuthenticated = false;
+    return true;
+}
+
+bool verifyBulletinSignature(fl::span<const u8, kFleetKeyBytes> fleet_key,
+                             const BulletinMessage& msg) FL_NO_EXCEPT {
+    if (msg.mOp == BulletinOp::UNKNOWN || msg.mSourceHash == 0u) return false;
+    char expected[9] = {};
+    computeBulletinTagHex(fleet_key, msg.mOp, msg.mSeq, msg.mSourceHash, msg.mArg,
+                          fl::span<char, 9u>(expected));
+    const bool ok = constantTimeEquals(
+        fl::span<const u8>(static_cast<const u8*>(static_cast<const void*>(expected)), 8u),
+        fl::span<const u8>(static_cast<const u8*>(static_cast<const void*>(msg.mTagHex)), 8u));
+    scrubMem(expected, sizeof(expected));
+    return ok;
+}
+
+void BulletinInbox::clear() FL_NO_EXCEPT {
+    for (size_t i = 0u; i < kMaxBulletinDedup; ++i) {
+        mAuthDedup[i] = DedupEntry{};
+        mOpenDedup[i] = DedupEntry{};
+    }
+    mAuthScanAccepted = 0u;
+    mOpenScanAccepted = 0u;
+    mLastNudgeMs = 0u;
+    mHasExecutedNudge = false;
+}
+
+bool BulletinInbox::checkAndRecordDedup(fl::span<DedupEntry> table, u16 src_hash,
+                                        u16 seq, u32 now_ms) FL_NO_EXCEPT {
+    const size_t cap = table.size();
+    size_t match = cap;
+    size_t free_slot = cap;
+    size_t oldest_slot = 0u;
+    u32 oldest_age = 0u;
+    for (size_t i = 0u; i < cap; ++i) {
+        if (table[i].mInUse &&
+            static_cast<u32>(now_ms - table[i].mLastSeenMs) >= kBulletinDedupExpiryMs) {
+            table[i] = DedupEntry{};
+        }
+        if (table[i].mInUse) {
+            if (table[i].mSourceHash == src_hash) {
+                match = i;
+                break;
+            }
+            const u32 age = static_cast<u32>(now_ms - table[i].mLastSeenMs);
+            if (age >= oldest_age) {
+                oldest_age = age;
+                oldest_slot = i;
+            }
+        } else if (free_slot >= cap) {
+            free_slot = i;
+        }
+    }
+
+    if (match < cap) {
+        // Unsigned modular wraparound delta: accept strictly forward steps in [1, 32767]
+        const u16 diff = static_cast<u16>(seq - table[match].mLastSeq);
+        if (diff == 0u || diff >= 0x8000u) {
+            return false;  // Duplicate or replayed sequence number
+        }
+        table[match].mLastSeq = seq;
+        table[match].mLastSeenMs = now_ms;
+    } else {
+        const size_t dst = (free_slot < cap) ? free_slot : oldest_slot;
+        table[dst].mSourceHash = src_hash;
+        table[dst].mLastSeq = seq;
+        table[dst].mLastSeenMs = now_ms;
+        table[dst].mInUse = true;
+    }
+    return true;
+}
+
+bool BulletinInbox::accept(BulletinMessage& msg, u16 own_hash,
+                           fl::span<const u8, kFleetKeyBytes> fleet_key,
+                           bool has_fleet_key, u32 now_ms) FL_NO_EXCEPT {
+    if (msg.mOp == BulletinOp::UNKNOWN || msg.mSourceHash == 0u) return false;
+    // Ignore self-echo beacons
+    if (own_hash != 0u && msg.mSourceHash == own_hash) return false;
+
+    // Authenticate against fleet key BEFORE touching budgets or dedup tables
+    const bool sig_ok = has_fleet_key && verifyBulletinSignature(fleet_key, msg);
+    msg.mAuthenticated = sig_ok;
+    if (msg.mOp != BulletinOp::SOS_NEED_CREDS && !sig_ok) {
+        // Active control/alert opcodes FAIL CLOSED without valid fleet signature
+        return false;
+    }
+
+    // Target filtering for directed rescue opcodes (0x0000 = fleet-wide broadcast)
+    if (msg.mOp == BulletinOp::RECONNECT_NUDGE || msg.mOp == BulletinOp::CREDS_READY) {
+        if (msg.mArg != 0u && own_hash != 0u && msg.mArg != own_hash) {
+            return false;
+        }
+    }
+
+    // Strictly isolate per-scan flood budget & dedup table between fleet-signed
+    // bulletins and unauthenticated open SOS discovery beacons so spoofed
+    // FLB1-S... spam can never starve or evict signed control sequence state!
+    u8& budget = sig_ok ? mAuthScanAccepted : mOpenScanAccepted;
+    if (budget >= kMaxBulletinsPerScan) return false;
+
+    fl::span<DedupEntry> dedup = sig_ok
+                                     ? fl::span<DedupEntry>(mAuthDedup, kMaxBulletinDedup)
+                                     : fl::span<DedupEntry>(mOpenDedup, kMaxBulletinDedup);
+    if (!checkAndRecordDedup(dedup, msg.mSourceHash, msg.mSeq, now_ms)) {
+        return false;
+    }
+
+    ++budget;
+    return true;
+}
+
+bool BulletinInbox::canExecuteNudge(u32 now_ms, u32 cooldown_ms) const FL_NO_EXCEPT {
+    if (!mHasExecutedNudge) return true;
+    return static_cast<u32>(now_ms - mLastNudgeMs) >= cooldown_ms;
+}
+
+void BulletinInbox::recordNudgeExecuted(u32 now_ms) FL_NO_EXCEPT {
+    mLastNudgeMs = now_ms;
+    mHasExecutedNudge = true;
+}
+
+void SoftApBeaconMux::reset(u32 now_ms) FL_NO_EXCEPT {
+    mRole = SoftApRole::SETUP_PORTAL;
+    mRoleStartMs = now_ms;
+}
+
+bool SoftApBeaconMux::tick(u32 now_ms, bool portal_active, u8 ap_sta_count, bool http_busy,
+                           u32 portal_window_ms, u32 bulletin_window_ms) FL_NO_EXCEPT {
+    if (!portal_active) {
+        const bool changed = (mRole != SoftApRole::SETUP_PORTAL);
+        mRole = SoftApRole::SETUP_PORTAL;
+        mRoleStartMs = now_ms;
+        return changed;
+    }
+
+    // Hard anti-wedge rule: NEVER leave SETUP_PORTAL while a phone or sibling
+    // is connected to the AP or actively interacting over HTTP!
+    if (mRole == SoftApRole::SETUP_PORTAL) {
+        if (ap_sta_count > 0u || http_busy) {
+            mRoleStartMs = now_ms;
+            return false;
+        }
+        if (portal_window_ms > 0u &&
+            static_cast<u32>(now_ms - mRoleStartMs) >= portal_window_ms) {
+            mRole = SoftApRole::SOS_BULLETIN;
+            mRoleStartMs = now_ms;
+            return true;
+        }
+        return false;
+    }
+
+    // In SOS_BULLETIN slot: return cleanly to SETUP_PORTAL once window elapses
+    if (bulletin_window_ms == 0u ||
+        static_cast<u32>(now_ms - mRoleStartMs) >= bulletin_window_ms) {
+        mRole = SoftApRole::SETUP_PORTAL;
+        mRoleStartMs = now_ms;
+        return true;
+    }
+    return false;
 }
 
 }  // namespace wifi_portal

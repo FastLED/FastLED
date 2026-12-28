@@ -39,6 +39,9 @@ class NullWifiPortal : public IWifiPortal {
     }
     bool addNetwork(const char*, const char*, u8) FL_NO_EXCEPT override { return false; }
     bool removeNetwork(const char*) FL_NO_EXCEPT override { return false; }
+    bool pinNetwork(const char*, bool) FL_NO_EXCEPT override { return false; }
+    void reportLinkHealth(bool) FL_NO_EXCEPT override {}
+    bool forceReconnect(bool) FL_NO_EXCEPT override { return false; }
     size_t copySavedNetworks(fl::span<fl::net::wifi_portal::SavedNetworkInfo>) const FL_NO_EXCEPT override {
         return 0u;
     }
@@ -53,11 +56,15 @@ class NullWifiPortal : public IWifiPortal {
     bool sendPeerMessage(const char*, const char*) FL_NO_EXCEPT override { return false; }
     bool hasPeerSession(const char*) const FL_NO_EXCEPT override { return false; }
     u16 estimatedSwarmSize() const FL_NO_EXCEPT override { return 0u; }
+    bool broadcastBulletin(fl::net::wifi_portal::BulletinOp, u16, u32) FL_NO_EXCEPT override {
+        return false;
+    }
 
     void onStatus(fl::net::WifiPortal::StatusCallback) FL_NO_EXCEPT override {}
     void onCredentialsSaved(fl::net::WifiPortal::CredentialsSavedCallback) FL_NO_EXCEPT override {}
     void onPeerMessage(fl::net::WifiPortal::PeerMessageCallback) FL_NO_EXCEPT override {}
     void onPeerSession(fl::net::WifiPortal::PeerSessionCallback) FL_NO_EXCEPT override {}
+    void onBulletinMessage(fl::net::WifiPortal::BulletinCallback) FL_NO_EXCEPT override {}
 };
 
 fl::shared_ptr<IWifiPortal> platform_create_wifi_portal() FL_NO_EXCEPT {
@@ -138,6 +145,26 @@ bool WifiPortal::removeNetwork(const char* ssid) FL_NO_EXCEPT {
     return impl ? impl->removeNetwork(ssid) : false;
 }
 
+bool WifiPortal::pinNetwork(const char* ssid, bool pinned) FL_NO_EXCEPT {
+    if (!mImpl) {
+        mImpl = platforms::IWifiPortal::create();
+    }
+    fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
+    return impl ? impl->pinNetwork(ssid, pinned) : false;
+}
+
+void WifiPortal::reportLinkHealth(bool healthy) FL_NO_EXCEPT {
+    fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
+    if (impl) {
+        impl->reportLinkHealth(healthy);
+    }
+}
+
+bool WifiPortal::forceReconnect(bool full_radio_cycle) FL_NO_EXCEPT {
+    fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
+    return impl ? impl->forceReconnect(full_radio_cycle) : false;
+}
+
 size_t WifiPortal::copySavedNetworks(fl::span<wifi_portal::SavedNetworkInfo> out) const FL_NO_EXCEPT {
     fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
     return impl ? impl->copySavedNetworks(out) : 0u;
@@ -196,6 +223,11 @@ u16 WifiPortal::estimatedSwarmSize() const FL_NO_EXCEPT {
     return impl ? impl->estimatedSwarmSize() : 0u;
 }
 
+bool WifiPortal::broadcastBulletin(wifi_portal::BulletinOp op, u16 arg, u32 ttl_ms) FL_NO_EXCEPT {
+    fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
+    return impl ? impl->broadcastBulletin(op, arg, ttl_ms) : false;
+}
+
 void WifiPortal::onStatus(StatusCallback cb) FL_NO_EXCEPT {
     if (!mImpl) {
         mImpl = platforms::IWifiPortal::create();
@@ -233,6 +265,16 @@ void WifiPortal::onPeerSession(PeerSessionCallback cb) FL_NO_EXCEPT {
     fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
     if (impl) {
         impl->onPeerSession(fl::move(cb));
+    }
+}
+
+void WifiPortal::onBulletinMessage(BulletinCallback cb) FL_NO_EXCEPT {
+    if (!mImpl) {
+        mImpl = platforms::IWifiPortal::create();
+    }
+    fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
+    if (impl) {
+        impl->onBulletinMessage(fl::move(cb));
     }
 }
 

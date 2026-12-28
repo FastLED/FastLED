@@ -93,6 +93,30 @@ enum class PeerAuthMode : u8 {
     PERMISSIVE = 2,
 };
 
+/// Opcodes for the 802.11 SSID Bulletin-Board "Punch-Through" Broadcast Beacon
+/// (`FLB1-<O><SSSS>-<NNNN>-<TTTTTTTT>-<AAAA>`, <= 32 ASCII bytes).
+/// Semantics: "ignore this SSID name for internet; check the bulletin board /
+/// peer rescue for an important message." Received during non-blocking STA scans
+/// even by devices locked onto an isolated or zombie Wi-Fi connection.
+enum class BulletinOp : u8 {
+    UNKNOWN = 0,
+    SOS_NEED_CREDS = 1,   ///< 'S': distressed node requesting Wi-Fi credentials
+    CREDS_READY = 2,      ///< 'R': rescuer announcing fresh verified credentials
+    RECONNECT_NUDGE = 3,  ///< 'N': fleet-signed punch-through BSSID/SSID reconnect nudge
+    BULLETIN_CHECK = 4,   ///< 'B': fleet-signed alert to check bulletin board / Link
+};
+
+/// Parsed 802.11 SSID Bulletin-Board punch-through message.
+struct BulletinMessage {
+    BulletinOp mOp = BulletinOp::UNKNOWN;
+    u16 mSeq = 0u;
+    u16 mSourceHash = 0u;
+    u16 mArg = 0u;        ///< Target node hash (0 = fleet-wide) or 16-bit bulletin code
+    char mTagHex[9] = {}; ///< 8-hex rotating-XOR + MurmurHash3 signature tag
+    i8 mRssi = 0;
+    bool mAuthenticated = false;
+};
+
 /// Discovered sibling FastLED device (either online on LAN or in Setup AP mode).
 struct PeerInfo {
     char mName[25] = {};      ///< Link / device name (e.g. "Kitchen", "Demo")
@@ -109,6 +133,7 @@ struct SavedNetworkInfo {
     char mSsid[33] = {};
     u8 mPriority = 100u;           ///< Higher = more preferred (0..255)
     bool mLastGood = false;        ///< Most recently verified working network
+    bool mPinned = false;          ///< Golden fallback slot; never evicted when full
     bool mBackedOff = false;       ///< Temporarily quarantined after failures
     u8 mConsecutiveFailures = 0u;  ///< RAM-only failure count
     i8 mLastSeenRssi = 0;          ///< Last observed scan RSSI (dBm)
@@ -125,6 +150,8 @@ struct Snapshot {
     bool mScanning = false;
     bool mRoamingFrozen = false;   ///< True when anti-flap budget exhausted or inhibited
     bool mHasFleetKey = false;     ///< True when a SHA-256 fleet secret key is loaded
+    bool mLinkHealthy = true;      ///< False when L3/Link health watchdog detects zombie Wi-Fi
+    bool mBulletinBroadcastActive = false;  ///< True while emitting an FLB1-* SSID beacon
     i8 mRssi = 0;
     u8 mSavedNetworkCount = 0u;
     u8 mPeerCount = 0u;            ///< Partial-view count of discovered peers (<= kMaxPeers)
@@ -132,8 +159,11 @@ struct Snapshot {
     u16 mEstimatedSwarmSize = 0u;  ///< Heuristic swarm size estimate across partial views (IP-deduped)
     u8 mQuarantinedIpCount = 0u;   ///< Active bad-actor / flood-quarantined source IPs
     u32 mDroppedFloodPackets = 0u; ///< Total packets dropped by flood/Sybil hardening
+    u32 mBulletinsReceived = 0u;   ///< Total accepted FLB1-* punch-through beacons
     u8 mPeersNeedingWifi = 0u;
     u8 mPeersSharedCount = 0u;
+    u8 mZombieEscalations = 0u;    ///< Current L3/Link zombie escalation level (0..3)
+    u8 mRadioCycles = 0u;          ///< Total full Wi-Fi radio reset cycles performed
     char mDeviceName[25] = {};
     char mApSsid[33] = {};
     char mSsid[33] = {};
@@ -242,6 +272,22 @@ struct Options {
     /// Truncated binary exponential backoff bounds (ms) for failed APs.
     u32 backoff_base_ms = 10000u;
     u32 backoff_max_ms = 300000u;
+
+    /// Anti-wedge L3 / Link health watchdog: detects "zombie" Wi-Fi (STA
+    /// associated with an IPv4 lease, but Link/gateway/SNTP unreachable) and
+    /// escalates cleanly (soft reconnect -> full radio cycle + failover ->
+    /// Setup AP + SOS). Set `zombie_timeout_ms = 0` to disable.
+    u32 zombie_timeout_ms = 90000u;
+    u8 zombie_fail_threshold = 3u;
+    u32 health_escalation_cooldown_ms = 60000u;
+
+    /// Enable 802.11 SSID Bulletin-Board "Punch-Through" Beacons (`FLB1-*`).
+    /// Periodically scans in the background while STA stays connected (without
+    /// disconnecting) and supports time-sliced single-AP beacon emission when
+    /// duplicate Wi-Fi SSIDs are not available.
+    bool enable_bulletin_beacons = true;
+    u32 bulletin_scan_interval_ms = 45000u;
+    u32 bulletin_broadcast_ttl_ms = 15000u;
 };
 
 }  // namespace wifi_portal
@@ -274,6 +320,20 @@ class WifiPortal {
 
     /// Remove a saved Wi-Fi network from the multi-Wi-Fi table.
     bool removeNetwork(const char* ssid) FL_NO_EXCEPT;
+
+    /// Pin or unpin a saved network as a golden fallback slot that can never
+    /// be evicted when the multi-Wi-Fi table is full.
+    bool pinNetwork(const char* ssid, bool pinned = true) FL_NO_EXCEPT;
+
+    /// Feed L3 / Link reachability health into the anti-wedge zombie watchdog
+    /// (`true` resets failure & escalation counters; `false` records a failed
+    /// reachability probe). Also wired automatically when `fl::net::Link` runs
+    /// alongside `WifiPortal` on ESP32.
+    void reportLinkHealth(bool healthy) FL_NO_EXCEPT;
+
+    /// Force a clean STA reconnect (flushing stale BSSID/PMKSA state, and when
+    /// `full_radio_cycle` is true, performing a full Wi-Fi stop/start cycle).
+    bool forceReconnect(bool full_radio_cycle = false) FL_NO_EXCEPT;
 
     /// Copy saved networks into `out` (passwords never exposed).
     size_t copySavedNetworks(fl::span<wifi_portal::SavedNetworkInfo> out) const FL_NO_EXCEPT;
@@ -312,15 +372,25 @@ class WifiPortal {
     /// observed across the sliding window, even when swarm size N > 8).
     u16 estimatedSwarmSize() const FL_NO_EXCEPT;
 
+    /// Temporarily emit an 802.11 SSID Bulletin-Board "Punch-Through" Beacon
+    /// (`FLB1-*`, <= 32 ASCII bytes) on the single SoftAP interface for `ttl_ms`
+    /// (defaults to `options.bulletin_broadcast_ttl_ms`), then restore STA or
+    /// Setup AP mode automatically. Control opcodes (`RECONNECT_NUDGE`,
+    /// `BULLETIN_CHECK`) are signed with the 256-bit fleet key.
+    bool broadcastBulletin(wifi_portal::BulletinOp op, u16 arg = 0u,
+                           u32 ttl_ms = 0u) FL_NO_EXCEPT;
+
     using StatusCallback = fl::function<void(const wifi_portal::Snapshot&)>;
     using CredentialsSavedCallback = fl::function<void(const char* ssid)>;
     using PeerMessageCallback = fl::function<void(const char* from_peer, const char* payload)>;
     using PeerSessionCallback = fl::function<void(const char* peer_name, bool established)>;
+    using BulletinCallback = fl::function<void(const wifi_portal::BulletinMessage&)>;
 
     void onStatus(StatusCallback cb) FL_NO_EXCEPT;
     void onCredentialsSaved(CredentialsSavedCallback cb) FL_NO_EXCEPT;
     void onPeerMessage(PeerMessageCallback cb) FL_NO_EXCEPT;
     void onPeerSession(PeerSessionCallback cb) FL_NO_EXCEPT;
+    void onBulletinMessage(BulletinCallback cb) FL_NO_EXCEPT;
 
   private:
     fl::shared_ptr<fl::platforms::IWifiPortal> mImpl;

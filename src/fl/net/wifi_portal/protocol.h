@@ -32,7 +32,14 @@ static constexpr size_t kNetworksBufCap = 768u;
 static constexpr size_t kPeerPostBufCap = 480u;
 static constexpr size_t kChallengeBufCap = 320u;
 static constexpr size_t kBeaconBufCap = 384u;
-static constexpr size_t kMaxScanEntries = 14u;
+static constexpr size_t kMaxScanEntries = 24u;
+static constexpr size_t kMaxBulletinsPerScan = 8u;
+static constexpr size_t kMaxBulletinDedup = 16u;
+static constexpr u32 kBulletinNudgeCooldownMs = 60000u;
+static constexpr u32 kBulletinDedupExpiryMs = 600000u;
+static constexpr u32 kSoftApPortalWindowMs = 25000u;
+static constexpr u32 kSoftApBulletinWindowMs = 5000u;
+static constexpr const char* kBulletinSsidPrefix = "FLB1-";
 static constexpr u32 kPeerExpiryMs = 90000u;
 static constexpr u32 kPeerSessionPendingTtlMs = 10000u;
 static constexpr u32 kPeerSessionMinTenureMs = 30000u;
@@ -179,6 +186,7 @@ struct NetworkRecord {
     char mPass[kMaxPassLen + 1u] = {};
     u8 mPriority = 100u;
     bool mLastGood = false;
+    bool mPinned = false;  ///< Golden fallback slot; never evicted when full
     // RAM-only backoff & telemetry state (never persisted to NVS -> never permanently bricks)
     u8 mConsecutiveFailures = 0u;
     bool mAuthFailed = false;
@@ -187,6 +195,47 @@ struct NetworkRecord {
     u32 mBackoffDurationMs = 0u;
     i8 mLastSeenRssi = -127;
     bool mHasScanRssi = false;
+};
+
+/// Escalation action returned by LinkHealthWatchdog when STA is associated
+/// with an IPv4 lease but L3 / Link connectivity is dead ("zombie Wi-Fi").
+enum class HealthAction : u8 {
+    NONE = 0,
+    SOFT_RECONNECT = 1,        ///< Level 1: flush BSSID/PMKSA & reconnect
+    RADIO_CYCLE_FAILOVER = 2,  ///< Level 2: full Wi-Fi stop/start + failover
+    OPEN_PORTAL_SOS = 3,       ///< Level 3: open Setup AP + broadcast SOS
+};
+
+/// Pure-RAM anti-wedge L3 / Link health watchdog.
+/// Detects zombie Wi-Fi (L2-associated with cached IPv4, L3/Link/SNTP dead)
+/// and escalates progressively with cooldowns and OTA-inhibit protection.
+class LinkHealthWatchdog {
+  public:
+    LinkHealthWatchdog() FL_NO_EXCEPT = default;
+
+    void reset() FL_NO_EXCEPT;
+    void onOnline(u32 now_ms) FL_NO_EXCEPT;
+    void onOffline() FL_NO_EXCEPT;
+
+    /// Record a reachability probe outcome (`true` resets all failure state).
+    void reportHealth(bool healthy, u32 now_ms) FL_NO_EXCEPT;
+
+    /// Evaluate whether an escalation action should execute at `now_ms`.
+    HealthAction evaluate(u32 now_ms, bool wifi_connected, bool inhibited,
+                          const Options& opts) FL_NO_EXCEPT;
+
+    bool isZombie() const FL_NO_EXCEPT { return mEscalationLevel > 0u; }
+    u8 escalationLevel() const FL_NO_EXCEPT { return mEscalationLevel; }
+    u8 consecutiveFailures() const FL_NO_EXCEPT { return mConsecutiveFailures; }
+
+  private:
+    u32 mFirstFailureMs = 0u;
+    u32 mLastEscalationMs = 0u;
+    u8 mConsecutiveFailures = 0u;
+    u8 mEscalationLevel = 0u;
+    bool mOnline = false;
+    bool mHasFailureWindow = false;
+    bool mHasEscalated = false;
 };
 
 /// Deterministic RAM-test -> commit/rollback transaction tracker.
@@ -229,6 +278,9 @@ class CredentialTable {
     /// Remove an SSID and scrub its password bytes from RAM.
     bool remove(const char* ssid) FL_NO_EXCEPT;
 
+    /// Pin or unpin an existing SSID as a non-evictable golden fallback slot.
+    bool pin(const char* ssid, bool pinned) FL_NO_EXCEPT;
+
     /// Mark `ssid` as last-known-good, clearing all failure/backoff counters.
     bool markConnected(const char* ssid) FL_NO_EXCEPT;
 
@@ -261,6 +313,13 @@ class CredentialTable {
     /// entries ordered by mLastGood DESC then priority DESC).
     bool selectFailoverCandidate(u32 now_ms, fl::span<const ScanEntry> scan,
                                  NetworkRecord& out) const FL_NO_EXCEPT;
+
+    /// Select best available DISTINCT saved SSID != `exclude_ssid` (for
+    /// non-duplicate SSID networks where reconnecting to the same SSID would
+    /// land back on a wedged single-BSSID AP).
+    bool selectAlternateCandidate(const char* exclude_ssid, u32 now_ms,
+                                  fl::span<const ScanEntry> scan,
+                                  NetworkRecord& out) const FL_NO_EXCEPT;
 
     /// Copy public metadata (no passwords) into `out`.
     size_t copyInfo(fl::span<SavedNetworkInfo> out, u32 now_ms) const FL_NO_EXCEPT;
@@ -731,6 +790,103 @@ bool parsePeerPacket(fl::span<const u8> payload, PeerPacket& out) FL_NO_EXCEPT;
 /// Return the embedded zero-dependency captive portal HTML page.
 const char* portalHtml() FL_NO_EXCEPT;
 size_t portalHtmlLen() FL_NO_EXCEPT;
+
+// ---------------------------------------------------------------------------
+// 802.11 SSID Bulletin-Board "Punch-Through" Broadcast Beacon (`FLB1-*`)
+// and Single-SoftAP Time-Sliced Multiplexer (no duplicate SSIDs required)
+// ---------------------------------------------------------------------------
+
+/// Stable 16-bit non-zero node fingerprint derived from sanitized device name.
+/// 0x0000 is reserved for fleet-wide broadcasts.
+u16 bulletinNodeHash(const char* device_name) FL_NO_EXCEPT;
+
+/// Return true if `ssid` starts with the `FLB1-` bulletin magic prefix.
+bool isBulletinSsid(const char* ssid) FL_NO_EXCEPT;
+
+/// Format a <= 32-byte ASCII `FLB1-<O><SSSS>-<NNNN>-<TTTTTTTT>-<AAAA>` SSID.
+size_t formatBulletinSsid(BulletinOp op, u16 seq, u16 source_hash, u16 arg,
+                          fl::span<const u8, kFleetKeyBytes> fleet_key,
+                          bool has_fleet_key,
+                          char* out, size_t cap) FL_NO_EXCEPT;
+
+/// Parse an `FLB1-*` SSID into `out` (does not verify fleet signature yet).
+bool parseBulletinSsid(const char* ssid, i8 rssi, BulletinMessage& out) FL_NO_EXCEPT;
+
+/// Verify the 8-hex rotating-XOR + MurmurHash3 signature tag on `msg`.
+bool verifyBulletinSignature(fl::span<const u8, kFleetKeyBytes> fleet_key,
+                             const BulletinMessage& msg) FL_NO_EXCEPT;
+
+/// Flood-hardened, anti-replay pure-RAM inbox for `FLB1-*` SSID beacons.
+class BulletinInbox {
+  public:
+    BulletinInbox() FL_NO_EXCEPT = default;
+
+    void clear() FL_NO_EXCEPT;
+    void beginScan() FL_NO_EXCEPT {
+        mAuthScanAccepted = 0u;
+        mOpenScanAccepted = 0u;
+    }
+
+    /// Validate auth, self-echo, target hash, per-scan flood budget, and
+    /// per-source monotonic sequence window. Authenticated and unauthenticated
+    /// bulletins use strictly isolated budgets & dedup tables so unauthenticated
+    /// SOS floods can never starve or evict fleet-signed control beacons.
+    bool accept(BulletinMessage& msg, u16 own_hash,
+                fl::span<const u8, kFleetKeyBytes> fleet_key,
+                bool has_fleet_key, u32 now_ms) FL_NO_EXCEPT;
+
+    /// Anti-thrash cooldown for acting on `RECONNECT_NUDGE` beacons.
+    bool canExecuteNudge(u32 now_ms,
+                         u32 cooldown_ms = kBulletinNudgeCooldownMs) const FL_NO_EXCEPT;
+    void recordNudgeExecuted(u32 now_ms) FL_NO_EXCEPT;
+
+  private:
+    struct DedupEntry {
+        u16 mSourceHash = 0u;
+        u16 mLastSeq = 0u;
+        u32 mLastSeenMs = 0u;
+        bool mInUse = false;
+    };
+
+    static bool checkAndRecordDedup(fl::span<DedupEntry> table, u16 src_hash,
+                                    u16 seq, u32 now_ms) FL_NO_EXCEPT;
+
+    DedupEntry mAuthDedup[kMaxBulletinDedup];
+    DedupEntry mOpenDedup[kMaxBulletinDedup];
+    u8 mAuthScanAccepted = 0u;
+    u8 mOpenScanAccepted = 0u;
+    u32 mLastNudgeMs = 0u;
+    bool mHasExecutedNudge = false;
+};
+
+/// Active role for single-SoftAP time-sliced multiplexing when duplicate Wi-Fi
+/// SSIDs are not supported or disabled.
+enum class SoftApRole : u8 {
+    SETUP_PORTAL = 0,  ///< Advertising `FastLED-<Name>-Setup` for phones & peer healers
+    SOS_BULLETIN = 1,  ///< Emitting `FLB1-S...` SOS punch-through beacon burst
+};
+
+/// Pure-RAM single-SoftAP time-slicer. Rotates `SETUP_PORTAL` (25 s) <->
+/// `SOS_BULLETIN` (5 s) ONLY when zero stations are connected and no HTTP
+/// portal session is active, so phones and healing peers are never disrupted.
+class SoftApBeaconMux {
+  public:
+    SoftApBeaconMux() FL_NO_EXCEPT = default;
+
+    void reset(u32 now_ms) FL_NO_EXCEPT;
+
+    /// Advance mux state. Returns true iff `activeRole()` changed and the
+    /// caller should reconfigure `WIFI_IF_AP` to the new SSID.
+    bool tick(u32 now_ms, bool portal_active, u8 ap_sta_count, bool http_busy,
+              u32 portal_window_ms = kSoftApPortalWindowMs,
+              u32 bulletin_window_ms = kSoftApBulletinWindowMs) FL_NO_EXCEPT;
+
+    SoftApRole activeRole() const FL_NO_EXCEPT { return mRole; }
+
+  private:
+    SoftApRole mRole = SoftApRole::SETUP_PORTAL;
+    u32 mRoleStartMs = 0u;
+};
 
 }  // namespace wifi_portal
 }  // namespace net
