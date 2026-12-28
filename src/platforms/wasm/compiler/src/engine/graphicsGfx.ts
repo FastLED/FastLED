@@ -7,6 +7,12 @@
  */
 
 import { createGfxCore } from '@fastled/gfx/core';
+import {
+  computeAutoDiameterPx,
+  resolveAutoDiameter,
+  type AutoDiameterPolicy,
+  type AutoDiameterResolution,
+} from './autoDiameter.ts';
 import { buildLedLayout, collectLayoutStrips, type LedLayout } from './ledLayout.ts';
 import type {
   FrameDataWithMap,
@@ -21,6 +27,8 @@ interface GfxCoreInstance {
   /** The layout as drawn: one [x, y] per LED in pane units, y down. */
   readonly screenmap: { points: ReadonlyArray<readonly [number, number]> };
   setBloom(config: { mode: 'auto' | 'off' }): void;
+  setDiameter(diameter: number): void;
+  getDiameter(): number;
   setScreenmap(screenmap: unknown): void;
   pushFrame(frame: Uint8Array): void;
   getStats(): { framesRendered: number };
@@ -184,27 +192,55 @@ function clearInlineCanvasSizing(canvas: HTMLCanvasElement | OffscreenCanvas): v
   }
 }
 
+export {
+  computeAutoDiameterPx,
+  resolveAutoDiameter,
+  type AutoDiameterPolicy,
+  type AutoDiameterResolution,
+};
+
 export interface GraphicsManagerGfxOptions {
   canvas: HTMLCanvasElement | OffscreenCanvas;
   paneSize?: number;
   diameter?: number;
   autoBloom?: boolean;
+  autoDiameterPolicy?: string | AutoDiameterPolicy;
 }
 
 export class GraphicsManagerGfx implements RendererBackend {
   private readonly canvas: HTMLCanvasElement | OffscreenCanvas;
   private readonly paneSize: number;
-  private readonly diameter: number;
+  private readonly explicitDiameter: number | undefined;
+  private readonly autoDiameterPolicy: string | AutoDiameterPolicy | undefined;
   private screenMaps: ScreenMapDict = {};
   private appliedLayout = '';
+  private lastWarnedKey = '';
+  public lastDiameterResolution: AutoDiameterResolution | null = null;
   public core: GfxCoreInstance | null = null;
   private _autoBloom: boolean;
 
   constructor(options: GraphicsManagerGfxOptions) {
     this.canvas = options.canvas;
     this.paneSize = options.paneSize ?? 800;
-    this.diameter = options.diameter ?? 16;
+    this.explicitDiameter =
+      typeof options.diameter === 'number' && Number.isFinite(options.diameter) && options.diameter > 0
+        ? options.diameter
+        : undefined;
+    this.autoDiameterPolicy = options.autoDiameterPolicy;
     this._autoBloom = options.autoBloom ?? true;
+  }
+
+  private resolveDiameterPx(layoutKey: string): number {
+    const resolution = resolveAutoDiameter(this.screenMaps, this.paneSize, {
+      policy: this.autoDiameterPolicy,
+      explicitDiameterPx: this.explicitDiameter,
+    });
+    this.lastDiameterResolution = resolution;
+    if (resolution.warning && layoutKey !== this.lastWarnedKey) {
+      this.lastWarnedKey = layoutKey;
+      console.warn(resolution.warning);
+    }
+    return resolution.diameterPx;
   }
 
   get auto_bloom_enabled(): boolean {
@@ -239,6 +275,7 @@ export class GraphicsManagerGfx implements RendererBackend {
       return;
     }
     core.setScreenmap(screenmap);
+    core.setDiameter(this.resolveDiameterPx(layout));
     this.appliedLayout = layout;
     clearInlineCanvasSizing(this.canvas);
   }
@@ -255,16 +292,17 @@ export class GraphicsManagerGfx implements RendererBackend {
         return;
       }
       const screenmap = toGfxScreenmap(this.screenMaps);
+      const layout = JSON.stringify(screenmap);
       this.core = createGfxCore({
         canvas: this.canvas as unknown as HTMLCanvasElement,
         screenmap: screenmap as never,
         paneSize: this.paneSize,
-        diameter: this.diameter,
+        diameter: this.resolveDiameterPx(layout),
         bloom: this._autoBloom ? { mode: 'auto' } : { mode: 'off' },
         // Save PNG reads the canvas at any time, also while the sketch is paused.
         preserveDrawingBuffer: true,
       }) as unknown as GfxCoreInstance;
-      this.appliedLayout = JSON.stringify(screenmap);
+      this.appliedLayout = layout;
       clearInlineCanvasSizing(this.canvas);
     }
 
