@@ -48,7 +48,7 @@ The `src/platforms/` directory contains platform backends and integrations that 
 - Feather/Itsy M4, Wio Terminal / SAMD51 → [arm/d51](./arm/d51/README.md)
 - Arduino GIGA R1 (STM32H747) → [arm/giga](./arm/giga/README.md)
 - STM32 (e.g., F1 series) → [arm/stm32](./arm/stm32/README.md)
-- Raspberry Pi Pico (RP2040) → [arm/rp2040](./arm/rp2040/README.md)
+- Raspberry Pi Pico (RP2xxx) → [arm/rp](./arm/rp/README.md)
 - Nordic nRF51/nRF52 → [arm/nrf51](./arm/nrf51/README.md), [arm/nrf52](./arm/nrf52/README.md)
 - Arduino UNO R4 (Renesas RA4M1) → [arm/renesas](./arm/renesas/README.md)
 - ESP8266 → [esp/8266](./esp/8266/README.md)
