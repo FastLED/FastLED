@@ -23,6 +23,11 @@ static constexpr size_t kSha256HexLen = 64;
 static constexpr size_t kMaxFleetTokenLen = 128;
 static constexpr size_t kMaxLanUrlLen = 96;
 static constexpr u16 kLanPort = 8131;
+static constexpr u16 kLanWakePort = 8132;
+static constexpr size_t kMinOtaChunkBytes = 4096;
+static constexpr size_t kMaxOtaChunkBytes = 65536;
+static constexpr size_t kMaxRelayOtaChunkBytes = 32768;
+static constexpr size_t kOtaHeapHeadroomBytes = 49152;
 static constexpr u32 kMaxFirmwareSize = 8u * 1024u * 1024u;
 /// Max consecutive idle "{}" polls to keep fast-polling while fbuild uploads to relay.
 static constexpr u8 kMaxRelayIdlePolls = 20;
@@ -74,6 +79,18 @@ bool isValidLanUrl(const char* url) FL_NO_EXCEPT;
 /// "http://"), requires a trailing '/', and forbids whitespace, control chars,
 /// userinfo ('@'), query ('?'), and fragment ('#').
 bool isValidBaseUrl(const char* base_url, bool allow_insecure_http) FL_NO_EXCEPT;
+
+/// @brief Select the largest power-of-two OTA write buffer (4 KB..64 KB on LAN,
+///        4 KB..32 KB on TLS relay) that preserves at least kOtaHeapHeadroomBytes
+///        of contiguous free heap. Larger chunks (especially 64 KB) enable
+///        hardware 64 KB SPI flash block erases and cut LED frame-gate overhead.
+size_t selectOtaChunkBytes(size_t largest_free_block, bool use_lan) FL_NO_EXCEPT;
+
+/// @brief Validate an incoming UDP LAN wake nudge ("FLINK_WAKE" or
+///        "FLINK_WAKE <target>"). If expected_hostname is non-empty and the
+///        packet specifies a target, the target must match case-insensitively.
+bool isValidLanWakePacket(const char* data, size_t len,
+                          const char* expected_hostname = nullptr) FL_NO_EXCEPT;
 
 /// @brief Format POST /api/link/poll JSON body without printf/heap.
 /// @return Bytes written (excluding NUL), or 0 on invalid input or buffer overflow.

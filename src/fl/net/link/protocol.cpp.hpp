@@ -823,6 +823,78 @@ void LinkState::markIdle() FL_NO_EXCEPT {
     }
 }
 
+size_t selectOtaChunkBytes(size_t largest_free_block, bool use_lan) FL_NO_EXCEPT {
+    const size_t cap = use_lan ? kMaxOtaChunkBytes : kMaxRelayOtaChunkBytes;
+    if (largest_free_block <= kOtaHeapHeadroomBytes) {
+        return kMinOtaChunkBytes;
+    }
+    const size_t avail = largest_free_block - kOtaHeapHeadroomBytes;
+    size_t chunk = cap;
+    while (chunk > kMinOtaChunkBytes && chunk > avail) {
+        chunk >>= 1u;
+    }
+    return chunk < kMinOtaChunkBytes ? kMinOtaChunkBytes : chunk;
+}
+
+bool isValidLanWakePacket(const char* data, size_t len,
+                          const char* expected_hostname) FL_NO_EXCEPT {
+    if (!data || len == 0 || len > 96u) {
+        return false;
+    }
+    // Trim trailing ASCII whitespace/newlines.
+    while (len > 0 && (data[len - 1] == '\n' || data[len - 1] == '\r' ||
+                       data[len - 1] == ' ' || data[len - 1] == '\t')) {
+        --len;
+    }
+    constexpr const char kPrefix[] = "FLINK_WAKE";
+    constexpr size_t kPrefixLen = sizeof(kPrefix) - 1u;
+    if (len < kPrefixLen) {
+        return false;
+    }
+    for (size_t i = 0; i < kPrefixLen; ++i) {
+        if (data[i] != kPrefix[i]) {
+            return false;
+        }
+    }
+    if (len == kPrefixLen) {
+        return true;  // Broadcast wake for all LAN Link nodes.
+    }
+    if (data[kPrefixLen] != ' ') {
+        return false;
+    }
+    const char* target = data + kPrefixLen + 1u;
+    const size_t target_len = len - (kPrefixLen + 1u);
+    if (target_len == 0 || target_len > 48u) {
+        return false;
+    }
+    for (size_t i = 0; i < target_len; ++i) {
+        if (!isTokenChar(target[i])) {
+            return false;
+        }
+    }
+    if (!expected_hostname || expected_hostname[0] == '\0') {
+        return true;
+    }
+    const size_t host_len = fl::strlen(expected_hostname);
+    if (host_len != target_len) {
+        return false;
+    }
+    for (size_t i = 0; i < host_len; ++i) {
+        char a = target[i];
+        char b = expected_hostname[i];
+        if (a >= 'A' && a <= 'Z') {
+            a = static_cast<char>(a - 'A' + 'a');
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = static_cast<char>(b - 'A' + 'a');
+        }
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace link
 }  // namespace net
 }  // namespace fl

@@ -433,6 +433,11 @@ struct SharedState {
     bool mHadPrevWifiCfg = false;
     wifi_config_t mHomeWifiCfg = {};
     bool mHasHomeWifiCfg = false;
+    // Last STA config known to be persisted to ESP-IDF WIFI_STORAGE_FLASH
+    // (esp_wifi_get_config() reads active RAM config, so failover RAM configs
+    // would otherwise mask missing/stale flash credentials).
+    wifi_config_t mFlashStaCfg = {};
+    bool mHasFlashStaCfg = false;
 
     // Timing state
     u32 mDisconnectedSinceMs = 0u;
@@ -602,10 +607,14 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mHealSched.reset(mState->mSnapshot.mDeviceName, now);
         }
 
-        // Load CRC32-protected multi-Wi-Fi credential table from NVS ("fl_wifi")
-        // and auto-seed ESP-IDF's native WIFI_STORAGE_FLASH STA config as anchor.
+        // Load CRC32-protected multi-Wi-Fi credential table from NVS ("fl_wifi"),
+        // seed ESP-IDF's native WIFI_STORAGE_FLASH STA config into the table,
+        // and hydrate native STA flash from the table if flash was empty (e.g.
+        // after a peer-heal or failover) so STA connects immediately at boot
+        // instead of stalling through offline_grace_ms + kStaRetryIntervalMs.
         loadCredentialTableFromNvs();
         seedNativeFlashStaIntoTable();
+        hydrateNativeFlashStaFromTableIfMissing(now);
         loadFleetKeyFromNvs(options.fleet_token);
 
         esp_err_t e1 = esp_event_handler_instance_register(
@@ -1268,6 +1277,8 @@ class Esp32WifiPortal : public IWifiPortal {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             mState->mHomeWifiCfg = cfg;
             mState->mHasHomeWifiCfg = true;
+            mState->mFlashStaCfg = cfg;
+            mState->mHasFlashStaCfg = true;
             if (!mState->mCredTable.find(ssid)) {
                 mState->mCredTable.upsert(ssid, pass, 200u, true);
                 mState->mSnapshot.mSavedNetworkCount = static_cast<u8>(mState->mCredTable.count());
@@ -1279,6 +1290,40 @@ class Esp32WifiPortal : public IWifiPortal {
         if (changed) {
             saveCredentialTableToNvs();
         }
+    }
+
+    void hydrateNativeFlashStaFromTableIfMissing(u32 now) FL_NO_EXCEPT {
+        if (hasSavedStaSsid()) {
+            return;
+        }
+        NetworkRecord best;
+        bool found = false;
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            if (mState->mCredTable.count() > 0u) {
+                found = mState->mCredTable.selectFailoverCandidate(
+                    now, fl::span<const ScanEntry>(), best);
+            }
+        }
+        if (!found || best.mSsid[0] == '\0') {
+            scrubBuffer(&best, sizeof(best));
+            return;
+        }
+        wifi_config_t cfg = {};
+        copyToWifiConfig(best.mSsid, best.mPass, cfg);
+        esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+        if (esp_wifi_set_config(WIFI_IF_STA, &cfg) == ESP_OK) {
+            {
+                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                mState->mHomeWifiCfg = cfg;
+                mState->mHasHomeWifiCfg = true;
+                mState->mFlashStaCfg = cfg;
+                mState->mHasFlashStaCfg = true;
+            }
+            esp_wifi_connect();
+        }
+        scrubBuffer(&cfg, sizeof(cfg));
+        scrubBuffer(&best, sizeof(best));
     }
 
     // -----------------------------------------------------------------------
@@ -2281,6 +2326,8 @@ class Esp32WifiPortal : public IWifiPortal {
 
         bool commit_txn = false;
         bool persist_table = false;
+        bool sync_flash_sta = false;
+        wifi_config_t sync_flash_cfg = {};
         Credentials committed;
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
@@ -2328,6 +2375,8 @@ class Esp32WifiPortal : public IWifiPortal {
                 if (const NetworkRecord* rec = mState->mCredTable.find(conn_ssid)) {
                     copyToWifiConfig(rec->mSsid, rec->mPass, mState->mHomeWifiCfg);
                     mState->mHasHomeWifiCfg = true;
+                    sync_flash_cfg = mState->mHomeWifiCfg;
+                    sync_flash_sta = true;
                 }
                 if (mState->mSnapshot.mPortalActive) {
                     // Keep Level-3 zombie recovery portal open until L3 health actually recovers!
@@ -2342,16 +2391,42 @@ class Esp32WifiPortal : public IWifiPortal {
             }
         }
 
+        if (sync_flash_sta && !commit_txn) {
+            bool needs_flash_write = false;
+            {
+                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                needs_flash_write =
+                    !mState->mHasFlashStaCfg ||
+                    fl::memcmp(mState->mFlashStaCfg.sta.ssid, sync_flash_cfg.sta.ssid,
+                               sizeof(sync_flash_cfg.sta.ssid)) != 0 ||
+                    fl::memcmp(mState->mFlashStaCfg.sta.password, sync_flash_cfg.sta.password,
+                               sizeof(sync_flash_cfg.sta.password)) != 0;
+            }
+            if (needs_flash_write) {
+                esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+                if (esp_wifi_set_config(WIFI_IF_STA, &sync_flash_cfg) == ESP_OK) {
+                    fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                    mState->mFlashStaCfg = sync_flash_cfg;
+                    mState->mHasFlashStaCfg = true;
+                }
+            }
+        }
+        scrubBuffer(&sync_flash_cfg, sizeof(sync_flash_cfg));
+
         if (commit_txn) {
             wifi_config_t flash_cfg = {};
             copyToWifiConfig(committed.mSsid, committed.mPass, flash_cfg);
             esp_wifi_set_storage(WIFI_STORAGE_FLASH);
-            esp_wifi_set_config(WIFI_IF_STA, &flash_cfg);
+            const bool flash_ok = (esp_wifi_set_config(WIFI_IF_STA, &flash_cfg) == ESP_OK);
 
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
                 mState->mHomeWifiCfg = flash_cfg;
                 mState->mHasHomeWifiCfg = true;
+                if (flash_ok) {
+                    mState->mFlashStaCfg = flash_cfg;
+                    mState->mHasFlashStaCfg = true;
+                }
                 if (mState->mSnapshot.mPortalActive) {
                     mState->mPortalTeardownPending = true;
                     mState->mPortalHoldUntilMs = now + mState->mOptions.portal_hold_after_save_ms;

@@ -16,6 +16,7 @@
 #include <bootloader_random.h>
 #endif
 #include <esp_event.h>
+#include <esp_heap_caps.h>
 #include <esp_http_client.h>
 #include <esp_idf_version.h>
 #include <esp_netif.h>
@@ -28,9 +29,11 @@
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <esp_wifi.h>
+#include <fcntl.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#include <lwip/sockets.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/version.h>
 #include <nvs.h>
@@ -59,8 +62,9 @@ namespace {
 
 constexpr const char* kDefaultBaseUrl = "https://fastled.dev/api/link/";
 constexpr time_t kMinValidEpoch = 1700000000;  // 2023-11-14 UTC
-constexpr size_t kChunkBytes = 4096;  // Exact SPI flash sector size (halves erase/write pauses)
-constexpr u32 kOtaFrameYieldMs = 28;  // Let 1-2 clean LED frames render between 4 KB flash writes
+constexpr size_t kChunkBytes = 4096;  // Boot hash buffer & minimum OTA fallback chunk
+constexpr size_t kMaxHttpRxBufBytes = 32768;  // TCP RX buffer matching 32 KB LAN OTA chunks
+constexpr u32 kMinLanWakeGapMs = 2000;  // Rate-limit UDP wake nudges to protect broker
 constexpr u32 kWorkerStackBytes = 12288;
 constexpr UBaseType_t kWorkerPriority = 1;
 constexpr u8 kEsp32ImageMagic = 0xE9u;
@@ -336,7 +340,7 @@ class LedIdleFlashGate : public fl::EngineEvents::Listener {
   private:
     enum class GateState : u8 { IDLE = 0, REQUESTED = 1, PARKED = 2 };
     static constexpr u32 kWaitForFrameMs = 80;
-    static constexpr u32 kMaxFlashHoldMs = 350;
+    static constexpr u32 kMaxFlashHoldMs = 12000;
 
     fl::mutex mMu;
     fl::atomic<bool> mHasRequest{false};
@@ -348,15 +352,31 @@ class LedIdleFlashGate : public fl::EngineEvents::Listener {
 
 class ScopedFlashGate {
   public:
-    explicit ScopedFlashGate(LedIdleFlashGate* gate) FL_NO_EXCEPT
-        : mGate(gate), mSynced(gate ? gate->enter() : false) {}
-
-    ~ScopedFlashGate() FL_NO_EXCEPT {
-        if (mGate) {
-            mGate->leave(mSynced);
+    explicit ScopedFlashGate(LedIdleFlashGate* gate, bool acquire_now = true) FL_NO_EXCEPT
+        : mGate(gate), mHeld(false), mSynced(false) {
+        if (acquire_now) {
+            acquire();
         }
     }
 
+    ~ScopedFlashGate() FL_NO_EXCEPT { release(); }
+
+    void acquire() FL_NO_EXCEPT {
+        if (mGate && !mHeld) {
+            mSynced = mGate->enter();
+            mHeld = true;
+        }
+    }
+
+    void release() FL_NO_EXCEPT {
+        if (mGate && mHeld) {
+            mGate->leave(mSynced);
+            mHeld = false;
+            mSynced = false;
+        }
+    }
+
+    bool isHeld() const FL_NO_EXCEPT { return mHeld; }
     bool wasSynced() const FL_NO_EXCEPT { return mSynced; }
 
     ScopedFlashGate(const ScopedFlashGate&) = delete;
@@ -364,6 +384,7 @@ class ScopedFlashGate {
 
   private:
     LedIdleFlashGate* mGate;
+    bool mHeld;
     bool mSynced;
 };
 
@@ -464,6 +485,36 @@ private:
 /// Reference-counted worker state owned jointly by ESP32Link and its FreeRTOS
 /// task. Guarantees zero use-after-free even if ESP32Link is stopped or
 /// destroyed while a blocking socket call is winding down.
+/// Temporarily raises the current FreeRTOS task's priority by 1 during active
+/// OTA download/flash so single-core ESP32s (C3/C6/S2) do not starve TCP/HTTP
+/// reads behind a busy priority-1 render loop, while staying well below lwIP
+/// (18) and Wi-Fi (23) system tasks. Always restores original priority on exit.
+class ScopedTaskPriorityBoost {
+  public:
+    ScopedTaskPriorityBoost() FL_NO_EXCEPT
+        : mOriginalPriority(uxTaskPriorityGet(nullptr)),
+          mBoosted(false) {
+        constexpr UBaseType_t kMaxBoostPriority = 3;
+        if (mOriginalPriority < kMaxBoostPriority) {
+            vTaskPrioritySet(nullptr, mOriginalPriority + 1);
+            mBoosted = true;
+        }
+    }
+
+    ~ScopedTaskPriorityBoost() FL_NO_EXCEPT {
+        if (mBoosted) {
+            vTaskPrioritySet(nullptr, mOriginalPriority);
+        }
+    }
+
+    ScopedTaskPriorityBoost(const ScopedTaskPriorityBoost&) = delete;
+    ScopedTaskPriorityBoost& operator=(const ScopedTaskPriorityBoost&) = delete;
+
+  private:
+    UBaseType_t mOriginalPriority;
+    bool mBoosted;
+};
+
 struct WorkerContext {
     explicit WorkerContext(fl::shared_ptr<CallbackSet> cbs) FL_NO_EXCEPT
         : mCallbacks(fl::move(cbs)),
@@ -472,6 +523,7 @@ struct WorkerContext {
           mManageWifi(false),
           mUsesTls(true),
           mAllowLan(true),
+          mEnableLanWake(true),
           mHasCustomRootCert(false),
           mRollbackConfirmed(false),
           mPendingPromotion(false),
@@ -482,6 +534,8 @@ struct WorkerContext {
           mPollIntervalMs(12000),
           mNetworkRetryMs(15000),
           mSntpRetryMs(30000),
+          mOtaYieldMs(8),
+          mWakeSock(-1),
           mExitSem(xSemaphoreCreateBinary()),
           mTaskHandle(nullptr),
           mTaskStarted(false),
@@ -495,6 +549,7 @@ struct WorkerContext {
     }
 
     ~WorkerContext() FL_NO_EXCEPT {
+        closeLanWakeSocket();
         if (mNvsOpen) {
             nvs_close(mNvsHandle);
             mNvsHandle = 0;
@@ -959,6 +1014,24 @@ struct WorkerContext {
             if (esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg) != ESP_OK) {
                 return false;
             }
+        } else {
+            // Apply Eero 6 / multi-BSSID STA hygiene in RAM to NVS-saved credentials
+            // so boot-time reconnects never stall on a stale channel or BSSID lock.
+            wifi_config_t cur = {};
+            if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK && cur.sta.ssid[0] != 0u) {
+                cur.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+                cur.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+                cur.sta.bssid_set = false;
+                cur.sta.pmf_cfg.capable = true;
+                cur.sta.pmf_cfg.required = false;
+                esp_wifi_set_storage(WIFI_STORAGE_RAM);
+                (void)esp_wifi_set_config(WIFI_IF_STA, &cur);
+                esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+            }
+            volatile u8* vp = static_cast<volatile u8*>(static_cast<void*>(&cur));
+            for (size_t i = 0u; i < sizeof(cur); ++i) {
+                vp[i] = 0u;
+            }
         }
         err = esp_wifi_start();
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
@@ -1230,7 +1303,7 @@ struct WorkerContext {
             url = job.lan;
             use_tls = false;
             auth = nullptr;  // Security rule: never send device key to LAN peer!
-            timeout_ms = 8000;
+            timeout_ms = 4000;
         } else {
             if (!joinUrl(download_url, sizeof(download_url), cStrOrEmpty(mBaseUrl), "download")) {
                 return false;
@@ -1245,15 +1318,108 @@ struct WorkerContext {
         if (mStopRequested.load()) {
             return false;
         }
+        ScopedTaskPriorityBoost priority_boost;
+        const u64 ota_start_ms = nowMs();
+        const size_t largest_free = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+        const size_t rx_reserve = use_lan ? kMaxHttpRxBufBytes : kChunkBytes;
+        const size_t heap_after_rx =
+            (largest_free > rx_reserve) ? (largest_free - rx_reserve) : 0u;
+        size_t chunk_bytes = fl::net::link::selectOtaChunkBytes(heap_after_rx, use_lan);
+        // On LAN, pre-erasing the target size BEFORE opening the full download
+        // stream uses fast 64 KB SPI flash block erases with zero active TCP
+        // socket (avoiding Linux's exponential TCP backoff during bulk erase),
+        // and subsequent 32 KB write-only esp_ota_write() calls complete in
+        // ~105 ms (well under Linux's 200 ms TCP RTO).
+        if (use_lan && chunk_bytes > 32768u) {
+            chunk_bytes = 32768u;
+        }
+        // Keep HTTP RX buffer aligned with rx_reserve so the TLS relay path
+        // never steals 28 KB of heap from mbedTLS's handshake headroom.
+        const size_t rx_buf_bytes =
+            use_lan ? ((chunk_bytes < kMaxHttpRxBufBytes) ? chunk_bytes : kMaxHttpRxBufBytes)
+                    : kChunkBytes;
+
+        // Acquire exclusive OTA slot ownership only once the HTTP response is
+        // live and passes the ESP32 image magic check, so a stalled remote peer
+        // cannot block local Web OTA / ArduinoOTA before any flash write begins.
+        esp32_ota_slot::ScopedSlotLock slot_lock(false);
+        const esp_partition_t* part = nullptr;
+        esp_ota_handle_t slot = 0;
+        bool ota_started = false;
+        u64 t_begin_ms = 0;
+
+        if (use_lan) {
+            // Fast probe: verify LAN reachability, HTTP 200, exact size, and
+            // 0xE9 ESP32 image magic byte, then close the socket BEFORE bulk
+            // erase so TCP never hits zero-window/RTO backoff while erasing.
+            {
+                ScopedHttpClient probe{url, false, nullptr, nullptr, timeout_ms, 512};
+                if (!probe.handle() || esp_http_client_open(probe.handle(), 0) != ESP_OK) {
+                    return false;
+                }
+                const i64 plen = esp_http_client_fetch_headers(probe.handle());
+                const bool pchunked = esp_http_client_is_chunked_response(probe.handle());
+                if (plen < 0 ||
+                    (!pchunked && plen != static_cast<i64>(job.size)) ||
+                    esp_http_client_get_status_code(probe.handle()) != 200) {
+                    return false;
+                }
+                char magic = 0;
+                if (esp_http_client_read(probe.handle(), &magic, 1) != 1 ||
+                    static_cast<u8>(magic) != kEsp32ImageMagic) {
+                    reportError("Invalid ESP32 firmware magic byte");
+                    return false;
+                }
+            }
+            if (mStopRequested.load()) {
+                return false;
+            }
+            if (!slot_lock.tryAcquire()) {
+                if (out_slot_busy) {
+                    *out_slot_busy = true;
+                }
+                reportError("Another OTA update is already in progress");
+                return false;
+            }
+            part = esp_ota_get_next_update_partition(nullptr);
+            if (!part || job.size == 0 || job.size > part->size) {
+                reportError("Firmware does not fit OTA partition");
+                return false;
+            }
+            esp_err_t begin_err = ESP_OK;
+            const u64 b0 = nowMs();
+            {
+                ScopedFlashGate gate(mFlashGate.get());
+                begin_err = esp_ota_begin(part, job.size, &slot);
+            }
+            t_begin_ms = nowMs() - b0;
+            if (begin_err != ESP_OK) {
+                reportError("esp_ota_begin failed");
+                return false;
+            }
+            ota_started = true;
+            if (mStopRequested.load()) {
+                esp_ota_abort(slot);
+                return false;
+            }
+        }
+
+        const u64 open0 = nowMs();
         ScopedHttpClient http{url, use_tls, customCertOrNull(), auth, timeout_ms,
-                              static_cast<i32>(kChunkBytes)};
+                              static_cast<i32>(rx_buf_bytes)};
         if (!http.handle()) {
+            if (ota_started) {
+                esp_ota_abort(slot);
+            }
             return false;
         }
         if (!use_lan) {
             esp_http_client_set_header(http.handle(), "x-link-job", job.id);
         }
         if (esp_http_client_open(http.handle(), 0) != ESP_OK) {
+            if (ota_started) {
+                esp_ota_abort(slot);
+            }
             return false;
         }
         i64 content_len = esp_http_client_fetch_headers(http.handle());
@@ -1261,62 +1427,100 @@ struct WorkerContext {
         if (content_len < 0 ||
             (!is_chunked && content_len != static_cast<i64>(job.size)) ||
             esp_http_client_get_status_code(http.handle()) != 200) {
+            if (ota_started) {
+                esp_ota_abort(slot);
+            }
             return false;
         }
+        const u64 t_open_ms = nowMs() - open0;
 
         fl::vector<char> block;
-        block.resize(kChunkBytes);
+        while (chunk_bytes >= kChunkBytes) {
+            block.resize(chunk_bytes);
+            if (block.size() >= chunk_bytes) {
+                break;
+            }
+            block.clear();
+            chunk_bytes >>= 1u;
+        }
         if (block.size() < kChunkBytes) {
+            if (ota_started) {
+                esp_ota_abort(slot);
+            }
             reportError("Out of memory allocating OTA buffer");
             return false;
         }
+        chunk_bytes = block.size();
 
         mbedtls_sha256_context hash_ctx;
         mbedtls_sha256_init(&hash_ctx);
         if (sha256Starts(&hash_ctx) != 0) {
             mbedtls_sha256_free(&hash_ctx);
+            if (ota_started) {
+                esp_ota_abort(slot);
+            }
             return false;
         }
 
-        // Acquire exclusive OTA slot ownership only once the HTTP response is
-        // live and the first chunk passes the ESP32 image magic check, so a
-        // stalled remote peer cannot block local Web OTA / ArduinoOTA before
-        // any flash write begins.
-        esp32_ota_slot::ScopedSlotLock slot_lock(false);
-        const esp_partition_t* part = nullptr;
-        esp_ota_handle_t slot = 0;
-        bool ota_started = false;
         u32 remaining = job.size;
         u32 written_total = 0;
         bool ok = true;
+        const u32 yield_every_reads = use_lan ? 32u : 4u;
+        constexpr u32 kLanGateBurstBytes = 262144u;  // Release LED gate once per 256 KB on LAN
+        constexpr u32 kLanGateMaxHoldMs = 2500u;     // Hard wall-clock cap well below kMaxFlashHoldMs & 5s WDT
+        u32 lan_burst_bytes = 0;
+        u64 lan_gate_acquired_ms = 0;
+        ScopedFlashGate lan_gate(mFlashGate.get(), false);
+        u64 t_read_ms = 0;
+        u64 t_hash_ms = 0;
+        u64 t_gate_ms = 0;
+        u64 t_flash_ms = 0;
+        u64 t_yield_ms = 0;
+        u32 read_calls = 0;
 
         while (remaining > 0 && !mStopRequested.load()) {
-            const size_t want_chunk = (remaining < kChunkBytes) ? static_cast<size_t>(remaining)
-                                                                : kChunkBytes;
+            // On LAN, hold the LED flash gate across 256 KB bursts (~1.2 s) so
+            // we don't wait 50+ ms per chunk for throttled render loops AND so
+            // single-core ESP32s don't lose TCP/lwIP CPU to render physics.
+            if (use_lan && !lan_gate.isHeld()) {
+                const u64 g0 = nowMs();
+                lan_gate.acquire();
+                const u64 g1 = nowMs();
+                t_gate_ms += (g1 - g0);
+                lan_gate_acquired_ms = g1;
+            }
+            const size_t want_chunk = (remaining < chunk_bytes) ? static_cast<size_t>(remaining)
+                                                                : chunk_bytes;
             size_t filled = 0;
+            u32 reads_since_yield = 0;
+            const u64 r0 = nowMs();
             while (filled < want_chunk && !mStopRequested.load()) {
                 const i32 to_read = static_cast<i32>(want_chunk - filled);
                 int got = esp_http_client_read(http.handle(), block.data() + filled, to_read);
+                ++read_calls;
                 if (got <= 0 || got > to_read || mStopRequested.load()) {
                     ok = false;
                     break;
                 }
                 filled += static_cast<size_t>(got);
-                // Yield between partial TCP/TLS reads so loopTask renders smoothly on single-core MCUs.
-                if (filled < want_chunk) {
+                // Yield periodically between partial TCP/TLS reads so loopTask stays responsive
+                // without throttling fast plain-HTTP LAN streams on every TCP segment.
+                if (filled < want_chunk && ++reads_since_yield >= yield_every_reads) {
+                    reads_since_yield = 0;
                     vTaskDelay(1);
                 }
             }
+            t_read_ms += (nowMs() - r0);
             if (!ok || filled == 0) {
                 ok = false;
                 break;
             }
+            if (written_total == 0 && static_cast<u8>(block[0]) != kEsp32ImageMagic) {
+                reportError("Invalid ESP32 firmware magic byte");
+                ok = false;
+                break;
+            }
             if (!ota_started) {
-                if (static_cast<u8>(block[0]) != kEsp32ImageMagic) {
-                    reportError("Invalid ESP32 firmware magic byte");
-                    ok = false;
-                    break;
-                }
                 if (!slot_lock.tryAcquire()) {
                     if (out_slot_busy) {
                         *out_slot_busy = true;
@@ -1337,10 +1541,12 @@ struct WorkerContext {
                 const size_t ota_begin_size = job.size;
 #endif
                 esp_err_t begin_err = ESP_OK;
+                const u64 b0 = nowMs();
                 {
                     ScopedFlashGate gate(mFlashGate.get());
                     begin_err = esp_ota_begin(part, ota_begin_size, &slot);
                 }
+                t_begin_ms = nowMs() - b0;
                 if (begin_err != ESP_OK) {
                     reportError("esp_ota_begin failed");
                     ok = false;
@@ -1348,17 +1554,41 @@ struct WorkerContext {
                 }
                 ota_started = true;
             }
-            // Hash in RAM BEFORE acquiring the flash gate so LED pause covers ONLY SPI flash write.
+            // Hash in RAM BEFORE SPI flash write.
+            const u64 h0 = nowMs();
             if (sha256Update(&hash_ctx, block.data(), filled) != 0) {
                 ok = false;
                 break;
             }
+            t_hash_ms += (nowMs() - h0);
             esp_err_t write_err = ESP_OK;
             bool synced_with_leds = false;
-            {
+            if (use_lan) {
+                // If a slow/stalled LAN read pushed the gate hold near its
+                // wall-clock cap, cycle the gate BEFORE esp_ota_write() so
+                // LedIdleFlashGate never times out mid-write.
+                if (lan_gate.isHeld() && (nowMs() - lan_gate_acquired_ms) >= kLanGateMaxHoldMs) {
+                    lan_gate.release();
+                    vTaskDelay(1);
+                    const u64 g0 = nowMs();
+                    lan_gate.acquire();
+                    const u64 g1 = nowMs();
+                    t_gate_ms += (g1 - g0);
+                    lan_gate_acquired_ms = g1;
+                    lan_burst_bytes = 0;
+                }
+                const u64 f0 = nowMs();
+                synced_with_leds = lan_gate.wasSynced();
+                write_err = esp_ota_write(slot, block.data(), filled);
+                t_flash_ms += (nowMs() - f0);
+            } else {
+                const u64 g0 = nowMs();
                 ScopedFlashGate gate(mFlashGate.get());
+                const u64 f0 = nowMs();
+                t_gate_ms += (f0 - g0);
                 synced_with_leds = gate.wasSynced();
                 write_err = esp_ota_write(slot, block.data(), filled);
+                t_flash_ms += (nowMs() - f0);
             }
             if (write_err != ESP_OK) {
                 ok = false;
@@ -1367,12 +1597,30 @@ struct WorkerContext {
             remaining -= static_cast<u32>(filled);
             written_total += static_cast<u32>(filled);
             reportProgress(written_total, job.size);
-            // When an LED animation is actively rendering, yield briefly so 1-2 clean
-            // uninterrupted frames shift onto the strip before the next 4 KB flash write.
-            if (synced_with_leds && remaining > 0) {
-                vTaskDelay(pdMS_TO_TICKS(kOtaFrameYieldMs));
+
+            if (use_lan) {
+                lan_burst_bytes += static_cast<u32>(filled);
+                const bool hold_budget_hit =
+                    lan_gate.isHeld() && (nowMs() - lan_gate_acquired_ms) >= kLanGateMaxHoldMs;
+                if (remaining > 0 && (lan_burst_bytes >= kLanGateBurstBytes || hold_budget_hit)) {
+                    lan_burst_bytes = 0;
+                    lan_gate.release();
+                    if (synced_with_leds && mOtaYieldMs > 0) {
+                        const u64 y0 = nowMs();
+                        const TickType_t yield_ticks = pdMS_TO_TICKS(mOtaYieldMs);
+                        vTaskDelay(yield_ticks > 0 ? yield_ticks : 1);
+                        t_yield_ms += (nowMs() - y0);
+                    }
+                }
+            } else if (synced_with_leds && remaining > 0 && mOtaYieldMs > 0 &&
+                       (chunk_bytes >= 65536u || (written_total & 0xFFFFu) == 0u)) {
+                const u64 y0 = nowMs();
+                const TickType_t yield_ticks = pdMS_TO_TICKS(mOtaYieldMs);
+                vTaskDelay(yield_ticks > 0 ? yield_ticks : 1);
+                t_yield_ms += (nowMs() - y0);
             }
         }
+        lan_gate.release();
 
         // For chunked streams, reject oversized payloads carrying trailing bytes.
         if (ok && remaining == 0 && is_chunked) {
@@ -1472,6 +1720,20 @@ struct WorkerContext {
         // selected partition or erase pending NVS metadata before reboot.
         slot_lock.markRebootArmed();
 
+        const u64 elapsed_ms = (nowMs() > ota_start_ms) ? (nowMs() - ota_start_ms) : 1u;
+        const u32 kbps = static_cast<u32>(
+            (static_cast<u64>(written_total) * 1000u) / (elapsed_ms * 1024u));
+        FL_WARN("[Link] OTA " << (use_lan ? "LAN" : "relay")
+                << " complete: " << written_total << "B (chunk=" << chunk_bytes
+                << "B) in " << static_cast<u32>(elapsed_ms) << "ms (" << kbps
+                << " KB/s) [open=" << static_cast<u32>(t_open_ms)
+                << " begin=" << static_cast<u32>(t_begin_ms)
+                << " read=" << static_cast<u32>(t_read_ms)
+                << "(" << read_calls << "c) hash=" << static_cast<u32>(t_hash_ms)
+                << " gate=" << static_cast<u32>(t_gate_ms)
+                << " flash=" << static_cast<u32>(t_flash_ms)
+                << " yield=" << static_cast<u32>(t_yield_ms) << "]");
+
         setStatusUnconditional(fl::net::link::Status::REBOOTING);
         invokeBeforeReboot();
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -1502,9 +1764,86 @@ struct WorkerContext {
         }
     }
 
+    void openLanWakeSocket() FL_NO_EXCEPT {
+        if (!mAllowLan || !mEnableLanWake || mWakeSock >= 0) {
+            return;
+        }
+        int fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (fd < 0) {
+            return;
+        }
+        int reuse = 1;
+        (void)::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        int flags = ::fcntl(fd, F_GETFL, 0);
+        if (flags >= 0) {
+            (void)::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        }
+        struct sockaddr_in addr = {};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(fl::net::link::kLanWakePort);
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        if (::bind(fd, static_cast<struct sockaddr*>(static_cast<void*>(&addr)), sizeof(addr)) != 0) {
+            ::close(fd);
+            return;
+        }
+        mWakeSock = fd;
+    }
+
+    void closeLanWakeSocket() FL_NO_EXCEPT {
+        if (mWakeSock >= 0) {
+            ::close(mWakeSock);
+            mWakeSock = -1;
+        }
+    }
+
+    /// Sleep up to wait_ms, waking immediately if a valid LAN UDP wake nudge
+    /// arrives on port 8132 and the minimum wake rate-limit has elapsed.
+    bool waitOrLanWake(u32 wait_ms, u64 last_poll_ms) FL_NO_EXCEPT {
+        if (mWakeSock < 0) {
+            vTaskDelay(pdMS_TO_TICKS(wait_ms));
+            return false;
+        }
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(mWakeSock, &rfds);
+        struct timeval tv = {};
+        tv.tv_sec = static_cast<time_t>(wait_ms / 1000u);
+        tv.tv_usec = static_cast<suseconds_t>((wait_ms % 1000u) * 1000u);
+        int ready = ::select(mWakeSock + 1, &rfds, nullptr, nullptr, &tv);
+        if (ready < 0) {
+            closeLanWakeSocket();
+            vTaskDelay(pdMS_TO_TICKS(wait_ms));
+            return false;
+        }
+        if (ready == 0 || !FD_ISSET(mWakeSock, &rfds)) {
+            return false;
+        }
+        bool matched = false;
+        char buf[96];
+        for (int i = 0; i < 8; ++i) {
+            int got = ::recvfrom(mWakeSock, buf, sizeof(buf), MSG_DONTWAIT, nullptr, nullptr);
+            if (got <= 0) {
+                break;
+            }
+            if (fl::net::link::isValidLanWakePacket(buf, static_cast<size_t>(got),
+                                                    cStrOrEmpty(mHostname))) {
+                matched = true;
+            }
+        }
+        const u64 now = nowMs();
+        if (matched && (last_poll_ms == 0 || (now - last_poll_ms) >= kMinLanWakeGapMs)) {
+            return true;
+        }
+        // Throttle unmatched/rate-limited UDP packets on port 8132 so LAN
+        // broadcast noise can never busy-spin workerLoop() on single-core MCUs.
+        const TickType_t backoff_ticks = pdMS_TO_TICKS(50);
+        vTaskDelay(backoff_ticks > 0 ? backoff_ticks : 1);
+        return false;
+    }
+
     void workerLoop() FL_NO_EXCEPT {
         bool sntp_started = false;
-        bool wifi_retried_once = false;
+        u8 wifi_boot_retries = 0;
         u64 last_wifi_retry_ms = nowMs();
         u64 last_sntp_retry_ms = 0;
         u64 sntp_wait_start_ms = 0;
@@ -1515,6 +1854,7 @@ struct WorkerContext {
             const u64 now = nowMs();
 
             if (!hasIpAddress()) {
+                closeLanWakeSocket();
                 mConnected.store(false);
                 sntp_wait_start_ms = 0;
                 consecutive_poll_fails = 0;
@@ -1522,11 +1862,13 @@ struct WorkerContext {
                 if (mStopRequested.load()) {
                     break;
                 }
-                const u32 retry_wait = wifi_retried_once ? mNetworkRetryMs : kInitialWifiRetryMs;
+                const u32 retry_wait = (wifi_boot_retries < 3u) ? kInitialWifiRetryMs : mNetworkRetryMs;
                 if (mManageWifi && !esp32_wifi_sta::isPortalStaOwned() &&
                     (now - last_wifi_retry_ms) >= retry_wait) {
                     last_wifi_retry_ms = now;
-                    wifi_retried_once = true;
+                    if (wifi_boot_retries < 3u) {
+                        ++wifi_boot_retries;
+                    }
                     esp_wifi_connect();
                 }
                 vTaskDelay(pdMS_TO_TICKS(250));
@@ -1534,7 +1876,8 @@ struct WorkerContext {
             }
 
             mConnected.store(true);
-            wifi_retried_once = false;
+            wifi_boot_retries = 0;
+            openLanWakeSocket();
 
             if (mUsesTls && ::time(nullptr) < kMinValidEpoch) {
                 setStatus(fl::net::link::Status::SYNCING_TIME);
@@ -1617,8 +1960,12 @@ struct WorkerContext {
                 }
             }
 
-            vTaskDelay(pdMS_TO_TICKS(250));
+            if (waitOrLanWake(250, last_poll_ms)) {
+                last_poll_ms = 0;
+            }
         }
+
+        closeLanWakeSocket();
 
         bool deferred_stop = false;
         {
@@ -1659,6 +2006,7 @@ struct WorkerContext {
     bool mManageWifi;
     bool mUsesTls;
     bool mAllowLan;
+    bool mEnableLanWake;
     bool mHasCustomRootCert;
     bool mRollbackConfirmed;
     bool mPendingPromotion;
@@ -1669,11 +2017,14 @@ struct WorkerContext {
     u32 mPollIntervalMs;
     u32 mNetworkRetryMs;
     u32 mSntpRetryMs;
+    u32 mOtaYieldMs;
+    int mWakeSock;
 
     fl::vector<char> mBaseUrl;
     fl::vector<char> mInviteCode;
     fl::vector<char> mRootCertPem;
     fl::vector<char> mNvsNamespace;
+    fl::vector<char> mHostname;
     char mBearer[7 + fl::net::link::kKeyHexLen + 1];
     char mPendingJobId[fl::net::link::kJobIdHexLen + 1];
     char mPendingJobSha[fl::net::link::kSha256HexLen + 1];
@@ -1864,7 +2215,8 @@ private:
         if (!copyCString(ctx->mBaseUrl, base) ||
             !copyCString(ctx->mInviteCode, options.invite_code) ||
             !copyCString(ctx->mRootCertPem, options.root_cert_pem) ||
-            !copyCString(ctx->mNvsNamespace, nvs_ns)) {
+            !copyCString(ctx->mNvsNamespace, nvs_ns) ||
+            !copyCString(ctx->mHostname, options.hostname)) {
             ctx->reportError("Out of memory copying FastLED Link options");
             return false;
         }
@@ -1873,6 +2225,8 @@ private:
         ctx->mUsesTls = (fl::strncmp(base, "https://", 8u) == 0);
         ctx->mHasCustomRootCert = has_custom_root;
         ctx->mAllowLan = options.allow_lan;
+        ctx->mEnableLanWake = options.enable_lan_wake;
+        ctx->mOtaYieldMs = options.ota_yield_ms <= 500 ? options.ota_yield_ms : 500;
         ctx->mPollIntervalMs = options.poll_interval_ms >= 1000 ? options.poll_interval_ms : 1000;
         ctx->mNetworkRetryMs = options.network_retry_ms >= 2000 ? options.network_retry_ms : 2000;
         ctx->mSntpRetryMs = options.sntp_retry_ms >= 5000 ? options.sntp_retry_ms : 5000;

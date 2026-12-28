@@ -114,6 +114,18 @@ struct Options {
     /// Allow non-HTTPS base_url (e.g. local test broker on 127.0.0.1 or LAN).
     /// Disabled by default; production deployments should keep this false.
     bool allow_insecure_http = false;
+
+    /// Optional yield (ms) between OTA flash write chunks when LEDs are
+    /// actively rendering. With adaptive 16-64 KB chunks, 8 ms adds < 0.25 s
+    /// total across a 1.5 MB image while keeping LED animations responsive.
+    /// Set to 0 for maximum OTA throughput.
+    u32 ota_yield_ms = 8;
+
+    /// Listen on UDP port 8132 for unauthenticated LAN wake nudges from
+    /// `fbuild deploy --ota` when allow_lan is true. The UDP packet carries no
+    /// credentials or URL; it only triggers an immediate authenticated poll to
+    /// base_url (rate-limited to at most once every 2 s).
+    bool enable_lan_wake = true;
 };
 
 }  // namespace link
