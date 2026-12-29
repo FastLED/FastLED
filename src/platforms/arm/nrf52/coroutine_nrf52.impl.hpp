@@ -100,6 +100,7 @@ public:
             task.reset();
             return nullptr;
         }
+        registerActive(impl);
         return task;
     }
 
@@ -108,21 +109,62 @@ public:
     }
 
     void stop() FL_NO_EXCEPT override {
-        if (!mTask) {
-            return;
-        }
-        mShouldStop.store(true);
-        TaskHandle_t handle = mTask;
+        TaskHandle_t handle = nullptr;
+        taskENTER_CRITICAL();
+        handle = mTask;
         mTask = nullptr;
+        mShouldStop.store(true);
         mCompleted.store(true);
-        vTaskDelete(handle);
+        unregisterActiveLocked(this);
+        taskEXIT_CRITICAL();
+        if (handle) {
+            vTaskDelete(handle);
+        }
     }
 
     bool isRunning() const FL_NO_EXCEPT override {
         return !mCompleted.load();
     }
 
+    static void markCurrentTaskExiting() FL_NO_EXCEPT {
+        TaskHandle_t current = xTaskGetCurrentTaskHandle();
+        taskENTER_CRITICAL();
+        for (size_t i = 0; i < kMaxTrackedTasks; ++i) {
+            TaskCoroutineNrf52* inst = sActiveTasks[i];
+            if (inst && inst->mTask == current) {
+                inst->mTask = nullptr;
+                inst->mCompleted.store(true);
+                sActiveTasks[i] = nullptr;
+                break;
+            }
+        }
+        taskEXIT_CRITICAL();
+    }
+
 private:
+    static constexpr size_t kMaxTrackedTasks = 16;
+    static TaskCoroutineNrf52* sActiveTasks[kMaxTrackedTasks];
+
+    static void registerActive(TaskCoroutineNrf52* inst) FL_NO_EXCEPT {
+        taskENTER_CRITICAL();
+        for (size_t i = 0; i < kMaxTrackedTasks; ++i) {
+            if (sActiveTasks[i] == nullptr) {
+                sActiveTasks[i] = inst;
+                break;
+            }
+        }
+        taskEXIT_CRITICAL();
+    }
+
+    static void unregisterActiveLocked(TaskCoroutineNrf52* inst) FL_NO_EXCEPT {
+        for (size_t i = 0; i < kMaxTrackedTasks; ++i) {
+            if (sActiveTasks[i] == inst) {
+                sActiveTasks[i] = nullptr;
+                break;
+            }
+        }
+    }
+
     TaskCoroutineNrf52() = default;
 
     static void task_entry(void* param) FL_NO_EXCEPT {
@@ -144,6 +186,8 @@ private:
     fl::atomic<bool> mShouldStop{false};
 };
 
+TaskCoroutineNrf52* TaskCoroutineNrf52::sActiveTasks[TaskCoroutineNrf52::kMaxTrackedTasks] = {};
+
 ICoroutineRuntime& ICoroutineRuntime::instance() FL_NO_EXCEPT {
     return fl::Singleton<CoroutineRuntimeNrf52>::instance();
 }
@@ -158,6 +202,7 @@ TaskCoroutinePtr createTaskCoroutine(fl::string name,
 }
 
 void ICoroutineTask::exitCurrent() FL_NO_EXCEPT {
+    TaskCoroutineNrf52::markCurrentTaskExiting();
     vTaskDelete(nullptr);
     while (true) {}
 }

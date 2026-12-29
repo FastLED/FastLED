@@ -251,7 +251,7 @@ void AutoResearchRemoteControl::bindSystemMethods(fl::Remote& remote) {
         };
         auto handle = fl::task::coroutine(cfg);
         fl::json result{nullptr};
-        if (handle.is_valid()) {
+        if (handle.is_valid() && handle.isRunning()) {
             while (!st->done.load(fl::memory_order_acquire)) {
                 FastLED.watchdog().feed();
                 fl::delay(1, false);
@@ -294,7 +294,7 @@ void AutoResearchRemoteControl::bindSystemMethods(fl::Remote& remote) {
         };
         auto handle = fl::task::coroutine(cfg);
         fl::json result{nullptr};
-        if (handle.is_valid()) {
+        if (handle.is_valid() && handle.isRunning()) {
             while (!st->done.load(fl::memory_order_acquire)) {
                 FastLED.watchdog().feed();
                 fl::delay(1, false);

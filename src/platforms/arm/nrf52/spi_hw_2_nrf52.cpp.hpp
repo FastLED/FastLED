@@ -111,7 +111,7 @@ bool SPIDualNRF52::begin(const SpiHw2::Config& config) {
     nrf_spim_disable(mSPIM0);
     nrf_spim_disable(mSPIM1);
 
-    // Configure SPIM0 (lane 0 — drives shared SCK)
+    // Configure SPIM0 (lane 0 -- drives shared SCK)
     nrf_spim_pins_set(mSPIM0, mClockPin, mData0Pin, NRF_SPIM_PIN_NOT_CONNECTED);
     nrf_spim_configure(mSPIM0, NRF_SPIM_MODE_0, NRF_SPIM_BIT_ORDER_MSB_FIRST);
 
@@ -167,7 +167,7 @@ void SPIDualNRF52::end() {
     cleanup();
 }
 
-DMABuffer SPIDualNRF52::acquireDMABuffer(size_t total_size) {
+DMABuffer SPIDualNRF52::acquireDMABuffer(size_t bytes_per_lane) {
     if (!mInitialized) {
         return DMABuffer(SPIError::NOT_INITIALIZED);
     }
@@ -179,24 +179,27 @@ DMABuffer SPIDualNRF52::acquireDMABuffer(size_t total_size) {
         }
     }
 
-    // Validate size against platform max (256KB for embedded systems)
+    // For dual-lane SPI: total size = bytes_per_lane * 2 (interleaved), matching
+    // SpiHw2Stub, SPIDualRP2040, SPIDualSAMD21, MultiLaneDevice, and spi_manager.
+    constexpr size_t num_lanes = 2;
     constexpr size_t MAX_SIZE = 256 * 1024;
-    if (total_size > MAX_SIZE) {
+    if (bytes_per_lane > MAX_SIZE / num_lanes) {
         return DMABuffer(SPIError::BUFFER_TOO_LARGE);
     }
+    const size_t total_size = bytes_per_lane * num_lanes;
 
     // Reallocate buffer only if we need more capacity
-    if (total_size > mMaxBytesPerLane) {
+    if (bytes_per_lane > mMaxBytesPerLane) {
         // Release old buffer
         mDMABuffer.reset();
 
-        // Allocate new DMABuffer with the exact requested total size
+        // Allocate new DMABuffer with total interleaved size
         mDMABuffer = DMABuffer(total_size);
         if (!mDMABuffer.ok()) {
             return DMABuffer(SPIError::ALLOCATION_FAILED);
         }
 
-        mMaxBytesPerLane = total_size;
+        mMaxBytesPerLane = bytes_per_lane;
     }
 
     mBufferAcquired = true;

@@ -28,12 +28,6 @@ FASTLED_FORCE_INLINE void dwt_enable_cycle_counter() FL_NO_EXCEPT {
   *dwt_ctrl |= 1u;       // DWT.CYCCNTENA = 1
 }
 
-FASTLED_FORCE_INLINE bool dwt_cycle_counter_enabled() FL_NO_EXCEPT {
-  volatile fl::u32* demcr = (volatile fl::u32*)DEMCR_ADDR;
-  volatile fl::u32* dwt_ctrl = (volatile fl::u32*)DWT_CTRL_ADDR;
-  return ((*demcr & (1u << 24)) != 0u) && ((*dwt_ctrl & 1u) != 0u);
-}
-
 FASTLED_FORCE_INLINE fl::u32 dwt_cyccnt() FL_NO_EXCEPT {
   volatile fl::u32* cyccnt = (volatile fl::u32*)DWT_CYCCNT_ADDR;
   return *cyccnt;
@@ -46,7 +40,9 @@ FASTLED_FORCE_INLINE void delay_cycles_dwt(fl::u32 cycles) FL_NO_EXCEPT {
   // which wraps at 67.1s instead of 0xFFFFFFFF). Only spin on DWT when it is
   // already enabled; otherwise use a 3-cycle ARM Thumb-2 loop so we never hang
   // forever waiting on a stopped CYCCNT (#5915).
-  if (dwt_cycle_counter_enabled()) {
+  volatile fl::u32* demcr = (volatile fl::u32*)DEMCR_ADDR;
+  volatile fl::u32* dwt_ctrl = (volatile fl::u32*)DWT_CTRL_ADDR;
+  if (((*demcr & (1u << 24)) != 0u) && ((*dwt_ctrl & 1u) != 0u)) {
     fl::u32 start = dwt_cyccnt();
     while ((fl::u32)(dwt_cyccnt() - start) < cycles) { }
     return;

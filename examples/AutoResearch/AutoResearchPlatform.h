@@ -32,7 +32,7 @@ constexpr int defaultTxPin() {
     return 5;  // ESP32-P4: Connect GPIO 5 (TX) to GPIO 6 (RX) with jumper wire
 #elif defined(FL_IS_TEENSY_4X)
     return 1;  // Teensy 4.x: any GPIO works for TX
-#elif defined(FL_IS_NRF52)
+#elif defined(FL_IS_NRF52)  // ok platform specific - XIAO nRF52840 Sense bench jumper pin D0
     return 0;  // XIAO nRF52840 Sense: D0 (P0.02) <-> D1 (P0.03) jumper wire
 #elif defined(FL_IS_ESP_32DEV)
     // ESP32 (classic): GPIO 33 → GPIO 34 jumper. GPIO34 is input-only
@@ -66,7 +66,7 @@ constexpr int defaultRxPin() {
     return 6;  // ESP32-P4: jumper wire from GPIO 5
 #elif defined(FL_IS_TEENSY_4X)
     return 2;  // Teensy 4.x: FlexPWM-capable pin, jumper wire from pin 1
-#elif defined(FL_IS_NRF52)
+#elif defined(FL_IS_NRF52)  // ok platform specific - XIAO nRF52840 Sense bench jumper pin D1
     return 1;  // XIAO nRF52840 Sense: D1 (P0.03) jumper wire from D0 (P0.02)
 #elif defined(FL_IS_ESP_32DEV)
     return 34;  // ESP32 (classic): input-only pad, jumper wire from GPIO 33.
@@ -96,7 +96,7 @@ constexpr int defaultRxBufferSize() {
 #if defined(FL_IS_TEENSY_4X)  // ok platform specific - the buffer is tuned to the free SRAM of each bench board
     return 1000 * 32 + 100;
 #elif defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) || \
-    defined(FL_IS_ESP_32C5) || defined(FL_IS_RP) || defined(FL_IS_NRF52)
+    defined(FL_IS_ESP_32C5) || defined(FL_IS_RP) || defined(FL_IS_NRF52)  // ok platform specific - buffer sized to each bench board's SRAM tier
     return 100 * 32 + 100;
 #elif defined(FL_IS_ESP_32DEV)
     return 1000 * 32 + 100;

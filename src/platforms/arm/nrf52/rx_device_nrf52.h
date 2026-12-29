@@ -5,9 +5,9 @@
 /// @file platforms/arm/nrf52/rx_device_nrf52.h
 /// @brief Hardware oversampling RX capture device for Nordic nRF52 (#5916).
 ///
-/// Uses GPIOTE (first-edge trigger) -> PPI (one-shot fork) -> SPIM EasyDMA
-/// MISO sampling at 8 MHz (125 ns/bit = 1 byte/us) for zero-CPU, zero-ISR
-/// waveform capture on nRF52840/52833 (SPIM3) and nRF52832 (SPIM2).
+/// Uses SPIM EasyDMA MISO sampling at 8 MHz (125 ns/bit = 1 byte/us) for
+/// zero-CPU, zero-ISR waveform capture on nRF52840/52833 (SPIM3) and
+/// nRF52832 (SPIM2).
 
 #include "platforms/arm/nrf52/is_nrf52.h"
 
@@ -24,8 +24,11 @@ class Nrf52SpimRxDevice : public RxDevice {
   public:
     static fl::shared_ptr<RxDevice> create(int pin) FL_NO_EXCEPT;
 
+    /// Returns true while an RX capture owns the SPIM3 peripheral.
+    static bool isSpim3Active() FL_NO_EXCEPT;
+
     bool begin(const RxConfig& config) FL_NO_EXCEPT override;
-    const char* lastBeginError() const FL_NO_EXCEPT override { return mLastBeginError; }
+    const char* lastBeginError() const FL_NO_EXCEPT override;
     bool finished() const FL_NO_EXCEPT override;
     RxWaitResult wait(u32 timeout_ms) FL_NO_EXCEPT override;
     fl::result<u32, DecodeError> decode(const ChipsetTiming4Phase& timing,
@@ -43,19 +46,25 @@ class Nrf52SpimRxDevice : public RxDevice {
 
     void stopHardware() FL_NO_EXCEPT;
     void extractEdgesFromDma() FL_NO_EXCEPT;
+    void finalizeIfEnded() FL_NO_EXCEPT;
 
     int mPin;
     u32 mHwPin;
     bool mPinValid;
     bool mArmed;
     bool mFinished;
+    bool mHitIdle;
     bool mStartLow;
+    RxWaitResult mLastWaitResult;
+    u32 mNsPerBit;
     u32 mSignalRangeMinNs;
     u32 mSignalRangeMaxNs;
     u32 mSkipSignals;
     const char* mLastBeginError;
     fl::vector<u8> mDmaBuf;
     fl::vector<EdgeTime> mEdges;
+
+    static Nrf52SpimRxDevice* sActiveOwner;
 };
 
 }  // namespace fl

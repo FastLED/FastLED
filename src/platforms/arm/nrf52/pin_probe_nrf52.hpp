@@ -9,7 +9,7 @@
 /// only Arduino pins D0..D10 (0..10) are safe external header GPIOs.
 /// Pins 11..32 drive onboard RGB LEDs, VBAT sense/enable, LSM6DS3TR-C IMU
 /// power/I2C/INT, PDM microphone, BQ25100 battery charger, P25Q16H QSPI flash,
-/// and NFC antenna pads — probing them risks hanging QSPI or pulsing power
+/// and NFC antenna pads -- probing them risks hanging QSPI or pulsing power
 /// rails.
 
 #include "fl/stl/has_include.h"
@@ -18,7 +18,7 @@
 
 #if FL_HAS_INCLUDE(<variant.h>)
 FL_EXTERN_C_BEGIN
-#include <variant.h>  // IWYU pragma: keep — PINS_COUNT
+#include <variant.h>  // IWYU pragma: keep -- PINS_COUNT
 FL_EXTERN_C_END
 #endif
 

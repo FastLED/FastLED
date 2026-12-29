@@ -93,7 +93,7 @@ class Nrf52PwmChannelDriver : public IChannelDriver {
             const u16 t1h = static_cast<u16>((t1 + t2) > t0h ? (t1 + t2) : (t0h + 1u));
             const u16 top = static_cast<u16>((t1 + t2 + t3) > t1h ? (t1 + t2 + t3) : (t1h + 1u));
             const u8 xtra0 = ch->getExtraZeroBitsPerByte();
-            const u8 bits_per_byte = static_cast<u8>(8u + xtra0);
+            const u16 bits_per_byte = static_cast<u16>(8u + static_cast<u16>(xtra0));
             const u32 reset_us = (timing.reset_us > 0) ? timing.reset_us : 50u;
 
             ch->setInUse(true);
@@ -124,7 +124,9 @@ class Nrf52PwmChannelDriver : public IChannelDriver {
                 continue;
             }
 
-            // Configure pin output low with high drive before enabling PWM
+            // Configure pin output low with high drive before enabling PWM and
+            // hold low for reset_us so even the first frame after a high idle
+            // sees a valid latch/reset interval.
             nrf_gpio_cfg(hw_pin,
                          NRF_GPIO_PIN_DIR_OUTPUT,
                          NRF_GPIO_PIN_INPUT_DISCONNECT,
@@ -132,10 +134,7 @@ class Nrf52PwmChannelDriver : public IChannelDriver {
                          NRF_GPIO_PIN_H0H1,
                          NRF_GPIO_PIN_NOSENSE);
             nrf_gpio_pin_clear(hw_pin);
-            if (mHasShown) {
-                fl::delayMicroseconds(reset_us);
-            }
-            mHasShown = true;
+            fl::delayMicroseconds(reset_us);
 
             startPlayback(hw_pin, top);
         }
@@ -157,7 +156,6 @@ class Nrf52PwmChannelDriver : public IChannelDriver {
 
   private:
     fl::vector<ChannelDataPtr> mEnqueued;
-    bool mHasShown = false;
 
     static bool spinAcquireSequenceBuffer(u32 timeout_ms = 1000u) FL_NO_EXCEPT {
         const u32 start_ms = fl::millis();

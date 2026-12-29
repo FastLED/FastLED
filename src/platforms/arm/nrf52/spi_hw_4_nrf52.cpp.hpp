@@ -13,6 +13,7 @@
 
 #include "platforms/arm/nrf52/spi_hw_4_nrf52.h"
 #include "platforms/arm/nrf52/pin_map_nrf52.h"
+#include "platforms/arm/nrf52/rx_device_nrf52.h"
 #include "platforms/arm/nrf52/spi_detranspose_nrf52.h"
 #include "fl/stl/allocator.h"
 #include "fl/stl/cstring.h"
@@ -102,6 +103,11 @@ bool SPIQuadNRF52::begin(const SpiHw4::Config& config) {
     const bool has_d3 = (config.data3_pin >= 0) &&
                         fl::platforms::nrf52ResolvePin(config.data3_pin, hw_d3);
 
+    if (has_d3 && Nrf52SpimRxDevice::isSpim3Active()) {
+        FL_WARN("SPIQuadNRF52: Cannot claim SPIM3 for lane 3 while Nrf52SpimRxDevice is active");
+        return false;
+    }
+
     // Store resolved Nordic hardware pins
     mClockPin = hw_clk;
     mData0Pin = hw_d0;
@@ -143,7 +149,7 @@ bool SPIQuadNRF52::begin(const SpiHw4::Config& config) {
         freq = NRF_SPIM_FREQ_125K;
     }
 
-    // Configure SPIM0 (lane 0 — drives shared SCK). Leave disabled until
+    // Configure SPIM0 (lane 0 -- drives shared SCK). Leave disabled until
     // startTransmission() so GPIO holds MOSI/SCK idle-LOW between frames
     // and never blocks other peripherals (e.g. PWM) from using the same pin.
     nrf_spim_pins_set(mSPIM0, mClockPin, mData0Pin, NRF_SPIM_PIN_NOT_CONNECTED);
@@ -190,7 +196,7 @@ void SPIQuadNRF52::end() {
     cleanup();
 }
 
-DMABuffer SPIQuadNRF52::acquireDMABuffer(size_t total_size) {
+DMABuffer SPIQuadNRF52::acquireDMABuffer(size_t bytes_per_lane) {
     if (!mInitialized) {
         return DMABuffer(SPIError::NOT_INITIALIZED);
     }
@@ -202,24 +208,27 @@ DMABuffer SPIQuadNRF52::acquireDMABuffer(size_t total_size) {
         }
     }
 
-    // Validate size against platform max (256KB for embedded systems)
+    // For quad-lane SPI: total size = bytes_per_lane * 4 (interleaved), matching
+    // SpiHw4Stub, SPIQuadRP2040, SPIQuadSAMD51, MultiLaneDevice, and spi_manager.
+    constexpr size_t num_lanes = 4;
     constexpr size_t MAX_SIZE = 256 * 1024;
-    if (total_size > MAX_SIZE) {
+    if (bytes_per_lane > MAX_SIZE / num_lanes) {
         return DMABuffer(SPIError::BUFFER_TOO_LARGE);
     }
+    const size_t total_size = bytes_per_lane * num_lanes;
 
     // Reallocate buffer only if we need more capacity
-    if (total_size > mMaxBytesPerLane) {
+    if (bytes_per_lane > mMaxBytesPerLane) {
         // Release old buffer
         mDMABuffer.reset();
 
-        // Allocate new DMABuffer with the exact requested total size
+        // Allocate new DMABuffer with total interleaved size
         mDMABuffer = DMABuffer(total_size);
         if (!mDMABuffer.ok()) {
             return DMABuffer(SPIError::ALLOCATION_FAILED);
         }
 
-        mMaxBytesPerLane = total_size;
+        mMaxBytesPerLane = bytes_per_lane;
     }
 
     mBufferAcquired = true;

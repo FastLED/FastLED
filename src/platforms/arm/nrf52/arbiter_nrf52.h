@@ -134,7 +134,9 @@ namespace fl {
 /// per-`(pin, timing)` `.bss` buffers.
 template <int PWM_ID>
 struct Nrf52PwmSequenceState {
-    static constexpr u16 kMaxBufferCount = 32u * FASTLED_NRF52_MAXIMUM_PIXELS_PER_STRING;
+    // 36 entries/pixel covers both RGBW (4*8=32) and RGB with _XTRA0=4
+    // (3*(8+4)=36, e.g. GE8822 / GW6205_400) for all FASTLED_NRF52_MAXIMUM_PIXELS_PER_STRING.
+    static constexpr u16 kMaxBufferCount = 36u * FASTLED_NRF52_MAXIMUM_PIXELS_PER_STRING;
     FL_ALIGNAS(4) static u16 sBuffer[kMaxBufferCount];
     static u16 sValidElements;
     static volatile u32 sInUse;

@@ -32,7 +32,7 @@
 
 #if defined(FL_IS_NRF52)
 // IWYU pragma: begin_keep
-#include <nrf.h>  // ok include — NRF_WDT, NRF_POWER, NVIC_SystemReset
+#include <nrf.h>  // ok include -- NRF_WDT, NRF_POWER, NVIC_SystemReset
 // IWYU pragma: end_keep
 #endif
 
@@ -166,6 +166,8 @@ FL_ALWAYS_INLINE void nrf52BootGuardEarly(fl::u32 escape_boots, fl::u32 timeout_
 }  // namespace fl
 
 #define FL_WATCHDOG_BOOT_GUARD_IMPL(escape_boots, early_timeout_ms)            \
+    FL_STATIC_ASSERT((escape_boots) >= 1u && (escape_boots) <= 8u,             \
+                     "nRF52 GPREGRET2 3-bit boot counter supports escape_boots in 1..8"); \
     extern "C" void fl_nrf52_boot_guard_preinit(void) {                        \
         ::fl::platforms::nrf52BootGuardEarly((escape_boots),                   \
                                              (early_timeout_ms));              \
