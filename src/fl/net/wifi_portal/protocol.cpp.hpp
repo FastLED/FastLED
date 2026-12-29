@@ -931,6 +931,18 @@ bool CredentialTable::decodeBlob(fl::span<const u8> blob) FL_NO_EXCEPT {
 // LinkHealthWatchdog (Anti-Wedge L3 / Zombie-Connected Escalation Engine)
 // ---------------------------------------------------------------------------
 
+bool LinkHealthWatchdog::isZombie() const FL_NO_EXCEPT {
+    return mEscalationLevel > 0u;
+}
+
+u8 LinkHealthWatchdog::escalationLevel() const FL_NO_EXCEPT {
+    return mEscalationLevel;
+}
+
+u8 LinkHealthWatchdog::consecutiveFailures() const FL_NO_EXCEPT {
+    return mConsecutiveFailures;
+}
+
 void LinkHealthWatchdog::reset() FL_NO_EXCEPT {
     mFirstFailureMs = 0u;
     mLastEscalationMs = 0u;
@@ -970,7 +982,7 @@ void LinkHealthWatchdog::reportHealth(bool healthy, u32 now_ms) FL_NO_EXCEPT {
         mFirstFailureMs = now_ms;
         mHasFailureWindow = true;
     }
-    if (mConsecutiveFailures < 250u) {
+    if (mConsecutiveFailures < 255u) {
         ++mConsecutiveFailures;
     }
 }
@@ -1079,15 +1091,16 @@ void RoamController::setInhibited(bool inhibited) FL_NO_EXCEPT {
 }
 
 bool RoamController::isFlapBudgetExhausted(u32 now_ms, u8 max_switches,
-                                           u32 window_ms) const FL_NO_EXCEPT {
-    if (max_switches == 0u) return true;
-    u8 recent = 0u;
+                                           u32 window_ms) FL_NO_EXCEPT {
+    // Discard expired timestamps before the millisecond clock can wrap.
+    size_t recent = 0u;
     for (size_t i = 0u; i < mSwitchHistoryCount; ++i) {
         if (static_cast<u32>(now_ms - mSwitchHistoryMs[i]) < window_ms) {
-            ++recent;
+            mSwitchHistoryMs[recent++] = mSwitchHistoryMs[i];
         }
     }
-    return recent >= max_switches;
+    mSwitchHistoryCount = recent;
+    return recent >= max_switches || recent == kMaxSwitchHistory;
 }
 
 bool RoamController::evaluateProactiveSwitch(const CredentialTable& table,
@@ -3013,8 +3026,11 @@ void PeerFloodGuard::prune(u32 now_ms) FL_NO_EXCEPT {
         }
     }
     for (size_t i = 0u; i < kMaxBackoffPeers; ++i) {
-        if (mBackoffs[i].mInUse &&
-            static_cast<u32>(now_ms - mBackoffs[i].mStartMs) >= mBackoffs[i].mDurationMs) {
+        // Keep the failure count for one retry window after the deadline.
+        const auto& entry = mBackoffs[i];
+        const u32 age = now_ms - entry.mStartMs;
+        if (entry.mInUse && age >= entry.mDurationMs &&
+            age - entry.mDurationMs >= kRejoinBackoffMaxMs) {
             mBackoffs[i] = PeerBackoffRecord{};
         }
     }
@@ -3177,8 +3193,11 @@ bool PeerHealScheduler::isOnCooldown(const char* ap_ssid, u32 now_ms) const FL_N
 
 void PeerHealScheduler::prune(u32 now_ms) FL_NO_EXCEPT {
     for (size_t i = 0u; i < kMaxHealCooldownEntries; ++i) {
-        if (mCooldowns[i].mInUse &&
-            static_cast<u32>(now_ms - mCooldowns[i].mStartMs) >= mCooldowns[i].mDurationMs) {
+        // Keep the failure count for one retry window after the deadline.
+        const auto& entry = mCooldowns[i];
+        const u32 age = now_ms - entry.mStartMs;
+        if (entry.mInUse && age >= entry.mDurationMs &&
+            age - entry.mDurationMs >= kPeerHealMaxCooldownMs) {
             mCooldowns[i] = CooldownEntry{};
         }
     }
@@ -3699,6 +3718,11 @@ bool verifyBulletinSignature(fl::span<const u8, kFleetKeyBytes> fleet_key,
     return ok;
 }
 
+void BulletinInbox::beginScan() FL_NO_EXCEPT {
+    mAuthScanAccepted = 0u;
+    mOpenScanAccepted = 0u;
+}
+
 void BulletinInbox::clear() FL_NO_EXCEPT {
     for (size_t i = 0u; i < kMaxBulletinDedup; ++i) {
         mAuthDedup[i] = DedupEntry{};
@@ -3802,6 +3826,10 @@ bool BulletinInbox::canExecuteNudge(u32 now_ms, u32 cooldown_ms) const FL_NO_EXC
 void BulletinInbox::recordNudgeExecuted(u32 now_ms) FL_NO_EXCEPT {
     mLastNudgeMs = now_ms;
     mHasExecutedNudge = true;
+}
+
+SoftApRole SoftApBeaconMux::activeRole() const FL_NO_EXCEPT {
+    return mRole;
 }
 
 void SoftApBeaconMux::reset(u32 now_ms) FL_NO_EXCEPT {

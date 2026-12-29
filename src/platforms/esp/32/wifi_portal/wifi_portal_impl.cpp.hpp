@@ -109,7 +109,6 @@ using fl::net::wifi_portal::formatScanJson;
 using fl::net::wifi_portal::formatSetupApSsid;
 using fl::net::wifi_portal::formatStatusJson;
 using fl::net::wifi_portal::hexToBytes;
-using fl::net::wifi_portal::isBulletinSsid;
 using fl::net::wifi_portal::isCaptiveProbePath;
 using fl::net::wifi_portal::isSelfSetupAp;
 using fl::net::wifi_portal::kBeaconBufCap;
@@ -221,12 +220,10 @@ inline const u8* asBytesPtr(const char* s) FL_NO_EXCEPT {
     return static_cast<const u8*>(static_cast<const void*>(s));
 }
 
-inline void setNonBlocking(int fd) FL_NO_EXCEPT {
-    if (fd < 0) return;
+inline bool setNonBlocking(int fd) FL_NO_EXCEPT {
+    if (fd < 0) return false;
     const int flags = fcntl(fd, F_GETFL, 0);
-    if (flags >= 0) {
-        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-    }
+    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
 }
 
 inline void closeSocket(int& fd) FL_NO_EXCEPT {
@@ -437,6 +434,7 @@ struct SharedState {
     // Timing state
     u32 mDisconnectedSinceMs = 0u;
     u32 mLastStaRetryMs = 0u;
+    u32 mLastPortalAttemptMs = 0u;
     u32 mLastTxnRetryMs = 0u;
     u32 mLastBeaconMs = 0u;
     u32 mLastPruneMs = 0u;
@@ -552,6 +550,10 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mSessEvtCount = 0u;
             mState->mTxn.cancel();
             mState->mActive = true;
+            mState->mEvtGotIp = false;
+            mState->mEvtDisconnected = false;
+            mState->mEvtScanDone = false;
+            mState->mLastPortalAttemptMs = now - kTxnRetryIntervalMs;
             mState->mStatusDirty = true;
             mState->mSavedCallbackPending = false;
             mState->mDisconnectedSinceMs = now;
@@ -709,6 +711,10 @@ class Esp32WifiPortal : public IWifiPortal {
             owned_ap = mState->mOwnedApNetif;
             mState->mOwnedApNetif = nullptr;
             if (!rollback_on_stop && mState->mOwnedWifiInit) {
+                mState->mSnapshot.mWifiConnected = false;
+                mState->mSnapshot.mIp[0] = '\0';
+                mState->mSnapshot.mSsid[0] = '\0';
+                mState->mSnapshot.mRssi = 0;
                 owned_wifi = true;
                 mState->mOwnedWifiInit = false;
                 owned_sta = mState->mOwnedStaNetif;
@@ -798,6 +804,7 @@ class Esp32WifiPortal : public IWifiPortal {
         bool ok = false;
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            if (!mState->mActive) return false;
             ok = mState->mCredTable.upsert(ssid, pass, priority, false);
             if (ok) {
                 mState->mSnapshot.mSavedNetworkCount =
@@ -805,10 +812,7 @@ class Esp32WifiPortal : public IWifiPortal {
                 mState->mStatusDirty = true;
             }
         }
-        if (ok) {
-            saveCredentialTableToNvs();
-        }
-        return ok;
+        return ok && saveCredentialTableToNvs();
     }
 
     bool removeNetwork(const char* ssid) FL_NO_EXCEPT override {
@@ -818,6 +822,7 @@ class Esp32WifiPortal : public IWifiPortal {
         NetworkRecord replacement;
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            if (!mState->mActive) return false;
             ok = mState->mCredTable.remove(ssid);
             if (ok) {
                 mState->mSnapshot.mSavedNetworkCount =
@@ -835,8 +840,8 @@ class Esp32WifiPortal : public IWifiPortal {
                 }
             }
         }
+        if (ok) ok = saveCredentialTableToNvs();
         if (ok) {
-            saveCredentialTableToNvs();
             // Keep native WIFI_STORAGE_FLASH synced so forgotten SSID never resurrects on reboot
             wifi_config_t flash_cfg = {};
             if (esp_wifi_get_config(WIFI_IF_STA, &flash_cfg) == ESP_OK) {
@@ -869,15 +874,13 @@ class Esp32WifiPortal : public IWifiPortal {
         bool ok = false;
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            if (!mState->mActive) return false;
             ok = mState->mCredTable.pin(ssid, pinned);
             if (ok) {
                 mState->mStatusDirty = true;
             }
         }
-        if (ok) {
-            saveCredentialTableToNvs();
-        }
-        return ok;
+        return ok && saveCredentialTableToNvs();
     }
 
     void reportLinkHealth(bool healthy) FL_NO_EXCEPT override {
@@ -886,8 +889,7 @@ class Esp32WifiPortal : public IWifiPortal {
         fl::unique_lock<fl::mutex> lock(mState->mMutex);
         const bool was_zombie = mState->mHealthWd.isZombie();
         mState->mHealthWd.reportHealth(healthy, now);
-        mState->mSnapshot.mLinkHealthy = !mState->mHealthWd.isZombie();
-        mState->mSnapshot.mZombieEscalations = mState->mHealthWd.escalationLevel();
+        syncHealthSnapshotLocked();
         if (healthy && was_zombie && mState->mSnapshot.mPortalActive &&
             mState->mSnapshot.mWifiConnected && !mState->mPortalTeardownPending) {
             // L3 recovered after Level-3 zombie escalation opened Setup AP:
@@ -974,16 +976,16 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mSnapshot.mHasFleetKey = true;
             mState->mStatusDirty = true;
         }
+        bool saved = false;
         nvs_handle_t h = 0;
         if (nvs_open(ns, NVS_READWRITE, &h) == ESP_OK) {
-            if (nvs_set_str(h, kNvsFleetKeyName, hex) == ESP_OK) {
-                nvs_commit(h);
-            }
+            saved = nvs_set_str(h, kNvsFleetKeyName, hex) == ESP_OK &&
+                    nvs_commit(h) == ESP_OK;
             nvs_close(h);
         }
         scrubBuffer(key, sizeof(key));
         scrubBuffer(hex, sizeof(hex));
-        return true;
+        return saved;
     }
 
     bool clearFleetToken() FL_NO_EXCEPT override {
@@ -998,14 +1000,16 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mSnapshot.mHasFleetKey = false;
             mState->mStatusDirty = true;
         }
+        bool saved = false;
         nvs_handle_t h = 0;
         if (nvs_open(ns, NVS_READWRITE, &h) == ESP_OK) {
-            nvs_erase_key(h, kNvsFleetKeyName);
-            nvs_commit(h);
+            const esp_err_t err = nvs_erase_key(h, kNvsFleetKeyName);
+            saved = err == ESP_ERR_NVS_NOT_FOUND ||
+                    (err == ESP_OK && nvs_commit(h) == ESP_OK);
             nvs_close(h);
         }
         loadFleetKeyFromNvs(nullptr);
-        return true;
+        return saved;
     }
 
     bool hasFleetKey() const FL_NO_EXCEPT override {
@@ -1173,7 +1177,7 @@ class Esp32WifiPortal : public IWifiPortal {
         scrubBuffer(blob, sizeof(blob));
     }
 
-    void saveCredentialTableToNvs() FL_NO_EXCEPT {
+    bool saveCredentialTableToNvs() FL_NO_EXCEPT {
         u8 blob[kCredentialBlobCap] = {};
         size_t len = 0u;
         char ns[16] = {};
@@ -1182,16 +1186,16 @@ class Esp32WifiPortal : public IWifiPortal {
             copyFixedStr(ns, sizeof(ns), mState->mNvsTableNs);
             len = mState->mCredTable.encodeBlob(fl::span<u8>(blob, sizeof(blob)));
         }
-        if (len == 0u) return;
-
+        bool saved = false;
         nvs_handle_t h = 0;
-        if (nvs_open(ns, NVS_READWRITE, &h) == ESP_OK) {
-            if (nvs_set_blob(h, kNvsTableBlobKey, blob, len) == ESP_OK) {
-                nvs_commit(h);
-            }
+        if (len && nvs_open(ns, NVS_READWRITE, &h) == ESP_OK) {
+            saved = nvs_set_blob(h, kNvsTableBlobKey, blob, len) == ESP_OK &&
+                    nvs_commit(h) == ESP_OK;
             nvs_close(h);
         }
         scrubBuffer(blob, sizeof(blob));
+        if (!saved) FL_WARN("[WifiPortal] failed to persist network table");
+        return saved;
     }
 
     bool readFleetKeyFromNamespace(const char* ns, fl::span<u8, kFleetKeyBytes> out_key) FL_NO_EXCEPT {
@@ -1296,6 +1300,9 @@ class Esp32WifiPortal : public IWifiPortal {
             const wifi_event_sta_disconnected_t* disc =
                 static_cast<const wifi_event_sta_disconnected_t*>(event_data);
             st->mEvtDisconnected = true;
+            // The event loop serializes callbacks. Keep only the latest STA
+            // state when several transitions arrive between poll calls.
+            st->mEvtGotIp = false;
             st->mLastDisconnectReason = disc ? disc->reason : 0u;
             st->mEvtDisconnectedSsid[0] = '\0';
             if (disc && disc->ssid_len > 0u) {
@@ -1320,6 +1327,7 @@ class Esp32WifiPortal : public IWifiPortal {
         fl::unique_lock<fl::mutex> lock(st->mMutex);
         if (!st->mActive) return;
         st->mEvtGotIp = true;
+        st->mEvtDisconnected = false;
         st->mEvtConnectedSsid[0] = '\0';
         st->mEvtIp[0] = '\0';
         st->mEvtRssi = 0;
@@ -1355,36 +1363,42 @@ class Esp32WifiPortal : public IWifiPortal {
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
             return false;
         }
+        esp_netif_t* sta = nullptr;
         if (!esp_netif_get_handle_from_ifkey("WIFI_STA_DEF")) {
-            esp_netif_t* sta = esp_netif_create_default_wifi_sta();
-            fl::unique_lock<fl::mutex> lock(mState->mMutex);
-            mState->mOwnedStaNetif = sta;
+            sta = esp_netif_create_default_wifi_sta();
+            if (!sta) return false;
         }
-
+        // Commit ownership only after startup. begin() hasn't marked the
+        // portal active yet, so stop() cannot unwind a partial init.
+        bool initialized_here = false;
         wifi_mode_t mode = WIFI_MODE_NULL;
         if (esp_wifi_get_mode(&mode) != ESP_OK) {
             wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
             if (esp_wifi_init(&cfg) != ESP_OK) {
+                if (sta) esp_netif_destroy_default_wifi(sta);
                 return false;
             }
+            initialized_here = true;
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
             phy_bbpll_en_usb(true);
 #endif
-            {
-                fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                mState->mOwnedWifiInit = true;
-            }
-            if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK) {
-                return false;
-            }
-        } else if (mode == WIFI_MODE_NULL) {
-            esp_wifi_set_mode(WIFI_MODE_STA);
         }
-
-        err = esp_wifi_start();
-        if (err != ESP_OK && err != ESP_ERR_WIFI_CONN && err != ESP_ERR_INVALID_STATE) {
-            FL_WARN("[WifiPortal] esp_wifi_start err=" << static_cast<i32>(err));
+        err = (initialized_here || mode == WIFI_MODE_NULL)
+                  ? esp_wifi_set_mode(WIFI_MODE_STA) : ESP_OK;
+        if (err == ESP_OK) {
+            err = esp_wifi_start();
+            if (err == ESP_ERR_WIFI_CONN || err == ESP_ERR_INVALID_STATE) err = ESP_OK;
+        }
+        if (err != ESP_OK) {
+            FL_WARN("[WifiPortal] Wi-Fi startup err=" << static_cast<i32>(err));
+            if (initialized_here) esp_wifi_deinit();
+            if (sta) esp_netif_destroy_default_wifi(sta);
             return false;
+        }
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            if (initialized_here) mState->mOwnedWifiInit = true;
+            if (sta) mState->mOwnedStaNetif = sta;
         }
         // Anti-wedge Eero 6 / mesh hygiene: disable modem sleep so DTIM/beacon
         // jitter never wedges STA in L2-associated / L3-dead zombie mode.
@@ -1473,19 +1487,23 @@ class Esp32WifiPortal : public IWifiPortal {
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             if (mState->mSnapshot.mPortalActive) return;
+            mState->mLastPortalAttemptMs = now;
             copyFixedStr(ap_ssid, sizeof(ap_ssid), mState->mSnapshot.mApSsid);
             if (mState->mLastHomeChannel >= 1u && mState->mLastHomeChannel <= 11u) {
                 ap_channel = mState->mLastHomeChannel;
             }
         }
 
+        if (!openPortalSockets()) {
+            FL_WARN("[WifiPortal] Setup AP needs both DNS and HTTP listeners");
+            return;
+        }
         esp32_wifi_sta::setPortalStaOwned(true);
         if (!applySingleSoftApSsid(ap_ssid, ap_channel, false)) {
+            closePortalSockets();
             FL_WARN("[WifiPortal] failed to start Setup AP " << ap_ssid);
             return;
         }
-
-        openPortalSockets();
 
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
@@ -1526,19 +1544,19 @@ class Esp32WifiPortal : public IWifiPortal {
         }
     }
 
-    void openPortalSockets() FL_NO_EXCEPT {
+    bool openPortalSockets() FL_NO_EXCEPT {
         closePortalSockets();
 
         int dns_fd = lwip_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
         if (dns_fd >= 0) {
             int reuse = 1;
             lwip_setsockopt(dns_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-            setNonBlocking(dns_fd);
             struct sockaddr_in addr = {};
             addr.sin_family = AF_INET;
             addr.sin_port = htons(53u);
             addr.sin_addr.s_addr = htonl(INADDR_ANY);
-            if (lwip_bind(dns_fd, asSockaddr(&addr), sizeof(addr)) == 0) {
+            if (setNonBlocking(dns_fd) &&
+                lwip_bind(dns_fd, asSockaddr(&addr), sizeof(addr)) == 0) {
                 mState->mDnsFd = dns_fd;
             } else {
                 lwip_close(dns_fd);
@@ -1549,18 +1567,21 @@ class Esp32WifiPortal : public IWifiPortal {
         if (http_fd >= 0) {
             int reuse = 1;
             lwip_setsockopt(http_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-            setNonBlocking(http_fd);
             struct sockaddr_in addr = {};
             addr.sin_family = AF_INET;
             addr.sin_port = htons(80u);
             addr.sin_addr.s_addr = htonl(INADDR_ANY);
-            if (lwip_bind(http_fd, asSockaddr(&addr), sizeof(addr)) == 0 &&
+            if (setNonBlocking(http_fd) &&
+                lwip_bind(http_fd, asSockaddr(&addr), sizeof(addr)) == 0 &&
                 lwip_listen(http_fd, 4) == 0) {
                 mState->mHttpListenFd = http_fd;
             } else {
                 lwip_close(http_fd);
             }
         }
+        if (mState->mDnsFd >= 0 && mState->mHttpListenFd >= 0) return true;
+        closePortalSockets();
+        return false;
     }
 
     void closePortalSockets() FL_NO_EXCEPT {
@@ -2022,11 +2043,10 @@ class Esp32WifiPortal : public IWifiPortal {
 
         // Intercept FLB1-* 802.11 SSID Bulletin-Board "Punch-Through" Beacons FIRST
         // ("ignore this SSID name for internet; check the bulletin board / rescue")
-        if (isBulletinSsid(ssid)) {
+        BulletinMessage bm;
+        if (parseBulletinSsid(ssid, rec.rssi, bm)) {
             if (mState->mOptions.enable_bulletin_beacons) {
-                BulletinMessage bm;
-                if (parseBulletinSsid(ssid, rec.rssi, bm) &&
-                    mState->mBulletinInbox.accept(
+                if (mState->mBulletinInbox.accept(
                         bm, mState->mOwnNodeHash,
                         fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
                         mState->mHasFleetKey, now)) {
@@ -2043,7 +2063,9 @@ class Esp32WifiPortal : public IWifiPortal {
                         mState->mBulletinInbox.recordNudgeExecuted(now);
                         mState->mReqForceReconnect = true;
                     } else if (bm.mOp == BulletinOp::SOS_NEED_CREDS &&
-                               mState->mSnapshot.mWifiConnected && !inhibited) {
+                               !mState->mPendingHealEval &&
+                               mState->mHealSched.shouldStartScan(
+                                   now, mState->mSnapshot.mWifiConnected, inhibited, mState->mOptions)) {
                         mState->mPendingHealEval = true;
                     } else if (bm.mOp == BulletinOp::CREDS_READY &&
                                !mState->mSnapshot.mWifiConnected &&
@@ -2202,6 +2224,7 @@ class Esp32WifiPortal : public IWifiPortal {
                     mState->mShareTarget = heal_target;
                     mState->mShareAttempts = 1u;
                     mState->mShareMaxAttempts = 1u;  // 1 sibling per periodic pass
+                    mState->mHealSched.onOffline();
                     mState->mSnapshot.mWifiConnected = false;
                     mState->mSnapshot.mIp[0] = '\0';
                     mState->mSnapshot.mSharingPeers = true;
@@ -2625,6 +2648,17 @@ class Esp32WifiPortal : public IWifiPortal {
         mState->mStatusDirty = true;
     }
 
+    void syncHealthSnapshotLocked() FL_NO_EXCEPT {
+        const bool healthy = !mState->mHealthWd.isZombie();
+        const u8 level = mState->mHealthWd.escalationLevel();
+        if (mState->mSnapshot.mLinkHealthy != healthy ||
+            mState->mSnapshot.mZombieEscalations != level) {
+            mState->mSnapshot.mLinkHealthy = healthy;
+            mState->mSnapshot.mZombieEscalations = level;
+            mState->mStatusDirty = true;
+        }
+    }
+
     void pollLinkHealthWatchdog(u32 now) FL_NO_EXCEPT {
         // Auto-ingest L3/Link health telemetry from fl::net::Link if co-running
         bool bridge_healthy = true;
@@ -2642,8 +2676,7 @@ class Esp32WifiPortal : public IWifiPortal {
             const bool inhibited = mState->mRoam.isInhibited() || mState->mSnapshot.mPortalActive;
             act = mState->mHealthWd.evaluate(
                 now, mState->mSnapshot.mWifiConnected, inhibited, mState->mOptions);
-            mState->mSnapshot.mLinkHealthy = !mState->mHealthWd.isZombie();
-            mState->mSnapshot.mZombieEscalations = mState->mHealthWd.escalationLevel();
+            syncHealthSnapshotLocked();
             if (act != HealthAction::NONE) {
                 copyFixedStr(current_ssid, sizeof(current_ssid), mState->mSnapshot.mSsid);
                 mState->mStatusDirty = true;
@@ -2984,6 +3017,7 @@ class Esp32WifiPortal : public IWifiPortal {
                 if (found) {
                     mState->mShareTarget = next_peer;
                     ++mState->mShareAttempts;
+                    mState->mHealSched.onOffline();
                     mState->mSnapshot.mWifiConnected = false;
                     mState->mSnapshot.mIp[0] = '\0';
                     mState->mSharePhase = SharePhase::JOIN_PEER;
@@ -3463,7 +3497,8 @@ class Esp32WifiPortal : public IWifiPortal {
             } else {
                 if (!mState->mSnapshot.mPortalActive) {
                     if (static_cast<u32>(now - mState->mDisconnectedSinceMs) >=
-                        mState->mOptions.offline_grace_ms) {
+                            mState->mOptions.offline_grace_ms &&
+                        static_cast<u32>(now - mState->mLastPortalAttemptMs) >= kTxnRetryIntervalMs) {
                         should_start_portal = true;
                     }
                 }

@@ -885,6 +885,50 @@ FL_TEST_CASE("wifi_portal - bidirectional P2P session key exchange and 8-device 
     }
 }
 
+FL_TEST_CASE("wifi_portal - recovery limits and timer rollover") {
+    FL_SUBCASE("maximum failure threshold triggers and saturates") {
+        Options opts;
+        opts.zombie_timeout_ms = 1u;
+        opts.zombie_fail_threshold = 255u;
+        LinkHealthWatchdog wd;
+        wd.onOnline(0u);
+        for (u32 i = 1u; i <= 254u; ++i) wd.reportHealth(false, i);
+        FL_CHECK_EQ(wd.evaluate(254u, true, false, opts), HealthAction::NONE);
+        wd.reportHealth(false, 255u);
+        FL_CHECK_EQ(wd.evaluate(255u, true, false, opts), HealthAction::SOFT_RECONNECT);
+        wd.reportHealth(false, 256u);
+        FL_CHECK_EQ(wd.consecutiveFailures(), 255u);
+    }
+
+    FL_SUBCASE("oversized flap budget stays bounded and expired history cannot revive") {
+        RoamController roam;
+        for (u32 i = 0u; i < 8u; ++i) roam.recordSwitch(i);
+        FL_CHECK(roam.isFlapBudgetExhausted(10u, 9u, 100u));
+        FL_CHECK(!roam.isFlapBudgetExhausted(110u, 1u, 100u));
+        FL_CHECK(!roam.isFlapBudgetExhausted(10u, 1u, 100u));
+    }
+
+    FL_SUBCASE("pruning between attempts preserves exponential backoff") {
+        PeerFloodGuard guard;
+        guard.recordPeerBackoff("Busy", 0u);
+        guard.prune(6000u);
+        FL_CHECK(!guard.isPeerBackedOff("Busy", 6000u));
+        guard.recordPeerBackoff("Busy", 6000u);
+        FL_CHECK(guard.isPeerBackedOff("Busy", 12000u));
+        guard.clearPeerBackoff("Busy");
+        FL_CHECK(!guard.isPeerBackedOff("Busy", 12000u));
+
+        PeerHealScheduler sched;
+        sched.recordAttempt("Setup", false, 0u, 1000u);
+        sched.prune(1100u);
+        FL_CHECK(!sched.isOnCooldown("Setup", 1100u));
+        sched.recordAttempt("Setup", false, 1100u, 1000u);
+        FL_CHECK(sched.isOnCooldown("Setup", 2200u));
+        sched.recordAttempt("Setup", true, 3200u, 1000u);
+        FL_CHECK(!sched.isOnCooldown("Setup", 4200u));
+    }
+}
+
 FL_TEST_CASE("wifi_portal - Round 1 Anti-Wedge: LinkHealthWatchdog and pinned golden credentials") {
     FL_SUBCASE("LinkHealthWatchdog progressive escalation, OTA inhibit, cooldown, and recovery") {
         Options opts;

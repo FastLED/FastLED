@@ -224,9 +224,9 @@ class LinkHealthWatchdog {
     HealthAction evaluate(u32 now_ms, bool wifi_connected, bool inhibited,
                           const Options& opts) FL_NO_EXCEPT;
 
-    bool isZombie() const FL_NO_EXCEPT { return mEscalationLevel > 0u; }
-    u8 escalationLevel() const FL_NO_EXCEPT { return mEscalationLevel; }
-    u8 consecutiveFailures() const FL_NO_EXCEPT { return mConsecutiveFailures; }
+    bool isZombie() const FL_NO_EXCEPT;
+    u8 escalationLevel() const FL_NO_EXCEPT;
+    u8 consecutiveFailures() const FL_NO_EXCEPT;
 
   private:
     u32 mFirstFailureMs = 0u;
@@ -359,7 +359,7 @@ class RoamController {
     bool isInhibited() const FL_NO_EXCEPT { return mInhibited; }
 
     i8 ewmaRssi() const FL_NO_EXCEPT;
-    bool isFlapBudgetExhausted(u32 now_ms, u8 max_switches, u32 window_ms) const FL_NO_EXCEPT;
+    bool isFlapBudgetExhausted(u32 now_ms, u8 max_switches, u32 window_ms) FL_NO_EXCEPT;
 
     /// Evaluate whether a proactive RAM-tested switch should occur based on
     /// `scan` results. Returns true ONLY after all anti-hysteresis & anti-wedge
@@ -822,10 +822,7 @@ class BulletinInbox {
     BulletinInbox() FL_NO_EXCEPT = default;
 
     void clear() FL_NO_EXCEPT;
-    void beginScan() FL_NO_EXCEPT {
-        mAuthScanAccepted = 0u;
-        mOpenScanAccepted = 0u;
-    }
+    void beginScan() FL_NO_EXCEPT;
 
     /// Validate auth, self-echo, target hash, per-scan flood budget, and
     /// per-source monotonic sequence window. Authenticated and unauthenticated
@@ -881,7 +878,7 @@ class SoftApBeaconMux {
               u32 portal_window_ms = kSoftApPortalWindowMs,
               u32 bulletin_window_ms = kSoftApBulletinWindowMs) FL_NO_EXCEPT;
 
-    SoftApRole activeRole() const FL_NO_EXCEPT { return mRole; }
+    SoftApRole activeRole() const FL_NO_EXCEPT;
 
   private:
     SoftApRole mRole = SoftApRole::SETUP_PORTAL;
