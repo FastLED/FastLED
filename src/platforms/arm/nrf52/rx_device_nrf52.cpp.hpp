@@ -1,0 +1,327 @@
+// IWYU pragma: private
+
+/// @file platforms/arm/nrf52/rx_device_nrf52.cpp.hpp
+/// @brief Hardware SPIM EasyDMA oversampling RX capture for nRF52 (#5916).
+
+#include "platforms/arm/nrf52/is_nrf52.h"
+
+#if defined(FL_IS_NRF52)
+
+#include "platforms/arm/nrf52/rx_device_nrf52.h"
+#include "platforms/arm/nrf52/pin_map_nrf52.h"
+#include "fl/channels/rx/decode_ws2812.h"
+#include "fl/log/log.h"
+#include "fl/stl/cstring.h"
+#include "fl/stl/chrono.h"
+#include "fl/system/yield.h"
+
+FL_EXTERN_C_BEGIN
+#include <nrf.h>         // IWYU pragma: keep
+#include <nrf_gpio.h>    // IWYU pragma: keep
+#include <nrf_spim.h>    // IWYU pragma: keep
+FL_EXTERN_C_END
+
+namespace fl {
+
+namespace {
+
+// Dedicated RX capture resources on nRF52:
+// - SPIM3 on nRF52840/52833 (dedicated high-speed SPIM with internal RX clock
+//   sampling, completely separate from TWIM0/TWIM1/SPIM0); SPIM2 fallback on
+//   nRF52832.
+// - Started immediately in begin() (rather than GPIOTE->PPI triggered) so there
+//   is zero hardware trigger blind spot on the very first rising edge (PPI->SPIM
+//   startup takes ~500 ns, which clipped WS2812 bit 0 on silicon).
+constexpr u32 kRxSampleRateHz = 8000000u;  // 8 MHz -> 125 ns/bit, 1 byte/us
+constexpr u32 kRxNsPerBit = 125u;
+constexpr u32 kRxMinResetNs = 350000u;     // >= 350 us so WS2812B-V5 (280 us) reset is recognized
+constexpr size_t kRxDefaultDmaBytes = 6144u;   // 6.144 ms (lead-in + frame + reset)
+constexpr size_t kRxMaxDmaBytes = 16384u;      // 16.384 ms (~500 WS2812B LEDs + lead-in)
+
+inline NRF_SPIM_Type* nrf52RxSpim() FL_NO_EXCEPT {
+#if defined(NRF_SPIM3)
+    return NRF_SPIM3;
+#else
+    return NRF_SPIM2;
+#endif
+}
+
+}  // namespace
+
+fl::shared_ptr<RxDevice> Nrf52SpimRxDevice::create(int pin) FL_NO_EXCEPT {
+    return fl::make_shared<Nrf52SpimRxDevice>(pin);
+}
+
+Nrf52SpimRxDevice::Nrf52SpimRxDevice(int pin) FL_NO_EXCEPT
+    : mPin(pin)
+    , mHwPin(0)
+    , mPinValid(false)
+    , mArmed(false)
+    , mFinished(false)
+    , mStartLow(true)
+    , mSignalRangeMinNs(100)
+    , mSignalRangeMaxNs(100000)
+    , mSkipSignals(0)
+    , mLastBeginError(nullptr) {
+    mPinValid = platforms::nrf52ResolvePin(pin, mHwPin);
+}
+
+Nrf52SpimRxDevice::~Nrf52SpimRxDevice() FL_NO_EXCEPT {
+    stopHardware();
+}
+
+void Nrf52SpimRxDevice::stopHardware() FL_NO_EXCEPT {
+    // Stop and disable SPIM peripheral
+    NRF_SPIM_Type* spim = nrf52RxSpim();
+    if (spim->ENABLE != 0u) {
+        spim->TASKS_STOP = 1u;
+        const u32 t0 = fl::millis();
+        while (spim->EVENTS_STOPPED == 0u &&
+               static_cast<u32>(fl::millis() - t0) < 5u) {
+        }
+        nrf_spim_disable(spim);
+    }
+    spim->EVENTS_STARTED = 0u;
+    spim->EVENTS_END = 0u;
+    spim->EVENTS_STOPPED = 0u;
+}
+
+bool Nrf52SpimRxDevice::begin(const RxConfig& config) FL_NO_EXCEPT {
+    stopHardware();
+    mEdges.clear();
+    mArmed = false;
+    mFinished = false;
+    mLastBeginError = nullptr;
+
+    if (!mPinValid) {
+        mLastBeginError = "Invalid nRF52 RX pin";
+        return false;
+    }
+
+    mStartLow = config.start_low;
+    mSignalRangeMinNs = config.signal_range_min_ns;
+    mSignalRangeMaxNs = (config.signal_range_max_ns > 0) ? config.signal_range_max_ns : 100000u;
+    mSkipSignals = config.skip_signals;
+
+    // Size EasyDMA capture buffer: 1 byte = 1 us at 8 MHz.
+    // Include ~2 ms lead-in + trailing reset margin so immediate SPIM start
+    // captures the very first rising edge with zero trigger latency.
+    size_t target_bytes = kRxDefaultDmaBytes;
+    if (config.buffer_size > 0) {
+        const size_t est = (config.buffer_size * 3u) / 4u + 2048u;
+        if (est > target_bytes) {
+            target_bytes = (est > kRxMaxDmaBytes) ? kRxMaxDmaBytes : est;
+        }
+    }
+    if (mDmaBuf.size() < target_bytes) {
+        mDmaBuf.resize(target_bytes);
+    }
+    if (mDmaBuf.size() < target_bytes) {
+        mLastBeginError = "Failed to allocate nRF52 RX EasyDMA buffer";
+        return false;
+    }
+    fl::memset(mDmaBuf.data(), mStartLow ? 0x00 : 0xFF, target_bytes);
+
+    // Configure RX pin as input (keep input buffer connected)
+    nrf_gpio_cfg_input(mHwPin, NRF_GPIO_PIN_NOPULL);
+
+    // Configure SPIM for MISO-only EasyDMA oversampling at 8 MHz (125 ns/bit).
+    // PSEL.SCK and PSEL.MOSI are disconnected so only MISO is sampled.
+    NRF_SPIM_Type* spim = nrf52RxSpim();
+    nrf_spim_disable(spim);
+    nrf_spim_pins_set(spim, NRF_SPIM_PIN_NOT_CONNECTED, NRF_SPIM_PIN_NOT_CONNECTED, mHwPin);
+    nrf_spim_configure(spim, NRF_SPIM_MODE_0, NRF_SPIM_BIT_ORDER_MSB_FIRST);
+    nrf_spim_frequency_set(spim, NRF_SPIM_FREQ_8M);
+    spim->TXD.PTR = 0u;
+    spim->TXD.MAXCNT = 0u;
+    spim->RXD.PTR = reinterpret_cast<u32>(mDmaBuf.data());  // ok reinterpret cast
+    spim->RXD.MAXCNT = static_cast<u32>(target_bytes);
+    spim->SHORTS = 0u;
+    spim->INTENCLR = 0xFFFFFFFFu;
+    spim->EVENTS_STARTED = 0u;
+    spim->EVENTS_END = 0u;
+    spim->EVENTS_STOPPED = 0u;
+    nrf_spim_enable(spim);
+
+    // Start sampling immediately so SPIM is already clocking when TX begins.
+    spim->TASKS_START = 1u;
+    mArmed = true;
+    return true;
+}
+
+bool Nrf52SpimRxDevice::finished() const FL_NO_EXCEPT {
+    if (mFinished) {
+        return true;
+    }
+    if (!mArmed) {
+        return false;
+    }
+    NRF_SPIM_Type* spim = nrf52RxSpim();
+    return spim->EVENTS_END != 0u;
+}
+
+void Nrf52SpimRxDevice::extractEdgesFromDma() FL_NO_EXCEPT {
+    mEdges.clear();
+    NRF_SPIM_Type* spim = nrf52RxSpim();
+    size_t captured_bytes = spim->RXD.AMOUNT;
+    if (captured_bytes == 0 || captured_bytes > mDmaBuf.size()) {
+        captured_bytes = mDmaBuf.size();
+    }
+
+    const u8* data = mDmaBuf.data();
+    const bool idle_high = !mStartLow;
+    const u8 idle_byte = idle_high ? 0xFFu : 0x00u;
+    const u32 idle_stop_ns = (mSignalRangeMaxNs > kRxMinResetNs)
+                                 ? mSignalRangeMaxNs
+                                 : kRxMinResetNs;
+    const u32 idle_stop_bits = (idle_stop_ns + kRxNsPerBit - 1u) / kRxNsPerBit;
+
+    bool have_active = false;
+    bool cur_level = !idle_high;
+    u32 run_bits = 0;
+    u32 skipped = 0;
+    bool hit_idle = false;
+
+    auto emit_run = [&](bool level, u32 bits) {
+        const u32 ns = bits * kRxNsPerBit;
+        if (ns < mSignalRangeMinNs) {
+            return;
+        }
+        if (skipped < mSkipSignals) {
+            skipped++;
+            return;
+        }
+        mEdges.push_back(EdgeTime(level, ns));
+    };
+
+    for (size_t byte_idx = 0; byte_idx < captured_bytes && !hit_idle; ++byte_idx) {
+        const u8 b = data[byte_idx];
+        // Fast skip of leading idle bytes before the first active edge
+        if (!have_active && b == idle_byte) {
+            continue;
+        }
+        // Fast path for all-0x00 or all-0xFF bytes (8 identical bits = 1 us)
+        if (have_active && ((b == 0x00 && !cur_level) || (b == 0xFF && cur_level))) {
+            run_bits += 8u;
+            if (cur_level == idle_high && run_bits >= idle_stop_bits) {
+                emit_run(cur_level, run_bits);
+                hit_idle = true;
+            }
+            continue;
+        }
+        for (int bit = 7; bit >= 0; --bit) {
+            const bool level = ((b >> bit) & 1u) != 0u;
+            if (!have_active) {
+                if (level == idle_high) {
+                    continue;  // skip any pre-edge idle bits
+                }
+                have_active = true;
+                cur_level = level;
+                run_bits = 1u;
+                continue;
+            }
+            if (level == cur_level) {
+                run_bits++;
+                if (cur_level == idle_high && run_bits >= idle_stop_bits) {
+                    emit_run(cur_level, run_bits);
+                    hit_idle = true;
+                    break;
+                }
+            } else {
+                emit_run(cur_level, run_bits);
+                cur_level = level;
+                run_bits = 1u;
+            }
+        }
+    }
+
+    if (have_active && !hit_idle && run_bits > 0u) {
+        emit_run(cur_level, run_bits);
+    }
+}
+
+RxWaitResult Nrf52SpimRxDevice::wait(u32 timeout_ms) FL_NO_EXCEPT {
+    if (mFinished) {
+        return RxWaitResult::SUCCESS;
+    }
+    if (!mArmed) {
+        return RxWaitResult::TIMEOUT;
+    }
+
+    NRF_SPIM_Type* spim = nrf52RxSpim();
+    const u32 start_ms = fl::millis();
+
+    for (;;) {
+        // Wait for current EasyDMA window to finish (~6-16 ms @ 8 MHz)
+        const u32 win_start = fl::millis();
+        while (spim->EVENTS_END == 0u) {
+            if (static_cast<u32>(fl::millis() - win_start) >= 50u) {
+                break;
+            }
+            fl::yield();
+        }
+
+        extractEdgesFromDma();
+        if (!mEdges.empty()) {
+            stopHardware();
+            mArmed = false;
+            mFinished = true;
+            return RxWaitResult::SUCCESS;
+        }
+
+        if (static_cast<u32>(fl::millis() - start_ms) >= timeout_ms) {
+            stopHardware();
+            mArmed = false;
+            mFinished = true;
+            return RxWaitResult::TIMEOUT;
+        }
+
+        // No active edges yet; re-arm next EasyDMA window within timeout_ms
+        spim->EVENTS_STARTED = 0u;
+        spim->EVENTS_END = 0u;
+        spim->EVENTS_STOPPED = 0u;
+        spim->TASKS_START = 1u;
+    }
+}
+
+fl::result<u32, DecodeError> Nrf52SpimRxDevice::decode(
+    const ChipsetTiming4Phase& timing, fl::span<u8> out) FL_NO_EXCEPT {
+    fl::span<const EdgeTime> edges(mEdges.data(), mEdges.size());
+    return channels::rx::decodeWs2812Edges(timing, edges, out);
+}
+
+size_t Nrf52SpimRxDevice::getRawEdgeTimes(fl::span<EdgeTime> out, size_t offset) FL_NO_EXCEPT {
+    if (offset >= mEdges.size() || out.empty()) {
+        return 0;
+    }
+    const size_t avail = mEdges.size() - offset;
+    const size_t count = (avail < out.size()) ? avail : out.size();
+    for (size_t i = 0; i < count; ++i) {
+        out[i] = mEdges[offset + i];
+    }
+    return count;
+}
+
+const char* Nrf52SpimRxDevice::name() const FL_NO_EXCEPT {
+    return "NRF52_SPIM_RX";
+}
+
+int Nrf52SpimRxDevice::getPin() const FL_NO_EXCEPT {
+    return mPin;
+}
+
+bool Nrf52SpimRxDevice::injectEdges(fl::span<const EdgeTime> edges) FL_NO_EXCEPT {
+    stopHardware();
+    mEdges.clear();
+    mEdges.reserve(edges.size());
+    for (size_t i = 0; i < edges.size(); ++i) {
+        mEdges.push_back(edges[i]);
+    }
+    mArmed = false;
+    mFinished = true;
+    return true;
+}
+
+}  // namespace fl
+
+#endif  // FL_IS_NRF52

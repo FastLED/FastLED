@@ -9,6 +9,7 @@
 #if defined(FL_IS_NRF52)
 
 #include "platforms/arm/nrf52/led_sysdefs_arm_nrf52.h"
+#include "fl/stl/align.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/static_assert.h"
 
@@ -118,6 +119,35 @@ template <fl::u32 _PWM_ID> NRF_PWM_Type * const PWM_Arbiter<_PWM_ID>::s_PWM     
 template <fl::u32 _PWM_ID> IRQn_Type    const                            PWM_Arbiter<_PWM_ID>::s_PWM_IRQ   = ((IRQn_Type)((fl::u8)((fl::u32)(s_PWM) >> 12)));
 template <fl::u32 _PWM_ID> fl::u32                                      PWM_Arbiter<_PWM_ID>::s_PwmInUse  = 0;
 template <fl::u32 _PWM_ID> FASTLED_NRF52_PWM_INTERRUPT_HANDLER volatile  PWM_Arbiter<_PWM_ID>::s_Isr       = nullptr;
+
+#ifndef FASTLED_NRF52_MAXIMUM_PIXELS_PER_STRING
+#define FASTLED_NRF52_MAXIMUM_PIXELS_PER_STRING 144
+#endif
+
+namespace fl {
+
+/// @brief Shared EasyDMA sequence buffer and lock per PWM arbiter instance (#5914).
+///
+/// Both `ClocklessNrf52Driver` (legacy template API) and `Nrf52PwmChannelDriver`
+/// (runtime Channels API) serialize through `PWM_Arbiter<PWM_ID>`, so they share
+/// one 9.2 KB EasyDMA sequence buffer per PWM peripheral instead of allocating
+/// per-`(pin, timing)` `.bss` buffers.
+template <int PWM_ID>
+struct Nrf52PwmSequenceState {
+    static constexpr u16 kMaxBufferCount = 32u * FASTLED_NRF52_MAXIMUM_PIXELS_PER_STRING;
+    FL_ALIGNAS(4) static u16 sBuffer[kMaxBufferCount];
+    static u16 sValidElements;
+    static volatile u32 sInUse;
+};
+
+template <int PWM_ID>
+FL_ALIGNAS(4) u16 Nrf52PwmSequenceState<PWM_ID>::sBuffer[Nrf52PwmSequenceState<PWM_ID>::kMaxBufferCount];
+template <int PWM_ID>
+u16 Nrf52PwmSequenceState<PWM_ID>::sValidElements = 0;
+template <int PWM_ID>
+volatile u32 Nrf52PwmSequenceState<PWM_ID>::sInUse = 0;
+
+}  // namespace fl
 
 #endif // FL_IS_NRF52
 #endif // __INC_ARBITER_NRF52
