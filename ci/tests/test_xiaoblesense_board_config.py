@@ -24,3 +24,4 @@ def test_xiaoblesense_targets_seeed_core_instead_of_dk_s140_v6_standin(
     assert "nrf52840_dk_adafruit" not in ini
     assert "framework-arduinoadafruitnrf52@^1.10601.0" not in ini
     assert "-fno-lto" in ini
+    assert "build_unflags = -flto" in ini
