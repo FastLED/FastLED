@@ -34,7 +34,7 @@ namespace {
 constexpr u32 kRxSampleRateHz = 8000000u;      // 8 MHz -> 125 ns/bit, 1 byte/us
 constexpr u32 kRxNsPerBit = 125u;
 constexpr size_t kRxDefaultDmaBytes = 6144u;   // 6.144 ms (lead-in + frame + reset)
-constexpr size_t kRxMaxDmaBytes = 16384u;      // 16.384 ms (~500 WS2812B LEDs + lead-in)
+constexpr size_t kRxMaxDmaBytes = 40960u;      // 40.960 ms @ 8 MHz (covers 32 ms GPIO baseline + full-bandwidth LED frames)
 
 #if defined(NRF_SPIM3)
 constexpr size_t kRxHwMaxCnt = 65535u;
@@ -53,6 +53,7 @@ inline NRF_SPIM_Type* nrf52RxSpim() FL_NO_EXCEPT {
 }  // namespace
 
 Nrf52SpimRxDevice* Nrf52SpimRxDevice::sActiveOwner = nullptr;
+bool Nrf52SpimRxDevice::sSpim3OwnedByTx = false;
 
 fl::shared_ptr<RxDevice> Nrf52SpimRxDevice::create(int pin) FL_NO_EXCEPT {
     return fl::make_shared<Nrf52SpimRxDevice>(pin);
@@ -66,6 +67,24 @@ bool Nrf52SpimRxDevice::isSpim3Active() FL_NO_EXCEPT {
 #endif
 }
 
+bool Nrf52SpimRxDevice::tryAcquireSpim3ForTx() FL_NO_EXCEPT {
+#if defined(NRF_SPIM3)
+    if (sActiveOwner != nullptr) {
+        return false;
+    }
+    sSpim3OwnedByTx = true;
+    return true;
+#else
+    return false;
+#endif
+}
+
+void Nrf52SpimRxDevice::releaseSpim3ForTx() FL_NO_EXCEPT {
+#if defined(NRF_SPIM3)
+    sSpim3OwnedByTx = false;
+#endif
+}
+
 Nrf52SpimRxDevice::Nrf52SpimRxDevice(int pin) FL_NO_EXCEPT
     : mPin(pin)
     , mHwPin(0)
@@ -73,9 +92,9 @@ Nrf52SpimRxDevice::Nrf52SpimRxDevice(int pin) FL_NO_EXCEPT
     , mArmed(false)
     , mFinished(false)
     , mHitIdle(false)
+    , mOverflow(false)
     , mStartLow(true)
     , mLastWaitResult(RxWaitResult::TIMEOUT)
-    , mNsPerBit(kRxNsPerBit)
     , mSignalRangeMinNs(100)
     , mSignalRangeMaxNs(100000)
     , mSkipSignals(0)
@@ -113,6 +132,12 @@ void Nrf52SpimRxDevice::stopHardware() FL_NO_EXCEPT {
 }
 
 bool Nrf52SpimRxDevice::begin(const RxConfig& config) FL_NO_EXCEPT {
+#if defined(NRF_SPIM3)
+    if (sSpim3OwnedByTx) {
+        mLastBeginError = "nRF52 SPIM3 peripheral currently owned by 4-lane SPI TX";
+        return false;
+    }
+#endif
     if (sActiveOwner != nullptr && sActiveOwner != this) {
         mLastBeginError = "nRF52 SPIM RX peripheral already owned by another active capture";
         return false;
@@ -123,6 +148,7 @@ bool Nrf52SpimRxDevice::begin(const RxConfig& config) FL_NO_EXCEPT {
     mArmed = false;
     mFinished = false;
     mHitIdle = false;
+    mOverflow = false;
     mLastWaitResult = RxWaitResult::TIMEOUT;
     mLastBeginError = "";
 
@@ -136,14 +162,22 @@ bool Nrf52SpimRxDevice::begin(const RxConfig& config) FL_NO_EXCEPT {
     mSignalRangeMaxNs = (config.signal_range_max_ns > 0) ? config.signal_range_max_ns : 100000u;
     mSkipSignals = config.skip_signals;
 
-    // Size EasyDMA capture buffer: 1 byte = 1 us at 8 MHz.
-    // Include ~2 ms lead-in + trailing reset margin so immediate SPIM start
-    // captures the very first rising edge with zero trigger latency.
+    // Always capture at full 8 MHz (125 ns/bit, 1 byte/us) so narrow pulses
+    // remain resolved regardless of signal_range_max_ns. Size the DMA window
+    // to fit both high-speed LED frames and longer idle-threshold captures
+    // (e.g. testRxChannel's 32 ms toggle train + 2 ms idle).
     size_t target_bytes = kRxDefaultDmaBytes;
     if (config.buffer_size > 0) {
         const size_t est = (config.buffer_size * 3u) / 4u + 2048u;
         if (est > target_bytes) {
             target_bytes = (est > kRxMaxDmaBytes) ? kRxMaxDmaBytes : est;
+        }
+    }
+    if (mSignalRangeMaxNs >= 1000000u) {
+        // Long idle thresholds (e.g. 2 ms GPIO baseline) require a wider window
+        // at full 8 MHz bandwidth.
+        if (target_bytes < kRxMaxDmaBytes) {
+            target_bytes = kRxMaxDmaBytes;
         }
     }
     if (target_bytes > kRxHwMaxCnt) {
@@ -162,20 +196,13 @@ bool Nrf52SpimRxDevice::begin(const RxConfig& config) FL_NO_EXCEPT {
     // Configure RX pin as input (keep input buffer connected)
     nrf_gpio_cfg_input(mHwPin, NRF_GPIO_PIN_NOPULL);
 
-    // Select SPIM oversampling clock: 8 MHz (125 ns/bit, 1 byte/us) for LED
-    // protocols, or 1 MHz (1000 ns/bit, 8 us/byte -> 49 ms in 6 KB) for slow
-    // GPIO toggle baselines (signal_range_max_ns >= 1 ms, e.g. testRxChannel).
-    const bool slow_mode = (mSignalRangeMaxNs >= 1000000u);
-    const nrf_spim_frequency_t spim_freq = slow_mode ? NRF_SPIM_FREQ_1M : NRF_SPIM_FREQ_8M;
-    mNsPerBit = slow_mode ? 1000u : kRxNsPerBit;
-
-    // Configure SPIM for MISO-only EasyDMA oversampling.
+    // Configure SPIM for MISO-only EasyDMA oversampling at 8 MHz (125 ns/bit).
     // PSEL.SCK and PSEL.MOSI are disconnected so only MISO is sampled.
     NRF_SPIM_Type* spim = nrf52RxSpim();
     nrf_spim_disable(spim);
     nrf_spim_pins_set(spim, NRF_SPIM_PIN_NOT_CONNECTED, NRF_SPIM_PIN_NOT_CONNECTED, mHwPin);
     nrf_spim_configure(spim, NRF_SPIM_MODE_0, NRF_SPIM_BIT_ORDER_MSB_FIRST);
-    nrf_spim_frequency_set(spim, spim_freq);
+    nrf_spim_frequency_set(spim, NRF_SPIM_FREQ_8M);
     spim->TXD.PTR = 0u;
     spim->TXD.MAXCNT = 0u;
     spim->RXD.PTR = reinterpret_cast<u32>(mDmaBuf.data());  // ok reinterpret cast
@@ -208,6 +235,7 @@ bool Nrf52SpimRxDevice::finished() const FL_NO_EXCEPT {
 void Nrf52SpimRxDevice::extractEdgesFromDma() FL_NO_EXCEPT {
     mEdges.clear();
     mHitIdle = false;
+    mOverflow = false;
     NRF_SPIM_Type* spim = nrf52RxSpim();
     size_t captured_bytes = spim->RXD.AMOUNT;
     if (captured_bytes == 0 || captured_bytes > mDmaBuf.size()) {
@@ -217,7 +245,7 @@ void Nrf52SpimRxDevice::extractEdgesFromDma() FL_NO_EXCEPT {
     const u8* data = mDmaBuf.data();
     const bool idle_high = !mStartLow;
     const u8 idle_byte = idle_high ? 0xFFu : 0x00u;
-    const u32 idle_stop_bits = (mSignalRangeMaxNs + mNsPerBit - 1u) / mNsPerBit;
+    const u32 idle_stop_bits = (mSignalRangeMaxNs + kRxNsPerBit - 1u) / kRxNsPerBit;
 
     bool have_active = false;
     bool cur_level = !idle_high;
@@ -225,7 +253,10 @@ void Nrf52SpimRxDevice::extractEdgesFromDma() FL_NO_EXCEPT {
     u32 skipped = 0;
 
     auto emit_run = [&](bool level, u32 bits) {
-        const u32 ns = bits * mNsPerBit;
+        if (mOverflow) {
+            return;
+        }
+        const u32 ns = bits * kRxNsPerBit;
         if (ns < mSignalRangeMinNs) {
             return;
         }
@@ -233,7 +264,11 @@ void Nrf52SpimRxDevice::extractEdgesFromDma() FL_NO_EXCEPT {
             skipped++;
             return;
         }
+        const size_t before = mEdges.size();
         mEdges.push_back(EdgeTime(level, ns));
+        if (mEdges.size() == before) {
+            mOverflow = true;
+        }
     };
 
     for (size_t byte_idx = 0; byte_idx < captured_bytes && !mHitIdle; ++byte_idx) {
@@ -296,7 +331,9 @@ void Nrf52SpimRxDevice::finalizeIfEnded() FL_NO_EXCEPT {
     stopHardware();
     mArmed = false;
     mFinished = true;
-    if (mEdges.empty()) {
+    if (mOverflow) {
+        mLastWaitResult = RxWaitResult::BUFFER_OVERFLOW;
+    } else if (mEdges.empty()) {
         mLastWaitResult = RxWaitResult::TIMEOUT;
     } else if (!mHitIdle) {
         mLastWaitResult = RxWaitResult::BUFFER_OVERFLOW;
@@ -330,12 +367,13 @@ RxWaitResult Nrf52SpimRxDevice::wait(u32 timeout_ms) FL_NO_EXCEPT {
         }
 
         extractEdgesFromDma();
-        if (!mEdges.empty()) {
+        if (mOverflow || !mEdges.empty()) {
             stopHardware();
             mArmed = false;
             mFinished = true;
-            mLastWaitResult = mHitIdle ? RxWaitResult::SUCCESS
-                                       : RxWaitResult::BUFFER_OVERFLOW;
+            mLastWaitResult = (!mOverflow && mHitIdle)
+                                  ? RxWaitResult::SUCCESS
+                                  : RxWaitResult::BUFFER_OVERFLOW;
             return mLastWaitResult;
         }
 

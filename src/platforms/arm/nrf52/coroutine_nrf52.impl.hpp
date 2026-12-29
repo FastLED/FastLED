@@ -67,11 +67,14 @@ public:
         // (4 bytes/word on Cortex-M4), unlike ESP-IDF's byte-sized variant.
         size_t stack_words = (stack_size + sizeof(StackType_t) - 1) / sizeof(StackType_t);
         constexpr size_t kMinStackWords = 512;   // 2 KB minimum
-        constexpr size_t kMaxStackWords = 2048;  // 8 KB cap on 232 KB SRAM
+        constexpr size_t kMaxStackWords = 2048;  // 8 KB max on 232 KB SRAM
         if (stack_words < kMinStackWords) {
             stack_words = kMinStackWords;
         } else if (stack_words > kMaxStackWords) {
-            stack_words = kMaxStackWords;
+            FL_WARN("TaskCoroutineNrf52: Requested stack (" << stack_size
+                    << " bytes) exceeds nRF52 limit (" << (kMaxStackWords * sizeof(StackType_t))
+                    << " bytes)");
+            return nullptr;
         }
 
         // Clamp priority below TinyUSB CDC task (priority 3 on Adafruit/Seeed)
@@ -87,6 +90,12 @@ public:
         impl->mName = fl::move(name);
         impl->mFunction = fl::move(function);
 
+        if (!registerActive(impl)) {
+            FL_WARN("TaskCoroutineNrf52: Active task tracking table full");
+            task.reset();
+            return nullptr;
+        }
+
         BaseType_t rc = xTaskCreate(
             task_entry,
             impl->mName.c_str(),
@@ -96,11 +105,13 @@ public:
             &impl->mTask);
         if (rc != pdPASS || !impl->mTask) {
             FL_WARN("TaskCoroutineNrf52: Failed to create FreeRTOS task '" << impl->mName << "'");
+            taskENTER_CRITICAL();
             impl->mTask = nullptr;
+            unregisterActiveLocked(impl);
+            taskEXIT_CRITICAL();
             task.reset();
             return nullptr;
         }
-        registerActive(impl);
         return task;
     }
 
@@ -145,15 +156,18 @@ private:
     static constexpr size_t kMaxTrackedTasks = 16;
     static TaskCoroutineNrf52* sActiveTasks[kMaxTrackedTasks];
 
-    static void registerActive(TaskCoroutineNrf52* inst) FL_NO_EXCEPT {
+    static bool registerActive(TaskCoroutineNrf52* inst) FL_NO_EXCEPT {
+        bool ok = false;
         taskENTER_CRITICAL();
         for (size_t i = 0; i < kMaxTrackedTasks; ++i) {
             if (sActiveTasks[i] == nullptr) {
                 sActiveTasks[i] = inst;
+                ok = true;
                 break;
             }
         }
         taskEXIT_CRITICAL();
+        return ok;
     }
 
     static void unregisterActiveLocked(TaskCoroutineNrf52* inst) FL_NO_EXCEPT {

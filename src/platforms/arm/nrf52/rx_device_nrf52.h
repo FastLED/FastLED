@@ -24,8 +24,10 @@ class Nrf52SpimRxDevice : public RxDevice {
   public:
     static fl::shared_ptr<RxDevice> create(int pin) FL_NO_EXCEPT;
 
-    /// Returns true while an RX capture owns the SPIM3 peripheral.
+    /// Shared SPIM3 ownership coordination between RX capture and 4-lane SPI TX.
     static bool isSpim3Active() FL_NO_EXCEPT;
+    static bool tryAcquireSpim3ForTx() FL_NO_EXCEPT;
+    static void releaseSpim3ForTx() FL_NO_EXCEPT;
 
     bool begin(const RxConfig& config) FL_NO_EXCEPT override;
     const char* lastBeginError() const FL_NO_EXCEPT override;
@@ -54,9 +56,9 @@ class Nrf52SpimRxDevice : public RxDevice {
     bool mArmed;
     bool mFinished;
     bool mHitIdle;
+    bool mOverflow;
     bool mStartLow;
     RxWaitResult mLastWaitResult;
-    u32 mNsPerBit;
     u32 mSignalRangeMinNs;
     u32 mSignalRangeMaxNs;
     u32 mSkipSignals;
@@ -65,6 +67,7 @@ class Nrf52SpimRxDevice : public RxDevice {
     fl::vector<EdgeTime> mEdges;
 
     static Nrf52SpimRxDevice* sActiveOwner;
+    static bool sSpim3OwnedByTx;
 };
 
 }  // namespace fl

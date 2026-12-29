@@ -103,7 +103,7 @@ bool SPIQuadNRF52::begin(const SpiHw4::Config& config) {
     const bool has_d3 = (config.data3_pin >= 0) &&
                         fl::platforms::nrf52ResolvePin(config.data3_pin, hw_d3);
 
-    if (has_d3 && Nrf52SpimRxDevice::isSpim3Active()) {
+    if (has_d3 && !Nrf52SpimRxDevice::tryAcquireSpim3ForTx()) {
         FL_WARN("SPIQuadNRF52: Cannot claim SPIM3 for lane 3 while Nrf52SpimRxDevice is active");
         return false;
     }
@@ -452,7 +452,10 @@ void SPIQuadNRF52::cleanup() {
         nrf_spim_disable(mSPIM0);
         if (mData1Pin != NRF_SPIM_PIN_NOT_CONNECTED) { nrf_spim_disable(mSPIM1); }
         if (mData2Pin != NRF_SPIM_PIN_NOT_CONNECTED) { nrf_spim_disable(mSPIM2); }
-        if (mData3Pin != NRF_SPIM_PIN_NOT_CONNECTED) { nrf_spim_disable(mSPIM3); }
+        if (mData3Pin != NRF_SPIM_PIN_NOT_CONNECTED) {
+            nrf_spim_disable(mSPIM3);
+            Nrf52SpimRxDevice::releaseSpim3ForTx();
+        }
 
         // Stop TIMER
         nrf_timer_task_trigger(mTimer, NRF_TIMER_TASK_STOP);
