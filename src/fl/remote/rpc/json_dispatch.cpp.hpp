@@ -15,6 +15,8 @@
 namespace fl {
 namespace detail {
 
+// Keep parsing separate from the conversion warning buffers on AVR.
+FL_NO_INLINE
 static bool parseRpcInteger(const fl::string& text, i64& value) FL_NO_EXCEPT {
     fl::size i = 0;
     while (i < text.size() && fl::isspace(text[i])) ++i;
