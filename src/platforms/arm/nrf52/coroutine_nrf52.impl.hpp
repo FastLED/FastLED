@@ -103,7 +103,7 @@ public:
             impl,
             tskIDLE_PRIORITY + prio,
             &impl->mTask);
-        if (rc != pdPASS || !impl->mTask) {
+        if (rc != pdPASS) {
             FL_WARN("TaskCoroutineNrf52: Failed to create FreeRTOS task '" << impl->mName << "'");
             taskENTER_CRITICAL();
             impl->mTask = nullptr;
@@ -120,24 +120,23 @@ public:
     }
 
     void stop() FL_NO_EXCEPT override {
-        TaskHandle_t handle = nullptr;
         taskENTER_CRITICAL();
-        handle = mTask;
+        TaskHandle_t handle = mTask;
         mTask = nullptr;
         mShouldStop.store(true);
         mCompleted.store(true);
         unregisterActiveLocked(this);
-        taskEXIT_CRITICAL();
         if (handle) {
             vTaskDelete(handle);
         }
+        taskEXIT_CRITICAL();
     }
 
     bool isRunning() const FL_NO_EXCEPT override {
         return !mCompleted.load();
     }
 
-    static void markCurrentTaskExiting() FL_NO_EXCEPT {
+    static void exitCurrentTask() FL_NO_EXCEPT {
         TaskHandle_t current = xTaskGetCurrentTaskHandle();
         taskENTER_CRITICAL();
         for (size_t i = 0; i < kMaxTrackedTasks; ++i) {
@@ -149,7 +148,9 @@ public:
                 break;
             }
         }
+        vTaskDelete(nullptr);
         taskEXIT_CRITICAL();
+        while (true) {}
     }
 
 private:
@@ -216,9 +217,7 @@ TaskCoroutinePtr createTaskCoroutine(fl::string name,
 }
 
 void ICoroutineTask::exitCurrent() FL_NO_EXCEPT {
-    TaskCoroutineNrf52::markCurrentTaskExiting();
-    vTaskDelete(nullptr);
-    while (true) {}
+    TaskCoroutineNrf52::exitCurrentTask();
 }
 
 }  // namespace platforms

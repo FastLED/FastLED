@@ -253,8 +253,14 @@ void AutoResearchRemoteControl::bindSystemMethods(fl::Remote& remote) {
         fl::json result{nullptr};
         if (handle.is_valid() &&
             (handle.isRunning() || st->done.load(fl::memory_order_acquire))) {
+            // Bound watchdog feeding so a genuinely hung worker still trips
+            // the hardware WDT instead of wedging recovery indefinitely.
+            constexpr fl::u32 kMaxWorkerWaitMs = 60000u;
+            const fl::u32 wait_start_ms = fl::millis();
             while (!st->done.load(fl::memory_order_acquire)) {
-                FastLED.watchdog().feed();
+                if ((fl::millis() - wait_start_ms) < kMaxWorkerWaitMs) {
+                    FastLED.watchdog().feed();
+                }
                 fl::delay(1, false);
             }
             handle.stop();
@@ -297,8 +303,14 @@ void AutoResearchRemoteControl::bindSystemMethods(fl::Remote& remote) {
         fl::json result{nullptr};
         if (handle.is_valid() &&
             (handle.isRunning() || st->done.load(fl::memory_order_acquire))) {
+            // Bound watchdog feeding so a genuinely hung worker still trips
+            // the hardware WDT instead of wedging recovery indefinitely.
+            constexpr fl::u32 kMaxWorkerWaitMs = 60000u;
+            const fl::u32 wait_start_ms = fl::millis();
             while (!st->done.load(fl::memory_order_acquire)) {
-                FastLED.watchdog().feed();
+                if ((fl::millis() - wait_start_ms) < kMaxWorkerWaitMs) {
+                    FastLED.watchdog().feed();
+                }
                 fl::delay(1, false);
             }
             handle.stop();
