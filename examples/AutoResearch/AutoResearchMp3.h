@@ -172,6 +172,7 @@ inline Result run() {
     // Pass 1: a fresh decoder per stream, which is how the host fixture was
     // produced. This is the bit-exactness check.
     for (fl::u32 i = 0; i < mp3_fixture::kStreamCount; ++i) {
+        FastLED.watchdog().feed();
         const mp3_fixture::Stream& s = mp3_fixture::kStreams[i];
         fl::third_party::mp3dec_init(dec.get());
         const Decoded got = decodeStream(dec.get(), scratch.get(), pcm.get(), s);
@@ -203,6 +204,7 @@ inline Result run() {
     // differently -- the second stream decodes differently than it did alone.
     fl::third_party::mp3dec_init(dec.get());
     for (fl::u32 i = 0; i < mp3_fixture::kStreamCount; ++i) {
+        FastLED.watchdog().feed();
         const mp3_fixture::Stream& s = mp3_fixture::kStreams[i];
         const Decoded got = decodeStream(dec.get(), scratch.get(), pcm.get(), s);
         if (got.fnv1a != s.fnv1a || got.samples != s.samples ||

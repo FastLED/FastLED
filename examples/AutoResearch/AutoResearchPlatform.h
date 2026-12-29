@@ -32,6 +32,8 @@ constexpr int defaultTxPin() {
     return 5;  // ESP32-P4: Connect GPIO 5 (TX) to GPIO 6 (RX) with jumper wire
 #elif defined(FL_IS_TEENSY_4X)
     return 1;  // Teensy 4.x: any GPIO works for TX
+#elif defined(FL_IS_NRF52)  // ok platform specific - XIAO nRF52840 Sense bench jumper pin D0
+    return 0;  // XIAO nRF52840 Sense: D0 (P0.02) <-> D1 (P0.03) jumper wire
 #elif defined(FL_IS_ESP_32DEV)
     // ESP32 (classic): GPIO 33 → GPIO 34 jumper. GPIO34 is input-only
     // (no output driver, no boot-strap role) which makes it an ideal RX
@@ -64,6 +66,8 @@ constexpr int defaultRxPin() {
     return 6;  // ESP32-P4: jumper wire from GPIO 5
 #elif defined(FL_IS_TEENSY_4X)
     return 2;  // Teensy 4.x: FlexPWM-capable pin, jumper wire from pin 1
+#elif defined(FL_IS_NRF52)  // ok platform specific - XIAO nRF52840 Sense bench jumper pin D1
+    return 1;  // XIAO nRF52840 Sense: D1 (P0.03) jumper wire from D0 (P0.02)
 #elif defined(FL_IS_ESP_32DEV)
     return 34;  // ESP32 (classic): input-only pad, jumper wire from GPIO 33.
 #else
@@ -80,7 +84,7 @@ constexpr const char* chipName() {
 constexpr fl::u32 defaultSerialWaitMs() {
 #if defined(FL_IS_ESP_32S3) || defined(FL_IS_ESP_32C3) ||                  \
     defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) ||                 \
-    defined(FL_IS_ESP_32P4) || defined(FL_IS_RP)  // ok platform specific - these bench boards use native USB, where no host may be waiting
+    defined(FL_IS_ESP_32P4) || defined(FL_IS_RP) || defined(FL_IS_NRF52)  // ok platform specific - these bench boards use native USB, where no host may be waiting
     return 2000;
 #else
     return 120000;
@@ -92,12 +96,22 @@ constexpr int defaultRxBufferSize() {
 #if defined(FL_IS_TEENSY_4X)  // ok platform specific - the buffer is tuned to the free SRAM of each bench board
     return 1000 * 32 + 100;
 #elif defined(FL_IS_ESP_32C6) || defined(FL_IS_ESP_32H2) || \
-    defined(FL_IS_ESP_32C5) || defined(FL_IS_RP)
+    defined(FL_IS_ESP_32C5) || defined(FL_IS_RP) || defined(FL_IS_NRF52)  // ok platform specific - buffer sized to each bench board's SRAM tier
     return 100 * 32 + 100;
 #elif defined(FL_IS_ESP_32DEV)
     return 1000 * 32 + 100;
 #else
     return 3000 * 32 + 100;
+#endif
+}
+
+// Default SPI validation clock (Hz) used by both TX config and RX decoder.
+// nRF52 SPIM hardware only offers power-of-2 rates (125K..8M), so use exact 2 MHz.
+constexpr fl::u32 defaultSpiValidationClockHz() {
+#if defined(FL_IS_NRF52)  // ok platform specific - nRF52 SPIM supports exact 2 MHz (not 2.4 MHz)
+    return 2000000u;
+#else
+    return 2400000u;
 #endif
 }
 

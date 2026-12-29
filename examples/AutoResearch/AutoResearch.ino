@@ -1,6 +1,6 @@
 // @filter
 // require:
-//   - board: esp32dev_idf44,esp32s3,esp32s3_opi_psram8,esp32c6,esp32p4,teensy41,teensy40,rp2350,rp2350w,lpc845,lpc845brk,lpcxpresso845max
+//   - board: esp32dev_idf44,esp32s3,esp32s3_opi_psram8,esp32c6,esp32p4,teensy41,teensy40,rp2350,rp2350w,lpc845,lpc845brk,lpcxpresso845max,xiaoblesense_adafruit
 // @end-filter
 //
 // Low-memory mode (FastLED #3030): on Low-tier targets (LPC8xx etc., per
@@ -517,6 +517,13 @@ void setup() {
         errorData.set("pinRx", static_cast<int64_t>(PIN_RX));
         errorData.set("rxBackend", fl::toString(RX_BACKEND));
         printStreamRaw("setupError", errorData);
+#if !defined(FL_AUTORESEARCH_MEMORY_BENCH)
+        FastLED.enableAllDrivers();
+        g_autoresearch_state->drivers_available = FastLED.getDriverInfos();
+#endif
+        // Still mark the boot healthy so platforms without an RX backend do
+        // not falsely trip the early-boot guard into bootloader escape (#5916).
+        FastLED.watchdog().markBootHealthy();
         return;
     }
 

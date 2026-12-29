@@ -17,6 +17,7 @@
 #include "Common.h"
 #include "AutoResearchTest.h"
 #include "AutoResearchHelpers.h"
+#include "AutoResearchPlatform.h"
 #include "fl/stl/sstream.h"
 #include "fl/stl/unique_ptr.h"
 #include "fl/stl/optional.h"
@@ -1133,10 +1134,9 @@ fl::json AutoResearchRemoteControl::runSingleTestImpl(const fl::json& args) {
             // Clock pin must avoid TX, RX, and DC (21) pins.
             int data_pin = pin_tx;
             int clock_pin = pin_rx + 1;
-            // Use 2.4MHz SPI clock (matches I2S LCD_CAM default, ~417ns/bit)
-            // Lower frequencies (e.g., 800kHz) fail with ESP_ERR_NOT_SUPPORTED
-            // on the I80 panel IO.
-            fl::SpiChipsetConfig spi_cfg(data_pin, clock_pin, fl::SpiEncoder::apa102(2400000));
+            // Use platform SPI validation clock (matches AutoResearchTest.cpp decoder).
+            fl::SpiChipsetConfig spi_cfg(data_pin, clock_pin,
+                                         fl::SpiEncoder::apa102(autoresearch::defaultSpiValidationClockHz()));
             tx_configs.push_back(fl::ChannelConfig(
                 spi_cfg,
                 fl::span<CRGB>(leds->data(), leds->size()),
