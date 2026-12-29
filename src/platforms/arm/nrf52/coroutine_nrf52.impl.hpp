@@ -65,16 +65,17 @@ public:
 
         // Standard FreeRTOS xTaskCreate takes stack depth in StackType_t words
         // (4 bytes/word on Cortex-M4), unlike ESP-IDF's byte-sized variant.
-        size_t stack_words = (stack_size + sizeof(StackType_t) - 1) / sizeof(StackType_t);
         constexpr size_t kMinStackWords = 512;   // 2 KB minimum
         constexpr size_t kMaxStackWords = 2048;  // 8 KB max on 232 KB SRAM
-        if (stack_words < kMinStackWords) {
-            stack_words = kMinStackWords;
-        } else if (stack_words > kMaxStackWords) {
+        if (stack_size > kMaxStackWords * sizeof(StackType_t)) {
             FL_WARN("TaskCoroutineNrf52: Requested stack (" << stack_size
                     << " bytes) exceeds nRF52 limit (" << (kMaxStackWords * sizeof(StackType_t))
                     << " bytes)");
             return nullptr;
+        }
+        size_t stack_words = (stack_size + sizeof(StackType_t) - 1) / sizeof(StackType_t);
+        if (stack_words < kMinStackWords) {
+            stack_words = kMinStackWords;
         }
 
         // Clamp priority below TinyUSB CDC task (priority 3 on Adafruit/Seeed)
