@@ -442,4 +442,108 @@ FL_TEST_CASE("link protocol: UDP LAN wake packet validation") {
     FL_CHECK_FALSE(isValidLanWakePacket(huge, sizeof(huge), nullptr));
 }
 
+FL_TEST_CASE("link protocol: RtcClockCarryover roundtrip, offset, and corruption rejection") {
+    RtcClockCarryover rec;
+    const fl::i64 epoch = 1798500000LL;
+    FL_REQUIRE(encodeRtcClockCarryover(epoch, rec));
+    FL_CHECK_EQ(rec.magic, kRtcClockCarryoverMagic);
+    FL_CHECK_EQ(rec.epoch_sec, epoch);
+
+    fl::i64 restored = 0;
+    FL_REQUIRE(decodeRtcClockCarryover(rec, restored));
+    FL_CHECK_EQ(restored, epoch + kRtcClockRebootOffsetSec);
+
+    // Corrupted magic, epoch bitflip, or CRC32 mismatch must be rejected
+    RtcClockCarryover bad_magic = rec;
+    bad_magic.magic ^= 1u;
+    FL_CHECK_FALSE(decodeRtcClockCarryover(bad_magic, restored));
+
+    RtcClockCarryover bad_epoch = rec;
+    bad_epoch.epoch_sec += 1;
+    FL_CHECK_FALSE(decodeRtcClockCarryover(bad_epoch, restored));
+
+    RtcClockCarryover bad_crc = rec;
+    bad_crc.crc32 ^= 0x80000000u;
+    FL_CHECK_FALSE(decodeRtcClockCarryover(bad_crc, restored));
+
+    // Out-of-range epochs must fail encoding
+    FL_CHECK_FALSE(encodeRtcClockCarryover(0, rec));
+    FL_CHECK_FALSE(encodeRtcClockCarryover(kRtcClockMinEpoch - 1, rec));
+    FL_CHECK_FALSE(encodeRtcClockCarryover(kRtcClockMaxEpoch + 1, rec));
+    FL_CHECK_EQ(rec.magic, 0u);
+}
+
+FL_TEST_CASE("link protocol: parseLanPreparePacket validates target, size, auth, and signing input") {
+    LanPrepareRequest req;
+
+    // 1. Bare targeted prepare
+    const char* p1 = "FLINK_PREPARE bathroom-hallway\n";
+    FL_REQUIRE(parseLanPreparePacket(p1, fl::strlen(p1), "bathroom-hallway", req));
+    FL_CHECK_EQ(fl::string(req.target), fl::string("bathroom-hallway"));
+    FL_CHECK_FALSE(req.has_size_hint);
+    FL_CHECK_FALSE(req.has_auth);
+
+    // 2. Targeted prepare with size hint (case-insensitive hostname match)
+    const char* p2 = "FLINK_PREPARE Bathroom-Hallway 1396528\r\n";
+    FL_REQUIRE(parseLanPreparePacket(p2, fl::strlen(p2), "bathroom-hallway", req));
+    FL_CHECK_TRUE(req.has_size_hint);
+    FL_CHECK_EQ(req.size_hint, 1396528u);
+    FL_CHECK_FALSE(req.has_auth);
+
+    // 3. Signed prepare without size hint: FLINK_PREPARE <target> <ts> <hmac>
+    const fl::string p3 = fl::string("FLINK_PREPARE bathroom-hallway 1798500123 ") + kShaA;
+    FL_REQUIRE(parseLanPreparePacket(p3.c_str(), p3.size(), "bathroom-hallway", req));
+    FL_CHECK_FALSE(req.has_size_hint);
+    FL_CHECK_TRUE(req.has_auth);
+    FL_CHECK_EQ(req.timestamp, 1798500123LL);
+    FL_CHECK_EQ(fl::string(req.hmac_hex), fl::string(kShaA));
+
+    char sign_buf[128];
+    FL_REQUIRE(buildLanPrepareSigningInput(sign_buf, sizeof(sign_buf), req) > 0u);
+    FL_CHECK_EQ(fl::string(sign_buf), fl::string("FLINK_PREPARE bathroom-hallway 1798500123"));
+
+    // 4. Signed prepare with size hint: FLINK_PREPARE <target> <size> <ts> <hmac>
+    const fl::string p4 = fl::string("FLINK_PREPARE bathroom-hallway 1400000 1798500456 ") + kShaB;
+    FL_REQUIRE(parseLanPreparePacket(p4.c_str(), p4.size(), "bathroom-hallway", req));
+    FL_CHECK_TRUE(req.has_size_hint);
+    FL_CHECK_EQ(req.size_hint, 1400000u);
+    FL_CHECK_TRUE(req.has_auth);
+    FL_CHECK_EQ(req.timestamp, 1798500456LL);
+    FL_CHECK_EQ(fl::string(req.hmac_hex), fl::string(kShaB));
+    FL_REQUIRE(buildLanPrepareSigningInput(sign_buf, sizeof(sign_buf), req) > 0u);
+    FL_CHECK_EQ(fl::string(sign_buf), fl::string("FLINK_PREPARE bathroom-hallway 1400000 1798500456"));
+
+    // 5. Reject wildcard, mismatched hostname, empty expected hostname, oversized/zero size,
+    //    consecutive spaces, >4 tokens, uppercase HMAC, out-of-range timestamps, bad prefix
+    FL_CHECK_FALSE(parseLanPreparePacket("FLINK_PREPARE", 13u, "bathroom-hallway", req));
+    FL_CHECK_FALSE(parseLanPreparePacket(p1, fl::strlen(p1), "kitchen-flowring", req));
+    FL_CHECK_FALSE(parseLanPreparePacket(p1, fl::strlen(p1), "", req));
+    FL_CHECK_FALSE(parseLanPreparePacket(p1, fl::strlen(p1), nullptr, req));
+    FL_CHECK_FALSE(parseLanPreparePacket("FLINK_PREPARE bathroom-hallway 0", 32u, "bathroom-hallway", req));
+    const fl::string p4_zero = fl::string("FLINK_PREPARE bathroom-hallway 0 1798500456 ") + kShaB;
+    FL_CHECK_FALSE(parseLanPreparePacket(p4_zero.c_str(), p4_zero.size(), "bathroom-hallway", req));
+    FL_CHECK_FALSE(parseLanPreparePacket("FLINK_PREPARE  bathroom-hallway", 31u, "bathroom-hallway", req));
+    const fl::string p5 = fl::string("FLINK_PREPARE bathroom-hallway 1400000 1798500456 ") + kShaB + " extra";
+    FL_CHECK_FALSE(parseLanPreparePacket(p5.c_str(), p5.size(), "bathroom-hallway", req));
+    const fl::string p_upper = "FLINK_PREPARE bathroom-hallway 1798500123 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    FL_CHECK_FALSE(parseLanPreparePacket(p_upper.c_str(), p_upper.size(), "bathroom-hallway", req));
+    const fl::string p_old_ts = fl::string("FLINK_PREPARE bathroom-hallway 1000 ") + kShaA;
+    FL_CHECK_FALSE(parseLanPreparePacket(p_old_ts.c_str(), p_old_ts.size(), "bathroom-hallway", req));
+    FL_CHECK_FALSE(parseLanPreparePacket("FLINK_PREPARE bathroom-hallway 99999999", 39u, "bathroom-hallway", req));
+    FL_CHECK_FALSE(parseLanPreparePacket("FLINK_PREPARE bathroom-hallway 1798500123 not-hex", 49u, "bathroom-hallway", req));
+    FL_CHECK_FALSE(parseLanPreparePacket("FLINK_WAKE bathroom-hallway", 27u, "bathroom-hallway", req));
+
+    // buildLanPrepareSigningInput rejects unauthenticated request and undersized buffers
+    FL_REQUIRE(parseLanPreparePacket(p1, fl::strlen(p1), "bathroom-hallway", req));
+    FL_CHECK_EQ(buildLanPrepareSigningInput(sign_buf, sizeof(sign_buf), req), 0u);
+    FL_REQUIRE(parseLanPreparePacket(p4.c_str(), p4.size(), "bathroom-hallway", req));
+    char tiny_buf[16];
+    FL_CHECK_EQ(buildLanPrepareSigningInput(tiny_buf, sizeof(tiny_buf), req), 0u);
+
+    // 6. Constant-time comparison
+    FL_CHECK_TRUE(constantTimeEqual(kShaA, kShaA, kSha256HexLen));
+    FL_CHECK_FALSE(constantTimeEqual(kShaA, kShaB, kSha256HexLen));
+    FL_CHECK_FALSE(constantTimeEqual(nullptr, kShaA, kSha256HexLen));
+}
+
 }  // FL_TEST_FILE

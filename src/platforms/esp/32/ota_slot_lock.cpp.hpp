@@ -28,13 +28,26 @@ u32& slotState() FL_NO_EXCEPT {
     return sOtaSlotState;
 }
 
+u32& slotGeneration() FL_NO_EXCEPT {
+    static u32 sOtaSlotGeneration = 0u;
+    return sOtaSlotGeneration;
+}
+
 }  // namespace
 
 bool tryAcquire() FL_NO_EXCEPT {
     u32 expected = kSlotFree;
-    return __atomic_compare_exchange_n(
-        &slotState(), &expected, kSlotOwned, false,
-        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    if (__atomic_compare_exchange_n(
+            &slotState(), &expected, kSlotOwned, false,
+            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        __atomic_add_fetch(&slotGeneration(), 1u, __ATOMIC_RELEASE);
+        return true;
+    }
+    return false;
+}
+
+u32 acquisitionGeneration() FL_NO_EXCEPT {
+    return __atomic_load_n(&slotGeneration(), __ATOMIC_ACQUIRE);
 }
 
 void release() FL_NO_EXCEPT {
