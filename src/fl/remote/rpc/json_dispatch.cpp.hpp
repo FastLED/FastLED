@@ -7,11 +7,37 @@
 #include "fl/remote/rpc/json_dispatch.h"
 #include "fl/stl/json/types.h"
 #include "fl/stl/string.h"
-#include "fl/stl/cstdlib.h"  // fl::strtol
+#include "fl/stl/cctype.h"
+#include "fl/stl/cstdlib.h"  // fl::strtod
+#include "fl/stl/limits.h"
 #include "fl/system/sketch_macros.h"  // FL_PLATFORM_HAS_LARGE_MEMORY
 
 namespace fl {
 namespace detail {
+
+static bool parseRpcInteger(const fl::string& text, i64& value) FL_NO_EXCEPT {
+    fl::size i = 0;
+    while (i < text.size() && fl::isspace(text[i])) ++i;
+    if (i == text.size()) return false;
+    const bool negative = text[i] == '-';
+    if (negative || text[i] == '+') ++i;
+    if (i == text.size()) return false;
+
+    // Accumulate below zero so the magnitude of INT64_MIN is never negated.
+    const i64 limit = negative ? fl::numeric_limits<i64>::min()
+                               : -fl::numeric_limits<i64>::max();
+    i64 result = 0;
+    for (; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c < '0' || c > '9' || result < limit / 10) return false;
+        result *= 10;
+        const int digit = c - '0';
+        if (result < limit + digit) return false;
+        result -= digit;
+    }
+    value = negative ? result : -result;
+    return true;
+}
 
 FL_NO_INLINE
 TypeConversionResult json_convert_to_i64_core(const json_value& val,
@@ -41,10 +67,7 @@ TypeConversionResult json_convert_to_i64_core(const json_value& val,
         return result;
     }
     if (auto* p = val.data.template ptr<fl::string>()) {
-        char* end = nullptr;
-        long parsed = fl::strtol(p->c_str(), &end, 10);
-        if (end != p->c_str() && *end == '\0') {
-            *out_value = static_cast<i64>(parsed);
+        if (parseRpcInteger(*p, *out_value)) {
             result.addWarning(fl::string("string '") + *p + "' parsed to int " + fl::to_string(*out_value));
         } else {
             result.setError(fl::string("cannot parse string '") + *p + "' as integer");
