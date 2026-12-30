@@ -489,6 +489,8 @@ class unordered_map_small {
             if (idx == npos()) {
                 const size_type n = mData.size();
                 Key staged(key);
+                // Bitmap failure must leave references into mData valid.
+                if (mOccupied.size() <= n && !mOccupied.resize(n + 1)) return false;
                 size_type source = n;
                 if (n == mData.capacity()) {
                     for (size_type i = 0; i < n; ++i) {

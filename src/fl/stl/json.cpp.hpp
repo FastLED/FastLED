@@ -61,6 +61,12 @@ static inline bool float_bits_magnitude_exceeds_2_24(u32 bits) FL_NO_EXCEPT {
 }
 
 
+json_value& json_value::failed_write() FL_NO_EXCEPT {
+    static json_value sink;
+    sink = nullptr;
+    return sink;
+}
+
 json_value& get_null_json_value() FL_NO_EXCEPT {
     static json_value null_value;
     return null_value;

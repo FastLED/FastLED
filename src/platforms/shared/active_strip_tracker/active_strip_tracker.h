@@ -120,12 +120,7 @@ public:
     }
 
 private:
-    void registerTracker() FL_NO_EXCEPT {
-        const uintptr_t addr = fl::ptr_to_int(this);
-        if (getTrackerMap().get(addr, &mId) && mId >= 0) return;
-        mId = getNextId().fetch_add(1);
-        if (!getTrackerMap().try_set(addr, mId)) mId = -1;
-    }
+    void registerTracker() FL_NO_EXCEPT;
 
     /// @brief Get the static tracker map (accessor for resetForTesting)
     static fl::flat_map<uintptr_t, int>& getTrackerMap() FL_NO_EXCEPT {

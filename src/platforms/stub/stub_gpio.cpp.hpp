@@ -5,6 +5,7 @@
 
 #include "platforms/stub/stub_gpio.h"
 #include "fl/stl/flat_map.h"
+#include "fl/log/log.h"
 #include "fl/stl/vector.h"
 #include "fl/stl/noexcept.h"
 
@@ -72,7 +73,9 @@ inline void recordEdge(int pin, bool high, u32 duration_ns) FL_NO_EXCEPT {
 // ============================================================================
 
 void setPinState(int pin, bool high) FL_NO_EXCEPT {
-    if (!pinStateMap().try_set(pin, high ? 1 : 0)) return;
+    if (!pinStateMap().try_set(pin, high ? 1 : 0)) {
+        FL_DBG("GPIO state unavailable, forwarding edge to callback");
+    }
     // Fire callback for this pin with duration=0 (state changes via direct GPIO toggling carry no timing info)
     auto& callbacks = pinCallbackMap();
     auto it = callbacks.find(pin);

@@ -1,4 +1,5 @@
 #include "fl/net/http/fetch.h"
+#include "fl/stl/move.h"
 #include "fl/stl/singleton.h"
 #include "fl/system/engine_events.h"
 #include "fl/task/executor.h"
@@ -37,6 +38,26 @@
 namespace fl {
 namespace net {
 namespace http {
+
+RequestOptions::RequestOptions(const RequestOptions& other) FL_NO_EXCEPT
+    : method(other.method), body(other.body), timeout_ms(other.timeout_ms),
+      headers_ok(other.headers_ok) {
+    // Copy actual entries. A refused tree clone may report the source size.
+    for (const auto& item : other.headers) {
+        fl::string value(item.second);
+        if (value != item.second || !headers.try_set(item.first, fl::move(value)) ||
+            !headers.contains(item.first)) {
+            headers_ok = false;
+            return;
+        }
+    }
+    if (headers.size() != other.headers.size()) headers_ok = false;
+}
+
+RequestOptions& RequestOptions::operator=(const RequestOptions& other) FL_NO_EXCEPT {
+    if (this != &other) *this = RequestOptions(other);
+    return *this;
+}
 
 static fl::task::Promise<Response> rejected_headers() FL_NO_EXCEPT {
     auto promise = fl::task::Promise<Response>::create();

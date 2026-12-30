@@ -51,11 +51,51 @@ fl::string built(const fl::net::http::RequestOptions& options, const char* path,
 
 }  // namespace
 
+// Drain any free nodes in the shared slab before inducing a header failure.
+// The allocator can reuse them even when heap allocation is disabled.
+struct HeaderRefusal {
+    fl::map<fl::string, fl::string> held;
+    HeaderRefusal() {
+        fl::libc_impl::set_malloc_hook([](size_t) { return false; });
+        for (int i = 0; i < 1024; ++i) {
+            if (!held.try_set(fl::to_string(i), fl::string())) return;
+        }
+    }
+    ~HeaderRefusal() { reset(); }
+    void reset() { fl::libc_impl::set_malloc_hook(nullptr); }
+};
+
+FL_TEST_CASE("a refused header copy invalidates fetch options") {
+    fl::net::http::FetchOptions original("http://localhost/");
+    original.header("X-Test", "yes");
+    HeaderRefusal refusal;
+    fl::net::http::FetchOptions copy("http://localhost/", original.options());
+    refusal.reset();
+    FL_CHECK_FALSE(copy.options().headers_ok);
+    FL_CHECK_TRUE(original.options().headers_ok);
+}
+
+FL_TEST_CASE("response header refusal survives a later success status") {
+    fl::HttpServer server;
+    server.get("/refuse", [](const fl::http_request&) {
+        HeaderRefusal refusal;
+        fl::http_response response;
+        refusal.reset();
+        response.status(200).body("payload");
+        return response;
+    });
+    FL_REQUIRE(server.start(kPort));
+    auto result = pump(fl::net::http::fetch_get("http://localhost:48917/refuse"), server);
+    FL_REQUIRE_MESSAGE(result.ok(), result.error_message());
+    FL_CHECK_EQ(result.value().status(), 500);
+    server.stop();
+}
+
 FL_TEST_CASE("refused JSON header rejects fetch before dispatch") {
     fl::net::http::FetchOptions options("http://localhost/");
-    fl::libc_impl::set_malloc_hook([](size_t) { return false; });
+    HeaderRefusal refusal;
     options.json("{}");
-    fl::libc_impl::set_malloc_hook(nullptr);
+    refusal.reset();
     FL_CHECK_EQ(options.options().body, fl::string("{}"));
     FL_CHECK_TRUE(fl::net::http::fetch_post("http://localhost/", options).is_rejected());
 }

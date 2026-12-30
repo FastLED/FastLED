@@ -203,16 +203,19 @@ optional<string> Request::query(const string& param) const FL_NO_EXCEPT {
 //==============================================================================
 
 Response::Response() FL_NO_EXCEPT {
-    if (!mHeaders.try_set("Content-Type", string("text/plain"))) status(500);
+    header("Content-Type", "text/plain");
 }
 
 Response& Response::status(int code) FL_NO_EXCEPT {
-    mStatusCode = code;
+    mStatusCode = mHeaderFailed ? 500 : code;
     return *this;
 }
 
 Response& Response::header(const string& name, const string& value) FL_NO_EXCEPT {
-    if (!mHeaders.try_set(name, string(value))) status(500);
+    if (!mHeaders.try_set(name, string(value))) {
+        mHeaderFailed = true;
+        mStatusCode = 500;
+    }
     return *this;
 }
 
@@ -223,7 +226,7 @@ Response& Response::body(const string& content) FL_NO_EXCEPT {
 
 Response& Response::json(const class json& data) FL_NO_EXCEPT {
     mBody = data.to_string();
-    if (!mHeaders.try_set("Content-Type", string("application/json"))) status(500);
+    header("Content-Type", "application/json");
     return *this;
 }
 
@@ -939,16 +942,19 @@ optional<string> Request::query(const string& param) const FL_NO_EXCEPT {
 // ========== Response implementation ==========
 
 Response::Response() FL_NO_EXCEPT {
-    if (!mHeaders.try_set("Content-Type", string("text/plain"))) status(500);
+    header("Content-Type", "text/plain");
 }
 
 Response& Response::status(int code) FL_NO_EXCEPT {
-    mStatusCode = code;
+    mStatusCode = mHeaderFailed ? 500 : code;
     return *this;
 }
 
 Response& Response::header(const string& name, const string& value) FL_NO_EXCEPT {
-    if (!mHeaders.try_set(name, string(value))) status(500);
+    if (!mHeaders.try_set(name, string(value))) {
+        mHeaderFailed = true;
+        mStatusCode = 500;
+    }
     return *this;
 }
 
@@ -959,7 +965,7 @@ Response& Response::body(const string& content) FL_NO_EXCEPT {
 
 Response& Response::json(const class json& data) FL_NO_EXCEPT {
     mBody = data.to_string();
-    if (!mHeaders.try_set("Content-Type", string("application/json"))) status(500);
+    header("Content-Type", "application/json");
     return *this;
 }
 

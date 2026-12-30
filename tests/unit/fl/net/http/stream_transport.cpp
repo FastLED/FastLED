@@ -104,6 +104,10 @@ FL_TEST_CASE("duplicate RPC retains the original promise") {
     FL_CHECK_TRUE(duplicate.is_rejected());
     FL_CHECK_FALSE(original.is_completed());
     FL_CHECK_EQ(transport.getSentData().size(), bytes);
+    transport.injectRecvChunk(R"({"jsonrpc":"2.0","id":1,"result":42})");
+    transport.readRequest();
+    FL_REQUIRE(original.is_resolved());
+    FL_CHECK_EQ(original.value()["result"].as_int().value_or(-1), 42);
 }
 
 FL_TEST_CASE("HttpStreamTransport: Constructor") {

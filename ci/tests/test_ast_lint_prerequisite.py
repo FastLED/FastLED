@@ -893,6 +893,10 @@ void use(M& m, fl::unordered_set<int>& s, fl::vector<int>& v) {
  }
  label: ((s.insert(6)));
  for (s.insert(7); ok; s.insert(8)) ((s.insert(9)));
+ (s.insert(10), s.insert(11));
+ ok ? s.insert(12) : s.insert(13);
+ if ((s.insert(14), s.insert(15))) return;
+ if (ok ? s.insert(16) : s.insert(17)) return;
 }
 """,
         encoding="utf-8",
@@ -932,6 +936,11 @@ void use(M& m, fl::unordered_set<int>& s, fl::vector<int>& v) {
         25,
         25,
         25,
+        26,
+        26,
+        27,
+        27,
+        28,
     ]
 
 

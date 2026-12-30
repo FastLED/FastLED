@@ -1443,11 +1443,7 @@ struct json_value {
   private:
     // Assignment through a refused subscript must never mutate the null
     // value shared by readers. Reset the discard slot before each use.
-    static json_value& failed_write() FL_NO_EXCEPT {
-        static json_value sink;
-        sink = nullptr;
-        return sink;
-    }
+    static json_value& failed_write() FL_NO_EXCEPT;
 
   public:
     json_value& operator[](size_t idx) FL_NO_EXCEPT {

@@ -168,7 +168,6 @@ FetchRequest::FetchRequest(const fl::string& url, const FetchOptions& opts, fl::
         return;
     }
     mHostname = fl::string(mParsedUrl.host().data(), mParsedUrl.host().size());
-    if (mOptions.headers.size() != opts.options().headers.size()) mOptions.headers_ok = false;
     mPort = mParsedUrl.port();
     fl::string_view p = mParsedUrl.path();
     mPath = p.empty() ? fl::string("/") : fl::string(p.data(), p.size());
