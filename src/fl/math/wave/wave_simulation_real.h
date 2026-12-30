@@ -26,6 +26,9 @@ float fixed_to_float(i16 f) FL_NO_EXCEPT;
 // exponent. Equivalent (modulo 1-LSB rounding) to the arithmetic-shift
 // form `f -= f >> damp` used by the kernel before #3099/§6.
 i16 compute_damp_decay_q15(int damp) FL_NO_EXCEPT;
+// Initialize two empty default-heap vectors. Prefer internal RAM if both fit.
+void allocateGrids(vector<i16>& first, vector<i16>& second, fl::size cells,
+                   fl::size free_bytes, memory_resource* internal) FL_NO_EXCEPT;
 } // namespace wave_detail
 
 class WaveSimulation1D_Real {
@@ -137,6 +140,8 @@ class WaveSimulation2D_Real {
   public:
     // Constructor: Initializes the simulation with inner grid size (W x H).
     // The grid dimensions include a 1-cell border on each side.
+    // With PSRAM, try internal storage for both padded grids up to 72 KiB
+    // total and half the reported free SRAM. Fall back to the default heap.
     //  - speed: Courant squared (C^2) stored in Q15. Clamped to [0.0, 0.5]
     //    (CFL stability bound for the 2D 5-point stencil — stricter than 1D).
     //    Values outside that range produce visual instability and are
@@ -157,8 +162,7 @@ class WaveSimulation2D_Real {
                           float speed = 0.16f,
                           float dampening = 6.0f) FL_NO_EXCEPT;
 
-    // Tag for grids in internal RAM only. The default constructor uses
-    // the default heap, which tries PSRAM first on ESP32 boards that have it.
+    // Require internal RAM without a budget or fallback.
     struct InternalStorage {};
 
     WaveSimulation2D_Real(InternalStorage, u32 W, u32 H,
@@ -265,10 +269,7 @@ class WaveSimulation2D_Real {
 
     // Two separate grids stored in fixed Q15 format.
     //
-    // Meant to be internal RAM (#3114), but on ESP32 boards with PSRAM the
-    // default resource still tries PSRAM first. On an ESP32-S3 that costs
-    // nothing while both grids fit in the cache (64x64) and makes the vector
-    // kernel about 2x slower at 128x128; InternalStorage avoids it. Measured in
+    // ESP32-S3 PSRAM roughly doubles update time at 128x128. See
     // agents/docs/research/wave2d_perf_baselines_2026q4.md.
     fl::vector<i16> grid1;
     fl::vector<i16> grid2;
