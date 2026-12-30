@@ -417,7 +417,7 @@ class bitset_inlined {
     bitset_inlined(const bitset_inlined &other) FL_NO_EXCEPT : _storage(other._storage) {}
     bitset_inlined(bitset_inlined &&other) FL_NO_EXCEPT
         : _storage(fl::move(other._storage)) {
-        other._storage = fixed_bitset();  // stays usable, with all bits reset
+        other._storage.template emplace<fixed_bitset>();  // stays usable, with all bits reset
     }
     bitset_inlined &operator=(const bitset_inlined &other) FL_NO_EXCEPT {
         if (this != &other) {
@@ -428,7 +428,7 @@ class bitset_inlined {
     bitset_inlined &operator=(bitset_inlined &&other) FL_NO_EXCEPT {
         if (this != &other) {
             _storage = fl::move(other._storage);
-            other._storage = fixed_bitset();
+            other._storage.template emplace<fixed_bitset>();
         }
         return *this;
     }

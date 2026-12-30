@@ -344,8 +344,8 @@ dependencies = [
     "python-dateutil",
     "ruff",
     "pyright>=1.1.373",
-    # Bans Any / untyped dict access in ci/ (ci/lint/basedpyright_any.py).
-    "basedpyright>=1.40.2",
+    # Bans Any / untyped dict access in ci/ (ci/lint/pyrighter_any.py).
+    "pyrighter @ https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl",
     "types-python-dateutil",
     "clang-format",
     "pip",

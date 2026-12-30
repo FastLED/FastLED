@@ -35,8 +35,34 @@ FASTLED_FORCE_INLINE fl::u32 dwt_cyccnt() FL_NO_EXCEPT {
 
 FASTLED_FORCE_INLINE void delay_cycles_dwt(fl::u32 cycles) FL_NO_EXCEPT {
   if (cycles == 0) return;
-  fl::u32 start = dwt_cyccnt();
-  while ((fl::u32)(dwt_cyccnt() - start) < cycles) { }
+  // On stock Adafruit/Seeed nRF52 cores, DWT->CTRL.CYCCNTENA is 0 by default
+  // (and enabling DWT globally changes Adafruit's micros() to DWT->CYCCNT/64,
+  // which wraps at 67.1s instead of 0xFFFFFFFF). Only spin on DWT when it is
+  // already enabled; otherwise use a 3-cycle ARM Thumb-2 loop so we never hang
+  // forever waiting on a stopped CYCCNT (#5915).
+  volatile fl::u32* demcr = (volatile fl::u32*)DEMCR_ADDR;
+  volatile fl::u32* dwt_ctrl = (volatile fl::u32*)DWT_CTRL_ADDR;
+  if (((*demcr & (1u << 24)) != 0u) && ((*dwt_ctrl & 1u) != 0u)) {
+    fl::u32 start = dwt_cyccnt();
+    while ((fl::u32)(dwt_cyccnt() - start) < cycles) { }
+    return;
+  }
+#if defined(__arm__) || defined(__thumb__)
+  fl::u32 iters = (cycles + 2u) / 3u;
+  if (iters == 0u) iters = 1u;
+  __asm__ __volatile__(
+      "1:\n\t"
+      "subs %0, %0, #1\n\t"
+      "bne 1b\n\t"
+      : "+l"(iters)
+      :
+      : "cc");
+#else
+  volatile fl::u32 spin = cycles;
+  while (spin > 0u) {
+    spin = spin - 1u;
+  }
+#endif
 }
 
 #endif  // __INC_FASTLED_PLATFORMS_NRF52_DELAYCYCLES_H

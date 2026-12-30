@@ -52,6 +52,12 @@
 // IWYU pragma: end_keep
 #endif
 
+#ifdef FL_IS_NRF52
+// IWYU pragma: begin_keep
+#include "platforms/arm/nrf52/rx_device_nrf52.h"  // ok platform headers
+// IWYU pragma: end_keep
+#endif
+
 namespace fl {
 
 template <>
@@ -480,11 +486,13 @@ fl::shared_ptr<RxDevice> RxDevice::create<RxDeviceType::LPC_SCT_CAPTURE>(int pin
     return RxDevice::createDummy();
 }
 
-// DEFAULT maps to PIO on RP and RMT elsewhere (returns dummy if unsupported).
+// DEFAULT maps to PIO on RP, SPIM EasyDMA on nRF52, and RMT elsewhere.
 template <>
 fl::shared_ptr<RxDevice> RxDevice::create<RxDeviceType::PLATFORM_DEFAULT>(int pin) FL_NO_EXCEPT {
 #ifdef FL_IS_RP
     return RxDevice::create<RxDeviceType::PIO>(pin);
+#elif defined(FL_IS_NRF52)
+    return Nrf52SpimRxDevice::create(pin);
 #else
     return RxDevice::create<RxDeviceType::RMT>(pin);
 #endif

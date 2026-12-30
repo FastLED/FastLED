@@ -2570,12 +2570,12 @@ struct FrameResult {
     int errors = 0;
 };
 
-/// Send one WS2812B-V5 frame through the channel driver.
+/// Send one frame through the channel driver.
 static FrameResult sendFrame(fl::ChannelDriverPARLIO& driver, size_t lanes,
-                             size_t laneBytes) {
+                             size_t laneBytes, ChipsetTimingConfig timing =
+                                 fl::makeTimingConfig<fl::TIMING_WS2812B_V5>()) {
     auto& mock = ParlioPeripheralMock::instance();
     mock.clearTransmissionHistory();
-    const auto timing = fl::makeTimingConfig<fl::TIMING_WS2812B_V5>();
     for (size_t i = 0; i < lanes; ++i) {
         driver.enqueue(fl::ChannelData::create(
             static_cast<int>(i) + 1, timing, fl::vector_psram<u8>(laneBytes, 0xA5)));
@@ -2866,6 +2866,31 @@ FL_TEST_CASE("ChannelDriverPARLIO - a pin that other code used is taken back") {
     mock.takePins();
     FL_CHECK_EQ(sendFrame(driver, 1, 300 * 3).errors, 0);
     FL_CHECK(mock.ownsPins());
+}
+
+FL_TEST_CASE("ChannelDriverPARLIO - TM1812 must fit one transfer") {
+    resetMockFull();
+    auto& mock = ParlioPeripheralMock::instance();
+    fl::ChannelDriverPARLIO driver;
+    const auto timing = fl::makeTimingConfig<fl::TIMING_TM1812_RGBWW_800KHZ>();
+    size_t bytes = 120000;
+    FL_SUBCASE("same waveform with a shorter reset") {
+        auto longer = timing;
+        longer.reset_us = 50;
+        FL_CHECK_GT(sendFrame(driver, 1, bytes, longer).transfers, size_t(1));
+    }
+    FL_SUBCASE("no contiguous DMA block") {
+        bytes = 5400;
+        mock.setDmaAllocationLimit(5 * 1024);
+    }
+    const auto rejected = sendFrame(driver, 1, bytes, timing);
+    mock.setDmaAllocationLimit(0);
+    FL_CHECK_EQ(rejected.transfers, size_t(0));
+    FL_CHECK_EQ(rejected.errors, 1);
+
+    const auto small = sendFrame(driver, 1, 120, timing);
+    FL_CHECK_EQ(small.transfers, size_t(1));
+    FL_CHECK_EQ(small.errors, 0);
 }
 
 FL_TEST_CASE("ChannelDriverPARLIO - smaller pieces are used when the usual ones are not free") {

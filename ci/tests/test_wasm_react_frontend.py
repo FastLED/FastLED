@@ -1963,9 +1963,12 @@ def test_slider_readout_edits_and_controls_reset(
     for _ in range(5):
         page.keyboard.press("ArrowRight")
     expect(brightness).to_have_value("133")
+    # The sketch has the last value, so the frame that sent it is over.
+    expect(output).to_contain_text('ui {"1":133}')
     after = _render_counts(page)
     for name in ("App", "Toolbar", "SketchControls", "CanvasViewport"):
-        assert after.get(name, 0) == before.get(name, 0), f"{name} re-rendered"
+        assert before[name] > 0, f"{name} render counter was not active"
+        assert after[name] == before[name], f"{name} re-rendered"
     assert after["SliderControl"] - before["SliderControl"] == 5
 
     # Reset Defaults puts every kind of control back.
@@ -1982,6 +1985,47 @@ def test_slider_readout_edits_and_controls_reset(
     expect(page.get_by_label("LED Count")).to_have_value("64")
     expect(output).to_contain_text('"2":42')
     expect(output).to_contain_text('"4":false')
+
+
+def test_json_inspector_follows_a_slider_without_rerendering_the_page(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.add_init_script("window.__fastledRenderCounts = {};")
+    _open_sketch(page, mock_server_url)
+    page.get_by_role("button", name="UI Events").click()
+    tab = page.locator("#fl-tab-inspector")
+    rows = page.locator(".fl-inspector-row")
+    # The sketch's controls arrived as one event.
+    expect(tab).to_have_text("JSON UI Inspector (1)")
+    brightness = page.get_by_role("slider", name="Brightness")
+    brightness.focus()
+    before = _render_counts(page)
+
+    page.keyboard.press("ArrowRight")
+    expect(page.locator(OUTPUT)).to_contain_text('ui {"1":129}')
+    expect(tab).to_have_text("JSON UI Inspector (2)")
+    expect(rows.last).to_contain_text('{"1":129}')
+    # Nothing that follows the change re-renders the page either.
+    page.wait_for_timeout(1500)
+    after = _render_counts(page)
+    for name in ("App", "Toolbar", "SketchControls", "CanvasViewport"):
+        assert before[name] > 0, f"{name} render counter was not active"
+        assert after[name] == before[name], f"{name} re-rendered"
+
+    # Paused, it lets changes pass; cleared, it is empty and then goes on.
+    drawer = page.locator(".fl-drawer-actions")
+    drawer.get_by_role("button", name="Pause").click()
+    brightness.press("ArrowRight")
+    expect(page.locator(OUTPUT)).to_contain_text('ui {"1":130}')
+    expect(tab).to_have_text("JSON UI Inspector (2)")
+    drawer.get_by_role("button", name="Clear").click()
+    expect(tab).to_have_text("JSON UI Inspector (0)")
+    expect(rows).to_have_count(0)
+    drawer.get_by_role("button", name="Resume").click()
+    brightness.press("ArrowRight")
+    expect(rows).to_have_count(1)
+    expect(rows.last).to_contain_text('{"1":131}')
 
 
 def test_presets_and_share_link_restore_controls(

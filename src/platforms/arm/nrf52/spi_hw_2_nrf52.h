@@ -170,10 +170,10 @@ private:
     bool mTransactionActive;  ///< True if transmission in progress
     bool mInitialized;        ///< True if controller initialized
 
-    // Configuration
-    u8 mClockPin;  ///< Clock pin (SCK)
-    u8 mData0Pin;  ///< Data pin for lane 0
-    u8 mData1Pin;  ///< Data pin for lane 1
+    // Configuration (u32 to preserve NRF_SPIM_PIN_NOT_CONNECTED = 0xFFFFFFFF)
+    u32 mClockPin;  ///< Clock pin (SCK)
+    u32 mData0Pin;  ///< Data pin for lane 0
+    u32 mData1Pin;  ///< Data pin for lane 1
     u32 mClockSpeed;  ///< Clock frequency in Hz
 
     // PPI channels used (0-2)

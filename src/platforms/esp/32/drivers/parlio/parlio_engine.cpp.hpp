@@ -1367,6 +1367,7 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
                           mTimingT1Ns == timing.t1_ns &&
                           mTimingT2Ns == timing.t2_ns &&
                           mTimingT3Ns == timing.t3_ns &&
+                          mResetUs == timing.reset_us &&
                           mAllowWave3 == timing.allow_wave3);
     if (mInitialized && mPeripheral && mPeripheral->isInitialized() && config_matches) {
         // Config matches but check if this frame needs different ring buffers
@@ -1856,6 +1857,18 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
         mLaneStride = computed_lane_stride;
     } else {
         mLaneStride = laneStride;
+    }
+
+    // On C6 under Wi-Fi load the line stayed LOW for up to 42.9 us
+    // between transfers (#5860). Allow 7.1 us margin. Check the actual
+    // slot after allocation fallback, before submitting any data.
+    constexpr u32 kMinStreamingResetUs = 50;
+    if (mEncodingMode == EncodingMode::CLOCKLESS && mResetUs < kMinStreamingResetUs &&
+        !fitsOneRingBuffer(mLaneStride)) {
+        FL_ERROR("PARLIO: frame not sent, " << mResetUs
+                 << " us reset is too short for gaps between DMA transfers; "
+                    "the frame must fit one DMA buffer");
+        return false;
     }
 
     // The ring may have been sized for a capped length
