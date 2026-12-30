@@ -2481,6 +2481,23 @@ def test_telemetry_popover_shows_live_metrics(
     assert page.locator(".fl-telemetry-spark").count() == 0
 
 
+def test_video_settings_keyboard_focus(fresh_page: Page, mock_server_url: str) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    opener = page.get_by_role("button", name="Video", exact=True)
+    opener.press("Enter")
+    close = page.get_by_role("button", name="Close video settings")
+    apply = page.locator("#video-settings-apply")
+    expect(close).to_be_focused()
+    close.press("Shift+Tab")
+    expect(apply).to_be_focused()
+    apply.press("Tab")
+    expect(close).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator("#video-settings-popup")).not_to_be_visible()
+    expect(opener).to_be_focused()
+
+
 def test_video_settings_mark_unsupported_codecs_and_apply_presets(
     fresh_page: Page, mock_server_url: str
 ) -> None:

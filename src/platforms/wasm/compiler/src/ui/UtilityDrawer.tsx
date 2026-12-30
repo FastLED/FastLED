@@ -7,6 +7,7 @@ import {
   engineStore,
   maxLogDockHeight,
 } from '../engine/store.ts';
+import type { KeyboardEvent } from 'react';
 import type { VideoSettings } from '../engine/types.ts';
 import {
   QUALITY_PRESETS,
@@ -28,6 +29,28 @@ export interface UtilityDrawerProps {
 }
 
 export type DrawerTab = 'console' | 'inspector' | 'terminal';
+
+function wrapTab(event: KeyboardEvent<HTMLElement>) {
+  if (
+    event.key !== 'Tab' ||
+    event.defaultPrevented ||
+    event.nativeEvent.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey
+  ) {
+    return;
+  }
+  const stops = event.currentTarget.querySelectorAll<HTMLElement>(
+    '[tabindex="0"], button:not([tabindex="-1"]):enabled, input:enabled, select:enabled',
+  );
+  const first = stops[0];
+  const last = stops[stops.length - 1];
+  if (first && last && event.target === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+}
 
 const getDockHeight = (): number => engineStore.getLogView().dockHeight;
 const getSerialCount = (): number => engineStore.getConsoleSnapshot().serialCount;
@@ -153,16 +176,8 @@ export function UtilityDrawer({
         if (event.key === 'Escape') {
           event.preventDefault();
           closeDrawer();
-        } else if (event.key === 'Tab') {
-          const stops = event.currentTarget.querySelectorAll<HTMLElement>(
-            '[tabindex="0"], button:not([tabindex="-1"]):enabled, input:enabled',
-          );
-          const first = stops[0];
-          const last = stops[stops.length - 1];
-          if (first && last && event.target === (event.shiftKey ? first : last)) {
-            event.preventDefault();
-            (event.shiftKey ? last : first).focus();
-          }
+        } else {
+          wrapTab(event);
         }
       }}
     >
@@ -373,6 +388,7 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
       ref={dialogRef}
       className="fl-dialog"
       aria-labelledby="video-settings-title"
+      onKeyDown={wrapTab}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
