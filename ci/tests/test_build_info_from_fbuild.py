@@ -16,6 +16,7 @@ from ci.compiler.build_config import (
     generate_build_info_json_from_existing_build,
     insert_tool_aliases,
 )
+from ci.util.json_types import as_object, get_object, get_str, load_json
 
 
 def _make_fbuild_tree(tmp_path: Path, compiler: str) -> Path:
@@ -206,3 +207,20 @@ def test_gnu_toolchain_matches_a_sysroot_operand(tmp_path: Path) -> None:
     got = _gnu_toolchain_bin_for_target("xtensa-esp-elf", used, home=tmp_path)
 
     assert got == prod / "bin"
+
+
+def test_batch_build_info_uses_the_selected_board_directory(tmp_path: Path) -> None:
+    project = tmp_path / "compile_many" / "Apa102"
+    out = _make_fbuild_tree(project, "riscv32-esp-elf-gcc")
+    nested = out.parent / "esp32c6" / "release"
+    nested.parent.mkdir()
+    out.rename(nested)
+    board = create_board("esp32c6")
+
+    assert not generate_build_info_json_from_existing_build(
+        project, create_board("esp32s3"), "Apa102"
+    )
+    assert generate_build_info_json_from_existing_build(project, board, "Apa102")
+    data = as_object(load_json((project / "build_info_Apa102.json").read_text()))
+    elf = get_str(get_object(data, "esp32c6"), "prog_path")
+    assert elf == str((nested / "firmware.elf").resolve())
