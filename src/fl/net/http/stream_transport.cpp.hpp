@@ -4,7 +4,6 @@
 #include "fl/stl/json.h"
 #include "fl/stl/string.h"
 #include "fl/stl/cstring.h"
-#include "fl/stl/stdio.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/compiler_control.h"  // IWYU pragma: keep - FL_UNUSED
 
@@ -65,15 +64,7 @@ HttpStreamTransport::~HttpStreamTransport() FL_NO_EXCEPT {
 }
 
 fl::string HttpStreamTransport::idToString(const fl::json& id) FL_NO_EXCEPT {
-    if (id.is_int()) {
-        char buf[32];
-        fl::snprintf(buf, sizeof(buf), "%d", id.as_int().value());
-        return fl::string(buf);
-    }
-    if (id.is_string()) {
-        return id.as_string().value();
-    }
-    // Fallback for other types - use string representation
+    // JSON serialization preserves all integer bits and distinguishes 1 from "1".
     return id.to_string();
 }
 
@@ -133,6 +124,11 @@ void HttpStreamTransport::parseChunkedMessages() FL_NO_EXCEPT {
 
         // Not matched - add to incoming queue for readRequest()
         mIncomingQueue.push_back(fl::move(json));
+    }
+    // A single receive can contain valid replies followed by a malformed
+    // chunk size. Only fail calls still pending after dispatching those replies.
+    if (mReader.hasError()) {
+        disconnectWithError("Malformed chunk size");
     }
 }
 
@@ -475,10 +471,6 @@ bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
 
     // Feed data to chunked reader
     mReader.feed(rxSpan.subspan(0, static_cast<size_t>(bytesRead)));
-    if (mReader.hasError()) {
-        disconnectWithError("Malformed chunk size");
-        return false;
-    }
 
     return true;
 }

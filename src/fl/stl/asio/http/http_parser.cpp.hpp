@@ -131,7 +131,7 @@ void HttpRequestParser::feed(fl::span<const u8> data) FL_NO_EXCEPT {
                     const bool hasChunkedTE = transferEncoding.has_value() &&
                         toLower(transferEncoding.value()).find("chunked") != fl::string::npos;
 
-                    if (mInvalidContentLength || (mHasContentLength && hasChunkedTE)) {
+                    if (mInvalidContentLength || (mHasContentLength && transferEncoding.has_value())) {
                         // RFC 9112 §6.3 rule 3: reject ambiguous Content-Length + Transfer-Encoding
                         mContentLength = 0;
                         mIsChunked = false;
@@ -388,7 +388,7 @@ void HttpResponseParser::feed(fl::span<const u8> data) FL_NO_EXCEPT {
                     const bool hasChunkedTE = transferEncoding.has_value() &&
                         toLower(transferEncoding.value()).find("chunked") != fl::string::npos;
 
-                    if (mInvalidContentLength || (mHasContentLength && hasChunkedTE)) {
+                    if (mInvalidContentLength || (mHasContentLength && transferEncoding.has_value())) {
                         // RFC 9112 §6.3 rule 3: reject ambiguous Content-Length + Transfer-Encoding
                         mContentLength = 0;
                         mIsChunked = false;
