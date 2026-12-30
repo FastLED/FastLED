@@ -754,10 +754,8 @@ def get_cpp_test_processes(
     return processes
 
 
-def get_python_test_processes(
-    enable_stack_trace: bool, run_slow: bool = False, verbose: bool = False
-) -> list[RunningProcess]:
-    """Return ordered phases. Slow browser tests need exclusive use of the build folder."""
+def slow_phase_budget(run_slow: bool, verbose: bool) -> int:
+    """Reserve an extra process timeout only when slow tests run after the queue."""
     if (
         run_slow
         and not verbose
@@ -766,6 +764,15 @@ def get_python_test_processes(
         and not os.environ.get("PYTEST_ADDOPTS", "").strip()
         and cpu_count() > 1
     ):
+        return _PYTHON_TEST_TIMEOUT
+    return 0
+
+
+def get_python_test_processes(
+    enable_stack_trace: bool, run_slow: bool = False, verbose: bool = False
+) -> list[RunningProcess]:
+    """Return ordered phases. Slow browser tests need exclusive use of the build folder."""
+    if slow_phase_budget(run_slow, verbose):
         return [
             create_python_test_process(False, marker="not slow"),
             create_python_test_process(False, run_slow=True, marker="slow"),

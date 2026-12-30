@@ -11,6 +11,7 @@ from ci.util.test_runner import (
     PYTHON_TEST_WORKERS,
     create_python_test_process,
     get_python_test_processes,
+    slow_phase_budget,
 )
 
 
@@ -40,6 +41,8 @@ def test_full_suite_selects_disjoint_fast_then_slow_tests(
     monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
     monkeypatch.setattr("ci.util.test_runner.cpu_count", lambda: 12)
     fast, slow = get_python_test_processes(False, run_slow=True)
+    assert slow_phase_budget(True, False) == slow.timeout
+    assert slow_phase_budget(False, False) == 0
     first = shlex.split(str(fast.command))
     second = shlex.split(str(slow.command))
     assert first[first.index("-n") + 1] == str(PYTHON_TEST_WORKERS)
@@ -69,6 +72,7 @@ def test_serial_full_suite_needs_one_collection(
     monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
     monkeypatch.setattr("ci.util.test_runner.cpu_count", lambda: cpus)
     (suite,) = get_python_test_processes(False, run_slow=True, verbose=verbose)
+    assert slow_phase_budget(True, verbose) == 0
     assert "--runslow" in str(suite.command)
     assert " -m " not in str(suite.command)
 
