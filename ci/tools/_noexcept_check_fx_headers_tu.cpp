@@ -23,4 +23,5 @@
 #include "fl/fx/2d/noisepalette.h"
 #include "fl/fx/2d/redsquare.h"
 #include "fl/fx/2d/scale_up.h"
+#include "fl/fx/2d/vorticity_confinement.h"
 #include "fl/fx/2d/wave.h"

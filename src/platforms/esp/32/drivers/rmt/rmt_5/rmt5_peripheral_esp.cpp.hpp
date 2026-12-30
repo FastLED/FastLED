@@ -68,6 +68,35 @@ FL_EXTERN_C_BEGIN
 #endif
 FL_EXTERN_C_END
 
+// Latch a pad at its present level, or release it. These run from ROM, so they
+// cost no flash; driver/gpio.h's gpio_hold_en() and gpio_hold_dis() do.
+// IWYU pragma: begin_keep
+#if defined(CONFIG_IDF_TARGET_ESP32)
+#include "esp32/rom/gpio.h"
+#elif defined(CONFIG_IDF_TARGET_ESP32S2)
+#include "esp32s2/rom/gpio.h"
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+#include "esp32s3/rom/gpio.h"
+#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+#include "esp32c3/rom/gpio.h"
+#elif defined(CONFIG_IDF_TARGET_ESP32C5)
+#include "esp32c5/rom/gpio.h"
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
+#include "esp32c6/rom/gpio.h"
+#elif defined(CONFIG_IDF_TARGET_ESP32H2)
+#include "esp32h2/rom/gpio.h"
+#elif defined(CONFIG_IDF_TARGET_ESP32P4)
+#include "esp32p4/rom/gpio.h"
+#else
+#define rom_gpio_pad_hold(pin) gpio_hold_en(static_cast<gpio_num_t>(pin))
+#define rom_gpio_pad_unhold(pin) gpio_hold_dis(static_cast<gpio_num_t>(pin))
+#endif
+// IWYU pragma: end_keep
+#if !ESP_IDF_VERSION_6_OR_HIGHER && !defined(rom_gpio_pad_hold)
+#define rom_gpio_pad_hold gpio_pad_hold
+#define rom_gpio_pad_unhold gpio_pad_unhold
+#endif
+
 // IDF 6 moved the RMT instance/channel counts from SoC caps to the HAL.
 #if !defined(SOC_RMT_TX_CANDIDATES_PER_GROUP)
 #include "hal/rmt_ll.h"  // IWYU pragma: keep
@@ -240,6 +269,7 @@ public:
     FL_NO_INLINE u32 getPinRouting(int pin) FL_NO_EXCEPT override;
     bool isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCEPT override;
     PinRebindResult rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT override;
+    void holdPin(int pin, bool hold) FL_NO_EXCEPT override;
 
 private:
 #if !defined(CONFIG_FREERTOS_UNICORE)
@@ -603,7 +633,7 @@ bool Rmt5PeripheralESPImpl::waitAllDone(void* channel_handle, u32 timeout_ms) FL
 /// This static function matches ESP-IDF's rmt_tx_done_callback_t signature and
 /// forwards to the user's Rmt5TxDoneCallback. The adaptation is trivial since
 /// both channel and event data are passed through as opaque pointers.
-static bool FL_IRAM txDoneCallbackWrapper(
+static bool IRAM_ATTR txDoneCallbackWrapper(
     rmt_channel_handle_t channel,
     const rmt_tx_done_event_data_t* edata,
     void* user_data) FL_NO_EXCEPT {
@@ -792,6 +822,20 @@ void Rmt5PeripheralESPImpl::freeDmaBuffer(u8* buffer) FL_NO_EXCEPT {
 // older cores keep the previous behaviour.
 #define FL_RMT5_CAN_REBIND_PIN (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0))
 
+static inline u32 readOutputSignal(int pin) FL_NO_EXCEPT {
+    return REG_GET_FIELD(GPIO_FUNC0_OUT_SEL_CFG_REG + pin * 4, GPIO_FUNC0_OUT_SEL);
+}
+
+static inline u32 readOutputEnable(int pin) FL_NO_EXCEPT {
+    u32 enableRegister = GPIO_ENABLE_REG;
+#if SOC_GPIO_PIN_COUNT > 32
+    if (pin >= 32) {
+        enableRegister = GPIO_ENABLE1_REG;
+    }
+#endif
+    return (REG_READ(enableRegister) >> (pin & 31)) & 1u;
+}
+
 u32 Rmt5PeripheralESPImpl::getPinRouting(int pin) FL_NO_EXCEPT {
 #if FL_RMT5_CAN_REBIND_PIN
     if (!GPIO_IS_VALID_GPIO(pin)) {
@@ -807,15 +851,8 @@ u32 Rmt5PeripheralESPImpl::getPinRouting(int pin) FL_NO_EXCEPT {
     const u32 function = REG_GET_FIELD(muxRegister, MCU_SEL);
 #endif
     // Keep the three-field token identical to the SPI peripheral's snapshot.
-    const u32 signal = REG_GET_FIELD(GPIO_FUNC0_OUT_SEL_CFG_REG + pin * 4, GPIO_FUNC0_OUT_SEL);
-    u32 enableRegister = GPIO_ENABLE_REG;
-#if SOC_GPIO_PIN_COUNT > 32
-    if (pin >= 32) {
-        enableRegister = GPIO_ENABLE1_REG;
-    }
-#endif
-    const u32 enabled = (REG_READ(enableRegister) >> (pin & 31)) & 1u;
-    return (signal & 0xFFFFu) | (enabled << 16) | ((function & 0xFFu) << 20);
+    return (readOutputSignal(pin) & 0xFFFFu) | (readOutputEnable(pin) << 16) |
+           ((function & 0xFFu) << 20);
 #else
     (void)pin;
     return kPinRoutingUnknown;
@@ -823,7 +860,20 @@ u32 Rmt5PeripheralESPImpl::getPinRouting(int pin) FL_NO_EXCEPT {
 }
 
 bool Rmt5PeripheralESPImpl::isPinRoutingCurrent(int pin, u32 routing) FL_NO_EXCEPT {
+#if FL_RMT5_CAN_REBIND_PIN
     return Rmt5PeripheralESPImpl::getPinRouting(pin) == routing;
+#else
+    // There is no routing to compare. The pin is still the driver's if it is an
+    // output for an RMT signal.
+    (void)routing;
+#if defined(RMT_SIG_PAD_OUT0_IDX)
+    const u32 firstSignal = RMT_SIG_PAD_OUT0_IDX;  // ESP32-P4
+#else
+    const u32 firstSignal = RMT_SIG_OUT0_IDX;
+#endif
+    return GPIO_IS_VALID_GPIO(pin) && readOutputEnable(pin) != 0 &&
+           readOutputSignal(pin) - firstSignal < kTxCallbackSlots;
+#endif
 }
 
 #if !defined(CONFIG_FREERTOS_UNICORE)
@@ -950,6 +1000,16 @@ bool Rmt5PeripheralESPImpl::quiesceTxIsr(void* channel_handle, i64 remaining_us)
 }
 #endif
 
+void Rmt5PeripheralESPImpl::holdPin(int pin, bool hold) FL_NO_EXCEPT {
+    // The ROM functions: gpio_hold_en() and gpio_hold_dis() do the same but
+    // add about 900 bytes of flash.
+    if (hold) {
+        rom_gpio_pad_hold(static_cast<u32>(pin));
+    } else {
+        rom_gpio_pad_unhold(static_cast<u32>(pin));
+    }
+}
+
 IRMT5Peripheral::PinRebindResult Rmt5PeripheralESPImpl::rebindTxPin(void* channel_handle, int pin) FL_NO_EXCEPT {
 #if FL_RMT5_CAN_REBIND_PIN
     if (channel_handle == nullptr || pin < 0) {
@@ -1061,13 +1121,11 @@ private:
     }
 
     // Private methods
-    // Note: No static global accesses allowed in FL_IRAM functions on Xtensa.
-    // Static globals require 32-bit address loads via l32r, which needs literal
-    // pool entries. Per-function IRAM sections cause the linker to place literals
-    // after code, but l32r can only reference backward â€” causing link failure.
-    size_t FL_IRAM encode(rmt_channel_handle_t channel,
-                          const void* primary_data, size_t data_size,
-                          rmt_encode_state_t* ret_state) FL_NO_EXCEPT {
+    // encode() and reset() run in the refill interrupt. They are inlined into
+    // the two IRAM_ATTR callbacks defined below this struct.
+    FASTLED_FORCE_INLINE size_t encode(rmt_channel_handle_t channel,
+                                       const void* primary_data, size_t data_size,
+                                       rmt_encode_state_t* ret_state) FL_NO_EXCEPT {
         rmt_encode_state_t session_state = RMT_ENCODING_RESET;
         rmt_encode_state_t state = RMT_ENCODING_RESET;
         size_t encoded_symbols = 0;
@@ -1108,7 +1166,7 @@ private:
         return encoded_symbols;
     }
 
-    esp_err_t FL_IRAM reset() FL_NO_EXCEPT {
+    FASTLED_FORCE_INLINE esp_err_t reset() FL_NO_EXCEPT {
         mState = 0;
         if (mBytesEncoder) {
             mBytesEncoder->reset(mBytesEncoder);
@@ -1187,22 +1245,11 @@ private:
     }
 
     // Static callbacks for rmt_encoder_t interface.
-    // Use reinterpret_cast (not fl::bit_cast) in FL_IRAM functions: bit_cast's
-    // memcpy generates l32r literal pool entries that break Xtensa per-function
-    // IRAM sections. Safe here because rmt_encoder_t base is the first member.
-    static size_t FL_IRAM encodeCallback(rmt_encoder_t* encoder,
-                                         rmt_channel_handle_t channel,
-                                         const void* primary_data,
-                                         size_t data_size,
-                                         rmt_encode_state_t* ret_state) FL_NO_EXCEPT {
-        auto* impl = reinterpret_cast<Rmt5EncoderImpl*>(encoder); // ok reinterpret cast - first member
-        return impl->encode(channel, primary_data, data_size, ret_state);
-    }
-
-    static esp_err_t FL_IRAM resetCallback(rmt_encoder_t* encoder) FL_NO_EXCEPT {
-        auto* impl = reinterpret_cast<Rmt5EncoderImpl*>(encoder); // ok reinterpret cast - first member
-        return impl->reset();
-    }
+    static size_t encodeCallback(rmt_encoder_t* encoder,
+                                 rmt_channel_handle_t channel,
+                                 const void* primary_data, size_t data_size,
+                                 rmt_encode_state_t* ret_state) FL_NO_EXCEPT;
+    static esp_err_t resetCallback(rmt_encoder_t* encoder) FL_NO_EXCEPT;
 
     static esp_err_t delCallback(rmt_encoder_t* encoder) FL_NO_EXCEPT {
         auto* impl = reinterpret_cast<Rmt5EncoderImpl*>(encoder); // ok reinterpret cast - first member
@@ -1210,6 +1257,24 @@ private:
         return ESP_OK;
     }
 };
+
+// The refill interrupt calls these two, so they run from RAM: from flash, a
+// cache miss can delay a refill (#5779). IRAM_ATTR, not FL_IRAM, which expands
+// to nothing here. They are defined outside the struct on purpose. For an
+// in-class (inline) function Xtensa GCC puts the constants in a flash section
+// that code in RAM cannot reach, and the link fails ("literal placed after use").
+size_t IRAM_ATTR Rmt5EncoderImpl::encodeCallback(
+    rmt_encoder_t* encoder, rmt_channel_handle_t channel,
+    const void* primary_data, size_t data_size,
+    rmt_encode_state_t* ret_state) FL_NO_EXCEPT {
+    auto* impl = reinterpret_cast<Rmt5EncoderImpl*>(encoder); // ok reinterpret cast - first member
+    return impl->encode(channel, primary_data, data_size, ret_state);
+}
+
+esp_err_t IRAM_ATTR Rmt5EncoderImpl::resetCallback(rmt_encoder_t* encoder) FL_NO_EXCEPT {
+    auto* impl = reinterpret_cast<Rmt5EncoderImpl*>(encoder); // ok reinterpret cast - first member
+    return impl->reset();
+}
 
 //=============================================================================
 // Encoder Management Implementation

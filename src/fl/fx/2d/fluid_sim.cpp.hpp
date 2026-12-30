@@ -62,13 +62,23 @@ float FluidSim::peakDensity() const FL_NO_EXCEPT {
             peak = fl::max(peak, mSolver.cell(x, y));
         }
     }
-    return detail::FluidOps::densityToFloat(peak);
+    return detail::FluidOps::toFloat(peak);
 }
 
 void FluidSim::step(float dt) FL_NO_EXCEPT {
     mSolver.step(dt, mConfig.viscosity, mConfig.diffusion, mConfig.dissipation,
                  mConfig.iterations);
 }
+
+#if FL_FLUIDSIM_VORTICITY_CONFINEMENT
+void FluidSim::setVorticityConfinement(float strength) FL_NO_EXCEPT {
+    mSolver.setStrength(strength);
+}
+
+float FluidSim::vorticityConfinement() const FL_NO_EXCEPT {
+    return mSolver.strength();
+}
+#endif
 
 void FluidSim::injectDefaultJets(float tSeconds, float dt) FL_NO_EXCEPT {
     const float jet = mConfig.jetSpeed;

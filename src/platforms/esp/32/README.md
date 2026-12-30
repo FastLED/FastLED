@@ -13,9 +13,8 @@ ESP32 family support with multiple clockless backends.
   - `rmt_4/`: IDF4 RMT implementation.
   - `rmt_5/`: IDF5 RMT implementation and `strip_rmt.*` glue.
 - I2S parallel (many strips, same timing):
-  - `clockless_i2s_esp32.h`: I2S driver; DMA double‑buffering, transposition/encoding.
-  - `clockless_i2s_esp32s3.*`: S3 variant hooks.
-  - `i2s/i2s_esp32dev.*`: I2S helpers.
+  - `drivers/i2s_spi/`, `drivers/i2s/`: original ESP32, over I2S.
+  - `drivers/lcd_spi/`: ESP32-S3, over LCD_CAM.
 - Clockless over SPI (WS2812 only):
   - `clockless_spi_esp32.h`: SPI staging for WS2812‑class LEDs using `spi_ws2812/`.
   - `spi_ws2812/`: SPI strip driver.
@@ -26,52 +25,23 @@ ESP32 family support with multiple clockless backends.
 - `clock_cycles.h`: Timing helpers.
 
 ## Behavior & selection
-- Define one of: `FASTLED_ESP32_HAS_RMT`, `FASTLED_ESP32_HAS_CLOCKLESS_SPI`, or `FASTLED_ESP32_I2S`.
+- `addLeds` links the default driver of the chip (`DefaultBus` in `fl/channels/bus.h`). Name another one with the last template argument, e.g. `fl::Bus::FLEX_IO`.
 - `ESP_IDF_VERSION` (from `esp_version.h`) determines RMT4 vs RMT5.
 - I2S requires identical timing across all strips; RMT handles per‑channel timing.
 
 Notes:
 - Prefer RMT on modern IDF; I2S for high strip counts with uniform timings; SPI path only for WS2812.
 
-## I2S support by board (parallel output)
+## Parallel output on ESP32 and ESP32-S3
 
-FastLED supports the parallel I2S clockless driver on the following ESP32 targets in this tree:
+WS2812-type strips use RMT on these chips by default. `fl::Bus::FLEX_IO` sends up to 16 strips in parallel, over I2S on the original ESP32 and over LCD_CAM on ESP32-S3:
 
-- ESP32 (classic, e.g., "ESP32Dev")
-  - Enable via build flags (`platformio.ini`):
-    ```ini
-    [env:esp32dev]
-    platform = espressif32
-    board = esp32dev
-    framework = arduino
-    build_flags =
-      -D FASTLED_ESP32_I2S=1
-      ; Optional tuning:
-      ; -D FASTLED_ESP32_I2S_NUM_DMA_BUFFERS=4   ; 2–16; 4 often reduces Wi‑Fi flicker
-      ; -D I2S_DEVICE=0                          ; default 0
-    ```
-  - Driver files: `clockless_i2s_esp32.h`, `i2s/i2s_esp32dev.*`
-  - Constraints: all lanes use identical timing (same LED chipset); up to 24 lanes.
+```cpp
+FastLED.addLeds<WS2812, PIN, GRB, fl::Bus::FLEX_IO>(leds, NUM_LEDS);
+```
 
-- ESP32-S3
-  - Enable via build flags (`platformio.ini`):
-    ```ini
-    [env:esp32s3]
-    platform = espressif32
-    board = esp32-s3-devkitc-1
-    framework = arduino
-    build_flags =
-      -D FASTLED_ESP32_I2S=1
-      ; Optional:
-      ; -D FASTLED_ESP32_I2S_NUM_DMA_BUFFERS=4
-    ```
-  - Driver files: `clockless_i2s_esp32s3.*` (wraps a dedicated S3 I2S clockless implementation)
-  - Notes: requires a compatible Arduino-ESP32 core/IDF; see version checks in `clockless_i2s_esp32s3.h`.
-
-Additional I2S defines and guidance:
-- `FASTLED_I2S_MAX_CONTROLLERS` (default 24): maximum parallel lanes
-- `FASTLED_ESP32_I2S_NUM_DMA_BUFFERS` (default 2): set to 4 to reduce flicker when ISRs (e.g., Wi‑Fi) are active
-- All I2S lanes must share the same chipset/timings; choose RMT instead when per‑lane timing differs
+- Driver files: `drivers/i2s_spi/` and `drivers/i2s/` (ESP32), `drivers/lcd_spi/` (ESP32-S3).
+- The old build flags `FASTLED_ESP32_I2S`, `FASTLED_USES_ESP32S3_I2S` and `FASTLED_ESP32_LCD_DRIVER` have no effect; the compiler prints a message. `FASTLED_ESP32_I2S_NUM_DMA_BUFFERS` and `FASTLED_I2S_MAX_CONTROLLERS` have no effect.
 
 ## Optional feature defines
 
@@ -80,7 +50,6 @@ Additional I2S defines and guidance:
 - **`FASTLED_ESP32_RAW_PIN_ORDER`**: Pin-order override hook defined in `led_sysdefs_esp32.h` (left undefined by default so the platform headers can choose). Set if you need raw GPIO numbering.
 
 - **Backend selection**
-  - **`FASTLED_ESP32_I2S`**: Enable I2S-parallel backend. Good for many strips with identical timing. See `clockless_i2s_esp32.h`.
   - **`FASTLED_ESP32_USE_CLOCKLESS_SPI`**: Force the WS2812-over-SPI path instead of RMT when available. Only supports WS2811/WS2812 timings. See `fastled_esp32.h` and `clockless_spi_esp32.h`.
   - The normal default is RMT when available (`FASTLED_ESP32_HAS_RMT` comes from `platforms/esp/32/feature_flags/enabled.h`).
 
@@ -115,11 +84,6 @@ Additional I2S defines and guidance:
   - **`FL_RMT5_DMA_AUTO`**: When `1` (default), the driver only takes the DMA channel when the encoded frame is longer than `FL_RMT5_DMA_MIN_SYMBOLS`. Short strips stay on the double-buffered on-chip RMT path and spend no DMA heap. Set `0` to always use DMA when the hardware supports it.
   - **`FL_RMT5_DMA_MIN_SYMBOLS`**: Encoded RMT symbols at or below which a strip counts as short and skips DMA. Default `1024` (one DMA block, about 42 WS2812 RGB LEDs).
   - **`FL_RMT5_USE_DMA`**: Set `0` to force non-DMA for every TX (and RX) channel regardless of strip length. Default `1`.
-
-- **I2S-parallel**
-  - **`I2S_DEVICE`**: I2S device index. Default `0`.
-  - **`FASTLED_I2S_MAX_CONTROLLERS`**: Max number of parallel lanes (controllers). Default `24`.
-  - **`FASTLED_ESP32_I2S_NUM_DMA_BUFFERS`**: Number of I2S DMA buffers (2–16). Default `2`. Increasing to `4` often mitigates flicker during heavy interrupt activity. See `clockless_i2s_esp32.h` and `i2s/i2s_esp32dev.h`.
 
 - **Logging / binary size**
   - **`FASTLED_ESP32_ENABLE_LOGGING`**: Controls inclusion/level of `esp_log` macros via `esp_log_control.h`. Default: enabled only when `SKETCH_HAS_LARGE_MEMORY` is true; otherwise disabled to avoid pulling in heavy printf/vfprintf.
@@ -499,7 +463,7 @@ Behavioral differences and practical guidance:
   - Recommended on modern IDF when you want concurrent work during frame output.
 
 - I2S (parallel)
-  - Also DMA‑driven; while frame data is being transferred to the peripheral, your loop can continue doing work. Use more DMA buffers (`FASTLED_ESP32_I2S_NUM_DMA_BUFFERS 4`) to improve resilience under interrupt load.
+  - Also DMA‑driven; while frame data is being transferred to the peripheral, your loop can continue doing work.
 
 Quick `platformio.ini` examples
 
@@ -513,15 +477,4 @@ Quick `platformio.ini` examples
   framework = arduino
   build_flags =
     -D FASTLED_RMT5=0
-  ```
-
-- Enable I2S on ESP32Dev or ESP32‑S3 with extra DMA buffers:
-  ```ini
-  [env:esp32dev_i2s]
-  platform = espressif32
-  board = esp32dev
-  framework = arduino
-  build_flags =
-    -D FASTLED_ESP32_I2S=1
-    -D FASTLED_ESP32_I2S_NUM_DMA_BUFFERS=4
   ```

@@ -80,6 +80,7 @@ void Beat::reset() FL_NO_EXCEPT {
 float Beat::calculateSpectralFlux(const fft::Bins& fft) FL_NO_EXCEPT {
     float flux = 0.0f;
     size numBins = fl::min(fft.raw().size(), mPreviousMagnitudes.size());
+    if (numBins == 0) return 0.0f; // the FFT ran out of memory
 
     // Use the bass half of fft::FFT bins for beat detection.
     // Musical beats (kick drums) have energy at 60-200 Hz.

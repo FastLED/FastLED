@@ -454,7 +454,13 @@ def run_examples(
 
 
 def is_unit_test_build(build_dir: Path) -> bool:
-    """Whether `bash test` configured this directory with every target."""
+    """Whether CI's unit tests have configured this directory with every target.
+
+    Never true outside CI: there, another process may be building in it, and
+    the unit tests hold another lock than the examples.
+    """
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return False
     if not (build_dir / "build.ninja").is_file():
         return False
     markers = MarkerPaths.for_build_dir(build_dir)

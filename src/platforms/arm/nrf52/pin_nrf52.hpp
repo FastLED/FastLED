@@ -16,6 +16,8 @@
 // ============================================================================
 
 #include "fl/stl/compiler_control.h"
+#include "fl/stl/noexcept.h"
+#include "platforms/arm/nrf52/pin_map_nrf52.h"
 
 // Include Nordic SDK headers for native GPIO and peripheral access
 FL_EXTERN_C_BEGIN
@@ -26,7 +28,6 @@ FL_EXTERN_C_BEGIN
 #endif
 #ifdef NRF_PWM0
 #include <nrf_pwm.h>       // IWYU pragma: keep
-#include "fl/stl/noexcept.h"
 #endif
 FL_EXTERN_C_END
 
@@ -34,32 +35,48 @@ namespace fl {
 namespace platforms {
 
 inline void pinMode(int pin, PinMode mode) FL_NO_EXCEPT {
+    u32 hw_pin = 0;
+    if (!nrf52ResolvePin(pin, hw_pin)) {
+        return;
+    }
     switch (mode) {
         case PinMode::Input:
-            nrf_gpio_cfg_input(pin, NRF_GPIO_PIN_NOPULL);
+            nrf_gpio_cfg_input(hw_pin, NRF_GPIO_PIN_NOPULL);
             break;
         case PinMode::Output:
-            nrf_gpio_cfg_output(pin);
+            nrf_gpio_cfg_output(hw_pin);
             break;
         case PinMode::InputPullup:
-            nrf_gpio_cfg_input(pin, NRF_GPIO_PIN_PULLUP);
+            nrf_gpio_cfg_input(hw_pin, NRF_GPIO_PIN_PULLUP);
             break;
         case PinMode::InputPulldown:
-            nrf_gpio_cfg_input(pin, NRF_GPIO_PIN_PULLDOWN);
+            nrf_gpio_cfg_input(hw_pin, NRF_GPIO_PIN_PULLDOWN);
             break;
     }
 }
 
 inline void digitalWrite(int pin, PinValue val) FL_NO_EXCEPT {
+    u32 hw_pin = 0;
+    if (!nrf52ResolvePin(pin, hw_pin)) {
+        return;
+    }
     if (val == PinValue::High) {
-        nrf_gpio_pin_set(pin);
+        nrf_gpio_pin_set(hw_pin);
     } else {
-        nrf_gpio_pin_clear(pin);
+        nrf_gpio_pin_clear(hw_pin);
     }
 }
 
 inline PinValue digitalRead(int pin) FL_NO_EXCEPT {
-    return nrf_gpio_pin_read(pin) ? PinValue::High : PinValue::Low;
+    u32 hw_pin = 0;
+    if (!nrf52ResolvePin(pin, hw_pin)) {
+        return PinValue::Low;
+    }
+    u32 local_pin = hw_pin;
+    NRF_GPIO_Type* port = nrf_gpio_pin_port_decode(&local_pin);
+    const u32 mask = 1u << local_pin;
+    const u32 reg = (port->DIR & mask) ? port->OUT : port->IN;
+    return (reg & mask) ? PinValue::High : PinValue::Low;
 }
 
 inline u16 analogRead(int pin) FL_NO_EXCEPT {

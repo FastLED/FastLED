@@ -10,6 +10,7 @@ Based on works and code by Shawn Silverman.
 
 #include "fl/stl/stdint.h"
 
+#include "fl/stl/span.h"
 #include "fl/stl/vector.h"
 #include "fl/stl/noexcept.h"
 
@@ -25,6 +26,9 @@ float fixed_to_float(i16 f) FL_NO_EXCEPT;
 // exponent. Equivalent (modulo 1-LSB rounding) to the arithmetic-shift
 // form `f -= f >> damp` used by the kernel before #3099/§6.
 i16 compute_damp_decay_q15(int damp) FL_NO_EXCEPT;
+// Replace an automatic grid pair. Prefer internal RAM if both fit.
+void allocateGrids(vector<i16>& first, vector<i16>& second, fl::size cells,
+                   fl::size free_bytes, memory_resource* internal) FL_NO_EXCEPT;
 } // namespace wave_detail
 
 class WaveSimulation1D_Real {
@@ -136,6 +140,8 @@ class WaveSimulation2D_Real {
   public:
     // Constructor: Initializes the simulation with inner grid size (W x H).
     // The grid dimensions include a 1-cell border on each side.
+    // With PSRAM, try internal storage for both padded grids up to 72 KiB
+    // total and half the reported free SRAM. Fall back to the default heap.
     //  - speed: Courant squared (C^2) stored in Q15. Clamped to [0.0, 0.5]
     //    (CFL stability bound for the 2D 5-point stencil — stricter than 1D).
     //    Values outside that range produce visual instability and are
@@ -144,11 +150,8 @@ class WaveSimulation2D_Real {
     WaveSimulation2D_Real(u32 W, u32 H, float speed = 0.16f,
                           float dampening = 6.0f) FL_NO_EXCEPT;
 
-    // Tag for explicit PSRAM-backed grid storage. Use the tagged
-    // constructor overload when you genuinely need a grid larger than
-    // SRAM can hold AND accept the per-cell perf cost (~5-10x slower
-    // on ESP32-S3 without L2 cache; ~no cost on ESP32-P4 with L2 +
-    // cached PSRAM). See #3114 / #3117 for the SRAM-default rationale.
+    // Tag for explicit PSRAM-backed grid storage, for a grid larger than
+    // internal RAM can hold. See the note at grid1 for the cost.
     //
     // Example:
     //   WaveSimulation2D_Real sim{
@@ -159,7 +162,22 @@ class WaveSimulation2D_Real {
                           float speed = 0.16f,
                           float dampening = 6.0f) FL_NO_EXCEPT;
 
+    // Require internal RAM without a budget or fallback.
+    struct InternalStorage {};
+
+    WaveSimulation2D_Real(InternalStorage, u32 W, u32 H,
+                          float speed = 0.16f,
+                          float dampening = 6.0f) FL_NO_EXCEPT;
+
     ~WaveSimulation2D_Real() FL_NO_EXCEPT = default;
+
+    // A copy whose grids do not fit in memory is not valid(), see below.
+    WaveSimulation2D_Real(const WaveSimulation2D_Real& other) FL_NO_EXCEPT;
+    WaveSimulation2D_Real& operator=(const WaveSimulation2D_Real& other) FL_NO_EXCEPT;
+
+    // False if the grids could not be allocated. The simulation then has size
+    // 0x0: every cell is out of range and update() does nothing.
+    bool valid() const FL_NO_EXCEPT;
 
     // Set the simulation speed (Courant squared). Clamped to [0.0, 0.5] — see
     // constructor for rationale.
@@ -183,6 +201,10 @@ class WaveSimulation2D_Real {
     // in the range [-32768, 32767].
     i16 geti16(fl::size x, fl::size y) const FL_NO_EXCEPT;
     i16 geti16Previous(fl::size x, fl::size y) const FL_NO_EXCEPT;
+
+    // Inner cells of row y in Q15, the same values as geti16(). Empty if y is
+    // out of range. Valid until the next update(), assignment or destruction.
+    fl::span<const i16> getRow(fl::size y) const FL_NO_EXCEPT;
 
     i8 geti8(fl::size x, fl::size y) const FL_NO_EXCEPT {
         return static_cast<i8>(geti16(x, y) >> 8);
@@ -235,27 +257,22 @@ class WaveSimulation2D_Real {
     u32 getHeight() const FL_NO_EXCEPT { return height; }
 
   private:
+    WaveSimulation2D_Real(memory_resource* grids, u32 W, u32 H, float speed,
+                          float dampening) FL_NO_EXCEPT;
+
+    void resizeGrids(fl::size cells) FL_NO_EXCEPT;
+
+    // Go to size 0x0 unless both grids hold `cells` cells.
+    void requireCells(fl::size cells) FL_NO_EXCEPT;
+
     u32 width;  // Width of the inner grid.
     u32 height; // Height of the inner grid.
     u32 stride; // Row length (width + 2 for the borders).
 
     // Two separate grids stored in fixed Q15 format.
     //
-    // SRAM, not PSRAM. The previous `fl::vector_psram<i16>` default
-    // landed both grids in PSRAM on every ESP32 with PSRAM available —
-    // including ESP32-S3, which has no L2 cache and pays the full
-    // ~80 ns PSRAM latency per cell access. The 5-point stencil reads
-    // 5 cells per inner cell, so a 64×64 update was reading ~80 KB per
-    // step at ~50 MB/s practical PSRAM throughput → ~1.6 ms per step
-    // on memory alone, cratering frame rate at the grid sizes users
-    // actually want. SRAM is predictable everywhere: ESP32-S3 has
-    // 320 KB SRAM (64×64 i16 = 8 KB, 128×128 = 32 KB, both fit
-    // easily); ESP32-P4 ~750 KB SRAM (256×256 fits); Teensy 4 OCRAM
-    // is faster still.
-    //
-    // Users with grids genuinely too large for SRAM can construct a
-    // parallel large-grid variant that re-enables PSRAM as an explicit,
-    // documented opt-in (see #3114 follow-up).
+    // ESP32-S3 PSRAM roughly doubles update time at 128x128. See
+    // agents/docs/research/wave2d_perf_baselines_2026q4.md.
     fl::vector<i16> grid1;
     fl::vector<i16> grid2;
 
@@ -269,6 +286,7 @@ class WaveSimulation2D_Real {
     bool mHalfDuplex =
         true; // Flag to restrict values to positive range during update.
     bool mXCylindrical = false; // Default to non-cylindrical mode
+    bool mAutoStorage; // Reapply the budget on copies and size changes.
     LaplacianStencil mStencil =
         LaplacianStencil::FivePoint; // Backward-compatible default
 };
