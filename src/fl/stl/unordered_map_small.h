@@ -10,6 +10,9 @@
 #include "fl/stl/memory_resource.h"
 #include "fl/stl/move.h"
 #include "fl/stl/cstdlib.h"
+#include "fl/stl/atomic.h"
+#include "fl/stl/align.h"
+#include "fl/stl/new.h"
 #include "fl/stl/noexcept.h"
 #include "platforms/assert_defs.h"
 
@@ -109,6 +112,35 @@ class unordered_map_small {
     Equal mEqual;
     memory_resource* mResource = nullptr;
 
+    // Instantiate storage only when subscript is used, after a recursive
+    // Value is complete. Each failed map exclusively owns its scratch slot.
+    struct Scratch {
+        fl::atomic<bool> busy{false};
+        FL_ALIGN_AS_T(alignof(Value)) unsigned char bytes[sizeof(Value)];
+    };
+    Scratch* mScratch = nullptr;
+
+    void releaseScratch() FL_NO_EXCEPT {
+        if (!mScratch) return;
+        static_cast<Value*>(static_cast<void*>(mScratch->bytes))->~Value();
+        mScratch->busy.store(false);
+        mScratch = nullptr;
+    }
+
+    Value& failedSubscript() FL_NO_EXCEPT {
+        // Four simultaneous failed maps per specialization. No heap, thread
+        // keys, or shared writable reference, including on first failure.
+        static Scratch slots[4];
+        for (auto& slot : slots) {
+            if (!slot.busy.exchange(true)) {
+                mScratch = &slot;
+                return *new (slot.bytes) Value();
+            }
+        }
+        // Never overwrite a live reference belonging to another map.
+        fl::libc_impl::abort();
+    }
+
     // Linear scan for key among occupied slots. Returns slot index or npos().
     size_type find_index(const Key& key) const FL_NO_EXCEPT {
         for (size_type i = 0; i < mData.size(); ++i) {
@@ -187,6 +219,7 @@ class unordered_map_small {
   public:
     // Constructors
     unordered_map_small() = default;
+    ~unordered_map_small() FL_NO_EXCEPT { releaseScratch(); }
 
     explicit unordered_map_small(memory_resource* resource) FL_NO_EXCEPT
         : mData(resource), mResource(resource) {}
@@ -251,20 +284,17 @@ class unordered_map_small {
 
 
 
-    // A missing key must be insertable. Use insert() and check its result
-    // instead when allocation failure is recoverable.
+    // A refused insertion returns scratch storage until the next subscript,
+    // clear or destruction. At most four maps of the same specialization can
+    // hold scratch values at once. Use insert() for guaranteed failure reporting.
     Value& operator[](const Key& key) FL_NO_EXCEPT {
+        releaseScratch();
         size_type idx = find_index(key);
         if (idx != npos()) return mData[idx].second;
         // Insert default-constructed value
         value_type kv(key, Value());
         idx = do_insert(fl::move(kv));
-        if (idx == npos()) {
-            FASTLED_ASSERT(false, "unordered_map_small::operator[]: insert failed");
-            // No live element can supply a reference. A dummy Value cannot
-            // live inside a recursive map, and allocating one can fail too.
-            fl::libc_impl::abort();
-        }
+        if (idx == npos()) return failedSubscript();
         return mData[idx].second;
     }
 
@@ -378,6 +408,7 @@ class unordered_map_small {
 
     // Clear
     void clear() FL_NO_EXCEPT {
+        releaseScratch();
         mData.clear();
         mOccupied = bitset_dynamic();
         mSize = 0;

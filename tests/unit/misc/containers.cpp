@@ -1752,8 +1752,39 @@ FL_TEST_CASE("unordered_map_small supports recursive mapped values #5881") {
         int value = 0;
     };
     RecursiveValue root;
+    gContainerMallocBudget = 0;
+    gContainerMallocRefused = false;
+    fl::libc_impl::set_malloc_hook(allowContainerMalloc);
+    root.children[1].value = 19;
+    const int fresh = root.children[2].value;
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE(gContainerMallocRefused);
+    FL_CHECK(root.children.empty());
+    FL_CHECK_EQ(fresh, 0);
+
     root.children[1].value = 42;
     FL_CHECK_EQ(root.children.at(1).value, 42);
+}
+
+FL_TEST_CASE("refused small map subscripts isolate and recycle storage #5881") {
+    fl::unordered_map_small<int, int> first;
+    gContainerMallocBudget = 0;
+    gContainerMallocRefused = false;
+    fl::libc_impl::set_malloc_hook(allowContainerMalloc);
+    int& saved = first[1];
+    saved = 42;
+    bool isolated = true;
+    for (int i = 0; i < 16; ++i) {
+        fl::unordered_map_small<int, int> other;
+        int& scratch = other[i];
+        isolated = isolated && scratch == 0 && other.empty();
+        scratch = i;
+    }
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE(gContainerMallocRefused);
+    FL_CHECK(isolated);
+    FL_CHECK_EQ(saved, 42);
+    FL_CHECK(first.empty());
 }
 
 FL_TEST_CASE("unordered_map_small survives every failing allocation #5881") {
