@@ -37,6 +37,7 @@ def test_full_suite_selects_disjoint_fast_then_slow_tests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("NO_PARALLEL", raising=False)
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
     monkeypatch.setattr("ci.util.test_runner.cpu_count", lambda: 12)
     fast, slow = get_python_test_processes(False, run_slow=True)
     first = shlex.split(str(fast.command))
@@ -49,6 +50,15 @@ def test_full_suite_selects_disjoint_fast_then_slow_tests(
     assert "-n" not in second
 
 
+def test_full_suite_preserves_pytest_filters(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NO_PARALLEL", raising=False)
+    monkeypatch.setattr("ci.util.test_runner.cpu_count", lambda: 8)
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k test_full_suite_preserves_pytest_filters")
+    (suite,) = get_python_test_processes(False, run_slow=True)
+    assert "--runslow" in str(suite.command)
+    assert " -m " not in str(suite.command)
+
+
 @pytest.mark.parametrize(
     ("no_parallel", "verbose", "cpus"), [("1", False, 8), ("", True, 8), ("", False, 1)]
 )
@@ -56,6 +66,7 @@ def test_serial_full_suite_needs_one_collection(
     monkeypatch: pytest.MonkeyPatch, no_parallel: str, verbose: bool, cpus: int
 ) -> None:
     monkeypatch.setenv("NO_PARALLEL", no_parallel)
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
     monkeypatch.setattr("ci.util.test_runner.cpu_count", lambda: cpus)
     (suite,) = get_python_test_processes(False, run_slow=True, verbose=verbose)
     assert "--runslow" in str(suite.command)

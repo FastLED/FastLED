@@ -762,6 +762,8 @@ def get_python_test_processes(
         run_slow
         and not verbose
         and not os.environ.get("NO_PARALLEL")
+        # User filters can leave one phase empty (pytest exit 5) or override markers.
+        and not os.environ.get("PYTEST_ADDOPTS", "").strip()
         and cpu_count() > 1
     ):
         return [
