@@ -153,6 +153,10 @@ protected:
     /// @return Number of bytes received, or -1 on error
     virtual int recvData(fl::span<u8> buffer) FL_NO_EXCEPT = 0;
 
+    // A server must keep partially received chunks separate for each peer.
+    virtual void consumeReceived(fl::span<const u8> data) FL_NO_EXCEPT;
+    const char* parseChunkedMessages(ChunkedReader& reader) FL_NO_EXCEPT;
+
     /// Get current time in milliseconds
     /// @return Current time in milliseconds
     virtual u32 getCurrentTimeMs() const FL_NO_EXCEPT;
@@ -207,7 +211,6 @@ private:
     void handleConnectionStateChange(u32 currentTimeMs) FL_NO_EXCEPT;
     void failPendingRequests(const char* reason) FL_NO_EXCEPT;
     void disconnectWithError(const char* reason) FL_NO_EXCEPT;
-    void parseChunkedMessages() FL_NO_EXCEPT;
     bool resolveRpc(const fl::json& msg, const fl::string& idKey) FL_NO_EXCEPT;
     bool resolveRpcStream(const fl::json& msg, const fl::string& idKey) FL_NO_EXCEPT;
     static fl::string idToString(const fl::json& id) FL_NO_EXCEPT;

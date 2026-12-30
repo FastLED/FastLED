@@ -337,6 +337,42 @@ FL_TEST_CASE("HttpStreamTransport: Multiple Requests") {
     }
 }
 
+FL_TEST_CASE("HttpStreamTransport: completed replies survive a malformed next chunk") {
+    MockStreamTransport transport("localhost", 47501);
+    transport.connect();
+    auto completed = transport.rpc(fl::json::parse(R"({"id":1,"method":"first"})"));
+    auto pending = transport.rpc(fl::json::parse(R"({"id":2,"method":"second"})"));
+    transport.injectRecvChunk(R"({"id":1,"result":42})");
+    const uint8_t malformed[] = "x\r\n";
+    transport.injectRecvData(malformed, sizeof(malformed) - 1);
+    transport.update(0);
+
+    FL_CHECK_FALSE(transport.isConnected());
+    FL_CHECK_TRUE(pending.is_completed());
+    FL_CHECK_FALSE(pending.is_resolved());
+    FL_REQUIRE_TRUE(completed.is_resolved());
+    FL_CHECK_EQ(completed.value()["result"].as_int().value(), 42);
+}
+
+FL_TEST_CASE("HttpStreamTransport: response ids retain width and JSON type") {
+    MockStreamTransport transport("localhost", 47501);
+    transport.connect();
+    auto small = transport.rpc(fl::json::parse(R"({"id":1,"method":"a"})"));
+    auto large = transport.rpc(fl::json::parse(R"({"id":4294967297,"method":"b"})"));
+    auto text = transport.rpc(fl::json::parse(R"({"id":"1","method":"c"})"));
+    transport.injectRecvChunk(R"({"id":4294967297,"result":2})");
+    transport.injectRecvChunk(R"({"id":"1","result":3})");
+    transport.injectRecvChunk(R"({"id":1,"result":1})");
+    transport.update(0);
+
+    FL_REQUIRE_TRUE(large.is_resolved());
+    FL_REQUIRE_TRUE(text.is_resolved());
+    FL_REQUIRE_TRUE(small.is_resolved());
+    FL_CHECK_EQ(large.value()["result"].as_int().value(), 2);
+    FL_CHECK_EQ(text.value()["result"].as_int().value(), 3);
+    FL_CHECK_EQ(small.value()["result"].as_int().value(), 1);
+}
+
 FL_TEST_CASE("HttpStreamTransport: Error Handling") {
     MockStreamTransport transport("localhost", 47501);
     transport.connect();

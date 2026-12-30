@@ -4,7 +4,6 @@
 #include "fl/stl/json.h"
 #include "fl/stl/string.h"
 #include "fl/stl/cstring.h"
-#include "fl/stl/stdio.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/compiler_control.h"  // IWYU pragma: keep - FL_UNUSED
 
@@ -65,21 +64,20 @@ HttpStreamTransport::~HttpStreamTransport() FL_NO_EXCEPT {
 }
 
 fl::string HttpStreamTransport::idToString(const fl::json& id) FL_NO_EXCEPT {
-    if (id.is_int()) {
-        char buf[32];
-        fl::snprintf(buf, sizeof(buf), "%d", id.as_int().value());
-        return fl::string(buf);
-    }
-    if (id.is_string()) {
-        return id.as_string().value();
-    }
-    // Fallback for other types - use string representation
+    // JSON serialization preserves all integer bits and distinguishes 1 from "1".
     return id.to_string();
 }
 
-void HttpStreamTransport::parseChunkedMessages() FL_NO_EXCEPT {
+void HttpStreamTransport::consumeReceived(fl::span<const u8> data) FL_NO_EXCEPT {
+    mReader.feed(data);
+    if (const char* error = parseChunkedMessages(mReader)) {
+        disconnectWithError(error);
+    }
+}
+
+const char* HttpStreamTransport::parseChunkedMessages(ChunkedReader& reader) FL_NO_EXCEPT {
     for (;;) {
-        size_t chunkSize = mReader.nextChunkSize();
+        size_t chunkSize = reader.nextChunkSize();
         if (chunkSize == 0) {
             break;
         }
@@ -94,13 +92,12 @@ void HttpStreamTransport::parseChunkedMessages() FL_NO_EXCEPT {
             if (heapBuf.size() < chunkSize) {
                 // Fail explicitly rather than leaving an unpopped chunk
                 // blocking all subsequent messages.
-                disconnectWithError("Chunk buffer allocation failed");
-                break;
+                return "Chunk buffer allocation failed";
             }
             outSpan = heapBuf;
         }
 
-        ChunkedReadResult result = mReader.readChunk(outSpan);
+        ChunkedReadResult result = reader.readChunk(outSpan);
         if (!result.hasData()) {
             break;
         }
@@ -134,6 +131,9 @@ void HttpStreamTransport::parseChunkedMessages() FL_NO_EXCEPT {
         // Not matched - add to incoming queue for readRequest()
         mIncomingQueue.push_back(fl::move(json));
     }
+    // A single receive can contain valid replies followed by a malformed
+    // chunk size. Only fail calls still pending after dispatching those replies.
+    return reader.hasError() ? "Malformed chunk size" : nullptr;
 }
 
 bool HttpStreamTransport::resolveRpc(const fl::json& msg, const fl::string& idKey) FL_NO_EXCEPT {
@@ -281,7 +281,6 @@ fl::optional<fl::json> HttpStreamTransport::readRequest() FL_NO_EXCEPT {
 
     // Process incoming data and drain into queue
     processIncomingData();
-    parseChunkedMessages();
 
     // Pop from incoming queue
     if (mIncomingQueue.empty()) {
@@ -363,7 +362,6 @@ void HttpStreamTransport::update(u32 currentTimeMs) FL_NO_EXCEPT {
 
     // Process incoming data and drain messages (resolves promises)
     processIncomingData();
-    parseChunkedMessages();
 }
 
 void HttpStreamTransport::setOnConnect(StateCallback callback) FL_NO_EXCEPT {
@@ -474,7 +472,7 @@ bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
     }
 
     // Feed data to chunked reader
-    mReader.feed(rxSpan.subspan(0, static_cast<size_t>(bytesRead)));
+    consumeReceived(rxSpan.subspan(0, static_cast<size_t>(bytesRead)));
 
     return true;
 }

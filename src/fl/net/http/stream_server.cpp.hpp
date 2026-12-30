@@ -78,15 +78,11 @@ void HttpStreamServer::acceptClients() FL_NO_EXCEPT {
             continue;
         }
 
-        // If HTTP headers not exchanged yet, do it now
-        if (!state->httpHeaderReceived) {
-            if (readHttpRequestHeader(clientId)) {
-                // Send HTTP response header
-                if (!sendHttpResponseHeader(clientId)) {
-                    // Failed to send response, disconnect client
-                    disconnectClient(clientId);
-                }
-            }
+        if (state->httpHeaderReceived) continue;
+        const HeaderResult result = readHttpRequestHeader(*state);
+        if (result == HeaderResult::Pending) continue;
+        if (result == HeaderResult::Rejected || !sendHttpResponseHeader(clientId)) {
+            disconnectClient(clientId);
         }
     }
 
@@ -169,6 +165,18 @@ int HttpStreamServer::recvData(fl::span<u8> buffer) FL_NO_EXCEPT {
             continue;  // Skip clients that haven't completed HTTP handshake
         }
 
+        // A single read may have included body bytes after the handshake.
+        if (!state->pendingData.empty()) {
+            const size_t count = state->pendingData.size() < buffer.size()
+                ? state->pendingData.size() : buffer.size();
+            for (size_t i = 0; i < count; ++i) {
+                buffer[i] = state->pendingData[i];
+            }
+            state->pendingData.erase_range(state->pendingData.begin(), count);
+            mLastProcessedClientId = clientId;
+            return static_cast<u16>(count);  // At most one 256-byte header read.
+        }
+
         // Try to receive data from this client
         int received = mNativeServer->recv(clientId, buffer);
         if (received > 0) {
@@ -180,72 +188,75 @@ int HttpStreamServer::recvData(fl::span<u8> buffer) FL_NO_EXCEPT {
     return 0;  // No data available from any client
 }
 
+void HttpStreamServer::consumeReceived(fl::span<const u8> data) FL_NO_EXCEPT {
+    const u32 clientId = mLastProcessedClientId;
+    auto it = mClientStates.find(clientId);
+    if (it == mClientStates.end()) {
+        return;
+    }
+    if (!it->second.reader) {
+        it->second.reader = fl::make_shared<ChunkedReader>();
+    }
+    // A reply callback can remove a client or move the map's storage.
+    auto reader = it->second.reader;
+    if (!reader) {
+        disconnectClient(clientId);
+        return;
+    }
+    reader->feed(data);
+    if (parseChunkedMessages(*reader)) {
+        disconnectClient(clientId);
+    }
+}
+
 void HttpStreamServer::triggerReconnect() FL_NO_EXCEPT {
     // For server: disconnect all clients and restart
     disconnect();
     connect();
 }
 
-bool HttpStreamServer::readHttpRequestHeader(u32 clientId) FL_NO_EXCEPT {
-    ClientState* state = getOrCreateClientState(clientId);
-    if (!state) {
-        return false;
-    }
-
-    if (state->httpHeaderReceived) {
-        return true;  // Already received
-    }
-
-    // Read HTTP request header in chunks, accumulating in state->headerBuffer
-    // across multiple calls (non-blocking sockets may return partial data)
+HttpStreamServer::HeaderResult
+HttpStreamServer::readHttpRequestHeader(ClientState& state) FL_NO_EXCEPT {
+    constexpr size_t maxHeaderSize = 8192;
     u8 buffer[256];
+    fl::string& hdr = state.headerBuffer;
+    while (hdr.size() < maxHeaderSize) {
+        const size_t remaining = maxHeaderSize - hdr.size();
+        const size_t limit = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+        const int received = mNativeServer->recv(state.clientId, {buffer, limit});
+        if (received < 0) return HeaderResult::Rejected;
+        if (received == 0) return HeaderResult::Pending;
 
-    // Maximum header size: 8KB (generous for HTTP headers)
-    const size_t MAX_HEADER_SIZE = 8192;
+        const size_t count = static_cast<size_t>(received);
+        const size_t previous = hdr.size();
+        hdr.append(reinterpret_cast<const char*>(buffer), count); // ok reinterpret cast
+        if (hdr.size() != previous + count) return HeaderResult::Rejected;
 
-    while (state->headerBuffer.size() < MAX_HEADER_SIZE) {
-        int received = mNativeServer->recv(clientId, buffer);
-        if (received < 0) {
-            return false;
+        const size_t pos = hdr.find("\r\n\r\n");
+        if (pos == fl::string::npos) continue;
+
+        // Only header bytes may satisfy the handshake. The delimiter ended
+        // in this read, so any body bytes fit in the current buffer.
+        const size_t extra = hdr.size() - (pos + 4);
+        hdr.resize(pos + 4);
+        if (hdr.find("POST /rpc ") != 0 ||
+            (hdr.find("Content-Type: application/json") == fl::string::npos &&
+             hdr.find("content-type: application/json") == fl::string::npos) ||
+            (hdr.find("Transfer-Encoding: chunked") == fl::string::npos &&
+             hdr.find("transfer-encoding: chunked") == fl::string::npos)) {
+            return HeaderResult::Rejected;
         }
-        if (received == 0) {
-            return false;
+
+        if (extra != 0) {
+            if (extra > count) return HeaderResult::Rejected;
+            state.pendingData.insert(state.pendingData.end(),
+                                     buffer + count - extra, buffer + count);
+            if (state.pendingData.size() != extra) return HeaderResult::Rejected;
         }
-
-        state->headerBuffer.append(reinterpret_cast<const char*>(buffer), received); // ok reinterpret cast
-
-        // Check for \r\n\r\n pattern (end of headers)
-        if (state->headerBuffer.size() >= 4) {
-            size_t pos = state->headerBuffer.find("\r\n\r\n");
-            if (pos != fl::string::npos) {
-                break;
-            }
-        }
+        state.httpHeaderReceived = true;
+        return HeaderResult::Accepted;
     }
-
-    // Validate the header directly (don't use HttpRequestParser which waits for
-    // the chunked body to complete — we only need headers for the handshake).
-    const fl::string& hdr = state->headerBuffer;
-
-    // Must start with "POST /rpc"
-    if (hdr.find("POST /rpc") != 0) {
-        return false;
-    }
-
-    // Must have Content-Type: application/json (case-insensitive check)
-    if (hdr.find("Content-Type: application/json") == fl::string::npos &&
-        hdr.find("content-type: application/json") == fl::string::npos) {
-        return false;
-    }
-
-    // Must have Transfer-Encoding: chunked (case-insensitive check)
-    if (hdr.find("Transfer-Encoding: chunked") == fl::string::npos &&
-        hdr.find("transfer-encoding: chunked") == fl::string::npos) {
-        return false;
-    }
-
-    state->httpHeaderReceived = true;
-    return true;
+    return HeaderResult::Rejected;
 }
 
 bool HttpStreamServer::sendHttpResponseHeader(u32 clientId) FL_NO_EXCEPT {
