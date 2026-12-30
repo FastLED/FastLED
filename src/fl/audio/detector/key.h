@@ -131,11 +131,8 @@ private:
     float mMinorProfileMean = 0.0f;
     float mMinorProfileStdDev = 0.0f;
 
-    shared_ptr<const fft::Bins> mRetainedFFT;
-
     // Helper methods
     void initializeProfileStats() FL_NO_EXCEPT;  // Pre-compute profile statistics once
-    void extractChroma(const fft::Bins& fft, float* chroma) FL_NO_EXCEPT;
     void normalizeChroma(float* chroma) FL_NO_EXCEPT;
     void updateChromaHistory(const float* chroma) FL_NO_EXCEPT;
     void getAveragedChroma(float* chroma) FL_NO_EXCEPT;

@@ -20,7 +20,9 @@
 /// - Other: Null implementation (no-op)
 
 // Platform detection
+#include "fl/stl/has_include.h"
 #include "platforms/arm/is_arm.h"
+#include "platforms/arm/nrf52/is_nrf52.h"
 #include "platforms/arm/teensy/is_teensy.h"
 #include "platforms/esp/is_esp.h"
 #include "platforms/wasm/is_wasm.h"
@@ -38,6 +40,9 @@
 #elif defined(FL_IS_TEENSY_4X)
 // Teensy: Cooperative context switching on main thread
 #include "platforms/arm/teensy/coroutine_teensy.impl.hpp"
+#elif defined(FL_IS_NRF52) && FL_HAS_INCLUDE(<FreeRTOS.h>)
+// nRF52: FreeRTOS task implementation (Adafruit/Seeed core); Mbed falls through to Arduino null
+#include "platforms/arm/nrf52/coroutine_nrf52.impl.hpp"
 #elif defined(ARDUINO)
 // Generic Arduino (non-ESP32): No-op runtime + null task coroutine
 #include "platforms/arduino/coroutine_runtime_arduino.impl.hpp"

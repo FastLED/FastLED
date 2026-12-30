@@ -2,12 +2,13 @@
  * Reactive low-frequency state store for React via useSyncExternalStore.
  *
  * INVARIANT: The 60 FPS LED frame loop NEVER triggers store notifications.
- * Only UI schema updates, user input, playback/renderer toggles and inspector
- * events notify the main listeners.
+ * Only UI schema updates, user input and playback/renderer toggles notify the
+ * main listeners.
  *
- * Sketch logs, the log view settings and telemetry each have their own
- * subscription (`subscribeConsole`, `subscribeLogView`, `subscribePerf`), so
- * a sketch that prints every frame re-renders the log view and nothing else.
+ * Sketch logs, the log view settings, telemetry and the JSON inspector's events
+ * each have their own subscription (`subscribeConsole`, `subscribeLogView`,
+ * `subscribePerf`, `subscribeInspector`), so a sketch that prints every frame
+ * re-renders the log view and nothing else.
  */
 
 import { IDENTITY_VIEW } from './ledLayout.ts';
@@ -24,6 +25,7 @@ import type {
   ConsoleSnapshot,
   EngineState,
   GfxMode,
+  InspectorState,
   JsonInspectorEvent,
   LogFilter,
   LogMode,
@@ -336,6 +338,8 @@ export class FastLEDEngineStore {
   private build: BuildState = INITIAL_BUILD_STATE;
   private readonly buildListeners = new Set<Listener>();
   private recordingStartedAt = 0;
+  private inspector: InspectorState = { events: [], paused: false };
+  private readonly inspectorListeners = new Set<Listener>();
   private nextInspectorId = 1;
   private pendingUiChanges: Record<string, UIValue> = {};
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -362,8 +366,6 @@ export class FastLEDEngineStore {
       strips: [],
       uiElements: [],
       uiValues: {},
-      inspectorEvents: [],
-      inspectorPaused: false,
       recording: false,
       recordingSupported: typeof MediaRecorder !== 'undefined',
       videoSettings: loadPersistedVideoSettings(),
@@ -775,8 +777,26 @@ export class FastLEDEngineStore {
     this.setLogView({ mode: this.logView.mode === mode ? 'hidden' : mode });
   }
 
+  /** The JSON inspector has its own listeners: a slider drag adds an event per frame. */
+  subscribeInspector = (listener: Listener): (() => void) => {
+    this.inspectorListeners.add(listener);
+    return () => {
+      this.inspectorListeners.delete(listener);
+    };
+  };
+
+  getInspector = (): InspectorState => this.inspector;
+
+  private updateInspector(patch: Partial<InspectorState>): void {
+    this.inspector = { ...this.inspector, ...patch };
+    for (const listener of this.inspectorListeners) {
+      listener();
+    }
+  }
+
   recordInspectorEvent(direction: 'in' | 'out', payload: unknown): void {
-    if (this.state.inspectorPaused) {
+    const { events, paused } = this.inspector;
+    if (paused) {
       return;
     }
     const event: JsonInspectorEvent = {
@@ -785,19 +805,15 @@ export class FastLEDEngineStore {
       timestamp: Date.now(),
       payload,
     };
-    const next =
-      this.state.inspectorEvents.length >= MAX_INSPECTOR_EVENTS
-        ? [...this.state.inspectorEvents.slice(-(MAX_INSPECTOR_EVENTS - 1)), event]
-        : [...this.state.inspectorEvents, event];
-    this.update({ inspectorEvents: next });
+    this.updateInspector({ events: [...events.slice(-(MAX_INSPECTOR_EVENTS - 1)), event] });
   }
 
   setInspectorPaused(paused: boolean): void {
-    this.update({ inspectorPaused: paused });
+    this.updateInspector({ paused });
   }
 
   clearInspectorEvents(): void {
-    this.update({ inspectorEvents: [] });
+    this.updateInspector({ events: [] });
   }
 }
 

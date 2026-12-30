@@ -64,6 +64,9 @@ fl::size Bins::bands() const FL_NO_EXCEPT { return mBands; }
 fl::span<const float> Bins::raw() const FL_NO_EXCEPT { return mBinsRaw; }
 
 fl::span<const float> Bins::db() const FL_NO_EXCEPT {
+    if (mBinsRaw.empty()) {
+        return {}; // takes no buffer from the pool
+    }
     if (!mDbDirty) {
         return mBinsDb;
     }
@@ -80,6 +83,9 @@ fl::span<const float> Bins::db() const FL_NO_EXCEPT {
 }
 
 fl::span<const float> Bins::rawNormalized() const FL_NO_EXCEPT {
+    if (mBinsRaw.empty()) {
+        return {};
+    }
     if (!mNormalizedDirty) {
         return mBinsRawNormalized;
     }
@@ -261,11 +267,24 @@ FFT::ImplCache &FFT::globalCache() FL_NO_EXCEPT {
 
 void FFT::run(const span<const fl::i16> &sample, Bins *out,
               const Args &args) FL_NO_EXCEPT {
+    runWith(sample, out, args, nullptr);
+}
+
+void FFT::run(const span<const fl::i16> &sample, Bins *out, const Args &args,
+              SpectraCache &cache) FL_NO_EXCEPT {
+    if (!cache.mSpectra) {
+        cache.mSpectra = Impl::makeSpectra();
+    }
+    runWith(sample, out, args, cache.mSpectra.get());
+}
+
+void FFT::runWith(const span<const fl::i16> &sample, Bins *out,
+                  const Args &args, Spectra *spectra) FL_NO_EXCEPT {
     Args args2 = args;
     args2.samples = sample.size();
     // Fetch cached impl (thread-safe), then run FFT outside the lock.
     fl::shared_ptr<Impl> impl = globalCache().get_or_create(args2);
-    if (impl && impl->run(sample, out).ok) {
+    if (impl && impl->run(sample, out, spectra).ok) {
         return;
     }
     FL_WARN("FFT: out of memory, or a bad sample count");

@@ -1,7 +1,7 @@
 """Typed JSON access, so parsed payloads are never ``Any``.
 
-``json.loads`` returns ``Any``, which basedpyright's ``reportAny`` bans in
-``ci/`` (see ci/lint/basedpyright_any.py). Parse with :func:`load_json`, then read
+``json.loads`` returns ``Any``, which pyrighter's ``reportAny`` bans in
+``ci/`` (see ci/lint/pyrighter_any.py). Parse with :func:`load_json`, then read
 fields through the ``get_*`` helpers, which narrow with ``isinstance`` and
 fall back to an empty value instead of raising. Convert to a dataclass at the
 boundary rather than passing raw dicts around.

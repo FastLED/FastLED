@@ -7,7 +7,7 @@ import {
   engineStore,
   maxLogDockHeight,
 } from '../engine/store.ts';
-import type { JsonInspectorEvent, VideoSettings } from '../engine/types.ts';
+import type { VideoSettings } from '../engine/types.ts';
 import {
   QUALITY_PRESETS,
   matchingQualityPreset,
@@ -19,8 +19,6 @@ import { LogDockPanel } from './LogView.tsx';
 export interface UtilityDrawerProps {
   open: boolean;
   tab: DrawerTab;
-  inspectorEvents: readonly JsonInspectorEvent[];
-  inspectorPaused: boolean;
   /** Adds the Terminal tab; true when FastLED/cli serves the page. */
   terminalAvailable?: boolean;
   /** Receives the terminal tab's panel, which the terminal is moved into. */
@@ -92,8 +90,6 @@ function DrawerResizer({ height }: { height: number }) {
 export function UtilityDrawer({
   open,
   tab,
-  inspectorEvents,
-  inspectorPaused,
   terminalAvailable = false,
   terminalHostRef,
   onTabChange,
@@ -104,6 +100,10 @@ export function UtilityDrawer({
   const tablistRef = useRef<HTMLDivElement | null>(null);
   const height = useSyncExternalStore(engineStore.subscribeLogView, getDockHeight);
   const serialCount = useSyncExternalStore(engineStore.subscribeConsole, getSerialCount);
+  const { events: inspectorEvents, paused: inspectorPaused } = useSyncExternalStore(
+    engineStore.subscribeInspector,
+    engineStore.getInspector,
+  );
   const showInspector = open && tab === 'inspector';
 
   const filteredEvents = useMemo(() => {

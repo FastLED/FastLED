@@ -198,6 +198,9 @@ public:
     /// @brief Early-boot loop guard counter (see `fl/wdt/boot_guard.h`):
     /// consecutive boots since the last `markBootHealthy()`, kept in
     /// reset-persistent memory. 0 on platforms without boot-guard storage.
+    /// Note: platforms with narrow reset-persistent registers (such as nRF52's
+    /// 3-bit `GPREGRET2` boot counter) saturate at their hardware width (7 on
+    /// nRF52) when bootloader escape is disabled (`escape_boots == 0`).
     fl::u32 bootGuardCount() const FL_NO_EXCEPT;
 
     /// @brief Tell the early-boot guard this boot is healthy, zeroing its

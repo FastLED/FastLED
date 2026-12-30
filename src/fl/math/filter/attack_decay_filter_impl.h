@@ -19,8 +19,13 @@ class AttackDecayFilterImpl {
             mY = input;  // No smoothing when tau <= 0
             return mY;
         }
-        T decay = fl::exp(-(dt_seconds / tau));
-        mY = input + (mY - input) * decay;
+        // The time step rarely changes and exp() is slow without a double FPU.
+        if (!(dt_seconds == mFactorDt && tau == mFactorTau)) {
+            mFactorDt = dt_seconds;
+            mFactorTau = tau;
+            mFactor = fl::exp(-(dt_seconds / tau));
+        }
+        mY = input + (mY - input) * mFactor;
         return mY;
     }
 
@@ -33,6 +38,10 @@ class AttackDecayFilterImpl {
     T mAttackTau;
     T mDecayTau;
     T mY;
+    // exp(-mFactorDt / mFactorTau); a tau of 0 never gets here, so it marks "none".
+    T mFactorDt = T(0);
+    T mFactorTau = T(0);
+    T mFactor = T(0);
 };
 
 } // namespace detail
