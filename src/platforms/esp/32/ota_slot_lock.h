@@ -9,6 +9,7 @@
 /// inactive OTA partition or race between verification and reboot.
 
 #include "fl/stl/noexcept.h"
+#include "fl/stl/stdint.h"
 
 namespace fl {
 namespace platforms {
@@ -18,6 +19,11 @@ namespace esp32_ota_slot {
 /// @return true if acquired; false if another OTA writer holds the slot
 ///         or a committed OTA reboot is already armed.
 bool tryAcquire() FL_NO_EXCEPT;
+
+/// @brief Monotonic generation incremented on every successful tryAcquire().
+/// Used by pre-erase callers to verify no other OTA writer touched the
+/// inactive partition between pre-erase completion and esp_ota_resume().
+u32 acquisitionGeneration() FL_NO_EXCEPT;
 
 /// @brief Release exclusive ownership after an aborted or failed OTA attempt.
 /// @note Does nothing if markRebootArmed() has already been called.

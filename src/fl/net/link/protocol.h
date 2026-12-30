@@ -32,6 +32,33 @@ static constexpr u32 kMaxFirmwareSize = 8u * 1024u * 1024u;
 /// Max consecutive idle "{}" polls to keep fast-polling while fbuild uploads to relay.
 static constexpr u8 kMaxRelayIdlePolls = 20;
 
+/// Soft-reboot RTC wall-clock carry-over constants (FastLED#5900).
+static constexpr u32 kRtcClockCarryoverMagic = 0x464C434Bu;  // "FLCK"
+static constexpr i64 kRtcClockMinEpoch = 1700000000LL;       // 2023-11-14 UTC
+static constexpr i64 kRtcClockMaxEpoch = 4102444800LL;       // 2100-01-01 UTC
+static constexpr i64 kRtcClockRebootOffsetSec = 2LL;
+/// Max clock skew allowed for signed FLINK_PREPARE timestamps.
+static constexpr i64 kLanPrepareMaxSkewSec = 120LL;
+/// Max hostname length accepted in FLINK_WAKE / FLINK_PREPARE UDP nudges.
+static constexpr size_t kMaxLanTargetLen = 48;
+
+/// @brief Compact RTC_NOINIT_ATTR record carrying wall-clock epoch across ESP_RST_SW.
+struct RtcClockCarryover {
+    u32 magic = 0;
+    i64 epoch_sec = 0;
+    u32 crc32 = 0;
+};
+
+/// @brief Parsed UDP FLINK_PREPARE pre-erase nudge (FastLED#5901).
+struct LanPrepareRequest {
+    char target[kMaxLanTargetLen + 1] = {};
+    u32 size_hint = 0;
+    i64 timestamp = 0;
+    char hmac_hex[kSha256HexLen + 1] = {};
+    bool has_size_hint = false;
+    bool has_auth = false;
+};
+
 /// @brief Report payload sent by the controller in POST /api/link/poll.
 struct PollReport {
     const char* boot = "";
@@ -91,6 +118,35 @@ size_t selectOtaChunkBytes(size_t largest_free_block, bool use_lan) FL_NO_EXCEPT
 ///        packet specifies a target, the target must match case-insensitively.
 bool isValidLanWakePacket(const char* data, size_t len,
                           const char* expected_hostname = nullptr) FL_NO_EXCEPT;
+
+/// @brief Encode a wall-clock UNIX epoch into an integrity-checked RTC carry-over
+///        record for soft-reboot restoration (FastLED#5900).
+bool encodeRtcClockCarryover(i64 epoch_sec, RtcClockCarryover& out) FL_NO_EXCEPT;
+
+/// @brief Validate an RTC carry-over record and compute the restored epoch
+///        (including kRtcClockRebootOffsetSec). Returns false on bad magic,
+///        corrupt CRC32, or out-of-range epoch.
+bool decodeRtcClockCarryover(const RtcClockCarryover& in,
+                             i64& out_epoch_sec) FL_NO_EXCEPT;
+
+/// @brief Parse a UDP FLINK_PREPARE packet targeting a specific hostname:
+///        - "FLINK_PREPARE <target>"
+///        - "FLINK_PREPARE <target> <size_bytes>"
+///        - "FLINK_PREPARE <target> <ts> <hmac_hex>"
+///        - "FLINK_PREPARE <target> <size_bytes> <ts> <hmac_hex>"
+///        Rejects empty/null expected_hostname (never wildcard-pre-erase) and
+///        requires case-insensitive hostname match.
+bool parseLanPreparePacket(const char* data, size_t len,
+                           const char* expected_hostname,
+                           LanPrepareRequest& out) FL_NO_EXCEPT;
+
+/// @brief Format the canonical HMAC-SHA256 signing input for a LanPrepareRequest.
+/// @return Bytes written (excluding NUL), or 0 on invalid input or overflow.
+size_t buildLanPrepareSigningInput(char* out, size_t out_cap,
+                                   const LanPrepareRequest& req) FL_NO_EXCEPT;
+
+/// @brief Constant-time equality comparison for fixed-length hex digests/MACs.
+bool constantTimeEqual(const char* a, const char* b, size_t len) FL_NO_EXCEPT;
 
 /// @brief Format POST /api/link/poll JSON body without printf/heap.
 /// @return Bytes written (excluding NUL), or 0 on invalid input or buffer overflow.

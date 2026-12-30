@@ -895,6 +895,302 @@ bool isValidLanWakePacket(const char* data, size_t len,
     return true;
 }
 
+namespace {
+
+u32 computeCrc32(const u8* data, size_t len) FL_NO_EXCEPT {
+    u32 crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= static_cast<u32>(data[i]);
+        for (int bit = 0; bit < 8; ++bit) {
+            const u32 mask = static_cast<u32>(0u - (crc & 1u));
+            crc = (crc >> 1u) ^ (0xEDB88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+u32 computeCarryoverCrc32(u32 magic, i64 epoch_sec) FL_NO_EXCEPT {
+    u8 buf[12];
+    buf[0] = static_cast<u8>(magic & 0xFFu);
+    buf[1] = static_cast<u8>((magic >> 8u) & 0xFFu);
+    buf[2] = static_cast<u8>((magic >> 16u) & 0xFFu);
+    buf[3] = static_cast<u8>((magic >> 24u) & 0xFFu);
+    const u64 e = static_cast<u64>(epoch_sec);
+    for (size_t i = 0; i < 8u; ++i) {
+        buf[4u + i] = static_cast<u8>((e >> (8u * i)) & 0xFFu);
+    }
+    return computeCrc32(buf, sizeof(buf));
+}
+
+bool equalsIgnoreCase(const char* a, size_t a_len, const char* b) FL_NO_EXCEPT {
+    if (!a || !b) {
+        return false;
+    }
+    const size_t b_len = fl::strlen(b);
+    if (a_len != b_len) {
+        return false;
+    }
+    for (size_t i = 0; i < a_len; ++i) {
+        char ca = a[i];
+        char cb = b[i];
+        if (ca >= 'A' && ca <= 'Z') {
+            ca = static_cast<char>(ca - 'A' + 'a');
+        }
+        if (cb >= 'A' && cb <= 'Z') {
+            cb = static_cast<char>(cb - 'A' + 'a');
+        }
+        if (ca != cb) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool parseDecimalU64(const char* s, size_t len, u64& out) FL_NO_EXCEPT {
+    if (!s || len == 0 || len > 20u) {
+        return false;
+    }
+    if (len > 1u && s[0] == '0') {
+        return false;
+    }
+    u64 val = 0;
+    for (size_t i = 0; i < len; ++i) {
+        if (s[i] < '0' || s[i] > '9') {
+            return false;
+        }
+        const u64 digit = static_cast<u64>(s[i] - '0');
+        if (val > (0xFFFFFFFFFFFFFFFFull - digit) / 10u) {
+            return false;
+        }
+        val = val * 10u + digit;
+    }
+    out = val;
+    return true;
+}
+
+bool appendU64(char* out, size_t cap, size_t& pos, u64 val) FL_NO_EXCEPT {
+    char tmp[24];
+    size_t n = 0;
+    do {
+        tmp[n++] = static_cast<char>('0' + (val % 10u));
+        val /= 10u;
+    } while (val > 0u);
+    if (pos + n >= cap) {
+        return false;
+    }
+    while (n > 0u) {
+        out[pos++] = tmp[--n];
+    }
+    out[pos] = '\0';
+    return true;
+}
+
+}  // namespace
+
+bool encodeRtcClockCarryover(i64 epoch_sec, RtcClockCarryover& out) FL_NO_EXCEPT {
+    out.magic = 0;
+    out.epoch_sec = 0;
+    out.crc32 = 0;
+    if (epoch_sec < kRtcClockMinEpoch || epoch_sec > kRtcClockMaxEpoch) {
+        return false;
+    }
+    out.magic = kRtcClockCarryoverMagic;
+    out.epoch_sec = epoch_sec;
+    out.crc32 = computeCarryoverCrc32(out.magic, out.epoch_sec);
+    return true;
+}
+
+bool decodeRtcClockCarryover(const RtcClockCarryover& in,
+                             i64& out_epoch_sec) FL_NO_EXCEPT {
+    out_epoch_sec = 0;
+    if (in.magic != kRtcClockCarryoverMagic ||
+        in.epoch_sec < kRtcClockMinEpoch ||
+        in.epoch_sec > kRtcClockMaxEpoch) {
+        return false;
+    }
+    if (in.crc32 != computeCarryoverCrc32(in.magic, in.epoch_sec)) {
+        return false;
+    }
+    out_epoch_sec = in.epoch_sec + kRtcClockRebootOffsetSec;
+    return true;
+}
+
+bool parseLanPreparePacket(const char* data, size_t len,
+                           const char* expected_hostname,
+                           LanPrepareRequest& out) FL_NO_EXCEPT {
+    FL_STATIC_ASSERT(fl::is_trivially_copyable<LanPrepareRequest>::value,
+                     "LanPrepareRequest must remain trivially copyable for memset");
+    fl::memset(&out, 0, sizeof(out));
+    if (!data || len == 0 || len > 192u ||
+        !expected_hostname || expected_hostname[0] == '\0') {
+        return false;
+    }
+    while (len > 0 && (data[len - 1] == '\n' || data[len - 1] == '\r' ||
+                       data[len - 1] == ' ' || data[len - 1] == '\t')) {
+        --len;
+    }
+    constexpr const char kPrefix[] = "FLINK_PREPARE ";
+    constexpr size_t kPrefixLen = sizeof(kPrefix) - 1u;
+    if (len <= kPrefixLen) {
+        return false;
+    }
+    for (size_t i = 0; i < kPrefixLen; ++i) {
+        if (data[i] != kPrefix[i]) {
+            return false;
+        }
+    }
+
+    // Split remaining space-delimited tokens (1..4 tokens).
+    const char* tok_ptr[4] = {};
+    size_t tok_len[4] = {};
+    size_t tok_count = 0;
+    size_t idx = kPrefixLen;
+    while (idx < len) {
+        if (tok_count >= 4u) {
+            return false;
+        }
+        const size_t start = idx;
+        while (idx < len && data[idx] != ' ') {
+            ++idx;
+        }
+        if (idx == start) {
+            return false;  // Reject consecutive spaces
+        }
+        tok_ptr[tok_count] = data + start;
+        tok_len[tok_count] = idx - start;
+        ++tok_count;
+        if (idx < len) {
+            ++idx;  // Skip single space separator
+            if (idx == len) {
+                return false;
+            }
+        }
+    }
+    if (tok_count == 0) {
+        return false;
+    }
+
+    // Token 0: target hostname (exact case-insensitive match required).
+    if (tok_len[0] == 0 || tok_len[0] > kMaxLanTargetLen) {
+        return false;
+    }
+    for (size_t i = 0; i < tok_len[0]; ++i) {
+        if (!isTokenChar(tok_ptr[0][i])) {
+            return false;
+        }
+    }
+    if (!equalsIgnoreCase(tok_ptr[0], tok_len[0], expected_hostname)) {
+        return false;
+    }
+    fl::memcpy(out.target, tok_ptr[0], tok_len[0]);
+    out.target[tok_len[0]] = '\0';
+
+    if (tok_count == 1u) {
+        return true;
+    }
+
+    if (tok_count == 2u) {
+        u64 sz = 0;
+        if (!parseDecimalU64(tok_ptr[1], tok_len[1], sz) ||
+            sz == 0 || sz > kMaxFirmwareSize) {
+            fl::memset(&out, 0, sizeof(out));
+            return false;
+        }
+        out.size_hint = static_cast<u32>(sz);
+        out.has_size_hint = true;
+        return true;
+    }
+
+    if (tok_count == 3u) {
+        // FLINK_PREPARE <target> <ts> <hmac_hex>
+        u64 ts = 0;
+        if (!parseDecimalU64(tok_ptr[1], tok_len[1], ts) ||
+            ts < static_cast<u64>(kRtcClockMinEpoch) ||
+            ts > static_cast<u64>(kRtcClockMaxEpoch) ||
+            tok_len[2] != kSha256HexLen) {
+            fl::memset(&out, 0, sizeof(out));
+            return false;
+        }
+        fl::memcpy(out.hmac_hex, tok_ptr[2], kSha256HexLen);
+        out.hmac_hex[kSha256HexLen] = '\0';
+        if (!isLowerHex(out.hmac_hex, kSha256HexLen)) {
+            fl::memset(&out, 0, sizeof(out));
+            return false;
+        }
+        out.timestamp = static_cast<i64>(ts);
+        out.has_auth = true;
+        return true;
+    }
+
+    // tok_count == 4u: FLINK_PREPARE <target> <size_bytes> <ts> <hmac_hex>
+    u64 sz = 0;
+    u64 ts = 0;
+    if (!parseDecimalU64(tok_ptr[1], tok_len[1], sz) ||
+        sz == 0 || sz > kMaxFirmwareSize ||
+        !parseDecimalU64(tok_ptr[2], tok_len[2], ts) ||
+        ts < static_cast<u64>(kRtcClockMinEpoch) ||
+        ts > static_cast<u64>(kRtcClockMaxEpoch) ||
+        tok_len[3] != kSha256HexLen) {
+        fl::memset(&out, 0, sizeof(out));
+        return false;
+    }
+    fl::memcpy(out.hmac_hex, tok_ptr[3], kSha256HexLen);
+    out.hmac_hex[kSha256HexLen] = '\0';
+    if (!isLowerHex(out.hmac_hex, kSha256HexLen)) {
+        fl::memset(&out, 0, sizeof(out));
+        return false;
+    }
+    out.size_hint = static_cast<u32>(sz);
+    out.has_size_hint = true;
+    out.timestamp = static_cast<i64>(ts);
+    out.has_auth = true;
+    return true;
+}
+
+size_t buildLanPrepareSigningInput(char* out, size_t out_cap,
+                                   const LanPrepareRequest& req) FL_NO_EXCEPT {
+    if (!out || out_cap == 0 || !req.has_auth ||
+        !isValidToken(req.target, kMaxLanTargetLen) ||
+        req.timestamp < kRtcClockMinEpoch ||
+        req.timestamp > kRtcClockMaxEpoch) {
+        if (out && out_cap > 0) {
+            out[0] = '\0';
+        }
+        return 0;
+    }
+    size_t pos = 0;
+    out[0] = '\0';
+    if (!appendStr(out, out_cap, pos, "FLINK_PREPARE ") ||
+        !appendStr(out, out_cap, pos, req.target) ||
+        !appendStr(out, out_cap, pos, " ")) {
+        out[0] = '\0';
+        return 0;
+    }
+    if (req.has_size_hint) {
+        if (!appendU64(out, out_cap, pos, static_cast<u64>(req.size_hint)) ||
+            !appendStr(out, out_cap, pos, " ")) {
+            out[0] = '\0';
+            return 0;
+        }
+    }
+    if (!appendU64(out, out_cap, pos, static_cast<u64>(req.timestamp))) {
+        out[0] = '\0';
+        return 0;
+    }
+    return pos;
+}
+
+bool constantTimeEqual(const char* a, const char* b, size_t len) FL_NO_EXCEPT {
+    if (!a || !b) {
+        return false;
+    }
+    u8 diff = 0;
+    for (size_t i = 0; i < len; ++i) {
+        diff |= static_cast<u8>(static_cast<u8>(a[i]) ^ static_cast<u8>(b[i]));
+    }
+    return diff == 0;
+}
+
 }  // namespace link
 }  // namespace net
 }  // namespace fl
