@@ -412,9 +412,7 @@ class bitset_inlined {
     /// Constructs a Bitset with all bits reset.
     bitset_inlined() FL_NO_EXCEPT : _storage(fixed_bitset()) {}
     bitset_inlined(fl::size size) FL_NO_EXCEPT : _storage(fixed_bitset()) {
-        if (size > N) {
-            _storage = bitset_dynamic(size);
-        }
+        resize(size);
     }
     bitset_inlined(const bitset_inlined &other) FL_NO_EXCEPT : _storage(other._storage) {}
     bitset_inlined(bitset_inlined &&other) FL_NO_EXCEPT
@@ -455,8 +453,9 @@ class bitset_inlined {
 
 
 
-    /// Resizes the Bitset if needed
-    void resize(fl::u32 new_size) FL_NO_EXCEPT {
+    /// Resizes the Bitset if needed. Out of memory: returns false and changes
+    /// nothing.
+    bool resize(fl::u32 new_size) FL_NO_EXCEPT {
         if (new_size <= N) {
             // If we're already using the fixed Bitset, nothing to do
             if (_storage.template is<bitset_dynamic>()) {
@@ -479,6 +478,9 @@ class bitset_inlined {
             if (_storage.template is<fixed_bitset>()) {
                 // Convert from fixed to dynamic
                 bitset_dynamic dynamic(new_size);
+                if (dynamic.size() < new_size) {
+                    return false;
+                }
                 fixed_bitset *fixed = _storage.template ptr<fixed_bitset>();
 
                 // Copy bits from fixed to dynamic
@@ -488,12 +490,13 @@ class bitset_inlined {
                     }
                 }
 
-                _storage = dynamic;
+                _storage = fl::move(dynamic);
             } else {
                 // Already using dynamic, just resize
-                _storage.template ptr<bitset_dynamic>()->resize(new_size);
+                return _storage.template ptr<bitset_dynamic>()->resize(new_size);
             }
         }
+        return true;
     }
 
     /// Sets or clears the bit at position pos.
