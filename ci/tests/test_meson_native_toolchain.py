@@ -427,7 +427,7 @@ class TestMesonNativeToolchain(unittest.TestCase):
             query.assert_called_once_with("--print-file-name=libclang_rt.asan.so")
             self.assertEqual(
                 os.environ["LD_LIBRARY_PATH"],
-                os.pathsep.join(["/soldr/runtime", "/user/lib"]),
+                os.pathsep.join([str(Path("/soldr/runtime")), "/user/lib"]),
             )
             self.assertEqual(
                 os.environ["LSAN_OPTIONS"], "fast_unwind_on_malloc=0:symbolize=1"
@@ -446,6 +446,7 @@ class TestMesonNativeToolchain(unittest.TestCase):
         }
         with (
             TemporaryDirectory() as temp_dir,
+            patch("ci.meson.sanitizer_env.sys.platform", "linux"),
             patch(
                 "ci.meson.native_launchers.resolve_soldr_tool",
                 return_value="/soldr/llvm-symbolizer",
