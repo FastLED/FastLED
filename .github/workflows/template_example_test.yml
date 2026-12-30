@@ -81,6 +81,8 @@ jobs:
           fi
 
       - name: Sync Python environment
+        env:
+          UV_HTTP_RETRIES: "5"
         run: uv sync
         shell: bash
 

@@ -148,6 +148,8 @@ jobs:
           enable-cache: ${{ runner.environment != 'self-hosted' }}
 
       - name: Install project dependencies
+        env:
+          UV_HTTP_RETRIES: "5"
         run: uv sync
 
       # Cache the upstream vectors: 19 MB of reference PCM, pinned to the
