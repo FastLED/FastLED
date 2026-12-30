@@ -3,10 +3,9 @@
 import shutil
 import struct
 from pathlib import Path
-from typing import cast
 
 import pytest
-from running_process import RunningProcess
+from running_process import CompletedProcess, RunningProcess
 
 from ci.util.iram_placement import (
     check_elf,
@@ -25,7 +24,7 @@ IRAM = {"_iram_start": 0x40374000, "_iram_end": 0x4038DC00}
 def test_esp32_iram_default_is_independent_of_include_order(
     tmp_path: Path, sysdefs_first: bool, override: str
 ) -> None:
-    cpp = shutil.which("cpp")
+    cpp: str | None = shutil.which("cpp")
     if cpp is None:
         pytest.skip("C++ preprocessor unavailable")
     # Isolate the two headers so a transitive compiler_control.h include
@@ -33,14 +32,17 @@ def test_esp32_iram_default_is_independent_of_include_order(
     (tmp_path / "sdkconfig.h").touch()
     (tmp_path / "fl/stl").mkdir(parents=True)
     (tmp_path / "fl/stl/stdint.h").touch()
-    headers = ["platforms/esp/32/core/led_sysdefs_esp32.h", "fl/stl/compiler_control.h"]
+    headers: list[str] = [
+        "platforms/esp/32/core/led_sysdefs_esp32.h",
+        "fl/stl/compiler_control.h",
+    ]
     if not sysdefs_first:
         headers.reverse()
-    source = "#define ESP32 1\n"
+    source: str = "#define ESP32 1\n"
     if override:
         source += f"#define FL_IRAM {override}\n"
     source += "".join(f'#include "{header}"\n' for header in headers)
-    result = RunningProcess.run(
+    result: CompletedProcess[str] = RunningProcess.run(
         [cpp, "-x", "c++", "-dM", f"-I{tmp_path}", f"-I{PROJECT_ROOT / 'src'}", "-"],
         input=source,
         text=True,
@@ -50,7 +52,7 @@ def test_esp32_iram_default_is_independent_of_include_order(
         check=False,
         timeout=30,
     )
-    output = cast(str, result.stdout)
+    output: str = result.stdout
     assert result.returncode == 0, output
     assert f"#define FL_IRAM {override}".rstrip() in {
         line.rstrip() for line in output.splitlines()
