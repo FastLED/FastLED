@@ -1,5 +1,6 @@
 """Pixel regressions for the production WASM viewer using real Chromium WebGL."""
 
+import math
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -1188,3 +1189,259 @@ def test_build_stream_events_reduce_to_badge_and_diagnostics(
         "sanitized": {**empty_session, "controls": {"/": {"Ok": 2}}},
         "corrupt": empty_session,
     }
+
+
+def test_gfx_auto_diameter_fits_spacing(graphics_page: Page) -> None:
+    result = cast(
+        dict[str, object],
+        graphics_page.evaluate(
+            """async () => {
+        const {
+          computeAutoDiameterPx,
+          resolveAutoDiameter,
+          registerAutoDiameterPolicy,
+        } = await import('/src/engine/autoDiameter.ts');
+        const { GraphicsManagerGfx } = await import('/src/engine/graphicsGfx.ts');
+        const ring = (n, r, diameter) => {
+          const x = [];
+          const y = [];
+          for (let i = 0; i < n; i += 1) {
+            const a = (Math.PI * 2 * i) / n;
+            x.push(r + Math.cos(a) * r);
+            y.push(r + Math.sin(a) * r);
+          }
+          const strip = { map: { x, y } };
+          if (diameter !== undefined) strip.diameter = diameter;
+          return { 0: { strips: { 0: strip } } };
+        };
+        const grid = (w, h) => {
+          const x = [];
+          const y = [];
+          for (let row = 0; row < h; row += 1) {
+            for (let col = 0; col < w; col += 1) {
+              x.push(col);
+              y.push(row);
+            }
+          }
+          return { 0: { strips: { 0: { map: { x, y } } } } };
+        };
+        // Two parallel horizontal strips closer across Y (0.5) than along X (1.0)
+        const parallelStrips = {
+          0: { strips: { 0: { map: { x: Array.from({ length: 50 }, (_, i) => i), y: Array(50).fill(0) } } } },
+          1: { strips: { 1: { map: { x: Array.from({ length: 50 }, (_, i) => i), y: Array(50).fill(0.5) } } } },
+        };
+
+        const denseRing300 = ring(300, 80, -1);
+        const denseRingOverlapping = ring(300, 80, 1.9);
+        const denseRingRealPackage = ring(300, 80, 0.5);
+        const matrix16x16 = grid(16, 16);
+
+        const resDenseAuto = resolveAutoDiameter(denseRing300, 800);
+        const resDenseOverlap = resolveAutoDiameter(denseRingOverlapping, 800);
+        const resDenseRealPkg = resolveAutoDiameter(denseRingRealPackage, 800);
+        const resMatrix = resolveAutoDiameter(matrix16x16, 800);
+        const dParallel = computeAutoDiameterPx(parallelStrips, 800);
+
+        // Verify custom policy extensibility
+        registerAutoDiameterPolicy({
+          id: 'test-half-pitch',
+          resolve: (m) => ({
+            policyId: 'test-half-pitch',
+            diameterPx: m.nearestNeighborPx * 0.5,
+            reason: 'auto-touching-neighbor',
+            warning: null,
+            metrics: m,
+          }),
+        });
+        const dCustomHalf = computeAutoDiameterPx(denseRing300, 800, 'test-half-pitch');
+
+        // Verify web-view console.warn fires once per overlapping/auto layout (deduplicated)
+        const warnings = [];
+        const origWarn = console.warn;
+        console.warn = (...args) => warnings.push(args.join(' '));
+        let captureSize;
+        let appliedDense = -1;
+        let appliedMatrix = -1;
+        try {
+          const canvas = document.createElement('canvas');
+          const mgr = new GraphicsManagerGfx({ canvas, paneSize: 800, autoBloom: true });
+          mgr.updateScreenMap(denseRingOverlapping);
+          mgr.updateCanvas([{ strip_id: 0, pixel_data: new Uint8Array(300 * 3) }]);
+          mgr.updateCanvas([{ strip_id: 0, pixel_data: new Uint8Array(300 * 3) }]);
+          captureSize = [canvas.width, canvas.height];
+          appliedDense = mgr.core ? mgr.core.getDiameter() : -1;
+          mgr.updateScreenMap(matrix16x16);
+          appliedMatrix = mgr.core ? mgr.core.getDiameter() : -1;
+          mgr.dispose();
+        } finally {
+          console.warn = origWarn;
+        }
+
+        return {
+          dDenseAuto: resDenseAuto.diameterPx,
+          reasonDenseAuto: resDenseAuto.reason,
+          warnDenseAuto: resDenseAuto.warning,
+          dDenseOverlap: resDenseOverlap.diameterPx,
+          reasonDenseOverlap: resDenseOverlap.reason,
+          warnDenseOverlap: resDenseOverlap.warning,
+          dDenseRealPkg: resDenseRealPkg.diameterPx,
+          reasonDenseRealPkg: resDenseRealPkg.reason,
+          warnDenseRealPkg: resDenseRealPkg.warning,
+          dMatrix: resMatrix.diameterPx,
+          dParallel,
+          dCustomHalf,
+          captureSize,
+          appliedDense,
+          appliedMatrix,
+          warningCount: warnings.length,
+          warnings,
+        };
+      }"""
+        ),
+    )
+    # 300-LED ring fitted in 800px pane (margin 0.95 -> R=380px -> chord = 2*380*sin(pi/300) = 7.9585px):
+    # Exact 1.0x touching width with zero gap and zero overlap!
+    expected_ring_300 = 2.0 * 380.0 * math.sin(math.pi / 300.0)
+    assert float(result["dDenseAuto"]) == pytest.approx(expected_ring_300, rel=1e-3)
+    assert result["reasonDenseAuto"] == "auto-touching-neighbor"
+    assert "AutoDiameter:touching-neighbor-v1" in str(result["warnDenseAuto"])
+    assert "legacy 16px default would overlap" in str(result["warnDenseAuto"])
+
+    # Overlapping declared diameter clamped to exact touching width with warning
+    assert float(result["dDenseOverlap"]) == pytest.approx(expected_ring_300, rel=1e-3)
+    assert result["reasonDenseOverlap"] == "declared-overlap-clamped"
+    assert "Overlapping LED diameter detected" in str(result["warnDenseOverlap"])
+
+    # Real 0.5cm package on 160cm ring (~2.375px < 7.96px) fits cleanly without warning
+    assert float(result["dDenseRealPkg"]) == pytest.approx(
+        0.5 * (760.0 / 160.0), rel=1e-3
+    )
+    assert result["reasonDenseRealPkg"] == "declared-fit"
+    assert result["warnDenseRealPkg"] is None
+
+    # 16x16 matrix (0..15 in 760px -> exact 1.0x touching pitch = 760 / 15 = 50.667px, zero gaps!)
+    expected_matrix_16 = 760.0 / 15.0
+    assert float(result["dMatrix"]) == pytest.approx(expected_matrix_16, rel=1e-3)
+
+    # Parallel strips closer in Y (0.5) than X (1.0) resolve to exact cross-strip Y spacing
+    expected_parallel = 0.5 * (760.0 / 49.0)
+    assert float(result["dParallel"]) == pytest.approx(expected_parallel, rel=1e-3)
+
+    # Custom registered policy works cleanly
+    assert float(result["dCustomHalf"]) == pytest.approx(
+        expected_ring_300 * 0.5, rel=1e-3
+    )
+
+    # GraphicsManagerGfx applies exact touching width on init + updateScreenMap and deduplicates warnings
+    assert result["captureSize"] == [2048, 2048]
+    assert float(result["appliedDense"]) == pytest.approx(expected_ring_300, rel=1e-3)
+    assert float(result["appliedMatrix"]) == pytest.approx(expected_matrix_16, rel=1e-3)
+    assert int(result["warningCount"]) == 2
+
+
+def test_auto_diameter_uses_closest_distinct_pair(graphics_page: Page) -> None:
+    result = cast(
+        dict[str, object],
+        graphics_page.evaluate(
+            """async () => {
+          const { resolveAutoDiameter } = await import('/src/engine/autoDiameter.ts');
+          const line = (x, diameter, explicitDiameterPx) => resolveAutoDiameter(
+            {0: {strips: {0: {map: {x, y: x.map(() => 0)}, diameter}}}},
+            800, {explicitDiameterPx}
+          );
+          // One tight pair among many regular points, in scrambled strip order.
+          const shape = {
+            x: [0, 0.001], y: [0, 0], diameter: 100,
+            shapes: [{type: 'el_panel', x: [0, 1, 1], y: [0, 0, 1]}],
+          };
+          const leds = {x: [0, 1, 2], y: [0, 0, 0], diameter: 0.25};
+          const combined = resolveAutoDiameter({0: {strips: {0: shape, 1: leds}}}, 800);
+          const mixed = n => [...Array.from({length: n}, (_, i) => i * 37 % n), 1.25];
+          const dense = Array.from({length: 1521}, (_, i) => i);
+          return {
+            shapeOnly: resolveAutoDiameter({0: shape}, 800).metrics.totalPoints,
+            combined: [combined.metrics.totalPoints, combined.metrics.stripCount, combined.diameterPx],
+            named: resolveAutoDiameter({strip: leds}, 800).diameterPx,
+            wrapped: resolveAutoDiameter({map: {strip: leds}}, 800).diameterPx,
+            mixed: [100, 1024].map(n => line(mixed(n)).diameterPx),
+            sparse: line([0, 1]).diameterPx,
+            declared: line([0, 1], 0.75).diameterPx,
+            dense: line(dense).diameterPx,
+            smallPackage: line(dense, 0.5).diameterPx,
+            overlap: line(dense, 1.5).reason,
+            override: line(dense, 0, 0.75).warning,
+            duplicates: line([...Array(1000).fill(0), 1]).diameterPx,
+            coincident: line([0, 0]).reason,
+          };
+        }"""
+        ),
+    )
+    assert result["shapeOnly"] == 0
+    assert result["combined"] == [3, 1, 95]
+    assert result["named"] == result["wrapped"] == 95
+    assert result["mixed"] == pytest.approx([190 / 99, 190 / 1023])
+    assert result["sparse"] == pytest.approx(760)
+    assert result["declared"] == pytest.approx(570)
+    assert result["dense"] == pytest.approx(0.5)
+    assert result["smallPackage"] == pytest.approx(0.25)
+    assert result["overlap"] == "declared-overlap-clamped"
+    assert "will overlap" in str(result["override"])
+    assert result["duplicates"] == pytest.approx(760)
+    assert result["coincident"] == "fallback-single-led"
+
+
+def test_bright_auto_bloom_keeps_touching_point_size(graphics_page: Page) -> None:
+    sizes = cast(
+        list[float],
+        graphics_page.evaluate(
+            """async () => {
+          const { GraphicsManagerGfx } = await import('/src/engine/graphicsGfx.ts');
+          const canvas = document.createElement('canvas');
+          const gl = canvas.getContext('webgl2', {preserveDrawingBuffer: true});
+          // Observe the point-size uniform after the renderer's iris adjustment.
+          const sizeLocations = new Set();
+          const sizes = [];
+          const locate = gl.getUniformLocation.bind(gl);
+          gl.getUniformLocation = (program, name) => {
+            const location = locate(program, name);
+            if (name === 'size') sizeLocations.add(location);
+            return location;
+          };
+          const write = gl.uniform1f.bind(gl);
+          gl.uniform1f = (location, value) => {
+            if (sizeLocations.has(location)) sizes.push(value * 800 / canvas.width);
+            write(location, value);
+          };
+          const mgr = new GraphicsManagerGfx({canvas, paneSize: 800, autoBloom: true});
+          try {
+            const x = Array.from({length: 50}, (_, i) => i);
+            mgr.updateScreenMap({0: {x, y: x.map(() => 0)}});
+            mgr.updateCanvas([{strip_id: 0, pixel_data: new Uint8Array(150).fill(255)}]);
+            const deadline = performance.now() + 10000;
+            while (mgr.core.getStats().framesRendered < 3 && performance.now() < deadline) {
+              await new Promise(requestAnimationFrame);
+            }
+            if (mgr.core.getStats().framesRendered < 3) throw new Error('No bright frames');
+            const changes = [];
+            const setBloom = mgr.core.setBloom.bind(mgr.core);
+            mgr.core.setBloom = config => {
+              changes.push(config);
+              setBloom(config);
+            };
+            // Re-enabling while paused must use the last submitted brightness.
+            mgr.auto_bloom_enabled = false;
+            mgr.auto_bloom_enabled = true;
+            if (changes.at(-1)?.strength !== 0.5) throw new Error('Lost bright frame');
+            mgr.auto_bloom_enabled = false;
+            mgr.updateCanvas([{strip_id: 0, pixel_data: new Uint8Array(150).fill(85)}]);
+            mgr.auto_bloom_enabled = true;
+            if (changes.at(-1)?.strength !== 1.5) throw new Error('Lost muted frame');
+            return sizes;
+          } finally {
+            mgr.dispose();
+          }
+        }"""
+        ),
+    )
+    assert sizes
+    assert max(sizes) == pytest.approx(760 / 49, rel=1e-4)
