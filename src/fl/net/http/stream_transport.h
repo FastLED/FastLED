@@ -211,6 +211,7 @@ private:
     void handleConnectionStateChange(u32 currentTimeMs) FL_NO_EXCEPT;
     void failPendingRequests(const char* reason) FL_NO_EXCEPT;
     void disconnectWithError(const char* reason) FL_NO_EXCEPT;
+    bool dispatchMessage(const fl::json& json) FL_NO_EXCEPT;
     bool resolveRpc(const fl::json& msg, const fl::string& idKey) FL_NO_EXCEPT;
     bool resolveRpcStream(const fl::json& msg, const fl::string& idKey) FL_NO_EXCEPT;
     static fl::string idToString(const fl::json& id) FL_NO_EXCEPT;

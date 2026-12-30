@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fl/net/http/stream_transport.h"
+#include "fl/stl/bit_cast.h"
 #include "fl/stl/json.h"
 #include "fl/stl/string.h"
 #include "fl/stl/cstring.h"
@@ -82,58 +83,42 @@ const char* HttpStreamTransport::parseChunkedMessages(ChunkedReader& reader) FL_
             break;
         }
 
-        u8 stackBuf[128];
-        fl::vector<u8> heapBuf;
-        fl::span<u8> outSpan;
-        if (chunkSize <= sizeof(stackBuf)) {
-            outSpan = fl::span<u8>(stackBuf, sizeof(stackBuf));
-        } else {
-            heapBuf.resize(chunkSize);
-            if (heapBuf.size() < chunkSize) {
-                // Fail explicitly rather than leaving an unpopped chunk
-                // blocking all subsequent messages.
-                return "Chunk buffer allocation failed";
-            }
-            outSpan = heapBuf;
+        // Read directly into the JSON input instead of staging a second copy.
+        fl::string jsonStr;
+        jsonStr.resize(chunkSize);
+        if (jsonStr.size() != chunkSize) {
+            return "Chunk buffer allocation failed";
         }
-
-        ChunkedReadResult result = reader.readChunk(outSpan);
-        if (!result.hasData()) {
+        fl::span<u8> out(fl::bit_cast<u8*>(jsonStr.c_str_mutable()), chunkSize);
+        if (!reader.readChunk(out).hasData()) {
             break;
         }
 
-        fl::string jsonStr(reinterpret_cast<const char*>(result.mData.data()), result.mData.size()); // ok reinterpret cast
-        fl::json json = fl::json::parse(jsonStr.c_str());
-        if (json.is_null()) {
-            continue;
+        fl::json json = fl::json::parse(jsonStr);
+        if (!json.is_null() && !dispatchMessage(json)) {
+            mIncomingQueue.push_back(fl::move(json));
         }
-
-        // Filter heartbeats
-        if (json["method"].as_string() == "rpc.ping") {
-            mLastHeartbeatReceived = getCurrentTimeMs();
-            continue;
-        }
-
-        mLastHeartbeatReceived = getCurrentTimeMs();
-
-        // Try to dispatch to pending calls/streams by id
-        if (json.contains("id") && !json["id"].is_null()) {
-            fl::string idKey = idToString(json["id"]);
-
-            if (resolveRpc(json, idKey)) {
-                continue;  // Consumed by pending call
-            }
-            if (resolveRpcStream(json, idKey)) {
-                continue;  // Consumed by pending stream
-            }
-        }
-
-        // Not matched - add to incoming queue for readRequest()
-        mIncomingQueue.push_back(fl::move(json));
     }
     // A single receive can contain valid replies followed by a malformed
     // chunk size. Only fail calls still pending after dispatching those replies.
     return reader.hasError() ? "Malformed chunk size" : nullptr;
+}
+
+bool HttpStreamTransport::dispatchMessage(const fl::json& json) FL_NO_EXCEPT {
+    mLastHeartbeatReceived = getCurrentTimeMs();
+    {
+        const auto method = json["method"].as_string();
+        if (method && *method == "rpc.ping") {
+            return true;
+        }
+    }
+
+    const auto id = json["id"];
+    if (id.is_null()) {
+        return false;
+    }
+    const fl::string idKey = idToString(id);
+    return resolveRpc(json, idKey) || resolveRpcStream(json, idKey);
 }
 
 bool HttpStreamTransport::resolveRpc(const fl::json& msg, const fl::string& idKey) FL_NO_EXCEPT {

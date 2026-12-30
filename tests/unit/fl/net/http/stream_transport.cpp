@@ -139,6 +139,20 @@ FL_TEST_CASE("HttpStreamTransport: Read Request") {
         FL_CHECK((*request)["id"].as_int() == 1);
     }
 
+    FL_SUBCASE("Read a chunk larger than 128 bytes followed by another request") {
+        const fl::string payload(200, 'x');
+        const fl::string message = fl::string(R"({"method":")") + payload + R"("})";
+        transport.injectRecvChunk(message.c_str());
+        transport.injectRecvChunk(R"({"method":"next"})");
+
+        auto first = transport.readRequest();
+        FL_REQUIRE(first);
+        FL_CHECK_EQ((*first)["method"].as_string(), payload);
+        auto second = transport.readRequest();
+        FL_REQUIRE(second);
+        FL_CHECK_EQ((*second)["method"].as_string(), "next");
+    }
+
     FL_SUBCASE("Filter out heartbeat (rpc.ping)") {
         const char* json = R"({"jsonrpc":"2.0","method":"rpc.ping","id":null})";
         transport.injectRecvChunk(json);
