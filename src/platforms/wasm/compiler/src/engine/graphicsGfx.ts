@@ -6,8 +6,9 @@
  * (Linux WebKit2GTK / Tauri).
  */
 
-import { createGfxCore } from '@fastled/gfx/core';
+import { createGfxCore, type BloomConfig } from '@fastled/gfx/core';
 import {
+  stripCoords,
   computeAutoDiameterPx,
   resolveAutoDiameter,
   type AutoDiameterPolicy,
@@ -18,15 +19,13 @@ import type {
   FrameDataWithMap,
   RendererBackend,
   ScreenMapDict,
-  ScreenMapGroup,
-  ScreenMapStrip,
   StripCoordinates,
 } from './types.ts';
 
 interface GfxCoreInstance {
   /** The layout as drawn: one [x, y] per LED in pane units, y down. */
   readonly screenmap: { points: ReadonlyArray<readonly [number, number]> };
-  setBloom(config: { mode: 'auto' | 'off' }): void;
+  setBloom(config: BloomConfig): void;
   setDiameter(diameter: number): void;
   getDiameter(): number;
   setScreenmap(screenmap: unknown): void;
@@ -44,27 +43,6 @@ function asBytes(value: unknown): Uint8Array | null {
   }
   if (Array.isArray(value)) {
     return Uint8Array.from(value as number[]);
-  }
-  return null;
-}
-
-function stripCoords(strip: ScreenMapStrip | ScreenMapGroup | undefined): StripCoordinates | null {
-  if (!strip) {
-    return null;
-  }
-  if (Array.isArray(strip.x) && Array.isArray(strip.y)) {
-    const out: StripCoordinates = { x: strip.x, y: strip.y };
-    if (typeof strip.diameter === 'number') {
-      out.diameter = strip.diameter;
-    }
-    return out;
-  }
-  if (strip.map && Array.isArray(strip.map.x) && Array.isArray(strip.map.y)) {
-    const out: StripCoordinates = { x: strip.map.x, y: strip.map.y };
-    if (typeof strip.diameter === 'number') {
-      out.diameter = strip.diameter;
-    }
-    return out;
   }
   return null;
 }
@@ -199,6 +177,24 @@ export {
   type AutoDiameterResolution,
 };
 
+// gfx 0.1.1 couples auto strength to an iris that enlarges bright points.
+// Use its manual strength API when the iris could grow past the closest pair.
+// The upstream iris adds at most 80% to the base diameter.
+function boundedBloom(resolution: AutoDiameterResolution | null, frame?: Uint8Array): BloomConfig {
+  if (!resolution || resolution.diameterPx * 1.8 <= resolution.metrics.nearestNeighborPx) {
+    return { mode: 'auto' };
+  }
+  let sum = 0;
+  if (frame) {
+    for (let i = 0; i < frame.length; i += 1) {
+      sum += frame[i];
+    }
+  }
+  const brightness = frame?.length ? sum / (255 * frame.length) : 0;
+  // Reduce the glow as the average channel approaches full brightness.
+  return { mode: 'manual', strength: 0.5 + 1.5 * (1 - brightness) };
+}
+
 export interface GraphicsManagerGfxOptions {
   canvas: HTMLCanvasElement | OffscreenCanvas;
   paneSize?: number;
@@ -249,7 +245,7 @@ export class GraphicsManagerGfx implements RendererBackend {
 
   set auto_bloom_enabled(value: boolean) {
     this._autoBloom = value !== false;
-    this.core?.setBloom(this._autoBloom ? { mode: 'auto' } : { mode: 'off' });
+    this.core?.setBloom(this._autoBloom ? boundedBloom(this.lastDiameterResolution) : { mode: 'off' });
   }
 
   updateScreenMap(screenMapsData: ScreenMapDict): void {
@@ -276,6 +272,7 @@ export class GraphicsManagerGfx implements RendererBackend {
     }
     core.setScreenmap(screenmap);
     core.setDiameter(this.resolveDiameterPx(layout));
+    if (this._autoBloom) core.setBloom(boundedBloom(this.lastDiameterResolution));
     this.appliedLayout = layout;
     clearInlineCanvasSizing(this.canvas);
   }
@@ -304,13 +301,14 @@ export class GraphicsManagerGfx implements RendererBackend {
         /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(
           String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)),
         );
+      const diameter = this.resolveDiameterPx(layout);
       this.core = createGfxCore({
         canvas: this.canvas as unknown as HTMLCanvasElement,
         screenmap: screenmap as never,
         paneSize: this.paneSize,
         ...(software ? { targetFPS: 30 } : {}),
-        diameter: this.resolveDiameterPx(layout),
-        bloom: this._autoBloom ? { mode: 'auto' } : { mode: 'off' },
+        diameter,
+        bloom: this._autoBloom ? boundedBloom(this.lastDiameterResolution) : { mode: 'off' },
         // Save PNG reads the canvas at any time, also while the sketch is paused.
         preserveDrawingBuffer: true,
       }) as unknown as GfxCoreInstance;
@@ -321,6 +319,10 @@ export class GraphicsManagerGfx implements RendererBackend {
     const frame = combineFrame(frameData);
     if (frame.byteLength === 0) {
       return;
+    }
+    if (this._autoBloom) {
+      const bloom = boundedBloom(this.lastDiameterResolution, frame);
+      if (bloom.mode === 'manual') this.core.setBloom(bloom);
     }
     this.core.pushFrame(frame);
   }

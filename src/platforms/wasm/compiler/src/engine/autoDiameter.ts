@@ -2,17 +2,15 @@
  * Extensible LED Auto-Spacer / Auto-Diameter Engine Policy.
  *
  * Computes the rendered LED diameter (in CSS pane pixels) from the fitted
- * ScreenMap geometry so adjacent LEDs never overlap (preventing false additive
- * WebGL overbloom) and auto-sized layouts sit flush edge-to-edge at exactly
- * 1.0x nearest-neighbor pitch (zero gap, zero overlap).
+ * ScreenMap geometry before the graphics core applies its
+ * brightness-dependent iris. Auto-sized LEDs use the closest pair’s pitch.
  *
  * See `docs/WASM_AUTO_DIAMETER_POLICY.md` for the versioning contract and
  * expansion roadmap (per-strip diameters, physical SMD package presets,
  * variable-density Voronoi spacing, and upstream `@fastled/gfx` adoption).
  */
 
-import { collectLayoutStrips } from './ledLayout.ts';
-import type { ScreenMapDict } from './types.ts';
+import type { ScreenMapDict, ScreenMapGroup, ScreenMapStrip, StripCoordinates } from './types.ts';
 
 export const FIT_MARGIN = 0.95;
 export const LEGACY_DEFAULT_DIAMETER_PX = 16;
@@ -61,8 +59,52 @@ interface FlatFittedPoints {
   readonly stripCount: number;
 }
 
-function collectFlatFittedPoints(screenMaps: ScreenMapDict, paneSize: number): FlatFittedPoints {
-  const strips = collectLayoutStrips(screenMaps);
+// Use the same coordinates as toGfxScreenmap. A shape consumes a frame
+// channel, but its vertices and diameter do not describe LED points.
+export function stripCoords(strip: ScreenMapStrip | ScreenMapGroup | undefined): StripCoordinates | null {
+  if (!strip || Array.isArray(strip.shapes)) {
+    return null;
+  }
+  if (Array.isArray(strip.x) && Array.isArray(strip.y)) {
+    const out: StripCoordinates = { x: strip.x, y: strip.y };
+    if (typeof strip.diameter === 'number') {
+      out.diameter = strip.diameter;
+    }
+    return out;
+  }
+  if (strip.map && Array.isArray(strip.map.x) && Array.isArray(strip.map.y)) {
+    const out: StripCoordinates = { x: strip.map.x, y: strip.map.y };
+    if (typeof strip.diameter === 'number') {
+      out.diameter = strip.diameter;
+    }
+    return out;
+  }
+  return null;
+}
+
+function diameterStrips(screenMaps: ScreenMapDict): StripCoordinates[] {
+  const strips: StripCoordinates[] = [];
+  const add = (strip: ScreenMapStrip) => {
+    const coords = stripCoords(strip);
+    if (coords && coords.x.length && coords.y.length) {
+      strips.push(coords);
+    }
+  };
+  if (screenMaps.map) {
+    Object.values(screenMaps.map).forEach(add);
+  } else {
+    for (const group of Object.values(screenMaps)) {
+      if (group?.strips) {
+        Object.values(group.strips).forEach(add);
+      } else {
+        add(group);
+      }
+    }
+  }
+  return strips;
+}
+
+function collectFlatFittedPoints(strips: StripCoordinates[], paneSize: number): FlatFittedPoints {
   let xmin = Infinity;
   let xmax = -Infinity;
   let ymin = Infinity;
@@ -70,10 +112,10 @@ function collectFlatFittedPoints(screenMaps: ScreenMapDict, paneSize: number): F
   let total = 0;
 
   for (const strip of strips) {
-    const n = Math.min(strip.xs.length, strip.ys.length);
+    const n = Math.min(strip.x.length, strip.y.length);
     for (let i = 0; i < n; i += 1) {
-      const x = strip.xs[i];
-      const y = strip.ys[i];
+      const x = strip.x[i];
+      const y = strip.y[i];
       if (!Number.isFinite(x) || !Number.isFinite(y)) {
         continue;
       }
@@ -102,10 +144,10 @@ function collectFlatFittedPoints(screenMaps: ScreenMapDict, paneSize: number): F
   let cursor = 0;
 
   for (const strip of strips) {
-    const n = Math.min(strip.xs.length, strip.ys.length);
+    const n = Math.min(strip.x.length, strip.y.length);
     for (let i = 0; i < n; i += 1) {
-      const x = strip.xs[i];
-      const y = strip.ys[i];
+      const x = strip.x[i];
+      const y = strip.y[i];
       if (!Number.isFinite(x) || !Number.isFinite(y)) {
         continue;
       }
@@ -163,35 +205,19 @@ function closestPitch({ xs, ys, count }: FlatFittedPoints): number {
   return Math.sqrt(closestSquared(0, points.length));
 }
 
-function maxDeclaredStripDiameter(screenMaps: ScreenMapDict): number {
-  let declared = 0;
-  const consider = (value: unknown): void => {
-    if (typeof value === 'number' && Number.isFinite(value) && value > declared) {
-      declared = value;
-    }
-  };
-  for (const group of Object.values(screenMaps ?? {})) {
-    if (!group || typeof group !== 'object') {
-      continue;
-    }
-    if (group.strips && typeof group.strips === 'object') {
-      for (const strip of Object.values(group.strips)) {
-        consider(strip?.diameter);
-      }
-    } else {
-      consider(group.diameter);
-    }
-  }
-  return declared;
-}
-
 /**
  * Measures the fitted geometry and exact Euclidean nearest-neighbor spacing
  * (in pane CSS pixels) across all strips in `screenMaps`.
  */
 export function measureLayoutSpacing(screenMaps: ScreenMapDict, paneSize: number): LayoutSpacingMetrics {
-  const flat = collectFlatFittedPoints(screenMaps, paneSize);
-  const declaredDiameter = maxDeclaredStripDiameter(screenMaps);
+  const strips = diameterStrips(screenMaps);
+  const flat = collectFlatFittedPoints(strips, paneSize);
+  let declaredDiameter = 0;
+  for (const { diameter } of strips) {
+    if (typeof diameter === 'number' && Number.isFinite(diameter) && diameter > declaredDiameter) {
+      declaredDiameter = diameter;
+    }
+  }
   const declaredDiameterPx = declaredDiameter > 0 ? declaredDiameter * flat.fitScale : null;
 
   return {
@@ -208,7 +234,7 @@ export function measureLayoutSpacing(screenMaps: ScreenMapDict, paneSize: number
 /**
  * Default v1 policy (`touching-neighbor-v1`):
  * - Sets auto-sized LEDs to exact 1.0x nearest-neighbor pitch (`diameterPx = nearestNeighborPx`),
- *   giving zero gap and zero overlap between adjacent LEDs.
+ *   before auto-bloom applies its brightness-dependent iris scale.
  * - Clamps any declared diameter exceeding `nearestNeighborPx` down to exact touching width
  *   and emits an actionable web-view warning.
  */

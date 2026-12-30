@@ -1350,9 +1350,19 @@ def test_auto_diameter_uses_closest_distinct_pair(graphics_page: Page) -> None:
             800, {explicitDiameterPx}
           );
           // One tight pair among many regular points, in scrambled strip order.
+          const shape = {
+            x: [0, 0.001], y: [0, 0], diameter: 100,
+            shapes: [{type: 'el_panel', x: [0, 1, 1], y: [0, 0, 1]}],
+          };
+          const leds = {x: [0, 1, 2], y: [0, 0, 0], diameter: 0.25};
+          const combined = resolveAutoDiameter({0: {strips: {0: shape, 1: leds}}}, 800);
           const mixed = n => [...Array.from({length: n}, (_, i) => i * 37 % n), 1.25];
           const dense = Array.from({length: 1521}, (_, i) => i);
           return {
+            shapeOnly: resolveAutoDiameter({0: shape}, 800).metrics.totalPoints,
+            combined: [combined.metrics.totalPoints, combined.metrics.stripCount, combined.diameterPx],
+            named: resolveAutoDiameter({strip: leds}, 800).diameterPx,
+            wrapped: resolveAutoDiameter({map: {strip: leds}}, 800).diameterPx,
             mixed: [100, 1024].map(n => line(mixed(n)).diameterPx),
             sparse: line([0, 1]).diameterPx,
             declared: line([0, 1], 0.75).diameterPx,
@@ -1366,6 +1376,9 @@ def test_auto_diameter_uses_closest_distinct_pair(graphics_page: Page) -> None:
         }"""
         ),
     )
+    assert result["shapeOnly"] == 0
+    assert result["combined"] == [3, 1, 95]
+    assert result["named"] == result["wrapped"] == 95
     assert result["mixed"] == pytest.approx([190 / 99, 190 / 1023])
     assert result["sparse"] == pytest.approx(760)
     assert result["declared"] == pytest.approx(570)
@@ -1375,3 +1388,46 @@ def test_auto_diameter_uses_closest_distinct_pair(graphics_page: Page) -> None:
     assert "will overlap" in str(result["override"])
     assert result["duplicates"] == pytest.approx(760)
     assert result["coincident"] == "fallback-single-led"
+
+
+def test_bright_auto_bloom_keeps_touching_point_size(graphics_page: Page) -> None:
+    sizes = cast(
+        list[float],
+        graphics_page.evaluate(
+            """async () => {
+          const { GraphicsManagerGfx } = await import('/src/engine/graphicsGfx.ts');
+          const canvas = document.createElement('canvas');
+          const gl = canvas.getContext('webgl2', {preserveDrawingBuffer: true});
+          // Observe the point-size uniform after the renderer's iris adjustment.
+          const sizeLocations = new Set();
+          const sizes = [];
+          const locate = gl.getUniformLocation.bind(gl);
+          gl.getUniformLocation = (program, name) => {
+            const location = locate(program, name);
+            if (name === 'size') sizeLocations.add(location);
+            return location;
+          };
+          const write = gl.uniform1f.bind(gl);
+          gl.uniform1f = (location, value) => {
+            if (sizeLocations.has(location)) sizes.push(value * 800 / canvas.width);
+            write(location, value);
+          };
+          const mgr = new GraphicsManagerGfx({canvas, paneSize: 800, autoBloom: true});
+          try {
+            const x = Array.from({length: 50}, (_, i) => i);
+            mgr.updateScreenMap({0: {x, y: x.map(() => 0)}});
+            mgr.updateCanvas([{strip_id: 0, pixel_data: new Uint8Array(150).fill(255)}]);
+            const deadline = performance.now() + 10000;
+            while (mgr.core.getStats().framesRendered < 3 && performance.now() < deadline) {
+              await new Promise(requestAnimationFrame);
+            }
+            if (mgr.core.getStats().framesRendered < 3) throw new Error('No bright frames');
+            return sizes;
+          } finally {
+            mgr.dispose();
+          }
+        }"""
+        ),
+    )
+    assert sizes
+    assert max(sizes) == pytest.approx(760 / 49, rel=1e-4)

@@ -4,7 +4,7 @@
 
 Prevent visual distortion, false additive WebGL overbloom, and sparse-dot gaps when rendering arbitrary `ScreenMap` layouts (1D strips, rings, 2D matrices, multi-strip parallel arrays, and irregular sculptures) in the FastLED WASM viewer and `@fastled/gfx` engine.
 
-Previously, `GraphicsManagerGfx` passed a hardcoded `diameter = 16` CSS pixels into `createGfxCore(...)`. On dense strips or rings (for example, 300 LEDs @ 60 LEDs/m fitted into an `800×800` pane where neighbor spacing is `7.96 px`), `16 px` LEDs overlapped by more than `200%`, causing additive bloom to inflate dim pixels into bright glowing ribbons that did not match real hardware brightness. Conversely, on sparse matrices (for example, `16×16` where neighbor spacing is `50.67 px`), `16 px` dots left wide black voids between adjacent pixels.
+Previously, `GraphicsManagerGfx` passed a hardcoded `diameter = 16` CSS pixels into `createGfxCore(...)`. On dense strips or rings (for example, 300 LEDs @ 60 LEDs/m fitted into an `800×800` pane where neighbor spacing is `7.96 px`), `16 px` LEDs exceeded the available pitch by about `101%`, causing additive bloom to inflate dim pixels into bright glowing ribbons that did not match real hardware brightness. Conversely, on sparse matrices (for example, `16×16` where neighbor spacing is `50.67 px`), `16 px` dots left wide black voids between adjacent pixels.
 
 ## Engine Ownership & Core Invariants
 
@@ -16,7 +16,8 @@ Previously, `GraphicsManagerGfx` passed a hardcoded `diameter = 16` CSS pixels i
    - Measure the fitted Euclidean nearest-neighbor distance `nearestNeighborPx` across **all** LEDs across **all** strips in pane CSS pixels (`FIT_MARGIN = 0.95`), using an exact divide-and-conquer closest-pair search. Ignore distances of `1e-4 px` or less. If all points coincide, use the single-LED fallback. Otherwise preserve the actual pitch, even below one CSS pixel or above half the pane width.
    - For any two circular LEDs centered `d` apart, exact edge-to-edge touching with **zero space and zero overlap** occurs at **`diameterPx = 1.0 × d`**.
    - On a circular ring of `N` LEDs and fitted radius `R_px`, this yields the exact chord length `2 * R_px * sin(π / N)`.
-   - On parallel strips where cross-strip spacing is tighter than along-strip pitch, true 2D nearest-neighbor ensures cross-strip spacing governs diameter so strips never bleed into each other.
+   - Parallel strips use the cross-strip pitch when it is smaller than the distance between LEDs on a strip. Shape channels use separate geometry. Their vertices and declared diameters do not enter LED sizing.
+   - In `@fastled/gfx` 0.1.1 the automatic iris can enlarge point sprites by up to 80%. When that could exceed the closest pitch, the viewer holds point size fixed and adjusts bloom strength through the public manual control. Strength falls linearly from 2 at black to 0.5 at white with average RGB channel intensity. The halo can extend beyond the point. An explicit override can still request overlapping points.
 3. **Warn & Auto-Adjust on Web View:**
    - **Overlapping declared diameter** (`declaredDiameter * fitScale > nearestNeighborPx * 1.001`): clamp to `nearestNeighborPx` and emit a deduplicated `console.warn` (`[AutoDiameter:touching-neighbor-v1] Overlapping LED diameter detected...`) once per layout change.
    - **Unset / non-positive diameter** (`diameter <= 0` or omitted): auto-adjust to `nearestNeighborPx` and emit a deduplicated `console.warn` noting the computed touching width (and calling out the overlap percentage if the legacy `16 px` fallback would have overlapped).
