@@ -23,7 +23,10 @@ export function isWidgetKeyTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) {
     return false;
   }
-  return target.closest('button, a[href], summary, [role="tab"], [role="separator"], [role="slider"]') !== null;
+  // A focused panel scrolls with Space and arrow keys. Its descendants
+  // keep their own shortcuts.
+  return target.matches('[role="tabpanel"]') ||
+    target.closest('button, a[href], summary, [role="tab"], [role="separator"], [role="slider"]') !== null;
 }
 
 export interface ShortcutInfo {

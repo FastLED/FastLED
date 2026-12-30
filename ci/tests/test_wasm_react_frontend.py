@@ -2000,6 +2000,12 @@ def test_json_inspector_keyboard_navigation(
     last = page.get_by_role("tabpanel", name="JSON UI Inspector")
     close.press("Tab")
     expect(last).to_be_focused(timeout=5000)
+    # Space must stay available for native scrolling instead of pausing the sketch.
+    assert page.evaluate(
+        """() => document.activeElement.dispatchEvent(
+          new KeyboardEvent('keydown', {key: ' ', bubbles: true, cancelable: true})
+        )"""
+    )
     first.press("Shift+Tab")
     expect(last).to_be_focused()
     page.keyboard.press("Tab")
