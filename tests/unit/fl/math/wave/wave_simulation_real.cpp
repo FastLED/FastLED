@@ -110,6 +110,16 @@ FL_TEST_CASE("Wave2D budgets both padded grids and falls back as a pair") {
         FL_CHECK_EQ(first.size(), cells);
         FL_CHECK_EQ(second.size(), cells);
     }
+    FL_SUBCASE("growing an automatic pair rechecks the SRAM budget") {
+        wave_detail::allocateGrids(a, b, 10 * 10, free_bytes, fast);
+        FL_REQUIRE_EQ(a.get_resource(), fast);
+        FL_REQUIRE_EQ(b.get_resource(), fast);
+        wave_detail::allocateGrids(a, b, 202 * 202, 512 * 1024, fast);
+        FL_CHECK_EQ(a.get_resource(), default_memory_resource());
+        FL_CHECK_EQ(b.get_resource(), default_memory_resource());
+        FL_CHECK_EQ(a.size(), 202 * 202);
+        FL_CHECK_EQ(b.size(), 202 * 202);
+    }
     FL_SUBCASE("keep half free") {
         wave_detail::allocateGrids(a, b, cells, free_bytes - 1, fast);
         FL_CHECK_EQ(a.get_resource(), default_memory_resource());

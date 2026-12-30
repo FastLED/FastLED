@@ -26,7 +26,7 @@ float fixed_to_float(i16 f) FL_NO_EXCEPT;
 // exponent. Equivalent (modulo 1-LSB rounding) to the arithmetic-shift
 // form `f -= f >> damp` used by the kernel before #3099/§6.
 i16 compute_damp_decay_q15(int damp) FL_NO_EXCEPT;
-// Initialize two empty default-heap vectors. Prefer internal RAM if both fit.
+// Replace an automatic grid pair. Prefer internal RAM if both fit.
 void allocateGrids(vector<i16>& first, vector<i16>& second, fl::size cells,
                    fl::size free_bytes, memory_resource* internal) FL_NO_EXCEPT;
 } // namespace wave_detail
@@ -260,6 +260,8 @@ class WaveSimulation2D_Real {
     WaveSimulation2D_Real(memory_resource* grids, u32 W, u32 H, float speed,
                           float dampening) FL_NO_EXCEPT;
 
+    void resizeGrids(fl::size cells) FL_NO_EXCEPT;
+
     // Go to size 0x0 unless both grids hold `cells` cells.
     void requireCells(fl::size cells) FL_NO_EXCEPT;
 
@@ -284,6 +286,7 @@ class WaveSimulation2D_Real {
     bool mHalfDuplex =
         true; // Flag to restrict values to positive range during update.
     bool mXCylindrical = false; // Default to non-cylindrical mode
+    bool mAutoStorage; // Reapply the budget on copies and size changes.
     LaplacianStencil mStencil =
         LaplacianStencil::FivePoint; // Backward-compatible default
 };
