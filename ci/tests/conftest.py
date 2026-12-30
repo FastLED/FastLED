@@ -142,6 +142,8 @@ def block_real_serial_ports(request: FixtureRequest, monkeypatch: MonkeyPatch) -
         monkeypatch.setattr(serial, "Serial", _REAL_SERIAL)
 
 
+# xdist reads group markers in its own collection hook to suffix the node IDs.
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: Config, items: list[Item]) -> None:
     """Skip slow tests by default unless --runslow is given.
 

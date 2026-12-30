@@ -858,6 +858,7 @@ class TestAutoResearchFilter:
                 "lpc845",
                 "lpc845brk",
                 "lpcxpresso845max",
+                "xiaoblesense_adafruit",
             ]
         }
         assert sketch_filter.exclude == {}
