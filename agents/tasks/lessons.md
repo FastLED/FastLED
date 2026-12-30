@@ -1,5 +1,9 @@
 # Lessons Learned
 
+- Use monotonic timers for visualizers. Never pace a diagnostic with delays.
+  Measure actual frame throughput and distinguish physical pixels per second
+  from frames per second before choosing a sweep or an address test.
+
 - Reproduce embedded consumer build bugs with fbuild and verify the exact
   resolved dependency. After changing a dependency, rebuild before treating
   artifacts as evidence; cached artifacts do not validate the new dependency.

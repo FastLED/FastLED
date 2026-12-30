@@ -181,7 +181,16 @@ role correlation. A new boot, regressing clock with advancing sequence,
 wrong device or five seconds without fresh readings stops collection.
 Discard interrupted trials. Silence is inconclusive.
 
-## 5. Challenge hypotheses and restore
+## 5. Verify a sensor with light
+
+For every sensor trial, pair raw measurements with immediate local feedback
+when an authorized indicator is available. Follow the
+[visual verification procedure](visual-verification.md) for the independent
+strip test, timer-based rendering, PIR, range and sound controls, and optional
+network feedback. Keep the receiver running. A visible response confirms
+the feedback path. Only controlled trials establish the sensor's role.
+
+## 6. Challenge hypotheses and restore
 
 Repeat each stimulus separately at least twice with distinct trial IDs.
 Precede each trial with a fresh quiet baseline at the same configuration.
