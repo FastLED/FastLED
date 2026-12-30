@@ -125,17 +125,17 @@ def test_read_elf32_symbols_rejects_other_files(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("batch", [False, True])
-@pytest.mark.parametrize("board", ["esp32s3", "uno"])
+@pytest.mark.parametrize("board", ["esp32s3", "seeed_xiao_esp32s3", "uno"])
 def test_check_only_the_reported_esp32_image(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, board: str
 ) -> None:
     import os
 
-    from ci.boards import Board
+    from ci.boards import create_board
     from ci.compiler import board_compiler
     from ci.util import fbuild_runner
 
-    compiler = board_compiler.BoardCompiler(Board(board_name=board), verbose=False)
+    compiler = board_compiler.BoardCompiler(create_board(board), verbose=False)
     compiler.build_dir = tmp_path
     project = tmp_path / "other sketch" if batch else tmp_path
     root = project / ".fbuild" / "build"
@@ -190,10 +190,10 @@ def test_check_only_the_reported_esp32_image(
 
 
 def test_unidentified_image_fails_closed(tmp_path: Path) -> None:
-    from ci.boards import Board
+    from ci.boards import create_board
     from ci.compiler.board_compiler import _iram_placement_report
 
-    board = Board(board_name="esp32s3")
+    board = create_board("esp32s3")
     root = tmp_path / ".fbuild" / "build"
     release = root / "release" / "firmware.elf"
     debug = root / "debug" / "firmware.elf"

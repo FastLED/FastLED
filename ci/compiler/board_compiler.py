@@ -41,10 +41,7 @@ from ci.util.iram_placement import check_elf
 def _iram_placement_report(
     project_dir: Path, board: Board, example: str, output: str
 ) -> str:
-    if not (
-        board.board_name.startswith("esp32")
-        or (board.real_board_name or "").startswith("esp32")
-    ):
+    if board.platform_family != "esp32":
         return ""
     elf = linked_firmware_elf(project_dir, output)
     if elf is None:
