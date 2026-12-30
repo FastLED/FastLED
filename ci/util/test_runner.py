@@ -758,7 +758,12 @@ def get_python_test_processes(
     enable_stack_trace: bool, run_slow: bool = False, verbose: bool = False
 ) -> list[RunningProcess]:
     """Return ordered phases. Slow browser tests need exclusive use of the build folder."""
-    if run_slow and not verbose and not os.environ.get("NO_PARALLEL") and cpu_count() > 1:
+    if (
+        run_slow
+        and not verbose
+        and not os.environ.get("NO_PARALLEL")
+        and cpu_count() > 1
+    ):
         return [
             create_python_test_process(False, marker="not slow"),
             create_python_test_process(False, run_slow=True, marker="slow"),
