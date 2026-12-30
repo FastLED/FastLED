@@ -212,10 +212,7 @@ public:
     }
 
     /// Add header
-    FetchOptions& header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT {
-        if (!mOptions.headers.try_set(name, fl::string(value))) mOptions.headers_ok = false;
-        return *this;
-    }
+    FetchOptions& header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT;
 
     /// Set request body
     FetchOptions& body(const fl::string& data) FL_NO_EXCEPT {

@@ -39,14 +39,26 @@ namespace fl {
 namespace net {
 namespace http {
 
+static bool store_header(RequestOptions& options, const fl::string& name,
+                         const fl::string& value) FL_NO_EXCEPT {
+    fl::string key(name);
+    fl::string staged(value);
+    if (!key.c_str() || !staged.c_str() || key.size() != name.size() ||
+        staged.size() != value.size()) return false;
+    return options.headers.try_set(key, fl::move(staged));
+}
+
+FetchOptions& FetchOptions::header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT {
+    if (!store_header(mOptions, name, value)) mOptions.headers_ok = false;
+    return *this;
+}
+
 RequestOptions::RequestOptions(const RequestOptions& other) FL_NO_EXCEPT
     : method(other.method), body(other.body), timeout_ms(other.timeout_ms),
       headers_ok(other.headers_ok) {
     // Copy actual entries. A refused tree clone may report the source size.
     for (const auto& item : other.headers) {
-        fl::string value(item.second);
-        if (value != item.second || !headers.try_set(item.first, fl::move(value)) ||
-            !headers.contains(item.first)) {
+        if (!store_header(*this, item.first, item.second)) {
             headers_ok = false;
             return;
         }

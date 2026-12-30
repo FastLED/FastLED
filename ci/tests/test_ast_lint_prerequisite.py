@@ -897,6 +897,10 @@ void use(M& m, fl::unordered_set<int>& s, fl::vector<int>& v) {
  ok ? s.insert(12) : s.insert(13);
  if ((s.insert(14), s.insert(15))) return;
  if (ok ? s.insert(16) : s.insert(17)) return;
+ using R = decltype((s.insert(18), 0));
+ (s.insert(19), 0);
+ (void)sizeof((s.insert(20), 0));
+ (void)noexcept((s.insert(21), 0));
 }
 """,
         encoding="utf-8",
@@ -941,6 +945,7 @@ void use(M& m, fl::unordered_set<int>& s, fl::vector<int>& v) {
         27,
         27,
         28,
+        31,
     ]
 
 

@@ -65,6 +65,32 @@ struct HeaderRefusal {
     void reset() { fl::libc_impl::set_malloc_hook(nullptr); }
 };
 
+FL_TEST_CASE("a long literal header cannot be copied under heap refusal") {
+    static const char literal[] =
+        "This non-owning header value is deliberately longer than the inline "
+        "storage of a FastLED string to force allocation when copied.";
+    fl::net::http::RequestOptions source;
+    FL_REQUIRE(source.headers.try_set("X-Test", fl::string::from_literal(literal)));
+    // First deny the holder itself, then allow it and deny only the buffer.
+    for (bool denyBufferOnly : {false, true}) {
+        static bool bufferOnly;
+        static bool refused;
+        bufferOnly = denyBufferOnly;
+        refused = false;
+        fl::libc_impl::set_malloc_hook([](size_t n) {
+            if (bufferOnly && n != sizeof(literal)) return true;
+            refused = true;
+            return false;
+        });
+        fl::net::http::RequestOptions copy(source);
+        fl::libc_impl::set_malloc_hook(nullptr);
+        FL_CHECK_TRUE(refused);
+        FL_CHECK_FALSE(copy.headers_ok);
+        FL_CHECK_TRUE(copy.headers.empty());
+    }
+    FL_CHECK_EQ(source.headers.begin()->second.size(), sizeof(literal) - 1);
+}
+
 FL_TEST_CASE("a refused header copy invalidates fetch options") {
     fl::net::http::FetchOptions original("http://localhost/");
     original.header("X-Test", "yes");

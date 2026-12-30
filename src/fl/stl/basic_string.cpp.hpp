@@ -446,7 +446,13 @@ void basic_string::copy(const basic_string& other) FL_NO_EXCEPT {
         char* dst = inlineBufferPtr();
         fl::memcpy(dst, src, len + 1);
     } else {
-        mStorage = NotNullStringHolderPtr(fl::make_shared<StringHolder>(other.c_str()));
+        // A non-owning string needs both a holder and a character buffer.
+        // Commit neither the storage nor its length if either allocation fails.
+        const char *src = other.constData();
+        if (!src) return;
+        auto holder = fl::make_shared<StringHolder>(src, len);
+        if (!holder || !holder->data()) return;
+        mStorage = NotNullStringHolderPtr(holder);
     }
     mLength = len;
 }
