@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import cast
 
-from running_process import PIPE, RunningProcess
+from running_process import PIPE, CalledProcessError, RunningProcess, TimeoutExpired
 
 from ci.util.firmware_elf import find_fbuild_elf
 from ci.util.json_types import as_object, get_object, get_str, load_json
@@ -37,19 +37,26 @@ def check_linked_drivers(build_dir: Path, board: str, example: str) -> str | Non
     info_path = build_dir / f"build_info_{example}.json"
     if not info_path.exists():
         return f"has no {info_path.name}, so its drivers cannot be checked"
-    build_info = as_object(load_json(info_path.read_text(encoding="utf-8")))
-    board_info = get_object(build_info, board)
-    elf = find_fbuild_elf(board_info, build_dir)
-    nm = get_str(get_object(board_info, "aliases"), "nm")
+    try:
+        build_info = as_object(load_json(info_path.read_text(encoding="utf-8")))
+        board_info = get_object(build_info, board)
+        elf = find_fbuild_elf(board_info, build_dir)
+        nm = get_str(get_object(board_info, "aliases"), "nm")
+    except (OSError, ValueError) as exc:
+        return f"cannot read {info_path.name}: {exc}"
     if elf is None or not nm:
-        return "has no ELF or no nm to list its drivers"
-    result = RunningProcess.run(
-        [nm, str(elf)],
-        stdout=PIPE,
-        stderr=PIPE,
-        text=True,
-        check=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+        return f"has no ELF or no nm in {info_path.name} to list its drivers"
+    try:
+        result = RunningProcess.run(
+            [nm, str(elf)],
+            stdout=PIPE,
+            stderr=PIPE,
+            text=True,
+            check=True,
+            timeout=30,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except (OSError, RuntimeError, CalledProcessError, TimeoutExpired) as exc:
+        return f"cannot list drivers with nm for {elf.name}: {exc}"
     return linked_drivers_error(cast(str, result.stdout or ""))

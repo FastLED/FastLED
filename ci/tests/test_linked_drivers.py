@@ -33,3 +33,21 @@ def test_build_info_of_another_example_is_not_used(tmp_path: Path) -> None:
     (tmp_path / "build_info.json").write_text("{}", encoding="utf-8")
     error = check_linked_drivers(tmp_path, "esp32c6", "Blink")
     assert error is not None and "build_info_Blink.json" in error
+
+
+def test_missing_nm_reports_a_build_error(tmp_path: Path) -> None:
+    out = tmp_path / ".fbuild" / "build" / "release"
+    out.mkdir(parents=True)
+    (out / "firmware.elf").touch()
+    (tmp_path / "build_info_Blink.json").write_text(
+        '{"esp32c6": {"aliases": {"nm": "missing-fastled-test-nm"}}}',
+        encoding="utf-8",
+    )
+    error = check_linked_drivers(tmp_path, "esp32c6", "Blink")
+    assert error and "nm" in error
+
+
+def test_corrupt_metadata_reports_a_build_error(tmp_path: Path) -> None:
+    (tmp_path / "build_info_Blink.json").write_text("{", encoding="utf-8")
+    error = check_linked_drivers(tmp_path, "esp32c6", "Blink")
+    assert error and "build_info_Blink.json" in error
