@@ -128,18 +128,51 @@ FL_TEST_CASE("SerialPort::parseFloat handles long integer and fractional parts")
         FL_CHECK(v > 9.9e22f && v < 1.01e23f);
     }
 
+    FL_SUBCASE("fractional scale can exceed the range of a float") {
+        {
+            SerialMock m("0.000000000000000000000000000000000000001!");
+            FL_CHECK_EQ(port.parseFloat(), 1e-39f);
+        }
+        {
+            SerialMock m("0.000000000000000000000000000000000000000000001!");
+            FL_CHECK_EQ(port.parseFloat(), (fl::numeric_limits<float>::denorm_min)());
+        }
+        {
+            SerialMock m("0.0000000000000000000000000000000000000000000001!");
+            FL_CHECK_EQ(port.parseFloat(), 0.0f);
+        }
+    }
+
     FL_SUBCASE("values above FLT_MAX saturate to signed infinity") {
-        if (sizeof(double) > sizeof(float)) {
-            {
-                SerialMock m("340282350000000000000000000000000000000!");
-                FL_CHECK_EQ(port.parseFloat(), (fl::numeric_limits<float>::infinity)());
-                FL_CHECK_EQ(m.data[m.pos], '!');
-            }
-            {
-                SerialMock m("-340282350000000000000000000000000000000!");
-                FL_CHECK_EQ(port.parseFloat(), -(fl::numeric_limits<float>::infinity)());
-                FL_CHECK_EQ(m.data[m.pos], '!');
-            }
+        const float inf = (fl::numeric_limits<float>::infinity)();
+        {
+            SerialMock m("000340282346638528859811704183484516925440.000!");
+            FL_CHECK_EQ(port.parseFloat(), (fl::numeric_limits<float>::max)());
+        }
+        {
+            SerialMock m("340282346638528859811704183484516925441!");
+            FL_CHECK_EQ(port.parseFloat(), inf);
+            FL_CHECK_EQ(m.data[m.pos], '!');
+        }
+        {
+            SerialMock m("-340282346638528859811704183484516925440.0001!");
+            FL_CHECK_EQ(port.parseFloat(), -inf);
+        }
+        {
+            SerialMock m("340282350000000000000000000000000000000!");
+            FL_CHECK_EQ(port.parseFloat(), inf);
+        }
+        {
+            SerialMock m("-340282350000000000000000000000000000000!");
+            FL_CHECK_EQ(port.parseFloat(), -inf);
+            FL_CHECK_EQ(m.data[m.pos], '!');
+        }
+        {
+            fl::string digits(300, '1');
+            digits += '!';
+            SerialMock m(digits.c_str());
+            FL_CHECK_EQ(port.parseFloat(), inf);
+            FL_CHECK_EQ(m.data[m.pos], '!');
         }
         {
             SerialMock m("3.5");

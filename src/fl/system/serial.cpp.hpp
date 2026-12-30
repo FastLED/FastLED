@@ -3,6 +3,7 @@
 #pragma once
 
 #include "fl/system/serial.h"
+#include "fastled_progmem.h"
 #include "fl/stl/cstdio.h"
 #include "fl/stl/charconv.h"
 #include "fl/stl/cstring.h"
@@ -312,10 +313,18 @@ long SerialPort::parseInt() FL_NO_EXCEPT {
 }
 
 float SerialPort::parseFloat() FL_NO_EXCEPT {
+    // Compare before rounding. Even a 64-bit double cannot distinguish
+    // the largest binary32 integer from that integer plus one.
+    static const char maxDigits[] FL_PROGMEM =
+        "340282346638528859811704183484516925440";
+    constexpr u8 maxPlaces = sizeof(maxDigits) - 1;
+    const float maxFloat = (fl::numeric_limits<float>::max)();
+    u8 intPlaces = 0;
+    int order = 0;
     bool negative = false;
     double value = 0.0;
     unsigned long fracInt = 0;
-    double fracDiv = 1.0;
+    u8 fracPlaces = 0;
     bool fracAccum = true;
     bool foundDigit = false;
     bool inFraction = false;
@@ -363,20 +372,39 @@ float SerialPort::parseFloat() FL_NO_EXCEPT {
                 foundDigit = true;  // Decimal point counts as finding a number
                 startTime = fl::millis();  // Reset timeout
             } else if (c >= '0' && c <= '9') {
-                const double digit = static_cast<double>(c - '0');
+                const unsigned long digit = static_cast<unsigned long>(c - '0');
                 if (inFraction) {
+                    if (intPlaces == maxPlaces && order == 0 && digit != 0) {
+                        order = 1;
+                    }
                     if (fracAccum) {
-                        const unsigned long udigit = static_cast<unsigned long>(c - '0');
-                        if (fracDiv <= (fl::numeric_limits<double>::max)() / 10.0 &&
-                            fracInt <= ((fl::numeric_limits<unsigned long>::max)() - udigit) / 10UL) {
-                            fracInt = fracInt * 10UL + udigit;
-                            fracDiv *= 10.0;
+                        // Even a 20-digit numerator / 10^66 rounds to zero.
+                        if (fracPlaces < 66 &&
+                            fracInt <= ((fl::numeric_limits<unsigned long>::max)() - digit) / 10UL) {
+                            fracInt = fracInt * 10UL + digit;
+                            ++fracPlaces;
                         } else {
                             fracAccum = false;
                         }
                     }
-                } else {
-                    value = value * 10.0 + digit;
+                } else if (intPlaces != 0 || digit != 0) {
+                    if (intPlaces < maxPlaces) {
+                        if (order == 0) {
+                            order = c - FL_PGM_READ_BYTE_NEAR(&maxDigits[intPlaces]);
+                        }
+                        ++intPlaces;
+                        // On AVR, even the multiply can overflow before the
+                        // decimal comparison decides between max and infinity.
+                        if (intPlaces == maxPlaces &&
+                            (order >= 0 || value >= maxFloat / 10.0)) {
+                            value = maxFloat;
+                        } else {
+                            value = value * 10.0 + static_cast<double>(digit);
+                        }
+                    } else {
+                        // Consume the remaining digits without growing the counter.
+                        order = 1;
+                    }
                 }
                 read();  // Consume the digit
                 foundDigit = true;
@@ -391,14 +419,24 @@ float SerialPort::parseFloat() FL_NO_EXCEPT {
         return 0.0f;
     }
 
-    if (fracInt > 0) {
-        value += static_cast<double>(fracInt) / fracDiv;
+    if (intPlaces == maxPlaces && order > 0) {
+        const float inf = (fl::numeric_limits<float>::infinity)();
+        return negative ? -inf : inf;
     }
-
-    const double maxFloat = static_cast<double>((fl::numeric_limits<float>::max)());
-    const float result = (value > maxFloat)
-        ? (fl::numeric_limits<float>::infinity)()
-        : static_cast<float>(value);
+    if (fracInt > 0) {
+        // Keep each divisor finite even on boards with binary32 double.
+        double fraction = static_cast<double>(fracInt);
+        if (fracPlaces > 30) {
+            fraction /= 1e30;
+            fracPlaces -= 30;
+        }
+        double divisor = 1.0;
+        for (u8 i = 0; i < fracPlaces; ++i) {
+            divisor *= 10.0;
+        }
+        value += fraction / divisor;
+    }
+    const float result = static_cast<float>(value);
     return negative ? -result : result;
 }
 
