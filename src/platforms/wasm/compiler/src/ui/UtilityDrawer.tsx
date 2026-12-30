@@ -292,6 +292,7 @@ export function UtilityDrawer({
           className="fl-drawer-body"
           ref={bodyRef}
           role="tabpanel"
+          tabIndex={0}
           aria-labelledby="fl-tab-inspector"
         >
           <div className="fl-inspector-list">
