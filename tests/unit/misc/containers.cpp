@@ -175,6 +175,7 @@
 #include "fl/stl/flat_set.h"
 #include "fl/stl/unordered_set.h"
 #include "fl/stl/map.h"
+#include "fl/stl/flat_map.h"
 #include "fl/stl/unordered_map.h"
 #include "fl/stl/unordered_map_small.h"
 #include "fl/stl/malloc.h"
@@ -1718,22 +1719,39 @@ FL_TEST_CASE("unordered_map_small subscript accepts copy-only assignment #5881")
     FL_CHECK_EQ(m.at(1).n, 42);
 }
 
-FL_TEST_CASE("unordered_map_small supports recursive mapped values #5881") {
+FL_TEST_CASE("unordered_map_small recovers with ordered child maps #5881") {
     struct Node {
-        fl::unordered_map_small<int, Node> children;
+        fl::shared_ptr<fl::flat_map<int, Node>> children;
         int value = 0;
     };
-    Node root;
+    fl::unordered_map_small<int, Node> roots;
     gContainerMallocBudget = 0;
     gContainerMallocRefused = false;
     fl::libc_impl::set_malloc_hook(allowContainerMalloc);
-    auto failed = root.children.insert(fl::pair<int, Node>(1, Node()));
+    auto failed = roots.insert(fl::pair<int, Node>(1, Node()));
     fl::libc_impl::set_malloc_hook(nullptr);
     FL_REQUIRE(gContainerMallocRefused);
     FL_CHECK_FALSE(failed.second);
-    FL_CHECK_EQ(failed.first, root.children.end());
-    FL_CHECK(root.children.empty());
+    FL_CHECK_EQ(failed.first, roots.end());
+    FL_CHECK(roots.empty());
 
+    Node& root = roots[1];
+    FL_REQUIRE_FALSE(root.children);
+    root.children = fl::make_shared<fl::flat_map<int, Node>>();
+    FL_REQUIRE(root.children);
+    (*root.children)[2].value = 42;
+    (*root.children)[1].value = 7;
+    FL_CHECK_EQ(root.children->begin()->first, 1);
+    FL_CHECK_EQ(root.children->at(2).value, 42);
+    FL_CHECK_FALSE(root.children->at(2).children);
+}
+
+FL_TEST_CASE("unordered_map_small supports recursive mapped values #5881") {
+    struct RecursiveValue {
+        fl::unordered_map_small<int, RecursiveValue> children;
+        int value = 0;
+    };
+    RecursiveValue root;
     root.children[1].value = 42;
     FL_CHECK_EQ(root.children.at(1).value, 42);
 }
