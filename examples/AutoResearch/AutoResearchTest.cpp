@@ -10,6 +10,7 @@
 #if FL_PLATFORM_HAS_LARGE_MEMORY
 
 #include "AutoResearchTest.h"
+#include "AutoResearchPlatform.h"
 
 #include "platforms/arm/rp/is_rp.h"
 // kRpPioRxEdgeCapacity bounds the static DMA/edge pool the RP PIO RX device
@@ -302,13 +303,35 @@ static size_t decodeSpiEdges(fl::shared_ptr<fl::RxChannel> rx_channel,
         return 0;
     }
 
-    // Convert bits to bytes (MSB first)
-    size_t total_bytes = bits.size() / 8;
+    // Locate the APA102 32-bit zero start frame (0x00000000) followed by the
+    // first LED frame header (starts with 111). Some hardware SPI blocks
+    // (e.g. Nordic nRF52 SPIM) briefly float/drive MOSI HIGH on peripheral
+    // enable before clocking out the 32-bit zero start frame, so scan for a
+    // run of >= 32 consecutive zero bits and align byte packing on the first
+    // '1' bit immediately after it.
+    size_t bit_offset = 0;
+    {
+        size_t zero_run = 0;
+        for (size_t i = 0; i < bits.size(); ++i) {
+            if (bits[i] == 0) {
+                ++zero_run;
+            } else {
+                if (zero_run >= 32) {
+                    bit_offset = i;
+                    break;
+                }
+                zero_run = 0;
+            }
+        }
+    }
+
+    // Convert bits to bytes (MSB first) starting at bit_offset
+    size_t total_bytes = (bits.size() - bit_offset) / 8;
     fl::vector<uint8_t> raw_bytes(total_bytes);
     for (size_t i = 0; i < total_bytes; i++) {
         uint8_t byte_val = 0;
         for (int bit = 7; bit >= 0; bit--) {
-            size_t bit_idx = i * 8 + (7 - bit);
+            size_t bit_idx = bit_offset + i * 8 + (7 - bit);
             if (bit_idx < bits.size() && bits[bit_idx]) {
                 byte_val |= (1 << bit);
             }
@@ -907,8 +930,8 @@ dumpRawEdgeTiming(rx_channel, timing, fl::EdgeRange(0, 32));
     bool is_i2s_spi_driver = (fl::strcmp(driver_name, "I2S_SPI") == 0);
     bool is_spi_unified_driver = (fl::strcmp(driver_name, "SPI_UNIFIED") == 0);
     if (is_lcd_spi_driver || is_i2s_spi_driver || is_spi_unified_driver) {
-        // SPI clock used for validation: 2.4MHz (matches ValidationRemote.cpp)
-        const uint32_t spi_clock_hz = 2400000;
+        // SPI clock used for validation (matches AutoResearchRemoteRunSingleTest.cpp)
+        const uint32_t spi_clock_hz = autoresearch::defaultSpiValidationClockHz();
         AR_FL_WARN("[CAPTURE] SPI chipset decode: clock=" << spi_clock_hz << " Hz");
         size_t decoded = decodeSpiEdges(rx_channel, rx_buffer, spi_clock_hz);
         if (decoded == 0) {

@@ -7,8 +7,10 @@ import pytest
 
 from ci import cross_build
 from ci.cross_build import TARGETS, Toolchain, ninja_goals, render_cross_file
+from ci.lint_cpp import run_all_checkers
 from ci.native_ci import CPP_SMOKE
 from ci.tools import check_noexcept
+from ci.util.check_files import CheckerResults
 
 
 TOOLS = Toolchain(cc=["/t/clang"], cxx=["/t/clang++", "--target=x"], ar=["/t/ar"])
@@ -65,3 +67,26 @@ def test_parsed_lint_can_read_the_windows_branches(
         "-std=c++17",
         "--target=win",
     ]
+
+
+@pytest.mark.parametrize(
+    "name", ["noexcept", "array_param", "dynamic_init", "constant_globals"]
+)
+def test_source_check_fails_on_findings_only(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    lists = {
+        key: CheckerResults()
+        for key in ("noexcept", "array_param", "dynamic_init", "constant_globals")
+    }
+    lists[name].add_violation("src/x.cpp", 7, "why")
+    monkeypatch.setattr(
+        run_all_checkers,
+        "run_combined_ast_check",
+        lambda: run_all_checkers.CombinedAstResults(**lists),
+    )
+    if name == "constant_globals":  # Proven constants, not findings.
+        cross_build.check_sources()
+    else:
+        with pytest.raises(RuntimeError, match="src/x.cpp:7: why"):
+            cross_build.check_sources()

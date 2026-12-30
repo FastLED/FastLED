@@ -171,9 +171,10 @@ def ninja_goals(target: CrossTarget, full: bool) -> list[str]:
     if full:
         return [
             *("all", "all_tests", "integration_tests", "examples-host", examples),
-            # These three belong to no alias.
+            # These four belong to no alias.
             f"tests/color_profile_tiny_layout{exe}",
             f"tests/color_profile_tiny_runtime{exe}",
+            f"tests/json_low_memory{exe}",
             f"tests/engine_worker_defaults_runtime{target.library_suffix}",
         ]
     tests = [f"tests/{name}{target.library_suffix}" for name in CPP_SMOKE]
@@ -243,7 +244,7 @@ def check_sources() -> None:
         del os.environ[AST_TARGET_ENV]
     found = [
         f"{path}:{violation.line_number}: {violation.content}"
-        for result in results
+        for result in (results.noexcept, results.array_param, results.dynamic_init)
         for path, file in result.violations.items()
         for violation in file.violations
     ]

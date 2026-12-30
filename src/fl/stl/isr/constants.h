@@ -18,7 +18,7 @@ constexpr u8 ISR_PRIORITY_CRITICAL   = 4;  // Critical (experimental, platform-d
 constexpr u8 ISR_PRIORITY_MAX        = 7;  // Maximum (may require assembly, platform-dependent)
 
 // Common flags (applicable to most platforms)
-constexpr u32 ISR_FLAG_IRAM_SAFE     = (1u << 0);  // Place in IRAM (ESP32)
+constexpr u32 ISR_FLAG_IRAM_SAFE     = (1u << 0);  // ESP32: run while the flash cache is off; the handler and all it calls must be in RAM
 constexpr u32 ISR_FLAG_EDGE_RISING   = (1u << 1);  // Edge-triggered, rising edge
 constexpr u32 ISR_FLAG_EDGE_FALLING  = (1u << 2);  // Edge-triggered, falling edge
 constexpr u32 ISR_FLAG_LEVEL_HIGH    = (1u << 3);  // Level-triggered, high level

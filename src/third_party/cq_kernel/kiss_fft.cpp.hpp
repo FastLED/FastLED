@@ -288,9 +288,10 @@ void kf_work(
     p[i] * m[i] = m[i-1]
     m0 = n                  */
 static
-void kf_factor(int n,int * facbuf) FL_NO_EXCEPT
+int kf_factor(int n,int * facbuf) FL_NO_EXCEPT
 {
     int p=4;
+    int radix = 0;
     double floor_sqrt;
     floor_sqrt = fl::floor( fl::sqrt((double)n) );
 
@@ -306,22 +307,13 @@ void kf_factor(int n,int * facbuf) FL_NO_EXCEPT
                 p = n;          /* no more factors, skip to end */
         }
         n /= p;
-        *facbuf++ = p;
-        *facbuf++ = n;
+        // Size generic scratch during the query without a temporary factor table.
+        if ((p < 2 || p > 5) && p > radix) radix = p;
+        if (facbuf) {
+            *facbuf++ = p;
+            *facbuf++ = n;
+        }
     } while (n > 1);
-}
-
-/* Largest radix that needs kf_bfly_generic, or 0. It is 1 for n == 1. */
-static int kf_generic_radix(int n) FL_NO_EXCEPT
-{
-    int facbuf[2*MAXFACTORS];
-    const int * f = facbuf;
-    int radix = 0;
-    kf_factor(n,facbuf);
-    do {
-        if ((f[0] < 2 || f[0] > 5) && f[0] > radix) radix = f[0];
-        f += 2;
-    } while (f[-1] > 1);
     return radix;
 }
 
@@ -354,7 +346,7 @@ kiss_fft_cfg kiss_fft_alloc(int nfft,int inverse_fft,void * mem,size_t * lenmem 
     kiss_fft_cfg st=NULL;
     size_t memneeded = sizeof(struct kiss_fft_state)
         + sizeof(kiss_fft_cpx)*(nfft-1) /* twiddle factors*/
-        + sizeof(kiss_fft_cpx)*kf_generic_radix(nfft);
+        + sizeof(kiss_fft_cpx)*kf_factor(nfft,NULL);
 
     if ( lenmem==NULL ) {
         st = (kiss_fft_cfg) KISS_FFT_MALLOC( memneeded );

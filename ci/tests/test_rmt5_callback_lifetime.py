@@ -35,6 +35,8 @@ SDK = r"""
 #define FASTLED_RMT5 1
 #define FL_NO_EXCEPT noexcept
 #define FL_IRAM
+#define IRAM_ATTR
+#define FASTLED_FORCE_INLINE inline
 #define FL_HAS_WARN 0
 #define FL_WARN(...) ((void)0)
 #define FL_LOG_RMT(...) ((void)0)

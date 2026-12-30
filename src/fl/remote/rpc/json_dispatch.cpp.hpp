@@ -7,11 +7,42 @@
 #include "fl/remote/rpc/json_dispatch.h"
 #include "fl/stl/json/types.h"
 #include "fl/stl/string.h"
-#include "fl/stl/cstdlib.h"  // fl::strtol
+#include "fl/stl/cctype.h"
+#include "fl/stl/cstdlib.h"  // fl::strtod
+#include "fl/stl/limits.h"
 #include "fl/system/sketch_macros.h"  // FL_PLATFORM_HAS_LARGE_MEMORY
 
 namespace fl {
 namespace detail {
+
+// Keep parsing separate from the conversion warning buffers on AVR.
+FL_NO_INLINE
+static bool parseRpcInteger(const fl::string& text, i64& value) FL_NO_EXCEPT {
+    fl::size i = 0;
+    while (i < text.size() &&
+           (fl::isspace(text[i]) || text[i] == '\f' || text[i] == '\v')) {
+        ++i;
+    }
+    if (i == text.size()) return false;
+    const bool negative = text[i] == '-';
+    if (negative || text[i] == '+') ++i;
+    if (i == text.size()) return false;
+
+    // The negative range admits one more unit of magnitude than the positive.
+    const u64 limit = static_cast<u64>(fl::numeric_limits<i64>::max()) +
+                      (negative ? 1u : 0u);
+    u64 result = 0;
+    for (; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c < '0' || c > '9') return false;
+        const u64 digit = static_cast<u64>(c - '0');
+        if (result > limit / 10 ||
+            (result == limit / 10 && digit > limit % 10)) return false;
+        result = result * 10 + digit;
+    }
+    value = static_cast<i64>(negative ? u64(0) - result : result);
+    return true;
+}
 
 FL_NO_INLINE
 TypeConversionResult json_convert_to_i64_core(const json_value& val,
@@ -41,10 +72,7 @@ TypeConversionResult json_convert_to_i64_core(const json_value& val,
         return result;
     }
     if (auto* p = val.data.template ptr<fl::string>()) {
-        char* end = nullptr;
-        long parsed = fl::strtol(p->c_str(), &end, 10);
-        if (end != p->c_str() && *end == '\0') {
-            *out_value = static_cast<i64>(parsed);
+        if (parseRpcInteger(*p, *out_value)) {
             result.addWarning(fl::string("string '") + *p + "' parsed to int " + fl::to_string(*out_value));
         } else {
             result.setError(fl::string("cannot parse string '") + *p + "' as integer");
