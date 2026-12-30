@@ -3,6 +3,7 @@
 #include "fl/stl/stdint.h"
 #include "fl/stl/assert.h"
 #include "fl/stl/algorithm.h"
+#include "fl/stl/iterator.h"
 #include "fl/stl/pair.h"
 #include "fl/stl/vector.h"
 #include "fl/stl/allocator.h"
@@ -134,7 +135,7 @@ class unordered_map_small {
         for (auto& slot : slots) {
             if (!slot.busy.exchange(true)) {
                 mScratch = &slot;
-                return *new (slot.bytes) Value();
+                return *::new (static_cast<void *>(slot.bytes)) Value();
             }
         }
         // Never overwrite a live reference belonging to another map.

@@ -1748,6 +1748,8 @@ FL_TEST_CASE("unordered_map_small recovers with ordered child maps #5881") {
 
 FL_TEST_CASE("unordered_map_small supports recursive mapped values #5881") {
     struct RecursiveValue {
+        // Class-specific allocation hides unqualified placement new.
+        static void *operator new(fl::size) = delete;
         fl::unordered_map_small<int, RecursiveValue> children;
         int value = 0;
     };
@@ -1759,7 +1761,7 @@ FL_TEST_CASE("unordered_map_small supports recursive mapped values #5881") {
     const int fresh = root.children[2].value;
     fl::libc_impl::set_malloc_hook(nullptr);
     FL_REQUIRE(gContainerMallocRefused);
-    FL_CHECK(root.children.empty());
+    FL_CHECK_TRUE(root.children.empty());
     FL_CHECK_EQ(fresh, 0);
 
     root.children[1].value = 42;
@@ -1782,9 +1784,9 @@ FL_TEST_CASE("refused small map subscripts isolate and recycle storage #5881") {
     }
     fl::libc_impl::set_malloc_hook(nullptr);
     FL_REQUIRE(gContainerMallocRefused);
-    FL_CHECK(isolated);
+    FL_CHECK_TRUE(isolated);
     FL_CHECK_EQ(saved, 42);
-    FL_CHECK(first.empty());
+    FL_CHECK_TRUE(first.empty());
 }
 
 FL_TEST_CASE("unordered_map_small survives every failing allocation #5881") {
