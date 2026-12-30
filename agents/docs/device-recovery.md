@@ -22,13 +22,13 @@ ip neigh show | grep -v FAILED
 
 ## 3. Identify Online `WifiPortal` Nodes via Unicast UDP/41927
 
-Mesh routers like **Eero 6** often drop `255.255.255.255` limited broadcasts between Wi-Fi and wired Ethernet. Bind UDP port `41927` on the host and send a **unicast** `fl_peer` beacon with a lexically higher name (`"ZzzProbe"`) and your host's LAN IP to each candidate Espressif IP:
+Mesh routers like **Eero 6** can drop `255.255.255.255` limited broadcasts between Wi-Fi and wired Ethernet. Bind UDP port `41927` on the host and send a **unicast** `fl_peer` beacon to each candidate Espressif IP. Use your host's LAN IP and a probe name that sorts after the device name in case-sensitive byte order. For example, `zzzProbe` sorts after `bathroom`, while `ZzzProbe` sorts before it.
 
 ```json
-{"t":"fl_peer","name":"ZzzProbe","ip":"<HOST_LAN_IP>","rssi":-50}
+{"t":"fl_peer","name":"zzzProbe","ip":"<HOST_LAN_IP>","rssi":-50}
 ```
 
-Any online node running `fl::net::WifiPortal` replies within ~10 ms with a `fl_chal` packet carrying `"from":"<DeviceName>"`, confirming both its identity and live LAN reachability.
+A `fl_chal` packet confirms LAN reachability and reports the device name in `from`. Silence is inconclusive. Even with the correct name ordering, a node can skip the challenge if the session already exists, the session table is full, or handshake backoff is active. Response time depends on how often the application calls `portal.poll()`.
 
 ## 4. Scan the 2.4 GHz RF Spectrum with an Attached Bench ESP32
 
@@ -49,11 +49,12 @@ Modern firmware running `fl::net::WifiPortal` + `fl::net::Link` includes four se
 3. **802.11 SSID Bulletin-Board "Punch-Through" (`FLB1-*`)**:
    - Format (`29` ASCII chars `<= 32` bytes): `FLB1-<O><SSSS>-<NNNN>-<TTTTTTTT>-<AAAA>`
    - Opcodes: `S` (`SOS_NEED_CREDS`), `R` (`CREDS_READY`), `N` (`RECONNECT_NUDGE`), `B` (`BULLETIN_CHECK`).
-   - Any fleet sibling can call `portal.broadcastBulletin(BulletinOp::RECONNECT_NUDGE, bulletinNodeHash("Bathroom-Hallway"))` or `BulletinOp::BULLETIN_CHECK`. Stranded nodes receive the 802.11 beacon during non-blocking background STA scans **without disconnecting**, verify the 256-bit fleet-key rotating-XOR + MurmurHash3 signature, and immediately flush BSSID/roam or poll their bulletin board.
+   - A sibling with the fleet key can call `portal.broadcastBulletin(BulletinOp::RECONNECT_NUDGE, bulletinNodeHash("Bathroom-Hallway"))`. The receiver checks the beacon during background STA scans and can queue a reconnect when roaming is allowed, the portal is quiet, and the cooldown has elapsed.
+   - For `BULLETIN_CHECK`, register `portal.onBulletinMessage(...)` on the receiver. The application must handle that opcode in the callback and initiate the desired poll. Neither `WifiPortal` nor `Link` polls automatically in response to the beacon.
 4. **Pinned Golden Credentials**: Call `portal.pinNetwork("<PrimarySSID>", true)` so the owner's primary network can never be evicted from the CRC32-verified multi-Wi-Fi NVS table.
 
 ## 6. Legacy Pre-`WifiPortal` Stranded Devices
 
 If a controller is running older firmware without `WifiPortal` (e.g., `Link` + `BleWifi` only) and fails to appear on LAN or 2.4 GHz Wi-Fi after a power cycle:
-- Check for its BLE `BleWifi` advertisement (`FastLED-*` or device name, GATT service `4f617374-4c45-4457-6946-6950-726f7630`) from a phone or bench ESP32 near the installation to read its `STATUS` JSON and push working 2.4 GHz credentials.
+- From a nearby phone or bench ESP32, scan for the `BleWifi` GATT service `f1ed0001-35b9-4e6c-8a72-6f7772696e67` (`FL_BLE_WIFI_SERVICE_UUID`). Connect to read the `STATUS` JSON and push working 2.4 GHz credentials.
 - If neither BLE nor Wi-Fi recovers, USB-flash the latest `WifiPortal` + `Link` firmware once via `fbuild deploy`; all future recovery then works autonomously over the air.
