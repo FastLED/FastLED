@@ -36,8 +36,13 @@
 #include "platforms/memory_barrier.h"
 
 #if defined(FL_IS_ESP32) && !defined(FASTLED_STUB_IMPL)
+#include "esp_attr.h"           // IWYU pragma: keep
 #include "freertos/FreeRTOS.h"  // IWYU pragma: keep
 #include "freertos/task.h"      // IWYU pragma: keep
+#endif
+
+#ifndef IRAM_ATTR
+#define IRAM_ATTR  // Host builds have no IRAM
 #endif
 
 // Include ESP peripheral for factory function
@@ -402,7 +407,7 @@ bool ChannelDriverLcdClockless::notifyWorker() FL_NO_EXCEPT {
 #endif
 }
 
-bool ChannelDriverLcdClockless::notifyWorkerFromIsr() FL_NO_EXCEPT {
+bool IRAM_ATTR ChannelDriverLcdClockless::notifyWorkerFromIsr() FL_NO_EXCEPT {
 #if defined(FL_IS_ESP32) && !defined(FASTLED_STUB_IMPL)
     TaskHandle_t handle = static_cast<TaskHandle_t>(
         mWorkerTaskHandle.load(fl::memory_order_acquire));
@@ -672,13 +677,9 @@ size_t FL_IRAM ChannelDriverLcdClockless::encodeChunk(
 // ISR Callback
 //=============================================================================
 
-// FL_IRAM matches the declaration in channel_driver_lcd_clockless.h â€” this
-// callback runs in ISR context and MUST live in IRAM so it can execute while
-// flash cache is suspended. Without it, a concurrent flash operation (NVS
-// commit, esp_flash_erase_region, etc.) keeps the ISR stalled past the 300 ms
-// interrupt watchdog window and the device panics with "Interrupt wdt timeout
-// on CPU1" in ISR context.
-bool FL_IRAM ChannelDriverLcdClockless::isrChunkDone(void *panel_io,
+// Runs in the LCD interrupt, so it and the code it calls stay in RAM.
+// IRAM_ATTR rather than FL_IRAM, which is empty on ESP32 (#5779).
+bool IRAM_ATTR ChannelDriverLcdClockless::isrChunkDone(void *panel_io,
                                               const void *edata,
                                               void *user_ctx) FL_NO_EXCEPT {
     (void)panel_io;
