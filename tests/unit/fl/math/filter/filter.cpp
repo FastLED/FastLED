@@ -1714,6 +1714,26 @@ FL_TEST_CASE("HampelFilter - bulk empty span") {
     FL_CHECK_CLOSE(f.value(), before, 0.001f);
 }
 
+// The filters keep exp() between calls; a new time step or tau must replace it.
+FL_TEST_CASE("time-aware filters follow a changing time step and tau") {
+    ExponentialSmoother<float> smoother(0.5f);
+    AttackDecayFilter<float> envelope(0.1f, 2.0f);
+    float y = 0.0f;
+    float e = 0.0f;
+    const float steps[] = {0.01f, 0.01f, 0.02f, 0.0f, 0.01f};
+    for (int i = 0; i < 40; ++i) {
+        const float dt = steps[i % 5];
+        const float tau = i < 20 ? 0.5f : 0.25f;
+        smoother.setTau(tau);
+        const float in = static_cast<float>((i * 7) % 11);
+        y = in + (y - in) * static_cast<float>(fl::exp(-(dt / tau)));
+        FL_CHECK_EQ(smoother.update(in, dt), y);
+        const float envelopeTau = in > e ? 0.1f : 2.0f;
+        e = in + (e - in) * static_cast<float>(fl::exp(-(dt / envelopeTau)));
+        FL_CHECK_EQ(envelope.update(in, dt), e);
+    }
+}
+
 } // anonymous namespace
 
 } // FL_TEST_FILE

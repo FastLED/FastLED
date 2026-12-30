@@ -4,6 +4,7 @@ import os
 import sys
 from pathlib import Path
 
+from ci.meson.native_launchers import resolve_soldr_tool
 from ci.util.timestamp_print import ts_print as _ts_print
 
 
@@ -50,8 +51,12 @@ def setup_sanitizer_env(source_dir: Path, verbose: bool) -> None:
         prepare_sanitizer_environment,  # noqa: PLC0415 - lazy: ~60ms on non-debug
     )
 
+    base_env = os.environ.copy()
+    symbolizer = resolve_soldr_tool("llvm-symbolizer")
+    if symbolizer is not None:
+        base_env.setdefault("ASAN_SYMBOLIZER_PATH", symbolizer)
     sanitizer_env = prepare_sanitizer_environment(
-        base_env=os.environ.copy(),
+        base_env=base_env,
         compiler_flags=["-fsanitize=address"],
     )
 

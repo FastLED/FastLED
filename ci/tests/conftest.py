@@ -145,8 +145,12 @@ def block_real_serial_ports(request: FixtureRequest, monkeypatch: MonkeyPatch) -
 def pytest_collection_modifyitems(config: Config, items: list[Item]) -> None:
     """Skip slow tests by default unless --runslow is given.
 
-    Also marks serial tests to prevent parallel execution.
+    Also keeps serial tests in one xdist worker, with or without --runslow.
     """
+    for item in items:
+        if "serial" in item.keywords:
+            item.add_marker(pytest.mark.xdist_group(name="serial"))
+
     if config.getoption("--runslow"):
         # --runslow given in cli: do not skip slow tests
         return
@@ -155,6 +159,3 @@ def pytest_collection_modifyitems(config: Config, items: list[Item]) -> None:
     for item in items:
         if "slow" in item.keywords:
             item.add_marker(skip_slow)
-        # Mark serial tests to prevent parallel execution
-        if "serial" in item.keywords:
-            item.add_marker(pytest.mark.xdist_group(name="serial"))

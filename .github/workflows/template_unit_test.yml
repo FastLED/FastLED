@@ -6,7 +6,7 @@ on:
       os:
         required: true
         type: string
-        description: 'Runner OS (ubuntu-latest, macos-latest, or windows-latest)'
+        description: 'Runner OS (a Linux or macOS image)'
       build-mode:
         required: false
         type: string
@@ -17,6 +17,11 @@ on:
         type: boolean
         default: true
         description: 'Run every native/Python test; false uses ci/native_ci.py smoke inventory'
+      compile-for-windows:
+        required: false
+        type: boolean
+        default: true
+        description: 'On Linux, also compile the selected tests for Windows'
       reserved-runs-on:
         required: false
         type: string
@@ -39,13 +44,13 @@ jobs:
       FASTLED_NATIVE_CLANG: ${{ startsWith(inputs.os, 'ubuntu') && 'soldr' || '' }}
       ZCCACHE_PATH_REMAP: auto
       ZCCACHE_DURABILITY: none
-    timeout-minutes: 45
+    # Full runs take up to 35 minutes before the full Windows compile.
+    timeout-minutes: ${{ inputs.full-suite && 60 || 45 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install Python
         uses: actions/setup-python@v7
@@ -71,7 +76,9 @@ jobs:
         # on hosted Ubuntu images, and install both libunwind-dev and clang-tools
         # in one pass (skipping apt completely if already present on the runner).
         run: |
-          if ! dpkg -s libunwind-dev clang-tools >/dev/null 2>&1; then
+          if ! dpkg -s libunwind-dev clang-tools >/dev/null 2>&1 &&
+             ! sudo apt-get install -y libunwind-dev clang-tools; then
+            # The runner's package lists are missing or too old.
             sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
               /etc/apt/sources.list.d/microsoft-prod.sources
             sudo apt-get update
@@ -79,6 +86,7 @@ jobs:
           fi
 
       - name: Sync Python environment
+        id: sync
         # Use `uv sync` instead of `./install` in CI: `./install`
         # creates a second Python 3.11 venv, runs `uv sync --refresh` twice,
         # configures an unused `.build/meson-quick` tree, and downloads JS tools
@@ -97,8 +105,30 @@ jobs:
           uv run python ci/lint/root_project_ini_lockdown.py
         shell: bash
 
-      - name: JavaScript lint
+      # Checks whose inputs have not changed since they passed on master are
+      # skipped (ci/ci_skip.py). The full suite and manual runs never skip.
+      - name: Restore passes recorded on master
+        if: runner.os == 'Linux' && !inputs.full-suite
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-passes
+          key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: ci-passes-v1-${{ runner.os }}-
+
+      # If this step dies, the outputs are empty and every check runs.
+      - name: Find checks with unchanged inputs
+        id: plan
         if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          uv run python -m ci.ci_skip plan rust_lint_tests js_lint \
+            native_tests windows_sources \
+            --full "${{ inputs.full-suite }}"
+        shell: bash
+
+      - name: JavaScript lint
+        if: runner.os == 'Linux' && steps.plan.outputs.js_lint != 'skip'
         run: |
           set -o pipefail
           uv run ci/setup-js-linting-fast.py
@@ -108,7 +138,20 @@ jobs:
           bash lint --js 2>&1 | tee js-lint.log
           grep -q 'ESLint completed successfully' js-lint.log
           grep -q 'TypeScript type checking completed successfully' js-lint.log
+          uv run python -m ci.ci_skip passed js_lint
         shell: bash
+
+      # `bash lint --cpp` needs only the finished binary, a few MB. The whole
+      # target directory below is for building the linter's own tests.
+      - name: Restore the Rust C++ linter binary
+        id: rust-lint-binary
+        if: steps.plan.outputs.rust_lint_tests == 'skip'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ci/lint_cpp_rs/target/*/debug/fastled-lint
+            .cache/rust_lint_binary.fingerprint
+          key: rust-lint-binary-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'ci/lint_cpp_rs/Cargo.*', 'ci/lint_cpp_rs/*.yaml', 'ci/lint_cpp_rs/*.txt', 'ci/lint_cpp_rs/src/**') }}
 
       - name: Cache Rust C++ linter build
         # Skips the ~60-180s soldr cargo build on every CI run when the
@@ -117,7 +160,9 @@ jobs:
         # rebuild. Persists the cached fastled-lint binary plus the
         # native-Python fingerprint that the build-on-change wrapper
         # consults at lint time. See FastLED #3288.
+        # Also the fallback when the binary cache above has no entry.
         id: rust-lint-cache
+        if: steps.rust-lint-binary.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -138,8 +183,10 @@ jobs:
         # crate's own 1,000-line-per-file rule (unity_build.rs had reached
         # 1,205) and a doctest that tried to compile a C++ snippet as Rust.
         # Both are fixed in the same change.
+        if: steps.plan.outputs.rust_lint_tests != 'skip'
         run: |
           uv run soldr cargo test --release --manifest-path ci/lint_cpp_rs/Cargo.toml
+          uv run python -m ci.ci_skip passed rust_lint_tests
         shell: bash
 
       - name: Provision clang-query for required AST lint
@@ -192,6 +239,8 @@ jobs:
         # default `bash lint --cpp` path on every PR. The binary is rebuilt
         # only if the crate sources changed; otherwise it runs directly.
         # See FastLED #3288.
+        # Must run every time: ci/ci_skip.py relies on it when it skips the
+        # linter's unit tests after a change in src/.
         run: |
           bash lint --cpp
         shell: bash
@@ -269,7 +318,7 @@ jobs:
 
       - name: Run Native Unit Smoke
         id: run_smoke
-        if: '!inputs.full-suite'
+        if: ${{ !inputs.full-suite && steps.plan.outputs.native_tests != 'skip' }}
         env:
           FASTLED_BUILD_MODE: ${{ inputs.build-mode }}
         run: |
@@ -284,6 +333,72 @@ jobs:
           done
         shell: bash
 
+      # Reuses the library that the unit tests have just built. It also runs
+      # when they or an earlier check failed, so that one push shows both results.
+      - name: Compile and run the example gate
+        id: run_examples
+        if: >-
+          !cancelled() && runner.os == 'Linux' && steps.sync.outcome == 'success'
+          && steps.plan.outputs.native_tests != 'skip'
+        env:
+          FASTLED_BUILD_MODE: ${{ inputs.build-mode }}
+        run: |
+          # Hosted runners have 4 CPUs and 16 GB; more jobs run out of memory if
+          # the library has to be built here.
+          if [[ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" && "${FORGE_NODE_CACHE:-}" != "1" ]]; then
+            export FASTLED_EXAMPLE_JOBS=2
+          fi
+          ./test --clang --examples --example-group CompileTests --verbose --build-mode "$FASTLED_BUILD_MODE"
+        shell: bash
+
+      # CI has no Windows machines. This compiles and links the same tests and
+      # examples for Windows; only the Linux build above runs anything.
+      - name: Compile the tests for Windows
+        id: run_windows
+        if: >-
+          runner.os == 'Linux' && inputs.compile-for-windows
+          && (steps.plan.outputs.native_tests != 'skip'
+              || steps.plan.outputs.windows_sources != 'skip')
+        env:
+          CROSS_SCOPE: ${{ inputs.full-suite && '--full' || steps.plan.outputs.native_tests == 'skip' && '--sources-only' || '' }}
+        run: |
+          uv run ci/cross_build.py $CROSS_SCOPE
+        shell: bash
+
+      # Only a run that did all three parts may say that they passed.
+      - name: Record the native pass
+        if: >-
+          steps.run_smoke.outcome == 'success' && steps.run_examples.outcome == 'success'
+          && steps.run_windows.outcome == 'success'
+        run: uv run python -m ci.ci_skip passed native_tests
+        shell: bash
+
+      - name: Record the Windows source check
+        if: steps.run_windows.outcome == 'success' && !inputs.full-suite
+        run: uv run python -m ci.ci_skip passed windows_sources
+        shell: bash
+
+      - name: Results by part
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          UNIT: ${{ inputs.full-suite && steps.run_tests.outcome || steps.run_smoke.outcome }}
+          EXAMPLES: ${{ steps.run_examples.outcome }}
+          WINDOWS: ${{ steps.run_windows.outcome }}
+        run: |
+          {
+            echo "### Native results"
+            echo
+            echo "| Part | Result |"
+            echo "|---|---|"
+            echo "| C++ unit tests | $UNIT |"
+            echo "| Examples | $EXAMPLES |"
+            echo "| Windows build | $WINDOWS |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$UNIT" == failure ]]; then echo "::error title=C++ unit tests::failed"; fi
+          if [[ "$EXAMPLES" == failure ]]; then echo "::error title=Examples::failed"; fi
+          if [[ "$WINDOWS" == failure ]]; then echo "::error title=Windows build::failed"; fi
+        shell: bash
+
       - name: Linux native build bytes
         if: always() && runner.os == 'Linux'
         env:
@@ -296,6 +411,9 @@ jobs:
 
       - name: Test summary and failure logs
         if: always()
+        env:
+          FULL_OUTCOME: ${{ steps.run_tests.outcome }}
+          SMOKE_OUTCOME: ${{ steps.run_smoke.outcome }}
         run: |
           echo "############################################"
           echo "Last 100 lines of test.log (most recent output)"
@@ -319,16 +437,64 @@ jobs:
             done
             echo "TESTS FAILED: See failure logs above"
             exit 1
-          else
+          elif [ "$FULL_OUTCOME" = success ] || [ "$SMOKE_OUTCOME" = success ]; then
             echo "ALL UNIT TESTS PASSED"
+          else
+            echo "UNIT TESTS DID NOT PASS (full: $FULL_OUTCOME, smoke: $SMOKE_OUTCOME)."
+            echo "'skipped' for both means an earlier step failed; see that step."
           fi
         shell: bash
 
+      - name: Save the Rust C++ linter binary
+        if: ${{ runner.os == 'Linux' && github.ref == 'refs/heads/master' && github.event_name == 'push' && steps.rust-lint-binary.outputs.cache-hit != 'true' }}
+        continue-on-error: true  # Another push may have saved the same key.
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ci/lint_cpp_rs/target/*/debug/fastled-lint
+            .cache/rust_lint_binary.fingerprint
+          key: rust-lint-binary-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'ci/lint_cpp_rs/Cargo.*', 'ci/lint_cpp_rs/*.yaml', 'ci/lint_cpp_rs/*.txt', 'ci/lint_cpp_rs/src/**') }}
+
       - name: Save rust-lint-cache on default-branch writers
-        if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.rust-lint-cache.outputs.cache-hit != 'true' }}
+        if: ${{ steps.rust-lint-cache.outputs.cache-primary-key != '' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.rust-lint-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: |
             ci/lint_cpp_rs/target
             .cache/rust_lint_binary.fingerprint
           key: ${{ steps.rust-lint-cache.outputs.cache-primary-key }}
+
+      # A check can pass and its record still fail to be written.
+      - name: Check that every pass is recorded
+        if: runner.os == 'Linux' && github.event_name == 'merge_group'
+        continue-on-error: true
+        run: >-
+          uv run python -m ci.ci_skip complete
+          rust_lint_tests js_lint native_tests windows_sources
+        shell: bash
+
+      # GitHub keeps a cache that the merge queue saves out of master's reach.
+      # unit_test_linux.yml takes this instead, once this very commit is master.
+      - name: Keep the queue's passes for master
+        if: runner.os == 'Linux' && github.event_name == 'merge_group'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: queue-passes
+          path: |
+            .cache/ci-passes
+            .cache/ci-passes-complete
+            .cache/rust_lint_binary.fingerprint
+            ci/lint_cpp_rs/target/*/debug/fastled-lint
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+      # Only master may say what passed. GitHub also keeps a cache that a pull
+      # request saves out of reach of master and the merge queue.
+      - name: Save passes recorded on master
+        if: ${{ runner.os == 'Linux' && github.ref == 'refs/heads/master' && github.event_name == 'push' }}
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/ci-passes
+          key: ci-passes-v1-${{ runner.os }}-${{ github.sha }}-${{ github.run_attempt }}

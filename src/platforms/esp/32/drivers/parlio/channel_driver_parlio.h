@@ -192,6 +192,7 @@
 #include "fl/stl/unique_ptr.h"
 #include "fl/stl/vector.h"
 #include "platforms/esp/32/drivers/parlio/parlio_engine.h"
+#include "platforms/esp/32/drivers/parlio/parlio_split_plan.h"
 #include "fl/stl/noexcept.h"
 
 // Forward declarations for PARLIO types (avoid including driver headers in .h)
@@ -249,16 +250,7 @@ inline size_t selectDataWidth(size_t channel_count) FL_NO_EXCEPT {
     if (channel_count == 0 || channel_count > FASTLED_PARLIO_MAX_DATA_WIDTH)
         return 0;
 
-    // Select smallest power-of-2 width that fits the channel count
-    if (channel_count <= 1)
-        return 1;
-    if (channel_count <= 2)
-        return 2;
-    if (channel_count <= 4)
-        return 4;
-    if (channel_count <= 8)
-        return 8;
-    return 16;
+    return detail::parlioDataWidth(channel_count);
 }
 
 /// @brief DEPRECATED - Calculate bytes per LED for given data width
@@ -427,7 +419,7 @@ private:
 constexpr size_t PARLIO_RING_BUFFER_COUNT = 8;
 
 
-/// @brief Internal PARLIO implementation with fixed data width
+/// @brief Internal PARLIO implementation, one bus transfer per chipset timing
 ///
 /// This is the actual hardware driver implementation. It is used internally
 /// by the polymorphic ChannelDriverPARLIO wrapper class.
@@ -437,9 +429,7 @@ constexpr size_t PARLIO_RING_BUFFER_COUNT = 8;
 class ChannelDriverPARLIOImpl : public IChannelDriver {
 
   public:
-    /// @brief Constructor with runtime data width selection
-    /// @param data_width PARLIO data width (1, 2, 4, 8, or 16)
-    explicit ChannelDriverPARLIOImpl(size_t data_width) FL_NO_EXCEPT;
+    ChannelDriverPARLIOImpl() FL_NO_EXCEPT;
     ~ChannelDriverPARLIOImpl() override;
 
     /// @brief Check if driver can handle channel data (clockless only)
@@ -488,6 +478,19 @@ class ChannelDriverPARLIOImpl : public IChannelDriver {
     /// @brief Release in-use flags and clear active transmission state
     void releaseTransmittingChannels() FL_NO_EXCEPT;
 
+    /// @brief Start the next group that can be sent, noting any that cannot
+    /// @return true if a group started, false when none are left
+    bool startNextGroup() FL_NO_EXCEPT;
+
+    /// @brief Cut the groups from firstGroup on that do not fit one transfer
+    void splitGroups(size_t firstGroup) FL_NO_EXCEPT;
+
+    /// @brief Hash of everything that decides the groups
+    u32 stripSetKey() const FL_NO_EXCEPT;
+
+    /// @brief Release the frame; ERROR (once) if a group failed, else READY
+    DriverState finishFrame() FL_NO_EXCEPT;
+
   private:
     /// @brief Group of channels sharing the same chipset timing
     struct ChipsetGroup {
@@ -500,9 +503,6 @@ class ChannelDriverPARLIOImpl : public IChannelDriver {
 
     /// @brief Initialization flag
     bool mInitialized;
-
-    /// @brief PARLIO data width (1, 2, 4, 8, or 16)
-    size_t mDataWidth;
 
     /// @brief Scratch buffer for per-lane data layout (owned by channel driver)
     fl::vector<u8> mScratchBuffer;
@@ -517,7 +517,12 @@ class ChannelDriverPARLIOImpl : public IChannelDriver {
 
     /// @brief Chipset grouping state for sequential transmission
     fl::vector<ChipsetGroup> mChipsetGroups;      ///< Groups of channels by timing
-    size_t mCurrentGroupIndex;                     ///< Index of currently transmitting group
+    size_t mCurrentGroupIndex;                     ///< Index of the next group to start
+    bool mGroupFailed;                             ///< A group of this frame was not sent
+    bool mFrameSplit;                              ///< Strips of one timing are sent in several groups
+    size_t mMissingBufferBytes;                    ///< Buffer the last group could not get, else 0
+    size_t mBufferLimit;                           ///< Largest buffer to plan with; lowered when memory is short
+    u32 mBufferLimitKey;                           ///< stripSetKey() that a lowered limit belongs to
     bool mReversedPinOrder;
 };
 
@@ -542,22 +547,21 @@ class ChannelDriverPARLIOImpl : public IChannelDriver {
 ///
 /// ## Architecture: Lazy Initialization
 /// - Contains ONE ChannelDriverPARLIOImpl instance (created on-demand)
-/// - On first show(), determines optimal width from channel count
-/// - Creates TX unit with power-of-2 width: 1, 2, 4, 8, or 16-bit
-/// - If channel count changes significantly, deletes and recreates with new
-///   width
+/// - Channels are grouped by chipset timing; groups are sent one after another
+/// - Each group gets its own power-of-2 bus width: 1, 2, 4, 8, or 16-bit
+/// - The engine rebuilds the TX unit when the next group needs a different
+///   width, timing or pin set
 /// - Inherits from IChannelDriver for standard FastLED integration
 /// - Managed by ChannelManager which handles frame lifecycle events
 ///
 /// ## Lifecycle
 /// 1. **Construction**: No hardware initialization (lazy)
 /// 2. **First show()**:
-///    - Determines optimal width from channel count
 ///    - Creates single ChannelDriverPARLIOImpl instance
-///    - Initializes PARLIO TX unit with optimal width
+///    - Initializes PARLIO TX unit for the first timing group
 /// 3. **Subsequent Frames**:
-///    - If channel count fits current width: reuse driver
-///    - If width needs to change: delete driver, create new one
+///    - Same width, timing and pins as the last group sent: TX unit reused
+///    - Otherwise: TX unit deleted and recreated
 /// 4. **Polling**: poll() checks driver state (if initialized)
 /// 5. **Destruction**: Cleans up driver instance
 ///
@@ -624,17 +628,20 @@ class ChannelDriverPARLIO : public IChannelDriver {
     /// @brief Release in-use flags and clear active transmission state
     void releaseAllChannels() FL_NO_EXCEPT;
 
+    /// @brief Release the frame; ERROR (once) if part of it failed, else READY
+    DriverState finishFrame() FL_NO_EXCEPT;
+
     /// @brief Transmission phase state machine
     enum class TransmitPhase { IDLE, CLOCKLESS, SPI };
 
     /// @brief Clockless backend driver (created on-demand)
     fl::unique_ptr<ChannelDriverPARLIOImpl> mClocklessDriver;
 
-    /// @brief Current data width for clockless driver (0 = not initialized)
-    size_t mCurrentDataWidth;
-
     /// @brief Current transmission phase
     TransmitPhase mPhase;
+
+    /// @brief Literal describing what failed in this frame, or nullptr
+    const char* mFrameError;
 
     /// @brief Manager-owned callback signaled by the PARLIO engine ISR.
     PollNeededCallback mPollNeededCallback;

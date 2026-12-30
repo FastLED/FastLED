@@ -101,7 +101,7 @@ bool buildWidePipelineQ16(
             for (int i = 0; i < 3; ++i) white2[i] = adapted2[i];
         }
     }
-    const WhiteAllocationPolicy allocation = WhiteAllocationPolicy::WhitePreferred;
+    const WhiteAllocationPolicy allocation = device.mWhiteAllocation;
     if (device.topology == colorimetric_response::EmitterTopology::RGBW) {
         const bool ok = effective_solve == nullptr
             ? buildGamutMapRgbwQ16(device, white1, allocation, &wide->rgbw)

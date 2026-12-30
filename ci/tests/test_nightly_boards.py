@@ -1,5 +1,7 @@
 """The nightly board matrix: what it starts, and what it reports."""
 
+from __future__ import annotations
+
 import urllib.error
 import urllib.parse
 from datetime import datetime, timezone

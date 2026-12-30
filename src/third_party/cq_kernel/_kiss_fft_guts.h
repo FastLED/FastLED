@@ -26,7 +26,7 @@ struct kiss_fft_state{
     int nfft;
     int inverse;
     int factors[2*MAXFACTORS];
-    kiss_fft_cpx twiddles[1];
+    kiss_fft_cpx twiddles[1]; /* nfft of them, then the scratch of kf_bfly_generic */
 };
 
 /*

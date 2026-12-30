@@ -588,4 +588,24 @@
 # 321331 -> 321351 B (+20 B). ChipsetTimingConfig carries one more field, which
 # keeps WS2814 and others off an encoding their datasheets rule out. Pin =
 # previous hosted pin + 20.
-321383
+# #5712 Wi-Fi channel cap. Matched local builds measure 321279 -> 321423 B
+# (+144 B). With Wi-Fi up, only the on-chip channels that fit full buffers are
+# created and other strips take turns. Pin = previous hosted pin + 144.
+# #5712 Create every channel before the first strip starts. Matched local builds
+# measure 321423 -> 321567 B (+144 B). Without it the first frame after Wi-Fi
+# goes off sends a 48-word block twice. Pin = previous hosted pin + 144.
+# #5712 Keep a pin LOW while its RMT channel moves away. Matched local builds
+# measure 321571 -> 321707 B (+136 B) for the pad latch, then 321491 B (-216 B)
+# with the five copies of the channel teardown in one function. Local builds now
+# equal the hosted ones: both give 321283 B on 23c5e43ded, 100 B under the pin of
+# that commit. The pin is therefore the measured image, not a sum.
+# #2304 The SPI strip-too-long message became an error with a new hint. It is not
+# in this image. The gate measures 321483 B on this change merged with
+# e098a26838 (pin 321491 B). Pin = the measured image.
+# #2359 Audio detectors share their FFT work. Blink has no audio: the sum of all
+# symbols is unchanged (302270 B), only the alignment of a few RMT5, Wi-Fi and
+# string functions moved. The gate measures 321483 -> 321487 B (+4 B) on
+# 3dce52e937. Pin = the measured image.
+# #5873 Retain 64-bit JSON integers on all memory tiers. ESP32-S3 Blink
+# measured 321491 B with c083dd177 merged, 4 B above the previous pin.
+321491

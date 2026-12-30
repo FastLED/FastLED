@@ -5,22 +5,32 @@
 /// @file simd_xtensa.hpp
 /// Xtensa-specific SIMD implementations for ESP32 variants (ESP32, S2, S3)
 ///
-/// Provides atomic SIMD operations for Xtensa processors using PIE (Processor Interface Extension).
-/// When FL_XTENSA_HAS_PIE=1 (ESP32-S3), uses PIE inline assembly for 128-bit vector operations.
-/// Operations without PIE equivalents (i32 arithmetic, float, shifts) use scalar fallback.
+/// Only the ESP32-S3 has PIE (Processor Instruction Extensions), 128-bit vector
+/// instructions. There FL_XTENSA_HAS_PIE is 1 and most u8x16 operations, their
+/// load and store, and the u32x4 bitwise operations use them. Everything else,
+/// and every operation on the ESP32 and ESP32-S2, is scalar.
+///
+/// GCC cannot hold a PIE vector in a variable, so every PIE operation loads its
+/// operands from memory and stores its result. The PIE operations take their
+/// operands by reference, because GCC copies a by-value struct word by word.
+///
+/// PIE is a coprocessor that FreeRTOS saves per task, like the FPU. Do not call
+/// these operations from an interrupt handler on the ESP32-S3.
 
 #include "fl/stl/stdint.h"  // IWYU pragma: keep
 #include "fl/stl/align.h"  // IWYU pragma: keep
 
 #if defined(__XTENSA__)
 
-#include "fl/stl/has_include.h"
 #include "fl/math/math.h"  // for sqrtf
-
-// Xtensa PIE intrinsics (available on ESP32, ESP32-S2, ESP32-S3)
-#if FL_HAS_INCLUDE(<xtensa/tie/xt_PIE.h>)
-  #include <xtensa/tie/xt_PIE.h>  // IWYU pragma: keep
+#include "fl/stl/compiler_control.h"
 #include "fl/stl/noexcept.h"
+#include "platforms/esp/is_esp.h"
+
+// Gate on the chip, not on <xtensa/tie/xt_PIE.h>: the ESP32-S3 GCC toolchains do
+// not ship that header, but their assembler accepts `ee.*` without it. Clang's
+// assembler has not been checked.
+#if defined(FL_IS_ESP_32S3) && !defined(__clang__)
   #define FL_XTENSA_HAS_PIE 1
 #else
   #define FL_XTENSA_HAS_PIE 0
@@ -38,7 +48,7 @@ namespace platforms {
 // SIMD Register Types
 //==============================================================================
 
-// For Xtensa, use simple struct until PIE intrinsics are verified
+// Plain structs: GCC has no PIE vector type to wrap.
 struct FL_ALIGNAS(16) simd_u8x16 {
     u8 data[16];
 };
@@ -59,8 +69,38 @@ struct FL_ALIGNAS(16) simd_f32x4 {
 // Atomic Load/Store Operations
 //==============================================================================
 
+#if FL_XTENSA_HAS_PIE
+
 FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 load_u8_16(const u8* ptr) FL_NO_EXCEPT {
-    // PIE-ready: Can be replaced with ee.vld.128.ip / ee.vldbc.8
+    // Reads only the one or two aligned blocks that hold ptr[0] to ptr[15].
+    simd_u8x16 result;
+    asm("ee.ld.128.usar.ip q0, %[lo], 0\n"
+        "ee.vld.128.ip q1, %[hi], 0\n"
+        "ee.src.q q0, q0, q1\n"
+        "ee.vst.128.ip q0, %[pr], 0\n"
+        : "=m"(result)
+        : [lo] "r"(ptr), [hi] "r"(ptr + 15), [pr] "r"(result.data),
+          "m"(*reinterpret_cast<const u8 (*)[16]>(ptr)));  // ok reinterpret cast
+    return result;
+}
+
+FASTLED_FORCE_INLINE FL_IRAM void store_u8_16(u8* ptr, const simd_u8x16& vec) FL_NO_EXCEPT {
+    // PIE cannot store to an unaligned address.
+    if ((reinterpret_cast<uptr>(ptr) & 15) == 0) {  // ok reinterpret cast
+        asm("ee.vld.128.ip q0, %[pv], 0\n"
+            "ee.vst.128.ip q0, %[p], 0\n"
+            : "=m"(*reinterpret_cast<u8 (*)[16]>(ptr))  // ok reinterpret cast
+            : [p] "r"(ptr), [pv] "r"(vec.data), "m"(vec));
+        return;
+    }
+    for (int i = 0; i < 16; ++i) {
+        ptr[i] = vec.data[i];
+    }
+}
+
+#else
+
+FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 load_u8_16(const u8* ptr) FL_NO_EXCEPT {
     simd_u8x16 result;
     for (int i = 0; i < 16; ++i) {
         result.data[i] = ptr[i];
@@ -69,14 +109,14 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 load_u8_16(const u8* ptr) FL_NO_EXCEPT {
 }
 
 FASTLED_FORCE_INLINE FL_IRAM void store_u8_16(u8* ptr, simd_u8x16 vec) FL_NO_EXCEPT {
-    // PIE-ready: Can be replaced with ee.vst.128.ip
     for (int i = 0; i < 16; ++i) {
         ptr[i] = vec.data[i];
     }
 }
 
+#endif
+
 FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 load_u32_4(const u32* ptr) FL_NO_EXCEPT {
-    // PIE-ready: Can be replaced with ee.vld.128.ip / ee.vldbc.32
     simd_u32x4 result;
     for (int i = 0; i < 4; ++i) {
         result.data[i] = ptr[i];
@@ -85,14 +125,12 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 load_u32_4(const u32* ptr) FL_NO_EXCEPT 
 }
 
 FASTLED_FORCE_INLINE FL_IRAM void store_u32_4(u32* ptr, simd_u32x4 vec) FL_NO_EXCEPT {
-    // PIE-ready: Can be replaced with ee.vst.128.ip
     for (int i = 0; i < 4; ++i) {
         ptr[i] = vec.data[i];
     }
 }
 
 FASTLED_FORCE_INLINE FL_IRAM simd_f32x4 load_f32_4(const float* ptr) FL_NO_EXCEPT {
-    // PIE-ready: Can be replaced with ee.vld.128.ip
     simd_f32x4 result;
     for (int i = 0; i < 4; ++i) {
         result.data[i] = ptr[i];
@@ -101,11 +139,59 @@ FASTLED_FORCE_INLINE FL_IRAM simd_f32x4 load_f32_4(const float* ptr) FL_NO_EXCEP
 }
 
 FASTLED_FORCE_INLINE FL_IRAM void store_f32_4(float* ptr, simd_f32x4 vec) FL_NO_EXCEPT {
-    // PIE-ready: Can be replaced with ee.vst.128.ip
     for (int i = 0; i < 4; ++i) {
         ptr[i] = vec.data[i];
     }
 }
+
+#if FL_XTENSA_HAS_PIE
+
+// Loads a into q0 and b into q1, runs OPS, then stores q0. OPS may also use q2.
+// GCC has no clobber names for the q registers and never keeps values in them.
+#define FL_XTENSA_PIE_BINARY(result, a, b, OPS)                              \
+    asm("ee.vld.128.ip q0, %[pa], 0\n"                                       \
+        "ee.vld.128.ip q1, %[pb], 0\n" OPS                                   \
+        "ee.vst.128.ip q0, %[pr], 0\n"                                       \
+        : "=m"(result)                                                       \
+        : [pa] "r"((a).data), [pb] "r"((b).data), [pr] "r"((result).data),   \
+          "m"(a), "m"(b))
+
+// As above, with 0x80 in every byte of q3, which OPS must keep. XOR with it maps
+// u8 onto s8 in order.
+#define FL_XTENSA_PIE_BINARY_BIASED(result, a, b, OPS)                       \
+    const u8 bias = 0x80;                                                    \
+    asm("ee.vld.128.ip q0, %[pa], 0\n"                                       \
+        "ee.vld.128.ip q1, %[pb], 0\n"                                       \
+        "ee.vldbc.8.ip q3, %[pbias], 0\n" OPS                                \
+        "ee.vst.128.ip q0, %[pr], 0\n"                                       \
+        : "=m"(result)                                                       \
+        : [pa] "r"((a).data), [pb] "r"((b).data), [pr] "r"((result).data),   \
+          [pbias] "r"(&bias), "m"(a), "m"(b), "m"(bias))
+
+// u8 saturating q0 + q1 and q0 - q1, for FL_XTENSA_PIE_BINARY_BIASED. PIE only
+// saturates signed bytes, so a is biased and b, which may not fit in a signed
+// byte, is applied in two parts.
+//
+// These rely on the low clamp being -128. The TRM says so, and all 65,536 byte
+// pairs are correct on an ESP32-S3 v0.2. Espressif's QEMU clamps to -127
+// (espressif/qemu#161), so there a lane that reaches the limit is one too high.
+#define FL_XTENSA_PIE_ADD_SAT_U8                                             \
+    "ee.andq q2, q1, q3\n"  /* b & 0x80, which is -128 or 0 */               \
+    "ee.xorq q1, q1, q2\n"  /* b & 0x7f */                                   \
+    "ee.xorq q0, q0, q3\n"  /* a - 128 */                                    \
+    "ee.vadds.s8 q0, q0, q1\n"                                               \
+    "ee.vsubs.s8 q0, q0, q2\n"                                               \
+    "ee.xorq q0, q0, q3\n"
+
+#define FL_XTENSA_PIE_SUB_SAT_U8                                             \
+    "ee.andq q2, q1, q3\n"  /* b & 0x80, which is -128 or 0 */               \
+    "ee.xorq q1, q1, q2\n"  /* b & 0x7f */                                   \
+    "ee.xorq q0, q0, q3\n"  /* a - 128 */                                    \
+    "ee.vsubs.s8 q0, q0, q1\n"                                               \
+    "ee.vadds.s8 q0, q0, q2\n"                                               \
+    "ee.xorq q0, q0, q3\n"
+
+#endif  // FL_XTENSA_HAS_PIE
 
 //==============================================================================
 // Atomic Arithmetic Operations
@@ -113,24 +199,13 @@ FASTLED_FORCE_INLINE FL_IRAM void store_f32_4(float* ptr, simd_f32x4 vec) FL_NO_
 
 #if FL_XTENSA_HAS_PIE
 
-FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 add_sat_u8_16(simd_u8x16 a, simd_u8x16 b) FL_NO_EXCEPT {
+FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 add_sat_u8_16(const simd_u8x16& a, const simd_u8x16& b) FL_NO_EXCEPT {
     simd_u8x16 result;
-    const u8* pa = a.data;
-    const u8* pb = b.data;
-    u8* pr = result.data;
-    asm volatile(
-        "ee.vld.128.ip q0, %[pa], 0\n"
-        "ee.vld.128.ip q1, %[pb], 0\n"
-        "ee.vadds.u8 q2, q0, q1\n"
-        "ee.vst.128.ip q2, %[pr], 0\n"
-        : [pa] "+r"(pa), [pb] "+r"(pb), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
+    FL_XTENSA_PIE_BINARY_BIASED(result, a, b, FL_XTENSA_PIE_ADD_SAT_U8);
     return result;
 }
 
-#else
+#else  // !FL_XTENSA_HAS_PIE
 
 FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 add_sat_u8_16(simd_u8x16 a, simd_u8x16 b) FL_NO_EXCEPT {
     simd_u8x16 result;
@@ -145,29 +220,21 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 add_sat_u8_16(simd_u8x16 a, simd_u8x16 b
 
 #if FL_XTENSA_HAS_PIE
 
-FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 scale_u8_16(simd_u8x16 vec, u8 scale) FL_NO_EXCEPT {
+FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 scale_u8_16(const simd_u8x16& vec, u8 scale) FL_NO_EXCEPT {
     simd_u8x16 result;
-    FL_ALIGNAS(4) u8 scale_tmp = scale;
-    const u8* pv = vec.data;
-    const u8* ps = &scale_tmp;
-    u8* pr = result.data;
-    asm volatile(
-        "ee.zero.qacc\n"                  // Clear 320-bit QACC accumulator
-        "ee.vld.128.ip q0, %[pv], 0\n"   // q0 = vec (16 x u8)
-        "ee.vldbc.8 q1, %[ps]\n"         // q1 = broadcast(scale) to 16 lanes
-        "ee.vmulas.u8.qacc q0, q1\n"     // QACC[i] += vec[i] * scale (16-bit per lane)
-        "movi a2, 8\n"                    // shift amount
-        "wsr.sar a2\n"                    // SAR = 8 (controls srcmb shift)
-        "ee.srcmb.s8.qacc q2, q0, 0\n"   // q2 = (QACC >> SAR) packed to 8-bit
-        "ee.vst.128.ip q2, %[pr], 0\n"   // store result
-        : [pv] "+r"(pv), [ps] "+r"(ps), [pr] "+r"(pr)
-        :
-        : "memory", "a2"
-    );
+    const u32 shift = 8;
+    asm("wsr.sar %[shift]\n"
+        "ee.vld.128.ip q0, %[pv], 0\n"
+        "ee.vldbc.8.ip q1, %[ps], 0\n"
+        "ee.vmul.u8 q0, q0, q1\n"  // low 8 bits of (vec * scale) >> SAR
+        "ee.vst.128.ip q0, %[pr], 0\n"
+        : "=m"(result)
+        : [pv] "r"(vec.data), [ps] "r"(&scale), [pr] "r"(result.data),
+          [shift] "r"(shift), "m"(vec), "m"(scale));
     return result;
 }
 
-#else
+#else  // !FL_XTENSA_HAS_PIE
 
 FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 scale_u8_16(simd_u8x16 vec, u8 scale) FL_NO_EXCEPT {
     simd_u8x16 result;
@@ -179,26 +246,6 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 scale_u8_16(simd_u8x16 vec, u8 scale) FL
 
 #endif  // FL_XTENSA_HAS_PIE
 
-#if FL_XTENSA_HAS_PIE
-
-FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 set1_u32_4(u32 value) FL_NO_EXCEPT {
-    simd_u32x4 result;
-    // Put value on stack so ee.vldbc.32 can broadcast it
-    FL_ALIGNAS(4) u32 tmp = value;
-    const u32* p = &tmp;
-    u32* pr = result.data;
-    asm volatile(
-        "ee.vldbc.32 q0, %[p]\n"
-        "ee.vst.128.ip q0, %[pr], 0\n"
-        : [p] "+r"(p), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
-    return result;
-}
-
-#else
-
 FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 set1_u32_4(u32 value) FL_NO_EXCEPT {
     simd_u32x4 result;
     for (int i = 0; i < 4; ++i) {
@@ -207,11 +254,8 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 set1_u32_4(u32 value) FL_NO_EXCEPT {
     return result;
 }
 
-#endif  // FL_XTENSA_HAS_PIE
-
 FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 blend_u8_16(simd_u8x16 a, simd_u8x16 b, u8 amount) FL_NO_EXCEPT {
     simd_u8x16 result;
-    // PIE-ready: This loop can be replaced with PIE vector subtract, multiply, shift, and add operations
     // result = a + ((b - a) * amount) / 256
     for (int i = 0; i < 16; ++i) {
         i16 diff = static_cast<i16>(b.data[i]) - static_cast<i16>(a.data[i]);
@@ -227,73 +271,33 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 blend_u8_16(simd_u8x16 a, simd_u8x16 b, 
 
 #if FL_XTENSA_HAS_PIE
 
-FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 and_u8_16(simd_u8x16 a, simd_u8x16 b) FL_NO_EXCEPT {
+FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 and_u8_16(const simd_u8x16& a, const simd_u8x16& b) FL_NO_EXCEPT {
     simd_u8x16 result;
-    const u8* pa = a.data;
-    const u8* pb = b.data;
-    u8* pr = result.data;
-    asm volatile(
-        "ee.vld.128.ip q0, %[pa], 0\n"
-        "ee.vld.128.ip q1, %[pb], 0\n"
-        "ee.andq q2, q0, q1\n"
-        "ee.vst.128.ip q2, %[pr], 0\n"
-        : [pa] "+r"(pa), [pb] "+r"(pb), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
+    FL_XTENSA_PIE_BINARY(result, a, b,
+                         "ee.andq q0, q0, q1\n");
     return result;
 }
 
-FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 or_u8_16(simd_u8x16 a, simd_u8x16 b) FL_NO_EXCEPT {
+FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 or_u8_16(const simd_u8x16& a, const simd_u8x16& b) FL_NO_EXCEPT {
     simd_u8x16 result;
-    const u8* pa = a.data;
-    const u8* pb = b.data;
-    u8* pr = result.data;
-    asm volatile(
-        "ee.vld.128.ip q0, %[pa], 0\n"
-        "ee.vld.128.ip q1, %[pb], 0\n"
-        "ee.orq q2, q0, q1\n"
-        "ee.vst.128.ip q2, %[pr], 0\n"
-        : [pa] "+r"(pa), [pb] "+r"(pb), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
+    FL_XTENSA_PIE_BINARY(result, a, b,
+                         "ee.orq q0, q0, q1\n");
     return result;
 }
 
-FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 xor_u8_16(simd_u8x16 a, simd_u8x16 b) FL_NO_EXCEPT {
+FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 xor_u8_16(const simd_u8x16& a, const simd_u8x16& b) FL_NO_EXCEPT {
     simd_u8x16 result;
-    const u8* pa = a.data;
-    const u8* pb = b.data;
-    u8* pr = result.data;
-    asm volatile(
-        "ee.vld.128.ip q0, %[pa], 0\n"
-        "ee.vld.128.ip q1, %[pb], 0\n"
-        "ee.xorq q2, q0, q1\n"
-        "ee.vst.128.ip q2, %[pr], 0\n"
-        : [pa] "+r"(pa), [pb] "+r"(pb), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
+    FL_XTENSA_PIE_BINARY(result, a, b,
+                         "ee.xorq q0, q0, q1\n");
     return result;
 }
 
-FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 andnot_u8_16(simd_u8x16 a, simd_u8x16 b) FL_NO_EXCEPT {
+FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 andnot_u8_16(const simd_u8x16& a, const simd_u8x16& b) FL_NO_EXCEPT {
     // andnot = ~a & b
     simd_u8x16 result;
-    const u8* pa = a.data;
-    const u8* pb = b.data;
-    u8* pr = result.data;
-    asm volatile(
-        "ee.vld.128.ip q0, %[pa], 0\n"
-        "ee.vld.128.ip q1, %[pb], 0\n"
-        "ee.notq q0, q0\n"
-        "ee.andq q2, q0, q1\n"
-        "ee.vst.128.ip q2, %[pr], 0\n"
-        : [pa] "+r"(pa), [pb] "+r"(pb), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
+    FL_XTENSA_PIE_BINARY(result, a, b,
+                         "ee.notq q0, q0\n"
+                         "ee.andq q0, q0, q1\n");
     return result;
 }
 
@@ -336,24 +340,13 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 andnot_u8_16(simd_u8x16 a, simd_u8x16 b)
 
 #if FL_XTENSA_HAS_PIE
 
-FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 sub_sat_u8_16(simd_u8x16 a, simd_u8x16 b) FL_NO_EXCEPT {
+FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 sub_sat_u8_16(const simd_u8x16& a, const simd_u8x16& b) FL_NO_EXCEPT {
     simd_u8x16 result;
-    const u8* pa = a.data;
-    const u8* pb = b.data;
-    u8* pr = result.data;
-    asm volatile(
-        "ee.vld.128.ip q0, %[pa], 0\n"
-        "ee.vld.128.ip q1, %[pb], 0\n"
-        "ee.vsubs.u8 q2, q0, q1\n"
-        "ee.vst.128.ip q2, %[pr], 0\n"
-        : [pa] "+r"(pa), [pb] "+r"(pb), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
+    FL_XTENSA_PIE_BINARY_BIASED(result, a, b, FL_XTENSA_PIE_SUB_SAT_U8);
     return result;
 }
 
-#else
+#else  // !FL_XTENSA_HAS_PIE
 
 FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 sub_sat_u8_16(simd_u8x16 a, simd_u8x16 b) FL_NO_EXCEPT {
     simd_u8x16 result;
@@ -367,7 +360,6 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 sub_sat_u8_16(simd_u8x16 a, simd_u8x16 b
 
 FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 avg_u8_16(simd_u8x16 a, simd_u8x16 b) FL_NO_EXCEPT {
     simd_u8x16 result;
-    // PIE-ready: This loop can be replaced with PIE averaging instructions
     for (int i = 0; i < 16; ++i) {
         result.data[i] = static_cast<u8>((static_cast<u16>(a.data[i]) + static_cast<u16>(b.data[i])) >> 1);
     }
@@ -376,7 +368,6 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 avg_u8_16(simd_u8x16 a, simd_u8x16 b) FL
 
 FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 avg_round_u8_16(simd_u8x16 a, simd_u8x16 b) FL_NO_EXCEPT {
     simd_u8x16 result;
-    // PIE-ready: This loop can be replaced with PIE rounding average instructions
     for (int i = 0; i < 16; ++i) {
         result.data[i] = static_cast<u8>((static_cast<u16>(a.data[i]) + static_cast<u16>(b.data[i]) + 1) >> 1);
     }
@@ -385,41 +376,29 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 avg_round_u8_16(simd_u8x16 a, simd_u8x16
 
 #if FL_XTENSA_HAS_PIE
 
-FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 min_u8_16(simd_u8x16 a, simd_u8x16 b) FL_NO_EXCEPT {
+FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 min_u8_16(const simd_u8x16& a, const simd_u8x16& b) FL_NO_EXCEPT {
+    // PIE only compares signed bytes.
     simd_u8x16 result;
-    const u8* pa = a.data;
-    const u8* pb = b.data;
-    u8* pr = result.data;
-    asm volatile(
-        "ee.vld.128.ip q0, %[pa], 0\n"
-        "ee.vld.128.ip q1, %[pb], 0\n"
-        "ee.vmin.u8 q2, q0, q1\n"
-        "ee.vst.128.ip q2, %[pr], 0\n"
-        : [pa] "+r"(pa), [pb] "+r"(pb), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
+    FL_XTENSA_PIE_BINARY_BIASED(result, a, b,
+                                "ee.xorq q0, q0, q3\n"
+                                "ee.xorq q1, q1, q3\n"
+                                "ee.vmin.s8 q0, q0, q1\n"
+                                "ee.xorq q0, q0, q3\n");
     return result;
 }
 
-FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 max_u8_16(simd_u8x16 a, simd_u8x16 b) FL_NO_EXCEPT {
+FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 max_u8_16(const simd_u8x16& a, const simd_u8x16& b) FL_NO_EXCEPT {
+    // PIE only compares signed bytes.
     simd_u8x16 result;
-    const u8* pa = a.data;
-    const u8* pb = b.data;
-    u8* pr = result.data;
-    asm volatile(
-        "ee.vld.128.ip q0, %[pa], 0\n"
-        "ee.vld.128.ip q1, %[pb], 0\n"
-        "ee.vmax.u8 q2, q0, q1\n"
-        "ee.vst.128.ip q2, %[pr], 0\n"
-        : [pa] "+r"(pa), [pb] "+r"(pb), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
+    FL_XTENSA_PIE_BINARY_BIASED(result, a, b,
+                                "ee.xorq q0, q0, q3\n"
+                                "ee.xorq q1, q1, q3\n"
+                                "ee.vmax.s8 q0, q0, q1\n"
+                                "ee.xorq q0, q0, q3\n");
     return result;
 }
 
-#else
+#else  // !FL_XTENSA_HAS_PIE
 
 FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 min_u8_16(simd_u8x16 a, simd_u8x16 b) FL_NO_EXCEPT {
     simd_u8x16 result;
@@ -440,27 +419,8 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u8x16 max_u8_16(simd_u8x16 a, simd_u8x16 b) FL
 #endif  // FL_XTENSA_HAS_PIE
 
 //==============================================================================
-// Float32 SIMD Operations (Xtensa/PIE-ready)
+// Float32 SIMD Operations (scalar: PIE has no float arithmetic)
 //==============================================================================
-
-#if FL_XTENSA_HAS_PIE
-
-FASTLED_FORCE_INLINE FL_IRAM simd_f32x4 set1_f32_4(float value) FL_NO_EXCEPT {
-    simd_f32x4 result;
-    FL_ALIGNAS(4) float tmp = value;
-    const float* p = &tmp;
-    float* pr = result.data;
-    asm volatile(
-        "ee.vldbc.32 q0, %[p]\n"
-        "ee.vst.128.ip q0, %[pr], 0\n"
-        : [p] "+r"(p), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
-    return result;
-}
-
-#else
 
 FASTLED_FORCE_INLINE FL_IRAM simd_f32x4 set1_f32_4(float value) FL_NO_EXCEPT {
     simd_f32x4 result;
@@ -470,10 +430,7 @@ FASTLED_FORCE_INLINE FL_IRAM simd_f32x4 set1_f32_4(float value) FL_NO_EXCEPT {
     return result;
 }
 
-#endif  // FL_XTENSA_HAS_PIE
-
 FASTLED_FORCE_INLINE FL_IRAM simd_f32x4 add_f32_4(simd_f32x4 a, simd_f32x4 b) FL_NO_EXCEPT {
-    // PIE-ready: Can be replaced with PIE vector add operation
     simd_f32x4 result;
     for (int i = 0; i < 4; ++i) {
         result.data[i] = a.data[i] + b.data[i];
@@ -482,7 +439,6 @@ FASTLED_FORCE_INLINE FL_IRAM simd_f32x4 add_f32_4(simd_f32x4 a, simd_f32x4 b) FL
 }
 
 FASTLED_FORCE_INLINE FL_IRAM simd_f32x4 sub_f32_4(simd_f32x4 a, simd_f32x4 b) FL_NO_EXCEPT {
-    // PIE-ready: Can be replaced with PIE vector subtract operation
     simd_f32x4 result;
     for (int i = 0; i < 4; ++i) {
         result.data[i] = a.data[i] - b.data[i];
@@ -491,7 +447,6 @@ FASTLED_FORCE_INLINE FL_IRAM simd_f32x4 sub_f32_4(simd_f32x4 a, simd_f32x4 b) FL
 }
 
 FASTLED_FORCE_INLINE FL_IRAM simd_f32x4 mul_f32_4(simd_f32x4 a, simd_f32x4 b) FL_NO_EXCEPT {
-    // PIE-ready: Can be replaced with PIE vector multiply operation
     simd_f32x4 result;
     for (int i = 0; i < 4; ++i) {
         result.data[i] = a.data[i] * b.data[i];
@@ -537,24 +492,14 @@ FASTLED_FORCE_INLINE FL_IRAM simd_f32x4 max_f32_4(simd_f32x4 a, simd_f32x4 b) FL
 
 #if FL_XTENSA_HAS_PIE
 
-FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 xor_u32_4(simd_u32x4 a, simd_u32x4 b) FL_NO_EXCEPT {
+FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 xor_u32_4(const simd_u32x4& a, const simd_u32x4& b) FL_NO_EXCEPT {
     simd_u32x4 result;
-    const u32* pa = a.data;
-    const u32* pb = b.data;
-    u32* pr = result.data;
-    asm volatile(
-        "ee.vld.128.ip q0, %[pa], 0\n"
-        "ee.vld.128.ip q1, %[pb], 0\n"
-        "ee.xorq q2, q0, q1\n"
-        "ee.vst.128.ip q2, %[pr], 0\n"
-        : [pa] "+r"(pa), [pb] "+r"(pb), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
+    FL_XTENSA_PIE_BINARY(result, a, b,
+                         "ee.xorq q0, q0, q1\n");
     return result;
 }
 
-#else
+#else  // !FL_XTENSA_HAS_PIE
 
 FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 xor_u32_4(simd_u32x4 a, simd_u32x4 b) FL_NO_EXCEPT {
     simd_u32x4 result;
@@ -607,24 +552,14 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 srl_u32_4(simd_u32x4 vec, int shift) FL_
 
 #if FL_XTENSA_HAS_PIE
 
-FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 and_u32_4(simd_u32x4 a, simd_u32x4 b) FL_NO_EXCEPT {
+FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 and_u32_4(const simd_u32x4& a, const simd_u32x4& b) FL_NO_EXCEPT {
     simd_u32x4 result;
-    const u32* pa = a.data;
-    const u32* pb = b.data;
-    u32* pr = result.data;
-    asm volatile(
-        "ee.vld.128.ip q0, %[pa], 0\n"
-        "ee.vld.128.ip q1, %[pb], 0\n"
-        "ee.andq q2, q0, q1\n"
-        "ee.vst.128.ip q2, %[pr], 0\n"
-        : [pa] "+r"(pa), [pb] "+r"(pb), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
+    FL_XTENSA_PIE_BINARY(result, a, b,
+                         "ee.andq q0, q0, q1\n");
     return result;
 }
 
-#else
+#else  // !FL_XTENSA_HAS_PIE
 
 FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 and_u32_4(simd_u32x4 a, simd_u32x4 b) FL_NO_EXCEPT {
     simd_u32x4 result;
@@ -635,36 +570,6 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 and_u32_4(simd_u32x4 a, simd_u32x4 b) FL
 }
 
 #endif  // FL_XTENSA_HAS_PIE
-
-#if FL_XTENSA_HAS_PIE
-
-FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 load_u32_4_aligned(const u32* ptr) FL_NO_EXCEPT {
-    simd_u32x4 result;
-    const u32* p = FL_ASSUME_ALIGNED(ptr, 16);
-    u32* pr = result.data;
-    asm volatile(
-        "ee.vld.128.ip q0, %[p], 0\n"
-        "ee.vst.128.ip q0, %[pr], 0\n"
-        : [p] "+r"(p), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
-    return result;
-}
-
-FASTLED_FORCE_INLINE FL_IRAM void store_u32_4_aligned(u32* ptr, simd_u32x4 vec) FL_NO_EXCEPT {
-    u32* p = FL_ASSUME_ALIGNED(ptr, 16);
-    const u32* pv = vec.data;
-    asm volatile(
-        "ee.vld.128.ip q0, %[pv], 0\n"
-        "ee.vst.128.ip q0, %[p], 0\n"
-        : [pv] "+r"(pv), [p] "+r"(p)
-        :
-        : "memory"
-    );
-}
-
-#else
 
 FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 load_u32_4_aligned(const u32* ptr) FL_NO_EXCEPT {
     const u32* p = FL_ASSUME_ALIGNED(ptr, 16);
@@ -682,8 +587,6 @@ FASTLED_FORCE_INLINE FL_IRAM void store_u32_4_aligned(u32* ptr, simd_u32x4 vec) 
     }
 }
 
-#endif  // FL_XTENSA_HAS_PIE
-
 FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 set_u32_4(u32 a, u32 b, u32 c, u32 d) FL_NO_EXCEPT {
     simd_u32x4 result;
     result.data[0] = a;
@@ -695,24 +598,14 @@ FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 set_u32_4(u32 a, u32 b, u32 c, u32 d) FL
 
 #if FL_XTENSA_HAS_PIE
 
-FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 or_u32_4(simd_u32x4 a, simd_u32x4 b) FL_NO_EXCEPT {
+FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 or_u32_4(const simd_u32x4& a, const simd_u32x4& b) FL_NO_EXCEPT {
     simd_u32x4 result;
-    const u32* pa = a.data;
-    const u32* pb = b.data;
-    u32* pr = result.data;
-    asm volatile(
-        "ee.vld.128.ip q0, %[pa], 0\n"
-        "ee.vld.128.ip q1, %[pb], 0\n"
-        "ee.orq q2, q0, q1\n"
-        "ee.vst.128.ip q2, %[pr], 0\n"
-        : [pa] "+r"(pa), [pb] "+r"(pb), [pr] "+r"(pr)
-        :
-        : "memory"
-    );
+    FL_XTENSA_PIE_BINARY(result, a, b,
+                         "ee.orq q0, q0, q1\n");
     return result;
 }
 
-#else
+#else  // !FL_XTENSA_HAS_PIE
 
 FASTLED_FORCE_INLINE FL_IRAM simd_u32x4 or_u32_4(simd_u32x4 a, simd_u32x4 b) FL_NO_EXCEPT {
     simd_u32x4 result;

@@ -18,10 +18,6 @@
 #error "This needs to be included by chipsets.h when FASTLED_OVERCLOCK is defined"
 #endif
 
-// NOTE: FASTLED_ESP32_LCD_DRIVER and FASTLED_USES_ESP32S3_I2S are now handled
-// by the channel driver priority system. Define these macros to force the
-// I2S LCD_CAM driver to highest priority (see enabled.h for details).
-// The old per-controller template overrides have been removed.
 #if (defined(PICO_RP2040) || defined(PICO_RP2350) || defined(ARDUINO_ARCH_RP2040) || defined(ARDUINO_ARCH_RP2350)) && defined(FASTLED_RP2040_CLOCKLESS_PIO_AUTO)
 #include "platforms/arm/rp/rpcommon/clockless_rp_pio_auto.h"
 // Explicit name for RP2040/RP2350 PIO automatic parallel WS2812 controller

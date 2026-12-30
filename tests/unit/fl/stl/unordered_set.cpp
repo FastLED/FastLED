@@ -409,4 +409,21 @@ FL_TEST_CASE("Iterator operator*() returns reference to set data, not temporary"
     FL_REQUIRE(!ptr->empty());  // key is valid
 }
 
+FL_TEST_CASE("fl::unordered_set - many erases and inserts keep every live key") {
+    for (int live = 1; live <= 6; ++live) {
+        fl::unordered_set<int> set;
+        for (int next = 0; next < 200; ++next) {
+            if (next >= live) {
+                FL_REQUIRE(set.erase(next - live));
+            }
+            FL_REQUIRE(set.insert(next));
+            const int first = next >= live ? next - live + 1 : 0;
+            FL_REQUIRE_EQ(set.size(), static_cast<fl::size>(next - first + 1));
+            for (int i = first; i <= next; ++i) {
+                FL_REQUIRE(set.contains(i));
+            }
+        }
+    }
+}
+
 } // FL_TEST_FILE

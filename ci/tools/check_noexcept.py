@@ -28,6 +28,12 @@ from typing import cast
 
 from running_process import PIPE, RunningProcess, TimeoutExpired
 
+from ci.meson.native_launchers import (
+    nixos_clang_config,
+    resolve_soldr_tool,
+    soldr_clang_requested,
+)
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -146,6 +152,10 @@ _COMPILER_ARGS = [
 ]
 
 
+# `windows` parses the sources as Windows x64 on a Linux machine.
+AST_TARGET_ENV = "FASTLED_AST_TARGET"
+
+
 @functools.lru_cache(maxsize=1)
 def _xcrun_macos_sdk_path() -> str:
     """Resolve the active macOS SDK path via xcrun once per process."""
@@ -183,12 +193,20 @@ def _macos_sdk_path() -> str:
 def _compiler_args(base_args: list[str] | None = None) -> list[str]:
     """Match the host platform header profile for AST parsing (#4773)."""
     args = list(_COMPILER_ARGS if base_args is None else base_args)
+    if os.environ.get(AST_TARGET_ENV) == "windows":
+        # CI has no Windows machine; ci/cross_build.py parses its branches here.
+        from ci.cross_build import mingw_clang_flags
+
+        return [*args, *mingw_clang_flags()]
     if sys.platform == "darwin":
         if "-isysroot" not in args:
             sdk_path = _macos_sdk_path()
             if sdk_path:
                 args.extend(["-isysroot", sdk_path])
         return args
+    if soldr_clang_requested():
+        config = nixos_clang_config()
+        return args if config is None else [*args, f"--config={config}"]
     if sys.platform != "win32":
         return args
     try:
@@ -258,7 +276,11 @@ def normalize_signature(signature: str) -> str:
 
 
 def _find_clang_query() -> list[str]:
-    """Find clang-query, preferring direct binaries but falling back to uv."""
+    """Find clang-query: soldr's on Linux, else an installed one, else uv's."""
+    bundled = resolve_soldr_tool("clang-query")
+    if bundled is not None:
+        return [bundled]
+
     system_path = Path("C:/Program Files/LLVM/bin/clang-query.exe")
     if system_path.exists():
         return [str(system_path)]

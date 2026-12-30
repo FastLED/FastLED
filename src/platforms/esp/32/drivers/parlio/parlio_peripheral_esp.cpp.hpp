@@ -34,6 +34,8 @@ FL_EXTERN_C_BEGIN
 #include "esp_cache.h"      // For esp_cache_msync (DMA cache coherency)
 #include "esp_heap_caps.h"
 #include "esp_timer.h"      // For esp_timer_get_time()
+#include "soc/gpio_reg.h"  // IWYU pragma: keep
+#include "soc/soc.h"  // IWYU pragma: keep
 // IWYU pragma: begin_keep
 #include "freertos/FreeRTOS.h"
 // IWYU pragma: end_keep
@@ -71,9 +73,12 @@ public:
     bool enable() FL_NO_EXCEPT override;
     bool disable() FL_NO_EXCEPT override;
     bool isInitialized() const FL_NO_EXCEPT override;
+    bool ownsPins() const FL_NO_EXCEPT override;
     bool transmit(const u8* buffer, size_t bit_count, u16 idle_value) FL_NO_EXCEPT override;
     bool waitAllDone(u32 timeout_ms) FL_NO_EXCEPT override;
     bool registerTxDoneCallback(void* callback, void* user_ctx) FL_NO_EXCEPT override;
+    bool setRefillCallback(void (*callback)(void*), void* user_ctx) FL_NO_EXCEPT override;
+    void requestRefill() FL_NO_EXCEPT override;
     u8* allocateDmaBuffer(size_t size) FL_NO_EXCEPT override;
     void freeDmaBuffer(u8* buffer) FL_NO_EXCEPT override;
     void delay(u32 ms) FL_NO_EXCEPT override;
@@ -87,8 +92,12 @@ private:
 
     ::parlio_tx_unit_handle_t mTxUnit;  ///< ESP-IDF TX unit handle
     bool mEnabled;                       ///< Track enable state (for cleanup)
+    esp_timer_handle_t mRefillTimer;     ///< Runs the refill callback; made on first use
     bool mPreferPsram;                   ///< Prefer PSRAM for DMA buffers
+    static u32 padState(int pin) FL_NO_EXCEPT;
+
     int mDataPins[16];                   ///< Data GPIOs of mTxUnit (-1 = unused)
+    u32 mPadStates[16] = {};             ///< padState() of each after initialize()
 };
 
 //=============================================================================
@@ -114,6 +123,7 @@ ParlioPeripheralESP::~ParlioPeripheralESP() {
 ParlioPeripheralESPImpl::ParlioPeripheralESPImpl() FL_NO_EXCEPT
     : mTxUnit(nullptr),
       mEnabled(false),
+      mRefillTimer(nullptr),
       mPreferPsram(true) {
     for (int& pin : mDataPins) {
         pin = -1;
@@ -121,6 +131,11 @@ ParlioPeripheralESPImpl::ParlioPeripheralESPImpl() FL_NO_EXCEPT
 }
 
 ParlioPeripheralESPImpl::~ParlioPeripheralESPImpl() {
+    if (mRefillTimer != nullptr) {
+        esp_timer_stop(mRefillTimer);
+        esp_timer_delete(mRefillTimer);
+    }
+
     // Clean up TX unit if initialized
     if (mTxUnit != nullptr) {
         // Wait for any pending transmissions (with timeout)
@@ -216,6 +231,7 @@ bool ParlioPeripheralESPImpl::initialize(const ParlioPeripheralConfig& config) F
     FL_LOG_PARLIO("PARLIO_PERIPH: parlio_new_tx_unit() SUCCESS - handle=" << ((void*)mTxUnit));
     for (size_t i = 0; i < 16; i++) {
         mDataPins[i] = (i < config.data_width) ? config.gpio_pins[i] : -1;
+        mPadStates[i] = mDataPins[i] >= 0 ? padState(mDataPins[i]) : 0;
     }
 
     FL_LOG_PARLIO("PARLIO: Initialized (data_width=" << config.data_width << ", clock=" << config.clock_freq_hz << " Hz)");
@@ -251,14 +267,33 @@ bool ParlioPeripheralESPImpl::deinitialize() FL_NO_EXCEPT {
 // (FastLED#4669). Latch each pad across the delete so it keeps driving the
 // idle level, re-drive it low as a plain GPIO, then release the latch.
 // parlio_new_tx_unit() routes the pad back to PARLIO.
+//
+// parlio_del_tx_unit() also turns off the output of GPIO 0, whoever uses it:
+// ESP-IDF (5.5 and 6.0 checked) leaves the pin numbers of the unused clock and
+// valid signals at 0 and takes them for GPIO 0. A strip there that waits for
+// its group then floated for about 1 ms before its data. Put GPIO 0 back.
 bool ParlioPeripheralESPImpl::deleteTxUnitKeepingPinsDriven() FL_NO_EXCEPT {
+    bool restore_gpio0 = (REG_READ(GPIO_ENABLE_REG) & 1) != 0;
+    const u32 gpio0_signal = REG_READ(GPIO_FUNC0_OUT_SEL_CFG_REG);
     for (int pin : mDataPins) {
         if (pin >= 0) {
             gpio_hold_en(static_cast<gpio_num_t>(pin));
         }
+        if (pin == 0) {
+            restore_gpio0 = false; // handled with the data pins
+        }
+    }
+    if (restore_gpio0) {
+        gpio_hold_en(GPIO_NUM_0);
     }
 
     const esp_err_t err = parlio_del_tx_unit(mTxUnit);
+
+    if (restore_gpio0) {
+        REG_WRITE(GPIO_FUNC0_OUT_SEL_CFG_REG, gpio0_signal);
+        REG_WRITE(GPIO_ENABLE_W1TS_REG, 1);
+        gpio_hold_dis(GPIO_NUM_0);
+    }
 
     for (int& pin : mDataPins) {
         if (pin < 0) {
@@ -318,6 +353,29 @@ bool ParlioPeripheralESPImpl::disable() FL_NO_EXCEPT {
     }
 
     mEnabled = false;
+    return true;
+}
+
+// GPIO matrix signal of the pad, and in bit 31 whether its output is on.
+u32 ParlioPeripheralESPImpl::padState(int pin) FL_NO_EXCEPT {
+    const u32 n = static_cast<u32>(pin);
+    u32 enabled = 0;
+    if (n < 32) {
+        enabled = (REG_READ(GPIO_ENABLE_REG) >> n) & 1;
+    } else {
+#ifdef GPIO_ENABLE1_REG
+        enabled = (REG_READ(GPIO_ENABLE1_REG) >> (n - 32)) & 1;
+#endif
+    }
+    return (REG_READ(GPIO_FUNC0_OUT_SEL_CFG_REG + 4 * n) & GPIO_FUNC0_OUT_SEL) | (enabled << 31);
+}
+
+bool ParlioPeripheralESPImpl::ownsPins() const FL_NO_EXCEPT {
+    for (size_t i = 0; i < 16; i++) {
+        if (mDataPins[i] >= 0 && padState(mDataPins[i]) != mPadStates[i]) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -409,6 +467,29 @@ bool ParlioPeripheralESPImpl::registerTxDoneCallback(void* callback, void* user_
 
     FL_LOG_PARLIO("PARLIO_PERIPH: registerTxDoneCallback() SUCCESS");
     return true;
+}
+
+bool ParlioPeripheralESPImpl::setRefillCallback(void (*callback)(void*), void* user_ctx) FL_NO_EXCEPT {
+    if (mRefillTimer != nullptr) {
+        return true; // the engine is a singleton: same callback every time
+    }
+    esp_timer_create_args_t args = {};
+    args.callback = callback;
+    args.arg = user_ctx;
+    args.dispatch_method = ESP_TIMER_TASK;
+    args.name = "parlio_refill";
+    const esp_err_t err = esp_timer_create(&args, &mRefillTimer);
+    if (err != ESP_OK) {
+        FL_WARN("ParlioPeripheralESP: esp_timer_create() failed: " << esp_err_to_name(err));
+        mRefillTimer = nullptr;
+        return false;
+    }
+    return true;
+}
+
+void FL_IRAM ParlioPeripheralESPImpl::requestRefill() FL_NO_EXCEPT {
+    // Fails harmlessly if the timer is armed: that run has yet to start.
+    esp_timer_start_once(mRefillTimer, 0);
 }
 
 //=============================================================================

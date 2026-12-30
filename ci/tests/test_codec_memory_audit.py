@@ -22,7 +22,7 @@ def test_checked_in_ledger_is_machine_readable_and_green() -> None:
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux-only provider")
-@pytest.mark.parametrize("provider", ["", "soldr"])
+@pytest.mark.parametrize("provider", ["clang-tool-chain", "soldr"])
 def test_memory_compiler_honors_native_provider(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
@@ -39,7 +39,7 @@ def test_memory_compiler_honors_native_provider(
     managed = tmp_path / "soldr-tool"
     managed.touch(mode=0o755)
 
-    assert AUDIT.compiler_from_meson() == (managed if provider else system)
+    assert AUDIT.compiler_from_meson() == (managed if provider == "soldr" else system)
 
 
 def test_non_exact_metric_allows_two_percent_and_rejects_more() -> None:

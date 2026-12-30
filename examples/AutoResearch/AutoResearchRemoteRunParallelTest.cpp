@@ -34,6 +34,7 @@
 #include "AutoResearchParlioStream.h"
 #include "fl/chipsets/spi.h"
 #include "fl/channels/config.h"
+#include "fl/wdt/watchdog.h"
 #include <Arduino.h>
 
 #include "fl/net/ble.h"
@@ -294,6 +295,7 @@ fl::json AutoResearchRemoteControl::runParallelTestImpl(const fl::json& args) {
     for (int iter = 0; iter < iterations; iter++) {
         FastLED.show();
         show_success = FastLED.wait(5000) && show_success;  // 5 second timeout for DMA completion
+        FastLED.watchdog().feed();
     }
     uint32_t show_duration_us = micros() - show_start;
 

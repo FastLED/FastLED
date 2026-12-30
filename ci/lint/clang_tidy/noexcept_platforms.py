@@ -21,6 +21,8 @@ from pathlib import Path
 
 from running_process import PIPE, CompletedProcess, RunningProcess
 
+from ci.meson.native_launchers import resolve_soldr_tool
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 
@@ -54,6 +56,10 @@ _NOEXCEPT_INCLUDE = '#include "fl/stl/noexcept.h"'
 
 def _find_clang_query() -> str:
     """Find clang-query binary."""
+    bundled = resolve_soldr_tool("clang-query")
+    if bundled is not None:
+        return bundled
+
     # System LLVM install (Windows)
     system_path = Path("C:/Program Files/LLVM/bin/clang-query.exe")
     if system_path.exists():

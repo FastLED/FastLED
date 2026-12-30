@@ -29,33 +29,12 @@
 // while being wrong on 85% of random reachable targets, because a single
 // emitter's drive is capped at 1. See the same document.
 
+#include "fl/gfx/color_profile.h"
 #include "fl/gfx/device_solve.h"
 #include "fl/stl/int.h"
 #include "fl/stl/noexcept.h"
 
 namespace fl {
-
-/// Which end of the feasible white interval to take (C3).
-///
-/// The interval exists because the preimage is not unique: any white level
-/// inside it reproduces the target exactly, with the RGB drives making up
-/// the difference. Picking an end is a policy, not a calculation, which is
-/// why it is per profile rather than per pixel.
-enum class WhiteAllocationPolicy {
-    /// As much white as the target allows. C3's default -- the white emitter
-    /// is usually the efficient one and the better colour renderer.
-    WhitePreferred,
-
-    /// As little as the target allows, which for most targets is none. The
-    /// per-profile override C3 asks for: a device whose white emitter
-    /// renders worse than its primaries, or whose primaries are wanted for
-    /// saturation, takes this end instead.
-    ///
-    /// Not the same as ignoring the white emitter. Where RGB alone cannot
-    /// reach the target, this returns the *smallest* white level that makes
-    /// it reachable rather than failing.
-    RgbPreferred,
-};
 
 /// Everything the per-pixel allocation needs, derived once when a profile
 /// binds.
