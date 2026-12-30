@@ -27,6 +27,8 @@ Previously, `GraphicsManagerGfx` passed a hardcoded `diameter = 16` CSS pixels i
 
 ## Policy Contract & Future Expansion Roadmap
 
+On recognized software WebGL renderers, the bloom buffer is limited to the pane resolution or 2048 pixels, whichever is smaller. This keeps large LED sprites responsive. It also limits the resolution of saved canvas images. Hardware and unidentified renderers retain the graphics library default. LED spacing always uses pane coordinates.
+
 All spacing algorithms implement the versioned `AutoDiameterPolicy` interface in `autoDiameter.ts` and register via `registerAutoDiameterPolicy(policy)`:
 
 ```ts

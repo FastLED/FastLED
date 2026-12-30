@@ -293,10 +293,22 @@ export class GraphicsManagerGfx implements RendererBackend {
       }
       const screenmap = toGfxScreenmap(this.screenMaps);
       const layout = JSON.stringify(screenmap);
+      // Software WebGL can stall input for seconds when large, auto-sized
+      // sprites fill a supersampled bloom buffer. Reuse the renderer's WebGL2
+      // context and keep its normal resolution on hardware or unknown GPUs.
+      const gl = this.canvas.getContext('webgl2', {
+        alpha: true, antialias: false, preserveDrawingBuffer: true,
+      }) as WebGL2RenderingContext | null;
+      const info = gl?.getExtension('WEBGL_debug_renderer_info');
+      const software = gl && info &&
+        /swiftshader|llvmpipe|softpipe|software rasterizer/i.test(
+          String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)),
+        );
       this.core = createGfxCore({
         canvas: this.canvas as unknown as HTMLCanvasElement,
         screenmap: screenmap as never,
         paneSize: this.paneSize,
+        ...(software ? { renderPx: Math.min(this.paneSize, 2048) } : {}),
         diameter: this.resolveDiameterPx(layout),
         bloom: this._autoBloom ? { mode: 'auto' } : { mode: 'off' },
         // Save PNG reads the canvas at any time, also while the sketch is paused.
