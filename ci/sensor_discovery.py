@@ -47,7 +47,8 @@ def legacy(path: Path, source: str, bias_boot: int) -> Iterator[dict[str, object
         stamp, ip, ms, pins = data
         if (
             ip != source
-            or type(stamp) not in (int, float)
+            or isinstance(stamp, bool)
+            or not isinstance(stamp, (int, float))
             or not 0 <= stamp < 253402300800  # Unix seconds before year 10000
             or stamp <= epoch
         ):

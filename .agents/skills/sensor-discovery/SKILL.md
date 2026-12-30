@@ -116,7 +116,7 @@ object as a JSONL line. This is the v1 wire format for a compatible sender.
   isolated network. Omit secrets from packets and logs.
 
 Run a reproducible loopback example with a fresh output path. Start the
-first command in one terminal, then run the second within five seconds in
+first command in one terminal, then run the second within two seconds in
 another. These three example pins are only for this offline exercise.
 
 ```sh
@@ -153,7 +153,8 @@ operate the IR remote without crossing the PIR field. For a reflective
 sensor use its documented target movement instead and interpret manually.
 PIR correlation looks for a changed sampled level. IR correlation looks
 for a train of at least four edges with measured widths. These heuristics
-require quiet controls and a unique responder. Review raw timestamps and
+require quiet controls and a unique responder. Even a differently shaped
+response to the other stimulus disqualifies a match. Review raw timestamps and
 counterexamples. A held level could be a passive load. Following both
 pulls suggests floating or high impedance. Neither proves wiring.
 
@@ -188,9 +189,10 @@ uv run python -m ci.sensor_discovery legacy --source "$SOURCE" --bias-boot 2 "$T
 Each row contains host epoch seconds, source IP, uptime ms and eleven pin
 vectors ordered D0 through D10. Uptime regression splits boots. The tagged
 boot alternates 10-second weak up/down windows for 60 seconds and then stays
-up. Only use this adapter for that schedule. The 1,088 reports span 241 passive samples and 847 samples on the second
-boot. Replaying 107 redacted second-boot samples over loopback UDP gave the
-same candidate set. The archive lacks sequence IDs
-and controlled trial labels. D9 produced baseline noise. D8 followed bias.
+up. Only use this adapter for that schedule. The 1,088 reports span 241 passive samples and
+847 samples on the second boot. Replaying 107 redacted second-boot samples over loopback UDP gave the
+same candidate set. The loopback test uses ten consecutive windows from
+that replay in `ci/tests/fixtures/xiao_sensor_bias.jsonl`. The original
+archive lacks sequence IDs and controlled trial labels. D9 produced baseline noise. D8 followed bias.
 D5 stayed low and D10 changed intermittently. Both D5 and D10 resisted pulls.
 Their roles remain hypotheses until repeated controlled evidence exists.

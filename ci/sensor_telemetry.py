@@ -71,6 +71,7 @@ class Evidence:
     baseline_edges: int = 0
     edges: int = 0
     longest_us: int = 0
+    responses: set[str] = field(default_factory=set)
     trials: dict[str, set[int]] = field(
         default_factory=lambda: {"pir": set(), "ir": set()}
     )
@@ -85,11 +86,15 @@ class Evidence:
             self.up.add(reading.level)
         elif phase == "down":
             self.down.add(reading.level)
-        elif trial and self.baseline:
+        elif self.baseline:
             # IR receivers emit pulse trains. A PIR should change the sampled level.
             burst = reading.edges >= 4 and reading.shortest > 0
             held = reading.level not in self.baseline
-            if (phase == "ir" and burst) or (phase == "pir" and held):
+            # Any response challenges isolation, even if the waveform does
+            # not qualify as positive evidence for the competing stimulus.
+            if reading.edges or held:
+                self.responses.add(phase)
+            if trial and ((phase == "ir" and burst) or (phase == "pir" and held)):
                 self.trials[phase].add(trial)
 
     def bias_response(self) -> str:
@@ -194,13 +199,13 @@ class Session:
             if ev.baseline_edges or len(ev.baseline) != 1:
                 continue
             for role, other in (("pir", "ir"), ("ir", "pir")):
-                if len(ev.trials[role]) >= 2 and not ev.trials[other]:
+                if len(ev.trials[role]) >= 2 and other not in ev.responses:
                     result[name] = role
         # Do not label simultaneous responses on multiple pins as a unique match.
         return {
             name: role
             for name, role in result.items()
-            if sum(bool(e.trials[role]) for e in self.evidence.values()) == 1
+            if sum(role in e.responses for e in self.evidence.values()) == 1
         }
 
     def report(self) -> dict[str, object]:

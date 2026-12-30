@@ -115,11 +115,14 @@ def test_capture_and_replay(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
         tx.sendto(packet(), cast(tuple[str, int], rx.getsockname()))
         receive(rx, "127.0.0.2", s, None, 0.03)
         assert s.count == 0
-        for i, phase in enumerate(("baseline", "up", "down", "up", "down")):
-            tx.sendto(packet(i, phase), cast(tuple[str, int], rx.getsockname()))
+        # Ten consecutive redacted hardware windows spanning a bias switch.
+        # The host adapter added sequence numbers to the legacy recording.
+        trace = Path(__file__).parent / "fixtures" / "xiao_sensor_bias.jsonl"
+        for row in trace.read_bytes().splitlines():
+            tx.sendto(row, cast(tuple[str, int], rx.getsockname()))
         with out.open("x") as log:
             receive(rx, "127.0.0.1", s, log, 0.1)
-    assert len(out.read_text().splitlines()) == 5
+    assert out.read_bytes().splitlines() == trace.read_bytes().splitlines()
     assert (
         main(
             [
@@ -138,6 +141,8 @@ def test_capture_and_replay(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     text = capsys.readouterr().out
     assert '"candidates": ["D5", "D10"]' in text
     assert "follows bias" in text
+    assert '"edges": 276' in text
+    assert '"correlations": {}' in text
 
 
 def test_controlled_trials() -> None:
@@ -206,7 +211,8 @@ def test_mixed_pin() -> None:
 
 
 @pytest.mark.parametrize(
-    ("boot", "stamp"), [(0, 1), (2, 1), (1, -0.5), (1, 10**500), (1, float("nan"))]
+    ("boot", "stamp"),
+    [(0, 1), (2, 1), (1, True), (1, -0.5), (1, 10**500), (1, float("nan"))],
 )
 def test_invalid_legacy_input(tmp_path: Path, boot: int, stamp: float) -> None:
     path = tmp_path / "trace"
@@ -214,3 +220,24 @@ def test_invalid_legacy_input(tmp_path: Path, boot: int, stamp: float) -> None:
     with pytest.raises(SystemExit) as exit_status:
         main(["legacy", "--source", "127.0.0.1", "--bias-boot", str(boot), str(path)])
     assert exit_status.value.code == 2
+
+
+@pytest.mark.parametrize("role,other", [("pir", "ir"), ("ir", "pir")])
+def test_opposing_stimulus_invalidates_match_even_with_wrong_shape(
+    role: str, other: str
+) -> None:
+    s = Session(PROFILE)
+    trigger = [1, 1, 0, 0] if role == "pir" else [0, 12, 200, 800]
+    for i, phase in enumerate((role, role, other)):
+        s.accept(packet(2 * i))
+        s.accept(
+            packet(
+                2 * i + 1,
+                phase,
+                trial=i + 1,
+                pins={"6": QUIET, "7": QUIET, "9": trigger},
+            )
+        )
+        if i == 1:
+            assert s.roles() == {"D10": role}
+    assert s.roles() == {}
