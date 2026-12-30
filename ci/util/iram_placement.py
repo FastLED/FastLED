@@ -49,6 +49,9 @@ IRAM_FUNCTIONS: tuple[IramFunction, ...] = (
         required_in=(("esp32s3", "AutoResearch"),),
     ),
     IramFunction("ChannelDriverLcdClockless::notifyWorkerFromIsr"),
+    # PARLIO completion interrupt and its deferred refill request
+    IramFunction("ParlioEngine::txDoneCallback"),
+    IramFunction("ParlioPeripheralESPImpl::requestRefill"),
     # fl::isr timers on ESP-IDF 3 and 4
     IramFunction("timer_isr_wrapper_idf3"),
     IramFunction("timer_isr_callback_idf4"),
