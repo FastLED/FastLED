@@ -69,13 +69,31 @@ def preflight(profile: Profile, rows: Iterable[bytes]) -> JsonObject:
 
     low = [p for p in sources if observed[p] == {"down"}]
     high_pins = [p for p in sources if observed[p] == {"up"}]
-    variable = [p for p in sources if p not in low + high_pins and not follows(p, p)]
+
+    def tracks(src: str, pin: str) -> bool:
+        return src in sources and follows(src, src) and follows(src, pin)
+
+    def varies(pin: str) -> bool:
+        # A clean self-pull can mask noise when the pin is released. Exclude
+        # only the windows explained by self-pulls or a known follower.
+        idle = levels["", pin, "off"].copy()
+        for src in sources:
+            if src != pin and not tracks(src, pin):
+                for pull in ("up", "down"):
+                    idle.update(levels[src, pin, pull])
+        return (
+            "mixed" in idle
+            or len(idle) > 1
+            or (pin in sources and not follows(pin, pin))
+        )
+
+    variable = [p for p in pins if p not in low + high_pins and varies(p)]
     hold = set(low + high_pins)
     coupled: list[JsonValue] = []
     one_way: list[JsonValue] = []
     for a, b in combinations(pins, 2):
-        ab = a in sources and follows(a, a) and follows(a, b)
-        ba = b in sources and follows(b, b) and follows(b, a)
+        ab = tracks(a, b)
+        ba = tracks(b, a)
         if ab or ba:
             hold.update((a, b))
             if ab and ba:

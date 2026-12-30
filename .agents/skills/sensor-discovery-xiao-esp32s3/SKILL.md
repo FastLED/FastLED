@@ -53,8 +53,10 @@ assignment should follow from this record.
 
 ## Optional ESP32 storage
 
-Include `ci/sensor_boards/xiao_esp32s3.h` from an application with an
-existing trusted Remote connection. For a bench fixture where GPIO5 and
+Copy `sensor_rpc.h`, `xiao_esp32s3.h` and `xiao_esp32s3.cpp` from
+`ci/sensor_boards/` into the application's source directory. Compile the
+`.cpp` once and include `xiao_esp32s3.h` from the code that owns the
+trusted Remote connection. For a bench fixture where GPIO5 and
 GPIO7 are already configured as inputs, the binding is
 
 ```cpp

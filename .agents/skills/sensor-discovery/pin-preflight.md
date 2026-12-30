@@ -44,7 +44,9 @@ See [Sea Shell](../sensor-discovery-xiao-esp32s3/SKILL.md) for a complete captur
   With all power disconnected, inspect and measure continuity between suspect
   pads and through the harness. Isolate attached devices to locate the path.
   Never try opposing output levels to reproduce a crash.
-- `variable` and `passive_only` need separate evidence. Check for pulses
+- `variable` covers inconsistent self-pulls and unexplained changes while
+  released, including mixed windows during another pin's test. Expected
+  follower transitions are excluded. `passive_only` needs separate evidence. Check for pulses
   with pulls released. Follow up with controlled stimuli on safe inputs.
 - **Exit 0** means no repeatable anomaly was detected in the tested set.
   Intermittent bridges, connections to excluded pads and an open sensor

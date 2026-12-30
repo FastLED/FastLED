@@ -307,9 +307,11 @@ def test_sea_shell_preflight(capsys: pytest.CaptureFixture[str]) -> None:
     assert report["hold"] == ["D0", "D1", "D5"]
 
 
-@pytest.mark.parametrize("one_way", [False, True])
+@pytest.mark.parametrize(
+    "case", ["quiet", "one_way", "mixed_idle", "idle_flip", "other_source"]
+)
 def test_two_inputs(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], one_way: bool
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
 ) -> None:
     path = tmp_path / "two.jsonl"
     # Replay only D0/D1 phases, severing either one or both directions.
@@ -320,9 +322,16 @@ def test_two_inputs(
                 continue
             high = get_object(row, "high")
             row["high"] = {
-                "D0": high["D0"] if one_way or row["source"] == "D0" else 0,
+                "D0": high["D0"] if case == "one_way" or row["source"] == "D0" else 0,
                 "D1": high["D1"] if row["source"] == "D1" else 0,
             }
+            counts = get_object(row, "high")
+            if case == "mixed_idle" and row["pull"] == "off":
+                counts["D0"] = 75
+            if case == "idle_flip" and row["pull"] == "off" and out.tell():
+                counts["D0"] = 150
+            if case == "other_source" and row["source"] == "D1":
+                counts["D0"] = 75
             print(json.dumps(row), file=out)
     assert main(
         [
@@ -335,10 +344,11 @@ def test_two_inputs(
             "D0,D1",
             str(path),
         ]
-    ) == int(one_way)
+    ) == int(case != "quiet")
     report = as_object(load_json(capsys.readouterr().out))
     assert report["coupled"] == []
-    assert report["one_way"] == ([["D1", "D0"]] if one_way else [])
+    assert report["one_way"] == ([["D1", "D0"]] if case == "one_way" else [])
+    assert report["variable"] == ([] if case in ("quiet", "one_way") else ["D0"])
 
 
 @pytest.mark.parametrize("bad", ["short", "boot", "count", "order"])

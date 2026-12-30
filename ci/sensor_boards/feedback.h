@@ -21,12 +21,12 @@ inline void group(fl::span<fl::CRGB> strip, fl::size slot, bool active,
 class Activity {
   public:
     void onNetworkActivity(int transferred) FL_NO_EXCEPT {
-        if (transferred > 0) mPending.store(true);
+        if (transferred > 0) mPending.store(true, fl::memory_order_release);
     }
 
     // Call after redrawing the base layer and before show().
     void overlay(fl::span<fl::CRGB> strip, fl::u32 nowMs) FL_NO_EXCEPT {
-        if (mPending.exchange(false)) {
+        if (mPending.exchange(false, fl::memory_order_acq_rel)) {
             mStart = nowMs;
             mLit = true;
         }
