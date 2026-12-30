@@ -147,10 +147,10 @@ FL_TEST_CASE("HttpStreamTransport: Read Request") {
 
         auto first = transport.readRequest();
         FL_REQUIRE(first);
-        FL_CHECK((*first)["method"].as_string() == payload);
+        FL_CHECK_EQ((*first)["method"].as_string(), payload);
         auto second = transport.readRequest();
         FL_REQUIRE(second);
-        FL_CHECK((*second)["method"].as_string() == "next");
+        FL_CHECK_EQ((*second)["method"].as_string(), "next");
     }
 
     FL_SUBCASE("Filter out heartbeat (rpc.ping)") {
