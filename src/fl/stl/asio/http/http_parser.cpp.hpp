@@ -9,6 +9,7 @@
 #include "fl/stl/cctype.h"
 #include "fl/stl/limits.h"
 #include "fl/stl/noexcept.h"
+#include "fl/stl/string_view.h"
 namespace fl {
 namespace {
 
@@ -21,8 +22,18 @@ fl::string toLower(const fl::string& str) FL_NO_EXCEPT {
     return result;
 }
 
+// Compare without allocating a lowercased copy of every header name.
+bool isContentLength(fl::string_view name) FL_NO_EXCEPT {
+    constexpr char field[] = "content-length";
+    if (name.size() != sizeof(field) - 1) return false;
+    for (size_t i = 0; i < name.size(); ++i) {
+        if (fl::tolower(name[i]) != field[i]) return false;
+    }
+    return true;
+}
+
 // Helper: Trim whitespace from string
-fl::string http_parser_trim(const fl::string& str) FL_NO_EXCEPT {
+fl::string_view http_parser_trim(fl::string_view str) FL_NO_EXCEPT {
     if (str.empty()) return str;
 
     size_t start = 0;
@@ -65,7 +76,7 @@ bool parseSizeStrict(const fl::string& str, size_t& out) FL_NO_EXCEPT {
 }
 
 // Helper: Strictly parse 3-digit HTTP status code (100..599)
-bool parseStatusCodeStrict(const fl::string& str, int& out) FL_NO_EXCEPT {
+bool parseStatusCodeStrict(fl::string_view str, int& out) FL_NO_EXCEPT {
     if (str.size() != 3) return false;
 
     int value = 0;
@@ -245,20 +256,19 @@ bool HttpRequestParser::parseHeaders() FL_NO_EXCEPT {
             return true;
         }
 
-        // Extract header line
-        fl::string line(reinterpret_cast<const char*>(mBuffer.data()), crlfPos.value()); // ok reinterpret cast
-        consume(crlfPos.value() + 2);  // +2 for CRLF
-
-        // Parse: "Name: Value"
-        size_t colonPos = line.find(':');
-        if (colonPos == fl::string::npos) {
+        // Borrow the line until both fields have been copied out of mBuffer.
+        const fl::string_view line(reinterpret_cast<const char*>(mBuffer.data()), crlfPos.value()); // ok reinterpret cast
+        const size_t colonPos = line.find(':');
+        if (colonPos == fl::string_view::npos) {
+            consume(line.size() + 2);
             continue;  // Skip invalid header
         }
 
-        fl::string name = http_parser_trim(line.substr(0, colonPos));
-        fl::string value = http_parser_trim(line.substr(colonPos + 1));
+        fl::string name(http_parser_trim(line.substr(0, colonPos)));
+        fl::string value(http_parser_trim(line.substr(colonPos + 1)));
+        consume(line.size() + 2);
 
-        if (toLower(name) == "content-length") {
+        if (isContentLength(name)) {
             size_t parsedLen = 0;
             if (!parseSizeStrict(value, parsedLen) ||
                 (mHasContentLength && parsedLen != mContentLength)) {
@@ -483,7 +493,8 @@ bool HttpResponseParser::parseStatusLine() FL_NO_EXCEPT {
     }
 
     resp().version = line.substr(0, versionEnd);
-    fl::string statusStr = line.substr(versionEnd + 1, statusEnd - versionEnd - 1);
+    const auto statusStr = fl::string_view(line).substr(
+        versionEnd + 1, statusEnd - versionEnd - 1);
 
     if (!parseStatusCodeStrict(statusStr, resp().statusCode)) {
         resp().statusCode = 0;
@@ -512,20 +523,19 @@ bool HttpResponseParser::parseHeaders() FL_NO_EXCEPT {
             return true;
         }
 
-        // Extract header line
-        fl::string line(reinterpret_cast<const char*>(mBuffer.data()), crlfPos.value()); // ok reinterpret cast
-        consume(crlfPos.value() + 2);  // +2 for CRLF
-
-        // Parse: "Name: Value"
-        size_t colonPos = line.find(':');
-        if (colonPos == fl::string::npos) {
+        // Borrow the line until both fields have been copied out of mBuffer.
+        const fl::string_view line(reinterpret_cast<const char*>(mBuffer.data()), crlfPos.value()); // ok reinterpret cast
+        const size_t colonPos = line.find(':');
+        if (colonPos == fl::string_view::npos) {
+            consume(line.size() + 2);
             continue;  // Skip invalid header
         }
 
-        fl::string name = http_parser_trim(line.substr(0, colonPos));
-        fl::string value = http_parser_trim(line.substr(colonPos + 1));
+        fl::string name(http_parser_trim(line.substr(0, colonPos)));
+        fl::string value(http_parser_trim(line.substr(colonPos + 1)));
+        consume(line.size() + 2);
 
-        if (toLower(name) == "content-length") {
+        if (isContentLength(name)) {
             size_t parsedLen = 0;
             if (!parseSizeStrict(value, parsedLen) ||
                 (mHasContentLength && parsedLen != mContentLength)) {
