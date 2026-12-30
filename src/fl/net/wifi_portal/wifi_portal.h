@@ -266,6 +266,7 @@ struct Options {
 
     /// Anti-flap circuit breaker: max proactive switches allowed per sliding
     /// window before proactive roaming freezes until the window clears.
+    /// Zero disables proactive switching. Values above eight are capped at eight.
     u8 max_switches_per_window = 3u;
     u32 switch_window_ms = 900000u;
 
@@ -315,7 +316,9 @@ class WifiPortal {
     wifi_portal::Snapshot snapshot() const FL_NO_EXCEPT;
 
     /// Add or update a saved Wi-Fi network in the multi-Wi-Fi table (priority 0..255).
-    /// Persists safely with CRC32 without dropping an active connection.
+    /// Call addNetwork, removeNetwork and pinNetwork after begin(). They return
+    /// false if the table cannot be saved. A failed save may leave the change
+    /// in RAM until restart.
     bool addNetwork(const char* ssid, const char* pass, u8 priority = 100u) FL_NO_EXCEPT;
 
     /// Remove a saved Wi-Fi network from the multi-Wi-Fi table.
@@ -350,10 +353,12 @@ class WifiPortal {
     /// Derive a 32-byte fleet secret key from `token` (64-hex SHA-256 keys are
     /// decoded directly; arbitrary tokens are hashed into 32 bytes via
     /// rotating-XOR + MurmurHash3) and persist in `wifi_table_namespace`.
+    /// Returns false on a storage error even if the in-memory key changed.
     bool setFleetToken(const char* token) FL_NO_EXCEPT;
 
     /// Clear any explicitly saved fleet key from `wifi_table_namespace` and
     /// fall back to `"fl_link"` NVS if paired.
+    /// Returns false if the local key could not be erased from storage.
     bool clearFleetToken() FL_NO_EXCEPT;
 
     /// Return true if a 32-byte SHA-256 fleet secret key is currently loaded.

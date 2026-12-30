@@ -56,6 +56,7 @@
 #include "fl/stl/cstring.h"
 #include "fl/stl/move.h"
 #include "fl/stl/mutex.h"
+#include "fl/stl/singleton.h"
 #include "fl/stl/span.h"
 #include "fl/stl/vector.h"
 #include "fl/system/engine_events.h"
@@ -322,151 +323,96 @@ struct CallbackSet {
     fl::function<void()> before_reboot;
 };
 
-// Coordinates SPI flash writes (esp_ota_begin/write/end, nvs_commit) with
-// FastLED.show() so flash cache lockouts NEVER fire mid-frame while RMT/PARLIO/SPI
-// is actively shifting pixels onto the LED strip.
-//
-// Registered on the main render thread at priority -100 so ChannelManager::onBeginFrame()
-// (priority 0) ALWAYS drains all async LED buses to 100% READY first.
-// Fast path when no flash write is pending: 1 relaxed/acquire atomic load (~2 instructions).
+// The OTA slot serializes all writers, and there is only one render loop.
+// Keep one process-lifetime listener so destroying Link in a worker callback
+// cannot invalidate a listener already copied by an EngineEvents dispatch.
 class LedIdleFlashGate : public fl::EngineEvents::Listener {
   public:
     LedIdleFlashGate() FL_NO_EXCEPT
         : mLedsIdleSem(xSemaphoreCreateBinary()),
-          mFlashDoneSem(xSemaphoreCreateBinary()) {}
-
-    ~LedIdleFlashGate() FL_NO_EXCEPT override {
-        detachListener();
-        if (mLedsIdleSem) {
-            vSemaphoreDelete(mLedsIdleSem);
-            mLedsIdleSem = nullptr;
-        }
-        if (mFlashDoneSem) {
-            vSemaphoreDelete(mFlashDoneSem);
-            mFlashDoneSem = nullptr;
-        }
+          mFlashDoneSem(xSemaphoreCreateBinary()) {
+        // Run after ChannelManager (priority 0) drains async LED buses.
+        fl::EngineEvents::addListener(this, -100);
     }
 
-    // Must be called from the main render thread (setup/loop).
-    void attachListener() FL_NO_EXCEPT {
-        if (!mAttached) {
-            fl::EngineEvents::addListener(this, -100);
-            mAttached = true;
-        }
-    }
-
-    // Must be called from the main render thread after worker shutdown.
-    void detachListener() FL_NO_EXCEPT {
-        if (mAttached) {
-            fl::EngineEvents::removeListener(this);
-            mAttached = false;
-        }
-        bool wake_led = false;
-        {
-            fl::lock_guard<fl::mutex> lock{mMu};
-            mHasRequest.store(false, fl::memory_order_release);
-            if (mState == GateState::PARKED) {
-                mState = GateState::IDLE;
-                wake_led = true;
-            } else {
-                mState = GateState::IDLE;
-            }
-        }
-        if (wake_led && mFlashDoneSem) {
-            xSemaphoreGive(mFlashDoneSem);
-        }
-    }
-
-    // Runs on the render thread inside CFastLED::show() AFTER ChannelManager drained LEDs.
     void onBeginFrame() FL_NO_EXCEPT override {
-        if (!mHasRequest.load(fl::memory_order_acquire)) {
-            return;
-        }
-        if (!mLedsIdleSem || !mFlashDoneSem) {
+        if (!mCheckFrame.load(fl::memory_order_acquire)) {
             return;
         }
         {
             fl::lock_guard<fl::mutex> lock{mMu};
+            if (mState == GateState::HEADLESS) {
+                // Rendering resumed. Synchronize from the next write onward.
+                mState = GateState::IDLE;
+                mCheckFrame.store(false, fl::memory_order_release);
+                return;
+            }
             if (mState != GateState::REQUESTED) {
                 return;
             }
+            // Only the renderer drains a stale release, after its previous
+            // wait ended. A back-to-back worker entry cannot steal that wake.
+            xSemaphoreTake(mFlashDoneSem, 0);
             mState = GateState::PARKED;
+            xSemaphoreGive(mLedsIdleSem);
         }
-        xSemaphoreGive(mLedsIdleSem);
         xSemaphoreTake(mFlashDoneSem, pdMS_TO_TICKS(kMaxFlashHoldMs));
-        {
-            fl::lock_guard<fl::mutex> lock{mMu};
-            if (mState == GateState::PARKED) {
-                mState = GateState::IDLE;
-            }
+        fl::lock_guard<fl::mutex> lock{mMu};
+        if (mState == GateState::PARKED) {
+            // Hold timed out. Do not cancel a newer REQUESTED cycle.
+            mState = GateState::IDLE;
+            mCheckFrame.store(false, fl::memory_order_release);
         }
     }
 
-    // Called from the OTA worker task before any SPI flash erase/write.
-    // Returns true if synchronized with an active FastLED.show() loop, or false
-    // if no animation is running (times out cleanly after 80 ms so headless OTA
-    // proceeds at full speed).
     bool enter() FL_NO_EXCEPT {
         if (!mLedsIdleSem || !mFlashDoneSem) {
             return false;
         }
         {
             fl::lock_guard<fl::mutex> lock{mMu};
-            xSemaphoreTake(mLedsIdleSem, 0);
-            xSemaphoreTake(mFlashDoneSem, 0);
-            mState = GateState::REQUESTED;
-            mHasRequest.store(true, fl::memory_order_release);
-        }
-        if (xSemaphoreTake(mLedsIdleSem, pdMS_TO_TICKS(kWaitForFrameMs)) == pdTRUE) {
-            return true;
-        }
-        bool late_parked = false;
-        {
-            fl::lock_guard<fl::mutex> lock{mMu};
-            mHasRequest.store(false, fl::memory_order_release);
-            if (mState == GateState::REQUESTED) {
-                mState = GateState::IDLE;
+            if (mState == GateState::HEADLESS) {
                 return false;
             }
-            late_parked = (mState == GateState::PARKED);
+            xSemaphoreTake(mLedsIdleSem, 0);
+            mState = GateState::REQUESTED;
+            mCheckFrame.store(true, fl::memory_order_release);
         }
-        if (late_parked) {
-            xSemaphoreTake(mLedsIdleSem, pdMS_TO_TICKS(50));
-            return true;
+        xSemaphoreTake(mLedsIdleSem, pdMS_TO_TICKS(kWaitForFrameMs));
+        fl::lock_guard<fl::mutex> lock{mMu};
+        if (mState == GateState::REQUESTED) {
+            // Pay the timeout once, not once per 4 KiB chunk. Leave the
+            // frame check armed so the first subsequent show() re-enables it.
+            mState = GateState::HEADLESS;
         }
-        return false;
+        return mState == GateState::PARKED;
     }
 
-    void leave(bool synced) FL_NO_EXCEPT {
-        {
-            fl::lock_guard<fl::mutex> lock{mMu};
-            mHasRequest.store(false, fl::memory_order_release);
-            if (synced) {
-                mState = GateState::IDLE;
-            }
-        }
-        if (synced && mFlashDoneSem) {
+    void leave() FL_NO_EXCEPT {
+        fl::lock_guard<fl::mutex> lock{mMu};
+        if (mState == GateState::PARKED) {
+            mState = GateState::IDLE;
+            mCheckFrame.store(false, fl::memory_order_release);
             xSemaphoreGive(mFlashDoneSem);
         }
     }
 
   private:
-    enum class GateState : u8 { IDLE = 0, REQUESTED = 1, PARKED = 2 };
+    enum class GateState : u8 { IDLE, REQUESTED, PARKED, HEADLESS };
     static constexpr u32 kWaitForFrameMs = 80;
     static constexpr u32 kMaxFlashHoldMs = 12000;
 
     fl::mutex mMu;
-    fl::atomic<bool> mHasRequest{false};
+    fl::atomic<bool> mCheckFrame{false};
     GateState mState = GateState::IDLE;
-    bool mAttached = false;
-    SemaphoreHandle_t mLedsIdleSem = nullptr;
-    SemaphoreHandle_t mFlashDoneSem = nullptr;
+    SemaphoreHandle_t mLedsIdleSem;
+    SemaphoreHandle_t mFlashDoneSem;
 };
 
 class ScopedFlashGate {
   public:
-    explicit ScopedFlashGate(LedIdleFlashGate* gate, bool acquire_now = true) FL_NO_EXCEPT
-        : mGate(gate), mHeld(false), mSynced(false) {
+    explicit ScopedFlashGate(bool acquire_now = true) FL_NO_EXCEPT
+        : mHeld(false), mSynced(false) {
         if (acquire_now) {
             acquire();
         }
@@ -475,15 +421,17 @@ class ScopedFlashGate {
     ~ScopedFlashGate() FL_NO_EXCEPT { release(); }
 
     void acquire() FL_NO_EXCEPT {
-        if (mGate && !mHeld) {
-            mSynced = mGate->enter();
+        if (!mHeld) {
+            mSynced = fl::Singleton<LedIdleFlashGate>::instance().enter();
             mHeld = true;
         }
     }
 
     void release() FL_NO_EXCEPT {
-        if (mGate && mHeld) {
-            mGate->leave(mSynced);
+        if (mHeld) {
+            if (mSynced) {
+                fl::Singleton<LedIdleFlashGate>::instance().leave();
+            }
             mHeld = false;
             mSynced = false;
         }
@@ -496,10 +444,54 @@ class ScopedFlashGate {
     ScopedFlashGate& operator=(const ScopedFlashGate&) = delete;
 
   private:
-    LedIdleFlashGate* mGate;
     bool mHeld;
     bool mSynced;
 };
+
+// A positive status proves reachability even if the reply cannot be used.
+// The caller must close the connection whenever the body was not fully read.
+inline int readJsonReply(esp_http_client_handle_t handle, char* reply,
+                         size_t reply_cap, size_t& out_reply_len,
+                         bool& body_complete) FL_NO_EXCEPT {
+    body_complete = false;
+    out_reply_len = 0;
+    i64 header_len = esp_http_client_fetch_headers(handle);
+    if (header_len < 0) {
+        return -1;
+    }
+    const int status_code = esp_http_client_get_status_code(handle);
+
+    if (status_code != 200) {
+        return status_code;
+    }
+
+    // Headers already prove connectivity. Reject an oversized or incomplete
+    // body without turning a successful HTTP exchange into a Wi-Fi fault.
+    const bool is_chunked = esp_http_client_is_chunked_response(handle);
+    if (!is_chunked && static_cast<size_t>(header_len) >= reply_cap) {
+        return status_code;
+    }
+    int actual = esp_http_client_read_response(handle, reply,
+                                               static_cast<i32>(reply_cap - 1));
+    if (actual < 0 || static_cast<size_t>(actual) >= reply_cap) {
+        return status_code;
+    }
+    if (!is_chunked && header_len > 0 && actual != header_len) {
+        return status_code;
+    }
+    // Reject silently truncated chunked 200 responses.
+    if (is_chunked && !esp_http_client_is_complete_data_received(handle)) {
+        char extra = 0;
+        if (esp_http_client_read(handle, &extra, 1) > 0 ||
+            !esp_http_client_is_complete_data_received(handle)) {
+            return status_code;
+        }
+    }
+    reply[actual] = '\0';
+    body_complete = true;
+    out_reply_len = static_cast<size_t>(actual);
+    return status_code;
+}
 
 struct HttpResponseMeta {
     bool is_deflate = false;
@@ -573,8 +565,9 @@ public:
     esp_http_client_handle_t handle() const FL_NO_EXCEPT { return mHandle; }
 
     int postJson(const char* body, size_t body_len, char* reply, size_t reply_cap,
-                 size_t& out_reply_len) FL_NO_EXCEPT {
+                 size_t& out_reply_len, bool& body_complete) FL_NO_EXCEPT {
         out_reply_len = 0;
+        body_complete = false;
         if (!mHandle || !body || !reply || reply_cap == 0) {
             return -1;
         }
@@ -590,42 +583,7 @@ public:
                 return -1;
             }
         }
-        i64 header_len = esp_http_client_fetch_headers(mHandle);
-        if (header_len < 0) {
-            return -1;
-        }
-        const int status_code = esp_http_client_get_status_code(mHandle);
-
-        // Return non-200 status codes (e.g., 401 Unauthorized) immediately;
-        // ~ScopedHttpClient() closes the single-use socket without draining
-        // potentially huge proxy error bodies.
-        if (status_code != 200) {
-            return status_code;
-        }
-
-        const bool is_chunked = esp_http_client_is_chunked_response(mHandle);
-        if (!is_chunked && static_cast<size_t>(header_len) >= reply_cap) {
-            return -1;
-        }
-        int actual = esp_http_client_read_response(mHandle, reply,
-                                                   static_cast<i32>(reply_cap - 1));
-        if (actual < 0 || static_cast<size_t>(actual) >= reply_cap) {
-            return -1;
-        }
-        if (!is_chunked && header_len > 0 && actual != header_len) {
-            return -1;
-        }
-        // Reject silently truncated chunked 200 responses.
-        if (is_chunked && !esp_http_client_is_complete_data_received(mHandle)) {
-            char extra = 0;
-            if (esp_http_client_read(mHandle, &extra, 1) > 0 ||
-                !esp_http_client_is_complete_data_received(mHandle)) {
-                return -1;
-            }
-        }
-        reply[actual] = '\0';
-        out_reply_len = static_cast<size_t>(actual);
-        return status_code;
+        return readJsonReply(mHandle, reply, reply_cap, out_reply_len, body_complete);
     }
 
 private:
@@ -655,8 +613,9 @@ public:
                  const char* bearer_header, int timeout_ms,
                  const char* body, size_t body_len,
                  char* reply, size_t reply_cap,
-                 size_t& out_reply_len,
+                 size_t& out_reply_len, bool& body_complete,
                  const fl::atomic<bool>& stop_requested) FL_NO_EXCEPT {
+        body_complete = false;
         out_reply_len = 0;
         if (!url || !body || !reply || reply_cap == 0) {
             return -1;
@@ -664,15 +623,15 @@ public:
         const bool was_reused = (mHandle != nullptr);
         int status = attemptPost(url, use_tls, root_cert_pem, bearer_header,
                                  timeout_ms, body, body_len, reply, reply_cap,
-                                 out_reply_len);
+                                 out_reply_len, body_complete);
         if (status <= 0 && was_reused && !stop_requested.load()) {
             // Server closed idle keep-alive socket; reconnect once cleanly.
             reset();
             status = attemptPost(url, use_tls, root_cert_pem, bearer_header,
                                  timeout_ms, body, body_len, reply, reply_cap,
-                                 out_reply_len);
+                                 out_reply_len, body_complete);
         }
-        if (status != 200) {
+        if (status != 200 || !body_complete) {
             // Never leave an un-drained error body or broken stream on the handle.
             reset();
         }
@@ -684,7 +643,7 @@ private:
                     const char* bearer_header, int timeout_ms,
                     const char* body, size_t body_len,
                     char* reply, size_t reply_cap,
-                    size_t& out_reply_len) FL_NO_EXCEPT {
+                    size_t& out_reply_len, bool& body_complete) FL_NO_EXCEPT {
         out_reply_len = 0;
         reply[0] = '\0';
         if (!mHandle) {
@@ -720,36 +679,7 @@ private:
                 return -1;
             }
         }
-        i64 header_len = esp_http_client_fetch_headers(mHandle);
-        if (header_len < 0) {
-            return -1;
-        }
-        const int status_code = esp_http_client_get_status_code(mHandle);
-        if (status_code != 200) {
-            return status_code;
-        }
-        const bool is_chunked = esp_http_client_is_chunked_response(mHandle);
-        if (!is_chunked && static_cast<size_t>(header_len) >= reply_cap) {
-            return -1;
-        }
-        int actual = esp_http_client_read_response(mHandle, reply,
-                                                   static_cast<i32>(reply_cap - 1));
-        if (actual < 0 || static_cast<size_t>(actual) >= reply_cap) {
-            return -1;
-        }
-        if (!is_chunked && header_len > 0 && actual != header_len) {
-            return -1;
-        }
-        if (is_chunked && !esp_http_client_is_complete_data_received(mHandle)) {
-            char extra = 0;
-            if (esp_http_client_read(mHandle, &extra, 1) > 0 ||
-                !esp_http_client_is_complete_data_received(mHandle)) {
-                return -1;
-            }
-        }
-        reply[actual] = '\0';
-        out_reply_len = static_cast<size_t>(actual);
-        return status_code;
+        return readJsonReply(mHandle, reply, reply_cap, out_reply_len, body_complete);
     }
 
     esp_http_client_handle_t mHandle;
@@ -1490,9 +1420,10 @@ struct WorkerContext {
 
         char reply[512];
         size_t reply_len = 0;
+        bool body_complete = false;
         int http_status = mPollClient.postJson(
             poll_url, mUsesTls, customCertOrNull(), mBearer, 8000,
-            body, body_len, reply, sizeof(reply), reply_len, mStopRequested);
+            body, body_len, reply, sizeof(reply), reply_len, body_complete, mStopRequested);
 
         if (mStopRequested.load()) {
             return false;
@@ -1528,8 +1459,8 @@ struct WorkerContext {
                             ScopedHttpClient(claim_url, mUsesTls,
                                              customCertOrNull(), mBearer, 8000)
                                 .postJson(claim_body, claim_len, reply, sizeof(reply),
-                                          claim_reply_len);
-                        if (claim_status == 200) {
+                                          claim_reply_len, body_complete);
+                        if (claim_status == 200 && body_complete) {
                             // Single-use invite consumed; clear from RAM.
                             mInviteCode.clear();
                             fl::net::link::PollJob claim_meta;
@@ -1552,7 +1483,7 @@ struct WorkerContext {
             return false;
         }
 
-        if (http_status != 200) {
+        if (http_status != 200 || !body_complete) {
             return false;
         }
 
@@ -1724,7 +1655,7 @@ struct WorkerContext {
                     target_end = part->size;
                 }
                 if (target_end > already) {
-                    ScopedFlashGate gate(mFlashGate.get());
+                    ScopedFlashGate gate;
                     begin_err = esp_partition_erase_range(part, already, target_end - already);
                 }
                 if (begin_err == ESP_OK) {
@@ -1737,7 +1668,7 @@ struct WorkerContext {
             if (!resumed) {
                 mPreErasedPart = nullptr;
                 mPreErasedBytes = 0;
-                ScopedFlashGate gate(mFlashGate.get());
+                ScopedFlashGate gate;
                 begin_err = esp_ota_begin(part, job.size, &slot);
             }
             t_begin_ms = nowMs() - b0;
@@ -1833,7 +1764,7 @@ struct WorkerContext {
         constexpr u32 kLanGateMaxHoldMs = 2500u;     // Hard wall-clock cap well below kMaxFlashHoldMs & 5s WDT
         u32 lan_burst_bytes = 0;
         u64 lan_gate_acquired_ms = 0;
-        ScopedFlashGate lan_gate(mFlashGate.get(), false);
+        ScopedFlashGate lan_gate(false);
         u64 t_read_ms = 0;
         u64 t_hash_ms = 0;
         u64 t_gate_ms = 0;
@@ -1984,7 +1915,7 @@ struct WorkerContext {
                             mPreErasedPart = nullptr;
                             mPreErasedBytes = 0;
                             mPreEraseGeneration = 0;
-                            ScopedFlashGate gate(mFlashGate.get(), !lan_gate.isHeld());
+                            ScopedFlashGate gate(!lan_gate.isHeld());
                             begin_err = esp_ota_begin(part, job.size, &slot);
                         }
                         t_begin_ms = nowMs() - b0;
@@ -2166,7 +2097,7 @@ struct WorkerContext {
                     mPreErasedPart = nullptr;
                     mPreErasedBytes = 0;
                     mPreEraseGeneration = 0;
-                    ScopedFlashGate gate(mFlashGate.get(), !lan_gate.isHeld());
+                    ScopedFlashGate gate(!lan_gate.isHeld());
                     begin_err = esp_ota_begin(part, ota_begin_size, &slot);
                 }
                 t_begin_ms = nowMs() - b0;
@@ -2224,7 +2155,7 @@ struct WorkerContext {
                 t_flash_ms += (nowMs() - f0);
             } else {
                 const u64 g0 = nowMs();
-                ScopedFlashGate gate(mFlashGate.get());
+                ScopedFlashGate gate;
                 const u64 f0 = nowMs();
                 t_gate_ms += (f0 - g0);
                 synced_with_leds = gate.wasSynced();
@@ -2305,7 +2236,7 @@ struct WorkerContext {
 
         esp_err_t end_err = ESP_OK;
         {
-            ScopedFlashGate gate(mFlashGate.get());
+            ScopedFlashGate gate;
             end_err = esp_ota_end(slot);
         }
         if (end_err != ESP_OK) {
@@ -2317,7 +2248,7 @@ struct WorkerContext {
         // image's confirmed "id"/"len"/"sha" until the new image actually boots.
         bool nvs_ok = false;
         {
-            ScopedFlashGate gate(mFlashGate.get());
+            ScopedFlashGate gate;
             nvs_ok = (nvs_set_str(mNvsHandle, "pid", job.id) == ESP_OK &&
                       nvs_set_u32(mNvsHandle, "plen", job.size) == ESP_OK &&
                       nvs_set_str(mNvsHandle, "psha", job.sha) == ESP_OK &&
@@ -2343,7 +2274,7 @@ struct WorkerContext {
 
         esp_err_t boot_err = ESP_OK;
         {
-            ScopedFlashGate gate(mFlashGate.get());
+            ScopedFlashGate gate;
             boot_err = esp_ota_set_boot_partition(part);
         }
         if (boot_err != ESP_OK) {
@@ -2388,6 +2319,10 @@ struct WorkerContext {
     }
 
     FL_NO_INLINE void flushStaForStandaloneRecovery() FL_NO_EXCEPT {
+        // A sibling handoff may own STA while the Setup AP is closed.
+        if (esp32_wifi_sta::isPortalStaOwned()) {
+            return;
+        }
         wifi_config_t cur = {};
         if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK && cur.sta.ssid[0] != 0u) {
             cur.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
@@ -2578,7 +2513,7 @@ struct WorkerContext {
             }
             esp_err_t err = ESP_OK;
             {
-                ScopedFlashGate gate(mFlashGate.get());
+                ScopedFlashGate gate;
                 err = esp_partition_erase_range(part, offset, step);
             }
             if (err != ESP_OK) {
@@ -2833,7 +2768,6 @@ struct WorkerContext {
     // immediately moved into stack-local `self` inside workerTaskEntry.
     fl::shared_ptr<WorkerContext> mSelfKeepAlive;
     fl::shared_ptr<CallbackSet> mCallbacks;
-    fl::shared_ptr<LedIdleFlashGate> mFlashGate;
 
     nvs_handle_t mNvsHandle;
     bool mNvsOpen;
@@ -2888,10 +2822,6 @@ public:
 
     ~ESP32Link() FL_NO_EXCEPT override {
         stopInternal(true);
-        if (mFlashGate) {
-            mFlashGate->detachListener();
-            mFlashGate.reset();
-        }
     }
 
     bool begin(const fl::net::link::Options& options) FL_NO_EXCEPT override {
@@ -3033,14 +2963,6 @@ private:
         if (!ctx || !ctx->mExitSem) {
             return false;
         }
-        if (!mFlashGate) {
-            mFlashGate = fl::make_shared<LedIdleFlashGate>();
-        }
-        if (mFlashGate) {
-            mFlashGate->attachListener();
-            ctx->mFlashGate = mFlashGate;
-        }
-
         const char* base = options.base_url ? options.base_url : kDefaultBaseUrl;
         if (!fl::net::link::isValidBaseUrl(base, options.allow_insecure_http)) {
             ctx->reportError("Invalid FastLED Link base URL");
@@ -3091,6 +3013,9 @@ private:
             return false;
         }
 
+        // Register once on the render thread, before starting any OTA worker.
+        (void)fl::Singleton<LedIdleFlashGate>::instance();
+
         // Publish the pending start BEFORE invoking user callbacks so a
         // re-entrant stop() or restart from onStatus(WAITING_NETWORK) observes
         // this start and takes ownership cleanly. If an earlier synchronous
@@ -3136,7 +3061,6 @@ private:
     }
 
     fl::shared_ptr<CallbackSet> mCallbacks;
-    fl::shared_ptr<LedIdleFlashGate> mFlashGate;
     fl::shared_ptr<WorkerContext> mActiveWorker;
 };
 
