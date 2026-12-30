@@ -1724,6 +1724,16 @@ FL_TEST_CASE("unordered_map_small supports recursive mapped values #5881") {
         int value = 0;
     };
     Node root;
+    gContainerMallocBudget = 0;
+    gContainerMallocRefused = false;
+    fl::libc_impl::set_malloc_hook(allowContainerMalloc);
+    auto failed = root.children.insert(fl::pair<int, Node>(1, Node()));
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE(gContainerMallocRefused);
+    FL_CHECK_FALSE(failed.second);
+    FL_CHECK_EQ(failed.first, root.children.end());
+    FL_CHECK(root.children.empty());
+
     root.children[1].value = 42;
     FL_CHECK_EQ(root.children.at(1).value, 42);
 }

@@ -9,8 +9,7 @@
 #include "fl/stl/bitset_dynamic.h"
 #include "fl/stl/memory_resource.h"
 #include "fl/stl/move.h"
-#include "fl/stl/variant.h"
-#include "fl/stl/singleton.h"
+#include "fl/stl/cstdlib.h"
 #include "fl/stl/noexcept.h"
 #include "platforms/assert_defs.h"
 
@@ -252,7 +251,8 @@ class unordered_map_small {
 
 
 
-    // Element access
+    // A missing key must be insertable. Use insert() and check its result
+    // instead when allocation failure is recoverable.
     Value& operator[](const Key& key) FL_NO_EXCEPT {
         size_type idx = find_index(key);
         if (idx != npos()) return mData[idx].second;
@@ -261,13 +261,9 @@ class unordered_map_small {
         idx = do_insert(fl::move(kv));
         if (idx == npos()) {
             FASTLED_ASSERT(false, "unordered_map_small::operator[]: insert failed");
-            // Delay instantiation until Value is complete (recursive maps).
-            // Reset the calling thread's slot even for non-assignable values.
-            struct FailedAccess {
-                fl::variant<Value> slot;
-            };
-            return fl::SingletonThreadLocal<FailedAccess>::instance()
-                .slot.template emplace<Value>();
+            // No live element can supply a reference. A dummy Value cannot
+            // live inside a recursive map, and allocating one can fail too.
+            fl::libc_impl::abort();
         }
         return mData[idx].second;
     }
