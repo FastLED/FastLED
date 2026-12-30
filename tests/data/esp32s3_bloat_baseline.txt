@@ -608,4 +608,7 @@
 # 3dce52e937. Pin = the measured image.
 # #5873 Retain 64-bit JSON integers on all memory tiers. ESP32-S3 Blink
 # measured 321491 B with c083dd177 merged, 4 B above the previous pin.
-321491
+# #5881 Handle allocation failures in bitsets, maps and line simplification.
+# Two ESP32-S3 Blink builds with 69f12da51 merged measured 321495 B,
+# 4 B above the previous pin.
+321495

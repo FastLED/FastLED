@@ -1718,6 +1718,16 @@ FL_TEST_CASE("unordered_map_small subscript accepts copy-only assignment #5881")
     FL_CHECK_EQ(m.at(1).n, 42);
 }
 
+FL_TEST_CASE("unordered_map_small supports recursive mapped values #5881") {
+    struct Node {
+        fl::unordered_map_small<int, Node> children;
+        int value = 0;
+    };
+    Node root;
+    root.children[1].value = 42;
+    FL_CHECK_EQ(root.children.at(1).value, 42);
+}
+
 FL_TEST_CASE("unordered_map_small survives every failing allocation #5881") {
     using Map = fl::unordered_map_small<int, int>;
     int budget = 0;
@@ -1731,7 +1741,7 @@ FL_TEST_CASE("unordered_map_small survives every failing allocation #5881") {
         for (; n < 40; ++n) {
             auto added = m.insert(fl::pair<int, int>(n, n + 1));
             if (!added.second) {
-                FL_CHECK(added.first == m.end());
+                FL_CHECK_EQ(added.first, m.end());
                 break;
             }
         }
@@ -1742,8 +1752,12 @@ FL_TEST_CASE("unordered_map_small survives every failing allocation #5881") {
         refused = gContainerMallocRefused;
 
         FL_CHECK_EQ(m.size(), static_cast<fl::size>(n));
-        FL_CHECK((copy == m || (refused && copy.empty())));
-        FL_CHECK((assigned == m || (refused && assigned.empty())));
+        if (!refused) FL_CHECK_EQ(n, 40);
+        for (int i = 0; i < n; ++i) {
+            FL_CHECK_EQ(m.get(i, 0), i + 1);
+        }
+        FL_CHECK_TRUE((copy == m || (refused && copy.empty())));
+        FL_CHECK_TRUE((assigned == m || (refused && assigned.empty())));
         for (Map* map : {&m, &copy, &assigned}) {
             for (int i = 0; i < 40; ++i) {
                 map->update(i, i + 1);

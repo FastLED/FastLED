@@ -10,6 +10,7 @@
 #include "fl/stl/memory_resource.h"
 #include "fl/stl/move.h"
 #include "fl/stl/variant.h"
+#include "fl/stl/singleton.h"
 #include "fl/stl/noexcept.h"
 #include "platforms/assert_defs.h"
 
@@ -104,8 +105,6 @@ class unordered_map_small {
 
   private:
     vector_type mData;
-    // Per-map storage for a failed subscript. Never allocate during recovery.
-    fl::variant<Value> mFailedAccess;
     bitset_dynamic mOccupied;
     size_type mSize = 0;
     Equal mEqual;
@@ -262,7 +261,13 @@ class unordered_map_small {
         idx = do_insert(fl::move(kv));
         if (idx == npos()) {
             FASTLED_ASSERT(false, "unordered_map_small::operator[]: insert failed");
-            return mFailedAccess.template emplace<Value>();
+            // Delay instantiation until Value is complete (recursive maps).
+            // Reset the calling thread's slot even for non-assignable values.
+            struct FailedAccess {
+                fl::variant<Value> slot;
+            };
+            return fl::SingletonThreadLocal<FailedAccess>::instance()
+                .slot.template emplace<Value>();
         }
         return mData[idx].second;
     }
