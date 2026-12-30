@@ -30,6 +30,8 @@
 #include "platforms/arm/teensy/channel_drivers_teensy.impl.hpp"
 #elif defined(FL_IS_ARM_LPC)
 #include "platforms/arm/lpc/channel_drivers_lpc.impl.hpp"
+#elif defined(FL_IS_NRF52)
+#include "platforms/arm/nrf52/channel_drivers_nrf52.impl.hpp"
 #elif defined(FL_IS_STUB) || defined(FL_IS_WASM)
 #include "platforms/stub/channel_drivers_stub.impl.hpp"
 #else

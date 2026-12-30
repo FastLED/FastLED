@@ -13,7 +13,7 @@ from ci.cpp_lint_cache import (
     mark_cpp_lint_success,
 )
 from ci.js_lint_cache import check_js_files_changed
-from ci.lint.basedpyright_any import run as run_basedpyright_any
+from ci.lint.pyrighter_any import run as run_pyrighter_any
 from ci.python_lint_cache import (
     check_python_files_changed,
     invalidate_python_cache,
@@ -652,7 +652,7 @@ def run_pyright(no_fingerprint: bool) -> bool:
 
 def run_python_pipeline(no_fingerprint: bool, run_pyright_flag: bool) -> bool:
     """
-    Run Python linting pipeline: ruff -> ty -> basedpyright (no Any) -> pyright (optional).
+    Run Python linting pipeline: ruff -> ty -> pyrighter (no Any) -> pyright (optional).
 
     This runs as a single stage to match bash script behavior.
 
@@ -671,9 +671,9 @@ def run_python_pipeline(no_fingerprint: bool, run_pyright_flag: bool) -> bool:
     if not run_ty():
         return False
 
-    # Phase C: basedpyright, banning Any / untyped dict access (always on,
-    # cached by content hash; see ci/lint/basedpyright_any.py)
-    if not run_basedpyright_any(no_fingerprint):
+    # Phase C: pyrighter, banning Any / untyped dict access (always on,
+    # cached by content hash; see ci/lint/pyrighter_any.py)
+    if not run_pyrighter_any(no_fingerprint):
         return False
 
     # Phase D: pyright (only with --strict flag)

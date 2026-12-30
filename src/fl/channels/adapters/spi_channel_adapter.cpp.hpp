@@ -682,7 +682,10 @@ bool SpiChannelEngineAdapter::transmitBatch(fl::span<const ChannelDataPtr> chann
             }
         };
 
-        DMABuffer dmaBuffer = ctrl.controller->acquireDMABuffer(totalBytes);
+        // SpiHw2/4/8/16::acquireDMABuffer() takes bytes_per_lane (maxLen) and
+        // allocates maxLen * lanes total bytes (matching MultiLaneDevice,
+        // spi_manager, and all platform SpiHw2/4/8/16 implementations).
+        DMABuffer dmaBuffer = ctrl.controller->acquireDMABuffer(maxLen);
         if (!dmaBuffer.ok()) {
             FL_WARN("SpiChannelEngineAdapter: Failed to acquire multi-lane DMA buffer (error "
                     << static_cast<i32>(dmaBuffer.error()) << ")");

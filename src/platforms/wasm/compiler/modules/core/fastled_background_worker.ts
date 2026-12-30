@@ -337,13 +337,16 @@ async function loadFastLEDWasm(baseUrl: string): Promise<FastLEDWasmModule> {
   g.FastLED_onStripUpdate = (stripData: { event?: string; strip_id?: number; map?: { x: number[]; y: number[] }; diameter?: number }) => {
     if (stripData?.event === 'set_canvas_map' && stripData.map && stripData.strip_id !== undefined) {
       const sid = String(stripData.strip_id);
+      const stripEntry: { map: { x: number[]; y: number[] }; diameter?: number } = {
+        map: stripData.map,
+      };
+      if (typeof stripData.diameter === 'number' && Number.isFinite(stripData.diameter) && stripData.diameter > 0) {
+        stripEntry.diameter = stripData.diameter;
+      }
       const next: ScreenMapDict = {
         [sid]: {
           strips: {
-            [sid]: {
-              map: stripData.map,
-              diameter: stripData.diameter ?? 0.2,
-            },
+            [sid]: stripEntry,
           },
         },
       };

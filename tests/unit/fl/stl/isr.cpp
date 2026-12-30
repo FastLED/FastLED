@@ -70,6 +70,14 @@ static void test_isr_handler(void* user_data) {
 // Test Cases
 // =============================================================================
 
+FL_TEST_CASE("fl::isr::handle is constant-initialized (#5785)") {
+    // Compile-time check: a namespace-scope handle must not need startup code.
+    static constexpr fl::isr::handle empty;
+    FL_STATIC_ASSERT(empty.platform_handle == nullptr, "must be a constant");
+    FL_STATIC_ASSERT(empty.handler == nullptr, "must be a constant");
+    FL_CHECK_FALSE(empty.is_valid());
+}
+
 FL_TEST_CASE("test_isr_platform_info") {
     const char* platform = isr::get_platform_name();
     FL_REQUIRE(platform != nullptr);
@@ -400,6 +408,17 @@ FL_TEST_CASE("test_isr_shutdown_stops_thread_with_attached_handler") {
     FL_CHECK_EQ(g_isr_call_count.load(), count_after_shutdown);
 
     // Detaching after shutdown still releases the handle cleanly.
+    FL_CHECK_EQ(isr::detach_handler(handle), 0);
+
+    // A restarted worker must observe the live interrupt flag, not its value
+    // at startup. Restore interrupts before any fatal assertion.
+    interruptsDisable();
+    const int result = isr::attach_timer_handler(config, &handle);
+    auto fired = [count_after_shutdown](){ return g_isr_call_count.load() > count_after_shutdown; };
+    FL_CHECK_FALSE(wait_for_condition(fired, std::chrono::milliseconds(15))); // okay std namespace
+    interruptsEnable();
+    FL_REQUIRE_EQ(result, 0);
+    FL_CHECK(wait_for_condition(fired, std::chrono::milliseconds(2000))); // okay std namespace
     FL_CHECK_EQ(isr::detach_handler(handle), 0);
 }
 

@@ -1,12 +1,18 @@
 """`bash test --py` spreads the Python suite over several processes."""
 
 import os
+import shlex
 from unittest.mock import patch
 
 import pytest
 
 from ci.util import cpu_count as cpu_count_module
-from ci.util.test_runner import PYTHON_TEST_WORKERS, create_python_test_process
+from ci.util.test_runner import (
+    PYTHON_TEST_WORKERS,
+    create_python_test_process,
+    get_python_test_processes,
+    slow_phase_budget,
+)
 
 
 pytest_plugins = ["pytester"]
@@ -26,6 +32,49 @@ def command(
     ):
         process = create_python_test_process(False, run_slow, verbose)
         return str(process.command)
+
+
+def test_full_suite_selects_disjoint_fast_then_slow_tests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("NO_PARALLEL", raising=False)
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    monkeypatch.setattr("ci.util.test_runner.cpu_count", lambda: 12)
+    fast, slow = get_python_test_processes(False, run_slow=True)
+    assert slow_phase_budget(True, False) == slow.timeout
+    assert slow_phase_budget(False, False) == 0
+    first = shlex.split(str(fast.command))
+    second = shlex.split(str(slow.command))
+    assert first[first.index("-n") + 1] == str(PYTHON_TEST_WORKERS)
+    assert first[first.index("-m") + 1] == "not slow"
+    assert "--runslow" not in first
+    assert second[second.index("-m") + 1] == "slow"
+    assert "--runslow" in second
+    assert "-n" not in second
+
+
+def test_full_suite_preserves_pytest_filters(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NO_PARALLEL", raising=False)
+    monkeypatch.setattr("ci.util.test_runner.cpu_count", lambda: 8)
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k test_full_suite_preserves_pytest_filters")
+    (suite,) = get_python_test_processes(False, run_slow=True)
+    assert "--runslow" in str(suite.command)
+    assert " -m " not in str(suite.command)
+
+
+@pytest.mark.parametrize(
+    ("no_parallel", "verbose", "cpus"), [("1", False, 8), ("", True, 8), ("", False, 1)]
+)
+def test_serial_full_suite_needs_one_collection(
+    monkeypatch: pytest.MonkeyPatch, no_parallel: str, verbose: bool, cpus: int
+) -> None:
+    monkeypatch.setenv("NO_PARALLEL", no_parallel)
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    monkeypatch.setattr("ci.util.test_runner.cpu_count", lambda: cpus)
+    (suite,) = get_python_test_processes(False, run_slow=True, verbose=verbose)
+    assert slow_phase_budget(True, verbose) == 0
+    assert "--runslow" in str(suite.command)
+    assert " -m " not in str(suite.command)
 
 
 def test_the_suite_runs_in_several_processes() -> None:
