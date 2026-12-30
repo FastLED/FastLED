@@ -2948,6 +2948,24 @@ fl::string repeated(const char* element, int count) {
 }
 } // namespace
 
+FL_TEST_CASE("json refused child leaves object intact and supports retry") {
+    json obj = json::parse("{\"keep\":7}");
+    fl::string key("new");
+    fl::libc_impl::set_malloc_hook(allowJsonMalloc);
+    gJsonMallocOnce = false;
+    gJsonMallocCount = 0;
+    gJsonMallocIndex = 0;
+    json child = obj[key];
+    gJsonMallocIndex = -1;
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_CHECK_EQ(gJsonMallocCount, 1);
+    FL_CHECK(child.is_null());
+    FL_CHECK_FALSE(obj.contains(key));
+    FL_CHECK(obj.contains("keep"));
+    obj.set(key, 42);
+    FL_CHECK(obj.contains(key));
+}
+
 FL_TEST_CASE("json parse gives the whole document or null when any allocation fails") {
     const char* const long_text =
         "\"a string that is much too long for the inline buffer of fl::string, "

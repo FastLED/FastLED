@@ -121,7 +121,7 @@ map<string, string> parse_query_string(const string& query) FL_NO_EXCEPT {
         if (eq_pos != string::npos) {
             string key = pair.substr(0, eq_pos);
             string value = pair.substr(eq_pos + 1);
-            params[key] = value;
+            if (!params.try_set(key, fl::move(value))) return {};
         }
     }
     return params;
@@ -204,7 +204,7 @@ optional<string> Request::query(const string& param) const FL_NO_EXCEPT {
 //==============================================================================
 
 Response::Response() FL_NO_EXCEPT {
-    mHeaders["Content-Type"] = "text/plain";
+    if (!mHeaders.try_set("Content-Type", string("text/plain"))) status(500);
 }
 
 Response& Response::status(int code) FL_NO_EXCEPT {
@@ -213,7 +213,7 @@ Response& Response::status(int code) FL_NO_EXCEPT {
 }
 
 Response& Response::header(const string& name, const string& value) FL_NO_EXCEPT {
-    mHeaders[name] = value;
+    if (!mHeaders.try_set(name, string(value))) status(500);
     return *this;
 }
 
@@ -224,7 +224,7 @@ Response& Response::body(const string& content) FL_NO_EXCEPT {
 
 Response& Response::json(const class json& data) FL_NO_EXCEPT {
     mBody = data.to_string();
-    mHeaders["Content-Type"] = "application/json";
+    if (!mHeaders.try_set("Content-Type", string("application/json"))) status(500);
     return *this;
 }
 
@@ -594,7 +594,10 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
                 has_content_length = true;
                 content_length_val = parsed_len;
             }
-            req.mHeaders[name] = value;
+            if (!req.mHeaders.try_set(name, fl::move(value))) {
+                client.badRequest = true;
+                return nullopt;
+            }
         }
     }
 
@@ -934,7 +937,7 @@ optional<string> Request::query(const string& param) const FL_NO_EXCEPT {
 // ========== Response implementation ==========
 
 Response::Response() FL_NO_EXCEPT {
-    mHeaders["Content-Type"] = "text/plain";
+    if (!mHeaders.try_set("Content-Type", string("text/plain"))) status(500);
 }
 
 Response& Response::status(int code) FL_NO_EXCEPT {
@@ -943,7 +946,7 @@ Response& Response::status(int code) FL_NO_EXCEPT {
 }
 
 Response& Response::header(const string& name, const string& value) FL_NO_EXCEPT {
-    mHeaders[name] = value;
+    if (!mHeaders.try_set(name, string(value))) status(500);
     return *this;
 }
 
@@ -954,7 +957,7 @@ Response& Response::body(const string& content) FL_NO_EXCEPT {
 
 Response& Response::json(const class json& data) FL_NO_EXCEPT {
     mBody = data.to_string();
-    mHeaders["Content-Type"] = "application/json";
+    if (!mHeaders.try_set("Content-Type", string("application/json"))) status(500);
     return *this;
 }
 

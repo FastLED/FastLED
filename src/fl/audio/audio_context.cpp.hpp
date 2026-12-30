@@ -88,7 +88,8 @@ shared_ptr<const fft::Bins> Context::getFFT(int bands, float fmin, float fmax, f
         // Shift all remaining entries and update map indices
         for (size i = 1; i < mFFTCache.size(); i++) {
             fl::size key = hashFFTArgs(mFFTCache[i].args);
-            mFFTCacheMap[key] = static_cast<int>(i - 1);
+            auto cached = mFFTCacheMap.find(key);
+            if (cached != mFFTCacheMap.end()) cached->second = static_cast<int>(i - 1);
         }
         mFFTCache.erase(mFFTCache.begin());
     }
@@ -100,7 +101,10 @@ shared_ptr<const fft::Bins> Context::getFFT(int bands, float fmin, float fmax, f
     mFFTCache.push_back(fl::move(entry));
 
     // Add to hash map for O(1) future lookups
-    mFFTCacheMap[argsHash] = newIndex;
+    if (mFFTCache.size() > static_cast<size>(newIndex) &&
+        !mFFTCacheMap.try_set(argsHash, newIndex)) {
+        mFFTCache.pop_back(); // Return the computed bins without caching.
+    }
 
     return bins;
 }

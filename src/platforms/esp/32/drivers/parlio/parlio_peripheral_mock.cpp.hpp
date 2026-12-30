@@ -342,7 +342,10 @@ bool ParlioPeripheralMockImpl::transmit(const u8* buffer, size_t bit_count, u16 
     mPerPinData.clear();
     for (size_t i = 0; i < per_pin_waveforms.size() && i < static_cast<size_t>(mConfig.data_width); i++) {
         int gpio_pin = mConfig.gpio_pins[i];
-        mPerPinData[gpio_pin] = fl::move(per_pin_waveforms[i]);
+        if (!mPerPinData.try_set(gpio_pin, fl::move(per_pin_waveforms[i]))) {
+            mPerPinData.clear();
+            return false;
+        }
     }
 
     mTransmitCount++;

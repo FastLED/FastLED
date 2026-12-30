@@ -18,11 +18,11 @@ ActiveStripData &ActiveStripData::Instance() FL_NO_EXCEPT {
 
 void ActiveStripData::update(int id, u32 now, fl::span<const u8> pixel_data) FL_NO_EXCEPT {
     FL_UNUSED(now);
-    mStripMap.update(id, pixel_data);
+    if (!mStripMap.try_set(id, pixel_data)) return;
 }
 
 void ActiveStripData::updateScreenMap(int id, const ScreenMap &screenmap) FL_NO_EXCEPT {
-    mScreenMap.update(id, screenmap);
+    if (!mScreenMap.try_set(id, ScreenMap(screenmap))) return;
 }
 
 void ActiveStripData::onCanvasUiSet(CLEDController *strip,

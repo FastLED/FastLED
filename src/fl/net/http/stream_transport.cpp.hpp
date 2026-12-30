@@ -224,7 +224,10 @@ fl::task::Promise<fl::json> HttpStreamTransport::rpc(const fl::json& fullRequest
     fl::string idKey = idToString(fullRequest["id"]);
     PendingCall pc;
     pc.promise = p;
-    mPendingCalls.insert(idKey, fl::move(pc));
+    if (!mPendingCalls.try_set(idKey, fl::move(pc))) {
+        p.complete_with_error(fl::task::Error("No capacity"));
+        return p;
+    }
 
     writeResponse(fullRequest);
     return p;
@@ -253,7 +256,10 @@ StreamHandle HttpStreamTransport::rpcStream(const fl::json& fullRequest) FL_NO_E
     PendingStream ps;
     ps.promise = p;
     ps.updateCallback = updateCb;
-    mPendingStreams.insert(idKey, fl::move(ps));
+    if (!mPendingStreams.try_set(idKey, fl::move(ps))) {
+        p.complete_with_error(fl::task::Error("No capacity"));
+        return StreamHandle(p, updateCb);
+    }
 
     writeResponse(fullRequest);
     return StreamHandle(p, updateCb);

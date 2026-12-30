@@ -1486,11 +1486,12 @@ struct json_value {
         auto ptr = data.ptr<json_object>();
         if (!ptr) return get_null_json_value(); // Handle error case
         auto &obj = *ptr;
-        if (obj.find(key) == obj.end()) {
-            // Create a new entry if key doesn't exist
-            obj[key] = fl::make_shared<json_value>();
-        }
-        return *obj[key];
+        auto found = obj.find(key);
+        if (found != obj.end() && found->second) return *found->second;
+        auto child = fl::make_shared<json_value>();
+        auto *result = child.get();
+        if (!result || !obj.try_set(key, fl::move(child))) return get_null_json_value();
+        return *result;
     }
 
     // Default-value operator (pipe)

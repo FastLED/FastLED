@@ -135,7 +135,7 @@ public:
     void set_text(const fl::string& body) FL_NO_EXCEPT { mBody = body; }  // Backward compatibility
     void set_body(const fl::string& body) FL_NO_EXCEPT { mBody = body; }
     void set_header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT {
-        mHeaders[name] = value;
+        if (!mHeaders.try_set(name, fl::string(value))) return;
     }
 
 private:
@@ -206,7 +206,7 @@ public:
 
     /// Add header
     FetchOptions& header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT {
-        mOptions.headers[name] = value;
+        if (!mOptions.headers.try_set(name, fl::string(value))) return *this;
         return *this;
     }
 
@@ -219,7 +219,7 @@ public:
     /// Set JSON body with proper content type
     FetchOptions& json(const fl::string& json_data) FL_NO_EXCEPT {
         mOptions.body = json_data;
-        mOptions.headers["Content-Type"] = "application/json";
+        if (!mOptions.headers.try_set("Content-Type", fl::string("application/json"))) mOptions.body.clear();
         return *this;
     }
 

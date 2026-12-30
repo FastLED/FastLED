@@ -193,7 +193,7 @@ fl::json Remote::processRpc(const fl::json& request) FL_NO_EXCEPT {
     if (request.contains("id") && request.contains("method")) {
         fl::string methodName = request["method"].as_string().value_or("");
         const fl::json requestId = request["id"];
-        mAsyncRequests[methodName] = {requestId, receivedAt};
+        if (!mAsyncRequests.try_set(methodName, AsyncRequest{requestId, receivedAt})) return fl::json();
         FL_DBG("Stored request ID for " << methodName.c_str() << " (id=" << requestId.to_string() << ")");
     }
 #endif

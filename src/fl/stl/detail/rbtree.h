@@ -1,5 +1,7 @@
 #pragma once
 
+#include "fl/stl/detail/map_write.h"
+
 // IWYU pragma: no_forward_declare RedBlackTree::const_iterator
 // IWYU pragma: no_forward_declare RedBlackTree::const_reverse_iterator
 // IWYU pragma: no_forward_declare RedBlackTree::reverse_iterator
@@ -1191,6 +1193,18 @@ public:
         (void)hint; // Hint parameter not currently used in implementation
         auto result = mTree.emplace(fl::forward<Args>(args)...);
         return result.first;
+    }
+
+    // Checked insertion or replacement. Keep operator[] for sketch compatibility.
+    template <typename M = Value>
+    fl::enable_if_t<fl::is_same<M, Value>::value, bool>
+    try_set(const Key &key, typename detail::write_argument<M>::type input) FL_NO_EXCEPT {
+        Value &value = detail::write_argument<M>::get(input);
+        // Reserve the node before moving from the caller.
+        auto slot = mTree.insert(value_type(key, Value())).first;
+        if (slot == mTree.end()) return false;
+        detail::assign_mapped(slot->second, fl::move(value));
+        return true;
     }
 
     // Insert or assign - insert if key doesn't exist, assign if it does

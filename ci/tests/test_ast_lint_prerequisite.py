@@ -122,6 +122,7 @@ def test_combined_ast_checks_tool_before_warm_cache(
         "array_param_ast",
         "dynamic_init_ast",
         "constant_globals_ast",
+        "associative_ast",
     }
 
     with pytest.raises(check_noexcept.NoexceptCheckError, match="missing"):
@@ -828,3 +829,118 @@ def test_windows_ast_profile_failure_is_not_silently_ignored(
         check_noexcept.NoexceptCheckError, match="missing native sysroot"
     ):
         check_noexcept._compiler_args()
+
+
+def test_associative_scope_and_deduplication(tmp_path: Path) -> None:
+    from ci.tools.check_associative import parse_hits
+
+    allowed = [
+        "examples/App/src/helper.hpp",
+        "examples/App/foo.cpp",
+        "src/app.ino",
+        "src/fl/demo.INO",
+        "src/third_party/lib.h",
+        "src/platforms/vendor/a.cpp",
+        "tests/unit/fl/foo.cpp",
+        "../downstream/src/app.cpp",
+        "src/../examples/src/a.h",
+    ]
+    lines = [f'{path}:7:2: note: "map_subscript" binds here' for path in allowed]
+    lines.extend(
+        [
+            'src/fl/foo.h:7:2: note: "map_subscript" binds here',
+            'src\\fl\\foo.h:7:2: note: "map_subscript" binds here',
+            f'{tmp_path}/src/fl/foo.h:7:19: note: "map_subscript" binds here',
+        ]
+    )
+    hits = parse_hits("\n".join(lines), tmp_path)
+    assert sorted((hit.path, hit.column) for hit in hits) == [
+        ("src/fl/foo.h", 2),
+        ("src/fl/foo.h", 19),
+    ]
+
+
+def test_associative_resolved_calls(tmp_path: Path) -> None:
+    from running_process import PIPE, CompletedProcess, RunningProcess
+
+    from ci.tools.check_associative import parse_hits
+
+    src = tmp_path / "src" / "sample.cpp"
+    src.parent.mkdir()
+    src.write_text(
+        """#include <fl/stl/flat_map.h>
+#include <fl/stl/unordered_set.h>
+using M = fl::flat_map<int,int>;
+#define GET(m) m[2]
+template<class T> int read(T& m) {return m[4];}
+void use(M& m, fl::unordered_set<int>& s, fl::vector<int>& v) {
+ m[1]++; m.operator[](3) = GET(m);
+ int a[2]; a[0] = read(m); v[0] = 1;
+ s.insert(1);
+ if (s.emplace(2)) return;
+ m.update(2, 1);
+ if (m.try_set(3, 2)) return;
+ if (m.update(3, 2)) return;
+ if (v.empty()) s.emplace(4);
+ (void)s.insert(9);
+ s.insert(a[0]);
+ m.get_or_insert_default(4);
+ const auto ok = s.insert(1);
+ if (ok) return;
+}
+""",
+        encoding="utf-8",
+    )
+    result: CompletedProcess[str] = RunningProcess.run(
+        [
+            *check_noexcept._find_clang_query(),
+            str(src),
+            "--",
+            *check_noexcept._compiler_args(),
+        ],
+        input=check_ast_combined._build_combined_query(".*src.*"),
+        stdout=PIPE,
+        stderr=PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    output = result.stdout + "\n" + result.stderr
+    check_noexcept._raise_on_query_errors(result.returncode, output)
+    assert sorted(hit.line for hit in parse_hits(output, tmp_path)) == [
+        5,
+        7,
+        7,
+        7,
+        9,
+        11,
+        13,
+        14,
+        15,
+        16,
+        17,
+    ]
+
+
+def test_associative_cache_and_single_file(
+    daemon: _FakeDaemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ci.tools.check_associative import Access
+
+    monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: "test")
+    hits = check_ast_combined.CombinedHits(
+        [],
+        [],
+        [],
+        {
+            Access("src/fl/a.h", 7, 1, "map_subscript"),
+            Access("src/fl/b.h", 4, 9, "unchecked_write"),
+        },
+    )
+    monkeypatch.setattr(check_ast_combined, "find_combined_hits", lambda scope: hits)
+    all_hits = run_all_checkers.run_combined_ast_check().associative
+    assert len(all_hits.violations) == 2
+    one = run_all_checkers.associative_for_file("src/fl/a.h")
+    assert list(one.violations) == [str(run_all_checkers.PROJECT_ROOT / "src/fl/a.h")]
+    assert not run_all_checkers.associative_for_file("examples/a.ino").has_violations()

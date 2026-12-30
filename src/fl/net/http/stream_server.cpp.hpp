@@ -295,7 +295,7 @@ HttpStreamServer::ClientState* HttpStreamServer::getOrCreateClientState(u32 clie
     }
 
     // Create new state
-    mClientStates.insert(fl::make_pair(clientId, ClientState(clientId)));
+    if (!mClientStates.try_set(clientId, ClientState(clientId))) return nullptr;
 
     // Find and return the newly created state
     it = mClientStates.find(clientId);

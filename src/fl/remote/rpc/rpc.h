@@ -409,8 +409,7 @@ public:
         (void)paramNames;
 #endif
 
-        mRegistry[key] = fl::move(entry);
-        return true;
+        return mRegistry.try_set(key, fl::move(entry));
     }
 
 private:

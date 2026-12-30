@@ -44,7 +44,7 @@ public:
             mId = existing_id;
         } else {
             mId = getNextId().fetch_add(1);
-            getTrackerMap().update(tracker_addr, mId);
+            if (!getTrackerMap().try_set(tracker_addr, mId)) mId = -1;
         }
     }
 
@@ -54,7 +54,7 @@ public:
         (void)other; // Don't copy ID - get fresh one
         uintptr_t tracker_addr = fl::ptr_to_int(this);
         mId = getNextId().fetch_add(1);
-        getTrackerMap().update(tracker_addr, mId);
+        if (!getTrackerMap().try_set(tracker_addr, mId)) mId = -1;
     }
 
     /// @brief Copy assignment - keeps same ID, updates address
@@ -63,7 +63,7 @@ public:
             uintptr_t addr = fl::ptr_to_int(this);
             getTrackerMap().erase(addr);
             mId = other.mId;
-            getTrackerMap().update(addr, mId);
+            if (!getTrackerMap().try_set(addr, mId)) mId = -1;
         }
         return *this;
     }
@@ -74,7 +74,7 @@ public:
         uintptr_t old_addr = fl::ptr_to_int(&other);
         uintptr_t new_addr = fl::ptr_to_int(this);
         getTrackerMap().erase(old_addr);
-        getTrackerMap().update(new_addr, mId);
+        if (!getTrackerMap().try_set(new_addr, mId)) mId = -1;
     }
 
     /// @brief Move assignment - transfers ID to new address
@@ -86,7 +86,7 @@ public:
             getTrackerMap().erase(old_other);
             mId = other.mId;
             uintptr_t new_this = fl::ptr_to_int(this);
-            getTrackerMap().update(new_this, mId);
+            if (!getTrackerMap().try_set(new_this, mId)) mId = -1;
         }
         return *this;
     }
@@ -101,6 +101,7 @@ public:
     /// @brief Update strip data with RGB pixel data
     /// @param pixel_data Span of RGB pixel data (3 bytes per pixel: R, G, B)
     void update(fl::span<const u8> pixel_data) FL_NO_EXCEPT {
+        if (mId < 0) return;
         fl::ActiveStripData::Instance().update(mId, fl::millis(), pixel_data);
     }
 

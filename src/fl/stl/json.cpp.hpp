@@ -1058,11 +1058,11 @@ private:
                 // Attach to object with pending key
                 auto obj = top.value->data.ptr<json_object>();
                 if (obj && !top.pending_key.empty()) {
-                    (*obj)[top.pending_key] = val;
-                    if (obj->find(top.pending_key) == obj->end()) {
-                        return ParseState::ERROR;  // The map could not grow.
+                    auto child = val;
+                    if (!obj->try_set(top.pending_key, fl::move(child))) {
+                        return ParseState::ERROR;
                     }
-                    // clear() would first copy a long key, which it shares with the map.
+                    // clear() would copy a long key shared with the map.
                     top.pending_key = fl::string();
                 }
             } else {

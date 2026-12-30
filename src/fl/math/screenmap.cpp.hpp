@@ -247,7 +247,7 @@ static bool parseV2SegmentArray(const fl::json& segmentsArr,
                 segment_map.set(static_cast<u16>(i), vec2f{x_array[i], y_array[i]});
             }
         }
-        (*segmentMaps)[id] = fl::move(segment_map);
+        if (!segmentMaps->try_set(id, fl::move(segment_map))) return false;
     }
     return true;
 }
@@ -404,7 +404,7 @@ bool ScreenMap::ParseJson(const char *jsonStrScreenMap,
         for (size_t i = 0; i < n; i++) {
             segment_map.set(i, vec2f{x_array[i], y_array[i]});
         }
-        (*segmentMaps)[name] = fl::move(segment_map);
+        if (!segmentMaps->try_set(name, fl::move(segment_map))) return false;
     }
     return true;
 #endif
@@ -422,8 +422,9 @@ bool ScreenMap::ParseJson(const char *jsonStrScreenMap,
     if (segmentMaps.size() == 0) {
         return false;
     }
-    if (segmentMaps.contains(screenMapName)) {
-        *screenmap = segmentMaps[screenMapName];
+    auto found = segmentMaps.find(screenMapName);
+    if (found != segmentMaps.end()) {
+        *screenmap = fl::move(found->second);
         return true;
     }
     string _err = "ScreenMap not found: ";
