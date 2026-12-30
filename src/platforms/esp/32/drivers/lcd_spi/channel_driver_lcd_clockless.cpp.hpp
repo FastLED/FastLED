@@ -588,11 +588,8 @@ void ChannelDriverLcdClockless::setPollNeededCallback(PollNeededCallback callbac
     mPollNeededCallback.set(callback);
 }
 
-// FL_IRAM matches the declaration in channel_driver_lcd_clockless.h. Keep the
-// encoder IRAM-safe because worker wake-up is triggered by the LCD ISR and this
-// code is part of the time-critical refill path.
 FL_OPTIMIZE_FUNCTION
-size_t FL_IRAM ChannelDriverLcdClockless::encodeChunk(
+size_t ChannelDriverLcdClockless::encodeChunk(
     fl::span<const ChannelDataPtr> channels, u16 *output,
     size_t startByte, size_t byteCount) FL_NO_EXCEPT {
     if (!mUseWave3) {
