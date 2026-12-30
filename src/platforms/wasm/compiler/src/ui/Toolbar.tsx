@@ -224,6 +224,7 @@ export function Toolbar({
         <button
           type="button"
           className={`fl-btn${inspectorOpen ? ' active' : ''}`}
+          id="fl-ui-events"
           aria-pressed={inspectorOpen}
           onClick={onToggleInspector}
         >
