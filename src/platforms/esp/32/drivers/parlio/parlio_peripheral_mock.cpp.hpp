@@ -40,25 +40,32 @@ fl::vector<fl::vector<fl::u8>> untransposeParlioBitstreamInternal(
     for (size_t pin = 0; pin < num_pins; pin++) {
         per_pin_data[pin].resize(bytes_per_pin, 0);
     }
+    if ((num_pins & (num_pins - 1)) != 0) {
+        return per_pin_data; // the bus is 1, 2, 4, 8 or 16 bits wide
+    }
 
-    for (size_t bit_idx = 0; bit_idx < bit_count; bit_idx++) {
-        size_t byte_idx = bit_idx / 8;
-        size_t bit_pos;
-        if (packing == fl::detail::ParlioBitPackOrder::FL_PARLIO_LSB) {
-            bit_pos = bit_idx % 8;
-        } else {
-            bit_pos = 7 - (bit_idx % 8);
-        }
-        bool bit_value = (transposed_data[byte_idx] >> bit_pos) & 1;
-
-        size_t hardware_pin_idx = bit_idx % num_pins;
-        size_t lane_idx = hardware_pin_idx;
-        size_t lane_bit_idx = bit_idx / num_pins;
-        size_t lane_byte_idx = lane_bit_idx / 8;
-        size_t lane_bit_pos = lane_bit_idx % 8;
-
-        if (bit_value) {
-            per_pin_data[lane_idx][lane_byte_idx] |= (1 << lane_bit_pos);
+    // One clock cycle puts num_pins bits on the bus, GPIO n taking bit n of the
+    // group. Below 8 bits the pack order says which group of a byte goes first
+    // (diagram in ESP-IDF hal/parlio_types.h).
+    const size_t groups_per_byte = num_pins < 8 ? 8 / num_pins : 1;
+    for (size_t cycle = 0; cycle < bits_per_pin; cycle++) {
+        for (size_t pin = 0; pin < num_pins; pin++) {
+            size_t byte_idx;
+            size_t bit_pos;
+            if (num_pins < 8) {
+                size_t group = cycle % groups_per_byte;
+                if (packing == fl::detail::ParlioBitPackOrder::FL_PARLIO_MSB) {
+                    group = groups_per_byte - 1 - group;
+                }
+                byte_idx = cycle / groups_per_byte;
+                bit_pos = group * num_pins + pin;
+            } else {
+                byte_idx = cycle * (num_pins / 8) + pin / 8;
+                bit_pos = pin % 8;
+            }
+            if ((transposed_data[byte_idx] >> bit_pos) & 1) {
+                per_pin_data[pin][cycle / 8] |= (1 << (cycle % 8));
+            }
         }
     }
     return per_pin_data;
@@ -88,6 +95,8 @@ public:
     bool transmit(const u8* buffer, size_t bit_count, u16 idle_value) FL_NO_EXCEPT override;
     bool waitAllDone(u32 timeout_ms) FL_NO_EXCEPT override;
     bool registerTxDoneCallback(void* callback, void* user_ctx) FL_NO_EXCEPT override;
+    bool setRefillCallback(void (*callback)(void*), void* user_ctx) FL_NO_EXCEPT override;
+    void requestRefill() FL_NO_EXCEPT override;
     u8* allocateDmaBuffer(size_t size) FL_NO_EXCEPT override;
     void freeDmaBuffer(u8* buffer) FL_NO_EXCEPT override;
     void delay(u32 ms) FL_NO_EXCEPT override;
@@ -105,6 +114,11 @@ public:
     void setRegisterCallbackFailure(bool should_fail) FL_NO_EXCEPT override;
     void setDmaAllocationLimit(size_t max_bytes) FL_NO_EXCEPT override;
     void setHoldTransfers(bool hold) FL_NO_EXCEPT override;
+    void setRefillStall(bool stall) FL_NO_EXCEPT override;
+    void setQueueEndsInTransmit(int n, u32 us, bool itself) FL_NO_EXCEPT override;
+    void takePins() FL_NO_EXCEPT override { mPinsTaken = true; }
+    bool ownsPins() const FL_NO_EXCEPT override { return !mPinsTaken; }
+    size_t getStarvedCount() const FL_NO_EXCEPT override;
     size_t getActiveDmaAllocationCount() const FL_NO_EXCEPT override;
     const fl::vector<TransmissionRecord>& getTransmissionHistory() const FL_NO_EXCEPT override;
     void clearTransmissionHistory() FL_NO_EXCEPT override;
@@ -142,6 +156,16 @@ private:
     };
     bool mHoldTransfers = false;
     fl::vector<HeldTransfer> mHeldTransfers;
+    void (*mRefillCallback)(void*) = nullptr; // set per frame, cleared by enable()
+    void* mRefillCtx = nullptr;
+    bool mRefillRequested = false;
+    bool mRefillStall = false;
+    int mEndsInTransmit = 0; // counts down to 1
+    u32 mEndsUs = 0;
+    bool mEndsItself = false;
+    bool mPinsTaken = false;
+    bool mQueueRanDry = false;
+    size_t mStarvedCount = 0;
 
     // Waveform capture
     fl::vector<TransmissionRecord> mHistory;
@@ -230,6 +254,7 @@ bool ParlioPeripheralMockImpl::initialize(const ParlioPeripheralConfig& config) 
     }
     mConfig = config;
     mInitialized = true;
+    mPinsTaken = false;
     return true;
 }
 
@@ -250,6 +275,9 @@ bool ParlioPeripheralMockImpl::enable() FL_NO_EXCEPT {
         FL_WARN("ParlioPeripheralMock: Cannot enable - not initialized");
         return false;
     }
+    mRefillCallback = nullptr;
+    mRefillRequested = false;
+    mQueueRanDry = false;
     mEnabled = true;
     return true;
 }
@@ -289,6 +317,14 @@ bool ParlioPeripheralMockImpl::transmit(const u8* buffer, size_t bit_count, u16 
         return false;
     }
 
+    const bool ends_now = mEndsInTransmit > 0 && --mEndsInTransmit == 0;
+    if (ends_now && !mEndsItself) {
+        while (!mHeldTransfers.empty()) {
+            completeTransfer();
+        }
+        mSimulatedTimeUs += mEndsUs;
+    }
+
     // Capture transmission data
     TransmissionRecord record;
     record.buffer_copy.resize(byte_count);
@@ -313,8 +349,17 @@ bool ParlioPeripheralMockImpl::transmit(const u8* buffer, size_t bit_count, u16 
     mTransmitting = true;
     mPendingTransmissions++;
 
-    if (mHoldTransfers) {
+    // A refilled frame cannot complete inside transmit(): the refill task has
+    // to get its turn between two transfers.
+    if (mHoldTransfers || mRefillCallback != nullptr) {
+        if (mQueueRanDry) {
+            mQueueRanDry = false;
+            ++mStarvedCount;
+        }
         mHeldTransfers.push_back({buffer, mHistory.size() - 1});
+        while (ends_now && mEndsItself && !mHeldTransfers.empty()) {
+            completeTransfer();
+        }
         return true;
     }
 
@@ -328,7 +373,6 @@ bool ParlioPeripheralMockImpl::transmit(const u8* buffer, size_t bit_count, u16 
 }
 
 bool ParlioPeripheralMockImpl::waitAllDone(u32 timeout_ms) FL_NO_EXCEPT {
-    (void)timeout_ms;
     if (mShouldFailWait) {
         return false;
     }
@@ -349,6 +393,10 @@ bool ParlioPeripheralMockImpl::waitAllDone(u32 timeout_ms) FL_NO_EXCEPT {
     // mStreamComplete is set. The only piece missing is the poll() tick.
     // Drive it here so consecutive beginTransmission() calls don't observe
     // a stuck mTransmitting=true from the previous frame.
+    // Waiting takes time, in which queued transfers end.
+    while (timeout_ms > 0 && !mHeldTransfers.empty()) {
+        completeTransfer();
+    }
     settleEngineState();
     mTransmitting = false;
     return mPendingTransmissions == 0;
@@ -384,6 +432,16 @@ bool ParlioPeripheralMockImpl::registerTxDoneCallback(void* callback, void* user
     return true;
 }
 
+bool ParlioPeripheralMockImpl::setRefillCallback(void (*callback)(void*), void* user_ctx) FL_NO_EXCEPT {
+    mRefillCallback = callback;
+    mRefillCtx = user_ctx;
+    return true;
+}
+
+void ParlioPeripheralMockImpl::requestRefill() FL_NO_EXCEPT {
+    mRefillRequested = true;
+}
+
 void ParlioPeripheralMockImpl::fireCallback() FL_NO_EXCEPT {
     if (mPendingTransmissions > 0) {
         mPendingTransmissions--;
@@ -408,6 +466,7 @@ void ParlioPeripheralMockImpl::completeTransfer() FL_NO_EXCEPT {
             auto& copy = mHistory[held.history_index].buffer_copy;
             fl::memcpy(copy.data(), held.buffer, copy.size());
         }
+        mQueueRanDry = mHeldTransfers.empty();
     }
     fireCallback();
 }
@@ -477,6 +536,10 @@ void ParlioPeripheralMockImpl::delay(u32 ms) FL_NO_EXCEPT {
     if (!mHeldTransfers.empty()) {
         completeTransfer();
     }
+    if (mRefillRequested && (!mRefillStall || mQueueRanDry) && mRefillCallback != nullptr) {
+        mRefillRequested = false;
+        mRefillCallback(mRefillCtx);
+    }
 }
 
 void ParlioPeripheralMockImpl::delayMicroseconds(u32 us) FL_NO_EXCEPT {
@@ -529,6 +592,20 @@ void ParlioPeripheralMockImpl::setDmaAllocationLimit(size_t max_bytes) FL_NO_EXC
 
 void ParlioPeripheralMockImpl::setHoldTransfers(bool hold) FL_NO_EXCEPT {
     mHoldTransfers = hold;
+}
+
+void ParlioPeripheralMockImpl::setRefillStall(bool stall) FL_NO_EXCEPT {
+    mRefillStall = stall;
+}
+
+void ParlioPeripheralMockImpl::setQueueEndsInTransmit(int n, u32 us, bool itself) FL_NO_EXCEPT {
+    mEndsInTransmit = n;
+    mEndsUs = us;
+    mEndsItself = itself;
+}
+
+size_t ParlioPeripheralMockImpl::getStarvedCount() const FL_NO_EXCEPT {
+    return mStarvedCount;
 }
 
 size_t ParlioPeripheralMockImpl::getActiveDmaAllocationCount() const FL_NO_EXCEPT {
@@ -601,6 +678,14 @@ void ParlioPeripheralMockImpl::reset() FL_NO_EXCEPT {
     mDmaAllocationLimit = 0;
     mHoldTransfers = false;
     mHeldTransfers.clear();
+    mRefillCallback = nullptr;
+    mRefillCtx = nullptr;
+    mRefillRequested = false;
+    mRefillStall = false;
+    mEndsInTransmit = 0;
+    mPinsTaken = false;
+    mQueueRanDry = false;
+    mStarvedCount = 0;
     mHistory.clear();
     mPerPinData.clear();
     mPendingTransmissions = 0;

@@ -8,5 +8,8 @@
 # With this file present, soldr (and rustup-proxied cargo) resolve the
 # toolchain through rustup instead of PATH, which always carries the host
 # target's std.
+#
+# The exact version, not "stable": ci/ci_skip.py keeps a pass of the linter's
+# tests until one of their inputs changes, and this file is one of them.
 [toolchain]
-channel = "stable"
+channel = "1.101.0"

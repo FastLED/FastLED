@@ -50,10 +50,12 @@ AutoResearchNetState& getNetState() {
 #include "fl/stl/asio/http/server.h"
 
 #include "fl/stl/array.h"
+#include "fl/stl/atomic.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/unique_ptr.h"
 #include "fl/stl/sstream.h"
 #include "fl/net/wifi.h"
+#include "fl/task/executor.h"
 #include "fl/stl/static_assert.h"
 #include <Arduino.h>
 
@@ -63,6 +65,8 @@ AutoResearchNetState& getNetState() {
 #include <esp_netif.h>
 #include <esp_event.h>
 #include <esp_http_client.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 // IWYU pragma: end_keep
 
 struct EspNetState {
@@ -295,6 +299,39 @@ static uint32_t fnv1a(const char* bytes, size_t length) {
     return hash;
 }
 
+struct HttpRequestJob {
+    esp_http_client_handle_t client;
+    esp_err_t err = ESP_FAIL;
+    fl::atomic<bool> done{false};
+};
+
+static void httpRequestTask(void* arg) {
+    HttpRequestJob* job = static_cast<HttpRequestJob*>(arg);
+    job->err = esp_http_client_perform(job->client);
+    job->done = true;  // the caller may drop the job from here on
+    vTaskDelete(nullptr);
+}
+
+/// @brief Send a request from its own task while this one keeps serving.
+///
+/// fl::asio::http::Server runs its handlers on the main task. A request to our
+/// own server would wait for a main task that waits for the request, until the
+/// watchdog restarts the chip (FastLED#5831). No fl:: object is used in the
+/// request task, only the client and its plain-C capture.
+static esp_err_t performHttpRequest(esp_http_client_handle_t client) {
+    FastLED.watchdog().feed();  // several requests may time out in a row
+    HttpRequestJob job;
+    job.client = client;
+    if (xTaskCreate(httpRequestTask, "http-request", 6144, &job, 1, nullptr) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+    while (!job.done.load()) {  // bounded by the client's timeout_ms
+        fl::task::Executor::instance().update_all();
+        delay(1);
+    }
+    return job.err;
+}
+
 static fl::json runHttpPayloadEchoTest(const char* url) {
     constexpr size_t kPayloadBytes = 4096;
     fl::array<char, kPayloadBytes> payload;
@@ -325,7 +362,7 @@ static fl::json runHttpPayloadEchoTest(const char* url) {
     esp_http_client_set_post_field(client, payload.data(),
                                    static_cast<int>(payload.size()));
 
-    const esp_err_t err = esp_http_client_perform(client);
+    const esp_err_t err = performHttpRequest(client);
     const int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
     const bool passed = err == ESP_OK && status == 200 &&
@@ -354,7 +391,7 @@ static fl::json runHttpRequestTest(const char* url, const char* test_name,
     config.url = url;
     config.event_handler = captureHttpResponse;
     config.user_data = &capture;
-    // Must stay below the task-WDT window: esp_http_client_perform()
+    // Must stay below the task-WDT window: performHttpRequest()
     // blocks the loop task, and on single-core chips (ESP32-C6) a 5 s
     // block starved the idle task -> WDT panic_abort mid-test
     // (FastLED#3576 Phase 7 dual-device bench).
@@ -374,7 +411,7 @@ static fl::json runHttpRequestTest(const char* url, const char* test_name,
                                        static_cast<int>(fl::strlen(request_body)));
     }
 
-    esp_err_t err = esp_http_client_perform(client);
+    esp_err_t err = performHttpRequest(client);
     if (err != ESP_OK) {
         result.set("passed", false);
         fl::sstream ss;

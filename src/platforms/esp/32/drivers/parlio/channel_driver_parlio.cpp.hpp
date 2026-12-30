@@ -78,13 +78,14 @@ ChannelDriverPARLIOImpl::~ChannelDriverPARLIOImpl() {
     // Wait for any active transmissions to complete
     // Must check for READY (not just !BUSY) since poll() can return DRAINING
     DriverState state = poll();
-    u32 start = mDriver.peripheral()->millis();
-    while (state.state != DriverState::READY && state.state != DriverState::ERROR) {
-        if (mDriver.peripheral()->millis() - start >= 2000) {
+    detail::IParlioPeripheral* peripheral = mDriver.peripheral(); // null after a failed set-up
+    const u32 start = peripheral ? peripheral->millis() : 0;
+    while (peripheral && state.state != DriverState::READY && state.state != DriverState::ERROR) {
+        if (peripheral->millis() - start >= 2000) {
             FL_ERROR("PARLIO: Destructor timeout waiting for READY");
             break;
         }
-        mDriver.peripheral()->delayMicroseconds(100);
+        peripheral->delayMicroseconds(100);
         state = poll();
     }
 
@@ -814,6 +815,26 @@ bool ChannelDriverPARLIO::beginSpiTransmission() FL_NO_EXCEPT {
     return false;
 }
 
+namespace {
+/// True for chips known to wait as long as the clock rests (APA102 protocol).
+/// WS2801 and WS2803 latch after 500 us, in mid-frame. Others count as such.
+bool waitsForClock(SpiChipset chipset) FL_NO_EXCEPT {
+    switch (chipset) {
+    case SpiChipset::APA102:
+    case SpiChipset::APA102HD:
+    case SpiChipset::DOTSTAR:
+    case SpiChipset::DOTSTARHD:
+    case SpiChipset::HD107:
+    case SpiChipset::HD107HD:
+    case SpiChipset::SK9822:
+    case SpiChipset::SK9822HD:
+        return true;
+    default:
+        return false;
+    }
+}
+} // anonymous namespace
+
 bool ChannelDriverPARLIO::beginSingleSpiChannel(const ChannelDataPtr& channelData) FL_NO_EXCEPT {
     if (!channelData || !channelData->isSpi()) return false;
 
@@ -838,8 +859,10 @@ bool ChannelDriverPARLIO::beginSingleSpiChannel(const ChannelDataPtr& channelDat
 
     // Initialize engine in SPI mode
     auto& driver = detail::ParlioEngine::getInstance();
-    if (!driver.initializeSpi(pins, spiConfig->timing.clock_hz, dataSize)) {
+    if (!driver.initializeSpi(pins, spiConfig->timing.clock_hz, dataSize,
+                              waitsForClock(spiConfig->timing.chipset))) {
         FL_WARN("PARLIO_SPI: HAL initialization failed");
+        mFrameError = "PARLIO: SPI strips could not be sent";
         return false;
     }
     mSpiInitialized = true;
@@ -848,6 +871,7 @@ bool ChannelDriverPARLIO::beginSingleSpiChannel(const ChannelDataPtr& channelDat
     mSpiScratchBuffer.resize(dataSize);
     if (mSpiScratchBuffer.size() != dataSize) {
         FL_WARN("PARLIO_SPI: Failed to allocate scratch buffer (" << dataSize << " bytes)");
+        mFrameError = "PARLIO: SPI strips could not be sent";
         return false;
     }
     fl::memcpy(mSpiScratchBuffer.data(), encodedData.data(), dataSize);
@@ -855,6 +879,7 @@ bool ChannelDriverPARLIO::beginSingleSpiChannel(const ChannelDataPtr& channelDat
     // Transmit (single lane, laneStride = dataSize)
     if (!driver.beginTransmission(mSpiScratchBuffer.data(), dataSize, 1, dataSize)) {
         FL_WARN("PARLIO_SPI: Transmission failed");
+        mFrameError = "PARLIO: SPI transmission failed";
         return false;
     }
     return true;

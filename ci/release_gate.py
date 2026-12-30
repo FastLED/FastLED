@@ -51,11 +51,10 @@ from ci.util.json_types import (
 
 
 NATIVE_WORKFLOWS = (
-    # Its job also compiles every test and example for Windows
+    # Its job also runs the example gate and compiles everything for Windows
     # (ci/cross_build.py --full), so its success is that evidence too.
     "unit_test_linux.yml",
     "unit_test_macos.yml",
-    "example_test_linux.yml",
     "example_test_macos.yml",
 )
 SHA = re.compile(r"[0-9a-f]{40}\Z")

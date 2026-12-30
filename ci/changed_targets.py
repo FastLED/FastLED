@@ -68,6 +68,14 @@ PLATFORMS: dict[str, Platform] = {
     "esp/32/drivers/i2s": Platform("esp32", ("esp32dev", "esp32s3")),
     "esp/32/drivers/i2s_rx": Platform("esp32", ("esp32dev",)),
     "esp/32/drivers/i2s_spi": Platform("esp32", ("esp32dev",)),
+    # RMT4 is what ESP-IDF 4 and older use; IDF 5 builds compile RMT5 instead.
+    "esp/32/drivers/rmt/rmt_4": Platform("esp32", ("esp32dev_idf44",)),
+    "esp/32/drivers/rmt_rx/rmt_rx_4": Platform("esp32", ("esp32dev_idf44",)),
+    # Only the ESP32-P4 has the RGB LCD driver and the H.264 decoder.
+    "esp/32/drivers/lcd_cam": Platform("esp32", ("esp32p4",)),
+    "esp/32/codec": Platform("esp32", ("esp32p4",)),
+    # Only the RISC-V file here is part of any build.
+    "esp/32/interrupts": Platform("esp32", ("esp32c6",)),
     "teensy": Platform("teensy", ("teensy41",)),
     "arm/teensy": Platform("teensy", ("teensy41",)),
     "arm/teensy/teensy31_32": Platform("teensy", ("teensy31",)),
@@ -97,6 +105,14 @@ PLATFORMS: dict[str, Platform] = {
     "apollo3": Platform("apollo3", ("apollo3_red",)),
 }
 
+# Files below esp/32 whose name says that the directory's board skips them. The
+# first match wins over the directory.
+ESP32_FILES: tuple[tuple[str, Platform], ...] = (
+    ("idf3", Platform("esp32", ("esp32dev_idf33",))),
+    ("idf4", Platform("esp32", ("esp32dev_idf44",))),
+    ("riscv", Platform("esp32", ("esp32c6",))),
+)
+
 # Files outside src/ and examples/ that change how a board builds.
 BUILD_FILES = frozenset(
     {
@@ -125,6 +141,10 @@ def platform_for(path: str) -> Platform | None:
     if parts[:2] != ["src", "platforms"]:
         return None
     directory = parts[2:-1]
+    if directory[:2] == ["esp", "32"]:
+        for word, platform in ESP32_FILES:
+            if word in parts[-1].lower():
+                return platform
     for length in range(len(directory), 0, -1):
         found = PLATFORMS.get("/".join(directory[:length]))
         if found is not None:

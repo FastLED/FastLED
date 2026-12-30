@@ -16,10 +16,7 @@ fl::size unordered_map_probe_idx(fl::size h, fl::size i,
     if (cap <= kUnorderedMapLinearProbeOnlyThreshold) {
         return (h + i) & mask;
     }
-    if (i < kUnorderedMapQuadraticProbingTries) {
-        return (h + i + i * i) & mask;
-    }
-    return (h + i) & mask;
+    return (h + i * (i + 1) / 2) & mask;
 }
 
 } // namespace detail

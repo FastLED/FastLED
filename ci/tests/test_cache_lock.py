@@ -153,7 +153,7 @@ class TestCleanupStaleLocks(unittest.TestCase):
         """Cleanup should only remove stale locks, not active ones"""
         # Create stale lock in DB (dead PID)
         stale_lock_name = str(self.cache_dir / "artifact1" / ".download.lock")
-        self.db.try_acquire(stale_lock_name, 999999, "localhost", "test")
+        self.db.try_acquire(stale_lock_name, 99999999, "localhost", "test")
 
         # Create active lock in DB (current PID)
         active_lock_name = str(self.cache_dir / "artifact2" / ".download.lock")
@@ -199,7 +199,7 @@ class TestListActiveLocks(unittest.TestCase):
         """List should return both active and stale locks with correct status"""
         # Create stale lock in DB
         stale_name = str(self.cache_dir / "artifact1" / ".download.lock")
-        self.db.try_acquire(stale_name, 999999, "localhost", "stale_op")
+        self.db.try_acquire(stale_name, 99999999, "localhost", "stale_op")
 
         # Create active lock in DB
         active_name = str(self.cache_dir / "artifact2" / ".download.lock")
@@ -227,7 +227,7 @@ class TestListActiveLocks(unittest.TestCase):
 
         # Check stale lock info
         self.assertTrue(stale_info.is_stale)
-        self.assertEqual(stale_info.pid, 999999)
+        self.assertEqual(stale_info.pid, 99999999)
         self.assertEqual(stale_info.operation, "stale_op")
 
         # Check active lock info
@@ -272,7 +272,7 @@ class TestIsArtifactLocked(unittest.TestCase):
         lock_file = artifact_dir / ".download.lock"
 
         # Create stale lock in DB
-        self.db.try_acquire(str(lock_file), 999999, "localhost", "test")
+        self.db.try_acquire(str(lock_file), 99999999, "localhost", "test")
 
         # Should not be considered locked (stale)
         self.assertFalse(is_artifact_locked(self.cache_dir, url))

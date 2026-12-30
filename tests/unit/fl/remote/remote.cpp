@@ -2,6 +2,7 @@
 
 #include "fl/remote/remote.h"
 #include "fl/stl/cctype.h"
+#include "fl/stl/limits.h"
 #include "fl/stl/stdint.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/optional.h"
@@ -50,6 +51,76 @@ struct TestIO {
         requestIndex = 0;
     }
 };
+
+FL_TEST_CASE("Remote: async and stream replies preserve JSON IDs") {
+    TestIO io;
+    fl::Remote remote([&io]() { return io.pullRequest(); },
+                      [&io](const fl::json& r) { io.pushResponse(r); });
+    remote.bind("slow", []() {}, fl::RpcMode::ASYNC);
+    auto request = makeRequest("slow");
+    request.set("id", static_cast<fl::i64>(5000000000LL));
+    remote.processRpc(request);
+    io.responses.clear();
+    remote.sendAsyncResponse("slow", fl::json(7));
+    FL_REQUIRE_EQ(io.responses.size(), 1u);
+    FL_CHECK_EQ(io.responses[0]["id"].as_int().value_or(0), 5000000000LL);
+
+    request.set("id", "00042");
+    remote.processRpc(request);
+    io.responses.clear();
+    remote.sendStreamUpdate("slow", fl::json(8));
+    remote.sendStreamFinal("slow", fl::json(9));
+    FL_REQUIRE_EQ(io.responses.size(), 2u);
+    for (const auto& response : io.responses) {
+        FL_CHECK_EQ(response["id"].as_string().value_or(""), "00042");
+    }
+}
+
+FL_TEST_CASE("Remote: integer strings must fit signed 64 bits") {
+    fl::Remote remote({}, {});
+    remote.bind("echo", [](fl::i64 value) { return value; });
+    auto call = [&](const char* text) {
+        auto params = fl::json::array();
+        params.push_back(fl::json(text));
+        return remote.processRpc(makeRequest("echo", params));
+    };
+    FL_CHECK_TRUE(call("").contains("error"));
+    FL_CHECK_TRUE(call(" -").contains("error"));
+    FL_CHECK_TRUE(call("12x").contains("error"));
+    FL_CHECK_TRUE(call("18446744073709551632").contains("error"));
+    FL_CHECK_TRUE(call("9223372036854775808").contains("error"));
+    FL_CHECK_TRUE(call("-9223372036854775809").contains("error"));
+    FL_CHECK_EQ(call(" \f\v+9223372036854775807")["result"].as_int().value_or(0),
+                fl::numeric_limits<fl::i64>::max());
+    FL_CHECK_EQ(call("-9223372036854775808")["result"].as_int().value_or(0),
+                fl::numeric_limits<fl::i64>::min());
+}
+
+FL_TEST_CASE("Remote: an async call keeps its request ID while other methods run") {
+    // Each request with an ID is stored and removed again, so other methods
+    // leave deleted buckets in the table that holds the pending call.
+    for (int others = 0; others <= 40; ++others) {
+        TestIO io;
+        fl::Remote remote(
+            [&io]() { return io.pullRequest(); },
+            [&io](const fl::json& r) { io.pushResponse(r); }
+        );
+        remote.bind("slow", []() {}, fl::RpcMode::ASYNC);
+        remote.processRpc(makeRequest("slow", fl::json::array(), 42));
+        for (int i = 0; i < others; ++i) {
+            fl::string name("other");
+            name.append(i);
+            remote.bind(name.c_str(), []() { return 1; });
+            remote.processRpc(makeRequest(name.c_str(), fl::json::array(), 100 + i));
+        }
+
+        io.responses.clear();
+        remote.sendAsyncResponse("slow", fl::json(7));
+        FL_REQUIRE_EQ(io.responses.size(), 1u);
+        FL_CHECK_EQ(io.responses[0]["id"].as_int().value_or(0), 42);
+        FL_CHECK_EQ(io.responses[0]["result"].as_int().value_or(0), 7);
+    }
+}
 
 // =============================================================================
 // Construction Tests

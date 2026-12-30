@@ -42,6 +42,7 @@ else:
 
 
 from ci.util.color_output import print_cache_hit
+from ci.util.cpu_count import cpu_count
 
 
 if TYPE_CHECKING:
@@ -80,6 +81,9 @@ _TIMEOUT = 600 if _IS_GITHUB_ACTIONS else 240
 _PYTHON_TEST_TIMEOUT = 35 * 60
 _GLOBAL_TIMEOUT = max(600, _PYTHON_TEST_TIMEOUT)
 _TOP_LEVEL_TEST_TIMEOUT = _PYTHON_TEST_TIMEOUT + 2 * 60
+
+# Three tests take a minute or more each, so more workers gain little.
+PYTHON_TEST_WORKERS = 8
 
 # Abort threshold for total failures across all processes (unit + examples)
 MAX_FAILURES_BEFORE_ABORT = 3
@@ -643,9 +647,19 @@ def create_python_test_process(
         "ci/tests",  # Test directory
     ]
 
+    # Any value of NO_PARALLEL means one process here, as in run_test_processes().
+    # Otherwise, cpu_count() respects a container's CPU limit.
+    # Slow browser tests share one build folder and time out beside other workers.
+    one_process = run_slow or bool(os.environ.get("NO_PARALLEL"))
+    workers = 1 if one_process else min(PYTHON_TEST_WORKERS, cpu_count())
+
     # Add verbose flags only if requested
     if verbose:
-        cmd.extend(["-s", "-v"])  # Don't capture stdout/stderr, verbose output
+        # Live output needs one process: xdist workers cannot pass it on.
+        cmd.extend(["-s", "-v"])
+    elif workers > 1:
+        # loadgroup keeps tests marked `serial` in one worker (see conftest.py).
+        cmd.extend(["-n", str(workers), "--dist", "loadgroup"])
 
     # Always show test durations
     cmd.append("--durations=0")

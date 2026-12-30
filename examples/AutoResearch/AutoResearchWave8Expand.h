@@ -15,11 +15,8 @@
 #include "fl/channels/wave8.h"
 #include "fl/chipsets/led_timing.h"
 #include "fl/stl/bit_cast.h"
+#include "fl/stl/chrono.h"
 #include "fl/stl/int.h"
-
-#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
-#include <Arduino.h>     // micros()
-#endif
 
 namespace autoresearch {
 namespace wave8_bench {
@@ -36,8 +33,6 @@ struct Wave8ExpandResult {
     fl::u32 transpose16_byte_us;
     fl::u32 sink;
 };
-
-#if defined(ARDUINO_ARCH_ESP32) || defined(ESP_PLATFORM)
 
 /// Pure compute: builds both LUTs, runs all five timed paths, returns numbers.
 /// No printing — the caller (RPC handler or boot-time bridge) decides.
@@ -82,7 +77,7 @@ inline Wave8ExpandResult measureWave8Expand(int iters_in = 30000) {
 
     // --- Expansion only: nibble (current production path) ---
     {
-        fl::u32 t0 = micros();
+        fl::u32 t0 = fl::micros();
         for (int it = 0; it < iters; ++it) {
             lanes[0] = static_cast<fl::u8>(it);
             lanes[8] = static_cast<fl::u8>(~it);
@@ -91,12 +86,12 @@ inline Wave8ExpandResult measureWave8Expand(int iters_in = 30000) {
             }
             sink ^= out[0].symbols[0].data ^ out[15].symbols[7].data;
         }
-        result.expand_nibble_us = micros() - t0;
+        result.expand_nibble_us = fl::micros() - t0;
     }
 
     // --- Expansion only: byte-LUT (S1) ---
     {
-        fl::u32 t0 = micros();
+        fl::u32 t0 = fl::micros();
         for (int it = 0; it < iters; ++it) {
             lanes[0] = static_cast<fl::u8>(it);
             lanes[8] = static_cast<fl::u8>(~it);
@@ -105,12 +100,12 @@ inline Wave8ExpandResult measureWave8Expand(int iters_in = 30000) {
             }
             sink ^= out[0].symbols[0].data ^ out[15].symbols[7].data;
         }
-        result.expand_byte_us = micros() - t0;
+        result.expand_byte_us = fl::micros() - t0;
     }
 
     // --- Expansion only: batched byte-LUT (S3: load-all-then-store-all) ---
     {
-        fl::u32 t0 = micros();
+        fl::u32 t0 = fl::micros();
         for (int it = 0; it < iters; ++it) {
             lanes[0] = static_cast<fl::u8>(it);
             lanes[8] = static_cast<fl::u8>(~it);
@@ -128,12 +123,12 @@ inline Wave8ExpandResult measureWave8Expand(int iters_in = 30000) {
             }
             sink ^= out[0].symbols[0].data ^ out[15].symbols[7].data;
         }
-        result.expand_batched_us = micros() - t0;
+        result.expand_batched_us = fl::micros() - t0;
     }
 
     // --- Full per-byte-position (expansion + 16-lane transpose), nibble path ---
     {
-        fl::u32 t0 = micros();
+        fl::u32 t0 = fl::micros();
         for (int it = 0; it < iters; ++it) {
             lanes[0] = static_cast<fl::u8>(it);
             lanes[8] = static_cast<fl::u8>(~it);
@@ -141,12 +136,12 @@ inline Wave8ExpandResult measureWave8Expand(int iters_in = 30000) {
                                   reinterpret_cast<fl::u8(&)[16 * sizeof(fl::Wave8Byte)]>(transposed));
             sink ^= transposed[0] ^ transposed[127];
         }
-        result.transpose16_nibble_us = micros() - t0;
+        result.transpose16_nibble_us = fl::micros() - t0;
     }
 
     // --- Full per-byte-position (expansion + 16-lane transpose), byte-LUT path ---
     {
-        fl::u32 t0 = micros();
+        fl::u32 t0 = fl::micros();
         for (int it = 0; it < iters; ++it) {
             lanes[0] = static_cast<fl::u8>(it);
             lanes[8] = static_cast<fl::u8>(~it);
@@ -154,18 +149,12 @@ inline Wave8ExpandResult measureWave8Expand(int iters_in = 30000) {
                                   reinterpret_cast<fl::u8(&)[16 * sizeof(fl::Wave8Byte)]>(transposed));
             sink ^= transposed[0] ^ transposed[127];
         }
-        result.transpose16_byte_us = micros() - t0;
+        result.transpose16_byte_us = fl::micros() - t0;
     }
 
     result.sink = static_cast<fl::u32>(sink);
     return result;
 }
-
-#else // non-ESP32
-
-inline Wave8ExpandResult measureWave8Expand(int /*iters*/ = 30000) { return {}; }
-
-#endif
 
 } // namespace wave8_bench
 } // namespace autoresearch

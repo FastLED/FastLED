@@ -134,18 +134,19 @@ public:
 
     /// @brief Allocate memory for TX channel with adaptive buffering policy
     /// @param channel_id RMT channel ID (0-7 for ESP32, 0-3 for S3, 0-1 for C3/C6/H2)
-    /// @param use_dma Whether this channel uses DMA (bypasses on-chip memory)
+    /// @param use_dma Whether this channel uses DMA (one on-chip block on ESP32-S3)
     /// @param networkActive Whether any network (WiFi, Ethernet, or Bluetooth) is currently active (affects buffer size)
     /// @return Number of words allocated, or error if insufficient memory
     ///
     /// **DMA vs Non-DMA Memory Usage:**
-    /// - DMA: Returns 0 (uses DRAM buffer, bypasses RMT on-chip memory entirely)
+    /// - DMA: One on-chip block on ESP32-S3 (#2156), else 0. Pixel data uses DRAM.
     /// - Non-DMA: N× SOC_RMT_MEM_WORDS_PER_CHANNEL where N = calculateMemoryBlocks()
     ///
     /// **Memory Block Calculation:**
-    /// - Network OFF: Uses FASTLED_RMT_MEM_BLOCKS (default 2)
-    /// - Network ON: Uses FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE (default 3)
-    /// - C3/C6/H2: Always capped at 2× (insufficient memory for 3×)
+    /// - Network OFF: Up to FASTLED_RMT_MEM_BLOCKS (default 2)
+    /// - Network ON: Up to FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE (default 3)
+    /// - Fewer blocks, down to 1, when needed to fit every strip
+    /// - C3/C6/H2: At most 2 blocks (the whole TX memory)
     ///
     /// When with_dma=true in rmt_tx_channel_config_t, mem_block_symbols controls
     /// the DRAM buffer size, NOT on-chip RMT memory.
@@ -312,14 +313,15 @@ public:
     /// @brief Always true on real ESP32 RMT5 (stub defaults to false until configurePool())
     static constexpr bool hasManagedPool() FL_NO_EXCEPT { return true; }
 
-    /// @brief True when idle and network-active modes request different RMT
-    /// memory block counts. When false, polling network state every frame
-    /// cannot trigger any channel reconfiguration (#5356).
+    /// @brief True when a network change can alter RMT buffers or the on-chip
+    /// channel count. When false, polling network state every frame cannot
+    /// trigger any channel reconfiguration (#5356). Equal multi-block
+    /// strategies still differ: only network mode caps channels (#5712).
     bool hasDistinctNetworkBlockStrategy() const FL_NO_EXCEPT {
 #if FL_RMT_STATIC_ALLOCATION
         return false;
 #else
-        return mIdleBlocks != mNetworkBlocks;
+        return mIdleBlocks != mNetworkBlocks || mNetworkBlocks > 1;
 #endif
     }
 

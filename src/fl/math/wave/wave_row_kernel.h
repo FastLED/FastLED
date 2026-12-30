@@ -26,9 +26,9 @@ struct WaveRow2D {
 // Reference implementation. Updates inner cells first..width.
 void updateWaveRowScalar(const WaveRow2D& row, fl::size first = 1) FL_NO_EXCEPT;
 
-// Fastest implementation for the target: AVX2, SSE2 or AArch64 NEON when the
-// compiler targets them, otherwise the scalar row. Always bit-identical to
-// updateWaveRowScalar().
+// Vector implementation for the target: AVX2, SSE2, AArch64 NEON or ESP32-S3
+// PIE when the compiler targets them, otherwise the scalar row. Always
+// bit-identical to updateWaveRowScalar().
 void updateWaveRow(const WaveRow2D& row) FL_NO_EXCEPT;
 
 }  // namespace wave_detail

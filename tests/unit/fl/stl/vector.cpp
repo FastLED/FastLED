@@ -899,4 +899,38 @@ FL_TEST_CASE("VectorN swap of inline non-trivial elements (#4794)") {
     }
 }
 
+FL_TEST_CASE("fl::vector - assign from a pointer range") {
+    const int source[] = {1, 2, 3, 4, 5};
+    fl::vector<int> v;
+    v.push_back(9);
+    v.assign(source, source + 5);
+    FL_REQUIRE_EQ(v.size(), 5u);
+    for (int i = 0; i < 5; ++i) {
+        FL_CHECK_EQ(v[i], i + 1);
+    }
+    v.assign(v.begin() + 2, v.end()); // a range inside itself
+    FL_REQUIRE_EQ(v.size(), 3u);
+    FL_CHECK_EQ(v[0], 3);
+    FL_CHECK_EQ(v[2], 5);
+    v.assign(source, source);
+    FL_CHECK_TRUE(v.empty());
+
+    const fl::string words[] = {"a", "a longer string that does not fit inline in the object itself"};
+    fl::vector<fl::string> w;
+    w.assign(words, words + 2);
+    FL_REQUIRE_EQ(w.size(), 2u);
+    FL_CHECK_EQ(w[1], words[1]);
+    w.push_back("third");
+    w.push_back("fourth, also too long to fit inline in the object itself, so on the heap");
+    w.push_back("fifth");
+    const fl::string kept = w[3];
+    w.assign(w.begin() + 1, w.begin() + 4); // a range inside itself
+    FL_REQUIRE_EQ(w.size(), 3u);
+    FL_CHECK_EQ(w[0], words[1]);
+    FL_CHECK_EQ(w[1], fl::string("third"));
+    FL_CHECK_EQ(w[2], kept);
+    w.assign(w.begin(), w.end());
+    FL_CHECK_EQ(w.size(), 3u);
+}
+
 } // FL_TEST_FILE

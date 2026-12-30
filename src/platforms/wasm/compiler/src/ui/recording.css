@@ -1,0 +1,6 @@
+.fl-ui-recording {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 0;
+}

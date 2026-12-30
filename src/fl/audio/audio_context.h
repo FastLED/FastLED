@@ -30,6 +30,10 @@ public:
     u32 getTimestamp() const FL_NO_EXCEPT { return mSample.timestamp(); }
 
     // ----- Lazy fft::FFT Computation (with shared_ptr caching + recycling) -----
+    // Results are kept until setSample() or clearCache(). Copies of a Sample
+    // share its PCM: after changing it in place, e.g. with Sample::applyGain(),
+    // call setSample() again.
+    // Never null. The result has no bins when out of memory.
     shared_ptr<const fft::Bins> getFFT(
         int bands = 16,
         float fmin = fft::Args::DefaultMinFrequency(),
@@ -48,6 +52,10 @@ public:
     shared_ptr<const fft::Bins> getFFT16(fft::Mode mode = fft::Mode::LOG_REBIN,
                                        fft::Window window = fft::Window::BLACKMAN_HARRIS) FL_NO_EXCEPT;
 
+    // Energy per pitch class (C = 0), summed over the linear bins of getFFT(32)
+    // from 60 Hz up. Not normalized. Computed once per block.
+    span<const float, 12> getChroma() FL_NO_EXCEPT;
+
     // ----- fft::FFT History (for temporal analysis) -----
     void setFFTHistoryDepth(int depth) FL_NO_EXCEPT;
     const vector<fft::Bins>& getFFTHistory() const FL_NO_EXCEPT { return mFFTHistory; }
@@ -55,7 +63,10 @@ public:
     const fft::Bins* getHistoricalFFT(int framesBack) const FL_NO_EXCEPT;
 
     // ----- Sample Rate -----
-    void setSampleRate(int sampleRate) FL_NO_EXCEPT { mSampleRate = sampleRate; }
+    void setSampleRate(int sampleRate) FL_NO_EXCEPT {
+        mSampleRate = sampleRate;
+        mChromaValid = false;
+    }
     int getSampleRate() const FL_NO_EXCEPT { return mSampleRate; }
 
     // ----- Silence Flag -----
@@ -86,6 +97,11 @@ private:
     int mSampleRate = 44100;
     Sample mSample;
     fft::FFT mFFT; // fft::FFT engine (has its own kernel cache)
+    fft::SpectraCache mSpectra; // Transforms of mSample, shared by all getFFT() calls
+    float mChroma[12] = {};
+    bool mChromaValid = false;
+    bool mPitchClassValid = false;
+    i8 mPitchClass[32] = {}; // Per linear bin of getFFT(32), -1 below 60 Hz
     vector<FFTCacheEntry> mFFTCache; // Strong cache: co-owned with callers
     flat_map<fl::size, int> mFFTCacheMap; // Maps args hash to index in mFFTCache
     vector<shared_ptr<fft::Bins>> mRecyclePool; // Recycled bins for zero-alloc reuse
