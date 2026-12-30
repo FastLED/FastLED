@@ -1422,6 +1422,20 @@ def test_bright_auto_bloom_keeps_touching_point_size(graphics_page: Page) -> Non
               await new Promise(requestAnimationFrame);
             }
             if (mgr.core.getStats().framesRendered < 3) throw new Error('No bright frames');
+            const changes = [];
+            const setBloom = mgr.core.setBloom.bind(mgr.core);
+            mgr.core.setBloom = config => {
+              changes.push(config);
+              setBloom(config);
+            };
+            // Re-enabling while paused must use the last submitted brightness.
+            mgr.auto_bloom_enabled = false;
+            mgr.auto_bloom_enabled = true;
+            if (changes.at(-1)?.strength !== 0.5) throw new Error('Lost bright frame');
+            mgr.auto_bloom_enabled = false;
+            mgr.updateCanvas([{strip_id: 0, pixel_data: new Uint8Array(150).fill(85)}]);
+            mgr.auto_bloom_enabled = true;
+            if (changes.at(-1)?.strength !== 1.5) throw new Error('Lost muted frame');
             return sizes;
           } finally {
             mgr.dispose();

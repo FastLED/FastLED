@@ -180,17 +180,10 @@ export {
 // gfx 0.1.1 couples auto strength to an iris that enlarges bright points.
 // Use its manual strength API when the iris could grow past the closest pair.
 // The upstream iris adds at most 80% to the base diameter.
-function boundedBloom(resolution: AutoDiameterResolution | null, frame?: Uint8Array): BloomConfig {
+function boundedBloom(resolution: AutoDiameterResolution | null, brightness: number): BloomConfig {
   if (!resolution || resolution.diameterPx * 1.8 <= resolution.metrics.nearestNeighborPx) {
     return { mode: 'auto' };
   }
-  let sum = 0;
-  if (frame) {
-    for (let i = 0; i < frame.length; i += 1) {
-      sum += frame[i];
-    }
-  }
-  const brightness = frame?.length ? sum / (255 * frame.length) : 0;
   // Reduce the glow as the average channel approaches full brightness.
   return { mode: 'manual', strength: 0.5 + 1.5 * (1 - brightness) };
 }
@@ -214,6 +207,7 @@ export class GraphicsManagerGfx implements RendererBackend {
   public lastDiameterResolution: AutoDiameterResolution | null = null;
   public core: GfxCoreInstance | null = null;
   private _autoBloom: boolean;
+  private lastBrightness = 0;
 
   constructor(options: GraphicsManagerGfxOptions) {
     this.canvas = options.canvas;
@@ -245,7 +239,7 @@ export class GraphicsManagerGfx implements RendererBackend {
 
   set auto_bloom_enabled(value: boolean) {
     this._autoBloom = value !== false;
-    this.core?.setBloom(this._autoBloom ? boundedBloom(this.lastDiameterResolution) : { mode: 'off' });
+    this.core?.setBloom(this._autoBloom ? boundedBloom(this.lastDiameterResolution, this.lastBrightness) : { mode: 'off' });
   }
 
   updateScreenMap(screenMapsData: ScreenMapDict): void {
@@ -272,7 +266,7 @@ export class GraphicsManagerGfx implements RendererBackend {
     }
     core.setScreenmap(screenmap);
     core.setDiameter(this.resolveDiameterPx(layout));
-    if (this._autoBloom) core.setBloom(boundedBloom(this.lastDiameterResolution));
+    if (this._autoBloom) core.setBloom(boundedBloom(this.lastDiameterResolution, this.lastBrightness));
     this.appliedLayout = layout;
     clearInlineCanvasSizing(this.canvas);
   }
@@ -308,7 +302,7 @@ export class GraphicsManagerGfx implements RendererBackend {
         paneSize: this.paneSize,
         ...(software ? { targetFPS: 30 } : {}),
         diameter,
-        bloom: this._autoBloom ? boundedBloom(this.lastDiameterResolution) : { mode: 'off' },
+        bloom: this._autoBloom ? boundedBloom(this.lastDiameterResolution, this.lastBrightness) : { mode: 'off' },
         // Save PNG reads the canvas at any time, also while the sketch is paused.
         preserveDrawingBuffer: true,
       }) as unknown as GfxCoreInstance;
@@ -320,8 +314,15 @@ export class GraphicsManagerGfx implements RendererBackend {
     if (frame.byteLength === 0) {
       return;
     }
+    // A paused viewer can toggle bloom without receiving another frame.
+    // Cache only the mean, including when bloom is off.
+    let sum = 0;
+    for (let i = 0; i < frame.length; i += 1) {
+      sum += frame[i];
+    }
+    this.lastBrightness = sum / (255 * frame.length);
     if (this._autoBloom) {
-      const bloom = boundedBloom(this.lastDiameterResolution, frame);
+      const bloom = boundedBloom(this.lastDiameterResolution, this.lastBrightness);
       if (bloom.mode === 'manual') this.core.setBloom(bloom);
     }
     this.core.pushFrame(frame);
