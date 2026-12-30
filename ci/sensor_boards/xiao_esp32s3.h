@@ -12,7 +12,7 @@
 namespace sensor_rpc {
 // Keep this ceiling in sync with xiao_esp32s3.py. The application must select
 // a subset already configured as inputs. Neither storage nor RPC enables pins.
-struct XiaoS3 {
+struct XiaoEsp32s3 {
     fl::string device;
     fl::u32 reviewed;
     bool allowed(int gpio) const {

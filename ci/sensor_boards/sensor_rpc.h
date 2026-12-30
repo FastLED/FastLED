@@ -65,6 +65,7 @@ void bind(fl::Remote& remote, Board board, bool writable = false) {
         auto canonical = fl::json::object();
         const char* fields[] = {"v", "pir", "ir", "intervalMs"};
         for (const auto* field : fields) canonical.set(field, cfg[field]);
+        if (!valid(board, canonical)) return result;
         const auto text = canonical.to_string();
         if (text.empty() || text.size() >= 128) return result;
         const bool changed = text != old;

@@ -33,7 +33,7 @@ existing trusted Remote connection. For a bench fixture where GPIO1 and
 GPIO2 are already configured as inputs, the binding is
 
 ```cpp
-sensor_rpc::XiaoS3 board{"bench", (1u << 1) | (1u << 2)};
+sensor_rpc::XiaoEsp32s3 board{"bench", (1u << 1) | (1u << 2)};
 sensor_rpc::bind(remote, board);
 ```
 
@@ -46,3 +46,12 @@ parse with `fl::json::parse(text)` and require `sensor_rpc::valid(board, cfg)`
 before use. Keep safe defaults and OTA alive on any failure. Storage
 alone does not change the application's pin routing. Preserve this
 namespace across deployments and revalidate after rewiring.
+
+If rewiring invalidates a stored pin, the read fails and the survey stops
+before saving. Keep safe defaults. With explicit repair authority, use
+the trusted application to read and archive the raw record with
+`board.load(text)`. Validate the replacement against the new mask.
+Send a single `sensorConfigSave` with the verified device and settings
+through the trusted RPC client, then check `sensorConfigGet` and the next
+boot. Stop on storage errors. Never widen the mask or erase NVS to make
+the survey pass.

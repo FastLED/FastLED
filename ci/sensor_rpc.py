@@ -116,11 +116,12 @@ async def survey(
     levels: JsonObject = {}
     changes: dict[str, int] = {}
 
-    async def observe(name: str) -> None:
+    async def observe(name: str, *, same_tick: bool = False) -> None:
         nonlocal last, levels
         reply = await request(name)
         ms = reply.get("uptimeMs")
-        if type(ms) is not int or not last < ms <= 0xFFFFFFFF:
+        minimum = last if same_tick else last + 1
+        if type(ms) is not int or not minimum <= ms <= 0xFFFFFFFF:
             raise ValueError("invalid or stalled uptime, possible reset")
         last = ms
         if name == "sensorRead":
@@ -149,7 +150,7 @@ async def survey(
         for i in range(count):
             if i:
                 await asyncio.sleep(interval_ms / 1000)
-            await observe("sensorRead")
+            await observe("sensorRead", same_tick=i == 0 and "ping" in methods)
         result.update(
             levels=levels,
             changes=changes,

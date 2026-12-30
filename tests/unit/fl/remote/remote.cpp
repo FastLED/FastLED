@@ -1828,6 +1828,7 @@ FL_TEST_CASE("sensor settings persist only explicit valid changes") {
     FL_CHECK(call(false, "sensorConfigGet", "{}")["result"]["settings"].is_null());
     FL_CHECK_EQ(call(false, "sensorRead", "{}")["result"]["levels"]["9"].as_int().value_or(-1), 1);
     const char* invalid[] = {
+        R"({"device":"bench","settings":{"v":1,"pir":9,"ir":6}})",
         R"({"device":42,"settings":{"v":1,"pir":9,"ir":6,"intervalMs":500}})",
         R"({"device":"other","settings":{"v":1,"pir":9,"ir":6,"intervalMs":500}})",
         R"({"device":"bench","settings":{"v":true,"pir":9,"ir":6,"intervalMs":500}})",

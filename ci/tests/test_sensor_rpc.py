@@ -204,3 +204,17 @@ def test_uncertain_save_never_retried() -> None:
     assert board.calls.count("sensorConfigSave") == 1
     result = asyncio.run(survey(board.call, device="bench"))
     assert result["settings"] == SETTINGS
+
+
+def test_first_read_can_share_ping_tick_but_later_samples_must_advance() -> None:
+    board = Instrument()
+    board.break_method = "sensorRead"
+    board.broken = {"device": "bench", "uptimeMs": 200, "levels": {"6": 0}}
+    assert asyncio.run(survey(board.call))["uptimeMs"] == 200
+    board.t = 0
+    with pytest.raises(ValueError, match="stalled uptime"):
+        asyncio.run(survey(board.call, samples=2, interval_ms=50))
+    board.t = 0
+    board.broken["uptimeMs"] = 199
+    with pytest.raises(ValueError, match="stalled uptime"):
+        asyncio.run(survey(board.call))
