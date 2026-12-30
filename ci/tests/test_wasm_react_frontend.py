@@ -2000,11 +2000,22 @@ def test_json_inspector_keyboard_navigation(
     last = page.get_by_role("tabpanel", name="JSON UI Inspector")
     close.press("Tab")
     expect(last).to_be_focused(timeout=5000)
-    # Space must stay available for native scrolling instead of pausing the sketch.
-    assert page.evaluate(
-        """() => document.activeElement.dispatchEvent(
-          new KeyboardEvent('keydown', {key: ' ', bubbles: true, cancelable: true})
-        )"""
+    # Force overflow even when the mock sketch has only a few events.
+    last.evaluate(
+        """panel => {
+            const spacer = document.createElement('div');
+            spacer.style.height = '3000px';
+            panel.appendChild(spacer);
+            panel.scrollTop = 0;
+        }"""
+    )
+    page.keyboard.press("Space")
+    page.wait_for_function(
+        "document.querySelector('#fl-tabpanel-drawer').scrollTop > 0"
+    )
+    # Count from after the scroll so an in-flight frame cannot mask a pause.
+    page.wait_for_function(
+        "before => globalThis.fastLEDFrameCount > before + 3", arg=_frames(page)
     )
     first.press("Shift+Tab")
     expect(last).to_be_focused()
