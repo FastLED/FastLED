@@ -253,6 +253,23 @@ color_profile_tiny_runtime = executable('color_profile_tiny_runtime',
 )
 test('color_profile_tiny_runtime', color_profile_tiny_runtime)
 
+# JSON integers beyond 32 bits on the low-memory tier, with the same library.
+json_low_memory = executable('json_low_memory',
+  'unit/fl/stl/json_low_memory.cpp',
+  cpp_args: test_abs_include_args + unit_test_compile_args + [
+    '-DFL_PLATFORM_HAS_TINY_MEMORY=1',
+    '-DFL_PLATFORM_HAS_LARGE_MEMORY=0',
+    '-DFL_PLATFORM_HAS_HUGE_MEMORY=0',
+    '-DFL_COLOR_PROFILE_RUNTIME=0',
+  ],
+  link_args: unit_test_link_args,
+  link_with: fastled_tiny_lib,
+  implicit_include_directories: false,
+  build_by_default: false,
+  install: false
+)
+test('json_low_memory', json_low_memory)
+
 # Isolated whole-library worker-default variant: every translation unit uses
 # the same flags, without the ordinary library or its PCH in this process.
 engine_worker_default_args = [

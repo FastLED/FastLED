@@ -107,6 +107,11 @@ enum class JsonToken : u8 {
     ARRAY_MIXED    // (unused, falls back to slow path)
 };
 
+// A float holds every integer up to 2^24 exactly.
+inline bool fits_float_integer_precision(i64 min_val, i64 max_val) FL_NO_EXCEPT {
+    return min_val >= -16777216 && max_val <= 16777216;
+}
+
 // Visitor return value
 enum class ParseState : u8 { KEEP_GOING = 0, ERROR = 1 };
 
@@ -233,8 +238,8 @@ private:
                 } else {
                     has_int = true;
                     // Parse actual value to get accurate range
-                    // fl::parseInt doesn't allocate (Phase 1 test confirms zero allocations)
-                    i64 val = fl::parseInt(&mInput[num_start], mPos - num_start);
+                    // fl::parseInt64 doesn't allocate (Phase 1 test confirms zero allocations)
+                    i64 val = fl::parseInt64(&mInput[num_start], mPos - num_start);
                     if (val < int_min) int_min = val;
                     if (val > int_max) int_max = val;
                 }
@@ -285,8 +290,9 @@ private:
         // Only emit specialized tokens for types json_value supports
         if (type_count == 1 || (type_count == 2 && has_int && has_float)) {
             if (has_float || (has_int && has_float)) {
-                // Don't optimize floats beyond integer precision
-                if (has_float_beyond_precision) {
+                // Don't optimize numbers beyond a float's integer precision
+                if (has_float_beyond_precision ||
+                    (has_int && !fits_float_integer_precision(int_min, int_max))) {
                     return JsonToken::LBRACKET;  // Use slow path
                 }
                 return JsonToken::ARRAY_FLOAT;  // vector<float>
@@ -655,45 +661,49 @@ long read_hex4(const fl::span<const char>& span, size_t pos) FL_NO_EXCEPT {
     return value;
 }
 
-void append_utf8(fl::string& out, unsigned long cp) FL_NO_EXCEPT {
+void append_utf8(fl::vector<char>& out, unsigned long cp) FL_NO_EXCEPT {
     if (cp < 0x80) {
-        out += static_cast<char>(cp);
+        out.push_back(static_cast<char>(cp));
     } else if (cp < 0x800) {
-        out += static_cast<char>(0xC0 | (cp >> 6));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
     } else if (cp < 0x10000) {
-        out += static_cast<char>(0xE0 | (cp >> 12));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
     } else {
-        out += static_cast<char>(0xF0 | (cp >> 18));
-        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (cp & 0x3F));
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
     }
 }
 
-// Helper: Unescape JSON string (only call if has_escape_sequences() returns true)
-fl::string unescape_string(const fl::span<const char>& span) FL_NO_EXCEPT {
-    fl::string result;
+// Helper: Unescape JSON string (only call if has_escape_sequences() returns true).
+// Returns false if there is no memory for it.
+bool unescape_string(const fl::span<const char>& span, fl::vector<char>& result) FL_NO_EXCEPT {
+    // No escape sequence is shorter than its text, so this never grows.
     result.reserve(span.size());
+    if (result.capacity() < span.size()) {
+        return false;
+    }
 
     for (size_t i = 0; i < span.size(); i++) {
         if (span[i] == '\\' && i + 1 < span.size()) {
             char next = span[i + 1];
             switch (next) {
-                case '"':  result += '"'; i++; break;
-                case '\\': result += '\\'; i++; break;
-                case '/':  result += '/'; i++; break;
-                case 'b':  result += '\b'; i++; break;
-                case 'f':  result += '\f'; i++; break;
-                case 'n':  result += '\n'; i++; break;
-                case 'r':  result += '\r'; i++; break;
-                case 't':  result += '\t'; i++; break;
+                case '"':  result.push_back('"'); i++; break;
+                case '\\': result.push_back('\\'); i++; break;
+                case '/':  result.push_back('/'); i++; break;
+                case 'b':  result.push_back('\b'); i++; break;
+                case 'f':  result.push_back('\f'); i++; break;
+                case 'n':  result.push_back('\n'); i++; break;
+                case 'r':  result.push_back('\r'); i++; break;
+                case 't':  result.push_back('\t'); i++; break;
                 case 'u': {
                     long cp = read_hex4(span, i + 2);
                     if (cp < 0) {
-                        result += span[i];  // Malformed: pass through
+                        result.push_back(span[i]);  // Malformed: pass through
                         break;
                     }
                     size_t consumed = 5;
@@ -714,14 +724,14 @@ fl::string unescape_string(const fl::span<const char>& span) FL_NO_EXCEPT {
                     i += consumed;
                     break;
                 }
-                default:   result += span[i]; break;  // Pass through unknown escapes
+                default:   result.push_back(span[i]); break;  // Pass through unknown escapes
             }
         } else {
-            result += span[i];
+            result.push_back(span[i]);
         }
     }
 
-    return result;
+    return true;
 }
 
 // Array optimization helpers (Milestone 9)
@@ -775,8 +785,9 @@ ArrayType classify_array(const json_array& arr) FL_NO_EXCEPT {
 
     // Classification
     if (has_float) {
-        // If floats are beyond integer precision, don't optimize
-        if (has_float_beyond_precision) {
+        // If numbers are beyond a float's integer precision, don't optimize
+        if (has_float_beyond_precision ||
+            (min_val <= max_val && !fits_float_integer_precision(min_val, max_val))) {
             return GENERIC_ARRAY;
         }
         return ALL_FLOATS;
@@ -794,7 +805,7 @@ ArrayType classify_array(const json_array& arr) FL_NO_EXCEPT {
 #if FL_PLATFORM_HAS_LARGE_MEMORY
     // Large integers (>32767 or <-32768) that don't fit in int16 but can be represented as float
     // Convert to float if within float's integer precision range (+/-2^24)
-    if (min_val >= -16777216 && max_val <= 16777216) {
+    if (fits_float_integer_precision(min_val, max_val)) {
         return ALL_FLOATS;
     }
 #endif
@@ -819,6 +830,7 @@ fl::shared_ptr<json_value> optimize_array(fl::shared_ptr<json_value> array_val) 
                 auto val = elem->as_int();
                 if (val) vec.push_back(static_cast<u8>(*val));
             }
+            if (vec.size() != arr->size()) return array_val;  // Out of memory
             return fl::make_shared<json_value>(fl::move(vec));
         }
 
@@ -829,6 +841,7 @@ fl::shared_ptr<json_value> optimize_array(fl::shared_ptr<json_value> array_val) 
                 auto val = elem->as_int();
                 if (val) vec.push_back(static_cast<i16>(*val));
             }
+            if (vec.size() != arr->size()) return array_val;  // Out of memory
             return fl::make_shared<json_value>(fl::move(vec));
         }
 
@@ -852,6 +865,7 @@ fl::shared_ptr<json_value> optimize_array(fl::shared_ptr<json_value> array_val) 
                     }
                 }
             }
+            if (vec.size() != arr->size()) return array_val;  // Out of memory
             return fl::make_shared<json_value>(fl::move(vec));
         }
 
@@ -888,9 +902,13 @@ private:
     // Pushes a container frame. Frames past the inline buffer spill to the
     // heap, and vector::push_back silently drops the element when that
     // allocation fails; continuing would let closing tokens pop the wrong
-    // frames, so report the failure and abort the parse instead.
+    // frames, so report the failure and abort the parse instead. An empty value
+    // means that the container itself could not be allocated.
     bool push_frame(StackFrame::Type type,
                     const fl::shared_ptr<json_value>& value) FL_NO_EXCEPT {
+        if (!value) {
+            return false;
+        }
         const fl::size before = mStack.size();
         mStack.push_back({type, value, ""});
         if (mStack.size() != before + 1) {
@@ -909,7 +927,30 @@ private:
         if (!mInterner) {
             mInterner = fl::make_unique<fl::StringInterner>();
         }
-        return mInterner->intern(str);
+        return mInterner ? mInterner->intern(str) : fl::string();
+    }
+
+    // Text of a string token. Returns false if there is no memory for it.
+    bool read_text(const fl::span<const char>& token, fl::string& out) FL_NO_EXCEPT {
+        if (!has_escape_sequences(token)) {
+            out = intern(token);
+            return out.size() == token.size();
+        }
+        fl::vector<char> text;
+        if (!unescape_string(token, text)) {
+            return false;
+        }
+        out = intern(fl::span<const char>(text));
+        return out.size() == text.size();
+    }
+
+    // vector::push_back drops the element when the vector cannot grow. Report
+    // that, so that no array comes out with elements missing.
+    template<typename Vector, typename T>
+    static bool append(Vector& vec, const T& value) FL_NO_EXCEPT {
+        const fl::size before = vec.size();
+        vec.push_back(value);
+        return vec.size() == before + 1;
     }
 
     // Parse integer array directly from span into vector (zero allocations)
@@ -929,7 +970,7 @@ private:
             while (p < end && *p >= '0' && *p <= '9') p++;
 
             i64 val = fl::parseInt(num_start, p - num_start);
-            out_vec.push_back(static_cast<T>(val));
+            if (!append(out_vec, static_cast<T>(val))) return false;
 
             // Skip whitespace
             while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
@@ -990,7 +1031,7 @@ private:
             } else {
                 val = static_cast<T>(fl::parseInt(num_start, p - num_start));
             }
-            out_vec.push_back(val);
+            if (!append(out_vec, val)) return false;
 
             // Skip whitespace
             while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
@@ -1002,7 +1043,12 @@ private:
         return true;
     }
 
-    void push_value(const fl::shared_ptr<json_value>& val) FL_NO_EXCEPT {
+    // An empty value means that its allocation failed. Report it: other code
+    // dereferences the elements of an array without a check.
+    ParseState push_value(const fl::shared_ptr<json_value>& val) FL_NO_EXCEPT {
+        if (!val) {
+            return ParseState::ERROR;
+        }
         if (mStack.empty()) {
             mRoot = val;
         } else {
@@ -1013,16 +1059,21 @@ private:
                 auto obj = top.value->data.ptr<json_object>();
                 if (obj && !top.pending_key.empty()) {
                     (*obj)[top.pending_key] = val;
-                    top.pending_key.clear();
+                    if (obj->find(top.pending_key) == obj->end()) {
+                        return ParseState::ERROR;  // The map could not grow.
+                    }
+                    // clear() would first copy a long key, which it shares with the map.
+                    top.pending_key = fl::string();
                 }
             } else {
                 // Attach to array
                 auto arr = top.value->data.ptr<json_array>();
-                if (arr) {
-                    arr->push_back(val);
+                if (arr && !append(*arr, val)) {
+                    return ParseState::ERROR;
                 }
             }
         }
+        return ParseState::KEEP_GOING;
     }
 
 public:
@@ -1049,24 +1100,21 @@ public:
                 fl::vector<u8> vec;
                 if (!parse_int_array(value, vec)) return ParseState::ERROR;
                 auto arr_val = fl::make_shared<json_value>(fl::move(vec));
-                push_value(arr_val);
-                return ParseState::KEEP_GOING;
+                return push_value(arr_val);
             }
 
             case JsonToken::ARRAY_INT16: {
                 fl::vector<i16> vec;
                 if (!parse_int_array(value, vec)) return ParseState::ERROR;
                 auto arr_val = fl::make_shared<json_value>(fl::move(vec));
-                push_value(arr_val);
-                return ParseState::KEEP_GOING;
+                return push_value(arr_val);
             }
 
             case JsonToken::ARRAY_FLOAT: {
                 fl::vector<float> vec;
                 if (!parse_float_array(value, vec)) return ParseState::ERROR;
                 auto arr_val = fl::make_shared<json_value>(fl::move(vec));
-                push_value(arr_val);
-                return ParseState::KEEP_GOING;
+                return push_value(arr_val);
             }
 #endif
 
@@ -1085,7 +1133,7 @@ public:
                     mStack.pop_back();
                     mDepth--;
                     // Push to parent after object is complete
-                    push_value(obj_val);
+                    return push_value(obj_val);
                 }
                 return ParseState::KEEP_GOING;
             }
@@ -1106,7 +1154,7 @@ public:
                     mStack.pop_back();
                     mDepth--;
                     // Push optimized array to parent
-                    push_value(arr_val);
+                    return push_value(arr_val);
                 }
                 return ParseState::KEEP_GOING;
             }
@@ -1116,21 +1164,17 @@ public:
                 if (!mStack.empty() && mStack.back().type == StackFrame::OBJECT &&
                     mStack.back().pending_key.empty()) {
                     // Key: handle escape sequences, then intern (StringInterner handles SSO internally)
-                    if (has_escape_sequences(value)) {
-                        mStack.back().pending_key = intern(unescape_string(value));
-                    } else {
-                        mStack.back().pending_key = intern(value);
+                    if (!read_text(value, mStack.back().pending_key)) {
+                        return ParseState::ERROR;
                     }
                 } else {
                     // Value: handle escape sequences, then intern (StringInterner handles SSO internally)
                     fl::string str;
-                    if (has_escape_sequences(value)) {
-                        str = intern(unescape_string(value));
-                    } else {
-                        str = intern(value);
+                    if (!read_text(value, str)) {
+                        return ParseState::ERROR;
                     }
                     auto str_val = fl::make_shared<json_value>(str);
-                    push_value(str_val);
+                    return push_value(str_val);
                 }
 
                 return ParseState::KEEP_GOING;
@@ -1156,8 +1200,7 @@ public:
                     const u32 bits = fl::ieee754_parse_decimal(value.data(), value.size());
                     num_val = fl::make_shared<json_value>(fl::bit_cast<float>(bits));
                 } else {
-                    int i = fl::parseInt(value.data(), value.size());
-                    i64 i64_val = static_cast<i64>(i);
+                    i64 i64_val = fl::parseInt64(value.data(), value.size());
                     num_val = fl::make_shared<json_value>(i64_val);
                 }
 #else
@@ -1169,26 +1212,21 @@ public:
                 // never instantiates a `make_shared<json_value>(float)` or
                 // `make_shared<json_value>(vector<float>)` path.
                 (void)is_float;
-                int i = fl::parseInt(value.data(), value.size());
-                i64 i64_val = static_cast<i64>(i);
+                i64 i64_val = fl::parseInt64(value.data(), value.size());
                 num_val = fl::make_shared<json_value>(i64_val);
 #endif
 
-                push_value(num_val);
-                return ParseState::KEEP_GOING;
+                return push_value(num_val);
             }
 
             case JsonToken::TRUE:
-                push_value(fl::make_shared<json_value>(true));
-                return ParseState::KEEP_GOING;
+                return push_value(fl::make_shared<json_value>(true));
 
             case JsonToken::FALSE:
-                push_value(fl::make_shared<json_value>(false));
-                return ParseState::KEEP_GOING;
+                return push_value(fl::make_shared<json_value>(false));
 
             case JsonToken::NULL_VALUE:
-                push_value(fl::make_shared<json_value>(nullptr));
-                return ParseState::KEEP_GOING;
+                return push_value(fl::make_shared<json_value>(nullptr));
 
             case JsonToken::COLON:
             case JsonToken::COMMA:
