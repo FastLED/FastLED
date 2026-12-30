@@ -9,7 +9,6 @@ recently used items when it reaches capacity.
 #include "fl/stl/unordered_map.h"
 #include "fl/stl/type_traits.h"
 #include "fl/stl/hash.h"
-#include "fl/stl/limits.h"
 #include "fl/stl/int.h"
 #include "fl/stl/memory_resource.h"
 #include "fl/stl/noexcept.h"
@@ -45,11 +44,11 @@ class HashMapLru {
     }
 
     void setMaxSize(fl::size max_size) {
-        while (mMaxSize < max_size) {
-            // Evict oldest items until we reach the new max size
-            evictOldest();
+        mMaxSize = max_size < 1 ? 1 : max_size;
+        while (mMap.size() > mMaxSize) {
+            T released = T();
+            evictOldest(released);
         }
-        mMaxSize = max_size;
     }
 
     void swap(HashMapLru &other) {
@@ -73,13 +72,16 @@ class HashMapLru {
             vwt.last_access_time = curr;
             return;
         }
+        // Copy both first: they may refer to the entry that is evicted.
+        Key new_key;
+        new_key = key;
+        ValueWithTimestamp vwt(value, curr);
+        // Its destructor may insert into this map, so it goes last.
+        T released = T();
         if (mMap.size() >= mMaxSize) {
-            evictOldest();
+            evictOldest(released);
         }
-
-        // Insert or update the value with current timestamp
-        ValueWithTimestamp vwt(value, mCurrentTime);
-        mMap.insert(key, vwt);
+        mMap.insert(new_key, vwt);
     }
 
     // Get value for key, returns nullptr if not found
@@ -112,19 +114,28 @@ class HashMapLru {
             return entry->value;
         }
 
+        Key new_key;
+        new_key = key; // may refer to the entry that is evicted
         if (mMap.size() >= mMaxSize) {
-            evictOldest();
+            // Take the free slot before the evicted value is destroyed: its
+            // destructor may insert into this map.
+            T released = T();
+            evictOldest(released);
+            mMap[new_key].last_access_time = curr;
         }
 
         // Get or create entry and update timestamp
         // mCurrentTime++;
-        ValueWithTimestamp &vwt = mMap[key];
+        ValueWithTimestamp &vwt = mMap[new_key];
         vwt.last_access_time = curr;
         return vwt.value;
     }
 
     // Remove a key
-    bool remove(const Key &key) { return mMap.remove(key); }
+    bool remove(const Key &key) {
+        T released = T();
+        return take(key, released);
+    }
 
     // Clear the map
     void clear() {
@@ -139,23 +150,37 @@ class HashMapLru {
     memory_resource* get_memory_resource() const { return mMap.get_memory_resource(); }
 
   private:
+    // Remove a key and move its value out. The map would keep a removed value
+    // until its bucket is used again. The caller destroys `released` last:
+    // `key` may refer to it, and its destructor may use this map.
+    bool take(const Key &key, T &released) {
+        ValueWithTimestamp *vwt = mMap.find_value(key);
+        if (!vwt) {
+            return false;
+        }
+        mMap.remove(key);
+        fl::swap(released, vwt->value);
+        return true;
+    }
+
     // Evict the least recently used item
-    void evictOldest() {
+    void evictOldest(T &released) {
         if (mMap.empty())
             return;
 
-        // Find the entry with the oldest timestamp
+        // Find the entry with the greatest age. The subtraction stays right
+        // when mCurrentTime wraps around.
         Key oldest_key;
-        // Use (max)() to prevent macro expansion by Arduino.h's max macro
-        u32 oldest_time = (fl::numeric_limits<u32>::max)();
+        u32 oldest_age = 0;
         bool found = false;
 
         for (auto it = mMap.begin(); it != mMap.end(); ++it) {
             const auto &entry = *it;
             const ValueWithTimestamp &vwt = entry.second;
 
-            if (vwt.last_access_time < oldest_time) {
-                oldest_time = vwt.last_access_time;
+            const u32 age = mCurrentTime - vwt.last_access_time;
+            if (!found || age > oldest_age) {
+                oldest_age = age;
                 oldest_key = entry.first;
                 found = true;
             }
@@ -163,7 +188,7 @@ class HashMapLru {
 
         // Remove the oldest entry
         if (found) {
-            mMap.remove(oldest_key);
+            take(oldest_key, released);
         }
     }
 

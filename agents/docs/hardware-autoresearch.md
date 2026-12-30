@@ -319,6 +319,7 @@ bash autoresearch esp32s3 --parlio --upload-port <port> --timeout 120s
 bash autoresearch esp32s3 --lcd --lanes 2 --upload-port <port> --timeout 120s
 bash autoresearch esp32p4 --lcd-rgb --upload-port <port> --timeout 120s
 bash autoresearch esp32c6 --parlio --upload-port <port> --timeout 120s
+bash autoresearch esp32c6 --parlio --wire-check --upload-port <port>  # also compare frames of up to 2,720 LEDs bit by bit
 bash autoresearch esp32s3 --net --upload-port <port> --timeout 120s
 bash autoresearch esp32s3 --ota --upload-port <port> --timeout 120s
 bash autoresearch esp32s3 --ble --upload-port <port> --timeout 120s
@@ -640,6 +641,8 @@ to validate a driver, subsystem, or special mode:
 - `--parlio` - Test parallel I/O driver
 - `--rmt` - Test RMT (Remote Control) driver
 - `--spi` - Test SPI driver
+- `--spi --spi-gap` - ESP32: also measure the idle time between DMA chunks on
+  frames longer than 682 LEDs; add `--wifi-load` to repeat it under Wi-Fi scans
 - `--uart` - Test UART driver
 - `--rp-uart-index {0,1}` - Select the concrete RP2040/RP2350 UART engine
   used by `--uart` (default `0`)
@@ -684,6 +687,7 @@ bash autoresearch --parlio                    # Auto-detect environment
 bash autoresearch esp32s3 --parlio            # Specify esp32s3 environment
 bash autoresearch --rmt
 bash autoresearch --spi
+bash autoresearch esp32c6 --spi --spi-gap --wifi-load  # DMA chunk gap (#2304)
 bash autoresearch --uart
 bash autoresearch rp2350w --uart --rp-uart-index 0
 bash autoresearch rp2350w --flex-io --rp-engine-index 2

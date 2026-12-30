@@ -1,0 +1,620 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FastLED Wi-Fi Setup (Bluetooth)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1115;
+      --card: #171b22;
+      --border: #2a3140;
+      --text: #eef2f8;
+      --muted: #93a0b4;
+      --accent: #4f8cff;
+      --accent-hover: #3a77eb;
+      --ok: #2ecc71;
+      --warn: #f1c40f;
+      --err: #ff6b6b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 460px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 1.25rem;
+      letter-spacing: -0.01em;
+    }
+    .sub {
+      margin: 0 0 18px;
+      color: var(--muted);
+      font-size: 0.9rem;
+      line-height: 1.4;
+    }
+    .banner {
+      display: none;
+      margin-bottom: 14px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      font-size: 0.85rem;
+      line-height: 1.4;
+      border: 1px solid var(--border);
+      background: #1d2230;
+    }
+    .banner.show { display: block; }
+    .banner.warn { border-color: #6b5a1e; background: #262012; color: #f6e08b; }
+    .banner.err { border-color: #702929; background: #291518; color: #ffb3b3; }
+    .banner.ok { border-color: #1f603c; background: #12241a; color: #9cf0bc; }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    button {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: #232a36;
+      color: var(--text);
+      border-radius: 9px;
+      padding: 10px 14px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      width: 100%;
+    }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button:hover:not(:disabled) { background: #2d3647; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .opt {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .status-box {
+      margin: 16px 0;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #12161d;
+      font-size: 0.88rem;
+    }
+    .status-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+    }
+    .pill {
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #283040;
+      color: var(--muted);
+    }
+    .pill.ok { background: #173d28; color: var(--ok); }
+    .pill.warn { background: #3b3012; color: var(--warn); }
+    .pill.err { background: #421a1f; color: var(--err); }
+    .kv { color: var(--muted); line-height: 1.55; }
+    .kv strong { color: var(--text); font-weight: 600; }
+    .section { margin-top: 16px; }
+    .section.hidden { display: none; }
+    label {
+      display: block;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    input[type="text"], input[type="password"] {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: #101319;
+      color: var(--text);
+      font-size: 0.95rem;
+      outline: none;
+    }
+    input:focus { border-color: var(--accent); }
+    .field { margin-bottom: 12px; }
+    .pw-wrap { position: relative; }
+    .pw-toggle {
+      position: absolute;
+      right: 6px;
+      top: 50%;
+      transform: translateY(-50%);
+      padding: 5px 8px;
+      font-size: 0.78rem;
+    }
+    .net-list {
+      margin-top: 10px;
+      max-height: 190px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: #101319;
+      display: none;
+    }
+    .net-list.show { display: block; }
+    .net-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 9px 12px;
+      border-bottom: 1px solid #1c222e;
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+    .net-item:last-child { border-bottom: none; }
+    .net-item:hover { background: #1a2130; }
+    .net-meta { color: var(--muted); font-size: 0.8rem; }
+    .hint {
+      margin-top: 14px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    code {
+      background: #101319;
+      padding: 2px 5px;
+      border-radius: 4px;
+      font-size: 0.78rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>FastLED Bluetooth Wi-Fi Setup</h1>
+    <p class="sub">Connect directly over Bluetooth to scan 2.4&nbsp;GHz networks and update Wi-Fi credentials. New credentials are tested in RAM first and rolled back automatically if they fail.</p>
+
+    <div id="browserWarn" class="banner warn"></div>
+    <div id="msgBanner" class="banner"></div>
+
+    <div class="row">
+      <button id="connectBtn" class="primary">Connect via Bluetooth</button>
+      <button id="disconnectBtn" style="display:none;">Disconnect</button>
+    </div>
+    <label class="opt">
+      <input id="showAllChk" type="checkbox" />
+      <span>Show all nearby BLE devices (fallback picker)</span>
+    </label>
+
+    <div class="status-box">
+      <div class="status-top">
+        <strong id="devName">Not connected</strong>
+        <span id="statePill" class="pill">Idle</span>
+      </div>
+      <div class="kv">
+        Wi-Fi: <strong id="wifiSsid">&mdash;</strong> &middot;
+        IP: <strong id="wifiIp">&mdash;</strong> &middot;
+        RSSI: <strong id="wifiRssi">&mdash;</strong>
+      </div>
+    </div>
+
+    <section id="controls" class="section hidden">
+      <div class="row" style="margin-bottom:10px;">
+        <button id="scanBtn" style="flex:1;">Scan 2.4 GHz Networks</button>
+        <button id="refreshBtn">Refresh</button>
+      </div>
+      <div id="netList" class="net-list"></div>
+
+      <form id="wifiForm" class="section" autocomplete="off">
+        <div class="field">
+          <label for="ssidInput">Wi-Fi Network Name (2.4 GHz SSID)</label>
+          <input id="ssidInput" type="text" maxlength="32" required placeholder="Enter SSID or tap a scanned network" />
+        </div>
+        <div class="field">
+          <label for="passInput">Password (leave blank for open networks)</label>
+          <div class="pw-wrap">
+            <input id="passInput" type="password" maxlength="63" placeholder="Wi-Fi password" />
+            <button id="togglePwBtn" type="button" class="pw-toggle">Show</button>
+          </div>
+        </div>
+        <button id="saveBtn" type="submit" class="primary">Save &amp; Test Wi-Fi</button>
+      </form>
+    </section>
+
+    <p class="hint">
+      Requires Web Bluetooth (Chrome, Edge, Android Chrome, or Bluefy on iOS) over
+      <code>https://</code> or <code>http://localhost</code>. Local server:
+      <code>uv run python -m http.server 8080 -d tools</code>
+    </p>
+  </main>
+
+  <script>
+    (() => {
+      // Must match src/fl/net/ble_wifi/protocol.h verbatim
+      const SERVICE_UUID = "f1ed0001-35b9-4e6c-8a72-6f7772696e67";
+      const CHAR_STATUS_UUID = "f1ed0002-35b9-4e6c-8a72-6f7772696e67";
+      const CHAR_CONFIG_UUID = "f1ed0003-35b9-4e6c-8a72-6f7772696e67";
+      const CHAR_SCAN_UUID = "f1ed0004-35b9-4e6c-8a72-6f7772696e67";
+      const CHAR_CONTROL_UUID = "f1ed0005-35b9-4e6c-8a72-6f7772696e67";
+
+      const enc = new TextEncoder();
+      const dec = new TextDecoder();
+
+      const el = (id) => document.getElementById(id);
+      const browserWarn = el("browserWarn");
+      const msgBanner = el("msgBanner");
+      const connectBtn = el("connectBtn");
+      const disconnectBtn = el("disconnectBtn");
+      const showAllChk = el("showAllChk");
+      const devName = el("devName");
+      const statePill = el("statePill");
+      const wifiSsid = el("wifiSsid");
+      const wifiIp = el("wifiIp");
+      const wifiRssi = el("wifiRssi");
+      const controls = el("controls");
+      const scanBtn = el("scanBtn");
+      const refreshBtn = el("refreshBtn");
+      const netList = el("netList");
+      const wifiForm = el("wifiForm");
+      const ssidInput = el("ssidInput");
+      const passInput = el("passInput");
+      const togglePwBtn = el("togglePwBtn");
+      const saveBtn = el("saveBtn");
+
+      let device = null;
+      let statusChar = null;
+      let configChar = null;
+      let scanChar = null;
+      let controlChar = null;
+      let pollTimer = null;
+      let pendingTimers = [];
+      let gattBusy = false;
+      let gattQueue = Promise.resolve();
+
+      function enqueueGatt(fn, skipIfBusy = false) {
+        if (skipIfBusy && gattBusy) {
+          return Promise.resolve();
+        }
+        const run = async () => {
+          gattBusy = true;
+          try {
+            return await fn();
+          } finally {
+            gattBusy = false;
+          }
+        };
+        const p = gattQueue.then(run, run);
+        gattQueue = p.catch(() => {});
+        return p;
+      }
+
+      async function writeChar(ch, bytes) {
+        if (typeof ch.writeValueWithResponse === "function") {
+          return await ch.writeValueWithResponse(bytes);
+        }
+        return await ch.writeValue(bytes);
+      }
+
+      function scheduleLater(fn, ms) {
+        const id = setTimeout(() => {
+          pendingTimers = pendingTimers.filter((t) => t !== id);
+          fn();
+        }, ms);
+        pendingTimers.push(id);
+      }
+
+      function clearScheduled() {
+        for (const id of pendingTimers) clearTimeout(id);
+        pendingTimers = [];
+      }
+
+      function showBanner(text, kind) {
+        if (!text) {
+          msgBanner.className = "banner";
+          msgBanner.textContent = "";
+          return;
+        }
+        msgBanner.className = "banner show " + (kind || "");
+        msgBanner.textContent = text;
+      }
+
+      if (!("bluetooth" in navigator)) {
+        browserWarn.className = "banner show warn";
+        browserWarn.textContent =
+          "Web Bluetooth is not available in this browser or context. " +
+          "Open this page over https:// or http://localhost in Chrome, Edge, Android Chrome, or Bluefy (iOS).";
+        connectBtn.disabled = true;
+      }
+
+      function setDisconnectedUi() {
+        stopPolling();
+        clearScheduled();
+        device = null;
+        statusChar = null;
+        configChar = null;
+        scanChar = null;
+        controlChar = null;
+        devName.textContent = "Not connected";
+        statePill.textContent = "Idle";
+        statePill.className = "pill";
+        wifiSsid.textContent = "—";
+        wifiIp.textContent = "—";
+        wifiRssi.textContent = "—";
+        netList.innerHTML = "";
+        netList.classList.remove("show");
+        passInput.value = "";
+        controls.classList.add("hidden");
+        connectBtn.style.display = "";
+        connectBtn.disabled = !("bluetooth" in navigator);
+        disconnectBtn.style.display = "none";
+        saveBtn.disabled = false;
+        scanBtn.disabled = false;
+        scanBtn.textContent = "Scan 2.4 GHz Networks";
+      }
+
+      function applyStatus(st) {
+        if (!st || typeof st !== "object") return;
+        wifiSsid.textContent = st.ssid || "—";
+        wifiIp.textContent = st.ip || "—";
+        wifiRssi.textContent = st.wifi && st.rssi ? `${st.rssi} dBm` : "—";
+
+        const state = st.state || "idle";
+        let pillClass = "pill";
+        let label = state;
+        if (state === "connected") {
+          pillClass = "pill ok";
+          label = "Wi-Fi Connected";
+        } else if (state === "testing" || state === "scanning") {
+          pillClass = "pill warn";
+          label = state === "testing" ? "Testing Wi-Fi…" : "Scanning…";
+        } else if (state === "rolled_back") {
+          pillClass = "pill warn";
+          label = "Rolled Back";
+        } else if (state === "failed") {
+          pillClass = "pill err";
+          label = "Failed";
+        } else {
+          label = "Disconnected";
+        }
+        statePill.className = pillClass;
+        statePill.textContent = label;
+
+        if (state === "testing") {
+          saveBtn.disabled = true;
+          showBanner("Testing new Wi-Fi credentials in RAM… Previous Wi-Fi stays safe until verified.", "warn");
+        } else {
+          saveBtn.disabled = false;
+          if (state === "connected" && st.ip) {
+            if (st.rollback) {
+              showBanner(`New Wi-Fi failed; safely rolled back and reconnected to "${st.ssid}" (${st.ip}).`, "warn");
+            } else {
+              showBanner(`Connected to "${st.ssid}" (${st.ip}). Credentials are saved in flash.`, "ok");
+            }
+          } else if (state === "rolled_back") {
+            showBanner(`New Wi-Fi failed (${st.err || "timeout"}). Safely rolled back to previous Wi-Fi "${st.ssid}".`, "err");
+          } else if (state === "failed" && st.err) {
+            showBanner(`Wi-Fi connection failed: ${st.err}`, "err");
+          }
+        }
+      }
+
+      function applyScan(data) {
+        if (!data || typeof data !== "object") return;
+        scanBtn.disabled = Boolean(data.scanning);
+        scanBtn.textContent = data.scanning ? "Scanning…" : "Scan 2.4 GHz Networks";
+
+        const nets = Array.isArray(data.nets) ? data.nets : [];
+        netList.innerHTML = "";
+        if (!nets.length) {
+          if (!data.scanning) {
+            netList.classList.remove("show");
+          }
+          return;
+        }
+        netList.classList.add("show");
+        for (const n of nets) {
+          const item = document.createElement("div");
+          item.className = "net-item";
+          const nameSpan = document.createElement("span");
+          nameSpan.textContent = n.s;
+          const metaSpan = document.createElement("span");
+          metaSpan.className = "net-meta";
+          metaSpan.textContent = `${n.r} dBm · ${n.a === 0 ? "Open" : "Secured"}`;
+          item.appendChild(nameSpan);
+          item.appendChild(metaSpan);
+          item.addEventListener("click", () => {
+            ssidInput.value = n.s;
+            if (n.a === 0) {
+              passInput.value = "";
+            }
+            passInput.focus();
+          });
+          netList.appendChild(item);
+        }
+      }
+
+      async function readStatus(skipIfBusy = false) {
+        if (!statusChar) return;
+        await enqueueGatt(async () => {
+          if (!statusChar) return;
+          try {
+            const dv = await statusChar.readValue();
+            applyStatus(JSON.parse(dec.decode(dv)));
+          } catch (_) {}
+        }, skipIfBusy);
+      }
+
+      async function readScan(skipIfBusy = false) {
+        if (!scanChar) return;
+        await enqueueGatt(async () => {
+          if (!scanChar) return;
+          try {
+            const dv = await scanChar.readValue();
+            applyScan(JSON.parse(dec.decode(dv)));
+          } catch (_) {}
+        }, skipIfBusy);
+      }
+
+      function startPolling() {
+        stopPolling();
+        // Periodic READ fallback alongside NOTIFY (serialized so GATT never overlaps)
+        pollTimer = setInterval(() => {
+          readStatus(true);
+          if (scanBtn.disabled) {
+            readScan(true);
+          }
+        }, 1800);
+      }
+
+      function stopPolling() {
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      }
+
+      connectBtn.addEventListener("click", async () => {
+        showBanner("", "");
+        connectBtn.disabled = true;
+        try {
+          const reqOpts = showAllChk.checked
+            ? { acceptAllDevices: true, optionalServices: [SERVICE_UUID] }
+            : { filters: [{ services: [SERVICE_UUID] }] };
+          const picked = await navigator.bluetooth.requestDevice(reqOpts);
+          device = picked;
+          picked.addEventListener("gattserverdisconnected", () => {
+            if (device !== picked) return;
+            setDisconnectedUi();
+            showBanner("Bluetooth device disconnected.", "warn");
+          });
+
+          devName.textContent = picked.name || "FastLED Device";
+          const server = await picked.gatt.connect();
+          const svc = await server.getPrimaryService(SERVICE_UUID);
+          statusChar = await svc.getCharacteristic(CHAR_STATUS_UUID);
+          configChar = await svc.getCharacteristic(CHAR_CONFIG_UUID);
+          scanChar = await svc.getCharacteristic(CHAR_SCAN_UUID);
+          controlChar = await svc.getCharacteristic(CHAR_CONTROL_UUID);
+
+          try {
+            await statusChar.startNotifications();
+            statusChar.addEventListener("characteristicvaluechanged", (e) => {
+              try { applyStatus(JSON.parse(dec.decode(e.target.value))); } catch (_) {}
+            });
+          } catch (_) {}
+
+          try {
+            await scanChar.startNotifications();
+            scanChar.addEventListener("characteristicvaluechanged", (e) => {
+              try { applyScan(JSON.parse(dec.decode(e.target.value))); } catch (_) {}
+            });
+          } catch (_) {}
+
+          controls.classList.remove("hidden");
+          connectBtn.style.display = "none";
+          disconnectBtn.style.display = "";
+          await readStatus();
+          startPolling();
+        } catch (err) {
+          if (err && err.name !== "NotFoundError") {
+            showBanner(`Bluetooth error: ${err.message || err}`, "err");
+          }
+          setDisconnectedUi();
+        }
+      });
+
+      disconnectBtn.addEventListener("click", () => {
+        if (device && device.gatt && device.gatt.connected) {
+          device.gatt.disconnect();
+        }
+        setDisconnectedUi();
+      });
+
+      scanBtn.addEventListener("click", async () => {
+        if (!controlChar) return;
+        scanBtn.disabled = true;
+        scanBtn.textContent = "Scanning…";
+        try {
+          await enqueueGatt(async () => {
+            if (!controlChar) throw new Error("Not connected");
+            await writeChar(controlChar, enc.encode('{"cmd":"scan"}'));
+          });
+          scheduleLater(() => readScan(true), 2000);
+        } catch (err) {
+          scanBtn.disabled = false;
+          scanBtn.textContent = "Scan 2.4 GHz Networks";
+          showBanner(`Scan trigger failed: ${err.message || err}`, "err");
+        }
+      });
+
+      refreshBtn.addEventListener("click", async () => {
+        await readStatus();
+        await readScan();
+      });
+
+      togglePwBtn.addEventListener("click", () => {
+        const showing = passInput.type === "text";
+        passInput.type = showing ? "password" : "text";
+        togglePwBtn.textContent = showing ? "Show" : "Hide";
+      });
+
+      wifiForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!configChar) return;
+        const ssid = ssidInput.value.trim();
+        const pass = passInput.value;
+        const ssidBytes = enc.encode(ssid).length;
+        const passBytes = enc.encode(pass).length;
+        if (ssidBytes < 1 || ssidBytes > 32) {
+          showBanner("SSID must be 1 to 32 UTF-8 bytes.", "err");
+          return;
+        }
+        if (passBytes > 63) {
+          showBanner("Password must be 63 UTF-8 bytes or fewer.", "err");
+          return;
+        }
+        const payloadBytes = enc.encode(JSON.stringify({ ssid, pass }));
+        if (payloadBytes.length >= 256) {
+          showBanner("Encoded Wi-Fi payload exceeds 255-byte limit.", "err");
+          return;
+        }
+        saveBtn.disabled = true;
+        showBanner("Sending credentials over Bluetooth…", "warn");
+        try {
+          await enqueueGatt(async () => {
+            if (!configChar) throw new Error("Not connected");
+            await writeChar(configChar, payloadBytes);
+          });
+          scheduleLater(() => readStatus(true), 800);
+        } catch (err) {
+          saveBtn.disabled = false;
+          showBanner(`Failed to write credentials: ${err.message || err}`, "err");
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

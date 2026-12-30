@@ -84,9 +84,12 @@ public:
     bool enable() FL_NO_EXCEPT override = 0;
     bool disable() FL_NO_EXCEPT override = 0;
     bool isInitialized() const FL_NO_EXCEPT override = 0;
+    bool ownsPins() const FL_NO_EXCEPT override = 0;
     bool transmit(const u8* buffer, size_t bit_count, u16 idle_value) FL_NO_EXCEPT override = 0;
     bool waitAllDone(u32 timeout_ms) FL_NO_EXCEPT override = 0;
     bool registerTxDoneCallback(void* callback, void* user_ctx) FL_NO_EXCEPT override = 0;
+    bool setRefillCallback(void (*callback)(void*), void* user_ctx) FL_NO_EXCEPT override = 0;
+    void requestRefill() FL_NO_EXCEPT override = 0;
     u8* allocateDmaBuffer(size_t size) FL_NO_EXCEPT override = 0;
     void freeDmaBuffer(u8* buffer) FL_NO_EXCEPT override = 0;
     void delay(u32 ms) FL_NO_EXCEPT override = 0;

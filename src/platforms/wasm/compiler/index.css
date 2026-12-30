@@ -1,4 +1,5 @@
 @import './src/ui/styles.css';
+@import './src/ui/recording.css';
 
 @font-face {
   font-family: 'Roboto Condensed';

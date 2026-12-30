@@ -102,7 +102,7 @@
 // the real LPC build. So the include + every RX usage below must be gated
 // the same way.
 #if defined(FL_IS_ARM_LPC) && !defined(FASTLED_AUTORESEARCH_IEEE754_MODE) && \
-    !defined(FASTLED_AUTORESEARCH_FAULT_TEST)
+    !defined(FASTLED_AUTORESEARCH_FAULT_TEST)  // ok platform specific - the SCT capture bench runs only on LPC8xx
 #include "fl/channels/rx_sct_capture.h"
 #include "fl/stl/strstream.h"
 #include "fl/system/pin.h"        // fl::pinMode/digitalWrite/digitalRead
@@ -126,7 +126,7 @@
 // both target the same SCT peripheral and would collide at runtime.
 // The host-side `bash autoresearch --pwm-dma-cl` wrapper enforces
 // mutual exclusion with `--dma-spi` and the legacy `ws2812SctTest`.
-#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_LPC_PWM_DMA)
+#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_LPC_PWM_DMA)  // ok platform specific - the PWM+DMA clockless driver exists only for LPC845
 #include "AutoResearchPwmDmaClockless.h"
 #endif
 
@@ -139,10 +139,10 @@
 // flash budget doesn't fit both). Enforced host-side by
 // `bash autoresearch` refusing `--dma-spi --pwm-dma-cl`.
 #if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_LPC_SPI_DMA) && \
-    defined(FASTLED_LPC_PWM_DMA)
+    defined(FASTLED_LPC_PWM_DMA)  // ok platform specific - both benches claim LPC845 DMA channels
 #error "FASTLED_LPC_SPI_DMA and FASTLED_LPC_PWM_DMA are mutually exclusive on LPC845: both claim DMA0 channels and the LowMemory flash budget doesn't fit both. Pick one for the AutoResearch build."
 #endif
-#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_LPC_SPI_DMA)
+#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_LPC_SPI_DMA)  // ok platform specific - the SPI DMA bench exists only for LPC845
 #include "AutoResearchSpiDma.h"
 #endif
 
@@ -150,14 +150,14 @@
 // #3611 UART clockless loopback verifier. The UART DMA driver is now the
 // LPC845 library default, so the AutoResearch RPC harness has its own flag.
 #if defined(FL_IS_ARM_LPC_845) && FASTLED_AUTORESEARCH_LPC_UART_DMA && \
-    !FASTLED_LPC_UART_DMA
+    !FASTLED_LPC_UART_DMA  // ok platform specific - the UART DMA bench exists only for LPC845
 #error "FASTLED_AUTORESEARCH_LPC_UART_DMA requires FASTLED_LPC_UART_DMA=1."
 #endif
 #if defined(FL_IS_ARM_LPC_845) && FASTLED_AUTORESEARCH_LPC_UART_DMA && \
-    (defined(FASTLED_LPC_SPI_DMA) || defined(FASTLED_LPC_PWM_DMA))
+    (defined(FASTLED_LPC_SPI_DMA) || defined(FASTLED_LPC_PWM_DMA))  // ok platform specific - both benches claim LPC845 DMA channels
 #error "FASTLED_AUTORESEARCH_LPC_UART_DMA is mutually exclusive with the SPI/PWM DMA harnesses on LPC845: the LowMemory flash budget fits one bench at a time. Pick one for the AutoResearch build."
 #endif
-#if defined(FL_IS_ARM_LPC_845) && FASTLED_AUTORESEARCH_LPC_UART_DMA
+#if defined(FL_IS_ARM_LPC_845) && FASTLED_AUTORESEARCH_LPC_UART_DMA  // ok platform specific - the UART DMA bench exists only for LPC845
 #include "AutoResearchUartDma.h"
 #endif
 
@@ -182,7 +182,7 @@ inline RemoteState& remoteState() {
 }
 
 #if defined(FL_IS_ARM_LPC) && !defined(FASTLED_AUTORESEARCH_IEEE754_MODE) && \
-    !defined(FASTLED_AUTORESEARCH_FAULT_TEST)
+    !defined(FASTLED_AUTORESEARCH_FAULT_TEST)  // ok platform specific - the SCT capture bench runs only on LPC8xx
 struct PinToggleState {
     fl::EdgeTime edges[64];
 };
@@ -209,7 +209,7 @@ inline Ws2812State& ws2812State() {
 namespace {
 
 #if defined(FL_IS_ARM_LPC) && !defined(FASTLED_AUTORESEARCH_IEEE754_MODE) && \
-    !defined(FASTLED_AUTORESEARCH_FAULT_TEST)
+    !defined(FASTLED_AUTORESEARCH_FAULT_TEST)  // ok platform specific - the SCT capture bench runs only on LPC8xx
 // Period-stat helpers for `pinToggleRx`. Mirrors the FlexIO RX benchmark
 // logic in `examples/AutoResearch/AutoResearchRemote.cpp::flexioRxBenchmark`
 // but inline so we don't pull in the AutoResearch ObjectFLED bus.
@@ -445,7 +445,7 @@ inline void lowMemCorePullCheck(int pin, fl::sstream& out) FL_NO_EXCEPT {
 
 #endif  // FL_IS_ARM_LPC && !FASTLED_AUTORESEARCH_IEEE754_MODE && !FAULT_TEST
 
-#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_AUTORESEARCH_FAULT_TEST)
+#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_AUTORESEARCH_FAULT_TEST)  // ok platform specific - the null-address fault test is written for LPC845
 FL_NO_RETURN FL_NO_INLINE void triggerLowMemoryNullFault() FL_NO_EXCEPT {
     volatile fl::u32* const p =
         reinterpret_cast<volatile fl::u32*>(0u);  // ok reinterpret cast - fault test
@@ -492,7 +492,7 @@ inline void autoResearchLowMemorySetup() {
         return v;
     });
 
-#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_AUTORESEARCH_FAULT_TEST)
+#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_AUTORESEARCH_FAULT_TEST)  // ok platform specific - the fault tests assume the 16 KB SRAM of the LPC845
     remote.bind("trigger_oom", []() -> bool {
         // Intentional #3302 fault input: ask the 16 KB SRAM target for
         // far more RAM than exists. If the platform allocator returns null
@@ -532,7 +532,7 @@ inline void autoResearchLowMemorySetup() {
 #endif
 
 #if defined(FL_IS_ARM_LPC) && !defined(FASTLED_AUTORESEARCH_IEEE754_MODE) && \
-    !defined(FASTLED_AUTORESEARCH_FAULT_TEST)
+    !defined(FASTLED_AUTORESEARCH_FAULT_TEST)  // ok platform specific - the SCT capture bench runs only on LPC8xx
 #if defined(FL_IS_ARM_LPC_845)  // ok platform specific - only the LPC845 has a pin-probe skip table
     // LPC845 only: it is the LPC with a pin-probe skip table (SWD, RESET,
     // ISP, console USART). Elsewhere the scan would drive those pads.
@@ -822,21 +822,21 @@ inline void autoResearchLowMemorySetup() {
     // pwmDmaClCaptureSelf / pwmDmaClDmaError / pwmDmaClCaptureStress (the
     // last two from #5278). Header self-gates on
     // FL_IS_ARM_LPC_845 && FASTLED_LPC_PWM_DMA.
-#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_LPC_PWM_DMA)
+#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_LPC_PWM_DMA)  // ok platform specific - the PWM+DMA clockless driver exists only for LPC845
     autoresearch::pwm_dma_cl::bind(remote);
 #endif
 
     // FastLED #3456: SPI+DMA async AutoResearch harness. Binds
     // dmaSpiTransferOnce / dmaSpiTransferOverlap / dmaSpiMeasureSck.
     // Header self-gates on FL_IS_ARM_LPC_845 && FASTLED_LPC_SPI_DMA.
-#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_LPC_SPI_DMA)
+#if defined(FL_IS_ARM_LPC_845) && defined(FASTLED_LPC_SPI_DMA)  // ok platform specific - the SPI DMA bench exists only for LPC845
     autoresearch::dma_spi::bind(remote);
 #endif
 
     // #3453/#3611: UART DMA AutoResearch harness. Binds either the raw
     // UART DMA stream bench or the clockless loopback verifier, depending
     // on the build flags injected by `bash autoresearch`.
-#if defined(FL_IS_ARM_LPC_845) && FASTLED_AUTORESEARCH_LPC_UART_DMA
+#if defined(FL_IS_ARM_LPC_845) && FASTLED_AUTORESEARCH_LPC_UART_DMA  // ok platform specific - the UART DMA bench exists only for LPC845
     autoresearch::uart_dma::bind(remote);
 #endif
 

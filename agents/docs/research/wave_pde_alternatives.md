@@ -30,7 +30,7 @@ Survey numerical-methods + real-time-graphics literature for techniques that imp
 
 1. **Add a compact O(h⁴) 9-point Laplacian alongside the existing isotropic 9-point.** Same memory access pattern as #3104, real numerical-accuracy win at the same cell-read cost, naturally pairs with disabling super-sample. See §B below.
 2. **Add a 3×3 separable Gaussian (or single-pass FXAA-style edge-blur) on the rendered LED buffer, replacing super-sample for the "ripples look smooth" use case.** This is the actual root cause of why SS exists for most users. See §A and §J below.
-3. **Add a `WaveProceduralFx` opt-in mode that synthesizes ripples as a sum of N Gerstner / damped-sinusoid wavelets** instead of integrating a PDE. For AVR / Low-memory targets where neither the scalar PDE nor the compact O(h⁴) version fits well, this is dramatically cheaper and visually compelling on coarse grids. See §F below.
+3. ~~**Add a `WaveProceduralFx` opt-in mode that synthesizes ripples as a sum of N Gerstner / damped-sinusoid wavelets**~~ (measured 2026-12, not recommended, see §F1) instead of integrating a PDE. For AVR / Low-memory targets where neither the scalar PDE nor the compact O(h⁴) version fits well, this is dramatically cheaper and visually compelling on coarse grids. See §F below.
 
 The remaining 2 short-list slots (ADI implicit, Tessendorf FFT on ESP32-S3+) are conditional — they win on specific platforms but lose on the matrix average, so they should land only if a specific user demand surfaces.
 
@@ -186,7 +186,21 @@ A score of **3 or above on every platform** is the bar for a default-on change. 
 
 **Premise:** for LED art, we are not bound by the wave equation — we are bound by "ripples look pretty". Procedural ripple synthesis is dramatically cheaper than any PDE.
 
-### F1. Sum of damped Gerstner / sinusoid wavelets (RECOMMENDED — `WaveProceduralFx`)
+### F1. Sum of damped Gerstner / sinusoid wavelets (MEASURED, NOT RECOMMENDED — `WaveProceduralFx`)
+
+> **Measured 2026-12 (FastLED#3113):** not worth a new effect class. Without super-sampling, the PDE step is already cheaper than a few wavelets.
+>
+> µs per frame for a 64×64 panel on an AVX2 host. "Wavelets" is the cheapest form tried: one ring table per wavelet and frame, indexed by r².
+>
+> | PDE update, 1X | PDE update, 2X | 1 wavelet | 4 wavelets | 8 wavelets |
+> |---|---|---|---|---|
+> | 2.3 (scalar row 4.6) | 25.1 (scalar row 45.8) | 6.6 | 22.4 | 43.6 |
+>
+> - **ESP32-C6:** the wavelet loop compiles to 12 instructions per pixel and wavelet, plus the ring tables. That is a count from the disassembly, not a run. The 1X step needs 40 per pixel, so it wins from four wavelets on, or earlier with the tables.
+> - **How many are needed:** with the FxWave2d settings at 60 fps, two to four ripples are visible on average. Many reach a wall while still visible, and each reflection needs one more wavelet. The example's fancy trigger also feeds four moving lines of cells in every frame, which a few wavelets cannot replace.
+> - **Against 2X super-sampling** (about 970 instructions per pixel on the C6) wavelets do win, but so does 1X with the output blur of #3145.
+> - **Not in the table:** drawing the result. `WaveFx` used to read every pixel through `getu8()`, which took 36 µs at 1X and 62 µs at 2X here, more than the update itself. It now reads whole rows; see "Whole WaveFx frames" in [wave2d_perf_baselines_2026q4.md](wave2d_perf_baselines_2026q4.md).
+> - **Memory** is what remains: the 1X grids for 16×16 take 1,296 bytes.
 
 - **Family:** procedural wavelet synthesis. `u(x, y, t) = Σᵢ Aᵢ · damp(t - tᵢ) · ripple(|p - cᵢ|, t - tᵢ, kᵢ)` for `N` active wavelets, each spawned at a "drop" location.
 - **Premise:** when the user triggers a ripple (e.g. `WaveFx::setf(x, y, 1.0)` in the existing API), allocate a wavelet `i` with center `cᵢ = (x, y)`, birth time `tᵢ`, frequency `kᵢ`. Render is a sum-of-rings.
@@ -200,13 +214,13 @@ A score of **3 or above on every platform** is the bar for a default-on change. 
   - Buss, [*Math 155B shader water project*](https://mathweb.ucsd.edu/~sbuss/CourseWeb/Math155B_2020Spring/Project_1/Project1_Math155B_Spring2020.html) — pedagogical sum-of-sines.
 - **Reference implementations:** several GPU shader implementations; no microcontroller-targeted one found in the survey. **This is a publishable contribution if FastLED ships it.**
 - **Risk:** users coming from `WaveFx` will notice the lack of boundary reflections. Worth offering as a *parallel* `WaveProceduralFx` class rather than a replacement.
-- **Verdict:** **strong recommend.** The cheapest, most embeddable, visually-strongest option for AVR / Low-memory targets, and competitive even on ESP32. Frees up cycles for richer color/blur work.
+- **Verdict:** ~~strong recommend~~ **skip**, see the measurement above.
 
 ### F2. Tessendorf-spectrum sum-of-sines (without FFT)
 
 - **Family:** procedural; uses Tessendorf's wave-spectrum formula but evaluated directly per cell rather than via FFT.
 - **Cost:** `O(N_modes × N_cells)`. Worse asymptotically than F1; only viable for very small grids.
-- **Verdict:** strictly dominated by F1. **Skip.**
+- **Verdict:** strictly dominated by F1, which is itself not recommended. **Skip.**
 
 ### F3. Perlin / curl noise as wave field
 
@@ -216,7 +230,9 @@ A score of **3 or above on every platform** is the bar for a default-on change. 
 
 ## §G — Adaptive / sparse representations
 
-### G1. Active-region tracking (CONDITIONAL RECOMMEND)
+### G1. Active-region tracking (MEASURED, NOT RECOMMENDED)
+
+> **Measured 2026-12 (FastLED#3113):** a bit-exact version that skips the idle columns of each row was not a clear win on an x86 host. Against the SIMD row it ran at 0.83x to 1.07x with the settings of the `Wave2d` and `FxWave2d` demos, whose ripples cover most of the grid, and at 2.5x to 3.1x only on mostly idle grids. The slowest moments got slower in six of seven scenes. In full duplex the grid never goes idle, because small negative values settle at -1. The estimates below were not reached.
 
 - **Family:** spatial sparsity — only update cells with non-trivial activity.
 - **Premise:** maintain a per-cell "is active" flag (or a tile-level "any cell in this tile is active" coarse flag). Each update step skips cells whose neighborhood is all zero.
@@ -228,18 +244,20 @@ A score of **3 or above on every platform** is the bar for a default-on change. 
   - General AMR theory: Berger & Oliger, [*Adaptive mesh refinement for hyperbolic partial differential equations*](https://www.sciencedirect.com/science/article/abs/pii/0021999184900731), 1984 — foundational, but assumes a tree structure heavier than we need.
   - For tile-level activity: the existing FastLED `mUseChangeGrid` optimization in `wave_simulation.h` is already exactly this pattern; needs only an "all-zero tile" fast path.
 - **Risk:** false-negatives if the activity test undercounts cells just below the activity threshold. Need a 2-cell-wide active boundary halo.
-- **Verdict:** **strong recommend for ESP32-S3 with large grids** — the platform where the PDE cost actually hurts. Smaller wins on AVR. Pair with §F (procedural) if the user's demand is "many simultaneous ripples on a big grid".
+- **Verdict:** **not recommended.** The survey first recommended it for ESP32-S3 with large grids, but the measurement above showed no clear win at the demos' settings. For many simultaneous ripples on a big grid, see §F (procedural).
 
 ## §H — Fixed-point / low-precision
 
-### H1. Q7 / Q8 storage with Q15 inner-loop arithmetic
+### H1. Q7 / Q8 storage with Q15 inner-loop arithmetic (MEASURED, NOT RECOMMENDED)
+
+> **Measured 2026-12 (FastLED#3113):** Q7 halves the grid memory, but every way of rounding shows. In a model of four scenes, truncation ended half-duplex ripples early. Rounding to nearest left a residue in three scenes and random dither in all four, still visible 10 to 15 seconds after the last drop. On an x86 host the scalar row was only 1.06x to 1.17x faster. Not measured on an ESP32-S3 with the grids in PSRAM, where halving the traffic could help at 128x128 and above. At 128x128 internal RAM helps more; 200x200 no longer fits there (see the baselines).
 
 - **Family:** halve grid memory by storing cells as `i8` (Q7) instead of `i16` (Q15), promote to Q15 during the multiply.
 - **Visual quality:** noticeable amplitude quantization at the dim end of the spectrum (gradient palettes show "stepping"). Mitigatable with floor-dithering.
 - **Cost:** **half the memory traffic** on the grid (the dominant cost on PSRAM-backed ESP32 grids). ~1.5× speedup on ESP32 PSRAM, ~1.1× elsewhere.
 - **RAM overhead:** halves it.
 - **Embed score:** AVR 5 (genuinely matters here) · M0 4 · M4 4 · ESP32 5 · Host 4.
-- **Verdict:** **opt-in recommend for AVR / ESP32-PSRAM.** Add a `WaveSimulation2D_Real8` parallel class or a templated `Storage` parameter. Worth a focused sub-issue.
+- **Verdict:** **not recommended.** The survey first suggested an opt-in for AVR and ESP32 with PSRAM, but the rounding errors measured above are visible.
 
 ### H2. Posit numbers — NOT INVESTIGATED
 
@@ -288,11 +306,13 @@ If the project agrees with this report, file the following as focused sub-issues
 
 1. ~~**`perf(wave): add compact O(h⁴) Laplacian as a third stencil option`**~~ (void: same weights as `NinePointIsotropic`, see the correction at the top) — §B1 above. Drop-in addition to the `LaplacianStencil` enum from #3104. Pairs with disabling super-sample as the default for medium-size grids. **Highest-priority — smallest diff, biggest visual / cycle gain.**
 2. **`feat(wave): add output Gaussian blur as an alternative to super-sampling`** — §A1 above. Two new UI controls: `OutputBlur` (off / 1 / 2 passes) and `SuperSample` (default `NONE` once this lands). Big educational win for users who currently default to SS-4× without knowing why.
-3. **`feat(fx): add WaveProceduralFx — sum-of-Gerstner-wavelets ripple synthesizer`** — §F1 above. New `Fx2d` class, no PDE. **Largest design footprint but highest end-user value, especially on AVR.**
-4. **`perf(wave): tile-level active-region tracking in WaveSimulation2D update`** — §G1 above. Extends the existing `useChangeGrid` infrastructure. Win is biggest on ESP32-S3 with PSRAM-backed large grids.
-5. **`perf(wave): Q7 grid storage option for memory-constrained targets`** — §H1 above. Templated `Storage = i16 | i8` parameter on the inner classes.
+3. ~~**`feat(fx): add WaveProceduralFx — sum-of-Gerstner-wavelets ripple synthesizer`**~~ (measured, slower than the 1X PDE step) — §F1 above. New `Fx2d` class, no PDE. **Largest design footprint but highest end-user value, especially on AVR.**
+4. ~~**`perf(wave): tile-level active-region tracking in WaveSimulation2D update`**~~ (measured, no clear win) — §G1 above. Extends the existing `useChangeGrid` infrastructure. Win is biggest on ESP32-S3 with PSRAM-backed large grids.
+5. ~~**`perf(wave): Q7 grid storage option for memory-constrained targets`**~~ (measured, visible errors) — §H1 above. Templated `Storage = i16 | i8` parameter on the inner classes.
 
-**SIMD work:** this survey originally asked for #3106 / #3107 / #3108 to stay on hold behind items 1, 2 and 4. Item 1 is void and item 2 landed in #3145. The host backend (#3106) has landed; #3107 (ESP32-S3 PIE) and #3108 (Teensy 4 DSP) still need on-device measurements.
+**SIMD work:** this survey originally asked for #3106 / #3107 / #3108 to stay on hold behind items 1, 2 and 4. Item 1 is void and item 2 landed in #3145. The host backend (#3106) has landed; #3107 (ESP32-S3 PIE) has landed in FastLED#5791 and is measured in `wave2d_perf_baselines_2026q4.md`; #3108 (Teensy 4 DSP) still needs on-device measurements.
+
+Baselines for the ESP32-C6, the ESP32-S3 and an x86-64 host: [wave2d_perf_baselines_2026q4.md](wave2d_perf_baselines_2026q4.md).
 
 ## Host SIMD measurements (#3106)
 

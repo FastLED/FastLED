@@ -125,6 +125,7 @@ jobs:
     with:
       os: ubuntu-24.04
       build-mode: debug
+      compile-for-windows: false
       reserved-runs-on: ${{ needs.reserve-unit.outputs.runs-on }}
 
   reserve-examples:

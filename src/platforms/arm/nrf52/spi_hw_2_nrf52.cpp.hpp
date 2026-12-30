@@ -11,12 +11,30 @@
 #ifdef FL_IS_NRF52
 
 #include "platforms/arm/nrf52/spi_hw_2_nrf52.h"
+#include "platforms/arm/nrf52/pin_map_nrf52.h"
+#include "platforms/arm/nrf52/spi_detranspose_nrf52.h"
 #include "fl/stl/allocator.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/limits.h"
+#include "fl/stl/chrono.h"
+#include "fl/system/yield.h"
 #include "platforms/shared/spi_manager.h"  // For DMABuffer, TransmitMode, SPIError
 
 namespace fl {
+
+namespace {
+
+inline NRF_TIMER_Type* nrf52DualSpiTimer() FL_NO_EXCEPT {
+    // Avoid NRF_TIMER0 (reserved by Nordic SoftDevice S140) and NRF_TIMER2
+    // (used by Adafruit bootloader version register).
+#ifdef NRF_TIMER3
+    return NRF_TIMER3;
+#else
+    return NRF_TIMER1;
+#endif
+}
+
+}  // namespace
 
 // ============================================================================
 // SPIDualNRF52 Implementation
@@ -27,7 +45,7 @@ SPIDualNRF52::SPIDualNRF52(int bus_id, const char* name)
     , mName(name)
     , mSPIM0(NRF_SPIM0)
     , mSPIM1(NRF_SPIM1)
-    , mTimer(NRF_TIMER0)
+    , mTimer(nrf52DualSpiTimer())
     , mDMABuffer()
     , mMaxBytesPerLane(0)
     , mCurrentTotalSize(0)
@@ -61,29 +79,39 @@ bool SPIDualNRF52::begin(const SpiHw2::Config& config) {
         return false;
     }
 
-    // Validate pin assignments
-    if (config.clock_pin < 0 || config.data0_pin < 0 || config.data1_pin < 0) {
+    // Validate and translate Arduino pins to Nordic physical P0/P1 pins (#5919)
+    u32 hw_clk = 0;
+    u32 hw_d0 = 0;
+    u32 hw_d1 = 0;
+    if (!fl::platforms::nrf52ResolvePin(config.clock_pin, hw_clk) ||
+        !fl::platforms::nrf52ResolvePin(config.data0_pin, hw_d0)) {
         FL_WARN("SPIDualNRF52: Invalid pin configuration");
         return false;
     }
+    const bool has_lane1 = (config.data1_pin >= 0) &&
+                           fl::platforms::nrf52ResolvePin(config.data1_pin, hw_d1);
 
-    // Store configuration
-    mClockPin = config.clock_pin;
-    mData0Pin = config.data0_pin;
-    mData1Pin = config.data1_pin;
+    // Store resolved Nordic hardware pins
+    mClockPin = hw_clk;
+    mData0Pin = hw_d0;
+    mData1Pin = has_lane1 ? hw_d1 : NRF_SPIM_PIN_NOT_CONNECTED;
     mClockSpeed = config.clock_speed_hz;
 
     // Configure GPIO pins as outputs
     nrf_gpio_cfg_output(mClockPin);
     nrf_gpio_cfg_output(mData0Pin);
-    nrf_gpio_cfg_output(mData1Pin);
-
-    // Set initial pin states (low)
     nrf_gpio_pin_clear(mClockPin);
     nrf_gpio_pin_clear(mData0Pin);
-    nrf_gpio_pin_clear(mData1Pin);
+    if (has_lane1) {
+        nrf_gpio_cfg_output(mData1Pin);
+        nrf_gpio_pin_clear(mData1Pin);
+    }
 
-    // Configure SPIM0 (lane 0)
+    // Ensure SPIM instances are disabled before modifying PSEL/CONFIG/FREQUENCY
+    nrf_spim_disable(mSPIM0);
+    nrf_spim_disable(mSPIM1);
+
+    // Configure SPIM0 (lane 0 -- drives shared SCK)
     nrf_spim_pins_set(mSPIM0, mClockPin, mData0Pin, NRF_SPIM_PIN_NOT_CONNECTED);
     nrf_spim_configure(mSPIM0, NRF_SPIM_MODE_0, NRF_SPIM_BIT_ORDER_MSB_FIRST);
 
@@ -108,26 +136,21 @@ bool SPIDualNRF52::begin(const SpiHw2::Config& config) {
 
     nrf_spim_frequency_set(mSPIM0, freq);
 
-    // Clear events
+    // Clear events (keep SPIM disabled until startTransmission() so GPIO
+    // holds MOSI/SCK idle-LOW and does not contend with other peripherals).
     nrf_spim_event_clear(mSPIM0, NRF_SPIM_EVENT_END);
     nrf_spim_event_clear(mSPIM0, NRF_SPIM_EVENT_STARTED);
 
-    // Enable SPIM0
-    nrf_spim_enable(mSPIM0);
-
-    // Configure SPIM1 (lane 1) similarly
-    // Note: For true dual-SPI, SPIM1 should use a separate data pin but share timing
-    // For now, we configure it independently; synchronization via PPI will be added
-    nrf_spim_pins_set(mSPIM1, mClockPin, mData1Pin, NRF_SPIM_PIN_NOT_CONNECTED);
-    nrf_spim_configure(mSPIM1, NRF_SPIM_MODE_0, NRF_SPIM_BIT_ORDER_MSB_FIRST);
-    nrf_spim_frequency_set(mSPIM1, freq);
-
-    // Clear events
-    nrf_spim_event_clear(mSPIM1, NRF_SPIM_EVENT_END);
-    nrf_spim_event_clear(mSPIM1, NRF_SPIM_EVENT_STARTED);
-
-    // Enable SPIM1
-    nrf_spim_enable(mSPIM1);
+    // Configure SPIM1 (lane 1): leave SCK disconnected to avoid driving
+    // mClockPin from two SPIM peripherals simultaneously (#5919); SPIM0 drives
+    // SCK and PPI starts both SPIM instances on the same 16 MHz clock edge.
+    if (has_lane1) {
+        nrf_spim_pins_set(mSPIM1, NRF_SPIM_PIN_NOT_CONNECTED, mData1Pin, NRF_SPIM_PIN_NOT_CONNECTED);
+        nrf_spim_configure(mSPIM1, NRF_SPIM_MODE_0, NRF_SPIM_BIT_ORDER_MSB_FIRST);
+        nrf_spim_frequency_set(mSPIM1, freq);
+        nrf_spim_event_clear(mSPIM1, NRF_SPIM_EVENT_END);
+        nrf_spim_event_clear(mSPIM1, NRF_SPIM_EVENT_STARTED);
+    }
 
     // Configure hardware synchronization: TIMER + PPI
     configureTimer(mClockSpeed);
@@ -156,22 +179,21 @@ DMABuffer SPIDualNRF52::acquireDMABuffer(size_t bytes_per_lane) {
         }
     }
 
-    // For dual-lane SPI: total size = bytes_per_lane × 2 (interleaved)
+    // For dual-lane SPI: total size = bytes_per_lane * 2 (interleaved), matching
+    // SpiHw2Stub, SPIDualRP2040, SPIDualSAMD21, MultiLaneDevice, and spi_manager.
     constexpr size_t num_lanes = 2;
-    const size_t total_size = bytes_per_lane * num_lanes;
-
-    // Validate size against platform max (256KB for embedded systems)
     constexpr size_t MAX_SIZE = 256 * 1024;
-    if (total_size > MAX_SIZE) {
+    if (bytes_per_lane > MAX_SIZE / num_lanes) {
         return DMABuffer(SPIError::BUFFER_TOO_LARGE);
     }
+    const size_t total_size = bytes_per_lane * num_lanes;
 
     // Reallocate buffer only if we need more capacity
     if (bytes_per_lane > mMaxBytesPerLane) {
         // Release old buffer
         mDMABuffer.reset();
 
-        // Allocate new DMABuffer with the required size
+        // Allocate new DMABuffer with total interleaved size
         mDMABuffer = DMABuffer(total_size);
         if (!mDMABuffer.ok()) {
             return DMABuffer(SPIError::ALLOCATION_FAILED);
@@ -234,35 +256,28 @@ bool SPIDualNRF52::transmit(TransmitMode mode) {
         return true;  // Nothing to transmit
     }
 
-    // Calculate bytes per lane from total size
+    const bool dual_active = (mData1Pin != NRF_SPIM_PIN_NOT_CONNECTED);
+    fl::span<u8> buffer_span = mDMABuffer.data();
+
+    // SpiHw2 always receives 2-lane transposed data from SpiChannelEngineAdapter
+    // (lanes == getLaneCount() == 2), even when only lane 0 has an active pin.
     constexpr size_t num_lanes = 2;
-    size_t bytes_per_lane = mCurrentTotalSize / num_lanes;
-
+    const size_t bytes_per_lane = mCurrentTotalSize / num_lanes;
     if (bytes_per_lane == 0) {
-        return true;  // Empty buffer
+        return true;
     }
-
-    // Allocate lane buffers for hardware (SPIM requires separate buffers per peripheral)
     if (!allocateDMABuffers(bytes_per_lane)) {
         return false;
     }
-
-    // De-interleave mDMABuffer into lane-specific buffers
-    // mDMABuffer contains interleaved data: first half -> lane 0, second half -> lane 1
-    fl::span<u8> buffer_span = mDMABuffer.data();
-    fl::memcpy(mLane0Buffer, buffer_span.data(), bytes_per_lane);
-    fl::memcpy(mLane1Buffer, buffer_span.data() + bytes_per_lane, bytes_per_lane);
-
-    // Configure SPIM0 transmission (lane 0)
+    fl::platforms::nrf52Detranspose2Lanes(buffer_span.data(), mLane0Buffer, mLane1Buffer, bytes_per_lane);
     nrf_spim_tx_buffer_set(mSPIM0, mLane0Buffer, bytes_per_lane);
-    nrf_spim_rx_buffer_set(mSPIM0, nullptr, 0);  // TX only
-
-    // Configure SPIM1 transmission (lane 1)
-    nrf_spim_tx_buffer_set(mSPIM1, mLane1Buffer, bytes_per_lane);
-    nrf_spim_rx_buffer_set(mSPIM1, nullptr, 0);  // TX only
+    nrf_spim_rx_buffer_set(mSPIM0, nullptr, 0);
+    if (dual_active) {
+        nrf_spim_tx_buffer_set(mSPIM1, mLane1Buffer, bytes_per_lane);
+        nrf_spim_rx_buffer_set(mSPIM1, nullptr, 0);
+    }
 
     // Start synchronized transmission via TIMER + PPI
-    // This triggers both SPIM0 and SPIM1 START tasks simultaneously
     startTransmission();
 
     mTransactionActive = true;
@@ -274,34 +289,36 @@ bool SPIDualNRF52::waitComplete(u32 timeout_ms) {
         return true;  // Nothing to wait for
     }
 
-    // Use a simple timeout mechanism based on loop iterations
-    // For more accurate timing, could use TIMER peripheral or system tick counter
-    u32 timeout_iterations = timeout_ms * 1000;  // Rough approximation
-    u32 iterations = 0;
+    const bool dual_active = (mData1Pin != NRF_SPIM_PIN_NOT_CONNECTED);
+    const bool infinite = (timeout_ms == (fl::numeric_limits<u32>::max)());
+    const u32 start_ms = fl::millis();
 
-    // Wait for both SPIM peripherals to complete
-    // Use (max)() to prevent macro expansion by Arduino.h's max macro
-    while ((!nrf_spim_event_check(mSPIM0, NRF_SPIM_EVENT_END) ||
-            !nrf_spim_event_check(mSPIM1, NRF_SPIM_EVENT_END)) &&
-           (timeout_ms == (fl::numeric_limits<u32>::max)() || iterations < timeout_iterations)) {
-        iterations++;
+    while (!nrf_spim_event_check(mSPIM0, NRF_SPIM_EVENT_END) ||
+           (dual_active && !nrf_spim_event_check(mSPIM1, NRF_SPIM_EVENT_END))) {
+        if (!infinite && static_cast<u32>(fl::millis() - start_ms) >= timeout_ms) {
+            FL_WARN("SPIDualNRF52: Transaction timeout");
+            nrf_spim_disable(mSPIM0);
+            if (dual_active) {
+                nrf_spim_disable(mSPIM1);
+            }
+            mTransactionActive = false;
+            mBufferAcquired = false;
+            mCurrentTotalSize = 0;
+            return false;
+        }
+        fl::yield();
     }
 
-    // Check if we timed out
-    // Use (max)() to prevent macro expansion by Arduino.h's max macro
-    bool timed_out = (timeout_ms != (fl::numeric_limits<u32>::max)()) && (iterations >= timeout_iterations);
-    if (timed_out) {
-        FL_WARN("SPIDualNRF52: Transaction timeout");
-        // Clear state even on timeout
-        mTransactionActive = false;
-        return false;
-    }
-
-    // Clear events
+    // Clear events and disable SPIM while idle so MOSI/SCK return to GPIO LOW
+    // and release pin ownership cleanly for other peripherals (#5919).
     nrf_spim_event_clear(mSPIM0, NRF_SPIM_EVENT_END);
     nrf_spim_event_clear(mSPIM0, NRF_SPIM_EVENT_STARTED);
-    nrf_spim_event_clear(mSPIM1, NRF_SPIM_EVENT_END);
-    nrf_spim_event_clear(mSPIM1, NRF_SPIM_EVENT_STARTED);
+    nrf_spim_disable(mSPIM0);
+    if (dual_active) {
+        nrf_spim_event_clear(mSPIM1, NRF_SPIM_EVENT_END);
+        nrf_spim_event_clear(mSPIM1, NRF_SPIM_EVENT_STARTED);
+        nrf_spim_disable(mSPIM1);
+    }
 
     mTransactionActive = false;
 
@@ -313,15 +330,14 @@ bool SPIDualNRF52::waitComplete(u32 timeout_ms) {
 }
 
 bool SPIDualNRF52::isBusy() const {
-    if (!mInitialized) {
+    if (!mInitialized || !mTransactionActive) {
         return false;
     }
 
-    // Check if either SPIM peripheral is busy
-    bool spim0_busy = !nrf_spim_event_check(mSPIM0, NRF_SPIM_EVENT_END);
-    bool spim1_busy = !nrf_spim_event_check(mSPIM1, NRF_SPIM_EVENT_END);
-
-    return mTransactionActive || spim0_busy || spim1_busy;
+    const bool dual_active = (mData1Pin != NRF_SPIM_PIN_NOT_CONNECTED);
+    const bool spim0_done = nrf_spim_event_check(mSPIM0, NRF_SPIM_EVENT_END);
+    const bool spim1_done = !dual_active || nrf_spim_event_check(mSPIM1, NRF_SPIM_EVENT_END);
+    return !(spim0_done && spim1_done);
 }
 
 bool SPIDualNRF52::isInitialized() const {
@@ -418,16 +434,19 @@ void SPIDualNRF52::configurePPI() {
     u32 spim0_start_task = (u32)&mSPIM0->TASKS_START;
     u32 spim1_start_task = (u32)&mSPIM1->TASKS_START;
 
-    // Configure PPI channel 1: TIMER0.COMPARE[0] -> SPIM0.START
+    // Configure PPI channel 1: TIMER.COMPARE[0] -> SPIM0.START
     NRF_PPI->CH[mPPIChannel1].EEP = timer_compare_event;
     NRF_PPI->CH[mPPIChannel1].TEP = spim0_start_task;
 
-    // Configure PPI channel 2: TIMER0.COMPARE[0] -> SPIM1.START
-    NRF_PPI->CH[mPPIChannel2].EEP = timer_compare_event;
-    NRF_PPI->CH[mPPIChannel2].TEP = spim1_start_task;
-
-    // Enable PPI channels 1 and 2
-    NRF_PPI->CHENSET = (1UL << mPPIChannel1) | (1UL << mPPIChannel2);
+    // Configure PPI channel 2: TIMER.COMPARE[0] -> SPIM1.START (only if lane 1 enabled)
+    if (mData1Pin != NRF_SPIM_PIN_NOT_CONNECTED) {
+        NRF_PPI->CH[mPPIChannel2].EEP = timer_compare_event;
+        NRF_PPI->CH[mPPIChannel2].TEP = spim1_start_task;
+        NRF_PPI->CHENSET = (1UL << mPPIChannel1) | (1UL << mPPIChannel2);
+    } else {
+        NRF_PPI->CHENCLR = (1UL << mPPIChannel2);
+        NRF_PPI->CHENSET = (1UL << mPPIChannel1);
+    }
 
     // Note: PPI channel 0 is reserved for GPIOTE clock toggle (not implemented yet)
 }
@@ -454,20 +473,23 @@ void SPIDualNRF52::configureGPIOTE() {
 }
 
 void SPIDualNRF52::startTransmission() {
-    // Start TIMER0 to trigger the COMPARE[0] event
-    // This will cause PPI to start both SPIM peripherals simultaneously
-
-    // Clear the compare event before starting
+    // Reset TIMER counter to 0 before starting so CC[0]=1 fires immediately on
+    // every frame (without TASK_CLEAR, frame 2 waits 268s for 32-bit wrap; #5919).
+    nrf_timer_task_trigger(mTimer, NRF_TIMER_TASK_STOP);
+    nrf_timer_task_trigger(mTimer, NRF_TIMER_TASK_CLEAR);
     nrf_timer_event_clear(mTimer, NRF_TIMER_EVENT_COMPARE0);
 
-    // Clear SPIM events
+    // Enable SPIM(s) and clear events right before PPI trigger
+    nrf_spim_enable(mSPIM0);
     nrf_spim_event_clear(mSPIM0, NRF_SPIM_EVENT_END);
     nrf_spim_event_clear(mSPIM0, NRF_SPIM_EVENT_STARTED);
-    nrf_spim_event_clear(mSPIM1, NRF_SPIM_EVENT_END);
-    nrf_spim_event_clear(mSPIM1, NRF_SPIM_EVENT_STARTED);
+    if (mData1Pin != NRF_SPIM_PIN_NOT_CONNECTED) {
+        nrf_spim_enable(mSPIM1);
+        nrf_spim_event_clear(mSPIM1, NRF_SPIM_EVENT_END);
+        nrf_spim_event_clear(mSPIM1, NRF_SPIM_EVENT_STARTED);
+    }
 
-    // Start the timer - this will trigger COMPARE[0] event at tick 1
-    // which via PPI will simultaneously start both SPIM peripherals
+    // Start the timer - triggers COMPARE[0] at tick 1 -> PPI starts SPIM(s)
     nrf_timer_task_trigger(mTimer, NRF_TIMER_TASK_START);
 }
 

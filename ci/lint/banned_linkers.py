@@ -47,6 +47,9 @@ ALLOWED_TOKENS: dict[str, frozenset[str] | None] = {
     ),
     # Provisions reld and names the clang-tool-chain linker it bridges to.
     "ci/tools/reld.py": frozenset({"ld.lld", "ld64.lld", "lld", "rust-lld"}),
+    # The Windows build CI makes on Linux: soldr's clang links PE through its
+    # own LLD, because reld links only for the system it runs on.
+    "ci/cross_build.py": frozenset({"-fuse-ld=lld", "lld"}),
     # Parse linker *diagnostics* ("ld.lld: error: ..."), which reld's bridge
     # still emits; they never choose a linker.
     "ci/meson/link_retry.py": frozenset({"ld.lld"}),

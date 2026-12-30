@@ -55,6 +55,9 @@ MEMORY_BENCH_CONFLICT_FLAGS = (
     "embedded_fs_format_fixture",
     "pin_toggle_rx",
     "ws2812_loopback",
+    "spi_gap",
+    "wifi_load",
+    "wire_check",
     "tight_timing",
     "parallel",
     "legacy",
@@ -73,6 +76,32 @@ MEMORY_BENCH_CONFLICT_FLAGS = (
     "color_pattern",
     "tx_pin",
     "rx_pin",
+)
+
+
+# Modes that return before the normal test matrix, where --wire-check and --spi-gap run.
+SKIPS_DRIVER_TESTS_FLAGS = (
+    "simd",
+    "coroutine",
+    "ieee754",
+    "math",
+    "fft",
+    "mp3",
+    "net",
+    "net_server",
+    "net_client",
+    "net_peer",
+    "ota",
+    "ble",
+    "decode",
+    "watchdog_soak",
+    "rpc_smoke",
+    "static_init",
+    "static_init_no_lto",
+    "perf_wave2d",
+    "rp_spi_loopback",
+    "rp_spi_public_api",
+    "usb_console",
 )
 
 
@@ -247,7 +276,12 @@ class Args:
     frames: int | None
     max_power_mw: list[int] | None
 
+    # PARLIO wire comparison (#5803)
+    wire_check: bool
+
     # Tight timing metric (#2991)
+    spi_gap: bool
+    wifi_load: bool
     tight_timing: bool
     tight_timing_iterations: int
     tight_timing_max_overhead_us: int
@@ -1051,6 +1085,28 @@ See Also:
         )
 
         parser.add_argument(
+            "--spi-gap",
+            action="store_true",
+            help="ESP32 --spi: after the normal tests, measure the idle time "
+            "between the DMA chunks of frames longer than 682 LEDs, and fail if "
+            "it reaches the WS2812 reset time. Needs a TX-to-RX jumper.",
+        )
+        parser.add_argument(
+            "--wifi-load",
+            action="store_true",
+            help="With --spi-gap: measure again with a SoftAP up and channel "
+            "scans running.",
+        )
+
+        parser.add_argument(
+            "--wire-check",
+            action="store_true",
+            help="ESP32 --parlio: after the normal tests, compare frames of up "
+            "to 2,720 LEDs bit by bit on the wire and report the longest LOW "
+            "inside them. Reads the TX pin itself, so it needs no jumper.",
+        )
+
+        parser.add_argument(
             "--max-power-mw",
             type=_parse_power_budgets,
             default=None,
@@ -1146,6 +1202,26 @@ See Also:
 
         bench_values: dict[str, object] = vars(parsed)
         spi_direct = bench_values["spi_direct"] is True
+        spi_gap = bench_values["spi_gap"] is True
+        wifi_load = bench_values["wifi_load"] is True
+        if spi_gap and not bench_values["spi"]:
+            parser.error("--spi-gap requires --spi")
+        if wifi_load and not spi_gap:
+            parser.error("--wifi-load requires --spi-gap")
+        wire_check = bench_values["wire_check"] is True
+        if wire_check and not bench_values["parlio"]:
+            parser.error("--wire-check requires --parlio")
+        if wire_check or spi_gap:
+            skipping = [
+                name
+                for name in SKIPS_DRIVER_TESTS_FLAGS
+                if bench_values.get(name) not in (None, False)
+            ]
+            if skipping:
+                parser.error(
+                    f"--{'wire-check' if wire_check else 'spi-gap'} would not run with: "
+                    + ", ".join("--" + name.replace("_", "-") for name in skipping)
+                )
         ble_lifecycle = bench_values["ble_lifecycle"] is True
         if spi_direct and not bench_values["spi_streaming"]:
             parser.error("--spi-direct requires --spi-streaming")
@@ -1270,6 +1346,9 @@ See Also:
             test_fault_emit=parsed.test_fault_emit,
             frames=parsed.frames,
             max_power_mw=parsed.max_power_mw,
+            spi_gap=spi_gap,
+            wifi_load=wifi_load,
+            wire_check=wire_check,
             tight_timing=parsed.tight_timing,
             tight_timing_iterations=parsed.tight_timing_iterations,
             tight_timing_max_overhead_us=parsed.tight_timing_max_overhead_us,

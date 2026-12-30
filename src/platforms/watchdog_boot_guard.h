@@ -13,7 +13,9 @@
 #include "fl/stl/has_include.h"
 
 // Same gate as the watchdog dispatcher (platforms/watchdog.impl.cpp.hpp), so
-// the guard exists exactly where watchdog_mxrt1062.impl.hpp backs it.
+// the guard exists exactly where the platform watchdog impl backs it.
 #if defined(FL_IS_TEENSY_4X) && FL_HAS_INCLUDE(<imxrt.h>)
     #include "platforms/arm/mxrt1062/watchdog_boot_guard_mxrt1062.h"
+#elif defined(FL_IS_NRF52) && FL_HAS_INCLUDE(<nrf.h>)
+    #include "platforms/arm/nrf52/watchdog_boot_guard_nrf52.h"
 #endif

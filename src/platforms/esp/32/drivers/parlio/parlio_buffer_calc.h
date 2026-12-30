@@ -51,6 +51,25 @@ FL_STATIC_ASSERT(FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES >= 12UL * 1024UL,
   #endif
 #endif
 
+/// LEDs (3 bytes each) one ring buffer holds when a frame has to be streamed.
+/// FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL, if the user defines it, also caps the
+/// single buffer a whole frame would otherwise get.
+#ifdef FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL
+constexpr size_t kParlioRingLeds = FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL;
+#else
+constexpr size_t kParlioRingLeds = 300;
+#endif
+
+/// Lane bytes to size the DMA buffers for, given the frame's real lane bytes.
+inline size_t parlioSizedLaneBytes(size_t laneBytes) FL_NO_EXCEPT {
+#ifdef FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL
+    const size_t cap = kParlioRingLeds * 3;
+    return laneBytes < cap ? laneBytes : cap;
+#else
+    return laneBytes;
+#endif
+}
+
 //=============================================================================
 // Buffer Size Calculator - Unified DMA Buffer Size Calculations
 //=============================================================================
@@ -64,6 +83,7 @@ struct ParlioBufferCalculator {
     size_t mDataWidth;
     bool mUseWave3;
     u32 mClockFreqHz;
+    bool mSpi = false; ///< Clocked output: clock and data on a 2-bit bus
 
     /// @brief Construct for wave8 mode (default, backward compatible)
     explicit ParlioBufferCalculator(size_t dataWidth) FL_NO_EXCEPT
@@ -76,6 +96,9 @@ struct ParlioBufferCalculator {
     /// @brief Calculate output bytes per input byte after wave encoding + transpose
     /// @return Output bytes per input byte
     size_t outputBytesPerInputByte() const FL_NO_EXCEPT {
+        if (mSpi) {
+            return 4; // 8 bits x 2 clock phases x 2 lines
+        }
         if (mUseWave3) {
             // Wave3: 8 LED bits × 3 ticks = 24 bits = 3 bytes per input byte per lane
             return 3 * mDataWidth;
@@ -106,6 +129,9 @@ struct ParlioBufferCalculator {
     /// The trailer is one wave unit per lane; transmission is not stable
     /// without it.
     size_t boundaryPaddingBytes() const FL_NO_EXCEPT {
+        if (mSpi) {
+            return 0; // the protocol has its own start and end frames
+        }
         const size_t back_padding = (mUseWave3 ? 3 : 8) * mDataWidth;
         return frontPaddingBytes() + back_padding;
     }
@@ -178,87 +204,76 @@ struct ParlioBufferCalculator {
         return num_units * bytes_per_unit;
     }
 
-    /// @brief Calculate optimal ring buffer capacity based on LED frame boundaries
-    /// @param maxLedsPerChannel Maximum LEDs per channel (strip size)
+    /// @brief Bytes to allocate per DMA buffer for a frame
+    /// @param laneBytes LED data bytes per lane
     /// @param reset_us Reset time in microseconds (for padding calculation)
-    /// @param numRingBuffers Number of ring buffers (default: 3)
-    /// @return DMA buffer capacity in bytes, aligned to LED boundaries
+    /// @param numRingBuffers Number of ring buffers used when streaming
+    /// @param totalCapBytes Memory cap for all ring buffers together
     ///
-    /// Algorithm:
-    /// 1. Calculate LEDs per buffer: maxLedsPerChannel / numRingBuffers
-    /// 2. Convert to per-lane input bytes: LEDs × 3 bytes/LED
-    /// 3. Apply PARLIO expansion: input_bytes × outputBytesPerInputByte()
-    /// 4. Add reset padding bytes (only to last buffer in stream)
-    /// 5. Add safety margin for boundary checks
-    /// 6. Result is DMA buffer capacity per ring buffer
-    ///
-    /// Example (3000 LEDs, 1 lane, 3 ring buffers, 280µs reset):
-    /// - LEDs per buffer: 3000 / 3 = 1000 LEDs
-    /// - Input bytes per buffer: 1000 × 3 × 1 = 3000 bytes
-    /// - DMA bytes per buffer: 3000 × 8 = 24000 bytes
-    /// - Reset padding: 280 bytes (35 Wave8Bytes × 8 bytes)
-    /// - With safety margin: 24000 + 280 + 128 = 24408 bytes
-    size_t calculateRingBufferCapacity(size_t maxLedsPerChannel, u32 reset_us, size_t numRingBuffers = 3,
+    /// A frame that fits one DMA transfer gets one buffer holding all of it.
+    /// Between two transfers the line idles LOW until an interrupt starts the
+    /// next one, and a long enough gap latches the strip mid-frame. Only a
+    /// frame above that limit is streamed.
+    size_t calculateRingBufferCapacity(size_t laneBytes, u32 reset_us, size_t numRingBuffers = 3,
                                        size_t totalCapBytes = FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES) const FL_NO_EXCEPT {
-        const size_t safetyMargin = kRingSafetyMargin;
-        size_t perBufferCap = totalCapBytes / numRingBuffers;
+        if (fullFrameFitsOneBuffer(laneBytes, reset_us, numRingBuffers, totalCapBytes)) {
+            return dmaBufferSize(laneBytes, reset_us) + kRingSafetyMargin;
+        }
+        return streamingBufferCapacity(laneBytes, reset_us, numRingBuffers, totalCapBytes);
+    }
 
-        // CRITICAL: Try to fit the ENTIRE frame in a single DMA buffer.
-        // The PARLIO peripheral has a ~20µs gap between DMA buffer transitions
-        // (hardware limitation). This gap corrupts WS2812 signal timing and
-        // causes bit-shift errors in all LEDs after the transition point.
-        // By fitting all data in one buffer, we avoid transitions entirely.
-        // The engine streams byte positions across all lanes. Its input byte
-        // count is therefore bytes per lane, while outputBytesPerInputByte()
-        // already accounts for mDataWidth during waveform transposition.
-        if (fullFrameFitsOneBuffer(maxLedsPerChannel, reset_us, numRingBuffers, totalCapBytes)) {
-            // Full frame fits in one ring buffer - no DMA transitions needed
-            return dmaBufferSize(maxLedsPerChannel * 3, reset_us) + safetyMargin;
+    /// @brief Bytes to allocate per DMA buffer when a frame is streamed
+    ///
+    /// Holds kParlioRingLeds LEDs, or a third of that on buses so wide that
+    /// they do not fit one transfer, but never more than the frame needs.
+    size_t streamingBufferCapacity(size_t laneBytes, u32 reset_us, size_t numRingBuffers = 3,
+                                   size_t totalCapBytes = FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES) const FL_NO_EXCEPT {
+        // Buffers split on 3-byte boundaries, so the last one can take up to
+        // 5 bytes more than an even share.
+        auto share = [numRingBuffers](size_t bytes) { return (bytes / numRingBuffers / 3 + 2) * 3; };
+
+        size_t bufferBytes = kParlioRingLeds * 3;
+        if (!fullFrameFitsOneBuffer(bufferBytes, reset_us, numRingBuffers, totalCapBytes)) {
+            bufferBytes = share(bufferBytes);
+        }
+        if (bufferBytes > share(laneBytes)) {
+            bufferBytes = share(laneBytes);
         }
 
-        // Full frame doesn't fit - fall back to streaming with multiple ring buffers.
-        // This path has the ~20µs DMA gap between buffers (unavoidable hardware limitation).
-        size_t ledsPerBuffer = (maxLedsPerChannel + numRingBuffers - 1) / numRingBuffers;
-        size_t inputBytesPerBuffer = ledsPerBuffer * 3;
-        size_t dmaBufferCapacity = dmaBufferSize(inputBytesPerBuffer, reset_us);
-
-        if (dmaBufferCapacity > perBufferCap) {
-#ifdef FASTLED_LOG_PARLIO_ENABLED
-            size_t uncappedCapacity = dmaBufferCapacity;
-#endif
-            dmaBufferCapacity = perBufferCap;
-
-            FL_LOG_PARLIO("PARLIO: Ring buffer capped at " << dmaBufferCapacity << " bytes/buffer (uncapped: " << uncappedCapacity << ", total cap: " << totalCapBytes << " bytes)");
+        size_t capacity = dmaBufferSize(bufferBytes, reset_us);
+        const size_t perBufferCap = totalCapBytes / numRingBuffers;
+        if (capacity > perBufferCap) {
+            FL_LOG_PARLIO("PARLIO: Ring buffer capped at " << perBufferCap << " bytes/buffer (uncapped: " << capacity << ", total cap: " << totalCapBytes << " bytes)");
+            capacity = perBufferCap;
         }
-
-        dmaBufferCapacity += safetyMargin;
-
-        return dmaBufferCapacity;
+        return capacity + kRingSafetyMargin;
     }
 
     /// @brief Number of ring buffers a frame of this size actually uses
-    /// @return 1 when calculateRingBufferCapacity() sized one buffer to hold
-    ///         the whole frame, otherwise numRingBuffers
+    /// @return 1 when one buffer holds the whole frame, otherwise numRingBuffers
     ///
     /// A frame that fits in one buffer is always encoded into ring slot 0 and
-    /// sent as a single DMA transfer (calculateBufferByteCount() forces
-    /// effective_ring_count = 1), so the other slots would never be written.
-    /// Allocating them costs 2x the full-frame DMA size of internal RAM for
-    /// nothing (FastLED#5161).
-    size_t ringBufferCount(size_t maxLedsPerChannel, u32 reset_us, size_t numRingBuffers = 3,
+    /// sent as a single DMA transfer, so the other slots would never be
+    /// written (FastLED#5161).
+    size_t ringBufferCount(size_t laneBytes, u32 reset_us, size_t numRingBuffers = 3,
                            size_t totalCapBytes = FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES) const FL_NO_EXCEPT {
-        return fullFrameFitsOneBuffer(maxLedsPerChannel, reset_us, numRingBuffers, totalCapBytes)
+        return fullFrameFitsOneBuffer(laneBytes, reset_us, numRingBuffers, totalCapBytes)
                    ? 1
                    : numRingBuffers;
     }
 
-    /// @brief True when the whole frame fits in a single ring buffer
-    bool fullFrameFitsOneBuffer(size_t maxLedsPerChannel, u32 reset_us, size_t numRingBuffers,
+    /// @brief True when the whole frame fits one ring buffer and one transfer
+    bool fullFrameFitsOneBuffer(size_t laneBytes, u32 reset_us, size_t numRingBuffers,
                                 size_t totalCapBytes) const FL_NO_EXCEPT {
         const size_t perBufferCap = totalCapBytes / numRingBuffers;
-        const size_t fullFrameDmaSize = dmaBufferSize(maxLedsPerChannel * 3, reset_us);
-        return fullFrameDmaSize + kRingSafetyMargin <= perBufferCap;
+        const size_t fullFrameDmaSize = dmaBufferSize(laneBytes, reset_us);
+        return fullFrameDmaSize <= kMaxTransferBytes &&
+               fullFrameDmaSize + kRingSafetyMargin <= perBufferCap;
     }
+
+    /// Largest single transfer. The PARLIO TX bit counter allows 65,535 bytes
+    /// (PARLIO_LL_TX_MAX_BYTES_PER_FRAME); 16-bit buses need an even count.
+    static constexpr size_t kMaxTransferBytes = 65534;
 
     /// Slack added to each ring buffer for boundary checks.
     static constexpr size_t kRingSafetyMargin = 128;

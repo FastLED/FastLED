@@ -15,45 +15,32 @@
 /// ```
 ///
 /// ### Ring Buffer Coordination
-/// The ring buffer uses three indices to track state:
-/// - `mRingReadIdx`: Next buffer for hardware to transmit (ISR consumes)
-/// - `mRingWriteIdx`: Next buffer for CPU to populate (worker populates)
-/// - `mRingCount`: Number of buffers ready/transmitting (0-3)
+/// Three counters track the pieces of a frame; piece n uses buffer n % 3:
+/// - `mChunksEncoded`:   written by the task that encodes
+/// - `mChunksSubmitted`: handed to ESP-IDF
+/// - `mChunksCompleted`: written by the transfer-done interrupt
 ///
-/// **Invariant**: `mRingCount` distinguishes full (3) from empty (0) states
+/// **Invariant**: completed <= submitted <= encoded <= completed + 3
 ///
-/// ### ISR Coordination Pattern
-/// 1. **CPU (populateNextDMABuffer)**:
-///    - Checks `mRingCount < RING_BUFFER_COUNT` (has space?)
-///    - Populates buffer at `mRingWriteIdx`
-///    - Increments `mRingWriteIdx` (modulo 3)
-///    - Increments `mRingCount`
+/// ### Who does what
+/// 1. **beginTransmission()** encodes and queues up to three pieces.
+/// 2. **txDoneCallback() (ISR)** counts the piece and requests a refill. It
+///    does not encode: ESP-IDF starts the next queued piece only after it
+///    returns, and the line stays LOW until then.
+/// 3. **refillCallback() (high-priority task)** encodes into the free buffers
+///    and queues them behind the piece on the wire.
 ///
-/// 2. **ISR (txDoneCallback)**:
-///    - Hardware completes buffer at `mRingReadIdx - 1`
-///    - Submits next buffer at `mRingReadIdx`
-///    - Increments `mRingReadIdx` (modulo 3)
-///    - Decrements `mRingCount`
-///    - Arms worker timer if `mRingCount < 3` and more data pending
-///
-/// 3. **Worker Timer ISR (workerIsrCallback)**:
-///    - Fires 10µs after txDoneCallback arms it
-///    - Populates ONE buffer (same logic as CPU path)
-///    - Stops timer (one-shot behavior)
-///    - Timer re-armed by next txDoneCallback
+/// If the queue runs dry before the frame is out, the frame ends with an error.
 ///
 /// ### Streaming Mode
-/// When LED data exceeds ring buffer capacity, the system uses **streaming mode**:
-/// - Ring buffers hold partial LED data (not full frame)
-/// - CPU/worker ISR refills buffers as hardware consumes them
-/// - Multiple iterations through ring required to complete frame
-/// - Enables arbitrarily large LED strips without OOM
-///
-/// Example (3000 LEDs with 256KB cap):
-/// - Ring buffer capacity: 85KB per buffer (capped)
-/// - LEDs per buffer: ~1040 LEDs
-/// - Iterations: 3 buffers × 1 pass = 3120 LEDs (full frame in one pass)
-/// - If cap reduced: Multiple passes required (streaming)
+/// A frame that fits one DMA transfer (65,534 bytes, about 2,720 RGB LEDs on
+/// one strip) uses a single buffer and no ring, if a free DMA block is large
+/// enough. Strips that do not fit together are sent in groups first
+/// (parlio_split_plan.h, not on an ESP32-P4). A frame that still does not fit
+/// uses **streaming mode**, so a shorter strip can end up here too when the
+/// memory is fragmented:
+/// - Each buffer holds up to 300 LEDs per strip, 100 on a 16-bit bus
+/// - The line idles LOW for a moment between buffers
 ///
 /// ## Memory Management
 /// - Total cap: `FASTLED_PARLIO_MAX_RING_BUFFER_TOTAL_BYTES` (256KB default)

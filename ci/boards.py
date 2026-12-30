@@ -1086,27 +1086,22 @@ BBC_MICROBIT = Board(
     platform="nordicnrf51",
 )
 
-# Seeed XIAO BLE Sense (nRF52840) -- community board (issue #2634)
-# Variant header: https://github.com/adafruit/Adafruit_nRF52_Arduino (no xiao variant)
-# The maxgerhardt nordicnrf52 platform formerly used here points build.variant at a
-# `xiaoblesense_adafruit` directory that does NOT ship in the Adafruit nRF52 BSP
-# at 1.10601.0, so the Adafruit core's `#include "variant.h"` fails. Mirror the
-# SuperMini / nice!nano / nRFMicro pattern from #2422: reuse the Adafruit BSP's
-# `nrf52840_dk_adafruit` board JSON for a valid variant, then let the
-# TARGET_XIAOBLE_NRF52840_SENSE define select the correct fastpin variant block.
+# Seeed XIAO BLE Sense (nRF52840) — builds directly against Seeed's nRF52 core
+# (`framework-arduinoadafruitnrf52-seeed` 1.1.13 via fbuild#2017/#2030/#2425),
+# which ships the `Seeed_XIAO_nRF52840_Sense` variant and `nrf52840_s140_v7.ld`
+# (flash app start 0x27000 matching the XIAO's S140 v7.3.0 bootloader; the old
+# `nrf52840_dk_adafruit` stand-in linked S140 v6 at 0x26000 and boot-wedged
+# real hardware — see FastLED #5908).
 XIAOBLESENSE_ADAFRUIT_NRF52 = Board(
     board_name="xiaoblesense_adafruit",
-    real_board_name="nrf52840_dk_adafruit",
+    real_board_name="xiaoblesense_adafruit",
     platform="nordicnrf52",
     framework="arduino",
-    platform_packages="framework-arduinoadafruitnrf52@^1.10601.0",
     defines=[
-        "TARGET_XIAOBLE_NRF52840_SENSE",
         "FASTLED_USE_COMPILE_TESTS=0",
     ],
-    # CI-unblock for #2641: arm-gnu 15.2.rel1 + Adafruit nRF52 BSP + LTO
-    # produces thousands of "offset out of range" assembler errors in the
-    # LTO-temp output. Disable LTO until the toolchain interaction is fixed.
+    # CI-unblock for #2641 / fbuild#2016: arm-gnu 15.2.rel1 + FreeRTOS naked
+    # asm + LTO produces "offset out of range" assembler errors.
     build_unflags=["-flto"],
     build_flags=["-fno-lto"],
     board_build_core="nRF5",
@@ -1115,15 +1110,13 @@ XIAOBLESENSE_ADAFRUIT_NRF52 = Board(
 # Alias: handle common misspelling without the trailing 't'
 XIAOBLESENSE_ADAFRUI_ALIAS = Board(
     board_name="xiaoblesense_adafrui",  # missing 't'
-    real_board_name="nrf52840_dk_adafruit",
+    real_board_name="xiaoblesense_adafruit",
     platform="nordicnrf52",
     framework="arduino",
-    platform_packages="framework-arduinoadafruitnrf52@^1.10601.0",
     defines=[
-        "TARGET_XIAOBLE_NRF52840_SENSE",
         "FASTLED_USE_COMPILE_TESTS=0",
     ],
-    # See #2641 — LTO disabled to dodge arm-gnu 15.2.rel1 offset-overflow bug.
+    # See #2641 / fbuild#2016 — LTO disabled for GCC 15.2 FreeRTOS naked asm.
     build_unflags=["-flto"],
     build_flags=["-fno-lto"],
     board_build_core="nRF5",
@@ -1131,23 +1124,13 @@ XIAOBLESENSE_ADAFRUI_ALIAS = Board(
 
 XIAOBLESENSE_NRF52 = Board(
     board_name="xiaoblesense",
-    # Mirror the XIAOBLESENSE_ADAFRUIT_NRF52 fix from #2634 / #2636 — the
-    # maxgerhardt platform's `xiaoble_adafruit` board JSON points build.variant
-    # at a variant directory that doesn't exist in Adafruit BSP 1.10601.0, so
-    # the Adafruit core's `#include "variant.h"` fails. Reuse the stock
-    # `nrf52840_dk_adafruit` variant (which IS shipped) and let
-    # TARGET_XIAOBLE_NRF52840_SENSE route through the existing Seeed XIAO BLE
-    # Sense fastpin variant block. See FastLED #2643.
-    real_board_name="nrf52840_dk_adafruit",
+    real_board_name="xiaoblesense_adafruit",
     platform="nordicnrf52",
     framework="arduino",
-    platform_packages="framework-arduinoadafruitnrf52@^1.10601.0",
     defines=[
-        "TARGET_XIAOBLE_NRF52840_SENSE",
         "FASTLED_USE_COMPILE_TESTS=0",
     ],
-    # Same arm-gnu 15.2.rel1 LTO offset-overflow workaround as the sister
-    # boards (see #2641).
+    # Same arm-gnu 15.2.rel1 LTO workaround as xiaoblesense_adafruit (#2641).
     build_unflags=["-flto"],
     build_flags=["-fno-lto"],
     board_build_core="nRF5",

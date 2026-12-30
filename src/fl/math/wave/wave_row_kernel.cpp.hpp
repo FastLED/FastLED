@@ -189,6 +189,12 @@ void updateWaveRow(const WaveRow2D& row) FL_NO_EXCEPT {
     updateWaveRowScalar(row, rest);
 }
 
+#elif defined(FL_WAVE_SIMD_HAS_ROW)
+
+void updateWaveRow(const WaveRow2D& row) FL_NO_EXCEPT {
+    updateWaveRowScalar(row, WaveRowPie::updateRow(row));
+}
+
 #else
 
 void updateWaveRow(const WaveRow2D& row) FL_NO_EXCEPT {

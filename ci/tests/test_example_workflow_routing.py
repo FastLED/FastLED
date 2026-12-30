@@ -33,10 +33,12 @@ def test_live_example_workflows_select_compile_tests() -> None:
     assert "Run Example Blink" not in template
     assert "Run All Examples" not in template
 
-    for os_name in ("linux", "macos", "windows"):
-        caller = (WORKFLOWS / f"example_test_{os_name}.yml").read_text(encoding="utf-8")
-        assert "example-group: CompileTests" in caller
-        assert "pull_request:" in caller
+    caller = (WORKFLOWS / "example_test_macos.yml").read_text(encoding="utf-8")
+    assert "example-group: CompileTests" in caller
+    assert "pull_request:" in caller
+    # Linux runs the gate in the unit test job, on the library built there.
+    unit = (WORKFLOWS / "template_unit_test.yml").read_text(encoding="utf-8")
+    assert "--examples --example-group CompileTests" in unit
 
 
 def test_nightly_and_full_sanitizer_select_full_examples() -> None:
@@ -173,7 +175,7 @@ def test_forge_pool_routing_contract() -> None:
                     inputs.get("lease-class") == "${{ vars.FORGE_POOL_LEASE_CLASS }}"
                 ), loc
                 assert inputs.get("lease-job"), loc
-    assert checked >= 28, f"expected >=28 Forge selector jobs, found {checked}"
+    assert checked >= 26, f"expected >=26 Forge selector jobs, found {checked}"
 
 
 def test_forge_health_probe_jq_semantics() -> None:
@@ -359,6 +361,68 @@ def test_self_hosted_native_jobs_isolate_uv_before_setup(suite: str) -> None:
     assert _as_dict(steps[setup]["with"])["enable-cache"] == (
         "${{ runner.environment != 'self-hosted' }}"
     )
+
+
+PRIVATE_UV_CACHE = {
+    'echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >> "$GITHUB_ENV"',
+    'echo "UV_CACHE_DIR=$(dirname "$GITHUB_WORKSPACE")/uv-cache" >> "$GITHUB_ENV"',
+}
+# setup-uv's default, "auto", restores only on GitHub-hosted runners.
+UV_RESTORE_OFF = {
+    "auto",
+    "false",
+    "${{ runner.environment != 'self-hosted' }}",
+}
+
+
+def test_mp3_audit_keeps_its_cross_compilers_until_it_has_measured() -> None:
+    # The audit runs the compilers itself, long after the builds that fetched
+    # them, and fbuild's background GC may evict a package that looks idle.
+    workflow = (WORKFLOWS / "mp3_cpu_audit.yml").read_text(encoding="utf-8")
+    data = _as_dict(cast(object, yaml.load(workflow, Loader=yaml.BaseLoader)))
+    job = _as_dict(_as_dict(data["jobs"])["audit"])
+    assert _as_dict(job["env"])["FBUILD_DISABLE_BACKGROUND_GC"] == "1"
+
+
+def test_every_self_hosted_job_uses_a_private_uv_cache() -> None:
+    # The runners' UV_CACHE_DIR is one directory per host, shared by all jobs.
+    # Restores and prunes by one job leave others with missing files, such as
+    # `No module named 'packaging.utils'` while building fpvgcc.
+    checked: list[str] = []
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        data = _as_dict(
+            cast(object, yaml.load(path.read_text("utf-8"), Loader=yaml.BaseLoader))
+        )
+        for name, raw in _as_dict(data["jobs"]).items():
+            job = _as_dict(raw)
+            runs_on = str(job.get("runs-on", ""))
+            if "${{" not in runs_on and "self-hosted" not in runs_on:
+                continue  # always GitHub-hosted, or a reusable-workflow call
+            steps = [_as_dict(step) for step in _as_list(job["steps"])]
+            for i, step in enumerate(steps):
+                if "astral-sh/setup-uv@" not in str(step.get("uses")):
+                    continue
+                where = f"{path.name}:{name}"
+                isolated = [
+                    k
+                    for k, earlier in enumerate(steps[:i])
+                    if earlier.get("if") == "runner.environment == 'self-hosted'"
+                    and str(earlier.get("run")).strip() in PRIVATE_UV_CACHE
+                ]
+                assert isolated, f"{where} uses the shared uv cache"
+                if "failure()" in str(step.get("if")):
+                    # A failed step skips everything after it, isolation too.
+                    assert all(
+                        "actions/checkout@" in str(before.get("uses"))
+                        for before in steps[: isolated[0]]
+                    ), f"{where} may skip isolation, then set up uv"
+                options = _as_dict(step.get("with", {}))
+                assert options.get("enable-cache", "auto") in UV_RESTORE_OFF, (
+                    f"{where} restores a uv cache on self-hosted runners"
+                )
+                checked.append(where)
+    assert "memory_report_measure.yml:measure" in checked
+    assert "build_template.yml:build" in checked
 
 
 @pytest.mark.parametrize(
