@@ -1259,6 +1259,7 @@ def test_gfx_auto_diameter_fits_spacing(graphics_page: Page) -> None:
         const warnings = [];
         const origWarn = console.warn;
         console.warn = (...args) => warnings.push(args.join(' '));
+        let captureSize;
         let appliedDense = -1;
         let appliedMatrix = -1;
         try {
@@ -1267,6 +1268,7 @@ def test_gfx_auto_diameter_fits_spacing(graphics_page: Page) -> None:
           mgr.updateScreenMap(denseRingOverlapping);
           mgr.updateCanvas([{ strip_id: 0, pixel_data: new Uint8Array(300 * 3) }]);
           mgr.updateCanvas([{ strip_id: 0, pixel_data: new Uint8Array(300 * 3) }]);
+          captureSize = [canvas.width, canvas.height];
           appliedDense = mgr.core ? mgr.core.getDiameter() : -1;
           mgr.updateScreenMap(matrix16x16);
           appliedMatrix = mgr.core ? mgr.core.getDiameter() : -1;
@@ -1288,6 +1290,7 @@ def test_gfx_auto_diameter_fits_spacing(graphics_page: Page) -> None:
           dMatrix: resMatrix.diameterPx,
           dParallel,
           dCustomHalf,
+          captureSize,
           appliedDense,
           appliedMatrix,
           warningCount: warnings.length,
@@ -1330,6 +1333,7 @@ def test_gfx_auto_diameter_fits_spacing(graphics_page: Page) -> None:
     )
 
     # GraphicsManagerGfx applies exact touching width on init + updateScreenMap and deduplicates warnings
+    assert result["captureSize"] == [2048, 2048]
     assert float(result["appliedDense"]) == pytest.approx(expected_ring_300, rel=1e-3)
     assert float(result["appliedMatrix"]) == pytest.approx(expected_matrix_16, rel=1e-3)
     assert int(result["warningCount"]) == 2
