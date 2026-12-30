@@ -46,6 +46,9 @@ fl::string StringInterner::intern(const string_view& sv) FL_NO_EXCEPT {
 
     // Not found - create new StringHolder (heap-allocated)
     auto holder = fl::make_shared<StringHolder>(sv.data(), sv.size());
+    if (!holder || holder->length() != sv.size()) {
+        return fl::string();  // Out of memory
+    }
 
     // Create string_view key that points into holder's data
     // This is safe because StringHolder data is heap-allocated and never moves
