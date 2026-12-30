@@ -121,9 +121,15 @@ template <typename NumberT = float> class LineSimplifier {
     void simplifyT(const fl::span<const Point> &polyLine, VectorType *out) FL_NO_EXCEPT {
         const bool simplified = simplifyInternal(polyLine);
         if (!simplified && !out->empty()) {
-            // An aliased input is already in place; assign would destroy it.
+            // Move a subspan forward before trimming. assign clears its source.
             const Point *begin = out->data();
             if (polyLine.data() >= begin && polyLine.data() < begin + out->size()) {
+                if (polyLine.data() != begin) {
+                    for (fl::size i = 0; i < polyLine.size(); ++i) {
+                        (*out)[i] = polyLine[i];
+                    }
+                }
+                while (out->size() > polyLine.size()) out->pop_back();
                 return;
             }
         }
@@ -198,8 +204,10 @@ template <typename NumberT = float> class LineSimplifier {
 
             if (maxDist2 > minDist2) {
                 // need to keep that split point and recurse on both halves
+                const fl::size before = indexStack.size();
                 indexStack.push_back({i0, split});
                 indexStack.push_back({split, i1});
+                if (indexStack.size() != before + 2) return false;
             } else {
                 // drop all interior points in this segment
                 for (int i = i0 + 1; i < i1; ++i) {

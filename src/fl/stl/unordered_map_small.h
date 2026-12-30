@@ -9,7 +9,7 @@
 #include "fl/stl/bitset_dynamic.h"
 #include "fl/stl/memory_resource.h"
 #include "fl/stl/move.h"
-#include "fl/stl/new.h"
+#include "fl/stl/variant.h"
 #include "fl/stl/noexcept.h"
 #include "platforms/assert_defs.h"
 
@@ -104,6 +104,8 @@ class unordered_map_small {
 
   private:
     vector_type mData;
+    // Per-map storage for a failed subscript. Never allocate during recovery.
+    fl::variant<Value> mFailedAccess;
     bitset_dynamic mOccupied;
     size_type mSize = 0;
     Equal mEqual;
@@ -259,13 +261,8 @@ class unordered_map_small {
         value_type kv(key, Value());
         idx = do_insert(fl::move(kv));
         if (idx == npos()) {
-            // Shared dummy: what a caller writes here is lost.
-            static Value default_value{};
-            // Reset without requiring Value to support move assignment.
-            default_value.~Value();
-            ::new (static_cast<void*>(&default_value)) Value();
             FASTLED_ASSERT(false, "unordered_map_small::operator[]: insert failed");
-            return default_value;
+            return mFailedAccess.template emplace<Value>();
         }
         return mData[idx].second;
     }

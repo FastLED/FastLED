@@ -23,6 +23,7 @@ and removals.
 #include "fl/stl/type_traits.h"
 #include "fl/stl/new.h"  // placement new for the rehash scratch  // IWYU pragma: keep
 #include "fl/stl/vector.h"
+#include "fl/stl/variant.h"
 #include "fl/stl/unordered_map_basic.h"  // type-erased probing helper (#3235 Tier 1C)
 #include "fl/stl/initializer_list.h"  // IWYU pragma: keep
 #include "fl/stl/memory_resource.h"
@@ -548,15 +549,13 @@ class FL_ALIGN unordered_map {
     }
 
     // access or default-construct
-    // If the map is full and out of memory, this asserts and returns a shared
+    // If the map is full and out of memory, this asserts and returns a per-map
     // dummy value. Use insert_or_assign() or try_emplace() to detect that.
     T &operator[](const Key &key) FL_NO_EXCEPT {
         const fl::size idx = find_or_add(false, key, EmplaceTag{}).first;
         if (idx == npos()) {
-            static T default_value{};
-            default_value = T(); // forget what the last caller wrote
             FASTLED_ASSERT(false, "unordered_map::operator[]: Failed to allocate after rehash");
-            return default_value;
+            return mFailedAccess.template emplace<T>();
         }
         return _buckets[idx].value;
     }
@@ -899,6 +898,8 @@ class FL_ALIGN unordered_map {
     fl::bitset<1024> _deleted;
     Hash _hash;
     KeyEqual _equal;
+    // Per-map storage for a failed subscript. Never allocate during recovery.
+    fl::variant<T> mFailedAccess;
 };
 
 // begin using declarations for stl compatibility

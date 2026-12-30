@@ -1711,6 +1711,7 @@ FL_TEST_CASE("unordered_map_small subscript accepts copy-only assignment #5881")
         Value(Value&&) = default;
         Value& operator=(const Value&) = default;
         Value& operator=(Value&&) = delete;
+        Value* operator&() = delete;
     };
     fl::unordered_map_small<int, Value> m;
     m[1].n = 42;
@@ -1741,8 +1742,8 @@ FL_TEST_CASE("unordered_map_small survives every failing allocation #5881") {
         refused = gContainerMallocRefused;
 
         FL_CHECK_EQ(m.size(), static_cast<fl::size>(n));
-        FL_CHECK((copy == m || copy.empty()));
-        FL_CHECK((assigned == m || assigned.empty()));
+        FL_CHECK((copy == m || (refused && copy.empty())));
+        FL_CHECK((assigned == m || (refused && assigned.empty())));
         for (Map* map : {&m, &copy, &assigned}) {
             for (int i = 0; i < 40; ++i) {
                 map->update(i, i + 1);

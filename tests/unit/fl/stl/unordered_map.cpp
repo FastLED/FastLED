@@ -1996,17 +1996,23 @@ FL_TEST_CASE("map copies above 1024 buckets are whole or empty without memory #5
         for (bool refused = true; refused; ++budget) {
             FL_REQUIRE_LT(budget, 100);
             bool inserted = false, sized_empty = false;
-            bool copied = false, copy_empty = false;
             refused = withMallocBudget(budget, only_one, [&]() {
                 SmallMap sized(2048);
                 sized.insert(7, 8);
                 inserted = sized.size() == 1u && sized.contains(7) && sized.at(7) == 8;
                 sized_empty = sized.empty() && !sized.contains(7);
+            });
+            FL_CHECK((inserted || (refused && sized_empty)));
+        }
+        budget = 0;
+        for (bool refused = true; refused; ++budget) {
+            FL_REQUIRE_LT(budget, 100);
+            bool copied = false, copy_empty = false;
+            refused = withMallocBudget(budget, only_one, [&]() {
                 SmallMap copy(big);
                 copied = copy == big;
                 copy_empty = copy.empty();
             });
-            FL_CHECK((inserted || (refused && sized_empty)));
             FL_CHECK((copied || (refused && copy_empty)));
         }
     }

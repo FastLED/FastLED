@@ -283,6 +283,42 @@ FL_TEST_CASE("a line never partially overwrites a separate output on OOM #5881")
     }
 }
 
+FL_TEST_CASE("allocation failure restores just the overlapping input span #5881") {
+    fl::LineSimplifier<float> ls(0.1f);
+    auto points = straightLine(301);
+    fl::span<const fl::vec2<float>> input(points.data() + 1, 300);
+    fl::libc_impl::set_malloc_hook(refuseKeepBits);
+    ls.simplify(input, &points);
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE_EQ(points.size(), 300u);
+    for (int i = 0; i < 300; ++i) {
+        FL_CHECK_EQ(points[i].x, static_cast<float>(i + 1));
+    }
+}
+
+FL_TEST_CASE("a refused segment stack expansion restores the entire line #5881") {
+    // Duplicate peaks leave work on the stack while the right branch splits.
+    fl::vector<fl::vec2<float>> points;
+    for (int i = 0; i < 90; ++i) {
+        const fl::vec2<float> peak(static_cast<float>(i), i % 2 ? 1.f : -1.f);
+        points.push_back(peak);
+        points.push_back(peak);
+    }
+    points.push_back({1000.f, 0.f});
+    auto original = points;
+    fl::LineSimplifier<float> ls(0.1f);
+    gLineMallocBudget = 0;
+    gLineMallocOnlyOne = true;
+    gLineMallocRefused = false;
+    fl::libc_impl::set_malloc_hook(allowLineMalloc);
+    ls.simplifyInplace(&points);
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE(gLineMallocRefused);
+    FL_CHECK(points == original);
+    ls.simplifyInplace(&points);
+    FL_CHECK_LT(points.size(), original.size());
+}
+
 FL_TEST_CASE("a line keeps all its points when it cannot mark them #5881") {
     fl::LineSimplifier<float> ls;
     ls.setMinimumDistance(0.1f);
