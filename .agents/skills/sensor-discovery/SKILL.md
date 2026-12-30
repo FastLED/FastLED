@@ -5,9 +5,9 @@ description: Identify unknown installed sensor inputs such as motion detectors a
 
 # Discover installed sensor inputs
 
-Use this workflow when the board already has peripherals attached. The host
-tools never send commands, flash firmware or configure GPIO. Their allowlists
-validate received evidence. **Firmware must enforce the same restrictions
+Use this workflow when the board already has peripherals attached. The passive
+collector validates received evidence. The RPC survey sends read requests
+and writes settings only with an explicit save. Neither configures GPIO. **Firmware must enforce the same restrictions
 before touching a pad.** A host filter cannot make an unsafe image safe.
 
 ## 1. Record the boundary once
@@ -42,9 +42,15 @@ uv run python -m ci.sensor_discovery plan --device bench
 uv run python -m ci.sensor_discovery plan --device bench --allow D5,D8,D10
 ```
 
-D0 through D10 map to GPIO 1, 2, 3, 4, 5, 6, 43, 44, 7, 8, 9 in order.
-The profile blocks D2 (strap), D3 (configured LED output), D6 and D7
-(UART). Exclude additional occupied buses, outputs and driven nets locally
+Consult the [XIAO ESP32-S3 caveats](../sensor-discovery-xiao-esp32s3/SKILL.md)
+and its matching code in `ci/sensor_boards/xiao_esp32s3.py`. For a new
+board add a reviewed variant map, exclusions, an adapter and parity tests.
+Wire the selected profile into both tools before use. Keep board hazards
+and dated installation evidence in the linked sub-skill. Keep shared
+procedures here. Update evidence after a controlled test and record which
+wiring revision it covers.
+
+Exclude additional occupied buses, outputs and driven nets locally
 by leaving them off the allowlist. Never probe power, reset, strapping,
 flash, PSRAM, USB or unknown pads. Verify alternate functions and onboard
 connections, including I²C and SPI. Observe only verified input-compatible
@@ -52,6 +58,37 @@ signals. Keep disconnected loads disconnected. **Do not use
 `findConnectedPins` on installed sensors.** Its jumper test drives pins.
 
 ## 3. Establish control and recovery
+
+Prefer changing Python between trials. Reuse the installed RPC methods
+to keep analysis and history off the MCU and avoid another OTA cycle.
+For an existing serial RPC sketch run the first command once. Use the
+second for repeated level snapshots when the board advertises sensorRead.
+
+```sh
+uv run python -m ci.sensor_rpc --port "$PORT"
+uv run python -m ci.sensor_rpc --port "$PORT" --device bench --samples 25 --interval-ms 200
+```
+
+Inspect advertised methods, uptime, configured pins, status and memory
+where available. Level polling can miss short pulses. Use device-side
+edge counts and the UDP collector below for burst measurements. For a
+trusted network RPC connection pass an async call(method, params) that
+returns the matched result object to `ci.sensor_rpc.survey`. Enforce a
+timeout and a single attempt per call. Never accept UDP telemetry as commands.
+
+For supported applications bind `ci/sensor_boards/sensor_rpc.h` once.
+Storage is opt-in. Only after independent confirmation of both roles
+and authority to persist them, prepare a local settings file with raw
+GPIO numbers. An illustrative bench record is
+`{"v":1,"pir":1,"ir":2,"intervalMs":500}`. Save on a trusted connection.
+
+```sh
+uv run python -m ci.sensor_rpc --port "$PORT" --device bench --save verified.json
+```
+
+Keep the previous settings. Check the returned settings and confirm them
+again after the next boot. An uncertain write requires a fresh read.
+Never store samples, credentials or candidate assignments in flash.
 
 - On firmware with an existing RPC transport, discover methods first.
   On serial, `ci.rpc_client.RpcClient` uses the fbuild-backed interface by

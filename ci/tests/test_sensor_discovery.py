@@ -1,6 +1,7 @@
 """Offline and loopback coverage of the installed-sensor workflow."""
 
 import json
+import re
 import socket
 from pathlib import Path
 from typing import cast
@@ -241,3 +242,36 @@ def test_opposing_stimulus_invalidates_match_even_with_wrong_shape(
         if i == 1:
             assert s.roles() == {"D10": role}
     assert s.roles() == {}
+
+
+def test_windows_datagram_too_large() -> None:
+    from unittest.mock import patch
+
+    class OversizedDatagram(OSError):
+        winerror = 10040
+
+    error = OversizedDatagram("datagram too large")
+    s = Session(PROFILE)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as rx:
+        with patch.object(
+            socket.socket, "recvfrom", side_effect=[error, OSError("closed")]
+        ):
+            with pytest.raises(OSError, match="closed"):
+                receive(rx, "127.0.0.1", s, None, 1)
+    assert s.rejected == 1
+
+
+def test_xiao_profile_is_explicit() -> None:
+    from ci.sensor_boards.xiao_esp32s3 import INPUTS, PINS
+
+    assert PINS["D5"] == 6 and PINS["D10"] == 9
+    assert INPUTS == {1, 2, 5, 6, 7, 8, 9}
+
+
+def test_firmware_input_ceiling_matches_host_profile() -> None:
+    from ci.sensor_boards.xiao_esp32s3 import INPUTS
+
+    header = Path(__file__).parents[1] / "sensor_boards" / "xiao_esp32s3.h"
+    assert {
+        int(match.group(1)) for match in re.finditer(r"case (\d+):", header.read_text())
+    } == INPUTS

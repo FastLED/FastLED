@@ -7,12 +7,11 @@ import time
 from dataclasses import dataclass, field
 from typing import TextIO, cast
 
+from ci.sensor_boards.xiao_esp32s3 import EXCLUDED
+from ci.sensor_boards.xiao_esp32s3 import PINS as XIAO
 from ci.util.json_types import JsonObject, JsonValue, as_object, get_object, get_str
 
 
-# XIAO ESP32-S3 variant pins_arduino.h. Reading archived data is always safe.
-XIAO = {f"D{i}": gpio for i, gpio in enumerate((1, 2, 3, 4, 5, 6, 43, 44, 7, 8, 9))}
-EXCLUDED = {"D2": "strap", "D3": "LED output", "D6": "UART", "D7": "UART"}
 MAX_PACKET = 1200
 MAX_RECORDS = 10000
 
@@ -253,6 +252,12 @@ def receive(
                 tuple[bytes, tuple[str, int]], sock.recvfrom(MAX_PACKET + 1)
             )
         except TimeoutError:
+            continue
+        except OSError as exc:
+            # Winsock raises WSAEMSGSIZE instead of returning a truncated packet.
+            if getattr(exc, "winerror", None) != 10040:
+                raise
+            session.rejected += 1
             continue
         if addr[0] != source:
             session.rejected += 1
