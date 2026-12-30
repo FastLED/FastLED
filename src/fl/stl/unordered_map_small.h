@@ -498,12 +498,7 @@ class unordered_map_small {
                     mData.reserve(n ? n * 2 : 1);
                     if (n == mData.capacity()) return false;
                 }
-                if (mOccupied.size() <= n) mOccupied.resize(n + 1);
-                if (mOccupied.size() <= n) return false;
-                mData.push_back(value_type(fl::move(staged), Value()));
-                if (mData.size() == n) return false;
-                mOccupied.set(n);
-                ++mSize;
+                if (append(value_type(fl::move(staged), Value())) == npos()) return false;
                 if (source < n) {
                     mData[n].second = fl::move(mData[source].second);
                     return true;

@@ -111,9 +111,8 @@ vector<string> split(const string& s, char delimiter) FL_NO_EXCEPT {
 }
 
 // Helper: Parse query string (e.g., "?id=123&name=test")
-map<string, string> parse_query_string(const string& query) FL_NO_EXCEPT {
-    map<string, string> params;
-    if (query.empty() || query[0] != '?') return params;
+bool parse_query_string(const string& query, map<string, string>& params) FL_NO_EXCEPT {
+    if (query.empty() || query[0] != '?') return true;
 
     vector<string> pairs = split(query.substr(1), '&');
     for (const auto& pair : pairs) {
@@ -121,10 +120,10 @@ map<string, string> parse_query_string(const string& query) FL_NO_EXCEPT {
         if (eq_pos != string::npos) {
             string key = pair.substr(0, eq_pos);
             string value = pair.substr(eq_pos + 1);
-            if (!params.try_set(key, fl::move(value))) return {};
+            if (!params.try_set(key, fl::move(value))) return false;
         }
     }
-    return params;
+    return true;
 }
 
 // Helper: Strictly parse unsigned decimal Content-Length without overflow.
@@ -563,7 +562,10 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
     size_t query_pos = full_path.find('?');
     if (query_pos != string::npos) {
         req.mPath = full_path.substr(0, query_pos);
-        req.mQuery = parse_query_string(full_path.substr(query_pos));
+        if (!parse_query_string(full_path.substr(query_pos), req.mQuery)) {
+            client.badRequest = true;
+            return nullopt;
+        }
     } else {
         req.mPath = full_path;
     }

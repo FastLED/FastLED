@@ -127,7 +127,7 @@ void simulateWS2812Output(int pin,
                            const fl::ChipsetTimingConfig& timing) FL_NO_EXCEPT {
     // Make sure edge buffer is accessible (arm it if needed, don't clear if already armed)
     auto& buffers = edgeBufferMap();
-    if (!buffers.get_or_insert_default(pin)) return;
+    const bool canRecord = buffers.get_or_insert_default(pin) != nullptr;
     // Don't arm here - armPinEdges() should be called before this (by NativeRxDevice::begin())
     // If not armed, edges are silently dropped (caller didn't set up capture)
 
@@ -156,8 +156,10 @@ void simulateWS2812Output(int pin,
                 low_ns  = t2 + t3;
             }
             // Record in the TX pin's own armed buffer (for code that still uses arm API)
-            recordEdge(pin, true,  high_ns);
-            recordEdge(pin, false, low_ns);
+            if (canRecord) {
+                recordEdge(pin, true, high_ns);
+                recordEdge(pin, false, low_ns);
+            }
             // Fire pin callback if one is registered (simulates physical wire: TX output → RX listener)
             if (cb && *cb) {
                 (*cb)(true,  high_ns);

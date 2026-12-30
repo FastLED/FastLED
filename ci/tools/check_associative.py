@@ -43,18 +43,18 @@ def build_matchers(file_regex: str) -> str:
         f"{containers}))"
     )
     # Ignore temporary cleanup wrappers. Match the body, never a condition.
-    branch = (
-        f'expr(ignoringImplicit(cxxMemberCallExpr({write}).bind("unchecked_write")))'
-    )
+    branch = f'expr(ignoringImplicit(ignoringParenImpCasts(cxxMemberCallExpr({write}).bind("unchecked_write"))))'
     return (
         f"match callExpr({scope}, callee(cxxMethodDecl("
         'hasOverloadedOperatorName("[]"), unless(isConst()), '
         f'ofClass(cxxRecordDecl(hasAnyName({_MAPS})))))).bind("map_subscript")\n'
         f"match cxxMemberCallExpr({scope}, {outside}, callee(cxxMethodDecl({legacy}, "
         f'ofClass(cxxRecordDecl(hasAnyName({_MAPS})))))).bind("legacy_write")\n'
-        f"match cxxMemberCallExpr({write}, anyOf(hasParent(compoundStmt()), "
-        "hasParent(exprWithCleanups(hasParent(compoundStmt()))), "
-        'hasParent(explicitCastExpr(hasType(voidType()))))).bind("unchecked_write")\n'
+        f"match compoundStmt(forEach({branch}))\n"
+        f"match explicitCastExpr(hasType(voidType()), hasSourceExpression({branch}))\n"
+        f"match stmt(anyOf(caseStmt(has({branch})), defaultStmt(has({branch})), "
+        f"labelStmt(has({branch}))))\n"
+        f"match forStmt(eachOf(hasLoopInit({branch}), hasIncrement({branch})))\n"
         f"match ifStmt(eachOf(hasThen({branch}), hasElse({branch})))\n"
         f"match stmt(anyOf(forStmt(hasBody({branch})), whileStmt(hasBody({branch})), "
         f"doStmt(hasBody({branch})), cxxForRangeStmt(hasBody({branch}))))\n"

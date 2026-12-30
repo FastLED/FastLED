@@ -116,6 +116,7 @@ namespace detail {
 
 bool build_http_request(const RequestOptions& options, const fl::string& path,
                         const fl::string& host, fl::string* out) FL_NO_EXCEPT {
+    if (!options.headers_ok) return false;
     if (has_line_break(options.method) || has_line_break(path) || has_line_break(host)) {
         return false;
     }
@@ -167,6 +168,7 @@ FetchRequest::FetchRequest(const fl::string& url, const FetchOptions& opts, fl::
         return;
     }
     mHostname = fl::string(mParsedUrl.host().data(), mParsedUrl.host().size());
+    if (mOptions.headers.size() != opts.options().headers.size()) mOptions.headers_ok = false;
     mPort = mParsedUrl.port();
     fl::string_view p = mParsedUrl.path();
     mPath = p.empty() ? fl::string("/") : fl::string(p.data(), p.size());

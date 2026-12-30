@@ -6,6 +6,7 @@
 // against a real local fl::HttpServer.
 
 #include "test.h"
+#include "fl/stl/malloc.h"
 
 #include "fl/net/http/fetch.h"
 #include "fl/net/http/fetch_request.h"
@@ -49,6 +50,15 @@ fl::string built(const fl::net::http::RequestOptions& options, const char* path,
 }
 
 }  // namespace
+
+FL_TEST_CASE("refused JSON header rejects fetch before dispatch") {
+    fl::net::http::FetchOptions options("http://localhost/");
+    fl::libc_impl::set_malloc_hook([](size_t) { return false; });
+    options.json("{}");
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_CHECK_EQ(options.options().body, fl::string("{}"));
+    FL_CHECK_TRUE(fl::net::http::fetch_post("http://localhost/", options).is_rejected());
+}
 
 FL_TEST_CASE("fetch_post sends its method, headers and body") {
     fl::HttpServer server;

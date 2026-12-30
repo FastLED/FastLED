@@ -2948,6 +2948,22 @@ fl::string repeated(const char* element, int count) {
 }
 } // namespace
 
+FL_TEST_CASE("refused object assignment preserves canonical null") {
+    json_value obj(json_object{});
+    fl::string key("new");
+    gJsonMallocOnce = false;
+    gJsonMallocCount = 0;
+    gJsonMallocIndex = 0;
+    fl::libc_impl::set_malloc_hook(allowJsonMalloc);
+    obj[key] = json_value(42);
+    fl::libc_impl::set_malloc_hook(nullptr);
+    gJsonMallocIndex = -1;
+    const bool intact = get_null_json_value().is_null();
+    get_null_json_value() = nullptr;
+    FL_CHECK_TRUE(intact);
+    FL_CHECK_EQ(gJsonMallocCount, 1);
+}
+
 FL_TEST_CASE("json refused child leaves object intact and supports retry") {
     json obj = json::parse("{\"keep\":7}");
     fl::string key("new");
@@ -2959,11 +2975,11 @@ FL_TEST_CASE("json refused child leaves object intact and supports retry") {
     gJsonMallocIndex = -1;
     fl::libc_impl::set_malloc_hook(nullptr);
     FL_CHECK_EQ(gJsonMallocCount, 1);
-    FL_CHECK(child.is_null());
+    FL_CHECK_TRUE(child.is_null());
     FL_CHECK_FALSE(obj.contains(key));
-    FL_CHECK(obj.contains("keep"));
+    FL_CHECK_TRUE(obj.contains("keep"));
     obj.set(key, 42);
-    FL_CHECK(obj.contains(key));
+    FL_CHECK_TRUE(obj.contains(key));
 }
 
 FL_TEST_CASE("json parse gives the whole document or null when any allocation fails") {

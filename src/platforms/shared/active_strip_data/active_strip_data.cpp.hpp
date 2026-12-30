@@ -18,10 +18,12 @@ ActiveStripData &ActiveStripData::Instance() FL_NO_EXCEPT {
 
 void ActiveStripData::update(int id, u32 now, fl::span<const u8> pixel_data) FL_NO_EXCEPT {
     FL_UNUSED(now);
+    if (id < 0) return;
     if (!mStripMap.try_set(id, pixel_data)) return;
 }
 
 void ActiveStripData::updateScreenMap(int id, const ScreenMap &screenmap) FL_NO_EXCEPT {
+    if (id < 0) return;
     if (!mScreenMap.try_set(id, ScreenMap(screenmap))) return;
 }
 

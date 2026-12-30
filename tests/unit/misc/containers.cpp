@@ -1704,6 +1704,27 @@ bool allowContainerMalloc(size_t) FL_NO_EXCEPT {
 }
 } // namespace
 
+FL_TEST_CASE("unordered_map_small checked growth refusal and retry #5945") {
+    fl::unordered_map_small<int, int> m;
+    FL_REQUIRE(m.try_set(0, 42));
+    while (m.size() < m.capacity()) {
+        FL_REQUIRE(m.try_set(static_cast<int>(m.size()), 11));
+    }
+    const auto before = m.size();
+    gContainerMallocBudget = 0;
+    gContainerMallocRefused = false;
+    fl::libc_impl::set_malloc_hook(allowContainerMalloc);
+    const bool accepted = m.try_set(-1, 9);
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_CHECK_TRUE(gContainerMallocRefused);
+    FL_CHECK_FALSE(accepted);
+    FL_CHECK_EQ(m.size(), before);
+    FL_CHECK_EQ(m.find(0)->second, 42);
+    FL_CHECK_FALSE(m.contains(-1));
+    FL_REQUIRE(m.try_set(-1, 9));
+    FL_CHECK_EQ(m.find(-1)->second, 9);
+}
+
 FL_TEST_CASE("unordered_map_small subscript accepts copy-only assignment #5881") {
     struct Value {
         int n = 0;

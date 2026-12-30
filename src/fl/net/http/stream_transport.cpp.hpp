@@ -222,6 +222,10 @@ fl::task::Promise<fl::json> HttpStreamTransport::rpc(const fl::json& fullRequest
     }
 
     fl::string idKey = idToString(fullRequest["id"]);
+    if (mPendingCalls.contains(idKey) || mPendingStreams.contains(idKey)) {
+        p.complete_with_error(fl::task::Error("Duplicate request ID"));
+        return p;
+    }
     PendingCall pc;
     pc.promise = p;
     if (!mPendingCalls.try_set(idKey, fl::move(pc))) {
@@ -253,6 +257,10 @@ StreamHandle HttpStreamTransport::rpcStream(const fl::json& fullRequest) FL_NO_E
     }
 
     fl::string idKey = idToString(fullRequest["id"]);
+    if (mPendingCalls.contains(idKey) || mPendingStreams.contains(idKey)) {
+        p.complete_with_error(fl::task::Error("Duplicate request ID"));
+        return StreamHandle(p, updateCb);
+    }
     PendingStream ps;
     ps.promise = p;
     ps.updateCallback = updateCb;

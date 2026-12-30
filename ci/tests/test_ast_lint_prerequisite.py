@@ -887,6 +887,12 @@ void use(M& m, fl::unordered_set<int>& s, fl::vector<int>& v) {
  m.get_or_insert_default(4);
  const auto ok = s.insert(1);
  if (ok) return;
+ switch (a[0]) {
+ case 0: s.insert(4); break;
+ default: s.insert(5);
+ }
+ label: ((s.insert(6)));
+ for (s.insert(7); ok; s.insert(8)) ((s.insert(9)));
 }
 """,
         encoding="utf-8",
@@ -920,6 +926,12 @@ void use(M& m, fl::unordered_set<int>& s, fl::vector<int>& v) {
         15,
         16,
         17,
+        21,
+        22,
+        24,
+        25,
+        25,
+        25,
     ]
 
 

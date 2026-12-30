@@ -187,6 +187,9 @@ struct RequestOptions {
     fl::string body;
     int timeout_ms = 10000;  // 10 second default
     
+    // Sticky across builder calls and copies. A partial request must not be sent.
+    bool headers_ok = true;
+
     RequestOptions() = default; // ok no noexcept: infer member exception contracts (#4773)
     RequestOptions(const fl::string& method_name) FL_NO_EXCEPT : method(method_name) {}
 };
@@ -196,7 +199,9 @@ class FetchOptions {
 public:
     explicit FetchOptions(const fl::string& url) FL_NO_EXCEPT : mUrl(url) {}
     FetchOptions(const fl::string& url, const RequestOptions& options)
-        FL_NO_EXCEPT : mUrl(url), mOptions(options) {}
+        FL_NO_EXCEPT : mUrl(url), mOptions(options) {
+        if (mOptions.headers.size() != options.headers.size()) mOptions.headers_ok = false;
+    }
 
     /// Set HTTP method
     FetchOptions& method(const fl::string& http_method) FL_NO_EXCEPT {
@@ -206,7 +211,7 @@ public:
 
     /// Add header
     FetchOptions& header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT {
-        if (!mOptions.headers.try_set(name, fl::string(value))) return *this;
+        if (!mOptions.headers.try_set(name, fl::string(value))) mOptions.headers_ok = false;
         return *this;
     }
 
@@ -219,7 +224,7 @@ public:
     /// Set JSON body with proper content type
     FetchOptions& json(const fl::string& json_data) FL_NO_EXCEPT {
         mOptions.body = json_data;
-        if (!mOptions.headers.try_set("Content-Type", fl::string("application/json"))) mOptions.body.clear();
+        header("Content-Type", "application/json");
         return *this;
     }
 

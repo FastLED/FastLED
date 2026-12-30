@@ -4,6 +4,7 @@
 #include "fl/log/log.h"
 #include "fl/system/sketch_macros.h"  // FL_PLATFORM_HAS_LARGE_MEMORY -- gates scheduled-RPC + result-tracking
 #include "fl/remote/rpc/rpc.h"
+#include "fl/remote/rpc/rpc_registry.h"
 #include "fl/remote/rpc/server.h"
 #include "fl/remote/types.h"
 #include "fl/net/rpc_scheduler.h"
@@ -193,7 +194,9 @@ fl::json Remote::processRpc(const fl::json& request) FL_NO_EXCEPT {
     if (request.contains("id") && request.contains("method")) {
         fl::string methodName = request["method"].as_string().value_or("");
         const fl::json requestId = request["id"];
-        if (!mAsyncRequests.try_set(methodName, AsyncRequest{requestId, receivedAt})) return fl::json();
+        if (!mAsyncRequests.try_set(methodName, AsyncRequest{requestId, receivedAt})) {
+            return detail::makeJsonRpcError(-32603, "Request tracking failed", requestId);
+        }
         FL_DBG("Stored request ID for " << methodName.c_str() << " (id=" << requestId.to_string() << ")");
     }
 #endif

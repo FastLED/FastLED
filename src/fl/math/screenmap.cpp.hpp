@@ -247,7 +247,10 @@ static bool parseV2SegmentArray(const fl::json& segmentsArr,
                 segment_map.set(static_cast<u16>(i), vec2f{x_array[i], y_array[i]});
             }
         }
-        if (!segmentMaps->try_set(id, fl::move(segment_map))) return false;
+        if (!segmentMaps->try_set(id, fl::move(segment_map))) {
+            if (err) *err = "Out of memory";
+            return false;
+        }
     }
     return true;
 }
@@ -404,7 +407,10 @@ bool ScreenMap::ParseJson(const char *jsonStrScreenMap,
         for (size_t i = 0; i < n; i++) {
             segment_map.set(i, vec2f{x_array[i], y_array[i]});
         }
-        if (!segmentMaps->try_set(name, fl::move(segment_map))) return false;
+        if (!segmentMaps->try_set(name, fl::move(segment_map))) {
+            if (err) *err = "Out of memory";
+            return false;
+        }
     }
     return true;
 #endif

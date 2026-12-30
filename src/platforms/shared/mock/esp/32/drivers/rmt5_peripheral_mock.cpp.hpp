@@ -654,7 +654,7 @@ IRMT5Peripheral::PinRebindResult Rmt5PeripheralMockImpl::rebindTxPin(void* chann
     if (mShouldFailPinRebind) {
         return PinRebindResult::Disabled;
     }
-    if (!mPinRouting.try_set(pin, static_cast<u32>(channel->id))) return PinRebindResult::Failed;
+    if (!mPinRouting.try_set(pin, static_cast<u32>(channel->id))) return PinRebindResult::Disabled;
     if (channel->config.gpio_num != pin && !isPinHeld(channel->config.gpio_num)) {
         ++mUnheldPinReleaseCount;
     }

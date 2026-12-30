@@ -575,7 +575,7 @@ FL_TEST_CASE("checked map slot refusal and set membership") {
     }
     budget.deny = true;
     FL_CHECK_FALSE(states.get_or_insert_default(-1));
-    FL_CHECK(states.find(-1) == states.end());
+    FL_CHECK_EQ(states.find(-1), states.end());
     FL_REQUIRE(states.get_or_insert_default(0));
     FL_CHECK_EQ(*states.get_or_insert_default(0), 42);
     budget.deny = false;
@@ -585,16 +585,16 @@ FL_TEST_CASE("checked map slot refusal and set membership") {
     fl::unordered_set<int> members(&budget);
     FL_REQUIRE(members.insert(0));
     FL_CHECK_FALSE(members.emplace(0));
-    FL_CHECK(members.contains(0));
+    FL_CHECK_TRUE(members.contains(0));
     budget.deny = true;
     int key = 1;
     while (key < 256 && members.insert(key)) ++key;
     FL_REQUIRE(key < 256);
     FL_CHECK_FALSE(members.contains(key));
-    FL_CHECK(members.contains(0));
+    FL_CHECK_TRUE(members.contains(0));
     budget.deny = false;
     FL_REQUIRE(members.emplace(key));
-    FL_CHECK(members.contains(key));
+    FL_CHECK_TRUE(members.contains(key));
 }
 
 FL_TEST_CASE("recursive checked map compiles without an embedded fallback") {
