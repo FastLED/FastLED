@@ -21,6 +21,7 @@ from ci.boards import Board, create_board
 from ci.compiler.build_config import (
     apply_board_specific_config,
     generate_build_info_json_from_existing_build,
+    linked_firmware_elf,
 )
 from ci.compiler.build_utils import create_building_banner, get_example_error_message
 from ci.compiler.compiler import Compiler, InitResult, SketchResult
@@ -34,7 +35,21 @@ from ci.compiler.source_manager import (
     copy_fastled_library,
 )
 from ci.util.global_interrupt_handler import handle_keyboard_interrupt
-from ci.util.linked_drivers import check_linked_drivers
+from ci.util.iram_placement import check_elf
+
+
+def _post_link_report(
+    project_dir: Path, board: Board, example: str, output: str, *, check_drivers: bool
+) -> str:
+    if board.platform_family != "esp32":
+        return ""
+    elf = linked_firmware_elf(project_dir, output)
+    if elf is None:
+        return f"Post-link check failed for {example}: no unique firmware.elf artifact"
+    errors = check_elf(elf, board.board_name, example, check_drivers=check_drivers)
+    if not errors:
+        return ""
+    return "\n".join([f"Post-link check failed for {example}:", *errors])
 
 
 def _update_generated_build_defines(
@@ -495,6 +510,19 @@ class BoardCompiler(Compiler):
                         sketch_result.log_path
                     )
 
+                if success:
+                    link_report = _post_link_report(
+                        project_dir,
+                        self.board,
+                        example,
+                        output,
+                        check_drivers=not self.additional_defines,
+                    )
+                    if link_report:
+                        print(link_report)
+                        output = f"{output}\n{link_report}"
+                        success = False
+
                 # Normalized per-sketch summary line. The serial path emits
                 # `build succeeded in Xs (flash: N bytes, ram: M bytes)` from
                 # fbuild + `Compilation succeeded (fbuild) [Xs]` from FastLED.
@@ -677,21 +705,25 @@ class BoardCompiler(Compiler):
         output = result.output or "fbuild compilation"
 
         if success:
-            generate_build_info_json_from_existing_build(
-                self.build_dir, self.board, example
+            link_report = _post_link_report(
+                self.build_dir,
+                self.board,
+                example,
+                output,
+                check_drivers=not self.additional_defines,
             )
-            # Extra defines may ask for another driver.
-            if not self.additional_defines:
-                error = check_linked_drivers(self.build_dir, environment, example)
-                if error is not None:
-                    success = False
-                    output = f"{environment} {example} {error}"
-                    print(output)
+            if link_report:
+                print(link_report)
+                output = f"{output}\n{link_report}"
+                success = False
 
         if success:
             green_color = "\033[32m"
             reset_color = "\033[0m"
             print(f"{green_color}SUCCESS: {example}{reset_color}")
+            generate_build_info_json_from_existing_build(
+                self.build_dir, self.board, example
+            )
         else:
             red_color = "\033[31m"
             reset_color = "\033[0m"

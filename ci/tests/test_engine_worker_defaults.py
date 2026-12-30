@@ -52,6 +52,8 @@ def test_invalid_worker_default_rejected(tmp_path: Path, definition: str) -> Non
     assert f"{definition.split('=', 1)[0]} must be a valid fl::" in result.stdout
 
 
+# Shares the debug build folder with test_json_low_memory.py.
+@pytest.mark.serial
 @pytest.mark.skipif(
     sys.platform != "linux", reason="isolated native variant gate runs on Linux"
 )

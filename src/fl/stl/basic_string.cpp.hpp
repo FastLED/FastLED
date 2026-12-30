@@ -333,17 +333,37 @@ fl::size basic_string::write(const fl::u32& val) FL_NO_EXCEPT {
     return write(buf, len);
 }
 
+#if !FL_PLATFORM_HAS_LARGE_MEMORY
+// Decimal digits of a 64-bit value, by long division over 16-bit limbs. A plain
+// 64-bit division would link `__udivmoddi4` + `__clzdi2` (~1.5 KB on Cortex-M0+,
+// #3224 Tier 3G); this one needs only 32-bit divisions, and every value is exact.
+static int decimalFromU64(u64 val, char* out) FL_NO_EXCEPT {
+    char digits[20];
+    int count = 0;
+    do {
+        fl::u32 remainder = 0;
+        u64 quotient = 0;
+        for (int shift = 48; shift >= 0; shift -= 16) {
+            const fl::u32 part = (remainder << 16) | static_cast<fl::u16>(val >> shift);
+            quotient = (quotient << 16) | (part / 10u);
+            remainder = part % 10u;
+        }
+        digits[count++] = static_cast<char>('0' + remainder);
+        val = quotient;
+    } while (val != 0);
+    for (int i = 0; i < count; ++i) {
+        out[i] = digits[count - 1 - i];
+    }
+    return count;
+}
+#endif
+
 fl::size basic_string::write(const u64& val) FL_NO_EXCEPT {
     char buf[64] = {0};
 #if FL_PLATFORM_HAS_LARGE_MEMORY
     int len = fl::utoa64(val, buf, 10);
 #else
-    // Low-memory gate per #3224 Tier 3G: route through the 32-bit utoa to
-    // avoid `__udivmoddi4` + `__clzdi2` (libgcc-nofp's 64-bit divmod cascade,
-    // ~1.5 KB on Cortex-M0+). Values larger than UINT32_MAX saturate.
-    int len = fl::utoa32(val > 0xFFFFFFFFull ? 0xFFFFFFFFu
-                                              : static_cast<fl::u32>(val),
-                         buf, 10);
+    int len = decimalFromU64(val, buf);
 #endif
     return write(buf, len);
 }
@@ -353,14 +373,13 @@ fl::size basic_string::write(const i64& val) FL_NO_EXCEPT {
 #if FL_PLATFORM_HAS_LARGE_MEMORY
     int len = fl::itoa64(val, buf, 10);
 #else
-    // Low-memory gate per #3224 Tier 3G: route through the 32-bit itoa to
-    // avoid `__udivmoddi4` + `__clzdi2`. Values outside INT32 range saturate
-    // to INT32_MIN / INT32_MAX. Sketches that need full int64 formatting on
-    // Low-memory can opt in by defining FL_PLATFORM_HAS_LARGE_MEMORY=1.
-    fl::i32 narrow = val >  2147483647LL ?  2147483647
-                   : val < -2147483648LL ? -2147483648
-                                          : static_cast<fl::i32>(val);
-    int len = fl::itoa(narrow, buf, 10);
+    int len = 0;
+    u64 magnitude = static_cast<u64>(val);
+    if (val < 0) {
+        buf[len++] = '-';
+        magnitude = 0u - magnitude;
+    }
+    len += decimalFromU64(magnitude, buf + len);
 #endif
     return write(buf, len);
 }

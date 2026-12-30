@@ -10,6 +10,7 @@
 #include "platforms/is_platform.h"
 #ifdef FL_IS_ESP32
 #include "platforms/esp/32/feature_flags/enabled.h"
+#include "esp_attr.h"  // IWYU pragma: keep
 #endif
 
 // Compile on ESP32 with PARLIO support OR on stub platform for testing
@@ -529,7 +530,10 @@ void ParlioEngine::debugTaskFunction(void* arg) FL_NO_EXCEPT {
 // - Third suspect: Did you increase execution time?
 //
 // ============================================================================
-FL_OPTIMIZE_FUNCTION bool FL_IRAM
+#ifdef FL_IS_ESP32
+IRAM_ATTR
+#endif
+FL_OPTIMIZE_FUNCTION bool
 ParlioEngine::txDoneCallback(void* tx_unit,
                               const void *edata, void *user_ctx) FL_NO_EXCEPT {
     // ⚠️  ISR CONTEXT - NO LOGGING ALLOWED - SEE FUNCTION HEADER ⚠️

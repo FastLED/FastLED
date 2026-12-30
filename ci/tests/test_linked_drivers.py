@@ -1,53 +1,42 @@
-"""Tests for the check that a plain ESP32-C6 sketch links PARLIO only."""
+"""Check that only default, in-tree ESP32-C6 sketches require PARLIO alone."""
 
 from pathlib import Path
 
-from ci.util.linked_drivers import check_linked_drivers, linked_drivers_error
+import pytest
+
+from ci.util.iram_placement import check_elf
+from ci.util.linked_drivers import linked_drivers_error
+from ci.util.paths import PROJECT_ROOT
 
 
-PARLIO = "42001000 T parlio_new_tx_unit\n"
+PARLIO = "parlio_new_tx_unit"
 
 
-def test_parlio_alone_is_right() -> None:
-    helper = "42002000 t my_spi_bus_initialize_helper\n"
-    assert linked_drivers_error(PARLIO + helper + "\n") is None
-
-
-def test_other_drivers_are_named() -> None:
-    listing = PARLIO + "         U rmt_new_tx_channel\n42003000 T spi_bus_initialize\n"
-    assert linked_drivers_error(listing) == "links RMT and SPI, but uses only PARLIO"
-
-
-def test_a_missing_parlio_is_an_error() -> None:
-    assert (
-        linked_drivers_error("42001000 T main\n") == "does not link the PARLIO driver"
+@pytest.mark.parametrize("example", ["Blink", "Apa102", "./Blink"])
+def test_only_exact_driver_symbols_count(example: str) -> None:
+    symbols: set[str] = {PARLIO, "my_spi_bus_initialize_helper"}
+    assert linked_drivers_error(symbols, "esp32c6", example) is None
+    symbols.update(("rmt_new_tx_channel", "spi_bus_initialize"))
+    assert linked_drivers_error(symbols, "esp32c6", example) == (
+        "links RMT and SPI, but uses only PARLIO"
     )
 
 
-def test_another_sketch_is_not_checked(tmp_path: Path) -> None:
-    assert check_linked_drivers(tmp_path, "esp32c6", "AutoResearch") is None
-    assert check_linked_drivers(tmp_path, "esp32s3", "Blink") is None
-
-
-def test_build_info_of_another_example_is_not_used(tmp_path: Path) -> None:
-    (tmp_path / "build_info.json").write_text("{}", encoding="utf-8")
-    error = check_linked_drivers(tmp_path, "esp32c6", "Blink")
-    assert error is not None and "build_info_Blink.json" in error
-
-
-def test_missing_nm_reports_a_build_error(tmp_path: Path) -> None:
-    out = tmp_path / ".fbuild" / "build" / "release"
-    out.mkdir(parents=True)
-    (out / "firmware.elf").touch()
-    (tmp_path / "build_info_Blink.json").write_text(
-        '{"esp32c6": {"aliases": {"nm": "missing-fastled-test-nm"}}}',
-        encoding="utf-8",
+def test_missing_parlio_in_repository_example() -> None:
+    example: str = str(PROJECT_ROOT / "examples" / "Apa102")
+    assert linked_drivers_error({"main"}, "esp32c6", example) == (
+        "does not link the PARLIO driver"
     )
-    error = check_linked_drivers(tmp_path, "esp32c6", "Blink")
-    assert error and "nm" in error
 
 
-def test_corrupt_metadata_reports_a_build_error(tmp_path: Path) -> None:
-    (tmp_path / "build_info_Blink.json").write_text("{", encoding="utf-8")
-    error = check_linked_drivers(tmp_path, "esp32c6", "Blink")
-    assert error and "build_info_Blink.json" in error
+def test_other_sketches_and_boards_are_exempt(tmp_path: Path) -> None:
+    assert linked_drivers_error(set(), "esp32c6", "AutoResearch") is None
+    assert linked_drivers_error(set(), "esp32s3", "Blink") is None
+    assert linked_drivers_error(set(), "esp32c6", str(tmp_path / "Blink")) is None
+
+
+def test_unreadable_image_is_a_build_error(tmp_path: Path) -> None:
+    elf: Path = tmp_path / "firmware.elf"
+    elf.write_bytes(b"not an ELF")
+    for image in (None, tmp_path / "missing.elf", elf):
+        assert check_elf(image, "esp32c6", "Blink")

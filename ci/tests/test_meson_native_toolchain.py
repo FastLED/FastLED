@@ -404,39 +404,72 @@ class TestMesonNativeToolchain(unittest.TestCase):
         self.assertNotIn("suppressions=", lsan_options)
 
     def test_linux_keeps_default_asan_link_order_check(self) -> None:
-        import clang_tool_chain
-
         from ci.meson import sanitizer_env
 
-        prepared = {
-            "ASAN_OPTIONS": "fast_unwind_on_malloc=0:symbolize=1:detect_leaks=1",
-        }
         with (
             TemporaryDirectory() as temp_dir,
             patch("ci.meson.sanitizer_env.sys.platform", "linux"),
             patch(
-                "ci.meson.sanitizer_env.resolve_soldr_tool",
-                side_effect=lambda name: f"/soldr/{name}",
+                "ci.meson.native_launchers.resolve_soldr_tool",
+                return_value="/soldr/llvm-symbolizer",
             ),
-            patch.dict(
-                clang_tool_chain.__dict__,
-                {
-                    "prepare_sanitizer_environment": lambda base_env, **_kwargs: (
-                        base_env | prepared
-                    )
-                },
-            ),
-            patch.dict(os.environ, {}, clear=True),
+            patch(
+                "ci.meson.native_launchers._soldr_print",
+                return_value="/soldr/runtime/libclang_rt.asan.so",
+            ) as query,
+            patch.dict("sys.modules", {"clang_tool_chain": None}),
+            patch.dict(os.environ, {"LD_LIBRARY_PATH": "/user/lib"}, clear=True),
         ):
             self.assertFalse(hasattr(sanitizer_env, "_LD_SO_PRELOAD"))
             self.assertFalse(hasattr(sanitizer_env, "_has_system_preload"))
             setup_sanitizer_env(Path(temp_dir), verbose=False)
             options = os.environ["ASAN_OPTIONS"].split(":")
+            query.assert_called_once_with("--print-file-name=libclang_rt.asan.so")
+            self.assertEqual(
+                os.environ["LD_LIBRARY_PATH"],
+                os.pathsep.join([str(Path("/soldr/runtime")), "/user/lib"]),
+            )
+            self.assertEqual(
+                os.environ["LSAN_OPTIONS"], "fast_unwind_on_malloc=0:symbolize=1"
+            )
             symbolizer = os.environ["ASAN_SYMBOLIZER_PATH"]
 
         self.assertIn("detect_leaks=1", options)
         self.assertNotIn("verify_asan_link_order=0", options)
         self.assertEqual(symbolizer, "/soldr/llvm-symbolizer")
+
+    def test_soldr_preserves_sanitizer_overrides(self) -> None:
+        overrides = {
+            "ASAN_SYMBOLIZER_PATH": "/custom/tool",
+            "ASAN_OPTIONS": "detect_leaks=0",
+            "LSAN_OPTIONS": "verbosity=1",
+        }
+        with (
+            TemporaryDirectory() as temp_dir,
+            patch("ci.meson.sanitizer_env.sys.platform", "linux"),
+            patch(
+                "ci.meson.native_launchers.resolve_soldr_tool",
+                return_value="/soldr/llvm-symbolizer",
+            ),
+            patch(
+                "ci.meson.native_launchers._soldr_print",
+                return_value="/soldr/runtime/libclang_rt.asan.so",
+            ),
+            patch.dict(os.environ, overrides, clear=True),
+        ):
+            setup_sanitizer_env(Path(temp_dir), verbose=False)
+            for key, value in overrides.items():
+                self.assertEqual(os.environ[key], value)
+
+            for flag in (
+                "CLANG_TOOL_CHAIN_NO_AUTO",
+                "CLANG_TOOL_CHAIN_NO_SANITIZER_ENV",
+            ):
+                with patch.dict(os.environ, {flag: "YES"}, clear=True):
+                    setup_sanitizer_env(Path(temp_dir), verbose=False)
+                    self.assertNotIn("ASAN_OPTIONS", os.environ)
+                    self.assertNotIn("LSAN_OPTIONS", os.environ)
+                    self.assertNotIn("LD_LIBRARY_PATH", os.environ)
 
     def test_unit_and_example_runners_share_sanitizer_setup(self) -> None:
         project_root = Path(__file__).parents[2]

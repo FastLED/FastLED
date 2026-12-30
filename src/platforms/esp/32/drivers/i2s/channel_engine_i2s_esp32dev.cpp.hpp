@@ -379,6 +379,10 @@ void ChannelEngineI2sEsp32Dev::showClocklessBatch() FL_NO_EXCEPT {
             (void)mPeripheral->routeLanePin(lane_idx, static_cast<i32>(pin));
             ++lane_idx;
         }
+        // Take the pins of strips that are gone away from their lanes.
+        for (; lane_idx < 16; ++lane_idx) {
+            (void)mPeripheral->routeLanePin(lane_idx, -1);
+        }
     }
 
     // Size the scratch buffer: max per-lane byte count across all
