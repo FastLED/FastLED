@@ -1310,7 +1310,9 @@ def test_gfx_auto_diameter_fits_spacing(graphics_page: Page) -> None:
     assert "Overlapping LED diameter detected" in str(result["warnDenseOverlap"])
 
     # Real 0.5cm package on 160cm ring (~2.375px < 7.96px) fits cleanly without warning
-    assert float(result["dDenseRealPkg"]) == pytest.approx(0.5 * (760.0 / 160.0), rel=1e-3)
+    assert float(result["dDenseRealPkg"]) == pytest.approx(
+        0.5 * (760.0 / 160.0), rel=1e-3
+    )
     assert result["reasonDenseRealPkg"] == "declared-fit"
     assert result["warnDenseRealPkg"] is None
 
@@ -1323,7 +1325,9 @@ def test_gfx_auto_diameter_fits_spacing(graphics_page: Page) -> None:
     assert float(result["dParallel"]) == pytest.approx(expected_parallel, rel=1e-3)
 
     # Custom registered policy works cleanly
-    assert float(result["dCustomHalf"]) == pytest.approx(expected_ring_300 * 0.5, rel=1e-3)
+    assert float(result["dCustomHalf"]) == pytest.approx(
+        expected_ring_300 * 0.5, rel=1e-3
+    )
 
     # GraphicsManagerGfx applies exact touching width on init + updateScreenMap and deduplicates warnings
     assert float(result["appliedDense"]) == pytest.approx(expected_ring_300, rel=1e-3)
@@ -1331,3 +1335,36 @@ def test_gfx_auto_diameter_fits_spacing(graphics_page: Page) -> None:
     assert int(result["warningCount"]) == 2
 
 
+def test_auto_diameter_uses_closest_distinct_pair(graphics_page: Page) -> None:
+    result = graphics_page.evaluate(
+        """async () => {
+          const { resolveAutoDiameter } = await import('/src/engine/autoDiameter.ts');
+          const line = (x, diameter, explicitDiameterPx) => resolveAutoDiameter(
+            {0: {strips: {0: {map: {x, y: x.map(() => 0)}, diameter}}}},
+            800, {explicitDiameterPx}
+          );
+          // One tight pair among many regular points, in scrambled strip order.
+          const mixed = n => [...Array.from({length: n}, (_, i) => i * 37 % n), 1.25];
+          const dense = Array.from({length: 1521}, (_, i) => i);
+          return {
+            mixed: [100, 1024].map(n => line(mixed(n)).diameterPx),
+            sparse: line([0, 1]).diameterPx,
+            declared: line([0, 1], 0.75).diameterPx,
+            dense: line(dense).diameterPx,
+            smallPackage: line(dense, 0.5).diameterPx,
+            overlap: line(dense, 1.5).reason,
+            override: line(dense, 0, 0.75).warning,
+            duplicates: line([...Array(1000).fill(0), 1]).diameterPx,
+            coincident: line([0, 0]).reason,
+          };
+        }"""
+    )
+    assert result["mixed"] == pytest.approx([190 / 99, 190 / 1023])
+    assert result["sparse"] == pytest.approx(760)
+    assert result["declared"] == pytest.approx(570)
+    assert result["dense"] == pytest.approx(0.5)
+    assert result["smallPackage"] == pytest.approx(0.25)
+    assert result["overlap"] == "declared-overlap-clamped"
+    assert "will overlap" in result["override"]
+    assert result["duplicates"] == pytest.approx(760)
+    assert result["coincident"] == "fallback-single-led"

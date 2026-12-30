@@ -19,7 +19,6 @@ export const LEGACY_DEFAULT_DIAMETER_PX = 16;
 export const MIN_LED_DIAMETER_PX = 1;
 const DUPLICATE_EPSILON_PX = 1e-4;
 const OVERLAP_TOLERANCE = 1.001;
-const EXACT_ALL_PAIRS_LIMIT = 512;
 
 export type AutoDiameterReason =
   | 'explicit-override'
@@ -60,7 +59,6 @@ interface FlatFittedPoints {
   readonly count: number;
   readonly fitScale: number;
   readonly stripCount: number;
-  readonly seedStepPx: number;
 }
 
 function collectFlatFittedPoints(screenMaps: ScreenMapDict, paneSize: number): FlatFittedPoints {
@@ -88,7 +86,7 @@ function collectFlatFittedPoints(screenMaps: ScreenMapDict, paneSize: number): F
   }
 
   if (total === 0 || !Number.isFinite(xmin) || paneSize <= 0) {
-    return { xs: new Float64Array(0), ys: new Float64Array(0), count: 0, fitScale: 1, stripCount: strips.length, seedStepPx: 0 };
+    return { xs: new Float64Array(0), ys: new Float64Array(0), count: 0, fitScale: 1, stripCount: strips.length };
   }
 
   const w = xmax - xmin;
@@ -96,18 +94,15 @@ function collectFlatFittedPoints(screenMaps: ScreenMapDict, paneSize: number): F
   const avail = FIT_MARGIN * paneSize;
   const fitScale = Math.min(w > 0 ? avail / w : avail, h > 0 ? avail / h : avail);
   if (!Number.isFinite(fitScale) || fitScale <= 0) {
-    return { xs: new Float64Array(0), ys: new Float64Array(0), count: 0, fitScale: 1, stripCount: strips.length, seedStepPx: 0 };
+    return { xs: new Float64Array(0), ys: new Float64Array(0), count: 0, fitScale: 1, stripCount: strips.length };
   }
 
   const xs = new Float64Array(total);
   const ys = new Float64Array(total);
   let cursor = 0;
-  let minConsecutiveStep = Infinity;
 
   for (const strip of strips) {
     const n = Math.min(strip.xs.length, strip.ys.length);
-    let prevX = NaN;
-    let prevY = NaN;
     for (let i = 0; i < n; i += 1) {
       const x = strip.xs[i];
       const y = strip.ys[i];
@@ -118,103 +113,54 @@ function collectFlatFittedPoints(screenMaps: ScreenMapDict, paneSize: number): F
       const py = (y - ymin) * fitScale;
       xs[cursor] = px;
       ys[cursor] = py;
-      if (Number.isFinite(prevX)) {
-        const d = Math.hypot(px - prevX, py - prevY);
-        if (d > DUPLICATE_EPSILON_PX && d < minConsecutiveStep) {
-          minConsecutiveStep = d;
-        }
-      }
-      prevX = px;
-      prevY = py;
       cursor += 1;
     }
   }
 
-  const fallbackStep = Math.sqrt((avail * avail) / Math.max(total, 1));
-  const seedStepPx = Number.isFinite(minConsecutiveStep) ? minConsecutiveStep : fallbackStep;
-  return { xs, ys, count: cursor, fitScale, stripCount: strips.length, seedStepPx };
+  return { xs, ys, count: cursor, fitScale, stripCount: strips.length };
 }
 
-function nearestNeighborsAllPairs(xs: Float64Array, ys: Float64Array, count: number): number[] {
-  const epsSq = DUPLICATE_EPSILON_PX * DUPLICATE_EPSILON_PX;
-  const out: number[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const xi = xs[i];
-    const yi = ys[i];
-    let bestSq = Infinity;
-    for (let j = 0; j < count; j += 1) {
-      if (i === j) {
-        continue;
-      }
-      const dx = xs[j] - xi;
-      const dy = ys[j] - yi;
-      const sq = dx * dx + dy * dy;
-      if (sq > epsSq && sq < bestSq) {
-        bestSq = sq;
-      }
+// Find the closest distinct pair independently of strip order. Splitting on
+// x keeps shuffled or widely spaced strips from filling a single hash bucket.
+function closestPitch({ xs, ys, count }: FlatFittedPoints): number {
+  const sorted = Array.from({ length: count }, (_, i) => i)
+    .sort((a, b) => xs[a] - xs[b] || ys[a] - ys[b]);
+  const points = sorted.filter((i, k) => k === 0 ||
+    xs[i] !== xs[sorted[k - 1]] || ys[i] !== ys[sorted[k - 1]]);
+  const epsSq = DUPLICATE_EPSILON_PX ** 2;
+
+  function closestSquared(start: number, end: number): number {
+    if (end - start < 2) {
+      return Infinity;
     }
-    if (Number.isFinite(bestSq)) {
-      out.push(Math.sqrt(bestSq));
+    let best = Infinity;
+    let band = points.slice(start, end);
+    if (end - start > 32) {
+      const mid = Math.floor((start + end) / 2);
+      const split = xs[points[mid]];
+      best = Math.min(closestSquared(start, mid), closestSquared(mid, end));
+      // Only pairs straddling the split can improve the two half results.
+      band = band.filter((i) => (xs[i] - split) ** 2 < best);
     }
-  }
-  return out;
-}
-
-function nearestNeighborsSpatialHash(
-  xs: Float64Array,
-  ys: Float64Array,
-  count: number,
-  seedStepPx: number,
-): number[] {
-  const cellSize = Math.max(seedStepPx * 1.25, 1);
-  const invCell = 1 / cellSize;
-  const grid = new Map<string, number[]>();
-
-  for (let i = 0; i < count; i += 1) {
-    const gx = Math.floor(xs[i] * invCell);
-    const gy = Math.floor(ys[i] * invCell);
-    const key = `${gx},${gy}`;
-    const bucket = grid.get(key);
-    if (bucket) {
-      bucket.push(i);
-    } else {
-      grid.set(key, [i]);
-    }
-  }
-
-  const epsSq = DUPLICATE_EPSILON_PX * DUPLICATE_EPSILON_PX;
-  const out: number[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const xi = xs[i];
-    const yi = ys[i];
-    const gx = Math.floor(xi * invCell);
-    const gy = Math.floor(yi * invCell);
-    let bestSq = Infinity;
-
-    for (let oy = -1; oy <= 1; oy += 1) {
-      for (let ox = -1; ox <= 1; ox += 1) {
-        const bucket = grid.get(`${gx + ox},${gy + oy}`);
-        if (!bucket) {
-          continue;
+    band.sort((a, b) => ys[a] - ys[b]);
+    for (let a = 0; a < band.length; a += 1) {
+      const i = band[a];
+      for (let b = a + 1; b < band.length; b += 1) {
+        const j = band[b];
+        const dySq = (ys[j] - ys[i]) ** 2;
+        if (dySq >= best) {
+          break;
         }
-        for (const j of bucket) {
-          if (i === j) {
-            continue;
-          }
-          const dx = xs[j] - xi;
-          const dy = ys[j] - yi;
-          const sq = dx * dx + dy * dy;
-          if (sq > epsSq && sq < bestSq) {
-            bestSq = sq;
-          }
+        const sq = (xs[j] - xs[i]) ** 2 + dySq;
+        if (sq > epsSq && sq < best) {
+          best = sq;
         }
       }
     }
-    if (Number.isFinite(bestSq)) {
-      out.push(Math.sqrt(bestSq));
-    }
+    return best;
   }
-  return out;
+
+  return Math.sqrt(closestSquared(0, points.length));
 }
 
 function maxDeclaredStripDiameter(screenMaps: ScreenMapDict): number {
@@ -248,39 +194,12 @@ export function measureLayoutSpacing(screenMaps: ScreenMapDict, paneSize: number
   const declaredDiameter = maxDeclaredStripDiameter(screenMaps);
   const declaredDiameterPx = declaredDiameter > 0 ? declaredDiameter * flat.fitScale : null;
 
-  if (flat.count < 2) {
-    return {
-      paneSize,
-      fitScale: flat.fitScale,
-      totalPoints: flat.count,
-      stripCount: flat.stripCount,
-      nearestNeighborPx: Infinity,
-      declaredDiameter,
-      declaredDiameterPx,
-    };
-  }
-
-  const distances =
-    flat.count <= EXACT_ALL_PAIRS_LIMIT
-      ? nearestNeighborsAllPairs(flat.xs, flat.ys, flat.count)
-      : nearestNeighborsSpatialHash(flat.xs, flat.ys, flat.count, flat.seedStepPx);
-
-  let nearestNeighborPx = flat.seedStepPx;
-  if (distances.length > 0) {
-    distances.sort((a, b) => a - b);
-    // Use the tight non-degenerate pitch (5th percentile, clamped to index 0 for small N)
-    // so mixed-density layouts stay overlap-free at their tightest neighbor pair while
-    // remaining exact for uniform strips, rings, and 2D grids.
-    const idx = Math.floor((distances.length - 1) * 0.05);
-    nearestNeighborPx = distances[idx];
-  }
-
   return {
     paneSize,
     fitScale: flat.fitScale,
     totalPoints: flat.count,
     stripCount: flat.stripCount,
-    nearestNeighborPx,
+    nearestNeighborPx: closestPitch(flat),
     declaredDiameter,
     declaredDiameterPx,
   };
@@ -310,8 +229,7 @@ export const TOUCHING_NEIGHBOR_POLICY: AutoDiameterPolicy = {
       };
     }
 
-    const maxSanityPx = Math.max(MIN_LED_DIAMETER_PX, metrics.paneSize * 0.5);
-    const touchingPx = Math.max(MIN_LED_DIAMETER_PX, Math.min(maxSanityPx, metrics.nearestNeighborPx));
+    const touchingPx = metrics.nearestNeighborPx;
 
     if (metrics.declaredDiameterPx !== null) {
       if (metrics.declaredDiameterPx > touchingPx * OVERLAP_TOLERANCE) {
@@ -330,7 +248,7 @@ export const TOUCHING_NEIGHBOR_POLICY: AutoDiameterPolicy = {
       }
       return {
         policyId: this.id,
-        diameterPx: Math.max(MIN_LED_DIAMETER_PX, metrics.declaredDiameterPx),
+        diameterPx: metrics.declaredDiameterPx,
         reason: 'declared-fit',
         warning: null,
         metrics,
@@ -390,7 +308,7 @@ export function resolveAutoDiameter(
   if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit > 0) {
     const touchingPx =
       Number.isFinite(metrics.nearestNeighborPx) && metrics.nearestNeighborPx > 0
-        ? Math.max(MIN_LED_DIAMETER_PX, metrics.nearestNeighborPx)
+        ? metrics.nearestNeighborPx
         : null;
     const warning =
       touchingPx !== null && explicit > touchingPx * OVERLAP_TOLERANCE
