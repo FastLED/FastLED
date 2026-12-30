@@ -1987,6 +1987,47 @@ def test_slider_readout_edits_and_controls_reset(
     expect(output).to_contain_text('"4":false')
 
 
+def test_json_inspector_keyboard_navigation(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    opener = page.get_by_role("button", name="UI Events")
+    opener.press("Enter")
+    expect(page.locator("#fl-tab-inspector")).to_be_focused()
+    first = page.get_by_role("separator", name="Resize dock")
+    close = page.get_by_role("button", name="Close utility drawer")
+    last = page.get_by_role("tabpanel", name="JSON UI Inspector")
+    close.press("Tab")
+    expect(last).to_be_focused(timeout=5000)
+    # Force overflow even when the mock sketch has only a few events.
+    last.evaluate(
+        """panel => {
+            const spacer = document.createElement('div');
+            spacer.style.height = '3000px';
+            panel.appendChild(spacer);
+            panel.scrollTop = 0;
+        }"""
+    )
+    page.keyboard.press("Space")
+    page.wait_for_function(
+        "document.querySelector('#fl-tabpanel-drawer').scrollTop > 0"
+    )
+    # Count from after the scroll so an in-flight frame cannot mask a pause.
+    page.wait_for_function(
+        "before => globalThis.fastLEDFrameCount > before + 3", arg=_frames(page)
+    )
+    first.press("Shift+Tab")
+    expect(last).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(first).to_be_focused()
+    search = page.get_by_label("Filter UI JSON events")
+    search.fill("brightness")
+    search.press("Escape")
+    expect(page.locator(".fl-drawer")).to_be_hidden()
+    expect(opener).to_be_focused()
+
+
 def test_json_inspector_follows_a_slider_without_rerendering_the_page(
     fresh_page: Page, mock_server_url: str
 ) -> None:

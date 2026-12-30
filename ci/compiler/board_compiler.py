@@ -21,6 +21,7 @@ from ci.boards import Board, create_board
 from ci.compiler.build_config import (
     apply_board_specific_config,
     generate_build_info_json_from_existing_build,
+    linked_firmware_elf,
 )
 from ci.compiler.build_utils import create_building_banner, get_example_error_message
 from ci.compiler.compiler import Compiler, InitResult, SketchResult
@@ -34,6 +35,21 @@ from ci.compiler.source_manager import (
     copy_fastled_library,
 )
 from ci.util.global_interrupt_handler import handle_keyboard_interrupt
+from ci.util.iram_placement import check_elf
+
+
+def _iram_placement_report(
+    project_dir: Path, board: Board, example: str, output: str
+) -> str:
+    if board.platform_family != "esp32":
+        return ""
+    elf = linked_firmware_elf(project_dir, output)
+    if elf is None:
+        return f"IRAM placement check failed for {example}: no unique firmware.elf artifact"
+    errors = check_elf(elf, board.board_name, example)
+    if not errors:
+        return ""
+    return "\n".join([f"IRAM placement check failed for {example}:", *errors])
 
 
 def _update_generated_build_defines(
@@ -494,6 +510,15 @@ class BoardCompiler(Compiler):
                         sketch_result.log_path
                     )
 
+                if success:
+                    iram_report = _iram_placement_report(
+                        project_dir, self.board, example, output
+                    )
+                    if iram_report:
+                        print(iram_report)
+                        output = f"{output}\n{iram_report}"
+                        success = False
+
                 # Normalized per-sketch summary line. The serial path emits
                 # `build succeeded in Xs (flash: N bytes, ram: M bytes)` from
                 # fbuild + `Compilation succeeded (fbuild) [Xs]` from FastLED.
@@ -673,6 +698,16 @@ class BoardCompiler(Compiler):
             verbose=self.verbose,
         )
         success = result.success
+        output = result.output or "fbuild compilation"
+
+        if success:
+            iram_report = _iram_placement_report(
+                self.build_dir, self.board, example, output
+            )
+            if iram_report:
+                print(iram_report)
+                output = f"{output}\n{iram_report}"
+                success = False
 
         if success:
             green_color = "\033[32m"
@@ -688,7 +723,7 @@ class BoardCompiler(Compiler):
 
         return SketchResult(
             success=success,
-            output=result.output or "fbuild compilation",
+            output=output,
             build_dir=self.build_dir,
             example=example,
         )

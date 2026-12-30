@@ -20,6 +20,7 @@
 #include "platforms/esp/esp_version.h"
 
 #include "platforms/esp/32/interrupts/riscv.hpp"
+#include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_intr_alloc.h"
 #include "esp_log.h"
@@ -140,7 +141,7 @@ esp_err_t fastled_riscv_install_experimental_interrupt(
 // INTERRUPT HANDLER IMPLEMENTATIONS
 //=============================================================================
 
-void FL_IRAM fastled_riscv_official_handler(void *arg) FL_NO_EXCEPT {
+void IRAM_ATTR fastled_riscv_official_handler(void *arg) FL_NO_EXCEPT {
     // Official handler implementation (priority 1-3)
     // This is a placeholder - actual RMT handling would go here
     (void)arg;
@@ -149,7 +150,7 @@ void FL_IRAM fastled_riscv_official_handler(void *arg) FL_NO_EXCEPT {
     // For now, this is just a stub to verify interrupt installation works
 }
 
-void FL_IRAM fastled_riscv_experimental_handler(void *arg) FL_NO_EXCEPT {
+void IRAM_ATTR fastled_riscv_experimental_handler(void *arg) FL_NO_EXCEPT {
     // CRITICAL: This C handler CANNOT be used for priority 4-7 interrupts.
     // According to ESP-IDF docs, priority >3 requires ASSEMBLY handlers.
     // This function exists only for API completeness but will never be called
@@ -215,7 +216,7 @@ esp_err_t fastled_riscv_rmt_init_experimental(
     return ESP_ERR_NOT_SUPPORTED;
 }
 
-void FL_IRAM fastled_riscv_rmt_official_handler(void *arg) FL_NO_EXCEPT {
+void IRAM_ATTR fastled_riscv_rmt_official_handler(void *arg) FL_NO_EXCEPT {
     // RMT official handler (priority 1-3)
     (void)arg;
 
@@ -223,7 +224,7 @@ void FL_IRAM fastled_riscv_rmt_official_handler(void *arg) FL_NO_EXCEPT {
     // This would handle RMT peripheral interrupts for LED timing
 }
 
-void FL_IRAM fastled_riscv_rmt_experimental_handler(void *arg) FL_NO_EXCEPT {
+void IRAM_ATTR fastled_riscv_rmt_experimental_handler(void *arg) FL_NO_EXCEPT {
     // CRITICAL: This C handler CANNOT be used for priority 4-7 interrupts.
     // Priority >3 requires ASSEMBLY handlers per ESP-IDF documentation.
     // This function exists only for API completeness but will never be called.

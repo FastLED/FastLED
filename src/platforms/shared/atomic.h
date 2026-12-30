@@ -29,8 +29,10 @@ enum memory_order { // ok plain enum
 template <typename T>
 class AtomicReal {
 public:
-    AtomicReal() FL_NO_EXCEPT : mValue{} {}
-    explicit AtomicReal(T value) FL_NO_EXCEPT : mValue(value) {}
+    // constexpr, like AtomicFake: a namespace-scope atomic is then constant
+    // data instead of needing startup code (FastLED#5785).
+    constexpr AtomicReal() FL_NO_EXCEPT : mValue{} {}
+    constexpr explicit AtomicReal(T value) FL_NO_EXCEPT : mValue(value) {}
 
     // Non-copyable and non-movable (matches std::atomic behavior)
     AtomicReal(const AtomicReal&) = delete;
