@@ -1,6 +1,6 @@
 ---
 name: sensor-discovery
-description: Identify unknown installed sensor inputs such as motion detectors and IR receivers. Plan safe GPIO observations, check OTA and JSON-RPC capabilities, collect UDP samples as JSONL and replay controlled trials.
+description: Identify unknown installed sensor inputs such as motion detectors and IR receivers. Check coupled or stuck pins before trials, plan safe GPIO observations, check OTA and JSON-RPC capabilities, collect UDP samples as JSONL and replay controlled trials.
 ---
 
 # Discover installed sensor inputs
@@ -76,20 +76,6 @@ trusted network RPC connection pass an async call(method, params) that
 returns the matched result object to `ci.sensor_rpc.survey`. Enforce a
 timeout and a single attempt per call. Never accept UDP telemetry as commands.
 
-For supported applications bind `ci/sensor_boards/sensor_rpc.h` once.
-Storage is opt-in. Only after independent confirmation of both roles
-and authority to persist them, prepare a local settings file with raw
-GPIO numbers. An illustrative bench record is
-`{"v":1,"pir":1,"ir":2,"intervalMs":500}`. Save on a trusted connection.
-
-```sh
-uv run python -m ci.sensor_rpc --port "$PORT" --device bench --save verified.json
-```
-
-Keep the previous settings. Check the returned settings and confirm them
-again after the next boot. An uncertain write requires a fresh read.
-Never store samples, credentials or candidate assignments in flash.
-
 - On firmware with an existing RPC transport, discover methods first.
   On serial, `ci.rpc_client.RpcClient` uses the fbuild-backed interface by
   default. Its `send` method correlates response IDs. Within an already
@@ -119,15 +105,28 @@ Never store samples, credentials or candidate assignments in flash.
   during an active update or assume a timeout means no change. Retry only
   after resolving the cause and verifying a recovery route.
 
-## 4. Collect one observation at a time
+## 4. Check wiring before sensor trials
 
-Start with passive inputs, no bias and no stimulus. Record a quiet baseline
-after sensor warmup. Exclude noisy pins from confident conclusions. For
-each separately reviewed input that tolerates weak pulls, compare multiple
-settled up/down windows. Never drive the line. Avoid biasing attached buses
-or devices whose interface is unknown. Omit this phase if uncertain.
-Separate captures by pin set. Reset counters after changing bias, discard
-settling transients and return to a stable input configuration.
+After warmup, record a quiet passive baseline with all candidate inputs
+observed together. Check the [pin preflight](pin-preflight.md) before
+motion, range, sound, IR or LED trials and after any wiring change. Two
+inputs can be quiet at idle yet electrically connected. A simultaneous
+pull on every input hides that fault.
+
+Only on separately reviewed weak-pull-safe inputs, change one internal pull
+at a time and observe all inputs. Keep output drivers off. Release pulls on
+exit or control loss. If unsupported or unsafe, mark the check **untested**,
+stay passive and seek physical evidence. Never interpret missing coverage
+as independent wiring. Quarantine coupled or held lines pending inspection.
+Record unresolved pins and exclude them from role assignments and saves.
+The replay command evaluates evidence offline and cannot enforce a device
+mask. See the [real Sea Shell case](../sensor-discovery-xiao-esp32s3/SKILL.md).
+
+## 5. Collect one observation at a time
+
+Use a fresh capture with pulls released. Never count preflight transitions
+as sensor events. The v1 up/down windows below lack an individual source
+and cannot establish independence between pins.
 
 Use one UTF-8 JSON object per UDP datagram. The receiver stores each accepted
 object as a JSONL line. This is the v1 wire format for a compatible sender.
@@ -181,7 +180,7 @@ role correlation. A new boot, regressing clock with advancing sequence,
 wrong device or five seconds without fresh readings stops collection.
 Discard interrupted trials. Silence is inconclusive.
 
-## 5. Verify a sensor with light
+## 6. Verify a sensor with light
 
 For every sensor trial, pair raw measurements with immediate local feedback
 when an authorized indicator is available. Follow the
@@ -190,7 +189,7 @@ strip test, timer-based rendering, PIR, range and sound controls, and optional
 network feedback. Keep the receiver running. A visible response confirms
 the feedback path. Only controlled trials establish the sensor's role.
 
-## 6. Challenge hypotheses and restore
+## 7. Challenge hypotheses and restore
 
 Repeat each stimulus separately at least twice with distinct trial IDs.
 Precede each trial with a fresh quiet baseline at the same configuration.
@@ -210,6 +209,23 @@ authorized, verify the original artifact digest again, then restore with
 Require post-boot confirmation for that artifact and verify normal behavior.
 If unavailable, report the last verified image, preserve recovery material
 and arrange physical recovery under the operator's transport constraints.
+
+## 8. Save only verified roles
+
+Recheck the wiring report and the current device mask before saving.
+For supported applications bind `ci/sensor_boards/sensor_rpc.h` once.
+Storage is opt-in. Only after independent confirmation of both roles
+and authority to persist them, prepare a local settings file with raw
+GPIO numbers. An unrelated, independently verified bench might use
+`{"v":1,"pir":6,"ir":9,"intervalMs":500}`. Save on a trusted connection.
+
+```sh
+uv run python -m ci.sensor_rpc --port "$PORT" --device bench --save verified.json
+```
+
+Keep the previous settings. Check the returned settings and confirm them
+again after the next boot. An uncertain write requires a fresh read.
+Never store samples, credentials or candidate assignments in flash.
 
 ## Retrospective and historical replay
 

@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from ipaddress import IPv4Address
 from pathlib import Path
 
+from ci.sensor_preflight import preflight
 from ci.sensor_telemetry import (
     EXCLUDED,
     MAX_RECORDS,
@@ -99,7 +100,7 @@ class Args(argparse.Namespace):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("plan", "collect", "replay", "legacy"):
+    for name in ("plan", "preflight", "collect", "replay", "legacy"):
         sub = commands.add_parser(name)
         if name != "legacy":
             sub.add_argument("--device", required=True)
@@ -111,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
             sub.add_argument(
                 "--bias", default="", help="pins separately approved for weak bias"
             )
-        if name in ("replay", "legacy"):
+        if name in ("replay", "legacy", "preflight"):
             sub.add_argument("path", type=Path)
         if name in ("collect", "legacy"):
             sub.add_argument("--source", required=True)
@@ -142,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
                         "stages": [
                             "verify power and identity",
                             "baseline",
-                            "eligible bias only",
+                            "check coupling and held inputs before sensor trials",
                             "repeat isolated trials",
                             "verify restoration",
                         ],
@@ -152,6 +153,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if not profile.pins:
             raise ValueError("pass an explicit --allow list")
+        if args.command == "preflight":
+            report = preflight(profile, lines(args.path))
+            print(json.dumps(report))
+            return int(
+                bool(report["hold"] or report["variable"] or report["passive_only"])
+            )
         session = Session(profile)
         if args.command == "replay":
             for row in lines(args.path):

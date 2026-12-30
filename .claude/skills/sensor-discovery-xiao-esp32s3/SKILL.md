@@ -19,6 +19,31 @@ The code profile excludes D2 (strap), D6/D7 (UART) and D3 (this fixture's
 LED output). D4/D5 can carry I²C and D8/D9/D10 can carry SPI. Exclude any
 active bus. An eligible number is never permission to enable the pad.
 
+## Sea Shell wiring case, 2026-12-30
+
+Run this offline from the project root. These pins describe the recorded
+installation only. The fixture contains settled counts from a single
+diagnostic boot, with source and polarity decoded from its fixed schedule.
+Each 400 ms window discarded 100 ms before 150 snapshots at 2 ms intervals.
+The 58 windows include both unbiased bookends. No unexpected reset occurred.
+
+```sh
+pins=D0,D1,D4,D5,D8,D9,D10
+uv run python -m ci.sensor_discovery preflight --device sea-shell --allow "$pins" --bias "$pins" ci/tests/fixtures/sea_shell_pulls.jsonl
+```
+
+Expect exit **1** and 8,700 snapshots. Use the [shared interpretation](../sensor-discovery/pin-preflight.md).
+
+| Pins | Observation and action |
+|---|---|
+| D0/GPIO1 and D1/GPIO2 | Both followed either pull in 2,400 paired readings. Keep both inputs only. Inspect adjacent pads and harness for shared wiring or a solder bridge. |
+| D5/GPIO6 | Low even under weak pull-up. Check sensor idle drive and ground continuity separately. |
+| D10/GPIO9 | Variable. After restoration, two 1.824 s pulses occurred without pulls. Try controlled PIR trials before assigning a role. |
+| D4/GPIO5, D8/GPIO7, D9/GPIO8 | Followed their own pulls. D9 also showed brief background spikes outside the settled measurements. |
+
+Retest after repair against a new capture. Preserve this fixture as a
+regression case. Never generalize the suspected bridge to other XIAO boards.
+
 ## Installed light observations
 
 The LED sketch used D3/GPIO4 and expected PIR on D8/GPIO7. In the archived
@@ -29,11 +54,11 @@ assignment should follow from this record.
 ## Optional ESP32 storage
 
 Include `ci/sensor_boards/xiao_esp32s3.h` from an application with an
-existing trusted Remote connection. For a bench fixture where GPIO1 and
-GPIO2 are already configured as inputs, the binding is
+existing trusted Remote connection. For a bench fixture where GPIO5 and
+GPIO7 are already configured as inputs, the binding is
 
 ```cpp
-sensor_rpc::XiaoEsp32s3 board{"bench", (1u << 1) | (1u << 2)};
+sensor_rpc::XiaoEsp32s3 board{"bench", (1u << 5) | (1u << 7)};
 sensor_rpc::bind(remote, board);
 ```
 

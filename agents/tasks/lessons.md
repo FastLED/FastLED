@@ -1,5 +1,9 @@
 # Lessons Learned
 
+- Check reciprocal input coupling before sensor trials. Sea Shell D0 and D1
+  were quiet at idle but followed either weak pull. Keep the wiring capture
+  separate from stimulus evidence.
+
 - Use monotonic timers for visualizers. Never pace a diagnostic with delays.
   Measure actual frame throughput and distinguish physical pixels per second
   from frames per second before choosing a sweep or an address test.

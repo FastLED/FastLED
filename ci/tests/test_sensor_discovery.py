@@ -10,6 +10,7 @@ import pytest
 
 from ci.sensor_discovery import main
 from ci.sensor_telemetry import Profile, Session, receive
+from ci.util.json_types import as_object, get_object, load_json
 
 
 PROFILE = Profile("bench", "D5,D8,D10", "D5,D8,D10")
@@ -275,3 +276,84 @@ def test_firmware_input_ceiling_matches_host_profile() -> None:
     assert {
         int(match.group(1)) for match in re.finditer(r"case (\d+):", header.read_text())
     } == INPUTS
+
+
+PULLS = Path(__file__).parent / "fixtures" / "sea_shell_pulls.jsonl"
+LABELS = "D0,D1,D4,D5,D8,D9,D10"
+
+
+def preflight(path: Path) -> int:
+    return main(
+        [
+            "preflight",
+            "--device",
+            "sea-shell",
+            "--allow",
+            LABELS,
+            "--bias",
+            LABELS,
+            str(path),
+        ]
+    )
+
+
+def test_sea_shell_preflight(capsys: pytest.CaptureFixture[str]) -> None:
+    assert preflight(PULLS) == 1
+    report = as_object(load_json(capsys.readouterr().out))
+    assert report["coupled"] == [["D0", "D1"]]
+    assert report["held_low"] == ["D5"]
+    assert report["variable"] == ["D10"]
+    assert report["snapshots"] == 8700
+    assert report["hold"] == ["D0", "D1", "D5"]
+
+
+@pytest.mark.parametrize("one_way", [False, True])
+def test_two_inputs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], one_way: bool
+) -> None:
+    path = tmp_path / "two.jsonl"
+    # Replay only D0/D1 phases, severing either one or both directions.
+    with path.open("w") as out:
+        for line in PULLS.read_text().splitlines():
+            row = as_object(load_json(line))
+            if row["source"] not in ("", "D0", "D1"):
+                continue
+            high = get_object(row, "high")
+            row["high"] = {
+                "D0": high["D0"] if one_way or row["source"] == "D0" else 0,
+                "D1": high["D1"] if row["source"] == "D1" else 0,
+            }
+            print(json.dumps(row), file=out)
+    assert main(
+        [
+            "preflight",
+            "--device",
+            "sea-shell",
+            "--allow",
+            "D0,D1",
+            "--bias",
+            "D0,D1",
+            str(path),
+        ]
+    ) == int(one_way)
+    report = as_object(load_json(capsys.readouterr().out))
+    assert report["coupled"] == []
+    assert report["one_way"] == ([["D1", "D0"]] if one_way else [])
+
+
+@pytest.mark.parametrize("bad", ["short", "boot", "count", "order"])
+def test_invalid_preflight(tmp_path: Path, bad: str) -> None:
+    rows = PULLS.read_text().splitlines()
+    if bad == "short":
+        rows.pop()
+    elif bad == "boot":
+        rows[1] = rows[1].replace("a1880d0b", "another")
+    elif bad == "count":
+        rows[1] = rows[1].replace('"D0":150', '"D0":151')
+    else:
+        rows[2], rows[3] = rows[3], rows[2]
+    path = tmp_path / "bad.jsonl"
+    path.write_text("\n".join(rows))
+    with pytest.raises(SystemExit) as exc:
+        preflight(path)
+    assert exc.value.code == 2
