@@ -13,6 +13,7 @@ import hashlib
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ci import generate_profile_header
 from ci.color_profile_generator import (
@@ -400,12 +401,10 @@ class TestCheckMode(unittest.TestCase):
 
     def test_check_fails_when_the_header_drifts(self: "TestCheckMode") -> None:
         # Without this the check could be a no-op and nothing would notice.
-        original = GENERATED.read_text(encoding="utf-8")
-        try:
-            GENERATED.write_text(original + "// drift\n", encoding="utf-8")
+        # Change the rendered date in this worker only. Other workers and C++
+        # builds may be reading the checked-in header at the same time.
+        with patch.object(generate_profile_header, "GENERATED_ON", "2000-01-01"):
             self.assertEqual(generate_profile_header.main(["--mode", "check"]), 1)
-        finally:
-            GENERATED.write_text(original, encoding="utf-8")
         self.assertEqual(generate_profile_header.main(["--mode", "check"]), 0)
 
     def test_rendering_is_deterministic(self: "TestCheckMode") -> None:
