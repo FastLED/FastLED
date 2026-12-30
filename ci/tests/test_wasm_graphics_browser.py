@@ -1336,8 +1336,10 @@ def test_gfx_auto_diameter_fits_spacing(graphics_page: Page) -> None:
 
 
 def test_auto_diameter_uses_closest_distinct_pair(graphics_page: Page) -> None:
-    result = graphics_page.evaluate(
-        """async () => {
+    result = cast(
+        dict[str, object],
+        graphics_page.evaluate(
+            """async () => {
           const { resolveAutoDiameter } = await import('/src/engine/autoDiameter.ts');
           const line = (x, diameter, explicitDiameterPx) => resolveAutoDiameter(
             {0: {strips: {0: {map: {x, y: x.map(() => 0)}, diameter}}}},
@@ -1358,6 +1360,7 @@ def test_auto_diameter_uses_closest_distinct_pair(graphics_page: Page) -> None:
             coincident: line([0, 0]).reason,
           };
         }"""
+        ),
     )
     assert result["mixed"] == pytest.approx([190 / 99, 190 / 1023])
     assert result["sparse"] == pytest.approx(760)
@@ -1365,6 +1368,6 @@ def test_auto_diameter_uses_closest_distinct_pair(graphics_page: Page) -> None:
     assert result["dense"] == pytest.approx(0.5)
     assert result["smallPackage"] == pytest.approx(0.25)
     assert result["overlap"] == "declared-overlap-clamped"
-    assert "will overlap" in result["override"]
+    assert "will overlap" in str(result["override"])
     assert result["duplicates"] == pytest.approx(760)
     assert result["coincident"] == "fallback-single-led"
