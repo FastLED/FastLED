@@ -36,6 +36,14 @@ void Processor::registerDetector(shared_ptr<Detector> detector) FL_NO_EXCEPT {
 
 Processor::~Processor() FL_NO_EXCEPT = default;
 
+Processor::AutoTask::AutoTask(const AutoTask&) FL_NO_EXCEPT {}
+
+Processor::AutoTask& Processor::AutoTask::operator=(const AutoTask&) FL_NO_EXCEPT {
+    return *this;
+}
+
+Processor::AutoTask::~AutoTask() FL_NO_EXCEPT { mHandle.cancel(); }
+
 void Processor::update(const Sample& sample) FL_NO_EXCEPT {
     // Signal conditioning pipeline: raw sample → conditioned sample
     Sample conditioned = sample;
@@ -980,11 +988,14 @@ shared_ptr<detector::Vibe> Processor::getVibeDetector() FL_NO_EXCEPT {
 shared_ptr<Processor> Processor::createWithAutoInput(
         shared_ptr<IInput> input) FL_NO_EXCEPT {
     auto processor = make_shared<Processor>();
+    if (!processor) {
+        return nullptr;
+    }
     processor->mAudioInput = input;
     // weak_ptr so the lambda doesn't prevent Processor destruction
     weak_ptr<Processor> weak = processor;
     weak_ptr<IInput> weakInput = input;
-    processor->mAutoTask = fl::task::every_ms(1).then([weak, weakInput]() {
+    processor->mAutoTask.mHandle = fl::task::every_ms(1).then([weak, weakInput]() {
         auto proc = weak.lock();
         auto inp = weakInput.lock();
         if (!proc || !inp) {

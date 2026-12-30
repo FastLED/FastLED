@@ -10,6 +10,7 @@
 #include "fl/stl/new.h"
 #include "fl/stl/function.h"
 #include "fl/stl/move.h"
+#include "fl/stl/vector.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -327,6 +328,77 @@ FL_TEST_CASE("frame task dispatch tolerates scheduler mutation [task]") {
 
     first.cancel();
     second.cancel();
+    scheduler.clear_all_tasks();
+}
+
+FL_TEST_CASE("timer dispatch tolerates scheduler mutation [task]") {
+    auto& scheduler = fl::task::Scheduler::instance();
+    scheduler.clear_all_tasks();
+
+    FL_SUBCASE("callback adds enough tasks to grow the list") {
+        int outer_count = 0;
+        int added_count = 0;
+        fl::vector<fl::task::Handle> added;
+        auto outer = fl::task::every_ms(1000).then([&]() {
+            ++outer_count;
+            for (int i = 0; i < 64; ++i) {
+                added.push_back(fl::task::every_ms(1000).then(
+                    [&added_count]() { ++added_count; }));
+            }
+        });
+        scheduler.update();
+        FL_CHECK_EQ(outer_count, 1);
+        FL_CHECK_EQ(added_count, 64);
+    }
+
+    FL_SUBCASE("callback cancels itself, an earlier and a later task") {
+        int counts[3] = {0, 0, 0};
+        fl::task::Handle tasks[3];
+        tasks[0] = fl::task::every_ms(0).then([&]() { ++counts[0]; });
+        tasks[1] = fl::task::every_ms(0).then([&]() {
+            ++counts[1];
+            for (fl::task::Handle& task : tasks) {
+                task.cancel();
+            }
+        });
+        tasks[2] = fl::task::every_ms(0).then([&]() { ++counts[2]; });
+        scheduler.update();
+        scheduler.update();
+        FL_CHECK_EQ(counts[0], 1);
+        FL_CHECK_EQ(counts[1], 1);
+        FL_CHECK_EQ(counts[2], 0);
+    }
+
+    FL_SUBCASE("callback removes other tasks through a nested update") {
+        int runs = 0;
+        auto earlier = fl::task::every_ms(1000).then([]() {});
+        bool nested = false;
+        auto outer = fl::task::every_ms(1000).then([&]() {
+            ++runs;
+            if (!nested) {
+                nested = true;
+                earlier.cancel();
+                scheduler.update();
+            }
+        });
+        int later_runs = 0;
+        auto later = fl::task::every_ms(1000).then([&]() { ++later_runs; });
+        scheduler.update();
+        FL_CHECK_EQ(runs, 1);
+        FL_CHECK_EQ(later_runs, 1);
+    }
+
+    FL_SUBCASE("callback clears the list") {
+        int after_count = 0;
+        auto clearing = fl::task::every_ms(1000).then(
+            [&scheduler]() { scheduler.clear_all_tasks(); });
+        auto after = fl::task::every_ms(1000).then(
+            [&after_count]() { ++after_count; });
+        scheduler.update();
+        scheduler.update();
+        FL_CHECK_EQ(after_count, 0);
+    }
+
     scheduler.clear_all_tasks();
 }
 

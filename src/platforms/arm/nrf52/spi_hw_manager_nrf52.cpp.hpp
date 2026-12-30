@@ -35,33 +35,27 @@ namespace detail {
 constexpr int PRIORITY_SPI_HW_4 = 7;   // Higher (4-lane quad-SPI)
 constexpr int PRIORITY_SPI_HW_2 = 6;   // Lower (2-lane dual-SPI)
 
-/// @brief Register nRF52 SpiHw2 instances
+/// @brief Register nRF52 SpiHw2 instance (uses SPIM0+SPIM1)
 static void addSpiHw2IfPossible() {
-    FL_DBG("nRF52: Registering SpiHw2 instances");
+    FL_DBG("nRF52: Registering SpiHw2 instance");
 
-    // nRF52 has multiple Timer/PPI combinations available
-    static auto controller0 = fl::make_shared<SPIDualNRF52>(0, "SPI0");
-    static auto controller1 = fl::make_shared<SPIDualNRF52>(1, "SPI1");
-
+    // Register one controller backed by SPIM0+SPIM1 (previously registered two
+    // instances aliasing the exact same SPIM0/1 and TIMER peripherals; #5919).
+    static auto controller0 = fl::make_shared<SPIDualNRF52>(0, "SPIM0+1");
     SpiHw2::registerInstance(controller0);
-    SpiHw2::registerInstance(controller1);
 
-    FL_DBG("nRF52: SpiHw2 instances registered");
+    FL_DBG("nRF52: SpiHw2 instance registered");
 }
 
 #if defined(FL_IS_NRF52840) || defined(FL_IS_NRF52833)
-/// @brief Register nRF52 SpiHw4 instances (NRF52840/52833 only)
+/// @brief Register nRF52 SpiHw4 instance (NRF52840/52833 only, uses SPIM0-3)
 static void addSpiHw4IfPossible() {
-    FL_DBG("nRF52: Registering SpiHw4 instances");
+    FL_DBG("nRF52: Registering SpiHw4 instance");
 
-    // nRF52 has multiple Timer/PPI combinations available
-    static auto controller0 = fl::make_shared<SPIQuadNRF52>(0, "SPI0");
-    static auto controller1 = fl::make_shared<SPIQuadNRF52>(1, "SPI1");
-
+    static auto controller0 = fl::make_shared<SPIQuadNRF52>(0, "SPIM0+1+2+3");
     SpiHw4::registerInstance(controller0);
-    SpiHw4::registerInstance(controller1);
 
-    FL_DBG("nRF52: SpiHw4 instances registered");
+    FL_DBG("nRF52: SpiHw4 instance registered");
 }
 #endif
 

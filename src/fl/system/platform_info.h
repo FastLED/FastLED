@@ -47,6 +47,14 @@ constexpr const char* platformName() FL_NO_EXCEPT {
     return "RP2040";
 #elif defined(FL_IS_ARM_LPC_845)
     return "LPC845 (Cortex-M0+)";
+#elif defined(FL_IS_NRF52840)
+    return "nRF52840 (Cortex-M4F)";
+#elif defined(FL_IS_NRF52833)
+    return "nRF52833 (Cortex-M4F)";
+#elif defined(FL_IS_NRF52832)
+    return "nRF52832 (Cortex-M4F)";
+#elif defined(FL_IS_NRF52)
+    return "nRF52 (Cortex-M4F)";
 #elif defined(FL_IS_AVR)
     return "AVR";
 #else

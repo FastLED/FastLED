@@ -7,6 +7,7 @@
 #include "fl/stl/shared_ptr.h"  // For shared_ptr
 #include "fl/stl/singleton.h"
 #include "fl/stl/mutex.h"
+#include "fl/log/log.h"
 #include "fl/stl/noexcept.h"
 
 namespace fl {
@@ -63,6 +64,9 @@ fl::size Bins::bands() const FL_NO_EXCEPT { return mBands; }
 fl::span<const float> Bins::raw() const FL_NO_EXCEPT { return mBinsRaw; }
 
 fl::span<const float> Bins::db() const FL_NO_EXCEPT {
+    if (mBinsRaw.empty()) {
+        return {}; // takes no buffer from the pool
+    }
     if (!mDbDirty) {
         return mBinsDb;
     }
@@ -70,15 +74,18 @@ fl::span<const float> Bins::db() const FL_NO_EXCEPT {
         mBinsDb = pool().acquire(mBands);
     }
     mBinsDb.resize(mBinsRaw.size());
-    for (fl::size i = 0; i < mBinsRaw.size(); ++i) {
+    for (fl::size i = 0; i < mBinsDb.size(); ++i) {
         float x = mBinsRaw[i];
         mBinsDb[i] = (x > 0.0f) ? 20.0f * fl::log10f(x) : 0.0f;
     }
-    mDbDirty = false;
+    mDbDirty = mBinsDb.size() != mBinsRaw.size(); // out of memory: try again
     return mBinsDb;
 }
 
 fl::span<const float> Bins::rawNormalized() const FL_NO_EXCEPT {
+    if (mBinsRaw.empty()) {
+        return {};
+    }
     if (!mNormalizedDirty) {
         return mBinsRawNormalized;
     }
@@ -86,11 +93,11 @@ fl::span<const float> Bins::rawNormalized() const FL_NO_EXCEPT {
         mBinsRawNormalized = pool().acquire(mBands);
     }
     mBinsRawNormalized.resize(mBinsRaw.size());
-    for (fl::size i = 0; i < mBinsRaw.size(); ++i) {
+    for (fl::size i = 0; i < mBinsRawNormalized.size(); ++i) {
         float norm = (i < mNormFactors.size()) ? mNormFactors[i] : 1.0f;
         mBinsRawNormalized[i] = mBinsRaw[i] * norm;
     }
-    mNormalizedDirty = false;
+    mNormalizedDirty = mBinsRawNormalized.size() != mBinsRaw.size();
     return mBinsRawNormalized;
 }
 
@@ -154,15 +161,19 @@ void Bins::setLinearParams(float linearFmin, float linearFmax) FL_NO_EXCEPT {
     mLinearFmax = linearFmax;
 }
 
-void Bins::setNormFactors(const fl::vector<float>& factors) FL_NO_EXCEPT {
+fl::vector<float>& Bins::norm_mut() FL_NO_EXCEPT {
     if (mNormFactors.capacity() == 0) {
         mNormFactors = pool().acquire(mBands);
     }
-    mNormFactors.resize(factors.size());
-    for (fl::size i = 0; i < factors.size(); ++i) {
+    mNormalizedDirty = true;
+    return mNormFactors;
+}
+
+void Bins::setNormFactors(const fl::vector<float>& factors) FL_NO_EXCEPT {
+    norm_mut().resize(factors.size());
+    for (fl::size i = 0; i < mNormFactors.size(); ++i) {
         mNormFactors[i] = factors[i];
     }
-    mNormalizedDirty = true;
 }
 
 FloatVectorPool& Bins::pool() FL_NO_EXCEPT {
@@ -209,14 +220,21 @@ struct FFT::ImplCache {
 
     ImplCache() FL_NO_EXCEPT : mMap(kDefaultMaxSize) {}
 
+    // Returns null when out of memory, or for a sample count without an FFT.
     fl::shared_ptr<Impl> get_or_create(const Args &args) FL_NO_EXCEPT {
+        if (args.samples <= 0) {
+            return fl::shared_ptr<Impl>();
+        }
         fl::lock_guard<fl::mutex> lock(mMutex);
         fl::shared_ptr<Impl> *val = mMap.find_value(args);
         if (val) {
             return *val;
         }
         fl::shared_ptr<Impl> fft = fl::make_shared<Impl>(args);
-        mMap[args] = fft;
+        if (!fft || !fft->ready()) {
+            return fl::shared_ptr<Impl>(); // not cached: try again next time
+        }
+        mMap.insert(args, fft);
         return fft;
     }
 
@@ -249,11 +267,36 @@ FFT::ImplCache &FFT::globalCache() FL_NO_EXCEPT {
 
 void FFT::run(const span<const fl::i16> &sample, Bins *out,
               const Args &args) FL_NO_EXCEPT {
+    runWith(sample, out, args, nullptr);
+}
+
+void FFT::run(const span<const fl::i16> &sample, Bins *out, const Args &args,
+              SpectraCache &cache) FL_NO_EXCEPT {
+    if (!cache.mSpectra) {
+        cache.mSpectra = Impl::makeSpectra();
+    }
+    runWith(sample, out, args, cache.mSpectra.get());
+}
+
+void FFT::runWith(const span<const fl::i16> &sample, Bins *out,
+                  const Args &args, Spectra *spectra) FL_NO_EXCEPT {
     Args args2 = args;
     args2.samples = sample.size();
     // Fetch cached impl (thread-safe), then run FFT outside the lock.
     fl::shared_ptr<Impl> impl = globalCache().get_or_create(args2);
-    impl->run(sample, out);
+    if (impl && impl->run(sample, out, spectra).ok) {
+        return;
+    }
+    FL_WARN("FFT: out of memory, or a bad sample count");
+    const fl::size bands = args.bands > 0 ? args.bands : 0;
+    out->clear();
+    out->raw_mut().resize(bands, 0.0f);
+    out->linear_mut().resize(bands, 0.0f);
+    if (out->raw().size() != out->linear().size()) {
+        out->clear(); // out of memory: both have the same size
+    }
+    out->setParams(args.fmin, args.fmax, args.sample_rate);
+    out->setLinearParams(args.fmin, args.fmax);
 }
 
 void FFT::clear() FL_NO_EXCEPT { globalCache().clear(); }

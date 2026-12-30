@@ -47,6 +47,7 @@ def test_guard_names_port_passed_as_keyword() -> None:
     assert "/dev/ttyUSB0" in str(excinfo.value)
 
 
+@pytest.mark.serial
 @pytest.mark.hardware
 def test_hardware_marker_restores_real_serial(real_serial_class) -> None:
     """The opt-out must hand back the genuine pyserial class, not the stub.
@@ -58,10 +59,12 @@ def test_hardware_marker_restores_real_serial(real_serial_class) -> None:
     assert isinstance(serial.Serial, type)
 
 
+@pytest.mark.serial
 def test_guard_restored_after_hardware_test(real_serial_class) -> None:
     """monkeypatch teardown must put the stub back.
 
-    Ordering-sensitive: this runs after the hardware-marked test above. If the
+    Ordering-sensitive: this runs after the hardware-marked test above, and
+    `serial` keeps both in the same process when the suite runs in several. If the
     opt-out leaked, every later test in the session would silently lose the
     guard.
     """

@@ -74,10 +74,26 @@ FL_TEST_CASE("fl::thread - move semantics") {
     FL_REQUIRE(executed.load());
 }
 
+namespace {
+// Tells the test that a detached thread is over. As a thread_local, its
+// destructor runs after the thread's function and arguments are gone.
+struct SignalOnThreadExit {
+    fl::atomic<bool>* exited = nullptr;
+    ~SignalOnThreadExit() {
+        if (exited) {
+            exited->store(true);
+        }
+    }
+};
+} // anonymous namespace
+
 FL_TEST_CASE("fl::thread - detach") {
     fl::atomic<bool> started(false);
+    fl::atomic<bool> exited(false);
 
-    fl::thread t([&started]() {
+    fl::thread t([&started, &exited]() {
+        thread_local SignalOnThreadExit at_exit; // ok thread_local - need its destructor
+        at_exit.exited = &exited;
         started.store(true);
         // Thread does some work
         for (volatile int i = 0; i < 1000000; ++i) {}
@@ -87,10 +103,12 @@ FL_TEST_CASE("fl::thread - detach") {
     t.detach();
     FL_REQUIRE(!t.joinable());
 
-    // Wait for thread to start
-    while (!started.load()) {
+    // Wait for the thread to end, not only to start: the runner unloads this
+    // library after the last test, and the thread must not run its code then.
+    while (!exited.load()) {
         fl::this_thread::yield();
     }
+    FL_REQUIRE(started.load());
 }
 
 FL_TEST_CASE("fl::thread - hardware_concurrency") {

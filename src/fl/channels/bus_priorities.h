@@ -7,10 +7,6 @@
 /// Each `BusTraits<B>::registerWithManager()` reads its priority from this
 /// table to keep the values centralized rather than scattered across
 /// per-driver headers and the legacy `initChannelDrivers()` body.
-///
-/// The values mirror the priorities historically defined in
-/// `src/platforms/esp/32/drivers/channel_manager_esp32.cpp.hpp` so behavior
-/// is unchanged for legacy auto-registered builds.
 
 #include "fl/channels/bus.h"
 #include "fl/stl/stdint.h"
@@ -36,11 +32,6 @@ namespace fl {
 /// constant expressions if needed. Buses without a registered priority fall
 /// back to 0.
 constexpr int default_bus_priority(Bus b, fl::u8 which) FL_NO_EXCEPT {
-    // FORCE-style overrides (FASTLED_ESP32_FORCE_*) are intentionally not
-    // applied here -- the legacy initChannelDrivers() retains its own
-    // priority-bumping logic for backward compatibility. This table is the
-    // baseline used by the new enableDrivers<>() opt-in API.
-    //
     // Secondary FLEX_IO instances sit one below the primary so the
     // manager fills the primary bank first and overflows to the
     // secondary (classic-ESP32 I2S0 second bank, ESP32-P4 LCD_RGB —

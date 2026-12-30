@@ -16,7 +16,11 @@
 #include "fl/stl/stdint.h"
 #include "fl/stl/string.h"
 #include "fl/stl/strstream.h"
+#include "fl/stl/malloc.h"
+#include "fl/stl/thread.h"
 #include "fl/stl/vector.h"
+#include "tests/unit/fl/audio/test_helpers.h"
+#include "third_party/cq_kernel/kiss_fft.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -27,6 +31,271 @@ FL_TEST_FILE(FL_FILEPATH) {
 //   FASTLED_FFT_DOUBLE - 64-bit floating point
 
 
+
+FL_TEST_CASE("an FFT that cannot run writes silence and is not cached") {
+    using namespace fl::audio::fft;
+    fl::vector<fl::i16> tone(512, 1000);
+    for (fl::size i = 0; i < tone.size(); i += 8) {
+        tone[i] = -1000; // so that no mode sees only a constant level
+    }
+    const Mode modes[] = {Mode::LOG_REBIN, Mode::CQ_NAIVE, Mode::CQ_OCTAVE,
+                          Mode::CQ_HYBRID};
+    // There is no plan for an odd number of samples.
+    for (int samples = 0; samples <= 511; samples += 511) {
+        for (Mode mode : modes) {
+            FFT fft;
+            Bins out(8); // the result has as many bands as Args asks for
+            // The silence must replace the result of an earlier run.
+            fft.run(tone, &out, Args(512, 4, 100.0f, 5000.0f, 22050, mode));
+            float earlier = 0.0f;
+            for (float bin : out.raw()) {
+                earlier += bin;
+            }
+            FL_REQUIRE_GT(earlier, 0.0f);
+            fft.clear();
+            fft.run(fl::span<const fl::i16>(tone.data(), samples), &out,
+                    Args(samples, 4, 200.0f, 4000.0f, 44100, mode));
+            FL_CHECK_EQ(fft.size(), 0u);
+            FL_REQUIRE_EQ(out.raw().size(), 4u);
+            FL_REQUIRE_EQ(out.linear().size(), 4u);
+            for (int i = 0; i < 4; ++i) {
+                FL_CHECK_EQ(out.raw()[i], 0.0f);
+                FL_CHECK_EQ(out.linear()[i], 0.0f);
+            }
+            FL_CHECK_EQ(out.fmin(), 200.0f);
+            FL_CHECK_EQ(out.fmax(), 4000.0f);
+            FL_CHECK_EQ(out.sampleRate(), 44100);
+            FL_CHECK_EQ(out.linearFmin(), 200.0f);
+            FL_CHECK_EQ(out.linearFmax(), 4000.0f);
+        }
+    }
+}
+
+FL_TEST_CASE("an FFT that cannot run writes silence with a shared cache too") {
+    using namespace fl::audio::fft;
+    fl::vector<fl::i16> tone(512);
+    for (int i = 0; i < 512; ++i) {
+        tone[i] = static_cast<fl::i16>(8000.0f * fl::sinf(0.1f * i));
+    }
+    const Args args(512, 4, 100.0f, 5000.0f, 22050, Mode::LOG_REBIN);
+    FFT fft;
+    SpectraCache cache;
+    Bins before(4), odd(4), after(4);
+    fft.run(tone, &before, args, cache);
+    // The cache holds a transform now; it must not stand in for this one.
+    fft.run(fl::span<const fl::i16>(tone.data(), 511), &odd, args, cache);
+    fft.run(tone, &after, args, cache);
+    float loudest = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        loudest = fl::max(loudest, before.raw()[i]);
+        FL_CHECK_EQ(odd.raw()[i], 0.0f);
+        FL_CHECK_EQ(after.raw()[i], before.raw()[i]);
+    }
+    FL_CHECK_GT(loudest, 0.0f);
+}
+
+FL_TEST_CASE("a shared transform without memory of its own") {
+    using namespace fl::audio::fft;
+    const fl::audio::Sample sample = fl::audio::test::makeSample(1000.0f, 0);
+    const fl::span<const fl::i16> tone = sample.pcm();
+    const Mode modes[] = {Mode::LOG_REBIN, Mode::CQ_NAIVE};
+    for (int m = 0; m < 2; ++m) {
+        const Args args(512, 16, 100.0f, 5000.0f, 44100, modes[m]);
+        const Args other(512, 16, 100.0f, 5000.0f, 44100, modes[1 - m]);
+        FFT fft;
+        Bins expected(16);
+        fft.run(tone, &expected, args);
+        float total = 0.0f;
+        for (float bin : expected.raw()) {
+            total += bin;
+        }
+        FL_REQUIRE_GT(total, 0.0f);
+
+        Bins shared(16);
+        Bins alone(16);
+        Bins fresh(16);
+        fft.run(tone, &shared, args); // the outputs have their memory
+        fft.run(tone, &alone, args);
+        fft.run(tone, &fresh, args);
+        fl::thread worker([&]() {
+            SpectraCache cache;
+            {
+                // A new thread has no buffers yet: silence.
+                fl::audio::test::FullHeap heap;
+                fft.run(tone, &fresh, args);
+            }
+            fft.run(tone, &shared, Args(512, 16, 100.0f, 5000.0f, 44100,
+                                        Mode::LOG_REBIN));
+            fft.run(tone, &shared, other, cache);
+            // The cache exists, but not the transform for `args`. The buffers of
+            // this thread serve instead, whichever mode sized them.
+            fl::audio::test::FullHeap heap;
+            fft.run(tone, &shared, args, cache);
+            fft.run(tone, &alone, args);
+        });
+        worker.join();
+        FL_CHECK_GT(fl::audio::test::FullHeap::refusals(), 0);
+        FL_REQUIRE_EQ(shared.raw().size(), 16u);
+        FL_REQUIRE_EQ(shared.linear().size(), 16u);
+        FL_REQUIRE_EQ(alone.raw().size(), 16u);
+        FL_REQUIRE_EQ(fresh.raw().size(), 16u);
+        FL_REQUIRE_EQ(fresh.linear().size(), 16u);
+        for (int i = 0; i < 16; ++i) {
+            FL_CHECK_EQ(shared.raw()[i], expected.raw()[i]);
+            FL_CHECK_EQ(shared.linear()[i], expected.linear()[i]);
+            FL_CHECK_EQ(alone.raw()[i], expected.raw()[i]);
+            FL_CHECK_EQ(fresh.raw()[i], 0.0f);
+            FL_CHECK_EQ(fresh.linear()[i], 0.0f);
+        }
+    }
+}
+
+namespace {
+int gMallocsLeft = -1;  // negative: no limit
+bool gMallocRefused = false;
+bool allowMalloc(size_t) FL_NO_EXCEPT {
+    if (gMallocsLeft < 0) return true;
+    if (gMallocsLeft == 0) {
+        gMallocRefused = true;
+        return false;
+    }
+    --gMallocsLeft;
+    return true;
+}
+
+float difference(fl::span<const float> a, fl::span<const float> b) FL_NO_EXCEPT {
+    FL_REQUIRE_EQ(a.size(), b.size());
+    float sum = 0.0f;
+    for (fl::size i = 0; i < a.size(); ++i) {
+        sum += fl::abs(a[i] - b[i]);
+    }
+    return sum;
+}
+
+// Runs one FFT that gets `budget` allocations. Returns false when that was
+// enough. A new thread has no scratch buffers yet. Afterwards, with enough
+// memory, the same FFT has to work: a half-built one must not be in the cache.
+bool runShortOfMemory(fl::audio::fft::Mode mode, int samples, int budget) {
+    using namespace fl::audio::fft;
+    const fl::vector<fl::i16> tone(samples, 1000);
+    const Args args(samples, 24, 100.0f, 5000.0f, 22050, mode);
+    FFT fft;
+    fft.clear();
+    Bins expected(24);
+    fft.run(tone, &expected, args);
+    fft.clear();
+    // Bins reuse up to 32 old buffers. Take them all.
+    fl::vector<Bins> taken(32, Bins(24));
+    for (Bins &bins : taken) {
+        fft.run(fl::span<const fl::i16>(), &bins, args);
+    }
+    Bins out(24);
+    fl::thread worker([&]() {
+        gMallocRefused = false;
+        gMallocsLeft = budget;
+        fft.run(tone, &out, args);
+        out.db();
+        out.rawNormalized();
+        gMallocsLeft = -1;
+    });
+    worker.join();
+    FL_CHECK_EQ(out.raw().size(), out.linear().size());
+    const fl::vector<float> zeros(out.raw().size(), 0.0f);
+    const bool silent = difference(out.raw(), zeros) == 0.0f;
+    if (silent) {
+        FL_CHECK_EQ(difference(out.db(), zeros), 0.0f);
+        FL_CHECK_EQ(difference(out.rawNormalized(), zeros), 0.0f);
+    } else {
+        FL_CHECK_EQ(difference(out.raw(), expected.raw()), 0.0f);
+        FL_CHECK_EQ(difference(out.db(), expected.db()), 0.0f);
+        FL_CHECK_EQ(difference(out.rawNormalized(), expected.rawNormalized()), 0.0f);
+    }
+
+    Bins again(24);
+    fft.run(tone, &again, args);
+    FL_CHECK_EQ(difference(again.raw(), expected.raw()), 0.0f);
+    return gMallocRefused;
+}
+} // namespace
+
+FL_TEST_CASE("an FFT survives every failing allocation") {
+    using namespace fl::audio::fft;
+    fl::libc_impl::set_malloc_hook(allowMalloc);
+    const Mode modes[] = {Mode::LOG_REBIN, Mode::CQ_NAIVE, Mode::CQ_OCTAVE,
+                          Mode::CQ_HYBRID};
+    for (Mode mode : modes) {
+        int budget = 0;
+        while (budget < 1000 && runShortOfMemory(mode, 512, budget)) {
+            ++budget;
+        }
+        FL_CHECK_GT(budget, 5);
+        FL_CHECK_LT(budget, 1000);
+    }
+    // 448 = 2^6 * 7 needs the butterfly for any radix.
+    for (Mode mode : modes) {
+        int budget = 0;
+        while (budget < 1000 && runShortOfMemory(mode, 448, budget)) {
+            ++budget;
+        }
+        FL_CHECK_LT(budget, 1000);
+    }
+    fl::libc_impl::set_malloc_hook(nullptr);
+}
+
+FL_TEST_CASE("bins without values take no buffers of others") {
+    using namespace fl::audio::fft;
+    const fl::vector<fl::i16> tone(512, 1000);
+    const Args args(512, 24, 100.0f, 5000.0f, 22050, Mode::LOG_REBIN);
+    Bins expected(24);
+    {
+        // Gives the pool all the buffers it holds.
+        fl::vector<Bins> used(12, Bins(24));
+        for (Bins &bins : used) {
+            FFT().run(tone, &bins, args);
+        }
+        expected = used[0];
+    }
+    const fl::vector<Bins> empty(40, Bins(0));
+    Bins out(24);
+    fl::libc_impl::set_malloc_hook(allowMalloc);
+    gMallocsLeft = 0;
+    for (const Bins &bins : empty) {
+        bins.db();
+        bins.rawNormalized();
+    }
+    FFT().run(tone, &out, args);
+    gMallocsLeft = -1;
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE_EQ(out.raw().size(), expected.raw().size());
+    FL_CHECK_EQ(difference(out.raw(), expected.raw()), 0.0f);
+}
+
+FL_TEST_CASE("CQ_HYBRID works without a bass FFT for its sample count") {
+    using namespace fl::audio::fft;
+    // 520 / 8 = 65 samples for the bass, and there is no plan for an odd count.
+    fl::vector<fl::i16> tone(520);
+    for (fl::size i = 0; i < tone.size(); ++i) {
+        tone[i] = static_cast<fl::i16>(10000 * fl::sinf(static_cast<float>(i)));
+    }
+    Bins out(24);
+    FFT().run(tone, &out, Args(520, 24, 100.0f, 5000.0f, 22050, Mode::CQ_HYBRID));
+    const fl::vector<float> zeros(24, 0.0f);
+    FL_CHECK_GT(difference(out.raw(), zeros), 0.0f);
+    FL_CHECK_GT(difference(out.linear(), zeros), 0.0f);
+}
+
+FL_TEST_CASE("a one-point transform stays inside its plan") {
+    kiss_fft_cfg cfg = kiss_fft_alloc(1, 0, nullptr, nullptr);
+    FL_REQUIRE(cfg != nullptr);
+    kiss_fft_cpx in;
+    kiss_fft_cpx out;
+    in.r = 3;
+    in.i = 4;
+    kiss_fft(cfg, &in, &out); // the sanitizer build checks the bounds
+    fl::free(cfg);
+    FL_CHECK_EQ(out.r, in.r);
+    FL_CHECK_EQ(out.i, in.i);
+}
 
 FL_TEST_CASE("fft tester 512") {
     int16_t buffer[512] = {0};

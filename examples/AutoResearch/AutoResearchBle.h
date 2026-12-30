@@ -24,7 +24,7 @@
 // board that actually answered. It was hardcoded "FastLED-C6", which meant an
 // RP2350W advertised under a C6 name and the scan log reported the wrong chip.
 #ifndef AUTORESEARCH_BLE_DEVICE_NAME
-#if defined(FL_IS_RP2350)
+#if defined(FL_IS_RP2350)  // ok platform specific - the host scan matches this name, so it must name the bench board
 #define AUTORESEARCH_BLE_DEVICE_NAME "FastLED-RP2350"
 #elif defined(FL_IS_RP2040)
 #define AUTORESEARCH_BLE_DEVICE_NAME "FastLED-RP2040"

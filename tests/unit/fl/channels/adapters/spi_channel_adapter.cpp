@@ -80,9 +80,9 @@ public:
         mInitialized = false;
     }
 
-    DMABuffer acquireDMABuffer(size_t size) override {
+    DMABuffer acquireDMABuffer(size_t bytes_per_lane) override {
         mAcquireBufferCalled = true;
-        mLastBuffer = DMABuffer(size);
+        mLastBuffer = DMABuffer(bytes_per_lane * mLaneCount);
         return mLastBuffer;
     }
 

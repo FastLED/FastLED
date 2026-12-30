@@ -7,8 +7,11 @@
 //   2) promotes the inner-loop multiply to i64 before the >>15 shift.
 // These tests cover both halves of the fix.
 
+#include "fl/math/wave/wave_perf_bench.h"
 #include "fl/math/wave/wave_row_kernel.h"
 #include "fl/math/wave/wave_simulation_real.h"
+#include "fl/stl/allocator.h"
+#include "fl/stl/malloc.h"
 #include "fl/stl/vector.h"
 #include "test.h"
 
@@ -403,6 +406,110 @@ FL_TEST_CASE("WaveSimulation2D_Real::update matches a scalar reference grid") {
         }
         FL_CHECK_EQ(mismatches, 0);
     }
+}
+
+// A heap that is full for anything of 4 KB or more, after `sLargeLeft` of them.
+int sLargeLeft = 0;
+void* fullHeapMalloc(fl::size size) {
+    if (size >= 4096 && sLargeLeft-- <= 0) return nullptr;
+    return fl::malloc(size);
+}
+void plainFree(void* ptr) { fl::free(ptr); }
+
+struct FullHeap {
+    explicit FullHeap(int large_left) {
+        sLargeLeft = large_left;
+        SetPSRamAllocator(fullHeapMalloc, plainFree);
+    }
+    ~FullHeap() { SetPSRamAllocator(fl::malloc, plainFree); }
+};
+
+FL_TEST_CASE("WaveSimulation2D_Real survives a grid that does not fit in memory") {
+    // No grid fits, then only the first of the two.
+    for (int large_left = 0; large_left < 2; ++large_left) {
+        FullHeap heap(large_left);
+        WaveSimulation2D_Real sim(64, 64);
+        FL_CHECK_FALSE(sim.valid());
+        FL_CHECK_FALSE(sim.has(0, 0));
+        sim.setf(3, 3, 1.0f);
+        sim.update();
+        FL_CHECK_EQ(sim.geti16(3, 3), 0);
+        FL_CHECK_EQ(sim.geti16Previous(3, 3), 0);
+    }
+    WaveSimulation2D_Real sim(64, 64);
+    FL_CHECK(sim.valid());
+    FL_CHECK(WaveSimulation2D_Real(WaveSimulation2D_Real::InternalStorage{}, 8, 8).valid());
+}
+
+FL_TEST_CASE("WaveSimulation2D_Real refuses a size that wraps around") {
+    // W + 2 or H + 2 is 0 or 1 in 32 bits.
+    FL_CHECK_FALSE(WaveSimulation2D_Real(0xFFFFFFFEu, 1).valid());
+    FL_CHECK_FALSE(WaveSimulation2D_Real(0xFFFFFFFFu, 1).valid());
+    FL_CHECK_FALSE(WaveSimulation2D_Real(1, 0xFFFFFFFEu).valid());
+}
+
+FL_TEST_CASE("WaveSimulation2D_Real copies are valid only with both grids") {
+    WaveSimulation2D_Real sim(64, 64);
+    sim.setStencil(LaplacianStencil::NinePointIsotropic);
+    sim.setHalfDuplex(false);
+    sim.setXCylindrical(true);
+    sim.setSpeed(0.3f);
+    sim.setDampening(5);
+    sim.setf(0, 9, 1.0f);
+    sim.update();
+    for (int large_left = 0; large_left < 2; ++large_left) {
+        FullHeap heap(large_left);
+        WaveSimulation2D_Real copy(sim);
+        FL_CHECK_FALSE(copy.valid());
+        copy.update();
+        // This heap grows without realloc(), which FullHeap cannot refuse.
+        WaveSimulation2D_Real assigned(WaveSimulation2D_Real::PsramStorage{}, 8, 8);
+        sLargeLeft = large_left;
+        assigned = sim;
+        FL_CHECK_FALSE(assigned.valid());
+        FL_CHECK_EQ(assigned.geti16(3, 3), 0);
+    }
+    // A complete copy goes on like the original.
+    WaveSimulation2D_Real copy(sim);
+    WaveSimulation2D_Real assigned(8, 8);
+    assigned = sim;
+    FL_CHECK(copy.valid());
+    FL_CHECK(assigned.valid());
+    for (int step = 0; step < 5; ++step) {
+        sim.update();
+        copy.update();
+        assigned.update();
+    }
+    int mismatches = 0;
+    for (u32 y = 0; y < 64; ++y) {
+        for (u32 x = 0; x < 64; ++x) {
+            mismatches += copy.geti16(x, y) != sim.geti16(x, y);
+            mismatches += assigned.geti16(x, y) != sim.geti16(x, y);
+        }
+    }
+    FL_CHECK_EQ(mismatches, 0);
+}
+
+FL_TEST_CASE("wave perf bench reports an error instead of crashing") {
+    const LaplacianStencil five = LaplacianStencil::FivePoint;
+    {
+        FullHeap heap(0);
+        const auto one = wave_perf::runWavePerf(64, 64, 2, five);
+        FL_CHECK_FALSE(one.success);
+        FL_CHECK_EQ(fl::string(one.error), fl::string("out_of_memory"));
+        const auto loads = wave_perf::runWavePerfLoadsOnly(64, 64, 2, five);
+        FL_CHECK_FALSE(loads.success);
+        FL_CHECK_EQ(fl::string(loads.error), fl::string("out_of_memory"));
+        const auto repeat = wave_perf::runWavePerfRepeat(64, 64, 2, 2, five);
+        FL_CHECK_FALSE(repeat.success);
+        FL_CHECK_EQ(fl::string(repeat.error), fl::string("out_of_memory"));
+    }
+    FL_CHECK_EQ(fl::string(wave_perf::runWavePerf(2, 64, 2, five).error),
+                fl::string("out_of_range"));
+    FL_CHECK(wave_perf::runWavePerf(16, 16, 2, five).success);
+    FL_CHECK(wave_perf::fitsTimeBudget(1000000, 20000, 100));
+    FL_CHECK_FALSE(wave_perf::fitsTimeBudget(1000001, 20000, 100));
+    FL_CHECK_FALSE(wave_perf::fitsTimeBudget(0, 100000, 100000));  // over 32 bits
 }
 
 }  // FL_TEST_FILE
