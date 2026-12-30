@@ -68,9 +68,16 @@ fl::string HttpStreamTransport::idToString(const fl::json& id) FL_NO_EXCEPT {
     return id.to_string();
 }
 
-void HttpStreamTransport::parseChunkedMessages() FL_NO_EXCEPT {
+void HttpStreamTransport::consumeReceived(fl::span<const u8> data) FL_NO_EXCEPT {
+    mReader.feed(data);
+    if (const char* error = parseChunkedMessages(mReader)) {
+        disconnectWithError(error);
+    }
+}
+
+const char* HttpStreamTransport::parseChunkedMessages(ChunkedReader& reader) FL_NO_EXCEPT {
     for (;;) {
-        size_t chunkSize = mReader.nextChunkSize();
+        size_t chunkSize = reader.nextChunkSize();
         if (chunkSize == 0) {
             break;
         }
@@ -85,13 +92,12 @@ void HttpStreamTransport::parseChunkedMessages() FL_NO_EXCEPT {
             if (heapBuf.size() < chunkSize) {
                 // Fail explicitly rather than leaving an unpopped chunk
                 // blocking all subsequent messages.
-                disconnectWithError("Chunk buffer allocation failed");
-                break;
+                return "Chunk buffer allocation failed";
             }
             outSpan = heapBuf;
         }
 
-        ChunkedReadResult result = mReader.readChunk(outSpan);
+        ChunkedReadResult result = reader.readChunk(outSpan);
         if (!result.hasData()) {
             break;
         }
@@ -127,9 +133,7 @@ void HttpStreamTransport::parseChunkedMessages() FL_NO_EXCEPT {
     }
     // A single receive can contain valid replies followed by a malformed
     // chunk size. Only fail calls still pending after dispatching those replies.
-    if (mReader.hasError()) {
-        disconnectWithError("Malformed chunk size");
-    }
+    return reader.hasError() ? "Malformed chunk size" : nullptr;
 }
 
 bool HttpStreamTransport::resolveRpc(const fl::json& msg, const fl::string& idKey) FL_NO_EXCEPT {
@@ -277,7 +281,6 @@ fl::optional<fl::json> HttpStreamTransport::readRequest() FL_NO_EXCEPT {
 
     // Process incoming data and drain into queue
     processIncomingData();
-    parseChunkedMessages();
 
     // Pop from incoming queue
     if (mIncomingQueue.empty()) {
@@ -359,7 +362,6 @@ void HttpStreamTransport::update(u32 currentTimeMs) FL_NO_EXCEPT {
 
     // Process incoming data and drain messages (resolves promises)
     processIncomingData();
-    parseChunkedMessages();
 }
 
 void HttpStreamTransport::setOnConnect(StateCallback callback) FL_NO_EXCEPT {
@@ -470,7 +472,7 @@ bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
     }
 
     // Feed data to chunked reader
-    mReader.feed(rxSpan.subspan(0, static_cast<size_t>(bytesRead)));
+    consumeReceived(rxSpan.subspan(0, static_cast<size_t>(bytesRead)));
 
     return true;
 }

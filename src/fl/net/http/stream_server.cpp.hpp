@@ -169,6 +169,18 @@ int HttpStreamServer::recvData(fl::span<u8> buffer) FL_NO_EXCEPT {
             continue;  // Skip clients that haven't completed HTTP handshake
         }
 
+        // A single read may have included body bytes after the handshake.
+        if (!state->pendingData.empty()) {
+            const size_t count = state->pendingData.size() < buffer.size()
+                ? state->pendingData.size() : buffer.size();
+            for (size_t i = 0; i < count; ++i) {
+                buffer[i] = state->pendingData[i];
+            }
+            state->pendingData.erase_range(state->pendingData.begin(), count);
+            mLastProcessedClientId = clientId;
+            return static_cast<u16>(count);  // At most one 256-byte header read.
+        }
+
         // Try to receive data from this client
         int received = mNativeServer->recv(clientId, buffer);
         if (received > 0) {
@@ -178,6 +190,27 @@ int HttpStreamServer::recvData(fl::span<u8> buffer) FL_NO_EXCEPT {
     }
 
     return 0;  // No data available from any client
+}
+
+void HttpStreamServer::consumeReceived(fl::span<const u8> data) FL_NO_EXCEPT {
+    const u32 clientId = mLastProcessedClientId;
+    auto it = mClientStates.find(clientId);
+    if (it == mClientStates.end()) {
+        return;
+    }
+    if (!it->second.reader) {
+        it->second.reader = fl::make_shared<ChunkedReader>();
+    }
+    // A reply callback can remove a client or move the map's storage.
+    auto reader = it->second.reader;
+    if (!reader) {
+        disconnectClient(clientId);
+        return;
+    }
+    reader->feed(data);
+    if (parseChunkedMessages(*reader)) {
+        disconnectClient(clientId);
+    }
 }
 
 void HttpStreamServer::triggerReconnect() FL_NO_EXCEPT {
@@ -218,9 +251,20 @@ bool HttpStreamServer::readHttpRequestHeader(u32 clientId) FL_NO_EXCEPT {
         if (state->headerBuffer.size() >= 4) {
             size_t pos = state->headerBuffer.find("\r\n\r\n");
             if (pos != fl::string::npos) {
+                const size_t extra = state->headerBuffer.size() - (pos + 4);
+                if (extra != 0) {
+                    state->pendingData.insert(state->pendingData.end(),
+                                              buffer + received - extra, buffer + received);
+                    state->headerBuffer.resize(pos + 4);
+                }
                 break;
             }
         }
+    }
+
+    if (state->headerBuffer.find("\r\n\r\n") == fl::string::npos) {
+        disconnectClient(clientId);
+        return false;
     }
 
     // Validate the header directly (don't use HttpRequestParser which waits for

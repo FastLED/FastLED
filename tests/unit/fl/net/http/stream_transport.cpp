@@ -348,10 +348,10 @@ FL_TEST_CASE("HttpStreamTransport: completed replies survive a malformed next ch
     transport.update(0);
 
     FL_CHECK_FALSE(transport.isConnected());
-    FL_CHECK(pending.is_completed());
+    FL_CHECK_TRUE(pending.is_completed());
     FL_CHECK_FALSE(pending.is_resolved());
-    FL_REQUIRE(completed.is_resolved());
-    FL_CHECK(completed.value()["result"].as_int() == 42);
+    FL_REQUIRE_TRUE(completed.is_resolved());
+    FL_CHECK_EQ(completed.value()["result"].as_int().value(), 42);
 }
 
 FL_TEST_CASE("HttpStreamTransport: response ids retain width and JSON type") {
@@ -365,12 +365,12 @@ FL_TEST_CASE("HttpStreamTransport: response ids retain width and JSON type") {
     transport.injectRecvChunk(R"({"id":1,"result":1})");
     transport.update(0);
 
-    FL_REQUIRE(large.is_resolved());
-    FL_REQUIRE(text.is_resolved());
-    FL_REQUIRE(small.is_resolved());
-    FL_CHECK(large.value()["result"].as_int() == 2);
-    FL_CHECK(text.value()["result"].as_int() == 3);
-    FL_CHECK(small.value()["result"].as_int() == 1);
+    FL_REQUIRE_TRUE(large.is_resolved());
+    FL_REQUIRE_TRUE(text.is_resolved());
+    FL_REQUIRE_TRUE(small.is_resolved());
+    FL_CHECK_EQ(large.value()["result"].as_int().value(), 2);
+    FL_CHECK_EQ(text.value()["result"].as_int().value(), 3);
+    FL_CHECK_EQ(small.value()["result"].as_int().value(), 1);
 }
 
 FL_TEST_CASE("HttpStreamTransport: Error Handling") {

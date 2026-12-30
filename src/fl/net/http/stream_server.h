@@ -4,7 +4,8 @@
 
 #include "fl/net/http/stream_transport.h"
 #include "fl/stl/asio/http/native_server.h"  // IWYU pragma: keep
-#include "fl/stl/asio/http/http_parser.h"
+#include "fl/net/http/chunked_encoding.h"
+#include "fl/stl/shared_ptr.h"
 #include "fl/stl/string.h"
 #include "fl/stl/unique_ptr.h"
 #include "fl/stl/flat_map.h"
@@ -78,6 +79,8 @@ protected:
     /// @return Number of bytes received, or -1 on error
     int recvData(fl::span<u8> buffer) FL_NO_EXCEPT override;
 
+    void consumeReceived(fl::span<const u8> data) FL_NO_EXCEPT override;
+
     /// Trigger reconnection (for server: disconnect all and restart)
     void triggerReconnect() FL_NO_EXCEPT override;
 
@@ -87,7 +90,7 @@ private:
         u32 clientId;
         bool httpHeaderReceived;
         bool httpHeaderSent;
-        HttpRequestParser requestParser;
+        fl::shared_ptr<ChunkedReader> reader;
         fl::vector<u8> pendingData;  // Data waiting to be processed
         fl::string headerBuffer;     // Accumulates partial HTTP header reads
 
@@ -96,7 +99,6 @@ private:
             : clientId(0)
             , httpHeaderReceived(false)
             , httpHeaderSent(false)
-            , requestParser()
             , pendingData()
         {
         }
@@ -105,7 +107,6 @@ private:
             FL_NO_EXCEPT : clientId(id)
             , httpHeaderReceived(false)
             , httpHeaderSent(false)
-            , requestParser()
             , pendingData()
         {
         }

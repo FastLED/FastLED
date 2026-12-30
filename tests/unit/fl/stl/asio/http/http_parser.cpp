@@ -431,8 +431,8 @@ FL_TEST_CASE("HttpRequestParser - Rejects invalid, overflowing, and conflicting 
     for (const char* req : badRequests) {
         HttpRequestParser parser;
         parser.feed(asSpan(req));
-        FL_CHECK(parser.isComplete());
-        FL_CHECK(parser.hasError());
+        FL_CHECK_TRUE(parser.isComplete());
+        FL_CHECK_TRUE(parser.hasError());
         FL_CHECK_FALSE(parser.getRequest());
         FL_CHECK_FALSE(parser.hasError());
     }
@@ -442,7 +442,7 @@ FL_TEST_CASE("HttpRequestParser - Rejects invalid, overflowing, and conflicting 
     const char* dupSame =
         "POST / HTTP/1.1\r\nContent-Length: 5\r\ncontent-length: 5\r\n\r\nhello";
     parser.feed(asSpan(dupSame));
-    FL_CHECK(parser.isComplete());
+    FL_CHECK_TRUE(parser.isComplete());
     FL_CHECK_FALSE(parser.hasError());
     auto ok = parser.getRequest();
     FL_REQUIRE(ok);
@@ -450,11 +450,11 @@ FL_TEST_CASE("HttpRequestParser - Rejects invalid, overflowing, and conflicting 
 
     // Parser remains reusable after rejecting a bad request.
     parser.feed(asSpan("POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n"));
-    FL_CHECK(parser.isComplete());
-    FL_CHECK(parser.hasError());
+    FL_CHECK_TRUE(parser.isComplete());
+    FL_CHECK_TRUE(parser.hasError());
     FL_CHECK_FALSE(parser.getRequest());
     parser.feed(asSpan("GET /ok HTTP/1.1\r\n\r\n"));
-    FL_CHECK(parser.isComplete());
+    FL_CHECK_TRUE(parser.isComplete());
     FL_CHECK_FALSE(parser.hasError());
     auto recovered = parser.getRequest();
     FL_REQUIRE(recovered);
@@ -482,8 +482,8 @@ FL_TEST_CASE("HttpResponseParser - Rejects invalid status codes and Content-Leng
     for (const char* resp : badResponses) {
         HttpResponseParser parser;
         parser.feed(asSpan(resp));
-        FL_CHECK(parser.isComplete());
-        FL_CHECK(parser.hasError());
+        FL_CHECK_TRUE(parser.isComplete());
+        FL_CHECK_TRUE(parser.hasError());
         FL_CHECK_FALSE(parser.getResponse());
         FL_CHECK_FALSE(parser.hasError());
     }
