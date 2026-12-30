@@ -2,6 +2,7 @@
 
 #include "fl/stl/unique_ptr.h"
 #include "fl/stl/int.h"
+#include "fl/stl/malloc.h"
 
 #include "fl/math/math.h"
 #include "fl/stl/cstring.h"
@@ -16,19 +17,25 @@ namespace detail {
 void to_string(const fl::u16 *bit_data, fl::u32 bit_count, string* dst) FL_NO_EXCEPT;
 }
 
-/// A dynamic bitset implementation that can be resized at runtime
+/// A dynamic bitset implementation that can be resized at runtime.
+/// Out of memory: resize() returns false and changes nothing; a new bitset or a
+/// copy is empty. Bits at or past size() read as 0 and ignore writes.
 class bitset_dynamic {
   private:
     static constexpr fl::u32 bits_per_block = 8 * sizeof(fl::u16);
     using block_type = fl::u16;
 
-    fl::unique_ptr<block_type[]> _blocks;
+    struct FreeBlocks {
+        void operator()(block_type *p) const FL_NO_EXCEPT { fl::free(p); }
+    };
+
+    fl::unique_ptr<block_type[], FreeBlocks> _blocks;
     fl::u32 _block_count = 0;
     fl::u32 _size = 0;
 
     // Helper to calculate block count from bit count
     static fl::u32 calc_block_count(fl::u32 bit_count) FL_NO_EXCEPT {  // okay static in header
-        return (bit_count + bits_per_block - 1) / bits_per_block;
+        return bit_count / bits_per_block + (bit_count % bits_per_block != 0);
     }
 
   public:
@@ -40,10 +47,7 @@ class bitset_dynamic {
 
     // Copy constructor
     bitset_dynamic(const bitset_dynamic &other) FL_NO_EXCEPT {
-        if (other._size > 0) {
-            resize(other._size);
-            fl::memcpy(_blocks.get(), other._blocks.get(), _block_count * sizeof(block_type));
-        }
+        *this = other;
     }
 
     // Move constructor
@@ -57,8 +61,7 @@ class bitset_dynamic {
     // Copy assignment
     bitset_dynamic &operator=(const bitset_dynamic &other) FL_NO_EXCEPT {
         if (this != &other) {
-            if (other._size > 0) {
-                resize(other._size);
+            if (other._size > 0 && resize(other._size)) {
                 fl::memcpy(_blocks.get(), other._blocks.get(),
                        _block_count * sizeof(block_type));
             } else {
@@ -111,25 +114,34 @@ class bitset_dynamic {
     }
     FL_DISABLE_WARNING_POP
 
-    // Resize the bitset
+    // Resize the bitset. New bits are 0. Only growing can fail.
     FL_DISABLE_WARNING_PUSH
     FL_DISABLE_WARNING_NULL_DEREFERENCE
-    void resize(fl::u32 new_size) FL_NO_EXCEPT {
+    bool resize(fl::u32 new_size) FL_NO_EXCEPT {
         if (new_size == _size)
-            return;
+            return true;
 
-        fl::u32 new_block_count = (new_size + bits_per_block - 1) / bits_per_block;
-
+        const fl::u32 new_block_count = calc_block_count(new_size);
+        if (new_block_count == 0) {
+            clear();
+            return true;
+        }
         if (new_block_count != _block_count) {
-            block_type *new_blocks = new block_type[new_block_count];  // ok bare allocation (array new for unique_ptr)
-            fl::memset(new_blocks, 0, new_block_count * sizeof(block_type));
-
-            if (_blocks) {
-                fl::u32 copy_blocks = fl::min(_block_count, new_block_count);
-                fl::memcpy(new_blocks, _blocks.get(), copy_blocks * sizeof(block_type));
+            // fl::size has 16 bits on AVR
+            const fl::size bytes = static_cast<fl::size>(new_block_count * sizeof(block_type));
+            void *blocks = bytes / sizeof(block_type) == new_block_count
+                               ? fl::realloc(_blocks.get(), bytes)
+                               : nullptr;
+            if (blocks) {
+                _blocks.release();
+                _blocks.reset(static_cast<block_type *>(blocks));
+            } else if (new_block_count > _block_count) {
+                return false;
             }
-
-            _blocks.reset(new_blocks);
+            if (new_block_count > _block_count) {
+                fl::memset(_blocks.get() + _block_count, 0,
+                           (new_block_count - _block_count) * sizeof(block_type));
+            }
             _block_count = new_block_count;
         }
 
@@ -143,6 +155,7 @@ class bitset_dynamic {
                 static_cast<block_type>((static_cast<block_type>(1) << (last_bit_pos + 1)) - 1);
             _blocks[last_block_idx] &= mask;
         }
+        return true;
     }
     FL_DISABLE_WARNING_POP
 

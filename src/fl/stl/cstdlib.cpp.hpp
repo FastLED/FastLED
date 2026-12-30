@@ -17,6 +17,10 @@
 
 namespace fl {
 
+FL_NO_RETURN void libc_impl::abort() FL_NO_EXCEPT {
+    ::abort();
+}
+
 namespace detail {
 
 // Over-allocate with plain malloc and align by hand, stashing the original

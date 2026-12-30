@@ -175,8 +175,10 @@
 #include "fl/stl/flat_set.h"
 #include "fl/stl/unordered_set.h"
 #include "fl/stl/map.h"
+#include "fl/stl/flat_map.h"
 #include "fl/stl/unordered_map.h"
 #include "fl/stl/unordered_map_small.h"
+#include "fl/stl/malloc.h"
 #include "fl/stl/multi_map.h"
 #include "fl/stl/circular_buffer.h"
 #include "fl/stl/shared_ptr.h"
@@ -1687,6 +1689,150 @@ FL_TEST_CASE("PMR allocation - destructor deallocates through memory_resource") 
     FL_SUBCASE("fl::deque") { test_pmr_destructor_deallocates<PmrDequeFactory>(); }
     FL_SUBCASE("fl::list") { test_pmr_destructor_deallocates<PmrListFactory>(); }
     FL_SUBCASE("fl::circular_buffer") { test_pmr_destructor_deallocates<PmrCircularBufferFactory>(); }
+}
+
+namespace {
+int gContainerMallocBudget = 0;
+bool gContainerMallocRefused = false;
+bool allowContainerMalloc(size_t) FL_NO_EXCEPT {
+    if (gContainerMallocBudget > 0) {
+        --gContainerMallocBudget;
+        return true;
+    }
+    gContainerMallocRefused = true;
+    return false;
+}
+} // namespace
+
+FL_TEST_CASE("unordered_map_small subscript accepts copy-only assignment #5881") {
+    struct Value {
+        int n = 0;
+        Value() = default;
+        Value(const Value&) = default;
+        Value(Value&&) = default;
+        Value& operator=(const Value&) = default;
+        Value& operator=(Value&&) = delete;
+        Value* operator&() = delete;
+    };
+    fl::unordered_map_small<int, Value> m;
+    m[1].n = 42;
+    FL_CHECK_EQ(m.at(1).n, 42);
+}
+
+FL_TEST_CASE("unordered_map_small recovers with ordered child maps #5881") {
+    struct Node {
+        fl::shared_ptr<fl::flat_map<int, Node>> children;
+        int value = 0;
+    };
+    fl::unordered_map_small<int, Node> roots;
+    gContainerMallocBudget = 0;
+    gContainerMallocRefused = false;
+    fl::libc_impl::set_malloc_hook(allowContainerMalloc);
+    auto failed = roots.insert(fl::pair<int, Node>(1, Node()));
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE(gContainerMallocRefused);
+    FL_CHECK_FALSE(failed.second);
+    FL_CHECK_EQ(failed.first, roots.end());
+    FL_CHECK(roots.empty());
+
+    Node& root = roots[1];
+    FL_REQUIRE_FALSE(root.children);
+    root.children = fl::make_shared<fl::flat_map<int, Node>>();
+    FL_REQUIRE(root.children);
+    (*root.children)[2].value = 42;
+    (*root.children)[1].value = 7;
+    FL_CHECK_EQ(root.children->begin()->first, 1);
+    FL_CHECK_EQ(root.children->at(2).value, 42);
+    FL_CHECK_FALSE(root.children->at(2).children);
+}
+
+FL_TEST_CASE("unordered_map_small supports recursive mapped values #5881") {
+    struct RecursiveValue {
+        // Class-specific allocation hides unqualified placement new.
+        static void *operator new(fl::size) = delete;
+        fl::unordered_map_small<int, RecursiveValue> children;
+        int value = 0;
+    };
+    RecursiveValue root;
+    gContainerMallocBudget = 0;
+    gContainerMallocRefused = false;
+    fl::libc_impl::set_malloc_hook(allowContainerMalloc);
+    root.children[1].value = 19;
+    const int fresh = root.children[2].value;
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE(gContainerMallocRefused);
+    FL_CHECK_TRUE(root.children.empty());
+    FL_CHECK_EQ(fresh, 0);
+
+    root.children[1].value = 42;
+    FL_CHECK_EQ(root.children.at(1).value, 42);
+}
+
+FL_TEST_CASE("refused small map subscripts isolate and recycle storage #5881") {
+    fl::unordered_map_small<int, int> first;
+    gContainerMallocBudget = 0;
+    gContainerMallocRefused = false;
+    fl::libc_impl::set_malloc_hook(allowContainerMalloc);
+    int& saved = first[1];
+    saved = 42;
+    bool isolated = true;
+    for (int i = 0; i < 16; ++i) {
+        fl::unordered_map_small<int, int> other;
+        int& scratch = other[i];
+        isolated = isolated && scratch == 0 && other.empty();
+        scratch = i;
+    }
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE(gContainerMallocRefused);
+    FL_CHECK_TRUE(isolated);
+    FL_CHECK_EQ(saved, 42);
+    FL_CHECK_TRUE(first.empty());
+}
+
+FL_TEST_CASE("unordered_map_small survives every failing allocation #5881") {
+    using Map = fl::unordered_map_small<int, int>;
+    int budget = 0;
+    for (bool refused = true; refused; ++budget) {
+        FL_REQUIRE_LT(budget, 100);
+        gContainerMallocBudget = budget;
+        gContainerMallocRefused = false;
+        fl::libc_impl::set_malloc_hook(allowContainerMalloc);
+        Map m;
+        int n = 0;
+        for (; n < 40; ++n) {
+            auto added = m.insert(fl::pair<int, int>(n, n + 1));
+            if (!added.second) {
+                FL_CHECK_EQ(added.first, m.end());
+                break;
+            }
+        }
+        Map copy(m);
+        Map assigned;
+        assigned = m;
+        fl::libc_impl::set_malloc_hook(nullptr);
+        refused = gContainerMallocRefused;
+
+        FL_CHECK_EQ(m.size(), static_cast<fl::size>(n));
+        if (!refused) FL_CHECK_EQ(n, 40);
+        for (int i = 0; i < n; ++i) {
+            FL_CHECK_EQ(m.get(i, 0), i + 1);
+        }
+        FL_CHECK_TRUE((copy == m || (refused && copy.empty())));
+        FL_CHECK_TRUE((assigned == m || (refused && assigned.empty())));
+        for (Map* map : {&m, &copy, &assigned}) {
+            for (int i = 0; i < 40; ++i) {
+                map->update(i, i + 1);
+            }
+            FL_CHECK_EQ(map->size(), 40u);
+            map->erase(0);
+            map->compact();
+            FL_CHECK_EQ(map->size(), 39u);
+            for (int i = 1; i < 40; ++i) {
+                FL_CHECK_EQ(map->get(i, 0), i + 1);
+            }
+        }
+    }
+    FL_CHECK_GT(budget, 4);
 }
 
 } // FL_TEST_FILE
