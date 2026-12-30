@@ -1,9 +1,11 @@
 """Tests for the ESP32 interrupt-function placement check (#5779)."""
 
+import shutil
 import struct
 from pathlib import Path
 
 import pytest
+from running_process import CompletedProcess, RunningProcess
 
 from ci.util.iram_placement import (
     check_elf,
@@ -15,6 +17,46 @@ from ci.util.paths import PROJECT_ROOT
 
 CHUNK_DONE = "_ZN2fl25ChannelDriverLcdClockless12isrChunkDoneEPvPKvS1_"
 IRAM = {"_iram_start": 0x40374000, "_iram_end": 0x4038DC00}
+
+
+@pytest.mark.parametrize("sysdefs_first", [True, False])
+@pytest.mark.parametrize("override", ["", "user_attribute"])
+def test_esp32_iram_default_is_independent_of_include_order(
+    tmp_path: Path, sysdefs_first: bool, override: str
+) -> None:
+    cpp: str | None = shutil.which("cpp")
+    if cpp is None:
+        pytest.skip("C++ preprocessor unavailable")
+    # Isolate the two headers so a transitive compiler_control.h include
+    # through stdint.h cannot mask the sysdefs-first case.
+    (tmp_path / "sdkconfig.h").touch()
+    (tmp_path / "fl/stl").mkdir(parents=True)
+    (tmp_path / "fl/stl/stdint.h").touch()
+    headers: list[str] = [
+        "platforms/esp/32/core/led_sysdefs_esp32.h",
+        "fl/stl/compiler_control.h",
+    ]
+    if not sysdefs_first:
+        headers.reverse()
+    source: str = "#define ESP32 1\n"
+    if override:
+        source += f"#define FL_IRAM {override}\n"
+    source += "".join(f'#include "{header}"\n' for header in headers)
+    result: CompletedProcess[str] = RunningProcess.run(
+        [cpp, "-x", "c++", "-dM", f"-I{tmp_path}", f"-I{PROJECT_ROOT / 'src'}", "-"],
+        input=source,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    output: str = result.stdout
+    assert result.returncode == 0, output
+    assert f"#define FL_IRAM {override}".rstrip() in {
+        line.rstrip() for line in output.splitlines()
+    }
 
 
 def test_function_in_ram_passes() -> None:
