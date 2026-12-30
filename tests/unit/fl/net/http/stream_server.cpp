@@ -92,6 +92,35 @@ FL_TEST_CASE("HttpStreamServer - malformed input disconnects only its sender") {
     FL_CHECK_EQ((*three)["id"].as_int().value(), 3);
 }
 
+FL_TEST_CASE("HttpStreamServer - reject invalid headers without closing other streams") {
+    HttpStreamServer server(0);
+    FL_REQUIRE_TRUE(server.connect());
+    NativeHttpClient good("127.0.0.1", server.port());
+    FL_REQUIRE_TRUE(openStream(server, good));
+    FL_REQUIRE_EQ(server.getClientCount(), 1u);
+    const auto goodId = server.getClientIds()[0];
+    NativeHttpClient bad("127.0.0.1", server.port());
+    FL_REQUIRE_TRUE(bad.connect());
+    const u8 partial[] = "POST /rpc HTTP/1.1\r\nTransfer-Encoding: chunked\r\n";
+    FL_REQUIRE_EQ(bad.send({partial, sizeof(partial) - 1}), static_cast<int>(sizeof(partial) - 1));
+    auto waitForClients = [&](size_t count) {
+        for (int i = 0; i < 500; ++i) {
+            server.acceptClients();
+            if (server.getClientCount() == count) return true;
+            fl::delay(1);
+        }
+        return false;
+    };
+    FL_REQUIRE_TRUE(waitForClients(2));
+    // The missing header appears only in the body and cannot validate the request.
+    const u8 end[] = "\r\nContent-Type: application/json\r\n";
+    FL_REQUIRE_EQ(bad.send({end, sizeof(end) - 1}), static_cast<int>(sizeof(end) - 1));
+    FL_REQUIRE_TRUE(waitForClients(1));
+    FL_CHECK_EQ(server.getClientIds()[0], goodId);
+    NativeHttpClient fresh("127.0.0.1", server.port());
+    FL_REQUIRE_TRUE(openStream(server, fresh, true));
+}
+
 FL_TEST_CASE("HttpStreamServer - Construction") {
     HttpStreamServer server(kBasePort);
     FL_CHECK_FALSE(server.isConnected());

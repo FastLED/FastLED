@@ -112,10 +112,8 @@ private:
         }
     };
 
-    /// Read and validate HTTP request header from client
-    /// @param clientId Client ID
-    /// @return true if valid request header received, false otherwise
-    bool readHttpRequestHeader(u32 clientId) FL_NO_EXCEPT;
+    enum class HeaderResult { Pending, Accepted, Rejected };
+    HeaderResult readHttpRequestHeader(ClientState& state) FL_NO_EXCEPT;
 
     /// Send HTTP response header to client
     /// @param clientId Client ID
