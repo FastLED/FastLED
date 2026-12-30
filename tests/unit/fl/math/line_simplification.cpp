@@ -244,6 +244,9 @@ FL_TEST_CASE("a line in place is simplified or unchanged when memory runs out #5
         gLineMallocOnlyOne = n < 0;
         n = n < 0 ? -n : n;
         const fl::vector<fl::vec2<float>> original = straightLine(n);
+        fl::vector<fl::vec2<float>> expected;
+        expected.push_back(original.front());
+        if (n > 1) expected.push_back(original.back());
         int budget = 0;
         for (bool refused = true; refused; ++budget) {
             FL_REQUIRE_LT(budget, 100);
@@ -256,11 +259,7 @@ FL_TEST_CASE("a line in place is simplified or unchanged when memory runs out #5
             ls.simplifyInplace(&points);
             fl::libc_impl::set_malloc_hook(nullptr);
             refused = gLineMallocRefused;
-            if (refused) {
-                FL_CHECK((points == original || points.size() == 2u));
-            } else {
-                FL_CHECK_EQ(points.size(), n == 1 ? 1u : 2u);
-            }
+            FL_CHECK_TRUE((points == expected || (refused && points == original)));
         }
     }
 }
