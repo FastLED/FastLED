@@ -40,6 +40,8 @@ def test_function_in_flash_fails() -> None:
         "_ZN2fl6detailL21txDoneCallbackWrapperEP13rmt_channel_t",
         "_ZN2fl6detail15Rmt5EncoderImpl13resetCallbackEP13rmt_encoder_t",
         "_ZN2fl6detail15Rmt5EncoderImpl14encodeCallbackEP13rmt_encoder_t",
+        "_ZN2fl6detail12ParlioEngine14txDoneCallbackEPvPKvS2_",
+        "_ZN2fl6detail23ParlioPeripheralESPImpl13requestRefillEv",
         "fastled_riscv_rmt_experimental_handler",
         "fastled_riscv_official_handler.part.0",
     ],
@@ -47,6 +49,8 @@ def test_function_in_flash_fails() -> None:
 def test_real_symbol_names_are_recognised(symbol: str) -> None:
     symbols = {**IRAM, symbol: 0x42010000}
     assert len(find_iram_placement_errors(symbols, "esp32dev", "Blink")) == 1
+    symbols[symbol] = 0x40380000
+    assert find_iram_placement_errors(symbols, "esp32dev", "Blink") == []
 
 
 def test_compiler_clone_in_flash_fails() -> None:
