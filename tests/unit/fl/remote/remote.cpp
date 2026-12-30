@@ -84,13 +84,13 @@ FL_TEST_CASE("Remote: integer strings must fit signed 64 bits") {
         params.push_back(fl::json(text));
         return remote.processRpc(makeRequest("echo", params));
     };
-    FL_CHECK(call("").contains("error"));
-    FL_CHECK(call(" -").contains("error"));
-    FL_CHECK(call("12x").contains("error"));
-    FL_CHECK(call("18446744073709551632").contains("error"));
-    FL_CHECK(call("9223372036854775808").contains("error"));
-    FL_CHECK(call("-9223372036854775809").contains("error"));
-    FL_CHECK_EQ(call(" +9223372036854775807")["result"].as_int().value_or(0),
+    FL_CHECK_TRUE(call("").contains("error"));
+    FL_CHECK_TRUE(call(" -").contains("error"));
+    FL_CHECK_TRUE(call("12x").contains("error"));
+    FL_CHECK_TRUE(call("18446744073709551632").contains("error"));
+    FL_CHECK_TRUE(call("9223372036854775808").contains("error"));
+    FL_CHECK_TRUE(call("-9223372036854775809").contains("error"));
+    FL_CHECK_EQ(call(" \f\v+9223372036854775807")["result"].as_int().value_or(0),
                 fl::numeric_limits<fl::i64>::max());
     FL_CHECK_EQ(call("-9223372036854775808")["result"].as_int().value_or(0),
                 fl::numeric_limits<fl::i64>::min());
