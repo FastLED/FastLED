@@ -39,7 +39,8 @@ struct handle {
     void* user_data;              // User data (for validation)
     u8 platform_id;               // Platform identifier (for runtime checks)
 
-    handle() FL_NO_EXCEPT
+    // constexpr so a namespace-scope handle needs no startup code (FastLED#5785).
+    constexpr handle() FL_NO_EXCEPT
         : platform_handle(nullptr)
         , handler(nullptr)
         , user_data(nullptr)

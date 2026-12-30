@@ -606,4 +606,6 @@
 # symbols is unchanged (302270 B), only the alignment of a few RMT5, Wi-Fi and
 # string functions moved. The gate measures 321483 -> 321487 B (+4 B) on
 # 3dce52e937. Pin = the measured image.
-321487
+# #5873 Retain 64-bit JSON integers on all memory tiers. ESP32-S3 Blink
+# measured 321491 B with c083dd177 merged, 4 B above the previous pin.
+321491

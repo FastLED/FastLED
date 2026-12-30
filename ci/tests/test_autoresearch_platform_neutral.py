@@ -150,6 +150,8 @@ def test_finder_ignores_the_names_of_headers() -> None:
 def test_platform_branches_have_a_reason() -> None:
     unexpected: list[str] = []
     for path in sorted(_AUTORESEARCH.rglob("*")):
+        if ".build" in path.relative_to(_AUTORESEARCH).parts:
+            continue
         if path.suffix not in {".cpp", ".h", ".hpp", ".ino"}:
             continue
         lines = find_unmarked_platform_branches(path.read_text(encoding="utf-8"))

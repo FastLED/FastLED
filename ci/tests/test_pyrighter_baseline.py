@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from ci.lint.basedpyright_any import BASELINE
+from ci.lint.pyrighter_any import BASELINE
 from ci.util.json_types import as_object, get_object, load_json
 
 

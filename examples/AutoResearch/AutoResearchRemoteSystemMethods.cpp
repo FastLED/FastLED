@@ -235,7 +235,38 @@ void AutoResearchRemoteControl::bindSystemMethods(fl::Remote& remote) {
     // sendAsyncResponse(). This wrapper ensures a response is ALWAYS sent so
     // the Python client never times out waiting 120s for a missing response.
     remote.bind("runSingleTest", [this](const fl::json& args) -> fl::json {
+#if defined(FL_IS_NRF52)  // ok platform specific - Seeed/Adafruit nRF52 fixes loop_task stack at 4 KB (LOOP_STACK_SZ=1024 words), which runSingleTestImpl + Channel::encodeFrame overflows (#5916)
+        struct RunnerState {
+            fl::json result{nullptr};
+            fl::atomic<bool> done{false};
+        };
+        auto st = fl::make_shared<RunnerState>();
+        fl::task::CoroutineConfig cfg;
+        cfg.name = "ar-single";
+        cfg.stack_size = 8192;
+        cfg.priority = 1;
+        cfg.func = [this, args, st]() {
+            st->result = this->runSingleTestImpl(args);
+            st->done.store(true, fl::memory_order_release);
+        };
+        auto handle = fl::task::coroutine(cfg);
+        fl::json result{nullptr};
+        if (handle.is_valid() &&
+            (handle.isRunning() || st->done.load(fl::memory_order_acquire))) {
+            // Do not feed the watchdog here; worker iterations feed it on
+            // actual progress so progressing tests can finish while a hung
+            // worker still trips hardware WDT recovery.
+            while (!st->done.load(fl::memory_order_acquire)) {
+                fl::delay(1, false);
+            }
+            handle.stop();
+            result = fl::move(st->result);
+        } else {
+            result = this->runSingleTestImpl(args);
+        }
+#else
         fl::json result = this->runSingleTestImpl(args);
+#endif
         // If runSingleTestImpl returned a non-null response, it exited early without
         // calling sendAsyncResponse(). Send it now so the client gets a response.
         if (!result.is_null()) {
@@ -250,7 +281,38 @@ void AutoResearchRemoteControl::bindSystemMethods(fl::Remote& remote) {
     // Returns: {success, passed, duration_ms, show_duration_us, drivers: [...],
     //           rx_validation_attempted, rx_validation_passed}
     remote.bind("runParallelTest", [this](const fl::json& args) -> fl::json {
+#if defined(FL_IS_NRF52)  // ok platform specific - Seeed/Adafruit nRF52 fixes loop_task stack at 4 KB (#5916)
+        struct RunnerState {
+            fl::json result{nullptr};
+            fl::atomic<bool> done{false};
+        };
+        auto st = fl::make_shared<RunnerState>();
+        fl::task::CoroutineConfig cfg;
+        cfg.name = "ar-parallel";
+        cfg.stack_size = 8192;
+        cfg.priority = 1;
+        cfg.func = [this, args, st]() {
+            st->result = this->runParallelTestImpl(args);
+            st->done.store(true, fl::memory_order_release);
+        };
+        auto handle = fl::task::coroutine(cfg);
+        fl::json result{nullptr};
+        if (handle.is_valid() &&
+            (handle.isRunning() || st->done.load(fl::memory_order_acquire))) {
+            // Do not feed the watchdog here; worker iterations feed it on
+            // actual progress so progressing tests can finish while a hung
+            // worker still trips hardware WDT recovery.
+            while (!st->done.load(fl::memory_order_acquire)) {
+                fl::delay(1, false);
+            }
+            handle.stop();
+            result = fl::move(st->result);
+        } else {
+            result = this->runParallelTestImpl(args);
+        }
+#else
         fl::json result = this->runParallelTestImpl(args);
+#endif
         if (!result.is_null()) {
             mRemote->sendAsyncResponse("runParallelTest", result);
         }

@@ -219,7 +219,7 @@ int ensureIsrActive() FL_NO_EXCEPT {
     cfg.handler = pwm_isr_handler;
     cfg.frequency_hz = ISR_FREQUENCY_HZ;
     cfg.priority = fl::isr::ISR_PRIORITY_MEDIUM;
-    cfg.flags = fl::isr::ISR_FLAG_IRAM_SAFE;
+    // No ISR_FLAG_IRAM_SAFE: the handler calls code in flash.
 
     int result = fl::isr::attach_timer_handler(cfg, &st.isr_handle);
     if (result != 0) {
