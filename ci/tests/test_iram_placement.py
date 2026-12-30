@@ -37,6 +37,9 @@ def test_function_in_flash_fails() -> None:
         "_ZN2fl3isr9platformsL22timer_isr_wrapper_idf3EPv",
         "_ZN2fl3isr9platformsL23timer_isr_callback_idf4EPv",
         "fastled_riscv_official_handler",
+        "_ZN2fl6detailL21txDoneCallbackWrapperEP13rmt_channel_t",
+        "_ZN2fl6detail15Rmt5EncoderImpl13resetCallbackEP13rmt_encoder_t",
+        "_ZN2fl6detail15Rmt5EncoderImpl14encodeCallbackEP13rmt_encoder_t",
         "fastled_riscv_rmt_experimental_handler",
         "fastled_riscv_official_handler.part.0",
     ],
@@ -119,3 +122,86 @@ def test_read_elf32_symbols_rejects_other_files(tmp_path: Path) -> None:
     other.write_bytes(b"not an elf")
     with pytest.raises(ValueError):
         read_elf32_symbols(other)
+
+
+@pytest.mark.parametrize("batch", [False, True])
+@pytest.mark.parametrize("board", ["esp32s3", "uno"])
+def test_check_only_the_reported_esp32_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, board: str
+) -> None:
+    import os
+
+    from ci.boards import Board
+    from ci.compiler import board_compiler
+    from ci.util import fbuild_runner
+
+    compiler = board_compiler.BoardCompiler(Board(board_name=board), verbose=False)
+    compiler.build_dir = tmp_path
+    project = tmp_path / "other sketch" if batch else tmp_path
+    root = project / ".fbuild" / "build"
+    linked = root / "release" / "firmware.elf"
+    stale = root / "debug" / "firmware.elf"
+    for path in (linked, stale):
+        path.parent.mkdir(parents=True)
+        path.touch()
+    os.utime(linked, (1, 1))
+    output = f"  0.12 Artifact: {linked} (1.2MB)"
+    seen: list[Path | None] = []
+
+    def check(path: Path | None, target: str, sketch: str) -> list[str]:
+        seen.append(path)
+        return ["outside RAM"]
+
+    monkeypatch.setattr(board_compiler, "check_elf", check)
+    monkeypatch.setattr(
+        board_compiler,
+        "generate_build_info_json_from_existing_build",
+        lambda *args: False,
+    )
+    if batch:
+        log = project / "compile.log"
+        log.write_text(output, encoding="utf-8")
+        item = fbuild_runner.FbuildCompileManySketchResult(
+            project, True, "stage2", 1.0, log, "ok"
+        )
+        response = fbuild_runner.FbuildCompileManyResult(
+            True, "ok", sketch_results=[item]
+        )
+        monkeypatch.setattr(
+            compiler,
+            "_stage_fbuild_compile_many_projects",
+            lambda examples: [("Blink", project)],
+        )
+        monkeypatch.setattr(compiler.platform_lock, "release", lambda: None)
+        result = compiler._build_fbuild_batch(
+            ["Blink"], "ci", lambda **kwargs: response
+        )[0].result()
+    else:
+        command = fbuild_runner.FbuildCommandResult(True, output)
+        monkeypatch.setattr(
+            fbuild_runner, "run_fbuild_compile", lambda *args, **kwargs: command
+        )
+        result = compiler._build_with_fbuild("Blink")
+    if board == "uno":
+        assert result.success and not seen
+    else:
+        assert seen == [linked]
+        assert not result.success and "outside RAM" in result.output
+
+
+def test_unidentified_image_fails_closed(tmp_path: Path) -> None:
+    from ci.boards import Board
+    from ci.compiler.board_compiler import _iram_placement_report
+
+    board = Board(board_name="esp32s3")
+    root = tmp_path / ".fbuild" / "build"
+    release = root / "release" / "firmware.elf"
+    debug = root / "debug" / "firmware.elf"
+    foreign = tmp_path / "other" / ".fbuild" / "build" / "release" / "firmware.elf"
+    for output in (
+        "Build successful",
+        f"Artifact: {foreign}",
+        f"Artifact: {release}\nArtifact: {debug}",
+    ):
+        report = _iram_placement_report(tmp_path, board, "Blink", output)
+        assert "no unique firmware.elf" in report

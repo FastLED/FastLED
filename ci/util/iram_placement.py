@@ -2,7 +2,7 @@
 
 A placement macro that expands to nothing compiles, links and runs, so only the
 linked image can show the mistake (see issue #5779). ``bash compile`` runs this
-on every ELF it links. Images without the listed functions pass.
+on ESP32 images. Images without the listed functions pass.
 """
 
 import re
@@ -57,8 +57,9 @@ IRAM_FUNCTIONS: tuple[IramFunction, ...] = (
     IramFunction("fastled_riscv_experimental_handler"),
     IramFunction("fastled_riscv_rmt_official_handler"),
     IramFunction("fastled_riscv_rmt_experimental_handler"),
-    # RMT5: add the encoder and TX-done callbacks here once they carry
-    # IRAM_ATTR (#5754).
+    IramFunction("Rmt5EncoderImpl::encodeCallback"),
+    IramFunction("Rmt5EncoderImpl::resetCallback"),
+    IramFunction("txDoneCallbackWrapper"),
 )
 
 

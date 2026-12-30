@@ -20,8 +20,8 @@ from typing import Any, Optional
 from ci.boards import Board, create_board
 from ci.compiler.build_config import (
     apply_board_specific_config,
-    fbuild_output_dir,
     generate_build_info_json_from_existing_build,
+    linked_firmware_elf,
 )
 from ci.compiler.build_utils import create_building_banner, get_example_error_message
 from ci.compiler.compiler import Compiler, InitResult, SketchResult
@@ -38,11 +38,18 @@ from ci.util.global_interrupt_handler import handle_keyboard_interrupt
 from ci.util.iram_placement import check_elf
 
 
-def _iram_placement_report(project_dir: Path, board_name: str, example: str) -> str:
-    """Describe interrupt functions the finished build left out of RAM."""
-    out_dir = fbuild_output_dir(project_dir)
-    elf = out_dir / "firmware.elf" if out_dir is not None else None
-    errors = check_elf(elf, board_name, example)
+def _iram_placement_report(
+    project_dir: Path, board: Board, example: str, output: str
+) -> str:
+    if not (
+        board.board_name.startswith("esp32")
+        or (board.real_board_name or "").startswith("esp32")
+    ):
+        return ""
+    elf = linked_firmware_elf(project_dir, output)
+    if elf is None:
+        return f"IRAM placement check failed for {example}: no unique firmware.elf artifact"
+    errors = check_elf(elf, board.board_name, example)
     if not errors:
         return ""
     return "\n".join([f"IRAM placement check failed for {example}:", *errors])
@@ -508,7 +515,7 @@ class BoardCompiler(Compiler):
 
                 if success:
                     iram_report = _iram_placement_report(
-                        project_dir, self.board.board_name, example
+                        project_dir, self.board, example, output
                     )
                     if iram_report:
                         print(iram_report)
@@ -697,7 +704,9 @@ class BoardCompiler(Compiler):
         output = result.output or "fbuild compilation"
 
         if success:
-            iram_report = _iram_placement_report(self.build_dir, environment, example)
+            iram_report = _iram_placement_report(
+                self.build_dir, self.board, example, output
+            )
             if iram_report:
                 print(iram_report)
                 output = f"{output}\n{iram_report}"
