@@ -61,6 +61,14 @@ static inline bool float_bits_magnitude_exceeds_2_24(u32 bits) FL_NO_EXCEPT {
 }
 
 
+bool json_value::push_element(json_array& out,
+                              fl::shared_ptr<json_value> element) FL_NO_EXCEPT {
+    if (!element) return false;
+    const fl::size before = out.size();
+    out.push_back(fl::move(element));
+    return out.size() > before;
+}
+
 json_value& json_value::failed_write() FL_NO_EXCEPT {
     static json_value sink;
     sink = nullptr;

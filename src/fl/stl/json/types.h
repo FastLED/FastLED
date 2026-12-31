@@ -1144,13 +1144,9 @@ struct json_value {
 
     // Explicit copy methods - use when you need an owned copy or packed-array conversion
   private:
+    // Appends `element`. False if it is empty or the array could not grow.
     static bool push_element(json_array& out,
-                             fl::shared_ptr<json_value> element) FL_NO_EXCEPT {
-        if (!element) return false;
-        const fl::size before = out.size();
-        out.push_back(fl::move(element));
-        return out.size() > before;
-    }
+                             fl::shared_ptr<json_value> element) FL_NO_EXCEPT;
 
   public:
     fl::optional<json_array> clone_array() const FL_NO_EXCEPT {
