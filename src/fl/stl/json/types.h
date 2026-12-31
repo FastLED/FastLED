@@ -1459,8 +1459,12 @@ struct json_value {
     // was not an array stays an empty array), and the returned reference is a
     // discard slot: a write to it is lost, and the shared null value that
     // readers get is not affected. All refused subscripts share that slot and
-    // each one resets it, so do not keep the reference. Check size() or
-    // contains() when the write must not be lost.
+    // each one resets it, so do not keep the reference.
+    //
+    // These operators report no write status. size() and contains() do not
+    // give one: a packed array that could not be converted still has the
+    // index. When a write must not be lost, read the value back through a
+    // const accessor.
   private:
     // Assignment through a refused subscript must never mutate the null
     // value shared by readers. Reset the discard slot before each use.
