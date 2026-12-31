@@ -6,6 +6,7 @@
 #include "fl/stl/unordered_map_small.h"
 #include "fl/stl/unordered_set.h"
 #include "fl/stl/flat_map.h"
+#include "fl/stl/malloc.h"
 
 FL_TEST_CASE("flat_map: basic construction") {
     fl::flat_map<int, int> m;
@@ -602,4 +603,172 @@ FL_TEST_CASE("recursive checked map compiles without an embedded fallback") {
     Node root;
     FL_REQUIRE(root.children.try_set(1, Node{}));
     FL_CHECK_EQ(root.children.size(), 1u);
+}
+
+namespace {
+bool refuseEveryMalloc(size_t) FL_NO_EXCEPT { return false; }
+
+// Fill until a write is refused, then prove that nothing already stored changed
+// and that the same input is accepted once memory is back. `deny` switches the
+// forced allocation failure on and off.
+template <class Map, class Find, class Deny>
+void check_refusal_keeps_entries(Map &m, Find find, Deny deny) {
+    FL_REQUIRE(m.try_set(0, Transfer(100)));
+    Transfer pending;
+    int key = 1;
+    bool refused = false;
+    deny(true);
+    for (; key < 512 && !refused; ++key) {
+        pending = Transfer(100 + key);
+        refused = !m.try_set(key, fl::move(pending));
+    }
+    --key;  // the refused key
+    const fl::size size = m.size();
+    // Replacement needs no memory, so it still works.
+    const bool replaced = m.try_set(0, Transfer(7));
+    deny(false);
+    FL_REQUIRE(refused);
+    FL_CHECK_TRUE(replaced);
+    FL_CHECK_EQ(pending.value, 100 + key);  // refused input is not consumed
+    FL_CHECK_EQ(size, static_cast<fl::size>(key));
+    FL_CHECK_EQ(m.size(), size);
+    FL_CHECK_FALSE(find(key));
+    FL_REQUIRE(find(0));
+    FL_CHECK_EQ(find(0)->value, 7);
+    for (int i = 1; i < key; ++i) {
+        FL_REQUIRE(find(i));
+        FL_CHECK_EQ(find(i)->value, 100 + i);
+    }
+    FL_REQUIRE(m.try_set(key, fl::move(pending)));
+    FL_REQUIRE(find(key));
+    FL_CHECK_EQ(find(key)->value, 100 + key);
+}
+
+template <class Map> void self_move(Map &m) {
+    Map &alias = m;
+    m = fl::move(alias);
+}
+} // namespace
+
+FL_TEST_CASE("refused try_set keeps existing fl::map entries #5945") {
+    fl::map<int, Transfer> m;
+    check_refusal_keeps_entries(
+        m,
+        [&](int k) -> Transfer * {
+            auto it = m.find(k);
+            return it == m.end() ? nullptr : &it->second;
+        },
+        [](bool on) {
+            fl::libc_impl::set_malloc_hook(on ? refuseEveryMalloc : nullptr);
+        });
+}
+
+FL_TEST_CASE("refused try_set keeps existing fl::unordered_map entries #5945") {
+    WriteBudget budget;
+    fl::unordered_map<int, Transfer> m(&budget);
+    check_refusal_keeps_entries(
+        m, [&](int k) { return m.find_value(k); },
+        [&](bool on) { budget.deny = on; });
+}
+
+FL_TEST_CASE("refused try_set keeps existing HashMapLru entries #5945") {
+    WriteBudget budget;
+    // Large enough that nothing is evicted: only memory can refuse a write.
+    fl::HashMapLru<int, Transfer> m(1000, &budget);
+    check_refusal_keeps_entries(
+        m, [&](int k) { return m.find_value(k); },
+        [&](bool on) { budget.deny = on; });
+}
+
+FL_TEST_CASE("unordered_map rehash keeps move-only values, also when refused #5945") {
+    WriteBudget budget;
+    fl::unordered_map<int, Transfer> m(&budget);
+    for (int i = 0; i < 4; ++i) FL_REQUIRE(m.try_set(i, Transfer(10 + i)));
+    budget.deny = true;
+    int calls = budget.calls;
+    m.rehash(64);
+    FL_CHECK_GT(budget.calls, calls);  // the rehash was attempted and refused
+    for (int i = 0; i < 4; ++i) {
+        FL_REQUIRE(m.find_value(i));
+        FL_CHECK_EQ(m.find_value(i)->value, 10 + i);
+    }
+    budget.deny = false;
+    calls = budget.calls;
+    m.rehash(64);
+    FL_CHECK_GT(budget.calls, calls);
+    FL_CHECK_EQ(m.size(), 4u);
+    for (int i = 0; i < 4; ++i) {
+        FL_REQUIRE(m.find_value(i));
+        FL_CHECK_EQ(m.find_value(i)->value, 10 + i);
+    }
+}
+
+FL_TEST_CASE("relocation keeps move-only values #5945") {
+    // flat_map and unordered_map_small relocate on reserve(). HashMapLru
+    // rehashes its table as it fills. fl::map nodes never move.
+    fl::flat_map<int, Transfer> flat;
+    fl::unordered_map_small<int, Transfer> small;
+    fl::HashMapLru<int, Transfer> lru(1000);
+    fl::map<int, Transfer> tree;
+    for (int i = 0; i < 4; ++i) {
+        FL_REQUIRE(flat.try_set(i, Transfer(10 + i)));
+        FL_REQUIRE(small.try_set(i, Transfer(10 + i)));
+        FL_REQUIRE(lru.try_set(i, Transfer(10 + i)));
+        FL_REQUIRE(tree.try_set(i, Transfer(10 + i)));
+    }
+    const Transfer *node = &tree.find(0)->second;
+    flat.reserve(128);
+    small.reserve(128);
+    for (int i = 4; i < 64; ++i) {
+        FL_REQUIRE(lru.try_set(i, Transfer(10 + i)));
+        FL_REQUIRE(tree.try_set(i, Transfer(10 + i)));
+    }
+    FL_CHECK_EQ(node, &tree.find(0)->second);
+    for (int i = 0; i < 4; ++i) {
+        FL_CHECK_EQ(flat.find(i)->second.value, 10 + i);
+        FL_CHECK_EQ(small.find(i)->second.value, 10 + i);
+    }
+    for (int i = 0; i < 64; ++i) {
+        FL_REQUIRE(lru.find_value(i));
+        FL_CHECK_EQ(lru.find_value(i)->value, 10 + i);
+        FL_CHECK_EQ(tree.find(i)->second.value, 10 + i);
+    }
+}
+
+FL_TEST_CASE("self-move keeps the entries of each map #5945") {
+    fl::map<int, Transfer> tree;
+    fl::flat_map<int, Transfer> flat;
+    fl::unordered_map<int, Transfer> hash;
+    fl::unordered_map_small<int, Transfer> small;
+    fl::HashMapLru<int, Transfer> lru(4);
+    FL_REQUIRE(tree.try_set(1, Transfer(11)));
+    FL_REQUIRE(flat.try_set(1, Transfer(12)));
+    FL_REQUIRE(hash.try_set(1, Transfer(13)));
+    FL_REQUIRE(small.try_set(1, Transfer(14)));
+    FL_REQUIRE(lru.try_set(1, Transfer(15)));
+
+    // The container moved into itself.
+    self_move(tree);
+    self_move(flat);
+    self_move(hash);
+    self_move(small);
+    self_move(lru);
+    // A stored value moved into its own slot.
+    FL_REQUIRE(lru.try_set(1, fl::move(*lru.find_value(1))));
+
+    FL_CHECK_EQ(tree.size(), 1u);
+    FL_CHECK_EQ(flat.size(), 1u);
+    FL_CHECK_EQ(hash.size(), 1u);
+    FL_CHECK_EQ(small.size(), 1u);
+    FL_CHECK_EQ(lru.size(), 1u);
+    FL_REQUIRE(tree.find(1) != tree.end());
+    FL_REQUIRE(flat.find(1) != flat.end());
+    FL_REQUIRE(hash.find_value(1));
+    FL_REQUIRE(small.find(1) != small.end());
+    FL_REQUIRE(lru.find_value(1));
+    FL_CHECK_EQ(tree.find(1)->second.value, 11);
+    FL_CHECK_EQ(flat.find(1)->second.value, 12);
+    FL_CHECK_EQ(hash.find_value(1)->value, 13);
+    FL_CHECK_EQ(small.find(1)->second.value, 14);
+    FL_CHECK_EQ(lru.find_value(1)->value, 15);
 }

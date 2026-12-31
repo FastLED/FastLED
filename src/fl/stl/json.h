@@ -711,7 +711,9 @@ public:
             // Convert to regular json_array (needs a copy/conversion)
             auto arr = mValue->clone_array();
             if (arr) {
-                mValue = fl::make_shared<json_value>(fl::move(*arr));
+                auto converted = fl::make_shared<json_value>(fl::move(*arr));
+                if (!converted) return json();
+                mValue = fl::move(converted);
             }
         }
         // Get pointer directly to avoid copying - fixes silent mutation bug
@@ -720,9 +722,12 @@ public:
             // Ensure the array is large enough
             if (idx >= arrPtr->size()) {
                 for (size_t i = arrPtr->size(); i <= idx; i++) {
-                    arrPtr->push_back(fl::make_shared<json_value>(nullptr));
+                    auto child = fl::make_shared<json_value>(nullptr);
+                    if (!child) break;  // never store an empty element
+                    arrPtr->push_back(fl::move(child));
                 }
             }
+            if (idx >= arrPtr->size()) return json();  // out of memory
             return json((*arrPtr)[idx]);
         }
         return json(nullptr);
