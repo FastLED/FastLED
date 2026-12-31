@@ -60,10 +60,11 @@ def build_matchers(file_regex: str) -> str:
         f"match cxxMemberCallExpr({scope}, {outside}, callee(cxxMethodDecl({legacy}, "
         f'ofClass(cxxRecordDecl(hasAnyName({_MAPS})))))).bind("legacy_write")\n'
         # A comma inside a type location (e.g. decltype), sizeof or
-        # noexcept is unevaluated. Keep checking evaluated comma operands.
+        # noexcept is unevaluated, except in a variable-length array bound.
         'match binaryOperator(hasOperatorName(","), '
-        "unless(hasAncestor(typeLoc())), "
-        "unless(hasAncestor(unaryExprOrTypeTraitExpr())), "
+        "anyOf(hasAncestor(typeLoc(loc(variableArrayType()))), "
+        "unless(anyOf(hasAncestor(typeLoc()), "
+        "hasAncestor(unaryExprOrTypeTraitExpr())))), "
         f"unless(hasAncestor(cxxNoexceptExpr())), hasLHS({operand}))\n"
         f"match compoundStmt(forEach({branch}))\n"
         f"match explicitCastExpr(hasType(voidType()), hasSourceExpression({branch}))\n"
