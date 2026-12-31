@@ -37,7 +37,7 @@ EXTRA_WORKFLOWS = (
     "build_clone_and_compile.yml",
     "build_esp_extra_libs.yml",
 )
-# A report covers the runs the same night's dispatch started.
+# How far back to look for the night's first scheduled run.
 WINDOW = timedelta(hours=12)
 MAX_ACTIVE = 12
 
@@ -63,28 +63,39 @@ def _runs(workflow: str, **query: str) -> list[JsonObject]:
     return objects(data.get("workflow_runs"))
 
 
-def _is_recent(run: JsonObject, now: datetime) -> bool:
+def _created_since(run: JsonObject, start: datetime) -> bool:
     created = get_str(run, "created_at")
     return bool(created) and (
-        now - datetime.fromisoformat(created.replace("Z", "+00:00")) <= WINDOW
+        datetime.fromisoformat(created.replace("Z", "+00:00")) >= start
     )
 
 
-def tonight(now: datetime) -> str:
-    """The commit this night's first dispatch saw. master may have moved since."""
+@dataclass(frozen=True)
+class Night:
+    # The commit this night's first dispatch saw. master may have moved since.
+    sha: str
+    # A run on another commit counts for this night only if created since then.
+    start: datetime
+
+
+def tonight(now: datetime) -> Night:
+    """The night that began with the oldest scheduled run inside WINDOW."""
     scheduled = _runs("ci-labels.yml", event="schedule")
-    recent = [run for run in scheduled if _is_recent(run, now)]
-    return get_str(recent[-1], "head_sha") if recent else master_sha()
+    recent = [run for run in scheduled if _created_since(run, now - WINDOW)]
+    if not recent:
+        return Night(master_sha(), now - WINDOW)
+    created = get_str(recent[-1], "created_at").replace("Z", "+00:00")
+    return Night(get_str(recent[-1], "head_sha"), datetime.fromisoformat(created))
 
 
 def dispatch(now: datetime) -> int:
-    sha = tonight(now)
+    night = tonight(now)
     waiting: list[str] = []
     active = 0
     failed: list[str] = []
     for workflow in nightly_workflows():
         try:
-            on_commit = dispatched_runs(sha, workflow)
+            on_commit = dispatched_runs(night.sha, workflow)
             on_master = _runs(workflow, event="workflow_dispatch", branch="master")
         except urllib.error.URLError as exc:
             # One bad workflow must not stop the rest of the night.
@@ -92,10 +103,11 @@ def dispatch(now: datetime) -> int:
             failed.append(workflow)
             continue
         # A run that failed tonight is for the report, not for another try.
-        started = [run for run in on_master if _is_recent(run, now)]
+        started = [run for run in on_master if _created_since(run, night.start)]
+        # Any unfinished run holds a runner, however old it is.
         unfinished = [
             run
-            for run in [*on_commit, *started]
+            for run in [*on_commit, *on_master]
             if get_str(run, "status") != "completed"
         ]
         if unfinished:
@@ -112,24 +124,28 @@ def dispatch(now: datetime) -> int:
             print(f"could not start {workflow}: {exc}", file=sys.stderr)
             failed.append(workflow)
     print(
-        f"tonight's commit is {sha}: {active} running, {len(batch)} started, "
+        f"tonight's commit is {night.sha}: {active} running, {len(batch)} started, "
         f"{len(waiting) - len(batch)} waiting, {len(failed)} errors"
     )
     return 1 if failed else 0
 
 
-def check(workflow: str, sha: str, now: datetime) -> Failure | None:
+def check(workflow: str, night: Night) -> Failure | None:
     """The workflow's problem last night, or None when it is green."""
     # Same question dispatch asked, on any branch: a release sweep pins its
     # branch at a master commit, and dispatch then starts nothing.
-    on_commit = dispatched_runs(sha, workflow)
+    on_commit = dispatched_runs(night.sha, workflow)
     if any(get_str(run, "conclusion") == "success" for run in on_commit):
         return None
     on_master = _runs(workflow, event="workflow_dispatch", branch="master")
     # A merge between the schedule and the dispatch moves the runs to a newer
     # commit, so last night's newest run on master counts as well.
-    last_night = [run for run in on_master if _is_recent(run, now)]
-    latest = next(iter([*last_night, *on_commit]), {})
+    last_night = [run for run in on_master if _created_since(run, night.start)]
+    # Dispatch also holds a workflow back for an older run that is unfinished.
+    held = [
+        run for run in [*on_commit, *on_master] if get_str(run, "status") != "completed"
+    ]
+    latest = next(iter([*last_night, *held, *on_commit]), {})
     if get_str(latest, "conclusion") == "success":
         return None
     if not latest:
@@ -142,21 +158,23 @@ def check(workflow: str, sha: str, now: datetime) -> Failure | None:
     return Failure(
         workflow,
         reason,
-        get_str(latest, "head_sha") or sha,
+        get_str(latest, "head_sha") or night.sha,
         get_str(latest, "html_url"),
         get_str(good[0], "head_sha") if good else "",
     )
 
 
 def check_all(now: datetime) -> list[Failure]:
-    sha = tonight(now)
+    night = tonight(now)
     failures: list[Failure] = []
     for workflow in nightly_workflows():
         try:
-            found = check(workflow, sha, now)
+            found = check(workflow, night)
         except urllib.error.URLError as exc:
             # One unreadable workflow must not hide the others' failures.
-            found = Failure(workflow, f"could not read its runs: {exc}", sha, "", "")
+            found = Failure(
+                workflow, f"could not read its runs: {exc}", night.sha, "", ""
+            )
         if found is not None:
             failures.append(found)
     return failures
