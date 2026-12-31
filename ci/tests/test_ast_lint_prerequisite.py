@@ -903,6 +903,8 @@ void use(M& m, fl::unordered_set<int>& s, fl::vector<int>& v) {
  (void)noexcept((s.insert(21), 0));
  (void)sizeof(int[(s.insert(22), 2)]);
  int vla[(s.insert(23), 2)];
+ int b[(sizeof((s.insert(24), 0)), a[0])];
+ int c[(decltype((s.insert(25), 0))(1), a[0])];
 }
 """,
         encoding="utf-8",

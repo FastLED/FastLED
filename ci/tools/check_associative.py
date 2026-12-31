@@ -65,6 +65,10 @@ def build_matchers(file_regex: str) -> str:
         "anyOf(hasAncestor(typeLoc(loc(variableArrayType()))), "
         "unless(anyOf(hasAncestor(typeLoc()), "
         "hasAncestor(unaryExprOrTypeTraitExpr())))), "
+        # These stay unevaluated even when nested inside such a bound.
+        "unless(hasAncestor(typeLoc(loc(decltypeType())))), "
+        "unless(hasAncestor(unaryExprOrTypeTraitExpr("
+        "unless(hasArgumentOfType(variableArrayType()))))), "
         f"unless(hasAncestor(cxxNoexceptExpr())), hasLHS({operand}))\n"
         f"match compoundStmt(forEach({branch}))\n"
         f"match explicitCastExpr(hasType(voidType()), hasSourceExpression({branch}))\n"
