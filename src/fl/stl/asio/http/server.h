@@ -140,6 +140,7 @@ private:
     friend class Server;
 
     int mStatusCode = 200;
+    bool mHeaderFailed = false;
     string mBody;
     map<string, string> mHeaders;
 

@@ -94,6 +94,22 @@ private:
     uint32_t mCurrentTime;
 };
 
+FL_TEST_CASE("duplicate RPC retains the original promise") {
+    MockStreamTransport transport("localhost", 80);
+    transport.connect();
+    auto request = fl::json::parse(R"({"id":1,"method":"run"})");
+    auto original = transport.rpc(request);
+    const auto bytes = transport.getSentData().size();
+    auto duplicate = transport.rpc(request);
+    FL_CHECK_TRUE(duplicate.is_rejected());
+    FL_CHECK_FALSE(original.is_completed());
+    FL_CHECK_EQ(transport.getSentData().size(), bytes);
+    transport.injectRecvChunk(R"({"jsonrpc":"2.0","id":1,"result":42})");
+    transport.readRequest();
+    FL_REQUIRE(original.is_resolved());
+    FL_CHECK_EQ(original.value()["result"].as_int().value_or(-1), 42);
+}
+
 FL_TEST_CASE("HttpStreamTransport: Constructor") {
     MockStreamTransport transport("localhost", 47501);
     FL_CHECK(!transport.isConnected());

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "fl/stl/detail/map_write.h"
+
 #include "fl/stl/stdint.h"
 #include "fl/stl/assert.h"
 #include "fl/stl/algorithm.h"
@@ -434,6 +436,46 @@ public:
         // Key doesn't exist, insert it
         auto result = insert(value_type(key, value));
         return result.second;  // Return whether insertion succeeded
+    }
+
+    // Return a real slot or null. Never expose a shared fallback reference.
+    Value *get_or_insert_default(const Key &key) FL_NO_EXCEPT {
+        auto it = lower_bound(key);
+        if (it != end() && !mLess(key, it->first)) return &it->second;
+        const size_type offset = empty() ? 0 : it - begin();
+        if (!mData.insert(it, value_type(key, Value()))) return nullptr;
+        return &mData[offset].second;
+    }
+
+    // Checked insertion or replacement. Keep operator[] for sketch compatibility.
+    template <typename M = Value>
+    fl::enable_if_t<fl::is_same<M, Value>::value, bool>
+    try_set(const Key &key, typename detail::write_argument<M>::type input) FL_NO_EXCEPT {
+        Value &value = detail::write_argument<M>::get(input);
+        auto it = lower_bound(key);
+        if (it != end() && !mLess(key, it->first)) {
+            detail::assign_mapped(it->second, fl::move(value));
+            return true;
+        }
+        const size_type pos = empty() ? 0 : it - begin();
+        // Stage the key and remember an aliased source across reallocation.
+        Key staged(key);
+        size_type source = size();
+        if (full()) {
+            for (size_type i = 0; i < size(); ++i) {
+                if (static_cast<const void *>(&mData[i].second) ==
+                    static_cast<const void *>(&value)) {
+                    source = i;
+                    break;
+                }
+            }
+            reserve(size() ? size() * 2 : 1);
+            if (full()) return false;
+        }
+        if (source < size()) {
+            return mData.insert(begin() + pos, value_type(fl::move(staged), fl::move(mData[source].second)));
+        }
+        return mData.insert(begin() + pos, value_type(fl::move(staged), fl::move(value)));
     }
 
     // Move version of update

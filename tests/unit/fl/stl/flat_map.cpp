@@ -1,4 +1,10 @@
 #include "test.h"
+#include "fl/stl/static_assert.h"
+#include "fl/stl/map.h"
+#include "fl/stl/unordered_map.h"
+#include "fl/stl/unordered_map_lru.h"
+#include "fl/stl/unordered_map_small.h"
+#include "fl/stl/unordered_set.h"
 #include "fl/stl/flat_map.h"
 
 FL_TEST_CASE("flat_map: basic construction") {
@@ -442,4 +448,158 @@ FL_TEST_CASE("flat_map: cbegin/cend") {
     auto it = m.cbegin();
     FL_CHECK_NE(it, m.cend());
     FL_CHECK_EQ(it->first, 1);
+}
+
+namespace {
+struct Transfer {
+    int value;
+    Transfer() FL_NO_EXCEPT : value(0) {}
+    explicit Transfer(int n) FL_NO_EXCEPT : value(n) {}
+    Transfer(const Transfer &) = delete;
+    Transfer &operator=(const Transfer &) = delete;
+    Transfer(Transfer &&other) FL_NO_EXCEPT : value(other.value) { other.value = -1; }
+    Transfer &operator=(Transfer &&other) FL_NO_EXCEPT {
+        value = other.value;
+        other.value = -1;
+        return *this;
+    }
+};
+
+struct CopiesOnly {
+    CopiesOnly(const CopiesOnly &) FL_NO_EXCEPT {}
+    CopiesOnly &operator=(const CopiesOnly &) FL_NO_EXCEPT { return *this; }
+};
+
+template<class Map, class U>
+auto accepts_write(int) -> decltype(fl::declval<Map&>().try_set(1, fl::declval<U>()), fl::true_type{});
+template<class, class> fl::false_type accepts_write(...);
+
+template<class Map> void check_transfer(Map &m) {
+    FL_STATIC_ASSERT((!decltype(accepts_write<Map, Transfer&>(0))::value), "no implicit copy");
+    FL_STATIC_ASSERT((!decltype(accepts_write<Map, const Transfer&&>(0))::value), "no const move");
+    Transfer original(23);
+    FL_REQUIRE(m.try_set(1, fl::move(original)));
+    FL_CHECK_EQ(original.value, -1);
+    FL_REQUIRE(m.try_set(1, Transfer(45)));
+    FL_CHECK_EQ(m.size(), 1u);
+    FL_REQUIRE(m.find(1) != m.end());
+    FL_CHECK_EQ(m.find(1)->second.value, 45);
+    FL_REQUIRE(m.try_set(1, fl::move(m.find(1)->second)));
+    FL_CHECK_EQ(m.find(1)->second.value, 45);
+    for (int i = 2; i < 40; ++i) {
+        FL_REQUIRE(m.try_set(i, Transfer(i)));
+    }
+    FL_CHECK_EQ(m.find(1)->second.value, 45);
+}
+
+struct WriteBudget : fl::memory_resource {
+    int calls = 0;
+    bool deny = false;
+    void *do_allocate(fl::size bytes) FL_NO_EXCEPT override {
+        ++calls;
+        return deny ? nullptr : fl::default_memory_resource()->allocate(bytes);
+    }
+    void do_deallocate(void *p, fl::size n) FL_NO_EXCEPT override {
+        fl::default_memory_resource()->deallocate(p, n);
+    }
+};
+} // namespace
+
+FL_TEST_CASE("checked associative transfer") {
+    using Strings = fl::flat_map<int, fl::string>;
+    using Copies = fl::flat_map<int, CopiesOnly>;
+    FL_STATIC_ASSERT((!decltype(accepts_write<Strings, const char*>(0))::value), "no hidden conversion");
+    FL_STATIC_ASSERT((!decltype(accepts_write<Copies, CopiesOnly&&>(0))::value), "no copy fallback");
+    fl::flat_map<int, Transfer> flat;
+    fl::map<int, Transfer> tree;
+    fl::unordered_map<int, Transfer> hash;
+    fl::unordered_map_small<int, Transfer> small;
+    check_transfer(flat);
+    check_transfer(tree);
+    check_transfer(hash);
+    check_transfer(small);
+    fl::HashMapLru<int, Transfer> lru(1);
+    FL_REQUIRE(lru.try_set(1, Transfer(3)));
+    FL_REQUIRE(lru.try_set(2, Transfer(4)));
+    FL_CHECK_FALSE(lru.find_value(1));
+    FL_REQUIRE(lru.find_value(2));
+    FL_CHECK_EQ(lru.find_value(2)->value, 4);
+}
+
+FL_TEST_CASE("checked flat map transfer preserves input and recovers after refusal") {
+    WriteBudget budget;
+    fl::flat_map<int, Transfer> m(&budget);
+    FL_REQUIRE(m.try_set(0, Transfer(42)));
+    while (!m.full()) {
+        FL_REQUIRE(m.try_set(static_cast<int>(m.size()), Transfer(11)));
+    }
+    budget.deny = true;
+    int before = budget.calls;
+    FL_REQUIRE(m.try_set(0, Transfer(55)));
+    FL_CHECK_EQ(budget.calls, before);
+    Transfer pending(8);
+    FL_CHECK_FALSE(m.try_set(-1, fl::move(pending)));
+    FL_CHECK_EQ(pending.value, 8);
+    FL_CHECK_EQ(m.find(0)->second.value, 55);
+    budget.deny = false;
+    FL_REQUIRE(m.try_set(-1, fl::move(pending)));
+    FL_CHECK_EQ(m.find(-1)->second.value, 8);
+}
+
+FL_TEST_CASE("checked writes preserve aliases across growth") {
+    fl::flat_map<int, Transfer> flat;
+    FL_REQUIRE(flat.try_set(0, Transfer(42)));
+    while (!flat.full()) {
+        FL_REQUIRE(flat.try_set(static_cast<int>(flat.size()), Transfer(11)));
+    }
+    FL_REQUIRE(flat.try_set(-1, fl::move(flat.find(0)->second)));
+    FL_CHECK_EQ(flat.find(-1)->second.value, 42);
+
+    fl::HashMapLru<int, Transfer> lru(100);
+    FL_REQUIRE(lru.try_set(0, Transfer(42)));
+    for (int i = 1; i < 40; ++i) {
+        auto *previous = lru.find_value(i - 1);
+        FL_REQUIRE(previous);
+        FL_REQUIRE(lru.try_set(i, fl::move(*previous)));
+        FL_REQUIRE(lru.find_value(i));
+        FL_CHECK_EQ(lru.find_value(i)->value, 42);
+    }
+}
+
+FL_TEST_CASE("checked map slot refusal and set membership") {
+    WriteBudget budget;
+    fl::flat_map<int, int> states(&budget);
+    FL_REQUIRE(states.try_set(0, 42));
+    while (!states.full()) {
+        FL_REQUIRE(states.try_set(static_cast<int>(states.size()), 11));
+    }
+    budget.deny = true;
+    FL_CHECK_FALSE(states.get_or_insert_default(-1));
+    FL_CHECK_EQ(states.find(-1), states.end());
+    FL_REQUIRE(states.get_or_insert_default(0));
+    FL_CHECK_EQ(*states.get_or_insert_default(0), 42);
+    budget.deny = false;
+    FL_REQUIRE(states.get_or_insert_default(-1));
+    FL_CHECK_EQ(*states.get_or_insert_default(-1), 0);
+
+    fl::unordered_set<int> members(&budget);
+    FL_REQUIRE(members.insert(0));
+    FL_CHECK_FALSE(members.emplace(0));
+    FL_CHECK_TRUE(members.contains(0));
+    budget.deny = true;
+    int key = 1;
+    while (key < 256 && members.insert(key)) ++key;
+    FL_REQUIRE(key < 256);
+    FL_CHECK_FALSE(members.contains(key));
+    FL_CHECK_TRUE(members.contains(0));
+    budget.deny = false;
+    FL_REQUIRE(members.emplace(key));
+    FL_CHECK_TRUE(members.contains(key));
+}
+
+FL_TEST_CASE("recursive checked map compiles without an embedded fallback") {
+    struct Node { fl::flat_map<int, Node> children; };
+    Node root;
+    FL_REQUIRE(root.children.try_set(1, Node{}));
+    FL_CHECK_EQ(root.children.size(), 1u);
 }

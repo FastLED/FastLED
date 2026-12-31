@@ -74,7 +74,7 @@ void Rpc::bindAsync(const char* name,
     };
     entry.mInvoker = fl::make_shared<PlaceholderInvoker>();
 
-    mRegistry[key] = fl::move(entry);
+    if (!mRegistry.try_set(key, fl::move(entry))) return;
 }
 
 // =============================================================================
@@ -102,7 +102,7 @@ void Rpc::bindStreaming(const char* name, fl::StreamingRpcHandler fn) FL_NO_EXCE
     };
     entry.mInvoker = fl::make_shared<PlaceholderInvoker>();
 
-    mRegistry[key] = fl::move(entry);
+    if (!mRegistry.try_set(key, fl::move(entry))) return;
 #else
     (void)name;
     (void)fn;

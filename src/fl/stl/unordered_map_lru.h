@@ -1,5 +1,7 @@
 #pragma once
 
+#include "fl/stl/detail/map_write.h"
+
 /*
 LRU (Least Recently Used) unordered_map that is optimized for embedded devices.
 This unordered_map has a maximum size and will automatically evict the least
@@ -28,6 +30,8 @@ class HashMapLru {
         ValueWithTimestamp() FL_NO_EXCEPT : last_access_time(0) {}
         ValueWithTimestamp(const T &v, u32 time)
             : value(v), last_access_time(time) {}
+        ValueWithTimestamp(T &&v, u32 time) FL_NO_EXCEPT
+            : value(fl::move(v)), last_access_time(time) {}
     };
 
   public:
@@ -55,6 +59,29 @@ class HashMapLru {
         fl::swap(mMap, other.mMap);
         fl::swap(mMaxSize, other.mMaxSize);
         fl::swap(mCurrentTime, other.mCurrentTime);
+    }
+
+    // Checked insertion or replacement. Keep operator[] for sketch compatibility.
+    template <typename M = T>
+    fl::enable_if_t<fl::is_same<M, T>::value, bool>
+    try_set(const Key &key, typename detail::write_argument<M>::type input) FL_NO_EXCEPT {
+        T &value = detail::write_argument<M>::get(input);
+        // Acquire the new bucket before eviction so refusal keeps the old LRU.
+        // The input can alias a bucket. Consume it inside emplacement,
+        // before rehash relocates that bucket.
+        auto result = mMap.try_emplace(key, fl::move(value), mCurrentTime);
+        if (result.first == mMap.end()) return false;
+        if (!result.second) {
+            auto &entry = result.first->second;
+            detail::assign_mapped(entry.value, fl::move(value));
+            entry.last_access_time = mCurrentTime;
+        }
+        ++mCurrentTime;
+        if (mMap.size() > mMaxSize) {
+            T released = T();
+            evictOldest(released);
+        }
+        return true;
     }
 
     // Insert or update a key-value pair

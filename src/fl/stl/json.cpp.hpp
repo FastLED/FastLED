@@ -61,6 +61,12 @@ static inline bool float_bits_magnitude_exceeds_2_24(u32 bits) FL_NO_EXCEPT {
 }
 
 
+json_value& json_value::failed_write() FL_NO_EXCEPT {
+    static json_value sink;
+    sink = nullptr;
+    return sink;
+}
+
 json_value& get_null_json_value() FL_NO_EXCEPT {
     static json_value null_value;
     return null_value;
@@ -1058,11 +1064,11 @@ private:
                 // Attach to object with pending key
                 auto obj = top.value->data.ptr<json_object>();
                 if (obj && !top.pending_key.empty()) {
-                    (*obj)[top.pending_key] = val;
-                    if (obj->find(top.pending_key) == obj->end()) {
-                        return ParseState::ERROR;  // The map could not grow.
+                    auto child = val;
+                    if (!obj->try_set(top.pending_key, fl::move(child))) {
+                        return ParseState::ERROR;
                     }
-                    // clear() would first copy a long key, which it shares with the map.
+                    // clear() would copy a long key shared with the map.
                     top.pending_key = fl::string();
                 }
             } else {

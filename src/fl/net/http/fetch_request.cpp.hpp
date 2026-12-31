@@ -116,6 +116,7 @@ namespace detail {
 
 bool build_http_request(const RequestOptions& options, const fl::string& path,
                         const fl::string& host, fl::string* out) FL_NO_EXCEPT {
+    if (!options.headers_ok) return false;
     if (has_line_break(options.method) || has_line_break(path) || has_line_break(host)) {
         return false;
     }

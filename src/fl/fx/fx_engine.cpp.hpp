@@ -34,7 +34,8 @@ int FxEngine::addFx(FxPtr effect) FL_NO_EXCEPT {
         effect = vid_fx;
     }
     bool auto_set = mEffects.empty();
-    bool ok = mEffects.insert(mCounter, effect);
+    auto stored = effect;
+    bool ok = mEffects.try_set(mCounter, fl::move(stored));
     if (!ok) {
         return -1;
     }

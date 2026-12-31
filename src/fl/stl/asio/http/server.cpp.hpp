@@ -111,9 +111,8 @@ vector<string> split(const string& s, char delimiter) FL_NO_EXCEPT {
 }
 
 // Helper: Parse query string (e.g., "?id=123&name=test")
-map<string, string> parse_query_string(const string& query) FL_NO_EXCEPT {
-    map<string, string> params;
-    if (query.empty() || query[0] != '?') return params;
+bool parse_query_string(const string& query, map<string, string>& params) FL_NO_EXCEPT {
+    if (query.empty() || query[0] != '?') return true;
 
     vector<string> pairs = split(query.substr(1), '&');
     for (const auto& pair : pairs) {
@@ -121,10 +120,10 @@ map<string, string> parse_query_string(const string& query) FL_NO_EXCEPT {
         if (eq_pos != string::npos) {
             string key = pair.substr(0, eq_pos);
             string value = pair.substr(eq_pos + 1);
-            params[key] = value;
+            if (!params.try_set(key, fl::move(value))) return false;
         }
     }
-    return params;
+    return true;
 }
 
 // Helper: Strictly parse unsigned decimal Content-Length without overflow.
@@ -204,16 +203,19 @@ optional<string> Request::query(const string& param) const FL_NO_EXCEPT {
 //==============================================================================
 
 Response::Response() FL_NO_EXCEPT {
-    mHeaders["Content-Type"] = "text/plain";
+    header("Content-Type", "text/plain");
 }
 
 Response& Response::status(int code) FL_NO_EXCEPT {
-    mStatusCode = code;
+    mStatusCode = mHeaderFailed ? 500 : code;
     return *this;
 }
 
 Response& Response::header(const string& name, const string& value) FL_NO_EXCEPT {
-    mHeaders[name] = value;
+    if (!mHeaders.try_set(name, string(value))) {
+        mHeaderFailed = true;
+        mStatusCode = 500;
+    }
     return *this;
 }
 
@@ -224,7 +226,7 @@ Response& Response::body(const string& content) FL_NO_EXCEPT {
 
 Response& Response::json(const class json& data) FL_NO_EXCEPT {
     mBody = data.to_string();
-    mHeaders["Content-Type"] = "application/json";
+    header("Content-Type", "application/json");
     return *this;
 }
 
@@ -563,7 +565,10 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
     size_t query_pos = full_path.find('?');
     if (query_pos != string::npos) {
         req.mPath = full_path.substr(0, query_pos);
-        req.mQuery = parse_query_string(full_path.substr(query_pos));
+        if (!parse_query_string(full_path.substr(query_pos), req.mQuery)) {
+            client.badRequest = true;
+            return nullopt;
+        }
     } else {
         req.mPath = full_path;
     }
@@ -594,7 +599,10 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
                 has_content_length = true;
                 content_length_val = parsed_len;
             }
-            req.mHeaders[name] = value;
+            if (!req.mHeaders.try_set(name, fl::move(value))) {
+                client.badRequest = true;
+                return nullopt;
+            }
         }
     }
 
@@ -934,16 +942,19 @@ optional<string> Request::query(const string& param) const FL_NO_EXCEPT {
 // ========== Response implementation ==========
 
 Response::Response() FL_NO_EXCEPT {
-    mHeaders["Content-Type"] = "text/plain";
+    header("Content-Type", "text/plain");
 }
 
 Response& Response::status(int code) FL_NO_EXCEPT {
-    mStatusCode = code;
+    mStatusCode = mHeaderFailed ? 500 : code;
     return *this;
 }
 
 Response& Response::header(const string& name, const string& value) FL_NO_EXCEPT {
-    mHeaders[name] = value;
+    if (!mHeaders.try_set(name, string(value))) {
+        mHeaderFailed = true;
+        mStatusCode = 500;
+    }
     return *this;
 }
 
@@ -954,7 +965,7 @@ Response& Response::body(const string& content) FL_NO_EXCEPT {
 
 Response& Response::json(const class json& data) FL_NO_EXCEPT {
     mBody = data.to_string();
-    mHeaders["Content-Type"] = "application/json";
+    header("Content-Type", "application/json");
     return *this;
 }
 

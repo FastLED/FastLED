@@ -279,7 +279,11 @@ bool HttpRequestParser::parseHeaders() FL_NO_EXCEPT {
             }
         }
 
-        req().headers[name] = value;
+        if (!req().headers.try_set(name, fl::move(value))) {
+            mHasError = true;
+            mState = COMPLETE;
+            return false;
+        }
     }
 }
 
@@ -546,7 +550,11 @@ bool HttpResponseParser::parseHeaders() FL_NO_EXCEPT {
             }
         }
 
-        resp().headers[name] = value;
+        if (!resp().headers.try_set(name, fl::move(value))) {
+            mHasError = true;
+            mState = COMPLETE;
+            return false;
+        }
     }
 }
 

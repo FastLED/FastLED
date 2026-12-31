@@ -1440,12 +1440,18 @@ struct json_value {
     friend const_iterator end(const json_value& v) FL_NO_EXCEPT { return v.end(); }
 
     // Indexing for fluid chaining
+  private:
+    // Assignment through a refused subscript must never mutate the null
+    // value shared by readers. Reset the discard slot before each use.
+    static json_value& failed_write() FL_NO_EXCEPT;
+
+  public:
     json_value& operator[](size_t idx) FL_NO_EXCEPT {
         if (!is_array()) data = json_array{};
         // Handle regular json_array
         if (data.is<json_array>()) {
             auto ptr = data.ptr<json_array>();
-            if (!ptr) return get_null_json_value(); // Handle error case
+            if (!ptr) return failed_write(); // Handle error case
             auto &arr = *ptr;
             if (idx >= arr.size()) {
                 // Resize array and fill with null values
@@ -1453,7 +1459,7 @@ struct json_value {
                     arr.push_back(fl::make_shared<json_value>());
                 }
             }
-            if (idx >= arr.size()) return get_null_json_value(); // Handle error case
+            if (idx >= arr.size()) return failed_write(); // Handle error case
             return *arr[idx];
         }
         // For packed arrays, we need to convert them to regular arrays first
@@ -1466,7 +1472,7 @@ struct json_value {
             if (arr) {
                 data = fl::move(*arr);
                 auto ptr = data.ptr<json_array>();
-                if (!ptr) return get_null_json_value();
+                if (!ptr) return failed_write();
                 auto &jsonArr = *ptr;
                 if (idx >= jsonArr.size()) {
                     // Resize array and fill with null values
@@ -1474,23 +1480,30 @@ struct json_value {
                         jsonArr.push_back(fl::make_shared<json_value>());
                     }
                 }
-                if (idx >= jsonArr.size()) return get_null_json_value();
+                if (idx >= jsonArr.size()) return failed_write();
                 return *jsonArr[idx];
             }
         }
-        return get_null_json_value();
+        return failed_write();
     }
     
     json_value& operator[](const fl::string &key) FL_NO_EXCEPT {
-        if (!is_object()) data = json_object{};
-        auto ptr = data.ptr<json_object>();
-        if (!ptr) return get_null_json_value(); // Handle error case
-        auto &obj = *ptr;
-        if (obj.find(key) == obj.end()) {
-            // Create a new entry if key doesn't exist
-            obj[key] = fl::make_shared<json_value>();
+        auto *obj = data.ptr<json_object>();
+        if (obj) {
+            auto found = obj->find(key);
+            if (found != obj->end() && found->second) return *found->second;
         }
-        return *obj[key];
+        auto child = fl::make_shared<json_value>();
+        auto *result = child.get();
+        if (!result) return failed_write();
+        if (obj) {
+            if (!obj->try_set(key, fl::move(child))) return failed_write();
+        } else {
+            json_object staged;
+            if (!staged.try_set(key, fl::move(child))) return failed_write();
+            data = fl::move(staged);
+        }
+        return *result;
     }
 
     // Default-value operator (pipe)

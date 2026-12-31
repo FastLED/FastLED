@@ -1,5 +1,7 @@
 #pragma once
 
+#include "fl/stl/detail/map_write.h"
+
 /*
 unordered_map that is optimized for embedded devices. The unordered_map
 will store upto N elements inline, and will spill over to a heap.
@@ -71,8 +73,8 @@ class FL_ALIGN unordered_map {
     }
 
     unordered_map(fl::size initial_capacity, float max_load)
-        FL_NO_EXCEPT : _buckets(next_power_of_two(initial_capacity)), _size(0),
-          _tombstones(0) {
+        FL_NO_EXCEPT : _buckets(), _size(0), _tombstones(0) {
+        _buckets.resize(next_power_of_two(initial_capacity));
         fit_bitsets(next_power_of_two(initial_capacity));
         setLoadFactor(max_load);
     }
@@ -362,6 +364,20 @@ class FL_ALIGN unordered_map {
         for (const auto& kv : init) {
             insert(kv);  // Uses pair-based insert
         }
+    }
+
+    // Checked insertion or replacement. Keep operator[] for sketch compatibility.
+    template <typename M = T>
+    fl::enable_if_t<fl::is_same<M, T>::value, bool>
+    try_set(const Key &key, typename detail::write_argument<M>::type input) FL_NO_EXCEPT {
+        T &value = detail::write_argument<M>::get(input);
+        // find_or_add stores a new value only after acquiring its bucket.
+        auto slot = find_or_add(needs_rehash(), key, fl::move(value));
+        if (slot.first == npos()) return false;
+        if (!slot.second) {
+            detail::assign_mapped(_buckets[slot.first].value, fl::move(value));
+        }
+        return true;
     }
 
     // insert_or_assign() - C++17: insert new element or update existing
@@ -755,7 +771,7 @@ class FL_ALIGN unordered_map {
             return nullptr;
         }
         Buckets* table = new (mem) Buckets(resource);
-        table->assign(cap, Entry{});
+        table->resize(cap);  // Default construct each bucket, including move-only values.
         if (table->size() < cap) {
             delete_table(table);
             return nullptr;

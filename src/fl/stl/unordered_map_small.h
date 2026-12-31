@@ -1,5 +1,7 @@
 #pragma once
 
+#include "fl/stl/detail/map_write.h"
+
 #include "fl/stl/stdint.h"
 #include "fl/stl/assert.h"
 #include "fl/stl/algorithm.h"
@@ -474,6 +476,42 @@ class unordered_map_small {
         }
         idx = do_insert(value_type(key, value));
         return fl::pair<iterator, bool>(iterator_at(idx), idx != npos());
+    }
+
+    // Checked insertion or replacement. Keep operator[] for sketch compatibility.
+    template <typename M = Value>
+    fl::enable_if_t<fl::is_same<M, Value>::value, bool>
+    try_set(const Key &key, typename detail::write_argument<M>::type input) FL_NO_EXCEPT {
+        Value &value = detail::write_argument<M>::get(input);
+        size_type idx = find_index(key);
+        if (idx == npos()) {
+            idx = find_free_slot();
+            if (idx == npos()) {
+                const size_type n = mData.size();
+                Key staged(key);
+                // Bitmap failure must leave references into mData valid.
+                if (mOccupied.size() <= n && !mOccupied.resize(n + 1)) return false;
+                size_type source = n;
+                if (n == mData.capacity()) {
+                    for (size_type i = 0; i < n; ++i) {
+                        if (static_cast<const void *>(&mData[i].second) ==
+                            static_cast<const void *>(&value)) source = i;
+                    }
+                    mData.reserve(n ? n * 2 : 1);
+                    if (n == mData.capacity()) return false;
+                }
+                if (append(value_type(fl::move(staged), Value())) == npos()) return false;
+                if (source < n) {
+                    mData[n].second = fl::move(mData[source].second);
+                    return true;
+                }
+                idx = n;
+            } else {
+                place_at(idx, value_type(key, Value()));
+            }
+        }
+        detail::assign_mapped(mData[idx].second, fl::move(value));
+        return true;
     }
 
     bool update(const Key& key, const Value& value) FL_NO_EXCEPT {
