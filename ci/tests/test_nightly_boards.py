@@ -252,6 +252,18 @@ def test_an_older_unfinished_run_still_holds_a_runner(
     assert "[still queued]" in str(github.calls[0][2]["body"])
 
 
+def test_the_report_names_the_unfinished_run_over_an_older_failure(
+    github: FakeGitHub,
+) -> None:
+    github.runs = {
+        "ci-labels.yml": [run(HEAD, "")],
+        "avr.yml": [run(HEAD, "success")],
+        "esp.yml": [run(HEAD, "failure", BEFORE_TONIGHT), run(OLD, "", LAST_WEEK)],
+    }
+    assert report(NOW) == 1
+    assert "[still queued]" in str(github.calls[0][2]["body"])
+
+
 def test_every_scheduled_time_maps_to_a_step() -> None:
     text = (WORKFLOWS / "ci-labels.yml").read_text(encoding="utf-8")
     crons = [line.split("'")[1] for line in text.splitlines() if "- cron:" in line]

@@ -142,8 +142,10 @@ def check(workflow: str, night: Night) -> Failure | None:
     # commit, so last night's newest run on master counts as well.
     last_night = [run for run in on_master if _created_since(run, night.start)]
     # Dispatch also holds a workflow back for an older run that is unfinished.
-    held = [run for run in on_master if get_str(run, "status") != "completed"]
-    latest = next(iter([*last_night, *on_commit, *held]), {})
+    held = [
+        run for run in [*on_commit, *on_master] if get_str(run, "status") != "completed"
+    ]
+    latest = next(iter([*last_night, *held, *on_commit]), {})
     if get_str(latest, "conclusion") == "success":
         return None
     if not latest:
