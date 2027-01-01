@@ -235,6 +235,23 @@ def insert_tool_aliases(
 # ---------------------------------------------------------------------------
 
 
+def linked_firmware_elf(project_dir: Path, output: str) -> Path | None:
+    """Use this sketch's fbuild artifact report, never a file timestamp."""
+    root = (project_dir / ".fbuild" / "build").resolve()
+    paths: set[Path] = set()
+    for line in output.splitlines():
+        _, marker, artifact = line.partition("Artifact: ")
+        if not marker:
+            continue
+        path = Path(artifact.rsplit(" (", 1)[0].strip())
+        if path.name != "firmware.elf":
+            continue
+        elf = (project_dir / path).resolve()
+        if elf.is_relative_to(root):
+            paths.add(elf)
+    return paths.pop() if len(paths) == 1 else None
+
+
 def _fbuild_output_dir(build_dir: Path) -> Optional[Path]:
     """Newest of ``.fbuild/build/{release,debug}`` that holds a firmware.elf."""
     root = build_dir / ".fbuild" / "build"

@@ -501,22 +501,10 @@ FL_DISABLE_WARNING_POP
   #define FL_EXTERN_C
 #endif
 
-// Platform-specific IRAM attribute for functions that must run from IRAM
-// (ESP32/ESP8266: required for ISR handlers and functions called from ISRs)
-//
-// Usage: void FL_IRAM myInterruptHandler() { ... }
-//
-// Platform behavior:
-//   ESP32: Places code in internal SRAM with unique section names (.iram1.text.N)
-//   ESP8266: Places code in internal SRAM with unique section names (.iram.text.N)
-//   STM32: Places code in fast RAM with unique section names (.text_ram.N)
-//   Other platforms: No-op (functions execute from normal memory)
-//
-// Each FL_IRAM usage automatically generates a unique section using __COUNTER__
-// for better debugging, linker control, and IRAM usage tracking.
-//
-// Platform-specific definitions are in led_sysdefs_*.h headers.
-// This fallback applies only to platforms that don't define FL_IRAM.
+// FL_IRAM defaults to empty on ESP32 regardless of include order. Use
+// ESP-IDF's IRAM_ATTR on individual interrupt routines and verify placement
+// in the linked image. Moving all marked code to IRAM can break linking
+// on ESP32-S3 and consumes scarce instruction RAM (#5779).
 //
 // ESP8266 defines it here as well: this header is usually included before
 // led_sysdefs_esp8266.h, so the no-op fallback won and every FL_IRAM
@@ -528,7 +516,7 @@ FL_DISABLE_WARNING_POP
   #define FL_IRAM __attribute__((section(_FL_IRAM_SECTION_NAME(__COUNTER__))))
 #endif
 #ifndef FL_IRAM
-  #define FL_IRAM  // No-op on platforms without IRAM support
+  #define FL_IRAM  // Default unless the platform or caller supplied an attribute
 #endif
 
 // Inline constexpr macro for C++11/17 compatibility

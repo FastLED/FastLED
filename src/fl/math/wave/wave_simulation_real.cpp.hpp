@@ -6,6 +6,7 @@
 #include "fl/math/wave/wave_row_kernel.h"
 #include "fl/math/wave/wave_simulation_real.h"
 #include "fl/stl/noexcept.h"
+#include "fl/system/heap.h"
 
 namespace fl {
 
@@ -54,6 +55,31 @@ i16 compute_damp_decay_q15(int damp) FL_NO_EXCEPT {
     if (damp >= 32) return INT16_POS;
     const float decay = 1.0f - 1.0f / static_cast<float>(u32(1) << damp);
     return float_to_fixed(decay);
+}
+void allocateGrids(vector<i16>& first, vector<i16>& second, fl::size cells,
+                   fl::size free_bytes, memory_resource* internal) FL_NO_EXCEPT {
+    // Assignment must not grow a small internal grid past the budget.
+    first.swap(vector<i16>());
+    second.swap(vector<i16>());
+    // The padded 128x128 pair takes 67,600 bytes. Limit each simulation
+    // to 72 KiB and half the available SRAM, leaving room for other users.
+    // Compare cell counts so even very large requested sizes cannot wrap.
+    constexpr fl::size kMaxCells = (72UL * 1024) / (2 * sizeof(i16));
+    if (cells <= kMaxCells && cells <= free_bytes / (4 * sizeof(i16))) {
+        vector<i16> a(internal), b(internal);
+        a.resize(cells);
+        if (a.size() == cells) {
+            b.resize(cells);
+            if (b.size() == cells) {
+                first.swap(a);
+                second.swap(b);
+                return;
+            }
+        }
+    }
+    // Release any partial internal allocation before retrying both grids.
+    first.resize(cells);
+    second.resize(cells);
 }
 } // namespace wave_detail
 
@@ -187,7 +213,8 @@ WaveSimulation2D_Real::WaveSimulation2D_Real(memory_resource* grids,
                                              u32 W, u32 H, float speed,
                                              float dampening) FL_NO_EXCEPT
     : width(W), height(H), stride(W + 2),
-      grid1(grids), grid2(grids), whichGrid(0),
+      grid1(grids ? grids : default_memory_resource()),
+      grid2(grids ? grids : default_memory_resource()), whichGrid(0),
       // CFL stability bound for the explicit leapfrog 5-point stencil in 2D
       // is C^2 <= 1/2. Negative speed has no physical meaning. Clamp at the
       // boundary to keep the Q15 fixed-point kernel both stable and within
@@ -195,17 +222,29 @@ WaveSimulation2D_Real::WaveSimulation2D_Real(memory_resource* grids,
       mCourantSq(wave_detail::float_to_fixed(fl::clamp(speed, 0.0f, 0.5f))),
       // Dampening exponent; e.g., 6 means a factor of 2^6 = 64.
       mDampening(static_cast<int>(dampening)),
-      mDampDecayQ15(wave_detail::compute_damp_decay_q15(static_cast<int>(dampening))) {
+      mDampDecayQ15(wave_detail::compute_damp_decay_q15(static_cast<int>(dampening))),
+      mAutoStorage(!grids && internal_memory_resource() != default_memory_resource()) {
     // W + 2, H + 2 and the size in bytes must not wrap around.
     constexpr u32 kMaxSide = 0xFFFFFFFFu - 2;
     constexpr fl::size kMaxCells = static_cast<fl::size>(-1) / sizeof(i16);
     fl::size cells = 0;
     if (W <= kMaxSide && H <= kMaxSide && H + 2 <= kMaxCells / (W + 2)) {
         cells = static_cast<fl::size>(W + 2) * (H + 2);
+        resizeGrids(cells);
+    }
+    requireCells(cells);
+}
+
+void WaveSimulation2D_Real::resizeGrids(fl::size cells) FL_NO_EXCEPT {
+    if (mAutoStorage) {
+        const HeapInfo heap = getFreeHeap();
+        wave_detail::allocateGrids(grid1, grid2, cells,
+                                   heap.has_psram() ? heap.free_sram : 0,
+                                   internal_memory_resource());
+    } else {
         grid1.resize(cells);
         grid2.resize(cells);
     }
-    requireCells(cells);
 }
 
 void WaveSimulation2D_Real::requireCells(fl::size cells) FL_NO_EXCEPT {
@@ -219,14 +258,9 @@ void WaveSimulation2D_Real::requireCells(fl::size cells) FL_NO_EXCEPT {
 
 WaveSimulation2D_Real::WaveSimulation2D_Real(
     const WaveSimulation2D_Real& other) FL_NO_EXCEPT
-    : width(other.width), height(other.height), stride(other.stride),
-      grid1(other.grid1), grid2(other.grid2), whichGrid(other.whichGrid),
-      mCourantSq(other.mCourantSq), mDampening(other.mDampening),
-      mDampDecayQ15(other.mDampDecayQ15), mHalfDuplex(other.mHalfDuplex),
-      mXCylindrical(other.mXCylindrical), mStencil(other.mStencil) {
-    if (other.valid()) {
-        requireCells(other.grid1.size());
-    }
+    : grid1(other.grid1.get_resource()), grid2(other.grid2.get_resource()),
+      mAutoStorage(other.mAutoStorage) {
+    *this = other;
 }
 
 WaveSimulation2D_Real& WaveSimulation2D_Real::operator=(
@@ -237,8 +271,6 @@ WaveSimulation2D_Real& WaveSimulation2D_Real::operator=(
     width = other.width;
     height = other.height;
     stride = other.stride;
-    grid1 = other.grid1;
-    grid2 = other.grid2;
     whichGrid = other.whichGrid;
     mCourantSq = other.mCourantSq;
     mDampening = other.mDampening;
@@ -246,9 +278,22 @@ WaveSimulation2D_Real& WaveSimulation2D_Real::operator=(
     mHalfDuplex = other.mHalfDuplex;
     mXCylindrical = other.mXCylindrical;
     mStencil = other.mStencil;
-    if (other.valid()) {
-        requireCells(other.grid1.size());
+    if (!other.valid()) {
+        grid1.clear();
+        grid2.clear();
+        return *this;
     }
+    if (mAutoStorage &&
+        (grid1.size() != other.grid1.size() || grid2.size() != other.grid2.size())) {
+        resizeGrids(other.grid1.size());
+        requireCells(other.grid1.size());
+        if (!valid()) {
+            return *this;
+        }
+    }
+    grid1 = other.grid1;
+    grid2 = other.grid2;
+    requireCells(other.grid1.size());
     return *this;
 }
 
@@ -258,7 +303,7 @@ bool WaveSimulation2D_Real::valid() const FL_NO_EXCEPT {
 
 WaveSimulation2D_Real::WaveSimulation2D_Real(u32 W, u32 H,
                                              float speed, float dampening) FL_NO_EXCEPT
-    : WaveSimulation2D_Real(default_memory_resource(), W, H, speed, dampening) {}
+    : WaveSimulation2D_Real(nullptr, W, H, speed, dampening) {}
 
 WaveSimulation2D_Real::WaveSimulation2D_Real(PsramStorage, u32 W, u32 H,
                                              float speed, float dampening) FL_NO_EXCEPT

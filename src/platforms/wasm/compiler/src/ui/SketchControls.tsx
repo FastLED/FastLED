@@ -60,13 +60,22 @@ function formatDuration(sec: number): string {
   return `${mins}:${rem.toString().padStart(2, '0')}`;
 }
 
+/** How many digits after the decimal point `n` is written with (1e-7 has seven). */
+function decimalPlaces(n: number): number {
+  const [mantissa, exponent] = n.toString().split('e');
+  const fraction = (mantissa.split('.')[1] ?? '').length;
+  return Math.max(0, fraction - Number(exponent ?? 0));
+}
+
 /** `raw` as a value this slider can take: on a step, inside its range. */
 function snapSliderValue(element: SliderUIElement, raw: number): number {
   let value = raw;
   if (typeof element.step === 'number' && element.step > 0) {
     value = element.min + Math.round((raw - element.min) / element.step) * element.step;
-    // Keep step arithmetic from leaving 0.30000000000000004 behind.
-    value = Number(value.toFixed(6));
+    // Keep step arithmetic from leaving 0.30000000000000004 behind, without
+    // rounding away a step finer than six places.
+    const places = Math.max(6, decimalPlaces(element.step), decimalPlaces(element.min));
+    value = Number(value.toFixed(Math.min(20, places)));
   }
   return Math.min(element.max, Math.max(element.min, value));
 }
@@ -758,11 +767,9 @@ const ControlTools = memo(function ControlTools({
   };
 
   const copyShareLink = () => {
-    const values = captureControlValues(
-      uiElements,
-      engineStore.getUiValue.bind(engineStore),
-      engineStore.getUiDefault,
-    );
+    // Every control, defaults too: the link has to put back a control that
+    // was at its default here and has been changed where the link is opened.
+    const values = captureControlValues(uiElements, engineStore.getUiValue.bind(engineStore));
     const url = new URL(window.location.href);
     url.hash = Object.keys(values).length > 0 ? encodeShareHash(values) : '';
     const clipboard = navigator.clipboard;

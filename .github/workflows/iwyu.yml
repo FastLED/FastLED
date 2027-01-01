@@ -170,6 +170,8 @@ jobs:
         shell: bash
 
       - name: Install FastLED dependencies
+        env:
+          UV_HTTP_RETRIES: "5"
         run: uv sync
         shell: bash
 

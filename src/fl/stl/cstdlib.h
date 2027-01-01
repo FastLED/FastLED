@@ -21,6 +21,7 @@ typedef int (*qsort_compare_fn)(const void*, const void*);
 // visible (ADL on an fl type, or a using-directive for fl) the non-template
 // ::name wins the tie instead of the call being ambiguous (FastLED#4827).
 namespace libc_impl {
+FL_NO_RETURN void abort() FL_NO_EXCEPT;
 void *aligned_alloc(fl::size_t alignment, fl::size_t size) FL_NO_EXCEPT;
 long strtol(const char* str, char** endptr, int base) FL_NO_EXCEPT;
 unsigned long strtoul(const char* str, char** endptr, int base) FL_NO_EXCEPT;

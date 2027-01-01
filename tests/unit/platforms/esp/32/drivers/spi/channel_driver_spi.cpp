@@ -82,6 +82,11 @@ private:
 FL_TEST_CASE("ChannelEngineSpi - one-chunk mode sends only strips that fit in one DMA transfer") {
     struct Case { size_t leds; ChannelPixelFormat format; bool sent; };
     auto& mock = detail::SpiPeripheralMock::instance();
+    // The strip stays dark, so the message must be an error: Arduino builds
+    // print nothing below that by default. It is printed once per run, so this
+    // must stay the first test that refuses a strip.
+    fl::string log;
+    fl::inject_println_handler([&log](const char* line) { log += line; log += "\n"; });
     for (const Case& c : {Case{682, ChannelPixelFormat::RGB, true},
                           Case{683, ChannelPixelFormat::RGB, false},
                           Case{512, ChannelPixelFormat::RGBW, true},
@@ -102,6 +107,14 @@ FL_TEST_CASE("ChannelEngineSpi - one-chunk mode sends only strips that fit in on
         // A refused strip does not block the next one.
         showFrame(driver, mock, 5);
     }
+    fl::clear_println_handler();
+    const auto first = log.find("ERROR: SPI: the strip on pin");
+    FL_CHECK(first != fl::string::npos);
+    FL_CHECK(log.find("ERROR: SPI: the strip on pin", first + 1) == fl::string::npos);
+    // Not FastLED.enable<fl::Bus::RMT>(): addLeds() never constructs that driver.
+    FL_CHECK(log.find("Fix: leave fl::Bus::SPI out of the sketch or replace it with "
+                      "fl::Bus::RMT") != fl::string::npos);
+    FL_CHECK(log.find("enable<") == fl::string::npos);
     mock.reset();
 }
 

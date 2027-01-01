@@ -71,6 +71,26 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
+/**
+ * The list with one more diagnostic, within the limit. A full list gives up
+ * its newest warning or note for an error: the error is what the build
+ * failed on, and it often comes after a long run of warnings.
+ */
+function withDiagnostic(list: readonly BuildDiagnostic[], diagnostic: BuildDiagnostic): readonly BuildDiagnostic[] {
+  if (list.length < BUILD_DIAGNOSTIC_LIMIT) {
+    return [...list, diagnostic];
+  }
+  if (diagnostic.severity !== 'error') {
+    return list;
+  }
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i].severity !== 'error') {
+      return [...list.slice(0, i), ...list.slice(i + 1), diagnostic];
+    }
+  }
+  return list;
+}
+
 /** The state after one event. Returns `state` itself when nothing changes. */
 export function reduceBuildEvent(state: BuildState, event: unknown): BuildState {
   if (typeof event !== 'object' || event === null) {
@@ -81,11 +101,7 @@ export function reduceBuildEvent(state: BuildState, event: unknown): BuildState 
     const line = stripAnsi(text(record.line));
     const log = [...state.log, line].slice(-BUILD_LOG_LIMIT);
     const diagnostic = parseDiagnostic(line);
-    const diagnostics =
-      diagnostic && state.diagnostics.length < BUILD_DIAGNOSTIC_LIMIT
-        ? [...state.diagnostics, diagnostic]
-        : state.diagnostics;
-    return { ...state, log, diagnostics };
+    return { ...state, log, diagnostics: diagnostic ? withDiagnostic(state.diagnostics, diagnostic) : state.diagnostics };
   }
   if (record.type !== 'status') {
     return state;

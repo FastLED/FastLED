@@ -15,6 +15,7 @@
 #include "fl/log/log.h"
 #include "fl/math/math.h"
 #include "fl/stl/allocator.h"
+#include "fl/stl/malloc.h"
 #include "fl/stl/vector.h"
 #include "fl/math/math.h"
 #include "fl/stl/move.h"
@@ -2849,6 +2850,365 @@ FL_TEST_CASE("json parse - unpaired surrogates become U+FFFD") {
     FL_REQUIRE(doc.is_array());
     fl::string s = doc[0] | fl::string();
     FL_CHECK(s == "\xEF\xBF\xBD" "x" "\xEF\xBF\xBD");
+}
+
+FL_TEST_CASE("json parse - integers keep all 64 bits") {
+    struct Case {
+        const char* text;
+        i64 value;
+    };
+    const i64 kMax = fl::numeric_limits<i64>::max();
+    const i64 kMin = fl::numeric_limits<i64>::min();
+    const Case cases[] = {
+        {"0", 0},
+        {"-0", 0},
+        {"-7", -7},
+        {"32768", 32768},  // Outside a 16-bit int (AVR).
+        {"2147483646", 2147483646},
+        {"2147483647", 2147483647},
+        {"2147483648", 2147483648LL},
+        {"-2147483647", -2147483647},
+        {"-2147483648", -2147483648LL},
+        {"-2147483649", -2147483649LL},
+        {"4294967295", 4294967295LL},
+        {"4294967296", 4294967296LL},
+        {"4294967312", 4294967312LL},
+        {"1700000000000", 1700000000000LL},  // Unix time in ms.
+        {"9223372036854775799", kMax - 8},
+        {"9223372036854775806", kMax - 1},
+        {"9223372036854775807", kMax},
+        {"-9223372036854775807", -kMax},
+        {"-9223372036854775808", kMin},
+        // Beyond 64 bits: clamped, never wrapped.
+        {"9223372036854775808", kMax},
+        {"9223372036854775810", kMax},
+        {"-9223372036854775809", kMin},
+        {"-9223372036854775810", kMin},
+        {"18446744073709551616", kMax},
+        {"18446744073709551617", kMax},
+        {"-18446744073709551617", kMin},
+        {"100000000000000000000000000000000000000001", kMax},
+        {"-100000000000000000000000000000000000000001", kMin},
+        {"0000000000000000000000000000000000000000012", 12},
+    };
+    for (const Case& c : cases) {
+        FL_CAPTURE(c.text);
+        const json number = json::parse(c.text);
+        FL_CHECK(number.is_int());
+        FL_CHECK_EQ(number.as_int().value_or(1), c.value);
+        // The same number in an object, in an array and as a string.
+        const fl::string text(c.text);
+        const json object = json::parse(fl::string("{\"v\":") + text + "}");
+        FL_CHECK_EQ(object["v"].as_int().value_or(1), c.value);
+        const json array = json::parse(fl::string("[1,") + text + ",-2]");
+        FL_REQUIRE_EQ(array.size(), 3u);
+        FL_CHECK_EQ(array[0].as_int().value_or(0), 1);
+        FL_CHECK_EQ(array[1].as_int().value_or(1), c.value);
+        FL_CHECK_EQ(array[2].as_int().value_or(0), -2);
+        const json quoted = json::parse(fl::string("\"") + text + "\"");
+        FL_CHECK_EQ(quoted.as_int().value_or(1), c.value);
+        // What was parsed is also what is written.
+        FL_CHECK_EQ(json::parse(number.to_string()).as_int().value_or(1), c.value);
+    }
+}
+
+FL_TEST_CASE("json parse - a large integer next to a float keeps its value") {
+    const json small = json::parse("[1.5, 16777216, -16777216]");
+    FL_CHECK(small.is_floats());
+    const json large = json::parse("[1.5, 4294967312, 16777217, -4294967312]");
+    FL_CHECK_FALSE(large.is_floats());
+    FL_REQUIRE_EQ(large.size(), 4u);
+    FL_CHECK_EQ(large[0].as_float().value_or(0.0f), 1.5f);
+    FL_CHECK_EQ(large[1].as_int().value_or(0), 4294967312LL);
+    FL_CHECK_EQ(large[2].as_int().value_or(0), 16777217);
+    FL_CHECK_EQ(large[3].as_int().value_or(0), -4294967312LL);
+}
+
+namespace {
+// Refuses one allocation, or that one and all later ones.
+int gJsonMallocIndex = -1;
+int gJsonMallocCount = 0;
+bool gJsonMallocOnce = false;
+bool allowJsonMalloc(size_t) {
+    if (gJsonMallocIndex < 0) {
+        return true;
+    }
+    const int index = gJsonMallocCount++;
+    return index < gJsonMallocIndex || (gJsonMallocOnce && index > gJsonMallocIndex);
+}
+
+fl::string repeated(const char* element, int count) {
+    fl::string text = "[0.5";
+    for (int i = 1; i < count; ++i) {
+        text.append(",");
+        text.append(element);
+    }
+    text.append("]");
+    return text;
+}
+} // namespace
+
+FL_TEST_CASE("refused object assignment preserves canonical null") {
+    json_value obj(json_object{});
+    fl::string key("new");
+    gJsonMallocOnce = false;
+    gJsonMallocCount = 0;
+    gJsonMallocIndex = 0;
+    fl::libc_impl::set_malloc_hook(allowJsonMalloc);
+    obj[key] = json_value(42);
+    fl::libc_impl::set_malloc_hook(nullptr);
+    gJsonMallocIndex = -1;
+    const bool intact = get_null_json_value().is_null();
+    get_null_json_value() = nullptr;
+    FL_CHECK_TRUE(intact);
+    FL_CHECK_EQ(gJsonMallocCount, 1);
+}
+
+FL_TEST_CASE("json refused child leaves object intact and supports retry") {
+    json obj = json::parse("{\"keep\":7}");
+    fl::string key("new");
+    fl::libc_impl::set_malloc_hook(allowJsonMalloc);
+    gJsonMallocOnce = false;
+    gJsonMallocCount = 0;
+    gJsonMallocIndex = 0;
+    json child = obj[key];
+    gJsonMallocIndex = -1;
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_CHECK_EQ(gJsonMallocCount, 1);
+    FL_CHECK_TRUE(child.is_null());
+    FL_CHECK_FALSE(obj.contains(key));
+    FL_CHECK_TRUE(obj.contains("keep"));
+    obj.set(key, 42);
+    FL_CHECK_TRUE(obj.contains(key));
+}
+
+namespace {
+// Adds keys through `add` while only the first allocation of each write, the
+// child node, succeeds. Stops at the first refused key: there the child exists
+// and the object map could not grow. The caller has already stored key "0".
+// Returns the refused key's index, which is also the object's size, or -1.
+template <class Add, class Has> int fillUntilMapRefuses(Add add, Has has) {
+    for (int i = 1; i < 256; ++i) {
+        const fl::string key = fl::to_string(i);
+        gJsonMallocOnce = false;
+        gJsonMallocCount = 0;
+        gJsonMallocIndex = 1;
+        fl::libc_impl::set_malloc_hook(allowJsonMalloc);
+        add(key);
+        fl::libc_impl::set_malloc_hook(nullptr);
+        gJsonMallocIndex = -1;
+        if (!has(key)) return gJsonMallocCount > 1 ? i : -1;
+    }
+    return -1;
+}
+
+void refuseAllJsonMallocs() {
+    gJsonMallocOnce = false;
+    gJsonMallocCount = 0;
+    gJsonMallocIndex = 0;
+    fl::libc_impl::set_malloc_hook(allowJsonMalloc);
+}
+
+void allowAllJsonMallocs() {
+    fl::libc_impl::set_malloc_hook(nullptr);
+    gJsonMallocIndex = -1;
+}
+} // namespace
+
+FL_TEST_CASE("json set survives refused object map growth #5943") {
+    json root = json::parse("{\"outer\":{}}");
+    json obj = root["outer"];
+    obj.set("0", 5);
+    const int refused = fillUntilMapRefuses(
+        [&](const fl::string &key) { obj.set(key, 5); },
+        [&](const fl::string &key) { return obj.contains(key); });
+    FL_REQUIRE_GT(refused, 0);
+    FL_CHECK_EQ(obj.size(), static_cast<fl::size>(refused));
+    for (int i = 0; i < refused; ++i) {
+        FL_CHECK_EQ(obj[fl::to_string(i)] | 0, 5);
+    }
+
+    // Replacement needs no new map slot, so it works with no memory at all.
+    const json nine(9);
+    const fl::string first("0");
+    refuseAllJsonMallocs();
+    obj.set(first, nine);
+    allowAllJsonMallocs();
+    FL_CHECK_EQ(obj[first] | 0, 9);
+
+    obj.set(fl::to_string(refused), 6);
+    FL_CHECK_EQ(obj[fl::to_string(refused)] | 0, 6);
+    FL_CHECK_EQ(root["outer"].size(), static_cast<fl::size>(refused + 1));
+}
+
+FL_TEST_CASE("json operator[] survives refused object map growth #5943") {
+    json obj = json::object();
+    obj.set("0", 5);
+    json result;
+    const int refused = fillUntilMapRefuses(
+        [&](const fl::string &key) { result = obj[key]; },
+        [&](const fl::string &key) { return obj.contains(key); });
+    FL_REQUIRE_GT(refused, 0);
+    FL_CHECK_TRUE(result.is_null());
+    FL_CHECK_EQ(obj.size(), static_cast<fl::size>(refused));
+
+    // An existing key is found without allocating.
+    const fl::string first("0");
+    refuseAllJsonMallocs();
+    json existing = obj[first];
+    allowAllJsonMallocs();
+    FL_CHECK_TRUE(existing.has_value());
+
+    const fl::string key = fl::to_string(refused);
+    FL_CHECK_TRUE(obj[key].is_null());
+    FL_CHECK_TRUE(obj.contains(key));
+}
+
+FL_TEST_CASE("json_value operator[] survives refused object map growth #5943") {
+    json_value obj(json_object{});
+    obj["0"] = json_value(5);
+    const int refused = fillUntilMapRefuses(
+        [&](const fl::string &key) { obj[key] = json_value(5); },
+        [&](const fl::string &key) { return obj.contains(key); });
+    FL_REQUIRE_GT(refused, 0);
+    FL_CHECK_EQ(obj.size(), static_cast<fl::size>(refused));
+    // The write went to the discard slot, not to the shared null.
+    FL_CHECK_TRUE(get_null_json_value().is_null());
+
+    const fl::string first("0");
+    refuseAllJsonMallocs();
+    obj[first] = json_value(9);
+    allowAllJsonMallocs();
+    FL_CHECK_EQ(obj[first] | 0, 9);
+
+    const fl::string key = fl::to_string(refused);
+    obj[key] = json_value(6);
+    FL_CHECK_TRUE(obj.contains(key));
+    FL_CHECK_EQ(obj[key] | 0, 6);
+}
+
+FL_TEST_CASE("json_value array subscript survives a refused child #5943") {
+    json_value arr(json_array{});
+    arr[0] = json_value(1);
+    arr.data.ptr<json_array>()->reserve(16);  // room for a null child
+    const fl::size size = arr.size();
+    refuseAllJsonMallocs();
+    arr[3] = json_value(4);
+    allowAllJsonMallocs();
+    FL_CHECK_EQ(arr.size(), size);
+    FL_CHECK_TRUE(get_null_json_value().is_null());
+    arr[3] = json_value(4);
+    FL_CHECK_EQ(arr[3] | 0, 4);
+}
+
+FL_TEST_CASE("json array subscript survives refused growth #5943") {
+    json arr = json::array();
+    arr[0];
+    const_cast<json_value *>(arr.internal_value())->as_array()->reserve(16);
+    refuseAllJsonMallocs();
+    json far = arr[200];
+    allowAllJsonMallocs();
+    FL_CHECK_TRUE(far.is_null());
+    FL_CHECK_LT(arr.size(), 201u);
+    for (const auto &element : *arr.internal_value()->as_array()) {
+        FL_CHECK_TRUE(element.get() != nullptr);  // no empty element was stored
+    }
+    arr[5];
+    FL_CHECK_EQ(arr.size(), 6u);
+}
+
+FL_TEST_CASE("json packed array keeps its values when conversion is refused #5943") {
+    json arr = json::parse("[1,2,3]");
+    refuseAllJsonMallocs();
+    json refused = arr[1];
+    allowAllJsonMallocs();
+    FL_CHECK_TRUE(refused.is_null());
+    FL_CHECK_EQ(arr.size(), 3u);
+    FL_CHECK_EQ(arr[1] | 0, 2);
+}
+
+FL_TEST_CASE("json parse gives the whole document or null when any allocation fails") {
+    const char* const long_text =
+        "\"a string that is much too long for the inline buffer of fl::string, "
+        "which holds up to 64 characters and no more\"";
+    fl::vector<fl::string> documents;
+    documents.push_back(repeated("7", 100));
+    documents.push_back(repeated("-300", 100));
+    documents.push_back(repeated("1.5", 100));
+    documents.push_back(repeated("4294967312", 40));
+    documents.push_back("[1,200,3,-4,5000]");
+    documents.push_back(long_text);
+    fl::string mixed = "{\"numbers\":[1.5,4294967312,-7,16777217],\"bytes\":[1,2,255],"
+                       "\"words\":[true,false,null,\"x\",{}],"
+                       "\"deep\":[[[[[[[[[[{\"end\":[]}]]]]]]]]]],"
+                       "\"escaped\":\"tab\\t, \\u00e9, \\ud83d\\ude00 and enough text to "
+                       "leave the inline buffer of the string behind\",";
+    mixed.append(long_text);
+    mixed.append(":");
+    mixed.append(long_text);
+    for (int i = 0; i < 20; ++i) {
+        mixed.append(",\"key");
+        mixed.append(i);
+        mixed.append("\":-9223372036854775808");
+    }
+    mixed.append("}");
+    documents.push_back(mixed);
+
+    fl::libc_impl::set_malloc_hook(allowJsonMalloc);
+    for (const fl::string& document : documents) {
+        FL_CAPTURE(document);
+        const fl::string expected = json::parse(document).to_string();
+        FL_REQUIRE(expected != "null");
+        for (const bool once : {false, true}) {
+            gJsonMallocOnce = once;
+            bool refused = true;
+            int index = 0;
+            for (; refused && index < 2000; ++index) {
+                gJsonMallocCount = 0;
+                gJsonMallocIndex = index;
+                const json parsed = json::parse(document);
+                gJsonMallocIndex = -1;
+                refused = gJsonMallocCount > index;
+                const fl::string text = parsed.to_string();
+                if (text != "null" && text != expected) {
+                    FL_CAPTURE(index);
+                    FL_CAPTURE(once);
+                    FL_CHECK_EQ(text, expected);
+                }
+            }
+            FL_CHECK_GT(index, 1);
+            FL_CHECK_LT(index, 2000);
+        }
+    }
+    fl::libc_impl::set_malloc_hook(nullptr);
+}
+
+FL_TEST_CASE("json as_float and as_double keep the size of a 64-bit integer") {
+    const i64 values[] = {
+        0, -1, 16777217, 2147483647, 2147483648LL, -2147483648LL, -2147483649LL,
+        4294967296LL, -4294967312LL, 1700000000000LL, 9007199254740993LL,
+        // Halfway between two floats, and one above and below it.
+        6442451200LL, 6442451199LL, 6442451201LL, 6442451712LL, -6442451201LL,
+        // The same for two doubles, and one that rounds up to a power of two.
+        9007199254740991LL, 9007199254740992LL, 9007199254740995LL,
+        -36028797018963974LL, 36028797018963971LL, 36028797018963973LL,
+        36028797018963967LL,
+        fl::numeric_limits<i64>::max(), fl::numeric_limits<i64>::min(),
+    };
+    for (const i64 value : values) {
+        FL_CAPTURE(value);
+        const json number = json::parse(fl::to_string(value));
+        FL_CHECK_EQ(number.as_float().value_or(0.5f), static_cast<float>(value));
+        FL_CHECK_EQ(number.as_double().value_or(0.5), static_cast<double>(value));
+        FL_CHECK_EQ(number.as<long double>().value_or(0.5L),
+                    static_cast<long double>(value));
+    }
+}
+
+FL_TEST_CASE("json parse - unsigned 32-bit values convert from numbers and strings") {
+    FL_CHECK_EQ(json::parse("4294967295").as<u32>().value_or(0), 4294967295u);
+    FL_CHECK_EQ(json::parse("\"4294967295\"").as<u32>().value_or(0), 4294967295u);
+    FL_CHECK_EQ(json::parse("\"-5\"").as<i32>().value_or(0), -5);
 }
 
 } // FL_TEST_FILE

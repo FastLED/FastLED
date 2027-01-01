@@ -175,6 +175,8 @@ jobs:
           done
 
       - name: Install project
+        env:
+          UV_HTTP_RETRIES: "5"
         run: uv sync
 
       - name: Set up fbuild (install + cache)

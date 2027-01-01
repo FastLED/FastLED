@@ -271,7 +271,7 @@ public:
 
     /**
      * @brief Parse integer from serial input
-     * @return Parsed integer value, or 0 if no valid integer found
+     * @return Parsed value clamped to the range of long, or 0 if no integer was found
      *
      * Skips non-numeric characters until a number is found, then parses it.
      * Stops at first non-numeric character after the number.
@@ -280,7 +280,7 @@ public:
 
     /**
      * @brief Parse floating-point number from serial input
-     * @return Parsed float value, or 0.0 if no valid float found
+     * @return Parsed float, signed infinity on overflow, or 0.0 if no number was found
      *
      * Skips non-numeric characters until a number is found, then parses it.
      * Stops at first non-numeric character after the number.

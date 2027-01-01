@@ -135,7 +135,7 @@ public:
     void set_text(const fl::string& body) FL_NO_EXCEPT { mBody = body; }  // Backward compatibility
     void set_body(const fl::string& body) FL_NO_EXCEPT { mBody = body; }
     void set_header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT {
-        mHeaders[name] = value;
+        if (!mHeaders.try_set(name, fl::string(value))) return;
     }
 
 private:
@@ -187,7 +187,14 @@ struct RequestOptions {
     fl::string body;
     int timeout_ms = 10000;  // 10 second default
     
+    // Sticky across builder calls and copies. A partial request must not be sent.
+    bool headers_ok = true;
+
     RequestOptions() = default; // ok no noexcept: infer member exception contracts (#4773)
+    RequestOptions(const RequestOptions& other) FL_NO_EXCEPT;
+    RequestOptions& operator=(const RequestOptions& other) FL_NO_EXCEPT;
+    RequestOptions(RequestOptions&&) FL_NO_EXCEPT = default;
+    RequestOptions& operator=(RequestOptions&&) FL_NO_EXCEPT = default;
     RequestOptions(const fl::string& method_name) FL_NO_EXCEPT : method(method_name) {}
 };
 
@@ -205,10 +212,7 @@ public:
     }
 
     /// Add header
-    FetchOptions& header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT {
-        mOptions.headers[name] = value;
-        return *this;
-    }
+    FetchOptions& header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT;
 
     /// Set request body
     FetchOptions& body(const fl::string& data) FL_NO_EXCEPT {
@@ -219,7 +223,7 @@ public:
     /// Set JSON body with proper content type
     FetchOptions& json(const fl::string& json_data) FL_NO_EXCEPT {
         mOptions.body = json_data;
-        mOptions.headers["Content-Type"] = "application/json";
+        header("Content-Type", "application/json");
         return *this;
     }
 

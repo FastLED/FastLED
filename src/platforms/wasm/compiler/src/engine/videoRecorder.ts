@@ -208,8 +208,9 @@ export class VideoRecorderController {
 
     const blob = await new Promise<Blob | null>((resolve) => {
       // A canvas whose control went to a worker may never call back; give up
-      // rather than leave the export without an answer.
-      const giveUp = setTimeout(() => resolve(null), 3000);
+      // rather than leave the export without an answer. The page's own canvas
+      // always answers, and software rendering can take longer than this.
+      const giveUp = workerCapture ? setTimeout(() => resolve(null), 3000) : undefined;
       try {
         canvas.toBlob((result) => {
           clearTimeout(giveUp);

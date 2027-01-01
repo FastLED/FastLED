@@ -13,6 +13,15 @@ using namespace fl;
 // - fetch_add(), fetch_sub()
 // - operator=, operator T() (conversion)
 
+FL_TEST_CASE("fl::atomic - AtomicReal is constant-initialized (#5785)") {
+    // Compile-time check: `constexpr` rejects a constructor that would make a
+    // namespace-scope atomic need startup code.
+    static constexpr AtomicReal<fl::u32> value{250};
+    static constexpr AtomicReal<fl::u32> zero;
+    FL_CHECK_EQ(value.load(), 250u);
+    FL_CHECK_EQ(zero.load(), 0u);
+}
+
 FL_TEST_CASE("fl::atomic<int> - basic construction and initialization") {
     FL_SUBCASE("default constructor initializes to zero") {
         atomic_int a;

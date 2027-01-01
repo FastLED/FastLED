@@ -1,5 +1,6 @@
 #pragma once
 
+#include "fl/stl/shared_ptr.h"
 #include "fl/stl/span.h"
 #include "fl/stl/vector.h"
 #include "fl/math/math.h"
@@ -105,6 +106,7 @@ class Bins {
     void setLinearParams(float linearFmin, float linearFmax) FL_NO_EXCEPT;
 
     // Copy data into the existing buffer to reuse pooled capacity.
+    fl::vector<float>& norm_mut() FL_NO_EXCEPT;
     void setNormFactors(const fl::vector<float>& factors) FL_NO_EXCEPT;
 
     fl::size mBands;
@@ -156,6 +158,23 @@ struct Args {
     bool operator!=(const Args &other) const FL_NO_EXCEPT { return !(*this == other); }
 };
 
+struct Spectra;
+
+// The transforms of one audio block. Runs on the same block that differ only in
+// how they group the bins share them, see FFT::run(). Call forget() before the
+// block changes. A copy starts empty: its owner may move on to another block.
+class SpectraCache {
+  public:
+    SpectraCache() FL_NO_EXCEPT = default;
+    SpectraCache(const SpectraCache &) FL_NO_EXCEPT;
+    SpectraCache &operator=(const SpectraCache &) FL_NO_EXCEPT;
+    void forget() FL_NO_EXCEPT;
+
+  private:
+    friend class FFT;
+    fl::shared_ptr<Spectra> mSpectra; // created on first use
+};
+
 class FFT {
   public:
     FFT() FL_NO_EXCEPT = default;
@@ -169,6 +188,11 @@ class FFT {
     void run(const span<const i16> &sample, Bins *out,
              const Args &args = Args()) FL_NO_EXCEPT;
 
+    // Same result, but takes the transform of `sample` from `cache` when an
+    // earlier run already computed it.
+    void run(const span<const i16> &sample, Bins *out, const Args &args,
+             SpectraCache &cache) FL_NO_EXCEPT;
+
     void clear() FL_NO_EXCEPT;
     fl::size size() const FL_NO_EXCEPT;
 
@@ -179,6 +203,10 @@ class FFT {
 
   private:
     struct ImplCache;
+    // Null `spectra`: share nothing. Writes silence when there is no FFT for
+    // this sample count, or no memory for it.
+    static void runWith(const span<const i16> &sample, Bins *out,
+                        const Args &args, Spectra *spectra) FL_NO_EXCEPT;
     // Global LRU kernel cache — shared across all FFT / AudioContext instances.
     static ImplCache &globalCache() FL_NO_EXCEPT;
 };

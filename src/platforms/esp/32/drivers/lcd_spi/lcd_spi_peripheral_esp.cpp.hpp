@@ -25,6 +25,7 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "platforms/esp/32/core/release_output_pin.h"
 #include "platforms/esp/esp_version.h"
 
 // Cache sync for PSRAM DMA buffers (IDF 5.0+)
@@ -257,6 +258,11 @@ void LcdSpiPeripheralEsp::teardownLocked() FL_NO_EXCEPT {
     if (mI80Bus != nullptr) {
         esp_lcd_del_i80_bus(mI80Bus);
         mI80Bus = nullptr;
+        for (int i = 0; i < mConfig.num_lanes; i++) {
+            releaseOutputPin(mConfig.data_gpios[i], LCD_DATA_OUT0_IDX + i);
+        }
+        releaseOutputPin(mConfig.clock_gpio, LCD_PCLK_IDX);
+        releaseOutputPin(mConfig.dc_gpio, LCD_DC_IDX);
     }
     if (mCompleteSem != nullptr) {
         // Drain any stale "given" state from the previous owner, then

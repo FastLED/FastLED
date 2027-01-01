@@ -384,6 +384,24 @@ def test_mp3_audit_keeps_its_cross_compilers_until_it_has_measured() -> None:
     assert _as_dict(job["env"])["FBUILD_DISABLE_BACKGROUND_GC"] == "1"
 
 
+def test_uv_sync_retries_transient_downloads() -> None:
+    # macOS exhausted uv's default three retries on an HTTP/2 refused stream.
+    checked: set[str] = set()
+    for path in WORKFLOWS.glob("*.y*ml"):
+        text = path.read_text(encoding="utf-8")
+        if "uv sync" not in text:
+            continue
+        data = _as_dict(cast(object, yaml.load(text, Loader=yaml.BaseLoader)))
+        for job in _as_dict(data["jobs"]).values():
+            for raw in _as_list(_as_dict(job).get("steps")):
+                step = _as_dict(raw)
+                if re.search(r"(?m)^\s*uv sync\b", str(step.get("run", ""))):
+                    env = _as_dict(step.get("env"))
+                    assert env.get("UV_HTTP_RETRIES") == "5", path.name
+                    checked.add(path.name)
+    assert {"template_example_test.yml", "template_unit_test.yml"} <= checked
+
+
 def test_every_self_hosted_job_uses_a_private_uv_cache() -> None:
     # The runners' UV_CACHE_DIR is one directory per host, shared by all jobs.
     # Restores and prunes by one job leave others with missing files, such as

@@ -4,10 +4,12 @@
 #include "fl/audio/audio_context.h"
 #include "fl/audio/fft/fft.h"
 #include "fl/stl/int.h"
+#include "fl/stl/malloc.h"
 #include "fl/math/math.h"
 #include "fl/math/math.h"
 #include "fl/stl/span.h"
 #include "fl/stl/vector.h"
+#include "tests/unit/fl/audio/test_helpers.h"
 
 using namespace fl;
 
@@ -182,4 +184,189 @@ FL_TEST_CASE("audio::Context - silence flag") {
     // And re-populating works after setSample.
     ctx.setSilent(true);
     FL_CHECK(ctx.isSilent());
+}
+
+namespace {
+
+// Both kinds of transform, and the chroma, against runs that share nothing.
+void checkMatchesFreshContext(audio::Context& context, const audio::Sample& sample) {
+    using audio::fft::Mode;
+    audio::Context fresh(sample);
+    fresh.setSampleRate(context.getSampleRate());
+    for (Mode mode : {Mode::LOG_REBIN, Mode::CQ_NAIVE}) {
+        auto got = context.getFFT16(mode);
+        auto want = fresh.getFFT16(mode);
+        FL_REQUIRE_EQ(got->raw().size(), want->raw().size());
+        for (fl::size i = 0; i < want->raw().size(); ++i) {
+            FL_CHECK_EQ(got->raw()[i], want->raw()[i]);
+            FL_CHECK_EQ(got->linear()[i], want->linear()[i]);
+        }
+    }
+    for (int i = 0; i < 12; ++i) {
+        FL_CHECK_EQ(context.getChroma()[i], fresh.getChroma()[i]);
+    }
+}
+
+} // anonymous namespace
+
+FL_TEST_CASE("audio::Context - a reused buffer is a new block") {
+    audio::Sample sample = makeSineAudioSample(440.0f, 0);
+    audio::Context context(sample);
+    checkMatchesFreshContext(context, sample);
+    const fl::i16* before = context.getPCM().data();
+    const float loud = context.getFFT16()->raw()[5];
+    sample.applyGain(0.25f); // same address, new content
+    context.setSample(sample);
+    FL_REQUIRE(context.getPCM().data() == before);
+    FL_CHECK_NE(context.getFFT16()->raw()[5], loud);
+    checkMatchesFreshContext(context, sample);
+}
+
+FL_TEST_CASE("audio::Context - a new sample rate changes the bins at once") {
+    const audio::Sample sample = makeSineAudioSample(2000.0f, 0);
+    audio::Context context(sample);
+    checkMatchesFreshContext(context, sample);
+    for (int rate : {22050, 48000, 44100}) {
+        context.setSampleRate(rate); // same block
+        checkMatchesFreshContext(context, sample);
+    }
+}
+
+FL_TEST_CASE("audio::Context - a copy and its original do not disturb each other") {
+    const audio::Sample first = makeSineAudioSample(440.0f, 0);
+    const audio::Sample second = makeSineAudioSample(3000.0f, 12);
+    const audio::Sample third = makeSineAudioSample(1000.0f, 24);
+    audio::Context context(first);
+    checkMatchesFreshContext(context, first);
+    context.setSample(second); // leaves bins to recycle, which the copy gets too
+    audio::Context copy(context);
+    auto held = copy.getFFT16();
+    checkMatchesFreshContext(context, second);
+    checkMatchesFreshContext(copy, second);
+    copy.setSample(third);
+    checkMatchesFreshContext(copy, third);
+    checkMatchesFreshContext(context, second);
+    context = copy;
+    context.setSample(first);
+    checkMatchesFreshContext(context, first);
+    checkMatchesFreshContext(copy, third);
+}
+
+// getFFT() calls on one block share its transforms. Every band layout the
+// detectors ask for must still match a run of its own, in any order and after
+// the block changes.
+FL_TEST_CASE("audio::Context - shared transforms give the same bins") {
+    using audio::fft::Args;
+    using audio::fft::Mode;
+    using audio::fft::Window;
+    struct Layout {
+        int bands;
+        float fmin;
+        float fmax;
+        Mode mode;
+        Window window;
+    };
+    const Layout layouts[] = {
+        {16, 90.0f, 14080.0f, Mode::LOG_REBIN, Window::BLACKMAN_HARRIS},
+        {16, 30.0f, 14080.0f, Mode::CQ_NAIVE, Window::BLACKMAN_HARRIS},
+        {3, 20.0f, 11025.0f, Mode::AUTO, Window::BLACKMAN_HARRIS},
+        {64, 100.0f, 10000.0f, Mode::AUTO, Window::BLACKMAN_HARRIS},
+        {64, 200.0f, 3500.0f, Mode::AUTO, Window::BLACKMAN_HARRIS},
+        {32, 90.0f, 14080.0f, Mode::AUTO, Window::HANNING},
+        {16, 174.6f, 4698.3f, Mode::AUTO, Window::BLACKMAN_HARRIS},
+        {32, 90.0f, 14080.0f, Mode::AUTO, Window::BLACKMAN_HARRIS},
+        {16, 90.0f, 14080.0f, Mode::CQ_NAIVE, Window::BLACKMAN_HARRIS},
+        {64, 30.0f, 14080.0f, Mode::CQ_OCTAVE, Window::BLACKMAN_HARRIS},
+        {16, 90.0f, 5120.0f, Mode::AUTO, Window::BLACKMAN_HARRIS},
+    };
+    auto context = fl::make_shared<audio::Context>(makeSineAudioSample(440.0f, 0));
+    for (int block = 0; block < 4; ++block) {
+        // The third block is shorter: the transform length changes too.
+        const audio::Sample sample =
+            fl::audio::test::makeSample(200.0f * (block * 3 + 1), block * 12, 12000.0f,
+                                        block == 2 ? 256 : 512);
+        context->setSample(sample);
+        for (const Layout& l : layouts) {
+            auto shared = context->getFFT(l.bands, l.fmin, l.fmax, l.mode, l.window);
+            audio::fft::Bins alone(l.bands);
+            audio::fft::FFT().run(sample.pcm(), &alone,
+                                  Args(sample.size(), l.bands, l.fmin, l.fmax,
+                                       44100, l.mode, l.window));
+            FL_REQUIRE_EQ(shared->raw().size(), alone.raw().size());
+            FL_REQUIRE_EQ(shared->linear().size(), alone.linear().size());
+            for (fl::size i = 0; i < alone.raw().size(); ++i) {
+                FL_CHECK_EQ(shared->raw()[i], alone.raw()[i]);
+            }
+            for (fl::size i = 0; i < alone.linear().size(); ++i) {
+                FL_CHECK_EQ(shared->linear()[i], alone.linear()[i]);
+            }
+        }
+    }
+}
+
+FL_TEST_CASE("audio::Context - chroma follows the block") {
+    audio::Context context(makeSineAudioSample(440.0f, 0));
+    for (float freq : {3000.0f, 6000.0f, 1000.0f}) {
+        context.setSample(makeSineAudioSample(freq, 0));
+        auto fft = context.getFFT(32);
+        float expected[12] = {};
+        const float width = (fft->linearFmax() - fft->linearFmin()) / 32.0f;
+        for (int i = 0; i < 32; ++i) {
+            const float f = fft->linearFmin() + (i + 0.5f) * width;
+            const float note = 69.0f + 12.0f * (fl::logf(f / 440.0f) / fl::logf(2.0f));
+            expected[static_cast<int>(note + 0.5f) % 12] += fft->linear()[i];
+        }
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int i = 0; i < 12; ++i) {
+                FL_CHECK_EQ(context.getChroma()[i], expected[i]);
+            }
+        }
+    }
+}
+
+FL_TEST_CASE("audio::Context - chroma of a computed FFT needs no memory") {
+    const audio::Sample sample = makeSineAudioSample(3000.0f, 0);
+    audio::Context reference(sample);
+    const auto expected = reference.getChroma();
+    audio::Context context(sample);
+    context.getFFT(32);
+    {
+        fl::audio::test::FullHeap heap;
+        context.getChroma();
+        FL_CHECK_EQ(heap.refusals(), 0);
+    }
+    float total = 0.0f;
+    for (int i = 0; i < 12; ++i) {
+        FL_CHECK_EQ(context.getChroma()[i], expected[i]);
+        total += expected[i];
+    }
+    FL_CHECK_GT(total, 0.0f);
+}
+
+FL_TEST_CASE("audio::Context - an FFT result without memory has no bins") {
+    audio::Context context(makeSineAudioSample(1000.0f, 0));
+    fl::libc_impl::set_malloc_hook([](size_t) { return false; });
+    const auto none = context.getFFT(16);
+    const audio::BandEnergy energy = context.getBandEnergy();
+    const float chroma = context.getChroma()[0];
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE(none);
+    FL_CHECK(none->raw().empty());
+    FL_CHECK(none->linear().empty());
+    FL_CHECK_EQ(energy.bass, 0.0f);
+    FL_CHECK_EQ(chroma, 0.0f);
+
+    // Not cached: the next call computes it.
+    const auto fft = context.getFFT(16);
+    FL_REQUIRE_EQ(fft->raw().size(), 16u);
+    float total = 0.0f;
+    for (float bin : fft->raw()) {
+        total += bin;
+    }
+    FL_CHECK_GT(total, 0.0f);
+    total = 0.0f;
+    for (float pitchClass : context.getChroma()) {
+        total += pitchClass;
+    }
+    FL_CHECK_GT(total, 0.0f);
 }

@@ -445,15 +445,20 @@ void AutoResearchRemoteControl::bindMathMethods(fl::Remote& remote) {
         fl::audio::fft::Impl fft(fftArgs);
         fl::audio::fft::Bins out(static_cast<fl::size>(bands));
         const fl::u32 t0 = fl::micros();
-        fft.run(signal, &out);
+        bool ok = fft.run(signal, &out).ok;
         const fl::u32 firstUs = fl::micros() - t0;
         const fl::u32 heapAfterFirst = static_cast<fl::u32>(fl::getFreeHeap().free_sram);
         const fl::u32 t1 = fl::micros();
         for (fl::i32 f = 0; f < frames; ++f) {
-            fft.run(signal, &out);
+            ok = fft.run(signal, &out).ok && ok;
         }
         const fl::u32 warmTotalUs = fl::micros() - t1;
         const fl::u32 heapAfterWarm = static_cast<fl::u32>(fl::getFreeHeap().free_sram);
+        if (!ok) {
+            response.set("success", false);
+            response.set("error", "fft_failed");
+            return response;
+        }
         float checksum = 0.0f;
         for (float b : out.raw()) checksum += b;
         response.set("success", true);

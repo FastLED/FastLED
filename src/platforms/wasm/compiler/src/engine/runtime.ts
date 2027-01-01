@@ -257,8 +257,15 @@ export class FastLEDRuntime {
   private sessionControls: ControlValues | null = null;
   private sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private closeBuildStream: (() => void) | null = null;
-  private buildEventSeen = false;
+  private buildEvents = 0;
+  /** Which build the status file described when this page last asked; null when it does not say. */
+  private buildId: string | null = null;
   private reloadAfterRecording = false;
+  /**
+   * Run before the page reloads for a new build. Each saves what a reload
+   * would lose, and returns true when it started a download.
+   */
+  readonly beforeBuildReload: Array<() => boolean> = [];
   /** The pixel inspector's frame source when this thread does the drawing. */
   private readonly pixelProbe = new PixelProbe();
   private lastMainFrame: FrameDataWithMap | null = null;
@@ -276,13 +283,14 @@ export class FastLEDRuntime {
   private lastPerfEmit = 0;
   private disposed = false;
   private attaching = false;
+  /** Number of the latest start; an earlier one that is still under way must stop. */
+  private startId = 0;
   /** True once every sketch file is in the WASM filesystem, so setup() may run. */
   private assetsInstalled = false;
   private lastWorkerError = '';
   private lastDebugLine = '';
   private readonly autoLoadedAudioUrls = new Map<string, string>();
   /** True once the sketch's own `fl::UIAudio(name, url)` track has been started. */
-  private sketchAudioLoaded = false;
   private queuedUiChanges: Record<string, UIValue> = {};
   private uiFlushRafId: number | null = null;
   private pendingMainFrame: Record<string, unknown> | null = null;
@@ -322,6 +330,8 @@ export class FastLEDRuntime {
       return;
     }
     this.attaching = true;
+    this.startId += 1;
+    const startId = this.startId;
     this.canvas = canvas;
     this.disposed = false;
     this.startBuildStream();
@@ -380,13 +390,13 @@ export class FastLEDRuntime {
         30_000,
       )) as { success?: boolean };
 
-      if (this.disposed) return;
+      if (startId !== this.startId) return;
       if (!initResp?.success) {
         throw new Error('Worker initialization did not succeed.');
       }
 
       await this.sendMessageWithResponse({ type: 'ping', payload: {} }, [], 10_000);
-      if (this.disposed) return;
+      if (startId !== this.startId) return;
       this.isWorkerActive = true;
 
       fastLEDEvents.emit('worker:initialized', {
@@ -396,7 +406,7 @@ export class FastLEDRuntime {
       });
 
       const assets = await loadAssetEntries();
-      if (this.disposed) return;
+      if (startId !== this.startId) return;
       if (assets.length > 0) {
         const fileTransfer: Transferable[] = [];
         const payloadFiles = assets.map((entry) => {
@@ -406,7 +416,7 @@ export class FastLEDRuntime {
           return { path: entry.path, size: entry.size ?? entry.data?.byteLength ?? 0, data: entry.data };
         });
         await this.sendMessageWithResponse({ type: 'load_files', payload: { files: payloadFiles } }, fileTransfer, 20_000);
-        if (this.disposed) return;
+        if (startId !== this.startId) return;
         reportAsset('log', `${assets.length} embedded asset(s) loaded completely before setup()`);
       }
 
@@ -419,7 +429,7 @@ export class FastLEDRuntime {
           type: 'set_gfx_mode',
           payload: { mode: currentState.gfxMode, autoBloom: currentState.autoBloom },
         });
-        if (this.disposed) return;
+        if (startId !== this.startId) return;
       }
 
       if (this.pixelProbe.enabled && !this.renderOnMainThread) {
@@ -427,24 +437,27 @@ export class FastLEDRuntime {
         this.worker?.postMessage({ type: 'set_pixel_probe', payload: { enabled: true } });
       }
 
-      if (currentState.frameRate !== state.frameRate) {
+      // Read now, not with `currentState`: the renderer change above waits,
+      // and a speed picked during that wait has already gone to the worker.
+      const frameRate = engineStore.getSnapshot().frameRate;
+      if (frameRate !== state.frameRate) {
         // Likewise for a playback speed picked while the worker was starting.
         await this.sendMessageWithResponse({
           type: 'update_frame_rate',
-          payload: { frameRate: currentState.frameRate },
+          payload: { frameRate },
         });
-        if (this.disposed) return;
+        if (startId !== this.startId) return;
       }
 
       this.assetsInstalled = true;
       await this.sendMessageWithResponse({ type: 'start', payload: {} }, [], 20_000);
-      if (this.disposed) return;
+      if (startId !== this.startId) return;
       reportAsset('log', 'Sketch setup() completed');
       this.setSketchReady(true);
       engineStore.setStatus('ready', null);
       engineStore.setRunning(true);
     } catch (error) {
-      if (this.disposed) return;
+      if (startId !== this.startId) return;
       const message = error instanceof Error ? error.message : String(error);
       console.error(`Startup failed: ${message}`);
       engineStore.appendConsole('debug', 'error', `Startup failed: ${message}`);
@@ -453,7 +466,7 @@ export class FastLEDRuntime {
       // finish setup() behind the error message.
       this.releaseWorker('Startup failed');
     } finally {
-      this.attaching = false;
+      if (startId === this.startId) this.attaching = false;
     }
   }
 
@@ -640,7 +653,6 @@ export class FastLEDRuntime {
         continue;
       }
       this.autoLoadedAudioUrls.set(key, element.url);
-      this.sketchAudioLoaded = true;
       void this.audio.loadUrl(element.url);
     }
   }
@@ -883,10 +895,10 @@ export class FastLEDRuntime {
     // old one so it reloads and plays from the start, in step with frame 0.
     // A microphone the user turned on is theirs and keeps running.
     this.autoLoadedAudioUrls.clear();
-    if (this.sketchAudioLoaded && engineStore.getSnapshot().audio.source === 'file') {
+    // So is a file they picked after the sketch's track.
+    if (this.audio.sourceOwner === 'sketch') {
       this.audio.stop();
     }
-    this.sketchAudioLoaded = false;
     this.releaseWorker('Sketch reset');
     this.canvas = null;
     (globalThis as unknown as { fastLEDFrameCount?: number }).fastLEDFrameCount = 0;
@@ -1030,10 +1042,12 @@ export class FastLEDRuntime {
     }
     this.closeBuildStream = openBuildStream({
       onOpen: () => {
-        if (engineStore.getBuild().status === 'idle') {
+        const first = engineStore.getBuild().status === 'idle';
+        if (first) {
           engineStore.setBuild({ ...engineStore.getBuild(), status: 'live' });
-          void this.seedBuildStatus();
         }
+        // Also after a reconnect: events sent while the stream was down are gone.
+        void this.seedBuildStatus(first);
       },
       onEvent: (event) => this.handleBuildEvent(event),
       onUnavailable: () => {
@@ -1046,7 +1060,8 @@ export class FastLEDRuntime {
    * The stream replays nothing, so a page that loads while a build runs, or
    * after one failed, asks once what the state is.
    */
-  private async seedBuildStatus(): Promise<void> {
+  private async seedBuildStatus(first: boolean): Promise<void> {
+    const eventsBefore = this.buildEvents;
     try {
       const response = await fetch('/build-status.json', { cache: 'no-store' });
       if (!response.ok) {
@@ -1054,10 +1069,28 @@ export class FastLEDRuntime {
       }
       const body: unknown = await response.json();
       const status = typeof body === 'object' && body !== null ? (body as Record<string, unknown>).status : null;
+      if (this.buildEvents !== eventsBefore) {
+        return; // The stream has said something newer than this answer.
+      }
       const build = engineStore.getBuild();
-      // Only while no event has said otherwise; and "success" is this page.
-      if ((status === 'compiling' || status === 'error') && build.status === 'live' && !this.buildEventSeen) {
-        engineStore.setBuild(reduceBuildEvent(build, { ...(body as object), type: 'status' }));
+      const event = { ...(body as object), type: 'status' };
+      // A cli that numbers its builds lets the page tell one success from the next.
+      const rawId = (body as Record<string, unknown> | null)?.build;
+      const id = typeof rawId === 'number' || typeof rawId === 'string' ? String(rawId) : null;
+      const known = this.buildId;
+      this.buildId = id;
+      if (first) {
+        // "success" is the build this page loaded.
+        if ((status === 'compiling' || status === 'error') && build.status === 'live') {
+          engineStore.setBuild(reduceBuildEvent(build, event));
+        }
+      } else if ((status === 'error' || status === 'compiling') && build.status !== status) {
+        // A build started, or the one this page saw start failed, while the stream was down.
+        engineStore.setBuild(reduceBuildEvent(build, event));
+      } else if (status === 'success' && (build.status !== 'live' || (known !== null && id !== null && id !== known))) {
+        // A build finished while the stream was down: the one this page saw
+        // start, the retry of a failed one, or one it saw nothing of at all.
+        this.handleBuildEvent(event);
       }
     } catch {
       // No status file: the stream alone will do.
@@ -1066,18 +1099,33 @@ export class FastLEDRuntime {
 
   /** One event of the build stream. */
   handleBuildEvent(event: unknown): void {
-    this.buildEventSeen = true;
+    this.buildEvents += 1;
     engineStore.setBuild(reduceBuildEvent(engineStore.getBuild(), event));
     if (isRebuilt(event)) {
-      // The new build is on the server; this page still runs the old one.
-      if (this.recorder.isRecording()) {
-        // Reloading now would throw the footage away.
-        this.reloadAfterRecording = true;
-        engineStore.showToast('New build ready; the page reloads when the recording stops', 4000);
-        return;
-      }
-      this.reloadForNewBuild();
+      this.requestBuildReload();
     }
+  }
+
+  /** The new build is on the server and this page still runs the old one: reload, losing nothing. */
+  private requestBuildReload(): void {
+    if (this.recorder.isRecording()) {
+      // Reloading now would throw the footage away.
+      this.reloadAfterRecording = true;
+      engineStore.showToast('New build ready; the page reloads when the recording stops', 4000);
+      return;
+    }
+    let saving = false;
+    for (const save of this.beforeBuildReload) {
+      saving = save() || saving;
+    }
+    if (saving) {
+      // Recorded actions exist only in memory. Give their download a moment
+      // to start, then look again: nothing is left to save the second time.
+      engineStore.showToast('New build ready; recorded actions were saved to a file', 4000);
+      setTimeout(() => this.requestBuildReload(), 500);
+      return;
+    }
+    this.reloadForNewBuild();
   }
 
   private reloadForNewBuild(): void {
@@ -1174,9 +1222,10 @@ export class FastLEDRuntime {
       this.recorder.start(this.canvas, state.videoSettings, state.title, () => {
         engineStore.setRecording(false);
         if (this.reloadAfterRecording) {
-          // A build finished during the recording. Give the download a moment to start.
+          // A build finished during the recording. Give the download a moment
+          // to start; a recording begun in that moment puts the reload off again.
           this.reloadAfterRecording = false;
-          setTimeout(() => this.reloadForNewBuild(), 500);
+          setTimeout(() => this.requestBuildReload(), 500);
         }
       });
       engineStore.setRecording(true);
@@ -1214,6 +1263,7 @@ export class FastLEDRuntime {
     if (this.disposed) {
       return;
     }
+    this.startId += 1;
     this.disposed = true;
     this.attaching = false;
     this.closeBuildStream?.();

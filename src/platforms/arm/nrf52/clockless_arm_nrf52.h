@@ -39,10 +39,10 @@
 #include "fl/system/yield.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/static_assert.h"
+#include "platforms/arm/nrf52/arbiter_nrf52.h"
 namespace fl {
 
 #define FL_CLOCKLESS_CONTROLLER_DEFINED 1
-#define FASTLED_NRF52_MAXIMUM_PIXELS_PER_STRING 144 // TODO: Figure out how to safely let this be calller-defined....
 
 // nRF52810 has a single PWM peripheral (PWM0)
 // nRF52832 has three PWM peripherals (PWM0, PWM1, PWM2)
@@ -85,17 +85,14 @@ private:
     static const u16 _POLARITY_BIT        = (_FLIP ? 0 : 0x8000);
 
     // Buffer sized for maximum (RGBW = 4 bytes per pixel)
+    using SharedSeq = Nrf52PwmSequenceState<FL_NRF52_PWM_ID>;
     static const u8  _BITS_PER_BYTE      = (8 + _XTRA0);
     static const u8  _BITS_PER_PIXEL_MAX = (8 + _XTRA0) * 4; // Size for RGBW (maximum)
-    static const u16 _PWM_BUFFER_COUNT = (_BITS_PER_PIXEL_MAX * FASTLED_NRF52_MAXIMUM_PIXELS_PER_STRING);
+    static const u16 _PWM_BUFFER_COUNT   = SharedSeq::kMaxBufferCount;
     static const u16 _T0H = ((u16)(_T1        ));
     static const u16 _T1H = ((u16)(_T1+_T2    ));
     static const u16 _TOP = ((u16)(_T1+_T2+_T3));
 
-    // may as well be static, as can only attach one LED string per _DATA_PIN....
-    static u16 s_SequenceBuffer[_PWM_BUFFER_COUNT];
-    static u16 s_SequenceBufferValidElements;
-    static volatile u32 s_SequenceBufferInUse;
     static CMinWait<_WAIT_TIME_MICROSECONDS> mWait;  // ensure data has time to latch
 
     fl::vector<ChannelDataPtr> mEnqueued;
@@ -135,8 +132,8 @@ private:
     FASTLED_NRF52_INLINE_ATTRIBUTE static void startPwmPlayback_ConfigurePwmSequence(NRF_PWM_Type * pwm) FL_NO_EXCEPT {
         // config is easy, using SEQ0, no loops...
         nrf_pwm_sequence_t sequenceConfig;
-        sequenceConfig.values.p_common = &(s_SequenceBuffer[0]);
-        sequenceConfig.length          = s_SequenceBufferValidElements;
+        sequenceConfig.values.p_common = &(SharedSeq::sBuffer[0]);
+        sequenceConfig.length          = SharedSeq::sValidElements;
         sequenceConfig.repeats         = 0; // send the data once, and only once
         sequenceConfig.end_delay       = 0; // no extra delay at the end of SEQ[0] / SEQ[1]
         nrf_pwm_sequence_set(pwm, 0, &sequenceConfig);
@@ -165,15 +162,14 @@ private:
         shortsToEnable |= NRF_PWM_SHORT_LOOPSDONE_STOP_MASK;      ///< LOOPSDONE --> STOP task.
         nrf_pwm_shorts_set(pwm, shortsToEnable);
 
-        // Mark which events should cause interrupts. ArduinoCore-mbed owns the
-        // PWM IRQ handlers, so its playback completion is polled instead.
+        // Mark which events should cause interrupts. Hardware shorts above
+        // already route SEQEND0/SEQEND1/LOOPSDONE -> STOP with zero CPU
+        // latency, so only STOPPED needs an interrupt (enabling SEQEND0 or
+        // LOOPSDONE without clearing them in isr_handler causes an IRQ storm,
+        // see #5918). ArduinoCore-mbed owns the PWM IRQ handlers, so its
+        // playback completion is polled instead.
 #if FL_NRF52_USE_PWM_INTERRUPTS
-        u32 interruptsToEnable = 0;
-        interruptsToEnable |= NRF_PWM_INT_SEQEND0_MASK;
-        interruptsToEnable |= NRF_PWM_INT_SEQEND1_MASK;
-        interruptsToEnable |= NRF_PWM_INT_LOOPSDONE_MASK;
-        interruptsToEnable |= NRF_PWM_INT_STOPPED_MASK;
-        nrf_pwm_int_set(pwm, interruptsToEnable);
+        nrf_pwm_int_set(pwm, NRF_PWM_INT_STOPPED_MASK);
 #else
         nrf_pwm_int_set(pwm, 0);
 #endif
@@ -188,14 +184,15 @@ private:
             if (static_cast<u32>(fl::micros() - startMicros) >= timeoutMicros) {
                 return false;
             }
+            fl::yield();
         }
         return true;
     }
     FASTLED_NRF52_INLINE_ATTRIBUTE static bool tryAcquireSequenceBuffer() FL_NO_EXCEPT {
-        return __sync_bool_compare_and_swap(&s_SequenceBufferInUse, 0, 1);
+        return __sync_bool_compare_and_swap(&SharedSeq::sInUse, 0, 1);
     }
     FASTLED_NRF52_INLINE_ATTRIBUTE static void releaseSequenceBuffer() FL_NO_EXCEPT {
-        u32 tmp = __sync_val_compare_and_swap(&s_SequenceBufferInUse, 1, 0);
+        u32 tmp = __sync_val_compare_and_swap(&SharedSeq::sInUse, 1, 0);
         if (tmp != 1) {
             // TODO: Error / Assert / log ?
         }
@@ -209,6 +206,9 @@ public:
         // of consequence is LOOPSDONE ...
         if (nrf_pwm_event_check(pwm,NRF_PWM_EVENT_STOPPED)) {
             nrf_pwm_event_clear(pwm,NRF_PWM_EVENT_STOPPED);
+            nrf_pwm_event_clear(pwm,NRF_PWM_EVENT_SEQEND0);
+            nrf_pwm_event_clear(pwm,NRF_PWM_EVENT_SEQEND1);
+            nrf_pwm_event_clear(pwm,NRF_PWM_EVENT_LOOPSDONE);
 
             // update the minimum time to next call
             mWait.mark();
@@ -287,14 +287,14 @@ public:
             ch->setInUse(false);
             // ensure any prior data had time to latch
             mWait.wait();
-            startPwmPlayback(s_SequenceBufferValidElements);
+            startPwmPlayback(SharedSeq::sValidElements);
         }
         mEnqueued.clear();
     }
 
     DriverState poll() FL_NO_EXCEPT override {
-        return (s_SequenceBufferInUse != 0) ? DriverState(DriverState::DRAINING)
-                                            : DriverState(DriverState::READY);
+        return (SharedSeq::sInUse != 0) ? DriverState(DriverState::DRAINING)
+                                        : DriverState(DriverState::READY);
     }
 
     fl::string getName() const FL_NO_EXCEPT override {
@@ -349,13 +349,13 @@ public:
     /// Expand `len` pre-encoded bytes into PWM duty values. Output longer
     /// than FASTLED_NRF52_MAXIMUM_PIXELS_PER_STRING (RGBW-sized) is truncated.
     FASTLED_NRF52_INLINE_ATTRIBUTE static void prepareSequenceBuffers(const u8* bytes, u32 len) FL_NO_EXCEPT {
-        s_SequenceBufferValidElements = 0;
+        SharedSeq::sValidElements = 0;
         i32    remainingSequenceElements = _PWM_BUFFER_COUNT;
-        u16 * e = s_SequenceBuffer;
+        u16 * e = SharedSeq::sBuffer;
         for (u32 i = 0; (i < len) && (remainingSequenceElements >= _BITS_PER_BYTE); ++i) {
             WriteByteToSequence(bytes[i], e);
-            s_SequenceBufferValidElements += _BITS_PER_BYTE;
-            remainingSequenceElements     -= _BITS_PER_BYTE;
+            SharedSeq::sValidElements += _BITS_PER_BYTE;
+            remainingSequenceElements -= _BITS_PER_BYTE;
         }
     }
 
@@ -364,7 +364,7 @@ public:
         NRF_PWM_Type * pwm = PWM_Arbiter<FL_NRF52_PWM_ID>::getPWM();
 
         // mark the sequence as being in-use
-        __sync_fetch_and_or(&s_SequenceBufferInUse, 1);
+        __sync_fetch_and_or(&SharedSeq::sInUse, 1);
 
         startPwmPlayback_InitializePinState();
         startPwmPlayback_InitializePwmInstance(pwm);
@@ -401,12 +401,6 @@ public:
     }
 };
 
-template <u8 _DATA_PIN, typename TIMING, int _XTRA0, bool _FLIP, int _WAIT_TIME_MICROSECONDS>
-u16 ClocklessNrf52Driver<_DATA_PIN, TIMING, _XTRA0, _FLIP, _WAIT_TIME_MICROSECONDS>::s_SequenceBufferValidElements = 0;
-template <u8 _DATA_PIN, typename TIMING, int _XTRA0, bool _FLIP, int _WAIT_TIME_MICROSECONDS>
-u32 volatile ClocklessNrf52Driver<_DATA_PIN, TIMING, _XTRA0, _FLIP, _WAIT_TIME_MICROSECONDS>::s_SequenceBufferInUse = 0;
-template <u8 _DATA_PIN, typename TIMING, int _XTRA0, bool _FLIP, int _WAIT_TIME_MICROSECONDS>
-u16 ClocklessNrf52Driver<_DATA_PIN, TIMING, _XTRA0, _FLIP, _WAIT_TIME_MICROSECONDS>::s_SequenceBuffer[_PWM_BUFFER_COUNT];
 template <u8 _DATA_PIN, typename TIMING, int _XTRA0, bool _FLIP, int _WAIT_TIME_MICROSECONDS>
 CMinWait<_WAIT_TIME_MICROSECONDS> ClocklessNrf52Driver<_DATA_PIN, TIMING, _XTRA0, _FLIP, _WAIT_TIME_MICROSECONDS>::mWait;
 template <u8 _DATA_PIN, typename TIMING, int _XTRA0, bool _FLIP, int _WAIT_TIME_MICROSECONDS>

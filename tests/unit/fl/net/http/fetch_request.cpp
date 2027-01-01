@@ -6,6 +6,7 @@
 // against a real local fl::HttpServer.
 
 #include "test.h"
+#include "fl/stl/malloc.h"
 
 #include "fl/net/http/fetch.h"
 #include "fl/net/http/fetch_request.h"
@@ -49,6 +50,81 @@ fl::string built(const fl::net::http::RequestOptions& options, const char* path,
 }
 
 }  // namespace
+
+// Drain any free nodes in the shared slab before inducing a header failure.
+// The allocator can reuse them even when heap allocation is disabled.
+struct HeaderRefusal {
+    fl::map<fl::string, fl::string> held;
+    HeaderRefusal() {
+        fl::libc_impl::set_malloc_hook([](size_t) { return false; });
+        for (int i = 0; i < 1024; ++i) {
+            if (!held.try_set(fl::to_string(i), fl::string())) return;
+        }
+    }
+    ~HeaderRefusal() { reset(); }
+    void reset() { fl::libc_impl::set_malloc_hook(nullptr); }
+};
+
+FL_TEST_CASE("a long literal header cannot be copied under heap refusal") {
+    static const char literal[] =
+        "This non-owning header value is deliberately longer than the inline "
+        "storage of a FastLED string to force allocation when copied.";
+    fl::net::http::RequestOptions source;
+    FL_REQUIRE(source.headers.try_set("X-Test", fl::string::from_literal(literal)));
+    // First deny the holder itself, then allow it and deny only the buffer.
+    for (bool denyBufferOnly : {false, true}) {
+        static bool bufferOnly;
+        static bool refused;
+        bufferOnly = denyBufferOnly;
+        refused = false;
+        fl::libc_impl::set_malloc_hook([](size_t n) {
+            if (bufferOnly && n != sizeof(literal)) return true;
+            refused = true;
+            return false;
+        });
+        fl::net::http::RequestOptions copy(source);
+        fl::libc_impl::set_malloc_hook(nullptr);
+        FL_CHECK_TRUE(refused);
+        FL_CHECK_FALSE(copy.headers_ok);
+        FL_CHECK_TRUE(copy.headers.empty());
+    }
+    FL_CHECK_EQ(source.headers.begin()->second.size(), sizeof(literal) - 1);
+}
+
+FL_TEST_CASE("a refused header copy invalidates fetch options") {
+    fl::net::http::FetchOptions original("http://localhost/");
+    original.header("X-Test", "yes");
+    HeaderRefusal refusal;
+    fl::net::http::FetchOptions copy("http://localhost/", original.options());
+    refusal.reset();
+    FL_CHECK_FALSE(copy.options().headers_ok);
+    FL_CHECK_TRUE(original.options().headers_ok);
+}
+
+FL_TEST_CASE("response header refusal survives a later success status") {
+    fl::HttpServer server;
+    server.get("/refuse", [](const fl::http_request&) {
+        HeaderRefusal refusal;
+        fl::http_response response;
+        refusal.reset();
+        response.status(200).body("payload");
+        return response;
+    });
+    FL_REQUIRE(server.start(kPort));
+    auto result = pump(fl::net::http::fetch_get("http://localhost:48917/refuse"), server);
+    FL_REQUIRE_MESSAGE(result.ok(), result.error_message());
+    FL_CHECK_EQ(result.value().status(), 500);
+    server.stop();
+}
+
+FL_TEST_CASE("refused JSON header rejects fetch before dispatch") {
+    fl::net::http::FetchOptions options("http://localhost/");
+    HeaderRefusal refusal;
+    options.json("{}");
+    refusal.reset();
+    FL_CHECK_EQ(options.options().body, fl::string("{}"));
+    FL_CHECK_TRUE(fl::net::http::fetch_post("http://localhost/", options).is_rejected());
+}
 
 FL_TEST_CASE("fetch_post sends its method, headers and body") {
     fl::HttpServer server;

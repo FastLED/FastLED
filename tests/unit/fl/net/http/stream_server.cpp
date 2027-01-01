@@ -1,5 +1,7 @@
 #include "test.h"
 #include "fl/net/http/stream_server.h"
+#include "fl/stl/asio/http/native_client.h"
+#include "fl/system/delay.h"
 #include "fl/stl/json.h"
 #include "fl/stl/string.h"
 
@@ -10,6 +12,114 @@ using namespace fl::net::http;
 
 // Use unique high ports to avoid conflicts with other tests and services
 static const int kBasePort = 47401;
+
+namespace {
+
+bool openStream(HttpStreamServer& server, NativeHttpClient& client, bool withChunk = false) {
+    const u8 header[] = "POST /rpc HTTP/1.1\r\nContent-Type: application/json\r\n"
+                        "Transfer-Encoding: chunked\r\n\r\n"
+                        "8\r\n{\"id\":3}\r\n";
+    constexpr size_t chunkLength = sizeof("8\r\n{\"id\":3}\r\n") - 1;
+    const size_t length = sizeof(header) - 1 - (withChunk ? 0 : chunkLength);
+    if (!client.connect() ||
+        client.send({header, length}) != static_cast<int>(length)) {
+        return false;
+    }
+    u8 response[256];
+    for (int i = 0; i < 500; ++i) {
+        server.acceptClients();
+        if (client.recv(response) > 0) {
+            return true;
+        }
+        fl::delay(1);
+    }
+    return false;
+}
+
+} // namespace
+
+FL_TEST_CASE("HttpStreamServer - malformed input disconnects only its sender") {
+    HttpStreamServer server(0);
+    FL_REQUIRE_TRUE(server.connect());
+    NativeHttpClient good("127.0.0.1", server.port());
+    NativeHttpClient bad("127.0.0.1", server.port());
+    FL_REQUIRE_TRUE(openStream(server, good));
+    FL_REQUIRE_EQ(server.getClientCount(), 1u);
+    const auto goodId = server.getClientIds()[0];
+    FL_REQUIRE_TRUE(openStream(server, bad));
+    FL_REQUIRE_EQ(server.getClientCount(), 2u);
+
+    auto nextRequest = [&]() {
+        for (int i = 0; i < 500; ++i) {
+            auto msg = server.readRequest();
+            if (msg) return msg;
+            fl::delay(1);
+        }
+        return fl::optional<fl::json>();
+    };
+    bool split = false;
+    FL_SUBCASE("bad size between messages") {}
+    FL_SUBCASE("bad size during another client's chunk") {
+        split = true;
+        const u8 first[] = "8\r\n{\"id\":1}\r\n8\r\n";
+        FL_REQUIRE_EQ(good.send({first, sizeof(first) - 1}), static_cast<int>(sizeof(first) - 1));
+        auto one = nextRequest();
+        FL_REQUIRE_TRUE(one.has_value());
+        FL_CHECK_EQ((*one)["id"].as_int().value(), 1);
+    }
+
+    const u8 malformed[] = "x\r\n";
+    FL_REQUIRE_EQ(bad.send({malformed, sizeof(malformed) - 1}), 3);
+    for (int i = 0; i < 500 && server.getClientCount() == 2; ++i) {
+        server.update(fl::millis());
+        fl::delay(1);
+    }
+    FL_REQUIRE_TRUE(server.isConnected());
+    FL_REQUIRE_EQ(server.getClientCount(), 1u);
+    FL_CHECK_EQ(server.getClientIds()[0], goodId);
+
+    const u8 second[] = "8\r\n{\"id\":2}\r\n";
+    const size_t offset = split ? 3 : 0;
+    const size_t length = sizeof(second) - 1 - offset;
+    FL_REQUIRE_EQ(good.send({second + offset, length}), static_cast<int>(length));
+    auto two = nextRequest();
+    FL_REQUIRE_TRUE(two.has_value());
+    FL_CHECK_EQ((*two)["id"].as_int().value(), 2);
+    NativeHttpClient fresh("127.0.0.1", server.port());
+    FL_REQUIRE_TRUE(openStream(server, fresh, true));
+    auto three = nextRequest();
+    FL_REQUIRE_TRUE(three.has_value());
+    FL_CHECK_EQ((*three)["id"].as_int().value(), 3);
+}
+
+FL_TEST_CASE("HttpStreamServer - reject invalid headers without closing other streams") {
+    HttpStreamServer server(0);
+    FL_REQUIRE_TRUE(server.connect());
+    NativeHttpClient good("127.0.0.1", server.port());
+    FL_REQUIRE_TRUE(openStream(server, good));
+    FL_REQUIRE_EQ(server.getClientCount(), 1u);
+    const auto goodId = server.getClientIds()[0];
+    NativeHttpClient bad("127.0.0.1", server.port());
+    FL_REQUIRE_TRUE(bad.connect());
+    const u8 partial[] = "POST /rpc HTTP/1.1\r\nTransfer-Encoding: chunked\r\n";
+    FL_REQUIRE_EQ(bad.send({partial, sizeof(partial) - 1}), static_cast<int>(sizeof(partial) - 1));
+    auto waitForClients = [&](size_t count) {
+        for (int i = 0; i < 500; ++i) {
+            server.acceptClients();
+            if (server.getClientCount() == count) return true;
+            fl::delay(1);
+        }
+        return false;
+    };
+    FL_REQUIRE_TRUE(waitForClients(2));
+    // The missing header appears only in the body and cannot validate the request.
+    const u8 end[] = "\r\nContent-Type: application/json\r\n";
+    FL_REQUIRE_EQ(bad.send({end, sizeof(end) - 1}), static_cast<int>(sizeof(end) - 1));
+    FL_REQUIRE_TRUE(waitForClients(1));
+    FL_CHECK_EQ(server.getClientIds()[0], goodId);
+    NativeHttpClient fresh("127.0.0.1", server.port());
+    FL_REQUIRE_TRUE(openStream(server, fresh, true));
+}
 
 FL_TEST_CASE("HttpStreamServer - Construction") {
     HttpStreamServer server(kBasePort);

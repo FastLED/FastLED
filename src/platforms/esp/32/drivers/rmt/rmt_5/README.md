@@ -30,7 +30,7 @@ This directory contains the low-level RMT5 driver implementation for ESP32 platf
 
 1. **Double buffering** - Eliminates Wi-Fi interference through ping-pong buffer refills
 2. **Worker pooling** - Supports N > K strips (where K = hardware channel count)
-3. **Network-aware channel management** - Dynamically adapts channel count and memory allocation based on network state
+3. **Network-aware channel management** - Uses fewer channels with full buffers while a network is active; extra strips take turns
 4. **Adaptive interrupt priority** - Raises RMT interrupt priority above network interrupts on supported platforms
 5. **Multiple flicker-mitigation strategies** - Double-buffer, high-priority ISR, or one-shot encoding
 6. **Memory efficiency** - Detachable buffers eliminate allocation churn
@@ -80,16 +80,15 @@ build_flags = -DFASTLED_RMT5_V2=0
 
 | Configuration | Memory Usage | Example (ESP32-S3) |
 |---------------|--------------|-------------------|
-| DMA channel | 0 words (uses DRAM) | 3 DMA channels = 0 words ✅ |
-| Non-DMA (normal) | 96 words (2× buffer) | 2 non-DMA = 192 words ✅ |
-| Non-DMA (network) | 144 words (3× buffer) | 2 non-DMA = 288 words ❌ (exceeds 192) |
+| DMA channel | 48 words (one block; pixel data uses DRAM) | 1 DMA channel = 48 words ✅ |
+| Non-DMA (normal) | Up to 96 words (2× buffer) | 2 non-DMA = 192 words ✅ |
+| Non-DMA (network) | 144 words (3× buffer) | 1 non-DMA = 144 words ✅; further strips take turns on it |
 
 **Key Insights**:
 
-1. **DMA is your friend**: DMA channels bypass on-chip memory entirely, using DRAM instead
+1. **DMA is your friend**: a DMA channel streams pixel data from DRAM. On the ESP32-S3 it still takes one 48-word on-chip block ([#2156](https://github.com/FastLED/FastLED/issues/2156))
    - ESP32-S3: 1 DMA channel available (shared TX/RX)
-   - ESP32-C3/C6/H2: 1 DMA channel available (shared TX/RX)
-   - ESP32: Multiple DMA channels available
+   - ESP32, ESP32-S2, ESP32-C3/C6/H2: no RMT DMA
    - **IMPORTANT**: ESP-IDF requires `mem_block_symbols = 1024` for DMA mode (not dynamically calculated)
    - FastLED automatically uses this ESP-IDF recommended value for all DMA channels
    - Reference: [GitHub Issue #2156](https://github.com/FastLED/FastLED/issues/2156)
@@ -99,9 +98,9 @@ build_flags = -DFASTLED_RMT5_V2=0
    - Reduces available memory: 192 - 48 = 144 words remaining
 
 3. **Buffer multipliers**:
-   - Normal mode: 2× buffering (96 words per channel)
-   - Network mode: 3× buffering (144 words per channel)
-   - Network mode prevents memory exhaustion on constrained platforms
+   - Normal mode: up to 2× buffering (96 words per channel)
+   - Network mode: 3× buffering (144 words per channel) on fewer channels
+   - Normal mode drops as low as 1× when more strips have to fit; see [Adaptive Memory Allocation](#2-adaptive-memory-allocation)
 
 4. **Memory accounting is strict**: The driver prevents over-allocation to avoid hardware crashes
    - Error messages now include detailed diagnostics
@@ -111,24 +110,24 @@ build_flags = -DFASTLED_RMT5_V2=0
 
 ```cpp
 // Pattern 1: Mix DMA + non-DMA (ESP32-S3)
-FastLED.addLeds<WS2812B, 5>(leds1, 512).setDMA(true);   // 0 words (DMA)
-FastLED.addLeds<WS2812B, 6>(leds2, 512);                // 96 words (non-DMA)
+FastLED.addLeds<WS2812B, 5>(leds1, 512).setDMA(true);   // 48 words (DMA)
+FastLED.addLeds<WS2812B, 6>(leds2, 512);                // 48 words (non-DMA)
 FastLED.addLeds<WS2812B, 7>(leds3, 512);                // 96 words (non-DMA)
 // Total: 192 words = ✅ FITS (exact capacity)
 
 // Pattern 2: All DMA (if single channel) - ESP32-S3
-FastLED.addLeds<WS2812B, 5>(leds1, 512).setDMA(true);   // 0 words (DMA)
-FastLED.addLeds<WS2812B, 6>(leds2, 512);                // 96 words (fallback non-DMA)
+FastLED.addLeds<WS2812B, 5>(leds1, 512).setDMA(true);   // 48 words (DMA)
+FastLED.addLeds<WS2812B, 6>(leds2, 512);                // 48 words (fallback non-DMA)
 FastLED.addLeds<WS2812B, 7>(leds3, 512);                // 96 words (non-DMA)
 // Note: Only first channel gets DMA (1 DMA slot), others fallback
 
 // Pattern 3: External memory reservation (USB CDC active)
 #include "platforms/esp/32/drivers/rmt/rmt_5/rmt_memory_manager.h"
 RmtMemoryManager::getInstance().reserveExternalMemory(48, 0);  // USB CDC
-FastLED.addLeds<WS2812B, 5>(leds1, 512).setDMA(true);   // 0 words (DMA)
+FastLED.addLeds<WS2812B, 5>(leds1, 512).setDMA(true);   // 48 words (DMA)
 FastLED.addLeds<WS2812B, 6>(leds2, 512);                // 96 words (non-DMA)
 // Available: 192 - 48 = 144 words
-// Total: 96 words = ✅ FITS (48 words remaining)
+// Total: 144 words = ✅ FITS (exact capacity)
 ```
 
 **See [Troubleshooting](#troubleshooting) section for detailed solutions to memory allocation failures.**
@@ -143,7 +142,7 @@ Starting with FastLED 3.8.0, you can customize the memory block strategy used by
 
 ### When to Use Custom Strategy
 
-The default memory block strategy (2× buffering idle, 3× buffering network-active) works well for most applications. Consider using the custom strategy API when:
+The default memory block strategy (up to 2× buffering idle, 3× network-active) works well for most applications. Consider using the custom strategy API when:
 
 1. **Extreme network interference**: Increase buffering beyond 3× for heavily congested networks
 2. **Memory-constrained platforms**: Reduce buffering to 1× on ESP32-C3/C6/H2 for more channels
@@ -372,19 +371,20 @@ void setup() {
 **Solution**:
 1. Check platform limits (see table above)
 2. Reduce number of channels or LED count
-3. Use DMA channels (bypass on-chip memory)
+3. Use the DMA channel (one on-chip block on the ESP32-S3)
 4. Lower buffering values
 
 **Example (ESP32-S3)**:
 ```cpp
-// WRONG: 4× buffering on 2 channels exceeds 192 TX words
+// Two channels cannot both have 4× buffering: 384 words, but only 192 exist.
+// The driver gives each one less instead of failing.
 RmtMemoryManager::getInstance().setMemoryBlockStrategy(4, 4);
-FastLED.addLeds<WS2812B, 5>(leds1, NUM_LEDS);  // 192 words
-FastLED.addLeds<WS2812B, 6>(leds2, NUM_LEDS);  // 192 words (FAILS!)
+FastLED.addLeds<WS2812B, 5>(leds1, NUM_LEDS);  // 96 words
+FastLED.addLeds<WS2812B, 6>(leds2, NUM_LEDS);  // 96 words
 
-// CORRECT: Mix DMA + non-DMA or reduce buffering
-FastLED.addLeds<WS2812B, 5>(leds1, NUM_LEDS).setDMA(true);  // 0 words (DMA)
-FastLED.addLeds<WS2812B, 6>(leds2, NUM_LEDS);                // 192 words (OK)
+// Larger buffer for one strip: put the other on DMA
+FastLED.addLeds<WS2812B, 5>(leds1, NUM_LEDS).setDMA(true);  // 48 words (DMA)
+FastLED.addLeds<WS2812B, 6>(leds2, NUM_LEDS);                // 144 words (3x, OK)
 ```
 
 #### Issue: Increased flicker after reducing buffering
@@ -393,7 +393,7 @@ FastLED.addLeds<WS2812B, 6>(leds2, NUM_LEDS);                // 192 words (OK)
 
 **Solution**:
 1. Increase buffering values (closer to defaults)
-2. Enable Network-aware channel reduction (`FASTLED_RMT_NETWORK_REDUCE_CHANNELS=1`)
+2. Keep network-aware channel reduction on (`FASTLED_RMT_NETWORK_REDUCE_CHANNELS=1`, the default)
 3. Reduce network activity during LED updates
 4. Use platforms with more memory (ESP32 vs C3)
 
@@ -576,7 +576,7 @@ If you see log messages like `"RMT cache sync returned error: ESP_ERR_INVALID_AR
 
 **Status**: ✅ Complete (Phase 4) - Production Ready
 
-The RMT5 driver now includes intelligent Network-aware features that automatically adapt to network activity, significantly reducing LED flicker and glitches when network is active.
+While a network is active, the RMT5 driver uses fewer channels with larger buffers, so that delayed interrupts are less likely to cause flicker. Strips beyond that limit take turns, which makes each frame longer.
 
 ### Overview
 
@@ -585,10 +585,10 @@ When network is active on ESP32 platforms (WiFi, Ethernet, or Bluetooth), interr
 - Potential buffer underruns leading to LED flickering
 - Memory contention when multiple RMT channels compete for resources
 
-The Network-aware system solves these issues through two complementary strategies:
+The driver responds in two ways:
 
-1. **Dynamic Memory Allocation**: Increases buffer size from 2× to 3× memory blocks when network active
-2. **Adaptive Channel Count**: Reduces active RMT channel count to free memory and reduce contention
+1. **Larger buffers**: 3× memory blocks per channel instead of up to 2×, or all the memory there is on ESP32-C3/C6/H2
+2. **Fewer channels**: only as many on-chip channels as fit with those buffers. Other strips are sent one after another.
 
 ### Key Features
 
@@ -626,17 +626,17 @@ public:
 **Configuration Constants** (`common.h:151-164`):
 
 ```cpp
-// Memory blocks when network is OFF (default: 2× buffering)
+// Most memory blocks per channel when network is OFF (default: 2× buffering)
 #ifndef FASTLED_RMT_MEM_BLOCKS
 #define FASTLED_RMT_MEM_BLOCKS 2
 #endif
 
-// Memory blocks when network is ON (default: 3× buffering for WiFi, Ethernet, or Bluetooth)
+// Memory blocks per channel when network is ON (default: 3× buffering for WiFi, Ethernet, or Bluetooth)
 #ifndef FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE
 #define FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE 3
 #endif
 
-// Enable/disable Network-aware channel reduction (default: enabled)
+// Fewer channels with full buffers while a network is active (default: enabled)
 #ifndef FASTLED_RMT_NETWORK_REDUCE_CHANNELS
 #define FASTLED_RMT_NETWORK_REDUCE_CHANNELS 1
 #endif
@@ -644,45 +644,44 @@ public:
 
 **Memory Allocation Behavior**:
 
-| Platform | network OFF | network ON | Notes |
-|----------|----------|---------|-------|
-| ESP32 | 2× (128 words) | 3× (192 words) | Full support |
-| ESP32-S2 | 2× (128 words) | 3× (192 words) | Full support |
-| ESP32-S3 | 2× (96 words) | 3× (144 words) | Full support |
-| ESP32-C3/C6/H2 | 2× (96 words) | 2× (96 words) | Capped at 2× (insufficient memory) |
+With the network off, the driver picks the largest block count, up to the limit, that still leaves room for every strip. Smallest buffer per on-chip channel with the default limits, when nothing else uses RMT memory:
 
-**Rationale**: Triple-buffering (3×) provides ~50% more buffering headroom, compensating for increased network interrupt latency.
+| Platform | 1 strip | 2 strips | 3-4 strips | 5 or more |
+|----------|---------|----------|------------|-----------|
+| ESP32 | 2× (128 words) | 2× (128 words) | 2× (128 words) | 1× (64 words) |
+| ESP32-S2 | 2× (128 words) | 2× (128 words) | 1× (64 words) | 1× (64 words) |
+| ESP32-S3 | 2× (96 words) | 2× (96 words) | 1× (48 words) | 1× (48 words) |
+| ESP32-C3/C6/H2 | 2× (96 words) | 1× (48 words) | 1× (48 words) | 1× (48 words) |
+
+When the memory does not divide evenly, some channels get more than the smallest size. The ESP32-S3 row assumes no strip uses DMA. A strip on the DMA channel is not counted, but it takes 48 of the 192 words.
+
+With the network on, every channel gets the full network buffer, and the channel count drops instead.
 
 #### 3. Dynamic Channel Reduction
 
-**Channel Count Transitions**:
+| Platform | Channels, network OFF (max) | Channels, network ON (max) | Buffer, network ON |
+|----------|-----------------------------|----------------------------|--------------------|
+| ESP32 | 8 | 2 | 3× (192 words) |
+| ESP32-S2 | 4 | 1 | 3× (192 words) |
+| ESP32-S3 | 4 on-chip, or 1 DMA + 3 on-chip | 1 on-chip, or 1 DMA + 1 on-chip | 3× (144 words) |
+| ESP32-C3/C6/H2/C5 | 2 | 1 | 2× (96 words) |
 
-| Platform | network OFF (max) | network ON (max) | Beyond the limit |
-|----------|----------|---------|-----------|
-| ESP32 | 8 channels | 2 channels (3×) | Extra strips take turns |
-| ESP32-S2 | 4 channels | 1 channel (3×) | Extra strips take turns |
-| ESP32-S3 | 4 on-chip, or 1 DMA + 3 on-chip | 1 on-chip (3×), or 1 DMA + 1 on-chip (3×) | Extra strips take turns |
-| ESP32-C3/C6/H2/C5 | 2 channels | 1 channel (2×) | Extra strips take turns |
+Strips beyond the limit take turns, so a multi-strip frame takes longer. This also applies when the network is already up before the first `show()`.
 
-Buffer depth wins over parallelism while the network is active, including when
-it is already up before the first `show()`. Strips beyond the limit are sent one
-after another on the surviving channels, so a multi-strip frame takes longer.
-Build with `-DFASTLED_RMT_NETWORK_REDUCE_CHANNELS=0` to keep every strip parallel
-on smaller buffers instead.
+Measured on an ESP32-C6 with two 128-LED strips and about 3.5 Mbit/s of Wi-Fi traffic each way (#5754):
+
+| | Strip sends with an underrun | `show()` | Full frame |
+|---|---|---|---|
+| Parallel, 48 words each | 25 of 20,000 | 2.3 ms | 6.9 ms |
+| Taking turns, 96 words (default) | 2 of 20,000 | 8.0 ms | 17.3 ms |
+
+Build with `-DFASTLED_RMT_NETWORK_REDUCE_CHANNELS=0` to keep every strip parallel on smaller buffers instead.
 
 **How It Works**:
 
-1. **Detection**: `NetworkDetector::isAnyNetworkActive()` checked once per frame at start of `beginTransmission()`
-2. **State Change**: If network state changed, `reconfigureForNetwork()` is called
-3. **Channel Destruction**: Excess channels destroyed (least-used first, in-use channels skipped)
-4. **Channel Reconfiguration**: Remaining idle channels destroyed and recreated with network-appropriate memory
-5. **Zero-Cost When Unchanged**: If network state unchanged, overhead is ~0.5µs (single bool comparison)
-
-**Safe Destruction**:
-- Only destroys channels that are **not in use** (`!state.inUse`)
-- Waits for transmission completion before destruction
-- Proper cleanup order: encoder → channel → DMA memory → on-chip memory
-- DMA channel tracking maintains accurate `mDMAChannelsInUse` counter
+1. **Detection**: network state is checked at the start of `beginTransmission()`
+2. **State change**: `reconfigureForNetwork()` destroys idle on-chip channels and recreates them at the new size and count. Busy channels are retried on a later frame. The channels a frame needs are created before its first strip starts, because creating one can delay a strip that is already sending.
+3. **Network off again**: the parallel channels come back. After `fl::net::wifi::stop()` this needs ESP-IDF 5.2 or later.
 
 #### 4. Interrupt Priority Configuration
 
@@ -749,35 +748,35 @@ void setup() {
 
 void loop() {
     // Network-aware features work automatically
-    // - 2× memory blocks when network OFF
-    // - 3× memory blocks when network ON
-    // - Dynamic channel count adjustment
+    // - Up to 2× memory blocks when network OFF
+    // - 3× memory blocks on fewer channels when network ON
+    // - Strips beyond that take turns
     FastLED.show();
 }
 ```
 
-#### Example 2: Disable Network-Aware Features
+#### Example 2: Keep Strips Parallel While a Network Is Active
 
 ```cpp
-// Disable Network-aware channel reduction
+// Keep every strip on its own channel, with smaller buffers
 #define FASTLED_RMT_NETWORK_REDUCE_CHANNELS 0
 
 #include <FastLED.h>
 
-// Network detection still occurs, but no channel reconfiguration
-// Memory allocation remains at 2× blocks regardless of network state
+// Existing channels are not resized when a network starts or stops. Channels
+// created while one is active still get up to 3× if every strip fits.
 ```
 
 #### Example 3: Custom Memory Block Configuration
 
 ```cpp
-// Increase network mode buffering to 4× for extreme network interference
+// Raise the network mode limit to 4× for extreme network interference
 #define FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE 4
 
 #include <FastLED.h>
 
 // Note: ESP32-C3/C6/H2 will still cap at 2× due to memory constraints
-// ESP32/S2/S3 will use 4× blocks when network active
+// ESP32/S2/S3 then use even fewer channels while a network is active
 ```
 
 #### Example 4: Interrupt Priority (LEVEL3 on All Platforms)
@@ -801,7 +800,7 @@ board = esp32-s3-devkitc-1
 framework = arduino
 
 build_flags =
-    -DFASTLED_RMT_NETWORK_REDUCE_CHANNELS=1      # Enable Network-aware features (default)
+    -DFASTLED_RMT_NETWORK_REDUCE_CHANNELS=1      # Fewer channels with full buffers on a network (default)
     -DFASTLED_RMT_MEM_BLOCKS_NETWORK_MODE=4      # Use 4× buffering in network mode
 ```
 
@@ -811,19 +810,14 @@ build_flags =
 - network state check: ~0.5µs per frame (single bool comparison)
 - Early return if state unchanged (no reconfiguration overhead)
 
-**One-Time Reconfiguration Cost** (network state change):
-- Channel destruction: ~2.6ms (ESP32, 4→2 channels)
-- Channel recreation: ~1.8ms (ESP32, 2 channels with 3× memory)
-- Total: ~4.4ms one-time cost (amortized over many frames)
+**One-Time Reconfiguration Cost**: when a network change alters the buffer size or channel count, idle channels are destroyed and recreated once.
 
 **Memory Usage**:
-- network OFF: 128-192 words per channel (platform-dependent)
-- network ON: 144-192 words per channel (platform-dependent, except C3/C6/H2)
-- Additional memory: ~50-100 bytes per channel increase
+- Depends on the platform and the number of strips; see [Adaptive Memory Allocation](#2-adaptive-memory-allocation)
 
-**LED Flicker Reduction**:
-- Without Network-aware features: Frequent flicker during network traffic
-- With Network-aware features: Significantly reduced flicker through triple-buffering
+**What larger buffers can and cannot absorb** (WS2812 at 800 kHz, 1.25 µs per word, refilled half a buffer at a time):
+- 48 words tolerate a refill delay of about 30 µs, 96 words about 60 µs, 144 words about 90 µs
+- Flash writes and erases hold off the refill for up to tens of milliseconds, which no RMT buffer covers
 
 ### Debugging and Monitoring
 
@@ -837,60 +831,45 @@ build_flags =
 
 // Debug output will show:
 // - network state changes detected
-// - Channel count transitions
-// - Memory block size changes
+// - Channel count and memory block size changes
 // - Interrupt priority adjustments (RISC-V only)
-```
-
-**Debug Output Examples**:
-
-```
-[RMT] network state changed: OFF → ON
-[RMT] Reducing channels: 4 → 2
-[RMT] Destroying channel (pin=5, mem_chan=0)
-[RMT] Destroying channel (pin=6, mem_chan=1)
-[RMT] Reconfiguring remaining channels with 3× memory blocks
-[RMT] Channel reconfiguration complete (2 channels active)
 ```
 
 ### Platform-Specific Notes
 
 #### ESP32 (Xtensa LX6)
-- **Channels**: 4 → 2 when network ON
-- **Memory**: 128 words → 192 words
+- **Channels**: up to 8, or 2 when network ON
+- **Memory**: 512 words shared by all channels, 64 per block
 - **Interrupt Priority**: Remains LEVEL3 (assembly support needed for boost)
 - **DMA Support**: Not applicable (RMT4 used instead)
 
 #### ESP32-S2 (Xtensa LX7)
-- **Channels**: 2 → 1 when network ON
-- **Memory**: 128 words → 192 words
+- **Channels**: up to 4, or 1 when network ON
+- **Memory**: 256 words shared by all channels, 64 per block
 - **Interrupt Priority**: Remains LEVEL3 (assembly support needed for boost)
 - **DMA Support**: Not available
 
 #### ESP32-S3 (Xtensa LX7)
-- **Channels**: 3 → 2 when network ON (1 DMA + 1-2 on-chip)
-- **Memory**: 96 words → 144 words
+- **Channels**: network OFF: 4 on-chip, or 1 DMA + 3 on-chip; network ON: 1 on-chip, or 1 DMA + 1 on-chip
+- **Memory**: 192 TX words shared by all channels, 48 per block
 - **Interrupt Priority**: Remains LEVEL3 (assembly support needed for boost)
 - **DMA Support**: 1 channel (always allocated first)
 - **Note**: Smaller memory blocks than ESP32 (48 vs 64 words per channel)
 
 #### ESP32-C3/C6/H2/C5 (RISC-V)
-- **Channels**: 1 channel (no reduction, already minimal)
-- **Memory**: 96 words (no increase, insufficient memory for 3×)
+- **Memory**: 96 TX words, 48 per block: one channel of 96 or two of 48; always one of 96 with a network
 - **Interrupt Priority**: LEVEL3 (same priority as other platforms)
 - **DMA Support**: Not available
-- **Note**: Limited memory prevents triple-buffering on these platforms
 
 ### Troubleshooting
 
 **Issue**: LEDs still flicker with network active
 
 **Solutions**:
-1. Verify Network-aware features enabled: `FASTLED_RMT_NETWORK_REDUCE_CHANNELS=1` (default)
-2. Increase network memory blocks: `FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE=4`
+1. Keep `FASTLED_RMT_NETWORK_REDUCE_CHANNELS=1` (default)
+2. Avoid flash writes (NVS, OTA, file systems) while LEDs are updating
 3. Use platforms with more RMT memory (ESP32, ESP32-S2, ESP32-S3 have larger buffers)
-4. Reduce LED strip length or number of strips
-5. Consider reducing network activity during LED updates if possible
+4. Consider reducing network activity during LED updates if possible
 
 **Issue**: Compiler errors about `fl::expected` API
 
@@ -898,32 +877,32 @@ build_flags =
 - `Result::ok()` → `Result::success()`
 - `Result::error()` → `Result::failure()`
 
-**Issue**: Channel count doesn't change with network
+**Issue**: Channel count or buffer size doesn't change with network
 
 **Possible Causes**:
 1. Network not properly initialized (check `WiFi.begin()`, Ethernet setup, or Bluetooth initialization)
-2. Network-aware features disabled (`FASTLED_RMT_NETWORK_REDUCE_CHANNELS=0`)
-3. Platform already at minimum channels (ESP32-C3/C6/H2)
-4. Enable debug logging to verify network state detection
+2. Channel reduction is off (`FASTLED_RMT_NETWORK_REDUCE_CHANNELS=0`)
+3. One strip on an ESP32-C3/C6/H2 already has all the RMT memory, with or without a network
+4. After `fl::net::wifi::stop()`, ESP-IDF before 5.2 still counts Wi-Fi as active
 
 **Issue**: "RMT TX allocation failed" - Insufficient memory for LED strips
 
-**Root Cause**: ESP32-S3 has only 192 total words of on-chip RMT memory. Non-DMA channels require 2× buffering (96 words each). External RMT usage (e.g., USB CDC) can reserve additional memory.
+**Root Cause**: ESP32-S3 has only 192 total words of on-chip RMT memory. Non-DMA channels use 1× to 3× buffering (48 to 144 words each), depending on how many strips must fit. External RMT usage (e.g., USB CDC) can reserve additional memory.
 
 **Example Scenario (GitHub issue #2156)**:
 - Total memory: 192 words (ESP32-S3)
 - Reserved by USB CDC: 48 words (external RMT usage)
 - Available: 192 - 48 = 144 words
-- Requested: Channel 0 (DMA, 0 words) + Channel 1 (non-DMA, 96 words) + Channel 2 (non-DMA, 96 words) = 192 words
+- Requested at the time: Channel 0 (DMA, then counted as 0 words) + Channel 1 (non-DMA, 96 words) + Channel 2 (non-DMA, 96 words) = 192 words
 - Result: ❌ Third channel fails (needs 96, only 48 available)
 
 **Solutions**:
 
 1. **Use DMA channels** (Recommended):
    ```cpp
-   // DMA bypasses on-chip memory (uses DRAM instead)
-   FastLED.addLeds<WS2812B, PIN1>(leds1, NUM_LEDS).setDMA(true);  // 0 words
-   FastLED.addLeds<WS2812B, PIN2>(leds2, NUM_LEDS);               // 96 words
+   // The DMA channel takes one on-chip block; its pixel data is in DRAM
+   FastLED.addLeds<WS2812B, PIN1>(leds1, NUM_LEDS).setDMA(true);  // 48 words
+   FastLED.addLeds<WS2812B, PIN2>(leds2, NUM_LEDS);               // 48 words
    FastLED.addLeds<WS2812B, PIN3>(leds3, NUM_LEDS);               // 96 words
    // Total: 192 words (fits in 192 total)
    ```
@@ -943,7 +922,7 @@ build_flags =
    - Fewer channels → less total memory consumption
 
 4. **Disable network features during initialization**:
-   Network mode uses 3× buffering (144 words per channel):
+   Network mode allows up to 3× buffering (144 words per channel). To keep the 2× limit:
    ```ini
    # platformio.ini
    [env:esp32s3]
@@ -958,9 +937,9 @@ build_flags =
 
 **Memory Allocation Formula**:
 ```
-Non-DMA channels: 2× buffer = 2 × 48 words = 96 words each
-DMA channels: 0 words (uses DRAM buffer)
-Network mode: 3× buffer = 3 × 48 words = 144 words each
+Non-DMA channels: up to 2× buffer = 2 × 48 words = 96 words each
+DMA channels: 1 block = 48 words on ESP32-S3 (pixel data uses a DRAM buffer)
+Network mode: up to 3× buffer = 3 × 48 words = 144 words each
 
 Available = Total - Reserved - Allocated
 ```

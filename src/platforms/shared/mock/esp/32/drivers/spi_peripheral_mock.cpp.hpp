@@ -199,12 +199,12 @@ bool SpiPeripheralMockImpl::initializeBus(const SpiBusConfig& config) FL_NO_EXCE
     }
 
     // Store configuration
+    if (config.mosi_pin >= 0 && !mPinRouting.try_set(config.mosi_pin, kSpiRouting)) {
+        return false;
+    }
     mBusConfig = config;
     mInitialized = true;
     mBusInitializeCount++;
-    if (config.mosi_pin >= 0) {
-        mPinRouting[config.mosi_pin] = kSpiRouting;
-    }
 
     return true;
 }
@@ -564,7 +564,7 @@ size_t SpiPeripheralMockImpl::getDeviceRemoveCount() const FL_NO_EXCEPT {
 }
 
 void SpiPeripheralMockImpl::simulatePinReroute(int pin) FL_NO_EXCEPT {
-    mPinRouting[pin] = kOtherPeripheral;
+    if (!mPinRouting.try_set(pin, kOtherPeripheral)) return;
 }
 
 void SpiPeripheralMockImpl::reset() FL_NO_EXCEPT {

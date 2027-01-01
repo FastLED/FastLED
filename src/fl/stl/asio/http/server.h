@@ -140,6 +140,7 @@ private:
     friend class Server;
 
     int mStatusCode = 200;
+    bool mHeaderFailed = false;
     string mBody;
     map<string, string> mHeaders;
 
@@ -241,6 +242,7 @@ private:
         int fd = -1;
         u32 connect_time = 0;
         string buffer;
+        bool badRequest = false;
     };
 
     int mPort = 0;

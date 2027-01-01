@@ -129,8 +129,8 @@ constexpr bool kSpiUsePolling = true;
 constexpr bool kSpiUsePolling = false;
 #endif
 
-/// @brief Driver that takes strips too long for one transfer. Not PARLIO: it
-/// may leave a gap in long strips too. Change this when #5803 has measured it.
+/// @brief Driver that takes strips too long for one transfer. PARLIO sends long
+/// strips well since #5844, but handing it a strip from here is untested.
 constexpr const char* kLongStripDriver = "RMT";
 
 /// @brief Compile the long-strip check only where it can be switched on
@@ -339,7 +339,7 @@ void ChannelEngineSpi::configureMultiLanePins(
 #endif
 
     // Store the configuration
-    mMultiLaneConfigs[pinConfig.data0_pin] = pinConfig;
+    if (!mMultiLaneConfigs.try_set(pinConfig.data0_pin, MultiLanePinConfig(pinConfig))) return;
     FL_DBG("ChannelEngineSpi: Multi-lane configuration stored for pin " << pinConfig.data0_pin);
 }
 
@@ -373,10 +373,17 @@ void ChannelEngineSpi::rerouteLongStrip(const ChannelDataPtr& channelData) FL_NO
         other->enqueue(channelData);
         return;
     }
-    FL_WARN_ONCE("SPI: the strip on pin " << channelData->getPin() << " is not shown. It has "
+    // An error, not a warning: Arduino builds print only errors by default, and
+    // the strip stays dark.
+    static bool reported = false;
+    if (!reported) {
+        reported = true;
+        FL_ERROR("SPI: the strip on pin " << channelData->getPin() << " is not shown. It has "
                  << leds << " LEDs, but on this chip SPI can send at most " << max_leds
-                 << " without a gap that resets the strip. Fix: FastLED.enable<fl::Bus::"
-                 << kLongStripDriver << ">(), or use shorter strips.");
+                 << " without a gap that resets the strip. Fix: leave fl::Bus::SPI out of the sketch"
+                 << " or replace it with fl::Bus::" << kLongStripDriver
+                 << ", or use shorter strips.");
+    }
 }
 
 void ChannelEngineSpi::show() FL_NO_EXCEPT {
@@ -407,17 +414,31 @@ void ChannelEngineSpi::show() FL_NO_EXCEPT {
     fl::flat_map<ChipsetTimingConfig, fl::vector<ChannelDataPtr>, TimingLess> timingGroups;
     for (const auto& channel : mTransmittingChannels) {
         const ChipsetTimingConfig& timing = channel->getTiming();
-        timingGroups[timing].push_back(channel);
+        auto *group = timingGroups.get_or_insert_default(timing);
+        if (!group) {
+            mTransmittingChannels.clear();
+            return;
+        }
+        const auto previous = group->size();
+        group->push_back(channel);
+        if (group->size() == previous) {
+            mTransmittingChannels.clear();
+            return;
+        }
     }
 
-    for (const auto& group : timingGroups) {
-        const ChipsetTimingConfig& timing = group.first;
-        const fl::vector<ChannelDataPtr>& groupChannels = group.second;
+    for (auto &group : timingGroups) {
         DmaPipelineState::TimingGroupInfo info;
-        info.timing = timing;
-        info.channels = groupChannels;
-        info.laneCapacity = determineLaneCapacity(groupChannels);
+        info.timing = group.first;
+        info.laneCapacity = determineLaneCapacity(group.second);
+        info.channels = fl::move(group.second);
+        const auto previous = mPipeline.mTimingGroups.size();
         mPipeline.mTimingGroups.push_back(fl::move(info));
+        if (mPipeline.mTimingGroups.size() == previous) {
+            mPipeline.mTimingGroups.clear();
+            mTransmittingChannels.clear();
+            return;
+        }
     }
 
     // Initialize pipeline state
@@ -512,7 +533,11 @@ void ChannelEngineSpi::beginBatchedTransmission(
 
     for (const auto& channel : channels) {
         const ChipsetTimingConfig& timing = channel->getTiming();
-        timingGroups[timing].push_back(channel);
+        auto *group = timingGroups.get_or_insert_default(timing);
+        if (!group) return;
+        const auto previous = group->size();
+        group->push_back(channel);
+        if (group->size() == previous) return;
     }
 
     FL_DBG_EVERY(100, "ChannelEngineSpi: Grouped " << channels.size() << " channels into " << timingGroups.size() << " timing groups");

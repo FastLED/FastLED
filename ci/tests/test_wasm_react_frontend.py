@@ -1963,9 +1963,12 @@ def test_slider_readout_edits_and_controls_reset(
     for _ in range(5):
         page.keyboard.press("ArrowRight")
     expect(brightness).to_have_value("133")
+    # The sketch has the last value, so the frame that sent it is over.
+    expect(output).to_contain_text('ui {"1":133}')
     after = _render_counts(page)
     for name in ("App", "Toolbar", "SketchControls", "CanvasViewport"):
-        assert after.get(name, 0) == before.get(name, 0), f"{name} re-rendered"
+        assert before[name] > 0, f"{name} render counter was not active"
+        assert after[name] == before[name], f"{name} re-rendered"
     assert after["SliderControl"] - before["SliderControl"] == 5
 
     # Reset Defaults puts every kind of control back.
@@ -1982,6 +1985,88 @@ def test_slider_readout_edits_and_controls_reset(
     expect(page.get_by_label("LED Count")).to_have_value("64")
     expect(output).to_contain_text('"2":42')
     expect(output).to_contain_text('"4":false')
+
+
+def test_json_inspector_keyboard_navigation(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    opener = page.get_by_role("button", name="UI Events")
+    opener.press("Enter")
+    expect(page.locator("#fl-tab-inspector")).to_be_focused()
+    first = page.get_by_role("separator", name="Resize dock")
+    close = page.get_by_role("button", name="Close utility drawer")
+    last = page.get_by_role("tabpanel", name="JSON UI Inspector")
+    close.press("Tab")
+    expect(last).to_be_focused(timeout=5000)
+    # Force overflow even when the mock sketch has only a few events.
+    last.evaluate(
+        """panel => {
+            const spacer = document.createElement('div');
+            spacer.style.height = '3000px';
+            panel.appendChild(spacer);
+            panel.scrollTop = 0;
+        }"""
+    )
+    page.keyboard.press("Space")
+    page.wait_for_function(
+        "document.querySelector('#fl-tabpanel-drawer').scrollTop > 0"
+    )
+    # Count from after the scroll so an in-flight frame cannot mask a pause.
+    page.wait_for_function(
+        "before => globalThis.fastLEDFrameCount > before + 3", arg=_frames(page)
+    )
+    first.press("Shift+Tab")
+    expect(last).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(first).to_be_focused()
+    search = page.get_by_label("Filter UI JSON events")
+    search.fill("brightness")
+    search.press("Escape")
+    expect(page.locator(".fl-drawer")).to_be_hidden()
+    expect(opener).to_be_focused()
+
+
+def test_json_inspector_follows_a_slider_without_rerendering_the_page(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.add_init_script("window.__fastledRenderCounts = {};")
+    _open_sketch(page, mock_server_url)
+    page.get_by_role("button", name="UI Events").click()
+    tab = page.locator("#fl-tab-inspector")
+    rows = page.locator(".fl-inspector-row")
+    # The sketch's controls arrived as one event.
+    expect(tab).to_have_text("JSON UI Inspector (1)")
+    brightness = page.get_by_role("slider", name="Brightness")
+    brightness.focus()
+    before = _render_counts(page)
+
+    page.keyboard.press("ArrowRight")
+    expect(page.locator(OUTPUT)).to_contain_text('ui {"1":129}')
+    expect(tab).to_have_text("JSON UI Inspector (2)")
+    expect(rows.last).to_contain_text('{"1":129}')
+    # Nothing that follows the change re-renders the page either.
+    page.wait_for_timeout(1500)
+    after = _render_counts(page)
+    for name in ("App", "Toolbar", "SketchControls", "CanvasViewport"):
+        assert before[name] > 0, f"{name} render counter was not active"
+        assert after[name] == before[name], f"{name} re-rendered"
+
+    # Paused, it lets changes pass; cleared, it is empty and then goes on.
+    drawer = page.locator(".fl-drawer-actions")
+    drawer.get_by_role("button", name="Pause").click()
+    brightness.press("ArrowRight")
+    expect(page.locator(OUTPUT)).to_contain_text('ui {"1":130}')
+    expect(tab).to_have_text("JSON UI Inspector (2)")
+    drawer.get_by_role("button", name="Clear").click()
+    expect(tab).to_have_text("JSON UI Inspector (0)")
+    expect(rows).to_have_count(0)
+    drawer.get_by_role("button", name="Resume").click()
+    brightness.press("ArrowRight")
+    expect(rows).to_have_count(1)
+    expect(rows.last).to_contain_text('{"1":131}')
 
 
 def test_presets_and_share_link_restore_controls(
@@ -2396,6 +2481,23 @@ def test_telemetry_popover_shows_live_metrics(
     assert page.locator(".fl-telemetry-spark").count() == 0
 
 
+def test_video_settings_keyboard_focus(fresh_page: Page, mock_server_url: str) -> None:
+    page = fresh_page
+    _open_sketch(page, mock_server_url)
+    opener = page.get_by_role("button", name="Video", exact=True)
+    opener.press("Enter")
+    close = page.get_by_role("button", name="Close video settings")
+    apply = page.locator("#video-settings-apply")
+    expect(close).to_be_focused()
+    close.press("Shift+Tab")
+    expect(apply).to_be_focused()
+    apply.press("Tab")
+    expect(close).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator("#video-settings-popup")).not_to_be_visible()
+    expect(opener).to_be_focused()
+
+
 def test_video_settings_mark_unsupported_codecs_and_apply_presets(
     fresh_page: Page, mock_server_url: str
 ) -> None:
@@ -2805,6 +2907,103 @@ def test_build_stream_badge_and_compile_error_overlay(
     )
     expect(badge).to_have_text("Live")
     expect(overlay).to_have_count(0)
+
+
+def _reopen_build_stream(page: Page) -> None:
+    """The stream reconnecting after a drop: EventSource opens again."""
+    page.evaluate(
+        "() => { const s = window.__buildStreams.at(-1); s.onopen(new Event('open')); }"
+    )
+
+
+def test_build_stream_reconnect_catches_up_with_missed_builds(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.add_init_script(_FAKE_EVENT_SOURCE)
+    _serve_controls(page, mock_server_url)
+    status: dict[str, str] = {"status": "success", "message": ""}
+    page.route("**/build-status.json", lambda route: route.fulfill(json=status))
+    badge = page.locator(".fl-build-badge")
+    page.goto(f"{mock_server_url}/?terminal=1")
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(badge).to_have_text("Live")
+
+    # The stream replays nothing. A build that failed while it was down is
+    # found by asking for the status when it opens again.
+    _build(page, type="status", status="compiling", message="Building...")
+    expect(badge).to_have_text("Compiling…")
+    status.update(status="error", message="Compilation failed")
+    _reopen_build_stream(page)
+    expect(badge).to_have_text("Build Error")
+
+    # Reconnecting with nothing missed changes nothing, and does not reload.
+    page.evaluate("() => { window.__stayAlive = true; }")
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), "the page reloaded"
+    expect(badge).to_have_text("Build Error")
+
+    # So is one that succeeded: the page reloads onto it, once.
+    status.update(status="success", message="")
+    with page.expect_navigation(timeout=NAVIGATION_TIMEOUT_MS):
+        _reopen_build_stream(page)
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(badge).to_have_text("Live")
+    page.evaluate("() => { window.__stayAlive = true; }")
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), "the page reloaded again"
+
+    # A whole build can pass while the stream is down: the page is "Live"
+    # before and after. A cli that numbers its builds gives that away.
+    status.update(build="41")
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), "an unnumbered build"
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), "the same build"
+    status.update(build="42")
+    with page.expect_navigation(timeout=NAVIGATION_TIMEOUT_MS):
+        _reopen_build_stream(page)
+    page.wait_for_selector(
+        "#ui-controls input[type='range']", timeout=STARTUP_TIMEOUT_MS
+    )
+    expect(badge).to_have_text("Live")
+    page.evaluate("() => { window.__stayAlive = true; }")
+    _reopen_build_stream(page)
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => window.__stayAlive === true"), (
+        "reloaded for build 42 twice"
+    )
+
+
+def test_new_build_saves_recorded_actions_before_reloading(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    page = fresh_page
+    page.add_init_script(_FAKE_EVENT_SOURCE)
+    _serve_controls(page, mock_server_url)
+    page.goto(f"{mock_server_url}/?terminal=1")
+    slider = page.locator("#ui-controls input[type='range']").first
+    slider.wait_for(timeout=STARTUP_TIMEOUT_MS)
+    page.get_by_role("button", name="Record actions", exact=True).click()
+    slider.focus()
+    page.keyboard.press("ArrowRight")
+    expect(page.locator(".fl-ui-recording")).to_contain_text("1")
+
+    # The actions are only in memory, and Save is disabled while recording:
+    # the reload for a new build writes them to a file first.
+    with page.expect_navigation(timeout=NAVIGATION_TIMEOUT_MS):
+        with page.expect_download(timeout=NAVIGATION_TIMEOUT_MS) as download:
+            _build(page, type="status", status="success", message="Done")
+    name = download.value.suggested_filename
+    assert name.startswith("ui-recording-") and name.endswith(".json"), name
 
 
 def test_hot_reload_keeps_controls_log_mode_and_terminal(

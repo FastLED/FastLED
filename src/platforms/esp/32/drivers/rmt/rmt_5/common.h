@@ -160,10 +160,10 @@ FL_EXTERN_C_END
 #endif
 
 // Network-aware memory allocation
-// When network is active (WiFi, Ethernet, or Bluetooth), use triple-buffering (3× memory blocks) for improved stability
-// This helps compensate for increased interrupt latency caused by network operations
+// Most memory blocks a channel may get while a network is active (WiFi, Ethernet, or Bluetooth).
+// A chip with less memory than this gives one channel all of it: 2 blocks on ESP32-C3/C6/H2.
 #ifndef FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE
-#define FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE 3  // Triple-buffer for network activity
+#define FASTLED_RMT_MEM_BLOCKS_NETWORK_MODE 3  // Upper limit
 #endif
 
 // Network-aware channel reduction (#5712)
@@ -189,7 +189,8 @@ FL_EXTERN_C_END
 // fallback, and detailed failure diagnostics. Correct for any sketch that
 // has multiple strips, calls removeLeds()/addLeds() dynamically, or runs
 // WiFi/Ethernet/Bluetooth. Single-strip and WiFi buffering are handled
-// automatically here; 1 is only a flash-size trim, never a flicker fix.
+// automatically here; 1 is only a flash-size trim, never a flicker fix: it
+// turns off the larger network-mode buffers.
 //
 // Opt in (1): the planner collapses to a constant. calculateMemoryBlocks
 // returns FASTLED_RMT_MEM_BLOCKS unconditionally, allocateTx skips the

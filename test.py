@@ -97,7 +97,11 @@ from ci.util.test_env import (
     setup_force_exit,
 )
 from ci.util.test_exceptions import TestExecutionFailedException, TestTimeoutException
-from ci.util.test_runner import _TOP_LEVEL_TEST_TIMEOUT, failed_fingerprint_scopes
+from ci.util.test_runner import (
+    _TOP_LEVEL_TEST_TIMEOUT,
+    failed_fingerprint_scopes,
+    slow_phase_budget,
+)
 from ci.util.test_types import (
     process_test_flags,
 )
@@ -403,6 +407,10 @@ def main() -> None:
                 f"Adjusted watchdog timeout for sequential examples compilation: {timeout} seconds"
             )
 
+        full_group = not args.unit and not args.examples and not args.py and args.full
+        timeout += slow_phase_budget(
+            full_group or (args.full and args.py), args.verbose
+        )
         # Set up watchdog timer
         _ = make_watch_dog_thread(seconds=timeout)
 
@@ -554,7 +562,7 @@ def main() -> None:
         try:
             # Run tests using the test runner with sequential example compilation
             # Check if we need to use sequential execution to avoid resource conflicts
-            if not args.unit and not args.examples and not args.py and args.full:
+            if full_group:
                 # Full test mode - use RunningProcessGroup for dependency-based execution
 
                 from ci.util.running_process_group import (
@@ -568,8 +576,9 @@ def main() -> None:
                 from ci.util.test_runner import (
                     TestCounts,
                     create_examples_test_process,
-                    create_python_test_process,
+                    get_python_test_processes,
                     get_test_counts,
+                    run_test_processes,
                 )
 
                 _counts_result: list[TestCounts] = []
@@ -588,8 +597,8 @@ def main() -> None:
                 _discovery_thread.start()
 
                 # Create processes while discovery runs in background
-                python_process = create_python_test_process(
-                    enable_stack_trace=False, run_slow=True
+                python_process, *slow_phase = get_python_test_processes(
+                    enable_stack_trace=False, run_slow=True, verbose=args.verbose
                 )
 
                 examples_process = create_examples_test_process(
@@ -642,13 +651,20 @@ def main() -> None:
                             pass  # Fall back to normal execution
 
                     timings = group.run()
-                    completed_scopes.update(("python_test", "examples"))
+                    completed_scopes.add("examples")
 
                     # Stop display thread if it was started
                     if display_thread:
                         time.sleep(0.5)
 
-                    ts_print("Parallel test execution completed successfully")
+                    if slow_phase:
+                        timings.extend(
+                            run_test_processes(
+                                slow_phase, parallel=False, verbose=args.verbose
+                            )
+                        )
+                    completed_scopes.add("python_test")
+                    ts_print("Full test execution completed successfully")
 
                     # Print timing summary
                     if timings:

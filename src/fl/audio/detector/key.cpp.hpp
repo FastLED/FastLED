@@ -2,7 +2,7 @@
 
 #include "fl/audio/detector/key.h"
 #include "fl/audio/audio_context.h"
-#include "fl/audio/fft/fft.h"
+#include "fl/stl/cstring.h"
 #include "fl/math/math.h"
 #include "fl/log/log.h"
 #include "fl/stl/stdio.h"
@@ -116,14 +116,11 @@ void KeyDetector::initializeProfileStats() FL_NO_EXCEPT {
 }
 
 void KeyDetector::update(shared_ptr<Context> context) FL_NO_EXCEPT {
-    // Get fft::FFT data
-    mRetainedFFT = context->getFFT(32);  // Use more bins for better pitch resolution
-    const fft::Bins& fft = *mRetainedFFT;
     u32 timestamp = context->getTimestamp();
 
     // Extract chroma features
-    float chroma[12] = {0};
-    extractChroma(fft, chroma);
+    float chroma[12];
+    fl::memcpy(chroma, context->getChroma().data(), sizeof(chroma));
     normalizeChroma(chroma);
 
     // Update temporal averaging
@@ -211,44 +208,6 @@ void KeyDetector::setAveragingFrames(int frames) FL_NO_EXCEPT {
 //------------------------------------------------------------------------------
 // Chroma extraction and processing
 //------------------------------------------------------------------------------
-
-void KeyDetector::extractChroma(const fft::Bins& fft, float* chroma) FL_NO_EXCEPT {
-    // Initialize chroma to zero
-    for (int i = 0; i < 12; i++) {
-        chroma[i] = 0.0f;
-    }
-
-    // Map fft::FFT bins to pitch classes using linearly-rebinned magnitudes.
-    // Linear bins give evenly-spaced frequency mapping: freq = fmin + bin * binWidth.
-    fl::span<const float> linearBins = fft.linear();
-    const int numBins = static_cast<int>(linearBins.size());
-    const float fmin = fft.linearFmin();
-    const float fmax = fft.linearFmax();
-    const float linearBinWidth = (numBins > 0) ? (fmax - fmin) / static_cast<float>(numBins) : 1.0f;
-
-    // Process each linear bin
-    for (int bin = 0; bin < numBins; bin++) {
-        float magnitude = linearBins[bin];
-        if (magnitude < 1e-6f) continue;
-
-        // Calculate frequency for this linearly-spaced bin
-        float freq = fmin + (static_cast<float>(bin) + 0.5f) * linearBinWidth;
-
-        // Skip frequencies below 60 Hz (below C2)
-        if (freq < 60.0f) continue;
-
-        // Convert frequency to MIDI note number
-        // MIDI note = 69 + 12 * log2(freq / 440)
-        float midiNote = 69.0f + 12.0f * (fl::logf(freq / 440.0f) / fl::logf(2.0f));
-
-        // Get pitch class (0-11)
-        int pitchClass = static_cast<int>(midiNote + 0.5f) % 12;
-        if (pitchClass < 0) pitchClass += 12;
-
-        // Accumulate magnitude into pitch class
-        chroma[pitchClass] += magnitude;
-    }
-}
 
 void KeyDetector::normalizeChroma(float* chroma) FL_NO_EXCEPT {
     // Find maximum value

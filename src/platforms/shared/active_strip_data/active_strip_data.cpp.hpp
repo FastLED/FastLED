@@ -1,6 +1,7 @@
 // IWYU pragma: private
 
 #include "platforms/shared/active_strip_data/active_strip_data.h"
+#include "platforms/shared/active_strip_tracker/active_strip_tracker.h"
 
 #include "fl/stl/map.h"
 #include "fl/stl/string.h"
@@ -12,17 +13,26 @@
 
 namespace fl {
 
+void ActiveStripTracker::registerTracker() FL_NO_EXCEPT {
+    const uintptr_t addr = fl::ptr_to_int(this);
+    if (getTrackerMap().get(addr, &mId) && mId >= 0) return;
+    mId = getNextId().fetch_add(1);
+    if (!getTrackerMap().try_set(addr, mId)) mId = -1;
+}
+
 ActiveStripData &ActiveStripData::Instance() FL_NO_EXCEPT {
     return fl::Singleton<ActiveStripData>::instance();
 }
 
 void ActiveStripData::update(int id, u32 now, fl::span<const u8> pixel_data) FL_NO_EXCEPT {
     FL_UNUSED(now);
-    mStripMap.update(id, pixel_data);
+    if (id < 0) return;
+    if (!mStripMap.try_set(id, pixel_data)) return;
 }
 
 void ActiveStripData::updateScreenMap(int id, const ScreenMap &screenmap) FL_NO_EXCEPT {
-    mScreenMap.update(id, screenmap);
+    if (id < 0) return;
+    if (!mScreenMap.try_set(id, ScreenMap(screenmap))) return;
 }
 
 void ActiveStripData::onCanvasUiSet(CLEDController *strip,

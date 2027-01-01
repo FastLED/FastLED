@@ -5,6 +5,7 @@
 
 #include "platforms/stub/stub_gpio.h"
 #include "fl/stl/flat_map.h"
+#include "fl/log/log.h"
 #include "fl/stl/vector.h"
 #include "fl/stl/noexcept.h"
 
@@ -72,7 +73,9 @@ inline void recordEdge(int pin, bool high, u32 duration_ns) FL_NO_EXCEPT {
 // ============================================================================
 
 void setPinState(int pin, bool high) FL_NO_EXCEPT {
-    pinStateMap()[pin] = high ? 1 : 0;
+    if (!pinStateMap().try_set(pin, high ? 1 : 0)) {
+        FL_DBG("GPIO state unavailable, forwarding edge to callback");
+    }
     // Fire callback for this pin with duration=0 (state changes via direct GPIO toggling carry no timing info)
     auto& callbacks = pinCallbackMap();
     auto it = callbacks.find(pin);
@@ -90,7 +93,9 @@ bool getPinState(int pin) FL_NO_EXCEPT {
 
 void armPinEdges(int pin) FL_NO_EXCEPT {
     auto& buffers = edgeBufferMap();
-    auto& buf = buffers[pin];
+    auto *slot = buffers.get_or_insert_default(pin);
+    if (!slot) return;
+    auto &buf = *slot;
     buf.edges.clear();
     buf.armed = true;
 }
@@ -125,7 +130,7 @@ void simulateWS2812Output(int pin,
                            const fl::ChipsetTimingConfig& timing) FL_NO_EXCEPT {
     // Make sure edge buffer is accessible (arm it if needed, don't clear if already armed)
     auto& buffers = edgeBufferMap();
-    (void)buffers[pin];  // Ensure map entry exists; don't arm here
+    const bool canRecord = buffers.get_or_insert_default(pin) != nullptr;
     // Don't arm here - armPinEdges() should be called before this (by NativeRxDevice::begin())
     // If not armed, edges are silently dropped (caller didn't set up capture)
 
@@ -154,8 +159,10 @@ void simulateWS2812Output(int pin,
                 low_ns  = t2 + t3;
             }
             // Record in the TX pin's own armed buffer (for code that still uses arm API)
-            recordEdge(pin, true,  high_ns);
-            recordEdge(pin, false, low_ns);
+            if (canRecord) {
+                recordEdge(pin, true, high_ns);
+                recordEdge(pin, false, low_ns);
+            }
             // Fire pin callback if one is registered (simulates physical wire: TX output → RX listener)
             if (cb && *cb) {
                 (*cb)(true,  high_ns);
@@ -170,7 +177,9 @@ void simulateWS2812Output(int pin,
 
 void injectEdges(int pin, fl::span<const fl::EdgeTime> edges) FL_NO_EXCEPT {
     auto& buffers = edgeBufferMap();
-    auto& buf = buffers[pin];
+    auto *slot = buffers.get_or_insert_default(pin);
+    if (!slot) return;
+    auto &buf = *slot;
     if (!buf.armed) {
         // Auto-arm if not yet armed
         buf.edges.clear();
@@ -182,7 +191,7 @@ void injectEdges(int pin, fl::span<const fl::EdgeTime> edges) FL_NO_EXCEPT {
 }
 
 void setPinEdgeCallback(int pin, PinEdgeCallback cb) FL_NO_EXCEPT {
-    pinCallbackMap()[pin] = fl::move(cb);
+    if (!pinCallbackMap().try_set(pin, fl::move(cb))) return;
 }
 
 void clearPinEdgeCallback(int pin) FL_NO_EXCEPT {

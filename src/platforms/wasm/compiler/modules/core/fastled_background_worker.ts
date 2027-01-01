@@ -337,13 +337,16 @@ async function loadFastLEDWasm(baseUrl: string): Promise<FastLEDWasmModule> {
   g.FastLED_onStripUpdate = (stripData: { event?: string; strip_id?: number; map?: { x: number[]; y: number[] }; diameter?: number }) => {
     if (stripData?.event === 'set_canvas_map' && stripData.map && stripData.strip_id !== undefined) {
       const sid = String(stripData.strip_id);
+      const stripEntry: { map: { x: number[]; y: number[] }; diameter?: number } = {
+        map: stripData.map,
+      };
+      if (typeof stripData.diameter === 'number' && Number.isFinite(stripData.diameter) && stripData.diameter > 0) {
+        stripEntry.diameter = stripData.diameter;
+      }
       const next: ScreenMapDict = {
         [sid]: {
           strips: {
-            [sid]: {
-              map: stripData.map,
-              diameter: stripData.diameter ?? 0.2,
-            },
+            [sid]: stripEntry,
           },
         },
       };
@@ -488,7 +491,7 @@ function currentEstimateIsDue(): boolean {
  * Runs one loop() tick. With `render` false the tick's frame is not drawn:
  * that is how a target rate above the display's refresh rate is reached.
  */
-function stepFrame(now: number, render = true): void {
+function stepFrame(now: number, render = true): string | null {
   const t0 = performance.now();
   state.frameCount += 1;
   state.loopCount += 1;
@@ -499,7 +502,7 @@ function stepFrame(now: number, render = true): void {
     const loopDone = performance.now();
     state.loopMs += loopDone - t0;
     if (!render) {
-      return;
+      return null;
     }
 
     const frameData = extractFrameData();
@@ -529,10 +532,12 @@ function stepFrame(now: number, render = true): void {
       }
     }
     maybeReportPerf(performance.now() - t0);
+    return null;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     workerLog('ERROR', 'FRAME_LOOP', message);
     self.postMessage({ type: 'error', payload: { source: 'frame_loop', message } });
+    return message;
   }
 }
 
@@ -771,7 +776,11 @@ self.onmessage = async (event: MessageEvent<WorkerMessage>) => {
         if (state.running) {
           throw new Error('Pause the sketch before stepping a frame');
         }
-        stepFrame(performance.now());
+        const stepError = stepFrame(performance.now());
+        if (stepError !== null) {
+          // The frame count went up, but the frame was not completed.
+          throw new Error(stepError);
+        }
         self.postMessage({
           id,
           type: 'step_frame_response',

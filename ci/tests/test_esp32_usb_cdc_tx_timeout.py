@@ -376,7 +376,7 @@ def _build_and_run_arduino_case(
     (tmp_path / "sketch.cpp").write_text(
         f"{define_lines}\n"
         'extern "C" int printf(const char*, ...);\n'
-        'extern "C" void exit(int);\n'
+        "#include <stdlib.h>\n"
         "#include <Arduino.h>\n"
         '#include "platforms/esp/32/esp32_lazy_serial0_main.h"\n'
         '#include "platforms/esp/32/esp32_usb_cdc_tx_timeout.h"\n'

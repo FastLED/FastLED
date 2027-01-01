@@ -91,6 +91,8 @@ jobs:
         # creates a second Python 3.11 venv, runs `uv sync --refresh` twice,
         # configures an unused `.build/meson-quick` tree, and downloads JS tools
         # on platforms that never run JS lint (~45-65s wasted per job).
+        env:
+          UV_HTTP_RETRIES: "5"
         run: uv sync
         shell: bash
 

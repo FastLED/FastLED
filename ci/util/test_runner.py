@@ -42,6 +42,7 @@ else:
 
 
 from ci.util.color_output import print_cache_hit
+from ci.util.cpu_count import cpu_count
 
 
 if TYPE_CHECKING:
@@ -80,6 +81,9 @@ _TIMEOUT = 600 if _IS_GITHUB_ACTIONS else 240
 _PYTHON_TEST_TIMEOUT = 35 * 60
 _GLOBAL_TIMEOUT = max(600, _PYTHON_TEST_TIMEOUT)
 _TOP_LEVEL_TEST_TIMEOUT = _PYTHON_TEST_TIMEOUT + 2 * 60
+
+# Three tests take a minute or more each, so more workers gain little.
+PYTHON_TEST_WORKERS = 8
 
 # Abort threshold for total failures across all processes (unit + examples)
 MAX_FAILURES_BEFORE_ABORT = 3
@@ -631,7 +635,11 @@ def create_examples_test_process(
 
 
 def create_python_test_process(
-    enable_stack_trace: bool, run_slow: bool = False, verbose: bool = False
+    enable_stack_trace: bool,
+    run_slow: bool = False,
+    verbose: bool = False,
+    *,
+    marker: str | None = None,
 ) -> RunningProcess:
     """Create a Python test process without starting it"""
     # Use list format for better environment handling
@@ -643,9 +651,19 @@ def create_python_test_process(
         "ci/tests",  # Test directory
     ]
 
+    # Any value of NO_PARALLEL means one process here, as in run_test_processes().
+    # Otherwise, cpu_count() respects a container's CPU limit.
+    # Slow browser tests share one build folder and time out beside other workers.
+    one_process = run_slow or bool(os.environ.get("NO_PARALLEL"))
+    workers = 1 if one_process else min(PYTHON_TEST_WORKERS, cpu_count())
+
     # Add verbose flags only if requested
     if verbose:
-        cmd.extend(["-s", "-v"])  # Don't capture stdout/stderr, verbose output
+        # Live output needs one process: xdist workers cannot pass it on.
+        cmd.extend(["-s", "-v"])
+    elif workers > 1:
+        # loadgroup keeps tests marked `serial` in one worker (see conftest.py).
+        cmd.extend(["-n", str(workers), "--dist", "loadgroup"])
 
     # Always show test durations
     cmd.append("--durations=0")
@@ -653,6 +671,8 @@ def create_python_test_process(
     # If running slow tests, add --runslow flag (handled by conftest.py)
     if run_slow:
         cmd.append("--runslow")
+    if marker:
+        cmd.extend(["-m", marker])
 
     cmd_str = list2cmdline(cmd)
 
@@ -734,13 +754,30 @@ def get_cpp_test_processes(
     return processes
 
 
+def slow_phase_budget(run_slow: bool, verbose: bool) -> int:
+    """Reserve an extra process timeout only when slow tests run after the queue."""
+    if (
+        run_slow
+        and not verbose
+        and not os.environ.get("NO_PARALLEL")
+        # User filters can leave one phase empty (pytest exit 5) or override markers.
+        and not os.environ.get("PYTEST_ADDOPTS", "").strip()
+        and cpu_count() > 1
+    ):
+        return _PYTHON_TEST_TIMEOUT
+    return 0
+
+
 def get_python_test_processes(
     enable_stack_trace: bool, run_slow: bool = False, verbose: bool = False
 ) -> list[RunningProcess]:
-    """Return all processes needed for Python tests"""
-    return [
-        create_python_test_process(False, run_slow, verbose)
-    ]  # Disable stack trace for Python tests
+    """Return ordered phases. Slow browser tests need exclusive use of the build folder."""
+    if slow_phase_budget(run_slow, verbose):
+        return [
+            create_python_test_process(False, marker="not slow"),
+            create_python_test_process(False, run_slow=True, marker="slow"),
+        ]
+    return [create_python_test_process(False, run_slow, verbose)]
 
 
 def get_integration_test_processes(
@@ -917,6 +954,8 @@ def _get_friendly_test_name(command: str | list[str]) -> str:
             pass
         return _extract_test_name(command)
     elif "pytest" in command and "ci/tests" in command:
+        if "--runslow" in command and "-m slow" in command:
+            return "python_tests_slow"
         return "python_tests"
     elif "pytest" in command and "ci/test_integration" in command:
         return "integration_tests"
@@ -1916,6 +1955,8 @@ def runner(
         if should_compile_examples:
             processes.append(create_examples_test_process(args, enable_stack_trace))
 
+        # Defer the slow phase until all parallel workers have finished.
+        slow_phase: list[RunningProcess] = []
         # Add Python tests if needed and Python test files have changed
         if (test_categories.py or test_categories.py_only) and python_test_change:
             # Pass run_slow=True if we're running integration tests or any form of full tests
@@ -1925,9 +1966,10 @@ def runner(
                 or args.full
             )
 
-            processes.append(
-                create_python_test_process(False, run_slow, verbose=args.verbose)
-            )  # Disable stack trace for Python tests
+            first, *slow_phase = get_python_test_processes(
+                False, run_slow, verbose=args.verbose
+            )
+            processes.append(first)
         elif (test_categories.py or test_categories.py_only) and not python_test_change:
             cache_msg = _format_cache_hit_message(
                 fingerprint_manager,
@@ -1999,6 +2041,10 @@ def runner(
             parallel=will_run_parallel,
             verbose=args.verbose,
         )
+        if slow_phase:
+            timings.extend(
+                run_test_processes(slow_phase, parallel=False, verbose=args.verbose)
+            )
         if should_compile_examples:
             completed_scopes.add("examples")
         if (test_categories.py or test_categories.py_only) and python_test_change:
