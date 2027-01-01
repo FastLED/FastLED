@@ -59,6 +59,8 @@ FL_TEST_CASE("Rpc::bindStreaming leaves a method it cannot register unbound #594
     checkBindRefusal([](fl::Rpc &rpc, const char *name) {
         rpc.bindStreaming(name, [](fl::JsonStreamWriter &, const fl::json &, const fl::json &) {});
     });
+}
+
 FL_TEST_CASE("Rpc leaves a refused name or handler unbound #5941") {
     const fl::string longName(
         "a_method_name_that_is_much_longer_than_the_sixty_four_byte_inline_string_buffer");
@@ -78,6 +80,4 @@ FL_TEST_CASE("Rpc leaves a refused name or handler unbound #5941") {
     FL_CHECK_FALSE(rpc.has("bigAsync"));
     rpc.bindAsync(longName.c_str(), [](fl::ResponseSend &, const fl::json &) {});
     FL_CHECK(rpc.has(longName.c_str()));
-}
-
 }
