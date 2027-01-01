@@ -541,6 +541,8 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mLastHomeChannel = 1u;
             mState->mReqForceReconnect = false;
             mState->mReqForceRadioCycle = false;
+            mState->mReqApplyCreds = false;
+            mState->mReqScan = false;
             mState->mLastFloodLogMs = now;
             mState->mLastLoggedDropped = 0u;
             for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
@@ -645,6 +647,8 @@ class Esp32WifiPortal : public IWifiPortal {
         esp_event_handler_instance_t ip_inst = nullptr;
         bool rollback_on_stop = false;
         wifi_config_t prev_cfg = {};
+        wifi_config_t home_cfg = {};
+        bool share_active = false;
         bool was_portal = false;
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
@@ -663,6 +667,14 @@ class Esp32WifiPortal : public IWifiPortal {
                 prev_cfg = mState->mPrevWifiCfg;
             }
             was_portal = mState->mSnapshot.mPortalActive || mState->mBulletinTxActive;
+            // A driver this portal owns is deinitialized below instead.
+            share_active = mState->mSharePhase != SharePhase::NONE &&
+                           mState->mHasHomeWifiCfg && !mState->mOwnedWifiInit;
+            if (share_active) {
+                home_cfg = mState->mHomeWifiCfg;
+            }
+            mState->mReqApplyCreds = false;
+            mState->mReqScan = false;
             mState->mTxn.cancel();
             mState->mSessions.clear();
             mState->mSwarm.clear();
@@ -736,8 +748,24 @@ class Esp32WifiPortal : public IWifiPortal {
                 esp_wifi_disconnect();
                 esp_wifi_set_config(WIFI_IF_STA, &prev_cfg);
                 esp_wifi_connect();
+            } else if (share_active) {
+                // Reconfigure only if the station is still aimed at a sibling.
+                wifi_config_t cur = {};
+                char cur_ssid[33] = {};
+                char peer_name[25] = {};
+                if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK) {
+                    copySsidBytes(cur_ssid, sizeof(cur_ssid), cur.sta.ssid,
+                                  sizeof(cur.sta.ssid));
+                    if (parseSetupApSsid(cur_ssid, peer_name, sizeof(peer_name))) {
+                        esp_wifi_disconnect();
+                        esp_wifi_set_config(WIFI_IF_STA, &home_cfg);
+                        esp_wifi_connect();
+                    }
+                }
+                scrubBuffer(&cur, sizeof(cur));
             }
         }
+        scrubBuffer(&home_cfg, sizeof(home_cfg));
         scrubBuffer(&prev_cfg, sizeof(prev_cfg));
         esp32_wifi_sta::setPortalActive(false);
     }
@@ -1782,12 +1810,14 @@ class Esp32WifiPortal : public IWifiPortal {
             size_t len = 0u;
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                if (!mState->mSnapshot.mScanning && !mState->mTxn.isActive() &&
+                // "cached=1" is the page polling for a queued scan to finish.
+                if (fl::strcmp(req.mQuery, "cached=1") != 0 &&
+                    !mState->mSnapshot.mScanning && !mState->mTxn.isActive() &&
                     mState->mSharePhase == SharePhase::NONE) {
                     mState->mReqScan = true;
                 }
                 len = formatScanJson(
-                    mState->mSnapshot.mScanning,
+                    mState->mSnapshot.mScanning || mState->mReqScan,
                     fl::span<const ScanEntry>(mState->mScanNets, mState->mScanNetCount),
                     mState->mPeers, buf, sizeof(buf));
             }
@@ -2232,6 +2262,8 @@ class Esp32WifiPortal : public IWifiPortal {
                     mState->mSharePhase = SharePhase::JOIN_PEER;
                     mState->mSharePhaseStartMs = now;
                     mState->mLastShareRetryMs = now;
+                    mState->mReqForceReconnect = false;
+                    mState->mReqForceRadioCycle = false;
                     start_periodic_heal = true;
                 }
             }
@@ -2252,6 +2284,7 @@ class Esp32WifiPortal : public IWifiPortal {
                    << heal_target.mApSsid);
             wifi_config_t peer_cfg = {};
             copyToWifiConfig(heal_target.mApSsid, "", peer_cfg);
+            endBulletinBroadcast();
             esp_wifi_disconnect();
             esp_wifi_set_storage(WIFI_STORAGE_RAM);
             esp_wifi_set_config(WIFI_IF_STA, &peer_cfg);
@@ -2302,6 +2335,15 @@ class Esp32WifiPortal : public IWifiPortal {
             }
         }
 
+        // The saved table can hold a newer, untested password for this SSID.
+        wifi_config_t active_cfg = {};
+        char active_ssid[33] = {};
+        if (esp_wifi_get_config(WIFI_IF_STA, &active_cfg) == ESP_OK) {
+            copySsidBytes(active_ssid, sizeof(active_ssid), active_cfg.sta.ssid,
+                          sizeof(active_cfg.sta.ssid));
+            active_cfg.sta.bssid_set = false;
+        }
+
         bool commit_txn = false;
         bool persist_table = false;
         Credentials committed;
@@ -2348,8 +2390,8 @@ class Esp32WifiPortal : public IWifiPortal {
                 mState->mHealSched.onOnline(now);
                 mState->mHealthWd.onOnline(now);
                 mState->mConsecutiveDisconnects = 0u;
-                if (const NetworkRecord* rec = mState->mCredTable.find(conn_ssid)) {
-                    copyToWifiConfig(rec->mSsid, rec->mPass, mState->mHomeWifiCfg);
+                if (active_ssid[0] != '\0' && fl::strcmp(active_ssid, conn_ssid) == 0) {
+                    mState->mHomeWifiCfg = active_cfg;
                     mState->mHasHomeWifiCfg = true;
                 }
                 if (mState->mSnapshot.mPortalActive) {
@@ -2398,6 +2440,7 @@ class Esp32WifiPortal : public IWifiPortal {
             scrubBuffer(&committed, sizeof(committed));
         }
 
+        scrubBuffer(&active_cfg, sizeof(active_cfg));
         if (persist_table) {
             saveCredentialTableToNvs();
         }
@@ -2477,7 +2520,8 @@ class Esp32WifiPortal : public IWifiPortal {
                 mState->mReqApplyCreds = false;
                 scrubBuffer(&mState->mQueuedCreds, sizeof(mState->mQueuedCreds));
             } else if (mState->mReqForceReconnect && !mState->mTxn.isActive() &&
-                       mState->mSharePhase == SharePhase::NONE) {
+                       mState->mSharePhase == SharePhase::NONE &&
+                       !mState->mRoam.isInhibited()) {
                 req_reconnect = true;
                 req_radio_cycle = mState->mReqForceRadioCycle;
                 mState->mReqForceReconnect = false;
@@ -2550,6 +2594,7 @@ class Esp32WifiPortal : public IWifiPortal {
         }
 
         if (req_share) {
+            endBulletinBroadcast();
             wifi_config_t cur = {};
             if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK && cur.sta.ssid[0] != 0u) {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
@@ -2567,6 +2612,8 @@ class Esp32WifiPortal : public IWifiPortal {
                 mState->mSharePhase = SharePhase::START_SCAN;
                 mState->mSharePhaseStartMs = now;
                 mState->mShareAttempts = 0u;
+                mState->mReqForceReconnect = false;
+                mState->mReqForceRadioCycle = false;
                 mState->mShareMaxAttempts = kMaxShareAttemptsPerPass;
                 mState->mSnapshot.mSharingPeers = true;
                 mState->mSnapshot.mStatus = Status::SHARING_PEERS;
@@ -2805,20 +2852,7 @@ class Esp32WifiPortal : public IWifiPortal {
         }
 
         if (stop_tx) {
-            if (portal_active) {
-                applySingleSoftApSsid(setup_ssid, ap_channel, false);
-            } else {
-                esp_wifi_set_mode(WIFI_MODE_STA);
-                esp_netif_t* owned_ap = nullptr;
-                {
-                    fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                    owned_ap = mState->mOwnedApNetif;
-                    mState->mOwnedApNetif = nullptr;
-                }
-                if (owned_ap) {
-                    esp_netif_destroy_default_wifi(owned_ap);
-                }
-            }
+            restoreApAfterBulletin(portal_active, setup_ssid, ap_channel);
             return;
         }
 
@@ -2855,6 +2889,47 @@ class Esp32WifiPortal : public IWifiPortal {
         }
     }
 
+    void restoreApAfterBulletin(bool portal_active, const char* setup_ssid,
+                                u8 ap_channel) FL_NO_EXCEPT {
+        if (portal_active) {
+            applySingleSoftApSsid(setup_ssid, ap_channel, false);
+            return;
+        }
+        esp_wifi_set_mode(WIFI_MODE_STA);
+        esp_netif_t* owned_ap = nullptr;
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            owned_ap = mState->mOwnedApNetif;
+            mState->mOwnedApNetif = nullptr;
+        }
+        if (owned_ap) {
+            esp_netif_destroy_default_wifi(owned_ap);
+        }
+    }
+
+    // The TTL check is skipped while a test or share owns the radio, so end the
+    // broadcast before one starts. Call without the state lock held.
+    void endBulletinBroadcast() FL_NO_EXCEPT {
+        bool portal_active = false;
+        char setup_ssid[33] = {};
+        u8 ap_channel = 1u;
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            if (!mState->mBulletinTxActive) {
+                return;
+            }
+            mState->mBulletinTxActive = false;
+            mState->mSnapshot.mBulletinBroadcastActive = false;
+            mState->mStatusDirty = true;
+            portal_active = mState->mSnapshot.mPortalActive;
+            copyFixedStr(setup_ssid, sizeof(setup_ssid), mState->mSnapshot.mApSsid);
+            if (mState->mLastHomeChannel >= 1u && mState->mLastHomeChannel <= 11u) {
+                ap_channel = mState->mLastHomeChannel;
+            }
+        }
+        restoreApAfterBulletin(portal_active, setup_ssid, ap_channel);
+    }
+
     void syncStaYieldFlag(u32 now) FL_NO_EXCEPT {
         bool own = false;
         {
@@ -2872,6 +2947,7 @@ class Esp32WifiPortal : public IWifiPortal {
 
     void beginCredentialTest(const Credentials& creds, u32 now) FL_NO_EXCEPT {
         esp_wifi_scan_stop();
+        endBulletinBroadcast();
 
         wifi_config_t cand = {};
         copyToWifiConfig(creds.mSsid, creds.mPass, cand);
@@ -2889,6 +2965,8 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mEvtGotIp = false;
             mState->mEvtDisconnected = false;
             mState->mFailoverAttemptSsid[0] = '\0';
+            mState->mReqForceReconnect = false;
+            mState->mReqForceRadioCycle = false;
             mState->mTxn.start(creds, now, mState->mOptions.connect_timeout_ms);
             mState->mLastTxnRetryMs = now;
             mState->mSnapshot.mTestingCredentials = true;

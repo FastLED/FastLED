@@ -1226,3 +1226,53 @@ FL_TEST_CASE("wifi_portal - Round 2 SSID Bulletin Punch-Through (FLB1-*), Single
             "HomeNet-A", 1000u, fl::span<const ScanEntry>(scan, 3u), alt));
     }
 }
+
+FL_TEST_CASE("wifi_portal - JSON unicode escapes keep the SSID") {
+    Credentials creds;
+    char err[64] = {};
+    const char* body = "{\"ssid\":\"Caf\\u00e9 \\ud83d\\ude00\",\"pass\":\"password1\"}";
+    FL_REQUIRE(parseWifiPostJson(
+        asBytes(body), creds, err, sizeof(err)));
+    FL_CHECK_EQ(fl::strcmp(creds.mSsid, "Caf\xc3\xa9 \xf0\x9f\x98\x80"), 0);
+
+    const char* lone = "{\"ssid\":\"a\\ud83d\",\"pass\":\"password1\"}";
+    FL_CHECK(!parseWifiPostJson(
+        asBytes(lone), creds, err, sizeof(err)));
+}
+
+FL_TEST_CASE("wifi_portal - full peer list and oversized messages stay well formed") {
+    PeerTable peers;
+    for (int i = 0; i < 8; ++i) {
+        char name[] = "AAAAAAAAAAAAAAAAA0";
+        char ap[] = "FastLED-AAAAAAAAAAAAAAAAA0-Setup";
+        name[17] = static_cast<char>('0' + i);
+        ap[25] = static_cast<char>('0' + i);
+        peers.upsertSetupPeer(name, ap, -50, 1000u);
+    }
+    char json[512];
+    const size_t n = formatPeersJson(peers, json, sizeof(json));
+    FL_REQUIRE(n >= 3u);
+    FL_CHECK_EQ(fl::strcmp(json + n - 3u, "}]}"), 0);
+
+    char payload[161];
+    fl::memset(payload, '"', sizeof(payload) - 1u);
+    payload[sizeof(payload) - 1u] = '\0';
+    char pkt[384];
+    FL_CHECK_EQ(formatPeerMessageUdp("Demo", "Kitchen", 1u, payload, "00", pkt,
+                                     sizeof(pkt)),
+                0u);
+}
+
+FL_TEST_CASE("wifi_portal - a fully pinned table rejects a new network") {
+    CredentialTable tbl;
+    for (size_t i = 0u; i < kMaxSavedNetworks; ++i) {
+        char ssid[] = "Net0";
+        ssid[3] = static_cast<char>('0' + i);
+        FL_REQUIRE(tbl.upsert(ssid, "password1", 100u, false));
+        FL_REQUIRE(tbl.pin(ssid, true));
+    }
+    FL_CHECK(!tbl.upsert("NewNet", "password1", 200u, true));
+    FL_CHECK_EQ(tbl.count(), kMaxSavedNetworks);
+    FL_CHECK(tbl.find("NewNet") == nullptr);
+    FL_CHECK(tbl.upsert("Net0", "password2", 100u, false));
+}

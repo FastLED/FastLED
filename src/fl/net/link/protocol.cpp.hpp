@@ -1,6 +1,7 @@
 /// @file fl/net/link/protocol.cpp.hpp
 /// @brief Implementation of allocation-free FastLED Link wire protocol helpers.
 
+#include "fl/net/json_unicode.h"
 #include "fl/net/link/protocol.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/noexcept.h"
@@ -137,7 +138,8 @@ struct JsonCursor {
     /// the prefix up to cap - 1 bytes and reports whether truncation occurred.
     bool parseString(char* out, size_t cap, size_t& out_len,
                      bool allow_truncate = false,
-                     bool* was_truncated = nullptr) FL_NO_EXCEPT {
+                     bool* was_truncated = nullptr,
+                     bool decode_unicode = false) FL_NO_EXCEPT {
         skipWs();
         if (was_truncated) {
             *was_truncated = false;
@@ -174,6 +176,20 @@ struct JsonCursor {
                     case 'r': c = '\r'; break;
                     case 't': c = '\t'; break;
                     case 'u': {
+                        if (out && decode_unicode) {
+                            char utf8[4] = {};
+                            size_t n = 0;
+                            const size_t used = fl::net::detail::decodeJsonUnicodeEscape(
+                                cur, static_cast<size_t>(end - cur), utf8, n);
+                            if (used == 0u || pos + n >= cap) {
+                                return false;
+                            }
+                            for (size_t i = 0; i < n; ++i) {
+                                out[pos++] = utf8[i];
+                            }
+                            cur += used;
+                            continue;
+                        }
                         if (end - cur < 4) {
                             return false;
                         }
@@ -631,7 +647,8 @@ bool parsePollResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT 
                 out.fleet_key[0] = '\0';
             } else {
                 size_t vlen = 0;
-                if (!cur.parseString(out.fleet_key, sizeof(out.fleet_key), vlen)) {
+                if (!cur.parseString(out.fleet_key, sizeof(out.fleet_key), vlen,
+                                     false, nullptr, true)) {
                     return false;
                 }
                 if (vlen > 0) {
@@ -652,7 +669,8 @@ bool parsePollResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT 
                 out.fleet_token[0] = '\0';
             } else {
                 size_t vlen = 0;
-                if (!cur.parseString(out.fleet_token, sizeof(out.fleet_token), vlen)) {
+                if (!cur.parseString(out.fleet_token, sizeof(out.fleet_token), vlen,
+                                     false, nullptr, true)) {
                     return false;
                 }
                 out.has_fleet_token = (vlen > 0);

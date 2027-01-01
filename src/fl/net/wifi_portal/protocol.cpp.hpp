@@ -7,6 +7,7 @@
 ///        sliding-window anti-flap), fleet PeerTable, CredentialTxn, and
 ///        embedded HTML UI for fl::net::WifiPortal.
 
+#include "fl/net/json_unicode.h"
 #include "fl/net/wifi_portal/protocol.h"
 
 #include "fl/stl/cstring.h"
@@ -151,6 +152,13 @@ class StrWriter {
 
     size_t len() const FL_NO_EXCEPT { return mLen; }
 
+    // Drop everything written after `len`.
+    void rewind(size_t len) FL_NO_EXCEPT {
+        if (!mBuf || len >= mLen) return;
+        mLen = len;
+        mBuf[mLen] = '\0';
+    }
+
   private:
     char* mBuf;
     size_t mCap;
@@ -252,19 +260,21 @@ class JsonScanner {
                     case 'b': decoded = '\b'; break;
                     case 'f': decoded = '\f'; break;
                     case 'u': {
-                        if (mPos + 4u > mLen) return false;
-                        const int h0 = hexDigit(mData[mPos]);
-                        const int h1 = hexDigit(mData[mPos + 1u]);
-                        const int h2 = hexDigit(mData[mPos + 2u]);
-                        const int h3 = hexDigit(mData[mPos + 3u]);
-                        if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) return false;
-                        mPos += 4u;
-                        const u32 cp = (static_cast<u32>(h0) << 12) |
-                                       (static_cast<u32>(h1) << 8) |
-                                       (static_cast<u32>(h2) << 4) |
-                                       static_cast<u32>(h3);
-                        decoded = (cp > 0u && cp < 0x80u) ? static_cast<char>(cp) : '?';
-                        break;
+                        char utf8[4] = {};
+                        size_t n = 0u;
+                        const size_t used = fl::net::detail::decodeJsonUnicodeEscape(
+                            mData + mPos, mLen - mPos, utf8, n);
+                        if (used == 0u) return false;
+                        mPos += used;
+                        if (out && cap > 0u) {
+                            // Never store part of a multi-byte character.
+                            if (!truncated && w + n < cap) {
+                                for (size_t i = 0u; i < n; ++i) out[w++] = utf8[i];
+                            } else {
+                                truncated = true;
+                            }
+                        }
+                        continue;
                     }
                     default: return false;
                 }
@@ -435,7 +445,9 @@ inline fl::span<const char> portalHtmlSpan() FL_NO_EXCEPT {
         "}catch(e){}}"
         "async function doForget(ssid){try{await fetch('/api/forget',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid})});refreshSaved();}catch(e){}}"
         "async function doScan(){$('scanBtn').disabled=true;$('scanBtn').textContent='Scanning...';"
-        "try{const r=await fetch('/api/scan');const d=await r.json();"
+        "try{let d=await (await fetch('/api/scan')).json();"
+        "for(let i=0;d.scanning&&i<15;i++){await new Promise(f=>setTimeout(f,1000));"
+        "d=await (await fetch('/api/scan?cached=1')).json();}"
         "const box=$('nets');box.innerHTML='';"
         "(d.nets||[]).forEach(n=>{const b=document.createElement('div');b.className='net';"
         "b.innerHTML='<span>'+esc(n.ssid)+'</span><span class=dim>'+(n.open?'Open':'WPA')+' · '+n.rssi+' dBm</span>';"
@@ -444,7 +456,7 @@ inline fl::span<const char> portalHtmlSpan() FL_NO_EXCEPT {
         "pb.innerHTML=sibs.length?sibs.map(s=>'<div class=net><span>'+esc(s.name)+'</span><span class=dim>'+(s.needs_wifi?'Needs Wi-Fi':'Online '+esc(s.ip||''))+' · '+s.rssi+' dBm</span></div>').join(''):'No other FastLED devices detected nearby.';"
         "}catch(e){$('nets').textContent='Scan failed';}"
         "$('scanBtn').disabled=false;$('scanBtn').textContent='Scan 2.4 GHz Networks';}"
-        "async function doSave(){const ssid=$('ssid').value.trim();const pass=$('pass').value;const priority=parseInt($('prio').value,10)||150;"
+        "async function doSave(){const ssid=$('ssid').value;const pass=$('pass').value;const priority=parseInt($('prio').value,10)||150;"
         "if(!ssid){$('out').textContent='Enter a Wi-Fi SSID first.';return;}"
         "$('saveBtn').disabled=true;$('out').textContent='Testing credentials in RAM (safe rollback if wrong)...';"
         "try{const r=await fetch('/api/wifi',{method:'POST',headers:{'Content-Type':'application/json'},"
@@ -542,8 +554,8 @@ bool CredentialTable::upsert(const char* ssid, const char* pass, u8 priority,
                 victim = i;
             }
         }
-        // Fallback if all remaining non-last-good slots are pinned: still never evict mPinned
-        // unless every single slot is pinned.
+        // Fallback if all remaining non-last-good slots are pinned: take the
+        // unpinned last-good slot. A pinned entry is never evicted.
         if (victim >= kMaxSavedNetworks) {
             min_prio = 255u;
             for (size_t i = 0u; i < mCount; ++i) {
@@ -555,7 +567,7 @@ bool CredentialTable::upsert(const char* ssid, const char* pass, u8 priority,
             }
         }
         if (victim >= kMaxSavedNetworks) {
-            victim = mCount - 1u;
+            return false;  // Every slot is pinned.
         }
         scrubMem(mEntries[victim].mPass, sizeof(mEntries[victim].mPass));
         mEntries[victim] = NetworkRecord{};
@@ -2275,9 +2287,8 @@ size_t formatScanJson(bool scanning, fl::span<const ScanEntry> nets,
     bool first_p = true;
     const PeerInfo* pdata = peers.data();
     for (size_t i = 0u; i < peers.count(); ++i) {
-        if (w.len() + 96u >= cap) break;
+        const size_t row_start = w.len();
         if (!first_p) w.appendChar(',');
-        first_p = false;
         w.appendStr("{\"name\":");
         w.appendJsonString(pdata[i].mName);
         w.appendStr(",\"ap_ssid\":");
@@ -2290,7 +2301,12 @@ size_t formatScanJson(bool scanning, fl::span<const ScanEntry> nets,
         w.appendStr(pdata[i].mNeedsWifi ? "true" : "false");
         w.appendStr(",\"shared\":");
         w.appendStr(pdata[i].mShared ? "true" : "false");
-        w.appendChar('}');
+        // Keep the row only if it is whole and "]}" and the NUL still fit.
+        if (!w.appendChar('}') || w.len() + 3u > cap) {
+            w.rewind(row_start);
+            break;
+        }
+        first_p = false;
     }
     w.appendStr("]}");
     return w.len();
@@ -2301,7 +2317,7 @@ size_t formatPeersJson(const PeerTable& peers, char* out, size_t cap) FL_NO_EXCE
     w.appendStr("{\"peers\":[");
     const PeerInfo* pdata = peers.data();
     for (size_t i = 0u; i < peers.count(); ++i) {
-        if (w.len() + 96u >= cap) break;
+        const size_t row_start = w.len();
         if (i > 0u) w.appendChar(',');
         w.appendStr("{\"name\":");
         w.appendJsonString(pdata[i].mName);
@@ -2315,7 +2331,11 @@ size_t formatPeersJson(const PeerTable& peers, char* out, size_t cap) FL_NO_EXCE
         w.appendStr(pdata[i].mNeedsWifi ? "true" : "false");
         w.appendStr(",\"shared\":");
         w.appendStr(pdata[i].mShared ? "true" : "false");
-        w.appendChar('}');
+        // Keep the row only if it is whole and "]}" and the NUL still fit.
+        if (!w.appendChar('}') || w.len() + 3u > cap) {
+            w.rewind(row_start);
+            break;
+        }
     }
     w.appendStr("]}");
     return w.len();
@@ -3432,18 +3452,17 @@ size_t formatPeerMessageUdp(const char* from_peer, const char* to_peer,
                             u32 seq, const char* payload, const char* proof_hex,
                             char* out, size_t cap) FL_NO_EXCEPT {
     StrWriter w(out, cap);
-    w.appendStr("{\"v\":1,\"t\":\"fl_msg\",\"from\":");
-    w.appendJsonString(from_peer ? from_peer : "");
-    w.appendStr(",\"to\":");
-    w.appendJsonString(to_peer ? to_peer : "");
-    w.appendStr(",\"seq\":");
-    w.appendU32(seq);
-    w.appendStr(",\"d\":");
-    w.appendJsonString(payload ? payload : "");
-    w.appendStr(",\"p\":");
-    w.appendJsonString(proof_hex ? proof_hex : "");
-    w.appendChar('}');
-    return w.len();
+    const bool ok =
+        w.appendStr("{\"v\":1,\"t\":\"fl_msg\",\"from\":") &&
+        w.appendJsonString(from_peer ? from_peer : "") &&
+        w.appendStr(",\"to\":") &&
+        w.appendJsonString(to_peer ? to_peer : "") &&
+        w.appendStr(",\"seq\":") && w.appendU32(seq) &&
+        w.appendStr(",\"d\":") &&
+        w.appendJsonString(payload ? payload : "") &&
+        w.appendStr(",\"p\":") &&
+        w.appendJsonString(proof_hex ? proof_hex : "") && w.appendChar('}');
+    return ok ? w.len() : 0u;
 }
 
 size_t formatPeerControlUdp(const char* type_tag, const char* from_peer,

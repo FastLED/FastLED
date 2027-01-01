@@ -399,3 +399,11 @@ FL_TEST_CASE("link protocol: optional fleet_key and fleet_token in claim and pol
 }
 
 }  // FL_TEST_FILE
+
+FL_TEST_CASE("link protocol: escaped fleet_token decodes like the raw string") {
+    const char* body = "{\"fleet_token\":\"caf\\u00e9-\\u0041\"}";
+    fl::net::link::PollJob job;
+    FL_REQUIRE(fl::net::link::parsePollResponse(body, fl::strlen(body), job));
+    FL_CHECK(job.has_fleet_token);
+    FL_CHECK_EQ(fl::strcmp(job.fleet_token, "caf\xc3\xa9-A"), 0);
+}
