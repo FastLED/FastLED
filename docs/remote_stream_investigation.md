@@ -255,7 +255,7 @@ size_t Remote::update(u32 currentTimeMs) {
 ```cpp
 void setup() {
     Serial.begin(115200);
-    FastLED.addLeds<WS2812, DATA_PIN>(leds, NUM_LEDS);
+    FastLED.addLeds<WS2812, DATA_PIN, GRB>(leds, NUM_LEDS);
 
     // Register functions
     remote.bind("setLed", [](int i, int r, int g, int b) {

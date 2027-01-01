@@ -136,11 +136,17 @@ void setup() {
     client.connect();
 }
 
+uint32_t lastAttempt = 0;
+
 void loop() {
-    if (!client.isConnected()) {
-        client.connect();  // the client does not reconnect by itself
+    uint32_t now = millis();
+    // The client does not reconnect by itself. connect() can block, so retry
+    // at most every 2 seconds.
+    if (!client.isConnected() && now - lastAttempt > 2000) {
+        lastAttempt = now;
+        client.connect();
     }
-    client.update(millis());
+    client.update(now);
 }
 ```
 
