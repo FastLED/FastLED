@@ -38,6 +38,13 @@ uv run python -m ci.util.lock_admin --clean-stale        # dead PIDs only
 uv run python -m ci.util.lock_admin --force-unlock-all   # use with care
 ```
 
+These commands read the project database. To inspect the system-wide locks, point
+them at the other file:
+
+```bash
+FASTLED_LOCK_DB_PATH="$HOME/.fastled/locks.db" uv run python -m ci.util.lock_admin --list
+```
+
 ## Testing
 
 The tests are `ci/tests/test_stale_lock_recovery.py`,

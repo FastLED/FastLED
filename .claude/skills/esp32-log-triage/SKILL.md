@@ -138,7 +138,7 @@ Search for `Guru Meditation`, `LoadProhibited`, `StoreProhibited`, `abort()` —
 
 ### Step 4: Check FastLED Initialization Sequence
 
-FastLED does not print a fixed registration banner at boot, so do not treat a missing line as a failed initialization. Look for FastLED warnings (`FL_WARN` / `FL_ERROR` output) and confirm the first `FastLED.show()` returns.
+FastLED does not print a fixed registration banner at boot, so do not treat a missing line as a failed initialization. Default builds compile `FL_WARN` out (and `NDEBUG` builds `FL_ERROR` too), so rebuild with `-DFL_LOG_LEVEL=2` before collecting the log. Then look for FastLED warnings (`FL_WARN` / `FL_ERROR` output) and confirm the first `FastLED.show()` returns.
 
 ### Step 5: Decode Backtrace (if crash)
 

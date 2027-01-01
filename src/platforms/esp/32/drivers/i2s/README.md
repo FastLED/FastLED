@@ -27,12 +27,15 @@ Runtime driver selection through the channel manager — legacy `-DFASTLED_ESP32
 
 ### Default `addLeds<>` (RMT)
 
-By default, `FastLED.addLeds<WS2812, PIN, GRB>()` still routes to RMT on classic ESP32. To use the modern I2S1 engine, opt in via:
+By default, `FastLED.addLeds<WS2812, PIN, GRB>()` still routes to RMT on classic ESP32. To use the modern I2S1 engine, name its bus in `addLeds`:
 
 ```cpp
-FastLED.setExclusiveDriver<fl::Bus::FLEX_IO, 0>();
-FastLED.addLeds<WS2812, 18, GRB>(leds, N);   // up to 16 parallel strips per bank
+// up to 16 parallel strips per bank
+FastLED.addLeds<WS2812, 18, GRB, fl::Bus::FLEX_IO>(leds, N);
 ```
+
+`FastLED.setExclusiveDriver<fl::Bus::FLEX_IO, 0>()` does not redirect a plain
+`addLeds<WS2812, 18, GRB>()`: that controller's driver is fixed at compile time.
 
 ### Asynchronous output
 

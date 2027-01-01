@@ -636,7 +636,7 @@ limit. ESP32-C3/C6/H2 still cap at 2× because of their memory size.
 
 **Enable Debug Logging**:
 
-Add the build flag `-DFASTLED_FORCE_DBG` to see network state changes and the
+Add the build flag `-DFL_LOG_LEVEL=2` (the default level compiles out `FL_DBG`) to see network state changes and the
 resulting channel count and memory block sizes.
 
 ### Platform-Specific Notes

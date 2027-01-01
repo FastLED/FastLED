@@ -158,7 +158,7 @@ Three edits in this one file:
 4. **Write the checker**: add the struct + `impl` to the matching `checkers/*.rs` file
 5. **Write tests**: append inline `#[test]` functions to `ci/lint_cpp_rs/src/lint_core/tests.rs`
 6. **Register**: edit the three sites in `processor_registry_cli.rs`
-7. **Verify build + tests**: `soldr cargo test --manifest-path ci/lint_cpp_rs/Cargo.toml` for the crate tests, then `uv run python ci/lint_cpp/rust_binary_cache.py` to rebuild the cached binary (it builds only, no tests)
+7. **Verify build + tests**: `uv run soldr cargo test --manifest-path ci/lint_cpp_rs/Cargo.toml` for the crate tests, then `uv run python ci/lint_cpp/rust_binary_cache.py` to rebuild the cached binary (it builds only, no tests)
 8. **Verify integration**: `bash lint --cpp` — full run, must come back green
 9. **Report**: rule statement, files touched, sample violations caught, and any suppression mechanism
 

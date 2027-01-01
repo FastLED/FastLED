@@ -46,7 +46,8 @@ Located in `tests/unit/fl/audio/test_helpers.h`:
 Each test feeds 10 to 20 frames through the detector at 44100 Hz sample rate. The detector requests its own FFTs (64 narrow bins and 16 broad bins):
 
 ```cpp
-// namespace fl { using audio::test::makeSyntheticVowel; }
+using fl::audio::test::makeSyntheticVowel;
+
 fl::audio::detector::Vocal detector;
 detector.setSampleRate(44100);
 
@@ -578,7 +579,10 @@ Update `calculateRawConfidence()` with weighted combination. Guidelines:
 
 ### 4. Add test cases
 
-**File:** `tests/unit/fl/audio/detector/<detector>.hpp` (included by `<detector>.cpp` where one exists)
+**File:** `tests/unit/fl/audio/detector/<detector>.hpp` 
+
+A header that no `.cpp` includes is never compiled, so its tests never run. Include it from
+`<detector>.cpp` if that exists, otherwise from `tests/unit/fl/audio/detectors.cpp`.
 
 Each test feeds 10 frames (lets EMA settle), then asserts on `isDetected()`
 and `getConfidence()`. Include:

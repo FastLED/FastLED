@@ -52,10 +52,19 @@ auto stream = fl::make_shared<fl::memorybuf>(data.size());
 stream->write(data);
 
 if (decoder && decoder->begin(stream)) {
+    const fl::u32 frameMs = 1000 / config.targetFps;
+    fl::u32 frameStart = fl::millis();
     while (decoder->hasMoreFrames() &&
            decoder->decode() == fl::DecodeResult::Success) {
         fl::Frame frame = decoder->getCurrentFrame();
         displayFrame(frame);  // your function
+
+        // targetFps does not pace playback, so wait out the rest of the frame
+        const fl::u32 elapsed = fl::millis() - frameStart;
+        if (elapsed < frameMs) {
+            delay(frameMs - elapsed);
+        }
+        frameStart = fl::millis();
     }
     decoder->end();
 }

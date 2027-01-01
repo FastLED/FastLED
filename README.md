@@ -351,13 +351,13 @@ void loop() {
 
 ## **FastLED 3.10.10: Polygons and Lazy Driver Binding**
 
-A new `fl::gfx` polygon fill (`drawPolygon`), `FastLED.enable<fl::Bus::X>()` to link only the drivers a sketch uses, and a max-power budget that is now a strict upper bound. Full list in the [release notes](release_notes.md).
+A new `fl::gfx` polygon fill (`drawPolygon`), `FastLED.enable<fl::Bus::X>()` to link only the drivers a sketch uses, and a max-power budget that is now a strict upper bound on FastLED's estimated power. The estimate is approximate and includes a fixed baseline (the MCU and unlit LEDs) that dimming cannot reduce, so leave headroom when sizing a power supply. Full list in the [release notes](release_notes.md).
 
 ## **FastLED 3.10.4: Runtime Driver Control**
 
 **Dynamically control LED hardware drivers at runtime** through the familiar `FastLED` API. Switch between RMT, SPI, and PARLIO drivers without recompiling - perfect for debugging, optimization, and adapting to runtime conditions.
 
-> **Platform Support**: the API is available on all platforms. ESP32 has the most drivers to switch between; Teensy 4.x, nRF52, LPC and ESP8266 also register drivers. On any platform, `setExclusiveDriver()` with a driver that is not registered returns `false` and disables all drivers, so check its result.
+> **Platform Support**: the API is available on all platforms. ESP32 has the most drivers to switch between; Teensy 4.x, nRF52, LPC and ESP8266 also register drivers. On other boards, `enableAllDrivers()` adds nothing. RP2040 and RP2350 register their SPI, UART and PIO drivers by default; enable any other bus with `FastLED.enable<fl::Bus::X>()`. On any platform, `setExclusiveDriver()` with a driver that is not registered returns `false` and disables all drivers, so check its result.
 
 ```cpp
 // Register every driver first. Only registered drivers can be selected, and

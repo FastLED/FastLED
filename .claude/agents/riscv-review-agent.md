@@ -545,9 +545,9 @@ Standard function return pattern:
 ```asm
 function:
     addi sp, sp, -16
-    sw ra, 12(sp)       # Save return address (sd on RV64)
+    sw ra, 12(sp)       # Save return address (RV64: sd ra, 8(sp))
     # ... function body ...
-    lw ra, 12(sp)       # Restore return address (ld on RV64)
+    lw ra, 12(sp)       # Restore return address (RV64: ld ra, 8(sp))
     addi sp, sp, 16
     ret                 # Return to caller
 ```
@@ -973,9 +973,12 @@ Interrupts are **asynchronous events** triggered by external sources (unlike syn
        sw t0, 12(sp)
        sw t1, 8(sp)
        sw t2, 4(sp)
+       sw t3, 0(sp)
        li t0, MTIME_ADDR
-       lw t1, 0(t0)           # low word (reread mtimeh in real code)
-       lw t2, 4(t0)           # high word
+   1:  lw t2, 4(t0)           # high word
+       lw t1, 0(t0)           # low word
+       lw t3, 4(t0)           # high word again
+       bne t2, t3, 1b         # low word rolled over: retry
        li t0, TIMER_INTERVAL
        add t1, t1, t0
        sltu t0, t1, t0        # carry
@@ -986,6 +989,7 @@ Interrupts are **asynchronous events** triggered by external sources (unlike syn
        lw t0, 12(sp)
        lw t1, 8(sp)
        lw t2, 4(sp)
+       lw t3, 0(sp)
        addi sp, sp, 16
        mret
    ```

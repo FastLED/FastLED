@@ -184,13 +184,9 @@ The script successfully:
 # Run the scraper directly from project root
 uv run ci/util/scrapers/scrape_festival_stick.py
 
-# Use the utility script with options
-uv run ci/util/scrapers/run_fastled_scraper.py --example FestivalStick --headless --timeout 60
-
-# Make scripts executable and run from project root
-chmod +x ci/util/scrapers/scrape_festival_stick.py ci/util/scrapers/run_fastled_scraper.py
-./ci/util/scrapers/scrape_festival_stick.py
-./ci/util/scrapers/run_fastled_scraper.py --help
+# Use the utility script. It accepts --example, --headless and --timeout but
+# does not pass them on: the scraper always opens a visible browser.
+uv run python ci/util/scrapers/run_fastled_scraper.py --help
 
 # Or run from within the scrapers directory
 cd ci/util/scrapers

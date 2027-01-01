@@ -381,7 +381,7 @@ Each template configuration is backed by a concrete type with the same bit layou
 | **Overflow** | Value exceeds range (e.g., 50,000 in `s16x16` which maxes at ±32,767) | Use wider template: `s24x8` instead of `s16x16` |
 | **Division by zero** | Undefined behavior / crash | Always check: `if (divisor != 0) { result = a / b; }` |
 | **Wrong precision** | Result is too coarse (e.g., 0.004 steps instead of needed 0.001) | Choose FracBits carefully. `s16x16` gives 0.0000153 precision; `s8x24` gives 0.00000006 |
-| **Type mismatch** | Won't compile: `u8x8 + s16x16` (unsigned + signed) | Convert explicitly, e.g. `fl::sfixed_integer<16, 16>(small.to_float()) + large` |
+| **Type mismatch** | Won't compile: `u8x8 + s16x16` (unsigned + signed) | Convert explicitly, e.g. `fl::s16x16(small.to_float()) + large` (use the exact type of `large`; `fl::s16x16` and `fl::sfixed_integer<16, 16>` do not mix) |
 | **Precision loss** | `.to_int()` truncates decimals: `2.7.to_int()` → `2` | Use `.to_float()` if you need decimals; or just keep as fixed-point |
 | **Slow operations** | `x / 2` is slower than it needs to be for powers of 2 | Use a right shift for division: `x >> 1` (÷2) — **5-10x faster** |
 | **Lost decimals** | Assigning to `uint8_t` directly: `uint8_t val = faded;` (no conversion) | Use `.to_int()`: `uint8_t val = faded.to_int();` |
@@ -616,7 +616,7 @@ auto raw = x.raw();
 ### Free-Function Math
 ```cpp
 fl::sin(x), fl::cos(x)
-fl::fract(x)   // floor/ceil/abs/sqrt: use the static form, e.g. fl::s16x16::floor(x)
+fl::fract(x)   // floor/ceil/abs/sqrt: use the static form, e.g. decltype(x)::floor(x)
 fl::lerp(a, b, t), fl::clamp(x, lo, hi)
 fl::smoothstep(e0, e1, x)
 fl::sincos(angle, sin_out, cos_out)

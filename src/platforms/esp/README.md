@@ -35,7 +35,7 @@ ESP platform support covering ESP8266 and ESP32 (Xtensa and RISC‑V variants), 
   - IDF 4.x uses `drivers/rmt/rmt_4/`, IDF 5.x uses `drivers/rmt/rmt_5/` automatically via `ESP_IDF_VERSION`.
   - Best choice when strips have differing timings or when you want per‑channel independence.
 - I2S / LCD_CAM parallel (ESP32 and ESP32-S3; many strips, same timing): name `fl::Bus::FLEX_IO` in `addLeds`. On ESP32-P4/C6/H2/C5 the same name selects PARLIO.
-  - Drives up to 16 strips in parallel with identical WS281x timings. All strips must share the same protocol/timing.
+  - Drives up to 16 strips in parallel with identical WS281x timings (8 on ESP32-H2 and ESP32-C5, whose PARLIO has 8 data lines). All strips must share the same protocol/timing.
   - Good for LED matrices/walls when memory for DMA buffers is available.
 - Clockless over SPI (WS2812‑class only, ESP-IDF 5 and newer): name `fl::Bus::SPI` in `addLeds`.
   - Uses SPI to approximate WS2812 timings; lower CPU overhead than bit‑bang, but limited to WS2812‑compatible LEDs.

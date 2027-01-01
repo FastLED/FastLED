@@ -26,10 +26,12 @@ uv run python ci/util/symbol_analysis.py --board esp32dev
 Options: `--example NAME` (default `Blink`), `--basic` (nm only), `--no-enhanced`
 (skip the call graph), `--show-calls-to FUNCTION`.
 
-### Run analysis on all available platforms
+### Run analysis on several platforms
 
 ```bash
-uv run python ci/demo_symbol_analysis.py
+for board in uno esp32dev; do
+    uv run python ci/util/symbol_analysis.py --board $board
+done
 ```
 
 ### Use in GitHub Actions
@@ -42,7 +44,7 @@ uv run python ci/symbol_analysis_runner.py --board uno --example Blink
 
 - **`ci/util/symbol_analysis.py`** - Main generic symbol analysis tool
 - **`ci/symbol_analysis_runner.py`** - GitHub Actions wrapper
-- **`ci/demo_symbol_analysis.py`** - Demonstration script for multiple platforms
+- **`ci/demo_symbol_analysis.py`** - Demonstration script for multiple platforms. It does not work with current builds: it looks for `.build/<board>/build_info.json` instead of `.build/fbuild/<board>/`, and reads the non-enhanced report name
 - **`ci/SYMBOL_ANALYSIS.md`** - This documentation file
 
 ## Example Output
@@ -205,9 +207,6 @@ To add support for a new platform:
 ### Batch Analysis
 
 ```bash
-# Analyze all available platforms
-uv run python ci/demo_symbol_analysis.py
-
 # Analyze specific platforms in sequence
 for board in uno esp32dev teensy31; do
     uv run python ci/util/symbol_analysis.py --board $board

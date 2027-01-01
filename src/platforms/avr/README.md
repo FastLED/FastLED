@@ -97,7 +97,7 @@ All existing code continues to work unchanged. Dispatcher headers route to corre
 
 - Classic ATmega boards use the core's own counter (`timer0_millis`, or `timer0_millis_count` on Teensy), so no `timer_millis` symbol is defined.
 - Parts whose core may not provide `timer_millis` (mostly ATtiny) get the weak symbol from `avr_millis_timer_null_counter.hpp`, which adds no ISR.
-- Defining `FASTLED_DEFINE_AVR_MILLIS_TIMER0_IMPL` uses `avr_millis_timer0_impl_source.hpp` instead, a minimal Timer0/TCA0 ISR that increments `timer_millis`.
+- Defining `FASTLED_DEFINE_AVR_MILLIS_TIMER0_IMPL` uses `avr_millis_timer0_impl_source.hpp` instead, a minimal TCA0 ISR that increments `timer_millis`. It only supports modern tinyAVR parts (`FL_IS_AVR_ATTINY_MODERN` or `ARDUINO_attinyxy6`); on a classic ATtiny such as the ATtiny85 it stops the build with `#error "No timer defined for millis"`. The source warns that this code is untested.
 - `avr_millis_timer_source.cpp.hpp` chooses between the two at compile time based on board macros.
 
 ## Supported families (summary)

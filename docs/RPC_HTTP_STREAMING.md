@@ -103,6 +103,7 @@ void setup() {
 }
 
 void loop() {
+    transport->acceptClients();   // Accept new connections; update() does not
     transport->update(millis());  // Handle network I/O
     remote.update(millis());      // Process RPC requests
 }
@@ -170,7 +171,7 @@ void loop() {
 #### HTTP Streaming Transport
 
 Use the server setup from [Quick Start](#quick-start): the `Remote` is the same,
-only the two callbacks change, and `loop()` also calls `transport->update()`.
+only the two callbacks change, and `loop()` also calls `transport->acceptClients()` and `transport->update()`.
 
 ### Transport Layer Changes
 
@@ -179,7 +180,7 @@ only the two callbacks change, and `loop()` also calls `transport->update()`.
 | **Include files** | `fl/remote/transport/serial.h` | `fl/net/http/stream_server.h` + `.cpp.hpp` files |
 | **Constructor** | `Remote(createSerialRequestSource(), createSerialResponseSink())` | `Remote([]{...}, []{...})` |
 | **Transport object** | None (Serial built-in) | `HttpStreamServer` or `HttpStreamClient` |
-| **Update loop** | `remote.update()` only | `transport->update()` + `remote.update()` |
+| **Update loop** | `remote.update()` only | `transport->acceptClients()` (server) + `transport->update()` + `remote.update()` |
 | **Configuration** | Serial baud rate | Port number + heartbeat interval |
 
 ### Callback Updates
@@ -207,7 +208,7 @@ fl::Remote remote(
 - [ ] **Create transport**: Replace the serial factory callbacks with an `HttpStreamServer` (device side) and its callbacks
 - [ ] **Update constructor**: Use callback-based `Remote()` constructor
 - [ ] **Configure port**: Choose port number (8080 recommended)
-- [ ] **Add transport update**: Call `transport->update(millis())` in loop
+- [ ] **Add transport update**: Call `transport->acceptClients()` (server only) and `transport->update(millis())` in loop
 - [ ] **Test SYNC mode**: Verify existing methods work (should be 1:1 compatible)
 - [ ] **Migrate ASYNC methods**: Convert to `bindAsync()` with `ResponseSend&`
 - [ ] **Test ASYNC modes**: Verify ACK + result pattern works
@@ -255,6 +256,7 @@ void setOnConnect(StateCallback callback);
 void setOnDisconnect(StateCallback callback);
 
 // Server only
+void acceptClients();  // MUST call in loop(): update() does not accept connections
 size_t getClientCount() const;
 fl::vector<u32> getClientIds() const;
 void disconnectClient(u32 clientId);
@@ -268,6 +270,7 @@ transport->setTimeout(120000);          // 120s timeout
 transport->setOnConnect([]() { Serial.println("Client connected"); });
 
 void loop() {
+    transport->acceptClients();
     transport->update(millis());
     remote.update(millis());
 }
@@ -539,6 +542,7 @@ transport->setOnDisconnect([]() {
 });
 
 void loop() {
+    transport->acceptClients();
     transport->update(millis());
 
     if (transport->isConnected()) {
@@ -740,7 +744,7 @@ transport->setTimeout(120000);           // 120s (safe)
 **Symptom**: Connection drops even though both sides are active.
 
 **Checklist**:
-- [ ] `transport->update(millis())` called in `loop()`
+- [ ] `transport->update(millis())` called in `loop()` (and, on a server, `transport->acceptClients()`)
 - [ ] Heartbeat interval is reasonable (not too short or too long)
 - [ ] Timeout is longer than heartbeat interval
 - [ ] Network is stable (no packet loss)

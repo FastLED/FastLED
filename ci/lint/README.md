@@ -68,7 +68,7 @@ ci/lint/
 **C++ Linting** (`run_cpp_and_iwyu` in `ci/lint.py`):
 1. Fingerprint cache check
 2. clang-format (the folder list in `stage_impls.py` is empty; the per-folder runs are commented out)
-3. Unified C++ checker: the Rust `fastled-lint` binary (`ci/lint_cpp_rs`) by default, or the Python path `ci/lint_cpp/run_all_checkers.py` with `--no-rust`
+3. Unified C++ checker: the Rust `fastled-lint` binary (`ci/lint_cpp_rs`) by default, or the Python path `ci/lint_cpp/run_all_checkers.py` with `--no-rust`. `--no-rust` is not equivalent: it omits every check that lives only in the Rust binary, including the unity-build checks. A passing `--no-rust` run also marks the shared C++ lint cache as successful, so a later default run can skip those checks until a C++ file changes
 4. IWYU pragma check and IWYU analysis (IWYU analysis runs with `--full`, `--iwyu`, or `--strict`)
 5. clang-tidy (only with `--tidy`)
 6. ESP `FL_NO_EXCEPT` check (see the section at the end of this file)

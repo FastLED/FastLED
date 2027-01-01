@@ -670,7 +670,7 @@ capturing/validating LED waveforms. Backends (`fl::RxBackend`):
 | `ISR` | ESP32 family | GPIO-interrupt edge timestamping (lower precision) |
 | `PARLIO_RX` | ESP32-C6 and other PARLIO chips | 1-bit DMA oversampling at 16 MHz |
 | `FLEXPWM` | Teensy 4.x | FlexPWM capture |
-| `FLEXIO` | Teensy 4.x | FlexIO1 capture |
+| `FLEXIO` | Teensy 4.x | FlexIO1 capture; research code. The driver header calls the design architecturally blocked (`rx_flexio_channel.cpp.hpp`, #3066), so use `FLEXPWM` |
 | `PIO` | RP2040 / RP2350 | PIO receive |
 | `LPC_SCT_CAPTURE` | LPC845 | SCT input capture + DMA; the capture path is still a skeleton |
 

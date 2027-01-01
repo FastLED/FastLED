@@ -102,9 +102,13 @@ config.data1_pin = 4;             // Second strip data pin (must be data0_pin + 
 const auto& controllers = fl::SpiHw2::getAll();
 if (!controllers.empty()) {
     controllers[0]->begin(config);
-    // Ready to transmit data
+    // The controller is configured
 }
 ```
+
+**Known limitation:** `acquireDMABuffer()` currently returns a buffer that
+`transmit()` does not read, so data written to it is not sent
+(`../rpcommon/spi_hw_2_rp.cpp.hpp`).
 
 ### Performance Characteristics
 

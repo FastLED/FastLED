@@ -261,7 +261,7 @@ Make sure your microcontroller has sufficient RAM.
 ### Pin Selection
 
 Choose pins that support hardware features on your platform:
-- ESP32: Any output-capable GPIO works; avoid flash, input-only and strapping pins
+- ESP32: Any output-capable GPIO works; avoid flash, input-only and strapping pins, and PSRAM pins on modules that have it (GPIO16 and GPIO17 on the original ESP32). Check your board's reserved pins
 - Arduino: Any digital pin works
 - Teensy: Any pin, excellent parallel output
 - ESP8266: Limited pins, use GPIO carefully

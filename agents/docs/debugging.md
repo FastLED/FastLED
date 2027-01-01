@@ -70,8 +70,8 @@ THREAD STACK TRACES:
    # With arguments
    uv run clang-tool-chain-lldb <program> -- <args>
 
-   # For unit tests (requires manual setup; on Linux/macOS: runner and <test_name>.so)
-   uv run clang-tool-chain-lldb .build/meson-debug/tests/runner.exe -- <test_name>.dll
+   # For unit tests (requires manual setup; Linux: runner and .so; macOS: runner and .dylib)
+   uv run clang-tool-chain-lldb .build/meson-debug/tests/runner.exe -- .build/meson-debug/tests/<test_name>.dll
    ```
 
 3. **Reproduce the crash**: Run the program until the crash occurs

@@ -54,7 +54,13 @@ A failing run exits 2, which blocks the stop. If the agent stops again
 (`stop_hook_active`) and the working tree is still identical after
 `MAX_IDENTICAL_BLOCKS` (2) blocks in that session, the hook releases the stop
 with an "UNRESOLVED stop-hook failures" message. State is kept per session in
-`.cache/stop_hook_blocks/`. Any edit earns the full checks again.
+`.cache/stop_hook_blocks/`. Any edit ends the release, but the session-start
+comparison above still applies.
+
+**Limitation:** the fingerprint covers the `git status --porcelain` text, not file
+contents. If a file was already dirty at session start, editing it again can leave
+that text unchanged, and the hook then skips lint and tests. Run `bash lint` and
+`bash test --cpp` yourself in that case.
 
 ## Messages
 

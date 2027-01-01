@@ -195,6 +195,7 @@ config.skip_signals = 0;
 
 if (!rx || !rx->begin(config)) {
     // Handle error
+    return;  // rx may be null, so do not fall through
 }
 
 if (rx->wait(100) == fl::RxWaitResult::SUCCESS) {

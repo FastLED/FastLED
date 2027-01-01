@@ -195,6 +195,7 @@ void setup() {
 }
 
 void loop() {
+    transport->acceptClients();   // Accept new connections; update() does not
     transport->update(millis());  // Handle HTTP I/O
     remote.update(millis());      // Process RPC requests
 }
@@ -422,7 +423,7 @@ See [`docs/RPC_HTTP_STREAMING.md`](../../../docs/RPC_HTTP_STREAMING.md) for comp
 **Key Changes:**
 - Replace the serial source/sink callbacks with callbacks that call the HTTP transport
 - Create `HttpStreamServer` or `HttpStreamClient` transport object and call `connect()`
-- Add `transport->update(millis())` to loop
+- Add `transport->acceptClients()` (server only) and `transport->update(millis())` to loop
 - Configure heartbeat/timeout settings
 - Use connection state callbacks for reconnection handling
 

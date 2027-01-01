@@ -14,7 +14,7 @@ Yes, we have step through debugging with FastLED using LLDB.
 
 **Command Line:**
   * Interactive: `uv run clang-tool-chain-lldb <executable>`
-  * For unit tests: `uv run clang-tool-chain-lldb .build/meson-debug/tests/runner -- <test_library>.so` (on Windows: `runner.exe` and `.dll`)
+  * For unit tests: `uv run clang-tool-chain-lldb .build/meson-debug/tests/runner -- .build/meson-debug/tests/<test_name>.so` (`.dylib` on macOS; `runner.exe` and `.dll` on Windows). The runner needs the library's path, not just its name.
 
 **Note:** FastLED includes built-in crash handlers that automatically provide excellent stack traces with function names, line numbers, and full call stacks. For most debugging needs, the automatic crash output is sufficient. Use LLDB when you need breakpoints, variable inspection, or step-through debugging.
 

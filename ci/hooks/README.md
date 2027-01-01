@@ -81,7 +81,7 @@ The hook also blocks dangerous patterns:
 **Rationale:** Sanitizer builds of the full suite are very slow. `bash test --debug TestName` is allowed.
 
 #### PowerShell SerialPort
-- `powershell ... System.IO.Ports.SerialPort` - Use `bash autoresearch <board>` or `uv run --no-project --with pyserial python ci/util/serial_probe.py <port>`
+- `powershell ... System.IO.Ports.SerialPort` - Use `bash autoresearch <board>` or `uv run fbuild serial probe read <port>`
 
 **Rationale:** FastLED #3336. PowerShell's SerialPort defaults DTR/RTS to false, which silently drops bytes from USB-VCOM bridges.
 

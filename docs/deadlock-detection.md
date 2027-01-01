@@ -72,9 +72,19 @@ This completely disables internal handlers. However, this is **rarely needed** s
 bash test <TestName>
 ```
 
-The wrapper is enabled by default, so a test that exceeds its timeout gets its
-stacks dumped and is then killed. To turn it off, set the Meson option
-`test_wrapper=false` (see `meson.options`).
+This runs the test directly, without the wrapper, so a hang gets no external
+debugger dump. To get one, build the test as above and run it through the wrapper
+(the last argument is the timeout in seconds):
+
+```bash
+uv run python tests/test_wrapper.py .build/meson-quick/tests/runner \
+    .build/meson-quick/tests/<TestName>.so 20
+```
+
+Use `.dylib` on macOS, and `runner.exe` with `.dll` on Windows.
+
+Tests that Meson itself runs use the wrapper by default. To turn it off there, set
+the Meson option `test_wrapper=false` (see `meson.options`).
 
 ### Manual Deadlock Detection
 

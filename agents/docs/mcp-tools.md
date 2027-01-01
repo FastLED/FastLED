@@ -77,9 +77,11 @@ uv run ci/util/symbol_analysis.py --board esp32dev
 uv run ci/util/symbol_analysis.py --board teensy31
 ```
 
-**Analyze all available platforms:**
+**Analyze several platforms** (compile each board first):
 ```bash
-uv run ci/demo_symbol_analysis.py
+for board in uno esp32dev; do
+    uv run ci/util/symbol_analysis.py --board $board
+done
 ```
 
 **Using MCP Server:**
@@ -91,7 +93,7 @@ uv run mcp_server.py
 ```
 
 **JSON Output:** each CLI report is also saved as `.build/<board>_enhanced_symbol_analysis.json`
-(`.build/<board>_symbol_analysis.json` with `--basic`). The MCP tool takes `output_json: true`.
+(`.build/<board>_symbol_analysis.json` with `--no-enhanced`). The MCP tool takes `output_json: true`.
 
 ## Stack Trace Setup
 

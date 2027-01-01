@@ -201,7 +201,9 @@ Hardware solutions:
 Even if data signal is good, insufficient power causes issues:
 - Add power injection every 50-100 LEDs
 - Connect 5V and GND directly to strip at injection points
-- With several supplies, connect all grounds together but never tie their 5V outputs to each other
+- With several supplies, give each one its own section of strip: cut the 5V line
+  between sections, but keep all grounds and the data line connected. An uncut
+  strip ties the 5V outputs together and current can flow between supplies
 ```
 
 ## ESP32 Specific Issues

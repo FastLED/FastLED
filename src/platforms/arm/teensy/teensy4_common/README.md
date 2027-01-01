@@ -96,10 +96,29 @@ Not validated on hardware. `fl::Spi` with two data pins uses `SpiHw2`. The pins 
 #include "fl/channels/spi.h"
 
 const int DATA_PINS[] = {11, 12};  // D0 (MOSI), D1 (MISO)
-fl::u8 lane0[408];                 // 100 APA102 LEDs plus framing
-fl::u8 lane1[408];                 // all lanes must be the same size
 
-void setup() {}
+const int NUM_LEDS = 100;
+const int END_BYTES = (NUM_LEDS / 32 + 1) * 4;
+const int FRAME_BYTES = 4 + NUM_LEDS * 4 + END_BYTES;  // 420
+fl::u8 lane0[FRAME_BYTES];
+fl::u8 lane1[FRAME_BYTES];         // all lanes must be the same size
+
+// Write one complete APA102 frame: start frame, LEDs, end frame.
+void buildFrame(fl::u8* out, CRGB color) {
+    for (int i = 0; i < 4; i++) *out++ = 0x00;
+    for (int i = 0; i < NUM_LEDS; i++) {
+        *out++ = 0xE0 | 31;        // full 5-bit brightness
+        *out++ = color.b;
+        *out++ = color.g;
+        *out++ = color.r;
+    }
+    for (int i = 0; i < END_BYTES; i++) *out++ = 0xFF;
+}
+
+void setup() {
+    buildFrame(lane0, CRGB(32, 0, 0));
+    buildFrame(lane1, CRGB(0, 0, 32));
+}
 
 void loop() {
     static fl::Spi spi(13, DATA_PINS);

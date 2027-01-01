@@ -15,8 +15,14 @@ whole-port snapshot or streaming paths. This was fixed in
 [#5436](https://github.com/FastLED/FastLED/pull/5436)
 (issue [#5122](https://github.com/FastLED/FastLED/issues/5122)).
 
-One path can still bypass a custom clock pin: ESP32 built with
-`FL_ESP32_ENABLE_FAST_SOFTWARE_SPI=0` (see below).
+Two opt-out builds can still bypass a custom pin. Supply the explicit policy
+below if you use either:
+
+- ESP32 built with `FL_ESP32_ENABLE_FAST_SOFTWARE_SPI=0` can bypass a custom
+  clock pin.
+- AVR built with `FL_AVR_ENABLE_FAST_SOFTWARE_SPI=0` has no `BitbangPin`
+  specialization, so overrides are not detected and whole-port bulk writes can
+  bypass both custom data and custom clock methods.
 
 ## Supplying your own pin policy
 

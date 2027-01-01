@@ -21,15 +21,20 @@ Profile tests enable AI-driven profile-guided optimization by:
 ## Quick Start
 
 ```bash
-# Profile a target (native local build; tests/profile/sincos32.cpp exists)
-bash profile sincos32
+# Profile a target (native local build; tests/profile/sincos32_simd.cpp exists)
+bash profile sincos32_simd
 
 # More iterations for better statistics
-bash profile sincos32 --iterations 50
+bash profile sincos32_simd --iterations 50
 
 # With callgrind analysis (Linux/WSL2 only; valgrind not available on Windows)
-bash profile sincos32 --callgrind
+bash profile sincos32_simd --callgrind
 ```
+
+The runner only parses a `PROFILE_RESULT` whose JSON is on one line. Some
+profilers, such as `sincos32`, and the auto-generated template still print it over
+several lines and fail with `No PROFILE_RESULT in output`. Print the result with
+`ProfileResultBuilder` (below) instead.
 
 The `--docker` flag was retired along with the host `fastled-unit-tests` image
 in the platform-Docker sweep — profiling is native only.

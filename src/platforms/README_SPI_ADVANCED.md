@@ -101,9 +101,9 @@ What each platform registers:
 | Platform | SpiHw1 | SpiHw2 | SpiHw4 | SpiHw8 | SpiHw16 |
 |----------|--------|--------|--------|--------|---------|
 | ESP32 family | yes | no | no | no | no |
-| STM32 F2/F4/F7/H7/L4 (not Mbed) | no | yes | `begin()` not implemented | `begin()` not implemented | no |
+| STM32 F2/F4/F7/H7/L4 (not Mbed) | no | registered, but [caller data is not sent](#using-spihw-directly) | `begin()` not implemented | `begin()` not implemented | no |
 | Teensy 4.x | no | yes (not validated on hardware) | yes (pin setup incomplete) | no | no |
-| RP2040/RP2350 | no | yes | yes | yes | no |
+| RP2040/RP2350 | no | registered, but [caller data is not sent](#using-spihw-directly) | same | same | no |
 | SAMD21 | no | yes | no | no | no |
 | SAMD51 | no | no | no | no | no |
 | nRF52 | no | yes | 52840/52833 | no | no |
@@ -139,16 +139,24 @@ bool sendQuad(size_t bytes_per_lane) {
 
     fl::DMABuffer buffer = hw->acquireDMABuffer(bytes_per_lane);
     if (!buffer.ok()) {
+        hw->end();  // release the pins and DMA
         return false;
     }
     fl::span<fl::u8> out = buffer.data();  // bytes_per_lane * 4, interleaved
     // ... fill `out`, for example with fl::SPITransposer::transpose4() ...
 
-    return hw->transmit() && hw->waitComplete();
+    bool sent = hw->transmit() && hw->waitComplete();
+    hw->end();
+    return sent;
 }
 ```
 
-The pin numbers above suit RP2040 (consecutive data pins).
+The pin numbers are placeholders; use pins your board supports.
+
+**This does not work on RP2040/RP2350 yet.** There `acquireDMABuffer()` returns a
+buffer that `transmit()` never reads, so the bytes you write to `out` are not
+sent (`spi_hw_4_rp.cpp.hpp`; the 2- and 8-lane RP drivers and the STM32 drivers
+return their buffer the same way).
 
 ---
 

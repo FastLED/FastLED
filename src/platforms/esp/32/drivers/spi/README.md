@@ -191,7 +191,7 @@ For WS2812: about 6.4 MHz (8 SPI bits per 1250ns LED bit period).
 
 Enable debug output:
 
-Add the build flag `-DFASTLED_FORCE_DBG`.
+Add the build flag `-DFL_LOG_LEVEL=2`. The default level compiles out the driver's `FL_DBG` and `FL_WARN` messages.
 
 Debug messages include:
 - SPI host acquisition

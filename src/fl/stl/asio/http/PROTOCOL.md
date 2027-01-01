@@ -598,6 +598,7 @@ void setup() {
 }
 
 void loop() {
+    server.acceptClients();  // update() does not accept connections
     server.update(millis());
     remote.update(millis());
 }

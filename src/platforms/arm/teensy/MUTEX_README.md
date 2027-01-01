@@ -26,7 +26,7 @@ If you run a threading library on Teensy, use that library's own mutex to guard 
 
 ## Semaphores
 
-`semaphore_teensy.h` provides a counting semaphore built on interrupt control.
+`semaphore_teensy.h` provides a counting semaphore built on interrupt control. It never waits: with a count of zero, `acquire()` asserts and returns without acquiring, and `try_acquire_for()` / `try_acquire_until()` ignore the time and return `false` at once. Use `try_acquire()` and check its result.
 
 ## See Also
 

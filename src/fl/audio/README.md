@@ -26,16 +26,16 @@ during `FastLED.show()`.
 #define I2S_CLK 4
 
 CRGB leds[NUM_LEDS];
+fl::shared_ptr<fl::audio::Processor> audio;  // kept so loop() can poll it
 
 void setup() {
     FastLED.addLeds<WS2812B, LED_PIN, GRB>(leds, NUM_LEDS);
     FastLED.setBrightness(128);
 
     // One line: create mic + auto-pump task
-    // FastLED stores the Processor internally, so no global needed
     auto config = fl::audio::Config::CreateInmp441(
         I2S_WS, I2S_SD, I2S_CLK, fl::audio::AudioChannel::Right);
-    auto audio = FastLED.add(config);
+    audio = FastLED.add(config);
     if (!audio) return;      // mic could not be created
     audio->setGain(2.0f);    // Optional digital gain
 
@@ -44,23 +44,23 @@ void setup() {
         fill_solid(leds, NUM_LEDS, CRGB::White);
     });
 
-    // Map bass level to hue
-    audio->onBass([](float level) {
-        uint8_t hue = static_cast<uint8_t>(level * 160);
-        fill_solid(leds, NUM_LEDS, CHSV(hue, 255, 255));
-    });
-
     // Dim to black on silence
     audio->onSilenceStart([] {
         fill_solid(leds, NUM_LEDS, CRGB::Black);
     });
 
-    // audio goes out of scope here — that's fine, FastLED keeps it alive.
     // Use FastLED.remove(audio) if you ever need to tear it down.
 }
 
 void loop() {
     fadeToBlackBy(leds, NUM_LEDS, 20);
+    if (audio) {
+        // Map bass level to hue on the first quarter of the strip.
+        // getBassLevel() is normalized to 0.0 - 1.0; the onBass() callback
+        // passes the raw band energy instead.
+        uint8_t hue = static_cast<uint8_t>(audio->getBassLevel() * 160);
+        fill_solid(leds, NUM_LEDS / 4, CHSV(hue, 255, 255));
+    }
     FastLED.show();  // Audio is auto-pumped here
 }
 ```
@@ -128,25 +128,19 @@ void setup() {
     processor.onBeat([]() {
         gBeat = true;
     });
-
-    processor.onBass([](float level) {
-        // level is 0.0 - 1.0
-        fill_solid(leds, NUM_LEDS / 3, CHSV(0, 255, level * 255));
-    });
-
-    processor.onMid([](float level) {
-        fill_solid(leds + NUM_LEDS / 3, NUM_LEDS / 3, CHSV(96, 255, level * 255));
-    });
-
-    processor.onTreble([](float level) {
-        fill_solid(leds + 2 * NUM_LEDS / 3, NUM_LEDS / 3, CHSV(160, 255, level * 255));
-    });
 }
 
 void loop() {
     audio::Sample sample = mic->read();
     if (sample.isValid()) {
         processor.update(sample);  // Manual update
+
+        // These getters are normalized to 0.0 - 1.0. The onBass(), onMid() and
+        // onTreble() callbacks pass raw band energy instead.
+        const int third = NUM_LEDS / 3;
+        fill_solid(leds, third, CHSV(0, 255, processor.getBassLevel() * 255));
+        fill_solid(leds + third, third, CHSV(96, 255, processor.getMidLevel() * 255));
+        fill_solid(leds + 2 * third, third, CHSV(160, 255, processor.getTrebleLevel() * 255));
     }
 
     if (gBeat) {
@@ -875,7 +869,7 @@ Detectors are created only when you register a callback or call a polling getter
 |----------|-----------|
 | **Beat** | `onBeat()`, `onBeatPhase(float)`, `onOnset(float)`, `onTempoChange(float, float)` |
 | **Tempo** | `onTempo(float)`, `onTempoWithConfidence(float, float)`, `onTempoStable()`, `onTempoUnstable()` |
-| **Frequency** | `onBass(float)`, `onMid(float)`, `onTreble(float)`, `onFrequencyBands(float, float, float)` |
+| **Frequency** | `onBass(float)`, `onMid(float)`, `onTreble(float)`, `onFrequencyBands(float, float, float)` (raw band energy, not 0-1) |
 | **Energy** | `onEnergy(float)`, `onNormalizedEnergy(float)`, `onPeak(float)`, `onAverageEnergy(float)` |
 | **Transient** | `onTransient()`, `onTransientWithStrength(float)`, `onAttack(float)` |
 | **Silence** | `onSilence(u8)`, `onSilenceStart()`, `onSilenceEnd()`, `onSilenceDuration(u32)` |
@@ -1118,8 +1112,10 @@ audio.configureSignalConditioner(scConfig);
 fl::audio::AutoGainConfig agcConfig;
 agcConfig.preset = fl::audio::AGCPreset::AGCPreset_Vivid;
 agcConfig.targetRMSLevel = 12000.0f;
-fl::audio::AutoGain agc(agcConfig);
+static fl::audio::AutoGain agc(agcConfig);  // keep one instance: it adapts over time
+// then, for each sample in your manual update loop:
 fl::audio::Sample leveled = agc.process(sample);
+audio.update(leveled);
 
 // Outdoor use: wide hysteresis to handle wind noise
 fl::audio::NoiseFloorTrackerConfig nfConfig;

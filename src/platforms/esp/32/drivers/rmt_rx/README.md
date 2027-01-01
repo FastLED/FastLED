@@ -240,7 +240,7 @@ Otherwise the driver captures without DMA.
 
 ## Debug Logging
 
-Add the build flag `-DFASTLED_FORCE_DBG` to see the driver's debug messages.
+Add the build flags `-DFL_LOG_LEVEL=2` and `-DFASTLED_RX_LOG_ENABLED=1` to see the driver's debug messages. Both are off by default: the log level compiles out `FL_DBG`, and the RX driver has its own switch.
 
 ## Implementation Notes
 

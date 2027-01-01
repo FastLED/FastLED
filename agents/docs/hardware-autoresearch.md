@@ -1016,8 +1016,11 @@ async def main() -> int:
             "driver": "PARLIO",
             "laneSizes": [100],
             "pattern": "MSB_LSB_A",
+            "pinTx": 1,  # the pins probed above
+            "pinRx": 2,
         })
-        return 0 if result["success"] else 1
+        # "success" means the command ran; "passed" is the test verdict
+        return 0 if result["success"] and result["passed"] else 1
 
 
 raise SystemExit(asyncio.run(main()))
@@ -1033,15 +1036,21 @@ The autoresearch system uses bidirectional JSON-RPC over serial for hardware-in-
 Two device-side discovery rails are always available — prefer these over any hand-written method list, since the firmware is the source of truth:
 
 - `rpc.discover` (built-in) — returns the full OpenRPC schema for every bound method.
-- `help` (no args) — returns a flat manifest array of `{name, phase, args, returns, description}`.
+- `help` (no args) — returns `{success, totalFunctions, functions}`, where `functions` is an array of `{name, phase, args, returns, description}`.
 
 ```python
+import asyncio
+
 from ci.rpc_client import RpcClient
+
 
 async def list_rpcs() -> None:
     async with RpcClient("/dev/ttyUSB0") as client:
-        for fn in (await client.send("help", args=[])).data:
+        for fn in (await client.send("help", args=[]))["functions"]:
             print(f"{fn['phase']:>22}  {fn['name']:<28}  {fn['args']}")
+
+
+asyncio.run(list_rpcs())
 ```
 
 ### JSON-RPC Commands (current `bind()` registrations)
@@ -1147,6 +1156,8 @@ The JSON-RPC architecture allows agents to easily add new test functionality:
 ## FlexIO RX Backend (Teensy 4 — opt-in)
 
 A second RX capture backend exists for the Teensy 4.x family alongside the default FlexPWM path. It uses the iMXRT1062 **FLEXIO1** peripheral with a 16-bit timer in edge-restart mode and an eDMA shifter for raw inter-edge tick capture. Brought up across PRs #2765 (skeleton), #2766 (FLEXIO1 hardware), #2767 (square-wave bench), and #2769 (ObjectFLED loopback) per the [#2764](https://github.com/FastLED/FastLED/issues/2764) plan.
+
+**Research code: do not rely on it for captures.** Later work ([#3066](https://github.com/FastLED/FastLED/issues/3066)) found that FlexIO cannot latch a timer count on a pin edge; see the warning at the top of `src/platforms/arm/teensy/teensy4_common/rx_flexio_channel.cpp.hpp`. Use FlexPWM.
 
 ### Selecting the backend
 

@@ -63,7 +63,7 @@ Notes:
 
 `EXT_VCC` enable pins (`P0.13` SuperMini/nice!nano v2, `P1.09` nRFMicro), VBAT-sense pins, HICHG/~CHG, and QSPI flash pins remain invalid unconditionally — toggling `EXT_VCC` mid-`show()` browns out the regulator, and the others are not safe for FastLED output.
 
-Define before including `FastLED.h`. The `FL_NRF52_PWM_*` settings are also read by FastLED's own translation units (the PWM interrupt handlers), so set those as build flags.
+Define before including `FastLED.h`. The `FL_NRF52_PWM_ID` and `FL_NRF52_ENABLE_PWM_INSTANCE0` to `3` settings are also read by FastLED's own translation units (the PWM interrupt handlers), so set those as build flags.
 
 ### References
 

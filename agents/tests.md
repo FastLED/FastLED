@@ -86,13 +86,13 @@ When the orchestrator (the parent agent) delegates a single step of a 3+ step pl
 - ❌ **INCORRECT**: `FL_CHECK(condition)` - for boolean checks
 
 ### String Assertions
-- ✅ **CORRECT**: `FL_CHECK_EQ(str1, str2)` / `FL_CHECK_NE(str1, str2)` - `const char*` arguments are compared by content
-- ✅ **CORRECT**: `FL_CHECK_STR_CONTAINS(haystack, needle)` - substring check
+- ✅ **CORRECT**: `FL_CHECK_EQ(str1, str2)` / `FL_CHECK_NE(str1, str2)` - `const char*` arguments are compared by content; a mutable `char*` is compared by address, so cast it to `const char*`
+- ✅ **CORRECT**: `FL_CHECK_NE(haystack.find("needle"), fl::string::npos)` - substring check on a `fl::string` (`FL_CHECK_STR_CONTAINS` belongs to `fl/test/fltest.h`, which `tests/test.h` does not include)
 - There is no `CHECK_STREQ` / `CHECK_STRNE` macro
 
 ### Floating Point Assertions
-- ✅ **CORRECT**: `FL_CHECK_CLOSE(a, b, epsilon)` - absolute tolerance
-- ✅ **CORRECT**: `FL_CHECK(a == fl::test::Approx(b))` - relative tolerance
+- ✅ **CORRECT**: `FL_CHECK_CLOSE(a, b, epsilon)` - absolute tolerance at `float` precision (both operands are converted to `float`)
+- ✅ **CORRECT**: `FL_CHECK(a == doctest::Approx(b).epsilon(1e-10))` - absolute tolerance in the type of `b`, so use it for `double` (default tolerance `1e-5`)
 - ❌ **INCORRECT**: `FL_CHECK(a == b)` - for floating point comparisons
 - There is no `CHECK_DOUBLE_EQ` / `CHECK_DOUBLE_NE` macro
 
@@ -104,7 +104,7 @@ FL_CHECK_LT(current_index, max_index);
 FL_CHECK_GT(temperature, 0.0);
 FL_CHECK_TRUE(is_initialized);
 FL_CHECK_FALSE(has_error);
-FL_CHECK_EQ("expected", actual_c_string);
+FL_CHECK_EQ("expected", static_cast<const char*>(actual_c_string));
 FL_CHECK_CLOSE(3.14159, pi_value, 0.001);
 
 // Bad assertion usage
@@ -187,10 +187,10 @@ The macros follow the doctest naming with an `FL_` prefix:
 - `FL_CHECK_FALSE(x)` / `FL_REQUIRE_FALSE(x)` - Must be false
 
 **Floating Point:**
-- `FL_CHECK_CLOSE(a, b, epsilon)` / `FL_REQUIRE_CLOSE(a, b, epsilon)` - Within absolute tolerance
+- `FL_CHECK_CLOSE(a, b, epsilon)` / `FL_REQUIRE_CLOSE(a, b, epsilon)` - Within absolute tolerance, compared as `float`; for `double` use `FL_CHECK(a == doctest::Approx(b).epsilon(tolerance))`
 
 **Strings:**
-- `FL_CHECK_STR_CONTAINS(haystack, needle)` - Substring present
+- `FL_CHECK_NE(haystack.find("needle"), fl::string::npos)` - Substring present in a `fl::string`
 
 **Unary Checks:**
 - `FL_CHECK_UNARY(expr)` / `FL_REQUIRE_UNARY(expr)` - Unary expression

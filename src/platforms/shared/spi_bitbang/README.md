@@ -88,8 +88,12 @@ Both implementations share the **same bit-banging logic** and **256-entry LUT de
 | 2-way | 2 (D0-D1) | 1 | `SpiBlock2` | `spi_block_2.h` |
 | 4-way | 4 (D0-D3) | 1 | `SpiBlock4` | `spi_block_4.h` |
 | 8-way | 8 (D0-D7) | 1 | `SpiBlock8` ✨ | `spi_block_8.h` ✨ |
-| 16-way | 16 | 1 | `SpiBlock16` | `spi_block_16.h` |
-| 32-way | 32 | 1 | `SpiBlock32` | `spi_block_32.h` |
+| 16-way (only D0-D7 carry data) | 16 | 1 | `SpiBlock16` | `spi_block_16.h` |
+| 32-way (unusable on single-bank targets) | 32 | 1 | `SpiBlock32` | `spi_block_32.h` |
+
+`SpiBlock16` sends one byte per step, so lanes 8-15 are always driven low.
+`SpiBlock32::setPinMapping()` always returns `false` on single-bank targets, since
+32 data pins leave no pin for the clock. See [Pin mapping rules](#pin-mapping-rules).
 
 ### When to Use Each Width
 

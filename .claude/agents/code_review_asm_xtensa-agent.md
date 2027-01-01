@@ -443,7 +443,7 @@ Variable shifts take their amount from `SAR`, set by `ssl`, `ssr`, `ssai`, `ssa8
     srl     a5, a4          # a5 = a4 >> a2
 ```
 
-64-bit shifts with `src` (a4 = high word, a5 = low word, result in a2 (high) and a3 (low), shift amount in a6):
+64-bit shifts with `src` (a4 = high word, a5 = low word, result in a2 (high) and a3 (low), shift amount in a6). These sequences are only valid for shifts of 0 to 31: `ssl` and `ssr` use the low five bits of a6, so handle 32 to 63 separately.
 
 ```asm
     ssl     a6              # left shift
