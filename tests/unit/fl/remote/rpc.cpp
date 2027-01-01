@@ -62,12 +62,13 @@ FL_TEST_CASE("Rpc::bindStreaming leaves a method it cannot register unbound #594
 }
 
 FL_TEST_CASE("Rpc leaves a refused name or handler unbound #5941") {
-    const fl::string longName(
-        "a_method_name_that_is_much_longer_than_the_sixty_four_byte_inline_string_buffer");
+    fl::string longName("method_");
+    for (int i = 0; i < 40; ++i) longName += "0123456789";
     char capture[256] = {};
     fl::Rpc rpc;
     {
-        fl_test::MallocBudget deny;
+        // Refuse the name and the captures, not the small registry objects.
+        fl_test::MallocBudget deny(0, 200);
         rpc.bindAsync(longName.c_str(), [](fl::ResponseSend &, const fl::json &) {});
         rpc.bind("big", [capture]() { FL_UNUSED(capture); });
         rpc.bindAsync("bigAsync", [capture](fl::ResponseSend &, const fl::json &) {
