@@ -1,5 +1,7 @@
 # Remote Callback-Based I/O Design (Evaluated)
 
+> Status: historical proposal; the callback design shipped in a different shape. `fl::Remote` derives from `fl::Server`, which provides `setRequestSource()`, `setResponseSink()`, `pull()` and `push()` over `fl::json`; `Remote::update(currentTimeMs)` runs pull, tick and push. The `Response` struct, `clearCallbacks()` and parse helpers below do not exist, and the code here is not compilable against the current API. See [fl/remote/remote.h](../src/fl/remote/remote.h) and [fl/remote/rpc/server.h](../src/fl/remote/rpc/server.h).
+
 ## Proposed Design: Request Source + Response Sink
 
 ### Core Concept

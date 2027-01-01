@@ -20,9 +20,14 @@ HTTP Streaming RPC is a bidirectional communication protocol for FastLED that us
 - **HTTP/1.1** for transport layer
 - **Chunked Transfer Encoding** for streaming messages
 - **JSON-RPC 2.0** for remote procedure calls
-- **Long-lived connections** with automatic reconnection
+- **Long-lived connections** with heartbeat and timeout detection
 
-This enables real-time communication between FastLED devices and web-based or desktop applications over standard HTTP.
+This enables real-time communication between FastLED devices and desktop applications over standard HTTP.
+
+The server accepts only `POST /rpc` requests that carry both
+`Content-Type: application/json` and `Transfer-Encoding: chunked`. The classes
+are in `fl::net::http` and are only compiled when `FASTLED_HAS_NETWORKING` is
+defined.
 
 ### Benefits vs Serial Transport
 
@@ -32,8 +37,8 @@ This enables real-time communication between FastLED devices and web-based or de
 | **Multiple clients** | No | Yes |
 | **Bidirectional streaming** | Yes | Yes |
 | **Standard protocol** | Custom | HTTP/1.1 + JSON-RPC 2.0 |
-| **Web browser support** | No | Yes (Fetch API) |
-| **Automatic reconnection** | No | Yes |
+| **Web browser support** | No | No (`fetch()` cannot send the required chunked request) |
+| **Automatic reconnection** | No | No for the client (see [Reconnection](#reconnection-strategies)) |
 | **Heartbeat/keepalive** | No | Yes |
 | **Firewall-friendly** | N/A | Yes (uses port 80/8080) |
 
@@ -48,7 +53,7 @@ This enables real-time communication between FastLED devices and web-based or de
 **Use HTTP Streaming when:**
 - Network-based communication (WiFi/Ethernet)
 - Multiple clients need to connect
-- Browser-based control panels
+- Desktop control panels
 - Integration with web services
 - Remote monitoring/control
 
@@ -62,11 +67,11 @@ This enables real-time communication between FastLED devices and web-based or de
 #include <FastLED.h>
 #include "fl/remote/remote.h"
 #include "fl/remote/rpc/response_send.h"
-#include "fl/stl/asio/http/stream_server.h"
+#include "fl/net/http/stream_server.h"
 
 // Include implementations
-#include "fl/stl/asio/http/stream_server.cpp.hpp"
-#include "fl/stl/asio/http/stream_transport.cpp.hpp"
+#include "fl/net/http/stream_server.cpp.hpp"
+#include "fl/net/http/stream_transport.cpp.hpp"
 #include "fl/stl/asio/http/connection.cpp.hpp"
 #include "fl/net/http/chunked_encoding.cpp.hpp"
 #include "fl/stl/asio/http/http_parser.cpp.hpp"
@@ -74,28 +79,27 @@ This enables real-time communication between FastLED devices and web-based or de
 
 #define SERVER_PORT 8080
 
+// HTTP server transport and Remote
+auto transport = fl::make_shared<fl::net::http::HttpStreamServer>(SERVER_PORT);
+fl::Remote remote(
+    []() { return transport->readRequest(); },
+    [](const fl::json& r) { transport->writeResponse(r); }
+);
+
 void setup() {
-    // Create HTTP server transport
-    auto transport = fl::make_shared<fl::HttpStreamServer>(SERVER_PORT);
-
-    // Create Remote instance
-    fl::Remote remote(
-        [&transport]() { return transport->readRequest(); },
-        [&transport](const fl::json& r) { transport->writeResponse(r); }
-    );
-
     // Register SYNC method
     remote.bind("add", [](int a, int b) { return a + b; });
 
-    // Register ASYNC method
-    remote.bindAsync("longTask", [](fl::ResponseSend& response, int duration) {
-        // Task runs in background, sends result later
-        setTimeout([&response, duration]() {
-            response.send(duration * 2);
-        }, duration);
+    // Register ASYNC method. The ACK is sent automatically before the handler
+    // runs; the handler sends the result through `response`.
+    remote.bindAsync("longTask", [](fl::ResponseSend& response, const fl::json& params) {
+        int value = params[0].as_int().value_or(0);
+        response.send(value * 2);
     }, fl::RpcMode::ASYNC);
 
-    Serial.println("HTTP RPC Server started on port 8080");
+    if (transport->connect()) {  // Start listening
+        Serial.println("HTTP RPC Server started on port 8080");
+    }
 }
 
 void loop() {
@@ -104,54 +108,37 @@ void loop() {
 }
 ```
 
-### Client Setup (Python/curl/Browser)
+### Client Setup (Python/curl)
 
 **Python Example:**
 ```python
-import requests
 import json
+import requests
 
 url = "http://localhost:8080/rpc"
-headers = {
-    "Content-Type": "application/json",
-    "Transfer-Encoding": "chunked"
-}
 
-# SYNC mode: immediate response
-response = requests.post(url, headers=headers, json={
-    "jsonrpc": "2.0",
-    "method": "add",
-    "params": [2, 3],
-    "id": 1
-})
-print(response.json())  # {"jsonrpc":"2.0","result":5,"id":1}
+def call(method, params, request_id):
+    body = json.dumps({"jsonrpc": "2.0", "method": method,
+                       "params": params, "id": request_id}).encode()
+    # Passing an iterator makes requests use chunked transfer encoding
+    return requests.post(url, data=iter([body]), stream=True,
+                         headers={"Content-Type": "application/json"})
+
+response = call("add", [2, 3], 1)
+for chunk in response.iter_content(chunk_size=None):
+    print(chunk)  # {"jsonrpc":"2.0","result":5,"id":1}
+    break
 ```
 
-**curl Example:**
+**curl Example** (curl chunk-encodes the body when given the header):
 ```bash
-curl -X POST http://localhost:8080/rpc \
+curl -N -X POST http://localhost:8080/rpc \
   -H "Content-Type: application/json" \
   -H "Transfer-Encoding: chunked" \
   -d '{"jsonrpc":"2.0","method":"add","params":[2,3],"id":1}'
 ```
 
-**Browser Fetch API:**
-```javascript
-fetch('http://localhost:8080/rpc', {
-    method: 'POST',
-    headers: {
-        'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-        jsonrpc: '2.0',
-        method: 'add',
-        params: [2, 3],
-        id: 1
-    })
-})
-.then(response => response.json())
-.then(data => console.log(data.result));  // 5
-```
+The connection is long-lived, so stop curl with Ctrl+C once the reply arrives.
 
 ---
 
@@ -159,17 +146,20 @@ fetch('http://localhost:8080/rpc', {
 
 ### Side-by-Side Code Comparison
 
-#### Serial Transport (Old)
+#### Serial Transport
 
 ```cpp
 #include "fl/remote/remote.h"
 #include "fl/remote/transport/serial.h"
 
 // Create Serial-based Remote
-fl::Remote remote = fl::Remote::createSerial(Serial);
+fl::Remote remote(fl::createSerialRequestSource(),
+                  fl::createSerialResponseSink("REMOTE: "));
 
-// Register method (SYNC only)
-remote.bind("add", [](int a, int b) { return a + b; });
+void setup() {
+    // Register method
+    remote.bind("add", [](int a, int b) { return a + b; });
+}
 
 // Update loop
 void loop() {
@@ -177,47 +167,17 @@ void loop() {
 }
 ```
 
-#### HTTP Streaming Transport (New)
+#### HTTP Streaming Transport
 
-```cpp
-#include "fl/remote/remote.h"
-#include "fl/stl/asio/http/stream_server.h"
-// ... include .cpp.hpp files
-
-#define SERVER_PORT 8080
-
-// Create HTTP server transport
-auto transport = fl::make_shared<fl::HttpStreamServer>(SERVER_PORT);
-
-// Create Remote with callbacks
-fl::Remote remote(
-    [&transport]() { return transport->readRequest(); },
-    [&transport](const fl::json& r) { transport->writeResponse(r); }
-);
-
-// Register SYNC method (same API)
-remote.bind("add", [](int a, int b) { return a + b; });
-
-// Register ASYNC method (new capability)
-remote.bindAsync("longTask", [](fl::ResponseSend& response, int duration) {
-    setTimeout([&response, duration]() {
-        response.send(duration * 2);
-    }, duration);
-}, fl::RpcMode::ASYNC);
-
-// Update loop (add transport update)
-void loop() {
-    transport->update(millis());  // NEW: transport layer update
-    remote.update(millis());
-}
-```
+Use the server setup from [Quick Start](#quick-start): the `Remote` is the same,
+only the two callbacks change, and `loop()` also calls `transport->update()`.
 
 ### Transport Layer Changes
 
 | Component | Serial | HTTP Streaming |
 |-----------|--------|----------------|
-| **Include files** | `transport/serial.h` | `transport/http/stream_server.h` + `.cpp.hpp` files |
-| **Constructor** | `Remote::createSerial(Serial)` | Callback-based: `Remote([]{...}, []{...})` |
+| **Include files** | `fl/remote/transport/serial.h` | `fl/net/http/stream_server.h` + `.cpp.hpp` files |
+| **Constructor** | `Remote(createSerialRequestSource(), createSerialResponseSink())` | `Remote([]{...}, []{...})` |
 | **Transport object** | None (Serial built-in) | `HttpStreamServer` or `HttpStreamClient` |
 | **Update loop** | `remote.update()` only | `transport->update()` + `remote.update()` |
 | **Configuration** | Serial baud rate | Port number + heartbeat interval |
@@ -226,14 +186,15 @@ void loop() {
 
 #### Before (Serial):
 ```cpp
-// No transport object, Remote reads directly from Serial
-fl::Remote remote = fl::Remote::createSerial(Serial);
+// No transport object, the factory callbacks read and write Serial
+fl::Remote remote(fl::createSerialRequestSource(),
+                  fl::createSerialResponseSink());
 ```
 
 #### After (HTTP):
 ```cpp
 // Transport object manages I/O, Remote uses callbacks
-auto transport = fl::make_shared<fl::HttpStreamServer>(8080);
+auto transport = fl::make_shared<fl::net::http::HttpStreamServer>(8080);
 fl::Remote remote(
     [&transport]() { return transport->readRequest(); },
     [&transport](const fl::json& r) { transport->writeResponse(r); }
@@ -243,7 +204,7 @@ fl::Remote remote(
 ### Migration Checklist
 
 - [ ] **Update includes**: Add HTTP transport headers and `.cpp.hpp` files
-- [ ] **Create transport**: Replace `Remote::createSerial()` with `HttpStreamServer`/`HttpStreamClient`
+- [ ] **Create transport**: Replace the serial factory callbacks with an `HttpStreamServer` (device side) and its callbacks
 - [ ] **Update constructor**: Use callback-based `Remote()` constructor
 - [ ] **Configure port**: Choose port number (8080 recommended)
 - [ ] **Add transport update**: Call `transport->update(millis())` in loop
@@ -264,7 +225,7 @@ Server-side HTTP streaming transport for native platforms (POSIX sockets).
 
 #### Constructor
 ```cpp
-HttpStreamServer(uint16_t port, uint32_t heartbeatIntervalMs = 30000);
+HttpStreamServer(u16 port = 8080, u32 heartbeatIntervalMs = 30000);
 ```
 - `port`: TCP port to listen on (e.g., 8080)
 - `heartbeatIntervalMs`: Heartbeat interval in milliseconds (default: 30s)
@@ -272,7 +233,7 @@ HttpStreamServer(uint16_t port, uint32_t heartbeatIntervalMs = 30000);
 #### Methods
 ```cpp
 // Connection management
-bool connect();           // Start listening (called automatically)
+bool connect();           // Start listening (call in setup())
 void disconnect();        // Stop server and close all clients
 bool isConnected() const; // Returns true if any client connected
 
@@ -292,11 +253,16 @@ uint32_t getTimeout() const;
 // Callbacks
 void setOnConnect(StateCallback callback);
 void setOnDisconnect(StateCallback callback);
+
+// Server only
+size_t getClientCount() const;
+fl::vector<u32> getClientIds() const;
+void disconnectClient(u32 clientId);
 ```
 
 #### Example
 ```cpp
-auto transport = fl::make_shared<fl::HttpStreamServer>(8080);
+auto transport = fl::make_shared<fl::net::http::HttpStreamServer>(8080);
 transport->setHeartbeatInterval(60000); // 60s heartbeat
 transport->setTimeout(120000);          // 120s timeout
 transport->setOnConnect([]() { Serial.println("Client connected"); });
@@ -315,7 +281,7 @@ Client-side HTTP streaming transport for native platforms.
 
 #### Constructor
 ```cpp
-HttpStreamClient(const char* host, uint16_t port, uint32_t heartbeatIntervalMs = 30000);
+HttpStreamClient(const fl::string& host, u16 port = 8080, u32 heartbeatIntervalMs = 30000);
 ```
 - `host`: Server hostname/IP (e.g., "localhost" or "192.168.1.100")
 - `port`: Server port (e.g., 8080)
@@ -332,14 +298,18 @@ bool isConnected() const; // Returns true if connected
 fl::optional<fl::json> readRequest();
 void writeResponse(const fl::json& response);
 
+// Calling the remote side
+fl::task::Promise<fl::json> rpc(const fl::string& method, const fl::json& params);
+StreamHandle rpcStream(const fl::string& method, const fl::json& params);
+
 // Update loop (MUST call in loop())
-void update(uint32_t currentTimeMs);
+void update(u32 currentTimeMs);
 
 // Configuration
-void setHeartbeatInterval(uint32_t intervalMs);
-void setTimeout(uint32_t timeoutMs);
-uint32_t getHeartbeatInterval() const;
-uint32_t getTimeout() const;
+void setHeartbeatInterval(u32 intervalMs);
+void setTimeout(u32 timeoutMs);
+u32 getHeartbeatInterval() const;
+u32 getTimeout() const;
 
 // Callbacks
 void setOnConnect(StateCallback callback);
@@ -348,7 +318,7 @@ void setOnDisconnect(StateCallback callback);
 
 #### Example
 ```cpp
-auto transport = fl::make_shared<fl::HttpStreamClient>("localhost", 8080);
+auto transport = fl::make_shared<fl::net::http::HttpStreamClient>("localhost", 8080);
 transport->setOnConnect([]() { Serial.println("Connected to server"); });
 transport->setOnDisconnect([]() { Serial.println("Disconnected from server"); });
 
@@ -367,8 +337,8 @@ Abstract base class for HTTP streaming transports. Both `HttpStreamServer` and `
 #### Protected Interface (for subclasses)
 ```cpp
 // Subclasses implement platform-specific I/O
-virtual int sendData(const uint8_t* data, size_t length) = 0;
-virtual int recvData(uint8_t* buffer, size_t maxLength) = 0;
+virtual int sendData(fl::span<const u8> data) = 0;
+virtual int recvData(fl::span<u8> buffer) = 0;
 virtual bool connect() = 0;
 virtual void disconnect() = 0;
 virtual bool isConnected() const = 0;
@@ -376,7 +346,7 @@ virtual bool isConnected() const = 0;
 
 #### Features
 - Automatic chunked encoding/decoding
-- Heartbeat protocol (ping/pong)
+- Heartbeat protocol (`rpc.ping` notifications)
 - Timeout detection
 - Connection state callbacks
 - JSON-RPC message filtering (removes heartbeat messages)
@@ -406,21 +376,9 @@ transport->setTimeout(120000);  // 120 seconds
 **Recommendation**: 2x heartbeat interval (e.g., 60s timeout with 30s heartbeat).
 
 #### Reconnection Strategy
-Handled automatically by `HttpConnection` with exponential backoff:
-- Initial delay: 1 second
-- Max delay: 30 seconds
-- Backoff: 2x after each failure
-- Max attempts: Unlimited (configurable)
-
-```cpp
-// Reconnection is automatic, but you can track state:
-transport->setOnDisconnect([]() {
-    Serial.println("Disconnected, auto-reconnect will trigger");
-});
-transport->setOnConnect([]() {
-    Serial.println("Reconnected successfully");
-});
-```
+`HttpStreamClient` does not reconnect by itself: call `connect()` again from
+`loop()` when `isConnected()` is false. See
+[Reconnection Strategies](#reconnection-strategies).
 
 ---
 
@@ -448,8 +406,9 @@ remote.bind("add", [](int a, int b) {
 
 **Code Example (Client)**:
 ```bash
-curl -X POST http://localhost:8080/rpc \
+curl -N -X POST http://localhost:8080/rpc \
   -H "Content-Type: application/json" \
+  -H "Transfer-Encoding: chunked" \
   -d '{"jsonrpc":"2.0","method":"add","params":[2,3],"id":1}'
 
 # Response (immediate):
@@ -471,50 +430,40 @@ Server → Client: {"jsonrpc":"2.0","result":5,"id":1}
 **Flow**:
 1. Client sends request
 2. Server sends ACK immediately
-3. Server processes in background
+3. Server runs the handler (synchronously, on the thread that calls `remote.update()`)
 4. Server sends result when ready
 5. Client receives result
 
 **Code Example (Server)**:
 ```cpp
 // Register ASYNC method
-remote.bindAsync("longTask", [](fl::ResponseSend& response, int duration) {
-    // Send ACK immediately (automatic)
-
-    // Simulate long task
-    setTimeout([&response, duration]() {
-        int result = duration * 2;
-        response.send(result);  // Send result when ready
-    }, duration);
+remote.bindAsync("longTask", [](fl::ResponseSend& response, const fl::json& params) {
+    // The ACK was already sent
+    int duration = params[0].as_int().value_or(0);
+    response.send(duration * 2);  // Send the result
 }, fl::RpcMode::ASYNC);
 ```
 
-**Code Example (Client - Python with streaming)**:
+`ResponseSend` is only passed by reference and cannot be copied, so do not
+capture it for use after the handler returns.
+
+**Code Example (Client - Python)**, using `call()` from Quick Start:
 ```python
-import requests
-
-response = requests.post(
-    "http://localhost:8080/rpc",
-    headers={"Content-Type": "application/json"},
-    json={"jsonrpc":"2.0","method":"longTask","params":[1000],"id":2},
-    stream=True  # Enable streaming
-)
-
-# Read chunks as they arrive
-for line in response.iter_lines():
-    if line:
-        data = json.loads(line)
-        if "ack" in data:
-            print("ACK received:", data)
-        elif "result" in data:
-            print("Result received:", data)
+response = call("longTask", [1000], 2)
+for chunk in response.iter_content(chunk_size=None):
+    data = json.loads(chunk)
+    result = data.get("result")
+    if isinstance(result, dict) and result.get("acknowledged"):
+        print("ACK received")
+    elif data.get("id") == 2:
+        print("Result received:", result)
+        break
 ```
 
 **Protocol**:
 ```
 Client → Server: {"jsonrpc":"2.0","method":"longTask","params":[1000],"id":2}
-Server → Client: {"ack":true}
-[... 1000ms delay ...]
+Server → Client: {"jsonrpc":"2.0","id":2,"result":{"acknowledged":true}}
 Server → Client: {"jsonrpc":"2.0","result":2000,"id":2}
 ```
 
@@ -534,56 +483,38 @@ Server → Client: {"jsonrpc":"2.0","result":2000,"id":2}
 **Code Example (Server)**:
 ```cpp
 // Register ASYNC_STREAM method
-remote.bindAsync("streamData", [](fl::ResponseSend& response, int count) {
-    // Send ACK immediately (automatic)
-
-    // Send progressive updates
+remote.bindAsync("streamData", [](fl::ResponseSend& response, const fl::json& params) {
+    // The ACK was already sent
+    int count = params[0].as_int().value_or(0);
     for (int i = 0; i < count; i++) {
-        setTimeout([&response, i]() {
-            response.sendUpdate(i);  // Send update
-        }, i * 100);
+        response.sendUpdate(i);   // Send update
     }
-
-    // Send final result
-    setTimeout([&response, count]() {
-        response.sendFinal(count);  // Send final with "stop: true"
-    }, count * 100);
+    response.sendFinal(count);    // Send final with "stop": true
 }, fl::RpcMode::ASYNC_STREAM);
 ```
 
-**Code Example (Client - Python with streaming)**:
+**Code Example (Client - Python)**, using `call()` from Quick Start:
 ```python
-import requests
-
-response = requests.post(
-    "http://localhost:8080/rpc",
-    headers={"Content-Type": "application/json"},
-    json={"jsonrpc":"2.0","method":"streamData","params":[5],"id":3},
-    stream=True
-)
-
-for line in response.iter_lines():
-    if line:
-        data = json.loads(line)
-        if "ack" in data:
-            print("ACK:", data)
-        elif "update" in data:
-            print("Update:", data["update"])
-        elif "stop" in data and data["stop"]:
-            print("Final result:", data["value"])
-            break
+response = call("streamData", [5], 3)
+for chunk in response.iter_content(chunk_size=None):
+    result = json.loads(chunk).get("result")
+    if not isinstance(result, dict):
+        continue
+    if "update" in result:
+        print("Update:", result["update"])
+    elif result.get("stop"):
+        print("Final result:", result["value"])
+        break
 ```
 
 **Protocol**:
 ```
 Client → Server: {"jsonrpc":"2.0","method":"streamData","params":[5],"id":3}
-Server → Client: {"ack":true}
-Server → Client: {"update":0}
-Server → Client: {"update":1}
-Server → Client: {"update":2}
-Server → Client: {"update":3}
-Server → Client: {"update":4}
-Server → Client: {"value":5,"stop":true}
+Server → Client: {"jsonrpc":"2.0","id":3,"result":{"acknowledged":true}}
+Server → Client: {"jsonrpc":"2.0","result":{"update":0},"id":3}
+...
+Server → Client: {"jsonrpc":"2.0","result":{"update":4},"id":3}
+Server → Client: {"jsonrpc":"2.0","result":{"value":5,"stop":true},"id":3}
 ```
 
 ---
@@ -595,7 +526,7 @@ Server → Client: {"value":5,"stop":true}
 #### Detecting Connection State
 
 ```cpp
-auto transport = fl::make_shared<fl::HttpStreamServer>(8080);
+auto transport = fl::make_shared<fl::net::http::HttpStreamServer>(8080);
 
 transport->setOnConnect([]() {
     Serial.println("Client connected");
@@ -639,7 +570,7 @@ transport->connect();
 #### Connection Errors
 
 ```cpp
-auto transport = fl::make_shared<fl::HttpStreamClient>("localhost", 8080);
+auto transport = fl::make_shared<fl::net::http::HttpStreamClient>("localhost", 8080);
 
 if (!transport->connect()) {
     Serial.println("Failed to connect to server");
@@ -647,7 +578,7 @@ if (!transport->connect()) {
 }
 
 transport->setOnDisconnect([]() {
-    Serial.println("Connection lost, auto-reconnect will trigger");
+    Serial.println("Connection lost");
 });
 ```
 
@@ -660,19 +591,16 @@ HTTP transport preserves JSON-RPC 2.0 error responses:
 // Client sends: {"jsonrpc":"2.0","method":"unknown","params":[],"id":1}
 // Server responds: {"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"},"id":1}
 
-// Server: custom error
+// Server: application error. The return value of bind() is always placed in
+// "result", so report failures inside it.
 remote.bind("divide", [](int a, int b) -> fl::json {
+    fl::json out = fl::json::object();
     if (b == 0) {
-        return fl::json::object({
-            {"jsonrpc", "2.0"},
-            {"error", fl::json::object({
-                {"code", -32000},
-                {"message", "Division by zero"}
-            })},
-            {"id", nullptr}  // Client provides ID
-        });
+        out.set("error", "Division by zero");
+    } else {
+        out.set("value", a / b);
     }
-    return a / b;
+    return out;
 });
 ```
 
@@ -694,33 +622,25 @@ transport->setOnDisconnect([]() {
 ### Reconnection Strategies
 
 #### Default Behavior
-- Automatic reconnection with exponential backoff
-- Initial delay: 1 second
-- Max delay: 30 seconds
-- Unlimited retry attempts
+- `HttpStreamClient` does not re-open its socket after a disconnect
+- `HttpStreamServer` restarts its listener
+- `HttpConnection` computes an exponential backoff delay (1s up to 30s), but it
+  does no I/O itself
 
-#### Custom Reconnection Logic
+#### Client Reconnection Logic
 
 ```cpp
-int reconnectAttempts = 0;
-const int MAX_RECONNECT_ATTEMPTS = 5;
+uint32_t lastAttempt = 0;
 
-transport->setOnDisconnect([&]() {
-    reconnectAttempts++;
-
-    if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-        Serial.println("Max reconnection attempts reached, giving up");
-        // Optional: fallback to different transport or offline mode
-    } else {
-        Serial.printf("Reconnecting... (attempt %d/%d)\n",
-                      reconnectAttempts, MAX_RECONNECT_ATTEMPTS);
+void loop() {
+    uint32_t now = millis();
+    if (!transport->isConnected() && now - lastAttempt > 2000) {
+        lastAttempt = now;
+        transport->connect();
     }
-});
-
-transport->setOnConnect([&]() {
-    reconnectAttempts = 0;  // Reset on successful connection
-    Serial.println("Connected successfully");
-});
+    transport->update(now);
+    remote.update(now);
+}
 ```
 
 ---
@@ -751,7 +671,7 @@ transport->setTimeout(240000);  // 4 minutes
 
 ```cpp
 // HttpStreamServer automatically handles multiple clients
-auto transport = fl::make_shared<fl::HttpStreamServer>(8080);
+auto transport = fl::make_shared<fl::net::http::HttpStreamServer>(8080);
 
 // Responses are broadcast to ALL connected clients
 // Each client receives all RPC responses
@@ -781,14 +701,14 @@ remote.bind("broadcast", [](const fl::json& message) {
 **Debug**:
 ```cpp
 // Server
-auto transport = fl::make_shared<fl::HttpStreamServer>(8080);
+auto transport = fl::make_shared<fl::net::http::HttpStreamServer>(8080);
 if (!transport->connect()) {
     Serial.println("Failed to start server on port 8080");
     Serial.println("Check: port already in use, firewall, permissions");
 }
 
 // Client
-auto transport = fl::make_shared<fl::HttpStreamClient>("localhost", 8080);
+auto transport = fl::make_shared<fl::net::http::HttpStreamClient>("localhost", 8080);
 transport->setOnConnect([]() { Serial.println("Connected!"); });
 transport->setOnDisconnect([]() { Serial.println("Disconnected!"); });
 ```
@@ -869,15 +789,15 @@ void loop() {
 
 2. Use a different port:
    ```cpp
-   auto transport = fl::make_shared<fl::HttpStreamServer>(8081);  // Use 8081 instead
+   auto transport = fl::make_shared<fl::net::http::HttpStreamServer>(8081);  // Use 8081 instead
    ```
 
 3. Add error handling:
    ```cpp
-   auto transport = fl::make_shared<fl::HttpStreamServer>(8080);
+   auto transport = fl::make_shared<fl::net::http::HttpStreamServer>(8080);
    if (!transport->connect()) {
        Serial.println("Port 8080 in use, trying 8081...");
-       transport = fl::make_shared<fl::HttpStreamServer>(8081);
+       transport = fl::make_shared<fl::net::http::HttpStreamServer>(8081);
        transport->connect();
    }
    ```
@@ -890,27 +810,11 @@ void loop() {
 
 **Cause**: Client or server not following HTTP/1.1 chunked encoding spec.
 
-**Fix**: Ensure clients use proper chunked encoding format:
-
-```python
-# Python: Use requests with stream=True
-import requests
-
-response = requests.post(
-    "http://localhost:8080/rpc",
-    headers={"Content-Type": "application/json"},
-    json={"jsonrpc":"2.0","method":"add","params":[2,3],"id":1},
-    stream=True  # IMPORTANT: enables chunked encoding
-)
-```
-
-```bash
-# curl: Use --data instead of --data-binary
-curl -X POST http://localhost:8080/rpc \
-  -H "Content-Type: application/json" \
-  -H "Transfer-Encoding: chunked" \
-  -d '{"jsonrpc":"2.0","method":"add","params":[2,3],"id":1}'
-```
+**Fix**: Ensure clients send the `Transfer-Encoding: chunked` header and a
+chunk-encoded body. The [Client Setup](#client-setup-pythoncurl) examples
+do both: curl does it when given the header, and Python `requests` does it when
+`data=` is an iterator (passing `json=` sends `Content-Length` instead, which the
+server rejects).
 
 ---
 
@@ -924,14 +828,14 @@ curl -X POST http://localhost:8080/rpc \
 
 ```cpp
 // WRONG: Circular reference
-auto transport = fl::make_shared<fl::HttpStreamServer>(8080);
+auto transport = fl::make_shared<fl::net::http::HttpStreamServer>(8080);
 auto remote = fl::make_shared<fl::Remote>(...);
 transport->setOnConnect([remote]() {  // Captures shared_ptr, circular ref
     remote->update(0);
 });
 
 // CORRECT: Use weak_ptr or raw pointer
-auto transport = fl::make_shared<fl::HttpStreamServer>(8080);
+auto transport = fl::make_shared<fl::net::http::HttpStreamServer>(8080);
 fl::Remote remote(...);
 transport->setOnConnect([&remote]() {  // Captures by reference, no circular ref
     remote.update(0);
@@ -941,7 +845,7 @@ transport->setOnConnect([&remote]() {  // Captures by reference, no circular ref
 **Debug**: Use AddressSanitizer (ASAN) to detect leaks:
 
 ```bash
-bash test --debug --cpp loopback  # Runs with ASAN enabled (native — Docker path retired)
+bash test --debug --cpp stream_server  # Runs with ASAN enabled
 ```
 
 ---

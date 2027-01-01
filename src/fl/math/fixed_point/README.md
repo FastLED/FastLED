@@ -21,7 +21,7 @@ Operations use only integers:
 
 **Why use it?**
 - ✅ **Fast**: Integer math is 5-100x faster than floating-point on embedded systems
-- ✅ **Predictable**: No rounding errors; results are exact and reproducible
+- ✅ **Predictable**: Integer results are deterministic and reproducible (low bits are still truncated)
 - ✅ **Small**: 2-4 bytes per value (vs 4-8 bytes for floats)
 - ❌ **Trade-off**: Limited range and precision (you choose the split)
 
@@ -32,11 +32,11 @@ Operations use only integers:
 | **Speed** | Slow (50-100x) — no FPU on embedded | ⭐ Fast (native integer) |
 | **Precision** | ✅ Auto-adjusts per value | Must choose in advance |
 | **Range** | Large | You pick (via template) |
-| **Rounding errors** | May accumulate in loops | ❌ None — results exact |
+| **Rounding errors** | May accumulate in loops | Truncation, identical on every platform |
 | **Size** | 4 bytes (float), 8 bytes (double) | 2-4 bytes (your choice) |
 | **Setup** | Just use `float` | Pick template parameters |
 
-**→ Use fixed-point for FastLED because embedded systems have NO hardware float support.**
+**→ Use fixed-point on targets without a hardware FPU (AVR, many Cortex-M0, some ESP32 variants).**
 
 ---
 
@@ -46,6 +46,7 @@ FastLED provides **two templated types** that are the primary entry point:
 
 ### Signed Fixed-Point Integer
 ```cpp
+#include <FastLED.h>                // include first: fixed_point.h does not compile on its own
 #include "fl/math/fixed_point.h"
 
 // sfixed_integer<IntBits, FracBits>
@@ -73,7 +74,7 @@ fl::ufixed_integer<16, 16> ratio(0.75f);      // 0-65k range, 1/65k precision
 | **FracBits** | How many bits for precision after decimal point | `sfixed_integer<16, 16>`: precision of 1/65,536 |
 
 **The Formula:**
-- **Range** (signed) = `[-2^IntBits, 2^IntBits)` (e.g., 16 bits → ±65,536)
+- **Range** (signed) = `[-2^(IntBits-1), 2^(IntBits-1))`; IntBits includes the sign (e.g., 16 bits → ±32,768)
 - **Range** (unsigned) = `[0, 2^IntBits)` (e.g., 8 bits → 0 to 256)
 - **Precision** = `1/2^FracBits` (e.g., 16 bits → 0.0000153 steps)
 - **Total storage** = `(IntBits + FracBits)` rounded up to 8, 16, 32, or 64 bits
@@ -84,6 +85,7 @@ fl::ufixed_integer<16, 16> ratio(0.75f);      // 0-65k range, 1/65k precision
 
 ### Example 1: Fade LED Brightness
 ```cpp
+#include <FastLED.h>                // include first: fixed_point.h does not compile on its own
 #include "fl/math/fixed_point.h"
 
 // u8x8 = unsigned, 8-bit integer, 8-bit fraction
@@ -110,7 +112,7 @@ auto eased = fl::smoothstep(
     fl::sfixed_integer<16, 16>(1.0f),
     t);
 
-uint8_t hue = (eased * 255.0f).to_int();
+uint8_t hue = (eased * 255).to_int();
 ```
 
 ### Example 3: Rotate a Point
@@ -128,18 +130,6 @@ Point rotate(const Point& p, fl::sfixed_integer<16, 16> angle) {
         p.x * sin_a + p.y * cos_a
     };
 }
-```
-
-### Example 4: Perlin Noise (Animartrix)
-```cpp
-// Used in 2D effects
-fl::sfixed_integer<16, 16> x(0.5f);
-fl::sfixed_integer<16, 16> y(0.5f);
-
-// Noise returns [-1, 1]
-auto pattern = perlin_s16x16::pnoise2d(x, y, ...);
-
-uint8_t led = ((pattern + 1.0f) * 128.0f).to_int();
 ```
 
 ---
@@ -207,8 +197,10 @@ fl::ufixed_integer<16, 16> large = small;   // ✅ Auto-promotes!
 // Compiler shifts bits to expand range and precision
 
 // Promotion rules (must ALL be true):
+// Neither int bits nor frac bits may shrink, and the sign must match
 // ✅ u8x8 → u16x16  (more int bits + more frac bits)
-// ✅ s8x24 → s16x16 (more int bits, same or fewer frac bits)
+// ✅ s8x8 → s16x16
+// ❌ s8x24 → s16x16 (frac bits shrink: 24 → 16)
 // ❌ u8x8 → s16x16  (sign mismatch: unsigned → signed)
 // ❌ s16x16 → s8x24 (int bits shrink: 16 → 8)
 ```
@@ -221,10 +213,12 @@ fl::ufixed_integer<16, 16> large = small;   // ✅ Auto-promotes!
 ```cpp
 auto x = fl::sfixed_integer<16, 16>(2.7f);
 
-fl::floor(x);   // 2.0
-fl::ceil(x);    // 3.0
-fl::fract(x);   // 0.7
-fl::abs(x);     // Absolute value
+// floor, ceil, abs (and sqrt below) use the static form: with FastLED.h
+// included, the free fl:: versions are ambiguous for these four.
+decltype(x)::floor(x);   // 2.0
+decltype(x)::ceil(x);    // 3.0
+fl::fract(x);            // 0.7
+decltype(x)::abs(x);     // Absolute value
 ```
 
 ### Interpolation & Clamping
@@ -251,17 +245,18 @@ fl::sincos(angle, sin_val, cos_val);
 // Individual functions
 fl::sin(angle);      // ~1.0
 fl::cos(angle);      // ~0.0
-fl::atan(0.7f);
-fl::atan2(1.0f, 0.7f);  // Angle from (x, y)
-fl::asin(0.7f);
-fl::acos(0.7f);
+auto v = fl::sfixed_integer<16, 16>(0.7f);
+fl::atan(v);
+fl::atan2(angle, v);    // atan2(y, x)
+fl::asin(v);
+fl::acos(v);
 ```
 
 ### Roots & Powers
 ```cpp
 auto x = fl::sfixed_integer<16, 16>(4.0f);
 
-fl::sqrt(x);         // ~2.0
+decltype(x)::sqrt(x); // ~2.0
 fl::rsqrt(x);        // ~0.707 (1/√x)
 fl::pow(fl::sfixed_integer<16, 16>(2.0f), x);  // 2^4 = 16.0
 ```
@@ -279,7 +274,7 @@ a / b;          // 4.0 (fixed-point divide)
 
 // Fast power-of-2 operations
 a >> 1;         // Divide by 2
-a << 2;         // Multiply by 4
+// Left shift is not available: multiply instead
 
 // Comparisons
 a < b;
@@ -297,23 +292,23 @@ fl::mod(a, b);  // ≈ 1.5
 
 ---
 
-## Member Method API (Alternative)
+## Static Member API (Alternative)
 
-You can also call methods directly on values (both styles work):
+The math functions are also static members of each type. This is the form to use with the concrete aliases (`fl::s16x16`, `fl::u8x8`, ...):
 
 ```cpp
-auto x = fl::sfixed_integer<16, 16>(2.7f);
+auto x = fl::s16x16(2.7f);
 
-x.floor();
-x.ceil();
-x.fract();
-x.abs();
-x.sqrt();
-x.sin();
-x.cos();
+fl::s16x16::floor(x);
+fl::s16x16::ceil(x);
+fl::s16x16::fract(x);
+fl::s16x16::abs(x);
+fl::s16x16::sqrt(x);
+fl::s16x16::sin(x);
+fl::s16x16::cos(x);
 ```
 
-Use whichever is more natural for your code—free-function (`fl::sin(x)`) or member (`x.sin()`).
+The free functions (`fl::sin(x)`) accept `sfixed_integer` / `ufixed_integer` values, not the concrete aliases. Not every type has every function (check its header).
 
 ---
 
@@ -352,9 +347,9 @@ Use whichever is more natural for your code—free-function (`fl::sin(x)`) or me
 
 ## Convenience Type Aliases
 
-If the full template syntax is too verbose, short aliases are available:
+Each template configuration is backed by a concrete type with the same bit layout. They are distinct C++ types from `sfixed_integer` / `ufixed_integer`, and you call their math as static members (`fl::s16x16::sin(x)`):
 
-| Alias | Expands To | Use Case |
+| Alias | Matching template | Use Case |
 |-------|-----------|----------|
 | `s16x16` | `sfixed_integer<16, 16>` | General signed |
 | `u8x8` | `ufixed_integer<8, 8>` | Brightness |
@@ -386,17 +381,17 @@ If the full template syntax is too verbose, short aliases are available:
 | **Overflow** | Value exceeds range (e.g., 50,000 in `s16x16` which maxes at ±32,767) | Use wider template: `s24x8` instead of `s16x16` |
 | **Division by zero** | Undefined behavior / crash | Always check: `if (divisor != 0) { result = a / b; }` |
 | **Wrong precision** | Result is too coarse (e.g., 0.004 steps instead of needed 0.001) | Choose FracBits carefully. `s16x16` gives 0.0000153 precision; `s8x24` gives 0.00000006 |
-| **Type mismatch** | Won't compile: `u8x8 + s16x16` (unsigned + signed) | Cast smaller to larger: `s16x16(small) + large` (or use `auto` to promote) |
+| **Type mismatch** | Won't compile: `u8x8 + s16x16` (unsigned + signed) | Convert explicitly, e.g. `fl::sfixed_integer<16, 16>(small.to_float()) + large` |
 | **Precision loss** | `.to_int()` truncates decimals: `2.7.to_int()` → `2` | Use `.to_float()` if you need decimals; or just keep as fixed-point |
-| **Slow operations** | `x / 2` is slower than it needs to be for powers of 2 | Use bit shifts: `x >> 1` (÷2), `x << 2` (×4) — **5-10x faster** |
+| **Slow operations** | `x / 2` is slower than it needs to be for powers of 2 | Use a right shift for division: `x >> 1` (÷2) — **5-10x faster** |
 | **Lost decimals** | Assigning to `uint8_t` directly: `uint8_t val = faded;` (no conversion) | Use `.to_int()`: `uint8_t val = faded.to_int();` |
 
 ---
 
 ## Real FastLED Usage
 
-### Easing Functions (`fl/ease.h`)
-Smooth animations using fixed-point internally for speed:
+### Easing with `smoothstep`
+Smooth animations in integer math (see also `fl/math/ease.h`):
 ```cpp
 auto t = fl::sfixed_integer<16, 16>(0.5f);  // Time parameter
 
@@ -405,38 +400,25 @@ auto eased = fl::smoothstep(
     fl::sfixed_integer<16, 16>(1.0f),
     t);
 
-uint8_t brightness = (eased * 255.0f).to_int();
+uint8_t brightness = (eased * 255).to_int();
 ```
 
 ### Animartrix 2D Effects (`src/fl/fx/2d/animartrix_detail/`)
-Stores geometry as fixed-point for fast operations:
+These use `fl::s16x16` for fast geometry math:
 ```cpp
-struct Geometry {
-    fl::sfixed_integer<16, 16> distance;   // Polar distance
-    fl::sfixed_integer<16, 16> angle;      // Polar angle (radians)
-    fl::sfixed_integer<16, 16> x, y;       // Cartesian coordinates
-};
-
-// Fast rotation with precomputed sin/cos
-fl::sfixed_integer<16, 16> sin_a, cos_a;
-fl::sincos(angle, sin_a, cos_a);
+// Rotation with a combined sin/cos
+fl::s16x16 sin_a, cos_a;
+fl::s16x16::sincos(angle, sin_a, cos_a);
 
 auto rotated_x = cos_a * x - sin_a * y;
 auto rotated_y = sin_a * x + cos_a * y;
-```
-
-### Perlin Noise (2D Patterns)
-Smooth terrain-like patterns for animations:
-```cpp
-auto noise = perlin_s16x16::pnoise2d(x, y, fade_lut, perm);
-// Returns [-1, 1], converted to LED brightness
 ```
 
 ---
 
 ## SIMD Versions (4x Parallel Processing)
 
-Fixed-point SIMD types (`s0x32x4`, `s16x16x4`) are **fully implemented** with complete arithmetic and math operations. Float SIMD is not available on embedded targets.
+Fixed-point SIMD types (`s0x32x4`, `s16x16x4`) are **fully implemented** with complete arithmetic and math operations.
 
 ### What is SIMD?
 
@@ -480,7 +462,7 @@ auto angles = s16x16x4::set1(val);
 // Result: [1.57, 1.57, 1.57, 1.57]
 
 // Load from memory (4 consecutive s16x16 values)
-s16x16 array[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+s16x16 array[4] = {s16x16(1.0f), s16x16(2.0f), s16x16(3.0f), s16x16(4.0f)};
 auto vec = s16x16x4::load(&array[0]);
 
 // Store back to memory
@@ -537,7 +519,7 @@ auto interpolated = a.lerp(b, s16x16(0.5f));  // Midpoint between a and b
 
 ```cpp
 // Load 4 values from array (unaligned access OK)
-s16x16 data[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+s16x16 data[4] = {s16x16(1.0f), s16x16(2.0f), s16x16(3.0f), s16x16(4.0f)};
 auto vec = s16x16x4::load(&data[0]);
 
 // Store 4 values back
@@ -563,7 +545,7 @@ All operations for `s0x32x4` and `s16x16x4` are fully implemented:
 | **sin/cos** | Trigonometric functions |
 | **sincos** | Combined sin/cos (more efficient) |
 
-See test file for comprehensive coverage: `tests/unit/fl/simd.cpp` (30+ test cases)
+See test file for comprehensive coverage: `tests/unit/fl/math/simd.cpp` (30+ test cases)
 
 ### Example: SIMD Array Processing
 
@@ -603,10 +585,10 @@ auto sine = angle_simd.sin();   // Wasteful! Process 4 values, use 1
 
 // ✅ Good: Use scalar fixed-point for single values
 auto angle = s16x16(1.57f);
-auto sine = fl::sin(angle);  // Direct, no overhead
+auto sine = s16x16::sin(angle);  // Direct, no overhead
 
 // ✅ Good: Use SIMD when processing 4+ values
-s16x16 angles[4] = {0.0f, 1.57f, 3.14f, 4.71f};
+s16x16 angles[4] = {s16x16(0.0f), s16x16(1.57f), s16x16(3.14f), s16x16(4.71f)};
 auto angles_simd = s16x16x4::load(&angles[0]);
 auto sines = angles_simd.sin();  // Efficient batch processing
 ```
@@ -633,8 +615,8 @@ auto raw = x.raw();
 
 ### Free-Function Math
 ```cpp
-fl::sin(x), fl::cos(x), fl::sqrt(x)
-fl::floor(x), fl::ceil(x), fl::fract(x)
+fl::sin(x), fl::cos(x)
+fl::fract(x)   // floor/ceil/abs/sqrt: use the static form, e.g. fl::s16x16::floor(x)
 fl::lerp(a, b, t), fl::clamp(x, lo, hi)
 fl::smoothstep(e0, e1, x)
 fl::sincos(angle, sin_out, cos_out)
@@ -643,15 +625,15 @@ fl::sincos(angle, sin_out, cos_out)
 ### Arithmetic
 ```cpp
 a + b, a - b, a * b, a / b, -a
-a >> 1, a << 2
+a >> 1
 a < b, a == b, a >= b
 ```
 
-### Member Methods (Alternative)
+### Static Members (required for the concrete aliases)
 ```cpp
-x.sin(), x.cos(), x.sqrt()
-x.floor(), x.ceil(), x.fract()
-x.abs()
+fl::s16x16::sin(x), fl::s16x16::cos(x), fl::s16x16::sqrt(x)
+fl::s16x16::floor(x), fl::s16x16::ceil(x), fl::s16x16::fract(x)
+fl::s16x16::abs(x)
 ```
 
 ---
@@ -659,7 +641,7 @@ x.abs()
 ## Getting Started (Beginner Checklist)
 
 **✅ Step 1: Use the default configuration**
-- Start with **`fl::sfixed_integer<16, 16>`** or its alias **`fl::s16x16`**
+- Start with **`fl::sfixed_integer<16, 16>`**, or the concrete type **`fl::s16x16`** (static-member math)
 - It works for 95% of use cases (angles, brightness, coordinates, easing)
 
 **✅ Step 2: Copy an example above**
@@ -686,12 +668,12 @@ bash test fixed_point
 
 1. **Run the test suite**: `bash test fixed_point` — validates all implementations
 2. **Look at real usage**: Search for `s16x16` in `src/fl/fx/2d/animartrix_detail/` for production examples
-3. **Check accuracy bounds**: `tests/unit/fl/fixed_point.cpp` for type-specific precision guarantees
+3. **Check accuracy bounds**: `tests/unit/fl/math/fixed_point*.cpp` for type-specific precision guarantees
 4. **Benchmark your code**: Use profiling if performance matters (fixed-point should be plenty fast)
 
 ## Key Files
 
 - **Header**: `fl/math/fixed_point.h` — Main template APIs and free-function math
 - **Aliases**: `fl/math/fixed_point/s16x16.h`, `u8x8.h`, etc.
-- **Tests**: `tests/unit/fl/fixed_point.cpp` — 197+ test groupings with accuracy bounds
+- **Tests**: `tests/unit/fl/math/fixed_point.cpp` — 197+ test groupings with accuracy bounds
 - **Internals**: `fl/math/fixed_point/base.h` — CRTP implementation

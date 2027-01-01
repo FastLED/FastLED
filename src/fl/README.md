@@ -10,7 +10,7 @@ FastLED avoids direct dependencies on the C++ standard library in embedded conte
 
 - [Overview and Quick Start](#overview-and-quick-start)
 - [Header Groups (5 major areas)](#header-groups-5-major-areas)
-  - [STL‑like data structures and core utilities](#1-stl-like-data-structures-and-core-utilities)
+  - [STL‑like data structures and core utilities](#1-stllike-data-structures-and-core-utilities)
   - [Graphics, geometry, and rendering](#2-graphics-geometry-and-rendering)
   - [Color, math, and signal processing](#3-color-math-and-signal-processing)
   - [Concurrency, async, and functional](#4-concurrency-async-and-functional)
@@ -58,11 +58,11 @@ Common types to reach for:
 - Optionals and variants: `fl::optional<T>`, `fl::variant<...>`
 - Memory/ownership: `fl::unique_ptr<T>`, `fl::shared_ptr<T>`, `fl::weak_ptr<T>`
 - Functional: `fl::function<Signature>` (in `fl/stl/function.h`), `fl::function_list<Signature>` (in `fl/stl/function.h`)
-- Concurrency: `fl::thread`, `fl::mutex`, `fl::thread_local`
-- Async: `fl::promise<T>`, `fl::task`
-- Math: `fl::math`, `fl::sin32`, `fl::random`, `fl::gamma`, `fl::gradient`
-- Graphics: `fl::raster`, `fl::screenmap`, `fl::rectangular_draw_buffer`, `fl::downscale`, `fl::supersample`
-- Color: `fl::hsv`, `fl::hsv16`, `fl::colorutils`
+- Concurrency: `fl::thread`, `fl::mutex`, `fl::ThreadLocal<T>`
+- Async: `fl::task::Promise<T>`, `fl::task::Handle`
+- Math: `fl::sin32`, `fl::fl_random`, `fl::map_range`, `fl::Gradient`
+- Graphics: `fl::XYRasterU8Sparse`, `fl::ScreenMap`, `fl::RectangularDrawBuffer`, `fl::downscale`, `fl::Leds`
+- Color: `fl::hsv8` (`CHSV`), `fl::HSV16`, color utilities in `fl/gfx/colorutils.h`
 - JSON: `fl::json` with safe defaults and ergonomic access
 
 Example: using containers, views, and ownership
@@ -107,203 +107,65 @@ void json_example(const fl::string& jsonStr) {
 
 ### 1) STL‑like data structures and core utilities
 
-Containers, views, algorithms, compile‑time utilities, memory/ownership, portability helpers.
+Containers, views, algorithms, compile‑time utilities, memory/ownership, portability helpers. Paths are relative to `src/`.
 
-- Containers: `vector.h`, `deque.h`, `queue.h`, `priority_queue.h`, `set.h`, `map.h`, `unordered_set.h`, `hash_map.h`, `hash_set.h`, `rbtree.h`, `stl/bitset.h`, `stl/bitset_dynamic.h`
-- Views and ranges: `span.h`, `slice.h`, `range_access.h`
-- Tuples and algebraic types: `tuple.h`, `pair.h`, `optional.h`, `variant.h`
-- Algorithms and helpers: `algorithm.h`, `transform.h`, `comparators.h`, `range_access.h`
-- SIMD and optimization primitives: `stl/simd.h`
-- Types and traits: `types.h`, `type_traits.h`, `initializer_list.h`, `utility.h`, `move.h`, `template_magic.h`, `stdint.h`, `cstddef.h`
-- Memory/ownership: `unique_ptr.h`, `shared_ptr.h`, `weak_ptr.h`, `scoped_ptr.h`, `scoped_array.h`, `referent.h`, `allocator.h`, `memory.h`, `memfill.h`, `inplacenew.h`
-- Portability and compiler control: `compiler_control.h`, `force_inline.h`, `virtual_if_not_avr.h`, `has_define.h`, `register.h`, `warn.h`, `trace.h`, `dbg.h`, `log.h`, `assert.h`, `unused.h`, `export.h`, `dll.h`, `deprecated.h`, `avr_disallowed.h`, `bit_cast.h`, `singleton.h`
-
-Per‑header quick descriptions:
-
-- `vector.h`: Dynamically sized contiguous container with embedded‑friendly API.
-- `deque.h`: Double‑ended queue for efficient front/back operations.
-- `queue.h`: FIFO adapter providing push/pop semantics over an underlying container.
-- `priority_queue.h`: Heap‑based ordered queue for highest‑priority retrieval.
-- `set.h`: Ordered unique collection with deterministic iteration.
-- `map.h`: Ordered key‑value associative container.
-- `unordered_set.h`: Hash‑based unique set for average O(1) lookups.
-- `hash_map.h`: Hash‑based key‑value container tuned for embedded use.
-- `hash_set.h`: Hash set implementation complementing `hash_map.h`.
-- `rbtree.h`: Balanced tree primitive used by ordered containers.
-- `stl/bitset.h`: Fixed‑size compile‑time bitset operations.
-- `stl/bitset_dynamic.h`: Runtime‑sized bitset for flexible masks.
-- `span.h`: Non‑owning view over contiguous memory (preferred function parameter).
-- `slice.h`: Strided or sub‑range view utilities for buffers.
-- `range_access.h`: Helpers to unify begin/end access over custom ranges.
-- `tuple.h`: Heterogeneous fixed‑size aggregate with structured access.
-- `pair.h`: Two‑value aggregate type for simple key/value or coordinate pairs.
-- `optional.h`: Presence/absence wrapper to avoid sentinel values.
-- `variant.h`: Type‑safe tagged union for sum types without heap allocation.
-- `algorithm.h`: Core algorithms (search, sort helpers, transforms) adapted to `fl::` containers.
-- `transform.h`: Functional style element‑wise transformations with spans/ranges.
-- `comparators.h`: Reusable comparator utilities for ordering operations.
-- `stl/simd.h`: SIMD-accelerated register operations for cache-friendly pipelines (u8x16, u32x4, f32x4 vectors with platform delegation).
-- `types.h`: Canonical type aliases and shared type definitions.
-- `type_traits.h`: Compile‑time type inspection and enable_if‑style utilities.
-- `initializer_list.h`: Lightweight initializer list support for container construction.
-- `utility.h`: Miscellaneous helpers (swap, forward, etc.) suitable for embedded builds.
-- `move.h`: Move/forward utilities mirroring standard semantics.
-- `template_magic.h`: Metaprogramming helpers to simplify template code.
-- `stdint.h`: Fixed‑width integer definitions for cross‑compiler consistency.
-- `cstddef.h`: Size/ptrdiff and nullptr utilities for portability.
-- `unique_ptr.h`: Exclusive ownership smart pointer with RAII semantics.
-- `shared_ptr.h`: Reference‑counted shared ownership smart pointer.
-- `weak_ptr.h`: Non‑owning reference to `shared_ptr`‑managed objects.
-- `scoped_ptr.h`: Scope‑bound ownership (no move) for simple RAII cleanup.
-- `scoped_array.h`: RAII wrapper for array allocations.
-- `referent.h`: Base support for referent/observer relationships.
-- `allocator.h`: Custom allocators tailored for embedded constraints.
-- `memory.h`: Low‑level memory helpers (construct/destroy, address utilities).
-- `memfill.h`: Zero‑cost fill utilities (prefer over `memset` in codebase).
-- `inplacenew.h`: Placement new helpers for manual lifetime management.
-- `compiler_control.h`: Unified compiler warning/pragma control macros.
-- `force_inline.h`: Portable always‑inline control macros.
-- `virtual_if_not_avr.h`: Virtual specifier abstraction for AVR compatibility.
-- `has_define.h`: Preprocessor feature checks and conditional compilation helpers.
-- `register.h`: Register annotation shims for portability.
-- `warn.h`: Always‑on warnings for issues detected at runtime (respects memory constraints).
-- `trace.h`: Platform tracing utilities for debugging and performance analysis.
-- `dbg.h`: General‑purpose debug output, controllable at compile-time via `FASTLED_FORCE_DBG`.
-- `log.h`: Category‑based runtime logging system for selective subsystem diagnostics (SPI, RMT, VIDEO, I2S, LCD, UART, TIMING) with zero overhead when disabled.
-- `assert.h`: Assertions suited for embedded/testing builds.
-- `unused.h`: Intentional unused variable/function annotations.
-- `export.h`/`dll.h`: Visibility/export macros for shared library boundaries.
-- `deprecated.h`: Cross‑compiler deprecation annotations.
-- `avr_disallowed.h`: Guardrails to prevent unsupported usage on AVR.
-- `bit_cast.h`: Safe bit reinterpretation where supported, with fallbacks.
-- `singleton.h`: Simple singleton helper for cases requiring global access.
+- Containers (`fl/stl/`): `vector.h`, `deque.h`, `queue.h`, `priority_queue.h`, `set.h`, `map.h`, `flat_map.h`, `unordered_map.h`, `unordered_set.h`, `list.h`, `circular_buffer.h`, `array.h`, `bitset.h`, `bitset_dynamic.h`, `detail/rbtree.h` (tree behind the ordered containers)
+- Views and ranges (`fl/stl/`): `span.h` (preferred function parameter; also `fl::MatrixSlice`), `range_access.h`, `iterator.h`
+- Tuples and algebraic types (`fl/stl/`): `tuple.h`, `pair.h`, `optional.h`, `variant.h`, `expected.h`
+- Algorithms and helpers (`fl/stl/`): `algorithm.h`, `comparators.h`, `utility.h`, `move.h`
+- SIMD: `fl/math/simd.h` (u8x16, u32x4, f32x4 register operations with platform delegation)
+- Types and traits (`fl/stl/`): `int.h`, `stdint.h`, `cstddef.h`, `type_traits.h`, `initializer_list.h`
+- Memory/ownership (`fl/stl/`): `unique_ptr.h`, `shared_ptr.h`, `weak_ptr.h`, `scoped_ptr.h`, `allocator.h`, `memory.h`, `new.h` (placement new), `scratch.h`, `singleton.h`
+- Portability and diagnostics: `fl/stl/compiler_control.h`, `fl/stl/assert.h`, `fl/stl/bit_cast.h`, `fl/log/log.h` (`FL_DBG`, `FL_WARN`, `FL_ERROR`, category logs), `fl/system/trace.h`, `fl/system/export.h`, `fl/system/dll.h`
 
 ### 2) Graphics, geometry, and rendering
 
 Rasterization, coordinate mappings, paths, grids, resampling, draw buffers, and related glue.
 
-- Raster and buffers: `raster.h`, `raster_sparse.h`, `rectangular_draw_buffer.h`
-- Screen and tiles: `screenmap.h`, `tile2x2.h`
-- Coordinates and mappings: `xmap.h`, `xymap.h`, `screenmap.h`
-- Paths and traversal: `xypath.h`, `xypath_impls.h`, `xypath_renderer.h`, `traverse_grid.h`, `grid.h`, `line_simplification.h`
-- Geometry primitives: `geometry.h`, `point.h`
-- Resampling/scaling: `downscale.h`, `upscale.h`, `supersample.h`
-- Glue and UI: `leds.h`, `ui.h`, `ui_impl.h`, `rectangular_draw_buffer.h`
-- Specialized: `corkscrew.h`, `wave_simulation.h`, `wave_simulation_real.h`, `tile2x2.h`, `screenmap.h`
-
-Per‑header quick descriptions:
-
-- `raster.h`: Core raster interface and operations for pixel buffers.
-- `raster_sparse.h`: Sparse/partial raster representation for memory‑efficient updates.
-- `rectangular_draw_buffer.h`: Double‑buffered rectangular draw surface helpers.
-- `screenmap.h`: Maps logical coordinates to physical LED indices/layouts.
-- `tile2x2.h`: Simple 2×2 tiling utilities for composing larger surfaces.
-- `xmap.h`: General coordinate mapping utilities.
-- `xymap.h`: XY coordinate to index mapping helpers for matrices and panels.
-- `xypath.h`: Path representation in XY space for drawing and effects.
-- `xypath_impls.h`: Implementations and algorithms supporting `xypath.h`.
-- `xypath_renderer.h`: Renders paths into rasters with configurable styles.
-- `traverse_grid.h`: Grid traversal algorithms for curves/lines/fills.
-- `grid.h`: Grid data structure and iteration helpers.
-- `line_simplification.h`: Path simplification (e.g., Douglas‑Peucker‑style) for fewer segments.
-- `geometry.h`: Basic geometric computations (distances, intersections, etc.).
-- `point.h`: Small coordinate/vector primitive type.
-- `downscale.h`: Resampling utilities to reduce resolution while preserving features.
-- `upscale.h`: Upsampling utilities for enlarging frames.
-- `supersample.h`: Anti‑aliasing via multi‑sample accumulation.
-- `leds.h`: Integration helpers bridging LED buffers to rendering utilities.
-- `ui.h` / `ui_impl.h`: Minimal UI adapter hooks for demos/tests.
-- `corkscrew.h`: Experimental path/trajectory utilities for visual effects.
-- `wave_simulation.h` / `wave_simulation_real.h`: Simulated wave dynamics for organic effects.
+- Raster and buffers (`fl/gfx/`): `raster.h`, `raster_sparse.h`, `rectangular_draw_buffer.h`, `canvas.h`, `leds.h` (`fl::Leds`)
+- Coordinates and mappings (`fl/math/`): `xmap.h`, `xymap.h`, `screenmap.h` (logical coordinates to LED positions)
+- Paths and traversal: `fl/gfx/xypath.h`, `fl/gfx/xypath_impls.h`, `fl/gfx/xypath_renderer.h`, `fl/math/traverse_grid.h`, `fl/math/grid.h`, `fl/math/line_simplification.h`
+- Geometry primitives: `fl/math/geometry.h` (points, vectors, rects)
+- Resampling/scaling: `fl/gfx/downscale.h`, `fl/gfx/upscale.h`, `fl/math/supersample.h`
+- Subpixel and specialized: `fl/gfx/tile2x2.h`, `fl/gfx/corkscrew.h`, `fl/math/wave/wave_simulation.h`, `fl/math/wave/wave_simulation_real.h`
 
 ### 3) Color, math, and signal processing
 
 Color models, gradients, gamma, math helpers, random, noise, mapping, and basic DSP.
 
-- Color and palettes: `colorutils.h`, `colorutils_misc.h`, `hsv.h`, `hsv16.h`, `gradient.h`, `fill.h`, `five_bit_hd_gamma.h`, `gamma.h`
-- Math and mapping: `math.h`, `math_macros.h`, `math/sin32.h`, `map_range.h`, `random.h`, `lut.h`, `clamp.h`, `clear.h`, `splat.h`, `transform.h`
-- Noise and waves: `noise_woryley.h`, `wave_simulation.h`, `wave_simulation_real.h`
-- DSP and audio: `fft.h`, `fft_impl.h`, `audio.h`, `audio_reactive.h`
-- Time utilities: `time.h`, `time_alpha.h`
-
-Per‑header quick descriptions:
-
-- `colorutils.h`: High‑level color operations (blend, scale, lerp) for LED pixels.
-- `colorutils_misc.h`: Additional helpers and niche color operations.
-- `hsv.h` / `hsv16.h`: HSV color types and conversions (8‑bit and 16‑bit variants).
-- `gradient.h`: Gradient construction, sampling, and palette utilities.
-- `fill.h`: Efficient buffer/palette filling operations for pixel arrays.
-- `five_bit_hd_gamma.h`: Gamma correction tables tuned for high‑definition 5‑bit channels.
-- `gamma.h`: Gamma correction functions and LUT helpers.
-- `math.h` / `math_macros.h`: Core math primitives/macros for consistent numerics.
-- `math/sin32.h`: Fast fixed‑point sine approximations for animations.
-- `map_range.h`: Linear mapping and clamping between numeric ranges.
-- `random.h`: Pseudorandom utilities for effects and dithering.
-- `lut.h`: Lookup table helpers for precomputed transforms.
-- `clamp.h`: Bounds enforcement for numeric types.
-- `clear.h`: Clear/zero helpers for buffers with type awareness.
-- `splat.h`: Vectorized repeat/write helpers for bulk operations.
-- `transform.h`: Element transforms (listed here as it is often used for pixel ops too).
-- `noise_woryley.h`: Worley/cellular noise generation utilities.
-- `wave_simulation*.h`: Wavefield simulation (also referenced in graphics).
-- `fft.h` / `fft_impl.h`: Fast Fourier Transform interfaces and backends.
-- `audio.h`: Audio input/stream abstractions for host/platforms that support it.
-- `audio_reactive.h`: Utilities to drive visuals from audio features.
-- `time.h`: Timekeeping helpers (millis/micros abstractions when available).
-- `time_alpha.h`: Smoothed/exponential time‑based interpolation helpers.
+- Color and palettes (`fl/gfx/`): `colorutils.h`, `colorutils_misc.h`, `hsv.h`, `hsv16.h`, `gradient.h`, `fill.h`, `clear.h`, `splat.h`, `five_bit_hd_gamma.h`, `gamma_lut.h`
+- Math and mapping (`fl/math/`): `math.h` (includes `map_range` and `clamp`), `sin32.h`, `random.h`, `lut.h`, `transform.h`, `ease.h`
+- Noise and waves: `fl/math/noise/noise_woryley.h` (Worley/cellular noise), `fl/math/wave/`
+- DSP and audio: `fl/audio/fft/fft.h`, `fl/audio/audio.h`, `fl/audio/audio_reactive.h`
+- Time: `fl/stl/chrono.h` (`fl::millis()`), `fl/math/time_alpha.h`
 
 ### 4) Concurrency, async, and functional
 
 Threads, synchronization, async primitives, eventing, and callable utilities.
 
-- Threads and sync: `thread.h`, `mutex.h`, `thread_local.h`
-- Async primitives: `promise.h`, `promise_result.h`, `task.h`, `async.h`
-- Functional: `function.h` (in `fl/stl/`), `functional.h`
-- Events and engine hooks: `engine_events.h`
-- Interrupt service routines: `isr.h`
-
-Per‑header quick descriptions:
-
-- `thread.h`: Portable threading abstraction for supported hosts.
-- `mutex.h`: Mutual exclusion primitive compatible with `fl::thread`. Almost all platforms these are fake implementations.
-- `thread_local.h`: Thread‑local storage shim for supported compilers.
-- `promise.h`: Moveable wrapper around asynchronous result delivery.
-- `promise_result.h`: Result type accompanying promises/futures.
-- `task.h`: Lightweight async task primitive for orchestration.
-- `async.h`: Helpers for async composition and coordination.
-- `fl/stl/function.h`: Type‑erased callable wrapper analogous to `std::function`, and `function_list` for multicast callbacks.
-- `functional.h`: Adapters, binders, and predicates for composing callables.
-- `engine_events.h`: Event channel definitions for engine‑style systems.
-- `isr.h`: Cross-platform interrupt service routine (ISR) attachment API for timer and GPIO interrupts.
+- Threads and sync (`fl/stl/`): `thread.h`, `mutex.h` (a no-op fake on most embedded platforms), `thread_local.h`
+- Async (`fl/task/`): `promise.h`, `promise_result.h`, `task.h`, `executor.h`
+- Functional (`fl/stl/`): `function.h` (`fl::function` and the multicast `fl::function_list`), `functional.h`
+- Events and engine hooks: `fl/system/engine_events.h`
+- Interrupt service routines: `fl/stl/isr.h`
 
 ### 5) I/O, JSON, and text/formatting
 
-Streams, strings, formatted output, bytestreams, filesystem, JSON.
+Streams, strings, formatted output, filesystem, JSON, networking.
 
-- Text and streams: `string.h`, `str.h`, `ostream.h`, `istream.h`, `sstream.h`, `strstream.h`, `printf.h`
-- JSON: `json.h`
-- Bytestreams and I/O: `bytestream.h`, `bytestreammemory.h`, `io.h`, `file_system.h`, `fetch.h`
+- Text and streams (`fl/stl/`): `string.h`, `ostream.h`, `istream.h`, `strstream.h` (`fl::sstream`), `stdio.h` (`fl::printf`, `fl::print`)
+- JSON: `fl/stl/json.h` (`fl::json`, with the defaulting operator `|`)
+- Filesystem: `fl/system/file_system.h`
+- HTTP: `fl/net/http/fetch.h`
 
-Per‑header quick descriptions:
-
-- `string.h` / `str.h`: String types and helpers without pulling in `std::string`.
-- `ostream.h` / `istream.h`: Output/input stream interfaces for host builds.
-- `sstream.h` / `strstream.h`: String‑backed stream buffers and helpers.
-- `printf.h`: Small, portable formatted print utilities.
-- `json.h`: Safe, ergonomic `fl::json` API with defaulting operator (`|`).
-- `bytestream.h`: Sequential byte I/O abstraction for buffers/streams.
-- `bytestreammemory.h`: In‑memory byte stream implementation.
-- `io.h`: General I/O helpers for files/streams where available.
-- `file_system.h`: Minimal filesystem adapter for host platforms.
-- `fetch.h`: Basic fetch/request helpers for network‑capable hosts.
 ## Comprehensive Module Breakdown
 
 This section groups headers by domain, explains their role, and shows minimal usage snippets. Names shown are representative; see the header list above for the full inventory.
 
 ### Containers and Views
 
-- Sequence and associative containers: `vector.h`, `deque.h`, `queue.h`, `priority_queue.h`, `set.h`, `map.h`, `unordered_set.h`, `hash_map.h`, `hash_set.h`, `rbtree.h`
-- Non‑owning and slicing: `span.h`, `slice.h`, `range_access.h`
+- Sequence and associative containers (`fl/stl/`): `vector.h`, `deque.h`, `queue.h`, `priority_queue.h`, `set.h`, `map.h`, `unordered_map.h`, `unordered_set.h`
+- Non‑owning views (`fl/stl/`): `span.h`, `range_access.h`
 
 Why: Embedded‑aware containers with predictable behavior across platforms. Prefer passing `fl::span<T>` to functions.
 
@@ -320,13 +182,13 @@ size_t count_nonzero(fl::span<const uint8_t> bytes) {
 
 ### Strings and Streams
 
-- Text types and streaming: `string.h`, `str.h`, `ostream.h`, `istream.h`, `sstream.h`, `strstream.h`, `printf.h`
+- Text types and streaming (`fl/stl/`): `string.h`, `ostream.h`, `istream.h`, `strstream.h`, `stdio.h`
 
 Why: Consistent string/stream facilities without pulling in the standard streams.
 
 ```cpp
-#include "fl/string.h"
-#include "fl/sstream.h"
+#include "fl/stl/string.h"
+#include "fl/stl/strstream.h"
 
 fl::string greet(const fl::string& name) {
     fl::sstream ss;
@@ -337,17 +199,18 @@ fl::string greet(const fl::string& name) {
 
 ### Memory and Ownership
 
-- Smart pointers and utilities: `unique_ptr.h`, `shared_ptr.h`, `weak_ptr.h`, `scoped_ptr.h`, `scoped_array.h`, `allocator.h`, `memory.h`, `memfill.h`
+- Smart pointers and utilities (`fl/stl/`): `unique_ptr.h`, `shared_ptr.h`, `weak_ptr.h`, `scoped_ptr.h`, `allocator.h`, `memory.h`
 
 Why: RAII ownership with explicit semantics. Prefer `fl::make_shared<T>()`/`fl::make_unique<T>()` patterns where available, or direct constructors provided by these headers.
 
 ```cpp
-#include "../fl/stl/shared_ptr.h"
+#include "fl/stl/shared_ptr.h"
 
 struct Widget { int value; };
 
 void ownership_example() {
-    fl::shared_ptr<Widget> w(new Widget{123});
+    auto w = fl::make_shared<Widget>();
+    w->value = 123;
     auto w2 = w; // shared ownership
 }
 ```
@@ -376,7 +239,7 @@ void render() {
 
 ### Functional Utilities
 
-- Callables and lists: `fl/stl/function.h`, `functional.h`
+- Callables and lists: `fl/stl/function.h`, `fl/stl/functional.h`
 
 Why: Store callbacks and multicast them safely.
 
@@ -394,21 +257,21 @@ void register_handlers() {
 
 ### Concurrency and Async
 
-- Threads and synchronization: `thread.h`, `mutex.h`, `thread_local.h`
-- Async primitives: `promise.h`, `promise_result.h`, `task.h`
-- Interrupt service routines: `isr.h`
+- Threads and synchronization: `fl/stl/thread.h`, `fl/stl/mutex.h`, `fl/stl/thread_local.h`
+- Async primitives: `fl/task/promise.h`, `fl/task/promise_result.h`, `fl/task/task.h`
+- Interrupt service routines: `fl/stl/isr.h`
 
 Why: Lightweight foundations for parallel work or async orchestration where supported.
 
 ```cpp
 #include "fl/task/promise.h"
 
-fl::task::promise<int> compute_async(); // returns a moveable wrapper around a future-like result
+fl::task::Promise<int> compute_async(); // returns a moveable wrapper around a future-like result
 ```
 
 ### Interrupt Service Routines (ISR)
 
-- Cross-platform ISR API: `isr.h`
+- Cross-platform ISR API: `fl/stl/isr.h`
 
 Why: Unified interrupt handling across ESP32, Teensy, AVR, STM32, and other platforms. Provides timer-based and GPIO-based interrupt attachment with consistent configuration and lifecycle management.
 
@@ -420,17 +283,19 @@ Why: Unified interrupt handling across ESP32, Teensy, AVR, STM32, and other plat
 - User data context passing
 - Platform capabilities query (frequency ranges, priority levels)
 
-**Platform support:**
-- ESP32 (Xtensa/RISC-V): Hardware timer groups, 1 Hz - 80 MHz, priorities 1-7
-- Teensy: IntervalTimer, up to ~150 kHz
-- AVR: Timer1, frequency via prescaler
-- STM32: Hardware timers with NVIC priorities
-- Stub: Software simulation for testing
+**Platform support** (query `get_max_timer_frequency()` and `get_max_priority()` at runtime):
+- ESP32 (Xtensa/RISC-V): hardware timers, 1 Hz - 40 MHz, priorities up to 5 or 7 depending on chip
+- Teensy: IntervalTimer, up to 150 kHz
+- AVR: Timer1, up to `F_CPU / 64`, no priority levels
+- STM32: hardware timers with NVIC priorities
+- RP2040/RP2350, nRF52, SAMD: see `src/platforms/arm/*/isr_*.hpp`
+- Stub: software simulation for testing
 
 Basic timer interrupt example:
 
 ```cpp
 #include "fl/stl/isr.h"
+#include "fl/log/log.h"  // FL_DBG, FL_WARN
 
 // Counter updated from ISR (use atomic or volatile for shared state)
 static volatile uint32_t tick_count = 0;
@@ -464,6 +329,7 @@ Advanced example with user data and enable/disable:
 
 ```cpp
 #include "fl/stl/isr.h"
+#include "fl/log/log.h"  // FL_DBG, FL_WARN
 
 struct ISRContext {
     volatile uint32_t count;
@@ -515,6 +381,7 @@ GPIO interrupt example:
 
 ```cpp
 #include "fl/stl/isr.h"
+#include "fl/log/log.h"  // FL_DBG, FL_WARN
 
 static void button_isr(void* user_data) {
     // Handle button press (keep this fast!)
@@ -541,6 +408,7 @@ Platform capability queries:
 
 ```cpp
 #include "fl/stl/isr.h"
+#include "fl/log/log.h"  // FL_DBG, FL_WARN
 
 void print_platform_info() {
     FL_DBG("Platform: " << fl::isr::get_platform_name());
@@ -560,7 +428,7 @@ void print_platform_info() {
 - No dynamic memory allocation (malloc/free)
 - On ESP32: set `ISR_FLAG_IRAM_SAFE` only if the handler and everything it calls or reads is in RAM (`IRAM_ATTR`, `DRAM_ATTR`); otherwise a flash write during the interrupt crashes
 - Use atomic types or proper synchronization for shared state
-- Platform-specific restrictions may apply (see `fl/isr.h` for details)
+- Platform-specific restrictions may apply (see `fl/stl/isr/constants.h` for details)
 
 **Priority guidelines:**
 - `ISR_PRIORITY_LOW` (1): Non-critical background tasks
@@ -568,16 +436,16 @@ void print_platform_info() {
 - `ISR_PRIORITY_HIGH` (3): Critical timing-sensitive operations (recommended max)
 - `ISR_PRIORITY_CRITICAL` (4+): Experimental, may require assembly on some platforms
 
-See `src/fl/isr.h` for complete API documentation and platform-specific configuration flags.
+See `src/fl/stl/isr/handler.h` and `src/fl/stl/isr/constants.h` for complete API documentation and platform-specific configuration flags.
 
 ### Category-Based Logging
 
-- Category logging system: `log.h`, integrated via `dbg.h`
+- Category logging system: `fl/log/log.h`
 
-**What it is:** A compile-time selective logging system that enables detailed diagnostics for specific subsystems (SPI, RMT, I2S, GPIO, PIO, DMA, TIMER, and many more) with **zero overhead when disabled**. Unlike `FL_DBG` (general-purpose), category logging provides structured, category-specific diagnostics by enabling only the categories you need.
+**What it is:** A compile-time selective logging system that enables detailed diagnostics for specific subsystems (SPI, RMT, PARLIO, audio, interrupts, FlexIO, ObjectFLED) with **zero overhead when disabled**. Unlike `FL_DBG` (general-purpose), category logging enables only the categories you need.
 
 **Key features:**
-- **Compile-time control**: Enable/disable categories via preprocessor defines (`-DFASTLED_LOG_<CATEGORY>_ENABLED`)
+- **Compile-time control**: Enable/disable categories via preprocessor defines (`-DFASTLED_LOG_<CATEGORY>_ENABLED`; `FL_LOG_<CATEGORY>_ENABLED` also works)
 - **Zero overhead disabled**: Disabled categories compile to nothing (~0 bytes, ~0 cycles)
 - **Stream formatting**: Same syntax as `FL_WARN`: `FL_LOG_SPI("msg: " << value)`
 - **No runtime state**: Clean, stateless implementation with zero memory overhead
@@ -592,6 +460,9 @@ Hardware interfaces:
 - `FL_LOG_FLEXIO` - Teensy 4.x FlexIO peripheral
 - `FL_LOG_OBJECTFLED` - Teensy 4.x ObjectFLED DMA
 
+Other:
+- `FL_LOG_AUDIO` - Audio pipeline
+- `FL_LOG_INTERRUPT` - Interrupt handling
 
 **Comparison with alternatives:**
 
@@ -599,13 +470,13 @@ Hardware interfaces:
 |---------|----------|-----------|-----------|
 | Purpose | General debug | Critical warnings | Category diagnostics |
 | Selective enable | No (all-or-nothing) | No | Yes (per-category) |
-| Default state | Memory-dependent | Always enabled | Always disabled |
+| Default state | Memory-dependent | Memory-dependent | Disabled |
 | Memory | ~5KB | Variable | 0 bytes |
 | Control mechanism | Compile-time | N/A | Compile-time only |
 
 **How to enable logging:**
 
-Add to `platformio.ini` or Arduino IDE build flags:
+Add to your build flags:
 
 ```ini
 # Enable SPI logging code
@@ -614,14 +485,8 @@ build_flags = -DFASTLED_LOG_SPI_ENABLED
 # Enable multiple categories
 build_flags =
     -DFASTLED_LOG_SPI_ENABLED
-    -DFASTLED_LOG_I2S_ENABLED
-    -DFASTLED_LOG_TIMER_ENABLED
-
-# Enable multiple categories (alternative syntax)
-build_flags =
-    -DFASTLED_LOG_SPI_ENABLED
     -DFASTLED_LOG_RMT_ENABLED
-    -DFASTLED_LOG_VIDEO_ENABLED
+    -DFASTLED_LOG_AUDIO_ENABLED
 ```
 
 **Logging in your code:**
@@ -630,59 +495,59 @@ build_flags =
 #include "fl/log/log.h"
 
 void myCustomDriver::initialize(uint32_t freq_hz) {
-    FL_LOG_I2S("I2S initialized");
-    FL_LOG_I2S("  Frequency: " << freq_hz << " Hz");
-    FL_LOG_I2S("  Buffer size: " << mBufferSize << " bytes");
+    FL_LOG_SPI("SPI initialized");
+    FL_LOG_SPI("  Frequency: " << freq_hz << " Hz");
+    FL_LOG_SPI("  Buffer size: " << mBufferSize << " bytes");
 }
 
 void myCustomDriver::transmit(fl::span<const uint8_t> data) {
-    FL_LOG_I2S("Transmitting " << data.size() << " bytes");
+    FL_LOG_SPI("Transmitting " << data.size() << " bytes");
 }
 ```
 
 **Implementation details:**
 - Pure compile-time control via preprocessor
-- Zero-overhead disabled logs: Compile to `FL_DBG_NO_OP(...)` → eliminated by optimizer
+- Zero-overhead disabled logs: arguments are not emitted; the optimizer removes the statement
 - Enabled logs: Direct output to `FL_WARN`
 - No runtime state, no memory overhead, no performance cost
 - Users can implement their own runtime control if needed via wrapper functions
 
 ### Math, Random, and DSP
 
-- Core math and helpers: `math.h`, `math_macros.h`, `math/sin32.h`, `random.h`, `map_range.h`
-- Color math: `gamma.h`, `gradient.h`, `colorutils.h`, `colorutils_misc.h`, `hsv.h`, `hsv16.h`, `fill.h`
-- FFT and analysis: `fft.h`, `fft_impl.h`
+- Core math and helpers: `fl/math/math.h`, `fl/math/sin32.h`, `fl/math/random.h`
+- Color math: `fl/gfx/gradient.h`, `colorutils.h`, `colorutils_misc.h`, `hsv.h`, `hsv16.h`, `fill.h`
+- FFT and analysis: `fl/audio/fft/fft.h`
 
 Why: Efficient numeric operations for LED effects, audio reactivity, and transforms.
 
 ```cpp
-#include "fl/gamma.h"
+#include "fl/gfx/colorutils.h"
 
 uint8_t apply_gamma(uint8_t v) {
-    return fl::gamma::correct8(v);
+    return fl::applyGamma_video(v, 2.2f);
 }
 ```
 
 ### Geometry and Grids
 
-- Basic geometry: `point.h`, `geometry.h`
-- Grid traversal and simplification: `grid.h`, `traverse_grid.h`, `line_simplification.h`
+- Basic geometry: `fl/math/geometry.h`
+- Grid traversal and simplification: `fl/math/grid.h`, `fl/math/traverse_grid.h`, `fl/math/line_simplification.h`
 
 Why: Building blocks for 2D/3D layouts and path operations.
 
 ### Graphics, Rasterization, and Resampling
 
-- Raster and buffers: `raster.h`, `raster_sparse.h`, `rectangular_draw_buffer.h`
-- Screen mapping and tiling: `screenmap.h`, `tile2x2.h`, `xmap.h`, `xymap.h`
-- Paths and renderers: `xypath.h`, `xypath_impls.h`, `xypath_renderer.h`, `traverse_grid.h`
-- Resampling and effects: `downscale.h`, `upscale.h`, `supersample.h`
+- Raster and buffers: `fl/gfx/raster.h`, `raster_sparse.h`, `rectangular_draw_buffer.h`
+- Screen mapping and tiling: `fl/math/screenmap.h`, `fl/gfx/tile2x2.h`, `fl/math/xmap.h`, `fl/math/xymap.h`
+- Paths and renderers: `fl/gfx/xypath.h`, `xypath_impls.h`, `xypath_renderer.h`, `fl/math/traverse_grid.h`
+- Resampling and effects: `fl/gfx/downscale.h`, `fl/gfx/upscale.h`, `fl/math/supersample.h`
 
 Why: Efficient frame manipulation for LED matrices and coordinate spaces.
 
 ```cpp
-#include "fl/downscale.h"
+#include "fl/gfx/downscale.h"
 
-// Downscale a high‑res buffer to a target raster (API varies by adapter)
+// fl::downscale(src, srcXY, dst, dstXY);  // CRGB buffers plus their XYMaps
 ```
 
 #### Graphics Deep Dive
@@ -690,7 +555,7 @@ Why: Efficient frame manipulation for LED matrices and coordinate spaces.
 This section explains how the major graphics utilities fit together and how to use them effectively for high‑quality, high‑performance rendering on LED strips, matrices, and complex shapes.
 
 - **Wave simulation (1D/2D)**
-  - Headers: `wave_simulation.h`, `wave_simulation_real.h`
+  - Headers: `fl/math/wave/wave_simulation.h`, `wave_simulation_real.h`
   - Concepts:
     - Super‑sampling for quality: choose `SuperSample` factors to run an internal high‑resolution simulation and downsample for display.
     - Consistent speed at higher quality: call `setExtraFrames(u8)` to update the simulation multiple times per frame to maintain perceived speed when super‑sampling.
@@ -700,7 +565,7 @@ This section explains how the major graphics utilities fit together and how to u
     - Prefer `getu8(...)` when feeding color functions or gradients on constrained devices.
 
 - **fl::Leds – array and mapped matrix**
-  - Header: `leds.h`; mapping: `xymap.h`
+  - Header: `fl/gfx/leds.h`; mapping: `fl/math/xymap.h`
   - `fl::Leds` wraps a `CRGB*` so you can treat it as:
     - A plain `CRGB*` via implicit conversion for classic FastLED APIs.
     - A 2D surface via `operator()(x, y)` that respects an `XYMap` (serpentine, line‑by‑line, LUT, or custom function).
@@ -712,7 +577,7 @@ This section explains how the major graphics utilities fit together and how to u
     - `operator[]` exposes row‑major access when the map is serpentine or line‑by‑line.
 
 - **Matrix mapping (XYMap)**
-  - Header: `xymap.h`
+  - Header: `fl/math/xymap.h`
   - Create maps for common layouts:
     - `XYMap::constructSerpentine(w, h)` for typical pre‑wired panels.
     - `XYMap::constructRectangularGrid(w, h)` for row‑major matrices.
@@ -723,7 +588,7 @@ This section explains how the major graphics utilities fit together and how to u
     - `has(x, y)` tests bounds; `toScreenMap()` converts to a float UI mapping.
 
 - **XY paths and path rendering (xypath)**
-  - Headers: `xypath.h`, `xypath_impls.h`, `xypath_renderer.h`, helpers in `tile2x2.h`, `transform.h`.
+  - Headers: `fl/gfx/xypath.h`, `xypath_impls.h`, `xypath_renderer.h`, helpers in `fl/gfx/tile2x2.h`, `fl/math/transform.h`.
   - Purpose: parameterized paths in 
     \([0,1] \to (x,y)\) for drawing lines/curves/shapes with subpixel precision.
   - Ready‑made paths: point, line, circle, heart, Archimedean spiral, rose curves, phyllotaxis, Gielis superformula, and Catmull‑Rom splines with editable control points.
@@ -735,7 +600,7 @@ This section explains how the major graphics utilities fit together and how to u
     - `setDrawBounds(w, h)` and `setTransform(TransformFloat)` control framing and animation transforms.
 
 - **Subpixel “splat” rendering (Tile2x2)**
-  - Header: `tile2x2.h`
+  - Header: `fl/gfx/tile2x2.h`
   - Concept: represent a subpixel footprint as a 2×2 tile of coverage values (u8 alphas). When a subpixel position moves between LEDs, neighboring LEDs get proportional contributions.
   - Use cases:
     - `Tile2x2_u8::draw(color, xymap, out)` to composite with color per‑pixel.
@@ -743,14 +608,14 @@ This section explains how the major graphics utilities fit together and how to u
     - Wrapped tiles: `Tile2x2_u8_wrap` supports cylindrical wrap with interpolation for continuous effects.
 
 - **Downscale**
-  - Header: `downscale.h`
+  - Header: `fl/gfx/downscale.h`
   - Purpose: resample from a higher‑resolution buffer to a smaller target, preserving features.
   - APIs:
     - `downscale(src, srcXY, dst, dstXY)` general case.
     - `downscaleHalf(...)` optimized 2× reduction (square or mapped) used automatically when sizes match.
 
 - **Upscale**
-  - Header: `upscale.h`
+  - Header: `fl/gfx/upscale.h`
   - Purpose: bilinear upsampling from a low‑res buffer to a larger target.
   - APIs:
     - `upscale(input, output, inW, inH, xyMap)` auto‑selects optimized paths.
@@ -758,16 +623,18 @@ This section explains how the major graphics utilities fit together and how to u
     - Float reference versions exist for validation.
 
 - **Corkscrew (cylindrical projection)**
-  - Header: `corkscrew.h`
+  - Header: `fl/gfx/corkscrew.h`
   - Goal: draw into a rectangular buffer and project onto a tightly wrapped helical/cylindrical LED layout.
-  - Inputs and sizing:
-    - `CorkscrewInput{ totalTurns, numLeds, Gap, invert }` defines geometry; helper `calculateWidth()/calculateHeight()` provide rectangle dimensions for buffer allocation.
+  - Construction:
+    - `fl::Corkscrew(totalTurns, numLeds, invert = false, gap = fl::Gap())` owns its pixel buffer.
+    - `fl::Corkscrew(totalTurns, fl::span<CRGB> dstPixels, ...)` writes into your LED array. The array must outlive the `Corkscrew`.
+    - `cylinderWidth()` / `cylinderHeight()` give the rectangle dimensions.
   - Mapping and iteration:
-    - `Corkscrew::at_exact(i)` returns the exact position for LED i; `at_wrap(float)` returns a wrapped `Tile2x2_u8_wrap` footprint for subpixel‑accurate sampling.
-    - Use `toScreenMap(diameter)` to produce a `ScreenMap` for UI overlays or browser visualization.
+    - `at_exact(i)` returns the position for LED i; `at_wrap(float)` returns a wrapped `Tile2x2_u8_wrap` footprint for subpixel‑accurate sampling.
+    - `toScreenMap(diameter)` produces a `ScreenMap` for UI overlays or browser visualization.
   - Rectangular buffer integration:
-    - `getBuffer()/data()` provide a lazily‑initialized rectangle; `fillBuffer/clearBuffer` manage it.
-    - `readFrom(source_grid, use_multi_sampling)` projects from a high‑def source grid to the corkscrew using multi‑sampling for quality.
+    - `surface()` returns the lazily created `fl::Grid<CRGB>` to draw on; `fillInputSurface(color)` and `clear()` manage it.
+    - `draw(use_multi_sampling = true)` projects the surface onto the LED pixels; `data()` / `rawData()` expose them.
 
   - Examples
 
@@ -775,26 +642,21 @@ This section explains how the major graphics utilities fit together and how to u
 
     ```cpp
     #include <FastLED.h>
-    #include "fl/math/corkscrew.h"
-    #include "fl/grid.h"
-    #include "fl/time.h"
+    #include "fl/gfx/corkscrew.h"
+    #include "fl/math/grid.h"
 
     // Your physical LED buffer
     constexpr uint16_t NUM_LEDS = 144;
     CRGB leds[NUM_LEDS];
 
-    // Define a corkscrew geometry (e.g., 19 turns tightly wrapped)
-    fl::Corkscrew::Input input(/*totalTurns=*/19.0f, /*numLeds=*/NUM_LEDS);
-    fl::Corkscrew cork(input);
-
-    // A simple rectangular source grid to draw into (unwrapped cylinder)
-    // Match the corkscrew's recommended rectangle
-    const uint16_t W = cork.cylinder_width();
-    const uint16_t H = cork.cylinder_height();
-    fl::Grid<CRGB> rect(W, H);
+    // 19 turns; projects straight into `leds`
+    fl::Corkscrew cork(19.0f, fl::span<CRGB>(leds, NUM_LEDS));
 
     void draw_pattern(uint32_t t_ms) {
-        // Example: time‑animated gradient on the unwrapped cylinder
+        // Time-animated gradient on the unwrapped cylinder
+        fl::Grid<CRGB>& rect = cork.surface();
+        const uint16_t W = cork.cylinderWidth();
+        const uint16_t H = cork.cylinderHeight();
         for (uint16_t y = 0; y < H; ++y) {
             for (uint16_t x = 0; x < W; ++x) {
                 uint8_t hue = uint8_t((x * 255u) / (W ? W : 1)) + uint8_t((t_ms / 10) & 0xFF);
@@ -803,103 +665,55 @@ This section explains how the major graphics utilities fit together and how to u
         }
     }
 
-    void project_to_strip() {
-        // For each LED index i on the physical strip, sample the unwrapped
-        // rectangle using the subpixel footprint from at_wrap(i)
-        for (uint16_t i = 0; i < NUM_LEDS; ++i) {
-            auto tile = cork.at_wrap(float(i));
-            // tile.at(u,v) gives {absolute_pos, alpha}
-            // Blend the 2x2 neighborhood from the rectangular buffer
-            uint16_t r = 0, g = 0, b = 0, a_sum = 0;
-            for (uint16_t vy = 0; vy < 2; ++vy) {
-                for (uint16_t vx = 0; vx < 2; ++vx) {
-                    auto entry = tile.at(vx, vy); // pair<vec2i16, u8>
-                    const auto pos = entry.first; // absolute cylinder coords
-                    const uint8_t a = entry.second; // alpha 0..255
-                    if (pos.x >= 0 && pos.x < int(W) && pos.y >= 0 && pos.y < int(H) && a > 0) {
-                        const CRGB& c = rect(uint16_t(pos.x), uint16_t(pos.y));
-                        r += uint16_t(c.r) * a;
-                        g += uint16_t(c.g) * a;
-                        b += uint16_t(c.b) * a;
-                        a_sum += a;
-                    }
-                }
-            }
-            if (a_sum == 0) {
-                leds[i] = CRGB::Black;
-            } else {
-                leds[i].r = uint8_t(r / a_sum);
-                leds[i].g = uint8_t(g / a_sum);
-                leds[i].b = uint8_t(b / a_sum);
-            }
-        }
-    }
-
     void setup() {
         FastLED.addLeds<WS2812B, 5, GRB>(leds, NUM_LEDS);
     }
 
     void loop() {
-        uint32_t t = fl::millis();
-        draw_pattern(t);
-        project_to_strip();
+        draw_pattern(fl::millis());
+        cork.draw();  // surface -> leds
         FastLED.show();
     }
     ```
 
-    2) Automate with task::before_frame (draw right before render)
+    2) Automate with `fl::task::before_frame` (draw right before render)
 
-    Use the per‑frame task API; no direct EngineEvents binding is needed. Per‑frame tasks are scheduled via `fl::task` and integrated with the frame lifecycle by the async system.
+    Replace `loop()` above with a per-frame task; no direct EngineEvents binding is needed.
 
     ```cpp
-    #include <FastLED.h>
-    #include "fl/math/corkscrew.h"
-    #include "fl/grid.h"
-
-    constexpr uint16_t NUM_LEDS = 144;
-    CRGB leds[NUM_LEDS];
-
-    fl::Corkscrew cork(fl::Corkscrew::Input(19.0f, NUM_LEDS));
-    const uint16_t W = cork.cylinder_width();
-    const uint16_t H = cork.cylinder_height();
-    fl::Grid<CRGB> rect(W, H);
-
-    static void draw_pattern(uint32_t t_ms, fl::Grid<CRGB>& dst);
-    static void project_to_strip(const fl::Corkscrew& c, const fl::Grid<CRGB>& src, CRGB* out, uint16_t n);
+    #include "fl/task/task.h"
 
     void setup() {
         FastLED.addLeds<WS2812B, 5, GRB>(leds, NUM_LEDS);
 
-        // Register a before_frame task that runs immediately before each render
-        fl::task::before_frame().then([&](){
-            uint32_t t = fl::millis();
-            draw_pattern(t, rect);
-            project_to_strip(cork, rect, leds, NUM_LEDS);
+        // Runs immediately before each render
+        fl::task::before_frame().then([]() {
+            draw_pattern(fl::millis());
+            cork.draw();
         });
     }
 
     void loop() {
-        // The before_frame task is invoked automatically at the right time
         FastLED.show();
     }
     ```
 
     - The manual approach gives explicit control each frame.
-    - The `task::before_frame()` approach schedules recurring work just‑in‑time before rendering without manual event wiring. Use `task::after_frame()` for recurring post‑render work; keep the returned handle and call `.cancel()` to stop either task.
+    - `fl::task::before_frame()` schedules recurring work just‑in‑time before rendering. Use `fl::task::after_frame()` for recurring post‑render work; keep the returned handle and call `.cancel()` to stop either task.
 
 - **High‑definition HSV16**
-  - Headers: `hsv16.h`, implementation in `hsv16.cpp`
+  - Headers: `fl/gfx/hsv16.h`, implementation in `hsv16.cpp.hpp`
   - `fl::HSV16` stores 16‑bit H/S/V for high‑precision conversion to `CRGB` without banding; construct from `CRGB` or manually, and convert via `ToRGB()` or implicit cast.
   - Color boost:
     - `HSV16::colorBoost(EaseType saturation_function, EaseType luminance_function)` applies a saturation‑space boost similar to gamma, tuned separately for saturation and luminance to counter LED gamut/compression (e.g., WS2812).
 
 - **Easing functions (accurate 8/16‑bit)**
-  - Header: `ease.h`
+  - Header: `fl/math/ease.h`
   - Accurate ease‑in/out functions with 8‑ and 16‑bit variants for quad/cubic/sine families, plus dispatchers: `ease8(type, ...)`, `ease16(type, ...)`.
   - Use to shape animation curves, palette traversal, or time alpha outputs.
 
 - **Time alpha**
-  - Header: `time_alpha.h`
+  - Header: `fl/math/time_alpha.h`
   - Helpers for time‑based interpolation: `time_alpha8/16/f` compute progress in a window `[start, end]`.
   - Stateful helpers:
     - `TimeRamp(rise, latch, fall)` for a full rise‑hold‑fall cycle.
@@ -908,7 +722,7 @@ This section explains how the major graphics utilities fit together and how to u
 
 ### JSON Utilities
 
-- Safe JSON access: `json.h`
+- Safe JSON access: `fl/stl/json.h`
 
 Why: Ergonomic, crash‑resistant access with defaulting operator (`|`). Prefer the `fl::json` API for new code.
 
@@ -919,20 +733,18 @@ bool enabled = cfg["enabled"] | false;
 
 ### I/O and Filesystem
 
-- Basic I/O and streams: `io.h`, `ostream.h`, `istream.h`, `sstream.h`, `printf.h`
-- Filesystem adapters: `file_system.h`
+- Basic I/O and streams: `fl/stl/ostream.h`, `istream.h`, `strstream.h`, `stdio.h`
+- Filesystem adapters: `fl/system/file_system.h`
 
 Why: Cross‑platform text formatting, buffered I/O, and optional file access on host builds.
 
 ### Algorithms and Utilities
 
-- Algorithms and transforms: `algorithm.h`, `transform.h`, `range_access.h`
-- Compile‑time utilities: `type_traits.h`, `tuple.h`, `variant.h`, `optional.h`, `utility.h`, `initializer_list.h`, `template_magic.h`, `types.h`, `stdint.h`
-- Platform shims and control: `compiler_control.h`, `force_inline.h`, `virtual_if_not_avr.h`, `has_define.h`, `register.h`, `warn.h`, `trace.h`, `dbg.h`, `assert.h`, `unused.h`, `export.h`, `dll.h`
+- Algorithms (`fl/stl/`): `algorithm.h`, `range_access.h`
+- Compile‑time utilities (`fl/stl/`): `type_traits.h`, `tuple.h`, `variant.h`, `optional.h`, `utility.h`, `initializer_list.h`, `int.h`, `stdint.h`
+- Platform shims and control: `fl/stl/compiler_control.h`, `fl/stl/assert.h`, `fl/system/trace.h`, `fl/system/export.h`, `fl/system/dll.h`
 
 Why: Familiar patterns with embedded‑appropriate implementations and compiler‑portable controls.
-
-### Audio and Reactive Systems
 
 ### UI System (JSON UI)
 
@@ -940,11 +752,11 @@ FastLED includes a JSON‑driven UI layer that can expose controls (sliders, but
 
 - **Availability by platform**
   - **AVR and other low‑memory chipsets**: disabled by default. The UI is not compiled in on constrained targets.
-  - **WASM build**: enabled. The web UI is available and connects to the running sketch.
+  - **WASM build**: enabled. The web UI is available and connects to the running sketch. The host stub build also enables it.
   - **Other platforms**: can be enabled if the platform supplies a bridge. See `platforms/ui_defs.h` for the compile‑time gate and platform includes.
 
 - **Key headers and switches**
-  - `platforms/ui_defs.h`: controls `FASTLED_USE_JSON_UI` (defaults to 1 on WASM, 0 elsewhere).
+  - `platforms/ui_defs.h`: controls `FASTLED_USE_JSON_UI` (defaults to 1 on WASM and the host stub, 0 elsewhere).
   - `fl/ui/ui.h`: C++ UI element classes (UISlider, UIButton, UICheckbox, UINumberField, UIDropdown, UITitle, UIDescription, UIHelp, UIAudio, UIGroup).
   - `platforms/shared/ui/json/ui_manager.h`: platform‑agnostic JSON UI manager that integrates with `EngineEvents`.
   - `platforms/shared/ui/json/readme.md`: implementation guide and JSON protocol.
@@ -958,9 +770,8 @@ FastLED includes a JSON‑driven UI layer that can expose controls (sliders, but
 
 - **Registering handlers to send/receive JSON**
   - Platform bridge constructs the manager with a function that forwards JSON to the UI:
-    - `JsonUiManager(Callback updateJs)` where `updateJs(const char*)` transports JSON to the front‑end (WASM example uses JS bindings in `src/platforms/wasm/ui.cpp`).
-  - To receive UI updates from the front‑end, call:
-    - `MyPlatformUiManager::instance().updateUiComponents(json_str)` to queue changes; `onEndFrame()` applies them.
+    - `JsonUiManager(Callback updateJs)` where `updateJs(const char*)` transports JSON to the front‑end (WASM example uses JS bindings in `src/platforms/wasm/ui.cpp.hpp`).
+  - To receive UI updates from the front‑end, call `updateUiComponents(json_str)` on your manager to queue changes; `onEndFrame()` applies them.
 
 - **Sketch‑side usage examples**
 
@@ -1019,26 +830,24 @@ FastLED includes a JSON‑driven UI layer that can expose controls (sliders, but
   - The manager defers application until the end of the current frame via `onEndFrame()` to ensure consistency.
 
 - **WASM specifics**
-  - WASM builds provide the web UI and JS glue (see `src/platforms/wasm/ui.cpp` and `src/platforms/wasm/compiler/modules/ui_manager.js`).
+  - WASM builds provide the web UI and JS glue (see `src/platforms/wasm/ui.cpp.hpp`).
   - Element definitions may be routed directly to the browser UI manager to avoid feedback loops; updates are logged to an inspector, and inbound messages drive `updateUiComponents`.
 
 - **Enabling on other platforms**
-  - Implement a platform UI manager using `JsonUiManager` and provide the two weak functions the UI elements call:
-    - `void addJsonUiComponent(fl::weak_ptr<JsonUiInternal>)`
-    - `void removeJsonUiComponent(fl::weak_ptr<JsonUiInternal>)`
-  - Forward platform UI events into `updateUiComponents(jsonStr)`.
+  - Call `fl::setJsonUiHandlers(updateJs)` (`platforms/shared/ui/json/ui.h`) with your transport function. The shared code already implements `addJsonUiComponent` / `removeJsonUiComponent`.
+  - It returns a function; pass incoming UI JSON from your platform to it.
   - Ensure `EngineEvents` are active so UI updates are exported and applied on frame boundaries.
 
-- Audio adapters and analysis: `audio.h`, `audio_reactive.h`
-- Engine hooks: `engine_events.h`
+- Audio adapters and analysis: `fl/audio/audio.h`, `fl/audio/audio_reactive.h`
+- Engine hooks: `fl/system/engine_events.h`
 
 Why: Build effects that respond to input signals.
 
 ### Miscellaneous and Specialized
 
-- Wave simulation: `wave_simulation.h`, `wave_simulation_real.h`
-- Screen and LED glue: `leds.h`, `screenmap.h`
-- Path/visual experimentation: `corkscrew.h`
+- Wave simulation: `fl/math/wave/wave_simulation.h`, `wave_simulation_real.h`
+- Screen and LED glue: `fl/gfx/leds.h`, `fl/math/screenmap.h`
+- Path/visual experimentation: `fl/gfx/corkscrew.h`
 
 ---
 
@@ -1053,7 +862,7 @@ Why: Build effects that respond to input signals.
 
 - Treat `fl::` as an embedded‑friendly STL. Many concepts mirror the standard library but are tuned for constrained targets and consistent compiler support.
 - When designing APIs, prefer non‑owning views (`fl::span<T>`) for input parameters and explicit ownership types for storage.
-- Use `compiler_control.h` macros for warning control and portability instead of raw pragmas.
+- Use `fl/stl/compiler_control.h` macros for warning control and portability instead of raw pragmas.
 
 ---
 

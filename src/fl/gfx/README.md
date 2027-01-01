@@ -186,7 +186,7 @@ fl::span<CRGB> buf(leds, 256);
 fl::CanvasRGB canvas(buf, 16, 16);
 ```
 
-`CanvasRGB` is a convenience alias for `Canvas<CRGB>`. For other pixel
+`CanvasRGB` is the convenience class for `Canvas<CRGB>` (it is not a type alias, so it does not convert to `Canvas<CRGB>&`). For other pixel
 types, use `Canvas<T>` directly (see [Section 7](#7-custom-pixel-types)).
 
 ### Reading and writing pixels
@@ -213,7 +213,9 @@ memset(leds, 0, sizeof(leds));      // clear to black
 canvas.drawDisc(CRGB::Red, ...);    // draw on clean slate
 ```
 
-This is intentional. Additive blending lets you layer shapes naturally:
+This is intentional. Each draw function also takes an optional trailing
+`fl::DrawMode` (`DRAW_MODE_BLEND` is the default, `DRAW_MODE_OVERWRITE`
+replaces pixels instead of adding). Additive blending lets you layer shapes naturally:
 
 ```cpp
 memset(leds, 0, sizeof(leds));
@@ -325,15 +327,15 @@ same type** — don't mix `float` and `s16x16`.
 s16x16 a(3.25f);
 
 // From an integer (no fractional part)
-s16x16 b(10.0f);       // use float literal, not bare int
+s16x16 b(10);          // integer constructor
 
 // From raw fixed-point representation (advanced)
 s16x16 c = s16x16::from_raw(0x00048000);  // 4.5 in 16.16
 ```
 
-Always use **float literals** (`3.25f`, not `3.25` or `3`) when
-constructing `s16x16`. The constructor is `explicit`, so implicit
-conversions from `int` or `double` won't compile.
+The constructors are `explicit`, so implicit conversions such as
+`s16x16 x = 3.25f;` won't compile. Write `s16x16 x(3.25f);`, and prefer
+float literals (`3.25f`) over `double` ones.
 
 ### Arithmetic
 
@@ -360,7 +362,7 @@ s16x16 v(7.25f);
 
 int   i = v.to_int();       // 7  (truncates fractional part)
 float f = v.to_float();     // 7.25
-i32 raw = v.raw();           // underlying 16.16 representation
+fl::i32 raw = v.raw();           // underlying 16.16 representation
 ```
 
 ### Drawing with fixed-point
@@ -486,8 +488,10 @@ out-of-bounds writes:
 
 | Input | Behavior |
 |-------|----------|
-| Zero radius or thickness | Draws nothing |
-| Zero-length line | Draws nothing |
+| `drawDisc` with zero radius, `drawStrokeLine` with zero thickness | Draws nothing |
+| `drawRing` with zero thickness | Still draws a soft antialiased circle |
+| Zero-length `drawStrokeLine` | Draws nothing |
+| Zero-length `drawLine` | Still draws the point |
 | Fewer than 3 polygon vertices, or all collinear | Draws nothing |
 | More than MAXN polygon vertices | Truncated to the first MAXN (default 32, or 8 on small-stack targets without a large enough `fl::scratch` arena) |
 | Center off-screen | Clips to canvas bounds |
@@ -527,8 +531,8 @@ complete in under 100ms — roughly 10,000 calls/sec in release mode.
 
 | File | What's in it |
 |------|-------------|
-| `gfx.h` | Main include — brings in everything below |
+| `gfx.h` | Main include — brings in everything below except `crgb16.h` |
 | `canvas.h` | `Canvas<T>` struct and method declarations |
 | `primitives.h` | Drawing algorithm implementations |
 | `crgb16.h` | `CRGB16` pixel type with `u8x8` channels |
-| `detail/` | Internal helpers (distance LUT, integer math) |
+| `draw_mode.h` | `fl::DrawMode` |

@@ -6,7 +6,7 @@ Cross-platform transport implementations for `fl::Remote` JSON-RPC communication
 
 The transport layer provides **generic I/O** for serial communication. It is **protocol-agnostic** and can work with any JSON-based protocol, not just JSON-RPC.
 
-Factory functions compose the transport layer with the JSON-RPC protocol layer (from `fl/remote/rpc/protocol.h`) to create `RequestSource` and `ResponseSink` callbacks for `fl::Remote`.
+Factory functions in `serial.h` wrap the serial I/O and JSON parsing to create `RequestSource` and `ResponseSink` callbacks for `fl::Remote`.
 
 **Design Goals:**
 - **Separation of Concerns**: Transport (I/O) vs Protocol (JSON-RPC logic)
@@ -27,23 +27,11 @@ Factory functions compose the transport layer with the JSON-RPC protocol layer (
         RequestSource   ResponseSink
                │             │
          ┌─────┴─────────────┴─────┐
-         │  Factory Functions       │  <- Compose layers
-         │  (serial.h)              │
+         │  Factory Functions       │  (serial.h)
          └─────┬──────────────┬─────┘
                │              │
-    ┌──────────┴─────┐ ┌─────┴──────────┐
-    │ Protocol Layer │ │ Protocol Layer │
-    │ (rpc/protocol) │ │ (rpc/protocol) │
-    │ - Normalize    │ │ - Filter       │
-    │   requests     │ │   schemas      │
-    └────────┬───────┘ └───────┬────────┘
-             │                 │
-    ┌────────┴───────┐ ┌───────┴────────┐
-    │ Transport Layer│ │ Transport Layer│
-    │ (serial.h)     │ │ (serial.h)     │
-    │ - Read line    │ │ - Write line   │
-    │ - Parse JSON   │ │ - Serialize    │
-    └────────────────┘ └────────────────┘
+        Read line,        Serialize JSON,
+        parse JSON        write line
 ```
 
 ## Serial Transport
@@ -61,10 +49,12 @@ auto sink = fl::createSerialResponseSink("REMOTE: ");
 // Create Remote with serial transport
 fl::Remote remote(source, sink);
 
-// Register RPC methods
-remote.bind("ping", []() {
-    return "pong";
-});
+void setup() {
+    // Register RPC methods
+    remote.bind("ping", []() {
+        return "pong";
+    });
+}
 
 // Main loop
 void loop() {
@@ -78,8 +68,8 @@ void loop() {
 Creates a `RequestSource` callback that:
 1. Reads lines from `fl::available()` / `fl::read()`
 2. Strips optional prefix from input
-3. Parses JSON-RPC requests
-4. Returns `optional<Json>` (nullopt if no data)
+3. Parses JSON (lines that do not start with `{` are skipped)
+4. Returns `fl::optional<fl::json>` (nullopt if no data)
 
 ```cpp
 auto source = fl::createSerialRequestSource();
@@ -87,9 +77,9 @@ auto source = fl::createSerialRequestSource();
 
 #### `createSerialResponseSink(prefix = "REMOTE: ")`
 Creates a `ResponseSink` callback that:
-1. Formats JSON-RPC responses
-2. Prepends optional prefix
-3. Writes to `fl::println()`
+1. Writes the optional prefix
+2. Serializes the JSON response straight to the serial port
+3. Ends the line with `fl::println()`
 
 ```cpp
 auto sink = fl::createSerialResponseSink("RESULT: ");
@@ -99,8 +89,8 @@ auto sink = fl::createSerialResponseSink("RESULT: ");
 Creates both callbacks in one call:
 
 ```cpp
-auto [source, sink] = fl::createSerialTransport("REMOTE: ");
-fl::Remote remote(source, sink);
+auto transport = fl::createSerialTransport("REMOTE: ");
+fl::Remote remote(transport.first, transport.second);
 ```
 
 ### Custom Serial Adapters
@@ -118,16 +108,17 @@ struct ArduinoSerialOut {
 };
 
 // Use template functions directly
-auto source = []{
+auto source = []() -> fl::optional<fl::json> {
     ArduinoSerialIn serial;
-    auto line = fl::readSerialLine(serial);
+    if (serial.available() <= 0) return fl::nullopt;
+    auto line = fl::readSerialLine(serial, '\n', fl::optional<fl::u32>(1000));
     if (!line.has_value()) return fl::nullopt;
-    return fl::parseJsonRpcRequest(line.value());
+    return fl::json::parse(line.value());
 };
 
 auto sink = [](const fl::json& response) {
     ArduinoSerialOut serial;
-    auto formatted = fl::formatJsonRpcResponse(response, "REMOTE: ");
+    auto formatted = fl::formatJsonResponse(response, "REMOTE: ");
     fl::writeSerialLine(serial, formatted);
 };
 
@@ -148,43 +139,10 @@ auto formatted = fl::formatJsonResponse(response, "REMOTE: ");
 
 **Note:** This is a generic JSON function, not JSON-RPC specific. Works with any JSON object.
 
-## JSON-RPC Protocol Functions
-
-The JSON-RPC specific functions have moved to `fl/remote/rpc/protocol.h`:
-
-### `normalizeJsonRpcRequest(json)` (in rpc/protocol.h)
-Transforms old JSON-RPC format to standard 2.0:
-- Old: `{"function": "test", "args": [...]}`
-- New: `{"method": "test", "params": [...]}`
-
-```cpp
-#include "fl/remote/rpc/protocol.h"
-
-fl::json oldFormat = fl::json::parse(R"({"function": "ping", "args": []})").value();
-fl::json normalized = fl::normalizeJsonRpcRequest(oldFormat);
-// normalized = {"method": "ping", "params": []}
-```
-
-### `filterSchemaResponse(response)` (in rpc/protocol.h)
-Filters schema responses to prevent stack overflow on constrained platforms:
-
-```cpp
-#include "fl/remote/rpc/protocol.h"
-
-// Detects large schema responses (rpc.discover) and replaces with minimal message
-fl::json response = getRpcDiscoverResponse();
-fl::json filtered = fl::filterSchemaResponse(response);
-// If response contains "schema", "openrpc", or "methods" keys,
-// returns minimal response: {"jsonrpc": "2.0", "id": ..., "result": {"message": "...", "methodCount": N}}
-// Otherwise returns original response unchanged
-```
-
-**Use case:** ESP32-C6, ESP8266, and other platforms with limited stack can overflow when serializing large JSON-RPC schema responses.
-
 ## Template Functions (Generic I/O)
 
-### `readSerialLine<SerialIn>(serial, delimiter)`
-Reads line from any serial-like object with `available()` and `read()`:
+### `readSerialLine<SerialIn>(serial, delimiter = '\n', timeoutMs = nullopt)`
+Reads a line from any serial-like object with `read()` (returning -1 when no data). Without a timeout it waits until the delimiter arrives:
 
 ```cpp
 MockSerialIn mock({"hello", "world"});
@@ -203,48 +161,7 @@ fl::writeSerialLine(mock, "test");
 
 ## Testing
 
-```cpp
-#include "fl/remote/transport/serial.h"
-#include <gtest/gtest.h>
-
-TEST(Transport, ParseRequest) {
-    fl::string input = R"({"method": "status", "params": []})";
-    auto request = fl::parseJsonRpcRequest(input);
-
-    ASSERT_TRUE(request.has_value());
-    EXPECT_EQ(request->get("method").as_string().value(), "status");
-}
-
-TEST(Transport, FormatResponse) {
-    fl::json response = fl::json::object();
-    response.set("result", "ok");
-
-    auto formatted = fl::transport::formatJsonRpcResponse(response, "RPC: ");
-
-    EXPECT_TRUE(formatted.find("RPC: ") == 0);
-    EXPECT_TRUE(formatted.find("\"result\":\"ok\"") != fl::string::npos);
-}
-
-TEST(Transport, MockSerial) {
-    struct MockSerial {
-        fl::string buffer = "test\n";
-        size_t pos = 0;
-
-        int available() const { return buffer.size() - pos; }
-        int read() { return pos < buffer.size() ? buffer[pos++] : -1; }
-        void println(const char* s) { output += s; output += '\n'; }
-
-        fl::string output;
-    };
-
-    MockSerial mock;
-    auto line = fl::readSerialLine(mock);
-    EXPECT_EQ(line.value(), "test");
-
-    fl::writeSerialLine(mock, "response");
-    EXPECT_EQ(mock.output, "response\n");
-}
-```
+Unit tests for `fl::Remote` are in `tests/unit/fl/remote/`. Run them with `bash test`.
 
 ## Adding New Transports
 
@@ -258,7 +175,7 @@ To add a new transport (e.g., WebSocket):
        fl::function<void(const fl::json&)> createWsResponseSink(const char* url);
    }
    ```
-3. Reuse parsing functions: `parseJsonRpcRequest`, `formatJsonRpcResponse`
+3. Reuse `fl::json::parse` and `fl::formatJsonResponse`
 4. Add to `_build.cpp.hpp`
 
 ## Platform Support
@@ -277,8 +194,8 @@ The serial transport uses `fl::available()`, `fl::read()`, and `fl::println()` w
 ## Files
 
 - **serial.h** - Public API (factory functions, templates)
-- **serial.cpp.hpp** - Implementation (pure parsing functions)
-- **_build.hpp** - Build integration
+- **serial.cpp.hpp** - Implementation (`formatJsonResponse`)
+- **_build.cpp.hpp** - Build integration
 - **README.md** - This file
 
 ## See Also
