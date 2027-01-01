@@ -20,6 +20,7 @@
 #include "fl/stl/vector.h"
 #include "platforms/esp/32/drivers/spi/channel_driver_spi.h"
 #include "platforms/shared/mock/esp/32/drivers/spi_peripheral_mock.h"
+#include "test_malloc_budget.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -306,6 +307,68 @@ FL_TEST_CASE("ChannelEngineSpi - Routing architecture validation") {
     auto spiData = createSpiChannelData(5, 18);
     FL_CHECK_FALSE(driver.canHandle(spiData));
     CHECK_TRUE(spiData->isSpi());
+}
+
+
+FL_TEST_CASE("ChannelEngineSpi - a frame it cannot group is dropped, not half sent #5941") {
+    auto &mock = detail::SpiPeripheralMock::instance();
+    mock.reset();
+    {
+        ChannelEngineSpi driver(mock);
+        showFrame(driver, mock, 5);
+        int dropped = 0;
+        bool complete = false;
+        for (int allowed = 0; allowed < 64 && !complete; ++allowed) {
+            auto data = createClocklessChannelData(5);
+            const size_t sent = mock.getTransactionCount();
+            driver.enqueue(data);
+            bool refused;
+            {
+                fl_test::MallocBudget budget(allowed);
+                driver.show();
+                refused = budget.refused();
+            }
+            for (int i = 0; i < 100 && driver.poll() != IChannelDriver::DriverState::READY; ++i) {
+                mock.simulateTransactionComplete();
+            }
+            FL_REQUIRE(driver.poll() == IChannelDriver::DriverState::READY);
+            FL_CHECK_FALSE(data->isInUse());
+            if (mock.getTransactionCount() == sent) ++dropped;
+            complete = !refused;
+        }
+        FL_CHECK(complete);
+        FL_CHECK_GT(dropped, 0);
+        const size_t sent = mock.getTransactionCount();
+        showFrame(driver, mock, 5);  // recovers
+        FL_CHECK_EQ(mock.getTransactionCount(), sent + 1);
+    }
+    mock.reset();
+}
+
+FL_TEST_CASE("ChannelEngineSpi - a refused lane configuration leaves the pin single-lane #5941") {
+    auto &mock = detail::SpiPeripheralMock::instance();
+    mock.reset();
+    {
+        ChannelEngineSpi driver(mock);
+        {
+            fl_test::MallocBudget deny;
+            driver.configureMultiLanePins(MultiLanePinConfig(5, 19));
+        }
+        showFrame(driver, mock, 5);
+        // The bus carries MOSI only, so the lane count shows in the flags.
+        FL_REQUIRE_GT(mock.getTransactionHistory().size(), 0u);
+        FL_CHECK_EQ(mock.getTransactionHistory().back().flags, 0u);
+    }
+    mock.reset();
+    {
+        ChannelEngineSpi driver(mock);
+        driver.configureMultiLanePins(MultiLanePinConfig(5, 19));
+        showFrame(driver, mock, 5);
+        FL_REQUIRE_GT(mock.getTransactionHistory().size(), 0u);
+        FL_CHECK_EQ(mock.getTransactionHistory().back().flags,
+                    static_cast<fl::u32>(detail::kSpiTransModeDio));
+    }
+    mock.reset();
 }
 
 } // FL_TEST_FILE

@@ -61,6 +61,11 @@ void ChordDetector::initializeTemplateMap() FL_NO_EXCEPT {
 void ChordDetector::update(shared_ptr<Context> context) FL_NO_EXCEPT {
     u32 timestamp = context->getTimestamp();
 
+    // The constructor stops at the first entry that cannot be stored.
+    if (mTemplateMap.size() < static_cast<fl::size>(kNumChordTemplates)) {
+        initializeTemplateMap();
+    }
+
     // Calculate chroma features
     fl::memcpy(mChroma, context->getChroma().data(), sizeof(mChroma));
     normalizeChroma(mChroma);

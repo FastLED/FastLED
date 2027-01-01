@@ -247,7 +247,13 @@ static bool parseV2SegmentArray(const fl::json& segmentsArr,
                 segment_map.set(static_cast<u16>(i), vec2f{x_array[i], y_array[i]});
             }
         }
-        if (!segmentMaps->try_set(id, fl::move(segment_map))) {
+        const bool shapeStored =
+            !(isWire || isPanel) || n == 0 ||
+            (segment_map.hasShapes() &&
+             segment_map.getShape(0).vertices.size() == n);
+        if (segment_map.getLength() != (isWire || isPanel ? 1 : n) ||
+            !shapeStored ||
+            !segmentMaps->try_set(id, fl::move(segment_map))) {
             if (err) *err = "Out of memory";
             return false;
         }
@@ -407,7 +413,8 @@ bool ScreenMap::ParseJson(const char *jsonStrScreenMap,
         for (size_t i = 0; i < n; i++) {
             segment_map.set(i, vec2f{x_array[i], y_array[i]});
         }
-        if (!segmentMaps->try_set(name, fl::move(segment_map))) {
+        if (segment_map.getLength() != n ||
+            !segmentMaps->try_set(name, fl::move(segment_map))) {
             if (err) *err = "Out of memory";
             return false;
         }
@@ -559,12 +566,26 @@ void ScreenMap::toJsonStr(const fl::flat_map<string, ScreenMap> &segmentMaps,
     *jsonBuffer = doc.to_string();
 }
 
+namespace {
+// Null when the table or its points could not be allocated.
+LUTXYFLOATPtr makeLookUpTable(u32 length) FL_NO_EXCEPT {
+    LUTXYFLOATPtr table = fl::make_shared<LUTXYFLOAT>(length);
+    if (table && !table->getData()) {
+        table.reset();
+    }
+    return table;
+}
+} // namespace
+
 ScreenMap::ScreenMap(u32 length, float mDiameter) FL_NO_EXCEPT
     : length(length), mDiameter(normalizedDiameter(mDiameter)) {
     if (length > 0) {
-        mLookUpTable = fl::make_shared<LUTXYFLOAT>(length);
-        LUTXYFLOAT &lut = *mLookUpTable.get();
-        vec2f *data = lut.getDataMutable();
+        mLookUpTable = makeLookUpTable(length);
+        if (!mLookUpTable) {
+            this->length = 0; // out of memory
+            return;
+        }
+        vec2f *data = mLookUpTable->getDataMutable();
         for (u32 x = 0; x < length; x++) {
             data[x] = {0, 0};
         }
@@ -573,9 +594,12 @@ ScreenMap::ScreenMap(u32 length, float mDiameter) FL_NO_EXCEPT
 
 ScreenMap::ScreenMap(const vec2f *lut, u32 length, float diameter) FL_NO_EXCEPT
     : length(length), mDiameter(normalizedDiameter(diameter)) {
-    mLookUpTable = fl::make_shared<LUTXYFLOAT>(length);
-    LUTXYFLOAT &lut16xy = *mLookUpTable.get();
-    vec2f *data = lut16xy.getDataMutable();
+    mLookUpTable = makeLookUpTable(length);
+    if (!mLookUpTable) {
+        this->length = 0; // out of memory
+        return;
+    }
+    vec2f *data = mLookUpTable->getDataMutable();
     for (u32 x = 0; x < length; x++) {
         data[x] = lut[x];
     }
@@ -584,9 +608,12 @@ ScreenMap::ScreenMap(const vec2f *lut, u32 length, float diameter) FL_NO_EXCEPT
 ScreenMap::ScreenMap(int count, float diameter, fl::function<void(int, vec2f& pt_out)> func) FL_NO_EXCEPT
     : length(count), mDiameter(normalizedDiameter(diameter)) {
     if (count > 0) {
-        mLookUpTable = fl::make_shared<LUTXYFLOAT>(count);
-        LUTXYFLOAT &lut = *mLookUpTable.get();
-        vec2f *data = lut.getDataMutable();
+        mLookUpTable = makeLookUpTable(count);
+        if (!mLookUpTable) {
+            length = 0; // out of memory
+            return;
+        }
+        vec2f *data = mLookUpTable->getDataMutable();
         for (int i = 0; i < count; i++) {
             func(i, data[i]);
         }
@@ -669,12 +696,14 @@ void ScreenMap::setShape(u32 index, Shape::Type type, const vec2f *vertices, u32
                          float thickness) FL_NO_EXCEPT {
     if (!vertices || count == 0) return;
     if (index >= mShapes.size()) mShapes.resize(index + 1);
+    if (index >= mShapes.size()) return; // out of memory
     Shape &shape = mShapes[index];
     shape.type = type;
     shape.thickness = thickness;
     shape.vertices.clear();
     shape.vertices.reserve(count);
     for (u32 i = 0; i < count; ++i) shape.vertices.push_back(vertices[i]);
+    if (shape.vertices.size() != count) shape.vertices.clear(); // out of memory
 }
 
 bool ScreenMap::hasShapes() const FL_NO_EXCEPT { return !mShapes.empty(); }
@@ -752,6 +781,7 @@ bool ScreenMap::hasSourceXYMap() const FL_NO_EXCEPT {
 }
 
 void ScreenMap::addOffset(const vec2f &p) FL_NO_EXCEPT {
+    if (!mLookUpTable) return;
     vec2f *data = mLookUpTable->getDataMutable();
     for (u32 i = 0; i < length; i++) {
         vec2f &curr = data[i];
