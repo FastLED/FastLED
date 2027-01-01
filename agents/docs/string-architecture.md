@@ -12,15 +12,15 @@ bottom one carries non-trivial code.
 
 Convenience aliases over `string_n<N>`:
 
-- **`fl::string_small`** — `string_n<32>`. Use on constrained MCUs where the +32-byte default inline buffer is wasteful.
-- **`fl::string`** — `string_n<FASTLED_STR_INLINED_SIZE>` (default 64) extended with composite formatters. The everywhere-default.
-- **`fl::string_large`** — `string_n<256>`. Use on text-heavy paths where the default's 64-byte cap causes frequent heap promotion.
+- **`fl::string_small`** — `string_n<32>`. Use when you want a 32-byte inline buffer regardless of how `FASTLED_STR_INLINED_SIZE` is set (at the default it is the same size as `fl::string`).
+- **`fl::string`** — `string_n<FASTLED_STR_INLINED_SIZE>` (default 32) extended with composite formatters. The everywhere-default.
+- **`fl::string_large`** — `string_n<256>`. Use on text-heavy paths where the default's 32-byte cap causes frequent heap promotion.
 
 All three are layout-compatible: copy/move/assign between sizes works because the underlying `basic_string` storage policy is uniform. Choosing a size is purely an "expected inline length" tuning knob — exceeding it triggers heap-backed `StringHolder` promotion in either case.
 
 ## Why the template isn't bloat
 
-Each `string_n<N>` instantiation only emits constructor stubs — every one is essentially `: basic_string(mInlineBuffer, N) {}` plus a one-line body that calls a non-template helper on the base (`copy()`, `setLiteral()`, `setSharedHolder()`, etc.). The non-trivial bytes (`write`, `append(i32)`, `find`, `replace`, `resize`, `materialize`) all live in `basic_string` and are compiled exactly once into the FastLED library, then shared by every `N`. The compiler and linker fold identical per-N stubs under COMDAT, so e.g. `string_n<64>` (used everywhere via `fl::string`) is a single set of constructor instantiations no matter how many TUs reference it.
+Each `string_n<N>` instantiation only emits constructor stubs — every one is essentially `: basic_string(mInlineBuffer, N) {}` plus a one-line body that calls a non-template helper on the base (`copy()`, `setLiteral()`, `setSharedHolder()`, etc.). The non-trivial bytes (`write`, `append(i32)`, `find`, `replace`, `resize`, `materialize`) all live in `basic_string` and are compiled exactly once into the FastLED library, then shared by every `N`. The compiler and linker fold identical per-N stubs under COMDAT, so e.g. `string_n<32>` (used everywhere via `fl::string`) is a single set of constructor instantiations no matter how many TUs reference it.
 
 ## Using `basic_string` directly
 
@@ -68,7 +68,7 @@ Per [#2886](https://github.com/FastLED/FastLED/issues/2886#issuecomment-46430813
 fl::basic_string::write(const char*, fl::size)    1,151 B (3 overloads)
 ```
 
-That's `basic_string::write` itself, **not** a template instantiation. The 1.1 KB lives in `src/fl/stl/basic_string.cpp.hpp:193` and comes from the materialize-on-write logic (variant dispatch between inline / heap / literal / view storage modes — see [`basic_string.h::mStorage`](../../src/fl/stl/basic_string.h)). It's already type-erased; the size reflects genuine algorithmic complexity, not duplicated code.
+That's `basic_string::write` itself, **not** a template instantiation. The 1.1 KB lives in `src/fl/stl/basic_string.cpp.hpp` and comes from the materialize-on-write logic (variant dispatch between inline / heap / literal / view storage modes — see [`basic_string.h::mStorage`](../../src/fl/stl/basic_string.h)). It's already type-erased; the size reflects genuine algorithmic complexity, not duplicated code.
 
 ## Storage modes (`basic_string` variant)
 

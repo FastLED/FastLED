@@ -34,9 +34,9 @@ Host C++ tests live in three tiers under `tests/`:
 
 | Tier | Path | How to run | What belongs there |
 |------|------|------------|--------------------|
-| unit | `tests/unit/**` | `bash test`, `bash test --cpp`, `bash test <name>` | Fast doctest suites. The default set. |
-| integration | `tests/integration/**` | `bash test --integration`, or `bash test <name>` | Heavy or slow doctest suites with real pass/fail, e.g. the colorimetric strategy comparison table and the minimp3 SIMD-vs-scalar timing (`mp3_simd_perf`). |
-| profile | `tests/profile/**` | `bash profile <name>` | Standalone benchmark binaries, not doctest suites. |
+| unit | `tests/unit/**` | `bash test`, `bash test --cpp`, `bash test <name>` | Fast test suites. The default set. |
+| integration | `tests/integration/**` | `bash test --integration`, or `bash test <name>` | Heavy or slow test suites with real pass/fail, e.g. the colorimetric strategy comparison table and the minimp3 SIMD-vs-scalar timing (`mp3_simd_perf`). |
+| profile | `tests/profile/**` | `bash profile <name>` | Standalone benchmark binaries, not test suites. |
 
 ```bash
 bash test --cpp                           # unit tier only; integration is not built or run
@@ -71,12 +71,12 @@ When two paths should agree, try this [SLOP-inspired review](external-tools.md#s
 
 ## Test Timeouts and Hang Detection
 
-**Tests automatically timeout after 10 seconds to detect infinite loops and deadlocks.**
+**Tests automatically time out after 20 seconds (by default) to detect infinite loops and deadlocks.**
 
 ### How It Works
 
 1. **Test runs normally** - Internal crash handler provides stack traces if test crashes
-2. **Test hangs** (no output for 10s) - Watchdog detects hang
+2. **Test hangs** (runs past its timeout) - Watchdog detects hang
 3. **Automatic diagnosis** - lldb/gdb attaches and dumps all thread stacks
 4. **Process killed** - Hung process terminated, failure reported with stack traces
 
@@ -84,7 +84,7 @@ When two paths should agree, try this [SLOP-inspired review](external-tools.md#s
 
 ```
 TEST HUNG: test_name
-Exceeded timeout of 10.0s
+Exceeded timeout of 20.0s
 📍 Attaching lldb to hung process (PID 12345)...
 THREAD STACK TRACES:
   * frame #0: infinite_loop() at test.cpp:67
@@ -97,7 +97,7 @@ THREAD STACK TRACES:
 - Fix the issue and re-run the test
 
 **Technical details:**
-- Default timeout: 10 seconds (configured in `tests/meson.build`)
+- Default timeout: 20 seconds; some slow tests get 60 s and the integration tier 300 s (configured in `tests/meson.build`)
 - Signal handler chaining allows both internal dumps AND external debugger access
 - See `docs/signal-handler-chaining.md` and `docs/deadlock-detection.md` for details
 
@@ -108,7 +108,7 @@ THREAD STACK TRACES:
 ```bash
 # ✅ CORRECT - Use clean flag
 bash test --clean                          # Clean and rebuild all tests
-bash test --clean tests/unit/fl/async           # Clean and rebuild specific test
+bash test --clean tests/unit/fl/task/promise           # Clean and rebuild specific test
 bash compile --clean wasm --examples Blink  # Clean and rebuild WASM
 
 # ❌ FORBIDDEN - Never manually delete build caches
@@ -233,7 +233,7 @@ If a compile dies with `the fbuild cache root is owned by another fbuild-daemon 
 
 ```bash
 fbuild daemon kill-all                  # stop the stale daemon
-uv tool install --force fbuild@latest   # un-pin the global tool to the repo's version
+uv tool install --force fbuild@latest   # replace the older global fbuild with the latest release
 fbuild --version                        # must match the repo's .venv fbuild
 ```
 
@@ -295,7 +295,7 @@ FastLED supports fast host-based compilation of `.ino` examples using Meson buil
   - Build directory: `.build/meson-debug-thin/examples/`
   - Header/template code instantiated in consumer DLLs is not checked by ASan in this mode. Use `--debug` for full coverage; CI also runs it on a scheduled/manual path.
 
-- **release**: Optimized production build (`-O2 -DNDEBUG`)
+- **release**: Optimized production build (`-O3 -DNDEBUG -flto=thin`)
   - Build directory: `.build/meson-release/examples/`
   - Binary size: Smallest, 20% smaller than quick (e.g., Blink: 2.3M)
   - Use case: Performance testing

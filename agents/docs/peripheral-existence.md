@@ -84,7 +84,7 @@ grep -n "FSL_FEATURE_SOC_${PERIPH}_COUNT" /tmp/${CHIP}_features.h
 
 # Driver directory check (via GitHub contents API)
 curl -sL "https://api.github.com/repos/nxp-mcuxpresso/mcux-sdk/contents/devices/${CHIP}/drivers" \
-  | python -c "import json,sys; d=json.load(sys.stdin); print([f['name'] for f in d if 'dma' in f['name'].lower()])"
+  | uv run python -c "import json,sys; d=json.load(sys.stdin); print([f['name'] for f in d if 'dma' in f['name'].lower()])"
 ```
 
 **Interpretation:**

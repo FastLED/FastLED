@@ -10,7 +10,7 @@ The clang-tool-chain package provides:
 
 - `clang-tool-chain-lldb` - LLDB debugger wrapper
 - `clang-tool-chain-lldb-check-python` - Check Python bindings status
-- Raw LLDB executable at: `~/.clang-tool-chain/lldb/win/x86_64/bin/lldb.exe`
+- Raw LLDB executable (Windows) at: `~/.clang-tool-chain/lldb/win/x86_64/bin/lldb.exe`
 
 ## Usage
 

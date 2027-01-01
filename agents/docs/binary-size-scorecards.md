@@ -102,9 +102,10 @@ no-Serial sketch here; never reuse their old Serial-enabled measurements.
 Serial-free since #4759) on Arduino-ESP32 3.3.11 / IDF 5.5.5 / Xtensa GCC
 14.2.0. The recorded measurement, fbuild 2.5.49 with the UART console kept out
 of output-only builds (#4990), is 320439 B image flash (CI run 41310165483).
-The budget ceilings are 320503 B image flash (64 B link-layout slack) and
-40016 B attributed RAM; the separate ratchet
-`tests/data/esp32s3_bloat_baseline.txt` independently pins 320439.
+The budget ceilings were then 320503 B image flash (64 B link-layout slack) and
+40016 B attributed RAM; later changes re-based the image ceiling, so read the
+current values from the budget file and from the separate ratchet
+`tests/data/esp32s3_bloat_baseline.txt`.
 Attributed RAM is not physical board RAM. Physical board RAM for this
 esp32s3 Blink build has not been measured and remains open for #4767; do not
 read 39147 B as physical RAM. Board flash/RAM from fbuild are not comparable with bloat-report image flash / attributed RAM. 3.10.3
@@ -204,6 +205,10 @@ master no longer links. Master's RAM growth over 3.10.3 includes the 1 KB
 `tests/data/rp2040_bloat_budget.json`, run with
 `bash bloat rp2040 --build --budget tests/data/rp2040_bloat_budget.json`.
 
+
+Later readings, recorded in the budget file: #5560 moved the PIO TX holder off
+the DLL registry (image 102044 -> 101812, attributed RAM 8624 -> 7600, physical
+RAM 9844 -> 8820), and 8aad8edc35 added 24 B flash (101836 / 7600).
 
 ## ESP flash recovery after #5003
 

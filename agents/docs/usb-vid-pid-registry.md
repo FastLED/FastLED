@@ -72,9 +72,8 @@ design.
 4. **Cascade the version into this repo** — see below. Until the floor is raised,
    FastLED still resolves against the older artifact.
 
-Never short-circuit steps 1–3 by adding the literal here "temporarily". The
-LPC845-BRK and RP2350W entries in `ci/util/port_utils.py` are exactly what a
-temporary exception looks like three months later.
+Never short-circuit steps 1–3 by adding the literal here "temporarily":
+temporary exceptions become permanent.
 
 ## Cascading an fbuild version bump into FastLED
 

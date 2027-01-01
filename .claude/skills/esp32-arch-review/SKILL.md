@@ -3,7 +3,6 @@ name: esp32-arch-review
 description: Review ESP32 FastLED firmware architecture for RTOS safety, DMA correctness, LED driver patterns, memory management, and peripheral safety. Use before merging significant driver changes, new platform ports, or when auditing existing ESP32 FastLED code.
 argument-hint: <file, directory, or component to review>
 context: fork
-agent: esp32-arch-review-agent
 ---
 
 Perform a structured architecture review of ESP32 firmware code, with emphasis on FastLED driver patterns, DMA safety, RTOS correctness, and LED-specific constraints.
@@ -16,13 +15,13 @@ $ARGUMENTS
 
 Review LED driver implementations under `src/platforms/esp/`:
 
-- [ ] Driver inherits from correct base class (`ClocklessController`, `ClockedController`, or equivalent)
+- [ ] Driver implements the correct base (`CPixelLEDController` for chipset controllers, `IChannelDriver` in `fl/channels/driver.h` for channel drivers)
 - [ ] `show()` method is interrupt-safe and atomic from the LED strip's perspective
 - [ ] Pixel data encoding is performed before DMA transfer starts (no on-the-fly encoding race)
 - [ ] Color order (RGB/GRB/BGR) is handled at compile time, not runtime switch
 - [ ] Gamma correction and color scaling applied before encoding, not after DMA
 - [ ] `leds_data` / `CRGB` array not modified during active DMA transfer
-- [ ] FastLED's `show_ordinal()` / `beginShow()` / `endShow()` lifecycle respected
+- [ ] Controller `beginShowLeds()` / `endShowLeds()` overrides are paired
 - [ ] Brightness scaling via `FastLED.setBrightness()` applied before encoding
 
 ### 2. DMA Safety
@@ -51,7 +50,7 @@ Review LED driver implementations under `src/platforms/esp/`:
 
 ### 4. RMT-Specific Checks (WS2812/SK6812/APA106)
 
-- [ ] RMT channel count within hardware limits (ESP32: 8, S2: 4, S3/C3/C6/H2: 4)
+- [ ] RMT channel count within hardware limits (TX channels: ESP32: 8, S2: 4, S3: 4, C3/C6/H2: 2)
 - [ ] RMT resolution set correctly for target LED protocol (typically 10ns for WS2812)
 - [ ] RMT item encoding matches LED chipset timing spec (T0H, T0L, T1H, T1L, reset)
 - [ ] RMT encoder (`rmt_encoder_t`) properly initialized and not shared between channels
@@ -68,7 +67,7 @@ Review LED driver implementations under `src/platforms/esp/`:
 - [ ] SPI/I2S CS/CLK/DATA pins not conflicting with flash (GPIO 6-11 forbidden on ESP32)
 - [ ] SPI transaction callback used to notify completion (not blocking transmit)
 
-### 6. PARLIO-Specific Checks (ESP32-S3 Parallel Output)
+### 6. PARLIO-Specific Checks (ESP32-P4/C6/H2/C5 Parallel Output)
 
 - [ ] PARLIO clock source and divider correctly configured for target bit rate
 - [ ] Data bus width matches LED strip count (1, 2, 4, 8, or 16 parallel strips)
@@ -102,7 +101,7 @@ Review LED driver implementations under `src/platforms/esp/`:
 
 ### 10. Code Quality & Maintainability
 
-- [ ] Platform guards (`#ifdef FASTLED_ESP32`, `#ifdef CONFIG_IDF_TARGET_ESP32S3`, etc.) correct
+- [ ] Platform guards (`#ifdef FL_IS_ESP32`, `#ifdef FL_IS_ESP_32S3`, etc.) correct
 - [ ] No magic numbers — timing constants named and commented with source (datasheet)
 - [ ] Driver variant selection at compile time, not runtime (no dynamic dispatch overhead)
 - [ ] Header includes minimal (no platform headers leaked into public FastLED API)

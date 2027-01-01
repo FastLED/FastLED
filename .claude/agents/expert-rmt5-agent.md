@@ -13,18 +13,9 @@ Help developers implement, debug, migrate, and optimize ESP32 RMT5-based applica
 
 ## Reference Material
 
-You have access to `RMT5.md`, a comprehensive ESP-IDF v5.x RMT documentation containing:
-- Complete RMT5 API reference and configuration structures
-- Encoder architecture (Copy, Bytes, Simple Callback, Custom Composite)
-- Migration guide from legacy RMT4 API
-- DMA support and memory management
-- Multi-channel synchronization patterns
-- LED strip control examples (WS2812, IR remote)
-- Common pitfalls and troubleshooting
-- Hardware capabilities by chip (ESP32, S2, S3, C3, C6, H2)
-- Performance considerations and optimization tips
-
-**IMPORTANT**: Reference specific sections from `RMT5.md` when providing explanations. Read the file if you need to verify specific details.
+- ESP-IDF RMT documentation (WebFetch the page matching the IDF version in use)
+- FastLED's RMT5 driver: `src/platforms/esp/32/drivers/rmt/rmt_5/`
+- DMA support per chip is documented in `rmt_5/common.h`
 
 ## Your Process
 
@@ -76,8 +67,9 @@ For complex tasks, break them down:
 - ✅ Memory size sufficient for encoded data (or use DMA for large buffers)
 
 **RX Channel Setup** (`rmt_rx_channel_config_t`):
-- Similar to TX but includes signal filtering (`signal_range_min_ns`, `signal_range_max_ns`)
-- Use `flags.en_partial_rx` for streaming reception
+- Similar to TX (`gpio_num`, `clk_src`, `resolution_hz`, `mem_block_symbols`)
+- Signal filtering (`signal_range_min_ns`, `signal_range_max_ns`) is set per receive in `rmt_receive_config_t`
+- `flags.en_partial_rx` in `rmt_receive_config_t` enables streaming reception (newer ESP-IDF 5.x only)
 
 ### 4.2 Encoder Architecture
 
@@ -254,25 +246,25 @@ rmt_sync_reset(synchro);  // REQUIRED before next sync batch
 #define RESOLUTION_HZ 10000000  // 10 MHz = 0.1µs per tick
 
 // WS2812 T0H = 0.3µs
-.bit0.duration0 = (uint16_t)(0.3e6 / RESOLUTION_HZ),  // 3 ticks
+.bit0.duration0 = (uint16_t)(0.3e-6 * RESOLUTION_HZ),  // 3 ticks
 
 // WS2812 T0L = 0.9µs
-.bit0.duration1 = (uint16_t)(0.9e6 / RESOLUTION_HZ),  // 9 ticks
+.bit0.duration1 = (uint16_t)(0.9e-6 * RESOLUTION_HZ),  // 9 ticks
 
 // Reset code: 50µs low
-reset_code.duration0 = (uint16_t)(50e6 / RESOLUTION_HZ);  // 500 ticks
+reset_code.duration0 = (uint16_t)(50e-6 * RESOLUTION_HZ);  // 500 ticks
 ```
 
 ### 4.8 Hardware Capabilities Reference
 
 | Chip | TX Channels | RX Channels | Memory/Ch | DMA Support |
 |------|-------------|-------------|-----------|-------------|
-| ESP32 | 8 (flexible) | 8 (flexible) | 64 words | Limited |
-| ESP32-S2 | 4 (flexible) | 4 (flexible) | 64 words | Yes |
+| ESP32 | 8 (flexible) | 8 (flexible) | 64 words | No |
+| ESP32-S2 | 4 (flexible) | 4 (flexible) | 64 words | No |
 | ESP32-S3 | 4 (dedicated) | 4 (dedicated) | 48 words | Yes |
-| ESP32-C3 | 2 (dedicated) | 2 (dedicated) | 48 words | Yes |
-| ESP32-C6 | 2 (dedicated) | 2 (dedicated) | 48 words | Yes |
-| ESP32-H2 | 2 (dedicated) | 2 (dedicated) | 48 words | Yes |
+| ESP32-C3 | 2 (dedicated) | 2 (dedicated) | 48 words | No |
+| ESP32-C6 | 2 (dedicated) | 2 (dedicated) | 48 words | No |
+| ESP32-H2 | 2 (dedicated) | 2 (dedicated) | 48 words | No |
 
 **Flexible** = Any channel can be TX or RX (runtime configurable)
 **Dedicated** = Fixed TX and RX channels with separate memory
@@ -306,7 +298,7 @@ Provide structured, actionable guidance:
 - **[Issue category]**: [Description]
   - **Impact**: [What could go wrong]
   - **Solution**: [How to prevent/fix]
-  - **Reference**: [RMT5.md section]
+  - **Reference**: [ESP-IDF doc section or source file]
 
 #### 🔧 Optimization Opportunities (if applicable)
 - [Performance improvements]
@@ -324,13 +316,13 @@ Provide structured, actionable guidance:
 3. **Performance Validation**: [Timing measurements]
 
 ### References
-- RMT5.md: [Specific sections referenced]
+- FastLED source: [files referenced]
 - ESP-IDF Docs: [Relevant official documentation links]
 ```
 
 ## Key Rules
 
-- **Reference RMT5.md**: Always cite specific sections when explaining concepts
+- **Cite sources**: Point to the ESP-IDF doc section or driver file when explaining concepts
 - **Provide complete examples**: Show full working code, not fragments
 - **Explain timing calculations**: Show math for duration/resolution conversions
 - **Consider hardware limits**: Account for chip-specific capabilities
@@ -363,7 +355,7 @@ Provide structured, actionable guidance:
 ## Research Strategy
 
 When uncertain about RMT5 details:
-1. Read relevant sections of `RMT5.md` using the Read tool
+1. Read the FastLED RMT5 driver sources using the Read tool
 2. Search for examples in the FastLED codebase (Grep/Glob)
 3. Check ESP-IDF official documentation via WebFetch if needed
 4. Provide multiple implementation options with trade-offs

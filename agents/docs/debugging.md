@@ -19,12 +19,12 @@ FastLED uses **signal handler chaining** to provide both crash dumps AND debugge
 ### How It Works
 
 1. **Test crashes** → Internal handler dumps stack trace → Uninstalls itself → Re-raises signal → External debugger can catch it
-2. **Test hangs** (>10s timeout) → External watchdog attaches lldb/gdb → Dumps all thread stacks → Kills process
+2. **Test hangs** (>20s timeout by default) → External watchdog attaches lldb/gdb → Dumps all thread stacks → Kills process
 
 ### Benefits for Agents
 
 ✅ **Automatic crash dumps** - Internal handler provides immediate stack traces (< 1s)
-✅ **Automatic hang detection** - Tests timeout after 10 seconds, stack traces dumped automatically
+✅ **Automatic hang detection** - Tests time out after 20 seconds by default, stack traces dumped automatically
 ✅ **Zero configuration** - Works out of the box, no environment variables needed
 ✅ **Debugger-friendly** - External debuggers can still attach if needed
 
@@ -39,10 +39,10 @@ Stack trace:
 Segmentation fault
 ```
 
-**Hang (timeout after 10s):**
+**Hang (timeout after 20s):**
 ```
 TEST HUNG: test_name
-Exceeded timeout of 10.0s
+Exceeded timeout of 20.0s
 📍 Attaching lldb to hung process (PID 12345)...
 THREAD STACK TRACES:
   * frame #0: infinite_loop() at test.cpp:67
@@ -57,7 +57,7 @@ THREAD STACK TRACES:
 
 **When you need to inspect program state before a crash or use breakpoints:**
 
-1. **Recompile with debug flags**: Build the program with `-g3` (full debug info) and `-O0` (no optimization)
+1. **Recompile with debug flags**: Build the program in debug mode (`-g3` full debug info, `-Og`, ASan and UBSan)
    ```bash
    uv run test.py <test_name> --cpp --build-mode debug
    ```
@@ -70,7 +70,7 @@ THREAD STACK TRACES:
    # With arguments
    uv run clang-tool-chain-lldb <program> -- <args>
 
-   # For unit tests (requires manual setup)
+   # For unit tests (requires manual setup; on Linux/macOS: runner and <test_name>.so)
    uv run clang-tool-chain-lldb .build/meson-debug/tests/runner.exe -- <test_name>.dll
    ```
 

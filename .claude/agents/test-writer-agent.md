@@ -29,11 +29,11 @@ Before writing ANY test, read `agents/tests.md` for complete conventions. Key ru
 #include "test.h"
 #include "FastLED.h"
 
-using namespace fl;
+using namespace fl;  // The Timeout example below also needs "fl/system/timeout.h"
 
 namespace {  // Anonymous namespace for test helpers
 
-TEST_CASE("[Feature] - [specific behavior]") {
+FL_TEST_CASE("[Feature] - [specific behavior]") {
     // Arrange
     // Act
     // Assert using FL_ macros
@@ -75,7 +75,7 @@ FL_CHECK_EQ((convert<uint8_t, uint16_t>(x)), expected)
 
 ### Good Test Pattern
 ```cpp
-TEST_CASE("Timeout handles uint32 rollover") {
+FL_TEST_CASE("Timeout handles uint32 rollover") {
     uint32_t start = 0xFFFFFF00;
     Timeout timeout(start, 512);
     FL_CHECK_FALSE(timeout.done(start));
@@ -87,9 +87,9 @@ TEST_CASE("Timeout handles uint32 rollover") {
 ```cpp
 // DON'T: Mock frameworks, helper classes, 20+ subcases
 class MockTimer { ... };
-TEST_CASE("Timeout - comprehensive") {
-    SUBCASE("basic") { ... }
-    SUBCASE("case 1") { ... }
+FL_TEST_CASE("Timeout - comprehensive") {
+    FL_SUBCASE("basic") { ... }
+    FL_SUBCASE("case 1") { ... }
     // ... 20 more subcases
 }
 ```

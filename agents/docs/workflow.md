@@ -89,7 +89,7 @@ When CodeRabbit posts review comments on a PR, run `/address-reviews` before any
 
 ## CI Wait Loops
 
-When polling CI on a PR (e.g. inside `/clud-pr-merge` or before `gh pr merge`):
+When polling CI on a PR (e.g. before `gh pr merge`):
 
 - **FastLED's slowest platform builds take 20–30 minutes** on GitHub Actions runners — one observed: 26m7s on `build / build`. A `until <no pending>; do sleep 30; done` poll therefore sits silent for that long. Tell the user upfront ("this can take up to 30 minutes") so they don't read the silence as a hung shell.
 - **The Claude Code harness blocks leading `sleep N; <cmd>` chains.** Use `until <condition>; do sleep N; done` (sleep inside the loop body), or pass `run_in_background: true` to the Bash tool. For waits longer than ~5 minutes, prefer `ScheduleWakeup` so the conversation isn't held open.

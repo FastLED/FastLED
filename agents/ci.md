@@ -23,13 +23,13 @@
 **Python Code Execution:**
 - ✅ **Create/modify tmp.py** in project root (NOT subdirectories)
 - ✅ **Always run: `uv run python tmp.py`** (never just `python`)
-- ✅ **Correct import paths:** `from ci.ci.module` for ci.ci modules, `from ci.module` for top-level ci modules
+- ✅ **Correct import paths:** `from ci.module` for top-level ci modules, `from ci.<package>.module` for subpackages (there is no `ci.ci` package)
 - ❌ **NEVER cd to subdirectories** - stay in project root
 
 **Example:**
 ```python
 # tmp.py (created in project root)
-from ci.ci.clang_compiler import Compiler  # CORRECT import path
+from ci.compiler.compiler import Compiler  # CORRECT import path
 from running_process import RunningProcess  # NEVER use bare subprocess
 result = RunningProcess.run(['git', 'status'], check=False, timeout=10, capture_output=True, text=True)
 print(result.stdout)
@@ -52,7 +52,6 @@ Then run: `uv run python tmp.py`
 **🚨 ALWAYS USE `bash lint` - DO NOT RUN INDIVIDUAL LINTING SCRIPTS**
 
 - ✅ **CORRECT:** `bash lint`
-- ❌ **FORBIDDEN:** `./lint-js`, `./check-js`, `python3 scripts/enhance-js-typing.py`
 - ❌ **FORBIDDEN:** `uv run ruff check`, `uv run black`, individual tools
 
 **WHY:** `bash lint` provides comprehensive coverage of Python, C++, JavaScript, and enhancement analysis.
@@ -61,9 +60,7 @@ Then run: `uv run python tmp.py`
 **CAN USE FINE-GRAINED LINTING FOR SPECIFIC NEEDS**
 
 Background agents may use individual linting scripts when needed:
-- `./lint-js` - JavaScript-only linting
-- `./check-js` - JavaScript type checking
-- `python3 scripts/enhance-js-typing.py` - JavaScript enhancement analysis
+- `bash lint --js` - JavaScript-only linting
 - `uv run ruff check` - Python linting only
 - MCP server `lint_code` tool - Programmatic access
 
@@ -181,9 +178,9 @@ AI Steps:
 **Manual Build:**
 ```bash
 # Build without running
-uv run test.py profile_<function> --cpp --build-mode release --build
+uv run test.py profile_<function> --cpp --build-mode release
 
-# Run manually
+# Run manually (the .exe suffix is Windows only)
 .build/meson-release/tests/profile_<function>.exe baseline
 ```
 
@@ -218,12 +215,11 @@ uv run test.py profile_<function> --cpp --build-mode release --build
 - ✅ **CORRECT**: `uv run python -c "..."`
 
 **Correct Import Paths:**
-- ✅ **CORRECT**: `from ci.ci.clang_compiler import ...` (for ci.ci modules)
-- ✅ **CORRECT**: `from ci.clang_compiler import ...` (for top-level ci modules, if they exist)
+- ✅ **CORRECT**: `from ci.compiler.compiler import ...` (subpackage modules)
+- ✅ **CORRECT**: `from ci.rpc_client import ...` (top-level ci modules)
 
 **Never Change Directory:**
 - ❌ **WRONG**: `cd ci && python ...`
-- ❌ **WRONG**: `cd ci/ci && python ...`
 - ✅ **CORRECT**: Stay in project root, use full paths: `uv run python ci/script.py`
 
 **Git-Bash Terminal Compatibility:**

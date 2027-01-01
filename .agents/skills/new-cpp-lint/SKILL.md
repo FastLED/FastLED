@@ -1,7 +1,7 @@
 ---
 name: new-cpp-lint
 description: Create a new C++ lint rule, test it, run it across the codebase, and selectively apply fixes. Usage - /new-cpp-lint <rule description>
-argument-hint: <rule description, e.g. "no raw new/delete — use fl::unique_ptr" or "all functions must use FL_NOEXCEPT">
+argument-hint: <rule description, e.g. "no raw new/delete — use fl::unique_ptr" or "all functions must use FL_NO_EXCEPT">
 context: fork
 agent: cpp-linter-builder-agent
 ---
@@ -61,7 +61,7 @@ Output:
 ## Phase 3: Run Across Codebase (Dry Run)
 
 1. **Run the Rust binary directly against the tree**:
-   `uv run python ci/lint_cpp/rust_binary_cache.py` then `./ci/lint_cpp_rs/target/debug/fastled-lint --checker your_rule`
+   `uv run python ci/lint_cpp/rust_binary_cache.py` then `./ci/lint_cpp_rs/target/<host-triple>/debug/fastled-lint --checker your_rule` (or `target/debug/` if there is no triple directory)
    (or just `bash lint --cpp` and grep for your checker name)
 2. **Count violations**: Report how many files/lines are affected
 3. **Sample review**: Show 5-10 representative violations to verify correctness
@@ -80,16 +80,14 @@ Output:
 
 ## Phase 4: Register in Lint Pipeline
 
-Four edits, all small:
+Edits, all small:
 
 1. **`ci/lint_cpp_rs/src/lint_core/processor_registry_cli.rs`**:
    - Add the snake_case name to `supported_checker_names()`
    - Add the class-style name to `supported_python_checker_names()`
    - Add `("your_rule", Box::new(YourRuleChecker))` to the `checkers` vec in `create_checkers()`
-2. **`ci/lint_cpp/rust_bridge.py`**:
-   - Add `"YourRuleChecker"` to the `RUST_SUPPORTED_CHECKERS` frozenset
-3. **Verify integration**: Run `bash lint --cpp` — ensure it runs without breaking other checks
-4. **If violations are expected**: Add suppression comments to known exceptions, or report them
+2. **Verify integration**: Run `bash lint --cpp` — ensure it runs without breaking other checks
+3. **If violations are expected**: Add suppression comments to known exceptions, or report them
 
 ## Phase 5: Apply Fixes (Selective)
 
@@ -113,7 +111,6 @@ Four edits, all small:
 **Tests**: ci/lint_cpp_rs/src/lint_core/tests.rs (#[test] fn your_rule_*)
 **Registration**:
   - ci/lint_cpp_rs/src/lint_core/processor_registry_cli.rs (3 sites)
-  - ci/lint_cpp/rust_bridge.py (RUST_SUPPORTED_CHECKERS)
 **Detection**: [rust-regex/python-ast]
 
 **Violations**: [N] found, [M] fixed, [K] remaining
