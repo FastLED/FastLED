@@ -2893,6 +2893,18 @@ FL_TEST_CASE("ChannelDriverPARLIO - TM1812 must fit one transfer") {
     FL_CHECK_EQ(small.errors, 0);
 }
 
+// A reset time of 0 means that the chip's value is not specified. Such a strip
+// must be sent, not refused as if it latched at once.
+FL_TEST_CASE("ChannelDriverPARLIO - an unspecified reset time may use several transfers") {
+    resetMockFull();
+    fl::ChannelDriverPARLIO driver;
+    const auto timing = fl::makeTimingConfig<fl::TIMING_WS2815>();
+    FL_REQUIRE_EQ(timing.reset_us, fl::u32(0));
+    const auto frame = sendFrame(driver, 1, 120000, timing);
+    FL_CHECK_GT(frame.transfers, size_t(1));
+    FL_CHECK_EQ(frame.errors, 0);
+}
+
 FL_TEST_CASE("ChannelDriverPARLIO - smaller pieces are used when the usual ones are not free") {
     resetMockFull();
     auto& mock = ParlioPeripheralMock::instance();
