@@ -92,9 +92,12 @@ Only one strip that is too long on its own is sent in pieces, from three smaller
 buffers, with a warning logged once. On an ESP32-P4, or with
 `FL_ESP_PARLIO_MAX_LEDS_PER_CHANNEL` set, up to 8 strips (16 on a P4) can also be
 sent that way. The line stays LOW between two pieces. Measured on an ESP32-C6:
-up to 42.9 us with a Wi-Fi client moving data (#5803). A strip with a reset
-time below 50 us, such as TM1812 (24 us), must fit one transfer. Otherwise
-the driver reports an error before sending any part of that group (#5860).
+up to 42.9 us with a Wi-Fi client moving data (#5803). A strip whose
+configured reset time is below 50 us, such as `TIMING_TM1812_RGBWW_800KHZ`
+(24 us), must fit one transfer. Otherwise the driver reports an error before
+sending any part of that group (#5860). `addLeds<TM1812>` is not checked this
+way, because it configures a longer reset time than the chip has. Keep such a
+strip within one transfer, or it can latch during a pause.
 If a piece is not ready in time, the frame ends with an error.
 
 ### Clocked strips
