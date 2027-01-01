@@ -2568,6 +2568,7 @@ struct FrameResult {
     size_t transfers = 0;
     size_t bytes = 0;
     int errors = 0;
+    bool ready = false; ///< the driver finished the frame
 };
 
 /// Send one frame through the channel driver.
@@ -2585,7 +2586,10 @@ static FrameResult sendFrame(fl::ChannelDriverPARLIO& driver, size_t lanes,
     for (int i = 0; i < 20; ++i) {
         const auto state = driver.poll();
         if (state == fl::IChannelDriver::DriverState::ERROR) ++result.errors;
-        if (state == fl::IChannelDriver::DriverState::READY) break;
+        if (state == fl::IChannelDriver::DriverState::READY) {
+            result.ready = true;
+            break;
+        }
     }
     for (const auto& record : mock.getTransmissionHistory()) {
         ++result.transfers;
@@ -2891,6 +2895,21 @@ FL_TEST_CASE("ChannelDriverPARLIO - TM1812 must fit one transfer") {
     const auto small = sendFrame(driver, 1, 120, timing);
     FL_CHECK_EQ(small.transfers, size_t(1));
     FL_CHECK_EQ(small.errors, 0);
+}
+
+// A reset time of 0 means that the chip's value is not specified. Such a strip
+// must be sent, not refused as if it latched at once.
+FL_TEST_CASE("ChannelDriverPARLIO - an unspecified reset time may use several transfers") {
+    resetMockFull();
+    fl::ChannelDriverPARLIO driver;
+    const auto timing = fl::makeTimingConfig<fl::TIMING_WS2815>();
+    FL_REQUIRE_EQ(timing.reset_us, fl::u32(0));
+    const auto frame = sendFrame(driver, 1, 120000, timing);
+    FL_CHECK_GT(frame.transfers, size_t(1));
+    FL_CHECK_EQ(frame.errors, 0);
+    FL_CHECK(frame.ready);
+    FL_CHECK_EQ(frame.bytes, fl::detail::ParlioEngine::calculatorFor(1, timing)
+                                 .dmaBufferSize(120000, timing.reset_us));
 }
 
 FL_TEST_CASE("ChannelDriverPARLIO - smaller pieces are used when the usual ones are not free") {

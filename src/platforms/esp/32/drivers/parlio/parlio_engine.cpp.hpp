@@ -1856,8 +1856,10 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
     // On C6 under Wi-Fi load the line stayed LOW for up to 42.9 us
     // between transfers (#5860). Allow 7.1 us margin. Check the actual
     // slot after allocation fallback, before submitting any data.
+    // A reset of 0 means the chip's value is not specified: send it.
     constexpr u32 kMinStreamingResetUs = 50;
-    if (mEncodingMode == EncodingMode::CLOCKLESS && mResetUs < kMinStreamingResetUs &&
+    if (mEncodingMode == EncodingMode::CLOCKLESS && mResetUs != 0 &&
+        mResetUs < kMinStreamingResetUs &&
         !fitsOneRingBuffer(mLaneStride)) {
         FL_ERROR("PARLIO: frame not sent, " << mResetUs
                  << " us reset is too short for gaps between DMA transfers; "
