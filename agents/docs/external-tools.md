@@ -16,7 +16,7 @@ C/C++ language server integration providing: `goToDefinition`, `goToImplementati
 
 **Requirements:**
 - `clangd` installed (via LLVM, winget, apt, brew)
-- `compile_commands.json` in project root (generate via meson: `meson setup builddir && cp builddir/compile_commands.json .`)
+- `compile_commands.json` in project root (generate with `uv run test.py --setup-only --quick`, then `cp .build/meson-quick/compile_commands.json .`)
 
 **Value:** Dramatically improves symbol navigation across FastLED's template-heavy code, 1700+ line SPI driver, and platform abstraction layers.
 
@@ -48,7 +48,7 @@ Multi-agent PR review: launches 4 parallel agents (2x CLAUDE.md compliance, 1x b
 
 **Install:** `/plugin marketplace add obra/superpowers-marketplace`
 
-101K+ stars. Cherry-pick `systematic-debugging` and `verification-before-completion` skills only. Full install may conflict with existing CLAUDE.md workflow.
+101K+ stars. Cherry-pick `systematic-debugging` and `verification-before-completion` skills only. Full install may conflict with existing AGENTS.md workflow.
 
 ---
 
@@ -138,8 +138,8 @@ FastLED's existing skills (`/memory-audit`, `/timing-analysis`, `/platform-port`
 
 1. Generate compile_commands.json:
    ```bash
-   bash test --cpp  # This creates a meson build directory
-   cp .build/host_tests/compile_commands.json .
+   uv run test.py --setup-only --quick  # Configure Meson only
+   cp .build/meson-quick/compile_commands.json .
    ```
 
 2. Install clangd plugin:

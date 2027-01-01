@@ -1,5 +1,7 @@
 # FastLED Project Rules (formerly .cursorrules)
 
+This is older guidance. Where it disagrees with `AGENTS.md`, `agents/docs/cpp-standards.md` or `agents/docs/python-standards.md`, those files win.
+
 ## 🚨 CRITICAL: PYTHON EXECUTION REQUIREMENTS - NO EXCEPTIONS! 🚨
 
 ### MANDATORY COMMAND EXECUTION RULES - ALL AGENTS MUST FOLLOW
@@ -19,13 +21,12 @@
 
 ```bash
 # ✅ CORRECT - Use uv run python
-uv run python test.py
+uv run test.py            # or: bash test
 uv run python ci/ci-compile.py uno --examples Blink
-uv run python -c "from ci.ci.module import func; func()"
-uv run python ci/ci/build_info_analyzer.py --board uno --show-defines
+uv run python ci/util/build_info_analyzer.py --board uno --show-defines
 
 # ❌ FORBIDDEN - Direct python execution
-python3 test.py                    # NO!
+python3 ci/wasm_compile.py         # NO!
 python ci/ci-compile.py            # NO!
 python3 -c "import something"      # NO!
 python3 script.py                  # NO!
@@ -68,7 +69,6 @@ uv run python -c "import something"
 ```
 
 **UV RUN IS NOT OPTIONAL - IT IS MANDATORY FOR ALL PYTHON EXECUTION.**
-
 ## 🚨 CRITICAL: NO DEFAULT VALUES POLICY 🚨
 
 ### MANDATORY: Explicit Parameter Policy - NO DEFAULTS ALLOWED
@@ -236,90 +236,9 @@ post_change_hooks:
 ```
 
 ## MCP Server Configuration
-This project includes a custom MCP server (`mcp_server.py`) that provides tools for:
-- Running tests with various options
-- Compiling examples for different platforms  
-- Code fingerprinting and change detection
-- Linting and formatting
-- Project information and status
-- **Build info analysis for platform-specific defines, compiler flags, and toolchain information**
-- **Symbol analysis for binary optimization (all platforms)**
-- Stack trace setup for enhanced debugging
-- **🌐 FastLED Web Compiler with Playwright (FOREGROUND AGENTS ONLY)**
-- **🚨 CRITICAL: `validate_completion` tool for background agents**
-
-To use the MCP server, run: `uv run mcp_server.py`
+This project includes a custom MCP server (`mcp_server.py`), run with `uv run mcp_server.py`. It provides tools for running tests, compiling examples, code fingerprinting, linting, project information, build info analysis, symbol analysis, stack trace setup, a web compiler (`run_fastled_web_compiler`, foreground agents only) and `validate_completion`.
 
 **BACKGROUND AGENTS:** The MCP server includes a mandatory `validate_completion` tool that MUST be used before indicating task completion. This tool runs `bash test` and ensures all tests pass.
-
-### FastLED Web Compiler (FOREGROUND AGENTS ONLY)
-
-**🌐 FOR INTERACTIVE DEVELOPMENT:** The MCP server includes a `run_fastled_web_compiler` tool that:
-
-**Note:** For direct command-line WASM compilation, see the **WASM Sketch Compilation** section below.
-
-- **Compiles Arduino sketches to WASM** for browser execution
-- **Captures console.log output** with playwright automation  
-- **Takes screenshots** of running visualizations
-- **Monitors FastLED_onFrame calls** to verify proper initialization
-- **Provides detailed analysis** of errors and performance
-
-**PREREQUISITES:**
-- `pip install fastled` - FastLED web compiler
-- `pip install playwright` - Browser automation (included in pyproject.toml)
-- Docker (optional, for faster compilation)
-
-**USAGE EXAMPLES:**
-```python
-# Via MCP Server - Basic usage
-use run_fastled_web_compiler tool with:
-- example_path: "examples/Audio"
-- capture_duration: 30
-- headless: false
-- save_screenshot: true
-
-# Via MCP Server - Different examples
-use run_fastled_web_compiler tool with:
-- example_path: "examples/Blink"
-- capture_duration: 15
-- headless: true
-
-# Via MCP Server - Quick test
-use run_fastled_web_compiler tool with:
-- example_path: "examples/wasm"
-- capture_duration: 10
-```
-
-**KEY FEATURES:**
-- **Automatic browser installation:** Installs Chromium via playwright
-- **Console.log capture:** Records all browser console output with timestamps
-- **Error detection:** Identifies compilation failures and runtime errors
-- **FastLED monitoring:** Tracks `FastLED_onFrame` calls to verify functionality
-- **Screenshot capture:** Saves visualization images with timestamps
-- **Docker detection:** Checks for Docker availability for faster builds
-- **Background agent protection:** Automatically disabled for CI/background environments
-
-**🚫 BACKGROUND AGENT RESTRICTION:**
-This tool is **COMPLETELY DISABLED** for background agents and CI environments. Background agents attempting to use this tool will receive an error message. This is intentional to prevent:
-- Hanging processes in automated environments
-- Resource conflicts in CI/CD pipelines  
-- Interactive browser windows in headless environments
-
-**CONSOLE.LOG CAPTURE PATTERN:**
-The tool follows the pattern established in `ci/wasm_test.py` and `ci/util/scrapers/`:
-```javascript
-// Example captured console.log patterns:
-[14:25:30] log: FastLED_onFrame called: {"frame":1,"leds":100}
-[14:25:30] log: Audio worklet initialized
-[14:25:31] error: Missing audio_worklet_processor.js
-[14:25:31] warning: WebGL context lost
-```
-
-**INTEGRATION WITH EXISTING CI:**
-- Complements existing `ci/wasm_test.py` functionality
-- Uses same playwright patterns as `ci/util/scrapers/`
-- Leverages existing pyproject.toml dependencies
-- Compatible with existing Docker-based compilation workflow
 
 ## Project Structure
 - `src/` - Main FastLED library source code
@@ -330,71 +249,17 @@ The tool follows the pattern established in `ci/wasm_test.py` and `ci/util/scrap
 - `docs/` - Documentation
 
 ## Key Commands
-- `uv run test.py` - Run all tests
-- `uv run test.py --cpp` - Run C++ tests only
-- `uv run test.py --integration` - Run the C++ integration tier (tests/integration/)
-- `uv run test.py TestName` - Run specific C++ test
-  - For example: running test_xypath.cpp would be uv run test.py xypath
-- `./lint` - Run code formatting/linting
-- `uv run ci/ci-compile.py uno --examples Blink` - Compile examples for specific platform
-  - For example (uno): `uv run ci/ci-compile.py uno --examples Blink`
-  - For example (esp32dev): `uv run ci/ci-compile.py esp32dev --examples Blink`
-  - For example (esp8266): `uv run ci/ci-compile.py esp8266 --examples Blink`
-  - For example (teensy31): `uv run ci/ci-compile.py teensy31 --examples Blink`
-- **WASM Compilation** - Compile Arduino sketches to run in web browsers:
-  - `uv run ci/wasm_compile.py examples/Blink -b --open` - Compile Blink to WASM and open browser
-  - `uv run ci/wasm_compile.py path/to/your/sketch -b --open` - Compile any sketch to WASM
-- **Symbol Analysis** - Analyze binary size and optimization opportunities:
-  - `uv run ci/ci/symbol_analysis.py --board uno` - Analyze UNO platform
-  - `uv run ci/ci/symbol_analysis.py --board esp32dev` - Analyze ESP32 platform
-  - `uv run ci/demo_symbol_analysis.py` - Analyze all available platforms
+- `bash test` - Run all tests
+- `bash test --cpp` - Run C++ tests only
+- `bash test --integration` - Run the C++ integration tier (tests/integration/)
+- `bash test TestName` - Run a specific C++ test (for example `bash test xypath`)
+- `bash lint` - Run code formatting/linting
+- `bash compile <board> --examples <example>` - Compile examples for a platform (for example `bash compile uno --examples Blink`)
+- `bash compile wasm --examples Blink` - Compile a sketch to WASM
+- `bash bloat <board>` - Per-symbol flash/RAM report (see `agents/docs/binary-size-analysis.md`)
 
-## 🤖 AI AGENT LINTING GUIDELINES
-
-### FOREGROUND AGENTS (Interactive Development)
-**🚨 ALWAYS USE `bash lint` - DO NOT RUN INDIVIDUAL LINTING SCRIPTS**
-
-- **✅ CORRECT:** `bash lint`
-- **❌ FORBIDDEN:** `./lint-js`, `./check-js`, `uv run python scripts/enhance-js-typing.py`
-- **❌ FORBIDDEN:** `uv run ruff check`, `uv run black`, individual tools
-
-**WHY:** `bash lint` provides:
-- **Comprehensive coverage** - Python, C++, JavaScript, and enhancement analysis
-- **Consistent workflow** - Single command for all linting needs  
-- **Proper sequencing** - Runs tools in the correct order with dependencies
-- **Clear output** - Organized sections showing what's being checked
-- **Agent guidance** - Shows proper usage for AI agents
-
-### BACKGROUND AGENTS (Automated/CI Environments)
-**CAN USE FINE-GRAINED LINTING FOR SPECIFIC NEEDS**
-
-Background agents may use individual linting scripts when needed:
-- `./lint-js` - JavaScript-only linting
-- `./check-js` - JavaScript type checking
-- `uv run python scripts/enhance-js-typing.py` - JavaScript enhancement analysis
-- `uv run ruff check` - Python linting only
-- MCP server `lint_code` tool - Programmatic access
-
-**BUT STILL PREFER `bash lint` FOR COMPREHENSIVE CHECKING**
-
-### Linting Script Integration
-
-The `bash lint` command now includes:
-1. **📝 Python Linting** - ruff, black, isort, pyright
-2. **🔧 C++ Linting** - clang-format (when enabled)
-3. **🌐 JavaScript Linting** - Deno lint, format check, type checking
-4. **🔍 JavaScript Enhancement** - Analysis and recommendations
-5. **💡 AI Agent Guidance** - Clear instructions for proper usage
-
-### When to Use Individual Scripts
-
-**FOREGROUND AGENTS:** Never. Always use `bash lint`.
-
-**BACKGROUND AGENTS:** Only when:
-- **Debugging specific issues** with one language/tool
-- **Testing incremental changes** to linting configuration
-- **Running targeted analysis** for specific files
-- **Integrating with automated workflows** via MCP server
+## Linting
+Always use `bash lint`; do not run individual linting tools directly.
 
 ## Development Guidelines
 - Follow existing code style and patterns
@@ -402,94 +267,9 @@ The `bash lint` command now includes:
 - Use the MCP server tools for common tasks
 - Check examples when making API changes
 
-## 🚨 CRITICAL: .INO FILE CREATION RULES 🚨
+## .INO File Creation Rules
 
-### ⚠️ THINK BEFORE CREATING .INO FILES ⚠️
-
-**.ino files should be created SPARINGLY and ONLY when truly justified.**
-
-### 🚫 WHEN NOT TO CREATE .INO FILES:
-- **Testing minor code changes** - Use existing test files or unit tests
-- **Quick API validation** - Use unit tests or modify existing examples
-- **Debugging specific functions** - Use test files, not new sketches
-- **One-off experiments** - Create temporary test files instead
-- **Small feature tests** - Extend existing relevant examples
-
-### ✅ WHEN TO CREATE .INO FILES:
-
-#### 1. **Temporary Testing (.ino)**
-**Use Pattern:** `temp_<feature>.ino` or `test_<api>.ino`
-```cpp
-// temp_json_api.ino - Testing new JSON fetch functionality
-// test_networking.ino - Validating network stack changes
-```
-- ✅ **FOR:** Testing new APIs during development
-- ✅ **FOR:** Quick prototyping and validation
-- ✅ **DELETE AFTER USE** - These are temporary by design
-
-#### 2. **Significant New Feature Examples**
-**Use Pattern:** `examples/<FeatureName>/<FeatureName>.ino`
-```cpp
-// examples/JsonFetchApi/JsonFetchApi.ino - Comprehensive JSON API example
-// examples/NetworkStack/NetworkStack.ino - Major networking features
-```
-- ✅ **FOR:** Large, comprehensive new features
-- ✅ **FOR:** APIs that warrant dedicated examples
-- ✅ **FOR:** Features that users will commonly implement
-- ✅ **PERMANENT** - These become part of the example library
-
-### 📋 CREATION CHECKLIST:
-
-**Before creating ANY .ino file, ask:**
-
-1. **🤔 Is this testing a new API?**
-   - YES → Create `temp_<name>.ino`, delete after testing
-   - NO → Consider alternatives
-
-2. **🤔 Is this a significant new feature that users will commonly use?**
-   - YES → Create `examples/<FeatureName>/<FeatureName>.ino`
-   - NO → Use existing examples or test files
-
-3. **🤔 Can I modify an existing example instead?**
-   - YES → Extend existing example rather than creating new
-   - NO → Proceed with creation
-
-4. **🤔 Is this just for debugging/validation?**
-   - YES → Use unit tests or temporary test files
-   - NO → Consider if it meets the "significant feature" criteria
-
-### 🔍 REVIEW CRITERIA:
-
-**For Feature Examples (.ino files that stay):**
-- ✅ **Demonstrates complete, real-world usage patterns**
-- ✅ **Covers multiple aspects of the feature comprehensively**  
-- ✅ **Provides educational value for users**
-- ✅ **Shows best practices and common use cases**
-- ✅ **Is likely to be referenced by multiple users**
-
-**For Temporary Testing (.ino files that get deleted):**
-- ✅ **Clearly named as temporary (temp_*, test_*)**
-- ✅ **Focused on specific API validation**
-- ✅ **Will be deleted after development cycle**
-- ✅ **Too complex for unit test framework**
-
-### ❌ EXAMPLES OF WHAT NOT TO CREATE:
-- `test_basic_led.ino` - Use existing Blink example
-- `debug_colors.ino` - Use existing ColorPalette example  
-- `quick_brightness.ino` - Use unit tests or modify existing example
-- `validate_pins.ino` - Use PinTest example or unit tests
-
-### ✅ EXAMPLES OF JUSTIFIED CREATIONS:
-- `temp_new_wifi_api.ino` - Testing major new WiFi functionality (temporary)
-- `examples/MachineLearning/MachineLearning.ino` - New ML integration feature (permanent)
-- `temp_performance_test.ino` - Validating optimization changes (temporary)
-
-### 🧹 CLEANUP RESPONSIBILITY:
-- **Temporary files:** Creator must delete when testing is complete
-- **Feature examples:** Must be maintained and updated as API evolves
-- **Abandoned files:** Regular cleanup reviews to remove unused examples
-
-**Remember: The examples directory is user-facing documentation. Every .ino file should provide clear value to FastLED users.**
+See `AGENTS.md` -> "Examples Policy". Do not create one-off sketches; test new functionality in `examples/AutoResearch/AutoResearch.ino`. A hook blocks new `.ino` files under `examples/`.
 
 ### Memory Management with Smart Pointers and Moveable Objects
 **🚨 CRITICAL: Always use proper RAII patterns - smart pointers, moveable objects, or wrapper classes instead of raw pointers for resource management.**
@@ -511,167 +291,22 @@ When you have a unique resource (like a future, file handle, or network connecti
 
 **Examples:**
 ```cpp
-// ✅ GOOD - Using smart pointers
+// GOOD - Using smart pointers
 fl::vector<fl::shared_ptr<Connection>> mActiveConnections;
 auto conn = fl::make_shared<Connection>();
 mActiveConnections.push_back(conn);
 
-// ✅ GOOD - Using unique_ptr for exclusive ownership
-fl::unique_ptr<Connection> conn = fl::make_unique<Connection>();
+// GOOD - Using unique_ptr for exclusive ownership
+fl::unique_ptr<Connection> owned = fl::make_unique<Connection>();
 
-// ✅ GOOD - Moveable wrapper objects (fl::promise example)
-fl::vector<fl::promise<fl::response>> mActivePromises;  // Copyable wrapper around unique future
-fl::promise<fl::response> promise = fl::fetch_get(url);
-mActivePromises.push_back(promise);  // Safe copy, shared internal state
-
-// ✅ GOOD - Objects stored by value (if copyable/moveable)
-fl::vector<Request> mRequests;  // When Request supports copy/move
-
-// ❌ BAD - Raw pointers require manual memory management
-fl::vector<Promise*> mActivePromises;  // Memory leaks possible
-Promise* promise = new Promise();      // Who calls delete?
+// BAD - Raw pointers require manual memory management
+fl::vector<Connection*> mRawConnections;  // Who calls delete?
 ```
 
-**fl::promise<T> as Moveable Wrapper Example:**
-```cpp
-// fl::promise<T> wraps a unique fl::future<T> but provides copyable semantics
-class promise<T> {
-    fl::shared_ptr<future<T>> mImpl;  // Shared wrapper around unique resource
-public:
-    promise(const promise& other) : mImpl(other.mImpl) {}  // Safe copying
-    promise(promise&& other) : mImpl(fl::move(other.mImpl)) {}  // Move support
-    // ... wrapper delegates to internal future
-};
+For pointer lifetime rules see `agents/docs/cpp-standards.md` -> "Long-Lived Pointers Are `fl::shared_ptr`".
 
-// Usage - can be copied and passed around safely
-fl::promise<Response> promise = http_get_promise("https://api.example.com");
-someContainer.push_back(promise);  // Copy is safe
-processAsync(promise);  // Can pass to multiple places
-```
-
-**Why This Pattern:**
-- **Automatic cleanup** - No memory leaks from forgotten `delete` calls
-- **Exception safety** - Resources automatically freed even if exceptions occur
-- **Clear ownership** - Code clearly shows who owns what objects
-- **Thread safety** - Smart pointers provide atomic reference counting
-- **Easy sharing** - Moveable wrappers allow safe copying of unique resources
-- **API flexibility** - Can pass resources between different contexts safely
-
-## 🚨 CRITICAL REQUIREMENTS FOR ALL AGENTS (FOREGROUND & BACKGROUND) 🚨
-
-## 🚨 MANDATORY COMMAND EXECUTION RULES 🚨
-
-### FOREGROUND AGENTS (Interactive Development)
-
-**FOREGROUND AGENTS MUST FOLLOW THESE COMMAND EXECUTION PATTERNS:**
-
-#### Python Code Execution:
-- ❌ **NEVER run Python code directly**
-- ❌ **NEVER cd to subdirectories like ci/ - ALWAYS stay in project root**
-- ✅ **ALWAYS create/modify tmp.py** with your code
-- ✅ **ALWAYS run: `uv run python tmp.py`** (use full `uv run python`, not just `python`)
-- ✅ **ALWAYS use correct import paths: `from ci.ci.module` for ci.ci modules, `from ci.module` for top-level ci modules**
-
-#### Shell Command Execution:
-- ❌ **NEVER run shell commands directly**  
-- ❌ **NEVER cd to subdirectories** - commands should work from project root
-- ✅ **ALWAYS create/modify tmp.sh** with your commands
-- ✅ **ALWAYS run: `bash tmp.sh`**
-
-#### Command Execution Examples:
-
-**Python Code Pattern:**
-```python
-# tmp.py (created in project root, NOT in subdirectories)
-from ci.ci.clang_compiler import Compiler  # CORRECT import path for ci.ci modules
-import subprocess
-result = subprocess.run(['git', 'status'], capture_output=True, text=True)
-print(result.stdout)
-```
-Then run: `uv run python tmp.py` (from project root)
-
-**Shell Commands Pattern:**
-```bash
-# tmp.sh (created in project root)
-#!/bin/bash
-git status
-ls -la
-uv run ci/ci-compile.py uno --examples Blink  # Use full paths from root
-```
-Then run: `bash tmp.sh` (from project root)
-
-### BACKGROUND AGENTS (Automated/CI Environments)
-
-**BACKGROUND AGENTS MUST FOLLOW THESE RESTRICTED COMMAND EXECUTION PATTERNS:**
-
-#### Python Code Execution:
-- ❌ **NEVER run Python code directly**
-- ❌ **NEVER create/use tmp.py files** (forbidden for background agents)
-- ❌ **NEVER cd to subdirectories like ci/ - ALWAYS stay in project root**
-- ✅ **ALWAYS use `uv run python` with existing scripts** (e.g., `uv run python test.py`, `uv run python ci/ci-compile.py`)
-- ✅ **ALWAYS use correct import paths: `from ci.ci.module` for ci.ci modules, `from ci.module` for top-level ci modules** when testing
-- ✅ **ALWAYS use MCP server tools** for programmatic operations when available
-
-#### Shell Command Execution:
-- ❌ **NEVER run shell commands directly**
-- ❌ **NEVER create/use tmp.sh files** (forbidden for background agents)
-- ❌ **NEVER cd to subdirectories** - commands should work from project root
-- ✅ **ALWAYS use existing bash scripts** (e.g., `bash test`, `bash lint`)
-- ✅ **ALWAYS use `uv run python` for Python scripts** with proper arguments from project root
-- ✅ **ALWAYS use MCP server tools** for complex operations when available
-
-#### Background Agent Command Examples:
-
-**✅ ALLOWED - Using existing scripts from project root:**
-```bash
-bash test
-bash lint
-uv run python test.py audio_json_parsing
-uv run python ci/ci-compile.py uno --examples Blink
-```
-
-**❌ FORBIDDEN - Creating temporary files:**
-```bash
-# DON'T DO THIS - tmp.sh is forbidden for background agents
-echo "git status" > tmp.sh
-bash tmp.sh
-```
-
-**✅ PREFERRED - Using MCP server tools:**
-```bash
-uv run python mcp_server.py
-# Then use appropriate MCP tools like: validate_completion, symbol_analysis, etc.
-```
-
-### 🚨 CRITICAL CORRECTIONS FROM USER FEEDBACK 🚨
-
-**These corrections were identified through direct user feedback and MUST be followed:**
-
-#### 1. **Always Use `uv run python` - NEVER just `python` or `uv run`**
-- ❌ **WRONG**: `python -c "..."`
-- ❌ **WRONG**: `uv run -c "..."`  
-- ✅ **CORRECT**: `uv run python -c "..."`
-
-#### 2. **Correct Import Paths - Use Appropriate Module Structure**
-- ✅ **CORRECT**: `from ci.ci.clang_compiler import ...` (for ci.ci modules)
-- ✅ **CORRECT**: `from ci.clang_compiler import ...` (for top-level ci modules, if they exist)
-
-#### 3. **Never Change Directory - Always Work from Project Root**
-- ❌ **WRONG**: `cd ci && python ...`
-- ❌ **WRONG**: `cd ci/ci && python ...`
-- ✅ **CORRECT**: Stay in project root, use full paths: `uv run python ci/script.py`
-
-#### 4. **Testing Commands Must Use Correct Format**
-- ❌ **WRONG**: `python -c "from ci.ci.module import func; func()"` (missing uv run python)
-- ✅ **CORRECT**: `uv run python -c "from ci.ci.module import func; func()"` (for ci.ci modules)
-
-**Example of CORRECT Command Pattern:**
-```bash
-# From project root directory
-uv run python -c "from ci.ci.clang_compiler import detect_linker; print('Linker:', detect_linker())"
-```
-
-**These patterns were corrected through direct user feedback and must be followed exactly.**
+## Command Execution
+See `AGENTS.md` -> "Command Execution" and `agents/docs/build-system.md`: use the bash wrappers (`bash test`, `bash compile`, `bash lint`, `bash autoresearch`), run Python with `uv run python`, and stay in the project root.
 
 ### DELETE Operations - DANGER ZONE (ALL AGENTS):
 - 🚨 **STOP and ask for permission** before ANY delete operations
@@ -704,35 +339,6 @@ bash lint
 
 **Why:** This ensures commands work reliably across all terminal environments, especially git-bash on Windows systems.
 
-### Why These Rules Exist:
-- **Ensures all operations are reviewable and traceable**
-- **Prevents accidental destructive operations in automated environments**
-- **Allows for better debugging and error handling**
-- **Maintains consistency across different agent types**
-- **Provides audit trail for all system modifications**
-- **Prevents background agents from creating unnecessary temporary files**
-
-### 📋 QUICK REFERENCE: CORRECTED COMMAND PATTERNS
-
-**User-Corrected Patterns (MANDATORY):**
-
-✅ **Python Testing**: `uv run python -c "from ci.module import func; func()"`
-✅ **Script Execution**: `uv run python ci/script.py` (from project root)
-✅ **Import Paths**: `from ci.clang_compiler import ...` (NOT `ci.ci.clang_compiler`)
-✅ **Working Directory**: Always stay in project root - never cd to subdirectories
-✅ **Git-Bash**: Use leading space: ` uv run python test.py`
-
-❌ **Never Do**: cd to ci/, python directly, wrong import paths, uv run without python
-
-**These command execution rules apply to ALL operations including but not limited to:**
-- File system operations (creating, modifying, deleting files)
-- Git operations (commits, pushes, branch changes)
-- Package installations and updates
-- Build and compilation commands
-- Test execution and validation
-- System configuration changes
-
-
 ### MANDATORY MEMORY REFRESH BEFORE COMPLETION
 **🚨 ALL AGENTS MUST REFRESH THEIR MEMORY BEFORE CONCLUDING WORK:**
 
@@ -762,6 +368,8 @@ bash lint
    - Do NOT indicate completion with failing tests
    - Do NOT ignore test errors or warnings
 
+Orchestrated sub-agents have a carve-out: see `agents/tests.md` -> "Orchestrated Sub-Agent Carve-Out".
+
 ### Background Agent Completion Checklist:
 - [ ] All code changes have been made
 - [ ] `bash test` has been run and ALL tests pass
@@ -775,6 +383,8 @@ bash lint
 **Shared Implementation Pattern:** When writing a lot of code that applies the same operation on a bunch of C++ objects, try and determine if those objects share a common base class or internal object. If so consider whether it's appropriate to move the implementation into a shared space.
 
 ## Code Standards
+
+Python sections below are superseded where they differ from `agents/docs/python-standards.md` (no `Any`, no stdlib `subprocess`, `X | None` unions).
 
 ### Python List Comprehensions
 
@@ -924,8 +534,8 @@ data = get_some_data()            # Type: Unknown
 **✅ CORRECT - Explicit type annotations prevent unknown types:**
 ```python
 all_files: list[str] = []         # Type: list[str]
-config: dict[str, Any] = {}       # Type: dict[str, Any]
-result: Optional[str] = None      # Type: str | None
+config: dict[str, str] = {}       # Type: dict[str, str]
+result: str | None = None         # Type: str | None
 data: ResponseData = get_some_data()  # Type: ResponseData
 ```
 
@@ -942,7 +552,7 @@ results = []                      # Type: list[Unknown] - BAD!
 ```python
 mylist: list[str] = []            # Type: list[str] - GOOD!
 items: list[int] = []             # Type: list[int] - GOOD!
-results: list[dict[str, Any]] = [] # Type: list[dict[str, Any]] - GOOD!
+results: list[dict[str, str]] = [] # Type: list[dict[str, str]] - GOOD!
 ```
 
 **Why explicit types are mandatory:**
@@ -959,13 +569,12 @@ def process_files(files, config):
     return []
 
 # ✅ CORRECT - Complete type annotations
-def process_files(files: list[str], config: dict[str, Any]) -> list[str]:
+def process_files(files: list[str], config: Config) -> list[str]:
     return []
 
 # ✅ CORRECT - With Optional and complex types
-from typing import Optional, Union
-def parse_data(data: str, timeout: Optional[int] = None) -> Union[dict[str, Any], None]:
-    return {}
+def parse_data(data: str, timeout: int | None) -> ParsedData | None:
+    return None
 ```
 
 **🚨 CRITICAL: TUPLES FOR MULTIPLE RETURN VALUES ARE FORBIDDEN**
@@ -1158,7 +767,7 @@ settings = CompilerSettings(
 
 **Function signature pattern:**
 ```python
-def parse_args(args: Optional[list[str]] = None) -> YourDataClass:
+def parse_args(args: list[str] | None = None) -> YourDataClass:
     """Parse command line arguments
     
     Args:
@@ -1203,40 +812,13 @@ args = parse_args(["--config", config_file, "--debug"])
 
 ### Python Command Construction
 
-**🚨 MANDATORY: Use subprocess.list2cmdline() for all command construction - NO EXCEPTIONS!**
+**Never use `" ".join()` to build a command string.** Use `list2cmdline` from `running_process`, which escapes spaces and special characters. The stdlib `subprocess` module is banned (see `agents/docs/python-standards.md`).
 
-**❌ WRONG - Using " ".join() for command construction:**
 ```python
-# DANGEROUS - Breaks with spaces and special characters
-cmd_str = " ".join(cmd_list)
-command = " ".join(["python", "-m", "ziglang", "ar", "--option", "value with spaces"])
-# Result: python -m ziglang ar --option value with spaces  (BROKEN!)
+from running_process.command_render import list2cmdline
+
+cmd_str = list2cmdline(["python", "-m", "ziglang", "ar", "--option", "value with spaces"])
 ```
-
-**✅ CORRECT - Using subprocess.list2cmdline():**
-```python
-import subprocess
-
-# SAFE - Properly escapes spaces and special characters
-cmd_str = subprocess.list2cmdline(cmd_list)
-command = subprocess.list2cmdline(["python", "-m", "ziglang", "ar", "--option", "value with spaces"])
-# Result: python -m ziglang ar --option "value with spaces"  (CORRECT!)
-```
-
-**Why subprocess.list2cmdline() is mandatory:**
-- ✅ **Proper Escaping** - Handles spaces and special characters correctly
-- ✅ **Cross-Platform** - Works correctly on Windows, macOS, and Linux
-- ✅ **Security** - Prevents command injection vulnerabilities
-- ✅ **Reliability** - Avoids broken commands from malformed argument joining
-
-**When this rule applies:**
-- ✅ **Command line construction** for subprocess calls
-- ✅ **Debug output** showing commands that will be executed
-- ✅ **Error messages** displaying failed commands
-- ✅ **Logging** command execution for troubleshooting
-- ✅ **Any scenario** where command arguments are joined into a string
-
-**Key principle:** Never use `" ".join()` for command construction. Always use `subprocess.list2cmdline()` to ensure proper escaping and cross-platform compatibility.
 
 ### Python Import Organization
 
@@ -1262,7 +844,7 @@ def test_archive(self) -> None:
 ```
 
 **Import organization rules:**
-- ✅ **Standard library imports** - Always at the top (sys, os, subprocess, etc.)
+- ✅ **Standard library imports** - Always at the top (sys, os, pathlib, etc.)
 - ✅ **Third-party imports** - After standard library imports
 - ✅ **Local imports** - After third-party imports  
 - ✅ **Alphabetical ordering** - Within each group, sort alphabetically
@@ -1272,7 +854,6 @@ def test_archive(self) -> None:
 ```python
 # Standard library imports
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -1281,7 +862,6 @@ import pytest
 from typeguard import typechecked
 
 # Local imports
-from ci.compiler.clang_compiler import BuildFlags
 from ci.util.paths import PROJECT_ROOT
 ```
 
@@ -1292,240 +872,9 @@ from ci.util.paths import PROJECT_ROOT
 
 **Key principle:** Module-level imports improve readability, enable static analysis, and make dependencies explicit. Function-level imports should be avoided except in exceptional circumstances.
 
-### Python Exception Handling Rules
+### Python Exception and KeyboardInterrupt Handling
 
-**🚨 MANDATORY: All Python try-catch blocks must follow these requirements:**
-
-1. **NO BARE EXCEPTIONS** - Always specify the exception type
-2. **KEYBOARD INTERRUPT HANDLER** - Must handle `KeyboardInterrupt` with proper cleanup
-3. **PROPER EXCEPTION ORDER** - `KeyboardInterrupt` first, then specific exceptions
-
-**✅ CORRECT Exception Handling Pattern:**
-```python
-import _thread
-
-def risky_operation():
-    try:
-        # Your code that might raise exceptions
-        result = some_operation()
-        return result
-    except KeyboardInterrupt:
-        # MANDATORY: Handle Ctrl+C gracefully
-        print("Operation interrupted by user")
-        _thread.interrupt_main()  # Propagate interrupt to main thread
-        raise  # Re-raise to ensure proper cleanup
-    except FileNotFoundError as e:
-        # Specific exception handling
-        print(f"File not found: {e}")
-        return None
-    except ValueError as e:
-        # Another specific exception
-        print(f"Invalid value: {e}")
-        return None
-    except Exception as e:
-        # Generic handler (only if absolutely necessary)
-        print(f"Unexpected error: {e}")
-        raise  # Re-raise unknown exceptions
-```
-
-**❌ FORBIDDEN Exception Patterns:**
-```python
-try:
-    some_operation()
-except:  # ❌ NO BARE EXCEPTIONS
-    pass
-
-try:
-    some_operation()
-except Exception:  # ❌ MISSING KeyboardInterrupt HANDLER
-    pass
-
-try:
-    some_operation()
-except Exception as e:  # ❌ WRONG ORDER - KeyboardInterrupt should come first
-    handle_error(e)
-except KeyboardInterrupt:
-    cleanup()
-```
-
-**Key Requirements:**
-- ✅ **Import `_thread`** when using `KeyboardInterrupt` handler
-- ✅ **Call `_thread.interrupt_main()`** in `KeyboardInterrupt` handler
-- ✅ **Handle `KeyboardInterrupt` FIRST** before other exceptions
-- ✅ **Specify exact exception types** instead of bare `except:`
-- ✅ **Re-raise `KeyboardInterrupt`** after cleanup to maintain interrupt behavior
-
-**MANDATORY when catching general Exception:** Whenever you catch a general `Exception`, you MUST also include an explicit `KeyboardInterrupt` handler, and it MUST appear before the general `Exception` clause.
-
-Wrong:
-```python
-try:
-    my_function()
-except Exception:
-    continue
-```
-
-Right:
-```python
-import _thread  # module-level import required by our import rules
-
-try:
-    my_function()
-except KeyboardInterrupt:
-    _thread.interrupt_main()
-    print("Keyboard interrupt!")
-    raise
-except Exception as e:
-    # Handle or re-raise as appropriate for your context
-    raise
-```
-
-**Complex Exception Handling Example:**
-```python
-import _thread
-import sys
-
-def complex_operation():
-    try:
-        with open("config.json") as f:
-            data = json.load(f)
-        
-        for item in data:
-            process_item(item)
-            
-    except KeyboardInterrupt:
-        print("⚠️  Operation interrupted by user - cleaning up...")
-        cleanup_resources()
-        _thread.interrupt_main()
-        raise
-    except FileNotFoundError:
-        print("❌ Configuration file not found")
-        sys.exit(1)
-    except json.JSONDecodeError as e:
-        print(f"❌ Invalid JSON in config file: {e}")
-        sys.exit(1)
-    except ValueError as e:
-        print(f"❌ Invalid configuration value: {e}")
-        sys.exit(1)
-    except Exception as e:
-        print(f"❌ Unexpected error during operation: {e}")
-        cleanup_resources()
-        raise
-```
-
-**Why These Rules:**
-- **Keyboard interrupt handling** ensures graceful shutdown when user presses Ctrl+C
-- **No bare exceptions** prevents masking unexpected errors and makes debugging easier
-- **Proper exception order** ensures interrupt signals are handled before other error conditions
-- **`_thread.interrupt_main()`** ensures the main thread receives the interrupt signal for proper cleanup
-
-### Python Thread Keyboard Interrupt Handling
-
-**🚨 MANDATORY: All Python threads MUST handle KeyboardInterrupt with thread identification and stack trace:**
-
-**✅ REQUIRED Thread Interrupt Pattern:**
-```python
-import _thread
-import threading
-import traceback
-
-def thread_worker():
-    """All thread functions must follow this pattern"""
-    thread_id = threading.current_thread().ident
-    thread_name = threading.current_thread().name
-    
-    try:
-        # Your thread work here
-        while True:
-            do_work()
-            
-    except KeyboardInterrupt:
-        # MANDATORY: Print thread identification and stack trace
-        print(f"🛑 Thread {thread_id} ({thread_name}) caught KeyboardInterrupt")
-        print(f"📍 Stack trace for thread {thread_id}:")
-        traceback.print_exc()
-        
-        # MANDATORY: Propagate interrupt to main thread
-        _thread.interrupt_main()
-        
-        # Optional: Thread-specific cleanup
-        cleanup_thread_resources()
-        
-        # MANDATORY: Re-raise to ensure proper shutdown
-        raise
-    except Exception as e:
-        # Handle other exceptions after KeyboardInterrupt
-        print(f"❌ Thread {thread_id} ({thread_name}) error: {e}")
-        traceback.print_exc()
-        raise
-
-# Example thread creation
-worker_thread = threading.Thread(target=thread_worker, name="WorkerThread", daemon=True)
-worker_thread.start()
-```
-
-**Key Thread Interrupt Requirements:**
-- ✅ **Thread identification** - Always print thread ID and name on interrupt
-- ✅ **Stack trace** - Always print full stack trace with `traceback.print_exc()`
-- ✅ **Main thread notification** - Always call `_thread.interrupt_main()`
-- ✅ **Proper cleanup** - Perform thread-specific cleanup before re-raising
-- ✅ **Re-raise interrupt** - Always re-raise KeyboardInterrupt for proper shutdown
-- ✅ **Daemon threads** - Use `daemon=True` for background threads
-
-**Thread Interrupt Example with Cleanup:**
-```python
-import _thread
-import threading
-import traceback
-import time
-
-def background_processor():
-    """Example background thread with proper interrupt handling"""
-    thread_id = threading.current_thread().ident
-    thread_name = threading.current_thread().name
-    
-    try:
-        print(f"🔄 Thread {thread_id} ({thread_name}) started")
-        
-        while True:
-            # Simulate work
-            process_data()
-            time.sleep(1)
-            
-    except KeyboardInterrupt:
-        print(f"🛑 Thread {thread_id} ({thread_name}) caught KeyboardInterrupt")
-        print(f"📍 Stack trace for thread {thread_id}:")
-        traceback.print_exc()
-        
-        # Thread-specific cleanup
-        print(f"🧹 Thread {thread_id} cleaning up resources...")
-        close_connections()
-        save_state()
-        
-        # Propagate to main thread
-        _thread.interrupt_main()
-        raise
-    except Exception as e:
-        print(f"❌ Thread {thread_id} ({thread_name}) unexpected error: {e}")
-        traceback.print_exc()
-        _thread.interrupt_main()
-        raise
-
-# Start background thread
-processor = threading.Thread(
-    target=background_processor, 
-    name="BackgroundProcessor", 
-    daemon=True
-)
-processor.start()
-```
-
-**Why Thread Interrupt Handling is Critical:**
-- **Debugging** - Thread ID and stack traces help identify where interrupts occur
-- **Clean shutdown** - Proper cleanup prevents resource leaks and corruption
-- **Signal propagation** - `_thread.interrupt_main()` ensures main thread gets interrupt
-- **Process coordination** - All threads must cooperate for graceful shutdown
-- **Error visibility** - Stack traces show exact execution context during interrupt
+See `agents/docs/python-standards.md` -> "Exception Handling - KeyboardInterrupt". No bare `except:`, never swallow `KeyboardInterrupt`, and in worker threads propagate it with `notify_main_thread()` from `ci.util.global_interrupt_handler`.
 
 ### Avoid std:: Prefixed Functions
 **DO NOT use `std::` prefixed functions or headers in the codebase.** This project provides its own STL-equivalent implementations under the `fl::` namespace.
@@ -1535,35 +884,35 @@ processor.start()
 **Headers:**
 
 **Core Language Support:**
-- ❌ `#include <type_traits>` → ✅ `#include "fl/type_traits.h"`
-- ❌ `#include <algorithm>` → ✅ `#include "fl/algorithm.h"`
-- ❌ `#include <functional>` → ✅ `#include "fl/functional.h"`
-- ❌ `#include <initializer_list>` → ✅ `#include "fl/initializer_list.h"`
+- ❌ `#include <type_traits>` → ✅ `#include "fl/stl/type_traits.h"`
+- ❌ `#include <algorithm>` → ✅ `#include "fl/stl/algorithm.h"`
+- ❌ `#include <functional>` → ✅ `#include "fl/stl/functional.h"`
+- ❌ `#include <initializer_list>` → ✅ `#include "fl/stl/initializer_list.h"`
 
 **Containers:**
-- ❌ `#include <vector>` → ✅ `#include "fl/vector.h"`
-- ❌ `#include <map>` → ✅ `#include "fl/map.h"`
-- ❌ `#include <unordered_map>` → ✅ `#include "fl/hash_map.h"`
-- ❌ `#include <unordered_set>` → ✅ `#include "fl/hash_set.h"`
-- ❌ `#include <set>` → ✅ `#include "fl/set.h"`
+- ❌ `#include <vector>` → ✅ `#include "fl/stl/vector.h"`
+- ❌ `#include <map>` → ✅ `#include "fl/stl/map.h"`
+- ❌ `#include <unordered_map>` → ✅ `#include "fl/stl/unordered_map.h"`
+- ❌ `#include <unordered_set>` → ✅ `#include "fl/stl/unordered_set.h"`
+- ❌ `#include <set>` → ✅ `#include "fl/stl/set.h"`
 - ❌ `#include <span>` → ✅ `#include "fl/stl/span.h"`
 
 **Utilities & Smart Types:**
-- ❌ `#include <optional>` → ✅ `#include "fl/optional.h"`
-- ❌ `#include <variant>` → ✅ `#include "fl/variant.h"`
-- ❌ `#include <utility>` → ✅ `#include "fl/pair.h"` (for std::pair)
-- ❌ `#include <string>` → ✅ `#include "fl/string.h"`
-- ❌ `#include <memory>` → ✅ `#include "fl/scoped_ptr.h"` or `#include "fl/stl/shared_ptr.h"`
+- ❌ `#include <optional>` → ✅ `#include "fl/stl/optional.h"`
+- ❌ `#include <variant>` → ✅ `#include "fl/stl/variant.h"`
+- ❌ `#include <utility>` → ✅ `#include "fl/stl/pair.h"` (for std::pair)
+- ❌ `#include <string>` → ✅ `#include "fl/stl/string.h"`
+- ❌ `#include <memory>` → ✅ `#include "fl/stl/unique_ptr.h"` or `#include "fl/stl/shared_ptr.h"`
 
 **Stream/IO:**
-- ❌ `#include <sstream>` → ✅ `#include "fl/sstream.h"`
+- ❌ `#include <sstream>` → ✅ `#include "fl/stl/sstream.h"`
 
 **Threading:**
-- ❌ `#include <thread>` → ✅ `#include "fl/thread.h"`
+- ❌ `#include <thread>` → ✅ `#include "fl/stl/thread.h"`
 
 **Math & System:**
 - ❌ `#include <cmath>` → ✅ `#include "fl/math/math.h"`
-- ❌ `#include <cstdint>` → ✅ `#include "fl/stdint.h"`
+- ❌ `#include <cstdint>` → ✅ `#include "fl/stl/stdint.h"`
 
 **Functions and classes:**
 - ❌ `std::move()` → ✅ `fl::move()`
@@ -1670,17 +1019,7 @@ FL_WARN("ERROR: Failed to process request: " << error_msg);
 const char* status = "PROCESSING: Request in progress...";
 ```
 
-**Allowed in Python Files:**
-- ✅ **Python source files** (*.py) - emoticons are acceptable for build scripts, tools, and utilities
-- ✅ **Python comments and docstrings** - can use emoticons for clarity in development tools
-- ✅ **Python log messages** - emoticons OK in build/test output for visual distinction
-
-**Why:** 
-- **Cross-platform compatibility** - Some compilers/platforms have issues with Unicode characters
-- **Professional codebase** - Maintains serious, enterprise-grade appearance
-- **Accessibility** - Screen readers and text-based tools work better with plain text
-- **Consistency** - Ensures uniform code style across all C++ files
-- **Debugging** - Text-based prefixes are easier to search and filter in logs
+**Python files:** source files are ASCII-only too. See `agents/docs/cpp-standards.md` -> "ASCII-Only in Source Files".
 
 **Before adding any visual indicators to C++ code, use text-based alternatives like "TODO:", "NOTE:", "WARNING:", "SUCCESS:", "ERROR:" prefixes.**
 
@@ -1696,57 +1035,12 @@ const char* status = "PROCESSING: Request in progress...";
 - ❌ Avoid: `raster`, `controller`, `canvas`
 
 **Pixel Types:**
-- ✅ Use ALL CAPS for pixel types (e.g., `CRGB`, `CHSV`, `HSV16`, `RGB24`)
+- ✅ Use ALL CAPS for pixel types (e.g., `CRGB`, `CHSV`, `HSV16`)
 - ❌ Avoid: `crgb`, `Crgb`, `chsv`, `Chsv`
 
 **Member Variables and Functions:**
-
-**Complex Classes/Objects:**
-- ✅ **Member variables:** Use `mVariableName` format (e.g., `mPixelCount`, `mBufferSize`, `mCurrentIndex`)
-- ✅ **Member functions:** Use camelCase (e.g., `getValue()`, `setPixelColor()`, `updateBuffer()`)
-- ❌ Avoid: `m_variable_name`, `variableName`, `GetValue()`, `set_pixel_color()`
-
-**Simple Classes/Structs:**
-- ✅ **Member variables:** Use lowercase snake_case (e.g., `x`, `y`, `width`, `height`, `pixel_count`)
-- ✅ **Member functions:** Use camelCase (e.g., `getValue()`, `setPosition()`, `normalize()`)
-- ❌ Avoid: `mX`, `mY`, `get_value()`, `set_position()`
-
-**Examples:**
-
-```cpp
-// Complex class - use mVariableName for members
-class Controller {
-private:
-    int mPixelCount;           // ✅ Complex class member variable
-    uint8_t* mBuffer;          // ✅ Complex class member variable
-    bool mIsInitialized;       // ✅ Complex class member variable
-    
-public:
-    void setPixelCount(int count);  // ✅ Complex class member function
-    int getPixelCount() const;      // ✅ Complex class member function
-    void updateBuffer();            // ✅ Complex class member function
-};
-
-// Simple struct - use snake_case for members
-struct vec2 {
-    int x;                     // ✅ Simple struct member variable
-    int y;                     // ✅ Simple struct member variable
-    
-    float magnitude() const;   // ✅ Simple struct member function
-    void normalize();          // ✅ Simple struct member function
-};
-
-struct point {
-    float x;                   // ✅ Simple struct member variable
-    float y;                   // ✅ Simple struct member variable
-    float z;                   // ✅ Simple struct member variable
-    
-    void setPosition(float x, float y, float z);  // ✅ Simple struct member function
-    float distanceTo(const point& other) const;   // ✅ Simple struct member function
-};
-```
-
-**Why:** These conventions help distinguish between different categories of objects and maintain consistency with existing FastLED patterns. Complex classes use Hungarian notation for member variables to clearly distinguish them from local variables, while simple structs use concise snake_case for lightweight data containers.
+- Member variables in all classes and structs use `mCamelCase` (see `agents/docs/cpp-standards.md` -> "Naming Conventions"). Plain math aggregates such as `vec2` keep short field names (`x`, `y`).
+- Member functions use camelCase (`getValue()`, `setPosition()`).
 
 ### Container Parameter Types
 **Prefer `fl::span<T>` over `fl::vector<T>` or arrays for function parameters.** `fl::span<T>` provides a non-owning view that automatically converts from various container types, making APIs more flexible and efficient.
@@ -1781,7 +1075,7 @@ struct point {
 **Use Error Handling Alternatives:**
 - ✅ **Return error codes:** `bool function() { return false; }` or custom error enums
 - ✅ **Optional types:** `fl::optional<T>` for functions that may not return a value
-- ✅ **Assertions:** `FL_ASSERT(condition)` for debug-time validation
+- ✅ **Assertions:** `FL_ASSERT(condition, "message")` for debug-time validation
 - ✅ **Early returns:** `if (!valid) return false;` for error conditions
 - ✅ **Status objects:** Custom result types that combine success/failure with data
 
@@ -1817,54 +1111,16 @@ void processData(const uint8_t* data, size_t len) {
 **Why:** Many embedded platforms (especially Arduino-compatible boards) don't support C++ exceptions or have them disabled to save memory and improve performance. FastLED must work reliably across all supported platforms.
 
 ### JSON Usage - Ideal API Patterns
-**🎯 PREFERRED: Use the modern `fl::json` class for all JSON operations.** FastLED provides an ideal JSON API that prioritizes type safety, ergonomics, and crash-proof operation.
+**PREFERRED: Use the `fl::json` class for all JSON operations** (`fl/stl/json.h`).
 
-**✅ IDIOMATIC JSON USAGE:**
 ```cpp
-// NEW: Clean, safe, idiomatic API
 fl::json json = fl::json::parse(jsonStr);
 int brightness = json["config"]["brightness"] | 128;  // Gets value or 128 default
-string name = json["device"]["name"] | string("default");  // Type-safe with default
+fl::string name = json["device"]["name"] | fl::string("default");
 bool enabled = json["features"]["networking"] | false;  // Never crashes
-
-// Array operations
-if (json["effects"].contains("rainbow")) {
-    // Safe array checking
-}
 ```
 
-**❌ DISCOURAGED: Verbose legacy API:**
-```cpp
-// OLD: Verbose, error-prone API (still works, but not recommended)
-fl::JsonDocument doc;
-fl::string error;
-fl::parseJson(jsonStr, &doc, &error);
-int brightness = doc["config"]["brightness"].as<int>();  // Can crash if missing
-```
-
-**Key Benefits of Ideal API:**
-- **🛡️ Type Safety** - No crashes on missing fields or type mismatches
-- **🎯 Default Values** - Clean `json["key"] | default` syntax
-- **📖 Readable Code** - 50% less boilerplate for common operations
-- **🚀 Testing** - Easy test data construction with `JsonBuilder`
-
-**📚 Reference Example:** See `examples/Json/Json.ino` for comprehensive usage patterns and API comparison.
-
-**Testing with JsonBuilder:**
-```cpp
-// Easy test data construction
-auto json = JsonBuilder()
-    .set("brightness", 128)
-    .set("enabled", true)
-    .set("name", "test_device")
-    .build();
-
-// Type-safe testing
-CHECK_EQ(json["brightness"] | 0, 128);
-CHECK(json["enabled"] | false);
-```
-
-**🎯 GUIDELINE:** Always prefer the ideal `fl::json` API for new code. The legacy `fl::parseJson` API remains available for backward compatibility but should be avoided in new implementations.
+See `examples/Json/Json.ino` for comprehensive usage.
 
 ## ⚠️ CRITICAL WARNING: C++ ↔ JavaScript Bindings
 
@@ -1919,16 +1175,16 @@ The FastLED project includes WebAssembly (WASM) bindings that bridge C++ and Jav
 
 **Fix Pattern Example:**
 ```cpp
-// In timer.cpp (CANONICAL)
+// In timer.cpp.hpp (CANONICAL)
 extern "C" {
 EMSCRIPTEN_KEEPALIVE uint32_t millis() {
     // Implementation
 }
 }
 
-// In js.cpp (FIXED)
+// In js.cpp.hpp (FIXED)
 extern "C" {
-// NOTE: millis() and micros() functions are defined in timer.cpp with EMSCRIPTEN_KEEPALIVE  
+// NOTE: millis() and micros() functions are defined in timer.cpp.hpp with EMSCRIPTEN_KEEPALIVE  
 // to avoid duplicate definitions in unified builds
 }
 ```
@@ -1977,708 +1233,46 @@ extern "C" void emscripten_sleep(unsigned int ms);
 
 ### WASM Sketch Compilation
 
-**🎯 HOW TO COMPILE ANY ARDUINO SKETCH TO WASM:**
-
-**Basic Compilation Commands:**
 ```bash
-# Compile any sketch directory to WASM
-uv run ci/wasm_compile.py path/to/your/sketch
-
-# Quick compile test (compile only, no browser)
-uv run ci/wasm_compile.py path/to/your/sketch --just-compile
-
-# Compile examples/Blink to WASM
-uv run ci/wasm_compile.py examples/Blink --just-compile
-
-# Compile examples/NetTest to WASM (test fetch API)
-uv run ci/wasm_compile.py examples/NetTest --just-compile
-
-# Compile examples/DemoReel100 to WASM  
-uv run ci/wasm_compile.py examples/DemoReel100 --just-compile
+bash compile wasm --examples Blink                 # compile an example
+uv run ci/wasm_compile.py path/to/your/sketch      # compile any sketch directory
+uv run ci/wasm_compile.py examples/wasm --check    # also fail on headless-browser runtime errors
+uv run ci/wasm_compile.py examples/wasm --run      # also run the Playwright tests
 ```
 
-**Output:** Creates `fastled_js/` folder with:
-- `fastled.js` - JavaScript loader
-- `fastled.wasm` - WebAssembly binary
-- `index.html` - HTML page to run the sketch
-
-**Run in Browser:**
-```bash
-# Simple HTTP server to test
-cd fastled_js
-python -m http.server 8000
-# Open http://localhost:8000
-```
-
-**🚨 REQUIREMENTS:**
-- **Docker must be installed and running**
-- **Internet connection** (for Docker image download on first run)
-- **~1GB RAM** for Docker container during compilation
+See `agents/docs/testing-commands.md` -> "WASM Development Workflow".
 
 ### WASM Testing Requirements
 
-**🚨 MANDATORY: Always test WASM compilation after platform file changes**
-
-**Platform Testing Commands:**
-```bash
-# Test WASM platform changes (for platform developers)
-uv run ci/wasm_compile.py examples/wasm --just-compile
-
-# Quick compile test for any sketch (compile only, no browser)
-uv run ci/wasm_compile.py examples/Blink --just-compile
-
-# Quick compile test for NetTest example  
-uv run ci/wasm_compile.py examples/NetTest --just-compile
-
-# Quick test without full build
-uv run ci/wasm_compile.py examples/wasm --quick
-```
+**MANDATORY: Always test WASM compilation after platform file changes.**
 
 **Watch For These Error Patterns:**
 - `error: conflicting types for 'function_name'`
-- `error: redefinition of 'function_name'`  
+- `error: redefinition of 'function_name'`
 - `warning: attribute declaration must precede definition`
 - `RuntimeError: unreachable` (often async-related)
 
-**MANDATORY RULES:**
-- **ALWAYS test WASM compilation** after modifying any WASM platform files
-- **USE `uv run ci/wasm_compile.py` for validation**
-- **WATCH for unified build conflicts** in compilation output
-- **VERIFY async operations work properly** in browser environment
-
 ### WASM Platform File Organization
-
-**Best Practices for WASM platform files:**
-- ✅ **Use `timer.cpp` for canonical timing functions** with `EMSCRIPTEN_KEEPALIVE`
-- ✅ **Use `entry_point.cpp` for main() and setup/loop coordination** with async pumping
-- ✅ **Use `js.cpp` for JavaScript utility functions** without duplicating timer functions
-- ✅ **Include proper async infrastructure** (`fl/async.h`) in entry points
-- ✅ **Comment when removing duplicate implementations** to explain unified build conflicts
+- `timer.cpp.hpp` holds the canonical timing functions with `EMSCRIPTEN_KEEPALIVE`
+- `entry_point.cpp.hpp` holds main() and setup/loop coordination with async pumping
+- `js.cpp.hpp` holds JavaScript utility functions, without duplicating timer functions
+- Entry points include the async infrastructure (`fl/task/executor.h`)
+- Comment when removing duplicate implementations to explain unified build conflicts
 
 ## Testing
-The project uses a comprehensive test suite including:
-- C++ unit tests
-- Platform compilation tests  
-- Code quality checks (ruff, clang-format)
-- Example compilation verification
-
-### Test Assertion Macros
-**🚨 CRITICAL: Always use the proper assertion macros for better error messages and debugging:**
-
-**Equality Assertions:**
-- ✅ **CORRECT**: `CHECK_EQ(A, B)` - for equality comparisons
-- ❌ **INCORRECT**: `CHECK(A == B)` - provides poor error messages
-
-**Inequality Assertions:**
-- ✅ **CORRECT**: `CHECK_LT(A, B)` - for less than comparisons
-- ✅ **CORRECT**: `CHECK_LE(A, B)` - for less than or equal comparisons
-- ✅ **CORRECT**: `CHECK_GT(A, B)` - for greater than comparisons
-- ✅ **CORRECT**: `CHECK_GE(A, B)` - for greater than or equal comparisons
-- ❌ **INCORRECT**: `CHECK(A < B)`, `CHECK(A <= B)`, `CHECK(A > B)`, `CHECK(A >= B)`
-
-**Boolean Assertions:**
-- ✅ **CORRECT**: `CHECK_TRUE(condition)` - for true conditions
-- ✅ **CORRECT**: `CHECK_FALSE(condition)` - for false conditions
-- ❌ **INCORRECT**: `CHECK(condition)` - for boolean checks
-
-**String Assertions:**
-- ✅ **CORRECT**: `CHECK_STREQ(str1, str2)` - for string equality
-- ✅ **CORRECT**: `CHECK_STRNE(str1, str2)` - for string inequality
-- ❌ **INCORRECT**: `CHECK(str1 == str2)` - for string comparisons
-
-**Floating Point Assertions:**
-- ✅ **CORRECT**: `CHECK_DOUBLE_EQ(a, b)` - for floating point equality
-- ✅ **CORRECT**: `CHECK_DOUBLE_NE(a, b)` - for floating point inequality
-- ❌ **INCORRECT**: `CHECK(a == b)` - for floating point comparisons
-
-**Examples:**
-```cpp
-// Good assertion usage
-CHECK_EQ(expected_value, actual_value);
-CHECK_LT(current_index, max_index);
-CHECK_GT(temperature, 0.0);
-CHECK_TRUE(is_initialized);
-CHECK_FALSE(has_error);
-CHECK_STREQ("expected", actual_string);
-CHECK_DOUBLE_EQ(3.14159, pi_value, 0.001);
-
-// Bad assertion usage
-CHECK(expected_value == actual_value);  // Poor error messages
-CHECK(current_index < max_index);       // Poor error messages
-CHECK(is_initialized);                  // Unclear intent
-CHECK("expected" == actual_string);     // Wrong comparison type
-```
-
-**Why:** Using the proper assertion macros provides:
-- **Better error messages** with actual vs expected values
-- **Clearer intent** about what is being tested
-- **Consistent debugging** across all test failures
-- **Type safety** for different comparison types
-
-### Blank Test Template
-**✅ CORRECT blank test file structure:**
-
-```cpp
-// Unit tests for general allocator functionality and integration tests
-
-#include "test.h"
-#include "FastLED.h"
-
-using namespace fl;
-
-
-TEST_CASE("New test - fill in") {
-
-} 
-```
-
-**❌ WRONG patterns to avoid:**
-- Missing descriptive file header comment
-- Missing proper includes (`test.h`, `FastLED.h`)
-- Missing `using namespace fl;` declaration
-- Empty or non-descriptive test case names
-- Inconsistent formatting and spacing
-
-### Test File Creation Guidelines
-**🚨 CRITICAL: Minimize test file proliferation - Consolidate tests whenever possible**
-
-**PREFERRED APPROACH:**
-- ✅ **CONSOLIDATE:** Add new test cases to existing related test files
-- ✅ **EXTEND:** Expand existing `TEST_CASE()` blocks with additional scenarios
-- ✅ **REUSE:** Leverage existing test infrastructure and helper functions
-- ✅ **COMPREHENSIVE:** Create single comprehensive test files that cover entire feature areas
-
-**CREATE NEW TEST FILES ONLY WHEN:**
-- ✅ **Testing completely new subsystems** with no existing related tests
-- ✅ **Isolated feature areas** that don't fit logically into existing test structure
-- ✅ **Complex integration tests** that require dedicated setup/teardown
-
-**AVOID:**
-- ❌ **Creating new test files for minor bug fixes** - add to existing tests
-- ❌ **One test case per file** - consolidate related functionality
-- ❌ **Duplicate test patterns** across multiple files
-- ❌ **Scattered feature testing** - keep related tests together
-
-**EXAMPLES:**
-
-**✅ GOOD - Consolidation:**
-```cpp
-// Add to existing tests/test_json_comprehensive.cpp
-TEST_CASE("JSON - New Feature Addition") {
-    // Add new functionality tests to existing comprehensive file
-}
-```
-
-**❌ BAD - Proliferation:**
-```cpp
-// Don't create tests/test_json_new_feature.cpp for minor additions
-// Instead add to existing comprehensive test file
-```
-
-**DEVELOPMENT WORKFLOW:**
-1. **During Development/Bug Fixing:** Temporary test files are acceptable for rapid iteration
-2. **Near Completion:** **MANDATORY** - Consolidate temporary tests into existing files
-3. **Final Review:** Remove temporary test files and ensure comprehensive coverage in main test files
-
-**CONSOLIDATION CHECKLIST:**
-- [ ] Can this test be added to an existing `TEST_CASE` in the same file?
-- [ ] Does an existing test file cover the same functional area?
-- [ ] Would this test fit better as a sub-section of a comprehensive test?
-- [ ] Are there duplicate test patterns that can be eliminated?
-
-**Why:** Maintaining a clean, consolidated test suite:
-- **Easier maintenance** - fewer files to manage and update
-- **Better organization** - related functionality tested together
-- **Faster builds** - fewer compilation units
-- **Cleaner repository** - less file clutter
-- **Improved discoverability** - easier to find existing test coverage
-
-### Test Execution Format
-**🚨 CRITICAL: Always use the correct test execution format:**
-- ✅ **CORRECT**: `bash test <test_name>` (e.g., `bash test audio_json_parsing`)
-- ❌ **INCORRECT**: `./.build/bin/test_<test_name>.exe`
-- ❌ **INCORRECT**: Running executables directly
-
-**Examples:**
-- `bash test` - Run all tests (includes debug symbols)
-- `bash test audio_json_parsing` - Run specific test
-- `bash test xypath` - Run test_xypath.cpp
-- `bash compile uno --examples Blink` - Compile examples
-
-**Quick Build Options:**
-- `bash test --quick --cpp` - Quick C++ tests only (when no *.py changes)
-- `bash test --quick` - Quick tests including Python (when *.py changes)
-
-**Why:** The `bash test` wrapper handles platform differences, environment setup, and proper test execution across all supported systems.
-
-Use `bash test` as specified in user rules for running unit tests. For compilation tests, use `bash compile <platform> --examples <example>` (e.g., `bash compile uno --examples Blink`).
-
-**🚨 FOR BACKGROUND AGENTS:** Running `bash test` is MANDATORY before indicating completion. Use the MCP server `validate_completion` tool to ensure all tests pass before completing any task.
+See `agents/tests.md` for assertion macros (`FL_CHECK_EQ`, `FL_CHECK_TRUE`, ...), the blank test template, test tiers and file creation guidelines, and `agents/docs/testing-commands.md` for commands. Run tests with `bash test <test_name>`; never run test executables directly.
 
 ## Debugging and Stack Traces
+See `agents/docs/debugging.md`. The MCP server's `setup_stack_traces` tool can install stack trace support; the handler is in `tests/crash_handler.h` (`setup_crash_handler()`).
 
-### Stack Trace Setup
-The FastLED project supports enhanced debugging through stack trace functionality for crash analysis and debugging.
-
-**For Background Agents**: Use the MCP server tool `setup_stack_traces` to automatically install and configure stack trace support:
-
-```bash
-# Via MCP server (recommended for background agents)
-uv run mcp_server.py
-# Then use setup_stack_traces tool with method: "auto"
-```
-
-**Manual Installation**:
-
-**Ubuntu/Debian**:
-```bash
-sudo apt-get update
-sudo apt-get install -y libunwind-dev build-essential
-```
-
-**CentOS/RHEL/Fedora**:
-```bash
-sudo yum install -y libunwind-devel gcc-c++  # CentOS/RHEL
-sudo dnf install -y libunwind-devel gcc-c++  # Fedora
-```
-
-**macOS**:
-```bash
-brew install libunwind
-```
-
-### Available Stack Trace Methods
-1. **LibUnwind** (Recommended) - Enhanced stack traces with symbol resolution
-2. **Execinfo** (Fallback) - Basic stack traces using standard glibc
-3. **Windows** (On Windows) - Windows-specific debugging APIs
-4. **No-op** (Last resort) - Minimal crash handling
-
-The build system automatically detects and configures the best available option.
-
-### Testing Stack Traces
-```bash
-# Run the test suite which includes stack trace tests
-uv run test.py --cpp
-
-# Test executables are in .build/meson-quick/tests/
-```
-
-### Using in Code
-```cpp
-#include "tests/crash_handler.h"
-
-int main() {
-    setup_crash_handler();  // Enable crash handling
-    // Your code here...
-    return 0;
-}
-```
-
-**For Background Agents**: Always run the `setup_stack_traces` MCP tool when setting up a new environment to ensure proper debugging capabilities are available.
-
-## Platform Build Information Analysis
-
-The FastLED project includes comprehensive tools for analyzing platform-specific build information, including preprocessor defines, compiler flags, and toolchain paths from `build_info.json` files generated during compilation.
-
-### Overview
-
-Platform build information is stored in `.build/{platform}/build_info.json` files that are automatically generated when compiling for any platform. These files contain:
-
-- **Platform Defines** - Preprocessor definitions (`#define` values) specific to each platform
-- **Compiler Information** - Paths, flags, and types for C/C++ compilers
-- **Toolchain Aliases** - Tool paths for gcc, g++, ar, objcopy, nm, etc.
-- **Build Configuration** - Framework, build type, and other settings
-
-### Quick Start
-
-#### 1. Generate Build Information
-
-Before analyzing, ensure you have compiled the platform:
+## Build Information and Symbol Analysis
+Build a board first (`bash compile <board> --examples Blink`), then:
 
 ```bash
-# Compile a platform to generate build_info.json
-uv run ci/ci-compile.py uno --examples Blink
-uv run ci/ci-compile.py esp32dev --examples Blink
+uv run python ci/util/build_info_analyzer.py --list-boards
+uv run python ci/util/build_info_analyzer.py --board uno --show-defines
+uv run python ci/util/build_info_analyzer.py --compare uno esp32dev
+uv run python ci/util/symbol_analysis.py --board uno
 ```
 
-This creates `.build/{platform}/build_info.json` with all platform information.
-
-#### 2. Analyze Platform Defines
-
-**Get platform-specific preprocessor defines:**
-```bash
-# Command line tool
-uv run python ci/ci/build_info_analyzer.py --board uno --show-defines
-
-# Via MCP server
-uv run mcp_server.py
-# Use build_info_analysis tool with: board="uno", show_defines=true
-```
-
-**Example output for UNO:**
-```
-📋 Platform Defines for UNO:
-  ARDUINO_AVR_UNO
-  F_CPU=16000000L
-  ARDUINO_ARCH_AVR
-  ARDUINO=10808
-  __AVR_ATmega328P__
-```
-
-**Example output for ESP32:**
-```
-📋 Platform Defines for ESP32DEV:
-  ESP32=ESP32
-  ESP_PLATFORM
-  F_CPU=240000000L
-  ARDUINO_ARCH_ESP32
-  IDF_VER="v5.3.2-174-g083aad99cf-dirty"
-  ARDUINO_ESP32_DEV
-  # ... and 23 more defines
-```
-
-#### 3. Compare Platforms
-
-**Compare defines between platforms:**
-```bash
-# Command line
-uv run python ci/ci/build_info_analyzer.py --compare uno esp32dev
-
-# Via MCP 
-# Use build_info_analysis tool with: board="uno", compare_with="esp32dev"
-```
-
-Shows differences and commonalities between platform defines.
-
-### Available Tools
-
-#### Command Line Tool
-
-**Basic Usage:**
-```bash
-# List available platforms
-uv run python ci/ci/build_info_analyzer.py --list-boards
-
-# Show platform defines
-uv run python ci/ci/build_info_analyzer.py --board uno --show-defines
-
-# Show compiler information
-uv run python ci/ci/build_info_analyzer.py --board esp32dev --show-compiler
-
-# Show toolchain aliases
-uv run python ci/ci/build_info_analyzer.py --board teensy31 --show-toolchain
-
-# Show everything
-uv run python ci/ci/build_info_analyzer.py --board digix --show-all
-
-# Compare platforms
-uv run python ci/ci/build_info_analyzer.py --compare uno esp32dev
-
-# JSON output for automation
-uv run python ci/ci/build_info_analyzer.py --board uno --show-defines --json
-```
-
-#### MCP Server Tool
-
-**For Background Agents**, use the MCP server `build_info_analysis` tool:
-
-```bash
-# Start MCP server
-uv run mcp_server.py
-
-# Use build_info_analysis tool with parameters:
-# - board: "uno", "esp32dev", "teensy31", etc. or "list" to see available
-# - show_defines: true/false (default: true)
-# - show_compiler: true/false  
-# - show_toolchain: true/false
-# - show_all: true/false
-# - compare_with: "other_board_name" for comparison
-# - output_json: true/false for programmatic use
-```
-
-### Supported Platforms
-
-The build info analysis works with **ANY platform** that generates a `build_info.json` file:
-
-**Embedded Platforms:**
-- ✅ **UNO (AVR)** - 8-bit microcontroller (6 defines)
-- ✅ **ESP32DEV** - WiFi-enabled 32-bit platform (29 defines)
-- ✅ **ESP32S3, ESP32C3, ESP32C6** - All ESP32 variants
-- ✅ **TEENSY31, TEENSYLC** - ARM Cortex-M platforms
-- ✅ **DIGIX, BLUEPILL** - ARM Cortex-M3 platforms
-- ✅ **STM32, NRF52** - Various ARM platforms
-- ✅ **RPIPICO, RPIPICO2** - Raspberry Pi Pico platforms
-- ✅ **ATTINY85, ATTINY1616** - Small AVR microcontrollers
-
-### Use Cases
-
-#### For Code Development
-
-**Understanding Platform Differences:**
-```bash
-# See what defines are available for conditional compilation
-uv run python ci/ci/build_info_analyzer.py --board esp32dev --show-defines
-
-# Compare two platforms to understand differences
-uv run python ci/ci/build_info_analyzer.py --compare uno esp32dev
-```
-
-**Compiler and Toolchain Information:**
-```bash
-# Get compiler paths and flags for debugging builds
-uv run python ci/ci/build_info_analyzer.py --board teensy31 --show-compiler
-
-# Get toolchain paths for symbol analysis
-uv run python ci/ci/build_info_analyzer.py --board digix --show-toolchain
-```
-
-#### For Automation
-
-**JSON output for scripts:**
-```bash
-# Get defines as JSON for processing
-uv run python ci/ci/build_info_analyzer.py --board uno --show-defines --json
-
-# Get all build info as JSON
-uv run python ci/ci/build_info_analyzer.py --board esp32dev --show-all --json
-```
-
-### Integration with Other Tools
-
-Build info analysis integrates with other FastLED tools:
-
-1. **Symbol Analysis** - Uses build_info.json to find toolchain paths
-2. **Compilation** - Generated automatically during example compilation  
-3. **Testing** - Provides platform context for test results
-
-### Troubleshooting
-
-**Common Issues:**
-
-1. **"No boards with build_info.json found"**
-   - **Solution:** Compile a platform first: `uv run ci/ci-compile.py {board} --examples Blink`
-
-2. **"Board key not found in build_info.json"**
-   - **Solution:** Check available boards: `uv run python ci/ci/build_info_analyzer.py --list-boards`
-
-3. **"Build info not found for platform"**
-   - **Solution:** Ensure the platform compiled successfully and check `.build/{board}/build_info.json` exists
-
-### Best Practices
-
-1. **Always compile first** before analyzing build information
-2. **Use comparison feature** to understand platform differences
-3. **Check defines** when adding platform-specific code
-4. **Use JSON output** for automated processing and CI/CD
-5. **Combine with symbol analysis** for complete platform understanding
-
-**For Background Agents:** Use the MCP server `build_info_analysis` tool for consistent access to platform build information and proper error handling.
-
-## Symbol Analysis for Binary Optimization
-
-The FastLED project includes comprehensive symbol analysis tools to identify optimization opportunities and understand binary size allocation across all supported platforms.
-
-### Overview
-
-Symbol analysis examines compiled ELF files to:
-- **Identify large symbols** that may be optimization targets
-- **Understand memory allocation** across different code sections
-- **Find unused features** that can be eliminated to reduce binary size
-- **Compare symbol sizes** between different builds or platforms
-- **Provide optimization recommendations** based on actual usage patterns
-
-### Supported Platforms
-
-The symbol analysis tools work with **ANY platform** that generates a `build_info.json` file, including:
-
-**Embedded Platforms:**
-- ✅ **UNO (AVR)** - Small 8-bit microcontroller (typically ~3-4KB symbols)
-- ✅ **ESP32DEV (Xtensa)** - WiFi-enabled 32-bit platform (typically ~200-300KB symbols)
-- ✅ **ESP32S3, ESP32C3, ESP32C6, etc.** - All ESP32 variants supported
-
-**ARM Platforms:**
-- ✅ **TEENSY31 (ARM Cortex-M4)** - High-performance 32-bit (typically ~10-15KB symbols)
-- ✅ **TEENSYLC (ARM Cortex-M0+)** - Low-power ARM platform (typically ~8-10KB symbols)
-- ✅ **DIGIX (ARM Cortex-M3)** - Arduino Due compatible (typically ~15-20KB symbols)
-- ✅ **STM32 (ARM Cortex-M3)** - STMicroelectronics platform (typically ~12-18KB symbols)
-
-**And many more!** Any platform with toolchain support and `build_info.json` generation.
-
-### Quick Start
-
-#### 1. Prerequisites
-
-Before running symbol analysis, ensure you have compiled the platform:
-
-```bash
-# Compile platform first (required step)
-uv run ci/ci-compile.py uno --examples Blink
-uv run ci/ci-compile.py esp32dev --examples Blink
-uv run ci/ci-compile.py teensy31 --examples Blink
-```
-
-This generates the required `.build/{platform}/build_info.json` file and ELF binary.
-
-#### 2. Run Symbol Analysis
-
-**Analyze specific platform:**
-```bash
-uv run ci/ci/symbol_analysis.py --board uno
-uv run ci/ci/symbol_analysis.py --board esp32dev
-uv run ci/ci/symbol_analysis.py --board teensy31
-```
-
-**Analyze all available platforms at once:**
-```bash
-uv run ci/demo_symbol_analysis.py
-```
-
-**Using MCP Server (Recommended for Background Agents):**
-```bash
-# Use MCP server tools
-uv run mcp_server.py
-# Then use symbol_analysis tool with board: "uno" or "auto"
-# Or use symbol_analysis tool with run_all_platforms: true
-```
-
-### Analysis Output
-
-Symbol analysis provides detailed reports including:
-
-**Summary Information:**
-- **Total symbols count** and **total size**
-- **Symbol type breakdown** (text, data, bss, etc.)
-- **Platform-specific details** (toolchain, ELF file location)
-
-**Largest Symbols List:**
-- **Top symbols by size** for optimization targeting
-- **Demangled C++ names** for easy identification
-- **Size in bytes** and **percentage of total**
-
-**Optimization Recommendations:**
-- **Feature analysis** - unused features that can be disabled
-- **Size impact estimates** - potential savings from removing features
-- **Platform-specific suggestions** based on symbol patterns
-
-### Example Analysis Results
-
-**UNO Platform (Small embedded):**
-```
-================================================================================
-UNO SYMBOL ANALYSIS REPORT
-================================================================================
-
-SUMMARY:
-  Total symbols: 51
-  Total symbol size: 3767 bytes (3.7 KB)
-
-LARGEST SYMBOLS (sorted by size):
-   1.  1204 bytes - ClocklessController<...>::showPixels(...)
-   2.   572 bytes - CFastLED::show(unsigned char)
-   3.   460 bytes - main
-   4.   204 bytes - CPixelLEDController<...>::show(...)
-```
-
-**ESP32 Platform (Feature-rich):**
-```
-================================================================================
-ESP32DEV SYMBOL ANALYSIS REPORT  
-================================================================================
-
-SUMMARY:
-  Total symbols: 2503
-  Total symbol size: 237092 bytes (231.5 KB)
-
-LARGEST SYMBOLS (sorted by size):
-   1. 12009 bytes - _vfprintf_r
-   2. 11813 bytes - _svfprintf_r
-   3.  8010 bytes - _vfiprintf_r
-   4.  4192 bytes - port_IntStack
-```
-
-### Advanced Features
-
-#### JSON Output
-Save detailed analysis results for programmatic processing:
-```bash
-uv run symbol_analysis.py --board esp32dev --output-json
-# Results saved to: .build/esp32dev_symbol_analysis.json
-```
-
-#### Batch Analysis
-Analyze multiple platforms in sequence:
-```bash
-for board in uno esp32dev teensy31; do
-    uv run symbol_analysis.py --board $board
-done
-```
-
-#### Integration with Build Systems
-The symbol analysis can be integrated into automated build processes:
-```python
-# In your Python build script
-import subprocess
-result = subprocess.run(['uv', 'run', 'symbol_analysis.py', '--board', 'uno'], 
-                       capture_output=True, text=True)
-```
-
-### MCP Server Tools
-
-**For Background Agents**, use the MCP server tools for symbol analysis:
-
-1. **Generic Symbol Analysis** (`symbol_analysis` tool):
-   - Works with **any platform** (UNO, ESP32, Teensy, STM32, etc.)
-   - Auto-detects available platforms from `.build/` directory
-   - Can analyze single platform or all platforms simultaneously
-   - Provides comprehensive usage instructions
-
-2. **ESP32-Specific Analysis** (`esp32_symbol_analysis` tool):
-   - **ESP32 platforms only** with FastLED-focused filtering
-   - Includes feature analysis and optimization recommendations
-   - FastLED-specific symbol identification and grouping
-
-**Usage via MCP:**
-```bash
-# Start MCP server
-uv run mcp_server.py
-
-# Use symbol_analysis tool with parameters:
-# - board: "uno", "esp32dev", or "auto"
-# - run_all_platforms: true/false
-# - output_json: true/false
-```
-
-### Troubleshooting
-
-**Common Issues:**
-
-1. **"build_info.json not found"**
-   - **Solution:** Compile the platform first: `uv run ci/ci-compile.py {board} --examples Blink`
-
-2. **"ELF file not found"**
-   - **Solution:** Ensure compilation completed successfully and check `.build/{board}/` directory
-
-3. **"Tool not found"** (nm, c++filt, etc.)
-   - **Solution:** The platform toolchain isn't installed or configured properly
-   - **Check:** Build the board once so fbuild fetches its toolchain: `bash compile <board> --examples Blink`
-
-4. **"No symbols found"**
-   - **Solution:** The ELF file may be stripped or compilation failed
-   - **Check:** Verify ELF file exists and has debug symbols
-
-**Debug Mode:**
-```bash
-# Run with verbose Python output for debugging
-uv run python -v ci/ci/symbol_analysis.py --board uno
-```
-
-### Best Practices
-
-1. **Always compile first** before running symbol analysis
-2. **Use consistent examples** (like Blink) for size comparisons
-3. **Run analysis on clean builds** to avoid cached/incremental build artifacts
-4. **Compare results across platforms** to understand feature scaling
-5. **Focus on the largest symbols first** for maximum optimization impact
-6. **Use JSON output for automated processing** and trend analysis
-
-**For Background Agents:** Always use the MCP server `symbol_analysis` tool for consistent results and proper error handling.
+For binary size work see `agents/docs/binary-size-analysis.md` (`bash bloat <board>`).

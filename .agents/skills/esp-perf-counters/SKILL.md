@@ -131,13 +131,10 @@ phase. Remember the probe overhead from pitfall 4.
 ## Running it on the bench
 
 - AutoResearch's `timingDriftTest` (`examples/AutoResearch/AutoResearchTimingDrift.h`)
-  is gaining an `InstrCounter` under **FastLED#5376**. It reports
-  `show_instr_total` / `show_instr_count` in the RPC result. Until #5376 merges,
-  check whether the struct exists before you rely on it.
-- Host-side reporting is also pending under #5376.
-  `ci/autoresearch/show_latency.py` on master prints only timing fields. The
-  #5376 change makes it print `instr/show` and IPC when the firmware supplies
-  those fields.
+  counts retired instructions around `show()` (added for FastLED#5376) and
+  reports `show_instr_total` / `show_instr_count` in the RPC result.
+- `ci/autoresearch/show_latency.py` prints `instr/show`, plus estimated cycles
+  and IPC, when the firmware supplies those fields.
 - Find the port with `fbuild port scan`, then run:
   `bash autoresearch esp32c6 --legacy --rmt --upload-port <port>`
 - Take an fbuild lease when you share the board with other agents.

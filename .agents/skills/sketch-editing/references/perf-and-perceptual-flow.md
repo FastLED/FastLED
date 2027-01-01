@@ -206,7 +206,7 @@ minutes:
    - On Wi-Fi-active ESP32 boards, random single-frame white flashes on long
      WS2812B strips are the classic signature of an **RMT TX buffer underrun**
      (stretched high pulse decoded as `11111111` = white).
-   - Check the active bus (`fl::Bus::RMT` vs `fl::Bus::PARLIO` vs `fl::Bus::SPI`)
+   - Check the active bus (`fl::Bus::RMT` vs `fl::Bus::FLEX_IO` (PARLIO on C6/H2) vs `fl::Bus::SPI`)
      and RMT memory-block allocation (single-strip ESP32-C3/C6/H2 needs `2x` =
      `96` words / `60 us` half-buffer under Wi-Fi, landed in FastLED#5706 /
      PR #5710).

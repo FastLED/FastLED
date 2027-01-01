@@ -124,14 +124,14 @@ If the platform has hardware SPI:
 ### 7. Build System Integration (Step 5)
 
 **fbuild**: Add the board to `ci/boards.py` (and a `platformio.ini` env if needed)
-**Meson**: Add platform detection in `meson.build`
+**Meson**: builds host tests and WASM only; MCU ports do not add platform detection there
 
 ### 8. Testing Strategy
 
 1. **Compilation test**: `bash compile <platform> --examples Blink`
 2. **Unit tests**: `bash test` (host-side, verifies shared code)
 3. **Hardware test**: Upload to device, verify LED output
-4. **Validation**: `bash autoresearch --<driver>` (if using validation firmware)
+4. **Validation**: `bash autoresearch <board> --<driver>` (if using validation firmware)
 
 ## Output Format
 
@@ -165,7 +165,7 @@ If the platform has hardware SPI:
 - **Verify peripheral existence before programming it** — read `agents/docs/peripheral-existence.md` before writing any DMA / RMT / FlexIO / PARLIO / LCD_CAM / I2S / async driver code. Halt on phantom: if the peripheral is absent from the vendor CMSIS PAL header for the exact chip variant, do NOT fabricate the typedef to make the build compile.
 - **Use vendor CMSIS register definitions, never hand-roll register-map shims** — read `agents/docs/register-maps.md` before authoring any `struct *Shim` or typing out register offsets from a user manual
 - **Use the correct naming convention** — `FL_IS_<PLATFORM>` for detection macros
-- **Never modify `fl/stl/int.h` or `fl/stdint.h`** — only platform-specific int files
+- **Never modify `fl/stl/int.h` or `fl/stl/stdint.h`** — only platform-specific int files
 - **Stay in project root** — never `cd` to subdirectories
 - **Use `uv run`** for any Python commands
 - **Use TodoWrite** to track porting progress

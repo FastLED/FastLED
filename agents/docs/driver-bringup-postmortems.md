@@ -110,7 +110,7 @@ decode, and comparison failures; do not create them for every successful
 frame. Feed the watchdog only between independently bounded operations so a
 real capture or TX wedge remains observable.
 
-The ESP32-WROOM incident narrative follows in the next phase.
+The ESP32-WROOM incident narrative follows below.
 
 ## Classic ESP32-WROOM postmortem
 
@@ -135,6 +135,3 @@ Before increasing a timeout, account for every `fl::print`, `Serial.print*`,
 Diagnostics are part of the memory and transport budget. Keep raw-edge and
 byte-mismatch evidence on failures, cap it in normal paths, and state whether
 the conclusion came from an attached board, a host test, or static inspection.
-
-The final integration phase links this guide from the agent runbooks and
-consolidates the reusable checklists.

@@ -20,57 +20,48 @@
 
 ### ⚠️ THINK BEFORE CREATING .INO FILES ⚠️
 
+**Read first:** `AGENTS.md` ("Examples Policy") governs this section. A hook (`ci/hooks/protect_example_ino.py`) blocks creating any new `.ino` under `examples/`.
+
 **.ino files should be created SPARINGLY and ONLY when truly justified.**
 
 ### 🚫 WHEN NOT TO CREATE .INO FILES:
 - **Testing minor code changes** - Use existing test files or unit tests
-- **Quick API validation** - Use unit tests or modify existing examples
+- **Quick API validation** - Use unit tests or `examples/AutoResearch/AutoResearch.ino`
 - **Debugging specific functions** - Use test files, not new sketches
 - **One-off experiments** - Create temporary test files instead
 - **Small feature tests** - Extend existing relevant examples
 
-### ✅ WHEN TO CREATE .INO FILES:
+### 🧪 Trying out new functionality:
+- **Device or live testing:** `examples/AutoResearch/AutoResearch.ino` is the canonical scratch target. Do not create `temp_*.ino` or `test_*.ino` sketches.
+- **Throwaway sketch:** `git archive` the repo into the scratchpad and edit the copy there.
+- **`examples/Blink/Blink.ino` is frozen:** never use it as a probe (`ci/lint/blink_lockdown.py` pins its hash).
 
-#### 1. **Temporary Testing (.ino)**
-**Use Pattern:** `temp_<feature>.ino` or `test_<api>.ino`
-```cpp
-// temp_json_api.ino - Testing new JSON fetch functionality
-// test_networking.ino - Validating network stack changes
-```
-- ✅ **FOR:** Testing new APIs during development
-- ✅ **FOR:** Quick prototyping and validation
-- ✅ **DELETE AFTER USE** - These are temporary by design
+### ✅ WHEN TO CREATE A NEW EXAMPLE:
 
-#### 2. **Significant New Feature Examples**
+**Significant new feature examples**, only when genuinely required.
 **Use Pattern:** `examples/<FeatureName>/<FeatureName>.ino`
-```cpp
-// examples/JsonFetchApi/JsonFetchApi.ino - Comprehensive JSON API example
-// examples/NetworkStack/NetworkStack.ino - Major networking features
-```
 - ✅ **FOR:** Large, comprehensive new features
 - ✅ **FOR:** APIs that warrant dedicated examples
 - ✅ **FOR:** Features that users will commonly implement
 - ✅ **PERMANENT** - These become part of the example library
 
+The hook override is a comment containing `FL_AGENT_ALLOW_NEW_EXAMPLE` in the file, or the `FL_AGENT_ALLOW_NEW_EXAMPLE=1` env var.
+
 ### 📋 CREATION CHECKLIST:
 
 **Before creating ANY .ino file, ask:**
 
-1. **🤔 Is this testing a new API?**
-   - YES → Create `temp_<name>.ino`, delete after testing
-   - NO → Consider alternatives
+1. **🤔 Is this just for testing, debugging or validating an API?**
+   - YES → Use unit tests or `examples/AutoResearch/`
+   - NO → Continue
 
 2. **🤔 Is this a significant new feature that users will commonly use?**
-   - YES → Create `examples/<FeatureName>/<FeatureName>.ino`
+   - YES → Continue
    - NO → Use existing examples or test files
 
-3. **🤔 Can I modify an existing example instead?**
+3. **🤔 Can I modify an existing example instead (not Blink)?**
    - YES → Extend existing example rather than creating new
-   - NO → Proceed with creation
-
-4. **🤔 Is this just for debugging/validation?**
-   - YES → Use unit tests or temporary test files
-   - NO → Consider if it meets the "significant feature" criteria
+   - NO → Create `examples/<FeatureName>/<FeatureName>.ino`
 
 ### 🔍 REVIEW CRITERIA:
 
@@ -81,25 +72,14 @@
 - ✅ **Shows best practices and common use cases**
 - ✅ **Is likely to be referenced by multiple users**
 
-**For Temporary Testing (.ino files that get deleted):**
-- ✅ **Clearly named as temporary (temp_*, test_*)**
-- ✅ **Focused on specific API validation**
-- ✅ **Will be deleted after development cycle**
-- ✅ **Too complex for unit test framework**
-
 ### ❌ EXAMPLES OF WHAT NOT TO CREATE:
-- `test_basic_led.ino` - Use existing Blink example
+- `test_basic_led.ino` - Use unit tests
+- `temp_new_wifi_api.ino` - Use `examples/AutoResearch/`
 - `debug_colors.ino` - Use existing ColorPalette example
 - `quick_brightness.ino` - Use unit tests or modify existing example
-- `validate_pins.ino` - Use PinTest example or unit tests
-
-### ✅ EXAMPLES OF JUSTIFIED CREATIONS:
-- `temp_new_wifi_api.ino` - Testing major new WiFi functionality (temporary)
-- `examples/MachineLearning/MachineLearning.ino` - New ML integration feature (permanent)
-- `temp_performance_test.ino` - Validating optimization changes (temporary)
+- `validate_pins.ino` - Use Pintest example or unit tests
 
 ### 🧹 CLEANUP RESPONSIBILITY:
-- **Temporary files:** Creator must delete when testing is complete
 - **Feature examples:** Must be maintained and updated as API evolves
 - **Abandoned files:** Regular cleanup reviews to remove unused examples
 
@@ -146,7 +126,7 @@ const char* status = "PROCESSING: Request in progress...";
 // NEW: Clean, safe, idiomatic API
 fl::json json = fl::json::parse(jsonStr);
 int brightness = json["config"]["brightness"] | 128;  // Gets value or 128 default
-string name = json["device"]["name"] | string("default");  // Type-safe with default
+fl::string name = json["device"]["name"] | fl::string("default");  // Type-safe with default
 bool enabled = json["features"]["networking"] | false;  // Never crashes
 
 // Array operations
@@ -155,14 +135,7 @@ if (json["effects"].contains("rainbow")) {
 }
 ```
 
-**❌ DISCOURAGED: Verbose legacy API:**
-```cpp
-// OLD: Verbose, error-prone API (still works, but not recommended)
-fl::JsonDocument doc;
-fl::string error;
-fl::parseJson(jsonStr, &doc, &error);
-int brightness = doc["config"]["brightness"].as<int>();  // Can crash if missing
-```
+**❌ REMOVED:** the legacy `fl::JsonDocument` / `fl::parseJson` API no longer exists. Use `fl::json`.
 
 **📚 Reference Example:** See `examples/Json/Json.ino` for comprehensive usage patterns and API comparison.
 
@@ -246,16 +219,13 @@ FL_DISABLE_WARNING_POP
 **Platform Testing Commands:**
 ```bash
 # Test WASM platform changes (for platform developers)
-uv run ci/wasm_compile.py examples/wasm --just-compile
+uv run ci/wasm_compile.py examples/wasm
 
 # Quick compile test for any sketch (compile only, no browser)
-uv run ci/wasm_compile.py examples/Blink --just-compile
+uv run ci/wasm_compile.py examples/Blink
 
-# Quick compile test for NetTest example
-uv run ci/wasm_compile.py examples/NetTest --just-compile
-
-# Quick test without full build
-uv run ci/wasm_compile.py examples/wasm --quick
+# Same check through the bash wrapper
+bash compile wasm --examples Blink
 ```
 
 **Watch For These Error Patterns:**

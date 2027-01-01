@@ -15,14 +15,14 @@ Research the correct primitive type mappings for `fl::i8`, `fl::u8`, `fl::i16`, 
 
 **🚨 ABSOLUTELY FORBIDDEN:**
 - **NEVER modify `fl/stl/int.h`** - This file defines the core type system
-- **NEVER modify `fl/stdint.h`** - This file provides standard type compatibility
+- **NEVER modify `fl/stl/stdint.h`** - This file provides standard type compatibility
 - **If the task requires modifying these files, HALT IMMEDIATELY and report:**
   ```
   ❌ TASK IMPOSSIBLE
 
   The requested changes require modifying protected files:
   - fl/stl/int.h
-  - fl/stdint.h
+  - fl/stl/stdint.h
 
   These files must not be changed. The task cannot be completed under current constraints.
   ```
@@ -111,7 +111,7 @@ Common primitive type sizes:
 
 Pointer and size types should match platform word size:
 - 8-bit: Use `unsigned short` (16-bit pointers on AVR)
-- 32-bit: Use `unsigned long`
+- 32-bit: Match the toolchain's `__SIZE_TYPE__` / `__uintptr_t` (`unsigned int` in `src/platforms/esp/int.h`; other platforms may differ)
 - 64-bit: Use `unsigned long` or `unsigned long long`
 
 ## Key Rules
@@ -130,16 +130,7 @@ For ESP32:
 1. Search "ESP32 data type sizes" or "ESP32 IDF primitive types"
 2. Find that ESP32 uses Xtensa LX6/LX7 or RISC-V architecture (32-bit)
 3. Confirm: `int` = 32-bit, `long` = 32-bit, `long long` = 64-bit, pointers = 32-bit
-4. Map types:
-   - `i16` → `short`
-   - `u16` → `unsigned short`
-   - `i32` → `int` or `long` (prefer `long` to match stdint.h uint32_t)
-   - `u32` → `unsigned long`
-   - `i64` → `long long`
-   - `u64` → `unsigned long long`
-   - `size` → `unsigned long` (32-bit)
-   - `uptr` → `unsigned long` (32-bit)
-   - `ptrdiff` → `long` (32-bit)
-5. Apply to `src/platforms/esp/int.h`
+4. Check the toolchain's own typedefs. `i32`/`u32` must be the same primitive type as the system `int32_t`/`uint32_t`, and on ESP32 that differs by IDF version
+5. Read `src/platforms/esp/int.h` and follow its per-version branches (`__UINT32_TYPE__`, `__uint32_t` or `unsigned int`; `size` and `uptr` are `unsigned int`)
 
 Good luck! Remember: research first, then modify carefully.

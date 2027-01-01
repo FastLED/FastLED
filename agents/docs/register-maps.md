@@ -18,7 +18,7 @@ datasheet chapter for that specific variant.
 
 This document exists because two register-offset bugs slipped into
 `src/platforms/arm/lpc/clockless_arm_lpc_pwm_dma.h` (issue #2990, fix PR
-#3349). Both were hand-rolled shim entries whose offsets disagreed with NXP's
+#3349; that file has since been removed in #3529). Both were hand-rolled shim entries whose offsets disagreed with NXP's
 `LPC845.h`. The contributor who hit them put it bluntly: *"This seems like a
 waste of time debugging AI hallucinated register maps, when it would be so
 much easier and safer to use the vendor provided CMSIS Peripheral Access
@@ -157,7 +157,7 @@ When reviewing a PR that adds or modifies peripheral register access:
 
 ## Resolved anti-example: LPC845 (FastLED #3437)
 
-`src/platforms/arm/lpc/clockless_arm_lpc_pwm_dma.h` previously defined
+The since-removed `src/platforms/arm/lpc/clockless_arm_lpc_pwm_dma.h` previously defined
 three shim structs (`FL_LPC_SCT_Shim`, `FL_LPC_DMA_Shim`,
 `FL_LPC_SYSCON_Shim`) written from UM11029 without cross-checking the
 vendor header. Three offset bugs slipped in:
@@ -194,15 +194,10 @@ The tier-1 path (toolchain provides the canonical NXP CMSIS PAL) is
 now operational across all five FastLED LPC8xx CI workflows.
 
 **Cascading a framework fix today:** step 2 alone no longer reaches
-FastLED builds. fbuild does not read a git-URL platform's `platform.json`
-package pins; it builds against its own compiled-in
-`framework-arduino-lpc8xx` commit unless the env's `platform_packages`
-overrides it. So bump `_NXPLPC_FRAMEWORK_COMMIT` in `ci/boards.py`
-together with `_NXPLPC_PLATFORM`, and keep it equal to the commit the
-platform's `platform.json` pins. To confirm which core a build used, look
-at the `platform_packages` line in `.build/fbuild/<board>/platformio.ini`
-and at the `FastLED-framework-arduino-lpc8xx` entries under fbuild's
-`cache/platforms/` directory.
+FastLED builds. The LPC8xx Arduino core comes from fbuild's built-in
+`framework-arduino-lpc8xx` pin (see the comment above `_NXPLPC_PLATFORM` in
+`ci/boards.py`). To move the core, ship an fbuild release with the new pin and
+raise the `fbuild>=X.Y.Z` floor in `pyproject.toml`.
 
 ## Cross-references
 

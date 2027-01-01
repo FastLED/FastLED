@@ -39,7 +39,7 @@ uv run ci/debug_attached.py esp32s3 --use-fbuild --example Blink
 When multiple tests match a query, use these methods:
 
 **Path-based queries:**
-- `bash test tests/unit/fl/async` — Run unit test by path
+- `bash test tests/unit/fl/task/promise` — Run unit test by path
 - `bash test examples/Blink` — Run example by path
 
 **Flag-based filtering:**
@@ -67,9 +67,9 @@ FastLED supports fast host-based compilation of `.ino` examples using Meson buil
 - `bash test --examples Blink --build-mode release` — Compile specific example (release)
 
 **Build Modes:**
-- **quick** (default): `-O1 -g1` — Build dir: `.build/meson-quick/examples/`
-- **debug**: `-O0 -g3 -fsanitize=address,undefined` — Build dir: `.build/meson-debug/examples/`
-- **release**: `-O2 -DNDEBUG` — Build dir: `.build/meson-release/examples/`
+- **quick** (default): `-O0 -g0` — Build dir: `.build/meson-quick/examples/`
+- **debug**: `-Og -g3 -fsanitize=address,undefined` — Build dir: `.build/meson-debug/examples/`
+- **release**: `-O3 -DNDEBUG -flto=thin` — Build dir: `.build/meson-release/examples/`
 
 All three modes use separate build directories (no cache conflicts, can coexist simultaneously).
 
