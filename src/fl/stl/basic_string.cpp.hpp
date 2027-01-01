@@ -556,6 +556,13 @@ basic_string& basic_string::assign(fl::size count, char c) FL_NO_EXCEPT {
     return *this;
 }
 
+basic_string& basic_string::assign(iterator first, iterator last) FL_NO_EXCEPT {
+    if (first == iterator(nullptr) || last == iterator(nullptr)) {
+        return *this;
+    }
+    return assign<iterator>(first, last);
+}
+
 basic_string& basic_string::assign(basic_string&& str) FL_NO_EXCEPT {
     moveAssign(fl::move(str));
     return *this;

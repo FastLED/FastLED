@@ -473,8 +473,8 @@ FL_TEST_CASE("fl::string keeps its contents when heap growth is refused #5941") 
         heap.reserve(4096);
     }
     FL_CHECK_EQ(inlined, "short");
-    FL_CHECK(shared == chunk);
-    FL_CHECK(heap == chunk);
+    FL_CHECK_EQ(shared, chunk);
+    FL_CHECK_EQ(heap, chunk);
     inlined.append(chunk.c_str());
     FL_CHECK_EQ(inlined.size(), 5u + chunk.size());
 }
@@ -494,16 +494,16 @@ FL_TEST_CASE("fl::string discards writes it cannot detach for #5941") {
         copy.resize(5);
         for (char &c : copy) c = 'z';
         FL_CHECK(copy.begin() == copy.end());
-        FL_CHECK(copy == original);
+        FL_CHECK_EQ(copy, original);
         // A borrowed view that cannot be terminated becomes empty.
         FL_CHECK_EQ(borrowed.c_str()[0], '\0');
         FL_CHECK_EQ(borrowed.size(), 0u);
     }
-    FL_CHECK(original == expected);
-    FL_CHECK(copy == expected);
+    FL_CHECK_EQ(original, expected);
+    FL_CHECK_EQ(copy, expected);
     copy[0] = 'y';
     FL_CHECK_EQ(copy[0], 'y');
-    FL_CHECK(original == expected);
+    FL_CHECK_EQ(original, expected);
 }
 
 FL_TEST_CASE("fl::string assign accepts its own characters and survives refusal #5941") {
@@ -511,7 +511,12 @@ FL_TEST_CASE("fl::string assign accepts its own characters and survives refusal 
     for (int i = 0; i < 10; ++i) text += "0123456789";
     const fl::string expected(text.c_str() + 1, 99);
     text.assign(text.c_str() + 1, 99);
-    FL_CHECK(text == expected);
+    FL_CHECK_EQ(text, expected);
+
+    // A short range of the string's own heap buffer.
+    fl::string prefix(expected.c_str(), 99);
+    prefix.assign(prefix.begin(), prefix.begin() + 3);
+    FL_CHECK_EQ(prefix, "123");
 
     const fl::string longer(expected.c_str(), 99);
     fl::string kept("kept");
@@ -524,7 +529,7 @@ FL_TEST_CASE("fl::string assign accepts its own characters and survives refusal 
     }
     FL_CHECK_EQ(kept, "kept");
     kept.assign(longer.begin(), longer.end());
-    FL_CHECK(kept == longer);
+    FL_CHECK_EQ(kept, longer);
 }
 
 FL_TEST_CASE("fl::string survives refused copies, inserts and swaps #5941") {
@@ -535,7 +540,7 @@ FL_TEST_CASE("fl::string survives refused copies, inserts and swaps #5941") {
     // A longer copy into a uniquely owned heap buffer reallocates.
     fl::string grown(medium.c_str());
     grown.assign(text.c_str(), text.size());
-    FL_CHECK(grown == text);
+    FL_CHECK_EQ(grown, text);
 
     fl::string assigned(medium.c_str());
     fl::string shared = assigned;
@@ -553,15 +558,15 @@ FL_TEST_CASE("fl::string survives refused copies, inserts and swaps #5941") {
         literal.insert(0, "x");
         literal.erase(0, 1);
     }
-    FL_CHECK(assigned == medium);
-    FL_CHECK(shared == medium);
-    FL_CHECK(literal == literalText);
+    FL_CHECK_EQ(assigned, medium);
+    FL_CHECK_EQ(shared, medium);
+    FL_CHECK_EQ(literal, literalText);
     {
         fl_test::MallocBudget deny;
         shared.clear();  // clearing a shared buffer needs no allocation
     }
-    FL_CHECK(shared.empty());
-    FL_CHECK(assigned == medium);
+    FL_CHECK_TRUE(shared.empty());
+    FL_CHECK_EQ(assigned, medium);
 }
 
 } // FL_TEST_FILE

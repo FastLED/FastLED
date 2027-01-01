@@ -241,12 +241,7 @@ class basic_string {
     basic_string& assign(basic_string&& str) FL_NO_EXCEPT;
 
     // A null range is a refused begin()/end(), not an empty one.
-    basic_string& assign(iterator first, iterator last) FL_NO_EXCEPT {
-        if (first == iterator(nullptr) || last == iterator(nullptr)) {
-            return *this;
-        }
-        return assign<iterator>(first, last);
-    }
+    basic_string& assign(iterator first, iterator last) FL_NO_EXCEPT;
 
     // Assign from iterator range
     template <typename InputIt>
@@ -260,14 +255,15 @@ class basic_string {
             return *this;
         }
         if (len + 1 <= mInlineCapacity) {
-            if (!isInline()) {
-                mStorage.reset();
-            }
+            // The range may point into the holder: copy before releasing it.
             fl::size i = 0;
             for (auto it = first; it != last; ++it, ++i) {
                 inlineBufferPtr()[i] = *it;
             }
             inlineBufferPtr()[len] = '\0';
+            if (!isInline()) {
+                mStorage.reset();
+            }
             mLength = len;
             return *this;
         }
