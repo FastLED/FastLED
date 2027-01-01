@@ -173,7 +173,7 @@ fl::ChannelEngineUART driver(mock);  // initializes the mock on first show()
 // channelData: an fl::ChannelDataPtr with a clockless timing and LED bytes
 driver.enqueue(channelData);
 driver.show();
-while (driver.poll() != fl::DriverState::READY) {
+while (driver.poll() != fl::IChannelDriver::DriverState::READY) {
     mock->forceTransmissionComplete();
 }
 

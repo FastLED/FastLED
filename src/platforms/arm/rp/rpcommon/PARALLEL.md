@@ -77,13 +77,13 @@ Non-consecutive pins become independent lanes that still run concurrently (#4620
 
 ```cpp
 // Pins: 2, 3, 4, 5, 10, 11, 15
-FastLED.addLeds<WS2812, 2>(...);  // ┐
-FastLED.addLeds<WS2812, 3>(...);  // ├─ Group 1: 4-lane parallel (GPIO 2-5)
-FastLED.addLeds<WS2812, 4>(...);  // │
-FastLED.addLeds<WS2812, 5>(...);  // ┘
-FastLED.addLeds<WS2812, 10>(...); // ┬─ Group 2: 2-lane parallel (GPIO 10-11)
-FastLED.addLeds<WS2812, 11>(...); // ┘
-FastLED.addLeds<WS2812, 15>(...); // ── Group 3: Single lane (GPIO 15 alone)
+FastLED.addLeds<WS2812, 2, GRB>(...);  // ┐
+FastLED.addLeds<WS2812, 3, GRB>(...);  // ├─ Group 1: 4-lane parallel (GPIO 2-5)
+FastLED.addLeds<WS2812, 4, GRB>(...);  // │
+FastLED.addLeds<WS2812, 5, GRB>(...);  // ┘
+FastLED.addLeds<WS2812, 10, GRB>(...); // ┬─ Group 2: 2-lane parallel (GPIO 10-11)
+FastLED.addLeds<WS2812, 11, GRB>(...); // ┘
+FastLED.addLeds<WS2812, 15, GRB>(...); // ── Group 3: Single lane (GPIO 15 alone)
 ```
 
 **Resources Used:**
@@ -332,7 +332,7 @@ RGBW sends about 33% more data than RGB. At about 1.25 µs per bit, 100 LEDs tak
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
-│ User Code: FastLED.addLeds<WS2812, PIN>()                       │
+│ User Code: FastLED.addLeds<WS2812, PIN, GRB>()                  │
 └──────────────────┬───────────────────────────────────────────────┘
                    │
                    ▼
