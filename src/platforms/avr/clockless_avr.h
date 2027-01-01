@@ -175,7 +175,8 @@ template<> FASTLED_FORCE_INLINE void _dc<20>(FASTLED_REGISTER u8 & loopvar) { _d
 // T: Target delay in cycles
 // ADJ: Additional adjustment cycles (from other operations)
 // PINADJ: Pin access overhead (1 cycle for fast OUT instruction, 2 cycles for STS instruction)
-#define DINTPIN(T,ADJ,PINADJ) (T-(PINADJ+ADJ)>0) ? _dc<T-(PINADJ+ADJ)>(loopvar) : _dc<0>(loopvar);
+// T may be unsigned, so subtract as int: a delay shorter than the overhead must not wrap (#5950).
+#define DINTPIN(T,ADJ,PINADJ) _dc<(int(T)-(PINADJ+ADJ)>0) ? int(T)-(PINADJ+ADJ) : 0>(loopvar);
 
 // DINT: Choose delay based on whether pin uses fast (OUT) or slow (STS) access
 // AVR_PIN_CYCLES(DATA_PIN)==1 means port is in lower I/O space, uses 1-cycle OUT instruction
