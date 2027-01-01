@@ -479,6 +479,51 @@ FL_TEST_CASE("fl::string keeps its contents when heap growth is refused #5941") 
     FL_CHECK_EQ(inlined.size(), 5u + chunk.size());
 }
 
+FL_TEST_CASE("fl::string discards writes it cannot detach for #5941") {
+    fl::string original;
+    for (int i = 0; i < 10; ++i) original += "abcdefghij";
+    const fl::string expected(original.c_str(), original.size());
+    fl::string copy = original;
+    const char view[80] = "0123456789012345678901234567890123456789012345678901234567890123456789";
+    fl::string borrowed = fl::string::from_view(view, 66);  // not terminated at 66
+    {
+        fl_test::MallocBudget deny;
+        copy[0] = 'y';
+        copy.at(1) = 'y';
+        copy.pop_back();
+        copy.resize(5);
+        for (char &c : copy) c = 'z';
+        FL_CHECK(copy.begin() == copy.end());
+        FL_CHECK(copy == original);
+        // A borrowed view that cannot be terminated becomes empty.
+        FL_CHECK_EQ(borrowed.c_str()[0], '\0');
+        FL_CHECK_EQ(borrowed.size(), 0u);
+    }
+    FL_CHECK(original == expected);
+    FL_CHECK(copy == expected);
+    copy[0] = 'y';
+    FL_CHECK_EQ(copy[0], 'y');
+    FL_CHECK(original == expected);
+}
+
+FL_TEST_CASE("fl::string assign accepts its own characters and survives refusal #5941") {
+    fl::string text;
+    for (int i = 0; i < 10; ++i) text += "0123456789";
+    const fl::string expected(text.c_str() + 1, 99);
+    text.assign(text.c_str() + 1, 99);
+    FL_CHECK(text == expected);
+
+    const fl::string longer(expected.c_str(), 99);
+    fl::string kept("kept");
+    {
+        fl_test::MallocBudget deny;
+        kept.assign(longer.begin(), longer.end());
+    }
+    FL_CHECK_EQ(kept, "kept");
+    kept.assign(longer.begin(), longer.end());
+    FL_CHECK(kept == longer);
+}
+
 FL_TEST_CASE("fl::string survives refused copies, inserts and swaps #5941") {
     fl::string text;
     for (int i = 0; i < 20; ++i) text += "0123456789";

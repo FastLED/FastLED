@@ -50,7 +50,9 @@ const char* basic_string::c_str() const FL_NO_EXCEPT {
         if (view.data && view.length > 0 && view.data[view.length] != '\0') {
             const_cast<basic_string*>(this)->materialize();
             if (mStorage.is<ConstView>()) {
-                return ""; // out of memory
+                // Out of memory. Empty the string so that no reader sees the
+                // old length over a shorter buffer.
+                const_cast<basic_string*>(this)->clear(true);
             }
         }
     }
@@ -71,9 +73,8 @@ char* basic_string::c_str_mutable() FL_NO_EXCEPT {
                 StringHolderPtr holder =
                     makeStringHolder(heap->data(), self->mLength);
                 if (!holder) {
-                    // Out of memory. The shared buffer is the only one large
-                    // enough for the caller's indices.
-                    result = heap->data();
+                    // Out of memory. The shared characters are not writable.
+                    result = nullptr;
                     return;
                 }
                 self->mStorage = NotNullStringHolderPtr(holder);
@@ -85,7 +86,8 @@ char* basic_string::c_str_mutable() FL_NO_EXCEPT {
         void accept(ConstLiteral&) FL_NO_EXCEPT {
             self->materialize();
             if (self->isNonOwning()) {
-                self->clear(true); // out of memory: nothing writable to return
+                result = nullptr; // out of memory
+                return;
             }
             result = self->hasHeapData() ? self->heapData()->data()
                                          : self->inlineBufferPtr();
@@ -93,7 +95,8 @@ char* basic_string::c_str_mutable() FL_NO_EXCEPT {
         void accept(ConstView&) FL_NO_EXCEPT {
             self->materialize();
             if (self->isNonOwning()) {
-                self->clear(true); // out of memory: nothing writable to return
+                result = nullptr; // out of memory
+                return;
             }
             result = self->hasHeapData() ? self->heapData()->data()
                                          : self->inlineBufferPtr();
@@ -128,7 +131,12 @@ char& basic_string::operator[](fl::size index) FL_NO_EXCEPT {
         dummy = '\0';
         return dummy;
     }
-    return c_str_mutable()[index];
+    char* data = c_str_mutable();
+    if (!data) { // out of memory: the write is discarded
+        dummy = '\0';
+        return dummy;
+    }
+    return data[index];
 }
 
 char& basic_string::at(fl::size pos) FL_NO_EXCEPT {
@@ -137,7 +145,12 @@ char& basic_string::at(fl::size pos) FL_NO_EXCEPT {
         dummy = '\0';
         return dummy;
     }
-    return c_str_mutable()[pos];
+    char* data = c_str_mutable();
+    if (!data) { // out of memory: the write is discarded
+        dummy = '\0';
+        return dummy;
+    }
+    return data[pos];
 }
 
 const char& basic_string::at(fl::size pos) const FL_NO_EXCEPT {
@@ -839,8 +852,10 @@ void basic_string::push_ascii(char c) FL_NO_EXCEPT { write(c); }
 
 void basic_string::pop_back() FL_NO_EXCEPT {
     if (mLength > 0) {
+        char* data = c_str_mutable();
+        if (!data) return; // out of memory
         mLength--;
-        c_str_mutable()[mLength] = '\0';
+        data[mLength] = '\0';
     }
 }
 
@@ -1564,15 +1579,17 @@ void basic_string::resize(fl::size count) FL_NO_EXCEPT { resize(count, char()); 
 
 void basic_string::resize(fl::size count, char ch) FL_NO_EXCEPT {
     if (count < mLength) {
+        char* data = c_str_mutable();
+        if (!data) return; // out of memory
         mLength = count;
-        c_str_mutable()[mLength] = '\0';
+        data[mLength] = '\0';
     } else if (count > mLength) {
         fl::size additional_chars = count - mLength;
         reserve(count);
         char* data_ptr = c_str_mutable();
         // Materialize literal/view storage before checking its writable space.
         // A failed heap growth must leave the existing bytes and length intact.
-        if (capacity() <= count) { return; }
+        if (!data_ptr || capacity() <= count) { return; }
         for (fl::size i = 0; i < additional_chars; ++i) {
             data_ptr[mLength + i] = ch;
         }

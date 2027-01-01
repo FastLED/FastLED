@@ -1086,6 +1086,15 @@ FL_TEST_CASE("stub GPIO: refused edge callback is reported and never called #594
     for (int p = 3000; p <= pin; ++p) fl::stub::clearPinEdgeCallback(p);
 }
 
+FL_TEST_CASE("stub GPIO: an edge callback that could not be stored is rejected #5942") {
+    int calls = 0;
+    FL_REQUIRE(fl::stub::setPinEdgeCallback(7000, [&calls](bool, fl::u32) FL_NO_EXCEPT { ++calls; }));
+    FL_CHECK_FALSE(fl::stub::setPinEdgeCallback(7000, fl::stub::PinEdgeCallback()));
+    fl::stub::setPinState(7000, true);
+    FL_CHECK_EQ(calls, 1);
+    fl::stub::clearPinEdgeCallback(7000);
+}
+
 FL_TEST_CASE("native RX device: begin() reports a refused edge callback #5942") {
     fl::vector<fl::shared_ptr<fl::NativeRxDevice>> devices;
     bool refused = false;

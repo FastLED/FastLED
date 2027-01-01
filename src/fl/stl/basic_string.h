@@ -168,8 +168,16 @@ class basic_string {
     char charAt(fl::size index) const FL_NO_EXCEPT;
 
     // ======= ITERATORS =======
-    iterator begin() FL_NO_EXCEPT { return iterator(c_str_mutable()); }
-    iterator end() FL_NO_EXCEPT { return iterator(c_str_mutable() + mLength); }
+    // Out of memory while detaching from shared or borrowed characters gives an
+    // empty range and leaves the string unchanged.
+    iterator begin() FL_NO_EXCEPT {
+        char* data = c_str_mutable();
+        return iterator(data ? data : inlineBufferPtr());
+    }
+    iterator end() FL_NO_EXCEPT {
+        char* data = c_str_mutable();
+        return iterator(data ? data + mLength : inlineBufferPtr());
+    }
     const_iterator begin() const FL_NO_EXCEPT { return const_iterator(c_str()); }
     const_iterator end() const FL_NO_EXCEPT { return const_iterator(c_str() + mLength); }
     const_iterator cbegin() const FL_NO_EXCEPT { return const_iterator(c_str()); }
@@ -235,16 +243,15 @@ class basic_string {
     // Assign from iterator range
     template <typename InputIt>
     basic_string& assign(InputIt first, InputIt last) FL_NO_EXCEPT {
-        clear();
         fl::size len = 0;
         for (auto it = first; it != last; ++it) {
             ++len;
         }
         if (len == 0) {
+            clear();
             return *this;
         }
         if (len + 1 <= mInlineCapacity) {
-            mLength = len;
             if (!isInline()) {
                 mStorage.reset();
             }
@@ -253,18 +260,19 @@ class basic_string {
                 inlineBufferPtr()[i] = *it;
             }
             inlineBufferPtr()[len] = '\0';
-        } else {
-            StringHolderPtr holder = fl::make_shared<StringHolder>(len);
-            if (!holder || !holder->data()) return *this; // out of memory
-            mStorage = NotNullStringHolderPtr(holder);
             mLength = len;
-            NotNullStringHolderPtr& ptr = heapData();
-            fl::size i = 0;
-            for (auto it = first; it != last; ++it, ++i) {
-                ptr->data()[i] = *it;
-            }
-            ptr->data()[len] = '\0';
+            return *this;
         }
+        // Fill a new holder before releasing anything: a refused allocation
+        // keeps the old value, and the range may point into it.
+        StringHolderPtr holder = fl::make_shared<StringHolder>(len);
+        if (!holder || !holder->data()) return *this; // out of memory
+        fl::size i = 0;
+        for (auto it = first; it != last; ++it, ++i) {
+            holder->data()[i] = *it;
+        }
+        mStorage = NotNullStringHolderPtr(holder);
+        mLength = len;
         return *this;
     }
 

@@ -251,7 +251,10 @@ public:
     /// Convenience overload: bind method by name, function, and optional mode
     template<typename Callable>
     void bind(const char* name, Callable fn, fl::RpcMode mode = fl::RpcMode::SYNC) FL_NO_EXCEPT {
-        bind(Config<Callable>{name, fl::move(fn), mode});
+        const Config<Callable> config{name, fl::move(fn), mode};
+        // A truncated copy of the name is a refused allocation.
+        if (fl::strcmp(config.name.c_str(), name) != 0) return;
+        bind(config);
     }
 
     /// Bind async method with ResponseSend& parameter (for ASYNC/ASYNC_STREAM modes)

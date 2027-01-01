@@ -69,6 +69,7 @@ FL_TEST_CASE("Rpc leaves a refused name or handler unbound #5941") {
     {
         // Refuse the name and the captures, not the small registry objects.
         fl_test::MallocBudget deny(0, 200);
+        rpc.bind(longName.c_str(), []() {});
         rpc.bindAsync(longName.c_str(), [](fl::ResponseSend &, const fl::json &) {});
         rpc.bind("big", [capture]() { FL_UNUSED(capture); });
         rpc.bindAsync("bigAsync", [capture](fl::ResponseSend &, const fl::json &) {

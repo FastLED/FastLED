@@ -186,12 +186,16 @@ struct LoopbackClient {
     bool write(const fl::string &data) {
         return ::send(fd, data.c_str(), data.size(), 0) == static_cast<ssize_t>(data.size());
     }
+    bool closed = false;  ///< the server closed the connection
     fl::string read() {
         fl::string result;
         char buffer[256];
         for (;;) {
             const ssize_t got = ::recv(fd, buffer, sizeof(buffer), 0);
-            if (got <= 0) return result;
+            if (got <= 0) {
+                closed = got == 0;
+                return result;
+            }
             result.append(buffer, static_cast<fl::size>(got));
         }
     }
@@ -257,6 +261,27 @@ FL_TEST_CASE("HTTP server never dispatches a request with a dropped entry #5941"
     FL_CHECK(complete);
     FL_CHECK_GT(rejected, 0);
     FL_CHECK_EQ(shortCalls, 0);
+    server.stop();
+}
+
+FL_TEST_CASE("HTTP server drops a request it cannot buffer #5941") {
+    fl::HttpServer server;
+    FL_REQUIRE_MESSAGE(server.start(47805), server.last_error());
+    LoopbackClient client(47805);
+    FL_REQUIRE_GE(client.fd, 0);
+    server.update();
+    fl::string request = "GET /";
+    for (int i = 0; i < 300; ++i) request += "0123456789";
+    request += " HTTP/1.1\r\n\r\n";
+    FL_REQUIRE(client.write(request));
+    {
+        // The receive buffer cannot grow; the reply still fits.
+        fl_test::MallocBudget budget(0, 1024);
+        server.update();
+        FL_CHECK(budget.refused());
+    }
+    FL_CHECK(client.read().find(" 400 ") != fl::string::npos);
+    FL_CHECK(client.closed);
     server.stop();
 }
 

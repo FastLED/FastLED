@@ -524,6 +524,11 @@ FL_TEST_CASE("RMT5 mock - refused pin routing rolls the channel back #5942") {
     auto &mock = Rmt5PeripheralMock::instance();
     void *first = nullptr;
     FL_REQUIRE(mock.createTxChannel(Rmt5ChannelConfig(18, 40000000, 64, 1, false, 0), &first));
+    // Leave the channel map a spare slot, so that routing is what gets refused.
+    void *spare = nullptr;
+    FL_REQUIRE(mock.createTxChannel(Rmt5ChannelConfig(19, 40000000, 64, 1, false, 0), &spare));
+    FL_REQUIRE(mock.deleteChannel(spare));
+    const auto releases = mock.getUnheldPinReleaseCount();
 
     const int pin = fl_test::firstRefusedKey(
         [&](int p) { return mock.simulatePinReroute(p); }, 100);
@@ -544,7 +549,7 @@ FL_TEST_CASE("RMT5 mock - refused pin routing rolls the channel back #5942") {
     FL_CHECK_EQ(mock.getChannelCount(), 1u);
     FL_CHECK_TRUE(rebound == IRMT5Peripheral::PinRebindResult::Disabled);
     FL_CHECK_EQ(mock.getPinRouting(pin), static_cast<u32>(IRMT5Peripheral::kPinRoutingUnknown));
-    FL_CHECK_EQ(mock.getUnheldPinReleaseCount(), 0u);
+    FL_CHECK_EQ(mock.getUnheldPinReleaseCount(), releases);
 
     FL_CHECK_TRUE(mock.rebindTxPin(first, pin) == IRMT5Peripheral::PinRebindResult::Rebound);
     FL_CHECK_NE(mock.getPinRouting(pin), static_cast<u32>(IRMT5Peripheral::kPinRoutingUnknown));

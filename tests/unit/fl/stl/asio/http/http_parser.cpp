@@ -526,11 +526,17 @@ void checkHeaderRefusal(const char *head) {
             FL_CHECK(parser.isComplete());
             FL_CHECK_FALSE(parser.hasError());
         }
-        if (!refused) {
-            complete = true;
+        // Anything accepted, refusal or not, is whole.
+        bool accepted = false;
+        if (parser.isComplete() && !parser.hasError()) {
             auto parsed = take(parser);
             FL_REQUIRE(parsed);
             FL_CHECK_EQ(parsed->headers.size(), 20u);
+            accepted = true;
+        }
+        if (!refused) {
+            complete = true;
+            FL_CHECK(accepted);
         }
     }
     FL_CHECK(complete);
