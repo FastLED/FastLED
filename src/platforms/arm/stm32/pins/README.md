@@ -16,13 +16,15 @@ pins/
 ├── families/                    # Family-specific variants
 │   ├── stm32f1.h                # F1 family (HAS_BRR=true)
 │   ├── stm32f2.h                # F2 family (HAS_BRR=false)
-│   └── stm32f4.h                # F4 family (HAS_BRR=false)
+│   ├── stm32f4.h                # F4 family (HAS_BRR=false)
+│   ├── stm32g0.h                # G0 family (HAS_BRR=true)
+│   └── stm32u5.h                # U5 family (HAS_BRR=true)
 │
 ├── boards/                      # Board-specific pin mappings
-│   ├── f1/                      # STM32F1 boards
-│   │   └── (future boards here)
-│   ├── f2/                      # STM32F2 boards
-│   │   └── (future boards here)
+│   ├── f1/                      # bluepill_generic.h, generic_f103c8.h, maple_mini.h
+│   ├── f2/                      # photon.h, spark_core.h
+│   ├── g0/                      # generic_g0.h, nucleo_g070rb.h
+│   ├── u5/                      # uno_q.h
 │   └── f4/                      # STM32F4 boards
 │       ├── f401cx_blackpill.h   # BlackPill F401CC/F401CE
 │       ├── f401re_nucleo.h      # Nucleo F401RE
@@ -201,8 +203,9 @@ _DEFPIN_ARM_F4(1, 1, A);   // Arduino pin 1 = PA1
 | STM32F7 | No (use BSRR) | 📋 Future | Nucleo F767ZI, Discovery F746 |
 | STM32H7 | No (use BSRR) | 📋 Future | Nucleo H743ZI, Portenta H7 |
 | STM32L4 | Yes (0x28) | 📋 Future | Nucleo L476RG, Discovery L4 |
-| STM32G0 | Yes (0x28) | 📋 Future | Nucleo G071RB |
+| STM32G0 | Yes (0x28) | ✅ Supported | Nucleo G070RB, generic G070 |
 | STM32G4 | Yes (0x28) | 📋 Future | Nucleo G474RE |
+| STM32U5 | Yes (0x28) | ✅ Supported | Arduino Uno Q |
 
 ## References
 
@@ -223,9 +226,9 @@ _DEFPIN_ARM_F4(1, 1, A);   // Arduino pin 1 = PA1
 
 **✅ Reorganization Complete** - All phases finished. The new architecture is fully functional:
 - 90% code duplication eliminated (F1/F2/F4 families share single template)
-- Explicit board registry in dispatcher (15 boards supported)
+- Explicit board registry in dispatcher
 - Zero runtime overhead (`if constexpr` compiled away)
-- Easy to extend for F0/F3/F7/H7/L4/G0/G4 families (~30 lines per family)
+- Easy to extend for F0/F3/F7/H7/L4/G4 families (~30 lines per family)
 
 **Legacy files preserved** for backward compatibility with deprecation warnings:
 - `fastpin_stm32f1.h`

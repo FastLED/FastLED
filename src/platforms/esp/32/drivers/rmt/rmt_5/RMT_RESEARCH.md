@@ -1,3 +1,5 @@
+> **Status (research notes, 2025):** not shipped as described. There is no `rmt5_worker` or custom ping-pong ISR; the RMT5 driver (`channel_driver_rmt.cpp.hpp`) uses the ESP-IDF RMT TX driver at interrupt level 3.
+
 Do a deep research on fastled's RMT5 driver and the persistance of flickering.
 
 The RMT4 driver is MORE resistant to flickering. The RMT5 driver is pretty bad.
@@ -340,7 +342,7 @@ void IRAM_ATTR wifi_interference_isr(void* arg) {
 - **T3.3**: ESP32-C3 level 4-7 interrupt testing (RISC-V advantage)
 - **T3.4**: Interrupt latency measurement and comparison
 
-**Implementation Reference**: `src/platforms/esp/32/interrupts/esp32_s3.hpp:149-161`
+**Implementation Reference**: `src/platforms/esp/32/interrupts/xtensa_lx7.hpp`
 
 **Test Implementation**:
 ```cpp

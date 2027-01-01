@@ -227,23 +227,12 @@ Bytes safely moved to ring buffer
 - ✅ Doesn't starve other critical ISRs
 - ✅ Debug prints work during execution
 
-### Our Configuration (Console UART)
+### FastLED's Console UART
 
-```cpp
-// UartConfig defaults
-intrPriority = UartIntrPriority::LEVEL3;  // High priority
-intrFlags = UartIntrFlags::IRAM;          // ISR in IRAM
-
-// Converts to:
-ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_LEVEL3
-```
-
-This ensures:
-- ✅ Debug prints work **during Wi-Fi operations**
-- ✅ Debug prints work **during flash writes**
-- ✅ Debug prints work **during FreeRTOS scheduler stalls**
-- ✅ Debug prints work **during critical sections**
-- ✅ Debug prints work **when you need them most**
+FastLED's console opens UART0 with `UartConfig::minimal()`: level 1, ISR in
+flash, no event queue, 256-byte buffers. `UartConfig` defaults to the same. Level
+1 lets the RMT level-3 interrupt preempt console traffic. For a more robust
+port, use `UartConfig::reliable()`, which selects level 3 with an IRAM ISR.
 
 ---
 
@@ -319,23 +308,16 @@ At 115200 baud:
 
 ## 5️⃣ Practical Examples
 
-### Console UART (Our Default)
+### Console UART
 
 ```cpp
-UartConfig config = UartConfig::console();
-// Defaults to:
-//   intrPriority = LEVEL3 (high priority)
+fl::UartEsp32 uart(fl::UartConfig::reliable());
+// reliable() sets:
+//   intrPriority = LEVEL3
 //   intrFlags = IRAM (survives flash ops)
 //   eventQueueSize = 0 (polling mode)
 //   rxBufferSize = 256 (22ms cushion @ 115200)
-
-UartEsp32 uart(config);
 ```
-
-**Result:**
-- ✅ Debug prints ALWAYS work
-- ✅ No event queue overhead
-- ✅ Simple polling with uart_read_bytes()
 
 ### High-Reliability Binary Protocol
 
@@ -358,20 +340,18 @@ UartEsp32 uart(config);
 - ✅ Event-driven RX
 - ✅ Hardware flow control prevents overrun
 
-### Low-Overhead (NOT RECOMMENDED)
+### Low-Overhead (the defaults)
 
 ```cpp
-UartConfig config = UartConfig::lowOverhead();
-// Defaults to:
+UartConfig config = UartConfig::minimal();
+// Defaults:
 //   intrPriority = LEVEL1 (lowest)
 //   intrFlags = NONE (no IRAM)
 ```
 
 **Result:**
-- ⚠️  Fragile under load
 - ⚠️  ISR blocked during flash ops
-- ⚠️  Can lose data
-- ⚠️  Only use for non-critical streams
+- ⚠️  Can lose data under load
 
 ---
 
@@ -429,18 +409,16 @@ UartConfig config = UartConfig::lowOverhead();
 
 ## 8️⃣ TL;DR
 
-### For Debug/Console UART (Our Default)
+### For a Robust Debug UART
 
 ```cpp
-UartConfig config = UartConfig::console();
-// Automatically sets:
+UartConfig config = UartConfig::reliable();
+// Sets:
 // - LEVEL3 priority (high)
 // - IRAM ISR (survives flash ops)
 // - No event queue (polling)
 // - 256 byte buffers
 ```
-
-**This configuration ensures debug output is rock-solid.**
 
 ### Why It Matters
 
@@ -455,7 +433,7 @@ UartConfig config = UartConfig::console();
 
 On ESP32, the **default ISR configuration is dangerously fragile**.
 
-For debug UART, you **MUST** use:
+For a debug UART that must not drop output, use:
 - ✅ IRAM ISR (ESP_INTR_FLAG_IRAM)
 - ✅ High priority (LEVEL3 or higher)
 

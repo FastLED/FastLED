@@ -62,20 +62,18 @@ The hierarchical structure reflects actual hardware differences:
 All existing code continues to work unchanged. Dispatcher headers route to correct implementations transparently:
 - `fastpin_avr.h` → dispatches to VPORT or legacy pin mappings
 - `math8.h` → dispatches to ATtiny or ATmega math implementations
-- `scale8.h` → dispatches to software or hardware multiply implementations
 
 ## What's here (quick pass)
 - **avr_millis_timer_null_counter.hpp**: Defines a weak (or strong on some ATtiny) `volatile unsigned long timer_millis` symbol for boards missing a timer implementation.
 - **avr_millis_timer0_impl_source.hpp**: Minimal Timer0/TCA0 ISR-based `timer_millis` implementation for select ATtinyx/y parts; initialized via constructor.
-- **avr_millis_timer_source.cpp**: Chooses between weak symbol vs. implementation based on macros/board, includes the two headers above.
+- **avr_millis_timer_source.cpp.hpp**: Chooses between weak symbol vs. implementation based on macros/board, includes the two headers above.
 - **clockless_avr.h**: AVR clockless LED controller with tight-timing bit-banging (WS2811/WS2812). Docs on interrupt impact and timing macros.
 - **compile_test.hpp**: Compile-time checks for AVR config (e.g., `FASTLED_USE_PROGMEM==1`, `FASTLED_ALLOW_INTERRUPTS==0`, `F_CPU` sanity).
-- **fastled_avr.h**: Aggregator header enabling PROGMEM and including `fastpin_avr.h`, `fastspi_avr.h`, `clockless_avr.h`.
+- **fastled_avr.h**: Aggregator header enabling PROGMEM and including `fastpin_avr.h`, `fastspi_avr.h`, and `clockless_avr.h` (ATtiny builds include `attiny/clockless_blocking.h` instead).
 - **fastpin_avr.h**: Top-level dispatcher that routes to VPORT (ATmega4809/Nano Every) or legacy DDR/PORT/PIN pin mappings (all other AVRs).
 - **fastpin_avr_legacy.h**: Backward-compatibility shim that forwards to `atmega/common/fastpin_avr_legacy_dispatcher.h` (deprecated, will be removed in v4.0).
 - **math8.h**: Math dispatcher that routes to `attiny/math/math8_attiny.h` (software multiply) or `atmega/common/math8_avr.h` (hardware MUL) based on `FL_IS_AVR_ATTINY`.
-- **scale8.h**: Cross-platform scale dispatcher. On AVR, routes to `attiny/math/scale8_attiny.h` or `atmega/common/scale8_avr.h` based on `FL_IS_AVR_ATTINY`.
-- **trig8.h**: Cross-platform trig dispatcher. On AVR, routes to `atmega/common/trig8.h` (ATmega only, requires MUL instruction).
+- **attiny/math/scale8.h**: Legacy include path that forwards to `attiny/math/scale8_attiny.h`. There is no AVR-root `scale8.h` dispatcher.
 - **atmega/common/avr_pin.h**: Core `_AVRPIN` template used by `FastPin<>` specializations for direct port IO (hi/lo/toggle, masks, ports).
 - **atmega/common/fastpin_avr_legacy_dispatcher.h**: Legacy pin dispatcher that routes to family-specific pin mappings (m328p, m32u4, m2560, attiny, or other).
 - **atmega/m328p/fastpin_m328p.h**: Pin mappings for Arduino UNO, Nano, Pro Mini (ATmega328P/168P/8 family).
@@ -92,15 +90,15 @@ All existing code continues to work unchanged. Dispatcher headers route to corre
 - **atmega/common/trig8.h**: Trigonometry functions for ATmega (requires hardware MUL instruction).
 - **fastspi_avr.h**: SPI backends for AVR: UART MSPI (USART0/1) and hardware SPI (SPI/SPDR, SPI0) variants; `writeBytes`/`writePixels` helpers.
 - **int.h**: AVR-friendly integer typedefs in `fl::` (e.g., `i16`, `u16`, `i32`, `u32`) and pointer/size aliases.
-- **io_avr_lowlevel.h**: Low-level UART register helpers (UDR/UCSR mapping) plus `avr_uart_putchar/available/read` utilities.
-- **io_avr.h**: Simple print/println and input helpers that use low-level UART if available, else fallback to Arduino `Serial`.
+- **io_avr.cpp.hpp**: AVR I/O. On Arduino builds it includes `platforms/arduino/io_arduino.hpp`.
 - **led_sysdefs_avr.h**: AVR platform defines (`FASTLED_AVR`), interrupt policy defaults, PROGMEM default, `MS_COUNTER` binding for millis symbols, small-device flags.
 
 ## Millis provider selection
 
-- Boards with a working Arduino core `millis()` typically use the weak `timer_millis` symbol from `avr_millis_timer_null_counter.hpp` (no extra ISR).
-- Select ATtiny parts (e.g., some x/y families) use `avr_millis_timer0_impl_source.hpp` to provide a minimal Timer0/TCA0 ISR that increments `timer_millis`.
-- `avr_millis_timer_source.cpp` chooses between the two at compile time based on board macros.
+- Classic ATmega boards use the core's own counter (`timer0_millis`, or `timer0_millis_count` on Teensy), so no `timer_millis` symbol is defined.
+- Parts whose core may not provide `timer_millis` (mostly ATtiny) get the weak symbol from `avr_millis_timer_null_counter.hpp`, which adds no ISR.
+- Defining `FASTLED_DEFINE_AVR_MILLIS_TIMER0_IMPL` uses `avr_millis_timer0_impl_source.hpp` instead, a minimal Timer0/TCA0 ISR that increments `timer_millis`.
+- `avr_millis_timer_source.cpp.hpp` chooses between the two at compile time based on board macros.
 
 ## Supported families (summary)
 
@@ -126,8 +124,8 @@ Quirks:
 
 - **`FASTLED_USE_PROGMEM`**: Default `1` on AVR. Required for flash‑resident tables.
 - **`FASTLED_ALLOW_INTERRUPTS`**: Default `0` on AVR. You may set to `1` on faster parts but expect tighter timing constraints.
-- **`FASTLED_FORCE_SOFTWARE_SPI`**: Force software (bit‑bang) SPI even when hardware SPI is available (commented hint in `fastspi_avr.h`).
+- **`FASTLED_FORCE_SOFTWARE_SPI`**: Force software (bit‑bang) SPI even when hardware SPI is available (checked in `spi_output_template.h`).
 - **`FASTLED_DEFINE_AVR_MILLIS_TIMER0_IMPL`**: Force Timer0 millis provider implementation for boards lacking Arduino `millis()`.
-- **`FASTLED_DEFINE_TIMER_WEAK_SYMBOL`**: Control weak symbol export for `timer_millis` in `avr_millis_timer_source.cpp`.
+- **`FASTLED_DEFINE_TIMER_WEAK_SYMBOL`**: Control weak symbol export for `timer_millis` in `avr_millis_timer_source.cpp.hpp`.
 
-Define these before including `FastLED.h`.
+Define these before including `FastLED.h`. The two millis macros are read by FastLED's own translation unit, so pass them as build flags.

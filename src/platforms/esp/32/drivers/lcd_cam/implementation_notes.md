@@ -1,3 +1,5 @@
+> **Status (research and refactoring notes):** partly shipped. The ESP32-P4 RGB LCD driver is `channel_driver_lcd_rgb.*`, reached as `fl::Bus::FLEX_IO` instance 1 (the P4 default is PARLIO). The `lcd_driver_*` and `clockless_lcd_*` files described below are `.disabled`, and `FASTLED_ESP32_LCD_DRIVER` has no effect.
+
 Driving WS2812 LEDs via the ESP32-P4 RGB LCD Controller
 
 The WS2812 (NeoPixel) protocol uses a ~1.25 µs bit period with precise high/low timing (e.g. “0” = ~0.35 µs high, ~0.85 µs low; “1” = ~0.8 µs high, ~0.45 µs low ). In principle the ESP32-P4’s LCD RGB (parallel) peripheral can be configured to generate such timed pulses. The LCD controller outputs data on up to 24 parallel GPIO lines, gated by a pixel clock (PCLK) and sync signals  . By choosing a suitable PCLK frequency and encoding each WS2812 bit as one or more “pixels,” the LCD driver can produce the required waveforms on multiple lines simultaneously.

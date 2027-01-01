@@ -8,15 +8,15 @@ This directory contains the ESP32-specific implementation of FastLED's SPI chann
 
 ## ESP32 Platform SPI Peripheral Availability
 
-| Platform | SPI0 | SPI1 | SPI2 | SPI3 | Available for LEDs | FastLED Status |
+| Platform | SPI0 | SPI1 | SPI2 | SPI3 | Available for LEDs | Clockless-over-SPI (ESP-IDF 5+) |
 |----------|------|------|------|------|-------------------|----------------|
 | **ESP32 (classic)** | Flash cache | Flash | ✅ General | ✅ General | **2 hosts** (SPI2+SPI3) | ✅ **Enabled** |
 | **ESP32-S2** | Flash cache | Flash | ✅ General | ✅ General | **2 hosts** (SPI2+SPI3) | ✅ **Enabled** |
 | **ESP32-S3** | Flash cache | Flash | ✅ General | ✅ General | **2 hosts** (SPI2+SPI3) | ✅ **Enabled** |
 | **ESP32-C3** | Flash cache | Flash | ✅ General | ❌ N/A | **1 host** (SPI2) | ✅ **Enabled** (limited) |
-| **ESP32-C6** | Flash cache | Flash | ✅ General | ❌ N/A | **1 host** (SPI2) | ✅ **Enabled** (lowest priority, limited length) |
-| **ESP32-H2** | Flash cache | Flash | ✅ General | ❌ N/A | **1 host** (SPI2) | ❌ **Disabled** (RMT5 used) |
-| **ESP32-P4** | Flash cache | Flash | ✅ General | ✅ General | **2 hosts** (SPI2+SPI3) | ✅ **Enabled** + Octal |
+| **ESP32-C6** | Flash cache | Flash | ✅ General | ❌ N/A | **1 host** (SPI2) | ✅ **Enabled** (limited length) |
+| **ESP32-H2** | Flash cache | Flash | ✅ General | ❌ N/A | **1 host** (SPI2) | ✅ **Enabled** (limited) |
+| **ESP32-P4** | Flash cache | Flash | ✅ General | ✅ General | **2 hosts** (SPI2+SPI3) | ✅ **Enabled** |
 
 ### Key Facts
 
@@ -24,15 +24,10 @@ This directory contains the ESP32-specific implementation of FastLED's SPI chann
 2. **SPI2/SPI3** are general-purpose SPI hosts available for peripherals like LEDs
 3. **ESP-IDF explicitly prohibits** using SPI0/SPI1 via `spi_bus_initialize()` API
 
-### ESP32-H2 - Why No SPI Engine?
-
-**Answer**: The chip **does have SPI2 available**, but FastLED intentionally doesn't use it:
-
-**Reasons:**
-- **Limited scalability**: Only 1 SPI host (vs 2-3 on other ESP32 chips)
-- **Better alternative**: RMT5 provides superior performance with nanosecond-precise timing
-- **Preserves resources**: Leaves SPI2 available for other user peripherals
-- **Simplified architecture**: RMT5-only chips use a single, optimized code path
+The clockless-over-SPI engine (`ChannelEngineSpi`) is compiled on every ESP32
+chip with ESP-IDF 5 or newer (`FASTLED_ESP32_HAS_CLOCKLESS_SPI`). It is not the
+default on any chip with RMT or PARLIO, and it uses SPI2 only, so its strips are
+sent one after another.
 
 ### ESP32-C6: one DMA transfer per strip
 
@@ -68,13 +63,13 @@ Clocked strips such as APA102 use a different driver and have no reset gap.
 
 | File | Purpose |
 |------|---------|
-| `channel_engine_spi.cpp` | Main SPI channel driver implementation (900+ lines) |
-| `channel_engine_spi.h` | Generic SPI channel interface (480 lines) |
-| `spi_hw_1_esp32.cpp` | Single-lane SPI hardware driver |
-| `spi_esp32_init.cpp` | ESP32 SPI initialization and configuration |
-| `spi_platform_esp32.cpp` | Platform-specific SPI utilities |
+| `channel_driver_spi.cpp.hpp` | Clockless-over-SPI channel driver (`ChannelEngineSpi`) |
+| `channel_driver_spi.h` | Its interface |
+| `spi_hw_1_esp32.cpp.hpp` | Single-lane clocked SPI hardware driver (`SPISingleESP32`) |
+| `spi_esp32_init.cpp.hpp` | ESP32 SPI initialization and configuration |
+| `spi_platform_esp32.cpp.hpp` | Platform-specific SPI utilities |
 | `spi_device_proxy.h` | Template proxy for routing SPI calls |
-| `idf5_clockless_spi_esp32.h` | ESP-IDF 5.x SPI configuration |
+| `idf5_clockless_spi_esp32.h` | `ClocklessSPI` controller (ESP-IDF 5+) |
 
 ## Architecture
 
@@ -153,48 +148,21 @@ SPI-based LED chipsets that work with this driver:
 
 ## Multi-Lane Support
 
-### Single-Lane SPI (Standard)
-- Uses MOSI (data) + CLK (clock)
-- 1 LED strip per SPI host
-- Platforms: All ESP32 variants
+`ChannelEngineSpi` has an internal `configureMultiLanePins()` for dual lane (and
+quad lane except on ESP32-C3/C6/H2), but no public FastLED API calls it. Each
+clockless SPI strip uses one data pin.
 
-### Dual-Lane SPI (2 parallel strips)
-- Uses MOSI + MISO (2 data lines) + CLK
-- 2 LED strips transmit simultaneously
-- Platforms: All ESP32 variants with SPI driver enabled
+## SPI Host Selection
 
-### Quad-Lane SPI (4 parallel strips)
-- Uses MOSI + MISO + WP + HD (4 data lines) + CLK
-- 4 LED strips transmit simultaneously
-- Platforms: ESP32, ESP32-S2, ESP32-S3 only
-- **NOT supported**: ESP32-C3, ESP32-C6, ESP32-H2 (hardware limitation)
-
-## SPI Host Acquisition Priority
-
-**Code**: `channel_engine_spi.cpp:525-538`
-
-```cpp
-spi_host_device_t hosts[] = {
-#ifdef SPI2_HOST
-    SPI2_HOST,  // Priority 1: HSPI/SPI2
-#endif
-#ifdef SPI3_HOST
-    SPI3_HOST,  // Priority 2: VSPI/SPI3
-#endif
-#ifdef SPI1_HOST
-    SPI1_HOST,  // Priority 3: Flash SPI (avoid, last resort)
-#endif
-};
-```
-
-**Note**: SPI1 is included with lowest priority but is typically reserved for flash. In practice, ESP32 variants use SPI2 and SPI3 for LED control.
+`ChannelEngineSpi` uses `SPI2_HOST` only (see `spi_peripheral_esp.cpp.hpp`).
+SPI0/SPI1 are never used.
 
 ## Configuration
 
 ### Clock Speed
 
 Dynamically calculated from chipset T1/T2/T3 timing via `calculateSpiTiming()`.
-For WS2812: ~6.67 MHz (8 SPI bits per 1250ns LED bit period).
+For WS2812: about 6.4 MHz (8 SPI bits per 1250ns LED bit period).
 
 ### Wave8 Encoding
 
@@ -203,8 +171,8 @@ For WS2812: ~6.67 MHz (8 SPI bits per 1250ns LED bit period).
 - **Bit patterns** (MSB first, for WS2812):
   - LED bit `0` → `11000000` (2 HIGH bits = short pulse ~300ns)
   - LED bit `1` → `11111000` (5 HIGH bits = long pulse ~750ns)
-- **Timing**: SPI clock = `1e9 / quantum_ns` where quantum = GCD of T1, T2, T3
-- **Implementation**: See `wave8_encoder_spi.h` (LUT builder) and `encodeChunk()` in `channel_engine_spi.cpp.hpp`
+- **Timing**: SPI clock = `1e9 / (bit_period_ns / 8)`, where `bit_period_ns` = T1 + T2 + T3
+- **Implementation**: See `wave8_encoder_spi.h` (LUT builder) and `encodeChunk()` in `channel_driver_spi.cpp.hpp`
 
 ## Performance
 
@@ -223,10 +191,7 @@ For WS2812: ~6.67 MHz (8 SPI bits per 1250ns LED bit period).
 
 Enable debug output:
 
-```cpp
-#define FASTLED_DEBUG 1
-#include <FastLED.h>
-```
+Add the build flag `-DFASTLED_FORCE_DBG`.
 
 Debug messages include:
 - SPI host acquisition
@@ -236,7 +201,7 @@ Debug messages include:
 
 ## Known Limitations
 
-1. **ESP32-H2**: SPI driver disabled. **ESP32-C6**: one DMA transfer per strip (see both explanations above)
+1. **ESP32-C6**: one DMA transfer per strip (see the explanation above)
 2. **PARLIO on ESP32-C6**: Clock gating bug in ESP-IDF ≤ v5.4.1 (may be fixed in future releases)
 3. **SPI1 usage**: Generally avoided due to flash conflict
 4. **Quad-SPI on RISC-V**: ESP32-C3/C6/H2 support dual-lane max (hardware limitation)
@@ -244,7 +209,7 @@ Debug messages include:
 ## Related Documentation
 
 - **Main SPI Documentation**: `src/platforms/README_SPI_ADVANCED.md` (comprehensive guide)
-- **Channel Bus Manager**: `src/platforms/esp/32/drivers/channel_bus_manager_esp32.cpp`
+- **Channel Manager**: `src/platforms/esp/32/drivers/channel_manager_esp32.cpp.hpp`
 - **Platform Detection**: `src/platforms/esp/is_esp.h`
 - **Feature Flags**: `src/platforms/esp/32/feature_flags/enabled.h`
 

@@ -18,8 +18,8 @@ this is ever re-synced.
 Same precedent as `platforms/arm/teensy/audio/pjrc_*` and
 `platforms/arm/teensy/sdfat/`: fork locally, namespace it, and document
 provenance next to the code. Files are named `lpspi_*` rather than `SPI.*`
-deliberately — the sdfat fork kept upstream filenames and as a result its
-`SdSpiDriver.h` still resolves `#include "SPI.h"` to the *framework* header.
+deliberately, so that an `#include "SPI.h"` can never resolve to this fork by
+accident.
 
 ## Why fork at all
 
@@ -43,7 +43,7 @@ Two independent reasons, both from FastLED#3777:
 | file | contents |
 |---|---|
 | `lpspi_hardware.h` | `LpspiHardware` struct + the three per-bus pin/mux tables, copied verbatim |
-| `lpspi_bus.h` | `LpspiBus` (begin/end/setSCK/setMOSI/setMISO/beginTransaction/endTransaction/transfer) and `LpspiSettings` |
+| `lpspi_bus.h` | `LpspiBus` (begin/end/setSCK/setMOSI/setMISO/beginTransaction/endTransaction/transfer, single byte or blocking block, and setTransferWriteFill) and `LpspiSettings` |
 
 Bus indices match the legacy Arduino names the drivers already used:
 `0 -> LPSPI4` (was `SPI`), `1 -> LPSPI3` (was `SPI1`), `2 -> LPSPI1` (was `SPI2`).
@@ -66,10 +66,9 @@ Bus indices match the legacy Arduino names the drivers already used:
   header-only restores byte-identical output for sketches that do not use SPI.
   **Do not move this into the unity build.**
 - **Types** are FastLED's `fl::` fixed-width aliases.
-- The `transfer*` family beyond single-byte, `setCS`, `setBitOrder`,
-  `setDataMode`, the deprecated setters and the whole async/DMA block are
-  simply absent — FastLED drives the data path itself with direct register
-  access.
+- Of the `transfer*` family only the single-byte and blocking block forms are
+  kept. `setCS`, `setBitOrder`, `setDataMode`, the deprecated setters and the
+  whole async/DMA block are absent.
 
 ## Do not "tidy" the tables
 

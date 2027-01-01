@@ -1,6 +1,6 @@
 # GPIO ISR RX Driver
 
-High-performance GPIO edge capture driver for ESP32 RISC-V platforms (ESP32-C6, ESP32-C3, ESP32-H2) using a dual-ISR architecture with MCPWM hardware timestamps.
+GPIO edge capture driver using a dual-ISR architecture with MCPWM hardware timestamps. It needs ESP-IDF 5 or newer and a chip with MCPWM; the assembly fast ISR is RISC-V only (ESP32-C6 is the primary target). ESP32-C3 has no MCPWM, so `GpioIsrRx::create()` returns null there.
 
 ## Performance
 
@@ -164,9 +164,9 @@ Bytes 48+   (Cold):      gptimer_handle, intr_handle, output_buffer,
 | Platform | Arch | ISR Support | Notes |
 |----------|------|-------------|-------|
 | ESP32-C6 | RISC-V RV32IMAC | Assembly ISR | Primary target |
-| ESP32-C3 | RISC-V RV32IMC | Assembly ISR | Should work (same ISR code) |
 | ESP32-H2 | RISC-V RV32IMAC | Assembly ISR | Should work (same ISR code) |
-| ESP32/S2/S3 | Xtensa | RMT fallback | Use `RxDeviceType::RMT` instead |
+| ESP32-C3/C2/S2 | - | Not available (no MCPWM) | Use `fl::RxDeviceType::RMT` where the chip has RMT |
+| ESP32/S3 | Xtensa | No fast ISR handler | Use `fl::RxDeviceType::RMT` |
 
 ## Configuration
 
@@ -180,24 +180,24 @@ Key `RxConfig` parameters:
 ## Usage
 
 ```cpp
-#include "fl/channels/rx.h"
+#include "platforms/esp/32/drivers/gpio_isr_rx/gpio_isr_rx.h"
 
 // Pin must be configured before use
 pinMode(1, INPUT);
 
-auto rx = GpioIsrRx::create(1);
+auto rx = fl::GpioIsrRx::create(1);  // null if the chip has no MCPWM
 
-RxConfig config;
+fl::RxConfig config;
 config.buffer_size = 256;
 config.signal_range_min_ns = 100;
 config.signal_range_max_ns = 100000;
 config.skip_signals = 0;
 
-if (!rx->begin(config)) {
+if (!rx || !rx->begin(config)) {
     // Handle error
 }
 
-if (rx->wait(100) == RxWaitResult::SUCCESS) {
+if (rx->wait(100) == fl::RxWaitResult::SUCCESS) {
     auto edges = rx->getEdges();
     // Process edges...
 }
@@ -205,7 +205,7 @@ if (rx->wait(100) == RxWaitResult::SUCCESS) {
 
 ## Known Limitations
 
-1. **RISC-V only**: Assembly ISR requires RISC-V. Xtensa platforms fall back to RMT.
+1. **RISC-V only**: The assembly ISR requires RISC-V. There is no automatic RMT fallback; select `fl::RxDeviceType::RMT` yourself.
 2. **Single MCPWM channel**: Uses capture channel 0 only (hardware supports 3).
 3. **Power-of-2 buffer**: Buffer size must be 64, 128, 256, 512, etc.
 4. **Pin config required**: User must call `pinMode(pin, INPUT)` before `begin()`.

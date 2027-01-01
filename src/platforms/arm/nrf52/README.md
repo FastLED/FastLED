@@ -44,7 +44,7 @@ the protocol reset interval lands at the desired update time.
 
 Notes:
 - `addLeds<APA102>` (and other clocked SPI chipsets) stay on the legacy `SPIOutput` path: the SPI channel adapter has no multi-lane init for the SpiHw2/SpiHw4 instances registered here, and `DATA_RATE_MHZ` is still a clock divider on this platform.
-- Requires `CLOCKLESS_FREQUENCY` definition in many setups; PWM resources may be shared and must be arbitrated.
+- `led_sysdefs_arm_nrf52.h` defines `CLOCKLESS_FREQUENCY` as 16 MHz (the PWM clock); no user definition is needed. PWM resources may be shared and must be arbitrated.
  - `arbiter_nrf52.h` exposes a small API to acquire/release PWM instances safely across users; ensure ISR handlers are lightweight.
 
 ## Optional feature defines
@@ -53,8 +53,8 @@ Notes:
 - **`FASTLED_ALLOW_INTERRUPTS`**: Default `1`.
 - **`FASTLED_ALL_PINS_HARDWARE_SPI`**: Enabled by default unless forcing software SPI.
 - **`FASTLED_NRF52_SPIM`**: Select SPIM instance (e.g., `NRF_SPIM0`).
-- **`FL_NRF52_ENABLE_PWM_INSTANCE0`**: Enable PWM instance used by clockless.
-- **`FASTLED_NRF52_NEVER_INLINE`**: Controls inlining attribute via `FASTLED_NRF52_INLINE_ATTRIBUTE`.
+- **`FL_NRF52_ENABLE_PWM_INSTANCE0`**: Enables PWM instance 0; defaults on when `FL_NRF52_PWM_ID` is 0 (the same pattern applies to instances 1-3).
+- **`FASTLED_NRF52_NEVER_INLINE`**: No effect today; both branches of `FASTLED_NRF52_INLINE_ATTRIBUTE` force inlining.
 - **`FASTLED_NRF52_MAXIMUM_PIXELS_PER_STRING`**: Limit pixels per string in PWM-encoded path (default 144).
 - **`FL_NRF52_PWM_ID`**: Select PWM instance index used.
 - **`FASTLED_NRF52_SUPPRESS_UNTESTED_BOARD_WARNING`**: Suppress pin-map warnings for unverified boards.
@@ -63,7 +63,7 @@ Notes:
 
 `EXT_VCC` enable pins (`P0.13` SuperMini/nice!nano v2, `P1.09` nRFMicro), VBAT-sense pins, HICHG/~CHG, and QSPI flash pins remain invalid unconditionally — toggling `EXT_VCC` mid-`show()` browns out the regulator, and the others are not safe for FastLED output.
 
-Define before including `FastLED.h`.
+Define before including `FastLED.h`. The `FL_NRF52_PWM_*` settings are also read by FastLED's own translation units (the PWM interrupt handlers), so set those as build flags.
 
 ### References
 

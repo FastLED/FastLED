@@ -12,7 +12,7 @@ Teensy LC (MKL26Z64) support.
 
 Notes:
 - LC has tighter timing/memory limits; keep critical sections minimal.
- - Verify `FASTLED_USE_PROGMEM` and interrupt policy per toolchain; defaults may differ between cores.
+ - `FASTLED_USE_PROGMEM` and `FASTLED_ALLOW_INTERRUPTS` both default to `1`.
 
 ## Optional feature defines
 
