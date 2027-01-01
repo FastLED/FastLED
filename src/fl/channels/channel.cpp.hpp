@@ -520,6 +520,7 @@ void Channel::applyConfig(const ChannelConfig& config) FL_NO_EXCEPT {
     const bool compatible = currentClockless && incomingClockless
         ? currentClockless->timing == incomingClockless->timing &&
               currentClockless->timing.allow_wave3 == incomingClockless->timing.allow_wave3 &&
+              currentClockless->timing.allow_gaps == incomingClockless->timing.allow_gaps &&
               currentClockless->encoder == incomingClockless->encoder
         : currentSpi && incomingSpi && currentSpi->timing == incomingSpi->timing &&
               currentSpi->spiBus == incomingSpi->spiBus;

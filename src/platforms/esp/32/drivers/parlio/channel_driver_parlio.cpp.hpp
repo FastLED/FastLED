@@ -484,7 +484,8 @@ bool ChannelDriverPARLIOImpl::beginTransmission(
     }
 
     // Extract timing configuration from first channel. Every lane shares one
-    // encoding, so wave3 needs the consent of all of them.
+    // encoding, so wave3 needs the consent of all of them, and so do pauses
+    // between transfers.
     ChipsetTimingConfig timing = channelData[0]->getTiming();
 
     // Validate LED data and find maximum channel size
@@ -497,6 +498,7 @@ bool ChannelDriverPARLIOImpl::beginTransmission(
             return false;
         }
         timing.allow_wave3 = timing.allow_wave3 && channelData[i]->getTiming().allow_wave3;
+        timing.allow_gaps = timing.allow_gaps && channelData[i]->getTiming().allow_gaps;
 
         size_t dataSize = channelData[i]->getSize();
 
