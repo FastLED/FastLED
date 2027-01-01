@@ -2,6 +2,7 @@
 /// Unit tests for SerialPort::parseInt() and SerialPort::parseFloat() overflow handling (FastLED#5875)
 
 #include "fl/stl/bit_cast.h"
+#include "fl/stl/chrono.h"
 #include "fl/stl/cstdio.h"
 #include "fl/stl/int.h"
 #include "fl/stl/limits.h"
@@ -13,12 +14,22 @@ FL_TEST_FILE(FL_FILEPATH) {
 
 namespace {
 
+// Time moves only when the parser finds no data, so a CPU stall on a busy
+// machine cannot trip the parser's timeout in the middle of the input.
 struct SerialMock {
     fl::string data;
     size_t pos = 0;
+    fl::u32 nowMs = 0;
 
     explicit SerialMock(const char* s) : data(s) {
-        fl::inject_available_handler([this]() { return pos < data.size() ? 1 : 0; });
+        fl::inject_time_provider([this]() { return nowMs; });
+        fl::inject_available_handler([this]() {
+            if (pos < data.size()) {
+                return 1;
+            }
+            ++nowMs;
+            return 0;
+        });
         fl::inject_peek_handler([this]() {
             return pos < data.size() ? static_cast<unsigned char>(data[pos]) : -1;
         });
@@ -29,6 +40,7 @@ struct SerialMock {
 
     ~SerialMock() {
         fl::clear_io_handlers();
+        fl::clear_time_provider();
     }
 };
 
