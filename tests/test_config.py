@@ -58,7 +58,6 @@ EXCLUDED_TEST_FILES: set[Path] = {
     UNIT_DIR / "fl" / "channels" / "color_profile_tiny_layout.cpp",
     UNIT_DIR / "fl" / "channels" / "color_profile_tiny_runtime.cpp",
     UNIT_DIR / "fl" / "stl" / "json_low_memory.cpp",
-    UNIT_DIR / "fl" / "channels" / "engine_worker_defaults.cpp",
 }
 
 # Directories inside a tier to exclude from recursive test discovery.

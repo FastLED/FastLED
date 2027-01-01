@@ -6,7 +6,7 @@ from ci.util.test_args import parse_args
 
 @pytest.mark.parametrize(
     "target",
-    ["color_profile_tiny_layout", "json_low_memory", "engine_worker_defaults_runtime"],
+    ["color_profile_tiny_layout", "json_low_memory"],
 )
 def test_isolated_query_bypasses_host_dll_smart_selection(target: str) -> None:
     parsed = parse_args(["--unit", target])

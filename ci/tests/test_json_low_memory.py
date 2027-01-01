@@ -7,7 +7,7 @@ import pytest
 from running_process import CompletedProcess, RunningProcess
 
 
-# Shares the debug build folder with test_engine_worker_defaults.py.
+# Builds in the shared debug folder.
 @pytest.mark.serial
 @pytest.mark.skipif(
     sys.platform != "linux", reason="isolated native variant gate runs on Linux"
