@@ -43,17 +43,18 @@ Located in `tests/unit/fl/audio/test_helpers.h`:
 
 ### Test Patterns
 
-Each test feeds 10 frames through the detector at 44100 Hz sample rate with 128-bin CQ FFT:
+Each test feeds 10 to 20 frames through the detector at 44100 Hz sample rate. The detector requests its own FFTs (64 narrow bins and 16 broad bins):
 
 ```cpp
-VocalDetector detector;
+// namespace fl { using audio::test::makeSyntheticVowel; }
+fl::audio::detector::Vocal detector;
 detector.setSampleRate(44100);
 
-for (int frame = 0; frame < 10; ++frame) {
-    auto sample = makeSyntheticVowel(150.0f, 700.0f, 1200.0f, frame * 23, 16000.0f);
-    auto ctx = fl::make_shared<AudioContext>(sample);
+for (int frame = 0; frame < 20; ++frame) {
+    auto sample = makeSyntheticVowel(150.0f, 700.0f, 1200.0f, frame * 12, 16000.0f);
+    auto ctx = fl::make_shared<fl::audio::Context>(sample);
     ctx->setSampleRate(44100);
-    ctx->getFFT(128);
+    ctx->getFFT(64);
     detector.update(ctx);
 }
 
@@ -174,7 +175,7 @@ ffmpeg -i mix_0dB.wav -b:a 128k -ar 44100 -ac 1 voice_music_0dB.mp3
 Use the MP3 decoder to load test fixtures and run the detector frame-by-frame during calibration:
 
 ```cpp
-fl::vector<fl::AudioSample> loadAndDecodeMp3(const char* path) {
+fl::vector<fl::audio::Sample> loadAndDecodeMp3(const char* path) {
     fl::setTestFileSystemRoot("tests/data");
     fl::FileSystem fs;
     if (!fs.beginSd(0)) return {};
@@ -297,10 +298,10 @@ The algorithm:
 
 ### Implementation: `SpectralVariance` Filter
 
-The temporal spectral variance accumulator was generalized into a reusable filter in `fl/filter.h`:
+The temporal spectral variance accumulator was generalized into a reusable filter in `fl/math/filter/filter.h`:
 
 ```cpp
-// fl/filter.h -- Multi-channel EMA with per-bin relative deviation
+// fl/math/filter/filter.h -- Multi-channel EMA with per-bin relative deviation
 SpectralVariance<float> sv(0.2f);     // alpha=0.2, ~5-frame window
 
 void processFrame(fl::span<const float> fftBins) {
@@ -310,7 +311,7 @@ void processFrame(fl::span<const float> fftBins) {
 }
 ```
 
-The filter lives in `fl/math/filter/spectral_variance_impl.h` with the public API in `fl/filter.h` alongside all other filters. It accepts any `span<const T>` -- not limited to audio/FFT bins.
+The filter lives in `fl/math/filter/spectral_variance_impl.h` with the public API in `fl/math/filter/filter.h` alongside all other filters. It accepts any `span<const T>` -- not limited to audio/FFT bins.
 
 Parameters:
 - **alpha** (default 0.2): EMA tracking speed. Lower = more history, detects slower changes
@@ -540,7 +541,7 @@ The <DetectorName> uses <N> spectral features (<list>). This has blind spots:
 
 For each new signal type, add an inline generator function in the
 `fl::audio::test` namespace. Each generator must:
-- Return `AudioSample`
+- Return `fl::audio::Sample`
 - Accept a `u32 timestamp` parameter
 - Use deterministic parameters (fixed seeds for PRNG) for reproducibility
 - Stay within Nyquist limits
@@ -557,12 +558,12 @@ Example generators to consider:
 
 ### 2. Add new spectral features
 
-**File:** `src/fl/audio/detectors/<detector>.h` (declarations)
-**File:** `src/fl/audio/detectors/<detector>.cpp.hpp` (implementation)
+**File:** `src/fl/audio/detector/<detector>.h` (declarations)
+**File:** `src/fl/audio/detector/<detector>.cpp.hpp` (implementation)
 
 For each new feature:
 - Add `float mFeatureName = 0.0f;` private member
-- Add `float calculateFeatureName(const FFTBins& fft);` private method
+- Add `float calculateFeatureName(const fft::Bins& fft);` private method
 - Add `float getFeatureName() const { return mFeatureName; }` public accessor
 - Reset in `reset()`
 - Compute in `update()` before `calculateRawConfidence()`
@@ -577,7 +578,7 @@ Update `calculateRawConfidence()` with weighted combination. Guidelines:
 
 ### 4. Add test cases
 
-**File:** `tests/unit/fl/audio/detectors/<detector>.cpp`
+**File:** `tests/unit/fl/audio/detector/<detector>.hpp` (included by `<detector>.cpp` where one exists)
 
 Each test feeds 10 frames (lets EMA settle), then asserts on `isDetected()`
 and `getConfidence()`. Include:
@@ -614,6 +615,11 @@ bash lint                  # Code formatting
 
 ### Worked Example: VocalDetector Enhancement
 
+Historical record: names and signatures below are as they were when the work was
+done. The detector is now `fl::audio::detector::Vocal` in
+`src/fl/audio/detector/vocal.h`, samples are `fl::audio::Sample`, and the feature
+set has changed since.
+
 This section is the complete directive that was used to improve the VocalDetector with spectral flatness, harmonic density, and expanded synthetic test signals. It serves as the canonical example of the template above.
 
 #### Problem
@@ -638,7 +644,7 @@ Four functions added to the `fl::audio::test` namespace (with `#include "fl/math
 **`makeMultiHarmonic`** — Fundamental + overtones with geometric amplitude decay. Tests harmonic-rich signals that aren't voice (e.g., instruments).
 
 ```cpp
-inline AudioSample makeMultiHarmonic(float f0, int numHarmonics, float decay,
+inline Sample makeMultiHarmonic(float f0, int numHarmonics, float decay,
                                       u32 timestamp, float amplitude = 16000.0f,
                                       int count = 512, float sampleRate = 44100.0f);
 ```
@@ -646,7 +652,7 @@ inline AudioSample makeMultiHarmonic(float f0, int numHarmonics, float decay,
 **`makeSyntheticVowel`** — Additive synthesis with Gaussian formant envelopes on harmonics. Simplest physically-motivated voice model: harmonic series with 1/h rolloff shaped by two resonance peaks.
 
 ```cpp
-inline AudioSample makeSyntheticVowel(float f0, float f1Freq, float f2Freq,
+inline Sample makeSyntheticVowel(float f0, float f1Freq, float f2Freq,
                                        u32 timestamp, float amplitude = 16000.0f,
                                        int count = 512, float sampleRate = 44100.0f);
 ```
@@ -656,21 +662,21 @@ Key parameters: `f1Bw = 150.0f` (F1 bandwidth), `f2Bw = 200.0f` (F2 bandwidth), 
 **`makeWhiteNoise`** — Deterministic noise using `fl::fl_random` with fixed seed (12345). Same output every run.
 
 ```cpp
-inline AudioSample makeWhiteNoise(u32 timestamp, float amplitude = 16000.0f,
+inline Sample makeWhiteNoise(u32 timestamp, float amplitude = 16000.0f,
                                    int count = 512);
 ```
 
 **`makeChirp`** — Linear frequency sweep with phase accumulation. Tests that a sweeping tone doesn't trigger vocal detection.
 
 ```cpp
-inline AudioSample makeChirp(float startFreq, float endFreq, u32 timestamp,
+inline Sample makeChirp(float startFreq, float endFreq, u32 timestamp,
                               float amplitude = 16000.0f, int count = 512,
                               float sampleRate = 44100.0f);
 ```
 
 ##### 2. Two new spectral features
 
-**File:** `src/fl/audio/detectors/vocal.h` (declarations), `src/fl/audio/detectors/vocal.cpp.hpp` (implementation)
+**File:** `src/fl/audio/detector/vocal.h` (declarations), `src/fl/audio/detector/vocal.cpp.hpp` (implementation)
 
 **Spectral Flatness** = geometric_mean / arithmetic_mean of bin magnitudes. Range [0, 1]. Pure tone → 0, white noise → 1, voice typically 0.2-0.5. Computed via log-domain trick using `bins_db`: `ln(bins_raw[i]) = bins_db[i] * 0.1151293f`, avoiding per-bin `logf()` calls.
 
@@ -694,7 +700,7 @@ Weights sum to 1.0.
 
 ##### 5. Seven new test cases
 
-**File:** `tests/unit/fl/audio/detectors/vocal.cpp`
+**File:** `tests/unit/fl/audio/detector/vocal.hpp`
 
 | Test Name | Signal | Expected |
 |-----------|--------|----------|
@@ -772,4 +778,4 @@ bash test vocal --verbose
 bash test
 ```
 
-All synthetic tests are in `tests/unit/fl/audio/detectors/vocal.cpp`.
+All synthetic tests are in `tests/unit/fl/audio/detector/vocal.hpp` (built through `vocal.cpp`).

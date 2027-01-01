@@ -1,6 +1,6 @@
 # Audio Silence Gate — Design
 
-**Status:** Design approved, Phase 1 in progress
+**Status:** Shipped (`SilenceEnvelope` is used by `Vibe`, `TempoAnalyzer` and `Reactive`). This is the design as written; `Processor` now flags silence with an absolute RMS threshold (10.0) instead of `NoiseFloorTracker::isAboveFloor()`, and the opt-in call is `Processor::setNoiseFloorTrackingEnabled(true)`.
 **Tracks:** [FastLED #2253](https://github.com/FastLED/FastLED/issues/2253) — volume not returning to zero in silence
 **Scope:** `src/fl/audio/` — `Vibe`, `Reactive` (dominant freq / magnitude / flux), `TempoAnalyzer`
 
@@ -101,7 +101,7 @@ bool isSilent() const FL_NO_EXCEPT;
 - Cleared to `false` on `setSample()` (per-frame reset — Processor/Reactive must re-populate after NFT update).
 
 ### `audio::SilenceEnvelope` (new)
-See Layer 2 above. Lives in `src/fl/audio/silence_envelope.{h,cpp.hpp}`. Added to `src/fl/audio/_build.cpp.hpp` unity include. Unit test at `tests/unit/fl/audio/silence_envelope.cpp`.
+See Layer 2 above. Lives in `src/fl/audio/silence_envelope.{h,cpp.hpp}`. Added to `src/fl/audio/_build.cpp.hpp` unity include. Unit test at `tests/unit/fl/audio/silence_envelope.hpp`.
 
 ### No breaking changes
 - All existing getters unchanged.

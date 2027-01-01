@@ -1,5 +1,7 @@
 # FastLED Audio Signal Conditioning - Phase 1
 
+> Status: shipped, including the items listed as Phase 2 and Phase 3 below. Types are in `fl::audio`. `AutoGain` is a standalone class: `audio::Reactive` does not run it.
+
 ## Overview
 
 Phase 1 of the FastLED audio middleware adds professional-grade signal conditioning to the audio processing pipeline. This addresses critical gaps identified in the core FastLED audio library by providing:
@@ -12,28 +14,26 @@ These components work together to clean and normalize raw audio from I2S microph
 
 ## Quick Start
 
-### Enable in AudioReactive
+### Enable in audio::Reactive
 
 ```cpp
-#include <FastLED.h>
+#include "FastLED.h"
+#include "fl/audio/audio_reactive.h"
 
-AudioReactive audio;
-AudioReactiveConfig config;
+fl::audio::Reactive reactive;
 
-// Enable signal conditioning (DC removal, spike filter, noise gate)
-config.enableSignalConditioning = true;
+void setup() {
+    fl::audio::ReactiveConfig config;
+    // Both default to true
+    config.enableSignalConditioning = true;  // DC removal, spike filter, noise gate
+    config.enableNoiseFloorTracking = true;
+    reactive.begin(config);
+}
 
-// Enable adaptive gain control
-config.enableAutoGain = true;
-
-// Enable noise floor tracking
-config.enableNoiseFloorTracking = true;
-
-audio.begin(config);
-
-// Process samples - signal conditioning applied automatically
-AudioSample sample = ...;  // From I2S microphone
-audio.processSample(sample);
+// Call with each sample read from your audio input
+void handle(const fl::audio::Sample& sample) {
+    reactive.processSample(sample);
+}
 ```
 
 ### Standalone Usage
@@ -46,17 +46,17 @@ Each component can also be used independently:
 #include "fl/audio/noise_floor_tracker.h"
 
 // Signal conditioning
-SignalConditioner conditioner;
-AudioSample cleanSample = conditioner.processSample(rawSample);
+fl::audio::SignalConditioner conditioner;
+fl::audio::Sample cleanSample = conditioner.processSample(rawSample);
 
 // Auto gain
-AutoGain agc;
-AudioSample amplifiedSample = agc.process(cleanSample);
+fl::audio::AutoGain agc;
+fl::audio::Sample amplifiedSample = agc.process(cleanSample);
 
 // Noise floor tracking
-NoiseFloorTracker tracker;
-tracker.update(sample.rms());
-float normalized = tracker.normalize(sample.rms());
+fl::audio::NoiseFloorTracker tracker;
+tracker.update(cleanSample.rms());
+float normalized = tracker.normalize(cleanSample.rms());
 ```
 
 ## Components
@@ -72,23 +72,22 @@ Cleans raw PCM audio by removing common artifacts from I2S microphones.
 
 **Configuration:**
 ```cpp
-SignalConditionerConfig config;
+fl::audio::SignalConditionerConfig config;
 config.enableDCRemoval = true;
 config.enableSpikeFilter = true;
 config.enableNoiseGate = true;
 config.spikeThreshold = 10000;           // Reject samples > ±10000
 config.noiseGateOpenThreshold = 500;     // Gate opens when signal > 500
 config.noiseGateCloseThreshold = 300;    // Gate closes when signal < 300
-config.dcRemovalAlpha = 0.99f;           // DC tracking smoothness
 ```
 
 **Example:**
 ```cpp
-SignalConditioner conditioner;
+fl::audio::SignalConditioner conditioner;
 conditioner.configure(config);
 
-AudioSample rawSample = ...; // From I2S
-AudioSample cleanSample = conditioner.processSample(rawSample);
+fl::audio::Sample rawSample = ...; // From I2S
+fl::audio::Sample cleanSample = conditioner.processSample(rawSample);
 
 // Check statistics
 const auto& stats = conditioner.getStats();
@@ -109,9 +108,9 @@ Adaptive gain control using a PI (proportional-integral) controller with slow pe
 
 **Configuration:**
 ```cpp
-AutoGainConfig config;
+fl::audio::AutoGainConfig config;
 config.enabled = true;
-config.preset = AGCPreset_Normal;     // Normal, Vivid, Lazy, or Custom
+config.preset = fl::audio::AGCPreset::AGCPreset_Normal;  // Normal, Vivid, Lazy, or Custom
 config.targetRMSLevel = 8000.0f;      // Target RMS after gain
 config.minGain = 1.0f / 64.0f;        // Minimum gain multiplier
 config.maxGain = 32.0f;               // Maximum gain multiplier
@@ -126,13 +125,13 @@ config.maxGain = 32.0f;               // Maximum gain multiplier
 
 **Example:**
 ```cpp
-AutoGain agc;
+fl::audio::AutoGain agc;
 agc.configure(config);
 
 // Process samples - AGC adapts over time
 for (int i = 0; i < 100; ++i) {
-    AudioSample sample = ...;
-    AudioSample amplified = agc.process(sample);
+    fl::audio::Sample sample = ...;
+    fl::audio::Sample amplified = agc.process(sample);
 
     // Monitor gain
     if (i % 10 == 0) {
@@ -155,7 +154,7 @@ Tracks adaptive noise floor with hysteresis to prevent "noise chasing."
 
 **Configuration:**
 ```cpp
-NoiseFloorTrackerConfig config;
+fl::audio::NoiseFloorTrackerConfig config;
 config.enabled = true;
 config.decayRate = 0.99f;            // How fast floor decreases (0-1)
 config.attackRate = 0.001f;          // How fast floor increases (0-1)
@@ -167,11 +166,11 @@ config.crossDomainWeight = 0.3f;     // Blend time/freq domains (0-1)
 
 **Example:**
 ```cpp
-NoiseFloorTracker tracker;
+fl::audio::NoiseFloorTracker tracker;
 tracker.configure(config);
 
 // Update with each sample
-AudioSample sample = ...;
+fl::audio::Sample sample = ...;
 float rms = sample.rms();
 tracker.update(rms);
 
@@ -185,43 +184,32 @@ Serial.printf("Floor: %.1f, Min: %.1f, Max: %.1f\n",
               stats.currentFloor, stats.minObserved, stats.maxObserved);
 ```
 
-## Integration with AudioReactive
+## Integration with audio::Reactive and audio::Processor
 
-The signal conditioning pipeline is integrated into AudioReactive's `processSample()` method:
+The pipeline inside `audio::Reactive::processSample()`:
 
 ```
-Raw AudioSample (from I2S)
+Raw audio::Sample (from I2S)
     ↓
-[SignalConditioner] → DC removal, spike filter, noise gate
-    ↓
-[AutoGain] → Adaptive gain normalization
+[SignalConditioner] → spike filter, DC removal, noise gate
     ↓
 [NoiseFloorTracker] → Update noise floor estimate (passive)
     ↓
 FFT Analysis → Beat Detection → Output
 ```
 
-Access statistics from AudioReactive:
+`audio::Processor` (what `FastLED.add()` returns) runs the same conditioner by
+default, then a digital gain (`setGain`), then the noise floor tracker if
+enabled with `setNoiseFloorTrackingEnabled(true)`.
+
+Access statistics from `audio::Reactive`:
 
 ```cpp
-AudioReactive audio;
-// ... configure and process samples ...
+const auto& scStats = reactive.getSignalConditionerStats();
+Serial.printf("DC offset: %d\n", scStats.dcOffset);
 
-// Get signal conditioning stats
-const auto* scStats = audio.getSignalConditionerStats();
-if (scStats) {
-    Serial.printf("DC offset: %d\n", scStats->dcOffset);
-}
-
-const auto* agStats = audio.getAutoGainStats();
-if (agStats) {
-    Serial.printf("Current gain: %.2f\n", agStats->currentGain);
-}
-
-const auto* nfStats = audio.getNoiseFloorStats();
-if (nfStats) {
-    Serial.printf("Noise floor: %.1f\n", nfStats->currentFloor);
-}
+const auto& nfStats = reactive.getNoiseFloorStats();
+Serial.printf("Noise floor: %.1f\n", nfStats.currentFloor);
 ```
 
 ## Performance Characteristics
@@ -246,15 +234,8 @@ if (nfStats) {
 Comprehensive unit tests are provided:
 
 ```bash
-# Test individual components
-bash test signal_conditioner --cpp
-bash test auto_gain --cpp
-bash test noise_floor_tracker --cpp
-
-# Test integration with AudioReactive
-bash test audio_signal_conditioning_integration --cpp
-
-# Run all audio tests
+# The component tests are headers under tests/unit/fl/audio/,
+# built into the single `audio` test (tests/unit/fl/audio.cpp)
 bash test audio --cpp
 ```
 
@@ -275,16 +256,15 @@ bash test audio --cpp
 - Increase hysteresis gap (open - close threshold)
 
 ### DC offset not removed
-- Increase `SignalConditionerConfig::dcRemovalAlpha` for slower tracking
-- Decrease for faster adaptation to DC changes
+- Check that `SignalConditionerConfig::enableDCRemoval` is `true` (DC is computed per buffer; there is no time constant to tune)
 
-## Coming in Phase 2: Enhanced FFT Analysis
+## Phase 2: Enhanced FFT Analysis (shipped)
 
 - **FrequencyBinMapper**: Runtime-switchable bin configurations (16/32 bands)
 - **SpectralEqualizer**: Frequency-dependent gain correction
 - **Logarithmic spacing**: Better bass/mid/treble separation (20-16000 Hz)
 
-## Coming in Phase 3: Musical Beat Detection
+## Phase 3: Musical Beat Detection (shipped)
 
 - **MusicalBeatDetector**: True beat tracking with BPM estimation
 - **Temporal pattern recognition**: Distinguish beats from random onsets

@@ -1,5 +1,7 @@
 # Remote Stream I/O Investigation
 
+> Status: historical; the recommended `RpcStream` / `attachStream()` design did not ship. `fl::Remote` takes `RequestSource`/`ResponseSink` callbacks instead, and does have `pull()` and `push()` (from its `fl::Server` base); serial factories are in [fl/remote/transport/serial.h](../src/fl/remote/transport/serial.h).
+
 ## Current State
 
 ### Problems

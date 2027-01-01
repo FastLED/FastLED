@@ -6,7 +6,7 @@ This document specifies the protocol for JSON-RPC 2.0 communication over HTTP/1.
 
 ## Protocol Version
 
-- **JSON-RPC**: 2.0 (full spec compliance)
+- **JSON-RPC**: 2.0 envelopes (subset, see [Compliance](#compliance-checklist))
 - **HTTP**: 1.1
 - **Transfer Encoding**: chunked (bidirectional streaming)
 - **Connection**: keep-alive (persistent connections)
@@ -29,9 +29,9 @@ Connection: keep-alive
 <chunk-size-hex>\r\n
 <json-rpc-request>\r\n
 ...
-0\r\n
-\r\n
 ```
+
+The connection stays open; one JSON message is sent per chunk.
 
 ### Headers
 
@@ -39,8 +39,10 @@ Connection: keep-alive
 |--------|-------|----------|-------------|
 | `Content-Type` | `application/json` | Yes | JSON-RPC payload |
 | `Transfer-Encoding` | `chunked` | Yes | Enables streaming |
-| `Connection` | `keep-alive` | Yes | Persistent connection |
-| `Host` | `<server:port>` | Yes | Server address |
+| `Connection` | `keep-alive` | No | Persistent connection |
+| `Host` | `<server:port>` | No | Server address |
+
+The FastLED server rejects a connection unless the request line is `POST /rpc` and both `Content-Type: application/json` and `Transfer-Encoding: chunked` are present.
 
 ### JSON-RPC Request Format
 
@@ -50,7 +52,7 @@ Follows [JSON-RPC 2.0 specification](https://www.jsonrpc.org/specification):
 {
   "jsonrpc": "2.0",
   "method": "<method-name>",
-  "params": <params-array-or-object>,
+  "params": <params-array>,
   "id": <request-id>
 }
 ```
@@ -58,7 +60,7 @@ Follows [JSON-RPC 2.0 specification](https://www.jsonrpc.org/specification):
 **Fields**:
 - `jsonrpc` (string, required): Must be `"2.0"`
 - `method` (string, required): RPC method name
-- `params` (array/object, optional): Method parameters
+- `params` (array): Positional method parameters. Objects are rejected with `-32602`
 - `id` (number/string/null, required): Request identifier
   - `null` for notifications (no response expected)
   - Non-null for requests requiring response
@@ -80,8 +82,6 @@ Connection: keep-alive
 <chunk-size-hex>\r\n
 <json-rpc-response>\r\n
 ...
-0\r\n
-\r\n
 ```
 
 ### Headers
@@ -126,6 +126,8 @@ Connection: keep-alive
 - `-32603`: Internal error
 - `-32000` to `-32099`: Server-defined errors
 
+The FastLED server emits `-32600`, `-32601`, `-32602` and `-32603`. It does not send a `-32700` parse error; unparseable chunks are dropped.
+
 ---
 
 ## RPC Modes
@@ -142,10 +144,8 @@ Content-Type: application/json
 Transfer-Encoding: chunked
 Connection: keep-alive
 
-2F\r\n
+36\r\n
 {"jsonrpc":"2.0","method":"add","params":[1,2],"id":1}\r\n
-0\r\n
-\r\n
 ```
 
 **Response Example**:
@@ -155,10 +155,8 @@ Content-Type: application/json
 Transfer-Encoding: chunked
 Connection: keep-alive
 
-27\r\n
+23\r\n
 {"jsonrpc":"2.0","result":3,"id":1}\r\n
-0\r\n
-\r\n
 ```
 
 **Flow Diagram**:
@@ -175,7 +173,7 @@ Client                Server
 
 ### ASYNC Mode (ACK + Later Result)
 
-**Behavior**: Server sends immediate ACK, then processes request and sends result later.
+**Behavior**: Server sends immediate ACK, then processes request and sends result later. The server framework sends the ACK itself when the request has an `id`.
 
 **Request Example**:
 ```http
@@ -185,10 +183,8 @@ Content-Type: application/json
 Transfer-Encoding: chunked
 Connection: keep-alive
 
-36\r\n
-{"jsonrpc":"2.0","method":"longTask","params":{},"id":2}\r\n
-0\r\n
-\r\n
+38\r\n
+{"jsonrpc":"2.0","method":"longTask","params":[],"id":2}\r\n
 ```
 
 **Response Example**:
@@ -198,23 +194,18 @@ Content-Type: application/json
 Transfer-Encoding: chunked
 Connection: keep-alive
 
-30\r\n
-{"jsonrpc":"2.0","result":{"ack":true},"id":2}\r\n
-2D\r\n
+37\r\n
+{"jsonrpc":"2.0","id":2,"result":{"acknowledged":true}}\r\n
+2E\r\n
 {"jsonrpc":"2.0","result":{"value":42},"id":2}\r\n
-0\r\n
-\r\n
 ```
 
-**ACK Object**:
+**ACK Object** (the `result` of the first message):
 ```json
-{"ack": true}
+{"acknowledged": true}
 ```
 
-**Result Object**:
-```json
-{"value": <final-result>}
-```
+**Result Object**: any JSON value chosen by the method.
 
 **Flow Diagram**:
 ```
@@ -241,10 +232,8 @@ Content-Type: application/json
 Transfer-Encoding: chunked
 Connection: keep-alive
 
-39\r\n
-{"jsonrpc":"2.0","method":"streamData","params":{},"id":3}\r\n
-0\r\n
-\r\n
+3A\r\n
+{"jsonrpc":"2.0","method":"streamData","params":[],"id":3}\r\n
 ```
 
 **Response Example**:
@@ -254,23 +243,19 @@ Content-Type: application/json
 Transfer-Encoding: chunked
 Connection: keep-alive
 
-30\r\n
-{"jsonrpc":"2.0","result":{"ack":true},"id":3}\r\n
-30\r\n
+37\r\n
+{"jsonrpc":"2.0","id":3,"result":{"acknowledged":true}}\r\n
+2F\r\n
 {"jsonrpc":"2.0","result":{"update":10},"id":3}\r\n
-30\r\n
+2F\r\n
 {"jsonrpc":"2.0","result":{"update":20},"id":3}\r\n
-30\r\n
-{"jsonrpc":"2.0","result":{"update":30},"id":3}\r\n
-3C\r\n
+3B\r\n
 {"jsonrpc":"2.0","result":{"value":100,"stop":true},"id":3}\r\n
-0\r\n
-\r\n
 ```
 
 **ACK Object**:
 ```json
-{"ack": true}
+{"acknowledged": true}
 ```
 
 **Update Object** (sent 0+ times):
@@ -319,25 +304,17 @@ Sent by either party to check connection liveness:
 
 ### Pong (Response)
 
-Optional response to ping (if implemented):
-
-```json
-{"jsonrpc":"2.0","result":"pong","id":null}
-```
-
-**Notes**:
-- If server implements `rpc.ping`, it SHOULD respond with `"pong"`
-- If server does not implement `rpc.ping`, it MAY ignore the notification
+No pong is sent. The FastLED transport consumes `rpc.ping` messages and treats any received message as proof of liveness.
 
 ### Heartbeat Timing
 
 **Default Configuration**:
 - **Heartbeat Interval**: 30 seconds
 - **Timeout**: 60 seconds (2x heartbeat interval)
-- **Reconnect on Timeout**: Yes
+- **Reconnect on Timeout**: Yes (required of clients; see the FastLED note under [Reconnection](#reconnection))
 
 **Behavior**:
-1. Client/Server sends ping every 30 seconds if no other data sent
+1. Client/Server sends ping every 30 seconds if no other message was written
 2. If no data received for 60 seconds, connection is considered dead
 3. Client attempts reconnection with exponential backoff
 
@@ -372,6 +349,8 @@ Client                Server
 ### Reconnection
 
 **Trigger**: Connection lost (timeout, network error, server restart)
+
+**FastLED implementation note**: `HttpStreamClient` does not yet reconnect by itself; the sketch must call `connect()` again. `HttpStreamServer` restarts its listener. The backoff schedule below is what this specification asks of a client.
 
 **Exponential Backoff**:
 - Attempt 1: 1 second delay
@@ -452,8 +431,7 @@ Client                Server
   "jsonrpc": "2.0",
   "error": {
     "code": -32601,
-    "message": "Method not found",
-    "data": "add"
+    "message": "Method not found: add"
   },
   "id": 1
 }
@@ -465,12 +443,13 @@ Client                Server
   "jsonrpc": "2.0",
   "error": {
     "code": -32602,
-    "message": "Invalid params",
-    "data": "Expected 2 parameters, got 1"
+    "message": "Invalid params: <detail>"
   },
   "id": 1
 }
 ```
+
+FastLED error objects carry `code` and `message`; the detail is part of `message`.
 
 ---
 
@@ -485,7 +464,7 @@ Client                Server
 
 **This Specification**:
 - Describes HTTP (not HTTPS) for simplicity
-- Implementation MUST support HTTPS upgrade path
+- The FastLED implementation does not support HTTPS
 
 ### Authentication
 
@@ -529,7 +508,6 @@ Client                Server
 **MAY**:
 - Implement custom heartbeat intervals
 - Implement max reconnection attempts limit
-- Support batch requests (multiple JSON-RPC requests in single HTTP request)
 
 ### Server Requirements
 
@@ -549,144 +527,91 @@ Client                Server
 
 **MAY**:
 - Implement `rpc.ping` method (respond to heartbeat)
-- Support batch requests
 - Implement rate limiting per client
 
 ---
 
 ## Example Implementations
 
-### SYNC Request/Response
+These use the FastLED classes in namespace `fl::net::http` (host/native builds with `FASTLED_HAS_NETWORKING`). Complete sketches are in `examples/Asio/`.
 
-**Client Code** (pseudocode):
+### Client
+
 ```cpp
-// Connect
-auto client = HttpStreamClient("localhost", 8080);
-client.connect();
+#include <FastLED.h>
+#include "fl/net/http/stream_client.h"
 
-// Send SYNC request
-Json request = Json::object()
-    .set("jsonrpc", "2.0")
-    .set("method", "add")
-    .set("params", Json::array().add(1).add(2))
-    .set("id", 1);
-client.writeRequest(request);
+fl::net::http::HttpStreamClient client("localhost", 8080);
 
-// Receive response
-auto response = client.readResponse();
-// response = {"jsonrpc":"2.0","result":3,"id":1}
-```
+void setup() {
+    client.connect();
 
-**Server Code** (pseudocode):
-```cpp
-// Bind method
-remote.bind("add", [](int a, int b) { return a + b; });
+    // SYNC and ASYNC: the ACK is consumed internally; `then` receives the full response
+    fl::json params = fl::json::array();
+    params.push_back(1);
+    params.push_back(2);
+    client.rpc("add", params).then([](const fl::json& response) {
+        // {"jsonrpc":"2.0","result":3,"id":1}
+    });
 
-// Accept connection
-auto server = HttpStreamServer(8080);
-server.listen();
+    // ASYNC_STREAM: onData receives each update, then receives the final value
+    client.rpcStream("streamData", fl::json::array())
+        .onData([](const fl::json& update) {})
+        .then([](const fl::json& value) {});
+}
 
-// Handle request
-auto request = server.readRequest();
-auto response = remote.handle(request);
-server.writeResponse(response);
-```
-
----
-
-### ASYNC Request/Response
-
-**Client Code** (pseudocode):
-```cpp
-// Send ASYNC request
-Json request = Json::object()
-    .set("jsonrpc", "2.0")
-    .set("method", "longTask")
-    .set("params", Json::object())
-    .set("id", 2);
-client.writeRequest(request);
-
-// Receive ACK
-auto ack = client.readResponse();
-// ack = {"jsonrpc":"2.0","result":{"ack":true},"id":2}
-
-// Receive result (later)
-auto result = client.readResponse();
-// result = {"jsonrpc":"2.0","result":{"value":42},"id":2}
-```
-
-**Server Code** (pseudocode):
-```cpp
-// Bind ASYNC method
-remote.bindAsync("longTask", [](ResponseSend& send, const Json& params) {
-    // Send ACK immediately
-    send.send(Json::object().set("ack", true));
-
-    // Do work asynchronously
-    std::thread([&send]() {
-        sleep(5);  // Simulate long task
-        send.send(Json::object().set("value", 42));
-    }).detach();
-}, RpcMode::ASYNC);
-```
-
----
-
-### ASYNC_STREAM Request/Response
-
-**Client Code** (pseudocode):
-```cpp
-// Send ASYNC_STREAM request
-Json request = Json::object()
-    .set("jsonrpc", "2.0")
-    .set("method", "streamData")
-    .set("params", Json::object())
-    .set("id", 3);
-client.writeRequest(request);
-
-// Receive ACK
-auto ack = client.readResponse();
-// ack = {"jsonrpc":"2.0","result":{"ack":true},"id":3}
-
-// Receive updates
-while (true) {
-    auto update = client.readResponse();
-    if (update["result"]["stop"].as_bool()) {
-        // Final result
-        // update = {"jsonrpc":"2.0","result":{"value":100,"stop":true},"id":3}
-        break;
-    } else {
-        // Progress update
-        // update = {"jsonrpc":"2.0","result":{"update":10},"id":3}
-    }
+void loop() {
+    client.update(millis());
 }
 ```
 
-**Server Code** (pseudocode):
-```cpp
-// Bind ASYNC_STREAM method
-remote.bindAsync("streamData", [](ResponseSend& send, const Json& params) {
-    // Send ACK immediately
-    send.send(Json::object().set("ack", true));
+### Server
 
-    // Stream updates
-    std::thread([&send]() {
+```cpp
+#include <FastLED.h>
+#include "fl/remote/remote.h"
+#include "fl/remote/rpc/response_send.h"
+#include "fl/net/http/stream_server.h"
+
+fl::net::http::HttpStreamServer server(8080);
+
+fl::Remote remote(
+    []() { return server.readRequest(); },
+    [](const fl::json& r) { server.writeResponse(r); }
+);
+
+void setup() {
+    remote.bind("add", [](int a, int b) { return a + b; });
+
+    remote.bindAsync("longTask", [](fl::ResponseSend& send, const fl::json& params) {
+        send.send(fl::json(42));  // the ACK was already sent
+    }, fl::RpcMode::ASYNC);
+
+    remote.bindAsync("streamData", [](fl::ResponseSend& send, const fl::json& params) {
         for (int i = 0; i < 10; i++) {
-            send.sendUpdate(Json::object().set("update", i * 10));
-            sleep(1);
+            send.sendUpdate(fl::json(i * 10));
         }
-        send.sendFinal(Json::object().set("value", 100));
-    }).detach();
-}, RpcMode::ASYNC_STREAM);
+        send.sendFinal(fl::json(100));
+    }, fl::RpcMode::ASYNC_STREAM);
+
+    server.connect();  // start listening
+}
+
+void loop() {
+    server.update(millis());
+    remote.update(millis());
+}
 ```
+
+`ResponseSend` only lives for the duration of the callback. To reply later, use `remote.sendAsyncResponse()`, `remote.sendStreamUpdate()` or `remote.sendStreamFinal()` with the method name.
 
 ---
 
 ## Protocol Extensions
 
-### Batch Requests (Optional)
+### Batch Requests (not implemented)
 
-Multiple requests in single HTTP POST:
+FastLED does not support batch requests. In JSON-RPC 2.0, multiple requests in single HTTP POST:
 
 **Request**:
 ```json
@@ -713,7 +638,7 @@ Request with `id: null`:
 {"jsonrpc":"2.0","method":"log","params":["Hello"],"id":null}
 ```
 
-**Response**: None (notification, no response expected)
+**Response**: JSON-RPC 2.0 expects none. FastLED does not currently suppress the response for a request with `id: null`.
 
 ---
 
@@ -723,12 +648,12 @@ Request with `id: null`:
 
 - [x] Support `jsonrpc: "2.0"` field in all requests/responses
 - [x] Support `method` field in requests
-- [x] Support `params` field (array or object)
+- [x] Support `params` field (array only)
 - [x] Support `id` field (number, string, or null)
 - [x] Support `result` field in success responses
 - [x] Support `error` field in error responses
-- [x] Support standard error codes (-32700 to -32603)
-- [x] Support notifications (`id: null`)
+- [ ] Support all standard error codes (`-32700` parse error is not sent)
+- [ ] Support notifications (`id: null`)
 - [ ] Support batch requests (optional)
 
 ### HTTP/1.1 Compliance
@@ -737,15 +662,15 @@ Request with `id: null`:
 - [x] Support required headers (Content-Type, Transfer-Encoding, Connection)
 - [x] Support chunked transfer encoding (read and write)
 - [x] Support keep-alive connections
-- [x] Support HTTP status codes (200, 4xx, 5xx)
+- [ ] Support HTTP error statuses (bad requests are disconnected)
 
 ### Custom Features
 
 - [x] SYNC mode (immediate response)
 - [x] ASYNC mode (ACK + later result)
 - [x] ASYNC_STREAM mode (ACK + updates + final)
-- [x] Heartbeat protocol (ping/pong)
-- [x] Reconnection with exponential backoff
+- [x] Heartbeat protocol (ping)
+- [ ] Reconnection with exponential backoff (`HttpStreamClient` does not reconnect by itself)
 - [x] Connection timeout detection
 
 ---
