@@ -62,7 +62,7 @@ Provenance (fbuild version, toolchain, what changed) is in
 | `teensy41` | #4769 | 47104 B | 21738 B | `tests/data/teensy41_bloat_budget.json` |
 | `rp2040` | #4770 / #5560 | 101836 B | 7600 B | `tests/data/rp2040_bloat_budget.json` |
 
-Some budgets were re-based after these readings (see the budget file for the current ceiling).
+Budget files hold the current ceilings.
 Do not substitute board totals or budget ceilings for bloat metrics. Uno's
 110 B is physical RAM. Classic ESP32: `76e8f751ce`; other ESP: 2026-11-03.
 See the [matched recovery scorecard](binary-size-scorecards.md#esp-flash-recovery-after-5003).
@@ -99,7 +99,7 @@ slim` is. All levers, their measured savings and the `--profile slim` recipe:
 
 - FastLED #2773 — ESP32-S3 binary-size meta tracker (the audit that surfaced every lesson here)
 - fbuild #424 / #427 — the symbols subcommand + map-derived synthesis (merged)
-- fbuild #428 — `BuildInfo` schema migration so `--nm` becomes unnecessary (the wrapper still passes it when `build_info.json` names one environment)
+- fbuild #428 — `BuildInfo` schema migration so `--nm` becomes unnecessary (the wrapper still passes it)
 - fbuild #434 — meta to rename `symbols` → `bloat` and write reports to `.fbuild/build/<env>/bloat-report/`
 
 - Companion pages: [scorecards](binary-size-scorecards.md) ·
