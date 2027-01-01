@@ -9,6 +9,7 @@
 #include "fl/stl/vector.h"
 #include "platforms/stub/stub_gpio.h"
 #include "platforms/stub/Arduino.h"
+#include "platforms/shared/rx_device_native.h"
 #include "test_malloc_budget.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
@@ -1083,6 +1084,20 @@ FL_TEST_CASE("stub GPIO: refused edge callback is reported and never called #594
     fl::stub::setPinState(pin, false);
     FL_CHECK_EQ(calls, 1);
     for (int p = 3000; p <= pin; ++p) fl::stub::clearPinEdgeCallback(p);
+}
+
+FL_TEST_CASE("native RX device: begin() reports a refused edge callback #5942") {
+    fl::vector<fl::shared_ptr<fl::NativeRxDevice>> devices;
+    bool refused = false;
+    for (int pin = 6000; pin < 6512 && !refused; ++pin) {
+        auto device = fl::NativeRxDevice::create(pin);
+        FL_REQUIRE(device);
+        devices.push_back(device);
+        fl_test::MallocBudget deny;
+        refused = !device->begin(fl::RxConfig());
+    }
+    FL_REQUIRE(refused);
+    FL_CHECK(devices.back()->begin(fl::RxConfig()));
 }
 
 FL_TEST_CASE("stub GPIO: refused edge capture records nothing #5942") {
