@@ -398,6 +398,50 @@ FL_TEST_CASE("link protocol: optional fleet_key and fleet_token in claim and pol
     FL_CHECK_FALSE(parsePollResponse(bad_fk, fl::strlen(bad_fk), job));
 }
 
+FL_TEST_CASE("link protocol: adaptive OTA chunk sizing respects heap headroom") {
+    // LAN path scales up to 64 KB (hardware 64 KB block erase) when >= 112 KB contiguous free.
+    FL_CHECK_EQ(selectOtaChunkBytes(200000u, true), 65536u);
+    FL_CHECK_EQ(selectOtaChunkBytes(65536u + kOtaHeapHeadroomBytes, true), 65536u);
+    FL_CHECK_EQ(selectOtaChunkBytes(65535u + kOtaHeapHeadroomBytes, true), 32768u);
+    FL_CHECK_EQ(selectOtaChunkBytes(32768u + kOtaHeapHeadroomBytes, true), 32768u);
+    FL_CHECK_EQ(selectOtaChunkBytes(16384u + kOtaHeapHeadroomBytes, true), 16384u);
+    FL_CHECK_EQ(selectOtaChunkBytes(8192u + kOtaHeapHeadroomBytes, true), 8192u);
+    FL_CHECK_EQ(selectOtaChunkBytes(kOtaHeapHeadroomBytes, true), 4096u);
+    FL_CHECK_EQ(selectOtaChunkBytes(0u, true), 4096u);
+
+    // TLS relay path caps at 32 KB to preserve mbedTLS buffer headroom.
+    FL_CHECK_EQ(selectOtaChunkBytes(200000u, false), 32768u);
+    FL_CHECK_EQ(selectOtaChunkBytes(16384u + kOtaHeapHeadroomBytes, false), 16384u);
+    FL_CHECK_EQ(selectOtaChunkBytes(1024u, false), 4096u);
+}
+
+FL_TEST_CASE("link protocol: UDP LAN wake packet validation") {
+    // Broadcast wake matches any controller (with optional trailing newline/spaces).
+    FL_CHECK_TRUE(isValidLanWakePacket("FLINK_WAKE", 10u, "bathroom-hallway"));
+    FL_CHECK_TRUE(isValidLanWakePacket("FLINK_WAKE\n", 11u, "bathroom-hallway"));
+    FL_CHECK_TRUE(isValidLanWakePacket("FLINK_WAKE\r\n", 12u, nullptr));
+
+    // Targeted wake matches matching hostname (case-insensitive) and rejects mismatch.
+    FL_CHECK_TRUE(isValidLanWakePacket("FLINK_WAKE bathroom-hallway\n", 28u, "bathroom-hallway"));
+    FL_CHECK_TRUE(isValidLanWakePacket("FLINK_WAKE Bathroom-Hallway", 27u, "bathroom-hallway"));
+    FL_CHECK_FALSE(isValidLanWakePacket("FLINK_WAKE kitchen-flowring\n", 28u, "bathroom-hallway"));
+
+    // Unnamed controller accepts any valid targeted wake.
+    FL_CHECK_TRUE(isValidLanWakePacket("FLINK_WAKE kitchen-flowring", 27u, ""));
+    FL_CHECK_TRUE(isValidLanWakePacket("FLINK_WAKE kitchen-flowring", 27u, nullptr));
+
+    // Reject malformed, empty, oversized, or control-character packets.
+    FL_CHECK_FALSE(isValidLanWakePacket(nullptr, 10u, "bathroom-hallway"));
+    FL_CHECK_FALSE(isValidLanWakePacket("", 0u, "bathroom-hallway"));
+    FL_CHECK_FALSE(isValidLanWakePacket("FLINK_WAKE!", 11u, "bathroom-hallway"));
+    FL_CHECK_FALSE(isValidLanWakePacket("FLINK_WAKE bad/host", 19u, "bathroom-hallway"));
+    FL_CHECK_FALSE(isValidLanWakePacket("OTHER_MSG", 9u, "bathroom-hallway"));
+    char huge[100];
+    fl::memset(huge, 'A', sizeof(huge));
+    fl::memcpy(huge, "FLINK_WAKE ", 11u);
+    FL_CHECK_FALSE(isValidLanWakePacket(huge, sizeof(huge), nullptr));
+}
+
 }  // FL_TEST_FILE
 
 FL_TEST_CASE("link protocol: escaped fleet_token decodes like the raw string") {
