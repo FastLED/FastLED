@@ -1235,6 +1235,13 @@ FL_TEST_CASE("wifi_portal - JSON unicode escapes keep the SSID") {
         asBytes(body), creds, err, sizeof(err)));
     FL_CHECK_EQ(fl::strcmp(creds.mSsid, "Caf\xc3\xa9 \xf0\x9f\x98\x80"), 0);
 
+    // A character that does not fit ends the value; later ASCII is not glued on.
+    const char* beacon =
+        "{\"v\":1,\"t\":\"fl_peer\",\"name\":\"abcdefghijklmnopqrstuv\\u20acz\"}";
+    BeaconMessage msg;
+    FL_REQUIRE(parseBeaconJson(asBytes(beacon), msg));
+    FL_CHECK_EQ(fl::strcmp(msg.mName, "abcdefghijklmnopqrstuv"), 0);
+
     const char* lone = "{\"ssid\":\"a\\ud83d\",\"pass\":\"password1\"}";
     FL_CHECK(!parseWifiPostJson(
         asBytes(lone), creds, err, sizeof(err)));

@@ -280,7 +280,8 @@ class JsonScanner {
                 }
             }
             if (out && cap > 0u) {
-                if (w + 1u < cap) {
+                // Nothing follows a skipped character: keep a clean prefix.
+                if (!truncated && w + 1u < cap) {
                     out[w++] = decoded;
                 } else {
                     truncated = true;
