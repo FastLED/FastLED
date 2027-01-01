@@ -131,7 +131,7 @@ jobs:
         uses: FastLED/fbuild/.github/actions/setup@main
         with:
           save: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
-          fbuild-version: "2.5.60"
+          fbuild-version: "2.5.61"
           cache-version: v3-clone-and-compile-${{ hashFiles('platformio.ini', 'library.json', 'pyproject.toml') }}
 
       # A fresh clone must build the root project as-is: fbuild, the only
