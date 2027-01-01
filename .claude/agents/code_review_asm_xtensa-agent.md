@@ -573,7 +573,7 @@ Interrupt levels on ESP32, S2, S3:
 
 ESP-IDF's vector already saves the interrupted `a0` to `EXCSAVE_N` and reaches `xt_highintN` with `call0`. The handler must **not** execute `wsr.excsaveN a0` on entry (that destroys the saved value); it restores with `rsr.excsaveN a0` before `rfi N`.
 
-Do not push registers below `a1`: the interrupted code is windowed and that area is live. Use a static DRAM save area.
+Do not push registers below `a1`: the interrupted code is windowed and that area is live. Use a static DRAM save area, and one per core if the handler is installed on both cores.
 
 ```asm
     .section .dram1.data, "aw"
