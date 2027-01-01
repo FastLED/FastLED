@@ -433,7 +433,11 @@ def _require_ast_tool() -> str:
         raise NoexceptCheckError(
             f"clang-query could not start: {diagnostic or f'exit {result.returncode}'}"
         )
-    return "\0".join((cast(str, result.stdout), *_compiler_args()))
+    output = cast(str, result.stdout)
+    version = next((line for line in output.splitlines() if "version" in line), "")
+    # CI fails a lint run that does not print this line (template_unit_test.yml).
+    print(f"AST lint tool: {' '.join(command)} ({version.strip() or 'no version'})")
+    return "\0".join((output, *_compiler_args()))
 
 
 def run_noexcept_ast_check(file_path: str | None = None) -> CheckerResults:

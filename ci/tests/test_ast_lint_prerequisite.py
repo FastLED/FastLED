@@ -45,6 +45,23 @@ def test_unspawnable_uv_ast_wrapper_is_fatal(monkeypatch: pytest.MonkeyPatch) ->
         run_all_checkers._require_ast_tool()
 
 
+def test_ast_lint_names_the_clang_query_it_uses(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(check_noexcept, "_find_clang_query", lambda: ["/llvm/query"])
+    monkeypatch.setattr(check_noexcept, "_compiler_args", lambda: [])
+    monkeypatch.setattr(
+        run_all_checkers.RunningProcess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0, stdout="LLVM:\n  LLVM version 21.1.5\n", stderr=""
+        ),
+    )
+    run_all_checkers._require_ast_tool()
+    expected = "AST lint tool: /llvm/query (LLVM version 21.1.5)\n"
+    assert capsys.readouterr().out == expected
+
+
 class _FakeDaemon:
     """In-process stand-in for zccache's daemon, keyed like the real one."""
 
