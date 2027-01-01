@@ -130,7 +130,8 @@ template<> FASTLED_FORCE_INLINE void _dc<20>(FASTLED_REGISTER u8 & loopvar) { _d
 #define D_INT_ADJ 0
 #endif
 
-#define DINTPIN(T,ADJ,PINADJ) (T-(PINADJ+ADJ)>0) ? _dc<T-(PINADJ+ADJ)>(loopvar) : _dc<0>(loopvar);
+// T may be unsigned, so subtract as int: a delay shorter than the overhead must not wrap (#5950).
+#define DINTPIN(T,ADJ,PINADJ) _dc<(int(T)-(PINADJ+ADJ)>0) ? int(T)-(PINADJ+ADJ) : 0>(loopvar);
 #define DINT(T,ADJ) if(AVR_PIN_CYCLES(DATA_PIN)==1) { DINTPIN(T,ADJ,1) } else { DINTPIN(T,ADJ,2); }
 #define _D1(ADJ) DINT(T1,ADJ)
 #define _D2(ADJ) DINT(T2,ADJ+D_INT_ADJ)
