@@ -167,7 +167,7 @@ What each manager registers (the `SpiHwN` interfaces only; clockless and other c
 |----------|--------|--------|--------|--------|---------|
 | ESP32 family | ✅ | ❌ | ❌ | ❌ | ❌ |
 | STM32 F2/F4/F7/H7/L4 (not Mbed) | ❌ | ✅ | registered, not implemented | registered, not implemented | ❌ |
-| Teensy 4.x | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Teensy 4.x | ❌ | ✅ (not validated on hardware) | registered, pin setup incomplete | ❌ | ❌ |
 | RP2040/RP2350 | ❌ | ✅ | ✅ | ✅ | ❌ |
 | SAMD21 | ❌ | ✅ | ❌ | ❌ | ❌ |
 | SAMD51 | ❌ | ❌ | ❌ | ❌ | ❌ |
