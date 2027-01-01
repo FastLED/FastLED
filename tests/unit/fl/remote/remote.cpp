@@ -1,3 +1,4 @@
+#include "ci/sensor_boards/sensor_rpc.h"
 
 
 #include "fl/remote/remote.h"
@@ -1784,6 +1785,71 @@ FL_TEST_CASE("Remote: Async RPC - Sync vs Async behavior difference") {
     if (ackResult.is_object() && ackResult.contains("acknowledged")) {
         FL_REQUIRE(ackResult["acknowledged"].as_bool().value() == true);
     }
+}
+
+struct SensorBench {
+    static fl::string stored;
+    static unsigned writes;
+    static bool fail;
+    fl::string device = "bench";
+    unsigned uptime() const { return 100u; }
+    bool allowed(int gpio) const { return gpio == 6 || gpio == 9; }
+    int level(int gpio) const { return gpio == 6 ? 0 : 1; }
+    bool load(fl::string& text) const { text = stored; return true; }
+    bool save(const fl::string& text) const {
+        ++writes;
+        if (fail) return false;
+        stored = text;
+        return true;
+    }
+};
+fl::string SensorBench::stored;
+unsigned SensorBench::writes = 0;
+bool SensorBench::fail = false;
+
+FL_TEST_CASE("sensor settings persist only explicit valid changes") {
+    SensorBench::stored.clear();
+    SensorBench::writes = 0;
+    SensorBench::fail = false;
+    auto call = [](bool writable, const char* method, const char* body) {
+        fl::Remote remote([]() -> fl::optional<fl::json> { return fl::nullopt; },
+                          [](const fl::json&) {});
+        sensor_rpc::bind(remote, SensorBench{}, writable);
+        auto req = fl::json::object();
+        req.set("method", method);
+        req.set("id", 1);
+        auto params = fl::json::array();
+        params.push_back(fl::json::parse(body));
+        req.set("params", params);
+        return remote.processRpc(req);
+    };
+    const char* valid = R"({"device":"bench","settings":{"v":1,"pir":9,"ir":6,"intervalMs":500}})";
+    FL_CHECK(call(false, "sensorConfigSave", valid).contains("error"));
+    FL_CHECK(call(false, "sensorConfigGet", "{}")["result"].contains("settings"));
+    FL_CHECK(call(false, "sensorConfigGet", "{}")["result"]["settings"].is_null());
+    FL_CHECK_EQ(call(false, "sensorRead", "{}")["result"]["levels"]["9"].as_int().value_or(-1), 1);
+    const char* invalid[] = {
+        R"({"device":"bench","settings":{"v":1,"pir":9,"ir":6}})",
+        R"({"device":42,"settings":{"v":1,"pir":9,"ir":6,"intervalMs":500}})",
+        R"({"device":"other","settings":{"v":1,"pir":9,"ir":6,"intervalMs":500}})",
+        R"({"device":"bench","settings":{"v":true,"pir":9,"ir":6,"intervalMs":500}})",
+        R"({"device":"bench","settings":{"v":1,"pir":9,"ir":9,"intervalMs":500}})",
+        R"({"device":"bench","settings":{"v":1,"pir":4,"ir":6,"intervalMs":500}})",
+        R"({"device":"bench","settings":{"v":1,"pir":9,"ir":6,"intervalMs":1}})"
+    };
+    for (const char* body : invalid) {
+        FL_CHECK_FALSE(call(true, "sensorConfigSave", body)["result"]["success"].as_bool().value_or(true));
+    }
+    FL_CHECK_EQ(SensorBench::writes, 0u);
+    SensorBench::fail = true;
+    FL_CHECK_FALSE(call(true, "sensorConfigSave", valid)["result"]["success"].as_bool().value_or(true));
+    SensorBench::fail = false;
+    FL_CHECK(call(true, "sensorConfigSave", valid)["result"]["changed"].as_bool().value_or(false));
+    FL_CHECK_FALSE(call(true, "sensorConfigSave", valid)["result"]["changed"].as_bool().value_or(true));
+    FL_CHECK_EQ(SensorBench::writes, 2u);
+    FL_CHECK_EQ(call(false, "sensorConfigGet", "{}")["result"]["settings"]["pir"].as_int().value_or(-1), 9);
+    SensorBench::stored = "{";
+    FL_CHECK_FALSE(call(false, "sensorConfigGet", "{}")["result"]["success"].as_bool().value_or(true));
 }
 
 FL_TEST_CASE("Remote: an async call it cannot track is refused, not run #5941") {
