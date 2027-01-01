@@ -38,18 +38,18 @@ from ci.util.global_interrupt_handler import handle_keyboard_interrupt
 from ci.util.iram_placement import check_elf
 
 
-def _iram_placement_report(
-    project_dir: Path, board: Board, example: str, output: str
+def _post_link_report(
+    project_dir: Path, board: Board, example: str, output: str, *, check_drivers: bool
 ) -> str:
     if board.platform_family != "esp32":
         return ""
     elf = linked_firmware_elf(project_dir, output)
     if elf is None:
-        return f"IRAM placement check failed for {example}: no unique firmware.elf artifact"
-    errors = check_elf(elf, board.board_name, example)
+        return f"Post-link check failed for {example}: no unique firmware.elf artifact"
+    errors = check_elf(elf, board.board_name, example, check_drivers=check_drivers)
     if not errors:
         return ""
-    return "\n".join([f"IRAM placement check failed for {example}:", *errors])
+    return "\n".join([f"Post-link check failed for {example}:", *errors])
 
 
 def _update_generated_build_defines(
@@ -511,12 +511,16 @@ class BoardCompiler(Compiler):
                     )
 
                 if success:
-                    iram_report = _iram_placement_report(
-                        project_dir, self.board, example, output
+                    link_report = _post_link_report(
+                        project_dir,
+                        self.board,
+                        example,
+                        output,
+                        check_drivers=not self.additional_defines,
                     )
-                    if iram_report:
-                        print(iram_report)
-                        output = f"{output}\n{iram_report}"
+                    if link_report:
+                        print(link_report)
+                        output = f"{output}\n{link_report}"
                         success = False
 
                 # Normalized per-sketch summary line. The serial path emits
@@ -701,12 +705,16 @@ class BoardCompiler(Compiler):
         output = result.output or "fbuild compilation"
 
         if success:
-            iram_report = _iram_placement_report(
-                self.build_dir, self.board, example, output
+            link_report = _post_link_report(
+                self.build_dir,
+                self.board,
+                example,
+                output,
+                check_drivers=not self.additional_defines,
             )
-            if iram_report:
-                print(iram_report)
-                output = f"{output}\n{iram_report}"
+            if link_report:
+                print(link_report)
+                output = f"{output}\n{link_report}"
                 success = False
 
         if success:

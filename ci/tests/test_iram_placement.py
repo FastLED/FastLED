@@ -171,17 +171,35 @@ def test_read_elf32_symbols_rejects_other_files(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("batch", [False, True])
-@pytest.mark.parametrize("board", ["esp32s3", "seeed_xiao_esp32s3", "uno"])
+@pytest.mark.parametrize(
+    ("board", "custom"),
+    [
+        ("esp32s3", False),
+        ("esp32s3", True),  # Extra defines must not bypass IRAM checks.
+        ("seeed_xiao_esp32s3", False),
+        ("uno", False),
+        ("esp32c6", False),
+        ("esp32c6", True),
+    ],
+)
 def test_check_only_the_reported_esp32_image(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, board: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    batch: bool,
+    board: str,
+    custom: bool,
 ) -> None:
     import os
 
     from ci.boards import create_board
     from ci.compiler import board_compiler
-    from ci.util import fbuild_runner
+    from ci.util import fbuild_runner, iram_placement
 
-    compiler = board_compiler.BoardCompiler(create_board(board), verbose=False)
+    compiler = board_compiler.BoardCompiler(
+        create_board(board),
+        verbose=False,
+        additional_defines=["FASTLED_ESP32_USE_RMT=1"] if custom else None,
+    )
     compiler.build_dir = tmp_path
     project = tmp_path / "other sketch" if batch else tmp_path
     root = project / ".fbuild" / "build"
@@ -192,13 +210,15 @@ def test_check_only_the_reported_esp32_image(
         path.touch()
     os.utime(linked, (1, 1))
     output = f"  0.12 Artifact: {linked} (1.2MB)"
-    seen: list[Path | None] = []
+    seen: list[Path] = []
 
-    def check(path: Path | None, target: str, sketch: str) -> list[str]:
+    def read_symbols(path: Path) -> dict[str, int]:
         seen.append(path)
-        return ["outside RAM"]
+        if board == "esp32c6":
+            return {"parlio_new_tx_unit": 1, "rmt_new_tx_channel": 2}
+        return {**IRAM, CHUNK_DONE: 0x42000000}
 
-    monkeypatch.setattr(board_compiler, "check_elf", check)
+    monkeypatch.setattr(iram_placement, "read_elf32_symbols", read_symbols)
     monkeypatch.setattr(
         board_compiler,
         "generate_build_info_json_from_existing_build",
@@ -230,6 +250,11 @@ def test_check_only_the_reported_esp32_image(
         result = compiler._build_with_fbuild("Blink")
     if board == "uno":
         assert result.success and not seen
+    elif board == "esp32c6":
+        assert seen == [linked]
+        assert result.success == custom
+        if not custom:
+            assert "links RMT" in result.output
     else:
         assert seen == [linked]
         assert not result.success and "outside RAM" in result.output
@@ -237,7 +262,7 @@ def test_check_only_the_reported_esp32_image(
 
 def test_unidentified_image_fails_closed(tmp_path: Path) -> None:
     from ci.boards import create_board
-    from ci.compiler.board_compiler import _iram_placement_report
+    from ci.compiler.board_compiler import _post_link_report
 
     board = create_board("esp32s3")
     root = tmp_path / ".fbuild" / "build"
@@ -249,5 +274,5 @@ def test_unidentified_image_fails_closed(tmp_path: Path) -> None:
         f"Artifact: {foreign}",
         f"Artifact: {release}\nArtifact: {debug}",
     ):
-        report = _iram_placement_report(tmp_path, board, "Blink", output)
+        report = _post_link_report(tmp_path, board, "Blink", output, check_drivers=True)
         assert "no unique firmware.elf" in report

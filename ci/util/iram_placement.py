@@ -10,6 +10,7 @@ import struct
 from dataclasses import dataclass
 from pathlib import Path
 
+from ci.util.linked_drivers import linked_drivers_error, requires_parlio_only
 from ci.util.paths import PROJECT_ROOT
 
 
@@ -126,14 +127,24 @@ def find_iram_placement_errors(
     return errors
 
 
-def check_elf(elf: Path | None, board: str, example: str) -> list[str]:
-    """Check one linked image. A read failure is an error, never an exception."""
+def check_elf(
+    elf: Path | None, board: str, example: str, *, check_drivers: bool = True
+) -> list[str]:
+    """Check placement and default drivers from a single ELF symbol table."""
     if elf is None:
-        if any(f.is_required(board, example) for f in IRAM_FUNCTIONS):
+        if (check_drivers and requires_parlio_only(board, example)) or any(
+            f.is_required(board, example) for f in IRAM_FUNCTIONS
+        ):
             return [f"no firmware.elf found for {board} {example}"]
         return []
     try:
         symbols = read_elf32_symbols(elf)
     except (OSError, ValueError, IndexError, struct.error) as e:
         return [f"cannot read {elf}: {e}"]
-    return find_iram_placement_errors(symbols, board, example)
+    errors: list[str] = find_iram_placement_errors(symbols, board, example)
+    # Extra defines can select another driver. IRAM checks always apply.
+    if check_drivers:
+        error: str | None = linked_drivers_error(symbols, board, example)
+        if error:
+            errors.append(f"{board} {example} {error}")
+    return errors

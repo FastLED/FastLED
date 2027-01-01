@@ -40,7 +40,8 @@ each clocked strip, take turns on the one PARLIO unit.
 | All clockless `addLeds` strips on RMT | build flag `-DFL_ESP32_LEGACY_CLOCKLESS_USE_RMT=1` |
 | APA102 on native SPI | pass `fl::Esp32SpiBus::HOST2` to `addLeds` |
 
-A driver that no strip names is not linked.
+A driver that no strip names is not linked. `bash compile esp32c6` fails if the
+default Blink or Apa102 links RMT or SPI (`ci/util/linked_drivers.py`).
 
 ## Waveform
 
