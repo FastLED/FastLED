@@ -174,10 +174,9 @@ def ray_cubics(
     return tuple(cubics)
 
 
-@typechecked
-def evaluate(cubic: RayCubic, chroma: float) -> float:
-    """Horner evaluation of one drive polynomial."""
-
+def _evaluate(cubic: RayCubic, chroma: float) -> float:
+    # Unchecked on purpose. A sweep calls this hundreds of times per ray, and
+    # the runtime type check cost over five times the arithmetic.
     value = cubic.cube
     value = value * chroma + cubic.square
     value = value * chroma + cubic.linear
@@ -185,10 +184,17 @@ def evaluate(cubic: RayCubic, chroma: float) -> float:
     return value
 
 
+@typechecked
+def evaluate(cubic: RayCubic, chroma: float) -> float:
+    """Horner evaluation of one drive polynomial."""
+
+    return _evaluate(cubic, chroma)
+
+
 def _polish(cubic: RayCubic, offset: float, root: float) -> float:
     value = root
     for _ in range(_POLISH_STEPS):
-        residual = evaluate(cubic, value) - offset
+        residual = _evaluate(cubic, value) - offset
         slope = (3.0 * cubic.cube * value + 2.0 * cubic.square) * value + cubic.linear
         if slope == 0.0:
             break
@@ -301,7 +307,7 @@ def feasible_runs(
 
 def _inside(cubics: tuple[RayCubic, ...], chroma: float) -> bool:
     for cubic in cubics:
-        drive = evaluate(cubic, chroma)
+        drive = _evaluate(cubic, chroma)
         if drive < 0.0 or drive > 1.0:
             return False
     return True
