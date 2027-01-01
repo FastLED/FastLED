@@ -295,7 +295,6 @@ def parse_args(args: Optional[list[str]] = None) -> TestArgs:
             "color_profile_tiny_layout",
             "color_profile_tiny_runtime",
             "json_low_memory",
-            "engine_worker_defaults_runtime",
         ):
             test_args.cpp = True
             test_args.unit = True
