@@ -2568,6 +2568,7 @@ struct FrameResult {
     size_t transfers = 0;
     size_t bytes = 0;
     int errors = 0;
+    bool ready = false; ///< the driver finished the frame
 };
 
 /// Send one frame through the channel driver.
@@ -2585,7 +2586,10 @@ static FrameResult sendFrame(fl::ChannelDriverPARLIO& driver, size_t lanes,
     for (int i = 0; i < 20; ++i) {
         const auto state = driver.poll();
         if (state == fl::IChannelDriver::DriverState::ERROR) ++result.errors;
-        if (state == fl::IChannelDriver::DriverState::READY) break;
+        if (state == fl::IChannelDriver::DriverState::READY) {
+            result.ready = true;
+            break;
+        }
     }
     for (const auto& record : mock.getTransmissionHistory()) {
         ++result.transfers;
@@ -2903,6 +2907,9 @@ FL_TEST_CASE("ChannelDriverPARLIO - an unspecified reset time may use several tr
     const auto frame = sendFrame(driver, 1, 120000, timing);
     FL_CHECK_GT(frame.transfers, size_t(1));
     FL_CHECK_EQ(frame.errors, 0);
+    FL_CHECK(frame.ready);
+    FL_CHECK_EQ(frame.bytes, fl::detail::ParlioEngine::calculatorFor(1, timing)
+                                 .dmaBufferSize(120000, timing.reset_us));
 }
 
 FL_TEST_CASE("ChannelDriverPARLIO - smaller pieces are used when the usual ones are not free") {
