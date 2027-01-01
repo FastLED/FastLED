@@ -16,7 +16,7 @@ Notes:
 
 ## Optional feature defines
 
-- **`FASTLED_USE_PROGMEM`**: Default `1` on some Teensy3 cores.
+- **`FASTLED_USE_PROGMEM`**: Default `1`.
 - **`FASTLED_ALLOW_INTERRUPTS`**: Default `1`. Enables `FASTLED_ACCURATE_CLOCK`.
 
 Define before including `FastLED.h`.

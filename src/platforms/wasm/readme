@@ -4,8 +4,8 @@ The emscripten target is still under active developement as of Oct. 2024. If you
 the code here then you need to pin to one of the commits or releases.
 
 The good news is that it works pretty well and will compile and run most demos (haven't found one yet
-that does not work). However you do need to call set `jsSetCanvasSize(MATRIX_WIDTH, MATRIX_HEIGHT)` in order
-for the js client to correctly set the canvas size.
+that does not work). The canvas size is sent from the screen map by C++ (`_jsSetCanvasSize` in
+`src/platforms/wasm/engine_listener.cpp.hpp`), so a sketch does not call `jsSetCanvasSize` itself.
 
 There are a lot of things that aren't easy such as UI and communication between JS engine and the
 FastLED C++ engine. However, some of the core things have been implemented, such as sending strip
@@ -22,7 +22,7 @@ bad news is that the compiler is a docker container and will eat up nearly a gig
 it needs to run in a VM. But good news again is that it is compatible to run on Windows/MacOS(x64/Arm)
 and Linux. All you need to do is have docker (and python) installed and run the following from the project root
 
-`uv run ci/wasm_compile.py -b examples/wasm --open`
+`uv run ci/wasm_compile.py -b examples/wasm`
 
 Once this is done, you will have a fastled_js folder at the folder root which will contain
   * fastled.js
@@ -34,8 +34,6 @@ in a web browser.
 
 The -b arg here tells docker to check if it needs to rebuild, which it's pretty fast at. If you aren't developing
 then you can omit this -b arg and it should be pretty fast.
-
-The --open arg tells the command to open up a webbrowser once it finishes compiling.
 
 ## TODO List
 

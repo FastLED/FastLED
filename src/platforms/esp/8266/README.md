@@ -75,7 +75,7 @@ Notes:
   path of the same peripheral validates the emitted waveform on-device (capture
   + `decodeFrame`, the inverse of `encodeFrame`).
 - **OTA (#4946)**: ESP8266 OTA is supported through the Arduino core's verified
-  `ArduinoOTA` library (Arduino-IDE OTA on port 3232), selected automatically —
+  `ArduinoOTA` library (Arduino-IDE OTA on the core's default port, 8266), selected automatically —
   `fl::net::OTA` / `IOTA::create()` resolves to the ESP8266 backend when
   `<ArduinoOTA.h>` is on the include path. It lives in its own component TU
   (`fl/build/platforms.esp.8266.ota+.cpp`), so a sketch that does not use OTA
@@ -83,4 +83,4 @@ Notes:
   (`getFailedServices()` reports `HTTP_FAILED`); Wi-Fi setup, progress/error/state
   callbacks and `onBeforeReboot` all work. See `examples/OTA/OTA.ino`.
 
-Place these defines before including `FastLED.h` in your sketch.
+Place these defines before including `FastLED.h` in your sketch. Defines read by FastLED's own translation units, such as `FASTLED_ESP8266_UART_BAUD` and `FASTLED_ESP8266_UART_RESET_US`, must be build flags.

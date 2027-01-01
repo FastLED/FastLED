@@ -33,7 +33,7 @@ Note: Actual defaults may change with NeoPixelBus releases; `NeoPixelBusMethodSe
 
 ## Optional feature defines
 
-- **`FASTLED_USE_NEOPIXEL_BUS`**: Default `0` (unless building docs). When `1`, enables the NeoPixelBus adapter; requires `NeoPixelBus.h`. If the header is missing, the adapter disables itself with an error.
+- **`FASTLED_USE_NEOPIXEL_BUS`**: Default `0` (unless building docs). When `1`, enables the NeoPixelBus adapter; requires `NeoPixelBus.h`. If the header is missing, `clockless.h` fails with `#error`.
 
 Supported include orders:
 - **Replace the default clockless driver:** `#define FASTLED_USE_NEOPIXEL_BUS 1` before `#include <FastLED.h>` (with or without a prior `#include <NeoPixelBus.h>` or subsequent `#include "platforms/neopixelbus/clockless.h"`). `fl::ClocklessControllerImpl` dispatches chipset controllers (`WS2812`, `NEOPIXEL`, etc.) to `fl::NeoPixelBusClocklessController`.

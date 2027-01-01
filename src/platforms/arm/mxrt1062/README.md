@@ -15,7 +15,6 @@ The clockless, block-clockless and OctoWS2811 controllers live in
 
 For detailed information about Teensy 4.x LPSPI dual/quad-mode support:
 - **Platform Documentation**: `src/platforms/arm/teensy/teensy4_common/README.md` - Complete LPSPI feature overview
-- **Implementation Guide**: `LP_SPI.md` - Technical details for quad-mode pin configuration
 
 ## Notes
 - Clockless output timing: see [teensy4_common/README.md](../teensy/teensy4_common/README.md) (ObjectFLED DMA engine).

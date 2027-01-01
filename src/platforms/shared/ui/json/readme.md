@@ -19,83 +19,67 @@ The JsonUI system consists of several key components:
 
 The JsonUI system makes extensive use of FastLED's Internal Template Library:
 
-- `fl::WeakPtr<T>`: Weak references allow UI elements to be removed on the client side and removed by the UIManager on the next frame.
+- `fl::weak_ptr<T>`: Weak references allow UI elements to be removed on the client side and removed by the UIManager on the next frame.
 - `fl::function<T>`: Function objects for callbacks
 - `fl::vector<T>`: Dynamic arrays for component storage
 - `fl::string`: String handling
 - `fl::mutex` / `fl::unique_lock`: Thread-safe operations
 - `fl::EngineEvents::Listener`: Lifecycle event handling
 - `fl::Singleton<T>`: Singleton pattern for managers
-- `fl::FixedSet<T, N>`: Fixed-size sets for component tracking
+- `fl::VectorSet<T>`: Sets for component tracking
 
 ## Platform Integration Steps
 
-### 1. Create a Platform-Specific UI Manager
+### 1. Register the Platform Handler
 
-Your platform needs a UI manager that inherits from `JsonUiManager`:
-
-```cpp
-#include "platforms/shared/ui/json/ui_manager.h"
-
-class MyPlatformUiManager : public fl::JsonUiManager {
-public:
-    MyPlatformUiManager() : JsonUiManager(myUpdateJsFunction) {}
-    
-    static MyPlatformUiManager& instance() {
-        return fl::Singleton<MyPlatformUiManager>::instance();
-    }
-    
-private:
-    static void myUpdateJsFunction(const char* jsonStr) {
-        // Platform-specific code to send JSON to your UI system
-        // This is called when components are added/updated
-    }
-};
-```
-
-### 2. Implement the Required Interface Functions
-
-Define these global functions that UI components will call:
+FastLED owns a single internal `JsonUiManager`. Create it by passing your outbound function to `fl::setJsonUiHandlers()`. It returns the function you call with updates from your UI.
 
 ```cpp
-void addJsonUiComponent(fl::WeakPtr<JsonUiInternal> component) {
-    MyPlatformUiManager::instance().addComponent(component);
+#include "platforms/shared/ui/json/ui.h"
+
+static void sendToUi(const char* jsonStr) {
+    // Platform-specific code to send JSON to your UI system.
+    // Called when components are added or change.
 }
 
-void removeJsonUiComponent(fl::WeakPtr<JsonUiInternal> component) {
-    MyPlatformUiManager::instance().removeComponent(component);
+static fl::JsonUiUpdateInput gUpdateInput;
+
+void initUi() {
+    gUpdateInput = fl::setJsonUiHandlers(sendToUi);
 }
 ```
 
-These functions have `__attribute__((weak))` declarations, so your implementation will override the default no-op versions.
+Passing an empty function destroys the manager.
+
+### 2. Component Registration
+
+Components call `fl::addJsonUiComponent()` / `fl::removeJsonUiComponent()` themselves; platforms do not implement them. Components created before `setJsonUiHandlers()` are queued and added when the manager is created.
 
 ### 3. Handle JSON Updates from Platform UI
 
 When your platform UI sends updates back to the sketch:
 
 ```cpp
-void handleUiUpdate(const std::string& jsonStr) {
-    MyPlatformUiManager::instance().updateUiComponents(jsonStr.c_str());
+void handleUiUpdate(const char* jsonStr) {
+    gUpdateInput(jsonStr);
 }
 ```
 
-The JSON format for updates should be:
+The update is an object keyed by component ID (or name), with the new value as the value:
 ```json
 {
-    "id_123": {"value": 42},
-    "id_456": {"pressed": true}
+    "123": 42,
+    "456": true
 }
 ```
-
-Where `id_XXX` corresponds to component IDs returned by `JsonUiInternal::id()`.
 
 ### 4. Engine Events Integration
 
 The JsonUiManager automatically integrates with FastLED's EngineEvents system:
 
-- **onEndShowLeds()**: Triggers JSON export when new components are added
-- **onEndFrame()**: Processes pending JSON updates after the frame is complete
-on Protocol
+- **onEndFrame()**: Applies pending UI updates, then sends the JSON array if components were added or changed
+
+## JSON Protocol
 
 ### Component Registration (Sketch → Platform)
 
@@ -124,29 +108,18 @@ When components are added, the JsonUiManager sends a JSON array:
 
 ### Component Updates (Platform → Sketch)
 
-Platform UI sends updates back using component IDs:
+Platform UI sends updates back keyed by component ID:
 
 ```json
 {
-    "id_123": {"value": 200},
-    "id_456": {"pressed": true}
+    "123": 200,
+    "456": true
 }
 ```
 
-## Complete WASM Example
+## WASM Reference
 
-The WASM platform provides a complete reference implementation:
-
-```cpp
-// Required interface implementation
-void addJsonUiComponent(fl::WeakPtr<JsonUiInternal> component) {
-    // YOUR UI MANAGER GETS CALLED HERE.
-}
-
-void removeJsonUiComponent(fl::WeakPtr<JsonUiInternal> component) {
-    // YOUR UI MANAGER GETS CALLED HERE.
-}
-```
+`platforms/wasm/ui.cpp.hpp` calls `setJsonUiHandlers()` and is a working reference.
 
 ## Thread Safety
 
@@ -175,6 +148,9 @@ The system provides these built-in components:
 - **JsonAudio**: Audio-related controls
 - **JsonTitle**: Display-only text header
 - **JsonDescription**: Display-only text description
+- **JsonHelp**: Markdown help text
+
+The classes are named `JsonSliderImpl`, `JsonButtonImpl`, and so on; sketches use them through `fl::UISlider`, `fl::UIButton`, etc.
 
 Each component follows the same pattern:
 1. Create JsonUiInternal with update/toJson callbacks

@@ -10,8 +10,8 @@ This driver provides RMT (Remote Control) receive functionality for ESP32 platfo
 
 The directory is split to match the TX-side `drivers/rmt/rmt_4` vs `drivers/rmt/rmt_5` pattern (issue #3465):
 
-- `rmt_rx_5/rmt_rx_channel_5.cpp.hpp` — IDF 5.x impl (S3 / C3 / C6 / H2 / P4). Uses `driver/rmt_rx.h`, encoder callbacks, optional DMA, and the RmtMemoryManager for TX/RX coordination.
-- `rmt_rx_4/rmt_rx_channel_4.cpp.hpp` — IDF 4.x impl (classic ESP32 / S2). Uses the legacy `driver/rmt.h` plus the IDF-managed FreeRTOS ring buffer (`rmt_get_ringbuf_handle` + `xRingbufferReceive`). No DMA, no custom ISR — RX has no latency pressure so the ring buffer suffices.
+- `rmt_rx_5/rmt_rx_channel_5.cpp.hpp` — IDF 5.x and newer (all chips with RMT). Uses `driver/rmt_rx.h`, encoder callbacks, optional DMA, and the RmtMemoryManager for TX/RX coordination.
+- `rmt_rx_4/rmt_rx_channel_4.cpp.hpp` — IDF 4.x (`FASTLED_RMT5=0`). Uses the legacy `driver/rmt.h` plus the IDF-managed FreeRTOS ring buffer (`rmt_get_ringbuf_handle` + `xRingbufferReceive`). No DMA, no custom ISR.
 
 The two impls are mutually exclusive at compile time via the same `FASTLED_RMT5` gate the TX drivers use, so exactly one definition of `RmtRxChannel::create(int)` links per build.
 
@@ -32,70 +32,45 @@ The driver provides:
 
 ## Quick Start
 
-### Basic Usage (Recommended API)
+### Basic Usage
 
 ```cpp
+#include <FastLED.h>
 #include "platforms/esp/32/drivers/rmt_rx/rmt_rx_channel.h"
 
-// Create RX channel (GPIO 6, 40MHz resolution, 1024 symbol buffer)
-auto rx = fl::esp32::RmtRxChannel::create(6, 40000000, 1024);
+void captureOnce() {
+    auto rx = fl::RmtRxChannel::create(18);  // GPIO 18
 
-// Initialize hardware
-if (!rx->begin()) {
-    FL_WARN("RX channel init failed");
-    return;
-}
+    fl::RxConfig config;
+    config.hz = 40000000;        // 40 MHz (also the default)
+    config.buffer_size = 1024;   // symbols
+    if (!rx->begin(config)) {
+        FL_WARN("RX channel init failed");
+        return;
+    }
 
-// Wait for data (50ms timeout)
-if (rx->wait(50) == fl::esp32::RmtRxWaitResult::SUCCESS) {
-    // Access received symbols
-    auto symbols = rx->getReceivedSymbols();
-    FL_DBG("Received " << symbols.size() << " symbols");
+    // ... transmit ...
 
-    // Decode to bytes
-    fl::vector<uint8_t> bytes;
-    auto result = rx->decode(fl::esp32::CHIPSET_TIMING_WS2812B_RX,
-                             fl::back_inserter(bytes));
-    if (result.ok()) {
-        FL_DBG("Decoded " << result.value() << " bytes");
+    if (rx->wait(50) == fl::RxWaitResult::SUCCESS) {
+        const fl::ChipsetTiming4Phase timing = fl::make4PhaseTiming(
+            fl::to_runtime_timing<fl::TIMING_WS2812_800KHZ>(), 150);
+
+        fl::u8 bytes[30];
+        auto result = rx->decode(timing, bytes);
+        if (result.ok()) {
+            FL_DBG("Decoded " << result.value() << " bytes");
+        }
     }
 }
 ```
 
-### Loopback Validation Example
+The same receiver is available without the ESP32 header as
+`fl::RxDevice::create<fl::RxDeviceType::RMT>(pin)` (`fl/channels/rx.h`).
 
-```cpp
-// TX setup (existing FastLED)
-#define TX_PIN 5
-CRGB leds[10];
-FastLED.addLeds<WS2812B, TX_PIN, GRB>(leds, 10);
+### Loopback on one pin
 
-// RX setup (use same pin with io_loop_back)
-auto rx = fl::esp32::RmtRxChannel::create(TX_PIN, 40000000, 1024);
-rx->begin();
-
-// Test pattern
-fill_solid(leds, 10, CRGB::Red);
-
-// Manual control API (for precise timing)
-RmtSymbol rx_symbols[1024];
-rx->clear();
-rx->startReceive(rx_symbols, 1024);
-
-// Transmit
-FastLED.show();
-
-// Wait for RX completion
-while (!rx->finished()) {
-    delayMicroseconds(10);
-}
-
-// Decode and validate
-fl::vector<uint8_t> bytes;
-auto result = rx->decode(fl::esp32::CHIPSET_TIMING_WS2812B_RX,
-                         fl::back_inserter(bytes));
-// Compare bytes against expected values...
-```
+Set `config.io_loop_back = true` and create the receiver on the TX pin. Call
+`begin()` before `FastLED.show()`, then `wait()` and `decode()` as above.
 
 ## Hardware Requirements
 
@@ -106,7 +81,7 @@ ESP32 DevKit
 ┌─────────────┐
 │ GPIO 5 (TX) ├──┬── Jumper Wire ──┐
 │             │  │                  │
-│ GPIO 6 (RX) ├──┘                  │
+│ GPIO18 (RX) ├──┘                  │
 │             │                     │
 │ GND         ├──── LED Strip GND   │
 └─────────────┘                     │
@@ -120,7 +95,7 @@ LED Strip (WS2812B)                 │
 ```
 
 **Minimal Setup** (TX→RX only):
-- Jumper wire from GPIO 5 → GPIO 6
+- Jumper wire from GPIO 5 → GPIO 18
 - No LED strip needed for basic testing
 
 **Full Setup** (with LED strip):
@@ -145,37 +120,21 @@ LED Strip (WS2812B)                 │
 
 ### RmtRxChannel Class
 
-#### Constructor
-```cpp
-RmtRxChannel(gpio_num_t pin, uint32_t resolution_hz = 40000000)
-```
-- **pin**: GPIO pin for receiving signals
-- **resolution_hz**: RMT clock resolution (default 40MHz = 25ns per tick)
+`fl::RmtRxChannel` implements `fl::RxDevice`.
 
-#### Methods
+- **`static fl::shared_ptr<RmtRxChannel> create(int pin)`**
+- **`bool begin(const RxConfig& config)`** - Configure the channel and start receiving
+- **`bool finished() const`** - Whether the capture is complete
+- **`RxWaitResult wait(u32 timeout_ms)`** - `SUCCESS`, `TIMEOUT` or `BUFFER_OVERFLOW`
+- **`u32 getResolutionHz() const`**
+- **`fl::result<u32, DecodeError> decode(const ChipsetTiming4Phase& timing, fl::span<u8> out)`** - Returns the number of bytes decoded
+- **`size_t getRawEdgeTimes(fl::span<EdgeTime> out, size_t offset = 0)`**
 
-**`bool begin()`**
-- Initialize RMT RX channel and register ISR callback
-- Returns `true` on success, `false` on failure
-- Must be called before `startReceive()`
+### RxConfig Fields
 
-**`bool startReceive(rmt_symbol_word_t* buffer, size_t buffer_size)`**
-- Start non-blocking receive operation
-- **buffer**: Caller-provided buffer for symbols (must remain valid until done)
-- **buffer_size**: Number of symbols buffer can hold
-- Returns `true` if receive started, `false` on error
-
-**`bool isReceiveDone() const`**
-- Check if receive operation completed
-- Returns `true` when ISR callback fires (receive done)
-
-**`size_t getReceivedSymbols() const`**
-- Get number of symbols received
-- Valid after `isReceiveDone()` returns `true`
-
-**`void reset()`**
-- Reset receive state for new operation
-- Clears `receive_done_` and `symbols_received_` flags
+`buffer_size`, `hz` (default 40 MHz), `signal_range_min_ns` (default 100),
+`signal_range_max_ns` (default 100000), `skip_signals`, `start_low`,
+`io_loop_back`, `use_dma`, `stream_timing`.
 
 ### RMT Symbol Format
 
@@ -248,9 +207,9 @@ Examples:
 ### Signal Range Parameters
 
 ```cpp
-rmt_receive_config_t rx_params = {};
-rx_params.signal_range_min_ns = 100;      // Min pulse width: 100ns
-rx_params.signal_range_max_ns = 100000000; // Max pulse width: 100ms
+fl::RxConfig config;
+config.signal_range_min_ns = 100;       // glitch filter
+config.signal_range_max_ns = 100000;    // idle threshold
 ```
 
 - **signal_range_min_ns**: Pulses shorter than this are ignored (noise filtering)
@@ -258,47 +217,20 @@ rx_params.signal_range_max_ns = 100000000; // Max pulse width: 100ms
 
 ## Platform Support
 
-| Platform | RMT RX | DMA Support | Tested |
-|----------|--------|-------------|--------|
-| ESP32 (classic) | ✅ Yes | ❌ No | ⚠️ Pending |
-| ESP32-S2 | ✅ Yes | ❌ No | ⚠️ Pending |
-| ESP32-S3 | ✅ Yes | ✅ Yes* | ⚠️ Pending |
-| ESP32-C3 | ✅ Yes | ❌ No | ⚠️ Pending |
-| ESP32-C6 | ✅ Yes | ❌ No | ⚠️ Pending |
-| ESP32-H2 | ✅ Yes | ❌ No | ⚠️ Pending |
-| ESP32-P4 | ✅ Yes | ✅ Yes* | ⚠️ Pending |
-
-*DMA support is available but not yet enabled in this driver (v1.0 uses non-DMA mode for universal compatibility)
-
-## Performance Characteristics
-
-### Non-DMA Mode (Current Implementation)
-
-- **Maximum symbols per receive**: Limited by buffer size
-- **CPU overhead**: Low (ISR callback only)
-- **Latency**: ~1-10μs from signal end to ISR callback
-- **Typical use case**: Validation sketches (10-100 LEDs)
-
-### DMA Mode (Future Enhancement)
-
-- **Maximum symbols per receive**: 4095 per DMA transaction
-- **CPU overhead**: Minimal (DMA handles data transfer)
-- **Latency**: Similar to non-DMA
-- **Typical use case**: Large LED arrays (>100 LEDs)
+RMT RX exists on chips with RMT (not ESP32-C2). DMA capture (`config.use_dma`)
+is used only where the chip has RMT DMA (`SOC_RMT_SUPPORT_DMA`, for example
+ESP32-S3), with ESP-IDF 5 or newer and `FL_RMT5_USE_DMA` not set to 0.
+Otherwise the driver captures without DMA.
 
 ## Error Handling
 
 ### Common Errors and Solutions
 
-**Error: "RX channel not initialized"**
-- **Cause**: Called `startReceive()` before `begin()`
-- **Solution**: Call `begin()` first and check return value
-
 **Error: "Failed to create RX channel"**
 - **Cause**: Invalid GPIO pin or RMT peripheral unavailable
 - **Solution**: Check pin selection and verify RMT not already in use
 
-**Error: Receive never completes (isReceiveDone() stays false)**
+**Error: Receive never completes (`wait()` returns `TIMEOUT`)**
 - **Cause**: No signal on RX pin, or signal outside range
 - **Solution**: Verify wiring, check TX is transmitting, adjust signal_range_*
 
@@ -308,23 +240,7 @@ rx_params.signal_range_max_ns = 100000000; // Max pulse width: 100ms
 
 ## Debug Logging
 
-Enable FastLED debug logging to troubleshoot RX issues:
-
-```cpp
-// In your sketch before any FastLED includes
-#define FASTLED_DEBUG 1
-
-#include <FastLED.h>
-```
-
-**Example debug output**:
-```
-RmtRxChannel constructed: pin=6 resolution=40000000Hz
-RX channel created successfully
-RX callbacks registered successfully
-RX channel enabled
-RX receive started (buffer size: 1024 symbols)
-```
+Add the build flag `-DFASTLED_FORCE_DBG` to see the driver's debug messages.
 
 ## Implementation Notes
 
@@ -344,55 +260,13 @@ The `RmtRxChannel` class is **not thread-safe**:
 
 ### Resource Cleanup
 
-The destructor automatically releases the RMT channel:
-```cpp
-{
-    RmtRxChannel rx(GPIO_NUM_6);
-    rx.begin();
-    // Use channel...
-}  // Channel automatically released here
-```
-
-## Future Enhancements
-
-### Implemented in Agent 3 (decodeRmtSymbols)
-
-- ✅ Symbol-to-byte decoder with timing threshold detection
-- ✅ Support for WS2812B LED protocol
-- ✅ Error counting and quality metrics
-- ✅ Reset pulse detection for frame boundaries
-
-### Planned for Future Agents
-
-- Support for additional LED protocols (APA102, SK6812, etc.)
-- Automatic protocol detection based on timing analysis
-
-### Planned for Agent 6 (Integration)
-
-- DMA mode support for high-throughput applications
-- Continuous receive mode (circular buffer)
-- Hardware filtering for noise rejection
-- Performance benchmarking and optimization
+The destructor releases the RMT channel when the last `fl::shared_ptr` goes away.
 
 ## Related Documentation
 
-- `docs/RMT_RX_ARCHITECTURE.md` - System architecture and design
-- `examples/AutoResearch/README.md` - Loopback validation example
-- `src/platforms/esp/32/drivers/rmt/rmt_5/README.md` - RMT TX encoder documentation
+- `examples/AutoResearch/AutoResearch.ino` - Loopback validation sketch
+- `src/platforms/esp/32/drivers/rmt/rmt_5/README.md` - RMT TX documentation
 - ESP-IDF RMT documentation: https://docs.espressif.com/projects/esp-idf/en/latest/api-reference/peripherals/rmt.html
-
-## Version History
-
-**v1.0 (Agent 2)** - Initial implementation
-- RmtRxChannel class with non-DMA mode
-- ISR-based completion notification
-- Basic error handling
-- Platform compatibility (ESP32/S2/S3/C3/C6/H2/P4)
-
-**v2.0 (Agent 3)** - Decoder implementation
-- decodeRmtSymbols() function-based decoder
-- WS2812B timing thresholds
-- Symbol-to-byte conversion with error reporting
 
 ## License
 

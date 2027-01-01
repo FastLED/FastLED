@@ -12,9 +12,9 @@ Raspberry Pi Pico 2 (RP2350) support.
 ### Shared RP Platform Files (in `../rpcommon/`)
 - `clockless_rp_pio.h`: Common PIO-based clockless implementation for all RP2xxx platforms.
 - `pio_asm.h`, `pio_gen.h`: PIO assembly and program generator for T1/T2/T3‑tuned clockless output.
-- `spi_hw_2_rp.cpp`: Dual-lane (2-bit) parallel SPI driver using PIO + DMA.
-- `spi_hw_4_rp.cpp`: Quad-lane (4-bit) parallel SPI driver using PIO + DMA.
-- `spi_hw_8_rp.cpp`: Octal-lane (8-bit) parallel SPI driver using PIO + DMA.
+- `spi_hw_2_rp.cpp.hpp`: Dual-lane (2-bit) parallel SPI driver using PIO + DMA.
+- `spi_hw_4_rp.cpp.hpp`: Quad-lane (4-bit) parallel SPI driver using PIO + DMA.
+- `spi_hw_8_rp.cpp.hpp`: Octal-lane (8-bit) parallel SPI driver using PIO + DMA.
 - `led_sysdefs_rp_common.h`: Common system defines for all RP2xxx platforms.
 
 Notes:
@@ -89,16 +89,17 @@ Each active SPI controller allocates:
 
 ```cpp
 #include <FastLED.h>
+#include "platforms/shared/spi_hw_2.h"
 
 // Configure dual-lane SPI for 2 LED strips
-SpiHw2::Config config;
-config.bus_num = 0;           // Use SPI0 (PIO state machine 0)
+fl::SpiHw2::Config config;
+config.bus_num = 0;               // Logical bus 0
 config.clock_speed_hz = 4000000;  // 4 MHz
-config.sck_pin = 2;           // Clock pin
-config.data_pins[0] = 3;      // First strip data pin
-config.data_pins[1] = 4;      // Second strip data pin
+config.clock_pin = 2;             // Clock pin
+config.data0_pin = 3;             // First strip data pin
+config.data1_pin = 4;             // Second strip data pin (must be data0_pin + 1)
 
-auto controllers = SpiHw2::getAll();
+const auto& controllers = fl::SpiHw2::getAll();
 if (!controllers.empty()) {
     controllers[0]->begin(config);
     // Ready to transmit data
@@ -116,7 +117,7 @@ if (!controllers.empty()) {
 ### Platform Support
 
 - **RP2350** (Raspberry Pi Pico 2): Fully supported
-- Platform detection uses `PICO_RP2350` macro
+- Platform detection uses the `PICO_RP2350` or `ARDUINO_ARCH_RP2350` macro
 
 ### Limitations
 
@@ -131,7 +132,7 @@ if (!controllers.empty()) {
 - **Clockless driver selection/tuning**
   - **`FASTLED_RP2040_CLOCKLESS_PIO`**: Use PIO driver for clockless. Default `1`.
   - **`FASTLED_RP2040_CLOCKLESS_IRQ_SHARED`**: No effect since #4589 (legacy clockless now uses ChannelEngineRpPio).
-  - **`FASTLED_RP2040_CLOCKLESS_M0_FALLBACK`**: No effect since #4589; set `FASTLED_RP2040_CLOCKLESS_PIO 0` for the blocking M0 loop.
+  - **`FASTLED_RP2040_CLOCKLESS_M0_FALLBACK`**: No effect since #4589; set `FASTLED_RP2040_CLOCKLESS_PIO 0` for the blocking bit-bang engine.
 
 Define these before including `FastLED.h` in your sketch.
 

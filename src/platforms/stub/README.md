@@ -4,10 +4,10 @@ Native (no‑hardware) platform used for tests and host builds; may delegate to 
 
 ## Files (quick pass)
 - `fastled_stub.h`: Aggregator enabling stub clockless and SPI; defines `HAS_HARDWARE_PIN_SUPPORT` for compatibility.
-- `clockless_stub.h`: Selects between WASM clockless (`emscripten`) or `clockless_stub_generic.h` when `FASTLED_STUB_IMPL` is set.
+- `clockless_stub.h`: Selects the WASM clockless backend when `FL_IS_WASM` is set; otherwise, when `FASTLED_STUB_IMPL` is set, it includes `clockless_channel_stub.h` (`clockless_stub_generic.h` is no longer included).
 
 ## Subdirectories
-- `generic/`: Generic stub sysdefs/pin helpers used when not targeting WASM.
+- `generic/`: Generic stub sysdefs (`led_sysdefs_generic.hpp`).
 
 ## Behavior
 - Used by C++ unit tests and host builds to provide a hardware‑free implementation. When compiled to WASM, this path can route to the WASM clockless backend for browser visualization.
@@ -25,8 +25,8 @@ Native (no‑hardware) platform used for tests and host builds; may delegate to 
 - **`FASTLED_HAS_MILLIS`**: Default `1`.
 - **`FASTLED_ALLOW_INTERRUPTS`**: Default `1`.
 - **`FASTLED_USE_PROGMEM`**: Default `0`.
-- **`FASTLED_ALL_PINS_HARDWARE_SPI`**: Declared in stub SPI header for compatibility.
-- Optional thread helpers: **`FASTLED_USE_PTHREAD_DELAY`**, **`FASTLED_USE_PTHREAD_YIELD`** influence time/yield behavior in `time_stub.cpp`.
+- **`FASTLED_ALL_PINS_HARDWARE_SPI`**: Defined in `fastspi_stub_generic.h` for compatibility.
+- **`FASTLED_USE_PTHREAD_YIELD`**: Optional. When defined, `yield()` in `time_stub.cpp.hpp` calls `sched_yield()`.
 
 Define before including `FastLED.h` to override.
 
@@ -34,11 +34,9 @@ Define before including `FastLED.h` to override.
 
 When using ArduinoFake or similar Arduino mock frameworks for testing:
 
-```cpp
-// In your platformio.ini or build flags
-#define FASTLED_NO_ARDUINO_STUBS
+Pass `-DFASTLED_NO_ARDUINO_STUBS` as a build flag, so that FastLED's own translation units see it too. Then include ArduinoFake before FastLED:
 
-// Then include ArduinoFake before FastLED
+```cpp
 #include <ArduinoFake.h>
 #include <FastLED.h>
 ```

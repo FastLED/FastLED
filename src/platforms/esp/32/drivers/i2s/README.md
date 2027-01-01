@@ -1,6 +1,6 @@
 # Classic-ESP32 I2S Parallel-Out Clockless Driver
 
-Modern channel-manager driver that uses the I2S1 peripheral in parallel-out mode to drive up to 24 WS2812-family LED strips simultaneously on classic ESP32 (`FL_IS_ESP_32DEV`). Real DMA + IRAM ISR + variable-clock waveN encoding — same-peripheral unified clockless + SPI dispatch per the parallel-IO rule.
+Modern channel-manager driver that uses the I2S1 peripheral in parallel-out mode to drive up to 16 WS2812-family LED strips simultaneously on classic ESP32 (`FL_IS_ESP_32DEV`). Real DMA + IRAM ISR + variable-clock waveN encoding — same-peripheral unified clockless + SPI dispatch per the parallel-IO rule.
 
 ## Attribution
 
@@ -31,20 +31,16 @@ By default, `FastLED.addLeds<WS2812, PIN, GRB>()` still routes to RMT on classic
 
 ```cpp
 FastLED.setExclusiveDriver<fl::Bus::FLEX_IO, 0>();
-FastLED.addLeds<WS2812, 18, GRB>(leds, N);   // up to 24 parallel strips
+FastLED.addLeds<WS2812, 18, GRB>(leds, N);   // up to 16 parallel strips per bank
 ```
 
-### Modern channel API (async, non-blocking)
+### Asynchronous output
 
-For non-blocking output (issue #1384's use case — CPU processes network I/O while DMA runs):
+`FastLED.show()` starts the DMA transfer; `FastLED.wait(timeout_ms)` blocks until
+the frame is on the wire (issue #1384: the CPU can do network I/O while DMA runs).
 
-```cpp
-auto ch = fl::Channel::create<fl::Bus::FLEX_IO, 0, WS2812, GRB>(leds, N, /*pin=*/18);
-FastLED.add(ch);
-// Later:
-ch->show();       // returns immediately, DMA runs in background
-while (ch->poll() == fl::DriverState::BUSY) { /* do other work */ }
-```
+A second bank on I2S0 is `fl::Bus::FLEX_IO` instance 1, for 32 lanes in total
+(`../i2s_spi/bus_traits.h`).
 
 ## ESP-IDF version compatibility
 
@@ -76,7 +72,7 @@ The whole point of using I2S parallel mode over RMT is streaming — the DMA fir
 
 **Invariant when Phase 2b step D lands:** the ISR handler must stay `FL_IRAM`-resident, call the refill callback on every buffer-EOF while `!done`, and defer the completion callback until all buffers have drained.
 
-## Multi-lane GPIO routing (up to 24)
+## Multi-lane GPIO routing (peripheral: 24, encoder: 16)
 
 Classic ESP32 I2S{0,1} each expose 24 parallel data output signals (`I2S{n}O_DATA_OUT0_IDX` .. `I2S{n}O_DATA_OUT23_IDX` per `soc/gpio_sig_map.h`). Route pins via:
 
@@ -93,9 +89,9 @@ Wave8 encoder is currently 16-lane wide; lanes 16..23 are reserved for a future 
 
 ## Peripheral ownership
 
-`I2sPeripheralEsp32DevEsp` is a `fl::Singleton<>` — one process-wide instance, never destroyed. The singleton's `mInitialized` member is the sole ownership record for I2S1 on classic ESP32. Concurrent `initialize()` attempts fail with a warning.
+`I2sPeripheralEsp32DevEsp` is a `fl::Singleton<>` with one process-wide instance per I2S port, never destroyed. Ownership of a port, including against the clocked-SPI driver, is arbitrated by the port-claim registry (`i2s_port_claim.h`).
 
-`createI2sEsp32DevEngine()` wraps the singleton in `fl::make_shared_no_tracking<II2sPeripheralEsp32Dev>(singleton)` — zero-overhead non-owning handle, no control block, no `delete` possible.
+`createI2sEsp32DevEngine()` defaults to port 1. The engine acquires the peripheral on its first clockless batch and holds it through `fl::make_shared_no_tracking<II2sPeripheralEsp32Dev>` (non-owning handle, no control block, no `delete` possible).
 
 ## Parallel-IO unified-engine rule
 

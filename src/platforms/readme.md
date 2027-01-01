@@ -10,7 +10,7 @@ Table of Contents
 - [Picking the right path](#picking-the-right-path)
 - [Backend selection cheat sheet](#backend-selection-cheat-sheet)
 - [Troubleshooting and tips](#troubleshooting-and-tips)
-- [Optional feature defines by platform](#optional-feature-defines-by-platform)
+- [Common feature defines](#common-feature-defines)
 - [How to implement a clockless controller](#how-to-implement-a-clockless-controller)
   - [T1/T2/T3 vs T0H/T0L/T1H/T1L](#t1t2t3-vs-t0ht0lt1ht1l)
   - [Multilane output](#multilane-output)
@@ -67,52 +67,37 @@ FastLED has evolved its platform directory to contain **dispatch headers** that 
 
 #### Pattern structure
 
-```cpp
-// platforms/header.h - Coarse detection
-#if defined(FASTLED_TESTING)
-    #include "platforms/stub/platform_stub.h"
-#elif defined(ESP32)
-    // Delegate to ESP-specific header for fine-grained variant detection
-    #include "platforms/esp/platform_esp.h"
-#elif defined(__AVR__)
-    #include "platforms/avr/platform_avr.h"
-#else
-    // Fallback
-#endif
-```
+From `platforms/int.h` (abridged):
 
 ```cpp
-// platforms/esp/platform_esp.h - Fine-grained detection
-#if defined(ESP32) || defined(CONFIG_IDF_TARGET_ESP32)
-    // ESP32 classic
-#elif defined(ESP32S2) || defined(CONFIG_IDF_TARGET_ESP32S2)
-    // ESP32-S2
-#elif defined(ESP32S3) || defined(CONFIG_IDF_TARGET_ESP32S3)
-    // ESP32-S3
-#elif defined(ESP32C3) || defined(CONFIG_IDF_TARGET_ESP32C3)
-    // ESP32-C3
-#elif defined(ESP32P4) || defined(CONFIG_IDF_TARGET_ESP32P4)
-    // ESP32-P4
-// ... etc
+// platforms/int.h - Coarse detection
+#if defined(FL_IS_ESP8266)
+    #include "platforms/esp/int_8266.h"
+#elif defined(FL_IS_ESP32)
+    // The ESP header does any fine-grained variant detection itself
+    #include "platforms/esp/int.h"
+#elif defined(FL_IS_WCH)
+    #include "platforms/wch/int.h"
+// ... other families ...
 #endif
 ```
 
 #### Why this pattern?
 
-1. **Coarse headers stay simple**: Only check for broad platform families (`ESP32`, `__AVR__`, `FL_IS_ARM`)
+1. **Coarse headers stay simple**: Only check for broad platform families (`FL_IS_ESP32`, `FL_IS_AVR`, `FL_IS_ARM`)
 2. **Fine-grained logic isolated**: Variant-specific detection (`ESP32S3`, `CONFIG_IDF_TARGET_ESP32C6`) lives in platform subdirectories
 3. **Easy to maintain**: Adding new variants only requires changes in platform-specific headers
 4. **Follows existing patterns**: See `platforms/int.h`, `platforms/audio.h` for reference implementations
 
 ### SPI Hardware Manager Pattern
 
-FastLED uses a **unified hardware manager pattern** for initializing SPI controllers across all platforms. This pattern centralizes hardware initialization, uses feature flags for conditional compilation, and implements priority-based registration for multi-lane controllers.
+Platforms with `SpiHwN` drivers register them from one lazily called function, `fl::platforms::initSpiHardware()`.
 
 #### Architecture Overview
 
-**Single Entry Point**: Each platform has one `initSpiHardware()` function in a platform-specific manager file:
+**Single Entry Point**: one `initSpiHardware()` per platform, in a manager file:
 - ESP32: `platforms/esp/32/drivers/spi_hw_manager_esp32.cpp.hpp`
-- STM32: `platforms/arm/stm32/spi_hw_manager_stm32.cpp.hpp`
+- STM32: `platforms/arm/stm32/drivers/spi_hw_manager_stm32.cpp.hpp`
 - Teensy 4.x: `platforms/arm/teensy/teensy4_common/spi_hw_manager_mxrt1062.cpp.hpp`
 - RP2040/RP2350: `platforms/arm/rp/rpcommon/spi_hw_manager_rp.cpp.hpp`
 - SAMD21: `platforms/arm/d21/spi_hw_manager_samd21.cpp.hpp`
@@ -120,100 +105,75 @@ FastLED uses a **unified hardware manager pattern** for initializing SPI control
 - nRF52: `platforms/arm/nrf52/spi_hw_manager_nrf52.cpp.hpp`
 - Stub: `platforms/stub/spi_hw_manager_stub.cpp.hpp`
 
-**Dispatch Headers**: Coarse-to-fine platform routing via `platforms/init_spi_hw.h`:
+**Dispatch Headers**: `platforms/init_spi_hw.h` routes by platform:
 ```cpp
-// Top-level: platforms/init_spi_hw.h
-#if defined(FASTLED_TESTING)
+// platforms/init_spi_hw.h (abridged)
+#if defined(FASTLED_TESTING) || defined(FASTLED_STUB_IMPL)
     #include "platforms/stub/init_spi_hw.h"
-#elif defined(FL_IS_ESP)
+#elif defined(ESP32)
     #include "platforms/esp/init_spi_hw.h"
 #elif defined(FL_IS_ARM)
     #include "platforms/arm/init_spi_hw.h"
+#else
+    #include "platforms/shared/init_spi_hw.h"  // no-op
 #endif
-
-// Platform-level: platforms/esp/init_spi_hw.h
-namespace fl {
-namespace platform {
-void initSpiHardware();
-}
-}
 ```
 
 #### Manager Implementation Pattern
 
-Each platform manager follows this structure (example from ESP32):
+Each platform manager follows this structure (abridged from ESP32):
 
 ```cpp
 namespace fl {
 namespace detail {
 
-/// Priority constants (higher = preferred for routing)
-constexpr int PRIORITY_HW_16 = 9;   // Highest (16-lane I2S)
-constexpr int PRIORITY_HW_8 = 8;
-constexpr int PRIORITY_HW_4 = 7;
-constexpr int PRIORITY_HW_2 = 6;
-constexpr int PRIORITY_HW_1 = 5;    // Lowest (single-lane)
-
-/// Helper function pattern with feature flags
-static void addSpiHw16IfPossible() {
-#if FASTLED_ESP32_HAS_I2S
-    // Include concrete implementation
-    #include "platforms/esp/32/drivers/i2s/spi_hw_i2s_esp32.cpp.hpp"
-
-    // Create and register instances
-    static auto i2s0 = fl::make_shared<SpiHwI2SESP32>(0);
-    SpiHw16::registerInstance(i2s0, PRIORITY_HW_16);
-
-    FL_DBG("ESP32: Added I2S SpiHw16 controller");
-#else
-    // No-op if feature not available
-#endif
+static void addSpiHw1IfPossible() {
+    fl::shared_ptr<SpiHw1> ctrl2 = getController2();  // SPI2 host
+    if (ctrl2) {
+        SpiHw1::registerInstance(ctrl2);
+    }
 }
 
 }  // namespace detail
 
-namespace platform {
+namespace platforms {
 
-/// Unified initialization entry point
 void initSpiHardware() {
-    FL_DBG("ESP32: Initializing SPI hardware");
+    static bool sInitialized = false;
+    if (sInitialized) {
+        return;
+    }
+    sInitialized = true;
 
-    // Register in priority order (highest to lowest)
-    detail::addSpiHw16IfPossible();  // Priority 9
-    detail::addSpiHw8IfPossible();   // Priority 8
-    detail::addSpiHw4IfPossible();   // Priority 7
-    detail::addSpiHw2IfPossible();   // Priority 6
-    detail::addSpiHw1IfPossible();   // Priority 5
-
-    FL_DBG("ESP32: SPI hardware initialized");
+    detail::addSpiHw1IfPossible();
 }
 
-}  // namespace platform
+}  // namespace platforms
 }  // namespace fl
 ```
 
-#### Key Advantages
+#### Key Points
 
-- **Lazy initialization**: Hardware is only initialized on first access to `SpiHwN::getAll()`
+- **Lazy initialization**: Hardware is only registered on first access to `SpiHwN::getAll()`
 - **No static constructors**: Avoids initialization order issues and startup overhead
-- **Feature flag driven**: Conditional compilation uses clear `PLATFORM_HAS_*` macros
-- **Priority-based routing**: Higher lane counts get priority when multiple controllers are available
-- **Platform dispatch**: Clean separation between detection (dispatch headers) and implementation (manager files)
-- **Meyer's Singleton**: Thread-safe lazy initialization using static local variables
-- **Type-safe shared pointers**: Automatic memory management with `fl::shared_ptr`
+- **Registration order is priority**: `registerInstance()` takes no priority argument; managers register the widest controllers first
+- **Feature flag driven**: for example `FL_STM32_HAS_SPI_HW_2` / `_4` / `_8`
 
 #### Platform Capability Matrix
 
-| Platform | SpiHw1 | SpiHw2 | SpiHw4 | SpiHw8 | SpiHw16 | Hardware |
-|----------|--------|--------|--------|--------|---------|----------|
-| ESP32 classic | ✅ | ✅ | ✅ | ✅ | ✅ | I2S LCD_CAM (16-lane) |
-| ESP32-S3 | ✅ | ✅ | ✅ | ✅ | ❌ | SPI peripheral |
-| STM32 F2/F4/F7/H7/L4 | ✅ | ✅ | ✅ | ✅ | ❌ | Timer+DMA (stream-based) |
-| Teensy 4.x | ✅ | ✅ | ✅ | ❌ | ❌ | LPSPI WIDTH field |
-| RP2040/RP2350 | ✅ | ✅ | ✅ | ✅ | ❌ | PIO state machines |
-| SAMD21 | ✅ | ✅ | ❌ | ❌ | ❌ | SERCOM + DMA |
-| SAMD51 | ✅ | ✅ | ✅ | ❌ | ❌ | SERCOM + DMA |
-| nRF52 | ✅ | ✅ | ✅ | ❌ | ❌ | Timer/PPI |
+What each manager registers (the `SpiHwN` interfaces only; clockless and other channel drivers are separate):
+
+| Platform | SpiHw1 | SpiHw2 | SpiHw4 | SpiHw8 | SpiHw16 |
+|----------|--------|--------|--------|--------|---------|
+| ESP32 family | ✅ | ❌ | ❌ | ❌ | ❌ |
+| STM32 F2/F4/F7/H7/L4 (not Mbed) | ❌ | ✅ | registered, not implemented | registered, not implemented | ❌ |
+| Teensy 4.x | ❌ | ✅ | ✅ | ❌ | ❌ |
+| RP2040/RP2350 | ❌ | ✅ | ✅ | ✅ | ❌ |
+| SAMD21 | ❌ | ✅ | ❌ | ❌ | ❌ |
+| SAMD51 | ❌ | ❌ | ❌ | ❌ | ❌ |
+| nRF52 | ❌ | ✅ | nRF52840/52833 only | ❌ | ❌ |
+
+On ESP32, multi-lane SPI output moved to the channel drivers (see [esp/32](./esp/32/README.md)).
 
 #### Adding a New Platform
 
@@ -227,14 +187,15 @@ FastLED provides two primary controller categories. Choose based on your LED chi
 
 - For WS2811/WS2812/WS2812B/SK6812 and similar “NeoPixel”‑class LEDs
 - Encodes bits as precisely timed high/low pulses (T0H/T1H/T0L/T1L)
-- Implemented with tight CPU timing loops, SysTick, or hardware assist (e.g., [ESP32 RMT or I2S‑parallel](./esp/32/README.md))
+- Implemented with tight CPU timing loops, SysTick, or hardware assist (e.g., [ESP32 RMT or PARLIO](./esp/32/README.md))
 - Available as single‑lane and, on some platforms, multi‑lane “block clockless” drivers
 - Sensitive to long interrupts; keep ISRs short during `show()`
 
 Special cases:
 - ESP32 offers multiple backends for clockless output (see [esp/32](./esp/32/README.md)):
-  - RMT (recommended, per‑channel timing)
-  - I2S‑parallel (many strips with identical timing)
+  - RMT (default on ESP32, S2, S3 and C3; per‑channel timing)
+  - PARLIO (default on ESP32‑P4, C6, H2 and C5)
+  - I2S (ESP32) or LCD_CAM (ESP32‑S3) parallel via `fl::Bus::FLEX_IO` (many strips with identical timing)
   - Clockless over SPI (WS2812‑class only)
 
 #### 2) SPI (clocked)
@@ -246,15 +207,15 @@ Special cases:
 
 ### Picking the right path
 
-- WS2812/SK6812 → Clockless controllers (ESP32: RMT or I2S‑parallel for many identical strips)
+- WS2812/SK6812 → Clockless controllers (ESP32: the chip default, RMT or PARLIO; `fl::Bus::FLEX_IO` for many identical strips)
 - APA102/SK9822/DotStar → SPI controllers for stability and speed
 - Prefer [neopixelbus](./neopixelbus/README.md) or [adafruit](./adafruit/README.md) adapters if you rely on those ecosystems but want to keep FastLED’s API
 RP2040 (PIO clockless) needs no special defines; use standard WS2812 addLeds call.
 
 ### Backend selection cheat sheet
 
-- [ESP32](./esp/32/README.md) clockless: RMT (flexible), I2S‑parallel (many identical strips), or SPI‑WS2812 path (WS2812‑only)
-  - See ESP32 section for detailed I2S support (ESP32Dev, ESP32‑S3) and RMT v4 vs v5 selection, including define examples and guidance on avoiding mixed RMT4/RMT5 usage.
+- [ESP32](./esp/32/README.md) clockless: RMT or PARLIO by default (chip dependent), I2S/LCD_CAM parallel (many identical strips), or SPI‑WS2812 path (WS2812‑only)
+  - See the ESP32 README for parallel output on ESP32 and ESP32‑S3, and for RMT4 vs RMT5 selection.
 - Teensy 3.x/4.x: clockless (single or block multi‑lane), plus OctoWS2811/SmartMatrix integrations (see [arm/k20](./arm/k20/README.md), [arm/mxrt1062](./arm/mxrt1062/README.md))
 - [AVR](./avr/README.md): clockless WS2812 and SPI chipsets; small devices benefit from fewer interrupts during `show()`
 
@@ -263,7 +224,7 @@ RP2040 (PIO clockless) needs no special defines; use standard WS2812 addLeds cal
 - First‑pixel flicker or color glitches often indicate interrupt interference. Reduce background ISRs (Wi‑Fi/BLE/logging) during `FastLED.show()` or select a hardware‑assisted backend.
 - Power and level shifting matter: WS281x typically need 5V data at sufficient current; ensure a common ground between controller and LEDs.
 - On ARM families, PROGMEM is typically disabled (`FASTLED_USE_PROGMEM=0`); on AVR it is enabled.
-- For very large installations, consider parallel outputs (OctoWS2811 on Teensy, I2S‑parallel on ESP32) and DMA‑friendly patterns.
+- For very large installations, consider parallel outputs (OctoWS2811 on Teensy, `fl::Bus::FLEX_IO` on ESP32) and DMA‑friendly patterns.
 
 ### How to implement a clockless controller
 
@@ -280,34 +241,15 @@ The timing model is:
 
 Mapping to datasheet values:
 
-- T0H = T1
-- T1H = T2
-- T0L = duration − T0H
-- T1L = duration − T1H
+- T1 = T0H
+- T2 = T1H − T0H
+- T3 = duration − T1H
 
-Where duration is the max of the two bit periods: `max(T0H + T0L, T1H + T1L)`.
+Where duration is the longer of the two bit periods: `max(T0H + T0L, T1H + T1L)`.
 
-Embedded helper script (from `src/chipsets.h`) to derive T1/T2/T3 from datasheet T0H/T0L/T1H/T1L:
+Example (WS2812B, T0H=400, T0L=850, T1H=850, T1L=400 ns): T1=400, T2=450, T3=400.
 
-```python
-print("Enter the values of T0H, T0L, T1H, T1L, in nanoseconds: ")
-T0H = int(input("  T0H: "))
-T0L = int(input("  T0L: "))
-T1H = int(input("  T1H: "))
-T1L = int(input("  T1L: "))
-
-duration = max(T0H + T0L, T1H + T1L)
-
-print("The max duration of the signal is: ", duration)
-
-T1 = T0H
-T2 = T1H
-T3 = duration - T0H - T0L
-
-print("T1: ", T1)
-print("T2: ", T2)
-print("T3: ", T3)
-```
+For interactive conversion use `uv run ci/tools/led_timing_conversions.py`.
 
 Notes:
 - Some platforms express timings in CPU cycles rather than nanoseconds; FastLED provides converters/macros to derive cycle counts.
@@ -327,12 +269,12 @@ Supported in this codebase:
 - Teensy 4.x (i.MX RT1062): [block_clockless_arm_mxrt1062.h](./arm/teensy/teensy4_common/README.md)
 - Arduino Due (SAM3X): [clockless_block_arm_sam.h](./arm/sam/README.md)
 - ESP8266: [clockless_block_esp8266.h](./esp/8266/README.md)
-- ESP32: I2S‑parallel backend (see [esp/32](./esp/32/README.md)) provides many‑lane output with identical timing
+- ESP32: parallel channel drivers (PARLIO, I2S, LCD_CAM; see [esp/32](./esp/32/README.md)) provide many‑lane output
 
 Typically single‑lane only in this codebase:
 
 - AVR family
-- RP2040 (PIO driver here is single‑lane)
+- RP2040/RP2350 by default; `FASTLED_RP2040_CLOCKLESS_PIO_AUTO 1` batches consecutive pins (see [arm/rp](./arm/rp/README.md))
 - nRF51/nRF52
 - STM32/GIGA (clockless single‑lane in this tree)
 
@@ -351,7 +293,7 @@ FastLED’s SPIOutput abstracts both; platform headers select efficient implemen
 
 #### Common SPI LED chipsets
 
-- APA102 / “DotStar” (and HD variants): Data + clock + per‑pixel global brightness; tolerant of interrupts. See [APA102 controller](../chipsets.h) definitions.
+- APA102 / “DotStar” (and HD variants): Data + clock + per‑pixel global brightness; tolerant of interrupts. See [APA102 controller](../fl/chipsets/apa102.h) definitions.
 - SK9822: Protocol compatible with APA102 with minor differences; supported.
 - WS2801, LPD8806, LPD6803, P9813, SM16716: Older or niche SPI‑style protocols; supported via specific controllers.
 

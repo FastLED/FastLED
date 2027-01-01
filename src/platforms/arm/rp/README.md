@@ -25,9 +25,9 @@ rp/
 │   ├── pio_asm.h              # PIO assembly instruction macros
 │   ├── pio_gen.h              # PIO program generator for WS2812/etc
 │   ├── led_sysdefs_rp_common.h # Common system definitions
-│   ├── spi_hw_2_rp.cpp        # Dual-lane parallel SPI driver (2 strips)
-│   ├── spi_hw_4_rp.cpp        # Quad-lane parallel SPI driver (4 strips)
-│   └── spi_hw_8_rp.cpp        # Octal-lane parallel SPI driver (8 strips)
+│   ├── spi_hw_2_rp.cpp.hpp    # Dual-lane parallel SPI driver (2 strips)
+│   ├── spi_hw_4_rp.cpp.hpp    # Quad-lane parallel SPI driver (4 strips)
+│   └── spi_hw_8_rp.cpp.hpp    # Octal-lane parallel SPI driver (8 strips)
 │
 ├── rp2040/                    # RP2040-specific code
 │   ├── README.md              # RP2040 platform documentation
@@ -63,9 +63,9 @@ The PIO implementation is shared across all RP platforms in `rpcommon/clockless_
 
 FastLED includes specialized parallel SPI drivers that can control multiple LED strips simultaneously:
 
-- **Dual-SPI (2 strips)**: `spi_hw_2_rp.cpp` - 2 parallel APA102/SK9822 strips
-- **Quad-SPI (4 strips)**: `spi_hw_4_rp.cpp` - 4 parallel strips
-- **Octal-SPI (8 strips)**: `spi_hw_8_rp.cpp` - 8 parallel strips
+- **Dual-SPI (2 strips)**: `spi_hw_2_rp.cpp.hpp` - 2 parallel APA102/SK9822 strips
+- **Quad-SPI (4 strips)**: `spi_hw_4_rp.cpp.hpp` - 4 parallel strips
+- **Octal-SPI (8 strips)**: `spi_hw_8_rp.cpp.hpp` - 8 parallel strips
 
 These drivers use PIO to generate parallel clock signals and DMA for data transfer.
 
@@ -78,7 +78,7 @@ All GPIO pins can be used for LED control. The RP2xxx PIO system allows any pin 
 
 ### 4. Fallback Cortex-M0 Driver
 
-If PIO-based drivers are disabled or unavailable, FastLED automatically falls back to the generic Cortex-M0 bit-banging implementation from `platforms/arm/common/`.
+With `FASTLED_RP2040_CLOCKLESS_PIO 0`, FastLED uses the blocking bit-bang engine (`ChannelEngineRpBitBang`) instead, with interrupts off for each frame.
 
 ## Platform Detection
 
@@ -86,7 +86,7 @@ FastLED automatically detects the platform using these preprocessor macros:
 
 ```cpp
 // RP2350 detection (checked first)
-#if defined(PICO_RP2350)
+#if defined(PICO_RP2350) || defined(ARDUINO_ARCH_RP2350)
     #include "platforms/arm/rp/rp2350/fastled_arm_rp2350.h"
 
 // RP2040 detection
@@ -111,9 +111,9 @@ By default, FastLED uses PIO-based drivers for superior performance:
 #define FASTLED_RP2040_CLOCKLESS_PIO 0
 ```
 
-### M0 Fallback for Compatibility
+### Bit-Bang Fallback
 
-Use the blocking Cortex-M0 bit-bang driver instead of the PIO channel engine:
+Use the blocking bit-bang engine instead of the PIO channel engine:
 
 ```cpp
 #define FASTLED_RP2040_CLOCKLESS_PIO 0
@@ -213,9 +213,3 @@ When contributing to RP platform support:
 2. **Platform-specific changes**: Only modify the relevant `rp2040/` or `rp2350/` directory
 3. **Test on hardware**: Verify changes on actual boards when possible
 4. **Update documentation**: Keep README.md files synchronized with code changes
-
----
-
-**Last Updated**: October 2024
-**Maintainer**: FastLED Project
-**Status**: Production Ready
