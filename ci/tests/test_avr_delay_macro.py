@@ -4,11 +4,12 @@ Board builds use GCC 7.3, which lets a wrapped unsigned value through. Newer
 compilers reject it as a narrowing template argument, and so does host clang.
 """
 
-import shutil
 from pathlib import Path
 
 import pytest
 from running_process import CompletedProcess, RunningProcess
+
+from ci.meson.native_launchers import resolve_host_cxx
 
 
 AVR: Path = Path(__file__).resolve().parents[2] / "src" / "platforms" / "avr"
@@ -36,9 +37,9 @@ int main() {
 
 @pytest.mark.parametrize("driver", DRIVERS, ids=[path.name for path in DRIVERS])
 def test_delay_shorter_than_the_overhead_compiles(tmp_path: Path, driver: Path) -> None:
-    compiler: str | None = shutil.which("clang-tool-chain-cpp")
+    compiler: str | None = resolve_host_cxx()
     if compiler is None:
-        pytest.fail("clang-tool-chain-cpp required for the AVR delay macro check")
+        pytest.fail("host clang++ required for the AVR delay macro check")
     macros: list[str] = [
         line
         for line in driver.read_text(encoding="utf-8").splitlines()

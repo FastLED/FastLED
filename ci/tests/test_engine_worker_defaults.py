@@ -1,10 +1,11 @@
 """Compile the real worker-default code with valid and invalid build flags."""
 
-import shutil
 from pathlib import Path
 
 import pytest
 from running_process import CompletedProcess, RunningProcess
+
+from ci.meson.native_launchers import resolve_host_cxx
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,9 +25,9 @@ FL_STATIC_ASSERT(resolveLcdWorkerPriority(Priority::Low) == 1, "explicit priorit
 def _check_syntax(
     tmp_path: Path, source_text: str, definitions: list[str]
 ) -> CompletedProcess[str]:
-    compiler: str | None = shutil.which("clang-tool-chain-cpp")
+    compiler: str | None = resolve_host_cxx()
     if compiler is None:
-        pytest.fail("clang-tool-chain-cpp required for worker-default validation")
+        pytest.fail("host clang++ required for worker-default validation")
     source: Path = tmp_path / "worker_defaults.cpp"
     source.write_text(source_text, encoding="utf-8")
     return RunningProcess.run(

@@ -225,6 +225,14 @@ def resolve_soldr_clang() -> Optional[SoldrClang]:
     return SoldrClang(cc=cc, cxx=cxx, ar=_soldr_print("--print-ar"))
 
 
+def resolve_host_cxx() -> str | None:
+    """Return the host clang++ of the native build, for compile-only tests."""
+    soldr_clang = resolve_soldr_clang()
+    if soldr_clang is not None:
+        return soldr_clang.cxx
+    return shutil.which("clang-tool-chain-cpp")
+
+
 def resolve_soldr_tool(name: str) -> str | None:
     """Return another tool from soldr's LLVM bundle, such as ``clang-query``."""
     if not soldr_clang_requested():

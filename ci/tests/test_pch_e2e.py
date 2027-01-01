@@ -35,7 +35,11 @@ from ci.compile_pch import (
     parse_depfile_inputs,
     purge_pch_artifacts,
 )
-from ci.meson.native_launchers import wrap_compiler_with_zccache
+from ci.meson.native_launchers import (
+    resolve_host_cxx,
+    soldr_clang_requested,
+    wrap_compiler_with_zccache,
+)
 from ci.wasm_compile_pch import check_dependencies_changed, compute_flags_hash
 
 
@@ -45,6 +49,9 @@ COMPILE_PCH = ROOT / "ci" / "compile_pch.py"
 
 def _find_cxx() -> str | None:
     """Locate the C++ driver the native build uses (meson's native file)."""
+    if soldr_clang_requested():
+        # A launcher left in .cached may belong to the other provider.
+        return resolve_host_cxx()
     suffix = ".exe" if sys.platform == "win32" else ""
     launcher = ROOT / ".cached" / "clang-native" / f"ctc-clang++{suffix}"
     if launcher.is_file():
