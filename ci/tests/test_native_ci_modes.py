@@ -94,6 +94,42 @@ def native_steps() -> dict[str, dict[str, str]]:
     return {step["name"]: step for step in steps if "name" in step}
 
 
+def test_only_macos_installs_clang_query() -> None:
+    """Linux lint takes it from soldr; an installed one would go unused."""
+    steps = native_steps()
+    provision = steps.pop("Provision clang-query for macOS AST lint")
+    assert provision["if"] == "runner.os == 'macOS'"
+    for name, step in steps.items():
+        run = step.get("run", "")
+        assert "clang-query" not in run and "clang-tools" not in run, name
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a CI step in bash")
+@pytest.mark.parametrize(
+    ("lint", "passes"),
+    [
+        ("echo 'AST lint tool: clang-query (LLVM version 21.1.5)'", True),
+        ("printf 'Finished in 1.77s'; echo 'AST lint tool: clang-query (x)'", True),
+        ("echo 'AST lint tool: clang-query (LLVM version 21.1.5)'; exit 1", False),
+        ("echo 'C++ linting skipped (no changes)'", False),
+    ],
+)
+def test_cpp_lint_step_fails_without_the_ast_checks(
+    tmp_path: Path, lint: str, passes: bool
+) -> None:
+    """Run the real step with a stand-in for the `lint` script."""
+    (tmp_path / "lint").write_text(lint + "\n", encoding="utf-8")
+    script = native_steps()["C++ lint (Rust path)"]["run"]
+    result = RunningProcess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        cwd=str(tmp_path),
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path)},
+        check=False,
+        timeout=60,
+    )
+    assert (result.returncode == 0) is passes
+
+
 def test_a_failing_unit_test_does_not_hide_the_examples() -> None:
     steps = native_steps()
     names = list(steps)

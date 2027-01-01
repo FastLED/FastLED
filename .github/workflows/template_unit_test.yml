@@ -70,19 +70,18 @@ jobs:
           enable-cache: ${{ runner.environment != 'self-hosted' }}
           cache-dependency-glob: "**/pyproject.toml"
 
-      - name: Install Linux system packages (libunwind-dev, clang-tools)
+      - name: Install libunwind-dev (Linux only)
         if: runner.os == 'Linux'
         # Strip the optional Microsoft apt source that periodically returns 403
-        # on hosted Ubuntu images, and install both libunwind-dev and clang-tools
-        # in one pass (skipping apt completely if already present on the runner).
+        # on hosted Ubuntu images, and skip apt if libunwind-dev is preinstalled.
         run: |
-          if ! dpkg -s libunwind-dev clang-tools >/dev/null 2>&1 &&
-             ! sudo apt-get install -y libunwind-dev clang-tools; then
+          if ! dpkg -s libunwind-dev >/dev/null 2>&1 &&
+             ! sudo apt-get install -y libunwind-dev; then
             # The runner's package lists are missing or too old.
             sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
               /etc/apt/sources.list.d/microsoft-prod.sources
             sudo apt-get update
-            sudo apt-get install -y libunwind-dev clang-tools
+            sudo apt-get install -y libunwind-dev
           fi
 
       - name: Sync Python environment
@@ -191,49 +190,25 @@ jobs:
           uv run python -m ci.ci_skip passed rust_lint_tests
         shell: bash
 
-      - name: Provision clang-query for required AST lint
+      # Linux lint takes clang-query from soldr (ci/meson/native_launchers.py).
+      # soldr has no LLVM bundle for macOS.
+      - name: Provision clang-query for macOS AST lint
+        if: runner.os == 'macOS'
         run: |
           if command -v clang-query >/dev/null 2>&1; then
             clang-query --version
             exit 0
           fi
-          # Prefer clang-tool-chain's prebuilt clang-query (linux/win/darwin,
-          # x86_64 + arm64) so Intel macOS does not time out building LLVM
-          # from source via Homebrew.
+          # Prefer clang-tool-chain's prebuilt clang-query (x86_64 + arm64) so
+          # Intel macOS does not time out building LLVM from source via Homebrew.
           if query_bin="$(uv run python -c 'from clang_tool_chain.execution.clang_extra import find_clang_extra_tool; print(find_clang_extra_tool("clang-query"))')" &&
              "$query_bin" --version; then
             query_dir="$(uv run python -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).parent)' "$query_bin")"
             echo "$query_dir" >> "$GITHUB_PATH"
             exit 0
           fi
-          if [[ "$RUNNER_OS" == "Linux" ]]; then
-            query_bin="$(find /usr/bin -maxdepth 1 -name 'clang-query-*' | sort -V | tail -n 1)"
-            if [[ -z "$query_bin" ]]; then
-              sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
-                /etc/apt/sources.list.d/microsoft-prod.sources
-              sudo apt-get update
-              sudo apt-get install -y clang-tools
-              query_bin="$(find /usr/bin -maxdepth 1 -name 'clang-query-*' | sort -V | tail -n 1)"
-            fi
-            if ! command -v clang-query >/dev/null 2>&1; then
-              test -x "$query_bin"
-              mkdir -p "$RUNNER_TEMP/clang-query-bin"
-              ln -s "$query_bin" "$RUNNER_TEMP/clang-query-bin/clang-query"
-              echo "$RUNNER_TEMP/clang-query-bin" >> "$GITHUB_PATH"
-            fi
-          elif [[ "$RUNNER_OS" == "macOS" ]]; then
-            brew install llvm
-            echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-          else
-            choco install llvm --no-progress -y
-            echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
-          fi
-        shell: bash
-
-      - name: Verify clang-query AST prerequisite
-        run: |
-          command -v clang-query
-          clang-query --version
+          brew install llvm
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
         shell: bash
 
       - name: C++ lint (Rust path)
@@ -243,8 +218,13 @@ jobs:
         # See FastLED #3288.
         # Must run every time: ci/ci_skip.py relies on it when it skips the
         # linter's unit tests after a change in src/.
+        # The last line fails the step if lint passed without its AST checks.
+        # No `^`: cargo's output can end without a newline just before it.
         run: |
-          bash lint --cpp
+          {
+            bash lint --cpp
+          } 2>&1 | tee "$RUNNER_TEMP/cpp-lint.log"
+          grep 'AST lint tool: ' "$RUNNER_TEMP/cpp-lint.log"
         shell: bash
 
       - name: Python tests (ci/tests)
