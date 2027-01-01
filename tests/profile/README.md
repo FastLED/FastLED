@@ -21,14 +21,14 @@ Profile tests enable AI-driven profile-guided optimization by:
 ## Quick Start
 
 ```bash
-# Generate and profile a function (native local build)
-bash profile sincos16
+# Profile a target (native local build; tests/profile/sincos32.cpp exists)
+bash profile sincos32
 
 # More iterations for better statistics
-bash profile sincos16 --iterations 50
+bash profile sincos32 --iterations 50
 
 # With callgrind analysis (Linux/WSL2 only; valgrind not available on Windows)
-bash profile sincos16 --callgrind
+bash profile sincos32 --callgrind
 ```
 
 The `--docker` flag was retired along with the host `fastled-unit-tests` image
@@ -70,14 +70,14 @@ int main() {
 
 1. **Generate**: `bash profile <function>` creates template
 2. **Customize**: Edit `tests/profile/<function>.cpp`
-3. **Build**: Compiles with release flags (-O2)
+3. **Build**: Compiles in release mode by default (`-O3`; see `--build-mode`)
 4. **Run**: Executes multiple iterations
 5. **Analyze**: Computes statistics (best/median/worst/stdev)
 6. **Optimize**: Create improved variant
 7. **Compare**: Re-run and measure speedup
 8. **Validate**: Ensure accuracy preserved
 
-## Example: Optimizing sincos16
+## Example workflow (illustrative; `sincos16` stands for your function)
 
 ```bash
 # 1. Profile baseline
@@ -85,7 +85,7 @@ bash profile sincos16 --iterations 30
 # Result: 47.8 ns/call (median)
 
 # 2. Create optimized variant
-# (Edit src/fl/math.cpp - reduce LUT size)
+# (Edit the implementation - e.g. reduce LUT size)
 
 # 3. Profile optimized
 bash profile sincos16_optimized --iterations 30
@@ -126,15 +126,18 @@ The JSON object must contain these fields:
 To simplify creating correctly-formatted output, use the `ProfileResultBuilder` helper:
 
 ```cpp
+#include "FastLED.h"
+#include "fl/stl/cstring.h"
+#include "fl/stl/stdio.h"
 #include "tests/profile/profile_result.h"
 
 int main(int argc, char *argv[]) {
     bool json_output = (argc > 1 && fl::strcmp(argv[1], "baseline") == 0);
 
     // Run benchmark
-    u32 t0 = ::micros();
+    fl::u32 t0 = ::micros();
     benchmark_function(CALLS);
-    u32 t1 = ::micros();
+    fl::u32 t1 = ::micros();
 
     if (json_output) {
         // Automatically calculates ns_per_call and calls_per_sec
@@ -145,7 +148,7 @@ int main(int argc, char *argv[]) {
             t1 - t0              // elapsed_us
         );
     } else {
-        printf("Results: %lu us\n", t1 - t0);
+        fl::printf("Results: %u us\n", t1 - t0);
     }
 
     return 0;
@@ -172,11 +175,12 @@ Profile tests are:
 - Compiled as standalone executables
 - Use release mode flags for accurate measurement
 
-**Manual build:**
+**Rebuild and run an existing profiler without regenerating it:**
 ```bash
-uv run test.py <function> --cpp --build-mode release --build
-.build/meson-release/tests/<function>.exe baseline
+bash profile <function> --no-generate
 ```
+The binary is written to `.build/meson-<mode>/tests/profile/<function>`
+(`.exe` on Windows).
 
 ## Best Practices
 
@@ -188,7 +192,7 @@ uv run test.py <function> --cpp --build-mode release --build
 
 ## See Also
 
-- `AGENTS.md` - Performance Profiling & Optimization section
+- `AGENTS.md` - Key Commands (`bash profile <function>`)
 - `agents/ci.md` - Profiling workflow for AI agents
 - `agents/tests.md` - Profile test conventions
 - `ci/profile/` - Profiling infrastructure scripts

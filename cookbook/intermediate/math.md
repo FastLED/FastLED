@@ -31,7 +31,7 @@ Fast 8-bit scaling, essential for brightness control:
 
 ```cpp
 // Scale value by multiplier (both 0-255)
-uint8_t scaled = scale8(value, 128);  // value * 128 / 255
+uint8_t scaled = scale8(value, 128);  // about value * 128 / 256
 
 // Example: Dim a color to 50%
 CRGB color = CRGB::Red;
@@ -51,7 +51,7 @@ color.b = scale8(color.b, 128);
 For 16-bit values when you need more precision:
 
 ```cpp
-uint16_t scaled16 = scale16(value, 32768);  // value * 32768 / 65535
+uint16_t scaled16 = scale16(value, 32768);  // about value * 32768 / 65536
 ```
 
 ### nscale8()
@@ -156,7 +156,7 @@ uint8_t cosValue = cos8(angle);
 16-bit sine for higher precision:
 
 ```cpp
-// Input: 0-65535, Output: -32768 to +32767
+// Input: 0-65535, Output: -32767 to +32767
 int16_t sineValue = sin16(angle);
 ```
 
@@ -342,7 +342,7 @@ void dimEnds() {
     for (int i = 0; i < NUM_LEDS; i++) {
         // Brighter in center, dimmer at ends
         uint8_t distanceFromCenter = abs(i - NUM_LEDS/2);
-        uint8_t brightness = 255 - scale8(distanceFromCenter, 4);
+        uint8_t brightness = qsub8(255, qmul8(distanceFromCenter, 6));
 
         leds[i] = baseColor;
         leds[i].nscale8(brightness);
@@ -376,10 +376,10 @@ uint8_t easeOutQuad(uint8_t t) {
 uint8_t easeInOutCubic(uint8_t t) {
     if (t < 128) {
         // Accelerate (first half)
-        return ((uint16_t)t * t * t) >> 14;
+        return ((uint32_t)t * t * t) >> 14;
     } else {
         // Decelerate (second half)
-        uint16_t t2 = 255 - t;
+        uint32_t t2 = 255 - t;  // 32-bit: the cube overflows 16 bits
         return 255 - (((t2 * t2 * t2) >> 14));
     }
 }
@@ -458,7 +458,7 @@ void distanceFade() {
         uint8_t distance = abs(i - center);
 
         // Fade based on distance
-        uint8_t brightness = qsub8(255, scale8(distance, 20));
+        uint8_t brightness = qsub8(255, qmul8(distance, 6));
 
         leds[i] = CHSV(160, 255, brightness);
     }
@@ -495,7 +495,7 @@ void harmonicMotion() {
 void slowVersion() {
     for (int i = 0; i < NUM_LEDS; i++) {
         float angle = (i * 360.0) / NUM_LEDS;
-        float brightness = sin(angle * PI / 180.0) * 255;
+        float brightness = sin(angle * PI / 180.0) * 127 + 128;
         leds[i].b = (uint8_t)brightness;
     }
 }
@@ -538,6 +538,8 @@ uint8_t smoothed = ease8InOutCubic(linear);
 #define DATA_PIN 6
 
 CRGB leds[NUM_LEDS];
+
+void multiWaveEffect();  // defined below loop()
 
 void setup() {
     FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);

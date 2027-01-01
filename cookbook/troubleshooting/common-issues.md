@@ -139,11 +139,11 @@ void testColorOrder() {
 
 ### Only Some LEDs Work
 - Data signal degradation along strip
-- Solutions: See [Hardware Problems - Strip Works Partially](hardware.md#strip-works-partially)
+- Solutions: See [Hardware Problems - Strip Works Partially](hardware.md#problem-strip-works-partially)
 
 ### Random Colors at Power On
 - Normal behavior - LEDs contain random data before `FastLED.show()` called
-- Solution: Call `FastLED.clear()` or `fill_solid(leds, NUM_LEDS, CRGB::Black)` in `setup()`
+- Solution: Call `FastLED.clear(true)` in `setup()` after `addLeds()` (plain `clear()` only clears the buffer until the next `show()`)
 
 ### Colors Change When Touching Wires
 - Poor connection or ground issue
@@ -153,4 +153,4 @@ void testColorOrder() {
 
 - [Debugging Tips](debugging.md) - Diagnostic code and techniques
 - [Hardware Problems](hardware.md) - In-depth hardware troubleshooting
-- [Main Cookbook](../COOKBOOK.md) - Full FastLED guide
+- [Main Cookbook](../README.md) - Full FastLED guide

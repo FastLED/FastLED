@@ -66,6 +66,6 @@ If you're still stuck after reviewing these resources:
 
 ## Related Resources
 
-- [Main Cookbook](../COOKBOOK.md) - Complete FastLED guide
-- [Getting Started](../COOKBOOK.md#getting-started) - Initial setup and basics
-- [Reference](../COOKBOOK.md#reference) - API and platform configurations
+- [Main Cookbook](../README.md) - Complete FastLED guide
+- [Getting Started](../getting-started/README.md) - Initial setup and basics
+- [Reference](../reference/README.md) - API and platform configurations

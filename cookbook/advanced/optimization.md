@@ -72,13 +72,13 @@ float result = (value * 3.14159) / 2.0;
 
 ```cpp
 // Bit shift for division by powers of 2
-uint8_t result = (value * 3) >> 1;  // Divide by 2 using bit shift
+uint16_t result = (value * 3) >> 1;  // value * 1.5 (16-bit: can exceed 255)
 
 // Use FastLED's scale8 for scaling
 uint8_t scaled = scale8(value, 128);  // Multiply by 128/255
 
 // Integer approximations
-uint8_t approxPi = (value * 157) >> 5;  // Approximate × π (157/50 ≈ π)
+uint16_t timesPi = (value * 201UL) >> 6;  // Approximate value × π (201/64 = 3.14)
 ```
 
 ## Limit Frame Rate
@@ -179,7 +179,7 @@ for (int i = 0; i < NUM_LEDS; i++) {
 
 ```cpp
 fill_solid(leds, NUM_LEDS, CRGB::Black);
-// Or even faster:
+// Or, to clear every registered strip:
 FastLED.clear();
 ```
 
@@ -315,7 +315,7 @@ void paletteEffect() {
 - Fast CPU (240 MHz)
 - Use RMT peripheral for best results
 - Can handle 1000+ LEDs easily
-- Disable WiFi during LED updates for smoother output
+- Wi-Fi activity can cause glitches; see [Hardware Problems](../troubleshooting/hardware.md#esp32-specific-issues)
 
 ### ESP8266
 - Limited RAM (80KB available)
@@ -421,8 +421,11 @@ void loop() {
 }
 
 // GOOD: Non-blocking timing
-EVERY_N_MILLISECONDS(1000) {
-    updateLEDs();
+void loop() {
+    EVERY_N_MILLISECONDS(1000) {
+        updateLEDs();
+        FastLED.show();
+    }
 }
 ```
 

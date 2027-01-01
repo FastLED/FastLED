@@ -3,7 +3,7 @@
 ## Overview
 
 The deadlock detection system automatically detects, diagnoses, and reports hung tests by:
-1. Monitoring test execution with configurable timeout (default: 10 seconds)
+1. Monitoring test execution with configurable timeout (default: 20 seconds)
 2. Detecting when a test exceeds the timeout
 3. Attaching lldb/gdb to dump full thread stack traces with symbol resolution
 4. Killing the hung process and reporting failure with diagnostic output
@@ -12,30 +12,29 @@ The deadlock detection system automatically detects, diagnoses, and reports hung
 
 ### Components
 
-1. **Hung Test** (`tests/unit/fl/test_hung.cpp`)
-   - Demonstration test that intentionally hangs
-   - Uses volatile variables to prevent compiler optimization
-
-2. **Deadlock Detector** (`ci/util/deadlock_detector.py`)
+1. **Deadlock Detector** (`ci/util/deadlock_detector.py`)
    - Finds available debugger (lldb preferred, gdb fallback)
    - Attaches to hung process by PID
    - Executes debugger commands to dump all thread stacks
    - Returns formatted backtrace with symbol resolution
 
-3. **Test Wrapper** (`tests/test_wrapper.py`)
+2. **Test Wrapper** (`tests/test_wrapper.py`)
    - Runs tests with timeout monitoring
-   - Sets `FASTLED_DISABLE_CRASH_HANDLER=1` environment variable
    - Detects hangs and calls deadlock detector
    - Kills hung process and reports failure
 
-4. **Crash Handler Bypass** (all `tests/crash_handler_*.h` files)
+3. **Crash Handler Bypass** (Windows, libunwind and execinfo handlers)
    - Checks `FASTLED_DISABLE_CRASH_HANDLER` environment variable
    - If set to "1" or "true", skips signal handler installation
    - Allows external debuggers to attach without interference
 
-5. **Meson Integration** (`tests/meson.build`)
-   - Added `timeout: 10` to all test registrations
-   - Optional test wrapper mode via `-Dtest_wrapper=true`
+4. **Meson Integration** (`tests/meson.build`)
+   - 20 second timeout per test by default, longer for listed slow tests and the integration tier
+   - Test wrapper mode is on by default (`test_wrapper` option)
+
+5. **Internal watchdog** (`tests/timeout_watchdog.h`)
+   - Used in standalone (non-DLL) test builds; `FASTLED_TEST_TIMEOUT` sets the limit
+     and `FASTLED_DISABLE_TIMEOUT_WATCHDOG=1` disables it
 
 ## Signal Handler Chaining (Automatic Solution)
 
@@ -67,24 +66,15 @@ This completely disables internal handlers. However, this is **rarely needed** s
 
 ## Usage
 
-### Direct Testing (Meson default)
+### Normal runs
 
 ```bash
-# Run tests normally (Meson handles timeout, no stack dumps)
-bash test hung
-
-# Test times out after 10 seconds, Meson reports TIMEOUT
+bash test <TestName>
 ```
 
-### With Deadlock Detection (Test Wrapper)
-
-```bash
-# Enable test wrapper mode for stack dumps
-meson setup -Dtest_wrapper=true .build/meson-quick
-
-# Run test - wrapper will dump stacks on timeout
-bash test hung
-```
+The wrapper is enabled by default, so a test that exceeds its timeout gets its
+stacks dumped and is then killed. To turn it off, set the Meson option
+`test_wrapper=false` (see `meson.options`).
 
 ### Manual Deadlock Detection
 
@@ -92,7 +82,7 @@ bash test hung
 from ci.util.deadlock_detector import handle_hung_test
 
 # Detect hung process and dump stacks
-handle_hung_test(pid=12345, test_name="my_test", timeout_seconds=10.0)
+handle_hung_test(pid=12345, test_name="my_test", timeout_seconds=20.0)
 ```
 
 ## How It Works
@@ -108,7 +98,7 @@ handle_hung_test(pid=12345, test_name="my_test", timeout_seconds=10.0)
 1. Wrapper starts `runner.exe test.dll`
 2. Crash handler installs with signal chaining enabled (automatic)
 3. Test runs and hangs in infinite loop
-4. After 10 seconds, wrapper detects no completion
+4. After the timeout (20 seconds by default), wrapper detects no completion
 5. Wrapper calls `handle_hung_test(pid, ...)`:
    - Finds lldb or gdb
    - Creates debugger script (backtrace commands)
@@ -154,28 +144,25 @@ quit
 ### Meson Options (`meson.options`)
 
 ```meson
-option('test_wrapper', type: 'boolean', value: false,
-       description: 'Enable test wrapper with deadlock detection')
+option('test_wrapper', type: 'boolean', value: true,
+       description: 'Enable test wrapper with deadlock detection and stack dumping for hung tests (enabled by default)')
 ```
 
 ### Test Timeout (`tests/meson.build`)
 
 ```meson
-test_timeout = 10  # seconds per test
-
-test(test_name, runner_exe,
-  args: [test_dll.full_path()],
-  timeout: test_timeout,
-  ...
-)
+test_timeout = 20  # seconds per test (60 for listed slow tests, 300 for integration)
+this_test_env.set('FASTLED_TEST_TIMEOUT', test_timeout.to_string())
 ```
 
 ## Testing the System
 
 ### Create a Hung Test
 
+For a temporary local experiment (do not commit it):
+
 ```cpp
-// tests/unit/fl/test_hung.cpp
+// tests/unit/fl/test_hung.cpp (not in the repository)
 #include "test.h"
 #include <cstdio>
 
@@ -206,13 +193,13 @@ FL_TEST_CASE("test_intentional_hang") {
 
 ```bash
 # Compile
-bash test hung
+bash test fl_test_hung
 
-# Run with wrapper (will timeout and dump stacks)
-# Note: FASTLED_DISABLE_CRASH_HANDLER not needed due to signal chaining
+# Run the wrapper directly (will time out and dump stacks)
+# On Windows the files are runner.exe and fl_test_hung.dll
 uv run python tests/test_wrapper.py \
-  .build/meson-quick/tests/runner.exe \
-  .build/meson-quick/tests/fl_test_hung.dll \
+  .build/meson-quick/tests/runner \
+  .build/meson-quick/tests/fl_test_hung.so \
   5  # 5 second timeout
 ```
 

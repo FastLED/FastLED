@@ -2,7 +2,7 @@
 
 ⚠️ **IMPORTANT**: The fingerprint system has been refactored and centralized in `ci/fingerprint/`.
 
-**For detailed documentation, see:** [`ci/fingerprint/README.md`](../../fingerprint/README.md)
+**For detailed documentation, see:** [`ci/fingerprint/README.md`](../fingerprint/README.md)
 
 This file provides a quick reference for common operations. The fingerprint system provides intelligent caching to skip redundant test runs when code hasn't changed. It uses multi-layered change detection combining fast modification time checks with accurate content hashing.
 
@@ -93,7 +93,7 @@ an unchanged source tree.
 
 | Fingerprint | Monitored Files |
 |-------------|-----------------|
-| `all` | `src/**/*.{h,cpp,hpp}` |
+| `all` | `src/**/*.{h,c,cpp,hpp}` |
 | `cpp_test` | `src/**/*`, `tests/**/*`, `meson.build`, `tests/meson.build`, debug flag |
 | `examples` | `src/**/*`, `examples/**/*.{ino,h,cpp,hpp}`, `meson.build`, example scripts |
 | `python_test` | `ci/tests/**/*.py`, `ci/**/*.py`, `pyproject.toml`, `uv.lock` |
@@ -102,9 +102,9 @@ an unchanged source tree.
 
 Build modes (`quick`, `debug`, `release`) create separate cache files because:
 
-- **Quick mode** (`-O0 -g1`): Fast iteration, minimal debug info
-- **Debug mode** (`-O0 -g3 -fsanitize=address,undefined`): Full sanitizers, different binary
-- **Release mode** (`-O2`): Optimized, different binary
+- **Quick mode** (`-O0 -g0`): Fast iteration, no debug info
+- **Debug mode** (`-Og -g3` with ASan and UBSan): Full sanitizers, different binary
+- **Release mode** (`-O3`): Optimized, different binary
 
 Switching modes without separate caches would cause unnecessary cache invalidation.
 
@@ -140,7 +140,7 @@ class FingerprintManager:
     def check_cpp(self, args: TestArgs) -> bool:
         """Returns True if C++ tests should run"""
 
-    def check_examples(self) -> bool:
+    def check_examples(self, args: TestArgs) -> bool:
         """Returns True if examples should compile"""
 
     def check_python(self) -> bool:
@@ -185,7 +185,9 @@ def calculate_python_test_fingerprint() -> FingerprintResult:
 
 ## Two-Layer Change Detection
 
-The system uses a two-layer approach for efficiency:
+`TwoLayerFingerprintCache` and the legacy `FingerprintCache` use a two-layer
+approach (`FingerprintCache` hashes with MD5, `TwoLayerFingerprintCache` with
+blake3 through the `zccache-fingerprint` CLI). Simplified:
 
 ### Layer 1: Modification Time (Fast Path)
 ```python
@@ -196,7 +198,7 @@ if current_mtime == cached_mtime:
 ### Layer 2: Content Hash (Accurate Path)
 ```python
 if current_mtime != cached_mtime:
-    current_hash = compute_md5(file)
+    current_hash = content_hash(file)
     if current_hash == cached_hash:
         # File touched but content unchanged (git checkout, touch, etc.)
         update_cached_mtime()  # Avoid re-hashing next time
@@ -207,20 +209,20 @@ if current_mtime != cached_mtime:
 
 This handles common scenarios efficiently:
 - **Unchanged files**: Instant mtime comparison
-- **Touched files**: One MD5 computation, then updates mtime cache
+- **Touched files**: One content hash, then updates mtime cache
 - **Modified files**: Detects actual content changes
 
 ## Integration with test.py
 
 ```python
-# From test.py (lines 154-162)
+# Simplified from test.py
 cache_dir = Path(".cache")
 build_mode = args.build_mode if args.build_mode else "quick"
 fingerprint_manager = FingerprintManager(cache_dir, build_mode=build_mode)
 
 # Check if tests need to run
 cpp_test_change = fingerprint_manager.check_cpp(args)
-examples_change = fingerprint_manager.check_examples()
+examples_change = fingerprint_manager.check_examples(args)
 python_test_change = fingerprint_manager.check_python()
 wasm_change = fingerprint_manager.check_wasm()
 
@@ -240,11 +242,9 @@ fingerprint_manager.save_success("python_test")
 
 ## Concurrent Access Safety
 
-The system supports concurrent access via:
-
-1. **File locking**: SQLite-backed `LockDatabase` prevents race conditions
-2. **Pending pattern**: Fingerprints stored in `.pending` files before processing
-3. **Atomic updates**: Compare-and-swap prevents cache corruption
+`TwoLayerFingerprintCache` and `HashFingerprintCache` leave locking and pending
+state to the `zccache-fingerprint` CLI. `FingerprintManager` (used by `test.py`)
+writes its JSON records without locking.
 
 ## Troubleshooting
 
@@ -282,7 +282,7 @@ The old scattered implementations (`ci.util.two_layer_fingerprint_cache`, `ci.ut
 
 ## Adding New Fingerprints
 
-See [`ci/fingerprint/README.md`](../../fingerprint/README.md) for complete documentation on adding new cache types.
+See [`ci/fingerprint/README.md`](../fingerprint/README.md) for complete documentation on adding new cache types.
 
 Quick summary:
 

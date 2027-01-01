@@ -5,10 +5,12 @@ The Rust C++ linter keeps a single crate-level dispatch path in `lib.rs` through
 with all applicable checkers. The implementation is split into small source
 files so edits and reviews no longer happen inside one 7k-line file.
 
-As of FastLED #3288 the Rust crate is the default lint path; the 60 ported
-Python checkers under `ci/lint_cpp/*_checker.py` have been retired (see git
-history for prior art). New checkers go here. The Rust checker chunks are
-grouped by related policy area:
+As of FastLED #3288 the Rust crate is the default lint path. The Python
+checkers ported to Rust were removed from `ci/lint_cpp/` (see git history for
+prior art); `ci/lint_cpp/` still holds `noexcept_checker.py` and
+`driver_enable_define_checker.py`, and `bash lint --no-rust` still runs the
+Python path through `ci/lint_cpp/run_all_checkers.py`. New checkers go here.
+The Rust checker chunks are grouped by related policy area:
 
 - `basic.rs`: serial printf, namespace use in examples, banned macros,
   allocation, static-in-header, include paths, and builtin memcpy checks.
@@ -53,3 +55,23 @@ grouped by related policy area:
   `fl` with the name of a function in `fl::adl_barrier`, and every barrier
   function must be called as `fl::name` in the "every adl_barrier name is
   reachable as fl::name" case of `tests/unit/fl/stl/adl_barrier.cpp` (FastLED#4851).
+- `int_template.rs`: bare `int` as a template argument in production code
+  (FastLED#4540).
+- `file_legal.rs`: `FASTLED-FILE-LEGAL-BEGIN/END` header checks; the policy is in `ci/lint_cpp_rs/file_legal_policy.yaml`.
+- `macro_prefix.rs`: new FastLED-owned macros must use the `FL_` prefix; the
+  `FASTLED_*` names kept in the centralized amnesty are grandfathered.
+- `esp_architecture.rs` and `esp_dependencies.rs`: ESP architecture policy and
+  the native ESP include closure. Both inspect every branch, including
+  inactive `#if` blocks, rather than preprocessing.
+- `bare_legacy.rs`: single-line regex bans ported from the former Python checkers.
+- `public_settings.rs`: public settings pattern check (FastLED#3297).
+- `unity_build.rs` and `unity_build_files.rs`: unity-build structural pass and
+  the `src/fl/build/` build-file checks.
+- `structural_passes.rs`: checks that walk the filesystem once per lint run
+  instead of per file.
+- `singleton_elision.rs`: flags file- and namespace-scope variables that should
+  be wrapped in `fl::Singleton<T>`.
+- `prefer_constexpr.rs`: flags namespace-scope integer constants that should be
+  `constexpr`.
+- `r1_cleanup.rs`: requires `cleanup_R1()` on every reachable exit after a
+  `*_LEAVING_R1_DIRTY` call (AVR).

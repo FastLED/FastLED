@@ -1,6 +1,8 @@
 # SAMD Single-SPI LED Example
 
-This example demonstrates using FastLED with SPI-based LED chipsets on SAMD21 and SAMD51 platforms.
+This page describes using FastLED with SPI-based LED chipsets on SAMD21 and SAMD51 platforms.
+
+Note: there is no sketch in this directory. Use the `addLeds()` lines below in your own sketch.
 
 ## Supported Platforms
 
@@ -48,13 +50,13 @@ VCC      ────────> External 5V power supply (do NOT use board 5V
 | **Adafruit Feather M4** | Pin 23 | Pin 24 | SERCOM1 |
 | **Adafruit Grand Central M4** | Pin 51 (ICSP) | Pin 52 (ICSP) | SERCOM2 |
 
-**Note:** These pins are automatically configured by the example sketch based on the detected board.
+**Note:** Set `DATA_PIN` and `CLOCK_PIN` in your sketch to your board's hardware SPI pins.
 
 ## Usage
 
 ### 1. Select Your LED Chipset
 
-In the sketch, uncomment the line matching your LED chipset:
+In your sketch, use the line matching your LED chipset:
 
 ```cpp
 // Default: APA102 (DotStar)
@@ -84,37 +86,11 @@ Some LED strips have different color orderings. Try these if colors are wrong:
 - `GRB` - Green, Red, Blue
 - `RBG`, `BRG`, `GBR` - Other orderings
 
-### 4. Compile and Upload
-
-```bash
-# Using fbuild
-fbuild deploy -e adafruit_feather_m4
-
-# Or using FastLED build system
-uv run ci/ci-compile.py adafruit_feather_m4 --examples SpecialDrivers/Adafruit/SAMD_SingleSPI
-```
-
-### 5. Monitor Serial Output
-
-Open serial monitor at 115200 baud to see:
-- Board detection
-- Pin configuration
-- FPS counter (updated every 2 seconds)
-
-## Expected Performance
-
-| Platform | Typical FPS | Notes |
-|----------|-------------|-------|
-| **SAMD51** | ~250 FPS | @ 30 LEDs, 120 MHz CPU |
-| **SAMD21** | ~150 FPS | @ 30 LEDs, 48 MHz CPU |
-
-Performance scales with LED count. More LEDs = lower FPS.
-
 ## Implementation Details
 
 ### Single-SPI Architecture
 
-This example uses FastLED's standard single-SPI backend (`SAMDHardwareSPIOutput` class) which leverages the Arduino SPI library:
+SAMD uses FastLED's standard single-SPI backend (`SAMDHardwareSPIOutput` class) which leverages the Arduino SPI library:
 
 - **Initialization:** Uses `::SPI.begin()` from Arduino core
 - **Transmission:** Uses `SPI.beginTransaction()` / `SPI.transfer()` / `SPI.endTransaction()`
@@ -126,19 +102,19 @@ This example uses FastLED's standard single-SPI backend (`SAMDHardwareSPIOutput`
 FastLED includes infrastructure for **Dual-SPI** and **Quad-SPI** on SAMD platforms:
 
 **Files:**
-- `src/platforms/arm/d21/spi_hw_2_samd21.cpp` - SAMD21 Dual-SPI driver
-- `src/platforms/arm/d51/spi_hw_2_samd51.cpp` - SAMD51 Dual-SPI driver (SERCOM-based)
-- `src/platforms/arm/d51/spi_hw_4_samd51.cpp` - SAMD51 Quad-SPI driver (QSPI peripheral)
+- `src/platforms/arm/d21/spi_hw_2_samd21.cpp.hpp` - SAMD21 Dual-SPI driver
+- `src/platforms/arm/d51/spi_hw_2_samd51.cpp.hpp` - SAMD51 Dual-SPI driver (SERCOM-based)
+- `src/platforms/arm/d51/spi_hw_4_samd51.cpp.hpp` - SAMD51 Quad-SPI driver (QSPI peripheral)
 - `src/platforms/arm/sam/spi_device_proxy.h` - Device proxy for bus manager integration
 
 **Status:**
 - ✅ Low-level SERCOM/QSPI drivers fully implemented
 - ✅ Bus manager integration complete
-- ✅ Single-SPI backend fully functional (this example)
+- ✅ Single-SPI backend fully functional
 - ⚠️ Parallel SPI requires hardware testing and validation
 - ⚠️ True multi-lane operation needs hardware-specific approach
 
-**Recommendation:** Use single-SPI mode (this example) for production applications. Parallel SPI infrastructure is experimental and requires hardware validation.
+**Recommendation:** Use single-SPI mode for production applications. Parallel SPI infrastructure is experimental and requires hardware validation.
 
 ## Troubleshooting
 
@@ -167,7 +143,7 @@ FastLED includes infrastructure for **Dual-SPI** and **Quad-SPI** on SAMD platfo
 ### Slow frame rate
 
 1. Reduce `NUM_LEDS` for testing
-2. Remove or increase `delay(20)` in loop()
+2. Remove or shorten any `delay()` in loop()
 3. Verify serial output isn't slowing down loop (comment out Serial.print)
 4. Check power supply can deliver enough current
 5. For SAMD21, consider reducing brightness to reduce data transmission time

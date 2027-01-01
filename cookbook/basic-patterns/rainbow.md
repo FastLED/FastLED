@@ -33,7 +33,7 @@ void rainbow() {
 - `0`: Starting hue (0-255)
 - `255 / NUM_LEDS`: Hue increment per LED
 
-This distributes all 256 hue values evenly across your strip.
+This spreads roughly one full hue cycle across your strip. The delta is an integer, so on strips longer than 255 LEDs `255 / NUM_LEDS` is 0 (one solid color); use a delta of at least 1 there.
 
 ## Moving Rainbow
 
@@ -215,7 +215,8 @@ void chunkRainbow() {
     int chunkSize = 5;
 
     for (int i = 0; i < NUM_LEDS; i += chunkSize) {
-        fill_solid(&leds[i], chunkSize, CHSV(hue + (i * 10), 255, 255));
+        int count = min(chunkSize, NUM_LEDS - i);  // don't write past the end
+        fill_solid(&leds[i], count, CHSV(hue + (i * 10), 255, 255));
     }
 
     hue++;
@@ -276,6 +277,6 @@ hue++;
 ## Next Steps
 
 You've completed the basic patterns! Now explore:
-- [Color Palettes](../../COOKBOOK.md#color-palettes) - Pre-defined color schemes
-- [Noise and Perlin Noise](../../COOKBOOK.md#noise-and-perlin-noise) - Organic animations
-- [Common Recipes](../../COOKBOOK.md#common-recipes) - Popular effects like fire and twinkle
+- [Color Palettes](../intermediate/palettes.md) - Pre-defined color schemes
+- [Noise and Perlin Noise](../intermediate/noise.md) - Organic animations
+- [Common Recipes](../recipes/README.md) - Popular effects like fire and twinkle

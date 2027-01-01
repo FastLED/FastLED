@@ -274,7 +274,7 @@ void noiseBrightness() {
 Noise functions are computationally efficient, but here are some tips:
 
 1. **Reuse values**: If multiple LEDs use the same noise, calculate once
-2. **Adjust spacing**: Larger increments = less smooth but faster
+2. **Adjust spacing**: Larger increments look less smooth (they do not change the cost per call)
 3. **Limit dimensions**: 2D noise is faster than 3D
 4. **Consider frame rate**: Target 30-60 FPS for smooth animation
 
@@ -348,6 +348,8 @@ void noisyMovement() {
 
 CRGB leds[NUM_LEDS];
 CRGBPalette16 currentPalette = OceanColors_p;
+
+void noiseEffect();  // defined below loop()
 
 void setup() {
     FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);

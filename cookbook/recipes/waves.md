@@ -76,7 +76,11 @@ void multiWave() {
 Complex ocean wave simulation with multiple layers:
 
 ```cpp
+// A simplified sketch of the idea; the full effect is in examples/Pacifica
 void pacifica() {
+    // Start each frame from a deep ocean background
+    fill_solid(leds, NUM_LEDS, CRGB(2, 6, 10));
+
     // Four layers of waves
     pacifica_one_layer(1, 26, 100, 11);
     pacifica_one_layer(2, 13, 65, 17);
@@ -91,11 +95,10 @@ void pacifica() {
 }
 
 void pacifica_one_layer(uint8_t layer, uint16_t speed, uint8_t scale, uint8_t offset) {
-    uint16_t dataOffset = layer * NUM_LEDS;
     for (int i = 0; i < NUM_LEDS; i++) {
         uint16_t angle = (millis() / speed) + (i * scale) + offset;
-        uint8_t level = sin8(angle) / 2 + 127;
-        leds[i] += CHSV(200, 255, level);  // Blue-green
+        uint8_t level = sin8(angle) / 4;  // dim, because four layers add up
+        leds[i] += CHSV(140 + layer * 4, 255, level);  // Aqua to blue
     }
 }
 
@@ -176,7 +179,8 @@ void loop() {
 
     for (int i = 0; i < NUM_LEDS; i++) {
         int distance = abs(i - pos);
-        uint8_t brightness = qadd8(sin8((255 / NUM_LEDS) * distance), 50);
+        // Quarter-wave falloff: 255 at pos, dark 8 LEDs away
+        uint8_t brightness = distance < 8 ? cos8(distance * 16) : 0;
         leds[i] = CHSV(0, 255, brightness);
     }
 
@@ -281,8 +285,8 @@ void travelingPeaks() {
         int dist2 = abs(i - peak2);
 
         uint8_t brightness = qadd8(
-            qsub8(255, dist1 * 20),
-            qsub8(255, dist2 * 20)
+            qsub8(255, qmul8(dist1, 20)),
+            qsub8(255, qmul8(dist2, 20))
         );
 
         leds[i] += CHSV(160, 255, brightness);

@@ -9,14 +9,14 @@ This document maps the example sketches, shows how to run them on different targ
   - [Arduino IDE (classic workflow)](#arduino-ide-classic-workflow)
   - [PlatformIO (boards and native host)](#platformio-boards-and-native-host)
   - [Teensy/OctoWS2811](#teensyoctows2811)
-  - [ESP32 / I2S (parallel output)](#esp32--i2s-parallel-output)
+  - [ESP32 Special Drivers (parallel output)](#esp32-special-drivers-parallel-output)
   - [WASM (browser demos + JSON UI)](#wasm-browser-demos--json-ui)
 - [Directory Map (by theme)](#directory-map-by-theme)
   - [Basics and core idioms](#basics-and-core-idioms)
   - [Color, palettes, and HSV](#color-palettes-and-hsv)
   - [Classic 1D effects](#classic-1d-effects)
   - [2D, matrices, mapping](#2d-matrices-mapping)
-  - [FX engine and higher-level utilities](#fx-driver-and-higher-level-utilities)
+  - [FX engine and higher-level utilities](#fx-engine-and-higher-level-utilities)
   - [Audio and reactive demos](#audio-and-reactive-demos)
   - [Storage, SD card, and data](#storage-sd-card-and-data)
   - [Multiple strips, parallel, and high-density](#multiple-strips-parallel-and-high-density)
@@ -113,17 +113,20 @@ This list highlights commonly used examples. It is not exhaustive—browse the f
 
 ### Classic 1D effects
 
-- `Cylon/`, `FxCylon/` — scanning eye; FX variants use higher-level helpers
-- `Fire2012/`, `Fire2012WithPalette/`, `FxFire2012/` — classic fire effect
-- `TwinkleFox/`, `FxTwinkleFox/` — twinkling star fields
-- `Pride2015/`, `FxPride2015/` — rainbow variants
-- `DemoReel100/`, `FxDemoReel100/` — rotating showcase of many patterns
+- `Cylon/`, `Fx/FxCylon/` — scanning eye; FX variants use higher-level helpers
+- `Fire2012/`, `Fire2012WithPalette/`, `Fx/FxFire2012/` — classic fire effect
+- `Fire2023/`, `FireMatrix/`, `FireCylinder/` — newer fire variants, including 2D
+- `TwinkleFox/`, `Fx/FxTwinkleFox/` — twinkling star fields
+- `Pride2015/`, `Fx/FxPride2015/` — rainbow variants
+- `Pacifica/`, `Fx/FxPacifica/` — ocean waves
+- `DemoReel100/`, `Fx/FxDemoReel100/` — rotating showcase of many patterns
 - `Wave/` — 1D wave toolkit
 
 ### 2D, matrices, mapping
 
 - `XYMatrix/` — matrix mapping helpers and layouts
-- `Wave2d/`, `FxWave2d/` — 2D wavefields
+- `Wave2d/`, `Fx/FxWave2d/` — 2D wavefields
+- `Noise/`, `NoisePlayground/`, `NoisePlusPalette/` — noise fields
 - `Blur2d/` — separable blur across a matrix
 - `Downscale/` — render high-res, resample to panel resolution
 - `Animartrix/` — animated matrix patterns and helpers
@@ -131,24 +134,28 @@ This list highlights commonly used examples. It is not exhaustive—browse the f
 
 ### FX engine and higher-level utilities
 
-- `FxEngine/` — scaffolding for composing layers and frames
-- `FxGfx2Video/` — utilities to pipe graphics into frame/video helpers
-- `fx/` under `src/` provides the building blocks used by these examples
+- `Fx/FxEngine/` — scaffolding for composing layers and frames
+- `Fx/FxGfx2Video/` — utilities to pipe graphics into frame/video helpers
+- `src/fl/fx/` provides the building blocks used by these examples
 
 ### Audio and reactive demos
 
-- `Audio/` — audio input + analysis (simple and advanced variants)
+- `Audio/` — three strip segments driven by bass, mid and treble
+- `AudioReactive/`, `BeatDetection/` — reacting to beats and frequency content
+- `AudioUrl/` — audio loaded from a URL
 - `AudioInput/` — I2S microphone input (ESP32 & Teensy, INMP441 compatible)
 - `Ports/PJRCSpectrumAnalyzer/` — Teensy-centric spectrum analyzer
 
 ### Storage, SD card, and data
 
-- `FxSdCard/` — SD-backed media and assets (see `data/` subfolder)
+- `Fx/FxSdCard/` — SD-backed media and assets (see `data/` subfolder)
 
 ### Multiple strips, parallel, and high-density
 
-- `Multiple/` — organize multiple arrays/segments
-- `TeensyParallel/` — multi-output example
+- `Multiple/` — multiple arrays/segments, including `Multiple/ParallelOutputDemo/`
+- `BlinkParallel/`, `ParallelSPI/` — parallel output
+- `Apa102/`, `Apa102HD/`, `HD107/`, `Spi/` — clocked (SPI) LEDs
+- `RGBW/`, `RGBWEmulated/`, `RGBWColorimetric/`, `RGBWW/`, `WS2816/` — white-channel and 16-bit LEDs
 - See `SpecialDrivers/` for platform-specific high-performance drivers (ESP, Teensy, Adafruit)
 
 ### ESP/Teensy/SmartMatrix specifics
@@ -156,6 +163,13 @@ This list highlights commonly used examples. It is not exhaustive—browse the f
 - See `SpecialDrivers/ESP/DriverTest/` for ESP32 driver testing (tests RMT, SPI, I2S, PARLIO, UART, LCD_RGB based on your variant)
 - See `SpecialDrivers/Teensy/` for Teensy parallel drivers (OctoWS2811, ObjectFLED)
 - `SmartMatrix/` — run on SmartMatrix hardware
+
+### Networking, remote control, and updates
+
+- `Asio/` — HTTP client/server and JSON-RPC sketches
+- `Remote/` — remote procedure calls
+- `OTA/` — over-the-air updates
+- `Async/` — async tasks
 
 ### WASM and UI
 
@@ -190,11 +204,11 @@ FastLED now supports flexible `@filter` directives in `.ino` sketch files for co
 **Multi-line YAML format** (explicit):
 ```cpp
 // @filter
-//   - require:
-//     - platform: esp32s3
-//     - memory: large
-//   - exclude:
-//     - platform: avr
+// require:
+//   - platform: esp32
+//   - memory: large
+// exclude:
+//   - board: uno
 // @end-filter
 ```
 
@@ -211,12 +225,13 @@ FastLED now supports flexible `@filter` directives in `.ino` sketch files for co
 - `tgt` → `target`
 - `brd` → `board`
 
-**Logical operators:** `and`, `or`
+**Logical operators:** `and`, `or`, `not`
 
-**Memory tiers** (ordered: low < large < huge):
+**Memory tiers** (ordered: tiny < low < large < huge):
 - `(memory is large)` — matches large AND huge boards
-- `(memory is huge)` — matches only huge boards (ESP32, Teensy 4.x, RP2040, native)
-- `(memory is low)` — matches all boards (every board is >= low)
+- `(memory is huge)` — matches only huge boards (for example ESP32, Teensy 4.x, RP2040, SAMD51, native)
+- `(memory is low)` — matches low, large and huge (excludes tiny boards)
+- `(memory is tiny)` — matches all boards
 
 **Examples:**
 ```cpp
@@ -246,9 +261,9 @@ FastLED now supports flexible `@filter` directives in `.ino` sketch files for co
 - Building a palette-based animation: `ColorPalette` and `ColorTemperature`
 - Making a 1D animation: `Cylon`, `Fire2012`, `TwinkleFox`
 - Driving a panel: `XYMatrix`, then try `Downscale` or `Wave2d`
-- Multi-output / high-density: `OctoWS2811Demo`, `TeensyParallel`
+- Multi-output / high-density: `SpecialDrivers/Teensy/OctoWS2811/OctoWS2811Demo`, `Multiple/ParallelOutputDemo`
 - Browser demo / UI: `wasm`, `UITest`, `Json`
-- Advanced/experimental: `Corkscrew` (in `src/fl`), `Fx*` examples, and `Chromancer`
+- Advanced/experimental: `Corkscrew`, the `Fx/` examples, and `Chromancer`
 
 ---
 
@@ -273,7 +288,7 @@ FastLED now supports flexible `@filter` directives in `.ino` sketch files for co
 
 ## Guidance for C++ Developers
 
-- Many examples are deliberately small; for more reusable building blocks, see `src/fl/` and `src/fx/`
+- Many examples are deliberately small; for more reusable building blocks, see `src/fl/` and `src/fl/fx/`
 - Prefer `fl::` containers, views (`fl::span`), and graphics helpers for portability and quality
 - For UI/remote control on capable targets, use the JSON UI elements (see `src/fl/ui/ui.h`) and WASM bridge (`src/platforms/wasm`)
 
