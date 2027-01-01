@@ -50,6 +50,8 @@ void Rpc::bindAsync(const char* name,
                    fl::function<void(ResponseSend&, const json&)> fn,
                    fl::RpcMode mode) FL_NO_EXCEPT {
     fl::string key(name);
+    // An empty handler or a truncated name is a refused allocation.
+    if (!fn || !(key == name)) return;
 
     detail::RpcEntry entry;
     entry.mTypeTag = detail::TypeTag<void(const json&)>::id();
@@ -73,6 +75,7 @@ void Rpc::bindAsync(const char* name,
         }
     };
     entry.mInvoker = fl::make_shared<PlaceholderInvoker>();
+    if (!entry.isComplete()) return; // out of memory
 
     if (!mRegistry.try_set(key, fl::move(entry))) return;
 }
@@ -84,6 +87,8 @@ void Rpc::bindAsync(const char* name,
 void Rpc::bindStreaming(const char* name, fl::StreamingRpcHandler fn) FL_NO_EXCEPT {
 #if FL_PLATFORM_HAS_LARGE_MEMORY
     fl::string key(name);
+    // An empty handler or a truncated name is a refused allocation.
+    if (!fn || !(key == name)) return;
 
     detail::RpcEntry entry;
     entry.mTypeTag = detail::TypeTag<void(const json&)>::id();
@@ -101,6 +106,7 @@ void Rpc::bindStreaming(const char* name, fl::StreamingRpcHandler fn) FL_NO_EXCE
         }
     };
     entry.mInvoker = fl::make_shared<PlaceholderInvoker>();
+    if (!entry.isComplete()) return; // out of memory
 
     if (!mRegistry.try_set(key, fl::move(entry))) return;
 #else

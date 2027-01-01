@@ -21,6 +21,7 @@
 #include "fl/stl/allocator.h"
 #include "fl/stl/vector.h"
 #include "platforms/esp/32/drivers/spi/ispi_peripheral.h"
+#include "test_malloc_budget.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -629,6 +630,34 @@ FL_TEST_CASE("SpiPeripheralMock - getMicroseconds") {
 
     // Time should advance (may not be exactly 1000us due to scheduling)
     FL_CHECK(t2 > t1);
+}
+
+
+FL_TEST_CASE("SpiPeripheralMock - refused pin routing is reported #5942") {
+    auto &mock = SpiPeripheralMock::instance();
+    mock.reset();
+
+    const int pin = fl_test::firstRefusedKey(
+        [&](int p) { return mock.simulatePinReroute(p); }, 100);
+    FL_REQUIRE_GE(pin, 100);
+    FL_CHECK_EQ(mock.getPinRouting(pin), static_cast<u32>(ISpiPeripheral::kPinRoutingUnknown));
+
+    SpiBusConfig config(pin, 18);
+    bool initialized;
+    {
+        fl_test::MallocBudget deny;
+        initialized = mock.initializeBus(config);
+    }
+    FL_CHECK_FALSE(initialized);
+    FL_CHECK_FALSE(mock.isInitialized());
+    FL_CHECK_EQ(mock.getBusInitializeCount(), 0u);
+    FL_CHECK_EQ(mock.getPinRouting(pin), static_cast<u32>(ISpiPeripheral::kPinRoutingUnknown));
+
+    FL_REQUIRE(mock.initializeBus(config));
+    FL_CHECK_NE(mock.getPinRouting(pin), static_cast<u32>(ISpiPeripheral::kPinRoutingUnknown));
+    mock.reset();
+    FL_CHECK_EQ(mock.getPinRouting(pin), static_cast<u32>(ISpiPeripheral::kPinRoutingUnknown));
+    FL_CHECK_FALSE(mock.isInitialized());
 }
 
 } // FL_TEST_FILE

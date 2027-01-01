@@ -8,6 +8,7 @@
 #include "fl/stl/stdio.h"            // for snprintf
 #include "fl/stl/string.h"           // for string
 #include "fl/stl/string_view.h"          // for string_view
+#include "test_malloc_budget.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -204,6 +205,34 @@ FL_TEST_CASE("string::intern() - method chaining") {
 
     // Should return reference to self for chaining
     FL_CHECK(&result == &s);
+}
+
+
+FL_TEST_CASE("StringInterner returns the string it cannot cache #5941") {
+    fl::StringInterner interner;
+    bool sawUncached = false;
+    for (int i = 0; i < 64 && !sawUncached; ++i) {
+        fl::string text = "this_is_a_long_string_that_exceeds_the_sso_threshold_of_64_bytes_number_";
+        text += fl::to_string(i);
+        for (int allowed = 0; allowed < 16; ++allowed) {
+            const fl::size before = interner.size();
+            fl::string result;
+            bool refused;
+            {
+                fl_test::MallocBudget budget(allowed);
+                result = interner.intern(text.c_str());
+                refused = budget.refused();
+            }
+            if (refused && result == text && interner.size() == before) {
+                sawUncached = true;
+                FL_CHECK(interner.intern(text.c_str()) == text);
+                FL_CHECK_EQ(interner.size(), before + 1);
+                break;
+            }
+            if (interner.size() != before) break;
+        }
+    }
+    FL_CHECK(sawUncached);
 }
 
 } // FL_TEST_FILE

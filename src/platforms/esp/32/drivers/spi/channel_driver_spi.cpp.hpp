@@ -339,7 +339,10 @@ void ChannelEngineSpi::configureMultiLanePins(
 #endif
 
     // Store the configuration
-    if (!mMultiLaneConfigs.try_set(pinConfig.data0_pin, MultiLanePinConfig(pinConfig))) return;
+    if (!mMultiLaneConfigs.try_set(pinConfig.data0_pin, MultiLanePinConfig(pinConfig))) {
+        FL_WARN("ChannelEngineSpi: out of memory, pin " << pinConfig.data0_pin << " stays single-lane");
+        return;
+    }
     FL_DBG("ChannelEngineSpi: Multi-lane configuration stored for pin " << pinConfig.data0_pin);
 }
 

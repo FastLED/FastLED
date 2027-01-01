@@ -3,6 +3,7 @@
 
 #include "test.h"
 #include "fl/stl/cstring.h"
+#include "test_malloc_budget.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -13,6 +14,11 @@ static fl::span<const uint8_t> asSpan(const char* s) {
 }
 
 using namespace fl;
+
+namespace {
+HttpRequestPtrConst take(HttpRequestParser &parser) { return parser.getRequest(); }
+HttpResponsePtrConst take(HttpResponseParser &parser) { return parser.getResponse(); }
+} // namespace
 
 FL_TEST_CASE("HttpRequestParser - Simple GET request") {
     HttpRequestParser parser;
@@ -487,6 +493,57 @@ FL_TEST_CASE("HttpResponseParser - Rejects invalid status codes and Content-Leng
         FL_CHECK_FALSE(parser.getResponse());
         FL_CHECK_FALSE(parser.hasError());
     }
+}
+
+
+namespace {
+// Feeds `message` with `allowed` allocations, for every `allowed` until nothing
+// is refused. A message accepted without error must have all of its headers.
+template <class Parser>
+void checkHeaderRefusal(const char *head) {
+    fl::string message = head;
+    for (int i = 0; i < 20; ++i) {
+        message += "X-";
+        message += fl::to_string(i);
+        message += ": v\r\n";
+    }
+    message += "\r\n";
+
+    bool sawError = false;
+    bool complete = false;
+    for (int allowed = 0; allowed < 4096 && !complete; ++allowed) {
+        Parser parser;
+        bool refused;
+        {
+            fl_test::MallocBudget budget(allowed);
+            parser.feed(asSpan(message.c_str()));
+            refused = budget.refused();
+        }
+        if (parser.isComplete() && parser.hasError()) {
+            sawError = true;
+            FL_CHECK(!take(parser));  // nothing partial is handed out
+            parser.feed(asSpan(message.c_str()));
+            FL_CHECK(parser.isComplete());
+            FL_CHECK_FALSE(parser.hasError());
+        }
+        if (!refused) {
+            complete = true;
+            auto parsed = take(parser);
+            FL_REQUIRE(parsed);
+            FL_CHECK_EQ(parsed->headers.size(), 20u);
+        }
+    }
+    FL_CHECK(complete);
+    FL_CHECK(sawError);
+}
+} // namespace
+
+FL_TEST_CASE("HttpRequestParser fails a request whose header cannot be stored #5941") {
+    checkHeaderRefusal<HttpRequestParser>("GET / HTTP/1.1\r\n");
+}
+
+FL_TEST_CASE("HttpResponseParser fails a response whose header cannot be stored #5941") {
+    checkHeaderRefusal<HttpResponseParser>("HTTP/1.1 200 OK\r\n");
 }
 
 } // FL_TEST_FILE

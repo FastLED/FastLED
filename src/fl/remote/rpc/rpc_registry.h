@@ -60,6 +60,14 @@ struct RpcEntry {
     StreamingRpcHandler mStreamingFn;
     bool mIsStreaming = false;
 #endif
+
+    /// False if an allocation the dispatcher dereferences was refused.
+    bool isComplete() const FL_NO_EXCEPT {
+#if FL_PLATFORM_HAS_LARGE_MEMORY
+        if (!mSchemaGenerator) return false;
+#endif
+        return static_cast<bool>(mInvoker);
+    }
 };
 
 // =============================================================================

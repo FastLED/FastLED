@@ -10,6 +10,16 @@
 #include "fl/log/log.h"
 #include "fl/task/executor.h"
 #include "test.h"
+#include "test_malloc_budget.h"
+#include "platforms/is_platform.h"
+#ifndef FL_IS_WIN
+// IWYU pragma: begin_keep
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+// IWYU pragma: end_keep
+#endif
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -150,5 +160,144 @@ FL_TEST_CASE("HTTP server answers loopback requests") {
     FL_CHECK_EQ(failed, 0);
     FL_CHECK_EQ(passed, 3);
 }
+
+
+#ifndef FL_IS_WIN
+namespace {
+struct LoopbackClient {
+    int fd = -1;
+    explicit LoopbackClient(int port) {
+        fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_port = htons(static_cast<uint16_t>(port));
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (::connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) { // ok reinterpret cast
+            ::close(fd);
+            fd = -1;
+        }
+        // server.update() has already run, so a reply is waiting or never comes.
+        timeval timeout{0, 20000};
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    }
+    ~LoopbackClient() {
+        if (fd >= 0) ::close(fd);
+    }
+    bool write(const fl::string &data) {
+        return ::send(fd, data.c_str(), data.size(), 0) == static_cast<ssize_t>(data.size());
+    }
+    fl::string read() {
+        fl::string result;
+        char buffer[256];
+        for (;;) {
+            const ssize_t got = ::recv(fd, buffer, sizeof(buffer), 0);
+            if (got <= 0) return result;
+            result.append(buffer, static_cast<fl::size>(got));
+        }
+    }
+};
+} // namespace
+
+FL_TEST_CASE("HTTP server never dispatches a request with a dropped entry #5941") {
+    fl::HttpServer server;
+    int calls = 0;
+    int shortCalls = 0;
+    server.get("/all", [&](const fl::http_request &req) {
+        ++calls;
+        for (int i = 0; i < 20; ++i) {
+            fl::string name = "q";
+            name += fl::to_string(i);
+            fl::string header = "X-";
+            header += fl::to_string(i);
+            if (!req.query(name) || !req.header(header)) {
+                ++shortCalls;
+                break;
+            }
+        }
+        return fl::http_response::ok("done");
+    });
+    FL_REQUIRE_MESSAGE(server.start(47802), server.last_error());
+
+    fl::string request = "GET /all?q0=v";
+    for (int i = 1; i < 20; ++i) {
+        request += "&q";
+        request += fl::to_string(i);
+        request += "=v";
+    }
+    request += " HTTP/1.1\r\n";
+    for (int i = 0; i < 20; ++i) {
+        request += "X-";
+        request += fl::to_string(i);
+        request += ": v\r\n";
+    }
+    request += "\r\n";
+
+    int rejected = 0;
+    bool complete = false;
+    for (int allowed = 0; allowed < 4096 && !complete; ++allowed) {
+        LoopbackClient client(47802);
+        FL_REQUIRE_GE(client.fd, 0);
+        server.update();  // accept
+        FL_REQUIRE(client.write(request));
+        const int before = calls;
+        bool refused;
+        {
+            fl_test::MallocBudget budget(allowed);
+            server.update();
+            refused = budget.refused();
+        }
+        server.update();
+        const fl::string reply = client.read();
+        if (calls == before && reply.find("400") != fl::string::npos) ++rejected;
+        if (!refused) {
+            complete = true;
+            FL_CHECK_EQ(calls, before + 1);
+        }
+    }
+    FL_CHECK(complete);
+    FL_CHECK_GT(rejected, 0);
+    FL_CHECK_EQ(shortCalls, 0);
+    server.stop();
+}
+
+FL_TEST_CASE("HTTP server answers a request line it cannot parse #5941") {
+    fl::HttpServer server;
+    FL_REQUIRE_MESSAGE(server.start(47804), server.last_error());
+    LoopbackClient client(47804);
+    FL_REQUIRE_GE(client.fd, 0);
+    server.update();
+    FL_REQUIRE(client.write("GET\r\n\r\n"));
+    server.update();
+    server.update();
+    FL_CHECK(client.read().find(" 400 ") != fl::string::npos);
+    server.stop();
+}
+
+FL_TEST_CASE("HTTP server answers 500 when a response header cannot be stored #5941") {
+    fl::HttpServer server;
+    server.get("/headers", [](const fl::http_request &) {
+        fl::http_response response = fl::http_response::ok("body");
+        {
+            fl_test::MallocBudget deny;
+            for (int i = 0; i < 64; ++i) {
+                fl::string name = "X-";
+                name += fl::to_string(i);
+                response.header(name, "v");
+            }
+        }
+        response.status(200);  // must not hide the lost header
+        return response;
+    });
+    FL_REQUIRE_MESSAGE(server.start(47803), server.last_error());
+    LoopbackClient client(47803);
+    FL_REQUIRE_GE(client.fd, 0);
+    server.update();
+    FL_REQUIRE(client.write("GET /headers HTTP/1.1\r\n\r\n"));
+    server.update();
+    server.update();
+    FL_CHECK(client.read().find(" 500 ") != fl::string::npos);
+    server.stop();
+}
+#endif // !FL_IS_WIN
 
 } // FL_TEST_FILE

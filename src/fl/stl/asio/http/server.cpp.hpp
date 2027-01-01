@@ -477,7 +477,7 @@ size_t Server::process_requests() FL_NO_EXCEPT {
         // Try to read request
         optional<Request> req = read_request(client);
         if (client.badRequest) {
-            send_response(client.fd, Response::bad_request("Invalid Content-Length or Transfer-Encoding"));
+            send_response(client.fd, Response::bad_request("Invalid or unreadable request"));
             close_client(index);
             requests_processed++;
             continue;
@@ -532,7 +532,12 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
     }
 #endif
 
+    const size_t buffered = client.buffer.size();
     client.buffer.append(buffer, static_cast<size_t>(bytes));
+    if (client.buffer.size() != buffered + static_cast<size_t>(bytes)) {
+        client.badRequest = true; // out of memory: these bytes are lost
+        return nullopt;
+    }
 
     // Check if we have complete HTTP request (ends with \r\n\r\n)
     size_t header_end = client.buffer.find("\r\n\r\n");
@@ -548,6 +553,7 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
     vector<string> lines = split(header_section, '\n');
 
     if (lines.empty()) {
+        client.badRequest = true;
         return nullopt;
     }
 
@@ -555,6 +561,7 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
     string request_line = trim(lines[0]);
     vector<string> parts = split(request_line, ' ');
     if (parts.size() < 3) {
+        client.badRequest = true;
         return nullopt;
     }
 

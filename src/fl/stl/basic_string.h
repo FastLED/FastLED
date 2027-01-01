@@ -243,8 +243,8 @@ class basic_string {
         if (len == 0) {
             return *this;
         }
-        mLength = len;
         if (len + 1 <= mInlineCapacity) {
+            mLength = len;
             if (!isInline()) {
                 mStorage.reset();
             }
@@ -254,7 +254,10 @@ class basic_string {
             }
             inlineBufferPtr()[len] = '\0';
         } else {
-            mStorage = NotNullStringHolderPtr(fl::make_shared<StringHolder>(len));
+            StringHolderPtr holder = fl::make_shared<StringHolder>(len);
+            if (!holder || !holder->data()) return *this; // out of memory
+            mStorage = NotNullStringHolderPtr(holder);
+            mLength = len;
             NotNullStringHolderPtr& ptr = heapData();
             fl::size i = 0;
             for (auto it = first; it != last; ++it, ++i) {

@@ -371,6 +371,10 @@ public:
                         const fl::vector<fl::string>& tags,
                         fl::RpcMode mode = fl::RpcMode::SYNC) FL_NO_EXCEPT {
         fl::string key(name);
+        // An empty handler or a truncated name is a refused allocation.
+        if (!fn || !(key == name)) {
+            return false;
+        }
         auto it = mRegistry.find(key);
         if (it != mRegistry.end()) {
             if (it->second.mTypeTag != detail::TypeTag<Sig>::id()) {
@@ -400,6 +404,9 @@ public:
         entry.mDescription = description;
         entry.mTags = tags;
         entry.mMode = mode;
+        if (!entry.isComplete() || !entry.mTypedCallable) {
+            return false; // out of memory
+        }
 
 #if FL_PLATFORM_HAS_LARGE_MEMORY
         if (!paramNames.empty()) {

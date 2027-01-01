@@ -8,6 +8,8 @@
 #include "fl/system/pins.h"
 #include "fl/stl/vector.h"
 #include "platforms/stub/stub_gpio.h"
+#include "platforms/stub/Arduino.h"
+#include "test_malloc_budget.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -1027,6 +1029,103 @@ FL_TEST_CASE("pinMap_skips_negative_pins") {
 
 FL_TEST_CASE("pinMap_empty_span") {
     fl::pinMap(fl::span<fl::PinInfo>());
+}
+
+FL_TEST_CASE("stub analog values: refused injection is reported #5942") {
+    clearAnalogValues();
+    FL_REQUIRE(setAnalogValue(1000, 11));
+    const int pin = fl_test::firstRefusedKey(
+        [](int p) { return setAnalogValue(p, 22); }, 1001);
+    FL_REQUIRE_GE(pin, 1001);
+    FL_CHECK_EQ(getAnalogValue(pin), -1);  // no phantom entry
+    bool updated;
+    {
+        fl_test::MallocBudget deny;
+        updated = setAnalogValue(1000, 33);
+    }
+    FL_CHECK_TRUE(updated);
+    FL_CHECK_EQ(getAnalogValue(1000), 33);
+    FL_REQUIRE(setAnalogValue(pin, 44));
+    FL_CHECK_EQ(getAnalogValue(pin), 44);
+    clearAnalogValues();
+    FL_CHECK_EQ(getAnalogValue(1000), -1);
+}
+
+FL_TEST_CASE("stub GPIO: a refused pin state still reaches the edge callback #5942") {
+    const int pin = fl_test::firstRefusedKey([](int p) {
+        fl::stub::setPinState(p, true);
+        return fl::stub::getPinState(p);
+    }, 2000);
+    FL_REQUIRE_GE(pin, 2000);
+    int calls = 0;
+    FL_REQUIRE(fl::stub::setPinEdgeCallback(pin, [&calls](bool, fl::u32) FL_NO_EXCEPT { ++calls; }));
+    {
+        fl_test::MallocBudget deny;
+        fl::stub::setPinState(pin, true);
+    }
+    FL_CHECK_EQ(calls, 1);
+    FL_CHECK_FALSE(fl::stub::getPinState(pin));
+    fl::stub::setPinState(pin, true);
+    FL_CHECK_TRUE(fl::stub::getPinState(pin));
+    fl::stub::clearPinEdgeCallback(pin);
+}
+
+FL_TEST_CASE("stub GPIO: refused edge callback is reported and never called #5942") {
+    int calls = 0;
+    const int pin = fl_test::firstRefusedKey([&calls](int p) {
+        return fl::stub::setPinEdgeCallback(
+            p, [&calls](bool, fl::u32) FL_NO_EXCEPT { ++calls; });
+    }, 3000);
+    FL_REQUIRE_GE(pin, 3000);
+    fl::stub::setPinState(pin, true);
+    FL_CHECK_EQ(calls, 0);
+    FL_REQUIRE(fl::stub::setPinEdgeCallback(pin, [&calls](bool, fl::u32) FL_NO_EXCEPT { ++calls; }));
+    fl::stub::setPinState(pin, false);
+    FL_CHECK_EQ(calls, 1);
+    for (int p = 3000; p <= pin; ++p) fl::stub::clearPinEdgeCallback(p);
+}
+
+FL_TEST_CASE("stub GPIO: refused edge capture records nothing #5942") {
+    const fl::u8 byte = 0xA5;
+    const fl::ChipsetTimingConfig timing =
+        fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
+    const fl::span<const fl::u8> data(&byte, 1);
+    int calls = 0;
+    int pin = -1;
+    // Arm with no memory, then drive the wire with memory: a pin that was armed
+    // records, the pin whose arm was refused does not.
+    for (int p = 4000; p < 4512 && pin < 0; ++p) {
+        {
+            fl_test::MallocBudget deny;
+            fl::stub::armPinEdges(p);
+        }
+        fl::stub::simulateWS2812Output(p, data, timing);
+        if (fl::stub::getEdgeCount(p) == 0) pin = p;
+    }
+    FL_REQUIRE_GE(pin, 4000);
+
+    fl::EdgeTime edge;
+    edge.ns = 400;
+    edge.high = 1u;
+    const int injected = fl_test::firstRefusedKey([&](int p) {
+        fl::stub::injectEdges(p, fl::span<const fl::EdgeTime>(&edge, 1));
+        return fl::stub::getEdgeCount(p) > 0;
+    }, 5000);
+    FL_REQUIRE_EQ(injected, 5000);
+    FL_REQUIRE(fl::stub::setPinEdgeCallback(injected, [&calls](bool, fl::u32) FL_NO_EXCEPT { ++calls; }));
+    {
+        fl_test::MallocBudget deny;
+        fl::stub::simulateWS2812Output(injected, data, timing);
+    }
+    FL_CHECK_EQ(calls, 16);  // the wire still toggles
+    FL_CHECK_EQ(fl::stub::getEdgeCount(injected), 0u);
+    fl::stub::clearPinEdgeCallback(injected);
+
+    fl::stub::armPinEdges(pin);
+    fl::stub::simulateWS2812Output(pin, data, timing);
+    FL_CHECK_EQ(fl::stub::getEdgeCount(pin), 16u);
+    fl::stub::clearPinEdges(pin);
+    FL_CHECK_EQ(fl::stub::getEdgeCount(pin), 0u);
 }
 
 } // FL_TEST_FILE

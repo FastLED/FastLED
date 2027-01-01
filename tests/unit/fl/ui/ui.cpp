@@ -35,6 +35,8 @@
 #include "fl/stl/type_traits.h"
 #include "fl/stl/unique_ptr.h"
 #include "fl/stl/weak_ptr.h"
+#include "test_malloc_budget.h"
+#include "platforms/shared/ui/json/json_console.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 using namespace fl;
@@ -1279,6 +1281,64 @@ FL_TEST_CASE("UI Bug - Memory Corruption") {
         // Process pending updates again to verify everything still works
         fl::processJsonUiPendingUpdates();
     } // Components go out of scope here and should be properly destroyed
+}
+
+
+FL_TEST_CASE("JsonConsole looks up the whole component name") {
+    fl::string output;
+    fl::JsonConsole console([]() { return 0; }, []() { return -1; },
+                            [&](const char *text) { output += text; });
+    console.updateComponentMapping("[{\"name\":\"slide\",\"id\":1}]");
+    console.executeCommand("slider: 1");
+    FL_CHECK(output.find("not found") != fl::string::npos);
+    FL_CHECK(output.find("slider") != fl::string::npos);
+}
+
+FL_TEST_CASE("JsonConsole skips a component mapping it cannot store #5941") {
+    fl::JsonConsole console([]() { return 0; }, []() { return -1; },
+                            [](const char *) {});
+    fl::string json = "[";
+    for (int i = 0; i < 24; ++i) {
+        if (i) json += ",";
+        json += "{\"name\":\"c";
+        json += fl::to_string(i);
+        json += "\",\"id\":";
+        json += fl::to_string(i);
+        json += "}";
+    }
+    json += "]";
+    auto mapped = [&](int i) {
+        fl::sstream out;
+        console.dump(out);
+        fl::string entry = "\"c";
+        entry += fl::to_string(i);
+        entry += "\" -> ID ";
+        entry += fl::to_string(i);
+        entry += "\n";
+        return out.str().find(entry) != fl::string::npos;
+    };
+
+    bool sawPartial = false;
+    bool complete = false;
+    for (int allowed = 0; allowed < 4096 && !complete; ++allowed) {
+        bool refused;
+        {
+            fl_test::MallocBudget budget(allowed);
+            console.updateComponentMapping(json.c_str());
+            refused = budget.refused();
+        }
+        int count = 0;
+        for (int i = 0; i < 24; ++i) count += mapped(i) ? 1 : 0;
+        if (count > 0 && count < 24) {
+            sawPartial = true;
+            // What was stored is usable; what was refused stays unknown.
+            FL_CHECK(mapped(0));
+        }
+        complete = !refused;
+    }
+    FL_CHECK(complete);
+    FL_CHECK(sawPartial);
+    for (int i = 0; i < 24; ++i) FL_CHECK(mapped(i));
 }
 
 } // FL_TEST_FILE

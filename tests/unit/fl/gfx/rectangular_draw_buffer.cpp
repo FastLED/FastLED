@@ -8,6 +8,7 @@
 #include "test.h"
 #include "fl/gfx/rgbw.h"
 #include "fl/stl/span.h"
+#include "test_malloc_budget.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -208,5 +209,37 @@ FL_TEST_CASE("Rectangular Buffer queue tests") {
         }
     }
 };
+
+
+FL_TEST_CASE("RectangularDrawBuffer publishes no partial segment map #5941") {
+    const int strips = 60;  // more than the 50 slots the constructor reserves
+    int refusals = 0;
+    for (int allowed = 0; allowed < 8; ++allowed) {
+        fl::RectangularDrawBuffer buffer;
+        auto queueAll = [&]() {
+            buffer.onQueuingStart();
+            for (int pin = 0; pin < strips; ++pin) {
+                buffer.queue(fl::DrawItem(static_cast<fl::u8>(pin), 1, false));
+            }
+        };
+        queueAll();
+        bool done;
+        {
+            fl_test::MallocBudget budget(allowed);
+            done = buffer.onQueuingDone();
+        }
+        // A lookup of a missing pin asserts, so read the segment map itself.
+        FL_CHECK_EQ(buffer.mPinToLedSegment.size(),
+                    done ? static_cast<fl::size>(strips) : 0u);
+        if (done) break;
+        ++refusals;
+        queueAll();  // the next frame recovers
+        FL_REQUIRE(buffer.onQueuingDone());
+        for (int pin = 0; pin < strips; ++pin) {
+            FL_CHECK_EQ(buffer.getLedsBufferBytesForPin(static_cast<fl::u8>(pin), false).size(), 3u);
+        }
+    }
+    FL_CHECK_GT(refusals, 0);
+}
 
 } // FL_TEST_FILE

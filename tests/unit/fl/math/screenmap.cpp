@@ -311,6 +311,7 @@ FL_TEST_CASE("ScreenMap v2 JSON parsing — EL geometry remains shape-native") {
 
 // Grouped tests
 #include "tests/unit/fl/math/xymap.hpp"
+#include "test_malloc_budget.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -446,6 +447,64 @@ FL_TEST_CASE("ScreenMap v2 emission does not invent a pin") {
     FL_CHECK_EQ(again.size(), fl::size(3));
     FL_CHECK_EQ(again["b"].getLength(), fl::u32(2));
     FL_CHECK(again["b"][1].x == 1.0f);
+}
+
+
+namespace {
+// Parses `json` with `allowed` allocations, for every `allowed` until nothing
+// is refused. Each result is either refused or holds both strips in full.
+void checkScreenMapRefusal(const char *json) {
+    bool sawOutOfMemory = false;
+    bool complete = false;
+    for (int allowed = 0; allowed < 4096 && !complete; ++allowed) {
+        fl::flat_map<fl::string, fl::ScreenMap> maps;
+        fl::string error;
+        bool parsed;
+        bool refused;
+        {
+            fl_test::MallocBudget budget(allowed);
+            parsed = fl::ScreenMap::ParseJson(json, &maps, &error);
+            refused = budget.refused();
+        }
+        if (error == "Out of memory") {
+            sawOutOfMemory = true;
+            FL_CHECK_FALSE(parsed);
+        }
+        if (parsed) {
+            FL_CHECK_EQ(maps.size(), 2u);
+            for (const auto &entry : maps) {
+                FL_CHECK_EQ(entry.second.getLength(), 2u);
+            }
+        }
+        if (!refused) {
+            complete = true;
+            FL_REQUIRE(parsed);
+        }
+    }
+    FL_CHECK(complete);
+    FL_CHECK(sawOutOfMemory);
+}
+} // namespace
+
+FL_TEST_CASE("ScreenMap v1 parse reports a strip it cannot store #5941") {
+    checkScreenMapRefusal(R"({"map":{"a":{"x":[0,1],"y":[0,1]},"b":{"x":[2,3],"y":[2,3]}}})");
+}
+
+FL_TEST_CASE("ScreenMap v2 parse reports a segment it cannot store #5941") {
+    checkScreenMapRefusal(R"({"version":2,"segments":[
+        {"id":"a","x":[0,1],"y":[0,1]},{"id":"b","x":[2,3],"y":[2,3]}]})");
+}
+
+FL_TEST_CASE("ScreenMap lookup of a missing name changes nothing #5941") {
+    fl::ScreenMap screenmap(3);
+    fl::string error;
+    FL_CHECK_FALSE(fl::ScreenMap::ParseJson(
+        R"({"map":{"a":{"x":[0],"y":[0]}}})", "missing", &screenmap, &error));
+    FL_CHECK_EQ(screenmap.getLength(), 3u);
+    FL_CHECK_EQ(error, "ScreenMap not found: missing");
+    FL_CHECK(fl::ScreenMap::ParseJson(
+        R"({"map":{"a":{"x":[0],"y":[0]}}})", "a", &screenmap, &error));
+    FL_CHECK_EQ(screenmap.getLength(), 1u);
 }
 
 }
