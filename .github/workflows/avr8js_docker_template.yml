@@ -147,6 +147,8 @@ jobs:
           python-version-file: ".python-version"
 
       - name: Install project dependencies
+        env:
+          UV_HTTP_RETRIES: "5"
         run: uv sync
 
       - name: "Build and emulate ${{ inputs.sketch }} on ${{ inputs.platform_display }}"

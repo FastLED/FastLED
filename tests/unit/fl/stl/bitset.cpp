@@ -3,6 +3,7 @@
 #include "test.h"
 #include "fl/stl/move.h"
 #include "fl/stl/int.h"
+#include "fl/stl/malloc.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -382,6 +383,95 @@ FL_TEST_CASE("fl::bitset_inlined<16> - comparison operators") {
         FL_CHECK(bs3 >= bs1);
         FL_CHECK_FALSE(bs1 >= bs3);
     }
+}
+
+namespace {
+bool refuseBitsetMalloc(size_t) FL_NO_EXCEPT { return false; }
+
+// Every allocation fails while this object lives.
+struct OutOfMemory {
+    OutOfMemory() FL_NO_EXCEPT { fl::libc_impl::set_malloc_hook(refuseBitsetMalloc); }
+    ~OutOfMemory() FL_NO_EXCEPT { fl::libc_impl::set_malloc_hook(nullptr); }
+};
+} // namespace
+
+FL_TEST_CASE("bitset_dynamic that cannot grow keeps its bits #5881") {
+    bitset_dynamic bs(20);
+    bs.set(3);
+    bs.set(19);
+    {
+        OutOfMemory oom;
+        FL_CHECK_FALSE(bs.resize(100));
+        FL_CHECK_EQ(bs.size(), 20u);
+        bs.set(99);
+        bs.flip(99);
+        bs.push_back();  // still fits into the second block
+        FL_CHECK_EQ(bs.size(), 21u);
+        bs.assign(100, true);
+        FL_CHECK_EQ(bs.size(), 21u);
+        FL_CHECK_EQ(bs.count(), 21u);
+        FL_CHECK_FALSE(bs.test(99));
+        FL_CHECK_EQ(bs.find_first(true, 99), -1);
+        FL_CHECK(bs.resize(4));  // getting smaller always works
+        FL_CHECK_EQ(bs.count(), 4u);
+        FL_CHECK(bs.all());
+    }
+    FL_CHECK(bs.resize(100));
+    FL_CHECK_EQ(bs.count(), 4u);  // the new bits are 0
+}
+
+FL_TEST_CASE("bitset_dynamic copies are empty when memory runs out #5881") {
+    bitset_dynamic big(100);
+    big.set(99);
+    bitset_dynamic small(8);
+    small.set(1);
+    OutOfMemory oom;
+    bitset_dynamic sized(100);
+    FL_CHECK_EQ(sized.size(), 0u);
+    bitset_dynamic copy(big);
+    FL_CHECK_EQ(copy.size(), 0u);
+    FL_CHECK_FALSE(copy.test(99));
+    FL_CHECK_EQ((big & big).size(), 0u);
+    FL_CHECK_EQ((big | big).size(), 0u);
+    FL_CHECK_EQ((big ^ big).size(), 0u);
+    FL_CHECK_EQ((~big).size(), 0u);
+    big = small;  // fits into the old blocks
+    FL_CHECK_EQ(big.size(), 8u);
+    FL_CHECK_EQ(big.count(), 1u);
+    bitset_dynamic other(fl::move(big));
+    big = other;  // needs new blocks
+    FL_CHECK_EQ(big.size(), 0u);
+}
+
+FL_TEST_CASE("bitset_dynamic refuses a size whose block count would wrap #5881") {
+    bitset_dynamic bs(20);
+    bs.set(19);
+    OutOfMemory oom;
+    FL_CHECK_FALSE(bs.resize(0xffffffffu));
+    FL_CHECK_EQ(bs.size(), 20u);
+    FL_CHECK(bs.test(19));
+}
+
+FL_TEST_CASE("inlined bitset that cannot grow keeps its inline bits #5881") {
+    fl::bitset<16> bs;
+    bs.set(3);
+    {
+        OutOfMemory oom;
+        FL_CHECK_FALSE(bs.resize(100));
+        bs.set(99);
+        FL_CHECK_EQ(bs.size(), 16u);
+        FL_CHECK(bs.test(3));
+        FL_CHECK_FALSE(bs.test(99));
+        bs.assign(100, true);
+        FL_CHECK_EQ(bs.count(), 16u);
+        fl::bitset<16> sized(100);
+        FL_CHECK_EQ(sized.size(), 16u);
+        sized.set(5);
+        FL_CHECK(sized.test(5));
+    }
+    FL_CHECK(bs.resize(100));
+    FL_CHECK_EQ(bs.size(), 100u);
+    FL_CHECK_EQ(bs.count(), 16u);
 }
 
 } // FL_TEST_FILE

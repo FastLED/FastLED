@@ -711,7 +711,9 @@ public:
             // Convert to regular json_array (needs a copy/conversion)
             auto arr = mValue->clone_array();
             if (arr) {
-                mValue = fl::make_shared<json_value>(fl::move(*arr));
+                auto converted = fl::make_shared<json_value>(fl::move(*arr));
+                if (!converted) return json();
+                mValue = fl::move(converted);
             }
         }
         // Get pointer directly to avoid copying - fixes silent mutation bug
@@ -720,9 +722,12 @@ public:
             // Ensure the array is large enough
             if (idx >= arrPtr->size()) {
                 for (size_t i = arrPtr->size(); i <= idx; i++) {
-                    arrPtr->push_back(fl::make_shared<json_value>(nullptr));
+                    auto child = fl::make_shared<json_value>(nullptr);
+                    if (!child) break;  // never store an empty element
+                    arrPtr->push_back(fl::move(child));
                 }
             }
+            if (idx >= arrPtr->size()) return json();  // out of memory
             return json((*arrPtr)[idx]);
         }
         return json(nullptr);
@@ -752,24 +757,21 @@ public:
     }
     
     json operator[](const fl::string &key) FL_NO_EXCEPT {
-        if (!mValue || !mValue->is_object()) {
-            mValue = fl::make_shared<json_value>(json_object{});
+        auto object = mValue;
+        if (!object || !object->is_object()) {
+            object = fl::make_shared<json_value>(json_object{});
         }
-        // FastLED#3588: make_shared may degrade to empty under OOM.
-        if (!mValue) { return json(nullptr); }
-        // Get reference to the json_value
-        auto objPtr = mValue->data.ptr<json_object>();
-        if (objPtr) {
-            // If key doesn't exist, create a new json_value and insert it
-            if (objPtr->find(key) == objPtr->end()) {
-                (*objPtr)[key] = fl::make_shared<json_value>(nullptr);
-            }
-            // Return a new json object that wraps the shared_ptr to the json_value
-            return json((*objPtr)[key]);
-        }
-        // Should not happen if mValue is properly initialized as an object
-        //return *reinterpret_cast<json*>(&get_null_value());
-        return json(nullptr);
+        if (!object) return json();
+        auto *entries = object->data.ptr<json_object>();
+        if (!entries) return json();
+        auto found = entries->find(key);
+        if (found != entries->end() && found->second) return json(found->second);
+        auto child = fl::make_shared<json_value>(nullptr);
+        if (!child) return json();
+        json result(child);
+        if (!entries->try_set(key, fl::move(child))) return json();
+        mValue = fl::move(object);
+        return result;
     }
     
     const json operator[](const fl::string &key) const FL_NO_EXCEPT {
@@ -873,25 +875,17 @@ public:
     
     // Set methods for building objects
     void set(const fl::string& key, const json& value) FL_NO_EXCEPT {
-        if (!mValue || !mValue->is_object()) {
-            mValue = fl::make_shared<json_value>(json_object{});
+        auto object = mValue;
+        if (!object || !object->is_object()) {
+            object = fl::make_shared<json_value>(json_object{});
         }
-        // FastLED#3588: make_shared degrades to an empty shared_ptr under
-        // OOM, so mValue can be null here — dereferencing it would read
-        // through null. Degrade gracefully (the set becomes a no-op).
-        if (!mValue) {
-            return;
-        }
-        // Directly assign the value to the object without going through json::operator[]
-        auto objPtr = mValue->data.ptr<json_object>();
-        if (objPtr) {
-            // Create or update the entry directly
-            if (value.mValue) {
-                (*objPtr)[key] = value.mValue;
-            } else {
-                // If value has null mValue, create a null json_value
-                (*objPtr)[key] = fl::make_shared<json_value>(nullptr);
-            }
+        if (!object) return;
+        auto *entries = object->data.ptr<json_object>();
+        if (!entries) return;
+        auto child = value.mValue;
+        if (!child) child = fl::make_shared<json_value>(nullptr);
+        if (child && entries->try_set(key, fl::move(child))) {
+            mValue = fl::move(object);
         }
     }
     

@@ -19,7 +19,7 @@ import os
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from running_process import PIPE, CompletedProcess, RunningProcess
 
@@ -33,6 +33,7 @@ from ci.tools.check_array_params import (
 from ci.tools.check_array_params import (
     _scope_tus as _array_scope_tus,
 )
+from ci.tools.check_associative import Access, build_matchers, parse_hits
 from ci.tools.check_dynamic_init import (
     WARNING_FLAG,
     GlobalHit,
@@ -81,6 +82,7 @@ class CombinedHits:
     noexcept: list[NoexceptHit]
     array_param: list[ArrayParamHit]
     globals: list[GlobalHit]
+    associative: set[Access] = field(default_factory=set)
 
 
 def _build_combined_query(file_regex: str) -> str:
@@ -110,7 +112,7 @@ def _build_combined_query(file_regex: str) -> str:
     # can split on. All matchers run against the same parsed AST.
     return (
         f"set output diag\n{noexcept_matcher}\n{array_param_matcher}\n"
-        f"{build_global_matcher(file_regex)}\n"
+        f"{build_global_matcher(file_regex)}\n{build_matchers(file_regex)}"
     )
 
 
@@ -183,6 +185,7 @@ def _run_combined_clang_query(
         noexcept=noexcept_hits,
         array_param=array_param_hits,
         globals=parse_global_hits(output, PROJECT_ROOT),
+        associative=parse_hits(output, PROJECT_ROOT),
     )
 
 
@@ -225,6 +228,7 @@ def find_combined_hits(
     all_noexcept: list[NoexceptHit] = []
     all_array_param: list[ArrayParamHit] = []
     all_globals: list[GlobalHit] = []
+    accesses: set[Access] = set()
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = [
             pool.submit(_run_combined_clang_query, clang_query, tu, file_regex)
@@ -235,6 +239,7 @@ def find_combined_hits(
             all_noexcept.extend(hits.noexcept)
             all_array_param.extend(hits.array_param)
             all_globals.extend(hits.globals)
+            accesses.update(hits.associative)
     # Public headers can be parsed through several canonical routers. Baseline
     # multiplicity represents physical declarations, not how many TUs see them.
     return CombinedHits(
@@ -243,4 +248,5 @@ def find_combined_hits(
             {(hit.path, hit.line): hit for hit in all_array_param}.values()
         ),
         globals=merge_global_hits(all_globals),
+        associative=accesses,
     )

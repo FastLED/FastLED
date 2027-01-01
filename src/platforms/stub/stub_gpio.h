@@ -104,7 +104,8 @@ using PinEdgeCallback = fl::function<void(bool high, u32 duration_ns)>;
 ///
 /// @param pin GPIO pin number
 /// @param cb Callback function (use fl::function for value semantics)
-void setPinEdgeCallback(int pin, PinEdgeCallback cb) FL_NO_EXCEPT;
+/// @return false if the callback could not be stored (out of memory)
+bool setPinEdgeCallback(int pin, PinEdgeCallback cb) FL_NO_EXCEPT;
 
 /// @brief Clear the edge callback for a pin
 ///

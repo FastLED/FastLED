@@ -6,6 +6,7 @@
 #include "fl/stl/string.h"
 #include "fl/stl/detail/string_holder.h"
 #include "test.h"
+#include "test_malloc_budget.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -457,5 +458,115 @@ FL_TEST_CASE("StringHolder - Memory safety with incorrect capacity") {
     }
 }
 
+
+
+FL_TEST_CASE("fl::string keeps its contents when heap growth is refused #5941") {
+    const fl::string chunk(
+        "0123456789012345678901234567890123456789012345678901234567890123456789");
+    fl::string inlined("short");
+    fl::string heap = chunk;
+    fl::string shared = heap;  // forces copy-on-write
+    {
+        fl_test::MallocBudget deny;
+        inlined.append(chunk.c_str());  // inline to heap
+        shared.append(chunk.c_str());   // copy-on-write
+        heap.reserve(4096);
+    }
+    FL_CHECK_EQ(inlined, "short");
+    FL_CHECK_EQ(shared, chunk);
+    FL_CHECK_EQ(heap, chunk);
+    inlined.append(chunk.c_str());
+    FL_CHECK_EQ(inlined.size(), 5u + chunk.size());
+}
+
+FL_TEST_CASE("fl::string discards writes it cannot detach for #5941") {
+    fl::string original;
+    for (int i = 0; i < 10; ++i) original += "abcdefghij";
+    const fl::string expected(original.c_str(), original.size());
+    fl::string copy = original;
+    const char view[80] = "0123456789012345678901234567890123456789012345678901234567890123456789";
+    fl::string borrowed = fl::string::from_view(view, 66);  // not terminated at 66
+    {
+        fl_test::MallocBudget deny;
+        copy[0] = 'y';
+        copy.at(1) = 'y';
+        copy.pop_back();
+        copy.resize(5);
+        for (char &c : copy) c = 'z';
+        FL_CHECK(copy.begin() == copy.end());
+        FL_CHECK_EQ(copy, original);
+        // A borrowed view that cannot be terminated becomes empty.
+        FL_CHECK_EQ(borrowed.c_str()[0], '\0');
+        FL_CHECK_EQ(borrowed.size(), 0u);
+    }
+    FL_CHECK_EQ(original, expected);
+    FL_CHECK_EQ(copy, expected);
+    copy[0] = 'y';
+    FL_CHECK_EQ(copy[0], 'y');
+    FL_CHECK_EQ(original, expected);
+}
+
+FL_TEST_CASE("fl::string assign accepts its own characters and survives refusal #5941") {
+    fl::string text;
+    for (int i = 0; i < 10; ++i) text += "0123456789";
+    const fl::string expected(text.c_str() + 1, 99);
+    text.assign(text.c_str() + 1, 99);
+    FL_CHECK_EQ(text, expected);
+
+    // A short range of the string's own heap buffer.
+    fl::string prefix(expected.c_str(), 99);
+    prefix.assign(prefix.begin(), prefix.begin() + 3);
+    FL_CHECK_EQ(prefix, "123");
+
+    const fl::string longer(expected.c_str(), 99);
+    fl::string kept("kept");
+    fl::string shared = longer;  // mutable begin() must detach, and cannot
+    {
+        fl_test::MallocBudget deny;
+        kept.assign(longer.begin(), longer.end());
+        FL_CHECK_EQ(kept, "kept");
+        kept.assign(shared.begin(), shared.end());
+    }
+    FL_CHECK_EQ(kept, "kept");
+    kept.assign(longer.begin(), longer.end());
+    FL_CHECK_EQ(kept, longer);
+}
+
+FL_TEST_CASE("fl::string survives refused copies, inserts and swaps #5941") {
+    fl::string text;
+    for (int i = 0; i < 20; ++i) text += "0123456789";
+    const fl::string medium(text.c_str(), 70);
+
+    // A longer copy into a uniquely owned heap buffer reallocates.
+    fl::string grown(medium.c_str());
+    grown.assign(text.c_str(), text.size());
+    FL_CHECK_EQ(grown, text);
+
+    fl::string assigned(medium.c_str());
+    fl::string shared = assigned;
+    fl::string literal = fl::string::from_literal(
+        "a literal that is longer than the sixty-four byte inline buffer of fl::string");
+    const fl::string literalText = literal.c_str();
+    {
+        fl_test::MallocBudget deny;
+        assigned.assign(text.c_str(), text.size());
+        assigned.assign(100, 'x');
+        shared.insert(0, 100, 'x');
+        shared.erase(0, 1);
+        shared.replace(0, 1, text.c_str());
+        shared.shrink_to_fit();
+        literal.insert(0, "x");
+        literal.erase(0, 1);
+    }
+    FL_CHECK_EQ(assigned, medium);
+    FL_CHECK_EQ(shared, medium);
+    FL_CHECK_EQ(literal, literalText);
+    {
+        fl_test::MallocBudget deny;
+        shared.clear();  // clearing a shared buffer needs no allocation
+    }
+    FL_CHECK_TRUE(shared.empty());
+    FL_CHECK_EQ(assigned, medium);
+}
 
 } // FL_TEST_FILE

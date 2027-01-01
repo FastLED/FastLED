@@ -10,7 +10,7 @@ instead of K times (where K is the number of checkers).
 import functools
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
@@ -506,6 +506,7 @@ class CombinedAstResults:
     array_param: CheckerResults
     dynamic_init: CheckerResults
     constant_globals: CheckerResults
+    associative: CheckerResults = field(default_factory=CheckerResults)
 
 
 def drop_proven_constant(
@@ -528,6 +529,23 @@ def drop_proven_constant(
             if (os.path.normpath(path), violation.line_number) not in proven:
                 kept.add_violation(path, violation.line_number, violation.content)
     return kept
+
+
+def associative_for_file(path: str) -> CheckerResults:
+    """Read the same cached diagnostics as full lint for the requested file."""
+    from ci.tools.check_associative import owned_path
+
+    results = CheckerResults()
+    rel = owned_path(path, PROJECT_ROOT)
+    if rel is not None:
+        absolute = str(PROJECT_ROOT / rel)
+        file = run_combined_ast_check().associative.violations.get(absolute)
+        if file:
+            for violation in file.violations:
+                results.add_violation(
+                    absolute, violation.line_number, violation.content
+                )
+    return results
 
 
 def run_combined_ast_check() -> CombinedAstResults:
@@ -565,6 +583,19 @@ def run_combined_ast_check() -> CombinedAstResults:
         constant_globals = CheckerResults()
         combined = find_combined_hits("all")
 
+        associative = CheckerResults()
+        for access in sorted(combined.associative):
+            advice = {
+                "map_subscript": "Inserting map subscript can fail. Use find or try_set.",
+                "legacy_write": "Use try_set with a prepared value or checked emplacement.",
+                "unchecked_write": "Check the associative write result and handle allocation failure.",
+            }[access.kind]
+            associative.add_violation(
+                str(PROJECT_ROOT / access.path),
+                access.line,
+                f"Column {access.column}: {advice}",
+            )
+
         for hit in combined.globals:
             abs_path = str(PROJECT_ROOT / hit.path)
             if hit.dynamic:
@@ -599,6 +630,7 @@ def run_combined_ast_check() -> CombinedAstResults:
             array_param=array_param_results,
             dynamic_init=dynamic_init_results,
             constant_globals=constant_globals,
+            associative=associative,
         )
 
     # Cache wrapper. Fingerprint over the same inputs both checks share
@@ -613,6 +645,7 @@ def run_combined_ast_check() -> CombinedAstResults:
         PROJECT_ROOT / "ci" / "tools" / "check_noexcept.py",
         PROJECT_ROOT / "ci" / "tools" / "check_array_params.py",
         PROJECT_ROOT / "ci" / "tools" / "check_ast_combined.py",
+        PROJECT_ROOT / "ci" / "tools" / "check_associative.py",
         PROJECT_ROOT / "ci" / "tools" / "check_dynamic_init.py",
     ]
     noexcept_cached = cached_ast_check(
@@ -652,6 +685,14 @@ def run_combined_ast_check() -> CombinedAstResults:
         array_param=array_param_cached,
         dynamic_init=dynamic_init_cached,
         constant_globals=constant_globals_cached,
+        associative=cached_ast_check(
+            name="associative_ast",
+            scope="all",
+            tool_identity=tool_identity,
+            tool_sources=tool_sources,
+            baseline_path=None,
+            runner=lambda: _shape_once().associative,
+        ),
     )
 
 
@@ -982,6 +1023,10 @@ def main() -> int:
         # (ci/lint_cpp_rs/src/checkers/test_structure.rs); its violations
         # arrive via the merge_checker_results step above.
 
+        associative = associative_for_file(str(file_path))
+        if associative.has_violations():
+            results["AssociativeAstChecker"] = associative
+
         noexcept_results = run_noexcept_ast_check(str(file_path))
         if noexcept_results.has_violations():
             results["NoexceptAstChecker"] = noexcept_results
@@ -1050,6 +1095,8 @@ def main() -> int:
             # arrive via `merge_checker_results` above.
 
             ast_results = ast_future.result()
+            if ast_results.associative.has_violations():
+                results["AssociativeAstChecker"] = ast_results.associative
             text_results = results.pop("SingletonElisionChecker", None)
             if text_results is not None:
                 text_results = drop_proven_constant(

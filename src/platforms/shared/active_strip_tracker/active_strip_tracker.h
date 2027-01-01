@@ -36,26 +36,11 @@ class ActiveStripTracker {
 public:
     /// @brief Constructor - registers this tracker and gets a unique sequential ID
     /// Uses the tracker's own address to obtain a stable, unique identifier
-    ActiveStripTracker() FL_NO_EXCEPT {
-        uintptr_t tracker_addr = fl::ptr_to_int(this);
-        int existing_id;
+    ActiveStripTracker() FL_NO_EXCEPT { registerTracker(); }
 
-        if (getTrackerMap().get(tracker_addr, &existing_id)) {
-            mId = existing_id;
-        } else {
-            mId = getNextId().fetch_add(1);
-            getTrackerMap().update(tracker_addr, mId);
-        }
-    }
-
-    /// @brief Copy constructor - creates new tracker with fresh ID
-    /// Each copy gets its own unique ID in the registry
-    ActiveStripTracker(const ActiveStripTracker& other) FL_NO_EXCEPT {
-        (void)other; // Don't copy ID - get fresh one
-        uintptr_t tracker_addr = fl::ptr_to_int(this);
-        mId = getNextId().fetch_add(1);
-        getTrackerMap().update(tracker_addr, mId);
-    }
+    /// Each copy gets its own unique ID in the registry.
+    ActiveStripTracker(const ActiveStripTracker&) FL_NO_EXCEPT
+        : ActiveStripTracker() {}
 
     /// @brief Copy assignment - keeps same ID, updates address
     ActiveStripTracker& operator=(const ActiveStripTracker& other) FL_NO_EXCEPT {
@@ -63,7 +48,7 @@ public:
             uintptr_t addr = fl::ptr_to_int(this);
             getTrackerMap().erase(addr);
             mId = other.mId;
-            getTrackerMap().update(addr, mId);
+            if (!getTrackerMap().try_set(addr, mId)) mId = -1;
         }
         return *this;
     }
@@ -74,7 +59,7 @@ public:
         uintptr_t old_addr = fl::ptr_to_int(&other);
         uintptr_t new_addr = fl::ptr_to_int(this);
         getTrackerMap().erase(old_addr);
-        getTrackerMap().update(new_addr, mId);
+        if (!getTrackerMap().try_set(new_addr, mId)) mId = -1;
     }
 
     /// @brief Move assignment - transfers ID to new address
@@ -86,7 +71,7 @@ public:
             getTrackerMap().erase(old_other);
             mId = other.mId;
             uintptr_t new_this = fl::ptr_to_int(this);
-            getTrackerMap().update(new_this, mId);
+            if (!getTrackerMap().try_set(new_this, mId)) mId = -1;
         }
         return *this;
     }
@@ -101,6 +86,10 @@ public:
     /// @brief Update strip data with RGB pixel data
     /// @param pixel_data Span of RGB pixel data (3 bytes per pixel: R, G, B)
     void update(fl::span<const u8> pixel_data) FL_NO_EXCEPT {
+        if (mId < 0) {
+            registerTracker();
+            if (mId < 0) return;
+        }
         fl::ActiveStripData::Instance().update(mId, fl::millis(), pixel_data);
     }
 
@@ -131,6 +120,8 @@ public:
     }
 
 private:
+    void registerTracker() FL_NO_EXCEPT;
+
     /// @brief Get the static tracker map (accessor for resetForTesting)
     static fl::flat_map<uintptr_t, int>& getTrackerMap() FL_NO_EXCEPT {
         static fl::flat_map<uintptr_t, int> sTrackerMap;

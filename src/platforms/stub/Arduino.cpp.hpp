@@ -62,8 +62,8 @@ int analogRead(int pin) FL_NO_EXCEPT {
 }
 
 // Test helper functions for analog value injection
-void setAnalogValue(int pin, int value) FL_NO_EXCEPT {
-    g_analog_values[pin] = value;
+bool setAnalogValue(int pin, int value) FL_NO_EXCEPT {
+    return g_analog_values.try_set(pin, value);
 }
 
 int getAnalogValue(int pin) FL_NO_EXCEPT {

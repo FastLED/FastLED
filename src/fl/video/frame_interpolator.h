@@ -35,9 +35,8 @@ class FrameInterpolator {
     bool draw(fl::u32 adjustable_time, Frame *dst) FL_NO_EXCEPT;
     bool draw(fl::u32 adjustable_time, fl::span<CRGB> leds) FL_NO_EXCEPT;
     bool insert(fl::u32 frameNumber, FramePtr frame) FL_NO_EXCEPT {
-        FrameBuffer::insert_result result;
-        mFrames.insert(frameNumber, frame, &result);
-        return result != FrameBuffer::at_capacity;
+        if (mFrames.find(frameNumber) != mFrames.end()) return true;
+        return mFrames.try_set(frameNumber, fl::move(frame));
     }
 
     // Clear all frames

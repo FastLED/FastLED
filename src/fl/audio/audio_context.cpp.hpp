@@ -28,6 +28,7 @@ fl::size Context::hashFFTArgs(const fft::Args& args) FL_NO_EXCEPT {
     hash = (hash * 31) ^ static_cast<fl::size>(fmin_bits);
     hash = (hash * 31) ^ static_cast<fl::size>(fmax_bits);
     hash = (hash * 31) ^ static_cast<fl::size>(args.mode);
+    hash = (hash * 31) ^ static_cast<fl::size>(args.window);
     return hash;
 }
 
@@ -88,7 +89,12 @@ shared_ptr<const fft::Bins> Context::getFFT(int bands, float fmin, float fmax, f
         // Shift all remaining entries and update map indices
         for (size i = 1; i < mFFTCache.size(); i++) {
             fl::size key = hashFFTArgs(mFFTCache[i].args);
-            mFFTCacheMap[key] = static_cast<int>(i - 1);
+            // A surviving entry may share the evicted entry's hash.
+            if (!mFFTCacheMap.try_set(key, static_cast<int>(i - 1))) {
+                mFFTCacheMap.clear();
+                mFFTCache.clear();
+                return bins;
+            }
         }
         mFFTCache.erase(mFFTCache.begin());
     }
@@ -100,7 +106,10 @@ shared_ptr<const fft::Bins> Context::getFFT(int bands, float fmin, float fmax, f
     mFFTCache.push_back(fl::move(entry));
 
     // Add to hash map for O(1) future lookups
-    mFFTCacheMap[argsHash] = newIndex;
+    if (mFFTCache.size() > static_cast<size>(newIndex) &&
+        !mFFTCacheMap.try_set(argsHash, newIndex)) {
+        mFFTCache.pop_back(); // Return the computed bins without caching.
+    }
 
     return bins;
 }

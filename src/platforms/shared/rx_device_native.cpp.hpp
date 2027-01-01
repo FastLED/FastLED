@@ -56,11 +56,10 @@ bool NativeRxDevice::begin(const RxConfig& config) FL_NO_EXCEPT {
     mEdges.clear();
     mFinished = false;
     // Register callback on the pin: simulateWS2812Output() will fire it
-    fl::stub::setPinEdgeCallback(mPin, [this](bool high, u32 duration_ns) FL_NO_EXCEPT {
+    mArmed = fl::stub::setPinEdgeCallback(mPin, [this](bool high, u32 duration_ns) FL_NO_EXCEPT {
         this->onEdge(high, duration_ns);
     });
-    mArmed = true;
-    return true;
+    return mArmed;
 }
 
 bool NativeRxDevice::finished() const FL_NO_EXCEPT {

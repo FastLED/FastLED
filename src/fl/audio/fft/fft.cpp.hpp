@@ -234,7 +234,8 @@ struct FFT::ImplCache {
         if (!fft || !fft->ready()) {
             return fl::shared_ptr<Impl>(); // not cached: try again next time
         }
-        mMap.insert(args, fft);
+        auto cached = fft;
+        if (!mMap.try_set(args, fl::move(cached))) return fft; // Still usable uncached.
         return fft;
     }
 

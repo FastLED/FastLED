@@ -32,7 +32,7 @@ class StringHolder {
         if ((len + 1) > mCapacity) {
             return false;
         }
-        memcpy(mData, str, len);
+        memmove(mData, str, len); // str may point into mData
         mData[len] = '\0';
         mLength = len;
         return true;

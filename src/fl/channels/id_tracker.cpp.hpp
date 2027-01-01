@@ -20,8 +20,12 @@ int IdTracker::getOrCreateId(void* ptr) FL_NO_EXCEPT {
     }
 
     // Create new ID
-    int newId = mNextId++;
-    mPointerToId[ptr] = newId;
+    int newId = mNextId;
+    if (mPointerToId.try_set(ptr, newId)) {
+        ++mNextId;
+    } else {
+        newId = -1;
+    }
 
     mMutex.unlock();
     return newId;

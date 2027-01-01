@@ -10,6 +10,7 @@ Also provides zccache binary discovery for the compiler cache integration.
 """
 # pyright: reportMissingImports=false, reportUnknownVariableType=false
 
+import functools
 import hashlib
 import os
 import shlex
@@ -28,6 +29,8 @@ from ci.util.global_interrupt_handler import handle_keyboard_interrupt
 
 # The first launch on a cold, loaded CI runner has taken more than 10 s.
 ZCCACHE_VERSION_TIMEOUT_S = 120
+
+_NIXOS_MARKER = Path("/etc/NIXOS")
 
 
 @dataclass(slots=True)
@@ -153,11 +156,15 @@ def _publish(path: Path, text: str, mode: int) -> None:
     os.replace(staged, path)
 
 
+@functools.lru_cache(maxsize=1)
 def nixos_clang_config() -> Path | None:
     """Return a clang config file with this NixOS host's libstdc++ and glibc.
 
     NixOS has no /usr/include or /usr/lib, so soldr's clang finds no C++ headers
     there. Other Linux hosts need no config and return None.
+
+    Cached, because every parallel lint worker asks for it and discovery runs
+    gcc. A failure is raised and not cached.
     """
     from clang_tool_chain.platform.nixos import (  # noqa: PLC0415 - NixOS only
         build_config_lines,
@@ -166,6 +173,17 @@ def nixos_clang_config() -> Path | None:
     )
 
     toolchain = discover_nix_toolchain() if is_nixos() else None
+    # clang-tool-chain hides a gcc probe that timed out. Without this check the
+    # build continues and fails later on a missing system header. Hosts that
+    # only have nix-ld may still find their headers in /usr/include.
+    if _NIXOS_MARKER.exists() and (
+        toolchain is None or not toolchain.glibc_include_dir
+    ):
+        raise RuntimeError(
+            "Could not read the C library paths from `gcc` on this NixOS host. "
+            "gcc is missing, or it did not answer in time because the host is "
+            "overloaded; run the command again."
+        )
     if toolchain is None:
         return None
     content = "\n".join(build_config_lines(toolchain, None)) + "\n"
@@ -205,6 +223,14 @@ def resolve_soldr_clang() -> Optional[SoldrClang]:
         cc = _with_config(cc, config)
         cxx = _with_config(cxx, config)
     return SoldrClang(cc=cc, cxx=cxx, ar=_soldr_print("--print-ar"))
+
+
+def resolve_host_cxx() -> str | None:
+    """Return the host clang++ of the native build, for compile-only tests."""
+    soldr_clang = resolve_soldr_clang()
+    if soldr_clang is not None:
+        return soldr_clang.cxx
+    return shutil.which("clang-tool-chain-cpp")
 
 
 def resolve_soldr_tool(name: str) -> str | None:

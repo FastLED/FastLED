@@ -18,6 +18,7 @@
 #include "fl/stl/cstddef.h"
 #include "fl/stl/stdint.h"
 #include "test.h"
+#include "test_malloc_budget.h"
 
 using namespace fl;
 using namespace fl::detail;
@@ -488,3 +489,94 @@ FL_TEST_CASE("RMT5 mock - reset state") {
 }
 
 #endif // FASTLED_STUB_IMPL
+
+FL_TEST_CASE("RMT5 mock - refused channel and encoder leave nothing behind #5942") {
+    resetMockState();
+    auto &mock = Rmt5PeripheralMock::instance();
+    Rmt5ChannelConfig config(18, 40000000, 64, 1, false, 0);
+
+    void *handle = nullptr;
+    int created = fl_test::firstRefusedKey([&](int) {
+        handle = nullptr;
+        return mock.createTxChannel(config, &handle);
+    });
+    FL_REQUIRE_GE(created, 0);
+    FL_CHECK_TRUE(handle == nullptr);
+    FL_CHECK_EQ(mock.getChannelCount(), static_cast<size_t>(created));
+    FL_REQUIRE(mock.createTxChannel(config, &handle));
+    FL_CHECK_EQ(mock.getChannelCount(), static_cast<size_t>(created + 1));
+
+    const int encoders = fl_test::firstRefusedKey([&](int) {
+        return mock.createEncoder(getWS2812Timing(), 40000000) != nullptr;
+    });
+    FL_REQUIRE_GE(encoders, 0);
+    FL_CHECK_EQ(mock.getEncoderCount(), static_cast<size_t>(encoders));
+    FL_CHECK_TRUE(mock.createEncoder(getWS2812Timing(), 40000000) != nullptr);
+    FL_CHECK_EQ(mock.getEncoderCount(), static_cast<size_t>(encoders + 1));
+
+    resetMockState();
+    FL_CHECK_EQ(mock.getChannelCount(), 0u);
+    FL_CHECK_EQ(mock.getEncoderCount(), 0u);
+}
+
+FL_TEST_CASE("RMT5 mock - refused pin routing rolls the channel back #5942") {
+    resetMockState();
+    auto &mock = Rmt5PeripheralMock::instance();
+    void *first = nullptr;
+    FL_REQUIRE(mock.createTxChannel(Rmt5ChannelConfig(18, 40000000, 64, 1, false, 0), &first));
+    // Leave the channel map a spare slot, so that routing is what gets refused.
+    void *spare = nullptr;
+    FL_REQUIRE(mock.createTxChannel(Rmt5ChannelConfig(19, 40000000, 64, 1, false, 0), &spare));
+    FL_REQUIRE(mock.deleteChannel(spare));
+    const auto releases = mock.getUnheldPinReleaseCount();
+
+    const int pin = fl_test::firstRefusedKey(
+        [&](int p) { return mock.simulatePinReroute(p); }, 100);
+    FL_REQUIRE_GE(pin, 100);
+    FL_CHECK_EQ(mock.getPinRouting(pin), static_cast<u32>(IRMT5Peripheral::kPinRoutingUnknown));
+
+    Rmt5ChannelConfig onRefused(pin, 40000000, 64, 1, false, 0);
+    void *handle = nullptr;
+    bool created;
+    IRMT5Peripheral::PinRebindResult rebound;
+    {
+        fl_test::MallocBudget deny;
+        created = mock.createTxChannel(onRefused, &handle);
+        rebound = mock.rebindTxPin(first, pin);
+    }
+    FL_CHECK_FALSE(created);
+    FL_CHECK_TRUE(handle == nullptr);
+    FL_CHECK_EQ(mock.getChannelCount(), 1u);
+    FL_CHECK_TRUE(rebound == IRMT5Peripheral::PinRebindResult::Disabled);
+    FL_CHECK_EQ(mock.getPinRouting(pin), static_cast<u32>(IRMT5Peripheral::kPinRoutingUnknown));
+    FL_CHECK_EQ(mock.getUnheldPinReleaseCount(), releases);
+
+    FL_CHECK_TRUE(mock.rebindTxPin(first, pin) == IRMT5Peripheral::PinRebindResult::Rebound);
+    FL_CHECK_NE(mock.getPinRouting(pin), static_cast<u32>(IRMT5Peripheral::kPinRoutingUnknown));
+    resetMockState();
+    FL_CHECK_EQ(mock.getPinRouting(pin), static_cast<u32>(IRMT5Peripheral::kPinRoutingUnknown));
+}
+
+FL_TEST_CASE("RMT5 mock - refused pin hold is not recorded #5942") {
+    resetMockState();
+    auto &mock = Rmt5PeripheralMock::instance();
+    const int foreign = 7;
+    FL_REQUIRE(mock.simulatePinReroute(foreign));
+
+    const int pin = fl_test::firstRefusedKey([&](int p) {
+        mock.holdPin(p, true);
+        return mock.isPinHeld(p);
+    }, 100);
+    FL_REQUIRE_GE(pin, 100);
+    {
+        fl_test::MallocBudget deny;
+        mock.holdPin(foreign, true);
+    }
+    FL_CHECK_FALSE(mock.isPinHeld(foreign));
+    FL_CHECK_EQ(mock.getForeignPinHoldCount(), 0u);
+    mock.holdPin(foreign, true);
+    FL_CHECK_TRUE(mock.isPinHeld(foreign));
+    FL_CHECK_EQ(mock.getForeignPinHoldCount(), 1u);
+    resetMockState();
+    FL_CHECK_FALSE(mock.isPinHeld(foreign));
+}

@@ -70,14 +70,21 @@ def test_parsed_lint_can_read_the_windows_branches(
 
 
 @pytest.mark.parametrize(
-    "name", ["noexcept", "array_param", "dynamic_init", "constant_globals"]
+    "name",
+    ["noexcept", "array_param", "dynamic_init", "constant_globals", "associative"],
 )
 def test_source_check_fails_on_findings_only(
     monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     lists = {
         key: CheckerResults()
-        for key in ("noexcept", "array_param", "dynamic_init", "constant_globals")
+        for key in (
+            "noexcept",
+            "array_param",
+            "dynamic_init",
+            "constant_globals",
+            "associative",
+        )
     }
     lists[name].add_violation("src/x.cpp", 7, "why")
     monkeypatch.setattr(

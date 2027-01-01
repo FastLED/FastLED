@@ -111,9 +111,8 @@ vector<string> split(const string& s, char delimiter) FL_NO_EXCEPT {
 }
 
 // Helper: Parse query string (e.g., "?id=123&name=test")
-map<string, string> parse_query_string(const string& query) FL_NO_EXCEPT {
-    map<string, string> params;
-    if (query.empty() || query[0] != '?') return params;
+bool parse_query_string(const string& query, map<string, string>& params) FL_NO_EXCEPT {
+    if (query.empty() || query[0] != '?') return true;
 
     vector<string> pairs = split(query.substr(1), '&');
     for (const auto& pair : pairs) {
@@ -121,10 +120,36 @@ map<string, string> parse_query_string(const string& query) FL_NO_EXCEPT {
         if (eq_pos != string::npos) {
             string key = pair.substr(0, eq_pos);
             string value = pair.substr(eq_pos + 1);
-            params[key] = value;
+            if (!params.try_set(key, fl::move(value))) return false;
         }
     }
-    return params;
+    return true;
+}
+
+// Helper: Strictly parse unsigned decimal Content-Length without overflow.
+// Bounded to min(size_t::max, u32::max) so 2^32+5 is refused with 400
+// consistently on both 32-bit MCUs and 64-bit hosts.
+bool parse_content_length(const string& str, size_t& out) FL_NO_EXCEPT {
+    if (str.empty()) return false;
+
+    const size_t sizeMax = (fl::numeric_limits<size_t>::max)();
+    const size_t u32Max = static_cast<size_t>((fl::numeric_limits<u32>::max)());
+    const size_t maxVal = sizeMax < u32Max ? sizeMax : u32Max;
+    size_t value = 0;
+    for (size_t i = 0; i < str.size(); ++i) {
+        char c = str[i];
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        size_t digit = static_cast<size_t>(c - '0');
+        if (value > (maxVal - digit) / 10) {
+            return false;
+        }
+        value = value * 10 + digit;
+    }
+
+    out = value;
+    return true;
 }
 
 // Helper: Get HTTP status text
@@ -178,16 +203,19 @@ optional<string> Request::query(const string& param) const FL_NO_EXCEPT {
 //==============================================================================
 
 Response::Response() FL_NO_EXCEPT {
-    mHeaders["Content-Type"] = "text/plain";
+    header("Content-Type", "text/plain");
 }
 
 Response& Response::status(int code) FL_NO_EXCEPT {
-    mStatusCode = code;
+    mStatusCode = mHeaderFailed ? 500 : code;
     return *this;
 }
 
 Response& Response::header(const string& name, const string& value) FL_NO_EXCEPT {
-    mHeaders[name] = value;
+    if (!mHeaders.try_set(name, string(value))) {
+        mHeaderFailed = true;
+        mStatusCode = 500;
+    }
     return *this;
 }
 
@@ -198,7 +226,7 @@ Response& Response::body(const string& content) FL_NO_EXCEPT {
 
 Response& Response::json(const class json& data) FL_NO_EXCEPT {
     mBody = data.to_string();
-    mHeaders["Content-Type"] = "application/json";
+    header("Content-Type", "application/json");
     return *this;
 }
 
@@ -448,6 +476,12 @@ size_t Server::process_requests() FL_NO_EXCEPT {
 
         // Try to read request
         optional<Request> req = read_request(client);
+        if (client.badRequest) {
+            send_response(client.fd, Response::bad_request("Invalid or unreadable request"));
+            close_client(index);
+            requests_processed++;
+            continue;
+        }
         if (!req) {
             continue; // No complete request yet
         }
@@ -498,7 +532,12 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
     }
 #endif
 
+    const size_t buffered = client.buffer.size();
     client.buffer.append(buffer, static_cast<size_t>(bytes));
+    if (client.buffer.size() != buffered + static_cast<size_t>(bytes)) {
+        client.badRequest = true; // out of memory: these bytes are lost
+        return nullopt;
+    }
 
     // Check if we have complete HTTP request (ends with \r\n\r\n)
     size_t header_end = client.buffer.find("\r\n\r\n");
@@ -514,6 +553,7 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
     vector<string> lines = split(header_section, '\n');
 
     if (lines.empty()) {
+        client.badRequest = true;
         return nullopt;
     }
 
@@ -521,6 +561,7 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
     string request_line = trim(lines[0]);
     vector<string> parts = split(request_line, ' ');
     if (parts.size() < 3) {
+        client.badRequest = true;
         return nullopt;
     }
 
@@ -531,7 +572,10 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
     size_t query_pos = full_path.find('?');
     if (query_pos != string::npos) {
         req.mPath = full_path.substr(0, query_pos);
-        req.mQuery = parse_query_string(full_path.substr(query_pos));
+        if (!parse_query_string(full_path.substr(query_pos), req.mQuery)) {
+            client.badRequest = true;
+            return nullopt;
+        }
     } else {
         req.mPath = full_path;
     }
@@ -539,6 +583,9 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
     req.mHttpVersion = parts[2];
 
     // Parse headers
+    bool has_content_length = false;
+    bool has_transfer_encoding = false;
+    size_t content_length_val = 0;
     for (size_t i = 1; i < lines.size(); ++i) {
         string line = trim(lines[i]);
         if (line.empty()) continue;
@@ -547,23 +594,38 @@ optional<Request> Server::read_request(ClientConnection& client) FL_NO_EXCEPT {
         if (colon_pos != string::npos) {
             string name = trim(line.substr(0, colon_pos));
             string value = trim(line.substr(colon_pos + 1));
-            req.mHeaders[name] = value;
+            if (iequals(name, "Transfer-Encoding")) {
+                has_transfer_encoding = true;
+            } else if (iequals(name, "Content-Length")) {
+                size_t parsed_len = 0;
+                if (!parse_content_length(value, parsed_len) ||
+                    (has_content_length && parsed_len != content_length_val)) {
+                    client.badRequest = true;
+                    return nullopt;
+                }
+                has_content_length = true;
+                content_length_val = parsed_len;
+            }
+            if (!req.mHeaders.try_set(name, fl::move(value))) {
+                client.badRequest = true;
+                return nullopt;
+            }
         }
     }
 
+    if (has_content_length && has_transfer_encoding) {
+        client.badRequest = true;
+        return nullopt;
+    }
+
     // Read body if Content-Length present
-    optional<string> content_length = req.header("Content-Length");
-    if (content_length) {
-        int body_len = atoi(content_length->c_str());
-        if (body_len > 0) {
-            size_t body_start = header_end + 4;
-            size_t total_needed = body_start + static_cast<size_t>(body_len);
-
-            if (client.buffer.size() < total_needed) {
-                return nullopt; // Body not complete yet
-            }
-
-            req.mBody = client.buffer.substr(body_start, static_cast<size_t>(body_len));
+    if (has_content_length) {
+        size_t body_start = header_end + 4;
+        if (client.buffer.size() - body_start < content_length_val) {
+            return nullopt; // Body not complete yet
+        }
+        if (content_length_val > 0) {
+            req.mBody = client.buffer.substr(body_start, content_length_val);
         }
     }
 
@@ -887,16 +949,19 @@ optional<string> Request::query(const string& param) const FL_NO_EXCEPT {
 // ========== Response implementation ==========
 
 Response::Response() FL_NO_EXCEPT {
-    mHeaders["Content-Type"] = "text/plain";
+    header("Content-Type", "text/plain");
 }
 
 Response& Response::status(int code) FL_NO_EXCEPT {
-    mStatusCode = code;
+    mStatusCode = mHeaderFailed ? 500 : code;
     return *this;
 }
 
 Response& Response::header(const string& name, const string& value) FL_NO_EXCEPT {
-    mHeaders[name] = value;
+    if (!mHeaders.try_set(name, string(value))) {
+        mHeaderFailed = true;
+        mStatusCode = 500;
+    }
     return *this;
 }
 
@@ -907,7 +972,7 @@ Response& Response::body(const string& content) FL_NO_EXCEPT {
 
 Response& Response::json(const class json& data) FL_NO_EXCEPT {
     mBody = data.to_string();
-    mHeaders["Content-Type"] = "application/json";
+    header("Content-Type", "application/json");
     return *this;
 }
 
