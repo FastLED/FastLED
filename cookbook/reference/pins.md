@@ -48,8 +48,10 @@ Platform-specific pin recommendations and configurations for FastLED.
 // Recommended pins:
 #define DATA_PIN 16  // or 17, 18, 19, 21, 22, 23
 
-// For RMT-based output (best):
-// GPIO 2, 4, 5, 12-19, 21-23, 25-27, 32-33
+// RMT output is routed through the GPIO matrix, so it works on any
+// output-capable GPIO. These notes are for the original ESP32; the
+// S2, S3, C3 and other variants have different restricted pins.
+// On WROVER modules GPIO 16 and 17 are used by PSRAM.
 
 // Multiple strips example:
 #define STRIP1_PIN 16
@@ -77,7 +79,7 @@ Platform-specific pin recommendations and configurations for FastLED.
 #define DATA_PIN 7
 
 // Recommended for WS2812B: Any pin
-// Clock pins for APA102: 13, 14
+// Hardware SPI for APA102: data = 11 (MOSI), clock = 13 (SCK)
 ```
 
 ## STM32 (BluePill)
@@ -152,7 +154,6 @@ void setup() {
 For 3.3V microcontrollers driving 5V LEDs:
 - **Option 1**: Use a level shifter (74HCT245 or similar)
 - **Option 2**: Try direct connection (often works but not guaranteed)
-- **Option 3**: Use RGBW LEDs (often more tolerant of 3.3V signals)
 
 ## Troubleshooting
 
@@ -172,11 +173,11 @@ For 3.3V microcontrollers driving 5V LEDs:
 ### ESP32 WiFi Interference
 
 **Problem**: LEDs glitch during WiFi activity
-**Solution**: Use RMT pins (GPIO 2, 4, 5, 12-19, 21-23, 25-27, 32-33)
+**Solution**: See [Hardware Problems](../troubleshooting/hardware.md#esp32-specific-issues); changing the data pin does not help
 
 ## Navigation
 
 - [← Back to Reference](README.md)
 - [API Quick Reference](api.md)
 - [LED Types](led-types.md)
-- [← Back to Cookbook](../COOKBOOK.md)
+- [← Back to Cookbook](../README.md)

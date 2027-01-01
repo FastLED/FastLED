@@ -217,7 +217,7 @@ Change speed based on position:
 
 ```cpp
 void acceleratingCylon() {
-    static uint8_t pos = 0;
+    static int pos = 0;  // signed: a step can go past either end
     static int8_t direction = 1;
     static uint8_t speed = 1;
 

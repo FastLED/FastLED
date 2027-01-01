@@ -1,137 +1,83 @@
-# Smart on_stop Hook Setup
+# Smart on_stop Hook
 
-Smart fingerprinting has been integrated into your existing on_stop hook at `~/.claude/hooks/check-on-stop.py`. No setup required!
+The Claude Code Stop hook is `ci/hooks/check-on-stop.py` (wired by the `HOOKS`
+table in `ci/agent_config.py`). It needs no setup. It skips lint and tests
+when nothing changed during the session.
 
 ## Problem
 
-The `on_stop` hook runs every time an agent session ends, even if:
-- Agent made no code changes
-- Agent ran but made the same changes as a previous run (redundant execution)
+The Stop hook runs every time an agent session ends, even if:
+- the agent made no code changes
+- the agent made no changes during this session, and the tree was already dirty when it started
 
-This is wasteful for expensive operations like:
-- Code formatting/linting
-- Test runs
-- Artifact generation
-- Cleanup commands
-
-## Solution: Git-Based Fingerprinting
-
-Uses `git status --porcelain` to fingerprint the current repo state. Only executes hook if:
-1. **Repo is dirty** (has actual changes)
-2. **Fingerprint differs** from last run (new changes detected)
-
-**Fingerprint storage:** `.cache/last_agent_changes_fingerprint`
-
-## Implementation Location
-
-**`~/.claude/hooks/check-on-stop.py`** - Your existing on_stop hook now includes:
-- `get_current_fingerprint()` - Get MD5 of `git status --porcelain`
-- `should_skip_hook()` - Determine if lint+tests should run
-- Smart decision before expensive operations
-
-**No configuration changes needed** - Claude Code already uses this hook!
+Lint and C++ tests are expensive, so the hook avoids them in those cases.
 
 ## How It Works
 
-### First Run
-```
-Agent session ends
-→ Check git status --porcelain (has changes)
-→ Save fingerprint: MD5("M  src/file.cpp\nA  tests/new.cpp")
-→ Run hook (first_run)
-```
+Session fingerprint, not a "last run" fingerprint:
 
-### Second Run (Same Changes)
-```
-Agent session ends
-→ Check git status --porcelain (has changes)
-→ Compute fingerprint: MD5("M  src/file.cpp\nA  tests/new.cpp")
-→ Compare with stored: MATCH ✓
-→ Skip hook (same_changes) ⏭️
-```
+1. `ci/hooks/check-on-start.py` records a fingerprint of `git status --porcelain`
+   at session start in `.cache/session_fingerprint.json`
+   (`SESSION_FINGERPRINT_FILE` in `ci/hooks/check-on-stop.py:40`).
+2. When the session ends, `get_current_fingerprint()` computes the MD5 of the
+   current `git status --porcelain` output.
+3. `should_skip_hook()` (`ci/hooks/check-on-stop.py:250`) skips lint and tests
+   when the current fingerprint equals the session-start fingerprint. If no
+   session fingerprint exists, the hook does not skip (the repo was clean at
+   session start, so any change is from this session).
+4. Otherwise the hook runs lint and tests.
 
-### Third Run (New Changes)
+Example (the fingerprint changes only when the porcelain output changes):
+
 ```
-Agent session ends
-→ Check git status --porcelain (different changes)
-→ Compute fingerprint: MD5("M  src/file2.cpp\nD  tests/old.cpp")
-→ Compare with stored: DIFFERENT ✗
-→ Save new fingerprint
-→ Run hook (new_changes) 🔧
+Session start  -> fingerprint A (tree clean or already dirty)
+Session end    -> same porcelain as at start -> fingerprint A -> skip
+Session end    -> new modification           -> fingerprint B -> run
 ```
 
-### Clean Repo
-```
-Agent session ends
-→ Check git status --porcelain (CLEAN)
-→ Skip hook (no_changes) ⏭️
-```
+## Path Filtering
 
-## Reasons
+Inside a real run, the hook narrows the work (`classify_changes()`,
+`ci/hooks/check-on-stop.py:152`). It looks at every dirty path in
+`git status --porcelain`, including ones that were already dirty at start:
+- `bash test --cpp` runs only when the changes touch `src/`, `tests/`,
+  `examples/`, or top-level build files (`CMakeLists.txt`, `meson.build`,
+  `meson_options.txt`).
+- `bash lint` gets `--skip-meson` unless a `meson.build` or
+  `meson_options.txt` is dirty.
+- Lint and tests run in parallel; if lint fails, the tests are cancelled.
+- Per-stage timings are written to stderr on each real run.
 
-The hook prints one of:
-- `no_changes` - Repository is clean (no modifications)
-- `first_run` - First time seeing this fingerprint
-- `same_changes` - Fingerprint unchanged since last hook
-- `new_changes` - Fingerprint differs from last hook
-- `error` - Git error (runs hook to be safe)
+## Release After Repeated Blocks
 
-## Hook Behavior
+A failing run exits 2, which blocks the stop. If the agent stops again
+(`stop_hook_active`) and the working tree is still identical after
+`MAX_IDENTICAL_BLOCKS` (2) blocks in that session, the hook releases the stop
+with an "UNRESOLVED stop-hook failures" message. State is kept per session in
+`.cache/stop_hook_blocks/`. Any edit earns the full checks again.
 
-The hook runs **lint and C++ tests in parallel** when:
-- Repository has actual changes
-- Changes differ from the last hook run
+## Messages
 
-If lint fails, tests are cancelled and only lint errors are shown. Otherwise, both results are reported.
-
-**Output messages:**
-- `⏭️  Skipping lint+tests (no new changes)` - Fingerprint unchanged, hook skipped
-- `🔧 Running lint and tests (new changes detected)` - Fingerprint differs, hook running
+- `Skipping lint+tests (no changes during this session)` - fingerprint matches
+  session start, hook skipped (`ci/hooks/check-on-stop.py:464`)
+- `Running lint + C++ tests (...)` or `Running lint (...)` - hook running
+  (`ci/hooks/check-on-stop.py:483`)
+- `[stop-hook] FATAL: ...` - `git status --porcelain` could not run; the hook
+  exits 2 rather than guess (`ci/hooks/check-on-stop.py:456-462`)
 
 ## Benefits
 
 | Scenario | Before | After |
 |----------|--------|-------|
-| Agent makes no changes | Hook runs (wasted) | Hook skipped ⏭️ |
-| Agent makes same changes twice | Hook runs twice (wasteful) | Hook runs once ⏭️ |
-| Agent makes new changes | Hook runs ✓ | Hook runs ✓ |
-| Repo is committed (clean) | Hook runs (wasted) | Hook skipped ⏭️ |
-
-## Implementation Notes
-
-- **Git dependency**: Requires `git` command available in PATH
-- **Repo root detection**: Uses `Path(__file__).parent.parent.parent` to locate repo
-- **Fingerprint format**: MD5 hash of `git status --porcelain` output (includes untracked files)
-- **Cache location**: `.cache/` directory (created automatically, not committed)
-- **Error handling**: If git fails, hook runs (safer than skipping)
-
-## Debugging
-
-Check what fingerprint was recorded:
-
-```bash
-cat .cache/last_agent_changes_fingerprint
-# Output: {"fingerprint": "a1b2c3d4e5f6..."}
-```
-
-See current status:
-
-```bash
-git status --porcelain
-```
+| Agent makes no changes | Hook runs (wasted) | Hook skipped |
+| Session only touches docs or config | Hook runs all tests | C++ tests skipped by path filter |
+| Tree was dirty at start and the session changed nothing | Hook runs | Hook skipped |
 
 ## Troubleshooting
 
-### Hook never runs (always skipped)
-- Check `.cache/last_agent_changes_fingerprint` exists
-- Verify `git status --porcelain` shows changes
-- If fingerprint is the same, that's expected (same_changes - working correctly!)
-
-### Hook always runs
-- Check if you're making actual changes each time
-- Verify git status actually differs between runs
-- Clear cached fingerprint: `rm .cache/last_agent_changes_fingerprint`
-
-### Permission errors with hook
-- Ensure `~/.claude/hooks/check-on-stop.py` is executable
-- Ensure `.cache/` directory is writable by Claude Code
+- Check that `.cache/session_fingerprint.json` exists. It is written by the
+  session-start hook.
+- Run `git status --porcelain` to see what the hook sees.
+- Delete `.cache/session_fingerprint.json` to force the next stop to re-evaluate
+  against a clean session baseline.
+- Exit code 2 means lint or tests failed (stderr goes back to the agent).

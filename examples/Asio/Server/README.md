@@ -34,13 +34,15 @@ Demonstrates a minimal HTTP server for FastLED using the `fl::HttpServer` API.
 ### 1. Compile the Example
 
 ```bash
-bash compile posix --examples Server
+bash test --examples Server --full
 ```
+
+This host build is made for testing: it runs `loop()` five times and exits (`FASTLED_STUB_MAIN_FAST_EXIT`), so it only checks that the server starts. The test client and curl steps below need a server that keeps running, built without that define.
 
 ### 2. Run the Server
 
 ```bash
-.build/meson-quick/examples/Server.exe
+.build/meson-quick/examples/example-Server.exe
 ```
 
 Expected output:
@@ -186,9 +188,9 @@ void loop() {
 ## Platform Support
 
 - ✅ **POSIX** (Linux, macOS) - Full support
-- ✅ **Windows** - Full support via fcntl emulation
-- ❌ **ESP32** - Not yet supported (different networking API)
-- ❌ **Arduino** - Not supported (no networking stack)
+- ✅ **Windows** - Supported (Winsock)
+- ✅ **ESP32** (ESP-IDF 4.0+) - The library has an `esp_http_server` backend; this sketch's `@filter` builds it for host only
+- ❌ **Other boards** - Not supported (`start()` returns `false`)
 - ❌ **WASM** - Not supported (browser doesn't allow servers)
 
 ## Technical Details
@@ -250,7 +252,7 @@ taskkill /PID <PID> /F
 **Solution**: Ensure the server is running before testing:
 ```bash
 # Terminal 1: Run server
-.build/meson-quick/examples/Server.exe
+.build/meson-quick/examples/example-Server.exe
 
 # Terminal 2: Run test client
 uv run python examples/Asio/Server/test_client.py
@@ -271,6 +273,6 @@ uv run python examples/Asio/Server/test_client.py
 
 ## See Also
 
-- **Client.ino**: HTTP client example using `fl::fetch`
+- **Client.ino**: HTTP client example using `fl::net::http`
 - **src/fl/stl/asio/http/server.h**: HTTP server API documentation
 - **agents/docs/cpp-standards.md**: C++ coding standards

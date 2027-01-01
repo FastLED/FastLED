@@ -23,9 +23,6 @@ Maintained local tests and CI use native fbuild through `bash test --run uno Tes
 4. avr8js emulator **does not support Analog Comparator** for ATtiny85
 5. Result: Serial output cannot be captured, tests cannot validate
 
-### Investigation
-See `FINDINGS.md` in the project root for complete root cause analysis.
-
 ### Alternative Testing
 - **Compilation tests**: ATtiny85 is still tested in compilation workflows (confirms code correctness)
 - **Physical hardware**: Consider hardware-in-the-loop testing for ATtiny85 validation
@@ -44,10 +41,10 @@ Test validation
 
 ## Files
 
-- `Dockerfile.avr8js` - Docker image definition
+- `../Dockerfile.avr8js` - Docker image definition
 - `main.ts` - CLI entry point and test validation
 - `execute.ts` - AVR8JS runner with USART capture
-- `avr8js_docker.py` - Python wrapper for manual runs
+- `../avr8js_docker.py` - Python wrapper for manual runs
 - `package.json` - Node.js dependencies
 
 ## Usage
@@ -85,4 +82,3 @@ To add a new platform, ensure:
 
 - avr8js: https://github.com/wokwi/avr8js
 - Wokwi Docs: https://docs.wokwi.com
-- ATtiny85 investigation: `FINDINGS.md`

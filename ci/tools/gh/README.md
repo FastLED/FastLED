@@ -49,6 +49,8 @@ uv run ci/tools/gh/workflow_scanner.py --max-concurrent 3
 | `--max-concurrent` | `5` | Maximum concurrent job processing |
 | `--max-runs` | `1` | Number of recent runs to scan (if no run-id) |
 
+The CLI defaults are in `ci/tools/gh/workflow_scanner.py:461-490`.
+
 #### Output Format
 
 The tool outputs error blocks in the following format:
@@ -107,7 +109,7 @@ When found, it extracts the surrounding context (default ±20 lines) and outputs
 #### Requirements
 
 - `gh` CLI tool installed and authenticated
-- Python 3.8+
+- Python 3.10+
 - Repository must be a git repository
 
 #### Examples
@@ -134,7 +136,7 @@ Analyzes GitHub Actions workflow health and provides a comprehensive diagnostic 
 #### Features
 
 - **Quick health assessment**: Fast overview of workflow status
-- **Root cause analysis**: Groups errors by category (Missing Headers, Linker Errors, Platform Issues)
+- **Root cause analysis**: Groups errors by category (Missing Header, Linker Error, Undeclared Identifier, Platform Resolution, Compilation Fatal; `gh_healthcheck.py:55-90`)
 - **Pattern detection**: Identifies systematic issues across multiple jobs
 - **Actionable recommendations**: Suggests fixes based on detected patterns
 - **Multiple detail levels**: Choose speed vs. depth of analysis
@@ -161,7 +163,7 @@ uv run ci/tools/gh/gh_healthcheck.py --detail low
 |--------|--------|---------|-------------|
 | `--workflow` | filename | `build.yml` | Workflow to analyze |
 | `--run-id` | run ID | latest | Specific run to analyze |
-| `--detail` | low/medium/high | `medium` | Analysis depth |
+| `--detail` | low/medium/high | `medium` | Analysis depth (`gh_healthcheck.py:531-546`) |
 
 #### Detail Levels
 
@@ -210,7 +212,7 @@ GitHub Actions Health Check Report
 #### Exit Codes
 
 - `0`: Workflow healthy (all jobs passed)
-- `1`: Failures detected
+- `1`: Failures detected (`gh_healthcheck.py:508`, `return 1 if job_failures else 0`)
 
 #### Slash Command
 

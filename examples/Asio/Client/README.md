@@ -1,13 +1,13 @@
 # Client.ino - HTTP Client Tutorial
 
-Educational tutorial for FastLED's HTTP fetch API (`fl::fetch`) with explicit types for learning.
+Educational tutorial for FastLED's HTTP fetch API (`fl::net::http`) with explicit types for learning.
 
 ## Overview
 
 This comprehensive tutorial demonstrates **4 different async approaches** for HTTP networking in FastLED:
 
 1. **Promise-based** - JavaScript-like `.then()` and `.catch_()` callbacks
-2. **Await-based** - Synchronous-style `fl::await_top_level()` pattern
+2. **Await-based** - Synchronous-style `fl::task::await_top_level()` pattern
 3. **JSON Promise** - Promise pattern with automatic JSON parsing
 4. **JSON Await** - Await pattern with JSON response handling
 
@@ -17,11 +17,11 @@ The example **cycles through all 4 approaches** every 10 seconds with LED feedba
 
 **All types are explicitly declared** (no `auto`) to help you understand FastLED's async type system:
 
-- `fl::promise<T>` - Represents a future value
-- `fl::promise_result<T>` - Wraps success value or error
-- `fl::response` - HTTP response with status/headers/body
+- `fl::task::Promise<T>` - Represents a future value
+- `fl::task::PromiseResult<T>` - Wraps success value or error
+- `fl::net::http::Response` - HTTP response with status/headers/body
 - `fl::optional<T>` - May or may not contain a value
-- `fl::Error` - Error information
+- `fl::task::Error` - Error information
 - `fl::json` - JSON parsing with safe access
 
 ## LED Status Indicators
@@ -40,12 +40,14 @@ The example **cycles through all 4 approaches** every 10 seconds with LED feedba
 
 ### 1. Compile the Tutorial
 
+Snippets in this file need `#include "fl/net/http/fetch.h"` and `#include "fl/task/executor.h"`. `Client.ino` currently carries a `// @filter: (platform is nonexistent_disable)` line, so example sweeps skip it; an explicit `bash compile wasm` prints a filter warning and builds it anyway.
+
 ```bash
 # For WASM (recommended - full networking)
 bash compile wasm --examples Client
 
-# For POSIX (host-based testing)
-bash compile posix --examples Client
+# Host build of the companion test suite
+bash test --examples ClientValidation --full
 ```
 
 ### 2. Run the Tutorial
@@ -53,11 +55,6 @@ bash compile posix --examples Client
 **WASM (browser):**
 ```bash
 bash run wasm Client
-```
-
-**POSIX (console):**
-```bash
-.build/meson-quick/examples/Client.exe
 ```
 
 ### 3. With Local Test Server (Optional)
@@ -79,12 +76,12 @@ uv run python examples/Asio/Client/test_server.py
 JavaScript-like async pattern with method chaining:
 
 ```cpp
-fl::promise<fl::response> promise = fl::fetch_get("http://fastled.io");
-promise.then([](const fl::response& response) {
+fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("http://fastled.io");
+promise.then([](const fl::net::http::Response& response) {
     if (response.ok()) {
         FL_WARN("Success: " << response.text());
     }
-}).catch_([](const fl::Error& error) {
+}).catch_([](const fl::task::Error& error) {
     FL_WARN("Error: " << error.message);
 });
 ```
@@ -94,16 +91,16 @@ promise.then([](const fl::response& response) {
 - ✅ Multiple parallel requests
 - ✅ Event-driven architectures
 
-### APPROACH 2: Await-based (fl::await_top_level)
+### APPROACH 2: Await-based (fl::task::await_top_level)
 
 Synchronous-style code that blocks until completion:
 
 ```cpp
-fl::promise<fl::response> promise = fl::fetch_get("http://fastled.io");
-fl::promise_result<fl::response> result = fl::await_top_level(promise);
+fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("http://fastled.io");
+fl::task::PromiseResult<fl::net::http::Response> result = fl::task::await_top_level(promise);
 
 if (result.ok()) {
-    const fl::response& response = result.value();
+    const fl::net::http::Response& response = result.value();
     FL_WARN("Success: " << response.text());
 } else {
     FL_WARN("Error: " << result.error_message());
@@ -122,13 +119,13 @@ if (result.ok()) {
 Promise pattern with automatic JSON parsing:
 
 ```cpp
-fl::fetch_get("https://httpbin.org/json").then([](const fl::response& response) {
+fl::net::http::fetch_get("https://httpbin.org/json").then([](const fl::net::http::Response& response) {
     if (response.is_json()) {
         fl::json data = response.json();
         fl::string author = data["slideshow"]["author"] | fl::string("unknown");
         FL_WARN("Author: " << author);
     }
-}).catch_([](const fl::Error& error) {
+}).catch_([](const fl::task::Error& error) {
     FL_WARN("Error: " << error.message);
 });
 ```
@@ -144,8 +141,8 @@ fl::fetch_get("https://httpbin.org/json").then([](const fl::response& response) 
 Await pattern with JSON responses:
 
 ```cpp
-fl::promise<fl::response> promise = fl::fetch_get("https://httpbin.org/get");
-fl::promise_result<fl::response> result = fl::await_top_level(promise);
+fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("https://httpbin.org/get");
+fl::task::PromiseResult<fl::net::http::Response> result = fl::task::await_top_level(promise);
 
 if (result.ok() && result.value().is_json()) {
     fl::json data = result.value().json();
@@ -161,21 +158,21 @@ if (result.ok() && result.value().is_json()) {
 
 ## API Reference
 
-### fl::fetch_get(url, options)
+### fl::net::http::fetch_get(url, options)
 
 Make HTTP GET request:
 
 ```cpp
 // Simple GET
-fl::promise<fl::response> promise = fl::fetch_get("http://example.com");
+fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("http://example.com");
 
 // With options (timeout, headers, etc.)
-fl::fetch_options opts("");
+fl::net::http::FetchOptions opts("");
 opts.timeout(5000).header("User-Agent", "FastLED");
-fl::promise<fl::response> promise = fl::fetch_get("http://example.com", opts);
+fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("http://example.com", opts);
 ```
 
-### fl::response
+### fl::net::http::Response
 
 HTTP response object:
 
@@ -188,15 +185,15 @@ HTTP response object:
 - `bool is_json()` - Check if response is JSON
 - `optional<string> get_content_type()` - Get Content-Type header
 
-### fl::promise<T>
+### fl::task::Promise<T>
 
 Represents future value:
 
 **Methods:**
-- `promise<T>& then(callback)` - Success handler
-- `promise<T>& catch_(callback)` - Error handler
+- `Promise& then(callback)` - Success handler
+- `Promise& catch_(callback)` - Error handler
 
-### fl::promise_result<T>
+### fl::task::PromiseResult<T>
 
 Wraps success or error:
 
@@ -244,18 +241,18 @@ Watch the serial output and LED colors to understand each approach!
 
 **Promise-based:**
 ```cpp
-fetch_get(url).then([](const fl::response& r) {
+fl::net::http::fetch_get(url).then([](const fl::net::http::Response& r) {
     if (!r.ok()) {
         FL_WARN("HTTP error: " << r.status());
     }
-}).catch_([](const fl::Error& e) {
+}).catch_([](const fl::task::Error& e) {
     FL_WARN("Network error: " << e.message);
 });
 ```
 
 **Await-based:**
 ```cpp
-fl::promise_result<fl::response> result = fl::await_top_level(fetch_get(url));
+fl::task::PromiseResult<fl::net::http::Response> result = fl::task::await_top_level(fl::net::http::fetch_get(url));
 if (!result.ok()) {
     FL_WARN("Request failed: " << result.error_message());
 }
@@ -264,21 +261,21 @@ if (!result.ok()) {
 ### Custom Headers
 
 ```cpp
-fl::fetch_options opts("");
+fl::net::http::FetchOptions opts("");
 opts.header("Authorization", "Bearer token123")
     .header("X-Custom", "value")
     .timeout(10000);  // 10 seconds
 
-fl::fetch_get("http://api.example.com/data", opts);
+fl::net::http::fetch_get("http://api.example.com/data", opts);
 ```
 
 ### Multiple Parallel Requests
 
 ```cpp
 // Start multiple requests (non-blocking)
-fl::fetch_get("http://api1.com/data").then(handle_api1);
-fl::fetch_get("http://api2.com/data").then(handle_api2);
-fl::fetch_get("http://api3.com/data").then(handle_api3);
+fl::net::http::fetch_get("http://api1.com/data").then(handle_api1);
+fl::net::http::fetch_get("http://api2.com/data").then(handle_api2);
+fl::net::http::fetch_get("http://api3.com/data").then(handle_api3);
 
 // All requests run in parallel!
 ```
@@ -320,5 +317,5 @@ uv run python examples/Asio/Client/test_server.py
 
 - **ClientValidation.ino** - Automated test suite for fetch API
 - **Server.ino** - HTTP server tutorial
-- **src/fl/fetch.h** - Fetch API source code
+- **src/fl/net/http/fetch.h** - Fetch API source code
 - **agents/docs/cpp-standards.md** - C++ coding standards

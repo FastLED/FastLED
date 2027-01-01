@@ -51,10 +51,10 @@ fill_solid(leds, NUM_LEDS, CHSV(160, 255, 255));
 RGB (Red, Green, Blue) uses three channels from 0-255:
 
 ```cpp
-CRGB color = CRGB(255, 0, 0);      // Red
-CRGB color = CRGB(0, 255, 0);      // Green
-CRGB color = CRGB(0, 0, 255);      // Blue
-CRGB color = CRGB(255, 255, 255);  // White
+CRGB red   = CRGB(255, 0, 0);
+CRGB green = CRGB(0, 255, 0);
+CRGB blue  = CRGB(0, 0, 255);
+CRGB white = CRGB(255, 255, 255);
 ```
 
 ### HSV Colors
@@ -62,12 +62,12 @@ CRGB color = CRGB(255, 255, 255);  // White
 HSV (Hue, Saturation, Value) is often more intuitive:
 
 ```cpp
-CHSV hsv = CHSV(0, 255, 255);      // Red
-CHSV hsv = CHSV(96, 255, 255);     // Green
-CHSV hsv = CHSV(160, 255, 255);    // Blue
+CHSV hsvRed   = CHSV(0, 255, 255);
+CHSV hsvGreen = CHSV(96, 255, 255);
+CHSV hsvBlue  = CHSV(160, 255, 255);
 
 // Convert HSV to RGB (automatic)
-leds[0] = hsv;
+leds[0] = hsvRed;
 ```
 
 **Why use HSV?**
@@ -134,7 +134,7 @@ void loop() {
 
 - Use `fill_solid()` instead of manual loops for better performance
 - HSV color space makes it easier to create smooth color transitions
-- Use `FastLED.clear()` as a shortcut for filling with black (off)
+- Use `FastLED.clear()` to set every registered strip to black (call `FastLED.show()` afterwards, or use `FastLED.clear(true)`)
 - Named colors like `CRGB::Red` are more readable than `CRGB(255, 0, 0)`
 
 ## Next Steps

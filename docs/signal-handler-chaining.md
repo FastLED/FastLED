@@ -31,7 +31,7 @@ Test crashes → Signal raised (SIGSEGV, SIGABRT, etc.)
 ### Hung Test Flow
 
 ```
-Test hangs → External watchdog detects (no output for 10s)
+Test hangs → test_wrapper.py detects the timeout (20s by default)
            ↓
       Attach lldb/gdb to process
            ↓
@@ -143,7 +143,7 @@ This ensures:
 
 ### 1. Best of Both Worlds
 - ✅ **Fast crashes** get immediate internal dumps (< 1s)
-- ✅ **Hung tests** get external lldb/gdb dumps (> 10s)
+- ✅ **Hung tests** get external lldb/gdb dumps (after the test timeout)
 - ✅ No configuration needed - works automatically
 
 ### 2. Backwards Compatible
@@ -189,11 +189,11 @@ Segmentation fault (core dumped)
 ### Hung Test Detection
 
 ```
-Running test: my_test (timeout: 10.0s)
+Running test: my_test (timeout: 20.0s)
 [doctest] TEST CASE:  test_infinite_loop
 ================================================================================
 TEST HUNG: my_test
-Exceeded timeout of 10.0s
+Exceeded timeout of 20.0s
 ================================================================================
 
 📍 Attaching lldb to hung process (PID 12345)...
@@ -267,7 +267,7 @@ Segmentation fault
 FL_TEST_CASE("test_hang") {
     volatile bool keep_running = true;
     while (keep_running) {
-        // Infinite loop - should trigger external lldb after 10s
+        // Infinite loop - should trigger external lldb after the timeout
     }
 }
 ```
@@ -275,7 +275,7 @@ FL_TEST_CASE("test_hang") {
 **Expected**:
 ```
 TEST HUNG: test_hang
-Exceeded timeout of 10.0s
+Exceeded timeout of 20.0s
 📍 Attaching lldb to hung process (PID ...)
 THREAD STACK TRACES: ...
 🔪 Killed hung process

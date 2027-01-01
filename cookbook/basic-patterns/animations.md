@@ -171,11 +171,12 @@ Adjust fade speed dynamically:
 ```cpp
 void fadeInOutSpeed(uint8_t speed) {
     static uint8_t brightness = 0;
-    static int8_t direction = speed;
+    static bool rising = true;
 
-    brightness += direction;
-    if (brightness == 0 || brightness >= 255) {
-        direction = -direction;
+    // Saturating math stops at 0 and 255 instead of wrapping around
+    brightness = rising ? qadd8(brightness, speed) : qsub8(brightness, speed);
+    if (brightness == 0 || brightness == 255) {
+        rising = !rising;
     }
 
     fill_solid(leds, NUM_LEDS, CRGB::Blue);

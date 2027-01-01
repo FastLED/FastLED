@@ -1,6 +1,6 @@
 # FastLED Symbol Analysis
 
-This document describes the new generic symbol analysis functionality that works across all supported platforms including UNO, ESP32, and others.
+This document describes the generic symbol analysis tool, which works on platforms such as UNO and ESP32.
 
 ## Overview
 
@@ -9,36 +9,41 @@ The symbol analysis tool provides comprehensive analysis of compiled ELF files t
 - ✅ **Works on ALL platforms** (UNO, ESP32, Teensy, STM32, etc.)
 - ✅ **Pulls ALL symbols** without filtering or classification
 - ✅ **No FastLED-specific filtering** - analyzes everything
-- ✅ **Generic and extensible** for any platform with build_info.json
+- ✅ **Generic and extensible** for any platform with a build info JSON file
 
 ## Quick Start
+
+Run all commands from the repository root, after compiling the board
+(`bash compile uno --examples Blink`).
 
 ### Analyze a specific platform
 
 ```bash
-cd ci
-uv run symbol_analysis.py --board uno
-uv run symbol_analysis.py --board esp32dev
+uv run python ci/util/symbol_analysis.py --board uno
+uv run python ci/util/symbol_analysis.py --board esp32dev
 ```
+
+Options: `--example NAME` (default `Blink`), `--basic` (nm only), `--no-enhanced`
+(skip the call graph), `--show-calls-to FUNCTION`.
 
 ### Run analysis on all available platforms
 
 ```bash
-uv run demo_symbol_analysis.py
+uv run python ci/demo_symbol_analysis.py
 ```
 
 ### Use in GitHub Actions
 
 ```bash
-uv run symbol_analysis_runner.py --board uno --example Blink
+uv run python ci/symbol_analysis_runner.py --board uno --example Blink
 ```
 
 ## Files
 
-- **`symbol_analysis.py`** - Main generic symbol analysis tool
-- **`symbol_analysis_runner.py`** - GitHub Actions wrapper
-- **`demo_symbol_analysis.py`** - Demonstration script for multiple platforms
-- **`SYMBOL_ANALYSIS.md`** - This documentation file
+- **`ci/util/symbol_analysis.py`** - Main generic symbol analysis tool
+- **`ci/symbol_analysis_runner.py`** - GitHub Actions wrapper
+- **`ci/demo_symbol_analysis.py`** - Demonstration script for multiple platforms
+- **`ci/SYMBOL_ANALYSIS.md`** - This documentation file
 
 ## Example Output
 
@@ -123,9 +128,10 @@ SYMBOL TYPE BREAKDOWN:
 
 ## Output Files
 
-The tool generates JSON files with complete symbol data:
+The tool writes a JSON file with complete symbol data:
 
-- `.build/{board}_symbol_analysis.json` - Complete analysis results
+- `.build/{board}_enhanced_symbol_analysis.json` (default)
+- `.build/{board}_symbol_analysis.json` (with `--no-enhanced`)
 
 ### JSON Structure
 
@@ -136,7 +142,7 @@ The tool generates JSON files with complete symbol data:
     "total_symbols": 51,
     "total_size": 3767,
     "largest_symbols": [...],
-    "type_breakdown": {...},
+    "type_breakdown": [...],
     "dependencies": {...}
   },
   "all_symbols_sorted_by_size": [
@@ -151,14 +157,16 @@ The tool generates JSON files with complete symbol data:
   ],
   "dependencies": {
     "module.cpp.o": ["symbol1", "symbol2", ...]
-  }
+  },
+  "call_graph": {...},
+  "reverse_call_graph": {...}
 }
 ```
 
 ## Supported Platforms
 
-The tool automatically detects and works with any platform that has:
-- A `build_info.json` file in `.build/{platform}/`
+The tool works with any platform that has:
+- A `build_info_{example}.json` (or `build_info.json`) in `.build/fbuild/{platform}/` or `.build/{platform}/`
 - Standard toolchain tools (nm, c++filt) in the build info aliases
 
 Successfully tested platforms:
@@ -170,73 +178,19 @@ Successfully tested platforms:
 - ✅ **DIGIX** (ARM Cortex-M3) - 298 symbols, 17.9 KB
 - ✅ **STM32** (ARM Cortex-M3) - 311 symbols, 15.6 KB
 
-## Key Improvements
-
-### From ESP32-specific to Generic
-
-**Before (ESP32 only):**
-```python
-# Hard-coded ESP32 board detection
-esp32_boards = ["esp32dev", "esp32", "esp32s2", ...]
-
-# FastLED-specific filtering
-if any(
-    keyword in search_text for keyword in ["fastled", "cfastled", "crgb", "hsv", ...]
-):
-    fastled_symbols.append(symbol_info)
-```
-
-**After (Generic):**
-```python
-# Auto-detect any platform with build_info.json
-for item in build_dir.iterdir():
-    if item.is_dir() and (item / "build_info.json").exists():
-        available_boards.append((build_info_file, item.name))
-
-# No filtering - analyze ALL symbols
-symbols.append(symbol_info)  # Everything included
-```
-
-### Symbol Analysis Improvements
-
-1. **No Classification** - All symbols are included without filtering
-2. **Complete Demangling** - All C++ symbols are properly demangled
-3. **Platform Agnostic** - Works with any toolchain (AVR, ARM, Xtensa, etc.)
-4. **Size-based Sorting** - All results sorted by symbol size for easy optimization targeting
-
 ## GitHub Actions Integration
 
 The `symbol_analysis_runner.py` script provides GitHub Actions compatibility:
 
 ```yaml
 - name: Run Symbol Analysis
-  run: python ci/symbol_analysis_runner.py --board uno --example Blink
+  run: uv run ci/symbol_analysis_runner.py --board uno --example Blink
 ```
 
 This runner:
-- Validates build_info.json exists
+- Checks that a build info file exists
 - Handles errors gracefully with `--skip-on-failure`
 - Provides proper exit codes for CI/CD
-
-## Migration from ESP32 Analysis
-
-If you were using the old ESP32-specific analysis:
-
-**Old command:**
-```bash
-cd ci/ci && python esp32_symbol_analysis.py
-```
-
-**New command:**
-```bash
-cd ci && uv run symbol_analysis.py --board esp32dev
-```
-
-The new tool provides all the same information plus:
-- Support for more platforms
-- ALL symbols instead of just FastLED ones
-- Better error handling
-- Cleaner output format
 
 ## Advanced Usage
 
@@ -245,18 +199,18 @@ The new tool provides all the same information plus:
 To add support for a new platform:
 
 1. Ensure the platform builds correctly with fbuild (`bash compile <platform> --examples Blink`)
-2. Verify `build_info.json` is generated in `.build/{platform}/`
-3. Run: `uv run symbol_analysis.py --board {platform}`
+2. Verify a build info JSON is generated (see Supported Platforms)
+3. Run: `uv run python ci/util/symbol_analysis.py --board {platform}`
 
 ### Batch Analysis
 
 ```bash
 # Analyze all available platforms
-uv run demo_symbol_analysis.py
+uv run python ci/demo_symbol_analysis.py
 
 # Analyze specific platforms in sequence
 for board in uno esp32dev teensy31; do
-    uv run symbol_analysis.py --board $board
+    uv run python ci/util/symbol_analysis.py --board $board
 done
 ```
 
@@ -264,7 +218,7 @@ done
 
 ```python
 # In your Python build script
-from ci.ci.symbol_analysis import main as analyze_symbols
+from ci.util.symbol_analysis import main as analyze_symbols
 import sys
 
 # Override arguments
@@ -277,11 +231,11 @@ analyze_symbols()
 ### Common Issues
 
 1. **"build_info.json not found"**
-   - Solution: Compile the platform first: `uv run ci/ci-compile.py {board} --examples Blink`
+   - Solution: Compile the platform first: `bash compile {board} --examples Blink`
 
 2. **"KeyError: 'board_name'"**
    - Solution: The board name in the directory doesn't match the key in build_info.json
-   - Check: `cat .build/{board}/build_info.json | jq 'keys'`
+   - Check: `jq 'keys' .build/fbuild/{board}/build_info_Blink.json`
 
 3. **"Tool not found"**
    - Solution: The toolchain isn't installed or path is incorrect in build_info.json
@@ -290,7 +244,7 @@ analyze_symbols()
 
 To debug issues, run with verbose Python output:
 ```bash
-uv run python -v symbol_analysis.py --board uno
+uv run python -v ci/util/symbol_analysis.py --board uno
 ```
 
 ## Contributing

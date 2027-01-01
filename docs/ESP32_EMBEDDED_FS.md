@@ -58,7 +58,7 @@ The linker tests exercise the actual production entry point with no provider,
 an archive-only provider and a directly linked provider. Run them with:
 
 ```sh
-bash test --py embedded_fs
+uv run pytest ci/tests/test_embedded_fs_provider_link.py
 ```
 
 Physical checks stage a fixture into the canonical AutoResearch project:

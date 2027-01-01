@@ -112,7 +112,7 @@ CRGB result = color1 + color2;  // (150, 150, 50)
 
 // Scaling
 color1 *= 2;  // Double all channels (200, 100, 50)
-color1 /= 2;  // Halve all channels (50, 25, 12)
+color1 /= 2;  // Halve all channels (100, 50, 25)
 
 // Modifying individual LEDs
 leds[0] += CRGB(10, 0, 0);  // Add red
@@ -175,7 +175,7 @@ for (int i = 0; i < NUM_LEDS; i++) {
 // Option 1: fill_solid
 fill_solid(leds, NUM_LEDS, CRGB::Black);
 
-// Option 2: FastLED.clear (even faster)
+// Option 2: FastLED.clear (clears every registered strip)
 FastLED.clear();  // Sets all to black, doesn't call show()
 ```
 

@@ -47,7 +47,7 @@ The standalone `ci/fix_has_include.py` tool remains as a one-shot manual fixer; 
    - Exclude `src/fl/stl/has_include.h` itself (defines the macro)
 
 2. **Check for include:**
-   - Search for `#include "fl/stl/has_include.h"` or `#include <fl/stl/compiler_control.h>`
+   - Search for `#include "fl/stl/has_include.h"` (or the `--include` path)
    - Pattern: `^\s*#\s*include\s+[<"].*fl/stl/has_include.h[">]`
 
 3. **Report difference:**
@@ -78,18 +78,6 @@ When adding the include, the script uses this priority order:
 4. **After #ifndef**
 
 5. **Beginning of file** (fallback)
-
-## Statistics
-
-**Current Status (2026-02-14):**
-- **48 files** use `FL_HAS_INCLUDE`
-- **48 files** include `fl/stl/has_include.h` ✅
-- **0 files** missing the include ✅
-
-**Files Fixed:**
-1. `tests/crash_handler.h` (manual fix)
-2. `src/fl/system/serial.h` (auto-fix)
-3. `src/fl/undef.h` (auto-fix)
 
 ## IWYU Pragma
 

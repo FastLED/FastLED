@@ -68,7 +68,7 @@ Create organic, flowing patterns using 2D noise:
 void plasma() {
     for (uint8_t x = 0; x < MATRIX_WIDTH; x++) {
         for (uint8_t y = 0; y < MATRIX_HEIGHT; y++) {
-            // Create 2D sine wave pattern
+            // Combine two 2D noise fields, animated over time
             uint8_t brightness = qsub8(
                 inoise8(x * 30, y * 30, millis() / 10),
                 inoise8(x * 50, y * 50, millis() / 20)

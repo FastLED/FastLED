@@ -55,7 +55,7 @@ Examples:
 
 ```cpp
 void setup() {
-    FastLED.addLeds<WS2812B, DATA_PIN>(leds, NUM_LEDS);
+    FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);
     FastLED.setBrightness(50);  // ~20% brightness = ~20% power
 }
 ```
@@ -68,7 +68,7 @@ FastLED can automatically limit power draw:
 
 ```cpp
 void setup() {
-    FastLED.addLeds<WS2812B, DATA_PIN>(leds, NUM_LEDS);
+    FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);
 
     // Limit to 5V, 2000mA (2A)
     FastLED.setMaxPowerInVoltsAndMilliamps(5, 2000);
@@ -156,7 +156,7 @@ After 150 LEDs:       4.0V  (unreliable)
 // For 200 LED strip with power injection at LED 0, 100, 200
 
 void setup() {
-    FastLED.addLeds<WS2812B, DATA_PIN>(leds, NUM_LEDS);
+    FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);
 
     // Still limit total power
     FastLED.setMaxPowerInVoltsAndMilliamps(5, 10000);  // 10A total
@@ -239,7 +239,20 @@ Without shared ground:
 FastLED can estimate power draw:
 
 ```cpp
+#include <FastLED.h>
+
+#define LED_PIN  5
+#define NUM_LEDS 100
+
+CRGB leds[NUM_LEDS];
+
+void updateLEDs() {
+    fill_rainbow(leds, NUM_LEDS, millis() / 20, 7);  // your pattern here
+}
+
 void setup() {
+    Serial.begin(115200);
+    FastLED.addLeds<WS2812B, LED_PIN, GRB>(leds, NUM_LEDS);
     FastLED.setMaxPowerInVoltsAndMilliamps(5, 2000);
 }
 
@@ -247,8 +260,13 @@ void loop() {
     updateLEDs();
     FastLED.show();
 
-    // Check estimated power usage
-    // (requires power calculation enabled)
+    EVERY_N_SECONDS(1) {
+        // Estimated draw of the buffer at full brightness, in milliwatts
+        uint32_t milliwatts = calculate_unscaled_power_mW(leds, NUM_LEDS);
+        Serial.println(milliwatts);
+        // True if the limiter lowered the brightness of the last frame
+        Serial.println(FastLED.isPowerLimited());
+    }
 }
 ```
 
@@ -258,7 +276,7 @@ void loop() {
 
 ```cpp
 void setup() {
-    FastLED.addLeds<WS2812B, DATA_PIN>(leds, NUM_LEDS);
+    FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);
 
     // Start with low brightness while testing
     FastLED.setBrightness(30);
@@ -286,11 +304,17 @@ Power supplies and LED strips generate heat:
 ## Example Power-Safe Setup
 
 ```cpp
+#include <FastLED.h>
+
 #define LED_PIN     5
 #define NUM_LEDS    100
 #define MAX_POWER_MILLIAMPS 4000  // 4A power supply
 
 CRGB leds[NUM_LEDS];
+
+void rainbowEffect() {
+    fill_rainbow(leds, NUM_LEDS, millis() / 20, 7);
+}
 
 void setup() {
     FastLED.addLeds<WS2812B, LED_PIN, GRB>(leds, NUM_LEDS);

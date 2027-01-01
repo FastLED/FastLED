@@ -71,8 +71,8 @@ See [LED Types](led-types.md) for complete list and usage examples.
 - **FastLED Documentation**: https://fastled.io
 - **GitHub Repository**: https://github.com/FastLED/FastLED
 - **Community Wiki**: https://github.com/FastLED/FastLED/wiki
-- **Main Cookbook**: [../COOKBOOK.md](../COOKBOOK.md)
+- **Main Cookbook**: [../README.md](../README.md)
 
 ## Navigation
 
-[← Back to Cookbook](../COOKBOOK.md)
+[← Back to Cookbook](../README.md)
