@@ -51,7 +51,9 @@ class Rmt4PeripheralMockImpl : public Rmt4PeripheralMock {
         if (mFailConfigureChannel) {
             return false;
         }
-        Rmt4ChannelMockState &state = mChannels[cfg.mChannel];
+        auto *slot = mChannels.get_or_insert_default(cfg.mChannel);
+        if (!slot) return false;
+        auto &state = *slot;
         state.last_config = cfg;
         state.any_call_recorded = true;
         return true;
@@ -61,14 +63,18 @@ class Rmt4PeripheralMockImpl : public Rmt4PeripheralMock {
         if (mFailInstallDriver) {
             return false;
         }
-        Rmt4ChannelMockState &state = mChannels[channel];
+        auto *slot = mChannels.get_or_insert_default(channel);
+        if (!slot) return false;
+        auto &state = *slot;
         state.driver_installed = true;
         state.any_call_recorded = true;
         return true;
     }
 
     bool uninstallDriver(int channel) FL_NO_EXCEPT override {
-        Rmt4ChannelMockState &state = mChannels[channel];
+        auto *slot = mChannels.get_or_insert_default(channel);
+        if (!slot) return false;
+        auto &state = *slot;
         state.driver_installed = false;
         state.any_call_recorded = true;
         return true;
@@ -79,7 +85,9 @@ class Rmt4PeripheralMockImpl : public Rmt4PeripheralMock {
         if (mFailSetTxThresholdIntrEnable) {
             return false;
         }
-        Rmt4ChannelMockState &state = mChannels[channel];
+        auto *slot = mChannels.get_or_insert_default(channel);
+        if (!slot) return false;
+        auto &state = *slot;
         state.threshold_intr_enabled = enable;
         state.last_threshold = threshold;
         state.any_call_recorded = true;
@@ -90,7 +98,9 @@ class Rmt4PeripheralMockImpl : public Rmt4PeripheralMock {
         if (mFailSetTxIntrEnable) {
             return false;
         }
-        Rmt4ChannelMockState &state = mChannels[channel];
+        auto *slot = mChannels.get_or_insert_default(channel);
+        if (!slot) return false;
+        auto &state = *slot;
         state.tx_intr_enabled = enable;
         state.any_call_recorded = true;
         return true;
@@ -100,7 +110,9 @@ class Rmt4PeripheralMockImpl : public Rmt4PeripheralMock {
         if (mFailSetGpio) {
             return false;
         }
-        Rmt4ChannelMockState &state = mChannels[channel];
+        auto *slot = mChannels.get_or_insert_default(channel);
+        if (!slot) return false;
+        auto &state = *slot;
         state.last_gpio_pin = gpio_pin;
         state.last_gpio_invert = invert;
         state.any_call_recorded = true;

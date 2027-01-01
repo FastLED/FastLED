@@ -7,6 +7,7 @@ import {
   engineStore,
   maxLogDockHeight,
 } from '../engine/store.ts';
+import type { KeyboardEvent } from 'react';
 import type { VideoSettings } from '../engine/types.ts';
 import {
   QUALITY_PRESETS,
@@ -28,6 +29,28 @@ export interface UtilityDrawerProps {
 }
 
 export type DrawerTab = 'console' | 'inspector' | 'terminal';
+
+function wrapTab(event: KeyboardEvent<HTMLElement>) {
+  if (
+    event.key !== 'Tab' ||
+    event.defaultPrevented ||
+    event.nativeEvent.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey
+  ) {
+    return;
+  }
+  const stops = event.currentTarget.querySelectorAll<HTMLElement>(
+    '[tabindex="0"], button:not([tabindex="-1"]):enabled, input:enabled, select:enabled',
+  );
+  const first = stops[0];
+  const last = stops[stops.length - 1];
+  if (first && last && event.target === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+}
 
 const getDockHeight = (): number => engineStore.getLogView().dockHeight;
 const getSerialCount = (): number => engineStore.getConsoleSnapshot().serialCount;
@@ -105,6 +128,18 @@ export function UtilityDrawer({
     engineStore.getInspector,
   );
   const showInspector = open && tab === 'inspector';
+  useEffect(() => {
+    if (showInspector) {
+      tablistRef.current?.querySelector<HTMLElement>('#fl-tab-inspector')?.focus();
+    }
+  }, [showInspector]);
+
+  const closeDrawer = () => {
+    onClose();
+    if (showInspector) {
+      document.getElementById('fl-ui-events')?.focus();
+    }
+  };
 
   const filteredEvents = useMemo(() => {
     const needle = filter.trim().toLowerCase();
@@ -128,7 +163,24 @@ export function UtilityDrawer({
   }
 
   return (
-    <section className="fl-drawer" aria-label="Developer utilities" style={{ height }}>
+    <section
+      className="fl-drawer"
+      aria-label="Developer utilities"
+      style={{ height }}
+      onKeyDown={(event) => {
+        // Keep the inspector keyboard loop local: the sketch and terminal
+        // still own their keys when focus moves outside the inspector.
+        if (!showInspector || event.defaultPrevented || event.nativeEvent.isComposing) {
+          return;
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeDrawer();
+        } else {
+          wrapTab(event);
+        }
+      }}
+    >
       <DrawerResizer height={height} />
       <div className="fl-drawer-header">
         <div
@@ -221,7 +273,7 @@ export function UtilityDrawer({
             type="button"
             className="fl-btn icon-only"
             aria-label="Close utility drawer"
-            onClick={onClose}
+            onClick={closeDrawer}
           >
             <CloseIcon />
           </button>
@@ -255,6 +307,7 @@ export function UtilityDrawer({
           className="fl-drawer-body"
           ref={bodyRef}
           role="tabpanel"
+          tabIndex={0}
           aria-labelledby="fl-tab-inspector"
         >
           <div className="fl-inspector-list">
@@ -335,6 +388,7 @@ export function VideoSettingsModal({ open, settings, onSave, onClose }: VideoSet
       ref={dialogRef}
       className="fl-dialog"
       aria-labelledby="video-settings-title"
+      onKeyDown={wrapTab}
       onCancel={(e) => {
         e.preventDefault();
         onClose();

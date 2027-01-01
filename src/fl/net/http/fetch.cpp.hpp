@@ -1,4 +1,5 @@
 #include "fl/net/http/fetch.h"
+#include "fl/stl/move.h"
 #include "fl/stl/singleton.h"
 #include "fl/system/engine_events.h"
 #include "fl/task/executor.h"
@@ -38,6 +39,44 @@ namespace fl {
 namespace net {
 namespace http {
 
+static bool store_header(RequestOptions& options, const fl::string& name,
+                         const fl::string& value) FL_NO_EXCEPT {
+    fl::string key(name);
+    fl::string staged(value);
+    if (!key.c_str() || !staged.c_str() || key.size() != name.size() ||
+        staged.size() != value.size()) return false;
+    return options.headers.try_set(key, fl::move(staged));
+}
+
+FetchOptions& FetchOptions::header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT {
+    if (!store_header(mOptions, name, value)) mOptions.headers_ok = false;
+    return *this;
+}
+
+RequestOptions::RequestOptions(const RequestOptions& other) FL_NO_EXCEPT
+    : method(other.method), body(other.body), timeout_ms(other.timeout_ms),
+      headers_ok(other.headers_ok) {
+    // Copy actual entries. A refused tree clone may report the source size.
+    for (const auto& item : other.headers) {
+        if (!store_header(*this, item.first, item.second)) {
+            headers_ok = false;
+            return;
+        }
+    }
+    if (headers.size() != other.headers.size()) headers_ok = false;
+}
+
+RequestOptions& RequestOptions::operator=(const RequestOptions& other) FL_NO_EXCEPT {
+    if (this != &other) *this = RequestOptions(other);
+    return *this;
+}
+
+static fl::task::Promise<Response> rejected_headers() FL_NO_EXCEPT {
+    auto promise = fl::task::Promise<Response>::create();
+    promise.complete_with_error(fl::task::Error("Request header allocation failed"));
+    return promise;
+}
+
 #ifdef FL_IS_WASM
 // ========== WASM Implementation using JavaScript fetch ==========
 
@@ -53,6 +92,7 @@ void fetch(const fl::string& url, const FetchCallback& callback) FL_NO_EXCEPT {
 
 // Internal helper to execute a fetch request and return a promise
 fl::task::Promise<Response> execute_fetch_request(const fl::string& url, const FetchOptions& request) FL_NO_EXCEPT {
+    if (!request.options().headers_ok) return rejected_headers();
     // Create a promise for this request
     auto promise = fl::task::Promise<Response>::create();
     
@@ -363,6 +403,7 @@ void fetch(const fl::string& url, const FetchCallback& callback) FL_NO_EXCEPT {
 
 // Internal helper to execute a fetch request and return a promise
 fl::task::Promise<Response> execute_fetch_request(const fl::string& url, const FetchOptions& request) FL_NO_EXCEPT {
+    if (!request.options().headers_ok) return rejected_headers();
     // Create promise for this request
     auto promise = fl::task::Promise<Response>::create();
 
@@ -409,6 +450,7 @@ void fetch(const fl::string& url, const FetchCallback& callback) FL_NO_EXCEPT {
 }
 
 fl::task::Promise<Response> execute_fetch_request(const fl::string& url, const FetchOptions& request) FL_NO_EXCEPT {
+    if (!request.options().headers_ok) return rejected_headers();
     FL_UNUSED(request);
     FL_UNUSED(url);  // only consumed by FL_WARN, a no-op on small platforms
     FL_WARN("HTTP fetch is not supported on this platform. URL: " << url);
@@ -515,6 +557,7 @@ fl::task::Promise<Response> fetch_get(const fl::string& url, const FetchOptions&
     
     // Apply any additional options from the provided request
     const auto& opts = request.options();
+    if (!opts.headers_ok) return rejected_headers();
     get_request.timeout(opts.timeout_ms);
     for (const auto& header : opts.headers) {
         get_request.header(header.first, header.second);
@@ -532,6 +575,7 @@ fl::task::Promise<Response> fetch_post(const fl::string& url, const FetchOptions
     
     // Apply any additional options from the provided request
     const auto& opts = request.options();
+    if (!opts.headers_ok) return rejected_headers();
     post_request.timeout(opts.timeout_ms);
     for (const auto& header : opts.headers) {
         post_request.header(header.first, header.second);
@@ -549,6 +593,7 @@ fl::task::Promise<Response> fetch_put(const fl::string& url, const FetchOptions&
     
     // Apply any additional options from the provided request
     const auto& opts = request.options();
+    if (!opts.headers_ok) return rejected_headers();
     put_request.timeout(opts.timeout_ms);
     for (const auto& header : opts.headers) {
         put_request.header(header.first, header.second);
@@ -566,6 +611,7 @@ fl::task::Promise<Response> fetch_delete(const fl::string& url, const FetchOptio
     
     // Apply any additional options from the provided request
     const auto& opts = request.options();
+    if (!opts.headers_ok) return rejected_headers();
     delete_request.timeout(opts.timeout_ms);
     for (const auto& header : opts.headers) {
         delete_request.header(header.first, header.second);
@@ -583,6 +629,7 @@ fl::task::Promise<Response> fetch_head(const fl::string& url, const FetchOptions
     
     // Apply any additional options from the provided request
     const auto& opts = request.options();
+    if (!opts.headers_ok) return rejected_headers();
     head_request.timeout(opts.timeout_ms);
     for (const auto& header : opts.headers) {
         head_request.header(header.first, header.second);
@@ -600,6 +647,7 @@ fl::task::Promise<Response> fetch_http_options(const fl::string& url, const Fetc
     
     // Apply any additional options from the provided request
     const auto& opts = request.options();
+    if (!opts.headers_ok) return rejected_headers();
     options_request.timeout(opts.timeout_ms);
     for (const auto& header : opts.headers) {
         options_request.header(header.first, header.second);
@@ -617,6 +665,7 @@ fl::task::Promise<Response> fetch_patch(const fl::string& url, const FetchOption
     
     // Apply any additional options from the provided request
     const auto& opts = request.options();
+    if (!opts.headers_ok) return rejected_headers();
     patch_request.timeout(opts.timeout_ms);
     for (const auto& header : opts.headers) {
         patch_request.header(header.first, header.second);

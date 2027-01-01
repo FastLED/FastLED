@@ -113,10 +113,9 @@ class ChannelDriverLcdClockless : public IChannelDriver {
     /// @param byteCount Number of source bytes to encode
     /// @return Number of DMA bytes written
     ///
-    /// ⚠️ HOT PATH — called from ISR context. MUST live in IRAM so it can
-    /// execute while flash cache is suspended (NVS writes, SPI flash erase,
-    /// etc.). Without FL_IRAM the ISR stalls and the interrupt watchdog trips.
-    size_t FL_IRAM encodeChunk(fl::span<const ChannelDataPtr> channels,
+    /// The transmitting task encodes the first chunk. The worker encodes
+    /// subsequent chunks when the completion ISR wakes it.
+    size_t encodeChunk(fl::span<const ChannelDataPtr> channels,
                        u16 *output, size_t startByte,
                        size_t byteCount) FL_NO_EXCEPT;
 

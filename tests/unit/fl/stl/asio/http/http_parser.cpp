@@ -136,7 +136,7 @@ FL_TEST_CASE("HttpRequestParser - Case-insensitive headers") {
         "GET / HTTP/1.1\r\n"
         "content-type: text/html\r\n"
         "Content-Length: 0\r\n"
-        "TRANSFER-ENCODING: identity\r\n"
+        "HOST: localhost\r\n"
         "\r\n";
 
     parser.feed(asSpan(request));
@@ -410,6 +410,83 @@ FL_TEST_CASE("HttpResponseParser - Header value trimming") {
     FL_REQUIRE(res);
     FL_CHECK(res->headers.at("Content-Type") == "application/json");
     FL_CHECK(res->headers.at("Server") == "nginx");
+}
+
+FL_TEST_CASE("HttpRequestParser - Rejects invalid, overflowing, and conflicting Content-Length (#5875)") {
+    const char* badRequests[] = {
+        "POST / HTTP/1.1\r\nContent-Length: 4294967301\r\n\r\nhello",
+        "POST / HTTP/1.1\r\nContent-Length: 18446744073709551621\r\n\r\nhello",
+        "POST / HTTP/1.1\r\nContent-Length: -5\r\n\r\nhello",
+        "POST / HTTP/1.1\r\nContent-Length: +5\r\n\r\nhello",
+        "POST / HTTP/1.1\r\nContent-Length: 5x\r\n\r\nhello",
+        "POST / HTTP/1.1\r\nContent-Length: \r\n\r\nhello",
+        "POST / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello",
+        "POST / HTTP/1.1\r\nContent-Length: 5\r\ncontent-length: 6\r\n\r\nhello",
+        "POST / HTTP/1.1\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "GET / HTTP/1.1\r\nContent-Length: 0\r\nTRANSFER-ENCODING: identity\r\n\r\n",
+        "POST / HTTP/1.1\r\nContent-Length: 5\r\nTransfer-Encoding: gzip\r\n\r\nhello",
+        "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5x\r\nhello\r\n0\r\n\r\n",
+    };
+
+    for (const char* req : badRequests) {
+        HttpRequestParser parser;
+        parser.feed(asSpan(req));
+        FL_CHECK_TRUE(parser.isComplete());
+        FL_CHECK_TRUE(parser.hasError());
+        FL_CHECK_FALSE(parser.getRequest());
+        FL_CHECK_FALSE(parser.hasError());
+    }
+
+    // Identical duplicate Content-Length values are valid per RFC 9112.
+    HttpRequestParser parser;
+    const char* dupSame =
+        "POST / HTTP/1.1\r\nContent-Length: 5\r\ncontent-length: 5\r\n\r\nhello";
+    parser.feed(asSpan(dupSame));
+    FL_CHECK_TRUE(parser.isComplete());
+    FL_CHECK_FALSE(parser.hasError());
+    auto ok = parser.getRequest();
+    FL_REQUIRE(ok);
+    FL_CHECK_EQ(ok->body.size(), size_t(5));
+
+    // Parser remains reusable after rejecting a bad request.
+    parser.feed(asSpan("POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n"));
+    FL_CHECK_TRUE(parser.isComplete());
+    FL_CHECK_TRUE(parser.hasError());
+    FL_CHECK_FALSE(parser.getRequest());
+    parser.feed(asSpan("GET /ok HTTP/1.1\r\n\r\n"));
+    FL_CHECK_TRUE(parser.isComplete());
+    FL_CHECK_FALSE(parser.hasError());
+    auto recovered = parser.getRequest();
+    FL_REQUIRE(recovered);
+    FL_CHECK_EQ(recovered->uri, fl::string("/ok"));
+}
+
+FL_TEST_CASE("HttpResponseParser - Rejects invalid status codes and Content-Length (#5875)") {
+    const char* badResponses[] = {
+        "HTTP/1.1 4294967496 OK\r\n\r\n",
+        "HTTP/1.1 200x OK\r\n\r\n",
+        "HTTP/1.1 -200 OK\r\n\r\n",
+        "HTTP/1.1 0200 OK\r\n\r\n",
+        "HTTP/1.1 99 OK\r\n\r\n",
+        "HTTP/1.1 600 OK\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 4294967301\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551621\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nContent-Length: -5\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: gzip\r\n\r\nhello",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5x\r\nhello\r\n0\r\n\r\n",
+    };
+
+    for (const char* resp : badResponses) {
+        HttpResponseParser parser;
+        parser.feed(asSpan(resp));
+        FL_CHECK_TRUE(parser.isComplete());
+        FL_CHECK_TRUE(parser.hasError());
+        FL_CHECK_FALSE(parser.getResponse());
+        FL_CHECK_FALSE(parser.hasError());
+    }
 }
 
 } // FL_TEST_FILE

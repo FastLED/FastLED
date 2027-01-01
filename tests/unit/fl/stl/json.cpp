@@ -2948,6 +2948,185 @@ fl::string repeated(const char* element, int count) {
 }
 } // namespace
 
+FL_TEST_CASE("refused object assignment preserves canonical null") {
+    json_value obj(json_object{});
+    fl::string key("new");
+    gJsonMallocOnce = false;
+    gJsonMallocCount = 0;
+    gJsonMallocIndex = 0;
+    fl::libc_impl::set_malloc_hook(allowJsonMalloc);
+    obj[key] = json_value(42);
+    fl::libc_impl::set_malloc_hook(nullptr);
+    gJsonMallocIndex = -1;
+    const bool intact = get_null_json_value().is_null();
+    get_null_json_value() = nullptr;
+    FL_CHECK_TRUE(intact);
+    FL_CHECK_EQ(gJsonMallocCount, 1);
+}
+
+FL_TEST_CASE("json refused child leaves object intact and supports retry") {
+    json obj = json::parse("{\"keep\":7}");
+    fl::string key("new");
+    fl::libc_impl::set_malloc_hook(allowJsonMalloc);
+    gJsonMallocOnce = false;
+    gJsonMallocCount = 0;
+    gJsonMallocIndex = 0;
+    json child = obj[key];
+    gJsonMallocIndex = -1;
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_CHECK_EQ(gJsonMallocCount, 1);
+    FL_CHECK_TRUE(child.is_null());
+    FL_CHECK_FALSE(obj.contains(key));
+    FL_CHECK_TRUE(obj.contains("keep"));
+    obj.set(key, 42);
+    FL_CHECK_TRUE(obj.contains(key));
+}
+
+namespace {
+// Adds keys through `add` while only the first allocation of each write, the
+// child node, succeeds. Stops at the first refused key: there the child exists
+// and the object map could not grow. The caller has already stored key "0".
+// Returns the refused key's index, which is also the object's size, or -1.
+template <class Add, class Has> int fillUntilMapRefuses(Add add, Has has) {
+    for (int i = 1; i < 256; ++i) {
+        const fl::string key = fl::to_string(i);
+        gJsonMallocOnce = false;
+        gJsonMallocCount = 0;
+        gJsonMallocIndex = 1;
+        fl::libc_impl::set_malloc_hook(allowJsonMalloc);
+        add(key);
+        fl::libc_impl::set_malloc_hook(nullptr);
+        gJsonMallocIndex = -1;
+        if (!has(key)) return gJsonMallocCount > 1 ? i : -1;
+    }
+    return -1;
+}
+
+void refuseAllJsonMallocs() {
+    gJsonMallocOnce = false;
+    gJsonMallocCount = 0;
+    gJsonMallocIndex = 0;
+    fl::libc_impl::set_malloc_hook(allowJsonMalloc);
+}
+
+void allowAllJsonMallocs() {
+    fl::libc_impl::set_malloc_hook(nullptr);
+    gJsonMallocIndex = -1;
+}
+} // namespace
+
+FL_TEST_CASE("json set survives refused object map growth #5943") {
+    json root = json::parse("{\"outer\":{}}");
+    json obj = root["outer"];
+    obj.set("0", 5);
+    const int refused = fillUntilMapRefuses(
+        [&](const fl::string &key) { obj.set(key, 5); },
+        [&](const fl::string &key) { return obj.contains(key); });
+    FL_REQUIRE_GT(refused, 0);
+    FL_CHECK_EQ(obj.size(), static_cast<fl::size>(refused));
+    for (int i = 0; i < refused; ++i) {
+        FL_CHECK_EQ(obj[fl::to_string(i)] | 0, 5);
+    }
+
+    // Replacement needs no new map slot, so it works with no memory at all.
+    const json nine(9);
+    const fl::string first("0");
+    refuseAllJsonMallocs();
+    obj.set(first, nine);
+    allowAllJsonMallocs();
+    FL_CHECK_EQ(obj[first] | 0, 9);
+
+    obj.set(fl::to_string(refused), 6);
+    FL_CHECK_EQ(obj[fl::to_string(refused)] | 0, 6);
+    FL_CHECK_EQ(root["outer"].size(), static_cast<fl::size>(refused + 1));
+}
+
+FL_TEST_CASE("json operator[] survives refused object map growth #5943") {
+    json obj = json::object();
+    obj.set("0", 5);
+    json result;
+    const int refused = fillUntilMapRefuses(
+        [&](const fl::string &key) { result = obj[key]; },
+        [&](const fl::string &key) { return obj.contains(key); });
+    FL_REQUIRE_GT(refused, 0);
+    FL_CHECK_TRUE(result.is_null());
+    FL_CHECK_EQ(obj.size(), static_cast<fl::size>(refused));
+
+    // An existing key is found without allocating.
+    const fl::string first("0");
+    refuseAllJsonMallocs();
+    json existing = obj[first];
+    allowAllJsonMallocs();
+    FL_CHECK_TRUE(existing.has_value());
+
+    const fl::string key = fl::to_string(refused);
+    FL_CHECK_TRUE(obj[key].is_null());
+    FL_CHECK_TRUE(obj.contains(key));
+}
+
+FL_TEST_CASE("json_value operator[] survives refused object map growth #5943") {
+    json_value obj(json_object{});
+    obj["0"] = json_value(5);
+    const int refused = fillUntilMapRefuses(
+        [&](const fl::string &key) { obj[key] = json_value(5); },
+        [&](const fl::string &key) { return obj.contains(key); });
+    FL_REQUIRE_GT(refused, 0);
+    FL_CHECK_EQ(obj.size(), static_cast<fl::size>(refused));
+    // The write went to the discard slot, not to the shared null.
+    FL_CHECK_TRUE(get_null_json_value().is_null());
+
+    const fl::string first("0");
+    refuseAllJsonMallocs();
+    obj[first] = json_value(9);
+    allowAllJsonMallocs();
+    FL_CHECK_EQ(obj[first] | 0, 9);
+
+    const fl::string key = fl::to_string(refused);
+    obj[key] = json_value(6);
+    FL_CHECK_TRUE(obj.contains(key));
+    FL_CHECK_EQ(obj[key] | 0, 6);
+}
+
+FL_TEST_CASE("json_value array subscript survives a refused child #5943") {
+    json_value arr(json_array{});
+    arr[0] = json_value(1);
+    arr.data.ptr<json_array>()->reserve(16);  // room for a null child
+    const fl::size size = arr.size();
+    refuseAllJsonMallocs();
+    arr[3] = json_value(4);
+    allowAllJsonMallocs();
+    FL_CHECK_EQ(arr.size(), size);
+    FL_CHECK_TRUE(get_null_json_value().is_null());
+    arr[3] = json_value(4);
+    FL_CHECK_EQ(arr[3] | 0, 4);
+}
+
+FL_TEST_CASE("json array subscript survives refused growth #5943") {
+    json arr = json::array();
+    arr[0];
+    const_cast<json_value *>(arr.internal_value())->as_array()->reserve(16);
+    refuseAllJsonMallocs();
+    json far = arr[200];
+    allowAllJsonMallocs();
+    FL_CHECK_TRUE(far.is_null());
+    FL_CHECK_LT(arr.size(), 201u);
+    for (const auto &element : *arr.internal_value()->as_array()) {
+        FL_CHECK_TRUE(element.get() != nullptr);  // no empty element was stored
+    }
+    arr[5];
+    FL_CHECK_EQ(arr.size(), 6u);
+}
+
+FL_TEST_CASE("json packed array keeps its values when conversion is refused #5943") {
+    json arr = json::parse("[1,2,3]");
+    refuseAllJsonMallocs();
+    json refused = arr[1];
+    allowAllJsonMallocs();
+    FL_CHECK_TRUE(refused.is_null());
+    FL_CHECK_EQ(arr.size(), 3u);
+    FL_CHECK_EQ(arr[1] | 0, 2);
+}
+
 FL_TEST_CASE("json parse gives the whole document or null when any allocation fails") {
     const char* const long_text =
         "\"a string that is much too long for the inline buffer of fl::string, "

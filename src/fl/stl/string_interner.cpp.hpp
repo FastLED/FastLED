@@ -55,10 +55,12 @@ fl::string StringInterner::intern(const string_view& sv) FL_NO_EXCEPT {
     string_view key(holder->data(), holder->length());
 
     // Insert into map - key points into value's data (self-referential)
-    mEntries[key] = holder;
-
-    // Return fl::string sharing the StringHolder
-    return fl::string(holder);
+    fl::string result(holder);
+    if (!mEntries.try_set(key, fl::move(holder))) {
+        // The caller can still use the string without interning it.
+        return result;
+    }
+    return result;
 }
 
 fl::string StringInterner::intern(const fl::string& str) FL_NO_EXCEPT {

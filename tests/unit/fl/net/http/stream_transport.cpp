@@ -94,6 +94,22 @@ private:
     uint32_t mCurrentTime;
 };
 
+FL_TEST_CASE("duplicate RPC retains the original promise") {
+    MockStreamTransport transport("localhost", 80);
+    transport.connect();
+    auto request = fl::json::parse(R"({"id":1,"method":"run"})");
+    auto original = transport.rpc(request);
+    const auto bytes = transport.getSentData().size();
+    auto duplicate = transport.rpc(request);
+    FL_CHECK_TRUE(duplicate.is_rejected());
+    FL_CHECK_FALSE(original.is_completed());
+    FL_CHECK_EQ(transport.getSentData().size(), bytes);
+    transport.injectRecvChunk(R"({"jsonrpc":"2.0","id":1,"result":42})");
+    transport.readRequest();
+    FL_REQUIRE(original.is_resolved());
+    FL_CHECK_EQ(original.value()["result"].as_int().value_or(-1), 42);
+}
+
 FL_TEST_CASE("HttpStreamTransport: Constructor") {
     MockStreamTransport transport("localhost", 47501);
     FL_CHECK(!transport.isConnected());
@@ -137,6 +153,20 @@ FL_TEST_CASE("HttpStreamTransport: Read Request") {
         FL_CHECK((*request)["jsonrpc"].as_string() == "2.0");
         FL_CHECK((*request)["method"].as_string() == "add");
         FL_CHECK((*request)["id"].as_int() == 1);
+    }
+
+    FL_SUBCASE("Read a chunk larger than 128 bytes followed by another request") {
+        const fl::string payload(200, 'x');
+        const fl::string message = fl::string(R"({"method":")") + payload + R"("})";
+        transport.injectRecvChunk(message.c_str());
+        transport.injectRecvChunk(R"({"method":"next"})");
+
+        auto first = transport.readRequest();
+        FL_REQUIRE(first);
+        FL_CHECK_EQ((*first)["method"].as_string(), payload);
+        auto second = transport.readRequest();
+        FL_REQUIRE(second);
+        FL_CHECK_EQ((*second)["method"].as_string(), "next");
     }
 
     FL_SUBCASE("Filter out heartbeat (rpc.ping)") {
@@ -335,6 +365,42 @@ FL_TEST_CASE("HttpStreamTransport: Multiple Requests") {
         FL_CHECK((*request2)["method"].as_string() == "subtract");
         FL_CHECK((*request2)["id"].as_int() == 2);
     }
+}
+
+FL_TEST_CASE("HttpStreamTransport: completed replies survive a malformed next chunk") {
+    MockStreamTransport transport("localhost", 47501);
+    transport.connect();
+    auto completed = transport.rpc(fl::json::parse(R"({"id":1,"method":"first"})"));
+    auto pending = transport.rpc(fl::json::parse(R"({"id":2,"method":"second"})"));
+    transport.injectRecvChunk(R"({"id":1,"result":42})");
+    const uint8_t malformed[] = "x\r\n";
+    transport.injectRecvData(malformed, sizeof(malformed) - 1);
+    transport.update(0);
+
+    FL_CHECK_FALSE(transport.isConnected());
+    FL_CHECK_TRUE(pending.is_completed());
+    FL_CHECK_FALSE(pending.is_resolved());
+    FL_REQUIRE_TRUE(completed.is_resolved());
+    FL_CHECK_EQ(completed.value()["result"].as_int().value(), 42);
+}
+
+FL_TEST_CASE("HttpStreamTransport: response ids retain width and JSON type") {
+    MockStreamTransport transport("localhost", 47501);
+    transport.connect();
+    auto small = transport.rpc(fl::json::parse(R"({"id":1,"method":"a"})"));
+    auto large = transport.rpc(fl::json::parse(R"({"id":4294967297,"method":"b"})"));
+    auto text = transport.rpc(fl::json::parse(R"({"id":"1","method":"c"})"));
+    transport.injectRecvChunk(R"({"id":4294967297,"result":2})");
+    transport.injectRecvChunk(R"({"id":"1","result":3})");
+    transport.injectRecvChunk(R"({"id":1,"result":1})");
+    transport.update(0);
+
+    FL_REQUIRE_TRUE(large.is_resolved());
+    FL_REQUIRE_TRUE(text.is_resolved());
+    FL_REQUIRE_TRUE(small.is_resolved());
+    FL_CHECK_EQ(large.value()["result"].as_int().value(), 2);
+    FL_CHECK_EQ(text.value()["result"].as_int().value(), 3);
+    FL_CHECK_EQ(small.value()["result"].as_int().value(), 1);
 }
 
 FL_TEST_CASE("HttpStreamTransport: Error Handling") {

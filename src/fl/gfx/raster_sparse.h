@@ -187,10 +187,10 @@ class XYRasterU8Sparse {
                     mCache.clear();
                 }
 
-                mSparseGrid.insert(pt, value);
+                if (!mSparseGrid.try_set(pt, value)) return;
                 return;
             }
-            mCache.insert(pt, v);
+            if (!mCache.try_set(pt, v)) mCache.clear();
             if (*v < value) {
                 *v = value;
             }
@@ -198,7 +198,7 @@ class XYRasterU8Sparse {
         } else {
             // overflow, clear cache and write directly.
             mCache.clear();
-            mSparseGrid.insert(pt, value);
+            if (!mSparseGrid.try_set(pt, value)) return;
             return;
         }
     }
@@ -358,16 +358,16 @@ class XYRasterSparse_RGB8 {
                     // small cache because it shares pointers.
                     mCache.clear();
                 }
-                mSparseGrid.insert(pt, color);
+                if (!mSparseGrid.try_set(pt, color)) return;
                 return;
             }
-            mCache.insert(pt, v);
+            if (!mCache.try_set(pt, v)) mCache.clear();
             *v = color;
             return;
         } else {
             // overflow, clear cache and write directly.
             mCache.clear();
-            mSparseGrid.insert(pt, color);
+            if (!mSparseGrid.try_set(pt, color)) return;
             return;
         }
     }

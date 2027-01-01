@@ -50,6 +50,10 @@ public:
     // Check if final chunk (size 0) received
     bool isFinal() const FL_NO_EXCEPT;
 
+    // Check if a malformed or overflowing chunk-size line was encountered.
+    // Sticky until reset(); incomplete lines without CRLF do not set this.
+    bool hasError() const FL_NO_EXCEPT;
+
     // Reset state
     void reset() FL_NO_EXCEPT;
 
@@ -65,6 +69,7 @@ private:
     fl::vector<u8> mBuffer;
     size_t mChunkSize;
     size_t mBytesRead;
+    bool mHasError;
     fl::vector<fl::vector<u8>> mChunks;  // Buffered complete chunks
     fl::vector<u8> mCurrentChunk;  // Chunk being assembled (not yet complete)
 

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "fl/stl/detail/map_write.h"
+
 /*
 unordered_map that is optimized for embedded devices. The unordered_map
 will store upto N elements inline, and will spill over to a heap.
@@ -23,6 +25,7 @@ and removals.
 #include "fl/stl/type_traits.h"
 #include "fl/stl/new.h"  // placement new for the rehash scratch  // IWYU pragma: keep
 #include "fl/stl/vector.h"
+#include "fl/stl/variant.h"
 #include "fl/stl/unordered_map_basic.h"  // type-erased probing helper (#3235 Tier 1C)
 #include "fl/stl/initializer_list.h"  // IWYU pragma: keep
 #include "fl/stl/memory_resource.h"
@@ -63,24 +66,27 @@ class FL_ALIGN unordered_map {
 
     explicit unordered_map(memory_resource* resource)
         FL_NO_EXCEPT : _buckets(resource), _size(0),
-          _tombstones(0), _occupied(next_power_of_two(FASTLED_HASHMAP_INLINED_COUNT)),
-          _deleted(next_power_of_two(FASTLED_HASHMAP_INLINED_COUNT)) {
+          _tombstones(0) {
         _buckets.resize(next_power_of_two(FASTLED_HASHMAP_INLINED_COUNT));
+        fit_bitsets(next_power_of_two(FASTLED_HASHMAP_INLINED_COUNT));
         setLoadFactor(0.7f);
     }
 
     unordered_map(fl::size initial_capacity, float max_load)
-        FL_NO_EXCEPT : _buckets(next_power_of_two(initial_capacity)), _size(0),
-          _tombstones(0), _occupied(next_power_of_two(initial_capacity)),
-          _deleted(next_power_of_two(initial_capacity)) {
+        FL_NO_EXCEPT : _buckets(), _size(0), _tombstones(0) {
+        _buckets.resize(next_power_of_two(initial_capacity));
+        fit_bitsets(next_power_of_two(initial_capacity));
         setLoadFactor(max_load);
     }
 
     // Copy constructor
     unordered_map(const unordered_map& other) FL_NO_EXCEPT
         : _buckets(other._buckets.size()), _size(0), _tombstones(0),
-          mLoadFactor(other.mLoadFactor), _occupied(other._buckets.size()),
-          _deleted(other._buckets.size()), _hash(other._hash), _equal(other._equal) {
+          mLoadFactor(other.mLoadFactor), _hash(other._hash), _equal(other._equal) {
+        fit_bitsets(other._buckets.size());
+        if (_buckets.empty()) {
+            return; // out of memory: an empty map, not a partial copy
+        }
         // Copy all occupied entries using insert to properly hash them
         for (fl::size i = 0; i < other._buckets.size(); ++i) {
             if (other.is_occupied(i)) {
@@ -116,8 +122,8 @@ class FL_ALIGN unordered_map {
     // Constructor with hash/equal/allocator parameters
     unordered_map(fl::size n, const Hash& hf, const KeyEqual& eq)
         FL_NO_EXCEPT : _buckets(next_power_of_two(n)), _size(0), _tombstones(0),
-          _occupied(next_power_of_two(n)), _deleted(next_power_of_two(n)),
           _hash(hf), _equal(eq) {
+        fit_bitsets(next_power_of_two(n));
         setLoadFactor(0.7f);
     }
 
@@ -131,13 +137,7 @@ class FL_ALIGN unordered_map {
             if (_buckets.size() != other._buckets.size()) {
                 _buckets.clear();
                 _buckets.assign(other._buckets.size(), Entry{});
-                if (_buckets.size() < other._buckets.size()) {
-                    _buckets.clear(); // out of memory
-                }
-                _occupied.reset();
-                _occupied.resize(other._buckets.size());
-                _deleted.reset();
-                _deleted.resize(other._buckets.size());
+                fit_bitsets(other._buckets.size());
             }
 
             // Copy all occupied entries
@@ -366,6 +366,20 @@ class FL_ALIGN unordered_map {
         }
     }
 
+    // Checked insertion or replacement. Keep operator[] for sketch compatibility.
+    template <typename M = T>
+    fl::enable_if_t<fl::is_same<M, T>::value, bool>
+    try_set(const Key &key, typename detail::write_argument<M>::type input) FL_NO_EXCEPT {
+        T &value = detail::write_argument<M>::get(input);
+        // find_or_add stores a new value only after acquiring its bucket.
+        auto slot = find_or_add(needs_rehash(), key, fl::move(value));
+        if (slot.first == npos()) return false;
+        if (!slot.second) {
+            detail::assign_mapped(_buckets[slot.first].value, fl::move(value));
+        }
+        return true;
+    }
+
     // insert_or_assign() - C++17: insert new element or update existing
     // Returns pair<iterator, bool> where bool is true if inserted, false if updated
     pair<iterator, bool> insert_or_assign(const Key &key, T &&value) FL_NO_EXCEPT {
@@ -551,14 +565,13 @@ class FL_ALIGN unordered_map {
     }
 
     // access or default-construct
-    // If the map is full and out of memory, this asserts and returns a shared
+    // If the map is full and out of memory, this asserts and returns a per-map
     // dummy value. Use insert_or_assign() or try_emplace() to detect that.
     T &operator[](const Key &key) FL_NO_EXCEPT {
         const fl::size idx = find_or_add(false, key, EmplaceTag{}).first;
         if (idx == npos()) {
-            static T default_value{};
             FASTLED_ASSERT(false, "unordered_map::operator[]: Failed to allocate after rehash");
-            return default_value;
+            return mFailedAccess.template emplace<T>();
         }
         return _buckets[idx].value;
     }
@@ -725,6 +738,16 @@ class FL_ALIGN unordered_map {
         return npos();
     }
 
+    // Sizes the bitsets for a new table of `cap` buckets. If memory ran out for
+    // them or for the buckets, use no buckets, as a moved-from map does; the
+    // next insert tries again.
+    void fit_bitsets(fl::size cap) FL_NO_EXCEPT {
+        if (_buckets.size() < cap ||
+            !detail::unordered_map_resize_bitsets(_occupied, _deleted, cap)) {
+            _buckets.clear();
+        }
+    }
+
     using Buckets = fl::vector_inlined<Entry, INLINED_COUNT>;
 
     fl::memory_resource* scratch_resource() const FL_NO_EXCEPT {
@@ -732,19 +755,23 @@ class FL_ALIGN unordered_map {
         return resource ? resource : fl::default_memory_resource();
     }
 
-    // Allocates a table of `cap` default entries, or returns null when out of
-    // memory. The table object holds an inline Entry buffer that is too big
-    // for an embedded task stack: growing an RPC registry overflowed ESP8266's
-    // 4 KB loop stack (#4926) and used 3.7 KB of the ESP32-C6 loop task's 8 KB
+    // Allocates a table of `cap` default entries and makes room for it in the
+    // bitsets. Out of memory: returns null, and the map stays as it is.
+    // The table object holds an inline Entry buffer that is too big for an
+    // embedded task stack: growing an RPC registry overflowed ESP8266's 4 KB
+    // loop stack (#4926) and used 3.7 KB of the ESP32-C6 loop task's 8 KB
     // (#2993).
-    Buckets* new_table(fl::size cap) const FL_NO_EXCEPT {
+    Buckets* new_table(fl::size cap) FL_NO_EXCEPT {
+        if (!detail::unordered_map_resize_bitsets(_occupied, _deleted, cap)) {
+            return nullptr;
+        }
         fl::memory_resource* resource = scratch_resource();
         void* mem = resource->allocate(sizeof(Buckets));
         if (mem == nullptr) {
             return nullptr;
         }
         Buckets* table = new (mem) Buckets(resource);
-        table->assign(cap, Entry{});
+        table->resize(cap);  // Default construct each bucket, including move-only values.
         if (table->size() < cap) {
             delete_table(table);
             return nullptr;
@@ -765,7 +792,6 @@ class FL_ALIGN unordered_map {
         // The new table has no deleted buckets, so _deleted can record its
         // used ones until the two bitsets change places.
         _deleted.reset();
-        _deleted.resize(cap);
         if (added != npos()) {
             _deleted.set(added);
             ++_size;
@@ -790,7 +816,6 @@ class FL_ALIGN unordered_map {
 
         fl::swap(_occupied, _deleted);
         _deleted.reset();
-        _deleted.resize(cap);
         _tombstones = 0;
     }
 
@@ -889,6 +914,8 @@ class FL_ALIGN unordered_map {
     fl::bitset<1024> _deleted;
     Hash _hash;
     KeyEqual _equal;
+    // Per-map storage for a failed subscript. Never allocate during recovery.
+    fl::variant<T> mFailedAccess;
 };
 
 // begin using declarations for stl compatibility

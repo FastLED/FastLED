@@ -54,7 +54,7 @@ void ChordDetector::initializeTemplateMap() FL_NO_EXCEPT {
     // Pre-compute lookup map from ChordType to ChordTemplate*
     // Avoids linear search through kChordTemplates (9 searches per frame)
     for (int i = 0; i < kNumChordTemplates; i++) {
-        mTemplateMap[static_cast<int>(kChordTemplates[i].type)] = &kChordTemplates[i];
+        if (!mTemplateMap.try_set(static_cast<int>(kChordTemplates[i].type), &kChordTemplates[i])) return;
     }
 }
 

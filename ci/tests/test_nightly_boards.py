@@ -17,6 +17,8 @@ from ci.util.json_types import JsonObject, JsonValue
 NOW = datetime(2026, 12, 25, 15, 20, tzinfo=timezone.utc)
 LAST_NIGHT = "2026-12-25T09:20:00Z"
 LAST_WEEK = "2026-12-18T09:20:00Z"
+# Within the last 12 h, but before the night's first scheduled run.
+BEFORE_TONIGHT = "2026-12-25T04:30:00Z"
 OLD = "a" * 40
 HEAD = "b" * 40
 
@@ -205,6 +207,61 @@ def test_a_board_runs_once_a_night(github: FakeGitHub) -> None:
     }
     assert nightly_boards.dispatch(NOW) == 0
     assert github.calls == []
+
+
+def test_a_sweep_on_an_older_commit_does_not_stop_tonight(github: FakeGitHub) -> None:
+    sweep = run(OLD, "success", BEFORE_TONIGHT)
+    github.runs = {
+        "ci-labels.yml": [run(HEAD, "")],
+        "avr.yml": [sweep],
+        "esp.yml": [run(OLD, "failure", BEFORE_TONIGHT)],
+    }
+    assert nightly_boards.dispatch(NOW) == 0
+    assert [path for _, path, _ in github.calls] == [
+        "actions/workflows/avr.yml/dispatches",
+        "actions/workflows/esp.yml/dispatches",
+    ]
+
+
+@pytest.mark.parametrize("conclusion", ["success", "failure"])
+def test_the_report_ignores_a_sweep_on_an_older_commit(
+    github: FakeGitHub, conclusion: str
+) -> None:
+    github.runs = {
+        "ci-labels.yml": [run(HEAD, "")],
+        "avr.yml": [run(HEAD, "success")],
+        "esp.yml": [run(OLD, conclusion, BEFORE_TONIGHT)],
+    }
+    assert report(NOW) == 1
+    body = str(github.calls[0][2]["body"])
+    assert "| `esp.yml` | did not run |" in body
+
+
+def test_an_older_unfinished_run_still_holds_a_runner(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(nightly_boards, "MAX_ACTIVE", 1)
+    github.runs = {
+        "ci-labels.yml": [run(HEAD, "")],
+        "esp.yml": [run(OLD, "", LAST_WEEK)],
+    }
+    assert nightly_boards.dispatch(NOW) == 0
+    assert github.calls == []
+    # Dispatch held it back for that run, so the report names the run.
+    assert report(NOW) == 1
+    assert "[still queued]" in str(github.calls[0][2]["body"])
+
+
+def test_the_report_names_the_unfinished_run_over_an_older_failure(
+    github: FakeGitHub,
+) -> None:
+    github.runs = {
+        "ci-labels.yml": [run(HEAD, "")],
+        "avr.yml": [run(HEAD, "success")],
+        "esp.yml": [run(HEAD, "failure", BEFORE_TONIGHT), run(OLD, "", LAST_WEEK)],
+    }
+    assert report(NOW) == 1
+    assert "[still queued]" in str(github.calls[0][2]["body"])
 
 
 def test_every_scheduled_time_maps_to_a_step() -> None:

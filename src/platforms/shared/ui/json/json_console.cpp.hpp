@@ -302,7 +302,7 @@ void JsonConsole::updateComponentMapping(const char* jsonStr) FL_NO_EXCEPT {
                 auto idOpt = component["id"].as_int();
                 
                 if (nameOpt.has_value() && idOpt.has_value()) {
-                    mComponentNameToId[*nameOpt] = static_cast<int>(*idOpt);
+                    if (!mComponentNameToId.try_set(*nameOpt, static_cast<int>(*idOpt))) break;
                 }
             }
         }

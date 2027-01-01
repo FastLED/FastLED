@@ -22,15 +22,15 @@
 ///    - Keep ISR as short as possible (ideally <10µs)
 ///    - Defer complex work to main thread via flags/semaphores
 ///
-/// 5. ✅ ALL ISR FUNCTIONS MUST HAVE FL_IRAM ATTRIBUTE
-///    - Ensures code is placed in IRAM (not flash)
-///    - Prevents cache misses during ISR execution
+/// 5. Check interrupt code placement in the linked image.
+///    - Use the SDK's IRAM_ATTR on callbacks that require IRAM.
+///    - FL_IRAM defaults to empty on ESP32. Check callees and data separately.
 ///
 /// If the system crashes after you modify this code:
 /// - First suspect: Did you add logging?
 /// - Second suspect: Did you add blocking operations?
 /// - Third suspect: Did you increase execution time?
-/// - Fourth suspect: Did you forget FL_IRAM on a new function?
+/// - Fourth suspect: Does the interrupt path access flash while cache is off?
 ///
 /// ============================================================================
 

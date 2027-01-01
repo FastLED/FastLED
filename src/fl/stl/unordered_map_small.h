@@ -1,14 +1,21 @@
 #pragma once
 
+#include "fl/stl/detail/map_write.h"
+
 #include "fl/stl/stdint.h"
 #include "fl/stl/assert.h"
 #include "fl/stl/algorithm.h"
+#include "fl/stl/iterator.h"
 #include "fl/stl/pair.h"
 #include "fl/stl/vector.h"
 #include "fl/stl/allocator.h"
 #include "fl/stl/bitset_dynamic.h"
 #include "fl/stl/memory_resource.h"
 #include "fl/stl/move.h"
+#include "fl/stl/cstdlib.h"
+#include "fl/stl/atomic.h"
+#include "fl/stl/align.h"
+#include "fl/stl/new.h"
 #include "fl/stl/noexcept.h"
 #include "platforms/assert_defs.h"
 
@@ -108,6 +115,35 @@ class unordered_map_small {
     Equal mEqual;
     memory_resource* mResource = nullptr;
 
+    // Instantiate storage only when subscript is used, after a recursive
+    // Value is complete. Each failed map exclusively owns its scratch slot.
+    struct Scratch {
+        fl::atomic<bool> busy{false};
+        FL_ALIGN_AS_T(alignof(Value)) unsigned char bytes[sizeof(Value)];
+    };
+    Scratch* mScratch = nullptr;
+
+    void releaseScratch() FL_NO_EXCEPT {
+        if (!mScratch) return;
+        static_cast<Value*>(static_cast<void*>(mScratch->bytes))->~Value();
+        mScratch->busy.store(false);
+        mScratch = nullptr;
+    }
+
+    Value& failedSubscript() FL_NO_EXCEPT {
+        // Four simultaneous failed maps per specialization. No heap, thread
+        // keys, or shared writable reference, including on first failure.
+        static Scratch slots[4];
+        for (auto& slot : slots) {
+            if (!slot.busy.exchange(true)) {
+                mScratch = &slot;
+                return *::new (static_cast<void *>(slot.bytes)) Value();
+            }
+        }
+        // Never overwrite a live reference belonging to another map.
+        fl::libc_impl::abort();
+    }
+
     // Linear scan for key among occupied slots. Returns slot index or npos().
     size_type find_index(const Key& key) const FL_NO_EXCEPT {
         for (size_type i = 0; i < mData.size(); ++i) {
@@ -141,26 +177,30 @@ class unordered_map_small {
         ++mSize;
     }
 
-    // Append a new slot at the end.
-    size_type append(const value_type& kv) FL_NO_EXCEPT {
+    // Append a new slot at the end. Returns npos() when out of memory.
+    template <typename KV> size_type append(KV&& kv) FL_NO_EXCEPT {
         size_type idx = mData.size();
-        mData.push_back(kv);
-        mOccupied.resize(idx + 1);
+        if (!mOccupied.resize(idx + 1)) return npos();
+        mData.push_back(fl::forward<KV>(kv));
+        if (mData.size() == idx) return npos();
         mOccupied.set(idx);
         ++mSize;
         return idx;
     }
 
-    size_type append(value_type&& kv) FL_NO_EXCEPT {
-        size_type idx = mData.size();
-        mData.push_back(fl::move(kv));
-        mOccupied.resize(idx + 1);
-        mOccupied.set(idx);
-        ++mSize;
-        return idx;
+    iterator iterator_at(size_type idx) FL_NO_EXCEPT {
+        return idx == npos() ? end() : iterator(this, idx);
     }
 
-    // Insert into a free slot or append. Returns slot index.
+    // Out of memory while copying: be empty rather than incomplete.
+    void drop_partial_copy(const unordered_map_small& other) FL_NO_EXCEPT {
+        if (mData.size() < other.mData.size() || mOccupied.size() < other.mOccupied.size()) {
+            clear();
+        }
+    }
+
+    // Insert into a free slot or append. Returns slot index, or npos() when out
+    // of memory.
     size_type do_insert(const value_type& kv) FL_NO_EXCEPT {
         size_type free = find_free_slot();
         if (free != npos()) {
@@ -182,6 +222,7 @@ class unordered_map_small {
   public:
     // Constructors
     unordered_map_small() = default;
+    ~unordered_map_small() FL_NO_EXCEPT { releaseScratch(); }
 
     explicit unordered_map_small(memory_resource* resource) FL_NO_EXCEPT
         : mData(resource), mResource(resource) {}
@@ -195,7 +236,9 @@ class unordered_map_small {
     unordered_map_small(const unordered_map_small& other) FL_NO_EXCEPT
         : mData(other.mData), mOccupied(other.mOccupied),
           mSize(other.mSize), mEqual(other.mEqual),
-          mResource(other.mResource) {}
+          mResource(other.mResource) {
+        drop_partial_copy(other);
+    }
 
     unordered_map_small& operator=(const unordered_map_small& other) FL_NO_EXCEPT {
         if (this != &other) {
@@ -204,6 +247,7 @@ class unordered_map_small {
             mSize = other.mSize;
             mEqual = other.mEqual;
             mResource = other.mResource;
+            drop_partial_copy(other);
         }
         return *this;
     }
@@ -243,14 +287,17 @@ class unordered_map_small {
 
 
 
-    // Element access
+    // A refused insertion returns scratch storage until the next subscript,
+    // clear or destruction. At most four maps of the same specialization can
+    // hold scratch values at once. Use insert() for guaranteed failure reporting.
     Value& operator[](const Key& key) FL_NO_EXCEPT {
+        releaseScratch();
         size_type idx = find_index(key);
         if (idx != npos()) return mData[idx].second;
         // Insert default-constructed value
         value_type kv(key, Value());
         idx = do_insert(fl::move(kv));
-        FASTLED_ASSERT(idx != npos(), "unordered_map_small::operator[]: insert failed");
+        if (idx == npos()) return failedSubscript();
         return mData[idx].second;
     }
 
@@ -294,7 +341,7 @@ class unordered_map_small {
             return fl::pair<iterator, bool>(iterator(this, idx), false);
         }
         idx = do_insert(kv);
-        return fl::pair<iterator, bool>(iterator(this, idx), true);
+        return fl::pair<iterator, bool>(iterator_at(idx), idx != npos());
     }
 
     fl::pair<iterator, bool> insert(value_type&& kv) FL_NO_EXCEPT {
@@ -303,7 +350,7 @@ class unordered_map_small {
             return fl::pair<iterator, bool>(iterator(this, idx), false);
         }
         idx = do_insert(fl::move(kv));
-        return fl::pair<iterator, bool>(iterator(this, idx), true);
+        return fl::pair<iterator, bool>(iterator_at(idx), idx != npos());
     }
 
     bool insert(const Key& key, const Value& value, insert_result* result = nullptr) FL_NO_EXCEPT {
@@ -312,9 +359,9 @@ class unordered_map_small {
             if (result) *result = exists;
             return false;
         }
-        do_insert(value_type(key, value));
-        if (result) *result = inserted;
-        return true;
+        idx = do_insert(value_type(key, value));
+        if (result) *result = idx != npos() ? inserted : at_capacity;
+        return idx != npos();
     }
 
     bool insert(Key&& key, Value&& value, insert_result* result = nullptr) FL_NO_EXCEPT {
@@ -324,9 +371,9 @@ class unordered_map_small {
             if (result) *result = exists;
             return false;
         }
-        do_insert(value_type(fl::move(key), fl::move(value)));
-        if (result) *result = inserted;
-        return true;
+        idx = do_insert(value_type(fl::move(key), fl::move(value)));
+        if (result) *result = idx != npos() ? inserted : at_capacity;
+        return idx != npos();
     }
 
     // Emplace
@@ -364,6 +411,7 @@ class unordered_map_small {
 
     // Clear
     void clear() FL_NO_EXCEPT {
+        releaseScratch();
         mData.clear();
         mOccupied = bitset_dynamic();
         mSize = 0;
@@ -400,10 +448,8 @@ class unordered_map_small {
         // Trim vector to alive count
         while (mData.size() > write) mData.pop_back();
         // Rebuild bitmap — all slots occupied
-        mOccupied = bitset_dynamic(write);
-        for (size_type i = 0; i < write; ++i) {
-            mOccupied.set(i);
-        }
+        mOccupied.resize(write);
+        mOccupied.assign(write, true);
     }
 
     // ---- FastLED-specific methods (matching flat_map API) ----
@@ -429,7 +475,43 @@ class unordered_map_small {
             return fl::pair<iterator, bool>(iterator(this, idx), false);
         }
         idx = do_insert(value_type(key, value));
-        return fl::pair<iterator, bool>(iterator(this, idx), true);
+        return fl::pair<iterator, bool>(iterator_at(idx), idx != npos());
+    }
+
+    // Checked insertion or replacement. Keep operator[] for sketch compatibility.
+    template <typename M = Value>
+    fl::enable_if_t<fl::is_same<M, Value>::value, bool>
+    try_set(const Key &key, typename detail::write_argument<M>::type input) FL_NO_EXCEPT {
+        Value &value = detail::write_argument<M>::get(input);
+        size_type idx = find_index(key);
+        if (idx == npos()) {
+            idx = find_free_slot();
+            if (idx == npos()) {
+                const size_type n = mData.size();
+                Key staged(key);
+                // Bitmap failure must leave references into mData valid.
+                if (mOccupied.size() <= n && !mOccupied.resize(n + 1)) return false;
+                size_type source = n;
+                if (n == mData.capacity()) {
+                    for (size_type i = 0; i < n; ++i) {
+                        if (static_cast<const void *>(&mData[i].second) ==
+                            static_cast<const void *>(&value)) source = i;
+                    }
+                    mData.reserve(n ? n * 2 : 1);
+                    if (n == mData.capacity()) return false;
+                }
+                if (append(value_type(fl::move(staged), Value())) == npos()) return false;
+                if (source < n) {
+                    mData[n].second = fl::move(mData[source].second);
+                    return true;
+                }
+                idx = n;
+            } else {
+                place_at(idx, value_type(key, Value()));
+            }
+        }
+        detail::assign_mapped(mData[idx].second, fl::move(value));
+        return true;
     }
 
     bool update(const Key& key, const Value& value) FL_NO_EXCEPT {
@@ -438,8 +520,7 @@ class unordered_map_small {
             mData[idx].second = value;
             return true;
         }
-        do_insert(value_type(key, value));
-        return true;
+        return do_insert(value_type(key, value)) != npos();
     }
 
     bool update(const Key& key, Value&& value) FL_NO_EXCEPT {
@@ -448,8 +529,7 @@ class unordered_map_small {
             mData[idx].second = fl::move(value);
             return true;
         }
-        do_insert(value_type(key, fl::move(value)));
-        return true;
+        return do_insert(value_type(key, fl::move(value))) != npos();
     }
 
     // Comparison (order-independent)
