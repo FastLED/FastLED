@@ -158,7 +158,7 @@ SerialRpcHandler handler;
 
 void setup() {
     Serial.begin(115200);
-    FastLED.addLeds<WS2812, DATA_PIN>(leds, NUM_LEDS);
+    FastLED.addLeds<WS2812, DATA_PIN, GRB>(leds, NUM_LEDS);
 
     remote.bind("setLed", [](int i, int r, int g, int b) {
         leds[i] = CRGB(r, g, b);

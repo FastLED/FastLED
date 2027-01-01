@@ -724,8 +724,8 @@ Full ground truth analysis procedure with ffmpeg and SoX, including:
 
 Level variants created:
 
-| Variant | Voice Relative to Guitar | Detection Rate | False Positive Rate |
-|---------|--------------------------|---------------|-------------------|
+| Variant (voice relative to guitar) | Detection Rate | False Positive Rate |
+|---------|---------------|-------------------|
 | +10 dB (dominant) | >= 60% | <= 15% |
 | 0 dB (equal) | >= 10% | <= 20% |
 | -10 dB (quiet) | >= 5% | <= 20% |

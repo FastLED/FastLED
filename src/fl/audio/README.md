@@ -873,19 +873,19 @@ Detectors are created only when you register a callback or call a polling getter
 
 | Category | Callbacks |
 |----------|-----------|
-| **Beat** | Yes | Yes 
+| **Beat** | `onBeat()`, `onBeatPhase(float)`, `onOnset(float)`, `onTempoChange(float, float)` |
 | **Tempo** | `onTempo(float)`, `onTempoWithConfidence(float, float)`, `onTempoStable()`, `onTempoUnstable()` |
 | **Frequency** | `onBass(float)`, `onMid(float)`, `onTreble(float)`, `onFrequencyBands(float, float, float)` |
 | **Energy** | `onEnergy(float)`, `onNormalizedEnergy(float)`, `onPeak(float)`, `onAverageEnergy(float)` |
 | **Transient** | `onTransient()`, `onTransientWithStrength(float)`, `onAttack(float)` |
 | **Silence** | `onSilence(u8)`, `onSilenceStart()`, `onSilenceEnd()`, `onSilenceDuration(u32)` |
-| **Pitch** | No | No 
-| **Note** | No | No 
+| **Pitch** | `onPitch(float)`, `onPitchWithConfidence(float, float)`, `onPitchChange(float)`, `onVoiced(u8)` |
+| **Note** | `onNoteOn(u8, u8)`, `onNoteOff(u8)`, `onNoteChange(u8, u8)` |
 | **Percussion** | `onPercussion(PercussionType)`, `onKick()`, `onSnare()`, `onHiHat()`, `onTom()` |
 | **Vocal** | `onVocal(u8)`, `onVocalStart()`, `onVocalEnd()`, `onVocalConfidence(float)` |
 | **Dynamics** | `onCrescendo()`, `onDiminuendo()`, `onDynamicTrend(float)`, `onCompressionRatio(float)` |
-| **Downbeat** | Yes | No 
-| **Backbeat** | Yes | No 
+| **Downbeat** | `onDownbeat()`, `onMeasureBeat(u8)`, `onMeterChange(u8)`, `onMeasurePhase(float)` |
+| **Backbeat** | `onBackbeat(u8, float, float)` |
 | **Chord** | `onChord(Chord)`, `onChordChange(Chord)`, `onChordEnd()` |
 | **Key** | `onKey(Key)`, `onKeyChange(Key)`, `onKeyEnd()` |
 | **Mood** | `onMood(Mood)`, `onMoodChange(Mood)`, `onValenceArousal(float, float)` |
@@ -1137,7 +1137,7 @@ Class names are in `fl::audio::detector`.
 
 | Detector | FFT? | History? | Key Callbacks | Key Polling |
 |----------|------|----------|---------------|-------------|
-| **Beat** | Yes | No | `onBeat()`, `onOnset(float)` | `getBeatConfidence()`, `getBPM()` |
+| **Beat** | Yes | Yes | `onBeat()`, `onOnset(float)` | `getBeatConfidence()`, `getBPM()` |
 | **TempoAnalyzer** | Yes | Yes | `onTempo(float)`, `onTempoStable()` | `getTempoBPM()`, `getTempoConfidence()` |
 | **EqualizerDetector** | Yes | No | `onEqualizer(const Equalizer&)` | `getEqBass()`, `getEqMid()`, `getEqTreble()`, `getEqVolume()`, `getEqZcf()`, `getEqBin(int)` |
 | **FrequencyBands** | Yes | No | `onBass(float)`, `onMid(float)`, `onTreble(float)` | `getBassLevel()`, `getMidLevel()`, `getTrebleLevel()` |
@@ -1145,10 +1145,10 @@ Class names are in `fl::audio::detector`.
 | **Transient** | Yes | No | `onTransient()`, `onAttack(float)` | `getTransientStrength()` |
 | **Silence** | No | No | `onSilenceStart()`, `onSilenceEnd()` | `isSilent()`, `getSilenceDuration()` |
 | **DynamicsAnalyzer** | No | No | `onCrescendo()`, `onDiminuendo()` | `isCrescendo()`, `isDiminuendo()` |
-| **Pitch** | Yes | No | `onPitch(float)`, `onVoiced(u8)` | `getPitch()`, `getPitchConfidence()` |
-| **Note** | Yes | No | `onNoteOn(u8, u8)`, `onNoteOff(u8)` | `getCurrentNote()`, `getNoteVelocity()` |
-| **Downbeat** | No | No | `onDownbeat()`, `onMeasureBeat(u8)` | `getDownbeatConfidence()`, `getCurrentBeatNumber()` |
-| **Backbeat** | No | No | `onBackbeat(u8, float, float)` | `getBackbeatConfidence()` |
+| **Pitch** | No | No | `onPitch(float)`, `onVoiced(u8)` | `getPitch()`, `getPitchConfidence()` |
+| **Note** | No | No | `onNoteOn(u8, u8)`, `onNoteOff(u8)` | `getCurrentNote()`, `getNoteVelocity()` |
+| **Downbeat** | Yes | No | `onDownbeat()`, `onMeasureBeat(u8)` | `getDownbeatConfidence()`, `getCurrentBeatNumber()` |
+| **Backbeat** | Yes | No | `onBackbeat(u8, float, float)` | `getBackbeatConfidence()` |
 | **Vocal** | Yes | No | `onVocalStart()`, `onVocalEnd()` | `getVocalConfidence()` |
 | **Percussion** | Yes | No | `onKick()`, `onSnare()`, `onHiHat()`, `onTom()` | `isKick()`, `isSnare()`, `isHiHat()`, `isTom()` |
 | **ChordDetector** | Yes | Yes | `onChord(Chord)`, `onChordChange(Chord)` | `getChordConfidence()` |
