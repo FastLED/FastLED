@@ -21,7 +21,7 @@ Drive **30,000+ LEDs** on high-end devices • **Sub-$1 compatibility** on tiny 
 CRGB leds[NUM_LEDS];
 
 void setup() { 
-  FastLED.addLeds<WS2812, 6>(leds, NUM_LEDS); 
+  FastLED.addLeds<WS2812, 6, GRB>(leds, NUM_LEDS); 
 }
 
 void loop() {
@@ -43,34 +43,33 @@ The FastLED Cookbook provides practical guides, step-by-step examples, and copy-
 | **Massive Scale** | **Tiny Footprint** | **Background Rendering** | **Universal** |
 |-------------------|---------------------|--------------------------|---------------|
 | Drive 30,000 LEDs on Teensy 4.1 | Runs on $0.50 ATtiny chips | ESP32/Teensy render while you code | Works on 50+ platforms |
-| 50 parallel strips on Teensy | <2KB on Arduino Uno | Never miss user input | Nearly every LED chipset |
+| 50 parallel strips on Teensy | Blink on Uno: 3.6KB flash, 118B RAM | Never miss user input | Nearly every LED chipset |
 
 **🎯 Performance**: Zero-cost global brightness • High-performance 8-bit math, memory efficient on platforms that need it.
 **🔧 Developer Experience**: Quick platform switching • Extensive examples • Active community support
 
 ## 📂 Source Code Directory Structure
 
-FastLED's codebase is organized into several major areas. Each directory contains a README with detailed documentation:
+FastLED's codebase is organized into several major areas. Most of these directories contain a README with detailed documentation:
 
 | **Path** | **Description** |
 |----------|-----------------|
 | [src/README.md](src/README.md) | Overview of the FastLED source tree including public headers, core foundation, effects, platforms, sensors, and third-party integrations |
 | [src/fl/README.md](src/fl/README.md) | FastLED core library (`fl::`) providing cross-platform STL-like containers, graphics primitives, math, async, JSON, and I/O utilities |
-| [src/fx/README.md](src/fx/README.md) | FX library with 1D/2D effects, video playback, composition utilities, and links to effect subdirectories |
+| [src/fl/fx/](src/fl/fx/) | FX library with 1D/2D effects, video playback and composition utilities |
 | [src/platforms/readme.md](src/platforms/readme.md) | Platform directory overview with backend selection guide, controller types, board-specific documentation, and links to all platform subdirectories |
 
 ## Table of Contents
 
 - [🎵 Audio Reactive LEDs](#-audio-reactive-leds)
-- [⏱️ Async Tasks Instead of delay()](#-async-tasks-instead-of-delay)
-- [🆕 Latest Feature](#-latest-feature)
+- [⏱️ Async Tasks Instead of delay()](#%EF%B8%8F-async-tasks-instead-of-delay)
 - [⭐ Community Growth](#-community-growth)
 - [🆕 Latest Features](#-latest-features)
 - [🌍 Platform Support](#-platform-support)
 - [📦 Installation](#-installation)
 - [📚 Documentation & Support](#-documentation--support)
 - [🎮 Advanced Features](#-advanced-features)
-- [🤝 Contributing](#-contributing)
+- [🛠️ Development & Contributing](#%EF%B8%8F-development--contributing)
 
 📊 <strong>Detailed Build Status</strong>
 
@@ -229,13 +228,13 @@ This works because FastLED's drivers are split into two layers: a **platform-neu
 
 #define NUM_LEDS 60
 CRGB leds[NUM_LEDS];
-fl::shared_ptr<fl::AudioProcessor> audio;
+fl::shared_ptr<fl::audio::Processor> audio;
 
 void setup() {
     FastLED.addLeds<WS2812B, 2, GRB>(leds, NUM_LEDS);
 
     // One line: create mic + auto-pump task
-    auto config = fl::AudioConfig::CreateInmp441(/*WS*/ 7, /*SD*/ 8, /*CLK*/ 4, fl::Right);
+    auto config = fl::audio::Config::CreateInmp441(/*WS*/ 7, /*SD*/ 8, /*CLK*/ 4, fl::audio::AudioChannel::Right);
     audio = FastLED.add(config);
 
     // React to music
@@ -288,7 +287,8 @@ the guard for the other platforms that do use that wrapper. To catch regressions
 before a user hits them, `ci/bare_idf_probe.py` compiles every unity translation unit
 with all `-DARDUINO*` defines and the Arduino include directories stripped. A working
 reference project lives in [`ci/idf_app/`](ci/idf_app/), which CI configures,
-compiles, links and asserts a `.bin` for on every push.
+compiles, links and asserts a `.bin` for, in the `bare_idf` workflow (manual runs and
+platform-labelled pull requests).
 
 **Tested matrix** (each cell links a firmware image; see the `bare_idf` workflow):
 
@@ -319,7 +319,7 @@ Notes:
 CRGB leds[NUM_LEDS];
 
 void setup() {
-    FastLED.addLeds<WS2812, 6>(leds, NUM_LEDS);
+    FastLED.addLeds<WS2812, 6, GRB>(leds, NUM_LEDS);
 
     // Two blinkers on independent schedules
     fl::task::every_ms(700).then([] {
@@ -349,6 +349,10 @@ void loop() {
 
 ## 🆕 Latest Features
 
+## **FastLED 3.10.10: Polygons and Lazy Driver Binding**
+
+A new `fl::gfx` polygon fill (`drawPolygon`), `FastLED.enable<fl::Bus::X>()` to link only the drivers a sketch uses, and a max-power budget that is now a strict upper bound. Full list in the [release notes](release_notes.md).
+
 ## **FastLED 3.10.4: Runtime Driver Control**
 
 **Dynamically control LED hardware drivers at runtime** through the familiar `FastLED` API. Switch between RMT, SPI, and PARLIO drivers without recompiling - perfect for debugging, optimization, and adapting to runtime conditions.
@@ -356,6 +360,10 @@ void loop() {
 > **Platform Support**: API is available on all platforms for code compatibility. Full functionality (multi-driver switching) is **ESP32-only**. Non-ESP32 platforms have safe no-op implementations.
 
 ```cpp
+// Register every driver first. Only registered drivers can be selected, and
+// naming an unregistered one leaves all drivers disabled.
+FastLED.enableAllDrivers();
+
 // Force RMT driver exclusively (disables SPI, PARLIO, and future drivers).
 // Typed fl::Bus form — fl::Bus::RTM would be a compile error.
 FastLED.setExclusiveDriver(fl::Bus::RMT);
@@ -370,7 +378,7 @@ if (FastLED.isDriverEnabled("RMT")) {
 }
 
 // Inspect all registered drivers
-auto drivers = FastLED.getDriverInfo();
+auto drivers = FastLED.getDriverInfos();
 for (const auto& driver : drivers) {
     FL_WARN(driver.name << ": priority=" << driver.priority
             << " enabled=" << (driver.enabled ? "YES" : "NO"));
@@ -382,7 +390,7 @@ for (const auto& driver : drivers) {
 - 🔍 **Driver inspection** - Query available drivers, priorities, and states
 - 🔮 **Forward-compatible** - `setExclusiveDriver()` automatically handles future drivers
 - ⚡ **Immediate effect** - Changes apply on next `FastLED.show()` call
-- 🔄 **Automatic fallback** - If a driver fails, automatically tries next priority
+- 🔄 **Automatic fallback** - If a strip's driver is disabled, an enabled driver that can handle it takes over, with a warning
 
 **Use Cases**:
 - Debug driver-specific issues by isolating to one driver
@@ -390,42 +398,26 @@ for (const auto& driver : drivers) {
 - Dynamically switch based on runtime conditions (Wi-Fi status, power modes)
 - Test new drivers without code changes
 
-**Documentation**: [ESP32 Runtime Driver Control](#%EF%B8%8F-runtime-driver-control) • [Release Notes](release_notes.md#new-runtime-driver-control-via-fastled-api-esp32) • [Example: AutoResearch.ino](examples/AutoResearch/AutoResearch.ino)
+**Documentation**: [ESP32 Runtime Driver Control](#esp32-platform) • [Release Notes](release_notes.md) • [Example: AutoResearch.ino](examples/AutoResearch/AutoResearch.ino)
 
 ## **FastLED 3.10.3: UCS7604 RGBW Chipset Support (BETA)**
 
-**New 16-bit RGBW LED chipset support** for ARM M0/M0+ platforms (SAMD21/SAMD51). The UCS7604 is a high-resolution 4-channel LED driver with configurable bit depth (8/12/14/16-bit) and dual data rates (800kHz/1.6MHz).
+**16-bit RGBW LED chipset support** for platforms with a clockless driver. The UCS7604 is a 4-channel LED chip; FastLED drives it in 8-bit or 16-bit mode.
 
 ```cpp
-FastLED.addLeds<UCS7604, DATA_PIN, GRB>(leds, NUM_LEDS);  // 16-bit mode, 800kHz
+FastLED.addLeds<UCS7604, DATA_PIN, GRB>(leds, NUM_LEDS);    // 8-bit mode, 800kHz
+FastLED.addLeds<UCS7604HD, DATA_PIN, GRB>(leds, NUM_LEDS);  // 16-bit mode, 800kHz
 ```
 
-**⚠️ Beta Status**: Currently ARM M0/M0+ only. Hardware validation ongoing. See [examples/UCS7604_Basic](examples/UCS7604_Basic/UCS7604_Basic.ino) for usage.
+**⚠️ Beta Status**: Hardware validation ongoing.
 
 ## **FastLED 3.10.3: ESP32-P4 RGB LCD Driver (EXPERIMENTAL)**
 
-**Hardware-accelerated parallel LED output for ESP32-P4** using the dedicated RGB LCD peripheral. Drive up to 16 WS2812 LED strips simultaneously with DMA-backed, zero-CPU-overhead transmission.
+Parallel WS2812 output on up to 16 strips using the ESP32-P4 RGB LCD peripheral. It is `fl::Bus::FLEX_IO` instance 1, registered by `FastLED.enableAllDrivers()`. PARLIO (instance 0) has the higher priority and is the ESP32-P4 default. No build flag is needed, and `FASTLED_ESP32_LCD_RGB` has no effect.
 
-```cpp
-// Enable RGB LCD driver in platformio.ini
-build_flags = -DFASTLED_ESP32_LCD_RGB=1
+**⚠️ Experimental Status**: untested on hardware. Community testing welcome!
 
-// Use GPIO39-54 (safe range for ESP32-P4)
-FastLED.addLeds<WS2812, 39, GRB>(leds[0], NUM_LEDS);
-FastLED.addLeds<WS2812, 40, GRB>(leds[1], NUM_LEDS);
-// ... up to 16 parallel strips
-```
-
-**Key Features**:
-- 🚀 **Up to 16 parallel strips** - Hardware-timed output with nanosecond precision
-- ⚡ **Zero CPU overhead** - DMA-driven frame buffer transmission
-- 🔒 **GPIO safety** - Automatic validation prevents boot failures from strapping pins
-- 💾 **PSRAM support** - Automatic frame buffer allocation for large installations
-- 🔄 **Async operation** - Non-blocking updates via VSYNC interrupt callbacks
-
-**⚠️ Experimental Status**: Code complete and passes all reviews, but **untested on hardware** (ESP32-P4 boards limited availability). Community testing welcome!
-
-**Documentation**: [RGB LCD Research](src/platforms/esp/32/drivers/lcd_cam/RGB_LCD_RESEARCH.md) • [Migration Guide](src/platforms/esp/32/drivers/lcd_cam/LCD_I80_vs_RGB_MIGRATION_GUIDE.md) • [Release Notes](src/platforms/esp/32/drivers/lcd_cam/LCD_RGB_RELEASE_NOTES.md) • [Example Code](examples/SpecialDrivers/ESP/LCD_RGB/)
+**Source**: [ESP32 drivers](src/platforms/esp/32/drivers/README.md) • [RGB LCD driver](src/platforms/esp/32/drivers/lcd_cam/)
 
 ## **FastLED 3.10.2: Corkscrew Mapping**
 
@@ -459,47 +451,14 @@ https://github.com/user-attachments/assets/ff8e0432-3e0d-47cc-a444-82ce27f562af
 
 ## New in 3.10.3: ESP32-P4 RGB LCD Driver (Experimental)
 
-**Hardware-accelerated parallel LED output for ESP32-P4** using the dedicated RGB LCD peripheral.
+The ESP32-P4 RGB LCD peripheral is designed for RGB parallel displays and is repurposed here for WS2812 output:
 
-**What is RGB LCD?**
-
-The RGB LCD peripheral on ESP32-P4 is designed for driving RGB parallel displays but has been repurposed for WS2812 LED control:
-- **Parallel data bus**: Up to 16 data lines for simultaneous strip driving
-- **Hardware timing**: Pixel clock (PCLK) generates precise timing pulses (1-40 MHz range)
-- **DMA-driven**: Frame buffer mode with zero CPU overhead
-- **Async callbacks**: VSYNC interrupt-driven synchronization
-
-**Key Specifications**:
-- **Max strips**: 16 parallel (GPIO39-54)
-- **Encoding**: 4-pixel scheme (8 bytes/bit, 192 bytes/LED)
-- **PCLK**: 3.2 MHz optimal for WS2812B
-- **Memory**: ~33% higher than LCD_I80 (PSRAM recommended for >240 LEDs)
-- **Platform**: ESP32-P4 only (RGB LCD peripheral exclusive to P4)
-
-**Why Experimental?**
-- ✅ Code complete and reviewed (passes `/code_review`)
-- ✅ Timing calculations validated (WS2812B-compliant)
-- ✅ Examples compile successfully
-- ⚠️ **Untested on hardware** (ESP32-P4 boards limited availability)
-
-**Documentation**:
-- **Research**: [RGB_LCD_RESEARCH.md](src/platforms/esp/32/drivers/lcd_cam/RGB_LCD_RESEARCH.md) - GPIO constraints, timing analysis
-- **Migration**: [LCD_I80_vs_RGB_MIGRATION_GUIDE.md](src/platforms/esp/32/drivers/lcd_cam/LCD_I80_vs_RGB_MIGRATION_GUIDE.md) - ESP32-S3 (I80) → ESP32-P4 (RGB)
-- **Release Notes**: [LCD_RGB_RELEASE_NOTES.md](src/platforms/esp/32/drivers/lcd_cam/LCD_RGB_RELEASE_NOTES.md) - Feature announcement
-- **Examples**: [LCD_RGB.ino](examples/SpecialDrivers/ESP/LCD_RGB/) - Basic 4-strip demo with safety warnings
-
-**Comparison: LCD_I80 (S3) vs LCD_RGB (P4)**:
-
-| Feature | LCD_I80 (S3) | LCD_RGB (P4) |
-|---------|--------------|--------------|
-| Platform | ESP32-S3 | ESP32-P4 only |
-| Peripheral | LCD_CAM (I80 mode) | RGB LCD controller |
-| Encoding | 6 bytes/bit | 8 bytes/bit |
-| PCLK Range | 1-80 MHz | 1-40 MHz |
-| GPIO Constraints | Flexible | GPIO39-54 only |
-| Testing | Production-tested | Experimental |
-
-**Community Testing Needed**: If you have ESP32-P4 hardware, please test and report results via GitHub issues!
+- **Max strips**: 16 parallel
+- **Encoding**: 4 pixel clocks per bit (8 bytes per bit across the 16 lanes)
+- **PCLK**: 3.2 MHz
+- **Buffering**: full frame buffer, in PSRAM when available
+- **Platform**: ESP32-P4 only
+- **Status**: experimental, untested on hardware
 
 ## New in 3.10.2: Corkscrew Mapping
 
@@ -528,7 +487,7 @@ Lots of improvements in this release, read the full [change list here](https://g
 
 #### Links
 
-  * This demo -> [FxWave2d](https://github.com/FastLED/FastLED/blob/master/examples/FxWave2d/FxWave2d.ino)
+  * This demo -> [FxWave2d](https://github.com/FastLED/FastLED/blob/master/examples/Fx/FxWave2d/FxWave2d.ino)
     * [Wave Simulation Library](https://github.com/FastLED/FastLED/blob/master/src/fl/math/wave/wave_simulation.h)
   * [FireCylinder](https://github.com/FastLED/FastLED/blob/master/examples/FireCylinder/FireCylinder.ino)
     * Wraps around so that (0,y) ~= (width-1,y)
@@ -675,9 +634,9 @@ power supply, include that A/B result in a FastLED bug report.
 | **Teensy 4.0** | 42 parallel strips | High-performance ARM Cortex-M7 |
 | **ESP32DEV** | 16 via I2S + 8 via RMT | See the ESP32 I2S Driver section below. `FastLED.enableAllDrivers()` adds a second I2S bank of 16 if no clocked strip uses it |
 | **ESP32-S3** | 16 via LCD + 4 via RMT | See the ESP32 LCD Driver section below |
-| **ESP32-P4** | 16 via LCD (RGB or I80) + RMT | [See LCD docs](#-esp32-lcd-driver---new-memory-efficient-parallel-output-using-lcd-peripheral-recommended) - Supports both RGB and I80 modes |
+| **ESP32-P4** | 16 via PARLIO (default) | RGB LCD driver is a second, experimental option, see [ESP32 Platform](#esp32-platform) |
 
-*Note: The new **LCD driver** is recommended over I2S for better Serial debugging support and memory efficiency. ESP32-P4 supports both RGB and I80 LCD modes. Some ESP32 Arduino core versions (3.10+) have compatibility issues with I2S. Older versions work better - see [issue #1903](https://github.com/FastLED/FastLED/issues/1903)*
+*Note: Some ESP32 Arduino core versions (3.10+) have had compatibility issues with I2S. Older versions work better - see [issue #1903](https://github.com/FastLED/FastLED/issues/1903)*
 
 ### Wiring Best Practices for High-Parallel Setups
 
@@ -764,21 +723,7 @@ void setup() {
 }
 ```
 
-### Disabling ObjectFLED (Reverting to Legacy Driver)
-If you encounter compatibility issues or wish to use the standard clockless driver instead of `ObjectFLED`, you can disable it by defining `FASTLED_NOT_USES_OBJECTFLED` before including the FastLED header:
-
-```cpp
-#define FASTLED_NOT_USES_OBJECTFLED
-#include <FastLED.h>
-```
-
-### Re-enabling ObjectFLED (Explicitly)
-While `ObjectFLED` is the default for Teensy 4.0/4.1, you can explicitly enable it (though not strictly necessary) using:
-
-```cpp
-#define FASTLED_USES_OBJECTFLED
-#include <FastLED.h>
-```
+The older `FASTLED_NOT_USES_OBJECTFLED` and `FASTLED_USES_OBJECTFLED` defines no longer do anything.
 
 </details>
 
@@ -796,10 +741,10 @@ To use this driver, you must define `USE_WS2812SERIAL` before including the Fast
 #include <FastLED.h>
 ```
 
-Then, use `WS2812SERIAL` as the chipset type in your `addLeds` call. The data pin is not used for this driver.
+Then, use `WS2812SERIAL` as the chipset type in your `addLeds` call. The data pin selects the serial port and must be one of the pins in the table below.
 
 ```cpp
-FastLED.addLeds<WS2812SERIAL, /* DATA_PIN */, GRB>(leds, NUM_LEDS);
+FastLED.addLeds<WS2812SERIAL, DATA_PIN, GRB>(leds, NUM_LEDS);
 ```
 
 ### Supported Pins & Serial Ports
@@ -822,28 +767,17 @@ FastLED.addLeds<WS2812SERIAL, /* DATA_PIN */, GRB>(leds, NUM_LEDS);
 ## ESP32 Platform
 
 <details>
-<summary><b>🚀 ESP32 LCD Driver</b> - NEW! Memory-efficient parallel output using LCD peripheral (RECOMMENDED)</summary>
+<summary><b>🚀 ESP32-S3 LCD Driver</b> - Parallel output using the LCD_CAM peripheral</summary>
 
 ### Overview
 
-The **LCD driver** is a high-performance parallel output driver for ESP32 boards with LCD peripheral support. It uses hardware LCD peripherals to drive up to **16 parallel WS28xx LED strips** with automatic chipset timing optimization.
+The **LCD driver** is a parallel output driver for the ESP32-S3. It uses the LCD_CAM peripheral (I80 mode) to drive up to **16 parallel WS28xx LED strips**.
 
-**Two Driver Variants:**
-- **I80 Mode**: Uses LCD_CAM/I80 peripheral with 3-word-per-bit encoding (6 bytes per bit)
-- **RGB Mode**: Uses RGB LCD controller with 4-pixel-per-bit encoding (8 bytes per bit)
+**Key points:**
+- ✅ Handles WS2812 and other clockless timings; it picks a 3-step or 8-step per bit encoding from the chipset timing
+- ✅ DMA buffers are refilled in chunks, so the full encoded frame is not held in RAM
 
-**Key Advantages over I2S:**
-- ✅ **More WS282x Chipsets**: Better support for WS2811, WS2816, WS2813, etc.
-- ✅ **Better timing accuracy**: Automatic PCLK optimization per chipset
-- ✅ **Serial output works**: Unlike I2S, you can use Serial.print() for debugging
-- ✅ **Platform-agnostic**: Automatically detects and uses available LCD peripheral
-
-### Supported Platforms
-- **ESP32-S3**: LCD_CAM peripheral with I80 interface (3-word encoding) - ✅ Production-tested
-- **ESP32-P4**: Both RGB LCD controller (4-pixel encoding) AND I80 interface (3-word encoding) - ⚠️ RGB mode experimental (untested on hardware)
-  - **LCD_I80**: Compatible with S3, uses 3-word encoding, flexible GPIO
-  - **LCD_RGB**: P4-only, uses 4-pixel encoding, strict GPIO39-54 requirement, 33% more memory
-- **Future ESP32 variants**: Any chip with RGB or I80 LCD peripheral support
+The ESP32-P4 has a separate, experimental RGB LCD driver (see above).
 
 ### Configuration
 On ESP32-S3, WS2812-type strips use RMT unless the sketch names the LCD driver. Its name is `fl::Bus::FLEX_IO`:
@@ -871,21 +805,7 @@ APA102 and other clocked strips use the LCD peripheral on ESP32-S3 by default.
 
 `FASTLED_ESP32_LCD_DRIVER` has no effect any more. The compiler prints a message that names the replacement.
 
-### Performance
-- **Up to 16 parallel strips** (all must use the same chipset)
-- **Memory usage**:
-  - I80 (S3): 144 KB per 1000 LEDs (6 bytes per bit)
-  - RGB (P4): 192 KB per 1000 LEDs (8 bytes per bit)
-- **Recommended for new projects** on ESP32-S3/P4
-
-### Examples
-- **LCD_I80**: [LCD_I80 Example](examples/SpecialDrivers/ESP/LCD_I80/) - ESP32-S3/P4 with I80 interface
-- **LCD_RGB**: [LCD_RGB Example](examples/SpecialDrivers/ESP/LCD_RGB/) - ESP32-P4 RGB LCD controller
-- **Documentation**: See [LCD_I80_vs_RGB_MIGRATION_GUIDE.md](src/platforms/esp/32/drivers/lcd_cam/LCD_I80_vs_RGB_MIGRATION_GUIDE.md) for detailed comparison
-
 **Note:** All parallel strips must use the same chipset timing. For per-strip timing control, use the RMT driver.
-
-**LCD_RGB Status**: Code complete and reviewed, but untested on hardware (ESP32-P4 boards limited availability). See [LCD_RGB_RELEASE_NOTES.md](src/platforms/esp/32/drivers/lcd_cam/LCD_RGB_RELEASE_NOTES.md) for details. Community testing welcome!
 
 </details>
 
@@ -914,49 +834,14 @@ FastLED.addLeds<WS2812, DATA_PIN, GRB, fl::Bus::FLEX_IO>(leds, NUM_LEDS);
 <details>
 <summary><b>⚠️ ESP32 RMT Driver Configuration</b> - Critical performance and compatibility information</summary>
 
-### ⚡ Performance Alert
+FastLED has two RMT backends, chosen by the ESP-IDF version at compile time:
 
-**Important:** The RMT4 and RMT5 drivers use completely different APIs. FastLED's custom RMT4 driver is specifically optimized for LED control and significantly outperforms Espressif's generic RMT5 wrapper in terms of:
-- **Performance**: Lower interrupt overhead and better timing precision
-- **Wi-Fi resistance**: Dual-buffer design prevents flickering under Wi-Fi load
-- **Efficiency**: Direct hardware control vs. abstraction layer overhead
-- **Strip capacity**: RMT4 uses worker pools to support more LED strips; RMT5 lacks worker pools and is limited by hardware channels (particularly restrictive on ESP32-C3 with only 2 TX channels)
+- **ESP-IDF 5.0 and newer** (Arduino ESP32 core 3.x): the RMT5 driver
+- **ESP-IDF 4.x** (Arduino ESP32 core 2.x): the RMT4 driver, FastLED's own direct-register driver
 
-FastLED includes two RMT driver implementations:
-- **RMT4 driver**: FastLED's custom, highly-optimized driver with direct RMT peripheral control
-- **RMT5 driver**: Wrapper around Espressif's `led_strip` component (ESP-IDF 5.0+)
-
-By default, FastLED automatically selects:
-- **ESP-IDF 5.0+**: Uses RMT5 driver (for compatibility)
-- **ESP-IDF 4.x and earlier**: Uses RMT4 driver
-
-### Forcing RMT4 Driver (Recommended for Performance)
-
-To force the use of FastLED's optimized RMT4 driver, you have two options:
-
-**Option 1: Arduino IDE - Downgrade ESP32 Core**
-- Use any ESP32 Arduino Core version below 3.0.
-- These versions use ESP-IDF 4.x and below which defaults to RMT4
-
-**Option 2: PlatformIO - Set Build Flag**
-
-For ESP-IDF 5.0+ environments, set `FASTLED_RMT5=0` as a build flag:
-
-```ini
-[env:esp32]
-platform = espressif32
-board = esp32dev
-framework = arduino
-lib_deps = fastled/FastLED
-build_flags =
-    -D FASTLED_RMT5=0
-```
+RMT4 cannot be used on ESP-IDF 5 or newer: building with `-DFASTLED_RMT5=0` there stops with a compile error. To use RMT4, build against an ESP-IDF 4.x core.
 
 **📚 PlatformIO Users:** For a complete quick start guide with FastLED and PlatformIO, check out our official starter template: [github.com/fastled/platformio-starter](https://github.com/fastled/platformio-starter)
-
-**⚠️ Critical:** RMT4 and RMT5 drivers cannot coexist in the same sketch. Espressif's ESP-IDF will cause a boot crash if it detects both drivers attempting to initialize. You must choose one or the other at compile time.
-
-**Note:** Using RMT4 is strongly recommended if you experience flickering with Wi-Fi enabled or need maximum LED performance. RMT4 uses ESP-IDF's legacy RMT APIs which are still maintained for backward compatibility in ESP-IDF 5.x, though marked as deprecated.
 
 </details>
 
@@ -977,14 +862,18 @@ ESP32 FastLED now supports **runtime control of hardware LED drivers** through t
 | **I2S** | `FLEX_IO` | 4 | Parallel strips | Original ESP32 |
 | **RMT** | `RMT` | 2 | Flexibility, per-strip timing | All except ESP32-C2 |
 | **SPI** | `SPI` | 1 | WS2812-type strips only, not APA102 | ESP-IDF 5 and newer |
+| **Bit-bang** | `BIT_BANG` | 0 | CPU-driven fallback | All ESP32 |
+| **UART** | `UART` | -1 | WS2812-type strips; also `#include "platforms/esp/32/drivers/uart/bus_traits.h"` | ESP-IDF 4 and newer |
 
 WS2812-type strips use PARLIO on ESP32-P4, C5, C6 and H2, and RMT on most others. Only the drivers that a sketch uses are built in. The priorities decide only when a sketch registers more than one, for example with `FastLED.enableAllDrivers()`.
 
 ### API Methods
 
-All methods are accessed via the global `FastLED` object (ESP32 only):
+All methods are accessed via the global `FastLED` object. By default only the drivers a sketch uses are registered, so call `FastLED.enableAllDrivers()` before selecting another one. `setExclusiveDriver()` returns `false` and leaves every driver disabled if the named driver is not registered.
 
 ```cpp
+FastLED.enableAllDrivers();                 // Register every driver
+
 // Enable/disable specific drivers
 FastLED.setDriverEnabled("RMT", true);      // Enable RMT driver
 FastLED.setDriverEnabled("SPI", false);     // Disable SPI driver
@@ -998,9 +887,9 @@ bool rmtEnabled = FastLED.isDriverEnabled("RMT");
 int driverCount = FastLED.getDriverCount();
 
 // Get detailed info about all drivers
-auto drivers = FastLED.getDriverInfo();
+auto drivers = FastLED.getDriverInfos();
 for (const auto& driver : drivers) {
-    Serial.print(driver.name);              // "RMT", "SPI", "PARLIO"
+    Serial.print(driver.name.c_str());      // "RMT", "SPI", "PARLIO"
     Serial.print(": priority=");
     Serial.print(driver.priority);          // Higher = preferred
     Serial.print(" enabled=");
@@ -1014,6 +903,7 @@ for (const auto& driver : drivers) {
 ```cpp
 void setup() {
     // Test with only RMT to isolate driver issues
+    FastLED.enableAllDrivers();
     FastLED.setExclusiveDriver(fl::Bus::RMT);
     FastLED.addLeds<WS2812, PIN, GRB>(leds, NUM_LEDS);
 }
@@ -1030,6 +920,7 @@ void setup() {
 
 **3. Dynamic Switching Based on Conditions**
 ```cpp
+// setup() must have called FastLED.enableAllDrivers()
 void loop() {
     if (WiFi.status() == WL_CONNECTED) {
         // Use RMT when Wi-Fi is active (more interrupt-tolerant)
@@ -1051,7 +942,7 @@ void setup() {
 
     // List all registered drivers
     Serial.println("Available LED drivers:");
-    auto drivers = FastLED.getDriverInfo();
+    auto drivers = FastLED.getDriverInfos();
     for (const auto& driver : drivers) {
         Serial.printf("  %s: priority=%d enabled=%s\n",
             driver.name.c_str(),
@@ -1066,7 +957,7 @@ void setup() {
 - **Changes take effect immediately** on the next `FastLED.show()` call
 - **Zero allocations**: All query methods use stack memory and cached results
 - **Forward-compatible**: `setExclusiveDriver()` automatically disables future drivers added in newer FastLED versions
-- **Automatic fallback**: If the active driver fails, FastLED automatically tries the next priority driver
+- **Automatic fallback**: If a strip's driver is disabled, an enabled driver that can handle it takes over, with a warning
 - **No recompilation needed**: Switch drivers at runtime without changing code or build flags
 
 ### Example Sketch
@@ -1170,8 +1061,8 @@ More details: [Chipset Reference Wiki](https://github.com/FastLED/FastLED/wiki/C
 | **Variant** | **T0H (ns)** | **T1H (ns)** | **Total (ns)** | **FastLED Class** | **Notes** |
 |-------------|--------------|--------------|----------------|-------------------|-----------|
 | WS2812 (standard) | 250 | 875 | 1250 | `WS2812` | Original timing, most widely compatible |
-| WS2812B-V5 | 220 | 580 | 1160 | `WS2812BV5` | Newer variant with tighter timing tolerances |
-| WS2812B-Mini-V3 | 220 | 580 | 1160 | `WS2812BMiniV3` | Compact 3535 package, same timing as V5 |
+| WS2812B-V5 | 225 | 580 | 1225 | `WS2812BV5` | Newer variant with tighter timing tolerances |
+| WS2812B-Mini-V3 | 225 | 580 | 1225 | `WS2812BMiniV3` | Compact 3535 package, same timing as V5 |
 | WS2813 | 320 | 640 | 1280 | `WS2813` | Backup data line for improved reliability |
 | WS2814 | 320 | 640 | 1280 | `WS2814` | RGBW; 300 us reset; DIN2 is an auxiliary data input |
 | WS2818 | 300 | 600 | 1200 | `WS2818` | RGB; 300 us reset; BIN is the backup data input |
@@ -1242,7 +1133,7 @@ void setup() {
 | Max clock | 6-24 MHz | 25-40 MHz |
 | PWM frequency | ~20 kHz | 27 kHz |
 
-Read more: See detailed protocol documentation in [src/chipsets.h:1040-1183](src/chipsets.h)
+Read more: See the protocol description in [src/fl/chipsets/hd108.h](src/fl/chipsets/hd108.h)
 
 ## 🛠️ Development & Contributing
 

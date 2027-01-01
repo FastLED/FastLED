@@ -2,9 +2,9 @@
 
 ## Overview
 
-The FastLED corkscrew allows the user to write to a regular rectangular buffer and have it displayd on a dense corkscrew of LEDs.
+The FastLED corkscrew allows the user to write to a regular rectangular buffer and have it displayed on a dense corkscrew of LEDs.
 
-Dense 144LED @ 3.28 are cheap and readily avialable. They are cheap, have high density.
+Dense 144LED @ 3.28 are cheap and readily available. They are cheap, have high density.
 
 ## Pipeline Components
 
@@ -13,10 +13,24 @@ Dense 144LED @ 3.28 are cheap and readily avialable. They are cheap, have high d
 Users create patterns on a 2D rectangular grid (`fl::Grid<CRGB>`) using standard XY coordinates.
 
 ```cpp
-// Grid dimensions calculated from corkscrew parameters
-uint16_t width = input.calculateWidth();   // LEDs per turn
-uint16_t height = input.calculateHeight(); // Total vertical segments
-fl::Grid<CRGB> sourceGrid(width, height);
+#include <FastLED.h>
+#include "fl/gfx/corkscrew.h"
+#include "fl/math/grid.h"
+
+CRGB leds[144];
+// 19 turns. Pass the LED buffer so that draw() has somewhere to write.
+fl::Corkscrew corkscrew(19.0f, fl::span<CRGB>(leds, 144));
+
+void setup() {
+    FastLED.addLeds<WS2812, 3, GRB>(leds, 144);
+}
+
+void loop() {
+    fl::Grid<CRGB>& surface = corkscrew.surface();  // cylinderWidth() x cylinderHeight()
+    surface.at(0, 0) = CRGB::Red;                   // paint in XY coordinates
+    corkscrew.draw();                               // map the surface onto leds
+    FastLED.show();
+}
 ```
 
 ### 2. LED Projection: Corkscrew → XY Grid
@@ -24,7 +38,7 @@ fl::Grid<CRGB> sourceGrid(width, height);
 Each LED in the corkscrew has a corresponding floating-point position on the XY grid:
 
 ```cpp
-// From corkscrew.cpp - calculateLedPositionExtended
+// Simplified from calculateLedPositionExtended() in corkscrew.cpp.hpp (no-gap case)
 vec2f calculateLedPosition(uint16_t ledIndex, uint16_t numLeds, uint16_t width) {
     const float ledProgress = static_cast<float>(ledIndex) / static_cast<float>(numLeds - 1);
     const uint16_t row = ledIndex / width;  // Which turn (vertical position)
@@ -43,7 +57,7 @@ vec2f calculateLedPosition(uint16_t ledIndex, uint16_t numLeds, uint16_t width) 
 The `splat` function implements the "computeTile" concept by converting floating-point positions to `Tile2x2_u8` structures representing neighbor intensities:
 
 ```cpp
-// From splat.cpp
+// Simplified from splat.cpp.hpp
 Tile2x2_u8 splat(vec2f xy) {
     // 1) Get integer cell indices
     int16_t cx = static_cast<int16_t>(floorf(xy.x));
@@ -60,7 +74,7 @@ Tile2x2_u8 splat(vec2f xy) {
     float w_ur = fx * fy;             // upper-right
     
     // 4) Build Tile2x2_u8 with weights as intensities [0..255]
-    Tile2x2_u8 out(vec2<int16_t>(cx, cy));
+    Tile2x2_u8 out(vec2<uint16_t>(cx, cy));
     out.lower_left()  = to_uint8(w_ll);
     out.lower_right() = to_uint8(w_lr);
     out.upper_left()  = to_uint8(w_ul);
@@ -77,7 +91,7 @@ The `Tile2x2_u8` structure represents the sampling strength from the four neares
 ```cpp
 class Tile2x2_u8 {
     uint8_t mTile[2][2];        // 4 neighbor intensities [0..255]
-    vec2<int16_t> mOrigin;      // Base grid coordinate (cx, cy)
+    vec2<uint16_t> mOrigin;     // Base grid coordinate (cx, cy)
     
     // Access methods for the 4 neighbors:
     uint8_t& lower_left();   // (0,0) - weight for pixel at (cx, cy)
@@ -92,17 +106,17 @@ class Tile2x2_u8 {
 For corkscrew mapping, the tile needs cylindrical wrapping:
 
 ```cpp
-// From corkscrew.cpp - at_wrap()
-Tile2x2_u8_wrap Corkscrew::at_wrap(float i) const {
+// From corkscrew.cpp.hpp - calculateTileAtWrap(), which at_wrap() calls or caches
+Tile2x2_u8_wrap Corkscrew::calculateTileAtWrap(float i) const {
     Tile2x2_u8 tile = at_splat_extrapolate(i);  // Get base tile
     Tile2x2_u8_wrap::Entry data[2][2];
-    vec2i16 origin = tile.origin();
-    
-    for (uint8_t x = 0; x < 2; x++) {
-        for (uint8_t y = 0; y < 2; y++) {
-            vec2i16 pos = origin + vec2i16(x, y);
+    vec2<u16> origin = tile.origin();
+
+    for (fl::u8 x = 0; x < 2; x++) {
+        for (fl::u8 y = 0; y < 2; y++) {
+            vec2<u16> pos = origin + vec2<u16>(x, y);
             // Apply cylindrical wrapping to x-coordinate
-            pos.x = fmodf(pos.x, static_cast<float>(mState.width));
+            pos.x = fl::fmodf(pos.x, static_cast<float>(mWidth));
             data[x][y] = {pos, tile.at(x, y)};  // {position, intensity}
         }
     }
@@ -112,48 +126,33 @@ Tile2x2_u8_wrap Corkscrew::at_wrap(float i) const {
 
 ### 6. multiSample: Weighted Color Sampling
 
-The `readFromMulti` method implements the "multiSample" concept by using tile intensities to determine sampling strength:
+`draw()` (multi-sampling is on by default) implements the "multiSample" concept by using tile intensities to determine sampling strength:
 
 ```cpp
-// From corkscrew.cpp - readFromMulti()
-void Corkscrew::readFromMulti(const fl::Grid<CRGB>& source_grid) const {
-    for (size_t led_idx = 0; led_idx < mInput.numLeds; ++led_idx) {
-        // Get wrapped tile for this LED position
-        Tile2x2_u8_wrap tile = at_wrap(static_cast<float>(led_idx));
-        
-        uint32_t r_accum = 0, g_accum = 0, b_accum = 0;
-        uint32_t total_weight = 0;
-        
-        // Sample from each of the 4 neighbors
-        for (uint8_t x = 0; x < 2; x++) {
-            for (uint8_t y = 0; y < 2; y++) {
-                const auto& entry = tile.at(x, y);
-                vec2i16 pos = entry.first;      // Grid position
-                uint8_t weight = entry.second;  // Sampling intensity [0..255]
-                
-                if (inBounds(source_grid, pos)) {
-                    CRGB sample_color = source_grid.at(pos.x, pos.y);
-                    
-                    // Weighted accumulation
-                    r_accum += static_cast<uint32_t>(sample_color.r) * weight;
-                    g_accum += static_cast<uint32_t>(sample_color.g) * weight;
-                    b_accum += static_cast<uint32_t>(sample_color.b) * weight;
-                    total_weight += weight;
-                }
-            }
+// Per-LED core of Corkscrew::draw()
+Tile2x2_u8_wrap tile = at_wrap(static_cast<float>(led_idx));
+
+fl::u32 r_accum = 0, g_accum = 0, b_accum = 0;
+fl::u32 total_weight = 0;
+
+// Sample from each of the 4 neighbors
+for (fl::u8 x = 0; x < 2; x++) {
+    for (fl::u8 y = 0; y < 2; y++) {
+        const auto& entry = tile.at(x, y);
+        vec2<u16> pos = entry.first;    // Grid position
+        fl::u8 weight = entry.second;   // Sampling intensity [0..255]
+
+        if (pos.x < source_surface->width() && pos.y < source_surface->height()) {
+            CRGB sample_color = source_surface->at(pos.x, pos.y);
+            r_accum += static_cast<fl::u32>(sample_color.r) * weight;
+            g_accum += static_cast<fl::u32>(sample_color.g) * weight;
+            b_accum += static_cast<fl::u32>(sample_color.b) * weight;
+            total_weight += weight;
         }
-        
-        // Final color = weighted average
-        CRGB final_color = CRGB::Black;
-        if (total_weight > 0) {
-            final_color.r = static_cast<uint8_t>(r_accum / total_weight);
-            final_color.g = static_cast<uint8_t>(g_accum / total_weight);
-            final_color.b = static_cast<uint8_t>(b_accum / total_weight);
-        }
-        
-        mCorkscrewLeds[led_idx] = final_color;
     }
 }
+
+// The weighted average is the LED color
 ```
 
 ## Complete Pipeline Flow
@@ -168,7 +167,7 @@ void Corkscrew::readFromMulti(const fl::Grid<CRGB>& source_grid) const {
 4. Wrap for       → Tile2x2_u8_wrap (cylindrical coordinates + intensities)
    cylinder          ↓
 5. multiSample    → Weighted sampling from 4 neighbors
-   (readFromMulti)   ↓
+   (draw)            ↓
 6. Final LED color → CRGB value for corkscrew LED
 ```
 
@@ -197,7 +196,9 @@ The weighted sampling naturally provides anti-aliasing:
 - **Quality**: Sub-pixel accurate with built-in anti-aliasing
 
 
-## Future Work
+## Solder Gaps
 
-Often led strips are soldered together. These leaves a gap between the other
-leds on the strip. This gab should be accounted for to maximize spatial accuracy with rendering straight lines (e.g. text).
+Often LED strips are soldered together. This leaves a gap between the LEDs at
+each joint. The `fl::Gap` constructor argument is meant to compensate for it,
+but the current implementation is a simplification: once the gap triggers, it
+places LEDs one full turn apart and does not use the gap size.

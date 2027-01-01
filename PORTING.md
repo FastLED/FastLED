@@ -3,12 +3,12 @@ Platform Porting Guide
 
 # Fast porting for a new board on existing hardware
 
-Sometimes "porting" FastLED simply consists of supplying new pin definitions for the given platform.  For example, platforms/avr/fastpin_avr.h contains various pin definitions for all the AVR variant chipsets/boards that FastLED supports.  Defining a set of pins involves setting up a set of definitions - for example here's one full set from the avr fastpin file:
+Sometimes "porting" FastLED simply consists of supplying new pin definitions for the given platform.  For example, the headers under src/platforms/avr/ contain pin definitions for the AVR variant chipsets/boards that FastLED supports.  Defining a set of pins involves setting up a set of definitions - for example here's one full set from src/platforms/avr/atmega/common/fastpin_legacy_other.h:
 
 ```
 #elif defined(__AVR_ATmega1284P__) || defined(__AVR_ATmega644P__)
 
-_FL_IO(A); _FL_IO(B); _FL_IO(C); _FL_IO(D);
+_FL_IO(A,0) _FL_IO(B,1) _FL_IO(C,2) _FL_IO(D,3)
 
 #define MAX_PIN 31
 _FL_DEFPIN(0, 0, B); _FL_DEFPIN(1, 1, B); _FL_DEFPIN(2, 2, B); _FL_DEFPIN(3, 3, B);
@@ -31,9 +31,9 @@ The ```HAS_HARDWARE_PIN_SUPPORT``` define tells the rest of the FastLED library 
 
 * Create platform directory (e.g. platforms/arm/kl26)
 * Create configuration header led_sysdefs_arm_kl26.h:
-  * Define platform flags (like FL_IS_ARM/FASTLED_TEENSY)
+  * Define platform flags (like FL_IS_ARM/FL_IS_TEENSY)
   * Define configuration parameters re: interrupts, or clock doubling
-  * Include extar system header files if needed
+  * Include extra system header files if needed
 * Create main platform include, fastled_arm_kl26.h
   * Include the various other header files as needed
 * Modify led_sysdefs.h to conditionally include platform sysdefs header file
