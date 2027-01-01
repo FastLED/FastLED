@@ -343,7 +343,7 @@ void loop() {
 }
 ```
 
-> **Platforms**: the scheduler runs everywhere, down to AVR. Coroutines and `await()` — for sequential async like "fetch, wait for the reply, then apply it" — need an RTOS-capable target (ESP32, Teensy 4.x, host/WASM builds).
+> **Platforms**: the scheduler runs everywhere, down to AVR. Coroutines and `await()` — for sequential async like "fetch, wait for the reply, then apply it" — need a target with coroutine support (ESP32, Teensy 4.x, nRF52 with FreeRTOS, host/WASM builds).
 
 **More examples & full API reference**: [src/fl/task/README.md](src/fl/task/README.md)
 
@@ -357,7 +357,7 @@ A new `fl::gfx` polygon fill (`drawPolygon`), `FastLED.enable<fl::Bus::X>()` to 
 
 **Dynamically control LED hardware drivers at runtime** through the familiar `FastLED` API. Switch between RMT, SPI, and PARLIO drivers without recompiling - perfect for debugging, optimization, and adapting to runtime conditions.
 
-> **Platform Support**: API is available on all platforms for code compatibility. Full functionality (multi-driver switching) is **ESP32-only**. Non-ESP32 platforms have safe no-op implementations.
+> **Platform Support**: the API is available on all platforms. ESP32 has the most drivers to switch between; Teensy 4.x, nRF52, LPC and ESP8266 also register drivers. On any platform, `setExclusiveDriver()` with a driver that is not registered returns `false` and disables all drivers, so check its result.
 
 ```cpp
 // Register every driver first. Only registered drivers can be selected, and
@@ -912,6 +912,7 @@ void setup() {
 **2. Optimize for Wi-Fi Performance**
 ```cpp
 void setup() {
+    FastLED.enableAllDrivers();
     // Disable SPI if it conflicts with Wi-Fi on your board
     FastLED.setDriverEnabled("SPI", false);
     // RMT or PARLIO will be used instead
@@ -926,7 +927,7 @@ void loop() {
         // Use RMT when Wi-Fi is active (more interrupt-tolerant)
         FastLED.setExclusiveDriver(fl::Bus::RMT);
     } else {
-        // Use faster SPI when Wi-Fi is off
+        // Use clockless SPI when Wi-Fi is off (ESP-IDF 5 and newer only)
         FastLED.setExclusiveDriver(fl::Bus::SPI);
     }
 
