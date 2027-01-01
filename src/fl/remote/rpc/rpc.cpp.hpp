@@ -51,7 +51,7 @@ void Rpc::bindAsync(const char* name,
                    fl::RpcMode mode) FL_NO_EXCEPT {
     fl::string key(name);
     // An empty handler or a truncated name is a refused allocation.
-    if (!fn || !(key == name)) return;
+    if (!fn || fl::strcmp(key.c_str(), name) != 0) return;
 
     detail::RpcEntry entry;
     entry.mTypeTag = detail::TypeTag<void(const json&)>::id();
@@ -88,7 +88,7 @@ void Rpc::bindStreaming(const char* name, fl::StreamingRpcHandler fn) FL_NO_EXCE
 #if FL_PLATFORM_HAS_LARGE_MEMORY
     fl::string key(name);
     // An empty handler or a truncated name is a refused allocation.
-    if (!fn || !(key == name)) return;
+    if (!fn || fl::strcmp(key.c_str(), name) != 0) return;
 
     detail::RpcEntry entry;
     entry.mTypeTag = detail::TypeTag<void(const json&)>::id();

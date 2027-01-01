@@ -372,7 +372,7 @@ public:
                         fl::RpcMode mode = fl::RpcMode::SYNC) FL_NO_EXCEPT {
         fl::string key(name);
         // An empty handler or a truncated name is a refused allocation.
-        if (!fn || !(key == name)) {
+        if (!fn || fl::strcmp(key.c_str(), name) != 0) {
             return false;
         }
         auto it = mRegistry.find(key);
