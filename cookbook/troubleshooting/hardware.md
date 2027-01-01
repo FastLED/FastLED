@@ -241,7 +241,7 @@ void setup() {
 ### ESP32 Pin Selection
 ```
 Good pins for LEDs (original ESP32; other variants differ):
-- GPIO 4, 5
+- GPIO 4 (GPIO 5 is a strapping pin on the classic ESP32)
 - GPIO 12-19
 - GPIO 21-23
 - GPIO 25-27
