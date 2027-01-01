@@ -168,15 +168,15 @@ class basic_string {
     char charAt(fl::size index) const FL_NO_EXCEPT;
 
     // ======= ITERATORS =======
-    // Out of memory while detaching from shared or borrowed characters gives an
-    // empty range and leaves the string unchanged.
+    // Out of memory while detaching from shared or borrowed characters gives a
+    // null, empty range and leaves the string unchanged.
     iterator begin() FL_NO_EXCEPT {
         char* data = c_str_mutable();
-        return iterator(data ? data : inlineBufferPtr());
+        return iterator(data);
     }
     iterator end() FL_NO_EXCEPT {
         char* data = c_str_mutable();
-        return iterator(data ? data + mLength : inlineBufferPtr());
+        return iterator(data ? data + mLength : nullptr);
     }
     const_iterator begin() const FL_NO_EXCEPT { return const_iterator(c_str()); }
     const_iterator end() const FL_NO_EXCEPT { return const_iterator(c_str() + mLength); }
@@ -239,6 +239,14 @@ class basic_string {
     basic_string& assign(const basic_string& str, fl::size pos, fl::size count = npos) FL_NO_EXCEPT;
     basic_string& assign(fl::size count, char c) FL_NO_EXCEPT;
     basic_string& assign(basic_string&& str) FL_NO_EXCEPT;
+
+    // A null range is a refused begin()/end(), not an empty one.
+    basic_string& assign(iterator first, iterator last) FL_NO_EXCEPT {
+        if (first == iterator(nullptr) || last == iterator(nullptr)) {
+            return *this;
+        }
+        return assign<iterator>(first, last);
+    }
 
     // Assign from iterator range
     template <typename InputIt>

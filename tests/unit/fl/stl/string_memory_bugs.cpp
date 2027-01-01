@@ -515,9 +515,12 @@ FL_TEST_CASE("fl::string assign accepts its own characters and survives refusal 
 
     const fl::string longer(expected.c_str(), 99);
     fl::string kept("kept");
+    fl::string shared = longer;  // mutable begin() must detach, and cannot
     {
         fl_test::MallocBudget deny;
         kept.assign(longer.begin(), longer.end());
+        FL_CHECK_EQ(kept, "kept");
+        kept.assign(shared.begin(), shared.end());
     }
     FL_CHECK_EQ(kept, "kept");
     kept.assign(longer.begin(), longer.end());
