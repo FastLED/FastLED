@@ -334,7 +334,12 @@ dependencies = [
     # MiniCore SoftwareSerial.cpp failure, FastLED/fbuild#2548), validates the
     # ESP32 toolchain assembler on install/cache hits (#2556/#2563), and fixes
     # serial_session timeout determinism (#2559).
-    "fbuild>=2.5.60",
+    # 2.5.61 starts the ESP32 application again after a deploy over
+    # USB-Serial/JTAG (FastLED/fbuild#2633), makes the native flash check work
+    # with by-id port names and finishes slow downloads (#2645, #2634), never
+    # evicts a toolchain in use (#2590), and pins a QEMU with working ESP32-S3
+    # vector instructions (#2630).
+    "fbuild>=2.5.61",
     # Decodes the FastLED/boards `usb-vids.proto.zstd` registry artifact in
     # ci/util/audit_usb_registry.py. Declared explicitly rather than relied on
     # transitively (clang-tool-chain-bins pulls it in today) so the documented
@@ -647,6 +652,11 @@ indexing = false
 functionSignatureDisplay = "compact"
 
 [tool.uv]
+# CPython only. An existing uv.lock splits the resolution into CPython and PyPy,
+# and fbuild's abi3 wheels do not count for PyPy, so without this line raising
+# the fbuild floor made `uv sync` fail with "No solution found" until the lock
+# was deleted.
+environments = ["platform_python_implementation != 'PyPy'"]
 # The platforms a resolution must actually be installable on.
 #
 # Without this, uv resolves to the newest version of every dependency and only
