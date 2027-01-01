@@ -251,7 +251,10 @@ public:
     /// Convenience overload: bind method by name, function, and optional mode
     template<typename Callable>
     void bind(const char* name, Callable fn, fl::RpcMode mode = fl::RpcMode::SYNC) FL_NO_EXCEPT {
-        bind(Config<Callable>{name, fl::move(fn), mode});
+        const Config<Callable> config{name, fl::move(fn), mode};
+        // A truncated copy of the name is a refused allocation.
+        if (fl::strcmp(config.name.c_str(), name) != 0) return;
+        bind(config);
     }
 
     /// Bind async method with ResponseSend& parameter (for ASYNC/ASYNC_STREAM modes)
@@ -371,6 +374,10 @@ public:
                         const fl::vector<fl::string>& tags,
                         fl::RpcMode mode = fl::RpcMode::SYNC) FL_NO_EXCEPT {
         fl::string key(name);
+        // An empty handler or a truncated name is a refused allocation.
+        if (!fn || fl::strcmp(key.c_str(), name) != 0) {
+            return false;
+        }
         auto it = mRegistry.find(key);
         if (it != mRegistry.end()) {
             if (it->second.mTypeTag != detail::TypeTag<Sig>::id()) {
@@ -400,6 +407,9 @@ public:
         entry.mDescription = description;
         entry.mTags = tags;
         entry.mMode = mode;
+        if (!entry.isComplete() || !entry.mTypedCallable) {
+            return false; // out of memory
+        }
 
 #if FL_PLATFORM_HAS_LARGE_MEMORY
         if (!paramNames.empty()) {

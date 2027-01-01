@@ -204,7 +204,7 @@ public:
     ///
     /// Models pinMode() or another driver routing the pin of an idle channel
     /// elsewhere; getPinRouting() reports the change until rebindTxPin().
-    virtual void simulatePinReroute(int pin) FL_NO_EXCEPT = 0;
+    virtual bool simulatePinReroute(int pin) FL_NO_EXCEPT = 0;  ///< false: out of memory
 
     /// @brief Number of successful rebindTxPin() calls
     virtual size_t getPinRebindCount() const FL_NO_EXCEPT = 0;

@@ -10,6 +10,7 @@
 #include "fl/stl/span.h"
 #include "fl/stl/string_view.h"
 #include "test.h"
+#include "test_malloc_budget.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -1850,4 +1851,36 @@ FL_TEST_CASE("sensor settings persist only explicit valid changes") {
     SensorBench::stored = "{";
     FL_CHECK_FALSE(call(false, "sensorConfigGet", "{}")["result"]["success"].as_bool().value_or(true));
 }
+
+FL_TEST_CASE("Remote: an async call it cannot track is refused, not run #5941") {
+    fl::Remote remote({}, {});
+    int calls = 0;
+    for (int i = 0; i < 32; ++i) {
+        fl::string name = "pending";
+        name += fl::to_string(i);
+        remote.bind(name.c_str(), [&calls]() { ++calls; }, fl::RpcMode::ASYNC);
+    }
+    bool sawRefusal = false;
+    for (int i = 0; i < 32 && !sawRefusal; ++i) {
+        fl::string name = "pending";
+        name += fl::to_string(i);
+        const fl::json request = makeRequest(name.c_str(), fl::json::array(), 100 + i);
+        const int before = calls;
+        fl::json response;
+        {
+            // Only the pending-request table is large enough to be refused.
+            fl_test::MallocBudget budget(0, 1024);
+            response = remote.processRpc(request);
+        }
+        if (response.contains("error")) {
+            sawRefusal = true;
+            FL_CHECK_EQ(calls, before);
+            FL_CHECK_EQ(response["error"]["code"] | 0, -32603);
+            remote.processRpc(request);  // recovers
+            FL_CHECK_EQ(calls, before + 1);
+        }
+    }
+    FL_CHECK(sawRefusal);
+}
+
 } // FL_TEST_FILE

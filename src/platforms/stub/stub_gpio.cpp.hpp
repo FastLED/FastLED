@@ -190,8 +190,10 @@ void injectEdges(int pin, fl::span<const fl::EdgeTime> edges) FL_NO_EXCEPT {
     }
 }
 
-void setPinEdgeCallback(int pin, PinEdgeCallback cb) FL_NO_EXCEPT {
-    if (!pinCallbackMap().try_set(pin, fl::move(cb))) return;
+bool setPinEdgeCallback(int pin, PinEdgeCallback cb) FL_NO_EXCEPT {
+    // An oversized callable that could not be stored arrives empty.
+    if (!cb) return false;
+    return pinCallbackMap().try_set(pin, fl::move(cb));
 }
 
 void clearPinEdgeCallback(int pin) FL_NO_EXCEPT {

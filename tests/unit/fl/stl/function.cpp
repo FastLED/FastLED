@@ -8,6 +8,7 @@
 #include "fl/stl/utility.h"
 #include "test.h"
 #include "fl/stl/move.h"
+#include "test_malloc_budget.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -168,6 +169,19 @@ FL_TEST_CASE("fl::function: over-SBO captures route through heap fallback by def
     f = []() { return 99; };
     FL_REQUIRE(f() == 99);
     FL_REQUIRE(f_copy() == 42);  // still observes the original captured LargeCapture
+}
+
+FL_TEST_CASE("fl::function stays empty when its capture cannot be stored #5941") {
+    char capture[256] = {};
+    fl::function<int()> fn;
+    {
+        fl_test::MallocBudget deny;
+        fn = [capture]() { return 1 + capture[0]; };
+    }
+    FL_CHECK_FALSE(static_cast<bool>(fn));
+    FL_CHECK_EQ(fn(), 0);
+    fn = [capture]() { return 1 + capture[0]; };
+    FL_CHECK_EQ(fn(), 1);
 }
 
 } // FL_TEST_FILE

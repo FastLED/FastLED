@@ -55,7 +55,7 @@ int analogRead(int) FL_NO_EXCEPT;
 void init() FL_NO_EXCEPT;  // Arduino hardware initialization (stub: does nothing)
 
 // Test helper functions for analog value injection (stub platform only)
-void setAnalogValue(int pin, int value) FL_NO_EXCEPT;  // Set analog value for specific pin
+bool setAnalogValue(int pin, int value) FL_NO_EXCEPT;  // Set analog value for specific pin; false if out of memory
 int getAnalogValue(int pin) FL_NO_EXCEPT;              // Get current analog value for pin
 void clearAnalogValues() FL_NO_EXCEPT;                 // Reset all analog values to default (random)
 #endif // FASTLED_NO_ARDUINO_STUBS

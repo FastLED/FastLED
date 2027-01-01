@@ -238,7 +238,7 @@ public:
     /// Models pinMode() or another driver routing the MOSI pin of an idle
     /// channel elsewhere; getPinRouting() reports the change until the next
     /// initializeBus() on that pin.
-    virtual void simulatePinReroute(int pin) FL_NO_EXCEPT = 0;
+    virtual bool simulatePinReroute(int pin) FL_NO_EXCEPT = 0;  ///< false: out of memory
 
     /// @brief Reset mock to uninitialized state (for testing)
     virtual void reset() FL_NO_EXCEPT = 0;

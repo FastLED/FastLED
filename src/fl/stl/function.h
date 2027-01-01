@@ -220,7 +220,9 @@ private:
         using Holder = HeapHolder<FBare>;
         FL_STATIC_ASSERT(sizeof(Holder) <= kSboSize,
                          "shared_ptr too large for SBO; bump FASTLED_INLINE_LAMBDA_SIZE.");
-        new (mBytes) Holder{fl::make_shared<FBare>(fl::forward<Func>(f))};
+        fl::shared_ptr<FBare> heap = fl::make_shared<FBare>(fl::forward<Func>(f));
+        if (!heap) return; // out of memory: the function stays empty
+        new (mBytes) Holder{fl::move(heap)};
         mInvoker = &functor_invoker<Holder>;
         // shared_ptr is not trivially copyable (its copy ctor touches the
         // refcount), so always use the non_trivial_manager path here.

@@ -124,7 +124,7 @@ public:
     void setMaxSymbolsPerChannel(size_t max_symbols) FL_NO_EXCEPT override {
         mMaxSymbolsPerChannel = max_symbols;
     }
-    void simulatePinReroute(int pin) FL_NO_EXCEPT override;
+    bool simulatePinReroute(int pin) FL_NO_EXCEPT override;
     void setPinRebindDisableFailure(bool should_fail) FL_NO_EXCEPT override {
         mShouldFailPinRebindDisable = should_fail;
     }
@@ -698,8 +698,8 @@ void Rmt5PeripheralMockImpl::setMaxChannels(size_t max_channels) FL_NO_EXCEPT {
     mMaxChannels = max_channels;
 }
 
-void Rmt5PeripheralMockImpl::simulatePinReroute(int pin) FL_NO_EXCEPT {
-    if (!mPinRouting.try_set(pin, kOtherPeripheral)) return;
+bool Rmt5PeripheralMockImpl::simulatePinReroute(int pin) FL_NO_EXCEPT {
+    return mPinRouting.try_set(pin, kOtherPeripheral);
 }
 
 void Rmt5PeripheralMockImpl::holdPin(int pin, bool hold) FL_NO_EXCEPT {
