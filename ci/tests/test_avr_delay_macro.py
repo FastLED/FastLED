@@ -11,14 +11,14 @@ import pytest
 from running_process import CompletedProcess, RunningProcess
 
 
-AVR = Path(__file__).resolve().parents[2] / "src" / "platforms" / "avr"
-DRIVERS = [
+AVR: Path = Path(__file__).resolve().parents[2] / "src" / "platforms" / "avr"
+DRIVERS: list[Path] = [
     AVR / "clockless_avr.h",
     AVR / "attiny" / "clockless_blocking.h",
     AVR / "attiny" / "clockless_blocking_controller.h",
 ]
 
-_HARNESS = """
+_HARNESS: str = """
 int requested = -1;
 template <int CYCLES> void _dc(unsigned char &) { requested = CYCLES; }
 %s
@@ -39,15 +39,15 @@ def test_delay_shorter_than_the_overhead_compiles(tmp_path: Path, driver: Path) 
     compiler: str | None = shutil.which("clang-tool-chain-cpp")
     if compiler is None:
         pytest.fail("clang-tool-chain-cpp required for the AVR delay macro check")
-    macros = [
+    macros: list[str] = [
         line
         for line in driver.read_text(encoding="utf-8").splitlines()
         if line.startswith("#define DINTPIN(")
     ]
     assert len(macros) == 1
-    source = tmp_path / "delay.cpp"
+    source: Path = tmp_path / "delay.cpp"
     source.write_text(_HARNESS % macros[0], encoding="utf-8")
-    program = tmp_path / "delay"
+    program: Path = tmp_path / "delay"
     for command in (
         [compiler, "-std=c++11", str(source), "-o", str(program)],
         [str(program)],
