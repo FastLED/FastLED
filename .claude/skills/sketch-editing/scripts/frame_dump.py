@@ -104,14 +104,23 @@ struct Capture : public fl::EngineEvents::Listener {
     }
 };
 }  // namespace frame_dump
-// The event has no colour payload. Interpose the host library entry point so
-// both direct showColor() and the library's clear(true) fail instead of lying.
+// The event has no colour payload, so replace the two library calls that send a
+// colour without writing it to the LED buffer. Each fills the buffer and shows it.
 void CFastLED::clear(bool writeData) FL_NO_EXCEPT {
-    if (writeData) frame_dump::fail("clear(true) is unsupported; fill the LEDs and show()");
     clearData();
+    if (writeData) show();
 }
-void CFastLED::showColor(const CRGB &, fl::u8) FL_NO_EXCEPT {
-    frame_dump::fail("showColor() and clear(true) are unsupported; fill the LEDs and show()");
+void CFastLED::showColor(const CRGB &color, fl::u8 scale) FL_NO_EXCEPT {
+    fl::vector<CRGB> saved;
+    for (CLEDController *c = CLEDController::head(); c; c = c->next())
+        for (int i = 0; i < c->size(); ++i) {
+            saved.push_back(c->leds()[i]);
+            c->leds()[i] = color;
+        }
+    show(scale);
+    size_t n = 0;
+    for (CLEDController *c = CLEDController::head(); c; c = c->next())
+        for (int i = 0; i < c->size(); ++i) c->leds()[i] = saved[n++];
 }
 int main(int argc, char **argv) {
     using namespace frame_dump;

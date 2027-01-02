@@ -98,8 +98,6 @@ Settings that change the result:
 Limits:
 
 - Linux and macOS hosts only. Windows exits before compiling.
-- `showColor()` and `clear(true)` stop with an error because the host event
-  does not expose their output colour. Fill the LED buffer and call `show()`.
 - The LED count must stay fixed during recording.
 - It records the 8-bit buffer given to FastLED, before FastLED's own brightness,
   correction and dithering. A sketch that does its own dithering, such as

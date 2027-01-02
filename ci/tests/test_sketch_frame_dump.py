@@ -205,22 +205,44 @@ void loop() { CMinWait<300> wait; wait.mark(); wait.wait(); FastLED.show(); Fast
     assert module.run_mode(program, 0, "setup", 60, 0, 2, tmp_path)[0] == 1
 
 
-@pytest.mark.parametrize(
-    "call", ["FastLED.showColor(CRGB::Red);", "FastLED.clear(true);"]
-)
-def test_constant_shows_are_rejected(
-    host_driver: _HostDriver, tmp_path: Path, call: str
+def test_full_strip_colours_are_recorded(
+    host_driver: _HostDriver, tmp_path: Path
 ) -> None:
-    program = host_driver(
-        """
-CRGB a[1];
+    """A flash, a blackout and the untouched LED buffer all reach the dump."""
+    program = host_driver("""
+CRGB a[1]; int n = 0;
+void setup() {
+    FastLED.addLeds<WS2812, 2>(a, 1);
+    FastLED.clear(true);
+    FastLED.show();
+}
+void loop() {
+    a[0] = CRGB::Blue;
+    if (n % 3 == 0) FastLED.showColor(CRGB::Red);
+    if (n % 3 == 1) FastLED.show();
+    if (n % 3 == 2) FastLED.clear(true);
+    ++n;
+}
+""")
+    _, data = _load().run_mode(program, 0, "flash", 60, 0, 9, tmp_path)
+    shown = {data[i : i + 3] for i in range(0, len(data), 3)}
+    assert shown == {b"\xff\0\0", b"\0\0\xff", b"\0\0\0"}
+
+
+def test_show_color_keeps_the_led_buffer(
+    host_driver: _HostDriver, tmp_path: Path
+) -> None:
+    program = host_driver("""
+CRGB a[1] = {CRGB::Blue}; int n = 0;
 void setup() { FastLED.addLeds<WS2812, 2>(a, 1); }
-void loop() { """
-        + call
-        + " }"
-    )
-    with pytest.raises(SystemExit, match="showColor|clear"):
-        _load().run_mode(program, 0, "constant", 60, 0, 2, tmp_path)
+void loop() {
+    if (n++ % 2) FastLED.show();
+    else FastLED.showColor(CRGB::Red);
+}
+""")
+    _, data = _load().run_mode(program, 0, "keep", 60, 0, 6, tmp_path)
+    shown = {data[i : i + 3] for i in range(0, len(data), 3)}
+    assert shown - {b"\0\0\0"} == {b"\xff\0\0", b"\0\0\xff"}
 
 
 def test_led_count_change_is_rejected(host_driver: _HostDriver, tmp_path: Path) -> None:
