@@ -168,10 +168,52 @@ jobs:
   # Merge queue gate. The queue tests the exact merge result with the same
   # smoke inventory the standalone wrappers run on PRs; GitHub cannot require
   # a check spanning workflows, so these jobs live beside the required summary.
+  #
+  # First ask GitHub whether the PR's own run has already tested this exact git
+  # tree today. Every doubt or error leaves `tested` empty or false, and the
+  # tests run. See ci/queue_same_tree.py for the conditions.
+  queue-same-tree:
+    name: Look for a pass on the same tree
+    if: github.event_name == 'merge_group'
+    runs-on: ${{ vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.check.outputs.tested }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Isolate uv on self-hosted runners
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@v7
+        with:
+          save-cache: false
+      - name: Compare with the PR's own run
+        id: check
+        continue-on-error: true  # Then the tests run.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: >-
+          uv run --no-project --python 3.12 --with 'running-process>=4.10.20'
+          python -m ci.queue_same_tree --repo "$GITHUB_REPOSITORY"
+          --ref "$QUEUE_REF" --base "$QUEUE_BASE" --head "$QUEUE_HEAD"
+
   reserve-unit-linux:
     name: Reserve queue unit test runner
+    needs: queue-same-tree
     if: >-
-      github.event_name == 'merge_group'
+      !cancelled()
+      && needs.queue-same-tree.outputs.tested != 'true'
+      && github.event_name == 'merge_group'
       && vars.FORGE_POOL_LEASE_CLASS != ''
       && vars.FORGE_POOL_LABELS != ''
       && vars.FORGE_POOL_MODE != 'hosted'
@@ -251,8 +293,10 @@ jobs:
           lease-job: queue-unit-linux
 
   queue-unit-linux:
-    needs: reserve-unit-linux
-    if: ${{ !cancelled() && github.event_name == 'merge_group' }}
+    needs: [queue-same-tree, reserve-unit-linux]
+    if: >-
+      !cancelled() && github.event_name == 'merge_group'
+      && needs.queue-same-tree.outputs.tested != 'true'
     uses: ./.github/workflows/template_unit_test.yml
     with:
       os: ubuntu-24.04
