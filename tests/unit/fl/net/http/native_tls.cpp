@@ -60,6 +60,10 @@ fl::shared_ptr<fl::platforms::TestOpenSslLoader> native_tls_test_runtime() {
 
 FL_TEST_FILE(FL_FILEPATH) {
 namespace {
+// CI has OpenSSL and the fixture's Python package. A skip there means the
+// HTTPS checks stopped running, so it must not pass.
+bool skipIsFailure() { return fl::getenv("CI") != nullptr; }
+
 FL_TEST_CASE("native HTTPS offline security and framing") {
     struct PipeSignal {
         struct sigaction previous{};
@@ -95,6 +99,7 @@ FL_TEST_CASE("native HTTPS offline security and framing") {
     auto available = native_tls_test_runtime();
     if (!available->ready()) {
         std::cout << "SKIP: native HTTPS needs OpenSSL 3 or 1.1 with all required TLS symbols; no usable runtime was found" << std::endl; // okay std namespace: explicit test skip
+        FL_CHECK_FALSE(skipIsFailure());
         return;
     }
     std::ifstream ports; // okay std namespace: host fixture diagnostics and files
@@ -111,6 +116,7 @@ FL_TEST_CASE("native HTTPS offline security and framing") {
     line = readyLine;
     if (line.find("SKIP:") == 0) {
         std::cout << line.c_str() << std::endl; // okay std namespace: host fixture diagnostics and files
+        FL_CHECK_FALSE(skipIsFailure());
         return;
     }
     FL_CHECK_EQ(fl::net::http::FetchOptions("").options().timeout_ms, 5000);
