@@ -82,7 +82,8 @@ describe the design as stronger than this.
 - **There is no forward secrecy.** Someone who records traffic and later gets
   the key can decrypt it.
 - **The setup password is shared.** Someone who was given it once can use any
-  setup network in the fleet until the key changes.
+  setup network in the fleet until the key changes. They can also read what a
+  phone sends there if they record it joining, because the network uses WPA2.
 
 ## Where the code stands
 
@@ -91,9 +92,9 @@ This policy is the target. The code does not meet all of it yet.
 | Part | State |
 |---|---|
 | Key check, encrypted credential sharing and messages | In review, [#5892](https://github.com/FastLED/FastLED/pull/5892) |
-| Setup password from the fleet key | Planned for #5892. The setup network is open there today |
-| Setup page only on the setup network | Planned for #5892 |
-| Setup page refuses requests from other websites | Planned for #5892 |
+| Setup password from the fleet key | In review, #5892. For a moment when the setup network starts, the radio can still use its previous, possibly open, settings. The page is not open then |
+| Setup page only on the setup network | In review, #5892. Not yet run on a board |
+| Setup page refuses requests from other websites | In review, #5892 |
 | Discovery beacons and SSID bulletins | In review, #5892. Beacons are plain text and unsigned. Bulletins are signed but not encrypted. One can be replayed to a receiver that has restarted, so rule 6 is not fully met. An unsigned request for credentials (SOS) can only start a scan |
 | Updates between members | Not started |
 | Replacing the fleet key on every member | Not designed. Each controller has to be given the new key |
