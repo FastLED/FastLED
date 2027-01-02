@@ -22,6 +22,8 @@ class NativeEmbeddedFile : public filebuf {
     int mFd;
     mutable int mError = 0;
     fl::size mPosition = 0;
+    // Written bytes that are not synced yet are missing from fstat().
+    fl::size mWrittenEnd = 0;
     string mPath;
     EmbeddedMountPtr mMount;
 public:
@@ -42,7 +44,8 @@ public:
         if (!is_open()) { mError = EBADF; return 0; }
         if (::fstat(mFd, &info) != 0) { mError = errno; return 0; }
         if (info.st_size < 0) { mError = EIO; return 0; }
-        return static_cast<fl::size>(info.st_size);
+        const auto stored = static_cast<fl::size>(info.st_size);
+        return stored > mWrittenEnd ? stored : mWrittenEnd;
     }
     const char* path() const FL_NO_EXCEPT override { return mPath.c_str(); }
     fl::size tell() FL_NO_EXCEPT override { return is_open() ? mPosition : 0; }
@@ -60,6 +63,7 @@ public:
             done += static_cast<fl::size>(bytes);
             mPosition += static_cast<fl::size>(bytes);
         }
+        if (done && mPosition > mWrittenEnd) mWrittenEnd = mPosition;
         return done;
     }
     fl::size read(char* dst, fl::size count) FL_NO_EXCEPT override {

@@ -86,8 +86,9 @@ class SdFatFileHandle : public filebuf {
     }
 
     void close() FL_NO_EXCEPT override {
-        if (mFile.isOpen()) {
-            mFile.close();
+        // Closing writes out cached data, so it can fail too.
+        if (mFile.isOpen() && !mFile.close()) {
+            mWriteFailed = true;
         }
     }
 

@@ -48,20 +48,24 @@ public:
     virtual bool begin() noexcept = 0;
     virtual void end() noexcept = 0;
     virtual filebuf_ptr openRead(const char*) noexcept = 0;
+    virtual filebuf_ptr openWrite(const char*) noexcept { return {}; }
 };
 using FsImplPtr = std::shared_ptr<FsImpl>;
 }
 class File {
     bool valid = false;
     bool directory = false;
+    bool writing = false;
     std::size_t offset = 0;
 public:
+    static File writable() { File f(false); f.writing = true; return f; }
     File() = default;
     File(bool directory) : valid(true), directory(directory) {}
     explicit operator bool() const { return valid; }
     bool isDirectory() const { return directory; }
     void close() { valid = false; }
-    std::size_t size() const { return directory ? 0 : 7; }
+    // Like arduino-esp32: written bytes do not count until they are flushed.
+    std::size_t size() const { return directory || writing ? 0 : 7; }
     std::size_t position() const { return offset; }
     std::size_t available() const { return valid ? size() - offset : 0; }
     bool seek(std::size_t position) { offset = position; return valid; }
@@ -71,10 +75,15 @@ public:
         if (count > available) count = available;
         std::memcpy(out, "payload" + offset, count); offset += count; return count;
     }
+    std::size_t write(const unsigned char*, std::size_t count) {
+        if (!valid || !writing) return 0;
+        offset += count; return count;
+    }
 };
 struct StrictLittleFs {
     unsigned fileOpens = 0;
-    File open(const char* name, const char*) {
+    File open(const char* name, const char* mode) {
+        if (!std::strcmp(mode, "w")) return File::writable();
         if (!std::strcmp(name, "/")) return File(true);
         if (!std::strcmp(name, "/file.bin")) { ++fileOpens; return File(false); }
         return File();
@@ -119,6 +128,12 @@ def test_embedded_fs_arduino_accepts_relative_and_absolute_paths(
         ' if (file->read(bytes, 7) != 7 || std::strcmp(bytes, "payload")) return 4;\n'
         " if (LittleFS.fileOpens != 1) return 5;\n"
         ' if (fs->openRead("") || fs->openRead(nullptr)) return 6;\n'
+        f' auto out = fs->openWrite("{path}");\n'
+        ' if (!out || out->write("abcdef", 6) != 6 || out->has_error()) return 7;\n'
+        " if (out->size() != 6) return 8;\n"
+        " if (!out->seek(2, fl::seek_dir::beg) || out->write(bytes, 1) != 1) return 9;\n"
+        " if (!out->seek(0, fl::seek_dir::end) || out->tell() != 6) return 10;\n"
+        ' if (file->write("x", 1) != 0 || !file->has_error()) return 11;\n'
         " return 0;\n}\n"
     )
     executable = tmp_path / "probe"

@@ -77,6 +77,8 @@ class LittleFsFileHandle : public filebuf {
     File _file;
     string _path;
     ArduinoEmbeddedToken _mount;
+    // Written bytes that are not flushed yet are missing from _file.size().
+    fl::size_t mWrittenEnd = 0;
     bool mWriteFailed = false;
 
   public:
@@ -99,7 +101,8 @@ class LittleFsFileHandle : public filebuf {
 
     fl::size_t size() const FL_NO_EXCEPT override {
         auto f = const_cast<File &>(_file);
-        return f.size();
+        const fl::size_t stored = f.size();
+        return stored > mWrittenEnd ? stored : mWrittenEnd;
     }
 
     fl::size_t read(char *dst, fl::size_t bytesToRead) FL_NO_EXCEPT override {
@@ -111,6 +114,8 @@ class LittleFsFileHandle : public filebuf {
         const fl::size_t done =
             _file.write(reinterpret_cast<const u8 *>(data), count); // ok reinterpret cast
         mWriteFailed = mWriteFailed || done != count;
+        const fl::size_t position = tell();
+        if (done && position > mWrittenEnd) mWrittenEnd = position;
         return done;
     }
 
@@ -129,7 +134,7 @@ class LittleFsFileHandle : public filebuf {
         if (dir == fl::seek_dir::cur) {
             return _file.seek(f.position() + pos);
         }
-        return _file.seek(f.size() + pos);
+        return _file.seek(size() + pos);
     }
     using filebuf::seek;
 
