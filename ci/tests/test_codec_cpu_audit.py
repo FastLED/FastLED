@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from ci.codec_cpu.audit import _target_tools
+from ci.meson import native_launchers
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -394,6 +395,7 @@ def test_cpu_compiler_honors_native_provider(
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("CODEC_CPU_COMPILER", raising=False)
     monkeypatch.setenv("FASTLED_NATIVE_CLANG", provider)
+    monkeypatch.setattr(native_launchers, "nixos_clang_config", lambda: None)
     monkeypatch.setenv("PATH", str(tmp_path))
     system = tmp_path / "clang++"
     system.touch(mode=0o755)

@@ -185,7 +185,7 @@ struct RequestOptions {
     fl::string method = "GET";
     fl_map<fl::string, fl::string> headers;
     fl::string body;
-    int timeout_ms = 10000;  // 10 second default
+    int timeout_ms = 5000;  // Whole-request deadline
     
     // Sticky across builder calls and copies. A partial request must not be sent.
     bool headers_ok = true;

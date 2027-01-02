@@ -1,11 +1,19 @@
 #pragma once
 
 /// @file fl/net/http.h
-/// @brief fl::net::http — High-level HTTP client and server facade
+/// @brief fl::net::http: High-level HTTP client and server facade
 ///
 /// Re-exports existing fetch client and HTTP server types under a unified
-/// namespace. All implementation lives in fl/stl/asio/; this header is a
-/// thin organizational layer.
+/// namespace. Native fetch uses verified TLS for https:// and scheme-less
+/// URLs. It requires a system OpenSSL 3 or 1.1 runtime and a trusted CA store.
+/// There is no cleartext fallback or certificate-check bypass. Explicit
+/// http:// remains available. Other schemes are rejected and native fetch
+/// follows no redirects. TLS negotiation and I/O progress on update().
+/// FetchOptions::timeout() bounds the whole native request, defaulting to 5 s.
+/// Native chunked response bodies are decoded. Windows HTTPS currently fails
+/// with an OpenSSL availability error; a Schannel backend is not implemented.
+/// Browser fetch uses the browser's TLS support. Embedded fetch is still a
+/// 501 stub. Native TLS support does not add code to embedded builds.
 ///
 /// @code
 /// #include "fl/net/http.h"

@@ -17,6 +17,7 @@ Guidelines for how agents should approach work in the FastLED project.
 
 ## 3. Self-Improvement Loop
 - After ANY correction from the user: update `agents/tasks/lessons.md` with the pattern
+- When a lesson would help someone on a different task, recheck it against the code and add it to the knowledge base (`docs/knowledge/index.md`), which is indexed and linted
 - Write rules for yourself that prevent the same mistake
 - Ruthlessly iterate on these lessons until mistake rate drops
 - Review lessons at session start for relevant project

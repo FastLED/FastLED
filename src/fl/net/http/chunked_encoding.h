@@ -2,6 +2,7 @@
 
 #include "fl/stl/span.h"
 #include "fl/stl/vector.h"
+#include "fl/stl/deque.h"
 #include "fl/stl/stdint.h"
 #include "fl/stl/noexcept.h"
 
@@ -62,6 +63,7 @@ private:
         READ_SIZE,      // Reading chunk size (hex + CRLF)
         READ_DATA,      // Reading chunk data
         READ_TRAILER,   // Reading trailing CRLF
+        READ_FINAL_TRAILERS, // Waiting for the final blank line
         STATE_FINAL     // Final chunk received
     };
 
@@ -70,7 +72,9 @@ private:
     size_t mChunkSize;
     size_t mBytesRead;
     bool mHasError;
-    fl::vector<fl::vector<u8>> mChunks;  // Buffered complete chunks
+    size_t mOffset = 0;
+    size_t mLineScan = 0;
+    fl::deque<fl::vector<u8>> mChunks;  // Buffered complete chunks
     fl::vector<u8> mCurrentChunk;  // Chunk being assembled (not yet complete)
 
     // Parse hex chunk size from buffer

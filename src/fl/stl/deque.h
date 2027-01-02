@@ -97,7 +97,10 @@ private:
     void grow_map(fl::size extra_front, fl::size extra_back) FL_NO_EXCEPT {
         fl::size used = used_chunks();
         fl::size needed = used + extra_front + extra_back;
-        fl::size new_cap = detail::deque_grow_map_capacity(mMapCapacity, needed);
+        // A sliding window may only need re-centering, not a larger map. Keep half
+        // the map free, or a full one would be re-centered on every new chunk.
+        fl::size new_cap = needed <= mMapCapacity / 2 ? mMapCapacity
+            : detail::deque_grow_map_capacity(mMapCapacity, needed);
         // Center the existing chunks within the new map, biased to leave the
         // requested extra room on each side.
         fl::size new_front = extra_front + (new_cap - needed) / 2;

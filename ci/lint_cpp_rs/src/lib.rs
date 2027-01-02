@@ -34,4 +34,6 @@ include!("checkers/int_template.rs");
 include!("checkers/libc_mirror.rs");
 include!("checkers/libc_backstop.rs");
 include!("checkers/adl_barrier.rs");
+include!("checkers/printable_escape.rs");
 include!("lint_core/tests.rs");
+include!("lint_core/tests_brace_literals.rs");

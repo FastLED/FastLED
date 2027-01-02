@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from ci.meson import native_launchers
+
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / "ci" / "codec_memory" / "audit.py"
@@ -30,6 +32,7 @@ def test_memory_compiler_honors_native_provider(
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(AUDIT, "ROOT", tmp_path)
     monkeypatch.setenv("FASTLED_NATIVE_CLANG", provider)
+    monkeypatch.setattr(native_launchers, "nixos_clang_config", lambda: None)
     monkeypatch.setenv("PATH", str(tmp_path))
     system = tmp_path / "clang++"
     system.touch(mode=0o755)

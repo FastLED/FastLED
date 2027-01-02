@@ -434,6 +434,12 @@ def _save_library_fingerprint(build_dir: Path) -> None:
         pass
 
 
+def _finish_library_build(build_dir: Path) -> None:
+    """Record a successful build, whose files ninja may have regenerated."""
+    _normalize_meson_private_paths(build_dir)
+    _save_library_fingerprint(build_dir)
+
+
 # Error patterns that indicate stale build state (kept in sync with compile.py)
 _STALE_BUILD_PATTERNS = [
     "missing and no known rule to make it",
@@ -831,7 +837,7 @@ def build_library(
                 print("[WASM] Retrying build after recovery...")
                 retry = RunningProcess.run(cmd, cwd=PROJECT_ROOT)
                 if retry.returncode == 0:
-                    _save_library_fingerprint(build_dir)
+                    _finish_library_build(build_dir)
                     print(
                         "[WASM] Library build successful (after stale build recovery)"
                     )
@@ -853,13 +859,13 @@ def build_library(
                     pass
                 retry = RunningProcess.run(cmd, cwd=PROJECT_ROOT)
                 if retry.returncode == 0:
-                    _save_library_fingerprint(build_dir)
+                    _finish_library_build(build_dir)
                     print("[WASM] Library build successful (after archive cleanup)")
                     return True, True
         print(f"[WASM] Library build failed with return code {result.returncode}")
         return False, False
 
-    _save_library_fingerprint(build_dir)
+    _finish_library_build(build_dir)
     print("[WASM] Library build successful")
     return True, True
 

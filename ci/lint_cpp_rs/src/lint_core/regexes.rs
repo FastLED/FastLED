@@ -608,11 +608,11 @@ fn regex_fl_no_underscore() -> &'static Regex {
 fn regex_public_setter_decl() -> &'static Regex {
     static VALUE: OnceLock<Regex> = OnceLock::new();
     VALUE.get_or_init(|| {
-        Regex::new(
-            r"^(?:(?:inline|static|virtual|explicit|constexpr|FL_NO_EXCEPT|FASTLED_FORCE_INLINE)\s+)*\
-(?:[\w:]+(?:<[^>]*>)?(?:\s*[*&])?\s+)+\
-(?P<name>(?:set|enable|disable|use)_[a-z][a-zA-Z0-9_]*)\s*\(",
-        )
+        Regex::new(concat!(
+            r"^(?:(?:inline|static|virtual|explicit|constexpr|FL_NO_EXCEPT|FASTLED_FORCE_INLINE)\s+)*",
+            r"(?:[\w:]+(?:<[^>]*>)?(?:\s*[*&])?\s+)+",
+            r"(?P<name>(?:set|enable|disable|use)_[a-z][a-zA-Z0-9_]*)\s*\(",
+        ))
         .unwrap()
     })
 }
