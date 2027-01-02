@@ -352,8 +352,9 @@ void loop() { a[0] = CRGB::Red; FastLED.show(); }
         ("FastLED.show();", b"\0\xff\0"),
     ],
 )
+@pytest.mark.parametrize("callback", ["onBeginFrame", "onEndFrame"])
 def test_nested_shows_keep_their_own_colours(
-    host_driver: _HostDriver, tmp_path: Path, nested: str, colour: bytes
+    host_driver: _HostDriver, tmp_path: Path, nested: str, colour: bytes, callback: str
 ) -> None:
     """A listener shows during showColor(Red) while the buffer stays green."""
     program = host_driver(
@@ -361,9 +362,12 @@ def test_nested_shows_keep_their_own_colours(
 CRGB a[1] = {CRGB(0, 255, 0)};
 struct Nested : fl::EngineEvents::Listener {
     bool busy = false;
-    void onBeginFrame() override {
+    void """
+        + callback
+        + """() override {
         if (busy) return;
         busy = true;
+        delay(40);  // keep the frame before this one visible
         """
         + nested
         + """
@@ -375,7 +379,7 @@ void setup() {
     FastLED.addLeds<WS2812, 2>(a, 1);
     fl::EngineEvents::addListener(&nested);
 }
-void loop() { FastLED.showColor(CRGB::Red); delay(40); }
+void loop() { delay(40); FastLED.showColor(CRGB::Red); delay(40); }
 """
     )
     _, data = _load().run_mode(program, 0, "nested", 60, 0, 20, tmp_path)

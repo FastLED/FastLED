@@ -116,6 +116,8 @@ struct Capture : public fl::EngineEvents::Listener {
             }
         }
         gHeld = sent;
+        // This frame used its colour. Listeners that run next may show again.
+        if (solid) gSolid = nullptr;
         // Parallel WS2812 strips cost the longest strip. Serial outputs take longer.
         gNowMs += longest * 0.03 + 0.3;
         sample();
