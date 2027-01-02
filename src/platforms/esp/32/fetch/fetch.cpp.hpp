@@ -41,7 +41,7 @@ class EspFetchBackendImpl {
             result.head = options.method == "HEAD";
         }
     };
-    struct Slot { fl::shared_ptr<Context> context; Promise promise; };
+    struct Slot { fl::shared_ptr<Context> context; Promise promise; TaskHandle_t task = nullptr; };
     // Only the loop accesses slots; workers retain their own ownership. A timed
     // out worker still occupies a slot until it exits, so DNS cannot spawn an
     // unbounded number of orphan TLS stacks.
@@ -229,11 +229,48 @@ class EspFetchBackendImpl {
         auto* raw = static_cast<Context*>(arg);
         fl::shared_ptr<Context> self = fl::move(raw->bootstrap);
         perform(*self);
-        self->result.exited.store(true);
-        // FreeRTOS does not unwind C++ locals on task deletion.
+        // The slot still owns the context. Drop this reference here, because
+        // FreeRTOS does not unwind C++ locals when the loop deletes the task.
         self.reset();
-        vTaskDelete(nullptr);
+        raw->result.exited.store(true);
+        // The loop deletes the task, which returns its stack at once. A task
+        // that deletes itself keeps its stack until the idle task runs.
+        for (;;) vTaskSuspend(nullptr);
     }
+
+#if defined(CONFIG_FREERTOS_UNICORE) && CONFIG_FREERTOS_UNICORE
+    // One core: a TLS handshake needs 1 to 2 seconds of CPU, and the loop may
+    // never sleep. mbedTLS also blocks on an interrupt for every hardware
+    // multiplication. At the loop's priority the worker then waits for the next
+    // tick each time, gets about 4% of the core and never finishes; above it,
+    // the loop starves. So workers run at the idle task's priority, which also
+    // keeps the idle watchdog fed, and the loop sleeps in short slices, with
+    // the workers raised above idle, while one of them has work to do.
+    static constexpr fl::u32 kLoopMs = 10;
+    static constexpr fl::u32 kSliceMs = 25;
+    static void set_worker_priority(UBaseType_t priority) FL_NO_EXCEPT {
+        for (int i = 0; i < 2; ++i) {
+            if (slots()[i].task) vTaskPrioritySet(slots()[i].task, priority);
+        }
+    }
+    static void share_core() FL_NO_EXCEPT {
+        static fl::u32 last_slice = 0;
+        if (fl::millis() - last_slice < kLoopMs) return;
+        bool ready = false;
+        for (int i = 0; i < 2; ++i) {
+            if (slots()[i].task && eTaskGetState(slots()[i].task) == eReady) ready = true;
+        }
+        if (!ready) return; // Waiting for the network costs the loop nothing.
+        set_worker_priority(tskIDLE_PRIORITY + 1);
+        vTaskDelay(pdMS_TO_TICKS(kSliceMs));
+        set_worker_priority(tskIDLE_PRIORITY);
+        last_slice = fl::millis();
+    }
+    static constexpr UBaseType_t kWorkerPriority = tskIDLE_PRIORITY;
+#else
+    static void share_core() FL_NO_EXCEPT {}
+    static constexpr UBaseType_t kWorkerPriority = tskIDLE_PRIORITY + 1;
+#endif
 
 public:
     static Promise start(const fl::string& address, const fl::net::http::FetchOptions& opts) FL_NO_EXCEPT {
@@ -260,7 +297,10 @@ public:
             return promise;
         }
         *handle = fl::task::every_ms(1).then([ctx, promise, handle, free, index]() mutable {
+            share_core();
             if (ctx->result.poll(promise, fl::millis())) {
+                if (free->task) vTaskDelete(free->task);
+                free->task = nullptr;
                 free->context.reset();
                 free->promise.clear();
                 admission().release(index);
@@ -286,9 +326,11 @@ public:
             return promise;
         }
         ctx->bootstrap = ctx;
-        // Full TLS handshakes used 3900 bytes in the emulator. Leave headroom
-        // without reserving 16 KiB from the same heap TLS needs for buffers.
-        if (xTaskCreate(worker, "fl_fetch", 8192, ctx.get(), tskIDLE_PRIORITY + 1, nullptr) != pdPASS) {
+        // Full TLS handshakes used 3008 bytes on an ESP32-C6 and 3900 bytes on
+        // an emulated ESP32. Leave headroom without reserving 16 KiB from the
+        // same heap TLS needs for buffers.
+        if (xTaskCreate(worker, "fl_fetch", 8192, ctx.get(), kWorkerPriority, &free->task) != pdPASS) {
+            free->task = nullptr;
             ctx->bootstrap.reset();
             ctx->result.fail(ctx->url.https ? "HTTPS needs more free memory" : "Fetch worker allocation failed");
             ctx->result.finish(0, false);

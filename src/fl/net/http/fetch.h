@@ -6,12 +6,16 @@
 /// This API provides both simple callback-based and JavaScript-like promise-based interfaces
 /// for HTTP requests. Works in the browser, on desktop and on ESP32. Other embedded targets answer 501.
 ///
-/// ESP32 HTTPS requests need an estimated 56 KB of free heap while running,
-/// including two contiguous blocks of about 17 KB and an 8 KB worker stack.
-/// This is an estimate: the emulator measured about 64 KB with a 16 KB stack;
-/// full handshakes used about 3900 bytes of that stack. Insufficient TLS memory
-/// rejects the request with "HTTPS needs more free memory". Heap fragmentation
-/// can prevent those allocations even when the total free heap looks sufficient.
+/// On ESP32 one HTTPS request needs about 70 KB of free heap while it runs, and
+/// two at once about 140 KB (measured on an ESP32-C6). That includes two
+/// contiguous blocks of about 17 KB per request and an 8 KB worker stack.
+/// Without enough memory the request fails with "HTTPS needs more free memory".
+/// Heap fragmentation can cause that even when the total looks sufficient.
+///
+/// Single-core chips (ESP32-C3, C6, S2) do the TLS work on the core that runs
+/// loop(). The handshake needs 1 to 2 seconds of CPU there, so loop() pauses for
+/// up to about 25 ms at a time until it is done, and a request takes 1 to 5
+/// seconds. Raise timeout() if loop() itself is busy for most of each frame.
 ///
 /// **WASM Optimization:** On WASM platforms, `delay()` automatically pumps all async tasks 
 /// (fetch, timers, etc.) in 1ms intervals, making delay time useful for processing async operations.

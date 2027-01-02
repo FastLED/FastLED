@@ -87,22 +87,24 @@ inline const char* fetch_prerequisite(bool https, bool network, bool clock,
 }
 
 // Numeric values from ESP-IDF esp_tls_errors.h / esp_http_client.h and
-// mbedTLS headers. The getter returns negative mbedTLS codes, not magnitudes.
+// mbedTLS headers. ESP-TLS stores the mbedTLS code with its sign flipped: an
+// ESP32-C6 reported +0x7f00 for "allocation failed". Accept either sign.
 inline const char* esp_fetch_error(int transport, int tls, int flags) FL_NO_EXCEPT {
     // mbedTLS may combine a high-level error with a low-level MPI/ASN1 error.
-    unsigned magnitude = tls < 0 ? 0u - static_cast<unsigned>(tls) : 0u;
+    unsigned magnitude = tls < 0 ? 0u - static_cast<unsigned>(tls) : static_cast<unsigned>(tls);
     unsigned high = magnitude & ~0x7fu, low = magnitude & 0x7fu;
     if (transport == 0x101 || low == 0x10 || low == 0x6a ||
         high == 0x7f00 || high == 0x2880 || high == 0x3f80 ||
         high == 0x3400 || high == 0x4d80 || high == 0x6180 ||
         high == 0x1180 || high == 0x5180)
         return "HTTPS needs more free memory";
-    if (transport == 0x8001 || tls == -0x0052) return "Host name not found";
-    if (flags || tls == -0x2700) return "Certificate rejected";
+    if (transport == 0x8001 || magnitude == 0x0052) return "Host name not found";
+    // 0x3000 is what the certificate bundle returns when no root matches.
+    if (flags || magnitude == 0x2700 || magnitude == 0x3000) return "Certificate rejected";
     if (transport == 0x7008 || transport == 0x8008 ||
-        tls == -0x0050 || tls == -0x7280 || tls == -0x7880)
+        magnitude == 0x0050 || magnitude == 0x7280 || magnitude == 0x7880)
         return "Connection lost";
-    if (tls == -0x0044) return "Cannot connect";
+    if (magnitude == 0x0044) return "Cannot connect";
     if (tls) return "TLS failure";
     if (transport == 0x7002 || transport == 0x8002 ||
         transport == 0x8004 || transport == 0x8006) return "Cannot connect";

@@ -361,7 +361,11 @@ FL_TEST_CASE("ESP fetch classifies transport failures without SDK mocks") {
                     -0x4d80, -0x6180, -0x1180, -0x5180})
         FL_CHECK_EQ(esp_fetch_error(0x7002, tls, 0), "HTTPS needs more free memory");
     FL_CHECK_EQ(esp_fetch_error(0x101, 0, 0), "HTTPS needs more free memory");
-    FL_CHECK_EQ(esp_fetch_error(-1, 0x7f00, 0), "TLS failure");
+    // The sign a real ESP32-C6 reports.
+    FL_CHECK_EQ(esp_fetch_error(0x7002, 0x7f00, 0), "HTTPS needs more free memory");
+    FL_CHECK_EQ(esp_fetch_error(0x7002, 0x2700, 0), "Certificate rejected");
+    // The certificate bundle found no trusted root.
+    FL_CHECK_EQ(esp_fetch_error(0x7002, 0x3000, 0), "Certificate rejected");
     FL_CHECK_EQ(esp_fetch_error(-1, 0, 0), "HTTP transport failed");
     FL_CHECK_EQ(esp_fetch_error(0x8001, 0, 0), "Host name not found");
     FL_CHECK_EQ(esp_fetch_error(0x7002, 0, 0), "Cannot connect");
