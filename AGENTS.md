@@ -32,6 +32,7 @@
 | Adding or changing a board USB VID/PID | `agents/docs/usb-vid-pid-registry.md` (it lands in FastLED/boards first — never as a new literal in `ci/`) |
 | Defining a register map / accessing MCU peripherals | `agents/docs/register-maps.md` (use vendor CMSIS PAL — do not hand-roll shims) |
 | Looking up MCU datasheets / user manuals | Prefer https://github.com/FastLED/datasheets when available, then vendor primary documentation |
+| Changing how a controller, phone or computer acts on another controller: fleet keys, Wi-Fi setup, credential sharing, messages, firmware updates (`src/fl/net/`, `src/platforms/esp/32/{ble_wifi,link,ota,wifi_portal}/`) | `agents/docs/fleet-membership.md` (owner policy: the fleet key is the only membership test, every member has full rights including updates, and there is no unprotected fallback) |
 | Creating an API wrapper type | `agents/docs/cpp-standards.md` → "API Object Pattern" |
 | Adding a global setting / configuration knob | `agents/docs/cpp-standards.md` → "Public Settings Pattern" (new setters go on `CFastLED`, not as bare `fl::set_*` free functions) |
 | Choosing a default pin for an example, or porting an example off a hardcoded pin | `agents/docs/cpp-standards.md` -> "Default Example Pins" (platform declares `FL_PIN_CLOCKLESS_1`; undeclared falls back to 3) |
