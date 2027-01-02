@@ -34,6 +34,8 @@ def test_smoke_manifest_sources_exist_and_is_small() -> None:
         assert (ROOT / source).is_file(), source
     assert "fastled_core" in CPP_SMOKE
     assert "channel_driver_uart" in CPP_SMOKE
+    # HTTPS certificate checks must not go back to full runs only.
+    assert "fl_net_http_native_tls" in CPP_SMOKE
     assert "ci/tests/test_color_reference_corpus.py" in PY_SMOKE
 
 

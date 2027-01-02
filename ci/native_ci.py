@@ -20,6 +20,9 @@ CPP_SMOKE = {
     "fl_hsv2rgb_accuracy": "tests/unit/fl/hsv2rgb_accuracy.cpp",
     "channel_driver_uart": "tests/unit/platforms/esp/32/drivers/uart/channel_driver_uart.cpp",
     "channel_driver_rmt": "tests/unit/platforms/esp/32/drivers/rmt/rmt_5/channel_driver_rmt.cpp",
+    # The only test that rejects a bad certificate. Nothing else here fails when
+    # HTTPS verification breaks (#5994). About 7 s: one case waits out a timeout.
+    "fl_net_http_native_tls": "tests/unit/fl/net/http/native_tls.cpp",
 }
 
 # Representative color-reference/corpus coverage from #4359, plus selector
