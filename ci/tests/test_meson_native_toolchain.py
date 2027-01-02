@@ -18,6 +18,7 @@ from ci.meson.meson_setup_execute import (
     write_meson_native_file,
 )
 from ci.meson.meson_setup_phases import CompilerDetection, MarkerPaths
+from ci.meson.native_launchers import SoldrClang
 from ci.meson.runner_helpers import _start_zccache_session
 from ci.meson.sanitizer_env import setup_sanitizer_env
 
@@ -130,6 +131,80 @@ class TestMesonNativeToolchain(unittest.TestCase):
             self.assertEqual(identities[2], identities[3])
             self.assertNotEqual(identities[3], updated.compiler_version)
             self.assertEqual(get_version.call_count, 4)
+
+    def test_soldr_build_needs_no_clang_tool_chain_wrappers(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            soldr = SoldrClang(
+                cc=str(root / "clang"),
+                cxx=str(root / "clang++"),
+                ar=str(root / "llvm-ar"),
+            )
+            Path(soldr.cxx).touch()
+            native_file = root / "native.ini"
+            with (
+                patch.dict(os.environ, {"FASTLED_NATIVE_CLANG": "soldr"}),
+                patch("ci.meson.meson_setup_execute.sys.platform", "linux"),
+                patch("ci.meson.meson_setup_execute.shutil.which", return_value=None),
+                patch(
+                    "ci.meson.meson_setup_execute.resolve_soldr_clang",
+                    return_value=soldr,
+                ),
+                patch(
+                    "ci.meson.native_launchers.resolve_soldr_clang",
+                    return_value=soldr,
+                ),
+                patch(
+                    "ci.meson.meson_setup_execute._find_zccache_binary",
+                    return_value="/venv/zccache",
+                ),
+                patch(
+                    "ci.meson.meson_setup_execute.get_zccache_version",
+                    return_value="1.15.6",
+                ),
+                patch(
+                    "ci.meson.meson_setup_execute.get_compiler_version",
+                    return_value="clang version 21.1.5",
+                ),
+            ):
+                compiler = detect_compiler_and_cache(
+                    MarkerPaths.for_build_dir(root), False, "quick"
+                )
+                write_meson_native_file(
+                    native_file_path=native_file,
+                    compiler=compiler,
+                    build_mode="quick",
+                )
+                env = build_setup_env(compiler, build_mode="quick")
+            content = native_file.read_text(encoding="utf-8")
+
+        self.assertIn(soldr.cxx, content)
+        self.assertNotIn("clang-tool-chain-", content)
+        self.assertEqual(
+            (env["CC"], env["CXX"], env["AR"]), (soldr.cc, soldr.cxx, soldr.ar)
+        )
+
+    def test_clang_tool_chain_hosts_still_require_the_wrappers(self) -> None:
+        for host, provider in (
+            ("linux", "clang-tool-chain"),
+            ("darwin", "soldr"),
+            ("win32", "soldr"),
+        ):
+            with (
+                self.subTest(host=host, provider=provider),
+                TemporaryDirectory() as temp_dir,
+                patch.dict(os.environ, {"FASTLED_NATIVE_CLANG": provider}),
+                patch("ci.meson.meson_setup_execute.sys.platform", host),
+                patch("ci.meson.meson_setup_execute.shutil.which", return_value=None),
+                patch(
+                    "ci.meson.meson_setup_execute._find_zccache_binary",
+                    return_value="/venv/zccache",
+                ),
+                self.assertRaisesRegex(RuntimeError, "clang-tool-chain wrapper"),
+            ):
+                detect_compiler_and_cache(
+                    MarkerPaths.for_build_dir(Path(temp_dir)), False, "quick"
+                )
 
     def test_docker_selects_zccache_for_pch_consumers(self) -> None:
         with (
