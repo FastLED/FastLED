@@ -8,43 +8,44 @@
 #include "fl/stl/shared_ptr.h"
 #include "fl/stl/vector.h"
 
-namespace adpcm_encoder_test {
+namespace {
 
 // Growable, seekable sink so header back-patching can be checked.
 class VectorFile : public fl::filebuf {
   public:
-    fl::vector<fl::u8> bytes;
-    fl::size_t position = 0;
-    fl::size_t capacity = static_cast<fl::size_t>(-1);
-    bool append = false; // like fopen("ab"): every write goes to the end
+    fl::vector<fl::u8> mBytes;
+    fl::size_t mPosition = 0;
+    fl::size_t mCapacity = static_cast<fl::size_t>(-1);
+    bool mError = false; // takes every byte, but reports an error
+    bool mAppend = false; // like fopen("ab"): every write goes to the end
 
     bool is_open() const FL_NO_EXCEPT override { return true; }
     void close() FL_NO_EXCEPT override {}
     fl::size_t read(char *, fl::size_t) FL_NO_EXCEPT override { return 0; }
     fl::size_t write(const char *data, fl::size_t n) FL_NO_EXCEPT override {
         fl::size_t written = 0;
-        if (append) {
-            position = bytes.size();
+        if (mAppend) {
+            mPosition = mBytes.size();
         }
-        for (; written < n && position < capacity; ++written, ++position) {
+        for (; written < n && mPosition < mCapacity; ++written, ++mPosition) {
             const fl::u8 b = static_cast<fl::u8>(data[written]);
-            if (position < bytes.size()) {
-                bytes[position] = b;
+            if (mPosition < mBytes.size()) {
+                mBytes[mPosition] = b;
             } else {
-                bytes.push_back(b);
+                mBytes.push_back(b);
             }
         }
         return written;
     }
-    fl::size_t tell() FL_NO_EXCEPT override { return position; }
+    fl::size_t tell() FL_NO_EXCEPT override { return mPosition; }
     bool seek(fl::size_t pos, fl::seek_dir) FL_NO_EXCEPT override {
-        position = pos;
+        mPosition = pos;
         return true;
     }
-    fl::size_t size() const FL_NO_EXCEPT override { return bytes.size(); }
+    fl::size_t size() const FL_NO_EXCEPT override { return mBytes.size(); }
     const char *path() const FL_NO_EXCEPT override { return "vector"; }
     bool is_eof() const FL_NO_EXCEPT override { return false; }
-    bool has_error() const FL_NO_EXCEPT override { return false; }
+    bool has_error() const FL_NO_EXCEPT override { return mError; }
     void clear_error() FL_NO_EXCEPT override {}
     int error_code() const FL_NO_EXCEPT override { return 0; }
     const char *error_message() const FL_NO_EXCEPT override { return ""; }
@@ -115,17 +116,16 @@ inline fl::vector<fl::i16> sine(int n, float amplitude) {
     return pcm;
 }
 
-} // namespace adpcm_encoder_test
+} // anonymous namespace
 
 FL_TEST_CASE("ADPCM encoder - WAV header and sizes are correct") {
-    using namespace adpcm_encoder_test;
     auto file = fl::make_shared<VectorFile>();
     fl::AdpcmEncoder enc;
     FL_REQUIRE(enc.begin(fl::AudioEncoderConfig(16000, 1), file));
     FL_REQUIRE(enc.encode(sine(1600, 8000.0f)));
     FL_REQUIRE(enc.end());
 
-    const auto &b = file->bytes;
+    const auto &b = file->mBytes;
     FL_REQUIRE_GT(b.size(), fl::size(60));
     FL_CHECK_EQ(b[0], 'R');
     FL_CHECK_EQ(b[8], 'W');
@@ -140,7 +140,6 @@ FL_TEST_CASE("ADPCM encoder - WAV header and sizes are correct") {
 }
 
 FL_TEST_CASE("ADPCM encoder - audio survives the round trip") {
-    using namespace adpcm_encoder_test;
     const auto pcm = sine(8000, 12000.0f);
     auto file = fl::make_shared<VectorFile>();
     fl::AdpcmEncoder enc;
@@ -154,7 +153,7 @@ FL_TEST_CASE("ADPCM encoder - audio survives the round trip") {
     }
     FL_REQUIRE(enc.end());
 
-    const auto out = decode(file->bytes);
+    const auto out = decode(file->mBytes);
     FL_REQUIRE_EQ(out.size(), pcm.size());
     double signal = 0, noise = 0;
     for (fl::size i = 0; i < pcm.size(); ++i) {
@@ -163,17 +162,16 @@ FL_TEST_CASE("ADPCM encoder - audio survives the round trip") {
         noise += d * d;
     }
     FL_CHECK_GT(signal, noise * 1000.0); // better than 30 dB
-    FL_CHECK_LT(file->bytes.size(), pcm.size() * 2 * 27 / 100); // about 4:1
+    FL_CHECK_LT(file->mBytes.size(), pcm.size() * 2 * 27 / 100); // about 4:1
 
     auto once = fl::make_shared<VectorFile>();
     FL_REQUIRE(enc.begin(fl::AudioEncoderConfig(16000, 1), once));
     FL_REQUIRE(enc.encode(pcm));
     FL_REQUIRE(enc.end());
-    FL_CHECK(once->bytes == file->bytes);
+    FL_CHECK_EQ(once->mBytes, file->mBytes);
 }
 
 FL_TEST_CASE("ADPCM encoder - full-scale square wave does not wrap") {
-    using namespace adpcm_encoder_test;
     fl::vector<fl::i16> pcm;
     for (int i = 0; i < 2000; ++i) {
         pcm.push_back((i / 100) % 2 ? 32767 : -32768);
@@ -183,7 +181,7 @@ FL_TEST_CASE("ADPCM encoder - full-scale square wave does not wrap") {
     FL_REQUIRE(enc.begin(fl::AudioEncoderConfig(16000, 1), file));
     FL_REQUIRE(enc.encode(pcm));
     FL_REQUIRE(enc.end());
-    const auto out = decode(file->bytes);
+    const auto out = decode(file->mBytes);
     FL_REQUIRE_EQ(out.size(), pcm.size());
     for (int i = 99; i < 2000; i += 100) { // settled end of each half cycle
         FL_CHECK_EQ(out[i] > 0, pcm[i] > 0);
@@ -191,41 +189,51 @@ FL_TEST_CASE("ADPCM encoder - full-scale square wave does not wrap") {
 }
 
 FL_TEST_CASE("ADPCM encoder - a pipe cannot be patched but still records") {
-    using namespace adpcm_encoder_test;
     auto pipe = fl::make_shared<fl::memorybuf>(8192);
     fl::AdpcmEncoder enc;
     FL_REQUIRE(enc.begin(fl::AudioEncoderConfig(16000, 1), pipe));
     FL_REQUIRE(enc.encode(sine(1600, 8000.0f)));
-    FL_CHECK(enc.end());
+    FL_CHECK_TRUE(enc.end());
     FL_CHECK_GT(pipe->size(), fl::size(60));
 }
 
 FL_TEST_CASE("ADPCM encoder - errors are reported") {
-    using namespace adpcm_encoder_test;
     fl::AdpcmEncoder enc;
     fl::string msg;
     FL_CHECK_FALSE(enc.encode(sine(10, 1.0f)));
     FL_CHECK_FALSE(enc.begin(fl::AudioEncoderConfig(16000, 1), nullptr));
     auto file = fl::make_shared<VectorFile>();
     FL_CHECK_FALSE(enc.begin(fl::AudioEncoderConfig(16000, 2), file));
-    FL_CHECK(enc.hasError(&msg));
+    FL_CHECK_TRUE(enc.hasError(&msg));
     FL_CHECK_FALSE(msg.empty());
     FL_CHECK_FALSE(enc.begin(fl::AudioEncoderConfig(0, 1), file));
 
-    file->capacity = 400; // disk fills up part way
+    file->mCapacity = 400; // disk fills up part way
     FL_REQUIRE(enc.begin(fl::AudioEncoderConfig(16000, 1), file));
     FL_CHECK_FALSE(enc.encode(sine(4000, 8000.0f)));
-    FL_CHECK(enc.hasError());
+    FL_CHECK_TRUE(enc.hasError());
     FL_CHECK_FALSE(enc.end());
 }
 
+FL_TEST_CASE("ADPCM encoder - a sink that fails to flush is an error") {
+    for (bool atEnd : {false, true}) {
+        auto file = fl::make_shared<VectorFile>();
+        fl::AdpcmEncoder enc;
+        FL_REQUIRE(enc.begin(fl::AudioEncoderConfig(16000, 1), file));
+        file->mError = !atEnd;
+        FL_CHECK_EQ(enc.encode(sine(1600, 8000.0f)), atEnd);
+        file->mError = true;
+        FL_CHECK_FALSE(enc.end());
+        FL_CHECK_TRUE(enc.hasError());
+    }
+}
+
 FL_TEST_CASE("ADPCM encoder - append mode is reported, not silently broken") {
-    using namespace adpcm_encoder_test;
     auto file = fl::make_shared<VectorFile>();
-    file->append = true;
+    file->mAppend = true;
     fl::AdpcmEncoder enc;
     FL_REQUIRE(enc.begin(fl::AudioEncoderConfig(16000, 1), file));
     FL_REQUIRE(enc.encode(sine(1600, 8000.0f)));
     FL_CHECK_FALSE(enc.end());
-    FL_CHECK(enc.hasError());
+    FL_CHECK_TRUE(enc.hasError());
 }

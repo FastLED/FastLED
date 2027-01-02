@@ -74,6 +74,10 @@ class SpooledEncoder::Task {
 };
 #endif
 
+bool SpooledEncoder::busy(State s) FL_NO_EXCEPT {
+    return s == State::Opening || s == State::Running;
+}
+
 SpooledEncoder::SpooledEncoder(IAudioEncoderPtr encoder, fl::u32 bufferSamples,
                                fl::u32 chunkSamples) FL_NO_EXCEPT
     : mEncoder(encoder),

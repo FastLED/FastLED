@@ -20,7 +20,7 @@ namespace autoresearch_spooled {
 
 inline int currentCore() {
 #if defined(FL_IS_ESP32) // ok platform specific - only ESP32 pins tasks to a core
-    return xPortGetCoreID();
+    return xPortGetCoreID(); // ok platform specific - no neutral query exists
 #else
     return 0;
 #endif

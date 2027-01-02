@@ -54,7 +54,9 @@ bool AdpcmEncoder::write(fl::span<const fl::u8> bytes) FL_NO_EXCEPT {
     const fl::size written = mOut->write(
         reinterpret_cast<const char *>(bytes.data()), // ok reinterpret cast
         bytes.size());
-    return written == bytes.size() || fail("ADPCM: write failed");
+    // A buffered sink can take every byte and still fail to flush them.
+    return (written == bytes.size() && !mOut->has_error()) ||
+           fail("ADPCM: write failed");
 }
 
 bool AdpcmEncoder::writeHeader(fl::u32 totalSamples,
@@ -179,6 +181,9 @@ bool AdpcmEncoder::putSample(fl::i16 sample) FL_NO_EXCEPT {
 bool AdpcmEncoder::encode(fl::span<const fl::i16> pcm) FL_NO_EXCEPT {
     if (!mOut) {
         return mError.empty() ? fail("ADPCM: begin() was not called") : false;
+    }
+    if (pcm.size() >= adpcm_detail::kUnknownLength - mTotalSamples) {
+        return fail("ADPCM: too long for a WAV file");
     }
     for (fl::i16 sample : pcm) {
         if (!putSample(sample)) {

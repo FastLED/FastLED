@@ -495,6 +495,37 @@ void AutoResearchRemoteControl::bindAsyncMethods(fl::Remote& remote) {
         return r;
     });
 
+    // Test: a task that called exit_current() can still be stopped
+    remote.bind("testCoroutineExit", [](const fl::json& args) -> fl::json {
+        (void)args;
+        fl::json r = fl::json::object();
+        const uint32_t start_ms = millis();
+        int exited = 0;
+        for (int core = -1; core < 2; ++core) {
+            fl::atomic<bool> ran(false);
+            fl::task::CoroutineConfig cfg;
+            cfg.func = [&ran]() {
+                ran.store(true);
+                fl::task::exit_current();
+            };
+            cfg.name = "test_exit";
+            cfg.core_id = core;
+            auto t = fl::task::coroutine(cfg);
+            delay(30);
+            {
+                // Overwrite whatever the exited task may have freed.
+                fl::vector<uint8_t> junk;
+                junk.assign(8192, 0xA5);
+            }
+            t.cancel();
+            delay(5);
+            exited += ran.load() ? 1 : 0;
+        }
+        r.set("success", exited == 3);
+        r.set("durationMs", static_cast<int64_t>(millis() - start_ms));
+        return r;
+    });
+
     // Test: SpooledEncoder's task on each CPU core
     remote.bind("testSpooledEncoder", [](const fl::json& args) -> fl::json {
         (void)args;
@@ -535,9 +566,10 @@ void AutoResearchRemoteControl::bindAsyncMethods(fl::Remote& remote) {
             "testCoroutinePromiseCallbacks",
             "testCoroutinePromiseCatchCallback",
             "testCoroutineChainedAwait",
+            "testCoroutineExit",
             "testSpooledEncoder"
         };
-        const int num_tests = 9;
+        const int num_tests = 10;
 
         int passed = 0;
         int failed = 0;

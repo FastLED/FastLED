@@ -10,7 +10,7 @@
 #include "fl/stl/thread.h"
 #include "fl/stl/vector.h"
 
-namespace spooled_encoder_test {
+namespace {
 
 // Keeps the PCM it was handed, so tests can see exactly what was encoded.
 class CaptureEncoder : public fl::IAudioEncoder {
@@ -96,10 +96,9 @@ inline void record(fl::SpooledEncoder &enc, Source &src, int samples,
     }
 }
 
-} // namespace spooled_encoder_test
+} // anonymous namespace
 
 FL_TEST_CASE("SpooledEncoder - is a drop-in for the encoder it wraps") {
-    using namespace spooled_encoder_test;
     auto direct = fl::make_shared<fl::memorybuf>(8192);
     auto spooled = fl::make_shared<fl::memorybuf>(8192);
     fl::AdpcmEncoder plain;
@@ -125,7 +124,6 @@ FL_TEST_CASE("SpooledEncoder - is a drop-in for the encoder it wraps") {
 }
 
 FL_TEST_CASE("SpooledEncoder - lossless at any speed if everything fits") {
-    using namespace spooled_encoder_test;
     for (int speed : {1, 10, 50, 94, 100, 300}) {
         auto inner = fl::make_shared<CaptureEncoder>();
         fl::SpooledEncoder enc(inner, 3000, 10);
@@ -135,13 +133,12 @@ FL_TEST_CASE("SpooledEncoder - lossless at any speed if everything fits") {
         FL_CHECK_FALSE(enc.hasError());
         FL_CHECK_EQ(enc.stats().droppedSamples, 0u);
         FL_CHECK_EQ(inner->pcm.size(), fl::size(3000));
-        FL_CHECK(contiguous(inner->pcm));
+        FL_CHECK_TRUE(contiguous(inner->pcm));
         FL_CHECK_EQ(inner->ends, 1);
     }
 }
 
 FL_TEST_CASE("SpooledEncoder - a small ring keeps up for ring / (1 - speed)") {
-    using namespace spooled_encoder_test;
     // 1000 / (1 - 0.5) = 2000 samples: 50% is the limit for this recording.
     for (int speed : {40, 55}) {
         auto inner = fl::make_shared<CaptureEncoder>();
@@ -162,7 +159,6 @@ FL_TEST_CASE("SpooledEncoder - a small ring keeps up for ring / (1 - speed)") {
 }
 
 FL_TEST_CASE("SpooledEncoder - reusable, wrapping the ring each time") {
-    using namespace spooled_encoder_test;
     auto inner = fl::make_shared<CaptureEncoder>();
     fl::SpooledEncoder enc(inner, 300, 10);
     Source src;
@@ -171,14 +167,13 @@ FL_TEST_CASE("SpooledEncoder - reusable, wrapping the ring each time") {
         FL_REQUIRE(enc.begin(mono(), nullptr));
         FL_CHECK_FALSE(enc.begin(mono(), nullptr)); // still busy
         record(enc, src, 500, 60);
-        FL_CHECK_EQ(inner->pcm.size(), fl::size(500));
+        FL_REQUIRE_EQ(inner->pcm.size(), fl::size(500));
         FL_CHECK_EQ(inner->pcm[0], first);
-        FL_CHECK(contiguous(inner->pcm));
+        FL_CHECK_TRUE(contiguous(inner->pcm));
     }
 }
 
 FL_TEST_CASE("SpooledEncoder - audio arriving while the file opens is kept") {
-    using namespace spooled_encoder_test;
     auto inner = fl::make_shared<CaptureEncoder>();
     fl::SpooledEncoder enc(inner, 2000);
     Source src;
@@ -186,19 +181,18 @@ FL_TEST_CASE("SpooledEncoder - audio arriving while the file opens is kept") {
     FL_REQUIRE(enc.begin(mono(), nullptr));
     src.feed(enc, 200);
     FL_REQUIRE(enc.end());
-    FL_CHECK_EQ(inner->pcm.size(), fl::size(500));
+    FL_REQUIRE_EQ(inner->pcm.size(), fl::size(500));
     FL_CHECK_EQ(inner->pcm[0], 0);
-    FL_CHECK(contiguous(inner->pcm));
+    FL_CHECK_TRUE(contiguous(inner->pcm));
 }
 
 FL_TEST_CASE("SpooledEncoder - endInput finishes without blocking") {
-    using namespace spooled_encoder_test;
     auto inner = fl::make_shared<CaptureEncoder>();
     fl::SpooledEncoder enc(inner, 1000, 50);
     Source src;
     FL_REQUIRE(enc.begin(mono(), nullptr));
     FL_CHECK_FALSE(enc.pump()); // nothing queued yet
-    FL_CHECK(src.feed(enc, 120));
+    FL_CHECK_TRUE(src.feed(enc, 120));
     enc.endInput();
     FL_CHECK_EQ(inner->pcm.size(), fl::size(0));
     FL_CHECK_FALSE(src.feed(enc, 30)); // too late
@@ -209,11 +203,10 @@ FL_TEST_CASE("SpooledEncoder - endInput finishes without blocking") {
     FL_CHECK_EQ(pumps, 4); // 50 + 50 + 20, then the end of the stream
     FL_CHECK_FALSE(enc.isBusy());
     FL_CHECK_EQ(inner->pcm.size(), fl::size(120));
-    FL_CHECK(enc.end()); // already finished
+    FL_CHECK_TRUE(enc.end()); // already finished
 }
 
 FL_TEST_CASE("SpooledEncoder - never splits a stereo pair") {
-    using namespace spooled_encoder_test;
     auto inner = fl::make_shared<CaptureEncoder>();
     fl::SpooledEncoder enc(inner, 101, 7); // odd on purpose
     fl::vector<fl::i16> block; // left is even, right is odd
@@ -221,7 +214,7 @@ FL_TEST_CASE("SpooledEncoder - never splits a stereo pair") {
         block.push_back(static_cast<fl::i16>(i));
     }
     FL_REQUIRE(enc.begin(fl::AudioEncoderConfig(1000, 2), nullptr));
-    FL_CHECK(enc.encode(block));
+    FL_CHECK_TRUE(enc.encode(block));
     FL_CHECK_FALSE(enc.encode(block)); // overflows
     enc.pump();
     FL_CHECK_EQ(inner->pcm.size(), fl::size(6));
@@ -238,7 +231,6 @@ FL_TEST_CASE("SpooledEncoder - never splits a stereo pair") {
 }
 
 FL_TEST_CASE("SpooledEncoder - encoder failures surface and are recoverable") {
-    using namespace spooled_encoder_test;
     auto inner = fl::make_shared<CaptureEncoder>();
     fl::SpooledEncoder enc(inner, 1000, 10);
     Source src;
@@ -246,7 +238,7 @@ FL_TEST_CASE("SpooledEncoder - encoder failures surface and are recoverable") {
 
     inner->failBegin = true;
     FL_CHECK_FALSE(enc.begin(mono(), nullptr));
-    FL_CHECK(enc.hasError());
+    FL_CHECK_TRUE(enc.hasError());
     FL_CHECK_FALSE(enc.isBusy());
 
     inner->failBegin = false;
@@ -254,7 +246,7 @@ FL_TEST_CASE("SpooledEncoder - encoder failures surface and are recoverable") {
     FL_REQUIRE(enc.begin(mono(), nullptr));
     FL_CHECK_FALSE(enc.hasError());
     record(enc, src, 500, 100);
-    FL_CHECK(enc.hasError(&msg));
+    FL_CHECK_TRUE(enc.hasError(&msg));
     FL_CHECK_EQ(msg, fl::string("disk full"));
     FL_CHECK_EQ(inner->ends, 1); // told to release its file
     FL_CHECK_FALSE(src.feed(enc, 10));
@@ -264,11 +256,10 @@ FL_TEST_CASE("SpooledEncoder - encoder failures surface and are recoverable") {
     inner->failEnd = true;
     FL_REQUIRE(enc.begin(mono(), nullptr));
     FL_CHECK_FALSE(enc.end());
-    FL_CHECK(enc.hasError());
+    FL_CHECK_TRUE(enc.hasError());
 }
 
 FL_TEST_CASE("SpooledEncoder - bad setup is rejected") {
-    using namespace spooled_encoder_test;
     auto inner = fl::make_shared<CaptureEncoder>();
     Source src;
     fl::SpooledEncoder unopened(inner, 100);
@@ -288,7 +279,6 @@ FL_TEST_CASE("SpooledEncoder - bad setup is rejected") {
 }
 
 FL_TEST_CASE("SpooledEncoder - capture and encode on separate threads") {
-    using namespace spooled_encoder_test;
     auto inner = fl::make_shared<CaptureEncoder>();
     fl::SpooledEncoder enc(inner, 700, 10);
     Source src;
@@ -316,7 +306,6 @@ FL_TEST_CASE("SpooledEncoder - capture and encode on separate threads") {
 }
 
 FL_TEST_CASE("SpooledEncoder - background task, on either core") {
-    using namespace spooled_encoder_test;
     for (int core : {-1, 0, 1}) {
         auto inner = fl::make_shared<CaptureEncoder>();
         fl::SpooledEncoder enc(inner, 5000, 10);
@@ -331,17 +320,16 @@ FL_TEST_CASE("SpooledEncoder - background task, on either core") {
             const int first = src.next;
             FL_REQUIRE(enc.begin(mono(), nullptr));
             FL_CHECK_FALSE(enc.pump()); // the task's job now
-            FL_CHECK(src.feed(enc, 1900));
-            FL_CHECK(enc.end());
-            FL_CHECK_EQ(inner->pcm.size(), fl::size(2000));
+            FL_CHECK_TRUE(src.feed(enc, 1900));
+            FL_CHECK_TRUE(enc.end());
+            FL_REQUIRE_EQ(inner->pcm.size(), fl::size(2000));
             FL_CHECK_EQ(inner->pcm[0], first);
-            FL_CHECK(contiguous(inner->pcm));
+            FL_CHECK_TRUE(contiguous(inner->pcm));
         }
     }
 }
 
 FL_TEST_CASE("SpooledEncoder - stopping the task keeps the stream intact") {
-    using namespace spooled_encoder_test;
     auto inner = fl::make_shared<CaptureEncoder>();
     fl::SpooledEncoder enc(inner, 20000, 10);
     Source src;
@@ -352,20 +340,18 @@ FL_TEST_CASE("SpooledEncoder - stopping the task keeps the stream intact") {
         FL_REQUIRE(enc.startTask());
         enc.stopTask();
     }
-    FL_CHECK(enc.end()); // finished by this thread
+    FL_CHECK_TRUE(enc.end()); // finished by this thread
     FL_CHECK_EQ(inner->pcm.size(), fl::size(20000));
-    FL_CHECK(contiguous(inner->pcm));
+    FL_CHECK_TRUE(contiguous(inner->pcm));
 }
 
 FL_TEST_CASE("SpooledEncoder - a core that does not exist is refused") {
-    using namespace spooled_encoder_test;
     fl::SpooledEncoder enc(fl::make_shared<CaptureEncoder>(), 100);
     FL_CHECK_FALSE(enc.startTask(2)); // cores are 0 and 1
     FL_CHECK_FALSE(enc.startTask(-2));
 }
 
 FL_TEST_CASE("SpooledEncoder - destroyed while its task is busy") {
-    using namespace spooled_encoder_test;
     auto inner = fl::make_shared<CaptureEncoder>();
     {
         fl::SpooledEncoder enc(inner, 20000, 10);
@@ -374,5 +360,5 @@ FL_TEST_CASE("SpooledEncoder - destroyed while its task is busy") {
         FL_REQUIRE(enc.begin(mono(), nullptr));
         src.feed(enc, 20000);
     }
-    FL_CHECK(contiguous(inner->pcm));
+    FL_CHECK_TRUE(contiguous(inner->pcm));
 }

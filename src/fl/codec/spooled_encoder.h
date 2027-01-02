@@ -116,9 +116,7 @@ class SpooledEncoder : public IAudioEncoder {
     };
     class Task; // the platform's way to run runTask()
 
-    static bool busy(State s) FL_NO_EXCEPT {
-        return s == State::Opening || s == State::Running;
-    }
+    static bool busy(State s) FL_NO_EXCEPT;
     bool fail(const char *msg) FL_NO_EXCEPT;
     fl::string encoderError() const FL_NO_EXCEPT;
     bool step() FL_NO_EXCEPT;
