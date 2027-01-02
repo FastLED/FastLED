@@ -654,11 +654,12 @@ indexing = false
 functionSignatureDisplay = "compact"
 
 [tool.uv]
-# CPython only. An existing uv.lock splits the resolution into CPython and PyPy,
-# and fbuild's abi3 wheels do not count for PyPy, so without this line raising
-# the fbuild floor made `uv sync` fail with "No solution found" until the lock
-# was deleted.
-environments = ["platform_python_implementation != 'PyPy'"]
+# CPython on a real machine only. An existing uv.lock splits the resolution into
+# CPython and PyPy, and fbuild's abi3 wheels do not count for PyPy, so without
+# this line raising the fbuild floor made `uv sync` fail with "No solution found"
+# until the lock was deleted. Emscripten (Python in a browser) has the same
+# problem: fastled has no wheel for it.
+environments = ["platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'"]
 # The platforms a resolution must actually be installable on.
 #
 # Without this, uv resolves to the newest version of every dependency and only
