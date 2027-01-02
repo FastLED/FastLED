@@ -31,9 +31,10 @@ firmware updates.
    derived or a check cannot run, refuse the action. Never fall back to an open
    network, plain text or a skipped check. The setup page answers only on the
    setup network, never on the normal Wi-Fi.
-6. **Every action carries its own proof.** Full rights do not mean trusting
-   whatever arrives. Check that a member sent the message, that it is meant for
-   this controller and that it is not a replay.
+6. **Every action between members carries its own proof.** Full rights do not
+   mean trusting whatever arrives. Check that a member sent the message, that it is meant for
+   this controller and that it is not a replay. The setup page is the one
+   exception: there, joining the setup network with its password is the proof.
 7. **Traffic between members is encrypted.** This includes credentials, messages
    and firmware, because sketches can contain passwords. Nothing turns it off.
    The one exception is discovery: the announcements controllers use to find
