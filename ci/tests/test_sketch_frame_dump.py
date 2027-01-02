@@ -245,6 +245,63 @@ void loop() {
     assert shown - {b"\0\0\0"} == {b"\xff\0\0", b"\0\0\xff"}
 
 
+def test_show_color_restores_a_shared_buffer(
+    host_driver: _HostDriver, tmp_path: Path
+) -> None:
+    program = host_driver("""
+CRGB a[1] = {CRGB::Blue}; int n = 0;
+void setup() {
+    FastLED.addLeds<WS2812, 2>(a, 1);
+    FastLED.addLeds<WS2812, 3>(a, 1);
+}
+void loop() {
+    if (n++ % 2) FastLED.show();
+    else FastLED.showColor(CRGB::Red);
+}
+""")
+    _, data = _load().run_mode(program, 0, "shared", 60, 0, 6, tmp_path)
+    assert b"\0\0\xff" * 2 in {data[i : i + 6] for i in range(0, len(data), 6)}
+
+
+def test_disabled_controller_keeps_its_colours(
+    host_driver: _HostDriver, tmp_path: Path
+) -> None:
+    program = host_driver("""
+CRGB a[1], b[1];
+void setup() {
+    FastLED.addLeds<WS2812, 2>(a, 1);
+    FastLED.addLeds<WS2812, 3>(b, 1);
+    b[0] = CRGB::Blue;
+    FastLED.show();
+    FastLED[1].setEnabled(false);
+}
+void loop() { a[0] = b[0] = CRGB::Red; FastLED.show(); }
+""")
+    _, data = _load().run_mode(program, 0, "disabled", 60, 0, 6, tmp_path)
+    assert data[-6:] == b"\xff\0\0" + b"\0\0\xff"
+
+
+def test_a_busy_wait_keeps_the_colour_it_showed(
+    host_driver: _HostDriver, tmp_path: Path
+) -> None:
+    """Red is held for 100 ms on millis(), then blue is shown."""
+    program = host_driver("""
+CRGB a[1];
+void hold(CRGB c) {
+    a[0] = c;
+    FastLED.show();
+    const fl::u32 start = millis();
+    while (millis() - start < 100) {}
+}
+void setup() { FastLED.addLeds<WS2812, 2>(a, 1); }
+void loop() { hold(CRGB::Red); hold(CRGB::Blue); }
+""")
+    _, data = _load().run_mode(program, 0, "wait", 100, 0, 60, tmp_path)
+    rows = [data[i : i + 3] for i in range(0, len(data), 3)]
+    assert 25 <= rows.count(b"\xff\0\0") <= 35
+    assert 25 <= rows.count(b"\0\0\xff") <= 35
+
+
 def test_led_count_change_is_rejected(host_driver: _HostDriver, tmp_path: Path) -> None:
     program = host_driver("""
 CRGB a[2]; int n = 0;

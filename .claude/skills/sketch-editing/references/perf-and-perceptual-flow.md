@@ -178,8 +178,11 @@ results.
    a made-up 60 FPS), after a warm-up longer than the longest crossfade:
    ```bash
    uv run python .agents/skills/sketch-editing/scripts/frame_dump.py <Sketch> out/<Sketch>.bin \
-       --fps <measured> --warmup 12 --seconds 8 --png-dir out/flow
+       --fps <measured> --warmup 12 --seconds 8 --png-dir out/flow \
+       --mode "Calm=mood.setSelectedIndex(0);" --mode "Storm=mood.setSelectedIndex(1);"
    ```
+   Each `--mode` is `NAME=CODE`, where the code selects that mode in your sketch.
+   Without one, only the start-up mode is recorded.
 3. Score every mode with the bundled analyzer:
    ```bash
    uv run python .agents/skills/sketch-editing/scripts/flow_analyzer.py \

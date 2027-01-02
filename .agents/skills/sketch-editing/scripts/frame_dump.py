@@ -36,6 +36,7 @@ from running_process import RunningProcess, TimeoutExpired
 REPO = Path(__file__).resolve().parents[4]
 BUILD = REPO / ".build" / "meson-quick"
 TIMEOUT_S = 60
+LIBRARY = "fastled.dylib" if sys.platform == "darwin" else "fastled.so"
 WRAPPER = "example_dll_wrapper_template.cpp"
 
 DRIVER = r"""
@@ -92,12 +93,21 @@ void fail(const char *message) {
 struct Capture : public fl::EngineEvents::Listener {
     void onEndShowLeds() override {
         ++gShows;
-        gHeld.clear();
+        sample();  // time that passed before this show belongs to the old colours
+        fl::vector<CRGB> held;
         int longest = 0;
         for (CLEDController *c = CLEDController::head(); c; c = c->next()) {
-            if (c->size() > longest) longest = c->size();
-            for (int i = 0; i < c->size(); ++i) gHeld.push_back(c->leds()[i]);
+            // FastLED skips a disabled controller, so its strip keeps its colours.
+            const bool sent = c->getEnabled();
+            if (sent && c->size() > longest) longest = c->size();
+            for (int i = 0; i < c->size(); ++i) {
+                const size_t at = held.size();
+                held.push_back(sent                ? c->leds()[i]
+                               : at < gHeld.size() ? gHeld[at]
+                                                   : CRGB(0, 0, 0));
+            }
         }
+        gHeld = held;
         // Parallel WS2812 strips cost the longest strip. Serial outputs take longer.
         gNowMs += longest * 0.03 + 0.3;
         sample();
@@ -113,10 +123,10 @@ void CFastLED::clear(bool writeData) FL_NO_EXCEPT {
 void CFastLED::showColor(const CRGB &color, fl::u8 scale) FL_NO_EXCEPT {
     fl::vector<CRGB> saved;
     for (CLEDController *c = CLEDController::head(); c; c = c->next())
-        for (int i = 0; i < c->size(); ++i) {
-            saved.push_back(c->leds()[i]);
-            c->leds()[i] = color;
-        }
+        for (int i = 0; i < c->size(); ++i) saved.push_back(c->leds()[i]);
+    // Strips can share one buffer, so save everything before filling.
+    for (CLEDController *c = CLEDController::head(); c; c = c->next())
+        for (int i = 0; i < c->size(); ++i) c->leds()[i] = color;
     show(scale);
     size_t n = 0;
     for (CLEDController *c = CLEDController::head(); c; c = c->next())
@@ -220,7 +230,7 @@ def check_library(sketch: str, library: Path) -> None:
     if log.exists():
         for line in log.read_text().splitlines():
             fields = line.split("\t")
-            if len(fields) == 5 and fields[3] == "ci/meson/native/fastled.so":
+            if len(fields) == 5 and fields[3] == f"ci/meson/native/{LIBRARY}":
                 linked = int(fields[2])
     if linked >= newest:
         return
@@ -237,7 +247,7 @@ def check_library(sketch: str, library: Path) -> None:
 
 def build(sketch: str, modes: list[tuple[str, str]], work: Path) -> Path:
     command, directory = compile_command(sketch)
-    library = BUILD / "ci" / "meson" / "native" / "fastled.so"
+    library = BUILD / "ci" / "meson" / "native" / LIBRARY
     check_library(sketch, library)
     cases = "\n".join(
         f"    case {i}: {{ {code} }} break;" for i, (_, code) in enumerate(modes)
