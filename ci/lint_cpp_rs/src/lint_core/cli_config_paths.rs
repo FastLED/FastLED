@@ -506,8 +506,13 @@ fn is_digit_separator_quote(bytes: &[u8], cursor: usize) -> bool {
         .iter()
         .rposition(|byte| !is_ascii_identifier_byte(*byte) && !matches!(*byte, b'\'' | b'.'))
         .map_or(0, |index| index + 1);
-    let digit = token_start + usize::from(bytes[token_start] == b'.');
-    bytes[digit].is_ascii_digit()
+    let token = &bytes[token_start..cursor];
+    // A word can touch a leading-dot number, as in `return.5'0`.
+    token[0].is_ascii_digit()
+        || token
+            .iter()
+            .position(|byte| *byte == b'.')
+            .is_some_and(|dot| token.get(dot + 1).is_some_and(u8::is_ascii_digit))
 }
 
 fn strip_string_literals(code: &str) -> String {

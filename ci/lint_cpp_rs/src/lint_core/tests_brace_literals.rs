@@ -104,8 +104,23 @@ mod brace_literal_tests {
     fn character_literal_after_a_keyword_is_not_a_digit_separator() {
         assert_eq!(code_only_lines(&["case'a': break; }".to_string()]), ["case   : break; }"]);
         assert_eq!(code_only_lines(&["f(u8'a'); }".to_string()]), ["f(u8   ); }"]);
-        assert_eq!(code_only_lines(&["v[0].a'b'; }".to_string()]), ["v[0].a   ; }"]);
-        for number in ["x = 1'000'000; }", "x = 0xA'b; }", "x = a+0b1'0; }", "x = .5'0; }", "x = 0x1.a'bp0; }", "x = 0x1.1'bp+1'0; }"] {
+        for (code, masked) in [("v[0].a'b'; }", "v[0].a   ; }"), ("return'a'; }", "return   ; }"), ("s.e'a'; }", "s.e   ; }")] {
+            assert_eq!(code_only_lines(&[code.to_string()]), [masked]);
+        }
+        for number in [
+            "x = 1'000'000; }",
+            "x = 0xA'b; }",
+            "x = a+0b1'0; }",
+            "x = .5'0; }",
+            "x = 0x1.a'bp0; }",
+            "x = 0x1.1'bp+1'0; }",
+            "return.5'0; }",
+            "return.5'0e1'0; }",
+            "x = 1'0.0'1; }",
+            "x = 1.e1'0; }",
+            "x = y?.5'0:1'0; }",
+            "x = 0x.a'bp1; }",
+        ] {
             assert_eq!(code_only_lines(&[number.to_string()]), [number]);
         }
         let src = "class W {\n    void f(char c) {\n        switch (c) {\n        case'a': break; }\n    }\n};\nenum Mode { A };\n";
