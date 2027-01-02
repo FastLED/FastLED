@@ -177,6 +177,20 @@ TaskCoroutinePtr TaskCoroutineESP32::create(
     impl->mFunction = fl::move(function);
 
 #if ESP_IDF_VERSION_4_OR_HIGHER
+    if (affinity != tskNO_AFFINITY) {
+        // FreeRTOS may finish deleting a task pinned to the other core later,
+        // from that core's idle task. Let it own the stack and TCB (internal
+        // RAM too), so stop() cannot free them too early.
+        if (xTaskCreatePinnedToCore(task_entry, impl->mName.c_str(), stack_size,
+                                    impl, tskIDLE_PRIORITY + priority,
+                                    &impl->mTask, affinity) != pdPASS) {
+            FL_WARN("TaskCoroutineESP32: Failed to create FreeRTOS task for '" << impl->mName << "'");
+            impl->mTask = nullptr;
+            task.reset();
+            return nullptr;
+        }
+        return task;
+    }
     // IDF 4.0+: Allocate stack + TCB in internal RAM — SPIRAM crashes on ESP32-P4
     impl->mStackBuf.reset(static_cast<StackType_t*>(
         heap_caps_malloc(stack_size * sizeof(StackType_t),
@@ -233,6 +247,14 @@ TaskCoroutineESP32::~TaskCoroutineESP32() {
 void TaskCoroutineESP32::stop() FL_NO_EXCEPT {
     if (!mTask) return;
     mShouldStop.store(true);
+    if (mTask != xTaskGetCurrentTaskHandle()) {
+        // It may be executing on the other core right now. Get it off the CPU
+        // before its stack and this object are freed.
+        vTaskSuspend(mTask);
+        while (eTaskGetState(mTask) == eRunning) {
+            vTaskDelay(1);
+        }
+    }
     vTaskDelete(mTask);
     mTask = nullptr;
     mCompleted.store(true);
