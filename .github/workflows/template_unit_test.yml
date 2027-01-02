@@ -327,7 +327,8 @@ jobs:
           uv run pytest -q --tb=short \
             ci/tests/test_setup_js_linting_fast.py \
             ci/tests/test_ast_lint_prerequisite.py \
-            ci/tests/test_compile_deadline.py
+            ci/tests/test_compile_deadline.py \
+            ci/tests/test_queue_same_tree.py
         shell: bash ci/background_check.sh {0}
 
       # Hosted runners have 4 CPUs and 16 GB, too little for the checks and the

@@ -122,6 +122,11 @@ result, and a check for unresolved CodeRabbit threads. Fork PRs skip `validate`,
 on a fork PR does not confirm label or catalog validation. Add labels before
 enqueueing to get broader PR coverage; labels do not expand the queue run.
 
+The queue skips the smoke run, Windows compile and `CompileTests` if the PR's
+own run passed them today on the identical git tree and the PR changes only
+C++ sources and docs. Any doubt runs them, and a full-suite (`ci-full`) run
+does not count. `ci/queue_same_tree.py` lists every condition.
+
 One historical ordinary source-change PR used 128.89 runner-minutes across
 20 PR workflows
 ([head `cd48ec4`](https://github.com/FastLED/FastLED/pull/4418)); the merged

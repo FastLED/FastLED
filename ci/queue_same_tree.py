@@ -23,8 +23,10 @@ change which commit GitHub says it tested. Nothing that a pull request can write
 counts: no cache, artifact, log, label or comment.
 
 When in doubt the tests run. Any error, and any answer of an unexpected shape,
-ends in `tested=false`. Master tests the commit after the merge either way,
-because a queue run that skipped the tests has no passes for it to take over.
+ends in `tested=false`. A full-suite run never counts: it skips the smoke steps
+that are required here. After a merge that skipped, master tests the commit
+itself if unit_test_linux.yml starts for it (it does not for docs alone),
+because such a queue run has no passes for it to take over.
 """
 
 from __future__ import annotations
