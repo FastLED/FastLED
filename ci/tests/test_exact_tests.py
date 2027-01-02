@@ -120,6 +120,10 @@ def test_option_selects_a_cpp_unit_run() -> None:
         ["--py", "--exact-tests", "a"],
         ["--exact-tests", "a", "--examples"],
         ["--exact-tests", "a", "--integration"],
+        # These exit 0 without running a unit test.
+        ["--exact-tests", "a", "--setup-only"],
+        ["--exact-tests", "a", "--list-tests"],
+        ["--exact-tests", "a", "--run", "uno"],
     ],
 )
 def test_option_rejects_what_it_cannot_run(argv: list[str]) -> None:

@@ -294,10 +294,14 @@ def parse_args(args: Optional[list[str]] = None) -> TestArgs:
             or test_args.full
             or test_args.integration
             or test_args.check
+            or test_args.setup_only
+            or test_args.list_tests
+            or test_args.run is not None
         ):
             parser.error(
                 "--exact-tests cannot be combined with a test name, --examples, "
-                "--py, --full, --integration or --check"
+                "--py, --full, --integration, --check, --setup-only, "
+                "--list-tests or --run"
             )
         repeated = len(set(test_args.exact_tests)) != len(test_args.exact_tests)
         if repeated or not all(test_args.exact_tests):
