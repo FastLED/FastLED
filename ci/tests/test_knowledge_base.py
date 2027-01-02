@@ -78,3 +78,13 @@ def test_value_that_is_only_a_comment_fails(tmp_path: Path) -> None:
         "quote `title`",
         "quote `description`",
     ]
+
+
+def test_escapes_in_quoted_values_fail(tmp_path: Path) -> None:
+    for value in ("'It''s cached'", '"a \\"b\\" c"', "'open", '"a" b'):
+        root = _bundle(tmp_path, a=CONCEPT.replace("about a", value))
+        assert "cannot read the quotes" in knowledge_base.problems(root)[0], value
+    for value in ("It's cached", '"It\'s #12"', "'say \"hi\"'"):
+        root = _bundle(tmp_path, a=CONCEPT.replace("about a", value))
+        knowledge_base.fix(root)
+        assert knowledge_base.problems(root) == [], value

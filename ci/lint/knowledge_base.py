@@ -57,6 +57,16 @@ def _is_cut_by_comment(value: str) -> bool:
     return value[:1] not in ("'", '"') and re.search(r"(^|\s)#", value) is not None
 
 
+def _has_unreadable_quotes(value: str) -> bool:
+    """A quoted value must be one plain quoted string: escapes are not decoded."""
+    quote = value[:1]
+    if quote not in ("'", '"'):
+        return False
+    inner = value[1:-1]
+    closed = len(value) > 1 and value[-1] == quote
+    return not closed or quote in inner or (quote == '"' and "\\" in inner)
+
+
 def concept_list(bundle: Path) -> str:
     """Return the generated part of index.md, markers included."""
     lines = [START]
@@ -87,6 +97,11 @@ def _file_problems(bundle: Path) -> list[str]:
         for key in REQUIRED_KEYS:
             if _is_cut_by_comment(fields.get(key, "")):
                 found.append(f"{rel}: quote `{key}`: YAML ends a plain value at ` #`")
+            if _has_unreadable_quotes(fields.get(key, "")):
+                found.append(
+                    f"{rel}: cannot read the quotes in `{key}`: use the other kind"
+                    " of quote outside, and no escapes"
+                )
     return found
 
 
