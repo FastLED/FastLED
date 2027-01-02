@@ -18,7 +18,7 @@ def publish_ports(contents: str) -> None:
 try:
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
     from cryptography.x509.oid import NameOID
 except ImportError as error:
     publish_ports(f"SKIP: TLS fixtures need cryptography: {error}\n")
@@ -34,6 +34,16 @@ ca = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
       .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
       .sign(key, hashes.SHA256()))
 (root / "ca.pem").write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+# A system store with one unrelated CA, so the "untrusted" case stays fast.
+other_key = ec.generate_private_key(ec.SECP256R1())
+other_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "FastLED unrelated CA")])
+other_ca = (x509.CertificateBuilder().subject_name(other_name).issuer_name(other_name)
+            .public_key(other_key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=2))
+            .not_valid_after(now + datetime.timedelta(days=2))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(other_key, hashes.SHA256()))
+(root / "system.pem").write_bytes(other_ca.public_bytes(serialization.Encoding.PEM))
 (root / "key.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
 
 modes = ["ows_length", "ows_chunked", "success", "untrusted", "expired", "wrong", "old", "truncated", "chunked", "slow", "dropped", "http", "redirect", "ip", "no_length", "bad_final", "missing", "symbol", "implicit", "head", "empty", "large_chunked"]
