@@ -229,6 +229,7 @@ bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
         return false;
     }
     state.driver_started = true;
+    fl::platforms::applyWifiStationPowerDefault();
     return true;
 }
 

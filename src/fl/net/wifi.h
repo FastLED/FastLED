@@ -12,6 +12,10 @@
 /// tasks. Do not call them from ESP-IDF event handlers: defer to an application
 /// task, because driver operations may wait for the event loop. status() and
 /// isConnected() are safe in event handlers. No call waits for a join event.
+/// ESP32 station starts on ESP-IDF 5.1+ disable Wi-Fi power saving unless the
+/// Bluetooth controller is enabled. Older SDKs retain their default for safe
+/// coexistence. For battery use, call esp_wifi_set_ps(WIFI_PS_MIN_MODEM) after
+/// connecting; FastLED does not reapply the default on a same-credentials join.
 ///
 /// All joins are asynchronous: `connectSta()` starts a
 /// join and returns; poll `status()` / `isConnected()`. On platforms

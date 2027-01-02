@@ -911,10 +911,17 @@ private:
         }
 
         // Start WiFi
+        u16 inactive_seconds = 0;
+        const bool station_was_stopped =
+            esp_wifi_get_inactive_time(WIFI_IF_STA, &inactive_seconds) == ESP_ERR_WIFI_NOT_STARTED;
         err = esp_wifi_start();
         if (err != ESP_OK) {
             FL_WARN("esp_wifi_start failed: " << esp_err_to_name(err));
             return false;
+        }
+
+        if (station_was_stopped) {
+            applyWifiStationPowerDefault();
         }
 
         // Connect to AP (async)

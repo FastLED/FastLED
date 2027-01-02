@@ -978,7 +978,11 @@ class Esp32BleWifiImpl : public IBleWifi {
             br.mNimbleSynced = false;
         }
 
-        esp_err_t ret = nimble_port_init();
+        // NimBLE initialization enables the controller; coexistence needs modem sleep.
+        esp_err_t ret = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+        if (ret == ESP_OK) {
+            ret = nimble_port_init();
+        }
         if (ret != ESP_OK) {
             FL_WARN("[BleWifi] nimble_port_init failed err=" << static_cast<i32>(ret));
             fl::unique_lock<fl::mutex> lock{br.mBridgeMutex};

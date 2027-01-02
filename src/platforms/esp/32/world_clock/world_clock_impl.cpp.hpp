@@ -309,9 +309,15 @@ inline bool ensureWifiStaStarted(const char* ssid,
             return false;
         }
     }
+    u16 inactive_seconds = 0;
+    const bool station_was_stopped =
+        esp_wifi_get_inactive_time(WIFI_IF_STA, &inactive_seconds) == ESP_ERR_WIFI_NOT_STARTED;
     err = esp_wifi_start();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         return false;
+    }
+    if (station_was_stopped && err == ESP_OK) {
+        applyWifiStationPowerDefault();
     }
     (void)esp_wifi_connect();
     return true;

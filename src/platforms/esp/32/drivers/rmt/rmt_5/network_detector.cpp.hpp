@@ -13,6 +13,7 @@
 #include "fl/stl/compiler_control.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/noexcept.h"
+#include "platforms/esp/32/bluetooth_active.hpp"
 
 // Use ESP-IDF SoC capability macros to detect hardware features
 // These are defined in soc/soc_caps.h for each chip variant
@@ -297,23 +298,8 @@ bool NetworkDetector::isEthernetConnected() FL_NO_EXCEPT {
 
 #if FL_ESP_32_BLUETOOTH_ENABLED
 
-// Weak symbol declaration for Bluetooth controller function
-FL_EXTERN_C_BEGIN
-
-FL_LINK_WEAK esp_bt_controller_status_t esp_bt_controller_get_status(void);
-
-FL_EXTERN_C_END
-
 bool NetworkDetector::isBluetoothActive() FL_NO_EXCEPT {
-    // Check if Bluetooth function is linked (weak symbol resolution)
-    if (esp_bt_controller_get_status == nullptr) {
-        return false;  // Bluetooth component not linked
-    }
-
-    esp_bt_controller_status_t status = esp_bt_controller_get_status();
-
-    // Controller is active only when enabled (not just initialized)
-    return (status == ESP_BT_CONTROLLER_STATUS_ENABLED);
+    return platforms::bluetoothControllerEnabled();
 }
 
 #else  // !FL_ESP_32_BLUETOOTH_ENABLED
