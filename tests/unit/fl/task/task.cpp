@@ -3,6 +3,7 @@
 #include "test.h"
 #include "FastLED.h"
 #include "fl/task/task.h"
+#include "fl/stl/shared_ptr.h"
 #include "fl/task/executor.h"
 #include "fl/system/engine_events.h"
 #include "fl/stl/chrono.h"
@@ -400,6 +401,36 @@ FL_TEST_CASE("timer dispatch tolerates scheduler mutation [task]") {
         FL_CHECK_EQ(after_count, 0);
     }
 
+    scheduler.clear_all_tasks();
+}
+
+FL_TEST_CASE("a task that cancels itself keeps its captures until it returns") {
+    struct Probe {
+        bool* destroyed;
+        explicit Probe(bool* flag) : destroyed(flag) {}
+        ~Probe() { *destroyed = true; }
+    };
+    auto& scheduler = fl::task::Scheduler::instance();
+    scheduler.clear_all_tasks();
+    bool destroyed = false;
+    bool destroyed_while_running = true;
+    int runs = 0;
+    auto handle = fl::make_shared<fl::task::Handle>();
+    {
+        auto probe = fl::make_shared<Probe>(&destroyed);
+        *handle = fl::task::every_ms(0).then([probe, handle, &destroyed_while_running, &runs]() {
+            ++runs;
+            handle->cancel();
+            destroyed_while_running = *probe->destroyed;
+        });
+    }
+    scheduler.add_task(*handle);
+    scheduler.update();
+    FL_CHECK_EQ(runs, 1);
+    FL_CHECK_FALSE(destroyed_while_running);
+    FL_CHECK_TRUE(destroyed); // Released as soon as the callback returned.
+    scheduler.update();
+    FL_CHECK_EQ(runs, 1);
     scheduler.clear_all_tasks();
 }
 

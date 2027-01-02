@@ -248,7 +248,6 @@ public:
                 free->promise.clear();
                 admission().release(index);
                 handle->cancel();
-                *handle = fl::task::Handle();
             }
         });
         if (!handle->is_valid() || !handle->has_then()) {
