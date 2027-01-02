@@ -6,7 +6,9 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+from ci import wasm_build
 from ci.meson.build_config import (
     find_strict_path_violations,
     normalize_meson_private_include_paths,
@@ -211,6 +213,24 @@ class TestFindStrictPathViolations(unittest.TestCase):
             )
             violations = find_strict_path_violations(build_dir)
             self.assertEqual(len(violations), 3)
+
+    def test_finished_wasm_build_has_normalized_paths(self) -> None:
+        """The build files can be regenerated during the build, after the first pass."""
+        with TemporaryDirectory() as tmp:
+            build_dir = Path(tmp).resolve()
+            build_file = build_dir / "build.ninja"
+            build_file.write_text(
+                ' ARGS = "-Ici/meson/wasm/libfastled.a.p"\n', encoding="utf-8"
+            )
+            with patch.object(wasm_build, "_compute_src_fingerprint", lambda: "abc"):
+                wasm_build._finish_library_build(build_dir)
+
+            private = (build_dir / "ci/meson/wasm/libfastled.a.p").as_posix()
+            self.assertEqual(
+                build_file.read_text(encoding="utf-8"), f' ARGS = "-I{private}"\n'
+            )
+            fingerprint = build_dir / "library_src_fingerprint"
+            self.assertEqual(fingerprint.read_text(encoding="utf-8"), "abc")
 
 
 if __name__ == "__main__":

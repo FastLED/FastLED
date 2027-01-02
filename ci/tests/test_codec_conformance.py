@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from ci.codec_conformance.run import compiler_path
+from ci.meson import native_launchers
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux-only provider")
@@ -15,6 +16,7 @@ def test_conformance_compiler_honors_native_provider(
 ) -> None:
     """Select soldr on opt-in while preserving the ordinary PATH compiler."""
     monkeypatch.setenv("FASTLED_NATIVE_CLANG", provider)
+    monkeypatch.setattr(native_launchers, "nixos_clang_config", lambda: None)
     monkeypatch.setenv("PATH", str(tmp_path))
     system = tmp_path / "clang++"
     system.touch(mode=0o755)
