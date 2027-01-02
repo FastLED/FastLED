@@ -88,7 +88,10 @@ jobs:
         id: linter
         if: steps.download.outcome == 'success'
         continue-on-error: true
-        run: chmod +x ci/lint_cpp_rs/target/*/debug/fastled-lint
+        run: |
+          linter="$(find ci/lint_cpp_rs/target -path '*/debug/fastled-lint' -type f)"
+          test -n "$linter"
+          xargs chmod +x <<< "$linter"
       # template_unit_test.yml restores both by these paths and the start of the key.
       - name: Save the Rust C++ linter binary
         if: steps.linter.outcome == 'success'
@@ -96,6 +99,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: |
+            ci/lint_cpp_rs/target/debug/fastled-lint
             ci/lint_cpp_rs/target/*/debug/fastled-lint
             .cache/rust_lint_binary.fingerprint
           key: rust-lint-binary-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'ci/lint_cpp_rs/Cargo.*', 'ci/lint_cpp_rs/*.yaml', 'ci/lint_cpp_rs/*.txt', 'ci/lint_cpp_rs/src/**') }}
