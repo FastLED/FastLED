@@ -206,7 +206,7 @@ json Rpc::handle(const json& request) FL_NO_EXCEPT {
     }
 
     // Check if this is an async function
-    const detail::RpcSlotRef slot = it->second;
+    detail::RpcSlotRef slot = it->second;
     const detail::RpcEntry& entry = detail::entryOf(slot);
 #if FL_PLATFORM_HAS_LARGE_MEMORY
     if (entry.mIsStreaming) {
@@ -343,7 +343,7 @@ fl::optional<json> Rpc::handle_maybe(const json& request) FL_NO_EXCEPT {
                 if (it != mRegistry.end()) {
                     json params = request.contains("params") ? request["params"] : json::parse("[]");
                     if (params.is_array()) {
-                        const detail::RpcSlotRef slot = it->second;
+                        detail::RpcSlotRef slot = it->second;
                         detail::entryOf(slot).mInvoker->invoke(params);
                     }
                 }
