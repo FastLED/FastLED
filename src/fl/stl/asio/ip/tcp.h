@@ -4,7 +4,6 @@
 // Requires native socket APIs (Windows or POSIX).
 // On embedded platforms (STM32, AVR, etc.) this file compiles to nothing.
 
-#include "fl/stl/asio/completion_handler.h"
 #include "fl/stl/asio/error_code.h"
 #include "fl/stl/span.h"
 #include "fl/stl/stdint.h"
@@ -55,7 +54,8 @@ class socket {
     /// True if the socket has a valid file descriptor.
     bool is_open() const FL_NO_EXCEPT;
 
-    /// Synchronous connect to endpoint. Sets socket non-blocking first.
+    /// Connect to endpoint. Blocks through DNS lookup and the TCP handshake,
+    /// up to the OS connect timeout. The socket is non-blocking afterwards.
     error_code connect(const endpoint &ep) FL_NO_EXCEPT;
 
     /// Close the socket.
@@ -70,15 +70,6 @@ class socket {
 
     /// Synchronous write — returns bytes transferred, sets ec on error.
     size_t write_some(fl::span<const u8> buffer, error_code &ec) FL_NO_EXCEPT;
-
-    /// Async read with Asio-style completion handler.
-    void async_read_some(fl::span<u8> buffer, io_handler handler) FL_NO_EXCEPT;
-
-    /// Async write with Asio-style completion handler.
-    void async_write_some(fl::span<const u8> buffer, io_handler handler) FL_NO_EXCEPT;
-
-    /// Async connect with Asio-style completion handler.
-    void async_connect(const endpoint &ep, connect_handler handler) FL_NO_EXCEPT;
 
     /// Set non-blocking mode.
     void set_non_blocking(bool mode) FL_NO_EXCEPT;
@@ -121,9 +112,6 @@ class acceptor {
     /// Accept a connection into peer socket (non-blocking).
     /// Returns errc::would_block if no connection pending.
     error_code accept(socket &peer) FL_NO_EXCEPT;
-
-    /// Async accept with Asio-style completion handler.
-    void async_accept(socket &peer, connect_handler handler) FL_NO_EXCEPT;
 
     /// Close the acceptor.
     void close() FL_NO_EXCEPT;
