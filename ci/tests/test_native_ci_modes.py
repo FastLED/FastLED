@@ -143,7 +143,90 @@ def test_a_failing_unit_test_does_not_hide_the_examples() -> None:
     assert "continue-on-error" not in steps[gate]
     report = steps["Results by part"]
     assert "!cancelled()" in report["if"]
-    assert set(report["env"]) == {"UNIT", "EXAMPLES", "WINDOWS"}
+    assert {"UNIT", "EXAMPLES", "WINDOWS"} <= set(report["env"])
+
+
+def test_checks_beside_the_build_still_fail_the_job() -> None:
+    """A background step fails the job at the next wait, not by itself."""
+    steps = workflow("template_unit_test.yml")["jobs"]["build"]["steps"]
+    names = [step.get("name", "") for step in steps]
+    checks = {
+        step["id"]: step
+        for step in steps
+        if "background" in step and step["id"] != "fetch_linker"
+    }
+    assert set(checks) == {
+        "python_lint",
+        "js_lint",
+        "rust_lint_tests",
+        "cpp_lint",
+        "doc_budget",
+        "python_smoke",
+        "prerequisites",
+    }
+    small = names.index("Let the checks finish first on a small runner")
+    assert steps[small]["if"] == "runner.environment == 'github-hosted'"
+    for name, step in checks.items():
+        assert "continue-on-error" not in step, name
+        assert step["shell"] == "bash ci/background_check.sh {0}", name
+        assert steps.index(step) < small < names.index("Run Native Unit Smoke")
+    # Exactly one wait, for all of them, after the native parts.
+    waits = [i for i, step in enumerate(steps) if "wait-all" in step or "wait" in step]
+    assert len(waits) == 1 and "wait-all" in steps[waits[0]]
+    assert "continue-on-error" not in steps[waits[0]]
+    assert names.index("Compile the tests for Windows") < waits[0]
+    assert names.index("Record the native pass") < waits[0]
+    assert waits[0] < names.index("Results by part")
+    assert all(i < waits[0] for i, step in enumerate(steps) if "background" in step)
+    # No two of them may change the Python environment at the same time.
+    sync = next(step for step in steps if step.get("id") == "sync")
+    assert "UV_NO_SYNC=1" in sync["run"]
+    report = steps[names.index("Results by part")]["env"]
+    for name in checks:
+        assert f"${{{{ steps.{name}.outcome }}}}" in report.values(), name
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a CI step in bash")
+@pytest.mark.parametrize(
+    ("script", "code"),
+    [("true", 0), ("false; true", 1), ("false | true", 1), ("exit 3", 3)],
+)
+def test_the_background_shell_keeps_the_result(
+    tmp_path: Path, script: str, code: int
+) -> None:
+    (tmp_path / "step.sh").write_text(
+        f'ls "$RUNNER_TEMP/checks" | grep -q . || exit 9\n{script}\n', encoding="utf-8"
+    )
+    shell = WORKFLOWS.parents[1] / "ci" / "background_check.sh"
+    result = RunningProcess.run(
+        ["bash", str(shell), str(tmp_path / "step.sh")],
+        cwd=str(tmp_path),
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path)},
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == code
+    assert not list((tmp_path / "checks").iterdir()), "the marker was left behind"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a CI step in bash")
+@pytest.mark.parametrize("outcome", ["success", "skipped", "failure", ""])
+def test_the_result_step_reports_every_part(tmp_path: Path, outcome: str) -> None:
+    step = native_steps()["Results by part"]
+    summary = tmp_path / "summary.md"
+    parts = dict.fromkeys(step["env"], "success") | {"CPP_LINT": outcome}
+    result = RunningProcess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        cwd=str(tmp_path),
+        env={**os.environ, **parts, "GITHUB_STEP_SUMMARY": str(summary)},
+        check=False,
+        timeout=60,
+    )
+    assert (result.returncode == 0) is (outcome in ("success", "skipped"))
+    lines = summary.read_text(encoding="utf-8").splitlines()
+    assert f"| C++ lint | {outcome or 'none'} |" in lines
+    # The parts after the failed one are still listed.
+    assert "| CI prerequisites | success |" in lines
 
 
 def test_a_native_pass_needs_all_three_parts() -> None:
