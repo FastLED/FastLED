@@ -355,6 +355,32 @@ FL_TEST_CASE("fetch portable URL and security prerequisites") {
     }
 }
 
+FL_TEST_CASE("ESP fetch classifies transport failures without SDK mocks") {
+    using namespace fl::net::http::detail;
+    for (int tls : {-0x7F00, -0x2880, -0x0010, -0x3F90})
+        FL_CHECK_EQ(esp_fetch_error(0x7002, tls, 0), "HTTPS needs more free memory");
+    FL_CHECK_EQ(esp_fetch_error(0x8001, 0, 0), "Host name not found");
+    FL_CHECK_EQ(esp_fetch_error(0x7002, 0, 0), "Cannot connect");
+    FL_CHECK_EQ(esp_fetch_error(0x7002, -0x2700, 0), "Certificate rejected");
+    FL_CHECK_EQ(esp_fetch_error(0x7002, 0, 1), "Certificate rejected");
+    FL_CHECK_EQ(esp_fetch_error(0x7008, 0, 0), "Connection lost");
+    FL_CHECK_EQ(esp_fetch_error(-1, -0x7100, 0), "TLS failure");
+}
+
+FL_TEST_CASE("ESP fetch transport failure precedes missing headers framing") {
+    using namespace fl::net::http::detail;
+    FetchWorker failed(0, 5000);
+    failed.finish_transport(0, false, "Cannot connect");
+    FL_CHECK_EQ(failed.error, "Cannot connect");
+    FetchWorker callback(0, 5000);
+    callback.fail("Invalid response header");
+    callback.finish_transport(0, false, "Cannot connect");
+    FL_CHECK_EQ(callback.error, "Invalid response header");
+    FetchWorker unframed(0, 5000);
+    unframed.finish_transport(200, true, nullptr);
+    FL_CHECK_EQ(unframed.error, "Response requires Content-Length or chunked framing");
+}
+
 FL_TEST_CASE("fetch worker framing size cancellation and loop handoff") {
     using namespace fl::net::http;
     using namespace fl::net::http::detail;

@@ -73,6 +73,13 @@ struct FetchWorker {
         if (body.size() != expected) return fail("Response body allocation failed");
         return true;
     }
+    void finish_transport(int status, bool complete, const char* transport_error) FL_NO_EXCEPT {
+        bool no_body = head || status == 204 || status == 304;
+        if (!no_body && !framing.has_length && !framing.chunked)
+            fail("Response requires Content-Length or chunked framing");
+        if (transport_error) fail(transport_error);
+        finish(status, complete);
+    }
     void finish(int status, bool complete) FL_NO_EXCEPT {
         bool no_body = head || status == 204 || status == 304;
         if (!error && (!complete || (!no_body && framing.has_length && body.size() != framing.length)))

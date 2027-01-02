@@ -200,12 +200,9 @@ class EspFetchBackendImpl {
         esp_err_t status = esp_http_client_perform(client.handle);
         int code = esp_http_client_get_status_code(client.handle);
         bool no_body = ctx.result.head || code == 204 || code == 304;
-        // esp_http_client does not expose authenticated close_notify separately
-        // from EOF. Never accept an unframed body as a short HTTPS success.
-        if (!no_body && !ctx.result.framing.has_length && !ctx.result.framing.chunked)
-            ctx.result.fail("Response requires Content-Length or chunked framing");
-        if (status != ESP_OK) ctx.result.fail("HTTP transport or TLS verification failed");
-        ctx.result.finish(code, status == ESP_OK && (no_body || esp_http_client_is_complete_data_received(client.handle)));
+        ctx.result.finish_transport(code,
+            status == ESP_OK && (no_body || esp_http_client_is_complete_data_received(client.handle)),
+            status == ESP_OK ? nullptr : esp_fetch_error(status, 0, 0));
     }
 
     static void worker(void* arg) FL_NO_EXCEPT {

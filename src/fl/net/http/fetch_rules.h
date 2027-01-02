@@ -86,6 +86,11 @@ inline const char* fetch_prerequisite(bool https, bool network, bool clock,
     return nullptr;
 }
 
+// ESP-IDF diagnostics kept independent of SDK types for host tests.
+inline const char* esp_fetch_error(int, int, int) FL_NO_EXCEPT {
+    return "HTTP transport or TLS verification failed";
+}
+
 // Shared response framing rules. Observe every header before map insertion so
 // duplicate fields cannot hide contradictory lengths or transfer codings.
 struct FetchFraming {
