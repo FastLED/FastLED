@@ -53,10 +53,10 @@ _FL_BUILD_THIRD_PARTY = "src/fl/build/third_party+.cpp"
 
 
 def _fl_subdir_tus() -> list[tuple[str, str]]:
-    """Enumerate src/fl/build/fl.*+.cpp as (tu_path, file_regex) pairs.
+    """Enumerate src/fl/build/fl.*.cpp as (tu_path, file_regex) pairs.
 
-    Each shim under src/fl/build/ matches `fl.<subdir>+.cpp` (with `.`
-    as the path separator, so fl.system.sd+.cpp -> src/fl/system/sd/).
+    Unity shims use `fl.<subdir>+.cpp`; isolated units use `fl.<path>.cpp`.
+    Dots separate directories, so fl.system.sd+.cpp -> src/fl/system/sd/.
     Returns a list of (relative_tu_path, narrowing_file_regex) so each
     clang-query invocation only fires matches against files actually
     parsed by that TU.
@@ -65,10 +65,14 @@ def _fl_subdir_tus() -> list[tuple[str, str]]:
     if not build_dir.is_dir():
         return [(_TU_FL_ALL, ".*src.fl.*")]
     entries: list[tuple[str, str]] = []
-    for path in sorted(build_dir.glob("fl.*+.cpp")):
+    for path in sorted(build_dir.glob("fl.*.cpp")):
         name = path.name  # e.g. "fl.system.sd+.cpp"
-        # strip leading "fl." and trailing "+.cpp"
-        subdir_dotted = name[3 : -len("+.cpp")]  # "system.sd"
+        # Strip the prefix and suffix; isolated units need not end in +.
+        subdir_dotted = name[3 : -len(".cpp")]
+        if subdir_dotted.endswith("+"):
+            subdir_dotted = subdir_dotted.removesuffix("+")
+        else:
+            subdir_dotted = subdir_dotted.rsplit(".", 1)[0]
         # `.` in clang-query's file_regex matches any char including /
         file_regex = f".*src.fl.{subdir_dotted}.*"
         rel_tu = path.relative_to(PROJECT_ROOT).as_posix()

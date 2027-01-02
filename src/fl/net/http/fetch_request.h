@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fl/task/promise.h"
+#include "fl/net/http/fetch_rules.h"
 #include "fl/net/http/chunked_encoding.h"
 #include "fl/net/http/fetch.h"  // Includes response class  // IWYU pragma: keep
 #include "fl/stl/string.h"
@@ -109,6 +110,7 @@ private:
     bool mHasLength = false;
     bool mNoBody = false;
     bool mFramingError = false;
+    detail::FetchFraming mFraming;
     Response mResponse;
     ChunkedReader mChunkReader;
     fl::string mDecodedBody;

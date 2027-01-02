@@ -4,7 +4,27 @@
 /// @brief Unified HTTP fetch API for FastLED (cross-platform)
 ///
 /// This API provides both simple callback-based and JavaScript-like promise-based interfaces
-/// for HTTP requests. Works on WASM/browser platforms with real fetch, provides stubs on embedded.
+/// for HTTP requests. Works in the browser, on desktop and on ESP32. Other embedded targets answer 501.
+///
+/// On ESP32 one HTTPS request needs about 70 KB of free heap while it runs, and
+/// two at once about 140 KB (measured on an ESP32-C6). That includes two
+/// contiguous blocks of about 17 KB per request and an 8 KB worker stack.
+/// Without enough memory the request fails with "HTTPS needs more free memory".
+/// Heap fragmentation can cause that even when the total looks sufficient.
+///
+/// Single-core chips (ESP32-C3, C6, S2) do the TLS work on the core that runs
+/// loop(). The handshake needs 1 to 2 seconds of CPU there, so loop() pauses for
+/// up to about 25 ms at a time until it is done, and a request takes 1 to 5
+/// seconds. Raise timeout() if loop() itself is busy for most of each frame.
+///
+/// ESP32 sizes its transmit buffer from the request line plus the longest
+/// header (including SDK headers), with 64 bytes of margin and a 512-byte
+/// minimum. Requests needing more than 16 KiB are rejected with
+/// "Request line plus longest header exceeds 16 KiB ESP TX limit".
+/// The worker checks cancellation/deadlines between body reads, with idle body
+/// reads capped at 250 ms. Callbacks never close the transport while its parser
+/// is active. Connect, response-header parsing and DNS remain SDK-controlled;
+/// an unfinished SDK call keeps its worker slot until it returns.
 ///
 /// **WASM Optimization:** On WASM platforms, `delay()` automatically pumps all async tasks 
 /// (fetch, timers, etc.) in 1ms intervals, making delay time useful for processing async operations.
@@ -134,6 +154,8 @@ public:
     void set_status_text(const fl::string& status_text) FL_NO_EXCEPT { mStatusText = status_text; }
     void set_text(const fl::string& body) FL_NO_EXCEPT { mBody = body; }  // Backward compatibility
     void set_body(const fl::string& body) FL_NO_EXCEPT { mBody = body; }
+    void set_body(fl::string&& body) FL_NO_EXCEPT;
+    bool try_set_header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT;
     void set_header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT {
         if (!mHeaders.try_set(name, fl::string(value))) return;
     }
@@ -162,10 +184,21 @@ private:
     static fl::string get_default_status_text(int status) FL_NO_EXCEPT {  // okay static in header
         switch (status) {
             case 200: return "OK";
+            case 201: return "Created";
+            case 202: return "Accepted";
+            case 204: return "No Content";
+            case 301: return "Moved Permanently";
+            case 302: return "Found";
+            case 303: return "See Other";
+            case 304: return "Not Modified";
+            case 307: return "Temporary Redirect";
+            case 308: return "Permanent Redirect";
             case 400: return "Bad Request";
             case 401: return "Unauthorized";
             case 403: return "Forbidden";
             case 404: return "Not Found";
+            case 408: return "Request Timeout";
+            case 429: return "Too Many Requests";
             case 500: return "Internal Server Error";
             case 501: return "Not Implemented";
             case 502: return "Bad Gateway";
@@ -195,19 +228,26 @@ struct RequestOptions {
     RequestOptions& operator=(const RequestOptions& other) FL_NO_EXCEPT;
     RequestOptions(RequestOptions&&) FL_NO_EXCEPT = default;
     RequestOptions& operator=(RequestOptions&&) FL_NO_EXCEPT = default;
-    RequestOptions(const fl::string& method_name) FL_NO_EXCEPT : method(method_name) {}
+    RequestOptions(const fl::string& method_name) FL_NO_EXCEPT : method(method_name) {
+        if (method.size() != method_name.size()) headers_ok = false;
+    }
 };
 
 /// Fetch options builder (fluent interface)
 class FetchOptions {
 public:
-    explicit FetchOptions(const fl::string& url) FL_NO_EXCEPT : mUrl(url) {}
+    explicit FetchOptions(const fl::string& url) FL_NO_EXCEPT : mUrl(url) {
+        if (mUrl.size() != url.size()) mOptions.headers_ok = false;
+    }
     FetchOptions(const fl::string& url, const RequestOptions& options)
-        FL_NO_EXCEPT : mUrl(url), mOptions(options) {}
+        FL_NO_EXCEPT : mUrl(url), mOptions(options) {
+        if (mUrl.size() != url.size()) mOptions.headers_ok = false;
+    }
 
     /// Set HTTP method
     FetchOptions& method(const fl::string& http_method) FL_NO_EXCEPT {
         mOptions.method = http_method;
+        if (mOptions.method.size() != http_method.size()) mOptions.headers_ok = false;
         return *this;
     }
 
@@ -217,12 +257,13 @@ public:
     /// Set request body
     FetchOptions& body(const fl::string& data) FL_NO_EXCEPT {
         mOptions.body = data;
+        if (mOptions.body.size() != data.size()) mOptions.headers_ok = false;
         return *this;
     }
 
     /// Set JSON body with proper content type
     FetchOptions& json(const fl::string& json_data) FL_NO_EXCEPT {
-        mOptions.body = json_data;
+        body(json_data);
         header("Content-Type", "application/json");
         return *this;
     }
@@ -276,7 +317,8 @@ private:
 /// @param callback Function to call with the response
 /// 
 /// On WASM/browser platforms: Uses native JavaScript fetch() API
-/// On Arduino/embedded platforms: Immediately calls callback with error response
+/// On desktop and ESP32: runs in the background; the callback runs from the task scheduler
+/// On other embedded platforms: immediately calls the callback with a 501 response
 void fetch(const fl::string& url, const FetchCallback& callback) FL_NO_EXCEPT;
 
 /// @brief Make an HTTP GET request with URL string literal (cross-platform)

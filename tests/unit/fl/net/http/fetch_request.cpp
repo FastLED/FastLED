@@ -6,12 +6,16 @@
 // against a real local fl::HttpServer.
 
 #include "test.h"
+#include "fl/stl/thread.h"
 #include "fl/stl/malloc.h"
 
 #include "fl/net/http/fetch.h"
 #include "fl/net/http/fetch_request.h"
+#include "fl/net/http/fetch_worker.h"
+#include "fl/net/http/certificate_dates.h"
 #include "fl/stl/asio/http/server.h"
 #include "fl/task/executor.h"
+#include "fl/system/engine_events.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -327,6 +331,337 @@ FL_TEST_CASE("fetch accepts uppercase schemes without explicit ports") {
         fl::net::http::FetchRequest request(address, fl::net::http::FetchOptions(address), promise);
         FL_CHECK_FALSE(promise.is_rejected());
         FL_CHECK_EQ(request.get_state(), fl::net::http::FetchRequest::DNS_LOOKUP);
+    }
+}
+
+FL_TEST_CASE("fetch portable URL and security prerequisites") {
+    using namespace fl::net::http::detail;
+    for (const char* address : {"example.com/a?q=1", "HTTPS://example.com/a?q=1"}) {
+        FetchUrl url(address);
+        FL_CHECK_TRUE(url.valid());
+        FL_CHECK_TRUE(url.https);
+        FL_CHECK_EQ(url.port, 443);
+        FL_CHECK_EQ(url.path, "/a?q=1");
+    }
+    FetchUrl plain("HTTP://example.com:8080/");
+    FL_CHECK_FALSE(plain.https);
+    FL_CHECK_EQ(plain.port, 8080);
+    for (const char* address : {"ftp://example.com/", "https://example.com/\r\nx", "mailto:user@example.com"}) {
+        FL_CHECK_FALSE(FetchUrl(address).valid());
+    }
+    for (int bits = 0; bits < 16; ++bits) {
+        bool network = bits & 1, clock = bits & 2, bundle = bits & 4, dates = bits & 8;
+        FL_CHECK_EQ(fetch_prerequisite(true, network, clock, bundle, dates) == nullptr, bits == 15);
+        FL_CHECK_EQ(fetch_prerequisite(false, network, clock, bundle, dates) == nullptr, network);
+    }
+}
+
+FL_TEST_CASE("fetch authority stops before query") {
+    fl::net::http::detail::FetchUrl url("example.com:8443?q=1#private");
+    FL_CHECK_TRUE(url.valid());
+    FL_CHECK_EQ(url.port, 8443);
+    FL_CHECK_EQ(url.path, "/?q=1");
+    FL_CHECK_EQ(url.address, "https://example.com:8443/?q=1");
+}
+
+FL_TEST_CASE("fetch manager tracks requests and engine frames deliver once") {
+    using namespace fl::net::http;
+    fl::HttpServer server;
+    server.get("/", [](const fl::http_request&) { return fl::http_response::ok("ok"); });
+    FL_REQUIRE_TRUE(server.start(kPort));
+    FetchManager::instance().update();
+    const auto before = fetch_active_requests();
+    auto promise = fetch_get("http://localhost:48917/");
+    FL_CHECK_EQ(fetch_active_requests(), before + 1);
+    int deliveries = 0;
+    promise.then([&deliveries](const Response&) { ++deliveries; });
+    for (int i = 0; i < 5000 && !promise.is_completed(); ++i) {
+        server.update();
+        fl::EngineEvents::onEndFrame();
+    }
+    FL_REQUIRE_TRUE(promise.is_resolved());
+    fl::EngineEvents::onEndFrame();
+    FL_CHECK_EQ(deliveries, 1);
+    FL_CHECK_EQ(fetch_active_requests(), before);
+}
+
+FL_TEST_CASE("fetch HEAD and 304 permit representation length above body limit") {
+    for (bool head : {false, true}) {
+        fl::net::http::detail::FetchWorker state(0, 5000);
+        state.head = head;
+        FL_CHECK_TRUE(state.header("Content-Length", "65537"));
+        state.finish(head ? 200 : 304, true, 0);
+        FL_CHECK_TRUE(state.error == nullptr);
+    }
+}
+
+FL_TEST_CASE("fetch worker status text and collected headers survive finish") {
+    fl::net::http::detail::FetchWorker state(0, 5000);
+    FL_REQUIRE_TRUE(state.header("X-Tag", "kept"));
+    state.finish(404, true, 0);
+    FL_CHECK_EQ(state.response.status_text(), "Not Found");
+    FL_REQUIRE_TRUE(state.response.get_header("x-tag").has_value());
+    FL_CHECK_EQ(state.response.get_header("x-tag").value(), "kept");
+}
+
+FL_TEST_CASE("fetch completed work is not timed out by delayed delivery") {
+    fl::net::http::detail::FetchWorker state(0, 5);
+    state.finish(204, true, 0);
+    auto promise = fl::task::Promise<fl::net::http::Response>::create();
+    FL_REQUIRE_TRUE(state.deliver(promise, 10));
+    FL_CHECK_TRUE(promise.is_resolved());
+    fl::net::http::detail::FetchWorker late(0, 5);
+    late.finish(204, true, 5);
+    auto timed_out = fl::task::Promise<fl::net::http::Response>::create();
+    FL_REQUIRE_TRUE(late.deliver(timed_out, 10));
+    FL_REQUIRE_TRUE(timed_out.is_rejected());
+    FL_CHECK_EQ(timed_out.error().message, "Request timeout");
+}
+
+FL_TEST_CASE("ESP fetch classifies transport failures without SDK mocks") {
+    using namespace fl::net::http::detail;
+    for (int tls : {-0x7F00, -0x2880, -0x0010, -0x3F90, -0x006a, -0x3400,
+                    -0x4d80, -0x6180, -0x1180, -0x5180})
+        FL_CHECK_EQ(esp_fetch_error(0x7002, tls, 0), "HTTPS needs more free memory");
+    FL_CHECK_EQ(esp_fetch_error(0x101, 0, 0), "HTTPS needs more free memory");
+    // The sign a real ESP32-C6 reports.
+    FL_CHECK_EQ(esp_fetch_error(0x7002, 0x7f00, 0), "HTTPS needs more free memory");
+    FL_CHECK_EQ(esp_fetch_error(0x7002, 0x2700, 0), "Certificate rejected");
+    // The certificate bundle found no trusted root.
+    FL_CHECK_EQ(esp_fetch_error(0x7002, 0x3000, 0), "Certificate rejected");
+    FL_CHECK_EQ(esp_fetch_error(-1, 0, 0), "HTTP transport failed");
+    FL_CHECK_EQ(esp_fetch_error(0x8001, 0, 0), "Host name not found");
+    FL_CHECK_EQ(esp_fetch_error(0x7002, 0, 0), "Cannot connect");
+    FL_CHECK_EQ(esp_fetch_error(0x7002, -0x2700, 0), "Certificate rejected");
+    FL_CHECK_EQ(esp_fetch_error(0x7002, 0, 1), "Certificate rejected");
+    FL_CHECK_EQ(esp_fetch_error(0x7008, 0, 0), "Connection lost");
+    FL_CHECK_EQ(esp_fetch_error(-1, -0x7100, 0), "TLS failure");
+}
+
+FL_TEST_CASE("ESP fetch transport failure precedes missing headers framing") {
+    using namespace fl::net::http::detail;
+    FetchWorker failed(0, 5000);
+    failed.finish_transport(0, false, "Cannot connect", 0);
+    FL_CHECK_EQ(failed.error, "Cannot connect");
+    FetchWorker callback(0, 5000);
+    callback.fail("Invalid response header");
+    callback.finish_transport(0, false, "Cannot connect", 0);
+    FL_CHECK_EQ(callback.error, "Invalid response header");
+    FetchWorker date(0, 5000);
+    date.fail("Certificate expired");
+    date.finish_transport(0, false, "Certificate rejected", 0);
+    FL_CHECK_EQ(date.error, "Certificate expired");
+    FetchWorker missing(0, 5000);
+    missing.finish_transport(0, true, nullptr, 0);
+    FL_CHECK_EQ(missing.error, "Missing HTTP status");
+    FetchWorker unframed(0, 5000);
+    unframed.finish_transport(200, true, nullptr, 0);
+    FL_CHECK_EQ(unframed.error, "Response requires Content-Length or chunked framing");
+}
+
+FL_TEST_CASE("fetch worker framing size cancellation and loop handoff") {
+    using namespace fl::net::http;
+    using namespace fl::net::http::detail;
+    FetchWorker state(0, 5000);
+    FL_CHECK_TRUE(state.header("Content-Length", "5"));
+    FL_CHECK_TRUE(state.append(fl::span<const char>("hello", 5)));
+    state.finish(200, true, 0);
+    auto promise = fl::task::Promise<Response>::create();
+    FL_CHECK_FALSE(promise.is_completed()); // worker never owns a promise
+    FL_CHECK_TRUE(state.deliver(promise, 1));
+    FL_REQUIRE_TRUE(promise.is_resolved());
+    FL_CHECK_EQ(promise.value().text(), "hello");
+    FetchWorker truncated(0, 5000);
+    FL_CHECK_TRUE(truncated.header("content-length", "6"));
+    FL_CHECK_TRUE(truncated.append(fl::span<const char>("hello", 5)));
+    truncated.finish(200, false, 0);
+    FL_CHECK_TRUE(truncated.error != nullptr);
+    FetchWorker conflict(0, 5000);
+    FL_CHECK_TRUE(conflict.header("content-length", "5"));
+    FL_CHECK_FALSE(conflict.header("transfer-encoding", "chunked"));
+    FetchWorker oversized(0, 5000);
+    FL_CHECK_TRUE(oversized.header("content-length", "65537"));
+    FL_CHECK_FALSE(oversized.check_body_length(200));
+    FetchWorker limit(0, 5000);
+    fl::string body(65536, 'x');
+    FL_CHECK_TRUE(limit.append(fl::span<const char>(body.c_str(), body.size())));
+    FL_CHECK_FALSE(limit.append(fl::span<const char>("x", 1)));
+    FetchWorker cancelled(0, 5000);
+    cancelled.cancel();
+    FL_CHECK_FALSE(cancelled.append(fl::span<const char>("x", 1)));
+    auto timeout = fl::task::Promise<Response>::create();
+    FetchWorker waiting(10, 5);
+    FL_CHECK_TRUE(waiting.deliver(timeout, 15));
+    FL_CHECK_TRUE(timeout.is_rejected());
+}
+
+FL_TEST_CASE("fetch worker refuses body allocation cleanly") {
+    fl::net::http::detail::FetchWorker state(0, 5000);
+    fl::string body(4096, 'x');
+    fl::libc_impl::set_malloc_hook([](size_t) { return false; });
+    bool accepted = state.append(fl::span<const char>(body.c_str(), body.size()));
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_CHECK_FALSE(accepted);
+    FL_CHECK_TRUE(state.error != nullptr);
+}
+
+FL_TEST_CASE("certificate dates validate UTC boundaries and calendar fields") {
+    using fl::net::http::detail::CertificateTime;
+    using fl::net::http::detail::certificate_dates_valid;
+    CertificateTime first{2038, 1, 19, 3, 14, 7};
+    CertificateTime last{2051, 12, 31, 23, 59, 59};
+    FL_CHECK_TRUE(certificate_dates_valid(first, last, first));
+    FL_CHECK_TRUE(certificate_dates_valid(first, last, last));
+    FL_CHECK_FALSE(certificate_dates_valid(first, last, {2038, 1, 19, 3, 14, 6}));
+    FL_CHECK_FALSE(certificate_dates_valid(first, last, {2052, 1, 1, 0, 0, 0}));
+    FL_CHECK_TRUE(certificate_dates_valid(first, last, {2040, 2, 29, 0, 0, 0}));
+    FL_CHECK_FALSE(certificate_dates_valid(first, last, {2039, 2, 29, 0, 0, 0}));
+    FL_CHECK_FALSE(certificate_dates_valid(last, first, first));
+    for (CertificateTime invalid : {CertificateTime{0, 1, 1, 0, 0, 0},
+         {10000, 1, 1, 0, 0, 0}, {2040, 0, 1, 0, 0, 0}, {2040, 13, 1, 0, 0, 0},
+         {2040, 1, 0, 0, 0, 0}, {2040, 4, 31, 0, 0, 0}, {2040, 1, 1, 24, 0, 0},
+         {2040, 1, 1, 0, 60, 0}, {2040, 1, 1, 0, 0, 60}, {2040, 1, 1, -1, 0, 0},
+         {2100, 2, 29, 0, 0, 0}}) {
+        FL_CHECK_FALSE(certificate_dates_valid(first, last, invalid));
+        FL_CHECK_FALSE(certificate_dates_valid(invalid, last, first));
+        FL_CHECK_FALSE(certificate_dates_valid(first, invalid, first));
+    }
+    FL_CHECK_TRUE(certificate_dates_valid({2000, 2, 29, 0, 0, 0}, {2400, 2, 29, 0, 0, 0}, {2400, 2, 29, 0, 0, 0}));
+}
+
+FL_TEST_CASE("fetch admission retains two workers through cancellation and DNS timeout") {
+    using namespace fl::net::http::detail;
+    FetchAdmission admission;
+    FL_CHECK_EQ(admission.acquire(), 0);
+    FL_CHECK_EQ(admission.acquire(), 1);
+    FL_CHECK_EQ(admission.acquire(), -1);
+    FetchWorker worker(100, 5);
+    auto promise = fl::task::Promise<fl::net::http::Response>::create();
+    bool called = false;
+    promise.catch_([&called](const fl::task::Error&) { called = true; });
+    FL_CHECK_FALSE(worker.deliver(promise, 104));
+    FL_CHECK_TRUE(worker.deliver(promise, 105));
+    FL_CHECK_TRUE(called);
+    FL_CHECK_TRUE(worker.cancelled.load());
+    FL_CHECK_FALSE(worker.done.load()); // simulated DNS is still stuck
+    FL_CHECK_EQ(admission.acquire(), -1); // timeout does not release its stack
+    worker.finish(0, false, 105);
+    admission.release(0); // release only after the worker has returned
+    FL_CHECK_EQ(admission.acquire(), 0);
+    admission.release(-1);
+    admission.release(2);
+    FL_CHECK_EQ(admission.acquire(), -1);
+}
+
+FL_TEST_CASE("fake fetch transport publishes only to the loop and survives a dropped promise") {
+    using namespace fl::net::http;
+    using namespace fl::net::http::detail;
+    struct Transport {
+        int step = 0;
+        void poll(FetchWorker& state) {
+            if (step++ == 0) return; // DNS has not returned
+            if (!state.header("Content-Length", "2") || !state.append(fl::span<const char>("ok", 2))) {
+                state.finish(0, false, 0); return;
+            }
+            state.finish(200, true, 0);
+        }
+    } transport;
+    auto worker = fl::make_shared<FetchWorker>(0, 5000);
+    auto promise = fl::task::Promise<Response>::create();
+    auto producer = promise;
+    bool called = false;
+    promise.then([&called](const Response&) { called = true; });
+    promise.clear(); // dropped consumer; producer/worker keep request alive
+    transport.poll(*worker);
+    FL_CHECK_FALSE(worker->done.load());
+    transport.poll(*worker);
+    FL_CHECK_TRUE(worker->done.load());
+    FL_CHECK_FALSE(called);
+    FL_CHECK_FALSE(producer.is_completed());
+    FL_CHECK_TRUE(worker->deliver(producer, 1));
+    FL_CHECK_TRUE(called);
+    FL_REQUIRE_TRUE(producer.is_resolved());
+    FL_CHECK_EQ(producer.value().text(), "ok");
+}
+
+FL_TEST_CASE("fetch poll never releases a request before delivering its result") {
+    using namespace fl::net::http;
+    using namespace fl::net::http::detail;
+    // The worker may finish between any two reads in poll(). Race it for real.
+    int lost = 0;
+    for (int i = 0; i < 5000; ++i) {
+        FetchWorker state(0, 5000);
+        auto promise = fl::task::Promise<Response>::create();
+        fl::atomic<bool> go{false};
+        fl::thread worker([&state, &go]() {
+            while (!go.load()) {}
+            state.finish(204, true, 0);
+            state.exited.store(true);
+        });
+        go.store(true);
+        while (!state.poll(promise, 1)) {}
+        if (!promise.is_resolved()) ++lost;
+        worker.join();
+    }
+    FL_CHECK_EQ(lost, 0);
+}
+
+FL_TEST_CASE("fetch response metadata is bounded and allocation refusal is clean") {
+    using fl::net::http::detail::FetchWorker;
+    FetchWorker bounded(0, 5000);
+    fl::string value(8192, 'v');
+    FL_CHECK_TRUE(bounded.header("x-one", value));
+    FL_CHECK_FALSE(bounded.header("x-two", value));
+    FetchWorker empty(0, 5000);
+    FL_CHECK_FALSE(empty.header("", "value"));
+    FetchWorker injection(0, 5000);
+    FL_CHECK_FALSE(injection.header("x-header", "value\r\ninjected"));
+    static const char literal[] =
+        "This non-owning field forces a real allocation when copied into the "
+        "response metadata because it exceeds the string's inline storage.";
+    {
+        FetchWorker nodes(0, 5000);
+        fl::string name("x-node"), field("value");
+        HeaderRefusal refusal;
+        bool accepted = nodes.header(name, field);
+        refusal.reset();
+        FL_CHECK_FALSE(accepted);
+        FL_CHECK_TRUE(nodes.error != nullptr);
+    }
+    for (bool long_name : {false, true}) {
+        FetchWorker state(0, 5000);
+        fl::string name = long_name ? fl::string::from_literal(literal) : fl::string("x-header");
+        fl::string field = long_name ? fl::string("value") : fl::string::from_literal(literal);
+        fl::libc_impl::set_malloc_hook([](size_t) { return false; });
+        bool accepted = state.header(name, field);
+        fl::libc_impl::set_malloc_hook(nullptr);
+        FL_CHECK_FALSE(accepted);
+        FL_CHECK_TRUE(state.error != nullptr);
+    }
+}
+
+FL_TEST_CASE("fetch request copies and builders detect method body and URL allocation refusal") {
+    static const char literal[] =
+        "This non-owning input forces a real allocation when copied into request "
+        "options because it exceeds the string's inline storage.";
+    for (bool method : {false, true}) {
+        fl::net::http::RequestOptions source;
+        if (method) source.method = fl::string::from_literal(literal);
+        else source.body = fl::string::from_literal(literal);
+        fl::libc_impl::set_malloc_hook([](size_t) { return false; });
+        fl::net::http::RequestOptions copy(source);
+        fl::libc_impl::set_malloc_hook(nullptr);
+        FL_CHECK_FALSE(copy.headers_ok);
+    }
+    for (int field = 0; field < 3; ++field) {
+        auto value = fl::string::from_literal(literal);
+        fl::net::http::FetchOptions options("");
+        fl::libc_impl::set_malloc_hook([](size_t) { return false; });
+        if (field == 0) options.method(value);
+        if (field == 1) options.body(value);
+        if (field == 2) options = fl::net::http::FetchOptions(value);
+        fl::libc_impl::set_malloc_hook(nullptr);
+        FL_CHECK_FALSE(options.options().headers_ok);
     }
 }
 

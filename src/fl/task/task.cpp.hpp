@@ -134,10 +134,11 @@ public:
         // Release callbacks immediately to free captured variables (e.g. promises
         // holding response objects). Without this, captures survive until the
         // scheduler erases the task on its next update pass.
-        mThenCallback = {};
-        mCatchCallback = {};
         mHasThen = false;
         mHasCatch = false;
+        // A callback may cancel its own task. Destroying it now would free the
+        // captures it is still using, so executed() releases it instead.
+        if (mExecuting == 0) release_callbacks();
     }
 
     int id() const FL_NO_EXCEPT override { return mTaskId; }
@@ -169,13 +170,17 @@ public:
 
     void execute_then() FL_NO_EXCEPT override {
         if (mHasThen && mThenCallback) {
+            ++mExecuting;
             mThenCallback();
+            executed();
         }
     }
 
     void execute_catch(const Error& error) FL_NO_EXCEPT override {
         if (mHasCatch && mCatchCallback) {
+            ++mExecuting;
             mCatchCallback(error);
+            executed();
         }
     }
 
@@ -193,9 +198,19 @@ public:
     }
 
 private:
+    void release_callbacks() FL_NO_EXCEPT {
+        mThenCallback = {};
+        mCatchCallback = {};
+    }
+    // A counter, because a callback can pump the scheduler and run again.
+    void executed() FL_NO_EXCEPT {
+        if (--mExecuting == 0 && mCanceled && !mHasThen && !mHasCatch) release_callbacks();
+    }
+
     int mTaskId;
     TaskType mType;
     int mIntervalMs;
+    u16 mExecuting = 0;
     bool mCanceled = false;
     bool mAutoRegistered = false;
     bool mRunning = true;  // Time tasks start running immediately

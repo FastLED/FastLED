@@ -12,8 +12,11 @@
 /// FetchOptions::timeout() bounds the whole native request, defaulting to 5 s.
 /// Native chunked response bodies are decoded. Windows HTTPS currently fails
 /// with an OpenSSL availability error; a Schannel backend is not implemented.
-/// Browser fetch uses the browser's TLS support. Embedded fetch is still a
-/// 501 stub. Native TLS support does not add code to embedded builds.
+/// Browser fetch uses the browser's TLS support. ESP32 fetch checks
+/// certificates against the SDK's bundle and needs the clock to be set first;
+/// call fl::task::run() from loop() so results arrive. ESP32-P4, ESP32-H2,
+/// ESP32 builds on ESP-IDF 6, and other embedded targets answer 501. Sketches
+/// that never call fetch do not link any of it.
 ///
 /// @code
 /// #include "fl/net/http.h"

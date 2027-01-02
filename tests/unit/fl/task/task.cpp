@@ -3,6 +3,7 @@
 #include "test.h"
 #include "FastLED.h"
 #include "fl/task/task.h"
+#include "fl/stl/shared_ptr.h"
 #include "fl/task/executor.h"
 #include "fl/system/engine_events.h"
 #include "fl/stl/chrono.h"
@@ -11,6 +12,7 @@
 #include "fl/stl/function.h"
 #include "fl/stl/move.h"
 #include "fl/stl/vector.h"
+#include "fl/stl/malloc.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -400,6 +402,51 @@ FL_TEST_CASE("timer dispatch tolerates scheduler mutation [task]") {
     }
 
     scheduler.clear_all_tasks();
+}
+
+FL_TEST_CASE("a task that cancels itself keeps its captures until it returns") {
+    struct Probe {
+        bool* destroyed;
+        explicit Probe(bool* flag) : destroyed(flag) {}
+        ~Probe() { *destroyed = true; }
+    };
+    auto& scheduler = fl::task::Scheduler::instance();
+    scheduler.clear_all_tasks();
+    bool destroyed = false;
+    bool destroyed_while_running = true;
+    int runs = 0;
+    auto handle = fl::make_shared<fl::task::Handle>();
+    {
+        auto probe = fl::make_shared<Probe>(&destroyed);
+        *handle = fl::task::every_ms(0).then([probe, handle, &destroyed_while_running, &runs]() {
+            ++runs;
+            handle->cancel();
+            destroyed_while_running = *probe->destroyed;
+        });
+    }
+    scheduler.add_task(*handle);
+    scheduler.update();
+    FL_CHECK_EQ(runs, 1);
+    FL_CHECK_FALSE(destroyed_while_running);
+    FL_CHECK_TRUE(destroyed); // Released as soon as the callback returned.
+    scheduler.update();
+    FL_CHECK_EQ(runs, 1);
+    scheduler.clear_all_tasks();
+}
+
+FL_TEST_CASE("Scheduler reports refused queue allocation") {
+    auto& scheduler = fl::task::Scheduler::instance();
+    scheduler.clear_all_tasks();
+    fl::vector<fl::task::Handle> handles;
+    for (int i = 0; i < 1024; ++i) handles.push_back(fl::task::every_ms(1));
+    bool rejected = false;
+    fl::libc_impl::set_malloc_hook([](size_t) { return false; });
+    for (auto& handle : handles) {
+        if (scheduler.add_task(handle) == 0) { rejected = true; break; }
+    }
+    fl::libc_impl::set_malloc_hook(nullptr);
+    scheduler.clear_all_tasks();
+    FL_CHECK_TRUE(rejected);
 }
 
 } // FL_TEST_FILE
