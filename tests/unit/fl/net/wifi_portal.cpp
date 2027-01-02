@@ -2,6 +2,7 @@
 
 #include "fl/net/link/protocol.h"
 #include "fl/net/wifi_portal.h"
+#include "fl/net/wifi_portal/crypto.h"
 #include "fl/net/wifi_portal/protocol.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/span.h"
@@ -365,20 +366,21 @@ FL_TEST_CASE("wifi_portal - PeerTable selection, dedup, generation tracking, and
     FL_CHECK_EQ(pt.countNeedingWifi(), 2u);
 
     PeerInfo next;
-    FL_REQUIRE(pt.nextUnsharedSetupPeer(next));
+    PeerHealScheduler sched;
+    FL_REQUIRE(sched.selectPeer(pt, 1200u, true, next));
     FL_CHECK_EQ(fl::strcmp(next.mName, "Demo"), 0);
 
     pt.markShared("FastLED-Demo-Setup", 1u);
     FL_CHECK_EQ(pt.countShared(), 1u);
-    FL_REQUIRE(pt.nextUnsharedSetupPeer(next));
+    FL_REQUIRE(sched.selectPeer(pt, 1200u, true, next));
     FL_CHECK_EQ(fl::strcmp(next.mName, "Hallway"), 0);
 
     pt.markShared("FastLED-Hallway-Setup", 1u);
-    FL_CHECK(!pt.nextUnsharedSetupPeer(next));
+    FL_CHECK(!sched.selectPeer(pt, 1200u, true, next));
 
     pt.resetSharedForGeneration(2u);
     FL_CHECK_EQ(pt.countShared(), 0u);
-    FL_CHECK(pt.nextUnsharedSetupPeer(next));
+    FL_CHECK(sched.selectPeer(pt, 1200u, true, next));
 
     pt.pruneExpired(100000u, 90000u);
     FL_CHECK_EQ(pt.count(), 0u);
@@ -462,7 +464,8 @@ FL_TEST_CASE("wifi_portal - Link and portal use the same pairing key") {
 
 FL_TEST_CASE("wifi_portal - one-shot encrypted credential handoff") {
     u8 key[32] = {1}, wrong[32] = {2};
-    WifiChallenge server, client;
+    WifiChallengeSet server;
+    WifiChallenge client;
     char reply[kChallengeBufCap], post[kPeerPostBufCap];
     Credentials src, dst;
     CredentialTable table;
@@ -494,16 +497,18 @@ FL_TEST_CASE("wifi_portal - one-shot encrypted credential handoff") {
     char extra[kPeerPostBufCap];
     FL_CHECK_FALSE(client.seal(key, "Demo", src, 2, extra));
     for (const char* field : {"v","from","client","nonce","box"}) {
-        WifiChallenge attempt = server;
+        WifiChallengeSet attempt = server;
         char* p = const_cast<char*>(fl::strstr(post, field));  // ok const cast: post is a mutable local buffer
         FL_REQUIRE(p);
         p += fl::strlen(field) + (field[0] == 'v' ? 2 : 3);
         *p ^= 1;
         FL_CHECK_FALSE(attempt.open(key, asBytes(post), 2, table, dst));
         *p ^= 1;
-        FL_CHECK_FALSE(attempt.open(key, asBytes(post), 2, table, dst));
+        // Only a handoff that names the challenge uses it up.
+        const bool named = !fl::strcmp(field,"from") || !fl::strcmp(field,"box");
+        FL_CHECK_EQ(attempt.open(key, asBytes(post), 2, table, dst), !named);
     }
-    WifiChallenge attempt = server;
+    WifiChallengeSet attempt = server;
     FL_CHECK_FALSE(attempt.open({}, asBytes(post), 2, table, dst));
     attempt = server;
     FL_CHECK_FALSE(attempt.open(wrong, asBytes(post), 2, table, dst));
@@ -532,7 +537,7 @@ FL_TEST_CASE("wifi_portal - one-shot encrypted credential handoff") {
     FL_REQUIRE(client.verify(key, "Kitchen", meshNonce, asBytes(reply)));
     FL_CHECK_EQ(client.seal(key, "Demo", src, 0, post), n);
     FL_REQUIRE(server.open(key, asBytes(post), 4, table, dst));
-    FL_CHECK(dst.mShareChoiceMade);
+    FL_CHECK_FALSE(dst.mShareChoiceMade);
     FL_CHECK_FALSE(dst.mShareWithPeers);
     FL_CHECK_EQ(fl::strcmp(src.mPass, dst.mPass), 0);
 }
@@ -549,7 +554,8 @@ FL_TEST_CASE("wifi_portal - a sibling cannot evict private records from a full t
     fl::memcpy(incoming.mSsid, "Guest", 6);
     fl::memcpy(incoming.mPass, "replacement", 12);
     u8 key[32] = {1};
-    WifiChallenge server, client;
+    WifiChallengeSet server;
+    WifiChallenge client;
     char reply[kChallengeBufCap], post[kPeerPostBufCap];
     FL_REQUIRE(server.issue(key,"Kitchen",meshClient,meshNonce,1,reply));
     FL_REQUIRE(client.verify(key,"Kitchen",meshClient,asBytes(reply)));
@@ -567,7 +573,7 @@ FL_TEST_CASE("wifi_portal - lost ACK retry uses new keys and rotation discards p
     const char* responder = "BBBBBBBBBBBBBBBBBB";
     u8 first[32];
     for (u32 now : {1u, 12001u}) {
-        FL_REQUIRE(a.start(key,initiator,responder,now,ga,meshRandom,wire));
+        FL_REQUIRE(a.start(key, initiator, responder, "2", MeshStart::REQUEST, now, ga, meshRandom,wire));
         FL_REQUIRE(parsePeerPacket(asBytes(wire),packet));
         FL_REQUIRE_EQ(b.receive(key,responder,packet,"1",now,gb,meshRandom,reply,plain),
                       MeshAction::REPLY);
@@ -602,7 +608,7 @@ FL_TEST_CASE("wifi_portal - lost ACK retry uses new keys and rotation discards p
         FL_CHECK_FALSE(a.sealMessage(initiator,responder,max_payload,now,wire));
         FL_CHECK_EQ(live->mTxSeq,0xfffffffeu);
     }
-    FL_REQUIRE(a.start(key,initiator,responder,12002,ga,meshRandom,wire));
+    FL_REQUIRE(a.start(key, initiator, responder, "2", MeshStart::REQUEST, 12002, ga, meshRandom,wire));
     FL_REQUIRE(parsePeerPacket(asBytes(wire),packet));
     FL_REQUIRE_EQ(b.receive(key,responder,packet,"1",12002,gb,meshRandom,reply,plain),MeshAction::REPLY);
     FL_REQUIRE(parsePeerPacket(asBytes(reply),packet));
@@ -635,8 +641,8 @@ FL_TEST_CASE("wifi_portal - encrypted LAN packets and authenticated recovery") {
     char plain[kMaxPeerMessageLen + 1] = {};
     PeerPacket c, r, p;
     using Action = MeshAction;
-    FL_CHECK_FALSE(a.start({}, "A", "B", 1, ga, meshRandom, wire));
-    const size_t started = a.start(key, "A", "B", 1, ga, meshRandom, wire);
+    FL_CHECK_FALSE(a.start({}, "A", "B", "2", MeshStart::REQUEST, 1, ga, meshRandom, wire));
+    const size_t started = a.start(key, "A", "B", "2", MeshStart::REQUEST, 1, ga, meshRandom, wire);
     FL_REQUIRE(started);
     FL_REQUIRE(parsePeerPacket(asBytes(wire), c));
     auto receiveB = [&](const PeerPacket& packet) {
@@ -701,6 +707,10 @@ FL_TEST_CASE("wifi_portal - encrypted LAN packets and authenticated recovery") {
     FL_CHECK_EQ(b.receive(key,"B",beacon,"9",4,gb,meshRandom,reply,plain), Action::CHALLENGE);
     FL_REQUIRE(b.findEstablished("A"));
     FL_CHECK_EQ(fl::strcmp(b.findEstablished("A")->mIp,"1"),0);
+    FL_CHECK_EQ(receiveB(c), Action::DROP);  // Already answered
+    FL_CHECK_EQ(b.countPending(),0);
+    FL_REQUIRE(a.start(key, "A", "B", "2", MeshStart::REQUEST, 4, ga, meshRandom, wire));
+    FL_REQUIRE(parsePeerPacket(asBytes(wire), c));
     FL_REQUIRE_EQ(receiveB(c), Action::REPLY);
     FL_CHECK_EQ(b.countPending(),1);
     FL_CHECK_EQ(b.countEstablished(),1);
@@ -715,7 +725,7 @@ FL_TEST_CASE("wifi_portal - encrypted LAN packets and authenticated recovery") {
     FL_CHECK_EQ(fl::strcmp(plain,payload),0);
     PeerSessionTable reboot;
     PeerFloodGuard gc;
-    FL_REQUIRE_EQ(reboot.receive(key,"A",p,"2",7,gc,meshRandom,reply,plain),Action::REPLY);
+    FL_REQUIRE_EQ(reboot.receive(key,"A",p,"1",7,gc,meshRandom,reply,plain),Action::REPLY);
     FL_REQUIRE(parsePeerPacket(asBytes(reply),r));
     FL_CHECK_EQ(r.mType,PeerPacketType::REKEY);
     ++r.mSeq;
@@ -740,7 +750,7 @@ FL_TEST_CASE("wifi_portal - DENY requires an active matching challenge") {
         peer[1] += i;
         FL_REQUIRE(b.upsertEstablished(peer,"1",key,meshNonce,1));
     }
-    const size_t started = a.start(key,"A","B",1,ga,meshRandom,wire);
+    const size_t started = a.start(key, "A", "B", "2", MeshStart::REQUEST, 1, ga, meshRandom,wire);
     FL_REQUIRE(started);
     FL_REQUIRE(parsePeerPacket(asBytes(wire),c));
     FL_REQUIRE_EQ(b.receive(key,"B",c,"1",2,gb,meshRandom,reply,plain), MeshAction::REPLY);
@@ -884,10 +894,10 @@ FL_TEST_CASE("wifi_portal - bidirectional P2P session key exchange and 8-device 
             FL_CHECK(guard.allowGlobalHandshake(200000u));
         }
         FL_CHECK(!guard.allowGlobalHandshake(200100u));
-        for (u8 i = 0u; i < kGlobalMaxRekeysPerWindow; ++i) {
-            FL_CHECK(guard.allowGlobalRekey(200000u));
-        }
-        FL_CHECK(!guard.allowGlobalRekey(200100u));
+        FL_CHECK(guard.allowRekeyReply("Kitchen", "192.168.1.50", 200000u));
+        FL_CHECK(!guard.allowRekeyReply("Kitchen", "192.168.1.50", 200100u));
+        FL_CHECK(guard.allowRekeyReply("Kitchen", "192.168.1.51", 200100u));
+        FL_CHECK(guard.allowRekeyReply("Kitchen", "192.168.1.50", 200000u + kRekeyReplyIntervalMs));
 
         // Per-peer exponential rejoin backoff on busy/deny
         guard.recordPeerBackoff("BusyNode", 300000u);
@@ -936,19 +946,19 @@ FL_TEST_CASE("wifi_portal - bidirectional P2P session key exchange and 8-device 
         pt.upsertSetupPeer("Hallway", "FastLED-Hallway-Setup", -58, first_scan);
         pt.upsertSetupPeer("Garage", "FastLED-Garage-Setup", -74, first_scan);
         PeerInfo chosen;
-        FL_REQUIRE(sched.selectDistressedPeer(pt, first_scan, chosen));
+        FL_REQUIRE(sched.selectPeer(pt, first_scan, false, chosen));
         FL_CHECK_EQ(fl::strcmp(chosen.mApSsid, "FastLED-Hallway-Setup"), 0);
 
         // Failed / evil-twin challenge puts Hallway on exponential cooldown -> picks Garage next
-        sched.recordAttempt("FastLED-Hallway-Setup", false, first_scan, opts.peer_heal_cooldown_ms);
+        sched.recordAttempt("FastLED-Hallway-Setup", HealOutcome::FAILED, first_scan, opts.peer_heal_cooldown_ms);
         FL_CHECK(sched.isOnCooldown("FastLED-Hallway-Setup", first_scan + 10000u));
-        FL_REQUIRE(sched.selectDistressedPeer(pt, first_scan + 10000u, chosen));
+        FL_REQUIRE(sched.selectPeer(pt, first_scan + 10000u, false, chosen));
         FL_CHECK_EQ(fl::strcmp(chosen.mApSsid, "FastLED-Garage-Setup"), 0);
 
         // Second consecutive failure doubles cooldown (180 s -> 360 s)
         const u32 t2 = first_scan + opts.peer_heal_cooldown_ms + 100u;
         FL_CHECK(!sched.isOnCooldown("FastLED-Hallway-Setup", t2));
-        sched.recordAttempt("FastLED-Hallway-Setup", false, t2, opts.peer_heal_cooldown_ms);
+        sched.recordAttempt("FastLED-Hallway-Setup", HealOutcome::FAILED, t2, opts.peer_heal_cooldown_ms);
         FL_CHECK(sched.isOnCooldown("FastLED-Hallway-Setup", t2 + 250000u));
         FL_CHECK(!sched.isOnCooldown("FastLED-Hallway-Setup", t2 + 360001u));
     }
@@ -988,12 +998,12 @@ FL_TEST_CASE("wifi_portal - recovery limits and timer rollover") {
         FL_CHECK(!guard.isPeerBackedOff("Busy", 12000u));
 
         PeerHealScheduler sched;
-        sched.recordAttempt("Setup", false, 0u, 1000u);
+        sched.recordAttempt("Setup", HealOutcome::FAILED, 0u, 1000u);
         sched.prune(1100u);
         FL_CHECK(!sched.isOnCooldown("Setup", 1100u));
-        sched.recordAttempt("Setup", false, 1100u, 1000u);
+        sched.recordAttempt("Setup", HealOutcome::FAILED, 1100u, 1000u);
         FL_CHECK(sched.isOnCooldown("Setup", 2200u));
-        sched.recordAttempt("Setup", true, 3200u, 1000u);
+        sched.recordAttempt("Setup", HealOutcome::DELIVERED, 3200u, 1000u);
         FL_CHECK(!sched.isOnCooldown("Setup", 4200u));
     }
 }
@@ -1406,6 +1416,860 @@ FL_TEST_CASE("wifi_portal - share choice parsing and status flag") {
     char json[1024];
     FL_REQUIRE(formatStatusJson(snap, json, sizeof(json)) > 0u);
     FL_CHECK(fl::strstr(json, "\"can_share\":false") != nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// Attacks by someone without the fleet key. Each packet goes through the same
+// two calls as on the ESP32: parsePeerPacket() and PeerSessionTable::receive().
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr const char* kIpA = "10.0.0.1";
+constexpr const char* kIpB = "10.0.0.2";
+constexpr const char* kStranger = "10.0.0.66";
+const u8 kFleet[32] = {7};
+
+struct MeshNode {
+    const char* name;
+    const char* ip;
+    PeerSessionTable table;
+    PeerFloodGuard guard;
+    char out[kBeaconBufCap] = {};
+    char plain[kMaxPeerMessageLen + 1] = {};
+    MeshRandom random = meshRandom;
+
+    MeshNode(const char* node_name, const char* node_ip) FL_NO_EXCEPT : name(node_name), ip(node_ip) {}
+
+    bool start(const char* peer, const char* to, u32 now, MeshStart why = MeshStart::REQUEST) {
+        return table.start(kFleet, name, peer, to, why, now, guard, random, out) != 0;
+    }
+    MeshAction rx(const char* wire, const char* from, u32 now) {
+        PeerPacket packet;
+        out[0] = 0;
+        if (!parsePeerPacket(asBytes(wire), packet)) return MeshAction::DROP;
+        return table.receive(kFleet, name, packet, from, now, guard, random, out, plain);
+    }
+    MeshAction beacon(const char* from_name, const char* from, u32 now) {
+        char wire[kBeaconBufCap];
+        formatBeaconJson(from_name, from, -50, wire, sizeof(wire));
+        return rx(wire, from, now);
+    }
+};
+
+struct Wire {
+    char text[kBeaconBufCap] = {};
+    Wire() FL_NO_EXCEPT = default;
+    explicit Wire(const char* s) FL_NO_EXCEPT { fl::memcpy(text, s, fl::strlen(s) + 1); }
+};
+
+// Answer a CHALLENGE that `a` has just written to a.out.
+bool finish(MeshNode& a, MeshNode& b, u32 now) {
+    Wire w(a.out);
+    if (b.rx(w.text, a.ip, now) != MeshAction::REPLY) return false;
+    w = Wire(b.out);
+    if (a.rx(w.text, b.ip, now) != MeshAction::OPEN_REPLY) return false;
+    w = Wire(a.out);
+    return b.rx(w.text, a.ip, now) == MeshAction::OPEN;
+}
+
+bool connect(MeshNode& a, MeshNode& b, u32 now) {
+    return a.start(b.name, b.ip, now) && finish(a, b, now);
+}
+
+bool delivers(MeshNode& a, MeshNode& b, u32 now) {
+    return a.table.sealMessage(a.name, b.name, "hello", now, a.out) &&
+           b.rx(Wire(a.out).text, a.ip, now) == MeshAction::MESSAGE &&
+           !fl::strcmp(b.plain, "hello");
+}
+
+bool sameKeys(const MeshNode& a, const MeshNode& b) {
+    const auto* x = a.table.findEstablished(b.name);
+    const auto* y = b.table.findEstablished(a.name);
+    return x && y && constantTimeEquals(x->mSend, y->mReceive) &&
+           constantTimeEquals(x->mReceive, y->mSend);
+}
+
+const char* kGarbage = "{\"t\":\"fl_msg\",\"from\":\"A\",\"to\":\"B\",\"seq\":1,"
+                       "\"box\":\"00000000000000000000000000000000\"}";
+
+// True if `secret` is in `json`, as text or inside any run of hex digits.
+bool leaks(const char* json, const char* secret) {
+    if (fl::strstr(json, secret)) return true;
+    const size_t want = fl::strlen(secret);
+    for (const char* p = json; *p; ++p) {
+        size_t n = 0;
+        for (; n < want; ++n) {
+            char two[3] = {p[2 * n], 0, 0};
+            if (!two[0]) break;
+            two[1] = p[2 * n + 1];
+            u8 value = 0;
+            if (!hexToBytes(two, {&value, 1}) || value != static_cast<u8>(secret[n])) break;
+        }
+        if (n == want) return true;
+    }
+    return false;
+}
+
+Credentials credentials(const char* ssid, const char* pass) {
+    Credentials c;
+    fl::memcpy(c.mSsid, ssid, fl::strlen(ssid) + 1);
+    fl::memcpy(c.mPass, pass, fl::strlen(pass) + 1);
+    return c;
+}
+
+// One sibling, from challenge to sealed box.
+struct Helper {
+    char client[33] = {}, nonce[33] = {}, reply[kChallengeBufCap] = {}, post[kPeerPostBufCap] = {};
+    bool ask(WifiChallengeSet& page, u32 now) {
+        return meshRandom(client) && meshRandom(nonce) &&
+               page.issue(kFleet, "Kitchen", client, nonce, now, reply) != 0;
+    }
+    bool box(const Credentials& creds, u8 hops, const char* from = "Demo") {
+        WifiChallenge mine;
+        return mine.verify(kFleet, "Kitchen", client, asBytes(reply)) &&
+               mine.seal(kFleet, from, creds, hops, post) != 0;
+    }
+};
+
+}  // namespace
+
+FL_TEST_CASE("wifi_portal mesh - forged packets never block verified traffic") {
+    FL_SUBCASE("42 forged beacons an hour") {
+        MeshNode a("A", kIpA), b("B", kIpB);
+        FL_REQUIRE(connect(a, b, 1000));
+        int delivered = 0, sent = 0;
+        for (u32 now = 2000; now < 3600000u; now += 1000) {
+            if (!b.guard.isIpQuarantined(kIpA, now)) {
+                for (const char* n : {"X1", "X2", "X3"}) b.beacon(n, kIpA, now);
+            }
+            if (now % 10000 == 0) {
+                ++sent;
+                delivered += delivers(a, b, now);
+            }
+        }
+        FL_CHECK_EQ(delivered, sent);
+    }
+    FL_SUBCASE("handshakes verify while the address is quarantined") {
+        MeshNode a("A", kIpA), b("B", kIpB);
+        for (const char* n : {"X1", "X2", "X3"}) {
+            a.beacon(n, kIpB, 900);
+            b.beacon(n, kIpA, 900);
+        }
+        FL_REQUIRE(a.guard.isIpQuarantined(kIpB, 1000));
+        FL_REQUIRE(b.guard.isIpQuarantined(kIpA, 1000));
+        FL_CHECK(connect(a, b, 1000));
+        b.table.clear();
+        // REKEY after a restart passes as well.
+        FL_REQUIRE(a.table.sealMessage("A", "B", "x", 7000, a.out));
+        FL_REQUIRE_EQ(b.rx(Wire(a.out).text, kIpA, 7000), MeshAction::REPLY);
+        FL_REQUIRE_EQ(a.rx(Wire(b.out).text, kIpB, 7000), MeshAction::CHALLENGE);
+        FL_CHECK(finish(a, b, 7000));
+    }
+    FL_SUBCASE("two messages a second all arrive and are not counted") {
+        MeshNode a("A", kIpA), b("B", kIpB);
+        FL_REQUIRE(connect(a, b, 1000));
+        for (u32 now = 12000; now < 72000; now += 500) FL_CHECK(delivers(a, b, now));
+        FL_CHECK_FALSE(b.guard.isIpQuarantined(kIpA, 72000));
+        FL_CHECK_EQ(b.guard.droppedPackets(), 0u);
+    }
+    FL_SUBCASE("packets that fail authentication are counted") {
+        MeshNode a("A", kIpA), b("B", kIpB);
+        FL_REQUIRE(connect(a, b, 1000));
+        for (u32 i = 0; i < 20; ++i) b.rx(kGarbage, kStranger, 2000 + i);
+        FL_CHECK(b.guard.isIpQuarantined(kStranger, 2100));
+        FL_CHECK(delivers(a, b, 2100));
+    }
+}
+
+FL_TEST_CASE("wifi_portal mesh - forged beacons do not starve handshakes") {
+    FL_SUBCASE("four forged beacons per 10 s") {
+        MeshNode a("A", kIpA), b("B", kIpB);
+        int opened = 0, tries = 0;
+        for (u32 now = 1000; now < 600000u; now += 100) {
+            if ((now - 1000) % 10100 == 0) {
+                a.beacon("z1", kStranger, now);
+                a.beacon("z2", kStranger, now);
+                a.beacon("z3", "10.0.0.67", now);
+                a.beacon("z4", "10.0.0.67", now);
+            }
+            if (now % 10000 == 500) {
+                ++tries;
+                a.table.remove("B");
+                b.table.clear();
+                opened += a.beacon("B", kIpB, now) == MeshAction::CHALLENGE && finish(a, b, now);
+            }
+        }
+        FL_CHECK_EQ(opened, tries);
+    }
+    FL_SUBCASE("one slot stays free for requests, old beacon slots are evicted") {
+        MeshNode a("A", kIpA);
+        const char* names[] = {"z1", "z2", "z3", "z4"};
+        const char* ips[] = {"1.0.0.1", "1.0.0.2", "1.0.0.3", "1.0.0.4"};
+        for (int i = 0; i < 4; ++i) {
+            FL_CHECK_EQ(a.beacon(names[i], ips[i], 1000),
+                        i < 3 ? MeshAction::CHALLENGE : MeshAction::BEACON);
+        }
+        FL_CHECK(a.start("Sketch", "10.0.0.9", 1000));
+        FL_CHECK_FALSE(a.start("Sketch2", "10.0.0.10", 1100));
+        FL_CHECK_EQ(a.beacon("B", kIpB, 1000 + kHandshakeEvictMs - 1), MeshAction::BEACON);
+        FL_CHECK_EQ(a.beacon("C", "10.0.0.3", 1000 + kHandshakeEvictMs), MeshAction::CHALLENGE);
+        FL_CHECK(a.start("Sketch2", "10.0.0.10", 1000 + kHandshakeEvictMs));
+    }
+    FL_SUBCASE("one address gets one handshake per retry interval") {
+        MeshNode a("A", kIpA);
+        FL_CHECK_EQ(a.beacon("z1", kStranger, 1000), MeshAction::CHALLENGE);
+        FL_CHECK_EQ(a.beacon("z2", kStranger, 1000), MeshAction::BEACON);
+        FL_CHECK_EQ(a.beacon("z3", "10.0.0.67", 1000), MeshAction::CHALLENGE);
+        FL_CHECK_EQ(a.beacon("z2", kStranger, 1000 + kHandshakeRetryMs), MeshAction::CHALLENGE);
+    }
+    FL_SUBCASE("a real name at another address") {
+        MeshNode a("A", kIpA), b("B", kIpB);
+        FL_REQUIRE_EQ(a.beacon("B", kStranger, 1000), MeshAction::CHALLENGE);
+        FL_REQUIRE_EQ(a.beacon("B", kIpB, 1001), MeshAction::CHALLENGE);
+        FL_CHECK(finish(a, b, 1002));
+        FL_CHECK(delivers(b, a, 1003));
+    }
+}
+
+FL_TEST_CASE("wifi_portal mesh - replayed CHALLENGE") {
+    MeshNode a("A", kIpA), b("B", kIpB), c("C", "10.0.0.3");
+    FL_REQUIRE(a.start("B", kIpB, 1000));
+    const Wire old(a.out);
+    FL_REQUIRE(finish(a, b, 1000));
+
+    FL_SUBCASE("costs the responder nothing") {
+        for (u32 i = 0; i < 8; ++i) b.rx(old.text, kStranger, 2000 + i);
+        FL_CHECK_EQ(b.table.countPending(), 0u);
+        FL_CHECK(delivers(a, b, 2100));
+    }
+    FL_SUBCASE("after a restart it is answered once, and others still connect") {
+        b.table.clear();
+        int answered = 0;
+        for (u32 i = 0; i < 8; ++i) answered += b.rx(old.text, kStranger, 3000 + i) == MeshAction::REPLY;
+        FL_CHECK_EQ(answered, 1);
+        FL_CHECK(connect(c, b, 3100));
+        FL_CHECK(connect(a, b, 7000));
+        FL_CHECK(b.start("Z", "10.0.0.5", 7000));
+    }
+    FL_SUBCASE("does not displace a handshake in flight, from any address") {
+        for (const char* source : {kStranger, kIpA}) {
+            a.table.clear();
+            b.table.clear();
+            FL_REQUIRE(a.start("B", kIpB, 300000));
+            FL_REQUIRE_EQ(b.rx(Wire(a.out).text, kIpA, 300000), MeshAction::REPLY);
+            const Wire response(b.out);
+            FL_CHECK_EQ(b.rx(old.text, source, 300001), MeshAction::REPLY);
+            FL_REQUIRE_EQ(a.rx(response.text, kIpB, 300002), MeshAction::OPEN_REPLY);
+            FL_CHECK_EQ(b.rx(Wire(a.out).text, kIpA, 300003), MeshAction::OPEN);
+            FL_CHECK(sameKeys(a, b));
+        }
+    }
+    FL_SUBCASE("does not end our own handshake") {
+        b.table.clear();
+        a.table.clear();
+        FL_REQUIRE(b.start("A", kIpA, 300000));
+        const Wire own(b.out);
+        b.rx(old.text, kIpA, 300001);
+        FL_REQUIRE_EQ(a.rx(own.text, kIpB, 300002), MeshAction::REPLY);
+        FL_REQUIRE_EQ(b.rx(Wire(a.out).text, kIpA, 300003), MeshAction::OPEN_REPLY);
+        FL_CHECK_EQ(a.rx(Wire(b.out).text, kIpB, 300004), MeshAction::OPEN);
+        FL_CHECK(sameKeys(a, b));
+    }
+    FL_SUBCASE("answers are budgeted per name, apart from our own handshakes") {
+        b.table.clear();
+        PeerPacket packet;
+        int answered = 0;
+        for (u32 i = 0; i < 10; ++i) {
+            MeshNode again("A", kIpA);
+            FL_REQUIRE(again.start("B", kIpB, 400000));
+            FL_REQUIRE(parsePeerPacket(asBytes(again.out), packet));
+            answered += b.rx(again.out, kStranger, 400000) == MeshAction::REPLY;
+        }
+        FL_CHECK(answered <= static_cast<int>(kMaxPendingPeerSessions));
+        for (u8 i = 0; i < kGlobalMaxHandshakesPerWindow; ++i) FL_CHECK(b.guard.allowGlobalHandshake(400000));
+        FL_CHECK(connect(c, b, 400000 + kPendingHoldMs));
+        PeerFloodGuard guard;
+        for (u8 i = 0; i < kMaxResponsesPerPeer; ++i) FL_CHECK(guard.allowResponse("A", 1));
+        FL_CHECK_FALSE(guard.allowResponse("A", 2));
+        FL_CHECK(guard.allowResponse("B", 2));
+        FL_CHECK(guard.allowResponse("A", 1 + kFloodBurstWindowMs));
+    }
+}
+
+FL_TEST_CASE("wifi_portal mesh - crossed handshakes settle on one key") {
+    // Both ends start at once. The seed picks which way the next packet goes, and
+    // from 128 up it also reorders packets on one path. Packet number `lost` is
+    // dropped. Then ordinary traffic runs and must repair what is left, both if
+    // the network changes its habits and if it keeps reordering the same way.
+    for (bool same_order : {true, false})
+    for (int lost = -1; lost < 6; ++lost) {
+        for (u32 seed = 0; seed < 256; ++seed) {
+            const bool reorder = seed >= 128;
+            if (!same_order && !reorder) continue;
+            MeshNode a("A", kIpA), b("B", kIpB);
+            struct Item {
+                Wire wire;
+                bool to_a = false;
+            };
+            Item queue[16];
+            size_t n = 0;
+            int count = 0;
+            u32 now = 1000;
+            const auto send = [&](MeshNode& from) {
+                if (from.out[0] && n < 16 && count++ != lost) {
+                    queue[n].wire = Wire(from.out);
+                    queue[n++].to_a = &from == &b;
+                }
+                from.out[0] = 0;
+            };
+            const auto drain = [&](u32 order) {
+                while (n) {
+                    size_t pick = 0;
+                    if (reorder) pick = (order & 1u) ? n - 1 : 0;
+                    else while (pick + 1 < n && queue[pick].to_a != ((order & 1u) != 0)) ++pick;
+                    if (!reorder && queue[pick].to_a != ((order & 1u) != 0)) pick = 0;
+                    order >>= 1;
+                    const Item item = queue[pick];
+                    for (size_t i = pick + 1; i < n; ++i) queue[i - 1] = queue[i];
+                    --n;
+                    MeshNode& to = item.to_a ? a : b;
+                    MeshNode& from = item.to_a ? b : a;
+                    const MeshAction action = to.rx(item.wire.text, from.ip, ++now);
+                    if (action != MeshAction::REPLY && action != MeshAction::OPEN_REPLY &&
+                        action != MeshAction::CHALLENGE) to.out[0] = 0;
+                    send(to);
+                }
+            };
+            FL_REQUIRE(a.start("B", kIpB, now));
+            send(a);
+            FL_REQUIRE(b.start("A", kIpA, now));
+            send(b);
+            drain(seed);
+            if (lost < 0) FL_CHECK(sameKeys(a, b));
+            for (int second = 0; second < 5 && !sameKeys(a, b); ++second) {
+                now += 1000;
+                if (second % 10 == 0) {
+                    a.beacon("B", kIpB, now);
+                    send(a);
+                    b.beacon("A", kIpA, now);
+                    send(b);
+                }
+                for (MeshNode* node : {&a, &b}) {
+                    node->table.sealMessage(node->name, node == &a ? "B" : "A", "x", now, node->out);
+                    send(*node);
+                }
+                drain(same_order ? seed : (seed + 1) * 2654435761u >> second);
+            }
+            FL_CHECK(sameKeys(a, b));
+            FL_CHECK(delivers(a, b, now + 10));
+            FL_CHECK(delivers(b, a, now + 10));
+        }
+    }
+}
+
+FL_TEST_CASE("wifi_portal mesh - REKEY must name a box we sent") {
+    MeshNode a("A", kIpA), b("B", kIpB);
+    FL_REQUIRE(connect(a, b, 1000));
+    FL_REQUIRE(delivers(a, b, 1100));
+
+    FL_SUBCASE("a stranger's box earns a REKEY the peer ignores") {
+        FL_REQUIRE_EQ(b.rx(kGarbage, kStranger, 1200), MeshAction::REPLY);
+        const Wire forged(b.out);
+        for (const char* source : {kStranger, kIpB}) {
+            FL_CHECK_EQ(a.rx(forged.text, source, 20000), MeshAction::DROP);
+        }
+    }
+    FL_SUBCASE("a changed box with a genuine tag earns nothing either") {
+        FL_REQUIRE(a.table.sealMessage("A", "B", "second", 1200, a.out));
+        Wire changed(a.out);
+        char* box = const_cast<char*>(fl::strstr(changed.text, "\"box\":\"")) + 7;  // ok const cast: local buffer
+        box[0] = box[0] == '0' ? '1' : '0';
+        FL_REQUIRE_EQ(b.rx(changed.text, kIpA, 1200), MeshAction::REPLY);
+        FL_CHECK_EQ(a.rx(Wire(b.out).text, kIpB, 1201), MeshAction::DROP);
+    }
+    FL_SUBCASE("a genuine REKEY works once, from the session's address only") {
+        b.table.clear();
+        FL_REQUIRE(a.table.sealMessage("A", "B", "second", 1200, a.out));
+        FL_REQUIRE_EQ(b.rx(Wire(a.out).text, kIpA, 1200), MeshAction::REPLY);
+        const Wire rekey(b.out);
+        PeerPacket packet;
+        FL_REQUIRE(parsePeerPacket(asBytes(rekey.text), packet));
+        FL_REQUIRE_EQ(packet.mType, PeerPacketType::REKEY);
+        packet.mProof[0] = packet.mProof[0] == '0' ? '1' : '0';
+        FL_CHECK_EQ(a.table.receive(kFleet, "A", packet, kIpB, 1201, a.guard, meshRandom, a.out, a.plain),
+                    MeshAction::DROP);
+        FL_CHECK_EQ(a.rx(rekey.text, kStranger, 1201), MeshAction::DROP);
+        FL_CHECK_EQ(a.rx(rekey.text, kIpB, 1201), MeshAction::CHALLENGE);
+        FL_CHECK(a.table.findEstablished("B"));
+        int forced = 0;
+        for (u32 now = 20000; now < 620000u; now += 11000) {
+            forced += a.rx(rekey.text, kIpB, now) != MeshAction::DROP;
+        }
+        FL_CHECK_EQ(forced, 0);
+    }
+    FL_SUBCASE("garbage does not use up the replies a real peer needs") {
+        b.table.clear();
+        int replies = 0;
+        for (u32 now = 700000; now < 1300000u; now += 1000) {
+            if (now % 10000 < 4000) b.rx(kGarbage, now % 2000 ? "10.0.0.67" : kStranger, now);
+            if (now % 10000 == 5000) {
+                FL_REQUIRE(a.table.sealMessage("A", "B", "x", now, a.out));
+                replies += b.rx(Wire(a.out).text, kIpA, now) == MeshAction::REPLY;
+            }
+        }
+        FL_CHECK_EQ(replies, 60);
+    }
+    FL_SUBCASE("replies are limited per peer and address") {
+        b.table.clear();
+        FL_CHECK_EQ(b.rx(kGarbage, kStranger, 2000), MeshAction::REPLY);
+        FL_CHECK_EQ(b.rx(kGarbage, kStranger, 2500), MeshAction::DROP);
+        FL_CHECK_EQ(b.rx(kGarbage, kIpA, 2500), MeshAction::REPLY);
+    }
+}
+
+FL_TEST_CASE("wifi_portal mesh - every proof covers both names") {
+    MeshNode b("B", kIpB);
+    // Equal random values, so that only the names tell two handshakes apart.
+    const MeshRandom fixed = [](fl::span<char, 33> out) FL_NO_EXCEPT {
+        fl::memcpy(out.data(), meshClient, 33);
+        return true;
+    };
+    PeerPacket packet;
+    FL_SUBCASE("CHALLENGE") {
+        MeshNode a("A", kIpA);
+        FL_REQUIRE(a.start("C", "10.0.0.3", 1));
+        FL_REQUIRE(parsePeerPacket(asBytes(a.out), packet));
+        packet.mTo[0] = 'B';
+        FL_CHECK_EQ(b.table.receive(kFleet, "B", packet, kIpA, 1, b.guard, meshRandom, b.out, b.plain), MeshAction::DROP);
+        packet.mTo[0] = 'C';
+        packet.mFrom[0] = 'D';
+        MeshNode c("C", "10.0.0.3");
+        FL_CHECK_EQ(c.table.receive(kFleet, "C", packet, kIpA, 1, c.guard, meshRandom, c.out, c.plain), MeshAction::DROP);
+    }
+    FL_SUBCASE("RESPONSE and DENY") {
+        for (bool deny : {false, true}) {
+            MeshNode answering("B", kIpB), a("A", kIpA), d("D", kIpA);
+            a.random = d.random = fixed;
+            if (deny) {
+                for (char i = '0'; i < '8'; ++i) {
+                    const char peer[] = {'N', i, 0};
+                    FL_REQUIRE(answering.table.upsertEstablished(peer, "1", kFleet, meshNonce, 1));
+                }
+            }
+            FL_REQUIRE(a.start("C", kIpB, 1));
+            FL_REQUIRE(a.start("B", kIpB, 1));
+            FL_REQUIRE_EQ(answering.rx(Wire(a.out).text, kIpA, 1), MeshAction::REPLY);
+            FL_REQUIRE(d.start("B", kIpB, 1));
+            FL_REQUIRE(parsePeerPacket(asBytes(answering.out), packet));
+            FL_REQUIRE_EQ(packet.mType, deny ? PeerPacketType::DENY : PeerPacketType::RESPONSE);
+            packet.mTo[0] = 'D';
+            FL_CHECK_EQ(d.table.receive(kFleet, "D", packet, kIpB, 2, d.guard, fixed, d.out, d.plain), MeshAction::DROP);
+            FL_CHECK_FALSE(d.guard.isPeerBackedOff("B", 2));
+            packet.mTo[0] = 'A';
+            packet.mFrom[0] = 'C';
+            FL_CHECK_EQ(a.table.receive(kFleet, "A", packet, kIpB, 2, a.guard, fixed, a.out, a.plain), MeshAction::DROP);
+            FL_CHECK_FALSE(a.guard.isPeerBackedOff("C", 2));
+        }
+    }
+    FL_SUBCASE("ACK") {
+        // The same root on both sides isolates the names in the proof itself.
+        MeshNode d("D", kIpB);
+        FL_REQUIRE(b.table.upsertPending("A", kIpA, kFleet, meshNonce, 1));
+        FL_REQUIRE(b.table.upsertPending("C", kIpA, kFleet, meshNonce, 1));
+        FL_REQUIRE(d.table.upsertPending("A", kIpA, kFleet, meshNonce, 1));
+        u8 tag[32], ack[32];
+        const u8 info[] = {9, 0, 'f', 'l', '-', 'm', 'e', 's', 'h', '-', '2', 3, 0, 'a', 'c', 'k'};
+        FL_REQUIRE(crypto::hkdfSha256(kFleet, {}, info, ack));
+        u8 text[6 + 34] = {1, 0, 'A', 1, 0, 'B', 32, 0};
+        fl::memcpy(text + 8, meshNonce, 32);
+        crypto::hmacSha256(ack, text, tag);
+        packet = PeerPacket();
+        packet.mType = PeerPacketType::ACK;
+        fl::memcpy(packet.mNonce, meshNonce, 33);
+        bytesToLowerHex({tag, 16}, packet.mProof);
+        packet.mFrom[0] = 'C';
+        packet.mTo[0] = 'B';
+        FL_CHECK_EQ(b.table.receive(kFleet, "B", packet, kIpA, 2, b.guard, meshRandom, b.out, b.plain), MeshAction::DROP);
+        packet.mFrom[0] = 'A';
+        packet.mTo[0] = 'D';
+        FL_CHECK_EQ(d.table.receive(kFleet, "D", packet, kIpA, 2, d.guard, meshRandom, d.out, d.plain), MeshAction::DROP);
+        packet.mTo[0] = 'B';
+        FL_CHECK_EQ(b.table.receive(kFleet, "B", packet, kIpA, 2, b.guard, meshRandom, b.out, b.plain), MeshAction::OPEN);
+    }
+    FL_SUBCASE("MESSAGE") {
+        MeshNode a("A", kIpA), d("D", kIpB);
+        FL_REQUIRE(connect(a, b, 1));
+        // Give other names the very same keys.
+        const PeerSession keys = *b.table.findEstablished("A");
+        for (MeshNode* node : {&b, &d}) {
+            const char* peer = node == &b ? "C" : "A";
+            FL_REQUIRE(node->table.upsertEstablished(peer, kIpA, kFleet, meshNonce, 1));
+            auto* s = const_cast<PeerSession*>(node->table.findEstablished(peer));  // ok const cast: the table owns mutable storage
+            fl::memcpy(s->mReceive, keys.mReceive, 32);
+        }
+        FL_REQUIRE(a.table.sealMessage("A", "B", "x", 2, a.out));
+        FL_REQUIRE(parsePeerPacket(asBytes(a.out), packet));
+        packet.mFrom[0] = 'C';
+        FL_CHECK(b.table.receive(kFleet, "B", packet, kIpA, 2, b.guard, meshRandom, b.out, b.plain) != MeshAction::MESSAGE);
+        packet.mFrom[0] = 'A';
+        packet.mTo[0] = 'D';
+        FL_CHECK(d.table.receive(kFleet, "D", packet, kIpA, 2, d.guard, meshRandom, d.out, d.plain) != MeshAction::MESSAGE);
+        packet.mTo[0] = 'B';
+        FL_CHECK_EQ(b.table.receive(kFleet, "B", packet, kIpA, 2, b.guard, meshRandom, b.out, b.plain), MeshAction::MESSAGE);
+    }
+    FL_SUBCASE("REKEY") {
+        MeshNode a("A", kIpA), d("D", kIpA);
+        FL_REQUIRE(connect(a, b, 1));
+        FL_REQUIRE(a.table.upsertEstablished("C", kIpB, kFleet, meshNonce, 1));
+        FL_REQUIRE(d.table.upsertEstablished("B", kIpB, kFleet, meshNonce, 1));
+        b.table.clear();
+        FL_REQUIRE(a.table.sealMessage("A", "B", "x", 2, a.out));
+        FL_REQUIRE_EQ(b.rx(Wire(a.out).text, kIpA, 2), MeshAction::REPLY);
+        FL_REQUIRE(parsePeerPacket(asBytes(b.out), packet));
+        const PeerSession sent = *a.table.findEstablished("B");
+        for (MeshNode* node : {&a, &d}) {
+            auto* s = const_cast<PeerSession*>(node->table.findEstablished(node == &a ? "C" : "B"));  // ok const cast: the table owns mutable storage
+            s->mTxSeq = sent.mTxSeq;
+            fl::memcpy(s->mSentMarks, sent.mSentMarks, sizeof(sent.mSentMarks));
+        }
+        packet.mFrom[0] = 'C';
+        FL_CHECK_EQ(a.table.receive(kFleet, "A", packet, kIpB, 2, a.guard, meshRandom, a.out, a.plain), MeshAction::DROP);
+        packet.mFrom[0] = 'B';
+        packet.mTo[0] = 'D';
+        FL_CHECK_EQ(d.table.receive(kFleet, "D", packet, kIpB, 2, d.guard, meshRandom, d.out, d.plain), MeshAction::DROP);
+        packet.mTo[0] = 'A';
+        FL_CHECK_EQ(a.table.receive(kFleet, "A", packet, kIpB, 2, a.guard, meshRandom, a.out, a.plain), MeshAction::CHALLENGE);
+    }
+}
+
+FL_TEST_CASE("wifi_portal mesh - one key per direction and no readable payload") {
+    MeshNode a("A", kIpA), b("B", kIpB);
+    FL_REQUIRE(connect(a, b, 1));
+    FL_CHECK(sameKeys(a, b));
+    const auto* s = a.table.findEstablished("B");
+    FL_REQUIRE(s);
+    FL_CHECK_FALSE(constantTimeEquals(s->mSend, s->mReceive));
+    FL_REQUIRE(a.table.sealMessage("A", "B", "correct horse", 2, a.out));
+    FL_CHECK_FALSE(leaks(a.out, "correct horse"));
+    FL_CHECK(leaks("{\"box\":\"00636f727265637420686f72736500\"}", "correct horse"));
+}
+
+FL_TEST_CASE("wifi_portal mesh - setup page challenges") {
+    WifiChallengeSet page;
+    CredentialTable table;
+    Credentials got;
+    const Credentials home = credentials("Home", "password1");
+    Helper x, y;
+    FL_REQUIRE(x.ask(page, 1));
+
+    FL_SUBCASE("the proof covers the name") {
+        const char* other = "Bedroom";
+        char* at = const_cast<char*>(fl::strstr(x.reply, "Kitchen"));  // ok const cast: local buffer
+        FL_REQUIRE(at);
+        fl::memcpy(at, other, 7);
+        WifiChallenge mine;
+        FL_CHECK_FALSE(mine.verify(kFleet, other, x.client, asBytes(x.reply)));
+    }
+    FL_SUBCASE("the box hides the password and covers both names") {
+        FL_REQUIRE(x.box(home, 2));
+        FL_CHECK_FALSE(leaks(x.post, home.mPass));
+        FL_CHECK_FALSE(leaks(x.post, home.mSsid));
+        // Open it with the primitives alone, from the written description.
+        const auto fields = [](fl::span<u8> out, fl::span<const char* const> in) {
+            size_t n = 0;
+            for (const char* f : in) {
+                const size_t len = fl::strlen(f);
+                out[n++] = static_cast<u8>(len);
+                out[n++] = 0;
+                fl::memcpy(&out[n], f, len);
+                n += len;
+            }
+            return n;
+        };
+        u8 salt[80], info[64], aad[128], key[32], box[688], plain[672];
+        const char* const s[] = {x.client, x.nonce};
+        const char* const i[] = {"fl-mesh-2", "wifi", "Demo", "Kitchen"};
+        const char* const d[] = {"wifi", "Demo", "Kitchen", x.client, x.nonce};
+        const size_t sn = fields(salt, s), in = fields(info, i), dn = fields(aad, d);
+        FL_REQUIRE(crypto::hkdfSha256(kFleet, {salt, sn}, {info, in}, key));
+        char hex[1377] = {};
+        const char* at = fl::strstr(x.post, "\"box\":\"");
+        FL_REQUIRE(at);
+        fl::memcpy(hex, at + 7, 1376);
+        FL_REQUIRE(hexToBytes(hex, box));
+        const u8 nonce[12] = {};
+        FL_REQUIRE(crypto::aeadOpen(key, nonce, {aad, dn}, {box, 672},
+                                    fl::span<const u8, 16>(box + 672, 16), plain));
+        FL_CHECK_EQ(fl::memcmp(plain, "{\"ssid\":\"Home\",\"pass\":\"password1\"", 32), 0);
+    }
+    FL_SUBCASE("requests that name no challenge change nothing") {
+        FL_REQUIRE(x.box(home, 2));
+        FL_CHECK_FALSE(page.open(kFleet, asBytes("{}"), 2, table, got));
+        FL_REQUIRE(y.ask(page, 1));
+        FL_REQUIRE(y.box(home, 2));
+        WifiChallengeSet other;
+        FL_CHECK_FALSE(other.open(kFleet, asBytes(y.post), 2, table, got));
+        FL_CHECK_FALSE(page.issue(kFleet, "Kitchen", "bad", meshNonce, 2, y.reply));
+        FL_CHECK(page.open(kFleet, asBytes(x.post), 2, table, got));
+    }
+    FL_SUBCASE("a named challenge is used up even if the box fails") {
+        FL_REQUIRE(x.box(home, 2));
+        char* at = const_cast<char*>(fl::strstr(x.post, "\"box\":\"")) + 7;  // ok const cast: local buffer
+        at[0] = at[0] == '0' ? '1' : '0';
+        FL_CHECK_FALSE(page.open(kFleet, asBytes(x.post), 2, table, got));
+        FL_REQUIRE(x.box(home, 2));
+        FL_CHECK_FALSE(page.open(kFleet, asBytes(x.post), 2, table, got));
+    }
+    FL_SUBCASE("three are kept, the oldest goes first") {
+        Helper more[3];
+        for (u32 i = 0; i < 3; ++i) FL_REQUIRE(more[i].ask(page, 10 + i));
+        FL_REQUIRE(x.box(home, 2));
+        FL_CHECK_FALSE(page.open(kFleet, asBytes(x.post), 20, table, got));
+        for (auto& h : more) {
+            FL_REQUIRE(h.box(home, 2));
+            FL_CHECK(page.open(kFleet, asBytes(h.post), 20, table, got));
+        }
+    }
+    FL_SUBCASE("two helpers") {
+        FL_REQUIRE(y.ask(page, 2));
+        FL_REQUIRE(x.box(home, 2, "Demo"));
+        FL_REQUIRE(y.box(home, 2, "Hall"));
+        FL_REQUIRE(page.open(kFleet, asBytes(x.post), 3, table, got));
+        FL_CHECK_EQ(judgeHandoff(nullptr, got), HandoffAction::APPLY);
+        const Credentials pending = got;
+        FL_REQUIRE(page.open(kFleet, asBytes(y.post), 4, table, got));
+        FL_CHECK_EQ(judgeHandoff(&pending, got), HandoffAction::DUPLICATE);
+        FL_CHECK_EQ(judgeHandoff(&pending, credentials("Home", "password2")), HandoffAction::BUSY);
+        Credentials roam = pending;
+        roam.mIsRoamSwitch = true;
+        FL_CHECK_EQ(judgeHandoff(&roam, got), HandoffAction::APPLY);
+
+        FL_CHECK_EQ(handoffOutcome("HTTP/1.1 200 OK\r\n"), HealOutcome::DELIVERED);
+        FL_CHECK_EQ(handoffOutcome("HTTP/1.1 401 Unauthorized\r\n"), HealOutcome::FAILED);
+        FL_CHECK_EQ(handoffOutcome(""), HealOutcome::FAILED);
+        PeerHealScheduler sched;
+        for (u32 i = 0; i < 3; ++i) {
+            sched.recordAttempt("FastLED-Kitchen-Setup", handoffOutcome("HTTP/1.1 409 Conflict\r\n"),
+                                1000, 180000u);
+        }
+        FL_CHECK_FALSE(sched.isPaused(1000));
+        FL_CHECK(sched.isOnCooldown("FastLED-Kitchen-Setup", 1000 + kPeerHealBusyCooldownMs - 1));
+        FL_CHECK_FALSE(sched.isOnCooldown("FastLED-Kitchen-Setup", 1000 + kPeerHealBusyCooldownMs));
+    }
+}
+
+FL_TEST_CASE("wifi_portal mesh - a hop limit is not a user choice") {
+    Options opts;
+    opts.enable_peer_sharing = true;
+    CredentialTable table;
+    const auto handoff = [&](const char* pass, u8 hops) {
+        WifiChallengeSet page;
+        Helper h;
+        Credentials got;
+        return h.ask(page, 1) && h.box(credentials("Home", pass), hops) &&
+               page.open(kFleet, asBytes(h.post), 2, table, got) && table.commit(got);
+    };
+    const auto reload = [&]() {
+        u8 blob[kCredentialBlobCap];
+        const size_t n = table.encodeBlob(blob);
+        return n && table.decodeBlob({blob, n});
+    };
+    FL_REQUIRE(handoff("oldpass12", 0));
+    FL_REQUIRE(reload());
+    FL_CHECK_FALSE(table.find("Home")->mNoShare);
+    FL_CHECK_FALSE(mayShareNetwork(opts, true, table, "Home"));
+    FL_REQUIRE(handoff("newpass34", 0));
+    FL_CHECK_EQ(fl::strcmp(table.find("Home")->mPass, "newpass34"), 0);
+    FL_CHECK_FALSE(mayShareNetwork(opts, true, table, "Home"));
+    FL_REQUIRE(handoff("newpass56", 2));
+    FL_CHECK(mayShareNetwork(opts, true, table, "Home"));
+
+    // Roaming to it changes neither flag. The user's own entry lifts the limit.
+    FL_REQUIRE(handoff("newpass56", 0));
+    Credentials own = credentials("Home", "newpass56");
+    own.mIsRoamSwitch = true;
+    FL_REQUIRE(table.commit(own));
+    FL_CHECK_FALSE(mayShareNetwork(opts, true, table, "Home"));
+    own.mIsRoamSwitch = false;
+    FL_REQUIRE(table.commit(own));
+    FL_CHECK(mayShareNetwork(opts, true, table, "Home"));
+
+    // A real choice blocks updates and survives a reload.
+    own.mShareChoiceMade = true;
+    own.mShareWithPeers = false;
+    FL_REQUIRE(table.commit(own));
+    FL_REQUIRE(reload());
+    FL_CHECK_FALSE(handoff("evilpass78", 2));
+    FL_CHECK_EQ(fl::strcmp(table.find("Home")->mPass, "newpass56"), 0);
+    own.mShareWithPeers = true;
+    FL_REQUIRE(table.commit(own));
+    FL_CHECK(mayShareNetwork(opts, true, table, "Home"));
+}
+
+FL_TEST_CASE("wifi_portal mesh - hop counts stay within the packet") {
+    FL_CHECK_EQ(clampShareHops(0), 0);
+    FL_CHECK_EQ(clampShareHops(3), 3);
+    WifiChallengeSet page;
+    Helper h;
+    FL_REQUIRE(h.ask(page, 1));
+    FL_CHECK_FALSE(h.box(credentials("Home", "password1"), kMaxShareHops + 1));
+    FL_CHECK(h.box(credentials("Home", "password1"), clampShareHops(255)));
+}
+
+FL_TEST_CASE("wifi_portal mesh - bulletin replay and sequence") {
+    const fl::span<const u8, 32> key(kFleet);
+    BulletinInbox inbox;
+    const auto hear = [&](u16 seq, u32 now, u16 source = 77) {
+        char ssid[33];
+        BulletinMessage m;
+        formatBulletinSsid(BulletinOp::RECONNECT_NUDGE, seq, source, 0, key, true, ssid, sizeof(ssid));
+        inbox.beginScan();
+        return parseBulletinSsid(ssid, -50, m) && inbox.accept(m, 5, key, true, now);
+    };
+    FL_SUBCASE("signed entries do not expire") {
+        for (u16 i = 1; i < 6; ++i) FL_CHECK(hear(i, i * 1000));
+        for (u16 i = 1; i < 6; ++i) {
+            FL_CHECK_FALSE(hear(i, kBulletinDedupExpiryMs * 2));
+            FL_CHECK_FALSE(hear(i, 0x90000000u));
+        }
+        FL_CHECK(hear(6, 0x90000000u));
+    }
+    FL_SUBCASE("nudges are obeyed rarely") {
+        FL_CHECK(inbox.canExecuteNudge(1000));
+        inbox.recordNudgeExecuted(1000);
+        FL_CHECK_FALSE(inbox.canExecuteNudge(1000 + 599999u));
+        FL_CHECK(inbox.canExecuteNudge(1000 + 600000u));
+    }
+    FL_SUBCASE("the sequence wraps and skips zero") {
+        FL_CHECK(hear(0xfffeu, 1));
+        FL_CHECK(hear(0xffffu, 2));
+        FL_CHECK(hear(1, 3));
+        FL_CHECK_FALSE(hear(0xffffu, 4));
+        FL_CHECK_FALSE(hear(static_cast<u16>(1 + 0x8000u), 5));
+        FL_CHECK(hear(0x8000u, 6));  // 32767 ahead is the limit
+        FL_CHECK(hear(0xffffu, 7));  // and so an old number is good again
+        BulletinSequence seq;
+        seq.restore(0xfff0u);
+        u16 last = 0;
+        bool zero = false;
+        for (int i = 0; i < 40; ++i) {
+            if (seq.needsReserve()) zero |= seq.reserve() == 0;
+            last = seq.next();
+            zero |= last == 0;
+        }
+        FL_CHECK_FALSE(zero);
+        FL_CHECK_EQ(last, 25u);
+        seq.restore(static_cast<u16>(0u - kBulletinSeqBlock));
+        FL_CHECK(seq.reserve() != 0);
+        for (u16 i = 1; i < kBulletinSeqBlock; ++i) seq.next();
+        FL_CHECK_EQ(seq.next(), 1u);
+        FL_CHECK(seq.needsReserve());
+    }
+    FL_SUBCASE("a sender keeps counting across restarts with few writes") {
+        u16 flash = 0, last = 0;
+        int writes = 0;
+        u32 now = 0;
+        for (int boot = 0; boot < 4; ++boot) {
+            BulletinSequence seq;
+            seq.restore(flash);
+            FL_CHECK_EQ(seq.next(), 0u);  // Nothing may go out before the block is stored
+            for (int i = 0; i < 40; ++i) {
+                if (seq.needsReserve()) {
+                    flash = seq.reserve();
+                    ++writes;
+                }
+                const u16 s = seq.next();
+                FL_CHECK(s > last);
+                last = s;
+                FL_CHECK(hear(s, ++now));
+            }
+        }
+        FL_CHECK_EQ(writes, 8);
+    }
+}
+
+FL_TEST_CASE("wifi_portal mesh - fake setup access points") {
+    PeerHealScheduler sched;
+    PeerTable peers;
+    PeerInfo target;
+    Options opts;
+    opts.enable_peer_sharing = true;
+    opts.min_dwell_ms = 0;
+    opts.peer_heal_scan_interval_ms = 1;
+    sched.reset("Demo", 0);
+    sched.onOnline(0);
+
+    FL_SUBCASE("fresh names do not reset the pause") {
+        u32 now = 100000;
+        u32 visits = 0;
+        for (int i = 0; i < 24 * 60; ++i, now += 60000) {
+            char name[16], ssid[33];
+            fl::snprintf(name, sizeof(name), "Fake%d", i);
+            formatSetupApSsid(name, ssid, sizeof(ssid));
+            peers.clear();
+            peers.upsertSetupPeer(name, ssid, -20, now);
+            if (!sched.shouldStartScan(now, true, false, opts)) continue;
+            FL_REQUIRE(sched.selectPeer(peers, now, false, target));
+            ++visits;
+            sched.recordAttempt(target.mApSsid, HealOutcome::FAILED, now, 180000u);
+        }
+        FL_CHECK(visits <= 30u);  // One day, one new name a minute
+        FL_CHECK(visits >= 20u);  // Still looks about once an hour
+        FL_CHECK(sched.isPaused(now));
+        FL_CHECK_FALSE(sched.selectPeer(peers, now, true, target));
+        sched.recordAttempt("FastLED-Real-Setup", HealOutcome::DELIVERED, now, 180000u);
+        FL_CHECK_FALSE(sched.isPaused(now));
+    }
+    FL_SUBCASE("one failure does not pause, two do, new credentials resume") {
+        sched.recordAttempt("a", HealOutcome::FAILED, 1000, 180000u);
+        FL_CHECK_FALSE(sched.isPaused(1000));
+        sched.recordAttempt("b", HealOutcome::FAILED, 2000, 180000u);
+        FL_CHECK(sched.isPaused(2000 + kPeerHealPauseBaseMs - 1));
+        FL_CHECK_FALSE(sched.isPaused(2000 + kPeerHealPauseBaseMs));
+        sched.recordAttempt("c", HealOutcome::FAILED, 2000, 180000u);
+        FL_CHECK(sched.isPaused(2000 + 2 * kPeerHealPauseBaseMs - 1));
+        sched.endPause();
+        FL_CHECK_FALSE(sched.isPaused(2000));
+    }
+    FL_SUBCASE("a signed SOS goes before a stronger signal, for five minutes") {
+        peers.upsertSetupPeer("Loud", "FastLED-Loud-Setup", -20, 1000);
+        peers.upsertSetupPeer("Kitchen", "FastLED-Kitchen-Setup", -80, 1000);
+        FL_REQUIRE(sched.selectPeer(peers, 1000, false, target));
+        FL_CHECK_EQ(fl::strcmp(target.mName, "Loud"), 0);
+        sched.noteSignedSos(bulletinNodeHash("Kitchen"), 1000);
+        for (bool pass : {false, true}) {
+            FL_REQUIRE(sched.selectPeer(peers, 1000, pass, target));
+            FL_CHECK_EQ(fl::strcmp(target.mName, "Kitchen"), 0);
+        }
+        FL_REQUIRE(sched.selectPeer(peers, 1001 + kSignedSosWindowMs, false, target));
+        FL_CHECK_EQ(fl::strcmp(target.mName, "Loud"), 0);
+    }
+}
+
+FL_TEST_CASE("wifi_portal mesh - a beacon does not clear a setup AP sighting") {
+    PeerTable peers;
+    PeerInfo target;
+    PeerHealScheduler sched;
+    peers.upsertSetupPeer("Kitchen", "FastLED-Kitchen-Setup", -50, 1000);
+    for (u32 i = 0; i < 40; ++i) {
+        char name[16], ip[16];
+        fl::snprintf(name, sizeof(name), "X%u", static_cast<unsigned>(i));
+        fl::snprintf(ip, sizeof(ip), "10.0.1.%u", static_cast<unsigned>(i));
+        peers.upsertOnlinePeer(name, ip, -1, 2000 + i);
+        peers.upsertOnlinePeer("Kitchen", ip, -1, 2000 + i);
+    }
+    FL_REQUIRE(sched.selectPeer(peers, 3000, false, target));
+    FL_CHECK_EQ(fl::strcmp(target.mApSsid, "FastLED-Kitchen-Setup"), 0);
+    FL_CHECK_EQ(target.mRssi, -50);
+    FL_CHECK_EQ(fl::strcmp(target.mIp, "10.0.1.39"), 0);  // Messages can still find it
+
+    PeerTable verified = peers;
+    verified.upsertOnlinePeer("Kitchen", kIpB, -40, 3000, true);
+    FL_CHECK_FALSE(sched.selectPeer(verified, 3000, false, target));
+    // An old sighting does give way.
+    peers.upsertOnlinePeer("Kitchen", kIpB, -40, 1001 + kPeerExpiryMs);
+    FL_CHECK_FALSE(sched.selectPeer(peers, 1001 + kPeerExpiryMs, false, target));
 }
 
 FL_TEST_CASE("wifi_portal mesh - long names stay distinct") {

@@ -29,6 +29,7 @@ constexpr u8 kCredBlobVersion = 2u;
 constexpr u8 kCredFlagLastGood = 1u;
 constexpr u8 kCredFlagPinned = 2u;
 constexpr u8 kCredFlagNoShare = 4u;
+constexpr u8 kCredFlagHopLimited = 8u;
 constexpr i8 kFastRecoveryMinRssi = -75;
 
 inline void scrubMem(void* ptr, size_t len) FL_NO_EXCEPT {
@@ -612,6 +613,19 @@ bool CredentialTable::upsert(const char* ssid, const char* pass, u8 priority,
     return true;
 }
 
+bool CredentialTable::commit(const Credentials& creds) FL_NO_EXCEPT {
+    const bool from_peer = creds.mFromPeer[0] != '\0';
+    if (!upsert(creds.mSsid, creds.mPass, creds.mPriority, true, from_peer)) return false;
+    if (creds.mIsRoamSwitch) return true;
+    for (size_t i = 0u; i < mCount; ++i) {
+        NetworkRecord& rec = mEntries[i];
+        if (fl::strcmp(rec.mSsid, creds.mSsid) != 0) continue;
+        rec.mHopLimited = from_peer && creds.mHopsLeft == 0u;
+        if (creds.mShareChoiceMade && !from_peer) rec.mNoShare = !creds.mShareWithPeers;
+    }
+    return true;
+}
+
 bool CredentialTable::setShareAllowed(const char* ssid, bool allowed) FL_NO_EXCEPT {
     if (!ssid || ssid[0] == '\0') return false;
     for (size_t i = 0u; i < mCount; ++i) {
@@ -630,7 +644,7 @@ bool mayShareCredentials(const Options& opts, bool has_fleet_key) FL_NO_EXCEPT {
 bool mayShareNetwork(const Options& opts, bool has_fleet_key,
                      const CredentialTable& table, const char* ssid) FL_NO_EXCEPT {
     const NetworkRecord* rec = table.find(ssid);
-    return rec && !rec->mNoShare && mayShareCredentials(opts, has_fleet_key);
+    return rec && !rec->mNoShare && !rec->mHopLimited && mayShareCredentials(opts, has_fleet_key);
 }
 
 bool CredentialTable::remove(const char* ssid) FL_NO_EXCEPT {
@@ -933,6 +947,7 @@ size_t CredentialTable::encodeBlob(fl::span<u8> out) const FL_NO_EXCEPT {
         if (mEntries[i].mLastGood) flags |= kCredFlagLastGood;
         if (mEntries[i].mPinned) flags |= kCredFlagPinned;
         if (mEntries[i].mNoShare) flags |= kCredFlagNoShare;
+        if (mEntries[i].mHopLimited) flags |= kCredFlagHopLimited;
         out[off + 99u] = flags;
         off += kEntrySize;
     }
@@ -973,6 +988,11 @@ bool CredentialTable::decodeBlob(fl::span<const u8> blob) FL_NO_EXCEPT {
         if (upsert(ssid, pass, prio, last_good)) {
             if (pinned) pin(ssid, true);
             if ((flags & kCredFlagNoShare) != 0u) setShareAllowed(ssid, false);
+            for (size_t k = 0u; k < mCount; ++k) {
+                if (fl::strcmp(mEntries[k].mSsid, ssid) == 0) {
+                    mEntries[k].mHopLimited = (flags & kCredFlagHopLimited) != 0u;
+                }
+            }
         }
         scrubMem(pass, sizeof(pass));
         off += kEntrySize;
@@ -1273,27 +1293,39 @@ void PeerTable::clear() FL_NO_EXCEPT {
     mShareGeneration = 0u;
 }
 
-void PeerTable::upsertOnlinePeer(const char* name, const char* ip, i8 rssi, u32 now_ms) FL_NO_EXCEPT {
+void PeerTable::upsertOnlinePeer(const char* name, const char* ip, i8 rssi, u32 now_ms,
+                                 bool verified) FL_NO_EXCEPT {
     if (!name || name[0] == '\0') return;
+    const auto kept = [&](const PeerInfo& p) {
+        return !verified && p.mNeedsWifi &&
+               static_cast<u32>(now_ms - p.mLastSeenMs) <= kPeerExpiryMs;
+    };
     size_t idx = mCount;
     for (size_t i = 0u; i < mCount; ++i) {
-        if (fl::strcmp(mPeers[i].mName, name) == 0 ||
-            (!mPeers[i].mNeedsWifi && ip && ip[0] != '\0' &&
-             fl::strcmp(mPeers[i].mIp, ip) == 0)) {
+        if (fl::strcmp(mPeers[i].mName, name) == 0) {
             idx = i;
             break;
         }
+        if (!mPeers[i].mNeedsWifi && ip && ip[0] != '\0' &&
+            fl::strcmp(mPeers[i].mIp, ip) == 0) {
+            idx = i;
+        }
+    }
+    if (idx < mCount && kept(mPeers[idx])) {
+        // mLastSeenMs stays, so beacons cannot keep the sighting alive either.
+        copyStr(mPeers[idx].mIp, sizeof(mPeers[idx].mIp), ip);
+        return;
     }
     if (idx >= kMaxPeers) {
-        idx = 0u;
         u32 oldest_age = 0u;
         for (size_t i = 0u; i < mCount; ++i) {
             const u32 age = static_cast<u32>(now_ms - mPeers[i].mLastSeenMs);
-            if (age >= oldest_age) {
+            if (!kept(mPeers[i]) && age >= oldest_age) {
                 oldest_age = age;
                 idx = i;
             }
         }
+        if (idx >= kMaxPeers) return;
     } else if (idx == mCount) {
         mPeers[idx] = PeerInfo{};
         ++mCount;
@@ -1302,7 +1334,7 @@ void PeerTable::upsertOnlinePeer(const char* name, const char* ip, i8 rssi, u32 
     copyStr(p.mName, sizeof(p.mName), name);
     p.mApSsid[0] = '\0';
     copyStr(p.mIp, sizeof(p.mIp), ip);
-    p.mRssi = rssi;
+    if (!verified) p.mRssi = rssi;  // Only beacons report one
     p.mNeedsWifi = false;
     p.mLastSeenMs = now_ms;
 }
@@ -1375,21 +1407,6 @@ void PeerTable::pruneExpired(u32 now_ms, u32 max_age_ms) FL_NO_EXCEPT {
         mPeers[i] = PeerInfo{};
     }
     mCount = write;
-}
-
-bool PeerTable::nextUnsharedSetupPeer(PeerInfo& out) const FL_NO_EXCEPT {
-    bool found = false;
-    i8 best_rssi = -128;
-    for (size_t i = 0u; i < mCount; ++i) {
-        const PeerInfo& p = mPeers[i];
-        if (!p.mNeedsWifi || p.mShared || p.mApSsid[0] == '\0') continue;
-        if (!found || p.mRssi > best_rssi) {
-            best_rssi = p.mRssi;
-            out = p;
-            found = true;
-        }
-    }
-    return found;
 }
 
 u8 PeerTable::countNeedingWifi() const FL_NO_EXCEPT {
@@ -2080,19 +2097,40 @@ bool parseForgetPostJson(fl::span<const u8> payload, char* ssid_out, size_t ssid
     return true;
 }
 
-bool WifiChallenge::open(MeshKey key, fl::span<const u8> body, u32 now,
-                         const CredentialTable& table, Credentials& creds) FL_NO_EXCEPT {
-    const WifiChallenge c = *this;
-    *this = {};
+size_t WifiChallengeSet::issue(MeshKey key, const char* name, const char* client,
+                               const char* nonce, u32 now, fl::span<char> out) FL_NO_EXCEPT {
+    WifiChallenge fresh;
+    const size_t n = fresh.issue(key, name, client, nonce, now, out);
+    if (!n) return 0;
+    WifiChallenge* slot = &mSlots[0];
+    for (auto& c : mSlots) {
+        if (slot->mNonce[0] && (!c.mNonce[0] || now - c.mIssued > now - slot->mIssued)) slot = &c;
+    }
+    *slot = fresh;
+    return n;
+}
+
+void WifiChallengeSet::clear() FL_NO_EXCEPT {
+    for (auto& c : mSlots) c = {};
+}
+
+bool WifiChallengeSet::open(MeshKey key, fl::span<const u8> body, u32 now,
+                            const CredentialTable& table, Credentials& creds) FL_NO_EXCEPT {
     scrubMem(&creds, sizeof(creds));
-    if (!c.mNonce[0] || c.mVerified || now - c.mIssued > kChallengeNonceTtlMs) return false;
     char from[25], client[65], nonce[33], hex[2 * (kWifiPlain + 16) + 1];
     u32 version, seen;
     MeshField fields[] = {{"v",{},&version},{"from",from,nullptr},{"client",client,nullptr},
                           {"nonce",nonce,nullptr},{"box",hex,nullptr}};
+    if (key.size() != 32 || !readEnvelope(body,fields,seen) || seen != 31 || version != 2) return false;
+    WifiChallenge c;
+    for (auto& slot : mSlots) {
+        if (!slot.mNonce[0] || fl::strcmp(client,slot.mClient) || fl::strcmp(nonce,slot.mNonce)) continue;
+        c = slot;
+        slot = {};
+        break;
+    }
     MeshBox<kWifiPlain> box;
-    if (!readEnvelope(body,fields,seen) || seen != 31 || version != 2 ||
-        fl::strcmp(client,c.mClient) || fl::strcmp(nonce,c.mNonce) ||
+    if (!c.mNonce[0] || now - c.mIssued > kChallengeNonceTtlMs ||
         !hexToBytes(hex,box.data) || !wifiCrypt(key,c,from,box,false)) return false;
 
     JsonScanner sc(static_cast<const char*>(static_cast<const void*>(box.data)), kWifiPlain);
@@ -2119,11 +2157,23 @@ bool WifiChallenge::open(MeshKey key, fl::span<const u8> body, u32 now,
         parsed.mPriority = static_cast<u8>(priority);
         parsed.mHopsLeft = static_cast<u8>(hops);
         parsed.mShareWithPeers = hops > 0;
-        parsed.mShareChoiceMade = hops == 0;
         creds = parsed;
     }
     scrubMem(&parsed,sizeof(parsed));
     return accept;
+}
+
+HandoffAction judgeHandoff(const Credentials* pending, const Credentials& incoming) FL_NO_EXCEPT {
+    if (!pending || pending->mIsRoamSwitch) return HandoffAction::APPLY;
+    return fl::strcmp(pending->mSsid, incoming.mSsid) || fl::strcmp(pending->mPass, incoming.mPass)
+               ? HandoffAction::BUSY : HandoffAction::DUPLICATE;
+}
+
+HealOutcome handoffOutcome(const char* http_reply) FL_NO_EXCEPT {
+    if (!http_reply || (fl::strncmp(http_reply, "HTTP/1.1 ", 9u) != 0 &&
+                        fl::strncmp(http_reply, "HTTP/1.0 ", 9u) != 0)) return HealOutcome::FAILED;
+    if (fl::strncmp(http_reply + 9, "200", 3u) == 0) return HealOutcome::DELIVERED;
+    return fl::strncmp(http_reply + 9, "409", 3u) == 0 ? HealOutcome::BUSY : HealOutcome::FAILED;
 }
 
 void enqueueBulletin(fl::span<BulletinMessage> queue, size_t& count,
@@ -2358,6 +2408,7 @@ void installKeys(PeerSession& s, Key32 root, bool initiator) FL_NO_EXCEPT {
 void PeerSessionTable::clear() FL_NO_EXCEPT {
     scrubMem(mSlots,sizeof(mSlots));
     scrubMem(mOutbound,sizeof(mOutbound));
+    scrubMem(mSeen,sizeof(mSeen));
 }
 
 bool PeerSessionTable::upsertPending(const char* peer_name, const char* ip,
@@ -2368,11 +2419,12 @@ bool PeerSessionTable::upsertPending(const char* peer_name, const char* ip,
     PeerSession* slot = nullptr;
     for (size_t i = kMaxPeerSessions; i < kSlots; ++i) {
         auto& s = mSlots[i];
-        if (s.mState == PeerSessionState::EMPTY) slot = &s;
-        else if (!fl::strcmp(s.mName,peer_name)) {
+        if (s.mState == PeerSessionState::EMPTY) {
             slot = &s;
             break;
         }
+        const u32 age = now - s.mLastActiveMs;
+        if (age >= kPendingHoldMs && (!slot || age > now - slot->mLastActiveMs)) slot = &s;
     }
     if (!slot) return false;
     scrubMem(slot,sizeof(*slot));
@@ -2404,34 +2456,44 @@ bool PeerSessionTable::upsertEstablished(const char* peer, const char* ip, Key32
     pruneExpired(now);
     auto* s = destination(peer,now,tenure);
     if (!s) return false;
-    remove(peer);
+    dropHandshakes(peer,false);
     scrubMem(s,sizeof(*s));
     copyStr(s->mName,sizeof(s->mName),peer);
     copyStr(s->mIp,sizeof(s->mIp),ip);
     copyStr(s->mNonce,sizeof(s->mNonce),nonce);
     installKeys(*s,root,true);
-    s->mLastActiveMs = now;
+    s->mLastActiveMs = s->mOpenedMs = now;
+    s->mInitiator = true;
     s->mState = PeerSessionState::ESTABLISHED;
     return true;
 }
 
-bool PeerSessionTable::promoteToEstablished(const char* peer, u32 now) FL_NO_EXCEPT {
+bool PeerSessionTable::promote(PeerSession& pending, u32 now) FL_NO_EXCEPT {
+    auto* dest = destination(pending.mName,now,kPeerSessionMinTenureMs);
+    if (!dest) return false;
+    scrubMem(dest,sizeof(*dest));
+    crypto::scrub(pending.mAck);
+    *dest = pending;
+    dest->mState = PeerSessionState::ESTABLISHED;
+    dest->mLastActiveMs = now;
+    dropHandshakes(dest->mName,true);
+    return true;
+}
+
+void PeerSessionTable::dropHandshakes(const char* peer, bool inbound) FL_NO_EXCEPT {
+    for (auto& hs : mOutbound) if (!fl::strcmp(hs.peer,peer)) hs = {};
+    if (!inbound) return;
     for (size_t i = kMaxPeerSessions; i < kSlots; ++i) {
-        auto& pending = mSlots[i];
-        if (pending.mState != PeerSessionState::PENDING || fl::strcmp(pending.mName,peer) ||
-            now - pending.mLastActiveMs > kPeerSessionPendingTtlMs) continue;
-        auto* dest = destination(peer,now,kPeerSessionMinTenureMs);
-        if (!dest) return false;
-        scrubMem(dest,sizeof(*dest));
-        crypto::scrub(pending.mAck);
-        *dest = pending;
-        scrubMem(&pending,sizeof(pending));
-        dest->mState = PeerSessionState::ESTABLISHED;
-        dest->mLastActiveMs = now;
-        for (auto& hs : mOutbound) if (!fl::strcmp(hs.peer,peer)) hs = {};
-        return true;
+        if (!fl::strcmp(mSlots[i].mName,peer)) scrubMem(&mSlots[i],sizeof(mSlots[i]));
     }
-    return false;
+}
+
+PeerSession* PeerSessionTable::established(const char* peer) FL_NO_EXCEPT {
+    for (size_t i = 0; i < kMaxPeerSessions; ++i) {
+        if (mSlots[i].mState == PeerSessionState::ESTABLISHED &&
+            !fl::strcmp(mSlots[i].mName,peer)) return &mSlots[i];
+    }
+    return nullptr;
 }
 
 const PeerSession* PeerSessionTable::find(const char* peer) const FL_NO_EXCEPT {
@@ -2670,8 +2732,9 @@ void PeerFloodGuard::clear() FL_NO_EXCEPT {
     }
     mGlobalHsWindowMs = 0u;
     mGlobalHsCount = 0u;
-    mGlobalRekeyWindowMs = 0u;
-    mGlobalRekeyCount = 0u;
+    for (size_t i = 0u; i < kMaxTrackedIps; ++i) {
+        mBeaconStarts[i] = mResponses[i] = mRekeys[i] = Meter{};
+    }
     mDroppedPackets = 0u;
 }
 
@@ -2808,19 +2871,38 @@ bool PeerFloodGuard::allowGlobalHandshake(u32 now_ms) FL_NO_EXCEPT {
     return true;
 }
 
-bool PeerFloodGuard::allowGlobalRekey(u32 now_ms) FL_NO_EXCEPT {
-    if (mGlobalRekeyCount == 0u ||
-        static_cast<u32>(now_ms - mGlobalRekeyWindowMs) >= kFloodBurstWindowMs) {
-        mGlobalRekeyWindowMs = now_ms;
-        mGlobalRekeyCount = 1u;
-        return true;
+bool PeerFloodGuard::spend(fl::span<Meter> table, u32 key, u32 now_ms, u32 window_ms,
+                           u8 max) FL_NO_EXCEPT {
+    Meter* slot = &table[0];
+    for (auto& m : table) {
+        if (static_cast<u32>(now_ms - m.mStartMs) >= window_ms) m.mCount = 0u;
+        if (m.mCount != 0u && m.mKey == key) {
+            if (m.mCount >= max) return false;
+            ++m.mCount;
+            return true;
+        }
+        if (slot->mCount != 0u &&
+            (m.mCount == 0u || now_ms - m.mStartMs > now_ms - slot->mStartMs)) slot = &m;
     }
-    if (mGlobalRekeyCount >= kGlobalMaxRekeysPerWindow) {
-        if (mDroppedPackets < 0xFFFFFFFFu) ++mDroppedPackets;
-        return false;
-    }
-    ++mGlobalRekeyCount;
+    slot->mKey = key;
+    slot->mStartMs = now_ms;
+    slot->mCount = 1u;
     return true;
+}
+
+bool PeerFloodGuard::allowBeaconHandshake(const char* ip, u32 now_ms) FL_NO_EXCEPT {
+    return spend(mBeaconStarts, hashSsidSmall(ip), now_ms, kHandshakeRetryMs, 1u);
+}
+
+bool PeerFloodGuard::allowResponse(const char* peer_name, u32 now_ms) FL_NO_EXCEPT {
+    return spend(mResponses, hashSsidSmall(peer_name), now_ms, kFloodBurstWindowMs,
+                 kMaxResponsesPerPeer);
+}
+
+bool PeerFloodGuard::allowRekeyReply(const char* peer_name, const char* ip,
+                                     u32 now_ms) FL_NO_EXCEPT {
+    return spend(mRekeys, hashSsidSmall(peer_name) * 31u ^ hashSsidSmall(ip), now_ms,
+                 kRekeyReplyIntervalMs, 1u);
 }
 
 bool PeerFloodGuard::isPeerBackedOff(const char* peer_name, u32 now_ms) const FL_NO_EXCEPT {
@@ -2940,6 +3022,8 @@ void PeerHealScheduler::reset(const char* device_name, u32 now_ms) FL_NO_EXCEPT 
     for (size_t i = 0u; i < kMaxHealCooldownEntries; ++i) {
         mCooldowns[i] = CooldownEntry{};
     }
+    for (auto& sos : mSos) sos = SignedSos{};
+    mFailStreak = 0u;
     mOnlineSinceMs = now_ms;
     mLastScanMs = now_ms;
     mStaggerMs = (hashSsidSmall(device_name ? device_name : "Node") % 31u) * 1000u;
@@ -2971,6 +3055,7 @@ bool PeerHealScheduler::shouldStartScan(u32 now_ms, bool online, bool inhibited,
     if (!mOnline) {
         onOnline(now_ms);
     }
+    if (isPaused(now_ms)) return false;
     const u32 dwell_needed = opts.min_dwell_ms + mStaggerMs;
     if (static_cast<u32>(now_ms - mOnlineSinceMs) < dwell_needed) {
         return false;
@@ -2987,16 +3072,20 @@ bool PeerHealScheduler::shouldStartScan(u32 now_ms, bool online, bool inhibited,
     return false;
 }
 
-bool PeerHealScheduler::selectDistressedPeer(const PeerTable& peers, u32 now_ms,
-                                             PeerInfo& out_peer) const FL_NO_EXCEPT {
+bool PeerHealScheduler::selectPeer(const PeerTable& peers, u32 now_ms, bool share_pass,
+                                   PeerInfo& out_peer) const FL_NO_EXCEPT {
+    if (isPaused(now_ms)) return false;
     bool found = false;
+    bool best_signed = false;
     i8 best_rssi = -128;
     const PeerInfo* data = peers.data();
     for (size_t i = 0u; i < peers.count(); ++i) {
         const PeerInfo& p = data[i];
         if (!p.mNeedsWifi || p.mApSsid[0] == '\0') continue;
-        if (isOnCooldown(p.mApSsid, now_ms)) continue;
-        if (!found || p.mRssi > best_rssi) {
+        if (share_pass ? p.mShared : isOnCooldown(p.mApSsid, now_ms)) continue;
+        const bool has_sos = hasSignedSos(p.mName, now_ms);
+        if (!found || (has_sos != best_signed ? has_sos : p.mRssi > best_rssi)) {
+            best_signed = has_sos;
             best_rssi = p.mRssi;
             out_peer = p;
             found = true;
@@ -3005,8 +3094,43 @@ bool PeerHealScheduler::selectDistressedPeer(const PeerTable& peers, u32 now_ms,
     return found;
 }
 
-void PeerHealScheduler::recordAttempt(const char* ap_ssid, bool succeeded, u32 now_ms,
+void PeerHealScheduler::noteSignedSos(u16 source_hash, u32 now_ms) FL_NO_EXCEPT {
+    SignedSos* slot = &mSos[0];
+    for (auto& sos : mSos) {
+        if (sos.mHash == source_hash) {
+            slot = &sos;
+            break;
+        }
+        if (slot->mHash != 0u &&
+            (sos.mHash == 0u || now_ms - sos.mSeenMs > now_ms - slot->mSeenMs)) slot = &sos;
+    }
+    slot->mHash = source_hash;
+    slot->mSeenMs = now_ms;
+}
+
+bool PeerHealScheduler::hasSignedSos(const char* name, u32 now_ms) const FL_NO_EXCEPT {
+    const u16 hash = bulletinNodeHash(name);
+    for (const auto& sos : mSos) {
+        if (sos.mHash == hash && now_ms - sos.mSeenMs <= kSignedSosWindowMs) return true;
+    }
+    return false;
+}
+
+bool PeerHealScheduler::isPaused(u32 now_ms) const FL_NO_EXCEPT {
+    if (mFailStreak < 2u) return false;
+    u32 pause = kPeerHealPauseBaseMs << (mFailStreak - 2u);
+    if (pause > kPeerHealPauseMaxMs) pause = kPeerHealPauseMaxMs;
+    return static_cast<u32>(now_ms - mLastFailMs) < pause;
+}
+
+void PeerHealScheduler::recordAttempt(const char* ap_ssid, HealOutcome outcome, u32 now_ms,
                                       u32 base_cooldown_ms) FL_NO_EXCEPT {
+    if (outcome == HealOutcome::DELIVERED) {
+        mFailStreak = 0u;
+    } else if (outcome == HealOutcome::FAILED) {
+        if (mFailStreak < 6u) ++mFailStreak;
+        mLastFailMs = now_ms;
+    }
     if (!ap_ssid || ap_ssid[0] == '\0') return;
     if (base_cooldown_ms == 0u) base_cooldown_ms = 180000u;
 
@@ -3037,7 +3161,9 @@ void PeerHealScheduler::recordAttempt(const char* ap_ssid, bool succeeded, u32 n
     }
 
     CooldownEntry& e = mCooldowns[idx];
-    if (succeeded) {
+    if (outcome == HealOutcome::BUSY) {
+        e.mDurationMs = kPeerHealBusyCooldownMs;
+    } else if (outcome == HealOutcome::DELIVERED) {
         // Give healed peer one base cooldown window to join Home Wi-Fi and shut down AP
         e.mFailures = 0u;
         e.mDurationMs = base_cooldown_ms;
@@ -3109,6 +3235,14 @@ Fields controlFields(const char* from, const char* to, u32 seq) FL_NO_EXCEPT {
     fields.add(from).add(to).add(number);
     return fields;
 }
+
+// Names one sealed box. It covers the ciphertext as well as the tag: a changed
+// box with a genuine tag must not pass for the one that was sent.
+bool boxMark(fl::span<const u8> box, fl::span<char, 33> out) FL_NO_EXCEPT {
+    u8 digest[32];
+    crypto::sha256(box,digest);
+    return bytesToLowerHex({digest,16},out);
+}
 }
 
 bool parsePeerPacket(fl::span<const u8> body, PeerPacket& p) FL_NO_EXCEPT {
@@ -3132,7 +3266,8 @@ bool parsePeerPacket(fl::span<const u8> body, PeerPacket& p) FL_NO_EXCEPT {
     if (!fl::strcmp(type,"fl_resp") && seen == (common|client|nonce|half|proof)) p.mType = Packet::RESPONSE;
     if (!fl::strcmp(type,"fl_ack") && seen == (common|nonce|proof)) p.mType = Packet::ACK;
     if (!fl::strcmp(type,"fl_deny") && seen == (common|client|proof)) p.mType = Packet::DENY;
-    if (!fl::strcmp(type,"fl_rekey") && seen == (common|seq|proof)) p.mType = Packet::REKEY;
+    if (!fl::strcmp(type,"fl_rekey") && seen == (common|seq|proof|box) &&
+        fl::strlen(p.mBox) == 32) p.mType = Packet::REKEY;
     if (!fl::strcmp(type,"fl_msg") && seen == (common|seq|box)) p.mType = Packet::MESSAGE;
     return p.mType != Packet::UNKNOWN && (!(seen & client) || meshHex(p.mClient)) &&
         (!(seen & nonce) || meshHex(p.mNonce)) && (!(seen & half) || meshHex(p.mKeyHalf)) &&
@@ -3140,16 +3275,34 @@ bool parsePeerPacket(fl::span<const u8> body, PeerPacket& p) FL_NO_EXCEPT {
         (!(seen & box) || meshHex(p.mBox,sizeof(p.mBox)-1));
 }
 
-size_t PeerSessionTable::start(MeshKey key, const char* me, const char* peer, u32 now,
-                               PeerFloodGuard& guard, MeshRandom random, fl::span<char> out) FL_NO_EXCEPT {
+size_t PeerSessionTable::start(MeshKey key, const char* me, const char* peer, const char* ip,
+                               MeshStart why, u32 now, PeerFloodGuard& guard, MeshRandom random,
+                               fl::span<char> out) FL_NO_EXCEPT {
     if (key.size() != 32 || !meshName(me) || !meshName(peer) || !fl::strcmp(me,peer) ||
-        !random || guard.isPeerBackedOff(peer,now)) return 0;
+        !ip || !random || guard.isPeerBackedOff(peer,now)) return 0;
+    const bool request = why == MeshStart::REQUEST;
     Outbound* slot = nullptr;
+    Outbound* free_slot = nullptr;
+    Outbound* victim = nullptr;
+    size_t used = 0;
     for (auto& hs : mOutbound) {
-        if (!hs.peer[0] || now - hs.sent > kPeerSessionPendingTtlMs) slot = &hs;
-        else if (!fl::strcmp(hs.peer,peer)) return 0;
+        const u32 age = now - hs.sent;
+        if (!hs.peer[0] || age > kPeerSessionPendingTtlMs) {
+            free_slot = &hs;
+            continue;
+        }
+        ++used;
+        const bool same_peer = !fl::strcmp(hs.peer,peer);
+        if (same_peer && !fl::strcmp(hs.ip,ip)) {
+            if (age < kHandshakeRetryMs) return 0;
+            slot = &hs;
+        }
+        if (age >= kHandshakeEvictMs && (hs.why == MeshStart::BEACON || (request && same_peer)) &&
+            (!victim || age > now - victim->sent)) victim = &hs;
     }
-    if (!slot || !guard.allowGlobalHandshake(now)) return 0;
+    if (!slot) slot = free_slot && (request || used + 1 < kOutboundHandshakes) ? free_slot : victim;
+    if (!slot || !(request ? guard.allowGlobalHandshake(now)
+                           : guard.allowBeaconHandshake(ip,now))) return 0;
     Outbound hs;
     char proof[33];
     if (!random(fl::span<char, 33>(hs.client)) || !random(fl::span<char, 33>(hs.half)) ||
@@ -3159,7 +3312,9 @@ size_t PeerSessionTable::start(MeshKey key, const char* me, const char* peer, u3
         me,peer,hs.client,hs.half,proof),out);
     if (n) {
         copyStr(hs.peer,sizeof(hs.peer),peer);
+        copyStr(hs.ip,sizeof(hs.ip),ip);
         hs.sent = now;
+        hs.why = why;
         *slot = hs;
     }
     return n;
@@ -3167,7 +3322,7 @@ size_t PeerSessionTable::start(MeshKey key, const char* me, const char* peer, u3
 
 size_t PeerSessionTable::sealMessage(const char* me, const char* peer, const char* payload,
                                     u32 now, fl::span<char> out) FL_NO_EXCEPT {
-    const PeerSession* s = findEstablished(peer);
+    PeerSession* s = peer ? established(peer) : nullptr;
     if (!s || !meshName(me) || !payload) return 0;
     const size_t n = fl::strlen(payload);
     u32 seq;
@@ -3176,6 +3331,9 @@ size_t PeerSessionTable::sealMessage(const char* me, const char* peer, const cha
     fl::memcpy(box.data,payload,n);
     if (!box.crypt(s->mSend,messageFields(me,peer,seq),seq,n,true)) return 0;
     char hex[2*(kMaxPeerMessageLen+16)+1];
+    boxMark({box.data,n+16},fl::span<char, 33>(hex,33));
+    hex[2*kSentMarkBytes] = 0;
+    hexToBytes(hex,s->mSentMarks[seq % kSentMarks]);
     bytesToLowerHex({box.data,n+16},hex);
     return packetSize(fl::snprintf(out.data(),out.size(),
         "{\"t\":\"fl_msg\",\"from\":\"%s\",\"to\":\"%s\",\"seq\":%u,\"box\":\"%s\"}",
@@ -3188,36 +3346,48 @@ MeshAction PeerSessionTable::receive(MeshKey key, const char* me, const PeerPack
                                      fl::span<char> plaintext) FL_NO_EXCEPT {
     scrubMem(plaintext.data(), plaintext.size());
     const char* peer = p.mFrom;
-    if (key.size() != 32 || !meshName(me) || !meshName(peer) || !fl::strcmp(peer,me)) return Action::DROP;
-    const auto* current = findEstablished(peer);
+    if (!ip || !meshName(me) || !meshName(peer) || !fl::strcmp(peer,me)) return Action::DROP;
+    PeerSession* current = established(peer);
     if (p.mType == Packet::BEACON) {
-        if (current) return fl::strcmp(ip,current->mIp) ? Action::CHALLENGE : Action::DROP;
-        return fl::strcmp(me,peer) < 0 && countEstablished() < kMaxPeerSessions
-            ? Action::CHALLENGE : Action::DROP;
+        if (!guard.allowInbound(ip,peer,now)) return Action::DROP;
+        const bool wanted = current ? fl::strcmp(ip,current->mIp) != 0
+            : fl::strcmp(me,peer) < 0 && countEstablished() < kMaxPeerSessions;
+        return wanted && start(key,me,peer,ip,MeshStart::BEACON,now,guard,random,out)
+            ? Action::CHALLENGE : Action::BEACON;
     }
-    if (fl::strcmp(p.mTo,me)) return Action::DROP;
+    if (key.size() != 32 || fl::strcmp(p.mTo,me)) return Action::DROP;
+    // From here on: cheap rejections first. Only a failed proof is counted.
+    const auto failed = [&]() {
+        guard.allowInbound(ip,peer,now);
+        return Action::DROP;
+    };
     char proof[33];
     MeshSecret root;
     if (p.mType == Packet::CHALLENGE) {
-        if (!checkMac(key,"lan-chal",Fields().add(peer).add(me).add(p.mClient).add(p.mKeyHalf),p.mProof)
-            || !guard.allowInbound(ip, peer, now) || !guard.allowGlobalHandshake(now) || !random) return Action::DROP;
-        // Resolve crossed challenges consistently on both sides.
-        for (auto& hs : mOutbound) {
-            if (!fl::strcmp(hs.peer,peer) && now-hs.sent <= kPeerSessionPendingTtlMs) {
-                if (fl::strcmp(me,peer) < 0) return Action::DROP;
-                hs = {};
-            }
-        }
-        char nonce[33], half[33];
-        if (!random(fl::span<char, 33>(nonce)) || !random(fl::span<char, 33>(half)) ||
-            !sessionRoot(key,peer,me,p.mClient,nonce,p.mKeyHalf,half,root)) return Action::DROP;
-        if (!upsertPending(peer,ip,root.bytes,nonce,now)) {
+        const u32 id = hashSsidSmall(p.mClient);
+        for (u32 seen : mSeen) if (seen == id) return Action::DROP;
+        // The lower name has just won a crossed handshake. An answer now could make
+        // each end switch to the key the other one is leaving. See RESPONSE.
+        if (!random || (current && current->mInitiator && now - current->mOpenedMs < kCrossingMs &&
+                        fl::strcmp(me,peer) < 0)) return Action::DROP;
+        if (!checkMac(key,"lan-chal",Fields().add(peer).add(me).add(p.mClient).add(p.mKeyHalf),p.mProof))
+            return failed();
+        if (!guard.allowResponse(peer,now)) return Action::DROP;
+        mSeen[mSeenNext] = id;
+        mSeenNext = static_cast<u8>((mSeenNext + 1u) % kSeenChallenges);
+        pruneExpired(now);
+        if (countEstablished() == kMaxPeerSessions && !established(peer)) {
             if (!meshMac(key,"lan-deny",Fields().add(me).add(peer).add(p.mClient),proof)) return Action::DROP;
             return packetSize(fl::snprintf(out.data(),out.size(),
                 "{\"t\":\"fl_deny\",\"from\":\"%s\",\"to\":\"%s\",\"c\":\"%s\",\"p\":\"%s\"}",
                 me,peer,p.mClient,proof),out) ? Action::REPLY : Action::DROP;
         }
-        if (!meshMac(key,"lan-resp",Fields().add(me).add(peer).add(p.mClient).add(nonce)
+        // Our own handshake with this peer goes on. See RESPONSE for the tie.
+        char nonce[33], half[33];
+        if (!random(fl::span<char, 33>(nonce)) || !random(fl::span<char, 33>(half)) ||
+            !sessionRoot(key,peer,me,p.mClient,nonce,p.mKeyHalf,half,root) ||
+            !upsertPending(peer,ip,root.bytes,nonce,now) ||
+            !meshMac(key,"lan-resp",Fields().add(me).add(peer).add(p.mClient).add(nonce)
                      .add(p.mKeyHalf).add(half),proof)) return Action::DROP;
         return packetSize(fl::snprintf(out.data(),out.size(),
             "{\"t\":\"fl_resp\",\"from\":\"%s\",\"to\":\"%s\",\"c\":\"%s\",\"n\":\"%s\",\"k\":\"%s\",\"p\":\"%s\"}",
@@ -3225,19 +3395,19 @@ MeshAction PeerSessionTable::receive(MeshKey key, const char* me, const PeerPack
     }
     if (p.mType == Packet::RESPONSE || p.mType == Packet::DENY) {
         for (auto& hs : mOutbound) {
-            if (fl::strcmp(hs.peer,peer) || fl::strcmp(hs.client,p.mClient) ||
+            if (fl::strcmp(hs.peer,peer) || fl::strcmp(hs.ip,ip) || fl::strcmp(hs.client,p.mClient) ||
                 now-hs.sent > kPeerSessionPendingTtlMs) continue;
             Fields fields;
             fields.add(peer).add(me).add(p.mClient);
             if (p.mType == Packet::DENY) {
-                if (checkMac(key,"lan-deny",fields,p.mProof)) {
-                    hs = {};
-                    guard.recordPeerBackoff(peer,now);
-                }
+                if (!checkMac(key,"lan-deny",fields,p.mProof)) return failed();
+                hs = {};
+                guard.recordPeerBackoff(peer,now);
                 return Action::DROP;
             }
-            if (!checkMac(key,"lan-resp",fields.add(p.mNonce).add(hs.half).add(p.mKeyHalf),p.mProof) ||
-                !sessionRoot(key,me,peer,p.mClient,p.mNonce,hs.half,p.mKeyHalf,root)) return Action::DROP;
+            if (!checkMac(key,"lan-resp",fields.add(p.mNonce).add(hs.half).add(p.mKeyHalf),p.mProof))
+                return failed();
+            if (!sessionRoot(key,me,peer,p.mClient,p.mNonce,hs.half,p.mKeyHalf,root)) return Action::DROP;
             hs = {};
             MeshSecret ack;
             if (!deriveMeshKey(root.bytes,{},"ack",ack.bytes) ||
@@ -3246,40 +3416,65 @@ MeshAction PeerSessionTable::receive(MeshKey key, const char* me, const PeerPack
                     "{\"t\":\"fl_ack\",\"from\":\"%s\",\"to\":\"%s\",\"n\":\"%s\",\"p\":\"%s\"}",
                     me,peer,p.mNonce,proof),out) ||
                 !upsertEstablished(peer,ip,root.bytes,p.mNonce,now)) return Action::DROP;
+            // Crossed handshakes, both answered: the one begun by the lower name
+            // wins. The lower name now ignores the other ACK. The higher name
+            // still takes one, which proves the peer chose this way.
+            if (fl::strcmp(me,peer) < 0) dropHandshakes(peer,true);
+            guard.clearPeerBackoff(peer);
             return Action::OPEN_REPLY;
         }
+        return Action::DROP;
     }
     if (p.mType == Packet::ACK) {
         for (size_t i = kMaxPeerSessions; i < kSlots; ++i) {
-            const auto& s = mSlots[i];
-            if (s.mState == PeerSessionState::PENDING && !fl::strcmp(s.mName,peer) &&
-                !fl::strcmp(s.mNonce,p.mNonce) && !fl::strcmp(s.mIp,ip) &&
-                checkMac(s.mAck,nullptr,Fields().add(peer).add(me).add(p.mNonce),p.mProof) &&
-                promoteToEstablished(peer,now)) return Action::OPEN;
+            auto& s = mSlots[i];
+            if (s.mState != PeerSessionState::PENDING || fl::strcmp(s.mName,peer) ||
+                fl::strcmp(s.mNonce,p.mNonce) || fl::strcmp(s.mIp,ip) ||
+                now - s.mLastActiveMs > kPeerSessionPendingTtlMs) continue;
+            if (!checkMac(s.mAck,nullptr,Fields().add(peer).add(me).add(p.mNonce),p.mProof))
+                return failed();
+            if (!promote(s,now)) return Action::DROP;
+            guard.clearPeerBackoff(peer);
+            return Action::OPEN;
         }
+        return Action::DROP;
     }
     if (!p.mSeq || p.mSeq == 0xffffffffu) return Action::DROP;
-    if (p.mType == Packet::REKEY && current && p.mSeq <= current->mTxSeq &&
-        checkMac(key,"lan-rekey",controlFields(peer,me,p.mSeq),p.mProof) &&
-        guard.allowGlobalRekey(now)) return Action::CHALLENGE;
+    if (p.mType == Packet::REKEY) {
+        if (!current || fl::strcmp(ip,current->mIp) || current->mTxSeq - p.mSeq >= kSentMarks)
+            return Action::DROP;
+        u8 named[16];
+        fl::span<u8> sent(current->mSentMarks[p.mSeq % kSentMarks]);
+        if (!hexToBytes(p.mBox,named) || !constantTimeEquals({named,kSentMarkBytes},sent))
+            return Action::DROP;
+        if (!checkMac(key,"lan-rekey",controlFields(peer,me,p.mSeq).add(p.mBox),p.mProof))
+            return failed();
+        crypto::scrub(sent);
+        return start(key,me,peer,ip,MeshStart::REQUEST,now,guard,random,out)
+            ? Action::CHALLENGE : Action::DROP;
+    }
     if (p.mType != Packet::MESSAGE) return Action::DROP;
     const size_t len = fl::strlen(p.mBox);
     if (len < 32 || len % 2 || len >= sizeof(p.mBox)) return Action::DROP;
     const size_t n = len/2 - 16;
     MeshBox<kMaxPeerMessageLen> box;
     if (!hexToBytes(p.mBox,{box.data,n+16})) return Action::DROP;
+    // An old sequence is opened too: it may be a new session whose ACK was lost.
     if (current && box.crypt(current->mReceive,messageFields(peer,me,p.mSeq),p.mSeq,n,false)) {
         if (plaintext.size() <= n || !acceptRxSeq(peer,p.mSeq,ip,now)) return Action::DROP;
         fl::memcpy(plaintext.data(),box.data,n);
         plaintext[n] = 0;
         return Action::MESSAGE;
     }
-    // A lost ACK can leave both peers with different live keys.
-    if (!guard.allowGlobalRekey(now) ||
-        !meshMac(key,"lan-rekey",controlFields(me,peer,p.mSeq),proof)) return Action::DROP;
+    failed();
+    if (!guard.allowRekeyReply(peer,ip,now)) return Action::DROP;
+    char mark[33];
+    // A failed open wiped the box.
+    if (!hexToBytes(p.mBox,{box.data,n+16}) || !boxMark({box.data,n+16},mark) ||
+        !meshMac(key,"lan-rekey",controlFields(me,peer,p.mSeq).add(mark),proof)) return Action::DROP;
     return packetSize(fl::snprintf(out.data(),out.size(),
-        "{\"t\":\"fl_rekey\",\"from\":\"%s\",\"to\":\"%s\",\"seq\":%u,\"p\":\"%s\"}",
-        me,peer,static_cast<unsigned>(p.mSeq),proof),out) ? Action::REPLY : Action::DROP;
+        "{\"t\":\"fl_rekey\",\"from\":\"%s\",\"to\":\"%s\",\"seq\":%u,\"box\":\"%s\",\"p\":\"%s\"}",
+        me,peer,static_cast<unsigned>(p.mSeq),mark,proof),out) ? Action::REPLY : Action::DROP;
 }
 
 const char* portalHtml() FL_NO_EXCEPT {
@@ -3450,6 +3645,12 @@ bool verifyBulletinSignature(fl::span<const u8, kFleetKeyBytes> fleet_key,
     return ok;
 }
 
+u16 BulletinSequence::next() FL_NO_EXCEPT {
+    if (needsReserve()) return 0u;
+    if (++mLast == 0u) ++mLast;
+    return mLast;
+}
+
 void BulletinInbox::beginScan() FL_NO_EXCEPT {
     mAuthScanAccepted = 0u;
     mOpenScanAccepted = 0u;
@@ -3467,14 +3668,14 @@ void BulletinInbox::clear() FL_NO_EXCEPT {
 }
 
 bool BulletinInbox::checkAndRecordDedup(fl::span<DedupEntry> table, u16 src_hash,
-                                        u16 seq, u32 now_ms) FL_NO_EXCEPT {
+                                        u16 seq, u32 now_ms, bool expire) FL_NO_EXCEPT {
     const size_t cap = table.size();
     size_t match = cap;
     size_t free_slot = cap;
     size_t oldest_slot = 0u;
     u32 oldest_age = 0u;
     for (size_t i = 0u; i < cap; ++i) {
-        if (table[i].mInUse &&
+        if (expire && table[i].mInUse &&
             static_cast<u32>(now_ms - table[i].mLastSeenMs) >= kBulletinDedupExpiryMs) {
             table[i] = DedupEntry{};
         }
@@ -3542,7 +3743,7 @@ bool BulletinInbox::accept(BulletinMessage& msg, u16 own_hash,
     fl::span<DedupEntry> dedup = sig_ok
                                      ? fl::span<DedupEntry>(mAuthDedup, kMaxBulletinDedup)
                                      : fl::span<DedupEntry>(mOpenDedup, kMaxBulletinDedup);
-    if (!checkAndRecordDedup(dedup, msg.mSourceHash, msg.mSeq, now_ms)) {
+    if (!checkAndRecordDedup(dedup, msg.mSourceHash, msg.mSeq, now_ms, !sig_ok)) {
         return false;
     }
 

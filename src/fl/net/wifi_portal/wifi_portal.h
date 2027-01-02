@@ -167,6 +167,11 @@ struct Options {
 
     /// Read-only NVS namespace where fl::net::Link stores the pairing token
     /// hash ("fkey") obtained from fbuild / fastled.dev pairing.
+    ///
+    /// An older build hashed any pairing token, even a short one. Such a key
+    /// stays in NVS, looks like any other and can be guessed offline from one
+    /// recorded packet. If a device was ever paired with a token under 20
+    /// characters, pair it again or call setFleetToken() with a new random key.
     const char* link_nvs_namespace = "fl_link";
 
     /// Use the random 64-hex key from fbuild pairing. An explicit key wins
@@ -193,7 +198,7 @@ struct Options {
     u16 beacon_port = 41927u;
 
     /// Maximum multi-hop propagation depth when sharing credentials to
-    /// `FastLED-*-Setup` siblings (prevents infinite relay loops).
+    /// `FastLED-*-Setup` siblings (prevents infinite relay loops). At most 8.
     u8 max_share_hops = 3u;
 
     /// Share Wi-Fi credentials with `FastLED-*-Setup` siblings, and accept them
@@ -333,7 +338,8 @@ class WifiPortal {
 
     /// Manually initiate a sibling scan & Wi-Fi credential share pass (when
     /// online). Returns false unless sharing is enabled, a fleet key is loaded
-    /// and the current network was not opted out.
+    /// and the current network may be passed on. Also returns false for a while
+    /// (5 min to 1 h) after several setup APs in a row failed the check.
     bool triggerPeerShare() FL_NO_EXCEPT;
 
     /// Inhibit all proactive preferential switching (e.g. during Link OTA download).
@@ -370,7 +376,9 @@ class WifiPortal {
     /// (`FLB1-*`, <= 32 ASCII bytes) on the single SoftAP interface for `ttl_ms`
     /// (defaults to `options.bulletin_broadcast_ttl_ms`), then restore STA or
     /// Setup AP mode automatically. Control opcodes (`RECONNECT_NUDGE`,
-    /// `BULLETIN_CHECK`) are signed with the 256-bit fleet key.
+    /// `BULLETIN_CHECK`) are signed with the 256-bit fleet key. Anyone who
+    /// records one can replay it to a receiver that has restarted since. For
+    /// that reason a receiver obeys at most one reconnect nudge in 10 minutes.
     bool broadcastBulletin(wifi_portal::BulletinOp op, u16 arg = 0u,
                            u32 ttl_ms = 0u) FL_NO_EXCEPT;
 

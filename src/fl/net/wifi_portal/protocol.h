@@ -37,8 +37,9 @@ FL_STATIC_ASSERT(kBeaconBufCap >= 2 * (kMaxPeerMessageLen + 16) + 128, "UDP box 
 static constexpr size_t kMaxScanEntries = 24u;
 static constexpr size_t kMaxBulletinsPerScan = 8u;
 static constexpr size_t kMaxBulletinDedup = 16u;
-static constexpr u32 kBulletinNudgeCooldownMs = 60000u;
-static constexpr u32 kBulletinDedupExpiryMs = 600000u;
+static constexpr u32 kBulletinNudgeCooldownMs = 600000u;
+static constexpr u32 kBulletinDedupExpiryMs = 600000u;  // Unsigned SOS only
+static constexpr u16 kBulletinSeqBlock = 32u;           // Numbers reserved per flash write
 static constexpr u32 kSoftApPortalWindowMs = 25000u;
 static constexpr u32 kSoftApBulletinWindowMs = 5000u;
 static constexpr const char* kBulletinSsidPrefix = "FLB1-";
@@ -47,6 +48,16 @@ static constexpr u32 kPeerSessionPendingTtlMs = 10000u;
 static constexpr u32 kPeerSessionMinTenureMs = 30000u;
 static constexpr u32 kPeerSessionExpiryMs = 180000u;
 static constexpr u8 kMaxPendingPeerSessions = 2u;
+static constexpr u32 kPendingHoldMs = 2000u;            // A younger inbound handshake is kept
+static constexpr u32 kCrossingMs = 2000u;               // How late a crossed CHALLENGE may come
+static constexpr size_t kOutboundHandshakes = 4u;       // One is never given to a beacon
+static constexpr u32 kHandshakeEvictMs = 1500u;         // Unanswered for this long: replaceable
+static constexpr u32 kHandshakeRetryMs = 5000u;         // Per peer and address
+static constexpr u8 kMaxResponsesPerPeer = 4u;          // Per name in kFloodBurstWindowMs
+static constexpr u32 kRekeyReplyIntervalMs = 1000u;     // Per name and source address
+static constexpr size_t kSeenChallenges = 16u;
+static constexpr size_t kSentMarks = 8u;                // Recent boxes a REKEY may name
+static constexpr size_t kSentMarkBytes = 8u;
 static constexpr u32 kSwarmEpochMs = 60000u;
 static constexpr size_t kMaxTrackedIps = 8u;
 static constexpr size_t kMaxBackoffPeers = 8u;
@@ -57,12 +68,16 @@ static constexpr u8 kSybilMaxNamesPerIp = 2u;
 static constexpr u32 kQuarantineBaseMs = 60000u;
 static constexpr u32 kQuarantineMaxMs = 300000u;
 static constexpr u8 kGlobalMaxHandshakesPerWindow = 8u;
-static constexpr u8 kGlobalMaxRekeysPerWindow = 4u;
 static constexpr u32 kRejoinBackoffBaseMs = 5000u;
 static constexpr u32 kRejoinBackoffMaxMs = 60000u;
 static constexpr size_t kMaxHealCooldownEntries = 8u;
 static constexpr u32 kPeerHealMaxCooldownMs = 900000u;  // 15 min cap
 static constexpr u32 kPeerHealStaggerMaxMs = 30000u;    // 0..30 s per-device jitter
+static constexpr u32 kPeerHealBusyCooldownMs = 30000u;
+static constexpr u32 kPeerHealPauseBaseMs = 300000u;    // After the second failure in a row
+static constexpr u32 kPeerHealPauseMaxMs = 3600000u;
+static constexpr u32 kSignedSosWindowMs = 300000u;
+static constexpr size_t kMaxSignedSos = 4u;
 static constexpr size_t kCredentialBlobCap = 12u + kMaxSavedNetworks * 100u + 4u;
 static constexpr size_t kFleetKeyBytes = 32u;
 static constexpr size_t kFleetKeyHexLen = 64u;
@@ -72,6 +87,11 @@ static constexpr size_t kKeyHalfHexLen = 32u;
 static constexpr size_t kChallengeNonceHexLen = 32u;
 static constexpr size_t kMaxChallengeClientLen = 64u;
 static constexpr u32 kChallengeNonceTtlMs = 30000u;
+static constexpr size_t kStoredChallenges = 3u;
+static constexpr u8 kMaxShareHops = 8u;                 // Largest hop count a handoff may carry
+
+/// Bring `Options::max_share_hops` into the range a handoff packet allows.
+inline u8 clampShareHops(u8 hops) FL_NO_EXCEPT { return hops < kMaxShareHops ? hops : kMaxShareHops; }
 
 /// SSID prefix & suffix for idiomatic FastLED Setup AP discovery.
 /// Example: "FastLED-Kitchen-Setup", "FastLED-Demo-Setup".
@@ -129,10 +149,14 @@ struct PeerSession {
     char mName[25] = {};
     char mIp[16] = {};
     u8 mSend[32] = {}, mReceive[32] = {}, mAck[32] = {};
+    /// Digests of the last boxes sent, indexed by sequence. A REKEY must name one.
+    u8 mSentMarks[kSentMarks][kSentMarkBytes] = {};
     char mNonce[kChallengeNonceHexLen + 1u] = {};
     u32 mTxSeq = 0u;
     u32 mLastRxSeq = 0u;
     u32 mLastActiveMs = 0u;
+    u32 mOpenedMs = 0u;
+    bool mInitiator = false;  ///< Opened by our own CHALLENGE
     PeerSessionState mState = PeerSessionState::EMPTY;
 };
 
@@ -179,6 +203,7 @@ struct NetworkRecord {
     bool mLastGood = false;
     bool mPinned = false;  ///< Golden fallback slot; never evicted when full
     bool mNoShare = false; ///< User unticked sharing for this network
+    bool mHopLimited = false; ///< Came from a sibling with no hops left: do not pass on
     // RAM-only backoff & telemetry state (never persisted to NVS -> never permanently bricks)
     u8 mConsecutiveFailures = 0u;
     bool mAuthFailed = false;
@@ -274,6 +299,10 @@ class CredentialTable {
 
     /// Pin or unpin an existing SSID as a non-evictable golden fallback slot.
     bool pin(const char* ssid, bool pinned) FL_NO_EXCEPT;
+
+    /// Save credentials that connected. Only a real user choice sets `mNoShare`.
+    /// The hop limit follows the latest handoff, and a user entry lifts it.
+    bool commit(const Credentials& creds) FL_NO_EXCEPT;
 
     /// Record the user's choice to let `ssid` be shared with siblings.
     bool setShareAllowed(const char* ssid, bool allowed) FL_NO_EXCEPT;
@@ -386,12 +415,14 @@ class PeerTable {
 
     void clear() FL_NO_EXCEPT;
 
-    void upsertOnlinePeer(const char* name, const char* ip, i8 rssi, u32 now_ms) FL_NO_EXCEPT;
+    /// Beacons are unsigned: with `verified` false a recent setup AP sighting of
+    /// the same name stays, and only the address is added to it.
+    void upsertOnlinePeer(const char* name, const char* ip, i8 rssi, u32 now_ms,
+                          bool verified = false) FL_NO_EXCEPT;
     void upsertSetupPeer(const char* name, const char* ap_ssid, i8 rssi, u32 now_ms) FL_NO_EXCEPT;
     void markShared(const char* ap_ssid, u32 generation) FL_NO_EXCEPT;
     void resetSharedForGeneration(u32 generation) FL_NO_EXCEPT;
     void pruneExpired(u32 now_ms, u32 max_age_ms = kPeerExpiryMs) FL_NO_EXCEPT;
-    bool nextUnsharedSetupPeer(PeerInfo& out) const FL_NO_EXCEPT;
 
     size_t count() const FL_NO_EXCEPT { return mCount; }
     u8 countNeedingWifi() const FL_NO_EXCEPT;
@@ -406,9 +437,26 @@ class PeerTable {
 };
 
 using MeshKey = fl::span<const u8>; // Empty when unpaired, otherwise 32 bytes.
+/// Called under the state lock, so it must not call the Wi-Fi driver. Pass
+/// nullptr when the radio cannot supply entropy: no handshake is then started.
 using MeshRandom = bool (*)(fl::span<char, 33>);
-enum class MeshAction : u8 { DROP, REPLY, CHALLENGE, OPEN_REPLY, OPEN, MESSAGE };
+enum class MeshAction : u8 {
+    DROP,
+    BEACON,      ///< Beacon taken, no handshake needed or possible now
+    REPLY,       ///< Send `reply` to the source
+    CHALLENGE,   ///< A new handshake: send `reply` to the source
+    OPEN_REPLY,  ///< Session open: send `reply` to the source
+    OPEN,
+    MESSAGE,     ///< `plaintext` holds a verified message
+};
+/// Who asked for an outbound handshake.
+enum class MeshStart : u8 {
+    BEACON,   ///< An unsigned beacon. May be evicted, and leaves one slot free.
+    REQUEST,  ///< The sketch, or an authenticated REKEY
+};
 class PeerFloodGuard;
+
+/// One setup-page challenge, held by either side.
 struct WifiChallenge {
     char mName[25] = {};
     char mClient[65] = {};
@@ -422,9 +470,30 @@ struct WifiChallenge {
                 fl::span<const u8> reply) FL_NO_EXCEPT;
     size_t seal(MeshKey key, const char* from, const Credentials& creds, u8 hops,
                 fl::span<char> out) FL_NO_EXCEPT;
+};
+
+/// Challenges the setup page has issued and not yet seen answered. A handoff
+/// that names none of them changes nothing. One that does uses it up, even if
+/// the box then fails. Anyone on the open AP can still push out the oldest.
+class WifiChallengeSet {
+  public:
+    size_t issue(MeshKey key, const char* name, const char* client, const char* nonce,
+                 u32 now, fl::span<char> out) FL_NO_EXCEPT;
     bool open(MeshKey key, fl::span<const u8> body, u32 now, const CredentialTable& table,
               Credentials& creds) FL_NO_EXCEPT;
+    void clear() FL_NO_EXCEPT;
+
+  private:
+    WifiChallenge mSlots[kStoredChallenges];
 };
+
+/// What the setup page does with a handoff whose box opened.
+enum class HandoffAction : u8 {
+    APPLY,
+    DUPLICATE,  ///< Already queued or under test: report success
+    BUSY,       ///< Different credentials are queued or under test
+};
+HandoffAction judgeHandoff(const Credentials* pending, const Credentials& incoming) FL_NO_EXCEPT;
 
 void enqueueBulletin(fl::span<BulletinMessage> queue, size_t& count,
                      const BulletinMessage& msg) FL_NO_EXCEPT;
@@ -434,8 +503,12 @@ class PeerSessionTable {
     ~PeerSessionTable() FL_NO_EXCEPT { clear(); }
     PeerSessionTable(const PeerSessionTable&) FL_NO_EXCEPT = delete;
     PeerSessionTable& operator=(const PeerSessionTable&) FL_NO_EXCEPT = delete;
-    size_t start(MeshKey key, const char* me, const char* peer, u32 now,
-                 PeerFloodGuard& guard, MeshRandom random, fl::span<char> out) FL_NO_EXCEPT;
+    /// Write a CHALLENGE for `peer` at `ip` into `out`. Returns 0 if none may start.
+    size_t start(MeshKey key, const char* me, const char* peer, const char* ip, MeshStart why,
+                 u32 now, PeerFloodGuard& guard, MeshRandom random,
+                 fl::span<char> out) FL_NO_EXCEPT;
+    /// The entry point for every parsed packet, flood guard included. Cheap checks
+    /// come first, then authentication. Only beacons and failures are counted.
     MeshAction receive(MeshKey key, const char* me, const PeerPacket& packet, const char* ip,
                        u32 now, PeerFloodGuard& guard, MeshRandom random,
                        fl::span<char> reply, fl::span<char> plaintext) FL_NO_EXCEPT;
@@ -444,9 +517,9 @@ class PeerSessionTable {
 
     void clear() FL_NO_EXCEPT;
 
-    /// Insert or update a PENDING session (responder side after accepting challenge).
-    /// Enforces `kMaxPendingPeerSessions` and never evicts ESTABLISHED peers.
-    /// Returns false (busy) if no eligible slot is available.
+    /// Add a PENDING session (responder side after accepting challenge) next to
+    /// any other. Never evicts an ESTABLISHED peer, nor a PENDING one younger
+    /// than `kPendingHoldMs`. Returns false if no slot is available.
     bool upsertPending(const char* peer_name, const char* ip,
                        fl::span<const u8, kFleetKeyBytes> session_key,
                        const char* server_nonce, u32 now_ms) FL_NO_EXCEPT;
@@ -458,9 +531,6 @@ class PeerSessionTable {
                            fl::span<const u8, kFleetKeyBytes> session_key,
                            const char* server_nonce, u32 now_ms,
                            u32 min_tenure_ms = kPeerSessionMinTenureMs) FL_NO_EXCEPT;
-
-    /// Promote a PENDING session to ESTABLISHED after verifying initiator ACK.
-    bool promoteToEstablished(const char* peer_name, u32 now_ms) FL_NO_EXCEPT;
 
     /// Lookup session by peer name (PENDING or ESTABLISHED).
     const PeerSession* find(const char* peer_name) const FL_NO_EXCEPT;
@@ -491,11 +561,17 @@ class PeerSessionTable {
 
   private:
     struct Outbound {
-        char peer[25] = {}, client[33] = {}, half[33] = {};
+        char peer[25] = {}, ip[16] = {}, client[33] = {}, half[33] = {};
         u32 sent = 0;
+        MeshStart why = MeshStart::BEACON;
     };
-    Outbound mOutbound[4];
+    Outbound mOutbound[kOutboundHandshakes];
+    u32 mSeen[kSeenChallenges] = {};  // Answered CHALLENGEs: each is answered once
+    u8 mSeenNext = 0;
     PeerSession* destination(const char* peer, u32 now, u32 tenure) FL_NO_EXCEPT;
+    PeerSession* established(const char* peer) FL_NO_EXCEPT;
+    bool promote(PeerSession& pending, u32 now) FL_NO_EXCEPT;
+    void dropHandshakes(const char* peer, bool inbound) FL_NO_EXCEPT;
     static constexpr size_t kSlots = kMaxPeerSessions + kMaxPendingPeerSessions;
     PeerSession mSlots[kSlots];
 };
@@ -535,8 +611,10 @@ class SwarmEstimator {
 ///   1) Per-source-IP Sybil / name-flood guard: quarantines any IP advertising
 ///      > 2 distinct device names in 60 s or bursting > 12 packets in 10 s
 ///      (exponential quarantine 60 s -> 300 s, self-healing on expiry).
-///   2) Global handshake & rekey token buckets: caps node-wide handshake rate
-///      (8 / 10 s) and rekey rate (4 / 10 s) to prevent mesh rejoin storms.
+///      It sees beacons and packets that failed authentication, nothing else.
+///   2) Separate budgets, so that one kind of traffic cannot use up another's:
+///      requested handshakes (8 / 10 s), answers per peer name (4 / 10 s),
+///      beacon handshakes per address (1 / 5 s), REKEY per name and address (1 / s).
 ///   3) Per-peer exponential rejoin backoff (5 s -> 60 s + jitter) on busy/deny.
 class PeerFloodGuard {
   public:
@@ -548,9 +626,12 @@ class PeerFloodGuard {
     /// packet should be silently dropped (source IP quarantined or tripped).
     bool allowInbound(const char* src_ip, const char* claimed_name, u32 now_ms) FL_NO_EXCEPT;
 
-    /// Global rate limits against distributed thundering-herd rejoin storms.
+    /// Handshakes this node asks for itself.
     bool allowGlobalHandshake(u32 now_ms) FL_NO_EXCEPT;
-    bool allowGlobalRekey(u32 now_ms) FL_NO_EXCEPT;
+    bool allowBeaconHandshake(const char* ip, u32 now_ms) FL_NO_EXCEPT;
+    /// Call only for a CHALLENGE that verified.
+    bool allowResponse(const char* peer_name, u32 now_ms) FL_NO_EXCEPT;
+    bool allowRekeyReply(const char* peer_name, const char* ip, u32 now_ms) FL_NO_EXCEPT;
 
     /// Per-peer exponential backoff for outbound handshake / rejoin attempts.
     bool isPeerBackedOff(const char* peer_name, u32 now_ms) const FL_NO_EXCEPT;
@@ -588,14 +669,33 @@ class PeerFloodGuard {
         bool mInUse = false;
     };
 
+    struct Meter {
+        u32 mKey = 0u;
+        u32 mStartMs = 0u;
+        u8 mCount = 0u;
+    };
+    // A full table forgets its oldest entry: a flood of made-up names or
+    // addresses loosens the limit, it does not shut out a real peer.
+    static bool spend(fl::span<Meter> table, u32 key, u32 now_ms, u32 window_ms,
+                      u8 max) FL_NO_EXCEPT;
+    Meter mBeaconStarts[kMaxTrackedIps];
+    Meter mResponses[kMaxTrackedIps];
+    Meter mRekeys[kMaxTrackedIps];
+
     IpRecord mIps[kMaxTrackedIps];
     PeerBackoffRecord mBackoffs[kMaxBackoffPeers];
     u32 mGlobalHsWindowMs = 0u;
     u8 mGlobalHsCount = 0u;
-    u32 mGlobalRekeyWindowMs = 0u;
-    u8 mGlobalRekeyCount = 0u;
     u32 mDroppedPackets = 0u;
 };
+
+enum class HealOutcome : u8 {
+    DELIVERED,
+    FAILED,
+    BUSY,  ///< The sibling is testing other credentials: a short cooldown
+};
+/// Read the reply to a credential POST.
+HealOutcome handoffOutcome(const char* http_reply) FL_NO_EXCEPT;
 
 /// Autonomous periodic distressed-peer self-heal scheduler (pure RAM, zero heap).
 /// Periodically triggers a background 2.4 GHz scan while online to detect
@@ -609,6 +709,10 @@ class PeerFloodGuard {
 ///   - Enforces per-AP exponential cooldown (3 min -> 6 min -> 15 min) after every
 ///     heal attempt or failed challenge-response so evil twins / broken nodes
 ///     cannot repeatedly pull an online device off Home Wi-Fi.
+///   - Two failed checks in a row, on any APs, pause all visits for 5 min,
+///     doubling to 1 h. A delivery or new credentials end the pause, so fake
+///     APs with fresh names gain little.
+///   - Setup APs backed by a recent signed SOS go first.
 class PeerHealScheduler {
   public:
     PeerHealScheduler() FL_NO_EXCEPT = default;
@@ -621,14 +725,21 @@ class PeerHealScheduler {
     bool shouldStartScan(u32 now_ms, bool online, bool inhibited,
                          const Options& opts) FL_NO_EXCEPT;
 
-    /// Pick the strongest distressed `FastLED-*-Setup` peer in `peers` that is
-    /// not currently on heal cooldown. Returns false if none need healing.
-    bool selectDistressedPeer(const PeerTable& peers, u32 now_ms,
-                              PeerInfo& out_peer) const FL_NO_EXCEPT;
+    /// The one place that chooses a setup AP to visit: signed SOS first, then
+    /// signal. A share pass skips peers served in this generation, a periodic
+    /// visit skips those on cooldown. Returns false while paused.
+    bool selectPeer(const PeerTable& peers, u32 now_ms, bool share_pass,
+                    PeerInfo& out_peer) const FL_NO_EXCEPT;
+
+    /// Remember that the node with this hash signed an SOS.
+    void noteSignedSos(u16 source_hash, u32 now_ms) FL_NO_EXCEPT;
+    bool isPaused(u32 now_ms) const FL_NO_EXCEPT;
+    /// New credentials were committed, so older failures say nothing.
+    void endPause() FL_NO_EXCEPT { mFailStreak = 0u; }
 
     /// Record a heal attempt on `ap_ssid` (succeeded, failed, or evil-twin
     /// rejected) and apply exponential per-AP cooldown.
-    void recordAttempt(const char* ap_ssid, bool succeeded, u32 now_ms,
+    void recordAttempt(const char* ap_ssid, HealOutcome outcome, u32 now_ms,
                        u32 base_cooldown_ms) FL_NO_EXCEPT;
 
     bool isOnCooldown(const char* ap_ssid, u32 now_ms) const FL_NO_EXCEPT;
@@ -644,7 +755,16 @@ class PeerHealScheduler {
         bool mInUse = false;
     };
 
+    struct SignedSos {
+        u16 mHash = 0u;
+        u32 mSeenMs = 0u;
+    };
+    bool hasSignedSos(const char* name, u32 now_ms) const FL_NO_EXCEPT;
+
     CooldownEntry mCooldowns[kMaxHealCooldownEntries];
+    SignedSos mSos[kMaxSignedSos];
+    u32 mLastFailMs = 0u;
+    u8 mFailStreak = 0u;
     u32 mOnlineSinceMs = 0u;
     u32 mLastScanMs = 0u;
     u32 mStaggerMs = 0u;
@@ -750,7 +870,40 @@ bool parseBulletinSsid(const char* ssid, i8 rssi, BulletinMessage& out) FL_NO_EX
 bool verifyBulletinSignature(fl::span<const u8, kFleetKeyBytes> fleet_key,
                              const BulletinMessage& msg) FL_NO_EXCEPT;
 
+/// Sequence numbers for bulletins this node sends. They survive a reboot, or
+/// receivers would take the new ones for replays. Flash is written once per
+/// `kBulletinSeqBlock` numbers, and a reboot skips the rest of the block.
+///
+/// The u16 wraps, and zero is skipped. Receivers take a number up to 32767 ahead
+/// of the last one. So a bulletin recorded more than 32768 numbers ago can be
+/// replayed once, and a sender whose flash was erased is ignored until its
+/// numbers pass the old ones or the receiver restarts.
+class BulletinSequence {
+  public:
+    /// `stored` is the last value from `reserve()`, or 0.
+    void restore(u16 stored) FL_NO_EXCEPT { mLast = mReserved = stored; }
+    bool needsReserve() const FL_NO_EXCEPT { return mLast == mReserved; }
+    /// Take the next block. Store the result before calling `next()`.
+    u16 reserve() FL_NO_EXCEPT {
+        mReserved = static_cast<u16>(mLast + kBulletinSeqBlock);
+        if (mReserved == 0u) mReserved = 1u;  // Zero means nothing stored
+        return mReserved;
+    }
+    /// Never returns a number beyond the block, or 0 when it is used up.
+    u16 next() FL_NO_EXCEPT;
+
+  private:
+    u16 mLast = 0u;
+    u16 mReserved = 0u;
+};
+
 /// Flood-hardened, anti-replay pure-RAM inbox for `FLB1-*` SSID beacons.
+///
+/// A signed bulletin is accepted once while this node runs. What remains: after
+/// a restart, or once 16 other signed sources have been heard, a recorded one
+/// is accepted again. A replayed nudge then costs one reconnect per
+/// `kBulletinNudgeCooldownMs`, and a replayed SOS or CREDS_READY one scan or a
+/// setup portal on a node that is offline anyway.
 class BulletinInbox {
   public:
     BulletinInbox() FL_NO_EXCEPT = default;
@@ -780,7 +933,7 @@ class BulletinInbox {
     };
 
     static bool checkAndRecordDedup(fl::span<DedupEntry> table, u16 src_hash,
-                                    u16 seq, u32 now_ms) FL_NO_EXCEPT;
+                                    u16 seq, u32 now_ms, bool expire) FL_NO_EXCEPT;
 
     DedupEntry mAuthDedup[kMaxBulletinDedup];
     DedupEntry mOpenDedup[kMaxBulletinDedup];
