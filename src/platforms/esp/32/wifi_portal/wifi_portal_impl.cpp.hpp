@@ -2,7 +2,7 @@
 
 /// @file platforms/esp/32/wifi_portal/wifi_portal_impl.cpp.hpp
 /// @brief Pure ESP-IDF auto-AP captive portal, CRC32 multi-Wi-Fi credential
-///        table with anti-hysteresis / anti-wedge safeguards, and permissive
+///        table with anti-hysteresis / anti-wedge safeguards, and opt-in
 ///        fleet Wi-Fi sharing backend for fl::net::WifiPortal (zero Bluetooth).
 
 #include "platforms/wifi_portal.h"
@@ -103,6 +103,8 @@ using fl::net::wifi_portal::formatPeerControlUdp;
 using fl::net::wifi_portal::formatPeerMessageUdp;
 using fl::net::wifi_portal::formatPeerResponseUdp;
 using fl::net::wifi_portal::formatPeerWifiJson;
+using fl::net::wifi_portal::mayShareCredentials;
+using fl::net::wifi_portal::mayShareNetwork;
 using fl::net::wifi_portal::formatPeersJson;
 using fl::net::wifi_portal::formatSavedNetworksJson;
 using fl::net::wifi_portal::formatScanJson;
@@ -542,6 +544,7 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mReqForceReconnect = false;
             mState->mReqForceRadioCycle = false;
             mState->mReqApplyCreds = false;
+            mState->mReqTriggerShare = false;
             mState->mReqScan = false;
             mState->mLastFloodLogMs = now;
             mState->mLastLoggedDropped = 0u;
@@ -674,6 +677,7 @@ class Esp32WifiPortal : public IWifiPortal {
                 home_cfg = mState->mHomeWifiCfg;
             }
             mState->mReqApplyCreds = false;
+            mState->mReqTriggerShare = false;
             mState->mReqScan = false;
             mState->mTxn.cancel();
             mState->mSessions.clear();
@@ -963,7 +967,9 @@ class Esp32WifiPortal : public IWifiPortal {
         if (!mState) return false;
         fl::unique_lock<fl::mutex> lock(mState->mMutex);
         if (!mState->mActive || !mState->mSnapshot.mWifiConnected ||
-            mState->mTxn.isActive() || mState->mSharePhase != SharePhase::NONE) {
+            mState->mTxn.isActive() || mState->mSharePhase != SharePhase::NONE ||
+            !mayShareNetwork(mState->mOptions, mState->mHasFleetKey,
+                             mState->mCredTable, mState->mSnapshot.mSsid)) {
             return false;
         }
         mState->mReqTriggerShare = true;
@@ -1799,6 +1805,8 @@ class Esp32WifiPortal : public IWifiPortal {
             size_t len = 0u;
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                mState->mSnapshot.mCanShare =
+                    mayShareCredentials(mState->mOptions, mState->mHasFleetKey);
                 len = formatStatusJson(mState->mSnapshot, buf, sizeof(buf));
             }
             queueHttpResponse(cl, "200 OK", "application/json", nullptr, buf, len, true);
@@ -1913,6 +1921,12 @@ class Esp32WifiPortal : public IWifiPortal {
             char proof_hex[kPeerProofHexLen + 1u] = {};
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                if (!mayShareCredentials(mState->mOptions, mState->mHasFleetKey)) {
+                    static const char kDis[] = "{\"ok\":false,\"err\":\"peer sharing disabled\"}";
+                    queueHttpResponse(cl, "403 Forbidden", "application/json", nullptr,
+                                      kDis, sizeof(kDis) - 1u, false);
+                    return;
+                }
                 copyFixedStr(dev_name, sizeof(dev_name), mState->mSnapshot.mDeviceName);
                 copyFixedStr(mState->mServerNonce, sizeof(mState->mServerNonce), nonce_hex);
                 mState->mServerNonceIssuedMs = now;
@@ -1944,43 +1958,37 @@ class Esp32WifiPortal : public IWifiPortal {
             }
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                if (!mState->mOptions.enable_peer_sharing) {
+                if (!mayShareCredentials(mState->mOptions, mState->mHasFleetKey)) {
                     static const char kDis[] = "{\"ok\":false,\"err\":\"peer sharing disabled\"}";
                     queueHttpResponse(cl, "403 Forbidden", "application/json", nullptr,
                                       kDis, sizeof(kDis) - 1u, false);
                     scrubBuffer(&creds, sizeof(creds));
                     return;
                 }
-                const PeerAuthMode mode = mState->mOptions.peer_auth_mode;
-                const bool need_auth =
-                    (mode == PeerAuthMode::REQUIRED) ||
-                    (mode == PeerAuthMode::AUTO && mState->mHasFleetKey);
-                if (need_auth) {
-                    const bool nonce_fresh =
-                        mState->mServerNonce[0] != '\0' &&
-                        static_cast<u32>(now - mState->mServerNonceIssuedMs) <= kChallengeNonceTtlMs;
-                    const bool nonce_match =
-                        nonce_fresh &&
-                        fl::strlen(creds.mNonce) == kChallengeNonceHexLen &&
-                        constantTimeEquals(
-                            fl::span<const u8>(asBytesPtr(creds.mNonce), kChallengeNonceHexLen),
-                            fl::span<const u8>(asBytesPtr(mState->mServerNonce), kChallengeNonceHexLen));
-                    // Single-use nonce: always consume on attempt to prevent replay
-                    mState->mServerNonce[0] = '\0';
-                    mState->mServerNonceIssuedMs = 0u;
+                const bool nonce_fresh =
+                    mState->mServerNonce[0] != '\0' &&
+                    static_cast<u32>(now - mState->mServerNonceIssuedMs) <= kChallengeNonceTtlMs;
+                const bool nonce_match =
+                    nonce_fresh &&
+                    fl::strlen(creds.mNonce) == kChallengeNonceHexLen &&
+                    constantTimeEquals(
+                        fl::span<const u8>(asBytesPtr(creds.mNonce), kChallengeNonceHexLen),
+                        fl::span<const u8>(asBytesPtr(mState->mServerNonce), kChallengeNonceHexLen));
+                // Single-use nonce: always consume on attempt to prevent replay
+                mState->mServerNonce[0] = '\0';
+                mState->mServerNonceIssuedMs = 0u;
 
-                    const bool proof_ok =
-                        mState->mHasFleetKey && nonce_match &&
-                        verifyPeerWifiProof(
-                            fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
-                            creds.mFromPeer, creds.mNonce, creds.mSsid, creds.mPass, creds.mProof);
-                    if (!proof_ok) {
-                        static const char kUnauth[] = "{\"ok\":false,\"err\":\"auth failed\"}";
-                        queueHttpResponse(cl, "401 Unauthorized", "application/json", nullptr,
-                                          kUnauth, sizeof(kUnauth) - 1u, false);
-                        scrubBuffer(&creds, sizeof(creds));
-                        return;
-                    }
+                const bool proof_ok =
+                    mState->mHasFleetKey && nonce_match &&
+                    verifyPeerWifiProof(
+                        fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
+                        creds.mFromPeer, creds.mNonce, creds.mSsid, creds.mPass, creds.mProof);
+                if (!proof_ok) {
+                    static const char kUnauth[] = "{\"ok\":false,\"err\":\"auth failed\"}";
+                    queueHttpResponse(cl, "401 Unauthorized", "application/json", nullptr,
+                                      kUnauth, sizeof(kUnauth) - 1u, false);
+                    scrubBuffer(&creds, sizeof(creds));
+                    return;
                 }
                 if (creds.mGeneration == 0u) {
                     creds.mGeneration = ++mState->mGenerationCounter;
@@ -2002,7 +2010,9 @@ class Esp32WifiPortal : public IWifiPortal {
 
         if (is_post && fl::strcmp(req.mPath, "/api/share") == 0) {
             const bool ok = triggerPeerShare();
-            const char* resp = ok ? "{\"ok\":true}" : "{\"ok\":false,\"err\":\"not online\"}";
+            const char* resp =
+                ok ? "{\"ok\":true}"
+                   : "{\"ok\":false,\"err\":\"not online or sharing not allowed\"}";
             queueHttpResponse(cl, ok ? "200 OK" : "409 Conflict", "application/json", nullptr,
                               resp, fl::strlen(resp), true);
             return;
@@ -2094,6 +2104,7 @@ class Esp32WifiPortal : public IWifiPortal {
                         mState->mReqForceReconnect = true;
                     } else if (bm.mOp == BulletinOp::SOS_NEED_CREDS &&
                                !mState->mPendingHealEval &&
+                               mayShareCredentials(mState->mOptions, mState->mHasFleetKey) &&
                                mState->mHealSched.shouldStartScan(
                                    now, mState->mSnapshot.mWifiConnected, inhibited, mState->mOptions)) {
                         mState->mPendingHealEval = true;
@@ -2234,13 +2245,17 @@ class Esp32WifiPortal : public IWifiPortal {
             // FastLED-*-Setup sibling not on cooldown and we are steadily online
             // with verified credentials (and not inhibited by OTA), help it!
             if (!start_roam_switch && want_heal &&
-                mState->mOptions.enable_peer_sharing &&
                 mState->mOptions.enable_periodic_peer_heal &&
                 mState->mSnapshot.mWifiConnected && !mState->mSnapshot.mPortalActive &&
                 !mState->mTxn.isActive() && mState->mSharePhase == SharePhase::NONE &&
                 !mState->mRoam.isInhibited() && mState->mHasHomeWifiCfg) {
                 mState->mHealSched.prune(now);
-                if (mState->mHealSched.selectDistressedPeer(mState->mPeers, now, heal_target)) {
+                char home_ssid[33] = {};
+                copySsidBytes(home_ssid, sizeof(home_ssid), mState->mHomeWifiCfg.sta.ssid,
+                              sizeof(mState->mHomeWifiCfg.sta.ssid));
+                if (mayShareNetwork(mState->mOptions, mState->mHasFleetKey,
+                                    mState->mCredTable, home_ssid) &&
+                    mState->mHealSched.selectDistressedPeer(mState->mPeers, now, heal_target)) {
                     mState->mShareCreds = Credentials{};
                     copySsidBytes(mState->mShareCreds.mSsid, sizeof(mState->mShareCreds.mSsid),
                                   mState->mHomeWifiCfg.sta.ssid,
@@ -2358,6 +2373,10 @@ class Esp32WifiPortal : public IWifiPortal {
                 }
                 mState->mCredTable.upsert(committed.mSsid, committed.mPass,
                                           committed.mPriority, true);
+                if (committed.mShareChoiceMade) {
+                    mState->mCredTable.setShareAllowed(committed.mSsid,
+                                                       committed.mShareWithPeers);
+                }
                 mState->mSnapshot.mSavedNetworkCount =
                     static_cast<u8>(mState->mCredTable.count());
                 persist_table = true;
@@ -2421,7 +2440,8 @@ class Esp32WifiPortal : public IWifiPortal {
                     mState->mPortalTeardownPending = true;
                     mState->mPortalHoldUntilMs = now + mState->mOptions.portal_hold_after_save_ms;
                 }
-                if (mState->mOptions.enable_peer_sharing && committed.mShareWithPeers &&
+                if (mayShareNetwork(mState->mOptions, mState->mHasFleetKey,
+                                    mState->mCredTable, committed.mSsid) &&
                     committed.mHopsLeft > 0u && !committed.mIsRoamSwitch) {
                     mState->mShareCreds = committed;
                     mState->mPeers.resetSharedForGeneration(committed.mGeneration);
@@ -2598,6 +2618,13 @@ class Esp32WifiPortal : public IWifiPortal {
             wifi_config_t cur = {};
             if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK && cur.sta.ssid[0] != 0u) {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                char cur_ssid[33] = {};
+                copySsidBytes(cur_ssid, sizeof(cur_ssid), cur.sta.ssid, sizeof(cur.sta.ssid));
+                if (!mayShareNetwork(mState->mOptions, mState->mHasFleetKey,
+                                     mState->mCredTable, cur_ssid)) {
+                    scrubBuffer(&cur, sizeof(cur));
+                    return;
+                }
                 mState->mHomeWifiCfg = cur;
                 mState->mHasHomeWifiCfg = true;
                 mState->mShareCreds = Credentials{};
@@ -3262,23 +3289,13 @@ class Esp32WifiPortal : public IWifiPortal {
             }
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                const PeerAuthMode mode = mState->mOptions.peer_auth_mode;
-                const bool need_auth =
-                    (mode == PeerAuthMode::REQUIRED) ||
-                    (mode == PeerAuthMode::AUTO && mState->mHasFleetKey);
-                if (need_auth) {
-                    if (mState->mHasFleetKey && parsed && chal.mHasAuth &&
-                        verifyChallengeProof(
-                            fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
-                            chal.mName, mState->mShareClientStr, chal.mProof)) {
-                        allow_post = true;
-                        copyFixedStr(peer_nonce, sizeof(peer_nonce), chal.mNonce);
-                    }
-                } else {
+                if (mayShareCredentials(mState->mOptions, mState->mHasFleetKey) &&
+                    parsed && chal.mHasAuth &&
+                    verifyChallengeProof(
+                        fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
+                        chal.mName, mState->mShareClientStr, chal.mProof)) {
                     allow_post = true;
-                    if (parsed) {
-                        copyFixedStr(peer_nonce, sizeof(peer_nonce), chal.mNonce);
-                    }
+                    copyFixedStr(peer_nonce, sizeof(peer_nonce), chal.mNonce);
                 }
                 if (allow_post) {
                     copyFixedStr(mState->mSharePeerNonce, sizeof(mState->mSharePeerNonce),
@@ -3306,8 +3323,12 @@ class Esp32WifiPortal : public IWifiPortal {
 
             char body[kPeerPostBufCap] = {};
             size_t body_len = 0u;
+            bool allowed = false;
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                // Last check: the key or the user's choice may have changed.
+                allowed = mayShareNetwork(mState->mOptions, mState->mHasFleetKey,
+                                          mState->mCredTable, mState->mShareCreds.mSsid);
                 const u8 next_hops = (mState->mShareCreds.mHopsLeft > 0u)
                                          ? static_cast<u8>(mState->mShareCreds.mHopsLeft - 1u)
                                          : 0u;
@@ -3323,10 +3344,17 @@ class Esp32WifiPortal : public IWifiPortal {
                         out_creds.mPass,
                         fl::span<char, kPeerProofHexLen + 1u>(out_creds.mProof));
                 }
-                body_len = formatPeerWifiJson(out_creds,
-                                              mState->mSnapshot.mDeviceName,
-                                              next_hops, body, sizeof(body));
+                if (allowed) {
+                    body_len = formatPeerWifiJson(out_creds,
+                                                  mState->mSnapshot.mDeviceName,
+                                                  next_hops, body, sizeof(body));
+                }
                 scrubBuffer(&out_creds, sizeof(out_creds));
+            }
+            if (!allowed) {
+                lwip_close(fd);
+                advanceAfterPeerPost(false, now);
+                return;
             }
             const int total = fl::snprintf(
                 mState->mShareTx, sizeof(mState->mShareTx),
@@ -3554,6 +3582,7 @@ class Esp32WifiPortal : public IWifiPortal {
                     // per device, inhibited during OTA, honors min_dwell_ms)
                     if (!should_roam_scan && !mState->mSnapshot.mScanning &&
                         !mState->mReqScan &&
+                        mayShareCredentials(mState->mOptions, mState->mHasFleetKey) &&
                         mState->mHealSched.shouldStartScan(
                             now, true, mState->mRoam.isInhibited(), mState->mOptions)) {
                         mState->mPendingHealEval = true;

@@ -3,7 +3,7 @@
 /// @file fl/net/wifi_portal/wifi_portal.h
 /// @brief Auto-AP captive portal Wi-Fi recovery, multi-Wi-Fi preferential
 ///        credential table with anti-hysteresis / anti-wedge safeguards, and
-///        permissive fleet credential sharing (zero Bluetooth/NimBLE).
+///        opt-in fleet credential sharing (zero Bluetooth/NimBLE).
 ///
 /// Mirrors fl::net::Link and fl::net::WorldClock:
 ///   - Platform-specific ESP-IDF Wi-Fi AP/STA + non-blocking DNS/HTTP/UDP
@@ -28,10 +28,11 @@
 ///       3) ESP-IDF's native WIFI_STORAGE_FLASH STA config stays synced to the
 ///          last-known-good network and NVS is never erased (`nvs_flash_erase`
 ///          is never called).
-///   - Permissive fleet sharing: once a device verifies new credentials, it
-///     scans for nearby `FastLED-*-Setup` siblings, hands off the verified
-///     credentials via HTTP `POST /api/peer-wifi` (with hop limit & generation
-///     dedup), and returns to STA mode.
+///   - Opt-in fleet sharing (`Options::enable_peer_sharing`, off by default,
+///     fleet key required): once a device verifies new credentials, it scans
+///     for nearby `FastLED-*-Setup` siblings, hands off the credentials via
+///     HTTP `POST /api/peer-wifi` (with hop limit & generation dedup), and
+///     returns to STA mode. The password is not encrypted on the setup network.
 
 #include "fl/stl/function.h"
 #include "fl/stl/noexcept.h"
@@ -75,21 +76,20 @@ enum class Status : u8 {
     ERROR = 7,
 };
 
-/// Peer authentication policy for sibling credential sharing
-/// (`GET /api/peer-challenge` + `POST /api/peer-wifi`).
+/// Peer authentication policy. Wi-Fi credential sharing
+/// (`GET /api/peer-challenge` + `POST /api/peer-wifi`) requires a fleet key in
+/// every mode; without one nothing is sent or accepted. The modes differ only
+/// for the RAM-only UDP message sessions.
 enum class PeerAuthMode : u8 {
     /// Automatic (default): if a fleet secret key (256-bit SHA-256 key from
     /// fbuild/fastled.dev pairing or setFleetToken()) is present, require
     /// mutual rotating-XOR + MurmurHash3 challenge-response; if unpaired,
-    /// share permissively.
+    /// message sessions are unauthenticated.
     AUTO = 0,
-    /// Fail closed: require valid mutual rotating-XOR + MurmurHash3
-    /// challenge-response on every peer handoff; never send or accept
-    /// unauthenticated peer creds.
+    /// Fail closed: message sessions also require a fleet key.
     REQUIRED = 1,
-    /// Permissive: still answer `GET /api/peer-challenge` with the keyed
-    /// proof whenever a secret key is present, but allow peer handoff even
-    /// if the sibling is unpaired.
+    /// Permissive. Currently adds nothing for credential sharing, which needs a
+    /// fleet key regardless; it only relaxes the UDP message sessions.
     PERMISSIVE = 2,
 };
 
@@ -150,6 +150,7 @@ struct Snapshot {
     bool mScanning = false;
     bool mRoamingFrozen = false;   ///< True when anti-flap budget exhausted or inhibited
     bool mHasFleetKey = false;     ///< True when a SHA-256 fleet secret key is loaded
+    bool mCanShare = false;        ///< Sharing is enabled and a fleet key is loaded
     bool mLinkHealthy = true;      ///< False when L3/Link health watchdog detects zombie Wi-Fi
     bool mBulletinBroadcastActive = false;  ///< True while emitting an FLB1-* SSID beacon
     i8 mRssi = 0;
@@ -189,7 +190,8 @@ struct Options {
     /// secret key; never stored in plaintext). Overrides NVS when non-empty.
     const char* fleet_token = nullptr;
 
-    /// Challenge-response authentication mode for sibling credential sharing.
+    /// Peer authentication mode. Does not relax credential sharing; see
+    /// `PeerAuthMode`.
     PeerAuthMode peer_auth_mode = PeerAuthMode::AUTO;
 
     /// Wait this long while STA is disconnected before bringing up Setup AP.
@@ -214,13 +216,19 @@ struct Options {
     /// `FastLED-*-Setup` siblings (prevents infinite relay loops).
     u8 max_share_hops = 3u;
 
-    /// Permissively discover `FastLED-*-Setup` siblings and share verified
-    /// Wi-Fi credentials with them automatically after receiving new creds.
-    bool enable_peer_sharing = true;
+    /// Share Wi-Fi credentials with `FastLED-*-Setup` siblings, and accept them
+    /// from siblings. Off by default. A fleet key is required as well, and the
+    /// user can opt a network out on the setup page.
+    ///
+    /// WARNING: the password is NOT encrypted on the setup network. The AP is
+    /// open and the handoff is plain HTTP, so anyone in radio range can capture
+    /// it, fleet key or not. Turning this on accepts that risk.
+    bool enable_peer_sharing = false;
 
     /// Periodically scan while online (after `min_dwell_ms`, with per-device
     /// jitter and OTA inhibit guard) to find distressed `FastLED-*-Setup`
     /// siblings and autonomously self-heal them with verified credentials.
+    /// Does nothing unless `enable_peer_sharing` is on and a fleet key is loaded.
     bool enable_periodic_peer_heal = true;
 
     /// Base interval (ms) between periodic distressed-peer self-heal scans
@@ -294,7 +302,7 @@ struct Options {
 }  // namespace wifi_portal
 
 /// High-level Wi-Fi captive portal recovery, multi-Wi-Fi credential table, and
-/// permissive fleet sharing service.
+/// opt-in fleet sharing service.
 class WifiPortal {
   public:
     WifiPortal() FL_NO_EXCEPT;
@@ -344,7 +352,9 @@ class WifiPortal {
     /// Copy discovered fleet peers into `out`.
     size_t copyPeers(fl::span<wifi_portal::PeerInfo> out) const FL_NO_EXCEPT;
 
-    /// Manually initiate a sibling scan & Wi-Fi credential share pass (when online).
+    /// Manually initiate a sibling scan & Wi-Fi credential share pass (when
+    /// online). Returns false unless sharing is enabled, a fleet key is loaded
+    /// and the current network was not opted out.
     bool triggerPeerShare() FL_NO_EXCEPT;
 
     /// Inhibit all proactive preferential switching (e.g. during Link OTA download).

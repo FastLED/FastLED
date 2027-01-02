@@ -26,6 +26,7 @@ constexpr u8 kCredBlobVersionV1 = 1u;
 constexpr u8 kCredBlobVersion = 2u;
 constexpr u8 kCredFlagLastGood = 1u;
 constexpr u8 kCredFlagPinned = 2u;
+constexpr u8 kCredFlagNoShare = 4u;
 constexpr i8 kFastRecoveryMinRssi = -75;
 
 inline void scrubMem(void* ptr, size_t len) FL_NO_EXCEPT {
@@ -417,8 +418,8 @@ inline fl::span<const char> portalHtmlSpan() FL_NO_EXCEPT {
         "<option value=200>Primary Home Wi-Fi (200)</option>"
         "<option value=150 selected>Standard (150)</option>"
         "<option value=80>Backup / Hotspot (80)</option></select>"
-        "<label class=chk><input id=share type=checkbox checked>Share with nearby FastLED devices automatically</label>"
-        "<button id=saveBtn onclick='doSave()'>Connect &amp; Share</button>"
+        "<label class=chk id=shareRow style='display:none'><input id=share type=checkbox checked>Share with nearby FastLED devices automatically</label>"
+        "<button id=saveBtn onclick='doSave()'>Connect</button>"
         "<div class=msg id=out></div></div>"
         "<div class=card><h2>Saved Networks</h2><div id=saved class=dim>Loading...</div></div>"
         "<div class=card><h2>Nearby FastLED Fleet</h2><div id=peers class=dim>Scanning for siblings...</div></div></div>"
@@ -428,6 +429,7 @@ inline fl::span<const char> portalHtmlSpan() FL_NO_EXCEPT {
         "async function refreshStatus(){"
         "try{const r=await fetch('/api/status');const d=await r.json();"
         "$('dev').textContent='FastLED · '+(d.device||'Device');"
+        "$('shareRow').style.display=d.can_share?'':'none';"
         "$('ap').textContent='Setup AP: '+(d.ap_ssid||'');"
         "const p=$('st');p.className='pill '+(d.wifi?'ok':(d.err?'err':''));"
         "p.textContent=d.testing?'Testing Wi-Fi...':d.sharing?'Sharing with siblings...':d.wifi?('Connected: '+d.ip):'Waiting for Wi-Fi';"
@@ -461,7 +463,7 @@ inline fl::span<const char> portalHtmlSpan() FL_NO_EXCEPT {
         "if(!ssid){$('out').textContent='Enter a Wi-Fi SSID first.';return;}"
         "$('saveBtn').disabled=true;$('out').textContent='Testing credentials in RAM (safe rollback if wrong)...';"
         "try{const r=await fetch('/api/wifi',{method:'POST',headers:{'Content-Type':'application/json'},"
-        "body:JSON.stringify({ssid,pass,priority,share:$('share').checked})});const d=await r.json();"
+        "body:JSON.stringify({ssid,pass,priority,share:$('shareRow').style.display?undefined:$('share').checked})});const d=await r.json();"
         "$('out').textContent=d.ok?'Testing Wi-Fi... keep this page open for a few seconds.':('Error: '+(d.err||'rejected'));"
         "}catch(e){$('out').textContent='Request failed';}"
         "setTimeout(()=>{$('saveBtn').disabled=false;refreshSaved();},4000);}"
@@ -593,6 +595,28 @@ bool CredentialTable::upsert(const char* ssid, const char* pass, u8 priority,
         }
     }
     return true;
+}
+
+bool CredentialTable::setShareAllowed(const char* ssid, bool allowed) FL_NO_EXCEPT {
+    if (!ssid || ssid[0] == '\0') return false;
+    for (size_t i = 0u; i < mCount; ++i) {
+        if (fl::strcmp(mEntries[i].mSsid, ssid) == 0) {
+            mEntries[i].mNoShare = !allowed;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool mayShareCredentials(const Options& opts, bool has_fleet_key) FL_NO_EXCEPT {
+    // peer_auth_mode is deliberately not consulted: no mode shares without a key.
+    return opts.enable_peer_sharing && has_fleet_key;
+}
+
+bool mayShareNetwork(const Options& opts, bool has_fleet_key,
+                     const CredentialTable& table, const char* ssid) FL_NO_EXCEPT {
+    const NetworkRecord* rec = table.find(ssid);
+    return rec && !rec->mNoShare && mayShareCredentials(opts, has_fleet_key);
 }
 
 bool CredentialTable::remove(const char* ssid) FL_NO_EXCEPT {
@@ -894,6 +918,7 @@ size_t CredentialTable::encodeBlob(fl::span<u8> out) const FL_NO_EXCEPT {
         u8 flags = 0u;
         if (mEntries[i].mLastGood) flags |= kCredFlagLastGood;
         if (mEntries[i].mPinned) flags |= kCredFlagPinned;
+        if (mEntries[i].mNoShare) flags |= kCredFlagNoShare;
         out[off + 99u] = flags;
         off += kEntrySize;
     }
@@ -931,8 +956,9 @@ bool CredentialTable::decodeBlob(fl::span<const u8> blob) FL_NO_EXCEPT {
         const u8 flags = blob[off + 99u];
         const bool last_good = (flags & kCredFlagLastGood) != 0u;
         const bool pinned = (ver >= kCredBlobVersion) && ((flags & kCredFlagPinned) != 0u);
-        if (upsert(ssid, pass, prio, last_good) && pinned) {
-            pin(ssid, true);
+        if (upsert(ssid, pass, prio, last_good)) {
+            if (pinned) pin(ssid, true);
+            if ((flags & kCredFlagNoShare) != 0u) setShareAllowed(ssid, false);
         }
         scrubMem(pass, sizeof(pass));
         off += kEntrySize;
@@ -2024,6 +2050,7 @@ bool parseWifiPostJson(fl::span<const u8> payload, Credentials& out,
                     return false;
                 }
                 out.mShareWithPeers = share;
+                out.mShareChoiceMade = true;
             } else {
                 if (!sc.skipValue()) {
                     copyStr(err_buf, err_cap, "bad json value");
@@ -2184,6 +2211,9 @@ bool parsePeerWifiJson(fl::span<const u8> payload, Credentials& out,
         return false;
     }
     out.mShareWithPeers = saw_hops ? (out.mHopsLeft > 0u) : false;
+    // A sibling may only restrict sharing (hop limit reached); it must never
+    // re-allow a network this device's user unticked.
+    out.mShareChoiceMade = !out.mShareWithPeers;
     return true;
 }
 
@@ -2236,6 +2266,8 @@ size_t formatStatusJson(const Snapshot& snap, char* out, size_t cap) FL_NO_EXCEP
     w.appendStr(snap.mRoamingFrozen ? "true" : "false");
     w.appendStr(",\"fleet_auth\":");
     w.appendStr(snap.mHasFleetKey ? "true" : "false");
+    w.appendStr(",\"can_share\":");
+    w.appendStr(snap.mCanShare ? "true" : "false");
     w.appendStr(",\"rssi\":");
     w.appendI32(snap.mRssi);
     w.appendStr(",\"saved\":");

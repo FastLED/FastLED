@@ -2,6 +2,17 @@
 
 When an installed ESP32 controller stops answering `fbuild deploy --ota <name>` (`Link timed out waiting for boot confirmation`), follow this systematic diagnostic and recovery playbook before assuming hardware failure or pulling out a ladder.
 
+## Wi-Fi Credential Sharing Is Opt-In
+
+Sibling devices hand out or accept a Wi-Fi password only when both sides have
+`Options::enable_peer_sharing = true` (off by default) and a fleet key. This
+holds in every `PeerAuthMode`. A network whose share box was unticked on the
+setup page is never shared. Without these, recover a stranded device through its
+own setup page.
+
+The password is not encrypted on the setup network: the AP is open and the
+handoff is plain HTTP, so anyone in radio range can capture it, fleet key or not.
+
 ## 1. Confirm Fleet Inventory on FastLED Link
 
 Check paired device names via `fbuild`:

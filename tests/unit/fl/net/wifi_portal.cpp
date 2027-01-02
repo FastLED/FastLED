@@ -1283,3 +1283,91 @@ FL_TEST_CASE("wifi_portal - a fully pinned table rejects a new network") {
     FL_CHECK(tbl.find("NewNet") == nullptr);
     FL_CHECK(tbl.upsert("Net0", "password2", 100u, false));
 }
+
+FL_TEST_CASE("wifi_portal - sharing is off by default") {
+    Options opts;
+    FL_CHECK(!opts.enable_peer_sharing);
+    FL_CHECK(!mayShareCredentials(opts, true));
+}
+
+FL_TEST_CASE("wifi_portal - no fleet key means no credential sharing in any mode") {
+    const PeerAuthMode modes[] = {PeerAuthMode::AUTO, PeerAuthMode::REQUIRED,
+                                  PeerAuthMode::PERMISSIVE};
+    CredentialTable tbl;
+    FL_REQUIRE(tbl.upsert("HomeNet", "password1", 100u, true));
+    for (PeerAuthMode mode : modes) {
+        Options opts;
+        opts.enable_peer_sharing = true;
+        opts.peer_auth_mode = mode;
+        FL_CHECK(!mayShareCredentials(opts, false));
+        FL_CHECK(!mayShareNetwork(opts, false, tbl, "HomeNet"));
+        FL_CHECK(mayShareCredentials(opts, true));
+        FL_CHECK(mayShareNetwork(opts, true, tbl, "HomeNet"));
+        opts.enable_peer_sharing = false;
+        FL_CHECK(!mayShareCredentials(opts, true));
+        FL_CHECK(!mayShareNetwork(opts, true, tbl, "HomeNet"));
+    }
+}
+
+FL_TEST_CASE("wifi_portal - an unticked share box is kept and honored") {
+    Options opts;
+    opts.enable_peer_sharing = true;
+    CredentialTable tbl;
+    FL_REQUIRE(tbl.upsert("Private", "password1", 100u, true));
+    FL_CHECK(!mayShareNetwork(opts, true, tbl, "Unsaved"));
+    FL_REQUIRE(tbl.setShareAllowed("Private", false));
+    FL_CHECK(!mayShareNetwork(opts, true, tbl, "Private"));
+
+    // A later password update or reboot must not turn sharing back on.
+    FL_REQUIRE(tbl.upsert("Private", "password2", 100u, true));
+    FL_REQUIRE(tbl.upsert("Public", "password3", 90u, false));
+    u8 blob[1024] = {};
+    const size_t n = tbl.encodeBlob(fl::span<u8>(blob, sizeof(blob)));
+    FL_REQUIRE(n > 0u);
+    CredentialTable loaded;
+    FL_REQUIRE(loaded.decodeBlob(fl::span<const u8>(blob, n)));
+    FL_CHECK(!mayShareNetwork(opts, true, loaded, "Private"));
+    FL_CHECK(mayShareNetwork(opts, true, loaded, "Public"));
+
+    FL_REQUIRE(loaded.setShareAllowed("Private", true));
+    FL_CHECK(mayShareNetwork(opts, true, loaded, "Private"));
+}
+
+FL_TEST_CASE("wifi_portal - share choice parsing and status flag") {
+    Credentials creds;
+    char err[64] = {};
+    FL_REQUIRE(parseWifiPostJson(asBytes("{\"ssid\":\"A\",\"pass\":\"password1\"}"),
+                                 creds, err, sizeof(err)));
+    FL_CHECK(!creds.mShareChoiceMade);
+    FL_REQUIRE(parseWifiPostJson(
+        asBytes("{\"ssid\":\"A\",\"pass\":\"password1\",\"share\":false}"), creds,
+        err, sizeof(err)));
+    FL_CHECK(creds.mShareChoiceMade);
+    FL_CHECK(!creds.mShareWithPeers);
+
+    Snapshot snap;
+    char json[1024];
+    FL_REQUIRE(formatStatusJson(snap, json, sizeof(json)) > 0u);
+    FL_CHECK(fl::strstr(json, "\"can_share\":false") != nullptr);
+}
+
+FL_TEST_CASE("wifi_portal - a sibling handoff cannot re-allow an unticked network") {
+    Credentials src;
+    fl::memcpy(src.mSsid, "Private", 8u);
+    fl::memcpy(src.mPass, "password1", 10u);
+    char buf[384];
+    char err[64] = {};
+
+    Credentials relayable;
+    size_t n = formatPeerWifiJson(src, "Kitchen", 2u, buf, sizeof(buf));
+    FL_REQUIRE(n > 0u);
+    FL_REQUIRE(parsePeerWifiJson(asBytes(buf), relayable, err, sizeof(err)));
+    FL_CHECK(!relayable.mShareChoiceMade);  // Keeps the local user's choice.
+
+    Credentials last_hop;
+    n = formatPeerWifiJson(src, "Kitchen", 0u, buf, sizeof(buf));
+    FL_REQUIRE(n > 0u);
+    FL_REQUIRE(parsePeerWifiJson(asBytes(buf), last_hop, err, sizeof(err)));
+    FL_CHECK(last_hop.mShareChoiceMade);  // The hop limit may only restrict.
+    FL_CHECK(!last_hop.mShareWithPeers);
+}

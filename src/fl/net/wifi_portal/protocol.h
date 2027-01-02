@@ -87,6 +87,7 @@ struct Credentials {
     u8 mPriority = 150u;
     u8 mHopsLeft = 0u;
     bool mShareWithPeers = true;
+    bool mShareChoiceMade = false;  ///< False when the request had no share field
     bool mIsRoamSwitch = false;  ///< True if initiated by proactive multi-Wi-Fi roam
 };
 
@@ -187,6 +188,7 @@ struct NetworkRecord {
     u8 mPriority = 100u;
     bool mLastGood = false;
     bool mPinned = false;  ///< Golden fallback slot; never evicted when full
+    bool mNoShare = false; ///< User unticked sharing for this network
     // RAM-only backoff & telemetry state (never persisted to NVS -> never permanently bricks)
     u8 mConsecutiveFailures = 0u;
     bool mAuthFailed = false;
@@ -280,6 +282,9 @@ class CredentialTable {
 
     /// Pin or unpin an existing SSID as a non-evictable golden fallback slot.
     bool pin(const char* ssid, bool pinned) FL_NO_EXCEPT;
+
+    /// Record the user's choice to let `ssid` be shared with siblings.
+    bool setShareAllowed(const char* ssid, bool allowed) FL_NO_EXCEPT;
 
     /// Mark `ssid` as last-known-good, clearing all failure/backoff counters.
     bool markConnected(const char* ssid) FL_NO_EXCEPT;
@@ -718,6 +723,15 @@ size_t formatPeerWifiJson(const Credentials& creds, const char* sender_name,
                           u8 hops_to_send, char* out, size_t cap) FL_NO_EXCEPT;
 
 /// Format JSON bodies for portal HTTP API.
+/// The one rule for handing Wi-Fi credentials to, or taking them from, a peer.
+/// Every credential path asks this; change the policy here.
+bool mayShareCredentials(const Options& opts, bool has_fleet_key) FL_NO_EXCEPT;
+
+/// `mayShareCredentials` plus the per-network choice: `ssid` must be saved and
+/// the user must not have unticked sharing for it.
+bool mayShareNetwork(const Options& opts, bool has_fleet_key,
+                     const CredentialTable& table, const char* ssid) FL_NO_EXCEPT;
+
 size_t formatStatusJson(const Snapshot& snap, char* out, size_t cap) FL_NO_EXCEPT;
 size_t formatScanJson(bool scanning, fl::span<const ScanEntry> nets,
                       const PeerTable& peers, char* out, size_t cap) FL_NO_EXCEPT;
