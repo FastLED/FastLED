@@ -3799,7 +3799,7 @@ class Esp32WifiPortal : public IWifiPortal {
             }
         }
 
-        u8 rx[kBeaconBufCap];
+        char rx[kBeaconBufCap];  // Also takes the reply, to save stack
         for (int iter = 0; iter < 6; ++iter) {
             struct sockaddr_in src = {};
             socklen_t src_len = sizeof(src);
@@ -3813,8 +3813,9 @@ class Esp32WifiPortal : public IWifiPortal {
             char src_ip[16] = {};
             formatIpv4U32(src.sin_addr.s_addr, src_ip, sizeof(src_ip));
             PeerPacket pkt;
-            if (parsePeerPacket(fl::span<const u8>(rx, static_cast<size_t>(n)), pkt)) {
-                handleInboundPeerPacket(pkt, src_ip, port, now);
+            if (parsePeerPacket(fl::span<const u8>(static_cast<const u8*>(static_cast<const void*>(rx)),
+                                                   static_cast<size_t>(n)), pkt)) {
+                handleInboundPeerPacket(pkt, src_ip, port, now, rx);
             }
         }
     }
@@ -3867,8 +3868,8 @@ class Esp32WifiPortal : public IWifiPortal {
     }
 
     void handleInboundPeerPacket(const PeerPacket& pkt, const char* ip,
-                                 u16 port, u32 now) FL_NO_EXCEPT {
-        char reply[kBeaconBufCap], plaintext[kMaxPeerMessageLen + 1] = {};
+                                 u16 port, u32 now, fl::span<char> reply) FL_NO_EXCEPT {
+        char plaintext[kMaxPeerMessageLen + 1] = {};
         const bool may_start = pkt.mType == PeerPacketType::BEACON ||
                                pkt.mType == PeerPacketType::CHALLENGE ||
                                pkt.mType == PeerPacketType::REKEY;
@@ -3899,7 +3900,7 @@ class Esp32WifiPortal : public IWifiPortal {
             scrubBuffer(plaintext, sizeof(plaintext));
             if (action == MeshAction::REPLY || action == MeshAction::OPEN_REPLY ||
                 action == MeshAction::CHALLENGE)
-                sendUdpToIp(ip, port, reply, fl::strlen(reply));
+                sendUdpToIp(ip, port, reply.data(), fl::strlen(reply.data()));
             syncPeerCountersLocked(now);
         }
     }

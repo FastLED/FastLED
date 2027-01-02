@@ -2114,14 +2114,25 @@ void WifiChallengeSet::clear() FL_NO_EXCEPT {
     for (auto& c : mSlots) c = {};
 }
 
-bool WifiChallengeSet::open(MeshKey key, fl::span<const u8> body, u32 now,
-                            const CredentialTable& table, Credentials& creds) FL_NO_EXCEPT {
-    scrubMem(&creds, sizeof(creds));
-    char from[25], client[65], nonce[33], hex[2 * (kWifiPlain + 16) + 1];
+namespace {
+// Kept out of line: the hex copy must leave the stack before the key
+// derivation starts, or a handoff nearly fills an 8 KB loop task.
+FL_NO_INLINE bool readHandoff(fl::span<const u8> body, MeshBox<kWifiPlain>& box, fl::span<char, 25> from,
+                              fl::span<char, 65> client, fl::span<char, 33> nonce) FL_NO_EXCEPT {
+    char hex[2 * (kWifiPlain + 16) + 1];
     u32 version, seen;
     MeshField fields[] = {{"v",{},&version},{"from",from,nullptr},{"client",client,nullptr},
                           {"nonce",nonce,nullptr},{"box",hex,nullptr}};
-    if (key.size() != 32 || !readEnvelope(body,fields,seen) || seen != 31 || version != 2) return false;
+    return readEnvelope(body,fields,seen) && seen == 31 && version == 2 && hexToBytes(hex,box.data);
+}
+}
+
+bool WifiChallengeSet::open(MeshKey key, fl::span<const u8> body, u32 now,
+                            const CredentialTable& table, Credentials& creds) FL_NO_EXCEPT {
+    scrubMem(&creds, sizeof(creds));
+    char from[25], client[65], nonce[33];
+    MeshBox<kWifiPlain> box;
+    if (key.size() != 32 || !readHandoff(body,box,from,client,nonce)) return false;
     WifiChallenge c;
     for (auto& slot : mSlots) {
         if (!slot.mNonce[0] || fl::strcmp(client,slot.mClient) || fl::strcmp(nonce,slot.mNonce)) continue;
@@ -2129,9 +2140,7 @@ bool WifiChallengeSet::open(MeshKey key, fl::span<const u8> body, u32 now,
         slot = {};
         break;
     }
-    MeshBox<kWifiPlain> box;
-    if (!c.mNonce[0] || now - c.mIssued > kChallengeNonceTtlMs ||
-        !hexToBytes(hex,box.data) || !wifiCrypt(key,c,from,box,false)) return false;
+    if (!c.mNonce[0] || now - c.mIssued > kChallengeNonceTtlMs || !wifiCrypt(key,c,from,box,false)) return false;
 
     JsonScanner sc(static_cast<const char*>(static_cast<const void*>(box.data)), kWifiPlain);
     Credentials parsed;
