@@ -7,6 +7,8 @@
 ///        sliding-window anti-flap), fleet PeerTable, CredentialTxn, and
 ///        embedded HTML UI for fl::net::WifiPortal.
 
+#include "fl/net/wifi_portal/crypto.h"
+#include "fl/stl/stdio.h"
 #include "fl/net/json_unicode.h"
 #include "fl/net/wifi_portal/protocol.h"
 
@@ -1658,93 +1660,6 @@ bool extractQueryParam(const char* query, const char* key, char* out, size_t cap
     return false;
 }
 
-// ---------------------------------------------------------------------------
-// Lightweight MCU-Universal Rotating-XOR + MurmurHash3 Keyed Hash (Zero Crypto Libs)
-// ---------------------------------------------------------------------------
-
-namespace {
-
-inline u8 rotl8(u8 x, u8 shift) FL_NO_EXCEPT {
-    const u8 s = shift & 7u;
-    return (s == 0u) ? x : static_cast<u8>((static_cast<u32>(x) << s) | (static_cast<u32>(x) >> (8u - s)));
-}
-
-/// Streaming rotating-XOR mixer into a 32-byte high-entropy key state,
-/// finalized into a 128-bit signature via 4 key-seeded MurmurHash3_x86_32 lanes.
-struct XorMurmurState {
-    u8 mKey[kFleetKeyBytes];
-    u8 mState[kFleetKeyBytes];
-    u32 mPos;
-
-    void init(fl::span<const u8, kFleetKeyBytes> key) FL_NO_EXCEPT {
-        fl::memcpy(mKey, key.data(), kFleetKeyBytes);
-        fl::memcpy(mState, key.data(), kFleetKeyBytes);
-        mPos = 0u;
-    }
-
-    void update(fl::span<const u8> data) FL_NO_EXCEPT {
-        for (size_t i = 0u; i < data.size(); ++i) {
-            const u32 slot = mPos & 31u;
-            const u8 rot = static_cast<u8>((mPos & 7u) + 1u);
-            const u8 mixed = rotl8(static_cast<u8>(mState[slot] ^ data[i]), rot);
-            mState[slot] = mixed;
-            const u32 cross = (slot + 13u) & 31u;
-            mState[cross] = static_cast<u8>(mState[cross] ^ static_cast<u8>(mixed + static_cast<u8>(mPos)));
-            ++mPos;
-        }
-    }
-
-    void updateStr(const char* s) FL_NO_EXCEPT {
-        if (!s) return;
-        const size_t len = fl::strlen(s);
-        if (len > 0u) {
-            update(fl::span<const u8>(
-                static_cast<const u8*>(static_cast<const void*>(s)), len));
-        }
-    }
-
-    void finish(fl::span<u8, kPeerProofBytes> out) FL_NO_EXCEPT {
-        // Fold total message length into state to prevent length collisions
-        mState[0] ^= static_cast<u8>(mPos & 0xFFu);
-        mState[1] ^= static_cast<u8>((mPos >> 8) & 0xFFu);
-        mState[2] ^= static_cast<u8>((mPos >> 16) & 0xFFu);
-        mState[3] ^= static_cast<u8>((mPos >> 24) & 0xFFu);
-
-        // Copy into 4-byte aligned u32 words so MurmurHash3_x86_32 never unaligned-reads
-        u32 aligned_state[8];
-        fl::memcpy(aligned_state, mState, sizeof(aligned_state));
-
-        static constexpr u32 kLaneMix[4] = {
-            0x9E3779B9u, 0x85EBCA6Bu, 0xC2B2AE35u, 0x27D4EB2Fu,
-        };
-        for (size_t lane = 0u; lane < 4u; ++lane) {
-            const u32 k_lo = readU32Le(mKey + lane * 8u);
-            const u32 k_hi = readU32Le(mKey + lane * 8u + 4u);
-            const u32 seed = k_lo ^ k_hi ^ kLaneMix[lane];
-            const u32 h1 = fl::MurmurHash3_x86_32(aligned_state, sizeof(aligned_state), seed);
-            u32 fold[2] = {h1, readU32Le(mKey + ((lane + 2u) & 3u) * 8u) ^ mPos};
-            const u32 sig = fl::MurmurHash3_x86_32(fold, sizeof(fold), seed ^ 0xA5A55A5Au);
-            writeU32Le(out.data() + lane * 4u, sig);
-            scrubMem(fold, sizeof(fold));
-        }
-
-        scrubMem(aligned_state, sizeof(aligned_state));
-        scrubMem(mState, sizeof(mState));
-        scrubMem(mKey, sizeof(mKey));
-    }
-};
-
-}  // namespace
-
-void xorMurmurHash128(fl::span<const u8, kFleetKeyBytes> key,
-                      fl::span<const u8> data,
-                      fl::span<u8, kPeerProofBytes> out) FL_NO_EXCEPT {
-    XorMurmurState ctx;
-    ctx.init(key);
-    ctx.update(data);
-    ctx.finish(out);
-}
-
 bool constantTimeEquals(fl::span<const u8> a, fl::span<const u8> b) FL_NO_EXCEPT {
     if (a.size() != b.size()) return false;
     u8 diff = 0u;
@@ -1787,191 +1702,205 @@ bool hexToBytes(const char* hex, fl::span<u8> out_bytes) FL_NO_EXCEPT {
     return true;
 }
 
-bool deriveFleetKeyFromToken(const char* token,
-                             fl::span<u8, kFleetKeyBytes> out_key) FL_NO_EXCEPT {
-    if (!token || token[0] == '\0') return false;
-    const size_t len = fl::strlen(token);
-    // If already a 64-hex SHA-256 key (from fbuild / fastled.dev), decode directly
-    if (len == kFleetKeyHexLen && hexToBytes(token, fl::span<u8>(out_key))) {
-        return true;
+bool deriveFleetKeyFromToken(const char* token, fl::span<u8, 32> out) FL_NO_EXCEPT {
+    crypto::scrub(out);
+    if (!token || fl::strlen(token) < 20u) return false;
+    if (!hexToBytes(token, out)) {
+        crypto::sha256({static_cast<const u8*>(static_cast<const void*>(token)), fl::strlen(token)}, out);
     }
-    // Otherwise expand arbitrary pairing token into 32 bytes via rotating-XOR + MurmurHash3
-    static constexpr u8 kSeedA[kFleetKeyBytes] = {
-        0x6Au, 0x09u, 0xE6u, 0x67u, 0xBBu, 0x67u, 0xAEu, 0x85u,
-        0x3Cu, 0x6Eu, 0xF3u, 0x72u, 0xA5u, 0x4Fu, 0xF5u, 0x3Au,
-        0x51u, 0x0Eu, 0x52u, 0x7Fu, 0x9Bu, 0x05u, 0x68u, 0x8Cu,
-        0x1Fu, 0x83u, 0xD9u, 0xABu, 0x5Bu, 0xE0u, 0xCDu, 0x19u,
-    };
-    static constexpr u8 kSeedB[kFleetKeyBytes] = {
-        0xCBu, 0xBBu, 0x9Du, 0x5Du, 0x62u, 0x9Au, 0x29u, 0x2Au,
-        0x91u, 0x59u, 0x01u, 0x5Au, 0x15u, 0x2Fu, 0xECu, 0xD8u,
-        0x67u, 0x33u, 0x26u, 0x67u, 0x8Eu, 0xB4u, 0x4Au, 0x87u,
-        0xDBu, 0x0Cu, 0x2Eu, 0x0Du, 0x47u, 0xB5u, 0x48u, 0x1Du,
-    };
-    const fl::span<const u8> tok_bytes(
-        static_cast<const u8*>(static_cast<const void*>(token)), len);
-    xorMurmurHash128(fl::span<const u8, kFleetKeyBytes>(kSeedA), tok_bytes,
-                     fl::span<u8, kPeerProofBytes>(out_key.data(), kPeerProofBytes));
-    xorMurmurHash128(fl::span<const u8, kFleetKeyBytes>(kSeedB), tok_bytes,
-                     fl::span<u8, kPeerProofBytes>(out_key.data() + kPeerProofBytes, kPeerProofBytes));
     return true;
 }
 
-bool computeChallengeProof(fl::span<const u8, kFleetKeyBytes> key,
-                           const char* device_name,
-                           const char* client_str,
-                           fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT {
-    out_hex[0] = '\0';
-    if (!device_name || device_name[0] == '\0' || !client_str || client_str[0] == '\0') {
-        return false;
-    }
-    XorMurmurState ctx;
-    ctx.init(key);
-    ctx.updateStr("fastled-peer-v1:");
-    ctx.updateStr(device_name);
-    ctx.updateStr(":");
-    ctx.updateStr(client_str);
-    u8 sig[kPeerProofBytes];
-    ctx.finish(fl::span<u8, kPeerProofBytes>(sig));
-    const bool ok = bytesToLowerHex(fl::span<const u8>(sig, sizeof(sig)),
-                                    fl::span<char>(out_hex));
-    scrubMem(sig, sizeof(sig));
-    return ok;
-}
+namespace {
+using Key32 = fl::span<const u8, 32>;
+struct MeshSecret {
+    u8 bytes[32] = {};
+    ~MeshSecret() FL_NO_EXCEPT { crypto::scrub(bytes); }
+};
 
-bool verifyChallengeProof(fl::span<const u8, kFleetKeyBytes> key,
-                          const char* device_name,
-                          const char* client_str,
-                          const char* proof_hex) FL_NO_EXCEPT {
-    if (!proof_hex || fl::strlen(proof_hex) != kPeerProofHexLen) return false;
-    u8 provided[kPeerProofBytes];
-    if (!hexToBytes(proof_hex, fl::span<u8>(provided, sizeof(provided)))) {
-        return false;
-    }
-    char expected_hex[kPeerProofHexLen + 1u] = {};
-    if (!computeChallengeProof(key, device_name, client_str,
-                               fl::span<char, kPeerProofHexLen + 1u>(expected_hex))) {
-        scrubMem(provided, sizeof(provided));
-        return false;
-    }
-    u8 expected[kPeerProofBytes];
-    const bool ok = hexToBytes(expected_hex, fl::span<u8>(expected, sizeof(expected))) &&
-                    constantTimeEquals(fl::span<const u8>(provided, sizeof(provided)),
-                                       fl::span<const u8>(expected, sizeof(expected)));
-    scrubMem(provided, sizeof(provided));
-    scrubMem(expected, sizeof(expected));
-    scrubMem(expected_hex, sizeof(expected_hex));
-    return ok;
-}
+// Longest transcript: two names, a client and three 128-bit hex values.
+struct Fields {
+    u8 data[224];
+    size_t used = 0;
+    bool valid = true;
 
-bool computePeerWifiProof(fl::span<const u8, kFleetKeyBytes> key,
-                          const char* from_peer,
-                          const char* nonce,
-                          const char* ssid,
-                          const char* pass,
-                          fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT {
-    out_hex[0] = '\0';
-    if (!nonce || nonce[0] == '\0' || !ssid || ssid[0] == '\0') {
-        return false;
-    }
-    XorMurmurState ctx;
-    ctx.init(key);
-    ctx.updateStr("fastled-wifi-v1:");
-    ctx.updateStr(from_peer ? from_peer : "");
-    ctx.updateStr(":");
-    ctx.updateStr(nonce);
-    ctx.updateStr(":");
-    ctx.updateStr(ssid);
-    ctx.updateStr(":");
-    ctx.updateStr(pass ? pass : "");
-    u8 sig[kPeerProofBytes];
-    ctx.finish(fl::span<u8, kPeerProofBytes>(sig));
-    const bool ok = bytesToLowerHex(fl::span<const u8>(sig, sizeof(sig)),
-                                    fl::span<char>(out_hex));
-    scrubMem(sig, sizeof(sig));
-    return ok;
-}
-
-bool verifyPeerWifiProof(fl::span<const u8, kFleetKeyBytes> key,
-                         const char* from_peer,
-                         const char* nonce,
-                         const char* ssid,
-                         const char* pass,
-                         const char* proof_hex) FL_NO_EXCEPT {
-    if (!proof_hex || fl::strlen(proof_hex) != kPeerProofHexLen) return false;
-    u8 provided[kPeerProofBytes];
-    if (!hexToBytes(proof_hex, fl::span<u8>(provided, sizeof(provided)))) {
-        return false;
-    }
-    char expected_hex[kPeerProofHexLen + 1u] = {};
-    if (!computePeerWifiProof(key, from_peer, nonce, ssid, pass,
-                              fl::span<char, kPeerProofHexLen + 1u>(expected_hex))) {
-        scrubMem(provided, sizeof(provided));
-        return false;
-    }
-    u8 expected[kPeerProofBytes];
-    const bool ok = hexToBytes(expected_hex, fl::span<u8>(expected, sizeof(expected))) &&
-                    constantTimeEquals(fl::span<const u8>(provided, sizeof(provided)),
-                                       fl::span<const u8>(expected, sizeof(expected)));
-    scrubMem(provided, sizeof(provided));
-    scrubMem(expected, sizeof(expected));
-    scrubMem(expected_hex, sizeof(expected_hex));
-    return ok;
-}
-
-size_t formatPeerChallengeJson(const char* device_name,
-                               const char* client_str,
-                               const char* server_nonce,
-                               const char* proof_hex,
-                               char* out, size_t cap) FL_NO_EXCEPT {
-    const bool has_proof = (proof_hex && proof_hex[0] != '\0');
-    StrWriter w(out, cap);
-    w.appendStr("{\"name\":");
-    w.appendJsonString(device_name ? device_name : "");
-    w.appendStr(",\"client\":");
-    w.appendJsonString(client_str ? client_str : "");
-    w.appendStr(",\"nonce\":");
-    w.appendJsonString(server_nonce ? server_nonce : "");
-    w.appendStr(",\"auth\":");
-    w.appendJsonString(has_proof ? "xor-murmur3" : "none");
-    w.appendStr(",\"proof\":");
-    w.appendJsonString(has_proof ? proof_hex : "");
-    w.appendChar('}');
-    return w.len();
-}
-
-bool parsePeerChallengeJson(fl::span<const u8> payload,
-                            PeerChallengeResponse& out) FL_NO_EXCEPT {
-    out = PeerChallengeResponse{};
-    if (payload.empty()) return false;
-    const char* raw = static_cast<const char*>(static_cast<const void*>(payload.data()));
-    JsonScanner sc(raw, payload.size());
-    if (!sc.consume('\x7b')) return false;
-    bool trunc = false;
-    if (!sc.consume('\x7d')) {
-        while (true) {
-            char key[16] = {};
-            if (!sc.readString(key, sizeof(key), trunc) || !sc.consume(':')) return false;
-            if (fl::strcmp(key, "name") == 0) {
-                if (!sc.readString(out.mName, sizeof(out.mName), trunc)) return false;
-            } else if (fl::strcmp(key, "client") == 0) {
-                if (!sc.readString(out.mClient, sizeof(out.mClient), trunc)) return false;
-            } else if (fl::strcmp(key, "nonce") == 0) {
-                if (!sc.readString(out.mNonce, sizeof(out.mNonce), trunc) || trunc) return false;
-            } else if (fl::strcmp(key, "auth") == 0) {
-                char mode[24] = {};
-                if (!sc.readString(mode, sizeof(mode), trunc)) return false;
-                out.mHasAuth = (fl::strcmp(mode, "xor-murmur3") == 0);
-            } else if (fl::strcmp(key, "proof") == 0) {
-                if (!sc.readString(out.mProof, sizeof(out.mProof), trunc) || trunc) return false;
-            } else {
-                if (!sc.skipValue()) return false;
-            }
-            if (sc.consume('\x7d')) break;
-            if (!sc.consume(',')) return false;
+    Fields& add(const char* s) FL_NO_EXCEPT {
+        const size_t n = fl::strlen(s);
+        if (n + 2 > sizeof(data) - used) {
+            valid = false;
+            return *this;
         }
+        data[used++] = static_cast<u8>(n);
+        data[used++] = 0;
+        fl::memcpy(data + used, s, n);
+        used += n;
+        return *this;
     }
-    return out.mName[0] != '\0';
+    MeshKey bytes() const FL_NO_EXCEPT { return {data, used}; }
+};
+
+// Single extract/expand boundary for fleet, handoff, session and traffic keys.
+bool deriveMeshKey(MeshKey root, const Fields& salt, const char* label,
+                   fl::span<u8, 32> out, const char* a = nullptr,
+                   const char* b = nullptr) FL_NO_EXCEPT {
+    Fields info;
+    info.add("fl-mesh-2").add(label);
+    if (a && b) info.add(a).add(b);
+    return root.size() == 32 && salt.valid && info.valid &&
+           crypto::hkdfSha256(root, salt.bytes(), info.bytes(), out);
+}
+
+bool meshMac(MeshKey root, const char* label, const Fields& fields,
+             fl::span<char> out) FL_NO_EXCEPT {
+    MeshSecret key, digest;
+    if (!fields.valid || root.size() != 32) return false;
+    if (label) {
+        if (!deriveMeshKey(root, {}, label, key.bytes)) return false;
+        root = key.bytes;
+    }
+    crypto::hmacSha256(root, fields.bytes(), digest.bytes);
+    return bytesToLowerHex({digest.bytes, (out.size() - 1) / 2}, out);
+}
+
+bool checkMac(MeshKey key, const char* label, const Fields& fields, const char* proof) FL_NO_EXCEPT {
+    char expected[33];
+    return fl::strlen(proof) == 32 && meshMac(key, label, fields, expected) &&
+        constantTimeEquals({static_cast<const u8*>(static_cast<const void*>(expected)), 32},
+                           {static_cast<const u8*>(static_cast<const void*>(proof)), 32});
+}
+
+bool meshName(const char* name) FL_NO_EXCEPT {
+    char clean[25];
+    sanitizeDeviceName(name, clean, sizeof(clean));
+    return name && fl::strcmp(name, clean) == 0;
+}
+
+bool meshHex(const char* s, size_t max_len = 32) FL_NO_EXCEPT {
+    if (!s) return false;
+    size_t n = 0;
+    for (; s[n]; ++n) {
+        if (n >= max_len || !((s[n] >= '0' && s[n] <= '9') ||
+                              (s[n] >= 'a' && s[n] <= 'f'))) return false;
+    }
+    return n >= 32 && n % 2 == 0;
+}
+
+// Mesh envelopes contain only ASCII identifiers, hex and unsigned integers.
+// Reject escaped aliases, duplicate fields, truncation and trailing garbage.
+struct MeshField {
+    const char* name;
+    fl::span<char> value;
+    u32* number;
+};
+bool readEnvelope(fl::span<const u8> body, fl::span<MeshField> fields, u32& seen) FL_NO_EXCEPT {
+    seen = 0;
+    for (u8 ch : body) if (ch == '\\' || ch == 0) return false;
+    JsonScanner sc(static_cast<const char*>(static_cast<const void*>(body.data())), body.size());
+    if (!sc.consume('{')) return false;
+    do {
+        char name[16];
+        bool trunc = false;
+        if (!sc.readString(name, sizeof(name), trunc) || trunc || !sc.consume(':')) return false;
+        size_t i = 0;
+        for (; i < fields.size(); ++i) if (!fl::strcmp(name, fields[i].name)) break;
+        if (i == fields.size() || (seen & (1u << i))) return false;
+        seen |= 1u << i;
+        MeshField& field = fields[i];
+        if (field.number) {
+            i64 v;
+            if (!sc.readInt(v) || v < 0 || v > 0xffffffffLL) return false;
+            *field.number = static_cast<u32>(v);
+        } else if (!sc.readString(field.value.data(), field.value.size(), trunc) || trunc) {
+            return false;
+        }
+    } while (sc.consume(','));
+    char extra;
+    return sc.consume('}') && !sc.peek(extra);
+}
+
+template <size_t N> struct MeshBox {
+    u8 data[N + 16];
+    ~MeshBox() FL_NO_EXCEPT { crypto::scrub(data); }
+
+    bool crypt(Key32 key, const Fields& aad, u32 seq, size_t n, bool seal) FL_NO_EXCEPT {
+        if (!aad.valid || n > N) return false;
+        u8 nonce[12] = {};
+        writeU32Le(nonce + 4, seq);
+        fl::span<u8> text(data, n);
+        if (seal) return crypto::aeadSeal(key, nonce, aad.bytes(), text, text,
+                                           fl::span<u8, 16>(data + n, 16));
+        return crypto::aeadOpen(key, nonce, aad.bytes(), text,
+                                fl::span<const u8, 16>(data + n, 16), text);
+    }
+};
+constexpr size_t kWifiPlain = 672; // 96 bytes escaped as \u00XX plus JSON metadata.
+} // namespace
+
+size_t WifiChallenge::issue(MeshKey key, const char* name, const char* client,
+                            const char* nonce, u32 now, fl::span<char> out) FL_NO_EXCEPT {
+    *this = {};
+    char proof[33];
+    if (!meshName(name) || !meshHex(client, 64) || !meshHex(nonce) ||
+        !meshMac(key, "challenge", Fields().add(name).add(client).add(nonce), proof)) return 0;
+    const int n = fl::snprintf(out.data(), out.size(),
+        "{\"name\":\"%s\",\"client\":\"%s\",\"nonce\":\"%s\",\"auth\":\"fl-mesh-2\",\"proof\":\"%s\"}",
+        name, client, nonce, proof);
+    if (n <= 0 || static_cast<size_t>(n) >= out.size() || out[n-1] != '\x7d') return 0;
+    copyStr(mName, sizeof(mName), name);
+    copyStr(mClient, sizeof(mClient), client);
+    copyStr(mNonce, sizeof(mNonce), nonce);
+    mIssued = now;
+    return n;
+}
+
+bool WifiChallenge::verify(MeshKey key, const char* expected, const char* client,
+                           fl::span<const u8> reply) FL_NO_EXCEPT {
+    *this = {};
+    char auth[10], proof[33];
+    MeshField fields[] = {{"name",mName,nullptr},{"client",mClient,nullptr},
+        {"nonce",mNonce,nullptr},{"auth",auth,nullptr},{"proof",proof,nullptr}};
+    u32 seen;
+    mVerified = readEnvelope(reply, fields, seen) && seen == 31 &&
+        !fl::strcmp(auth,"fl-mesh-2") && meshName(expected) && !fl::strcmp(expected,mName) &&
+        meshHex(client,64) && !fl::strcmp(client,mClient) && meshHex(mNonce) &&
+        checkMac(key,"challenge",Fields().add(mName).add(mClient).add(mNonce),proof);
+    if (!mVerified) *this = {};
+    return mVerified;
+}
+
+namespace {
+bool wifiCrypt(MeshKey key, const WifiChallenge& c, const char* from,
+               MeshBox<kWifiPlain>& box, bool seal) FL_NO_EXCEPT {
+    MeshSecret secret;
+    Fields aad;
+    aad.add("wifi").add(from).add(c.mName).add(c.mClient).add(c.mNonce);
+    return meshName(from) && deriveMeshKey(key, Fields().add(c.mClient).add(c.mNonce),
+        "wifi",secret.bytes,from,c.mName) && box.crypt(secret.bytes,aad,0,kWifiPlain,seal);
+}
+}
+
+size_t WifiChallenge::seal(MeshKey key, const char* from, const Credentials& creds,
+                           u8 hops, fl::span<char> out) FL_NO_EXCEPT {
+    const WifiChallenge c = *this;
+    *this = {};
+    if (!c.mVerified || hops > 8 || !meshName(from)) return 0;
+    MeshBox<kWifiPlain> box;
+    StrWriter w(static_cast<char*>(static_cast<void*>(box.data)), kWifiPlain);
+    if (!w.appendStr("{\"ssid\":") || !w.appendJsonString(creds.mSsid) ||
+        !w.appendStr(",\"pass\":") || !w.appendJsonString(creds.mPass) ||
+        !w.appendStr(",\"gen\":") || !w.appendU32(creds.mGeneration) ||
+        !w.appendStr(",\"priority\":") || !w.appendU32(creds.mPriority) ||
+        !w.appendStr(",\"hops\":") || !w.appendU32(hops) || !w.appendChar('}')) return 0;
+    fl::memset(box.data + w.len(), ' ', kWifiPlain - w.len());
+    if (!wifiCrypt(key,c,from,box,true)) return 0;
+    const int n = fl::snprintf(out.data(),out.size(),
+        "{\"v\":2,\"from\":\"%s\",\"client\":\"%s\",\"nonce\":\"%s\",\"box\":\"",
+        from,c.mClient,c.mNonce);
+    if (n <= 0 || static_cast<size_t>(n) + 2 * sizeof(box.data) + 3 > out.size()) return 0;
+    bytesToLowerHex(box.data, {out.data()+n,out.size()-n});
+    const size_t end = n + 2 * sizeof(box.data);
+    fl::memcpy(out.data()+end,"\"}",3);
+    return end+2;
 }
 
 bool isCaptiveProbePath(const char* path) FL_NO_EXCEPT {
@@ -2118,130 +2047,65 @@ bool parseForgetPostJson(fl::span<const u8> payload, char* ssid_out, size_t ssid
     return true;
 }
 
-bool parsePeerWifiJson(fl::span<const u8> payload, Credentials& out,
-                       char* err_buf, size_t err_cap) FL_NO_EXCEPT {
-    out = Credentials{};
-    out.mPriority = 120u;
-    if (err_buf && err_cap > 0u) err_buf[0] = '\0';
-    if (payload.empty()) {
-        copyStr(err_buf, err_cap, "empty peer payload");
-        return false;
-    }
-    const char* raw = static_cast<const char*>(static_cast<const void*>(payload.data()));
-    JsonScanner sc(raw, payload.size());
-    if (!sc.consume('\x7b')) {
-        copyStr(err_buf, err_cap, "invalid peer json");
-        return false;
-    }
-    bool saw_ssid = false;
-    bool saw_hops = false;
+bool WifiChallenge::open(MeshKey key, fl::span<const u8> body, u32 now,
+                         const CredentialTable& table, Credentials& creds) FL_NO_EXCEPT {
+    const WifiChallenge c = *this;
+    *this = {};
+    scrubMem(&creds, sizeof(creds));
+    if (!c.mNonce[0] || c.mVerified || now - c.mIssued > kChallengeNonceTtlMs) return false;
+    char from[25], client[65], nonce[33], hex[2 * (kWifiPlain + 16) + 1];
+    u32 version, seen;
+    MeshField fields[] = {{"v",{},&version},{"from",from,nullptr},{"client",client,nullptr},
+                          {"nonce",nonce,nullptr},{"box",hex,nullptr}};
+    MeshBox<kWifiPlain> box;
+    if (!readEnvelope(body,fields,seen) || seen != 31 || version != 2 ||
+        fl::strcmp(client,c.mClient) || fl::strcmp(nonce,c.mNonce) ||
+        !hexToBytes(hex,box.data) || !wifiCrypt(key,c,from,box,false)) return false;
+
+    JsonScanner sc(static_cast<const char*>(static_cast<const void*>(box.data)), kWifiPlain);
+    Credentials parsed;
     bool trunc = false;
-    if (!sc.consume('\x7d')) {
-        while (true) {
-            char key[24] = {};
-            if (!sc.readString(key, sizeof(key), trunc) || !sc.consume(':')) {
-                copyStr(err_buf, err_cap, "malformed peer json");
-                return false;
-            }
-            if (fl::strcmp(key, "ssid") == 0) {
-                if (!sc.readString(out.mSsid, sizeof(out.mSsid), trunc) || trunc) {
-                    copyStr(err_buf, err_cap, "bad ssid");
-                    return false;
-                }
-                saw_ssid = true;
-            } else if (fl::strcmp(key, "pass") == 0) {
-                if (!sc.readString(out.mPass, sizeof(out.mPass), trunc) || trunc) {
-                    copyStr(err_buf, err_cap, "bad pass");
-                    return false;
-                }
-            } else if (fl::strcmp(key, "from") == 0) {
-                if (!sc.readString(out.mFromPeer, sizeof(out.mFromPeer), trunc)) {
-                    copyStr(err_buf, err_cap, "bad from");
-                    return false;
-                }
-            } else if (fl::strcmp(key, "gen") == 0) {
-                i64 v = 0;
-                if (!sc.readInt(v) || v < 0) {
-                    copyStr(err_buf, err_cap, "bad gen");
-                    return false;
-                }
-                out.mGeneration = static_cast<u32>(v);
-            } else if (fl::strcmp(key, "priority") == 0) {
-                i64 v = 120;
-                if (!sc.readInt(v)) {
-                    copyStr(err_buf, err_cap, "bad priority");
-                    return false;
-                }
-                if (v < 0) v = 0;
-                if (v > 255) v = 255;
-                out.mPriority = static_cast<u8>(v);
-            } else if (fl::strcmp(key, "hops") == 0) {
-                i64 v = 0;
-                if (!sc.readInt(v) || v < 0 || v > 8) {
-                    copyStr(err_buf, err_cap, "bad hops");
-                    return false;
-                }
-                out.mHopsLeft = static_cast<u8>(v);
-                saw_hops = true;
-            } else if (fl::strcmp(key, "nonce") == 0) {
-                if (!sc.readString(out.mNonce, sizeof(out.mNonce), trunc) || trunc) {
-                    copyStr(err_buf, err_cap, "bad nonce");
-                    return false;
-                }
-            } else if (fl::strcmp(key, "proof") == 0) {
-                if (!sc.readString(out.mProof, sizeof(out.mProof), trunc) || trunc) {
-                    copyStr(err_buf, err_cap, "bad proof");
-                    return false;
-                }
-            } else {
-                if (!sc.skipValue()) {
-                    copyStr(err_buf, err_cap, "bad peer value");
-                    return false;
-                }
-            }
-            if (sc.consume('\x7d')) break;
-            if (!sc.consume(',')) {
-                copyStr(err_buf, err_cap, "malformed peer json");
-                return false;
+    auto field = [&](const char* expected) FL_NO_EXCEPT {
+        char name[12];
+        return sc.readString(name,sizeof(name),trunc) && !trunc &&
+               !fl::strcmp(name,expected) && sc.consume(':');
+    };
+    i64 gen, priority, hops;
+    char extra;
+    const bool valid = sc.consume('{') && field("ssid") &&
+        sc.readString(parsed.mSsid,sizeof(parsed.mSsid),trunc) && !trunc && parsed.mSsid[0] &&
+        sc.consume(',') && field("pass") && sc.readString(parsed.mPass,sizeof(parsed.mPass),trunc) &&
+        !trunc && sc.consume(',') && field("gen") && sc.readInt(gen) && gen >= 0 && gen <= 0xffffffffLL &&
+        sc.consume(',') && field("priority") && sc.readInt(priority) && priority >= 0 && priority <= 255 &&
+        sc.consume(',') && field("hops") && sc.readInt(hops) && hops >= 0 && hops <= 8 &&
+        sc.consume('}') && !sc.peek(extra);
+    const auto* saved = valid ? table.find(parsed.mSsid) : nullptr;
+    const bool accept = valid && (!saved || !saved->mNoShare);
+    if (accept) {
+        copyStr(parsed.mFromPeer,sizeof(parsed.mFromPeer),from);
+        parsed.mGeneration = static_cast<u32>(gen);
+        parsed.mPriority = static_cast<u8>(priority);
+        parsed.mHopsLeft = static_cast<u8>(hops);
+        parsed.mShareWithPeers = hops > 0;
+        parsed.mShareChoiceMade = hops == 0;
+        creds = parsed;
+    }
+    scrubMem(&parsed,sizeof(parsed));
+    return accept;
+}
+
+void enqueueBulletin(fl::span<BulletinMessage> queue, size_t& count,
+                     const BulletinMessage& msg) FL_NO_EXCEPT {
+    if (count < queue.size()) {
+        queue[count++] = msg;
+    } else if (msg.mAuthenticated) {
+        for (auto& entry : queue) {
+            if (!entry.mAuthenticated && entry.mOp == BulletinOp::SOS_NEED_CREDS) {
+                entry = msg;
+                return;
             }
         }
     }
-    if (!saw_ssid || out.mSsid[0] == '\0') {
-        copyStr(err_buf, err_cap, "ssid required");
-        return false;
-    }
-    out.mShareWithPeers = saw_hops ? (out.mHopsLeft > 0u) : false;
-    // A sibling may only restrict sharing (hop limit reached); it must never
-    // re-allow a network this device's user unticked.
-    out.mShareChoiceMade = !out.mShareWithPeers;
-    return true;
-}
-
-size_t formatPeerWifiJson(const Credentials& creds, const char* sender_name,
-                          u8 hops_to_send, char* out, size_t cap) FL_NO_EXCEPT {
-    StrWriter w(out, cap);
-    w.appendStr("{\"ssid\":");
-    w.appendJsonString(creds.mSsid);
-    w.appendStr(",\"pass\":");
-    w.appendJsonString(creds.mPass);
-    w.appendStr(",\"from\":");
-    w.appendJsonString(sender_name ? sender_name : "");
-    w.appendStr(",\"gen\":");
-    w.appendU32(creds.mGeneration);
-    w.appendStr(",\"priority\":");
-    w.appendU32(creds.mPriority);
-    w.appendStr(",\"hops\":");
-    w.appendU32(hops_to_send);
-    if (creds.mNonce[0] != '\0') {
-        w.appendStr(",\"nonce\":");
-        w.appendJsonString(creds.mNonce);
-    }
-    if (creds.mProof[0] != '\0') {
-        w.appendStr(",\"proof\":");
-        w.appendJsonString(creds.mProof);
-    }
-    w.appendChar('}');
-    return w.len();
 }
 
 size_t formatStatusJson(const Snapshot& snap, char* out, size_t cap) FL_NO_EXCEPT {
@@ -2451,170 +2315,96 @@ bool parseBeaconJson(fl::span<const u8> payload, BeaconMessage& out) FL_NO_EXCEP
 // Fixed 8-Slot RAM PeerSessionTable (Tenure-Protected Anti-Thrash LRU Cache)
 // ---------------------------------------------------------------------------
 
+namespace {
+void installKeys(PeerSession& s, Key32 root, bool initiator) FL_NO_EXCEPT {
+    deriveMeshKey(root, {}, initiator ? "i2r" : "r2i", s.mSend);
+    deriveMeshKey(root, {}, initiator ? "r2i" : "i2r", s.mReceive);
+    if (!initiator) deriveMeshKey(root, {}, "ack", s.mAck);
+}
+}
+
 void PeerSessionTable::clear() FL_NO_EXCEPT {
-    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
-        scrubMem(mSlots[i].mSessionKey, sizeof(mSlots[i].mSessionKey));
-        mSlots[i] = PeerSession{};
-    }
+    scrubMem(mSlots,sizeof(mSlots));
+    scrubMem(mOutbound,sizeof(mOutbound));
 }
 
 bool PeerSessionTable::upsertPending(const char* peer_name, const char* ip,
-                                     fl::span<const u8, kFleetKeyBytes> session_key,
-                                     const char* server_nonce, u32 now_ms) FL_NO_EXCEPT {
-    if (!peer_name || peer_name[0] == '\0') return false;
-    pruneExpired(now_ms);
-
-    size_t existing = kMaxPeerSessions;
-    size_t free_slot = kMaxPeerSessions;
-    size_t oldest_pending = kMaxPeerSessions;
-    u32 oldest_pending_age = 0u;
-    u8 pending_count = 0u;
-
-    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
-        if (mSlots[i].mState == PeerSessionState::EMPTY) {
-            if (free_slot >= kMaxPeerSessions) free_slot = i;
-            continue;
-        }
-        if (fl::strcmp(mSlots[i].mName, peer_name) == 0) {
-            existing = i;
-        }
-        if (mSlots[i].mState == PeerSessionState::PENDING) {
-            ++pending_count;
-            const u32 age = static_cast<u32>(now_ms - mSlots[i].mLastActiveMs);
-            if (oldest_pending >= kMaxPeerSessions || age > oldest_pending_age) {
-                oldest_pending = i;
-                oldest_pending_age = age;
-            }
-        }
-    }
-
-    size_t idx = existing;
-    if (idx >= kMaxPeerSessions) {
-        // Hard cap on concurrent half-open PENDING handshakes (<= 2) prevents
-        // Sybil / half-open floods from ever starving ESTABLISHED sessions.
-        if (pending_count >= kMaxPendingPeerSessions) {
-            if (oldest_pending < kMaxPeerSessions && oldest_pending_age >= 2000u) {
-                idx = oldest_pending;
-            } else {
-                return false;
-            }
-        } else if (free_slot < kMaxPeerSessions) {
-            idx = free_slot;
-        } else if (oldest_pending < kMaxPeerSessions && oldest_pending_age >= 2000u) {
-            // Never allow an uncompleted PENDING handshake to evict an ESTABLISHED peer
-            idx = oldest_pending;
-        } else {
-            return false;
-        }
-    }
-
-    if (mSlots[idx].mState != PeerSessionState::EMPTY) {
-        scrubMem(mSlots[idx].mSessionKey, sizeof(mSlots[idx].mSessionKey));
-    }
-
-    PeerSession& s = mSlots[idx];
-    s = PeerSession{};
-    copyStr(s.mName, sizeof(s.mName), peer_name);
-    copyStr(s.mIp, sizeof(s.mIp), ip ? ip : "");
-    fl::memcpy(s.mSessionKey, session_key.data(), kFleetKeyBytes);
-    copyStr(s.mNonce, sizeof(s.mNonce), server_nonce ? server_nonce : "");
-    s.mTxSeq = 0u;
-    s.mLastRxSeq = 0u;
-    s.mLastActiveMs = now_ms;
-    s.mState = PeerSessionState::PENDING;
-    return true;
-}
-
-bool PeerSessionTable::upsertEstablished(const char* peer_name, const char* ip,
-                                         fl::span<const u8, kFleetKeyBytes> session_key,
-                                         const char* server_nonce, u32 now_ms,
-                                         u32 min_tenure_ms) FL_NO_EXCEPT {
-    if (!peer_name || peer_name[0] == '\0') return false;
-    pruneExpired(now_ms);
-
-    size_t existing = kMaxPeerSessions;
-    size_t free_slot = kMaxPeerSessions;
-    size_t oldest_pending = kMaxPeerSessions;
-    u32 oldest_pending_age = 0u;
-    size_t lru_evictable = kMaxPeerSessions;
-    u32 lru_idle_age = 0u;
-
-    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
-        if (mSlots[i].mState == PeerSessionState::EMPTY) {
-            if (free_slot >= kMaxPeerSessions) free_slot = i;
-            continue;
-        }
-        if (fl::strcmp(mSlots[i].mName, peer_name) == 0) {
-            existing = i;
+                                     Key32 root, const char* nonce, u32 now) FL_NO_EXCEPT {
+    if (!meshName(peer_name)) return false;
+    pruneExpired(now);
+    if (countEstablished() == kMaxPeerSessions && !findEstablished(peer_name)) return false;
+    PeerSession* slot = nullptr;
+    for (size_t i = kMaxPeerSessions; i < kSlots; ++i) {
+        auto& s = mSlots[i];
+        if (s.mState == PeerSessionState::EMPTY) slot = &s;
+        else if (!fl::strcmp(s.mName,peer_name)) {
+            slot = &s;
             break;
         }
-        const u32 age = static_cast<u32>(now_ms - mSlots[i].mLastActiveMs);
-        if (mSlots[i].mState == PeerSessionState::PENDING) {
-            if (oldest_pending >= kMaxPeerSessions || age > oldest_pending_age) {
-                oldest_pending = i;
-                oldest_pending_age = age;
-            }
-        } else if (age >= min_tenure_ms) {
-            // Tenure-protected LRU: only peers idle >= 30 s may be rotated out
-            if (lru_evictable >= kMaxPeerSessions || age > lru_idle_age) {
-                lru_evictable = i;
-                lru_idle_age = age;
-            }
-        }
     }
-
-    size_t idx = existing;
-    if (idx >= kMaxPeerSessions) {
-        if (free_slot < kMaxPeerSessions) {
-            idx = free_slot;
-        } else if (oldest_pending < kMaxPeerSessions) {
-            idx = oldest_pending;
-        } else if (lru_evictable < kMaxPeerSessions) {
-            idx = lru_evictable;
-        } else {
-            // All 8 slots are actively serving live peers within min_tenure_ms:
-            // decline gracefully instead of triggering an eviction/rejoin storm!
-            return false;
-        }
-    }
-
-    if (mSlots[idx].mState != PeerSessionState::EMPTY) {
-        scrubMem(mSlots[idx].mSessionKey, sizeof(mSlots[idx].mSessionKey));
-    }
-
-    PeerSession& s = mSlots[idx];
-    s = PeerSession{};
-    copyStr(s.mName, sizeof(s.mName), peer_name);
-    copyStr(s.mIp, sizeof(s.mIp), ip ? ip : "");
-    fl::memcpy(s.mSessionKey, session_key.data(), kFleetKeyBytes);
-    copyStr(s.mNonce, sizeof(s.mNonce), server_nonce ? server_nonce : "");
-    s.mTxSeq = 0u;
-    s.mLastRxSeq = 0u;
-    s.mLastActiveMs = now_ms;
-    s.mState = PeerSessionState::ESTABLISHED;
+    if (!slot) return false;
+    scrubMem(slot,sizeof(*slot));
+    copyStr(slot->mName,sizeof(slot->mName),peer_name);
+    copyStr(slot->mIp,sizeof(slot->mIp),ip);
+    copyStr(slot->mNonce,sizeof(slot->mNonce),nonce);
+    installKeys(*slot,root,false);
+    slot->mLastActiveMs = now;
+    slot->mState = PeerSessionState::PENDING;
     return true;
 }
 
-bool PeerSessionTable::promoteToEstablished(const char* peer_name, u32 now_ms) FL_NO_EXCEPT {
-    if (!peer_name || peer_name[0] == '\0') return false;
-    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
-        if (mSlots[i].mState != PeerSessionState::EMPTY &&
-            fl::strcmp(mSlots[i].mName, peer_name) == 0) {
-            mSlots[i].mState = PeerSessionState::ESTABLISHED;
-            mSlots[i].mLastActiveMs = now_ms;
-            return true;
-        }
+PeerSession* PeerSessionTable::destination(const char* peer, u32 now, u32 tenure) FL_NO_EXCEPT {
+    PeerSession* candidate = nullptr;
+    for (size_t i = 0; i < kMaxPeerSessions; ++i) {
+        auto& s = mSlots[i];
+        if (s.mState == PeerSessionState::EMPTY) candidate = &s;
+        else if (!fl::strcmp(s.mName,peer)) return &s;
+        else if (now - s.mLastActiveMs >= tenure &&
+                 (!candidate || (candidate->mState != PeerSessionState::EMPTY &&
+                  now - s.mLastActiveMs > now - candidate->mLastActiveMs))) candidate = &s;
+    }
+    return candidate;
+}
+
+bool PeerSessionTable::upsertEstablished(const char* peer, const char* ip, Key32 root,
+                                         const char* nonce, u32 now, u32 tenure) FL_NO_EXCEPT {
+    if (!meshName(peer)) return false;
+    pruneExpired(now);
+    auto* s = destination(peer,now,tenure);
+    if (!s) return false;
+    remove(peer);
+    scrubMem(s,sizeof(*s));
+    copyStr(s->mName,sizeof(s->mName),peer);
+    copyStr(s->mIp,sizeof(s->mIp),ip);
+    copyStr(s->mNonce,sizeof(s->mNonce),nonce);
+    installKeys(*s,root,true);
+    s->mLastActiveMs = now;
+    s->mState = PeerSessionState::ESTABLISHED;
+    return true;
+}
+
+bool PeerSessionTable::promoteToEstablished(const char* peer, u32 now) FL_NO_EXCEPT {
+    for (size_t i = kMaxPeerSessions; i < kSlots; ++i) {
+        auto& pending = mSlots[i];
+        if (pending.mState != PeerSessionState::PENDING || fl::strcmp(pending.mName,peer) ||
+            now - pending.mLastActiveMs > kPeerSessionPendingTtlMs) continue;
+        auto* dest = destination(peer,now,kPeerSessionMinTenureMs);
+        if (!dest) return false;
+        scrubMem(dest,sizeof(*dest));
+        crypto::scrub(pending.mAck);
+        *dest = pending;
+        scrubMem(&pending,sizeof(pending));
+        dest->mState = PeerSessionState::ESTABLISHED;
+        dest->mLastActiveMs = now;
+        for (auto& hs : mOutbound) if (!fl::strcmp(hs.peer,peer)) hs = {};
+        return true;
     }
     return false;
 }
 
-const PeerSession* PeerSessionTable::find(const char* peer_name) const FL_NO_EXCEPT {
-    if (!peer_name || peer_name[0] == '\0') return nullptr;
-    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
-        if (mSlots[i].mState != PeerSessionState::EMPTY &&
-            fl::strcmp(mSlots[i].mName, peer_name) == 0) {
-            return &mSlots[i];
-        }
+const PeerSession* PeerSessionTable::find(const char* peer) const FL_NO_EXCEPT {
+    if (peer) for (const auto& s : mSlots) {
+        if (s.mState != PeerSessionState::EMPTY && !fl::strcmp(s.mName,peer)) return &s;
     }
     return nullptr;
 }
@@ -2629,10 +2419,8 @@ bool PeerSessionTable::nextTxSeq(const char* peer_name, u32& out_seq, u32 now_ms
     for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
         if (mSlots[i].mState == PeerSessionState::ESTABLISHED &&
             fl::strcmp(mSlots[i].mName, peer_name) == 0) {
+            if (mSlots[i].mTxSeq >= 0xfffffffeu) return false;
             ++mSlots[i].mTxSeq;
-            if (mSlots[i].mTxSeq == 0u) {
-                mSlots[i].mTxSeq = 1u;
-            }
             mSlots[i].mLastActiveMs = now_ms;
             out_seq = mSlots[i].mTxSeq;
             return true;
@@ -2677,28 +2465,29 @@ void PeerSessionTable::touch(const char* peer_name, const char* ip, u32 now_ms) 
 
 bool PeerSessionTable::remove(const char* peer_name) FL_NO_EXCEPT {
     if (!peer_name || peer_name[0] == '\0') return false;
-    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+    bool removed = false;
+    for (auto& hs : mOutbound) if (!fl::strcmp(hs.peer,peer_name)) hs = {};
+    for (size_t i = 0; i < kSlots; ++i) {
         if (mSlots[i].mState != PeerSessionState::EMPTY &&
             fl::strcmp(mSlots[i].mName, peer_name) == 0) {
-            scrubMem(mSlots[i].mSessionKey, sizeof(mSlots[i].mSessionKey));
-            mSlots[i] = PeerSession{};
-            return true;
+            scrubMem(&mSlots[i], sizeof(mSlots[i]));
+            removed = true;
         }
     }
-    return false;
+    return removed;
 }
 
 size_t PeerSessionTable::pruneExpired(u32 now_ms, u32 pending_ttl_ms,
                                       u32 session_ttl_ms) FL_NO_EXCEPT {
     size_t pruned = 0u;
-    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+    for (auto& hs : mOutbound) if (now_ms - hs.sent > pending_ttl_ms) hs = {};
+    for (size_t i = 0; i < kSlots; ++i) {
         if (mSlots[i].mState == PeerSessionState::EMPTY) continue;
         const u32 ttl = (mSlots[i].mState == PeerSessionState::PENDING)
                             ? pending_ttl_ms
                             : session_ttl_ms;
         if (static_cast<u32>(now_ms - mSlots[i].mLastActiveMs) > ttl) {
-            scrubMem(mSlots[i].mSessionKey, sizeof(mSlots[i].mSessionKey));
-            mSlots[i] = PeerSession{};
+            scrubMem(&mSlots[i],sizeof(mSlots[i]));
             ++pruned;
         }
     }
@@ -2715,7 +2504,7 @@ u8 PeerSessionTable::countEstablished() const FL_NO_EXCEPT {
 
 u8 PeerSessionTable::countPending() const FL_NO_EXCEPT {
     u8 n = 0u;
-    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+    for (size_t i = 0; i < kSlots; ++i) {
         if (mSlots[i].mState == PeerSessionState::PENDING) ++n;
     }
     return n;
@@ -2723,7 +2512,7 @@ u8 PeerSessionTable::countPending() const FL_NO_EXCEPT {
 
 u8 PeerSessionTable::countActive() const FL_NO_EXCEPT {
     u8 n = 0u;
-    for (size_t i = 0u; i < kMaxPeerSessions; ++i) {
+    for (size_t i = 0; i < kSlots; ++i) {
         if (mSlots[i].mState != PeerSessionState::EMPTY) ++n;
     }
     return n;
@@ -3256,333 +3045,208 @@ void PeerHealScheduler::prune(u32 now_ms) FL_NO_EXCEPT {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Bidirectional Ephemeral Session Key Derivation & Message Authentication
-// ---------------------------------------------------------------------------
+namespace {
+using Packet = PeerPacketType;
+using Action = MeshAction;
 
-bool derivePeerSessionKey(fl::span<const u8, kFleetKeyBytes> fleet_key,
-                          bool has_fleet_key,
-                          const char* initiator_name,
-                          const char* responder_name,
-                          const char* client_str,
-                          const char* server_nonce,
-                          const char* client_key_half,
-                          const char* server_key_half,
-                          fl::span<u8, kFleetKeyBytes> out_session_key) FL_NO_EXCEPT {
-    if (!initiator_name || initiator_name[0] == '\0' ||
-        !responder_name || responder_name[0] == '\0' ||
-        !client_str || client_str[0] == '\0' ||
-        !server_nonce || server_nonce[0] == '\0' ||
-        !client_key_half || client_key_half[0] == '\0' ||
-        !server_key_half || server_key_half[0] == '\0') {
-        return false;
+size_t packetSize(int n, fl::span<char> out) FL_NO_EXCEPT {
+    // fl::snprintf can return bytes stored even on truncation.
+    return n > 0 && static_cast<size_t>(n) < out.size() && out[n-1] == '}'
+               ? static_cast<size_t>(n) : 0;
+}
+
+bool sessionRoot(MeshKey key, const char* initiator, const char* responder,
+                 const char* client, const char* nonce, const char* first, const char* second,
+                 MeshSecret& root) FL_NO_EXCEPT {
+    return deriveMeshKey(key,Fields().add(client).add(nonce).add(first).add(second),
+                         "session",root.bytes,initiator,responder);
+}
+
+Fields messageFields(const char* from, const char* to, u32 seq) FL_NO_EXCEPT {
+    char number[11];
+    fl::snprintf(number,sizeof(number),"%u",static_cast<unsigned>(seq));
+    Fields aad;
+    aad.add("msg").add(from).add(to).add(number);
+    return aad;
+}
+
+Fields controlFields(const char* from, const char* to, u32 seq) FL_NO_EXCEPT {
+    char number[11];
+    fl::snprintf(number,sizeof(number),"%u",static_cast<unsigned>(seq));
+    Fields fields;
+    fields.add(from).add(to).add(number);
+    return fields;
+}
+}
+
+bool parsePeerPacket(fl::span<const u8> body, PeerPacket& p) FL_NO_EXCEPT {
+    p = {};
+    BeaconMessage beacon;
+    if (parseBeaconJson(body,beacon)) {
+        p.mType = Packet::BEACON;
+        copyStr(p.mFrom,sizeof(p.mFrom),beacon.mName);
+        p.mRssi = beacon.mRssi;
+        return meshName(p.mFrom);
     }
-    static constexpr u8 kOpenSeed[kFleetKeyBytes] = {
-        0x24u, 0x3Fu, 0x6Au, 0x88u, 0x85u, 0xA3u, 0x08u, 0xD3u,
-        0x13u, 0x19u, 0x8Au, 0x2Eu, 0x03u, 0x70u, 0x73u, 0x44u,
-        0xA4u, 0x09u, 0x38u, 0x22u, 0x29u, 0x9Fu, 0x31u, 0xD0u,
-        0x08u, 0x2Eu, 0xFAu, 0x98u, 0xECu, 0x4Eu, 0x6Cu, 0x89u,
-    };
-    const fl::span<const u8, kFleetKeyBytes> base_key =
-        has_fleet_key ? fleet_key : fl::span<const u8, kFleetKeyBytes>(kOpenSeed);
-
-    const auto runHalf = [&](const char* domain, fl::span<u8, kPeerProofBytes> dst) {
-        XorMurmurState ctx;
-        ctx.init(base_key);
-        ctx.updateStr(domain);
-        ctx.updateStr(initiator_name);
-        ctx.updateStr(":");
-        ctx.updateStr(responder_name);
-        ctx.updateStr(":");
-        ctx.updateStr(client_str);
-        ctx.updateStr(":");
-        ctx.updateStr(server_nonce);
-        ctx.updateStr(":");
-        ctx.updateStr(client_key_half);
-        ctx.updateStr(":");
-        ctx.updateStr(server_key_half);
-        ctx.finish(dst);
-    };
-    runHalf("fastled-sess-a:", fl::span<u8, kPeerProofBytes>(out_session_key.data(), kPeerProofBytes));
-    runHalf("fastled-sess-b:",
-            fl::span<u8, kPeerProofBytes>(out_session_key.data() + kPeerProofBytes, kPeerProofBytes));
-    return true;
+    char type[12];
+    MeshField fields[] = {{"t",type,nullptr},{"from",p.mFrom,nullptr},{"to",p.mTo,nullptr},
+        {"c",p.mClient,nullptr},{"n",p.mNonce,nullptr},{"k",p.mKeyHalf,nullptr},
+        {"p",p.mProof,nullptr},{"seq",{},&p.mSeq},{"box",p.mBox,nullptr}};
+    u32 seen;
+    if (!readEnvelope(body,fields,seen) || (seen & 7) != 7 ||
+        !meshName(p.mFrom) || !meshName(p.mTo)) return false;
+    constexpr u32 common = 7, client = 8, nonce = 16, half = 32, proof = 64, seq = 128, box = 256;
+    if (!fl::strcmp(type,"fl_chal") && seen == (common|client|half|proof)) p.mType = Packet::CHALLENGE;
+    if (!fl::strcmp(type,"fl_resp") && seen == (common|client|nonce|half|proof)) p.mType = Packet::RESPONSE;
+    if (!fl::strcmp(type,"fl_ack") && seen == (common|nonce|proof)) p.mType = Packet::ACK;
+    if (!fl::strcmp(type,"fl_deny") && seen == (common|client|proof)) p.mType = Packet::DENY;
+    if (!fl::strcmp(type,"fl_rekey") && seen == (common|seq|proof)) p.mType = Packet::REKEY;
+    if (!fl::strcmp(type,"fl_msg") && seen == (common|seq|box)) p.mType = Packet::MESSAGE;
+    return p.mType != Packet::UNKNOWN && (!(seen & client) || meshHex(p.mClient)) &&
+        (!(seen & nonce) || meshHex(p.mNonce)) && (!(seen & half) || meshHex(p.mKeyHalf)) &&
+        (!(seen & proof) || meshHex(p.mProof)) && (!(seen & seq) || (p.mSeq && p.mSeq < 0xffffffffu)) &&
+        (!(seen & box) || meshHex(p.mBox,sizeof(p.mBox)-1));
 }
 
-bool computePeerAckProof(fl::span<const u8, kFleetKeyBytes> session_key,
-                         const char* initiator_name,
-                         const char* responder_name,
-                         const char* server_nonce,
-                         fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT {
-    out_hex[0] = '\0';
-    if (!initiator_name || initiator_name[0] == '\0' ||
-        !responder_name || responder_name[0] == '\0' ||
-        !server_nonce || server_nonce[0] == '\0') {
-        return false;
+size_t PeerSessionTable::start(MeshKey key, const char* me, const char* peer, u32 now,
+                               PeerFloodGuard& guard, MeshRandom random, fl::span<char> out) FL_NO_EXCEPT {
+    if (key.size() != 32 || !meshName(me) || !meshName(peer) || !fl::strcmp(me,peer) ||
+        !random || guard.isPeerBackedOff(peer,now)) return 0;
+    Outbound* slot = nullptr;
+    for (auto& hs : mOutbound) {
+        if (!hs.peer[0] || now - hs.sent > kPeerSessionPendingTtlMs) slot = &hs;
+        else if (!fl::strcmp(hs.peer,peer)) return 0;
     }
-    XorMurmurState ctx;
-    ctx.init(session_key);
-    ctx.updateStr("fastled-ack-v1:");
-    ctx.updateStr(initiator_name);
-    ctx.updateStr(":");
-    ctx.updateStr(responder_name);
-    ctx.updateStr(":");
-    ctx.updateStr(server_nonce);
-    u8 sig[kPeerProofBytes];
-    ctx.finish(fl::span<u8, kPeerProofBytes>(sig));
-    const bool ok = bytesToLowerHex(fl::span<const u8>(sig, sizeof(sig)),
-                                    fl::span<char>(out_hex));
-    scrubMem(sig, sizeof(sig));
-    return ok;
-}
-
-bool verifyPeerAckProof(fl::span<const u8, kFleetKeyBytes> session_key,
-                        const char* initiator_name,
-                        const char* responder_name,
-                        const char* server_nonce,
-                        const char* proof_hex) FL_NO_EXCEPT {
-    if (!proof_hex || fl::strlen(proof_hex) != kPeerProofHexLen) return false;
-    u8 provided[kPeerProofBytes];
-    if (!hexToBytes(proof_hex, fl::span<u8>(provided, sizeof(provided)))) {
-        return false;
+    if (!slot || !guard.allowGlobalHandshake(now)) return 0;
+    Outbound hs;
+    char proof[33];
+    if (!random(hs.client) || !random(hs.half) ||
+        !meshMac(key,"lan-chal",Fields().add(me).add(peer).add(hs.client).add(hs.half),proof)) return 0;
+    const size_t n = packetSize(fl::snprintf(out.data(),out.size(),
+        "{\"t\":\"fl_chal\",\"from\":\"%s\",\"to\":\"%s\",\"c\":\"%s\",\"k\":\"%s\",\"p\":\"%s\"}",
+        me,peer,hs.client,hs.half,proof),out);
+    if (n) {
+        copyStr(hs.peer,sizeof(hs.peer),peer);
+        hs.sent = now;
+        *slot = hs;
     }
-    char expected_hex[kPeerProofHexLen + 1u] = {};
-    if (!computePeerAckProof(session_key, initiator_name, responder_name, server_nonce,
-                             fl::span<char, kPeerProofHexLen + 1u>(expected_hex))) {
-        scrubMem(provided, sizeof(provided));
-        return false;
+    return n;
+}
+
+size_t PeerSessionTable::sealMessage(const char* me, const char* peer, const char* payload,
+                                    u32 now, fl::span<char> out) FL_NO_EXCEPT {
+    const PeerSession* s = findEstablished(peer);
+    if (!s || !meshName(me) || !payload) return 0;
+    const size_t n = fl::strlen(payload);
+    u32 seq;
+    if (n > kMaxPeerMessageLen || !nextTxSeq(peer,seq,now)) return 0;
+    MeshBox<kMaxPeerMessageLen> box;
+    fl::memcpy(box.data,payload,n);
+    if (!box.crypt(s->mSend,messageFields(me,peer,seq),seq,n,true)) return 0;
+    char hex[2*(kMaxPeerMessageLen+16)+1];
+    bytesToLowerHex({box.data,n+16},hex);
+    return packetSize(fl::snprintf(out.data(),out.size(),
+        "{\"t\":\"fl_msg\",\"from\":\"%s\",\"to\":\"%s\",\"seq\":%u,\"box\":\"%s\"}",
+        me,peer,static_cast<unsigned>(seq),hex),out);
+}
+
+MeshAction PeerSessionTable::receive(MeshKey key, const char* me, const PeerPacket& p,
+                                     const char* ip, u32 now, PeerFloodGuard& guard,
+                                     MeshRandom random, fl::span<char> out,
+                                     fl::span<char> plaintext) FL_NO_EXCEPT {
+    const char* peer = p.mFrom;
+    if (key.size() != 32 || !meshName(me) || !meshName(peer) || !fl::strcmp(peer,me)) return Action::DROP;
+    const auto* current = findEstablished(peer);
+    if (p.mType == Packet::BEACON) {
+        if (current) return fl::strcmp(ip,current->mIp) ? Action::CHALLENGE : Action::DROP;
+        return fl::strcmp(me,peer) < 0 && countEstablished() < kMaxPeerSessions
+            ? Action::CHALLENGE : Action::DROP;
     }
-    u8 expected[kPeerProofBytes];
-    const bool ok = hexToBytes(expected_hex, fl::span<u8>(expected, sizeof(expected))) &&
-                    constantTimeEquals(fl::span<const u8>(provided, sizeof(provided)),
-                                       fl::span<const u8>(expected, sizeof(expected)));
-    scrubMem(provided, sizeof(provided));
-    scrubMem(expected, sizeof(expected));
-    scrubMem(expected_hex, sizeof(expected_hex));
-    return ok;
-}
-
-bool computePeerMsgProof(fl::span<const u8, kFleetKeyBytes> session_key,
-                         const char* from_peer,
-                         const char* to_peer,
-                         u32 seq,
-                         const char* payload,
-                         fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT {
-    out_hex[0] = '\0';
-    if (!from_peer || from_peer[0] == '\0' || !to_peer || to_peer[0] == '\0' || seq == 0u) {
-        return false;
-    }
-    char seq_str[16] = {};
-    StrWriter sw(seq_str, sizeof(seq_str));
-    sw.appendU32(seq);
-
-    XorMurmurState ctx;
-    ctx.init(session_key);
-    ctx.updateStr("fastled-p2p-v1:");
-    ctx.updateStr(from_peer);
-    ctx.updateStr(":");
-    ctx.updateStr(to_peer);
-    ctx.updateStr(":");
-    ctx.updateStr(seq_str);
-    ctx.updateStr(":");
-    ctx.updateStr(payload ? payload : "");
-    u8 sig[kPeerProofBytes];
-    ctx.finish(fl::span<u8, kPeerProofBytes>(sig));
-    const bool ok = bytesToLowerHex(fl::span<const u8>(sig, sizeof(sig)),
-                                    fl::span<char>(out_hex));
-    scrubMem(sig, sizeof(sig));
-    return ok;
-}
-
-bool verifyPeerMsgProof(fl::span<const u8, kFleetKeyBytes> session_key,
-                        const char* from_peer,
-                        const char* to_peer,
-                        u32 seq,
-                        const char* payload,
-                        const char* proof_hex) FL_NO_EXCEPT {
-    if (!proof_hex || fl::strlen(proof_hex) != kPeerProofHexLen) return false;
-    u8 provided[kPeerProofBytes];
-    if (!hexToBytes(proof_hex, fl::span<u8>(provided, sizeof(provided)))) {
-        return false;
-    }
-    char expected_hex[kPeerProofHexLen + 1u] = {};
-    if (!computePeerMsgProof(session_key, from_peer, to_peer, seq, payload,
-                             fl::span<char, kPeerProofHexLen + 1u>(expected_hex))) {
-        scrubMem(provided, sizeof(provided));
-        return false;
-    }
-    u8 expected[kPeerProofBytes];
-    const bool ok = hexToBytes(expected_hex, fl::span<u8>(expected, sizeof(expected))) &&
-                    constantTimeEquals(fl::span<const u8>(provided, sizeof(provided)),
-                                       fl::span<const u8>(expected, sizeof(expected)));
-    scrubMem(provided, sizeof(provided));
-    scrubMem(expected, sizeof(expected));
-    scrubMem(expected_hex, sizeof(expected_hex));
-    return ok;
-}
-
-// ---------------------------------------------------------------------------
-// Unified LAN UDP P2P Packet Codec (fl_peer / fl_chal / fl_resp / fl_ack / fl_msg)
-// ---------------------------------------------------------------------------
-
-size_t formatPeerChallengeUdp(const char* from_peer, const char* to_peer,
-                              const char* client_str, const char* client_key_half,
-                              char* out, size_t cap) FL_NO_EXCEPT {
-    StrWriter w(out, cap);
-    w.appendStr("{\"v\":1,\"t\":\"fl_chal\",\"from\":");
-    w.appendJsonString(from_peer ? from_peer : "");
-    w.appendStr(",\"to\":");
-    w.appendJsonString(to_peer ? to_peer : "");
-    w.appendStr(",\"c\":");
-    w.appendJsonString(client_str ? client_str : "");
-    w.appendStr(",\"k\":");
-    w.appendJsonString(client_key_half ? client_key_half : "");
-    w.appendChar('}');
-    return w.len();
-}
-
-size_t formatPeerResponseUdp(const char* from_peer, const char* to_peer,
-                             const char* client_str, const char* server_nonce,
-                             const char* server_key_half, const char* proof_hex,
-                             char* out, size_t cap) FL_NO_EXCEPT {
-    const bool has_proof = (proof_hex && proof_hex[0] != '\0');
-    StrWriter w(out, cap);
-    w.appendStr("{\"v\":1,\"t\":\"fl_resp\",\"from\":");
-    w.appendJsonString(from_peer ? from_peer : "");
-    w.appendStr(",\"to\":");
-    w.appendJsonString(to_peer ? to_peer : "");
-    w.appendStr(",\"c\":");
-    w.appendJsonString(client_str ? client_str : "");
-    w.appendStr(",\"n\":");
-    w.appendJsonString(server_nonce ? server_nonce : "");
-    w.appendStr(",\"k\":");
-    w.appendJsonString(server_key_half ? server_key_half : "");
-    w.appendStr(",\"auth\":");
-    w.appendJsonString(has_proof ? "xor-murmur3" : "none");
-    w.appendStr(",\"p\":");
-    w.appendJsonString(has_proof ? proof_hex : "");
-    w.appendChar('}');
-    return w.len();
-}
-
-size_t formatPeerAckUdp(const char* from_peer, const char* to_peer,
-                        const char* server_nonce, const char* ack_proof_hex,
-                        char* out, size_t cap) FL_NO_EXCEPT {
-    StrWriter w(out, cap);
-    w.appendStr("{\"v\":1,\"t\":\"fl_ack\",\"from\":");
-    w.appendJsonString(from_peer ? from_peer : "");
-    w.appendStr(",\"to\":");
-    w.appendJsonString(to_peer ? to_peer : "");
-    w.appendStr(",\"n\":");
-    w.appendJsonString(server_nonce ? server_nonce : "");
-    w.appendStr(",\"p\":");
-    w.appendJsonString(ack_proof_hex ? ack_proof_hex : "");
-    w.appendChar('}');
-    return w.len();
-}
-
-size_t formatPeerMessageUdp(const char* from_peer, const char* to_peer,
-                            u32 seq, const char* payload, const char* proof_hex,
-                            char* out, size_t cap) FL_NO_EXCEPT {
-    StrWriter w(out, cap);
-    const bool ok =
-        w.appendStr("{\"v\":1,\"t\":\"fl_msg\",\"from\":") &&
-        w.appendJsonString(from_peer ? from_peer : "") &&
-        w.appendStr(",\"to\":") &&
-        w.appendJsonString(to_peer ? to_peer : "") &&
-        w.appendStr(",\"seq\":") && w.appendU32(seq) &&
-        w.appendStr(",\"d\":") &&
-        w.appendJsonString(payload ? payload : "") &&
-        w.appendStr(",\"p\":") &&
-        w.appendJsonString(proof_hex ? proof_hex : "") && w.appendChar('}');
-    return ok ? w.len() : 0u;
-}
-
-size_t formatPeerControlUdp(const char* type_tag, const char* from_peer,
-                            const char* to_peer, const char* reason,
-                            char* out, size_t cap) FL_NO_EXCEPT {
-    StrWriter w(out, cap);
-    w.appendStr("{\"v\":1,\"t\":");
-    w.appendJsonString(type_tag ? type_tag : "fl_rekey");
-    w.appendStr(",\"from\":");
-    w.appendJsonString(from_peer ? from_peer : "");
-    w.appendStr(",\"to\":");
-    w.appendJsonString(to_peer ? to_peer : "");
-    if (reason && reason[0] != '\0') {
-        w.appendStr(",\"d\":");
-        w.appendJsonString(reason);
-    }
-    w.appendChar('}');
-    return w.len();
-}
-
-bool parsePeerPacket(fl::span<const u8> payload, PeerPacket& out) FL_NO_EXCEPT {
-    out = PeerPacket{};
-    if (payload.empty()) return false;
-    const char* raw = static_cast<const char*>(static_cast<const void*>(payload.data()));
-    JsonScanner sc(raw, payload.size());
-    if (!sc.consume('\x7b')) return false;
-    bool trunc = false;
-    if (!sc.consume('\x7d')) {
-        while (true) {
-            char key[16] = {};
-            if (!sc.readString(key, sizeof(key), trunc) || !sc.consume(':')) return false;
-            if (fl::strcmp(key, "t") == 0) {
-                char tag[16] = {};
-                if (!sc.readString(tag, sizeof(tag), trunc)) return false;
-                if (fl::strcmp(tag, "fl_peer") == 0) {
-                    out.mType = PeerPacketType::BEACON;
-                } else if (fl::strcmp(tag, "fl_chal") == 0) {
-                    out.mType = PeerPacketType::CHALLENGE;
-                } else if (fl::strcmp(tag, "fl_resp") == 0) {
-                    out.mType = PeerPacketType::RESPONSE;
-                } else if (fl::strcmp(tag, "fl_ack") == 0) {
-                    out.mType = PeerPacketType::ACK;
-                } else if (fl::strcmp(tag, "fl_msg") == 0) {
-                    out.mType = PeerPacketType::MESSAGE;
-                } else if (fl::strcmp(tag, "fl_rekey") == 0) {
-                    out.mType = PeerPacketType::REKEY;
-                } else if (fl::strcmp(tag, "fl_deny") == 0) {
-                    out.mType = PeerPacketType::DENY;
-                }
-            } else if (fl::strcmp(key, "name") == 0 || fl::strcmp(key, "from") == 0) {
-                if (!sc.readString(out.mFrom, sizeof(out.mFrom), trunc)) return false;
-            } else if (fl::strcmp(key, "to") == 0) {
-                if (!sc.readString(out.mTo, sizeof(out.mTo), trunc)) return false;
-            } else if (fl::strcmp(key, "ip") == 0) {
-                if (!sc.readString(out.mIp, sizeof(out.mIp), trunc)) return false;
-            } else if (fl::strcmp(key, "c") == 0) {
-                if (!sc.readString(out.mClient, sizeof(out.mClient), trunc)) return false;
-            } else if (fl::strcmp(key, "n") == 0) {
-                if (!sc.readString(out.mNonce, sizeof(out.mNonce), trunc) || trunc) return false;
-            } else if (fl::strcmp(key, "k") == 0) {
-                if (!sc.readString(out.mKeyHalf, sizeof(out.mKeyHalf), trunc) || trunc) return false;
-            } else if (fl::strcmp(key, "auth") == 0) {
-                char mode[24] = {};
-                if (!sc.readString(mode, sizeof(mode), trunc)) return false;
-                out.mHasAuth = (fl::strcmp(mode, "xor-murmur3") == 0);
-            } else if (fl::strcmp(key, "p") == 0) {
-                if (!sc.readString(out.mProof, sizeof(out.mProof), trunc) || trunc) return false;
-            } else if (fl::strcmp(key, "d") == 0) {
-                if (!sc.readString(out.mPayload, sizeof(out.mPayload), trunc) || trunc) return false;
-            } else if (fl::strcmp(key, "seq") == 0) {
-                i64 v = 0;
-                if (!sc.readInt(v) || v < 0 || v > 0xFFFFFFFFll) return false;
-                out.mSeq = static_cast<u32>(v);
-            } else if (fl::strcmp(key, "rssi") == 0) {
-                i64 r = 0;
-                if (!sc.readInt(r)) return false;
-                if (r < -127) r = -127;
-                if (r > 0) r = 0;
-                out.mRssi = static_cast<i8>(r);
-            } else {
-                if (!sc.skipValue()) return false;
+    if (fl::strcmp(p.mTo,me)) return Action::DROP;
+    char proof[33];
+    MeshSecret root;
+    if (p.mType == Packet::CHALLENGE) {
+        if (!checkMac(key,"lan-chal",Fields().add(peer).add(me).add(p.mClient).add(p.mKeyHalf),p.mProof)
+            || !guard.allowGlobalHandshake(now) || !random) return Action::DROP;
+        // Resolve crossed challenges consistently on both sides.
+        for (auto& hs : mOutbound) {
+            if (!fl::strcmp(hs.peer,peer) && now-hs.sent <= kPeerSessionPendingTtlMs) {
+                if (fl::strcmp(me,peer) < 0) return Action::DROP;
+                hs = {};
             }
-            if (sc.consume('\x7d')) break;
-            if (!sc.consume(',')) return false;
+        }
+        char nonce[33], half[33];
+        if (!random(nonce) || !random(half) ||
+            !sessionRoot(key,peer,me,p.mClient,nonce,p.mKeyHalf,half,root)) return Action::DROP;
+        if (!upsertPending(peer,ip,root.bytes,nonce,now)) {
+            if (!meshMac(key,"lan-deny",Fields().add(me).add(peer).add(p.mClient),proof)) return Action::DROP;
+            return packetSize(fl::snprintf(out.data(),out.size(),
+                "{\"t\":\"fl_deny\",\"from\":\"%s\",\"to\":\"%s\",\"c\":\"%s\",\"p\":\"%s\"}",
+                me,peer,p.mClient,proof),out) ? Action::REPLY : Action::DROP;
+        }
+        if (!meshMac(key,"lan-resp",Fields().add(me).add(peer).add(p.mClient).add(nonce)
+                     .add(p.mKeyHalf).add(half),proof)) return Action::DROP;
+        return packetSize(fl::snprintf(out.data(),out.size(),
+            "{\"t\":\"fl_resp\",\"from\":\"%s\",\"to\":\"%s\",\"c\":\"%s\",\"n\":\"%s\",\"k\":\"%s\",\"p\":\"%s\"}",
+            me,peer,p.mClient,nonce,half,proof),out) ? Action::REPLY : Action::DROP;
+    }
+    if (p.mType == Packet::RESPONSE || p.mType == Packet::DENY) {
+        for (auto& hs : mOutbound) {
+            if (fl::strcmp(hs.peer,peer) || fl::strcmp(hs.client,p.mClient) ||
+                now-hs.sent > kPeerSessionPendingTtlMs) continue;
+            Fields fields;
+            fields.add(peer).add(me).add(p.mClient);
+            if (p.mType == Packet::DENY) {
+                if (checkMac(key,"lan-deny",fields,p.mProof)) {
+                    hs = {};
+                    guard.recordPeerBackoff(peer,now);
+                }
+                return Action::DROP;
+            }
+            if (!checkMac(key,"lan-resp",fields.add(p.mNonce).add(hs.half).add(p.mKeyHalf),p.mProof) ||
+                !sessionRoot(key,me,peer,p.mClient,p.mNonce,hs.half,p.mKeyHalf,root)) return Action::DROP;
+            hs = {};
+            MeshSecret ack;
+            if (!deriveMeshKey(root.bytes,{},"ack",ack.bytes) ||
+                !meshMac(ack.bytes,nullptr,Fields().add(me).add(peer).add(p.mNonce),proof) ||
+                !packetSize(fl::snprintf(out.data(),out.size(),
+                    "{\"t\":\"fl_ack\",\"from\":\"%s\",\"to\":\"%s\",\"n\":\"%s\",\"p\":\"%s\"}",
+                    me,peer,p.mNonce,proof),out) ||
+                !upsertEstablished(peer,ip,root.bytes,p.mNonce,now)) return Action::DROP;
+            return Action::OPEN_REPLY;
         }
     }
-    return out.mType != PeerPacketType::UNKNOWN && out.mFrom[0] != '\0';
+    if (p.mType == Packet::ACK) {
+        for (size_t i = kMaxPeerSessions; i < kSlots; ++i) {
+            const auto& s = mSlots[i];
+            if (s.mState == PeerSessionState::PENDING && !fl::strcmp(s.mName,peer) &&
+                !fl::strcmp(s.mNonce,p.mNonce) && !fl::strcmp(s.mIp,ip) &&
+                checkMac(s.mAck,nullptr,Fields().add(peer).add(me).add(p.mNonce),p.mProof) &&
+                promoteToEstablished(peer,now)) return Action::OPEN;
+        }
+    }
+    if (!p.mSeq || p.mSeq == 0xffffffffu) return Action::DROP;
+    if (p.mType == Packet::REKEY && current && p.mSeq <= current->mTxSeq &&
+        checkMac(key,"lan-rekey",controlFields(peer,me,p.mSeq),p.mProof) &&
+        guard.allowGlobalRekey(now)) return Action::CHALLENGE;
+    if (p.mType != Packet::MESSAGE) return Action::DROP;
+    const size_t len = fl::strlen(p.mBox);
+    if (len < 32 || len % 2 || len >= sizeof(p.mBox)) return Action::DROP;
+    const size_t n = len/2 - 16;
+    MeshBox<kMaxPeerMessageLen> box;
+    if (!hexToBytes(p.mBox,{box.data,n+16})) return Action::DROP;
+    if (current && box.crypt(current->mReceive,messageFields(peer,me,p.mSeq),p.mSeq,n,false)) {
+        if (plaintext.size() <= n || !acceptRxSeq(peer,p.mSeq,ip,now)) return Action::DROP;
+        fl::memcpy(plaintext.data(),box.data,n);
+        plaintext[n] = 0;
+        return Action::MESSAGE;
+    }
+    // A lost ACK can leave both peers with different live keys.
+    if (!guard.allowGlobalRekey(now) ||
+        !meshMac(key,"lan-rekey",controlFields(me,peer,p.mSeq),proof)) return Action::DROP;
+    return packetSize(fl::snprintf(out.data(),out.size(),
+        "{\"t\":\"fl_rekey\",\"from\":\"%s\",\"to\":\"%s\",\"seq\":%u,\"p\":\"%s\"}",
+        me,peer,static_cast<unsigned>(p.mSeq),proof),out) ? Action::REPLY : Action::DROP;
 }
 
 const char* portalHtml() FL_NO_EXCEPT {
@@ -3643,29 +3307,12 @@ inline void writeHexU16(u16 v, char* dst) FL_NO_EXCEPT {
 void computeBulletinTagHex(fl::span<const u8, kFleetKeyBytes> fleet_key,
                            BulletinOp op, u16 seq, u16 src_hash, u16 arg,
                            fl::span<char, 9u> out_tag) FL_NO_EXCEPT {
-    char msg[32] = {};
-    msg[0] = 'f';
-    msg[1] = 'l';
-    msg[2] = 'b';
-    msg[3] = '1';
-    msg[4] = ':';
-    msg[5] = bulletinOpToChar(op);
-    msg[6] = ':';
-    writeHexU16(seq, msg + 7);
-    msg[11] = ':';
-    writeHexU16(src_hash, msg + 12);
-    msg[16] = ':';
-    writeHexU16(arg, msg + 17);
-    msg[21] = '\0';
-
-    u8 digest[kPeerProofBytes] = {};
-    xorMurmurHash128(
-        fleet_key,
-        fl::span<const u8>(static_cast<const u8*>(static_cast<const void*>(msg)), 21u),
-        fl::span<u8, kPeerProofBytes>(digest));
-    // Encode first 4 bytes (32 bits -> 8 lowercase hex chars)
-    bytesToLowerHex(fl::span<const u8>(digest, 4u), fl::span<char>(out_tag));
-    scrubMem(digest, sizeof(digest));
+    char operation[] = {bulletinOpToChar(op), 0};
+    char sequence[5] = {}, source[5] = {}, argument[5] = {};
+    writeHexU16(seq,sequence);
+    writeHexU16(src_hash,source);
+    writeHexU16(arg,argument);
+    meshMac(fleet_key,"bulletin",Fields().add(operation).add(sequence).add(source).add(argument),out_tag);
 }
 
 }  // namespace

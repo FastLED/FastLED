@@ -32,7 +32,7 @@
 ///     fleet key required): once a device verifies new credentials, it scans
 ///     for nearby `FastLED-*-Setup` siblings, hands off the credentials via
 ///     HTTP `POST /api/peer-wifi` (with hop limit & generation dedup), and
-///     returns to STA mode. The password is not encrypted on the setup network.
+///     returns to STA mode. Sibling handoffs use authenticated encryption.
 
 #include "fl/stl/function.h"
 #include "fl/stl/noexcept.h"
@@ -112,7 +112,7 @@ struct BulletinMessage {
     u16 mSeq = 0u;
     u16 mSourceHash = 0u;
     u16 mArg = 0u;        ///< Target node hash (0 = fleet-wide) or 16-bit bulletin code
-    char mTagHex[9] = {}; ///< 8-hex rotating-XOR + MurmurHash3 signature tag
+    char mTagHex[9] = {}; ///< First four HMAC-SHA256 bytes as hex
     i8 mRssi = 0;
     bool mAuthenticated = false;
 };
@@ -186,8 +186,9 @@ struct Options {
     /// hash ("fkey") obtained from fbuild / fastled.dev pairing.
     const char* link_nvs_namespace = "fl_link";
 
-    /// Optional explicit fleet pairing token (hashed via SHA-256 into a 32-byte
-    /// secret key; never stored in plaintext). Overrides NVS when non-empty.
+    /// Use the random 64-hex key from fbuild pairing. An explicit key wins
+    /// over Link. begin() rejects a nonempty token shorter than 20 characters.
+    /// Length alone cannot protect a predictable token from offline guessing.
     const char* fleet_token = nullptr;
 
     /// Peer authentication mode. Does not relax credential sharing; see
@@ -220,9 +221,8 @@ struct Options {
     /// from siblings. Off by default. A fleet key is required as well, and the
     /// user can opt a network out on the setup page.
     ///
-    /// WARNING: the password is NOT encrypted on the setup network. The AP is
-    /// open and the handoff is plain HTTP, so anyone in radio range can capture
-    /// it, fleet key or not. Turning this on accepts that risk.
+    /// Sibling handoffs use ChaCha20-Poly1305 without forward secrecy.
+    /// The phone setup form still sends the password over an open AP.
     bool enable_peer_sharing = false;
 
     /// Periodically scan while online (after `min_dwell_ms`, with per-device
@@ -360,9 +360,9 @@ class WifiPortal {
     /// Inhibit all proactive preferential switching (e.g. during Link OTA download).
     void setRoamingInhibited(bool inhibited) FL_NO_EXCEPT;
 
-    /// Derive a 32-byte fleet secret key from `token` (64-hex SHA-256 keys are
-    /// decoded directly; arbitrary tokens are hashed into 32 bytes via
-    /// rotating-XOR + MurmurHash3) and persist in `wifi_table_namespace`.
+    /// Prefer a random 64-hex key from fbuild pairing. Other tokens must
+    /// contain at least 20 characters and are hashed with SHA-256. Short
+    /// tokens are rejected. The key is saved in wifi_table_namespace.
     /// Returns false on a storage error even if the in-memory key changed.
     bool setFleetToken(const char* token) FL_NO_EXCEPT;
 
@@ -374,7 +374,7 @@ class WifiPortal {
     /// Return true if a 32-byte SHA-256 fleet secret key is currently loaded.
     bool hasFleetKey() const FL_NO_EXCEPT;
 
-    /// Send an authenticated bidirectional P2P message over an established
+    /// Send an encrypted and authenticated P2P message over an established
     /// RAM peer session (unicast by peer_name, or nullptr/"*" to broadcast to
     /// all established peers). Triggers on-demand challenge-response rekeying
     /// if a discovered peer does not yet have an established session.

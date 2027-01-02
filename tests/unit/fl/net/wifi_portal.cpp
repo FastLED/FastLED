@@ -151,29 +151,6 @@ FL_TEST_CASE("wifi_portal - JSON parsing and serialization") {
         FL_CHECK(err[0] != '\0');
     }
 
-    FL_SUBCASE("peer handoff JSON round-trip") {
-        Credentials src;
-        fl::memcpy(src.mSsid, "HomeNet", 8u);
-        fl::memcpy(src.mPass, "hunter2!", 9u);
-        src.mGeneration = 42u;
-        src.mPriority = 180u;
-        src.mHopsLeft = 3u;
-
-        char buf[kPeerPostBufCap] = {};
-        const size_t n = formatPeerWifiJson(src, "Kitchen", 2u, buf, sizeof(buf));
-        FL_REQUIRE(n > 0u);
-
-        Credentials dst;
-        FL_REQUIRE(parsePeerWifiJson(asBytes(buf), dst, err, sizeof(err)));
-        FL_CHECK_EQ(fl::strcmp(dst.mSsid, "HomeNet"), 0);
-        FL_CHECK_EQ(fl::strcmp(dst.mPass, "hunter2!"), 0);
-        FL_CHECK_EQ(fl::strcmp(dst.mFromPeer, "Kitchen"), 0);
-        FL_CHECK_EQ(dst.mGeneration, 42u);
-        FL_CHECK_EQ(dst.mPriority, 180u);
-        FL_CHECK_EQ(dst.mHopsLeft, 2u);
-        FL_CHECK(dst.mShareWithPeers);
-    }
-
     FL_SUBCASE("LAN beacon JSON round-trip") {
         char buf[kBeaconBufCap] = {};
         const size_t n = formatBeaconJson("Kitchen", "192.168.1.33", -58, buf, sizeof(buf));
@@ -448,61 +425,258 @@ FL_TEST_CASE("wifi_portal - embedded portal HTML and host NullWifiPortal sanity"
     FL_CHECK_EQ(portal.status(), Status::IDLE);
 }
 
-FL_TEST_CASE("wifi_portal - rotating-XOR + MurmurHash3 keyed hash properties") {
-    constexpr const char* kSha256HexKey =
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    u8 key_a[kFleetKeyBytes] = {};
-    u8 key_b[kFleetKeyBytes] = {};
-    FL_REQUIRE(deriveFleetKeyFromToken(kSha256HexKey, fl::span<u8, kFleetKeyBytes>(key_a)));
-    FL_CHECK_EQ(key_a[0], 0x01u);
-    FL_CHECK_EQ(key_a[31], 0xefu);
 
-    // Single-bit key flip must produce a completely different 128-bit signature
-    fl::memcpy(key_b, key_a, sizeof(key_a));
-    key_b[17] ^= 0x01u;
+namespace {
+constexpr const char* meshClient = "000102030405060708090a0b0c0d0e0f";
+constexpr const char* meshNonce = "101112131415161718191a1b1c1d1e1f";
 
-    const char* msg = "fastled-peer-v1:Kitchen:Demo-deadbeef";
-    const fl::span<const u8> msg_span(
-        static_cast<const u8*>(static_cast<const void*>(msg)), fl::strlen(msg));
-    u8 sig1[kPeerProofBytes] = {};
-    u8 sig2[kPeerProofBytes] = {};
-    u8 sig_bad_key[kPeerProofBytes] = {};
-    xorMurmurHash128(fl::span<const u8, kFleetKeyBytes>(key_a), msg_span,
-                     fl::span<u8, kPeerProofBytes>(sig1));
-    xorMurmurHash128(fl::span<const u8, kFleetKeyBytes>(key_a), msg_span,
-                     fl::span<u8, kPeerProofBytes>(sig2));
-    xorMurmurHash128(fl::span<const u8, kFleetKeyBytes>(key_b), msg_span,
-                     fl::span<u8, kPeerProofBytes>(sig_bad_key));
-    FL_CHECK(constantTimeEquals(fl::span<const u8>(sig1, sizeof(sig1)),
-                                fl::span<const u8>(sig2, sizeof(sig2))));
-    FL_CHECK(!constantTimeEquals(fl::span<const u8>(sig1, sizeof(sig1)),
-                                 fl::span<const u8>(sig_bad_key, sizeof(sig_bad_key))));
-
-    // Single-character input change must change signature
-    const char* msg_flip = "fastled-peer-v1:Kitchen:Demo-deadbeee";
-    u8 sig_flip[kPeerProofBytes] = {};
-    xorMurmurHash128(fl::span<const u8, kFleetKeyBytes>(key_a),
-                     fl::span<const u8>(
-                         static_cast<const u8*>(static_cast<const void*>(msg_flip)),
-                         fl::strlen(msg_flip)),
-                     fl::span<u8, kPeerProofBytes>(sig_flip));
-    FL_CHECK(!constantTimeEquals(fl::span<const u8>(sig1, sizeof(sig1)),
-                                 fl::span<const u8>(sig_flip, sizeof(sig_flip))));
+bool meshRandom(fl::span<char, 33> out) FL_NO_EXCEPT {
+    static u8 counter = 0;
+    u8 bytes[16] = {};
+    bytes[0] = ++counter;
+    return bytesToLowerHex(bytes, out);
+}
 }
 
-FL_TEST_CASE("wifi_portal - rotating-XOR + MurmurHash3 challenge-response and mutual peer-wifi proof") {
-    // High-entropy 256-bit SHA-256 key from fbuild/fastled.dev pairing
-    constexpr const char* kOwnerShaKey =
-        "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
-    u8 fleet_key[kFleetKeyBytes] = {};
-    u8 wrong_key[kFleetKeyBytes] = {};
-    FL_REQUIRE(deriveFleetKeyFromToken(kOwnerShaKey,
-                                       fl::span<u8, kFleetKeyBytes>(fleet_key)));
-    FL_REQUIRE(deriveFleetKeyFromToken("attacker-different-token",
-                                       fl::span<u8, kFleetKeyBytes>(wrong_key)));
-    FL_CHECK(!constantTimeEquals(fl::span<const u8>(fleet_key, sizeof(fleet_key)),
-                                 fl::span<const u8>(wrong_key, sizeof(wrong_key))));
+FL_TEST_CASE("wifi_portal - Link and portal use the same pairing key") {
+    u8 key[32] = {};
+    FL_CHECK(!deriveFleetKeyFromToken("1234567890123456789", key));
+    FL_REQUIRE(deriveFleetKeyFromToken("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", key));
+    u8 expected[32] = {};
+    FL_REQUIRE(deriveFleetKeyFromToken(
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", expected));
+    FL_CHECK(constantTimeEquals(key, expected));
+    FL_REQUIRE(deriveFleetKeyFromToken(
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", key));
+    FL_CHECK_EQ(key[0], 1u);
+    FL_CHECK_EQ(key[31], 0xefu);
+}
 
+FL_TEST_CASE("wifi_portal - one-shot encrypted credential handoff") {
+    u8 key[32] = {1}, wrong[32] = {2};
+    WifiChallenge server, client;
+    char reply[kChallengeBufCap], post[kPeerPostBufCap];
+    Credentials src, dst;
+    CredentialTable table;
+    fl::memcpy(src.mSsid, "Private", 8);
+    fl::memcpy(src.mPass, "hunter2!", 9);
+    src.mGeneration = 42;
+    src.mPriority = 180;
+    FL_CHECK_FALSE(server.issue({}, "Kitchen", meshClient, meshNonce, 1, reply));
+    FL_CHECK_FALSE(server.issue(key, "Kitchen", "short", meshNonce, 1, reply));
+    const size_t issued = server.issue(key, "Kitchen", meshClient, meshNonce, 1, reply);
+    FL_CHECK(issued);
+    if (!issued) return;
+    FL_CHECK_FALSE(client.verify(wrong, "Kitchen", meshClient, asBytes(reply)));
+    FL_CHECK_FALSE(client.verify(key, "Bedroom", meshClient, asBytes(reply)));
+    FL_CHECK_FALSE(client.verify(key, "Kitchen", meshNonce, asBytes(reply)));
+    for (const char* field : {"name","client","nonce","proof","auth"}) {
+        char* p = const_cast<char*>(fl::strstr(reply, field));  // ok const cast: reply is a mutable local buffer
+        FL_REQUIRE(p);
+        p += fl::strlen(field) + 3;
+        *p ^= 1;
+        FL_CHECK_FALSE(client.verify(key, "Kitchen", meshClient, asBytes(reply)));
+        *p ^= 1;
+    }
+    FL_REQUIRE(client.verify(key, "Kitchen", meshClient, asBytes(reply)));
+    const size_t n = client.seal(key, "Demo", src, 2, post);
+    FL_REQUIRE(n > 0);
+    FL_CHECK_EQ(n, fl::strlen(post));
+    FL_CHECK_FALSE(fl::strstr(post, src.mPass));
+    FL_CHECK_FALSE(fl::strstr(post, src.mSsid));
+    char extra[kPeerPostBufCap];
+    FL_CHECK_FALSE(client.seal(key, "Demo", src, 2, extra));
+    for (const char* field : {"v","from","client","nonce","box"}) {
+        WifiChallenge attempt = server;
+        char* p = const_cast<char*>(fl::strstr(post, field));  // ok const cast: post is a mutable local buffer
+        FL_REQUIRE(p);
+        p += fl::strlen(field) + (field[0] == 'v' ? 2 : 3);
+        *p ^= 1;
+        FL_CHECK_FALSE(attempt.open(key, asBytes(post), 2, table, dst));
+        *p ^= 1;
+        FL_CHECK_FALSE(attempt.open(key, asBytes(post), 2, table, dst));
+    }
+    WifiChallenge attempt = server;
+    FL_CHECK_FALSE(attempt.open({}, asBytes(post), 2, table, dst));
+    attempt = server;
+    FL_CHECK_FALSE(attempt.open(wrong, asBytes(post), 2, table, dst));
+    attempt = server;
+    FL_CHECK_FALSE(attempt.open(key, asBytes(post), 2 + kChallengeNonceTtlMs, table, dst));
+    attempt = server;
+    FL_CHECK_FALSE(attempt.open(key, asBytes("{\"ssid\":\"Private\",\"pass\":\"hunter2!\"}"), 2, table, dst));
+    attempt = server;
+    FL_REQUIRE(server.open(key, asBytes(post), 2, table, dst));
+    FL_CHECK_EQ(fl::strcmp(dst.mPass, src.mPass), 0);
+    FL_CHECK_EQ(fl::strcmp(dst.mSsid, src.mSsid), 0);
+    FL_CHECK_EQ(fl::strcmp(dst.mFromPeer, "Demo"), 0);
+    FL_CHECK_EQ(dst.mHopsLeft, 2);
+    FL_CHECK_EQ(dst.mPriority, 180);
+    FL_CHECK_EQ(dst.mGeneration, 42);
+    FL_CHECK(dst.mShareWithPeers);
+    FL_CHECK_FALSE(dst.mShareChoiceMade);
+    FL_CHECK_FALSE(server.open(key, asBytes(post), 2, table, dst));
+    FL_REQUIRE(table.upsert("Private", "original", 42, true));
+    FL_REQUIRE(table.setShareAllowed("Private", false));
+    FL_CHECK_FALSE(attempt.open(key, asBytes(post), 2, table, dst));
+    FL_CHECK_EQ(table.find("Private")->mPriority, 42);
+    fl::memset(src.mPass, '"', 64);
+    fl::memset(src.mSsid, '\\', 32);
+    FL_REQUIRE(server.issue(key, "Kitchen", meshNonce, meshClient, 3, reply));
+    FL_REQUIRE(client.verify(key, "Kitchen", meshNonce, asBytes(reply)));
+    FL_CHECK_EQ(client.seal(key, "Demo", src, 0, post), n);
+    FL_REQUIRE(server.open(key, asBytes(post), 4, table, dst));
+    FL_CHECK(dst.mShareChoiceMade);
+    FL_CHECK_FALSE(dst.mShareWithPeers);
+    FL_CHECK_EQ(fl::strcmp(src.mPass, dst.mPass), 0);
+}
+
+FL_TEST_CASE("wifi_portal - signed callbacks survive an SOS flood") {
+    BulletinMessage q[2], signed_msg;
+    size_t n = 0;
+    BulletinMessage sos;
+    sos.mOp = BulletinOp::SOS_NEED_CREDS;
+    enqueueBulletin(q, n, sos);
+    enqueueBulletin(q, n, sos);
+    signed_msg.mAuthenticated = true;
+    signed_msg.mOp = BulletinOp::CREDS_READY;
+    enqueueBulletin(q, n, signed_msg);
+    FL_CHECK_EQ(n, 2u);
+    FL_CHECK((q[0].mAuthenticated || q[1].mAuthenticated));
+}
+
+FL_TEST_CASE("wifi_portal - encrypted LAN packets and authenticated recovery") {
+    u8 key[32] = {1}, wrong[32] = {2};
+    PeerSessionTable a, b;
+    PeerFloodGuard ga, gb;
+    char wire[kBeaconBufCap], reply[kBeaconBufCap], ack[kBeaconBufCap];
+    char plain[kMaxPeerMessageLen + 1] = {};
+    PeerPacket c, r, p;
+    using Action = MeshAction;
+    FL_CHECK_FALSE(a.start({}, "A", "B", 1, ga, meshRandom, wire));
+    const size_t started = a.start(key, "A", "B", 1, ga, meshRandom, wire);
+    FL_CHECK(started);
+    if (!started) return;
+    FL_REQUIRE(parsePeerPacket(asBytes(wire), c));
+    auto receiveB = [&](const PeerPacket& packet) {
+        return b.receive(key, "B", packet, "1", 2, gb, meshRandom, reply, plain);
+    };
+    auto receiveA = [&](const PeerPacket& packet) {
+        return a.receive(key, "A", packet, "2", 2, ga, meshRandom, ack, plain);
+    };
+    FL_CHECK_EQ(b.receive({}, "B", c, "1", 2, gb, meshRandom, reply, plain), Action::DROP);
+    FL_CHECK_EQ(b.receive(wrong, "B", c, "1", 2, gb, meshRandom, reply, plain), Action::DROP);
+    for (char* f : {c.mFrom,c.mTo,c.mKeyHalf,c.mClient,c.mProof}) {
+        *f ^= 1;
+        FL_CHECK_EQ(receiveB(c), Action::DROP);
+        *f ^= 1;
+    }
+    FL_CHECK_EQ(b.countActive(), 0);
+    FL_REQUIRE_EQ(receiveB(c), Action::REPLY);
+    FL_REQUIRE(parsePeerPacket(asBytes(reply), r));
+    for (char* f : {r.mFrom,r.mTo,r.mKeyHalf,r.mClient,r.mProof,r.mNonce}) {
+        *f ^= 1;
+        FL_CHECK_EQ(receiveA(r), Action::DROP);
+        *f ^= 1;
+    }
+    FL_CHECK_EQ(a.countEstablished(), 0);
+    FL_REQUIRE_EQ(receiveA(r), Action::OPEN_REPLY);
+    FL_CHECK_EQ(receiveA(r), Action::DROP);
+    FL_REQUIRE(parsePeerPacket(asBytes(ack), p));
+    for (char* f : {p.mFrom,p.mTo,p.mProof,p.mNonce}) {
+        *f ^= 1;
+        FL_CHECK_EQ(receiveB(p), Action::DROP);
+        *f ^= 1;
+    }
+    FL_REQUIRE_EQ(receiveB(p), Action::OPEN);
+    FL_CHECK_EQ(receiveB(p), Action::DROP);
+    FL_REQUIRE(a.sealMessage("A","B","hunter2!",3,wire));
+    FL_CHECK_FALSE(fl::strstr(wire, "hunter2!"));
+    FL_REQUIRE(parsePeerPacket(asBytes(wire), p));
+    for (char* f : {p.mFrom,p.mTo,p.mBox}) {
+        *f ^= 1;
+        FL_CHECK(receiveB(p) != Action::MESSAGE);
+        *f ^= 1;
+    }
+    ++p.mSeq;
+    FL_CHECK(receiveB(p) != Action::MESSAGE);
+    --p.mSeq;
+    PeerPacket reflected = p;
+    reflected.mFrom[0] = 'B';
+    reflected.mTo[0] = 'A';
+    FL_CHECK(receiveA(reflected) != Action::MESSAGE);
+    FL_REQUIRE_EQ(receiveB(p), Action::MESSAGE);
+    FL_CHECK_EQ(fl::strcmp(plain,"hunter2!"),0);
+    FL_CHECK(receiveB(p) != Action::MESSAGE);
+    for (PeerPacketType type : {PeerPacketType::DENY,PeerPacketType::REKEY,PeerPacketType::CHALLENGE}) {
+        PeerPacket forged = c;
+        forged.mType = type;
+        forged.mSeq = 1;
+        forged.mProof[0] ^= 1;
+        FL_CHECK_EQ(receiveB(forged), Action::DROP);
+    }
+    PeerPacket beacon = c;
+    beacon.mType = PeerPacketType::BEACON;
+    FL_CHECK_EQ(b.receive(key,"B",beacon,"9",4,gb,meshRandom,reply,plain), Action::CHALLENGE);
+    FL_REQUIRE(b.findEstablished("A"));
+    FL_CHECK_EQ(fl::strcmp(b.findEstablished("A")->mIp,"1"),0);
+    FL_REQUIRE_EQ(receiveB(c), Action::REPLY);
+    FL_CHECK_EQ(b.countPending(),1);
+    FL_CHECK_EQ(b.countEstablished(),1);
+    FL_CHECK_EQ(b.countActive(),2);
+    char payload[kMaxPeerMessageLen + 1] = {};
+    fl::memset(payload, '"', kMaxPeerMessageLen);
+    char small[384];
+    FL_CHECK_FALSE(b.sealMessage("B","A",payload,5,small));
+    FL_REQUIRE(b.sealMessage("B","A",payload,6,wire));
+    FL_REQUIRE(parsePeerPacket(asBytes(wire),p));
+    FL_REQUIRE_EQ(receiveA(p),Action::MESSAGE);
+    FL_CHECK_EQ(fl::strcmp(plain,payload),0);
+    PeerSessionTable reboot;
+    PeerFloodGuard gc;
+    FL_REQUIRE_EQ(reboot.receive(key,"A",p,"2",7,gc,meshRandom,reply,plain),Action::REPLY);
+    FL_REQUIRE(parsePeerPacket(asBytes(reply),r));
+    FL_CHECK_EQ(r.mType,PeerPacketType::REKEY);
+    ++r.mSeq;
+    FL_CHECK_EQ(receiveB(r),Action::DROP);
+    --r.mSeq;
+    FL_CHECK_EQ(receiveB(r),Action::CHALLENGE);
+    FL_CHECK(b.findEstablished("A"));
+    FL_CHECK(b.remove("A"));
+    FL_CHECK_EQ(b.countActive(),0);
+    a.clear();
+    FL_CHECK_FALSE(a.sealMessage("A","B","password",8,wire));
+}
+
+FL_TEST_CASE("wifi_portal - DENY requires an active matching challenge") {
+    u8 key[32] = {1};
+    PeerSessionTable a, b;
+    PeerFloodGuard ga, gb;
+    char wire[kBeaconBufCap], reply[kBeaconBufCap], plain[161];
+    PeerPacket c, deny;
+    for (int i = 0; i < 8; ++i) {
+        char peer[] = "N0";
+        peer[1] += i;
+        FL_CHECK(b.upsertEstablished(peer,"1",key,meshNonce,1));
+    }
+    const size_t started = a.start(key,"A","B",1,ga,meshRandom,wire);
+    FL_CHECK(started);
+    if (!started) return;
+    FL_REQUIRE(parsePeerPacket(asBytes(wire),c));
+    FL_REQUIRE_EQ(b.receive(key,"B",c,"1",2,gb,meshRandom,reply,plain), MeshAction::REPLY);
+    FL_REQUIRE(parsePeerPacket(asBytes(reply),deny));
+    FL_REQUIRE_EQ(deny.mType,PeerPacketType::DENY);
+    deny.mProof[0] ^= 1;
+    a.receive(key,"A",deny,"2",3,ga,meshRandom,wire,plain);
+    FL_CHECK_FALSE(ga.isPeerBackedOff("B",3));
+    deny.mProof[0] ^= 1;
+    a.receive(key,"A",deny,"2",4,ga,meshRandom,wire,plain);
+    FL_CHECK(ga.isPeerBackedOff("B",4));
+    ga.clearPeerBackoff("B");
+    a.receive(key,"A",deny,"2",5,ga,meshRandom,wire,plain);
+    FL_CHECK_FALSE(ga.isPeerBackedOff("B",5));
+}
+
+FL_TEST_CASE("wifi_portal - challenge query") {
     // Query parameter parsing for GET /api/peer-challenge?c=Demo-deadbeef
     const char* raw_req = "GET /api/peer-challenge?c=Demo-deadbeef&foo=1 HTTP/1.1\r\nHost: 192.168.4.1\r\n\r\n";
     HttpRequest req;
@@ -511,75 +685,6 @@ FL_TEST_CASE("wifi_portal - rotating-XOR + MurmurHash3 challenge-response and mu
     char client_str[kMaxChallengeClientLen + 1u] = {};
     FL_REQUIRE(extractQueryParam(req.mQuery, "c", client_str, sizeof(client_str)));
     FL_CHECK_EQ(fl::strcmp(client_str, "Demo-deadbeef"), 0);
-
-    // Setup AP responds to client_str with rotating-XOR + MurmurHash3 proof
-    char chal_proof[kPeerProofHexLen + 1u] = {};
-    FL_REQUIRE(computeChallengeProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
-                                     "Kitchen", client_str,
-                                     fl::span<char, kPeerProofHexLen + 1u>(chal_proof)));
-    FL_CHECK_EQ(fl::strlen(chal_proof), kPeerProofHexLen);
-    FL_CHECK(verifyChallengeProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
-                                  "Kitchen", client_str, chal_proof));
-    // Evil twin / wrong key / wrong name / wrong client string must fail
-    FL_CHECK(!verifyChallengeProof(fl::span<const u8, kFleetKeyBytes>(wrong_key),
-                                   "Kitchen", client_str, chal_proof));
-    FL_CHECK(!verifyChallengeProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
-                                   "Hallway", client_str, chal_proof));
-    FL_CHECK(!verifyChallengeProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
-                                   "Kitchen", "Demo-00000000", chal_proof));
-
-    // JSON round-trip for GET /api/peer-challenge response ("auth":"xor-murmur3")
-    char chal_json[kChallengeBufCap] = {};
-    const char* server_nonce = "0123456789abcdef0123456789abcdef";
-    const size_t cj_len = formatPeerChallengeJson("Kitchen", client_str, server_nonce,
-                                                  chal_proof, chal_json, sizeof(chal_json));
-    FL_REQUIRE(cj_len > 0u);
-    FL_CHECK(fl::strstr(chal_json, "\"auth\":\"xor-murmur3\"") != nullptr);
-    PeerChallengeResponse parsed_chal;
-    FL_REQUIRE(parsePeerChallengeJson(
-        fl::span<const u8>(
-            static_cast<const u8*>(static_cast<const void*>(chal_json)), cj_len),
-        parsed_chal));
-    FL_CHECK(parsed_chal.mHasAuth);
-    FL_CHECK_EQ(fl::strcmp(parsed_chal.mName, "Kitchen"), 0);
-    FL_CHECK_EQ(fl::strcmp(parsed_chal.mClient, client_str), 0);
-    FL_CHECK_EQ(fl::strcmp(parsed_chal.mNonce, server_nonce), 0);
-    FL_CHECK_EQ(fl::strcmp(parsed_chal.mProof, chal_proof), 0);
-
-    // Sender computes mutual proof over server nonce + SSID + password
-    Credentials out_creds;
-    fl::strncpy(out_creds.mSsid, "EeroHome", sizeof(out_creds.mSsid) - 1u);
-    fl::strncpy(out_creds.mPass, "super-secret-wifi", sizeof(out_creds.mPass) - 1u);
-    fl::strncpy(out_creds.mNonce, server_nonce, sizeof(out_creds.mNonce) - 1u);
-    out_creds.mGeneration = 7u;
-    out_creds.mPriority = 180u;
-    FL_REQUIRE(computePeerWifiProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
-                                    "Demo", out_creds.mNonce, out_creds.mSsid, out_creds.mPass,
-                                    fl::span<char, kPeerProofHexLen + 1u>(out_creds.mProof)));
-
-    char post_json[kPeerPostBufCap] = {};
-    const size_t pj_len = formatPeerWifiJson(out_creds, "Demo", 2u, post_json, sizeof(post_json));
-    FL_REQUIRE(pj_len > 0u);
-
-    Credentials in_creds;
-    char err_buf[48] = {};
-    FL_REQUIRE(parsePeerWifiJson(
-        fl::span<const u8>(
-            static_cast<const u8*>(static_cast<const void*>(post_json)), pj_len),
-        in_creds, err_buf, sizeof(err_buf)));
-    FL_CHECK(verifyPeerWifiProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
-                                 in_creds.mFromPeer, in_creds.mNonce,
-                                 in_creds.mSsid, in_creds.mPass, in_creds.mProof));
-    // Tampering password, SSID, nonce, or key must fail
-    FL_CHECK(!verifyPeerWifiProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
-                                  in_creds.mFromPeer, in_creds.mNonce,
-                                  in_creds.mSsid, "tampered-pass", in_creds.mProof));
-    FL_CHECK(!verifyPeerWifiProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
-                                  in_creds.mFromPeer, "ffffffffffffffffffffffffffffffff",
-                                  in_creds.mSsid, in_creds.mPass, in_creds.mProof));
-    FL_CHECK(!verifyPeerWifiProof(fl::span<const u8, kFleetKeyBytes>(wrong_key),
-                                  in_creds.mFromPeer, in_creds.mNonce,
-                                  in_creds.mSsid, in_creds.mPass, in_creds.mProof));
 }
 
 FL_TEST_CASE("wifi_portal - bidirectional P2P session key exchange and 8-device lock") {
@@ -588,123 +693,6 @@ FL_TEST_CASE("wifi_portal - bidirectional P2P session key exchange and 8-device 
     u8 fleet_key[kFleetKeyBytes] = {};
     FL_REQUIRE(deriveFleetKeyFromToken(kOwnerShaKey,
                                        fl::span<u8, kFleetKeyBytes>(fleet_key)));
-
-    FL_SUBCASE("3-way handshake derives matching RAM session key and authenticates both directions") {
-        // 1. Demo -> Kitchen: fl_chal
-        char pkt_buf[kBeaconBufCap] = {};
-        const char* c_str = "Demo-a1b2c3d4";
-        const char* k_client = "11112222333344445555666677778888";
-        size_t len = formatPeerChallengeUdp("Demo", "Kitchen", c_str, k_client,
-                                            pkt_buf, sizeof(pkt_buf));
-        FL_REQUIRE(len > 0u);
-        PeerPacket chal_pkt;
-        FL_REQUIRE(parsePeerPacket(
-            fl::span<const u8>(
-                static_cast<const u8*>(static_cast<const void*>(pkt_buf)), len),
-            chal_pkt));
-        FL_CHECK_EQ(chal_pkt.mType, PeerPacketType::CHALLENGE);
-        FL_CHECK_EQ(fl::strcmp(chal_pkt.mFrom, "Demo"), 0);
-        FL_CHECK_EQ(fl::strcmp(chal_pkt.mTo, "Kitchen"), 0);
-
-        // 2. Kitchen computes challenge proof + derives RAM session key (PENDING) -> sends fl_resp
-        const char* srv_nonce = "aaaabbbbccccddddeeeeffff00001111";
-        const char* k_server = "99998888777766665555444433332222";
-        char resp_proof[kPeerProofHexLen + 1u] = {};
-        FL_REQUIRE(computeChallengeProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
-                                         "Kitchen", chal_pkt.mClient,
-                                         fl::span<char, kPeerProofHexLen + 1u>(resp_proof)));
-        u8 kitchen_sess_key[kFleetKeyBytes] = {};
-        FL_REQUIRE(derivePeerSessionKey(
-            fl::span<const u8, kFleetKeyBytes>(fleet_key), true,
-            "Demo", "Kitchen", chal_pkt.mClient, srv_nonce,
-            chal_pkt.mKeyHalf, k_server,
-            fl::span<u8, kFleetKeyBytes>(kitchen_sess_key)));
-
-        PeerSessionTable kitchen_tbl;
-        FL_REQUIRE(kitchen_tbl.upsertPending("Demo", "192.168.1.117",
-                                             fl::span<const u8, kFleetKeyBytes>(kitchen_sess_key),
-                                             srv_nonce, 1000u));
-        FL_CHECK_EQ(kitchen_tbl.countEstablished(), 0u);
-
-        len = formatPeerResponseUdp("Kitchen", "Demo", chal_pkt.mClient, srv_nonce,
-                                    k_server, resp_proof, pkt_buf, sizeof(pkt_buf));
-        PeerPacket resp_pkt;
-        FL_REQUIRE(parsePeerPacket(
-            fl::span<const u8>(
-                static_cast<const u8*>(static_cast<const void*>(pkt_buf)), len),
-            resp_pkt));
-        FL_CHECK_EQ(resp_pkt.mType, PeerPacketType::RESPONSE);
-        FL_CHECK(resp_pkt.mHasAuth);
-        FL_REQUIRE(verifyChallengeProof(fl::span<const u8, kFleetKeyBytes>(fleet_key),
-                                        resp_pkt.mFrom, resp_pkt.mClient, resp_pkt.mProof));
-
-        // 3. Demo derives identical RAM session key, establishes session, sends fl_ack
-        u8 demo_sess_key[kFleetKeyBytes] = {};
-        FL_REQUIRE(derivePeerSessionKey(
-            fl::span<const u8, kFleetKeyBytes>(fleet_key), true,
-            "Demo", "Kitchen", resp_pkt.mClient, resp_pkt.mNonce,
-            k_client, resp_pkt.mKeyHalf,
-            fl::span<u8, kFleetKeyBytes>(demo_sess_key)));
-        FL_CHECK(constantTimeEquals(fl::span<const u8>(demo_sess_key, sizeof(demo_sess_key)),
-                                    fl::span<const u8>(kitchen_sess_key, sizeof(kitchen_sess_key))));
-
-        PeerSessionTable demo_tbl;
-        FL_REQUIRE(demo_tbl.upsertEstablished("Kitchen", "192.168.1.33",
-                                              fl::span<const u8, kFleetKeyBytes>(demo_sess_key),
-                                              resp_pkt.mNonce, 1010u));
-        char ack_proof[kPeerProofHexLen + 1u] = {};
-        FL_REQUIRE(computePeerAckProof(fl::span<const u8, kFleetKeyBytes>(demo_sess_key),
-                                       "Demo", "Kitchen", resp_pkt.mNonce,
-                                       fl::span<char, kPeerProofHexLen + 1u>(ack_proof)));
-        len = formatPeerAckUdp("Demo", "Kitchen", resp_pkt.mNonce, ack_proof,
-                               pkt_buf, sizeof(pkt_buf));
-        PeerPacket ack_pkt;
-        FL_REQUIRE(parsePeerPacket(
-            fl::span<const u8>(
-                static_cast<const u8*>(static_cast<const void*>(pkt_buf)), len),
-            ack_pkt));
-        FL_CHECK_EQ(ack_pkt.mType, PeerPacketType::ACK);
-        FL_REQUIRE(verifyPeerAckProof(fl::span<const u8, kFleetKeyBytes>(kitchen_sess_key),
-                                      "Demo", "Kitchen", ack_pkt.mNonce, ack_pkt.mProof));
-        FL_REQUIRE(kitchen_tbl.promoteToEstablished("Demo", 1020u));
-        FL_CHECK_EQ(kitchen_tbl.countEstablished(), 1u);
-
-        // 4. Bidirectional P2P messages: Demo -> Kitchen AND Kitchen -> Demo
-        u32 seq_ab = 0u;
-        FL_REQUIRE(demo_tbl.nextTxSeq("Kitchen", seq_ab, 2000u));
-        char msg_proof[kPeerProofHexLen + 1u] = {};
-        FL_REQUIRE(computePeerMsgProof(fl::span<const u8, kFleetKeyBytes>(demo_sess_key),
-                                       "Demo", "Kitchen", seq_ab, "sync:fire=1",
-                                       fl::span<char, kPeerProofHexLen + 1u>(msg_proof)));
-        len = formatPeerMessageUdp("Demo", "Kitchen", seq_ab, "sync:fire=1",
-                                   msg_proof, pkt_buf, sizeof(pkt_buf));
-        PeerPacket msg_pkt;
-        FL_REQUIRE(parsePeerPacket(
-            fl::span<const u8>(
-                static_cast<const u8*>(static_cast<const void*>(pkt_buf)), len),
-            msg_pkt));
-        FL_CHECK_EQ(msg_pkt.mType, PeerPacketType::MESSAGE);
-        FL_CHECK(verifyPeerMsgProof(fl::span<const u8, kFleetKeyBytes>(kitchen_sess_key),
-                                    msg_pkt.mFrom, msg_pkt.mTo, msg_pkt.mSeq,
-                                    msg_pkt.mPayload, msg_pkt.mProof));
-        FL_CHECK(kitchen_tbl.acceptRxSeq("Demo", msg_pkt.mSeq, "192.168.1.117", 2005u));
-        // Replay of same seq must be rejected!
-        FL_CHECK(!kitchen_tbl.acceptRxSeq("Demo", msg_pkt.mSeq, "192.168.1.117", 2006u));
-        // Tampered payload must fail verification!
-        FL_CHECK(!verifyPeerMsgProof(fl::span<const u8, kFleetKeyBytes>(kitchen_sess_key),
-                                     msg_pkt.mFrom, msg_pkt.mTo, msg_pkt.mSeq,
-                                     "sync:fire=0", msg_pkt.mProof));
-
-        // Reverse direction: Kitchen -> Demo
-        u32 seq_ba = 0u;
-        FL_REQUIRE(kitchen_tbl.nextTxSeq("Demo", seq_ba, 2100u));
-        FL_REQUIRE(computePeerMsgProof(fl::span<const u8, kFleetKeyBytes>(kitchen_sess_key),
-                                       "Kitchen", "Demo", seq_ba, "ack:bright=200",
-                                       fl::span<char, kPeerProofHexLen + 1u>(msg_proof)));
-        FL_CHECK(verifyPeerMsgProof(fl::span<const u8, kFleetKeyBytes>(demo_sess_key),
-                                    "Kitchen", "Demo", seq_ba, "ack:bright=200", msg_proof));
-        FL_CHECK(demo_tbl.acceptRxSeq("Kitchen", seq_ba, "192.168.1.33", 2105u));
-    }
 
     FL_SUBCASE("8-key tenure-protected LRU cache prevents thrash and protects ESTABLISHED peers") {
         PeerSessionTable tbl;
@@ -1261,13 +1249,6 @@ FL_TEST_CASE("wifi_portal - full peer list and oversized messages stay well form
     FL_REQUIRE(n >= 3u);
     FL_CHECK_EQ(fl::strcmp(json + n - 3u, "}]}"), 0);
 
-    char payload[161];
-    fl::memset(payload, '"', sizeof(payload) - 1u);
-    payload[sizeof(payload) - 1u] = '\0';
-    char pkt[384];
-    FL_CHECK_EQ(formatPeerMessageUdp("Demo", "Kitchen", 1u, payload, "00", pkt,
-                                     sizeof(pkt)),
-                0u);
 }
 
 FL_TEST_CASE("wifi_portal - a fully pinned table rejects a new network") {
@@ -1349,25 +1330,4 @@ FL_TEST_CASE("wifi_portal - share choice parsing and status flag") {
     char json[1024];
     FL_REQUIRE(formatStatusJson(snap, json, sizeof(json)) > 0u);
     FL_CHECK(fl::strstr(json, "\"can_share\":false") != nullptr);
-}
-
-FL_TEST_CASE("wifi_portal - a sibling handoff cannot re-allow an unticked network") {
-    Credentials src;
-    fl::memcpy(src.mSsid, "Private", 8u);
-    fl::memcpy(src.mPass, "password1", 10u);
-    char buf[384];
-    char err[64] = {};
-
-    Credentials relayable;
-    size_t n = formatPeerWifiJson(src, "Kitchen", 2u, buf, sizeof(buf));
-    FL_REQUIRE(n > 0u);
-    FL_REQUIRE(parsePeerWifiJson(asBytes(buf), relayable, err, sizeof(err)));
-    FL_CHECK(!relayable.mShareChoiceMade);  // Keeps the local user's choice.
-
-    Credentials last_hop;
-    n = formatPeerWifiJson(src, "Kitchen", 0u, buf, sizeof(buf));
-    FL_REQUIRE(n > 0u);
-    FL_REQUIRE(parsePeerWifiJson(asBytes(buf), last_hop, err, sizeof(err)));
-    FL_CHECK(last_hop.mShareChoiceMade);  // The hop limit may only restrict.
-    FL_CHECK(!last_hop.mShareWithPeers);
 }

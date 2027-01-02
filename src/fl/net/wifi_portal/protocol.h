@@ -17,6 +17,7 @@
 #include "fl/net/wifi_portal/wifi_portal.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/span.h"
+#include "fl/stl/static_assert.h"
 #include "fl/stl/stdint.h"
 
 namespace fl {
@@ -29,9 +30,10 @@ static constexpr size_t kStatusBufCap = 512u;
 static constexpr size_t kScanBufCap = 1280u;
 static constexpr size_t kPeersBufCap = 1024u;
 static constexpr size_t kNetworksBufCap = 768u;
-static constexpr size_t kPeerPostBufCap = 480u;
+static constexpr size_t kPeerPostBufCap = 1600u;
 static constexpr size_t kChallengeBufCap = 320u;
-static constexpr size_t kBeaconBufCap = 384u;
+static constexpr size_t kBeaconBufCap = 512u;
+FL_STATIC_ASSERT(kBeaconBufCap >= 2 * (kMaxPeerMessageLen + 16) + 128, "UDP box and envelope");
 static constexpr size_t kMaxScanEntries = 24u;
 static constexpr size_t kMaxBulletinsPerScan = 8u;
 static constexpr size_t kMaxBulletinDedup = 16u;
@@ -81,23 +83,12 @@ struct Credentials {
     char mSsid[kMaxSsidLen + 1u] = {};
     char mPass[kMaxPassLen + 1u] = {};
     char mFromPeer[25] = {};
-    char mNonce[kChallengeNonceHexLen + 1u] = {};
-    char mProof[kPeerProofHexLen + 1u] = {};
     u32 mGeneration = 0u;
     u8 mPriority = 150u;
     u8 mHopsLeft = 0u;
     bool mShareWithPeers = true;
     bool mShareChoiceMade = false;  ///< False when the request had no share field
     bool mIsRoamSwitch = false;  ///< True if initiated by proactive multi-Wi-Fi roam
-};
-
-/// Parsed response from sibling GET /api/peer-challenge?c=<client_str>.
-struct PeerChallengeResponse {
-    char mName[25] = {};
-    char mClient[kMaxChallengeClientLen + 1u] = {};
-    char mNonce[kChallengeNonceHexLen + 1u] = {};
-    char mProof[kPeerProofHexLen + 1u] = {};
-    bool mHasAuth = false;
 };
 
 /// Single 2.4 GHz Wi-Fi AP entry (non-sibling network).
@@ -137,7 +128,7 @@ enum class PeerSessionState : u8 {
 struct PeerSession {
     char mName[25] = {};
     char mIp[16] = {};
-    u8 mSessionKey[kFleetKeyBytes] = {};
+    u8 mSend[32] = {}, mReceive[32] = {}, mAck[32] = {};
     char mNonce[kChallengeNonceHexLen + 1u] = {};
     u32 mTxSeq = 0u;
     u32 mLastRxSeq = 0u;
@@ -167,10 +158,9 @@ struct PeerPacket {
     char mNonce[kChallengeNonceHexLen + 1u] = {};
     char mKeyHalf[kKeyHalfHexLen + 1u] = {};
     char mProof[kPeerProofHexLen + 1u] = {};
-    char mPayload[kMaxPeerMessageLen + 1u] = {};
+    char mBox[2 * (kMaxPeerMessageLen + 16) + 1] = {};
     u32 mSeq = 0u;
     i8 mRssi = 0;
-    bool mHasAuth = false;
 };
 
 /// Transaction decision returned by CredentialTxn.
@@ -413,18 +403,42 @@ class PeerTable {
     u32 mShareGeneration = 0u;
 };
 
-/// Fixed 8-slot RAM-only bidirectional peer session key cache with anti-thrash
-/// eviction hardening. Supports arbitrarily large swarms (N > 8) via graceful
-/// partial-view LRU rotation and on-demand session key regeneration:
-///   - Never stores peer keys in NVS (live hosts reproduce keys on demand).
-///   - At most `kMaxPendingPeerSessions` (2) slots may be PENDING simultaneously,
-///     permanently protecting >= 6 slots from half-open handshake floods.
-///   - Uncompleted PENDING handshakes can NEVER evict an ESTABLISHED peer.
-///   - ESTABLISHED peers are protected by a minimum tenure (`30 s`) so N > 8
-///     swarms rotate cleanly without eviction-thrashing or rejoin storms.
+using MeshKey = fl::span<const u8>; // Empty when unpaired, otherwise 32 bytes.
+using MeshRandom = bool (*)(fl::span<char, 33>);
+enum class MeshAction : u8 { DROP, REPLY, CHALLENGE, OPEN_REPLY, OPEN, MESSAGE };
+class PeerFloodGuard;
+struct WifiChallenge {
+    char mName[25] = {};
+    char mClient[65] = {};
+    char mNonce[33] = {};
+    u32 mIssued = 0;
+    bool mVerified = false;
+
+    size_t issue(MeshKey key, const char* name, const char* client, const char* nonce,
+                 u32 now, fl::span<char> out) FL_NO_EXCEPT;
+    bool verify(MeshKey key, const char* expected, const char* client,
+                fl::span<const u8> reply) FL_NO_EXCEPT;
+    size_t seal(MeshKey key, const char* from, const Credentials& creds, u8 hops,
+                fl::span<char> out) FL_NO_EXCEPT;
+    bool open(MeshKey key, fl::span<const u8> body, u32 now, const CredentialTable& table,
+              Credentials& creds) FL_NO_EXCEPT;
+};
+
+void enqueueBulletin(fl::span<BulletinMessage> queue, size_t& count,
+                     const BulletinMessage& msg) FL_NO_EXCEPT;
 class PeerSessionTable {
   public:
     PeerSessionTable() FL_NO_EXCEPT = default;
+    ~PeerSessionTable() FL_NO_EXCEPT { clear(); }
+    PeerSessionTable(const PeerSessionTable&) FL_NO_EXCEPT = delete;
+    PeerSessionTable& operator=(const PeerSessionTable&) FL_NO_EXCEPT = delete;
+    size_t start(MeshKey key, const char* me, const char* peer, u32 now,
+                 PeerFloodGuard& guard, MeshRandom random, fl::span<char> out) FL_NO_EXCEPT;
+    MeshAction receive(MeshKey key, const char* me, const PeerPacket& packet, const char* ip,
+                       u32 now, PeerFloodGuard& guard, MeshRandom random,
+                       fl::span<char> reply, fl::span<char> plaintext) FL_NO_EXCEPT;
+    size_t sealMessage(const char* me, const char* peer, const char* payload, u32 now,
+                       fl::span<char> out) FL_NO_EXCEPT;
 
     void clear() FL_NO_EXCEPT;
 
@@ -436,7 +450,7 @@ class PeerSessionTable {
                        const char* server_nonce, u32 now_ms) FL_NO_EXCEPT;
 
     /// Insert or update an ESTABLISHED session (initiator side after verifying
-    /// challenge response). Evicts expired slots first, then PENDING, then an
+    /// challenge response). Evicts expired slots first, then an
     /// LRU ESTABLISHED peer idle >= `min_tenure_ms` (30 s default).
     bool upsertEstablished(const char* peer_name, const char* ip,
                            fl::span<const u8, kFleetKeyBytes> session_key,
@@ -456,7 +470,7 @@ class PeerSessionTable {
     /// Validate and advance monotonic inbound sequence number (anti-replay).
     bool acceptRxSeq(const char* peer_name, u32 seq, const char* ip, u32 now_ms) FL_NO_EXCEPT;
 
-    /// Refresh liveness & IP from LAN beacon (keeps active session alive).
+    /// Refresh liveness after an authenticated exchange.
     void touch(const char* peer_name, const char* ip, u32 now_ms) FL_NO_EXCEPT;
 
     /// Remove and scrub a peer session from RAM.
@@ -474,7 +488,14 @@ class PeerSessionTable {
     const PeerSession* slots() const FL_NO_EXCEPT { return mSlots; }
 
   private:
-    PeerSession mSlots[kMaxPeerSessions];
+    struct Outbound {
+        char peer[25] = {}, client[33] = {}, half[33] = {};
+        u32 sent = 0;
+    };
+    Outbound mOutbound[4];
+    PeerSession* destination(const char* peer, u32 now, u32 tenure) FL_NO_EXCEPT;
+    static constexpr size_t kSlots = kMaxPeerSessions + kMaxPendingPeerSessions;
+    PeerSession mSlots[kSlots];
 };
 
 /// 20-byte RAM Linear-Counting swarm size estimator (2-epoch 64-bit sketch).
@@ -651,12 +672,6 @@ bool parseHttpRequest(fl::span<const char> buf, HttpRequest& out) FL_NO_EXCEPT;
 /// Extract a URL-safe query parameter (e.g. `c` from `c=Demo-ab12&x=1`).
 bool extractQueryParam(const char* query, const char* key, char* out, size_t cap) FL_NO_EXCEPT;
 
-/// Lightweight MCU-universal keyed hash: rotating XOR into the 256-bit high-entropy
-/// secret key followed by 4 key-seeded MurmurHash3_x86_32 lanes (128-bit signature).
-/// Pulls in zero external cryptographic libraries.
-void xorMurmurHash128(fl::span<const u8, kFleetKeyBytes> key,
-                      fl::span<const u8> data,
-                      fl::span<u8, kPeerProofBytes> out) FL_NO_EXCEPT;
 bool constantTimeEquals(fl::span<const u8> a, fl::span<const u8> b) FL_NO_EXCEPT;
 bool bytesToLowerHex(fl::span<const u8> bytes, fl::span<char> out_hex) FL_NO_EXCEPT;
 bool hexToBytes(const char* hex, fl::span<u8> out_bytes) FL_NO_EXCEPT;
@@ -664,44 +679,9 @@ bool hexToBytes(const char* hex, fl::span<u8> out_bytes) FL_NO_EXCEPT;
 /// Derive a 32-byte fleet secret key from `token`:
 ///   - If `token` is already a 64-char hex SHA-256 key (from fbuild/fastled.dev),
 ///     decodes those 32 bytes directly.
-///   - Otherwise expands `token` into 32 bytes via rotating-XOR + MurmurHash3.
+///   - Otherwise require at least 20 random characters and hash with SHA-256.
 bool deriveFleetKeyFromToken(const char* token,
                              fl::span<u8, kFleetKeyBytes> out_key) FL_NO_EXCEPT;
-
-/// Compute & verify Setup AP challenge response:
-///   xorMurmurHash128(secret_key, "fastled-peer-v1:" + device_name + ":" + client_str)
-bool computeChallengeProof(fl::span<const u8, kFleetKeyBytes> key,
-                           const char* device_name,
-                           const char* client_str,
-                           fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT;
-bool verifyChallengeProof(fl::span<const u8, kFleetKeyBytes> key,
-                          const char* device_name,
-                          const char* client_str,
-                          const char* proof_hex) FL_NO_EXCEPT;
-
-/// Compute & verify mutual sender proof for POST /api/peer-wifi:
-///   xorMurmurHash128(secret_key, "fastled-wifi-v1:" + from_peer + ":" + nonce + ":" + ssid + ":" + pass)
-bool computePeerWifiProof(fl::span<const u8, kFleetKeyBytes> key,
-                          const char* from_peer,
-                          const char* nonce,
-                          const char* ssid,
-                          const char* pass,
-                          fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT;
-bool verifyPeerWifiProof(fl::span<const u8, kFleetKeyBytes> key,
-                         const char* from_peer,
-                         const char* nonce,
-                         const char* ssid,
-                         const char* pass,
-                         const char* proof_hex) FL_NO_EXCEPT;
-
-/// Format & parse GET /api/peer-challenge?c=<client_str> JSON responses.
-size_t formatPeerChallengeJson(const char* device_name,
-                               const char* client_str,
-                               const char* server_nonce,
-                               const char* proof_hex,
-                               char* out, size_t cap) FL_NO_EXCEPT;
-bool parsePeerChallengeJson(fl::span<const u8> payload,
-                            PeerChallengeResponse& out) FL_NO_EXCEPT;
 
 /// Return true if `path` is a known iOS/Android/Windows/macOS captive-portal probe.
 bool isCaptiveProbePath(const char* path) FL_NO_EXCEPT;
@@ -714,15 +694,6 @@ bool parseWifiPostJson(fl::span<const u8> payload, Credentials& out,
 bool parseForgetPostJson(fl::span<const u8> payload, char* ssid_out, size_t ssid_cap,
                          char* err_buf, size_t err_cap) FL_NO_EXCEPT;
 
-/// Parse JSON payload for POST /api/peer-wifi.
-bool parsePeerWifiJson(fl::span<const u8> payload, Credentials& out,
-                       char* err_buf, size_t err_cap) FL_NO_EXCEPT;
-
-/// Format JSON body for outbound sibling POST /api/peer-wifi.
-size_t formatPeerWifiJson(const Credentials& creds, const char* sender_name,
-                          u8 hops_to_send, char* out, size_t cap) FL_NO_EXCEPT;
-
-/// Format JSON bodies for portal HTTP API.
 /// The one rule for handing Wi-Fi credentials to, or taking them from, a peer.
 /// Every credential path asks this; change the policy here.
 bool mayShareCredentials(const Options& opts, bool has_fleet_key) FL_NO_EXCEPT;
@@ -744,61 +715,6 @@ size_t formatBeaconJson(const char* device_name, const char* ip, i8 rssi,
                         char* out, size_t cap) FL_NO_EXCEPT;
 bool parseBeaconJson(fl::span<const u8> payload, BeaconMessage& out) FL_NO_EXCEPT;
 
-/// Derive a 256-bit ephemeral bidirectional peer session key in RAM from the
-/// accepted challenge-response + exchanged ephemeral key halves.
-bool derivePeerSessionKey(fl::span<const u8, kFleetKeyBytes> fleet_key,
-                          bool has_fleet_key,
-                          const char* initiator_name,
-                          const char* responder_name,
-                          const char* client_str,
-                          const char* server_nonce,
-                          const char* client_key_half,
-                          const char* server_key_half,
-                          fl::span<u8, kFleetKeyBytes> out_session_key) FL_NO_EXCEPT;
-
-/// Compute & verify initiator ACK proof using the newly derived session key.
-bool computePeerAckProof(fl::span<const u8, kFleetKeyBytes> session_key,
-                         const char* initiator_name,
-                         const char* responder_name,
-                         const char* server_nonce,
-                         fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT;
-bool verifyPeerAckProof(fl::span<const u8, kFleetKeyBytes> session_key,
-                        const char* initiator_name,
-                        const char* responder_name,
-                        const char* server_nonce,
-                        const char* proof_hex) FL_NO_EXCEPT;
-
-/// Compute & verify authenticated bidirectional P2P message proof (with monotonic seq).
-bool computePeerMsgProof(fl::span<const u8, kFleetKeyBytes> session_key,
-                         const char* from_peer,
-                         const char* to_peer,
-                         u32 seq,
-                         const char* payload,
-                         fl::span<char, kPeerProofHexLen + 1u> out_hex) FL_NO_EXCEPT;
-bool verifyPeerMsgProof(fl::span<const u8, kFleetKeyBytes> session_key,
-                        const char* from_peer,
-                        const char* to_peer,
-                        u32 seq,
-                        const char* payload,
-                        const char* proof_hex) FL_NO_EXCEPT;
-
-/// Format & parse unified LAN UDP P2P handshake, message, and control frames.
-size_t formatPeerChallengeUdp(const char* from_peer, const char* to_peer,
-                              const char* client_str, const char* client_key_half,
-                              char* out, size_t cap) FL_NO_EXCEPT;
-size_t formatPeerResponseUdp(const char* from_peer, const char* to_peer,
-                             const char* client_str, const char* server_nonce,
-                             const char* server_key_half, const char* proof_hex,
-                             char* out, size_t cap) FL_NO_EXCEPT;
-size_t formatPeerAckUdp(const char* from_peer, const char* to_peer,
-                        const char* server_nonce, const char* ack_proof_hex,
-                        char* out, size_t cap) FL_NO_EXCEPT;
-size_t formatPeerMessageUdp(const char* from_peer, const char* to_peer,
-                            u32 seq, const char* payload, const char* proof_hex,
-                            char* out, size_t cap) FL_NO_EXCEPT;
-size_t formatPeerControlUdp(const char* type_tag, const char* from_peer,
-                            const char* to_peer, const char* reason,
-                            char* out, size_t cap) FL_NO_EXCEPT;
 bool parsePeerPacket(fl::span<const u8> payload, PeerPacket& out) FL_NO_EXCEPT;
 
 /// Return the embedded zero-dependency captive portal HTML page.
@@ -826,7 +742,7 @@ size_t formatBulletinSsid(BulletinOp op, u16 seq, u16 source_hash, u16 arg,
 /// Parse an `FLB1-*` SSID into `out` (does not verify fleet signature yet).
 bool parseBulletinSsid(const char* ssid, i8 rssi, BulletinMessage& out) FL_NO_EXCEPT;
 
-/// Verify the 8-hex rotating-XOR + MurmurHash3 signature tag on `msg`.
+/// Verify the truncated HMAC-SHA256 tag.
 bool verifyBulletinSignature(fl::span<const u8, kFleetKeyBytes> fleet_key,
                              const BulletinMessage& msg) FL_NO_EXCEPT;
 
