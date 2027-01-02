@@ -12,7 +12,7 @@ This directory contains centralized hardware driver implementations for ESP32 pl
 
 ## Available Drivers
 
-### Console UART Driver (`uart_esp32.h` / `uart_esp32.cpp.hpp`)
+### Console UART Driver (`uart_esp32.h` / `uart_esp32_idf.hpp`)
 
 **Purpose:** Buffered serial console I/O using ESP-IDF UART peripheral
 
@@ -29,7 +29,7 @@ This directory contains centralized hardware driver implementations for ESP32 pl
 ```cpp
 #include "platforms/esp/32/drivers/uart_esp32.h"
 
-fl::UartEsp32 uart(UART_NUM_0);  // Console UART
+fl::UartEsp32 uart(fl::UartConfig::minimal(fl::UartPort::UART0));  // Console UART
 
 // Output
 uart.write("Hello, world!");
@@ -51,7 +51,7 @@ bool buffered = uart.isBuffered(); // true if driver installed, false if ROM fal
 
 **Files:**
 - `uart_esp32.h` - Driver interface
-- `uart_esp32.cpp.hpp` - Driver implementation
+- `uart_esp32_idf.hpp` - Driver implementation
 
 **Used by:**
 - `io_esp_idf.hpp` - EspIO class delegates all I/O to UartEsp32
@@ -63,19 +63,19 @@ bool buffered = uart.isBuffered(); // true if driver installed, false if ROM fal
 
 **Architecture:**
 - Uses UART's automatic start/stop bit insertion for LED protocol encoding
-- 2-bit LUT encoding (4:1 expansion vs 8:1 in traditional wave8)
-- DMA-based transmission with minimal CPU usage
-- Supports multiple strips via multiple UART peripherals (UART1, UART2)
+- 2 LED bits per UART byte (4:1 expansion vs 8:1 in wave8)
+- Buffered, interrupt-fed transmission through the ESP-IDF UART driver
+- UART1, plus UART2 as a second lane; select with `fl::Bus::UART`
 
 **Key difference from console UART:**
 - Console UART: Text I/O at 115200 baud (UART0)
-- LED UART: Waveform generation at 3.2 Mbps (UART1/UART2)
+- LED UART: Waveform generation at a baud rate derived from the chipset timing (4 Mbps for 800 kHz)
 - These can coexist - console uses UART0, LEDs use UART1/UART2
 
 **Files:**
 - `uart/iuart_peripheral.h` - Virtual interface for testability
 - `uart/uart_peripheral_esp.h` - Real hardware implementation
-- `uart/channel_engine_uart.h` - LED control driver
+- `uart/channel_driver_uart.h` - LED control driver
 
 **Documentation:** See `uart/README.md` for complete LED UART documentation
 
@@ -190,4 +190,4 @@ uart.write("Task 2\n");
 
 - **ESP-IDF UART Documentation:** https://docs.espressif.com/projects/esp-idf/en/latest/api-reference/peripherals/uart.html
 - **FastLED I/O Abstraction:** `src/fl/stl/cstdio.h`
-- **Platform I/O Layer:** `src/platforms/esp/io_esp.cpp.hpp`
+- **Platform I/O Layer:** `src/platforms/esp/32/io_esp.cpp.hpp`

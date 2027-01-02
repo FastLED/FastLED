@@ -6,17 +6,16 @@ This directory contains platform-specific support for Teensy microcontrollers ac
 
 ## Platform Structure
 
-- `common/`: Shared utilities across all Teensy boards
 - `teensy3_common/`: Shared code for Teensy 3.x family
-- `teensy4_common/`: Shared code for Teensy 4.x family
+- `teensy4_common/`: Shared code for Teensy 4.x family (Teensy 4.0 and 4.1)
+- `audio/`: FastLED-owned subset of the PJRC Teensy I2S audio input code
+- `sdfat/`: Private read-only SdFat subset for SD card access
+- `kinetis_spi/`: Kinetis SPI bus (`dspi_bus.h`)
 - Board-specific directories:
   - `teensy_lc/`: Teensy LC (Cortex-M0+)
-  - `teensy30/`: Teensy 3.0
   - `teensy31_32/`: Teensy 3.1 and 3.2
-  - `teensy35/`: Teensy 3.5
   - `teensy36/`: Teensy 3.6
-  - `teensy40/`: Teensy 4.0
-  - `teensy41/`: Teensy 4.1
+  - `teensy40/`: Teensy 4.0 (README only; the 4.x code is in `teensy4_common/`)
 
 ## Migration Notes
 

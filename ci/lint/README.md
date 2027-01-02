@@ -10,16 +10,10 @@ This module replaced the 589-line bash `./lint` script with a Python implementat
 
 ### Trampoline Pattern
 
-The bash script `./lint` is now a minimal 4-line trampoline:
+The root `./lint` script is a short bash trampoline (`lint`): it runs `uv sync`
+only when `.venv` is missing, then runs `PYTHONPATH=. uv run --no-sync ci/lint.py "$@"`.
 
-```bash
-#!/bin/bash
-set -e
-cd "$(dirname "$0")"
-uv run ci/lint.py "$@"
-```
-
-All logic is implemented in Python under `ci/lint/`.
+All logic is implemented in Python under `ci/lint/` (entry point `ci/lint.py`).
 
 ### Module Structure
 
@@ -27,11 +21,20 @@ All logic is implemented in Python under `ci/lint/`.
 ci/lint/
 ├── __init__.py              # Package initialization
 ├── args_parser.py           # CLI argument parsing
+├── banned_build_tools.py    # Repo-wide ban on the non-fbuild board build tool
+├── banned_linkers.py        # Only reld may be the linker for host builds
+├── blink_lockdown.py        # Freezes examples/Blink/Blink.ino
+├── check_size_thresholds.py # Freezes size-check workflow thresholds
+├── clang_tidy/              # clang-tidy support (noexcept_platforms.py)
 ├── duration_tracker.py      # Timing and summary table generation
 ├── orchestrator.py          # Parallel execution engine
 ├── output_capture.py        # Thread-safe output buffering
+├── pch_strict_flags.py      # PCH builds keep strict validation flags
+├── pyrighter_any.py         # Bans Any / untyped dict access in ci/ Python
+├── root_project_ini_lockdown.py # Justification comments on root platformio.ini
 ├── stage_impls.py           # Stage implementation (C++, JS, Python)
-└── stages.py                # LintStage dataclass definition
+├── stages.py                # LintStage dataclass definition
+└── workflow_uv_python.py    # Workflow Python invocations must use uv run
 ```
 
 ### Core Classes
@@ -46,26 +49,29 @@ ci/lint/
 
 **LintOrchestrator** (`orchestrator.py`):
 - Manages parallel execution with `ThreadPoolExecutor`
-- Handles dependency-aware scheduling
+- Starts all stages at once (`LintStage.dependencies` is not enforced yet)
 - Captures and replays stage output
 - Handles timeouts and Ctrl-C cleanup
 
 **LintArgs** (`args_parser.py`):
 - Parsed command-line arguments
-- Flags: `--js`, `--cpp`, `--no-fingerprint`, `--full`, `--iwyu`, `--strict`
+- Flags (`ci/lint/args_parser.py`): `--js`, `--cpp`, `--no-fingerprint`, `--full`, `--iwyu`, `--strict`, `--tidy`, `--rust` / `--no-rust` (default `--rust`), `--fix`, `--skip-meson`, plus optional file arguments
 
 ### Stage Implementations
 
-**Python Pipeline** (sequential within parallel):
+**Python Pipeline** (sequential within one stage, `run_python_pipeline` in `stage_impls.py`):
 1. **ruff**: Linting and formatting
 2. **ty**: Fast type checking
-3. **pyright**: Strict type checking (only with `--strict`)
+3. **pyrighter**: Bans `Any` / untyped dict access (always on)
+4. **pyright**: Strict type checking (only with `--strict`)
 
-**C++ Linting**:
+**C++ Linting** (`run_cpp_and_iwyu` in `ci/lint.py`):
 1. Fingerprint cache check
-2. clang-format (currently disabled for most folders)
-3. Unified C++ checker (all linters + unity build + cpp_lint)
-4. IWYU analysis (only with `--full` or `--iwyu`)
+2. clang-format (the folder list in `stage_impls.py` is empty; the per-folder runs are commented out)
+3. Unified C++ checker: the Rust `fastled-lint` binary (`ci/lint_cpp_rs`) by default, or the Python path `ci/lint_cpp/run_all_checkers.py` with `--no-rust`. `--no-rust` is not equivalent: it omits every check that lives only in the Rust binary, including the unity-build checks. A passing `--no-rust` run also marks the shared C++ lint cache as successful, so a later default run can skip those checks until a C++ file changes
+4. IWYU pragma check and IWYU analysis (IWYU analysis runs with `--full`, `--iwyu`, or `--strict`)
+5. clang-tidy (only with `--tidy`)
+6. ESP `FL_NO_EXCEPT` check (see the section at the end of this file)
 
 **JavaScript Linting**:
 1. Auto-setup ESLint if needed
@@ -77,7 +83,7 @@ ci/lint/
 
 When running multiple stages (e.g., `bash lint`):
 - All stages start simultaneously in separate threads
-- Python pipeline runs ruff → ty → pyright sequentially
+- Python pipeline runs ruff → ty → pyrighter → pyright (pyright only with `--strict`) sequentially
 - C++ and JS run independently
 - Output captured and replayed after completion
 - Summary table shows all durations
@@ -98,8 +104,8 @@ Stages use fingerprint caching to skip unchanged files:
 
 Cache behavior:
 - `check_*_files_changed()` → True if linting needed
-- `mark_*_lint_success()` → Mark cache success
-- `invalidate_*_cache()` → Invalidate on failure
+- `mark_*_lint_success()` → Mark cache success (JavaScript: `mark_lint_success()`)
+- `invalidate_*_cache()` → Invalidate on failure (JavaScript: `invalidate_cache()`)
 - `--no-fingerprint` bypasses all caches
 
 ## Error Handling
@@ -115,7 +121,7 @@ except KeyboardInterrupt:
 
 ### Timeout Handling
 
-Each stage has a timeout (default: 300s):
+Each stage has a timeout (`LintStage.timeout`, default 300s in `ci/lint/stages.py`; the Python pipeline uses 480s, C++ 600s, JavaScript 120s, meson 30s):
 - ThreadPoolExecutor enforces timeouts via `future.result(timeout=...)`
 - On timeout: stage marked as failed, execution continues
 
@@ -149,9 +155,7 @@ All paths use `pathlib.Path` for cross-platform compatibility.
 
 ## Testing
 
-Test infrastructure prepared at `tests/ci/lint/`:
-- `conftest.py` - Shared fixtures
-- `helpers/` - Mock cache, filesystem, output parser
+Test directory `tests/ci/lint/` currently contains only package stubs (`__init__.py`, `helpers/__init__.py`); there is no `conftest.py` and no test modules yet:
 - Future: Dual-execution tests (bash vs Python parity)
 - Future: Flag combination tests
 - Future: Parallel safety tests
@@ -167,7 +171,7 @@ Test infrastructure prepared at `tests/ci/lint/`:
 - Complex parallel coordination
 
 **After** (Python implementation):
-- ~850 lines of well-structured Python across 7 modules
+- Python modules under `ci/lint/`
 - ThreadPoolExecutor for parallel execution
 - Proper exception handling
 - Type-safe with dataclasses
@@ -226,11 +230,10 @@ Planned improvements (not in scope for initial refactor):
 
 Cache modules are in `ci/*_lint_cache.py`:
 - Modify `get_*_files()` to change monitored files
-- Adjust cache key in `TwoLayerFingerprintCache(..., "cache_name")`
+- Adjust cache key in `TwoLayerFingerprintCache(cache_dir, "cache_name")` (e.g. `ci/js_lint_cache.py:29`, `"js_lint"`)
 
 ## References
 
-- Original bash script: `lint.backup` (589 lines)
 - Entry point: `ci/lint.py`
 - Module: `ci/lint/`
 - Tests: `tests/ci/lint/`

@@ -1,5 +1,7 @@
 # RMT5 Driver WiFi Robustness Analysis
 
+> **Status (historical analysis):** not shipped as described. `strip_rmt.*`, `rmt5_worker.*` and `rmt5_controller_lowlevel.cpp` no longer exist, and the RMT interrupt stays at level 3 (`FASTLED_RMT_NETWORK_PRIORITY_BOOST` is 0). The current driver instead gives channels more memory blocks and may send strips in turn while a network is active (`rmt_5/common.h`).
+
 ## Executive Summary
 
 The RMT5 driver experiences LED flickering under WiFi load due to **interrupt priority starvation**. WiFi operates at priority level 4, preempting RMT's default level 3 interrupts, causing buffer underruns and LED corruption. The solution is to raise RMT interrupt priority to level 4 or 5 using existing FastLED infrastructure.
@@ -263,10 +265,10 @@ CRGB leds2[300];
 CRGB leds3[300];
 CRGB leds4[300];
 
-FastLED.addLeds<WS2812, PIN1>(leds1, 300);  // Can use DMA
-FastLED.addLeds<WS2812, PIN2>(leds2, 300);  // Cannot use DMA!
-FastLED.addLeds<WS2812, PIN3>(leds3, 300);  // Cannot use DMA!
-FastLED.addLeds<WS2812, PIN4>(leds4, 300);  // Cannot use DMA!
+FastLED.addLeds<WS2812, PIN1, GRB>(leds1, 300);  // Can use DMA
+FastLED.addLeds<WS2812, PIN2, GRB>(leds2, 300);  // Cannot use DMA!
+FastLED.addLeds<WS2812, PIN3, GRB>(leds3, 300);  // Cannot use DMA!
+FastLED.addLeds<WS2812, PIN4, GRB>(leds4, 300);  // Cannot use DMA!
 ```
 
 2. **Configuration complexity:**

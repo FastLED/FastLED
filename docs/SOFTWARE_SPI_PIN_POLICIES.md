@@ -4,27 +4,30 @@ This note describes the internal `BitbangPin` contract used by
 `GenericSoftwareSPIOutput`. It does not define a new public pin API and does not
 apply to runtime SPI engines that use their own GPIO providers.
 
-## Current limitation
+## Custom `hi()` / `lo()` methods
 
-Overriding a hardware pin base class's static `hi()` and `lo()` methods is **not
-sufficient** to change every data write made by generic software SPI.
-Platform `BitbangPin` specializations can match `FastPin<PIN>` itself or, on
-some platforms, its hardware base, then write set/clear registers directly.
-A custom pin can still select that policy, so its overridden methods may be
-bypassed. Whole-port snapshot or streaming paths can also bypass those methods.
+Platform `BitbangPin` specializations write GPIO set/clear registers directly
+for a pin whose zero-argument `hi()` and `lo()` are the hardware base's own.
+A `FastPin<PIN>` that replaces either method is detected at compile time
+(`fl::bitbangPinAccess()` in `bitbang_pin.h`, compares function identities), and
+the generic writer then drives it through its `hi()` and `lo()`, without
+whole-port snapshot or streaming paths. This was fixed in
+[#5436](https://github.com/FastLED/FastLED/pull/5436)
+(issue [#5122](https://github.com/FastLED/FastLED/issues/5122)).
 
-This limitation is tracked in [#5122](https://github.com/FastLED/FastLED/issues/5122).
-There is currently no in-repository pin relying on this derived-method
-customization. General native-method identity metadata and automatic override
-detection are deferred until there is a concrete downstream case and a tested
-cross-platform contract. This documentation does not claim that detection is
-implemented or that the issue is fixed.
+Two opt-out builds can still bypass a custom pin. Supply the explicit policy
+below if you use either:
 
-## Existing workaround: provide the matching pin policy
+- ESP32 built with `FL_ESP32_ENABLE_FAST_SOFTWARE_SPI=0` can bypass a custom
+  clock pin.
+- AVR built with `FL_AVR_ENABLE_FAST_SOFTWARE_SPI=0` has no `BitbangPin`
+  specialization, so overrides are not detected and whole-port bulk writes can
+  bypass both custom data and custom clock methods.
 
-An advanced integration that supplies a custom `FastPin` must also supply a
-matching `BitbangPin` policy if its GPIO semantics differ from the recognized
-hardware base. Declare the full specialization before the policy or its SPI
+## Supplying your own pin policy
+
+An integration whose GPIO semantics need something else can supply a matching
+`BitbangPin` policy. Declare the full specialization before the policy or its SPI
 writer is first instantiated. The pin specialization itself must already be
 valid for that platform; this does not permit redefining an existing platform
 specialization or make virtual pin numbers work in unrelated channel APIs.
@@ -41,6 +44,7 @@ template <>
 struct BitbangPin<FastPin<kApplicationPin>>
     : BitbangPinDefaults<FastPin<kApplicationPin>> {
     static constexpr bool kAtomicWrite = true;
+    static constexpr bool kRequiresPinWrites = true;
     static constexpr bool kTwoWriteStream = false;
 };
 } // namespace fl

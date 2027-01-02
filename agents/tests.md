@@ -70,47 +70,47 @@ When the orchestrator (the parent agent) delegates a single step of a 3+ step pl
 **🚨 CRITICAL: Always use the proper assertion macros for better error messages and debugging:**
 
 ### Equality Assertions
-- ✅ **CORRECT**: `CHECK_EQ(A, B)` - for equality comparisons
-- ❌ **INCORRECT**: `CHECK(A == B)` - provides poor error messages
+- ✅ **CORRECT**: `FL_CHECK_EQ(A, B)` - for equality comparisons
+- ❌ **INCORRECT**: `FL_CHECK(A == B)` - provides poor error messages
 
 ### Inequality Assertions
-- ✅ **CORRECT**: `CHECK_LT(A, B)` - for less than comparisons
-- ✅ **CORRECT**: `CHECK_LE(A, B)` - for less than or equal comparisons
-- ✅ **CORRECT**: `CHECK_GT(A, B)` - for greater than comparisons
-- ✅ **CORRECT**: `CHECK_GE(A, B)` - for greater than or equal comparisons
-- ❌ **INCORRECT**: `CHECK(A < B)`, `CHECK(A <= B)`, `CHECK(A > B)`, `CHECK(A >= B)`
+- ✅ **CORRECT**: `FL_CHECK_LT(A, B)` - for less than comparisons
+- ✅ **CORRECT**: `FL_CHECK_LE(A, B)` - for less than or equal comparisons
+- ✅ **CORRECT**: `FL_CHECK_GT(A, B)` - for greater than comparisons
+- ✅ **CORRECT**: `FL_CHECK_GE(A, B)` - for greater than or equal comparisons
+- ❌ **INCORRECT**: `FL_CHECK(A < B)`, `FL_CHECK(A <= B)`, `FL_CHECK(A > B)`, `FL_CHECK(A >= B)`
 
 ### Boolean Assertions
-- ✅ **CORRECT**: `CHECK_TRUE(condition)` - for true conditions
-- ✅ **CORRECT**: `CHECK_FALSE(condition)` - for false conditions
-- ❌ **INCORRECT**: `CHECK(condition)` - for boolean checks
+- ✅ **CORRECT**: `FL_CHECK_TRUE(condition)` - for true conditions
+- ✅ **CORRECT**: `FL_CHECK_FALSE(condition)` - for false conditions
+- ❌ **INCORRECT**: `FL_CHECK(condition)` - for boolean checks
 
 ### String Assertions
-- ✅ **CORRECT**: `CHECK_STREQ(str1, str2)` - for string equality
-- ✅ **CORRECT**: `CHECK_STRNE(str1, str2)` - for string inequality
-- ❌ **INCORRECT**: `CHECK(str1 == str2)` - for string comparisons
+- ✅ **CORRECT**: `FL_CHECK_EQ(str1, str2)` / `FL_CHECK_NE(str1, str2)` - `const char*` arguments are compared by content; a mutable `char*` is compared by address, so cast it to `const char*`
+- ✅ **CORRECT**: `FL_CHECK_NE(haystack.find("needle"), fl::string::npos)` - substring check on a `fl::string` (`FL_CHECK_STR_CONTAINS` belongs to `fl/test/fltest.h`, which `tests/test.h` does not include)
+- There is no `CHECK_STREQ` / `CHECK_STRNE` macro
 
 ### Floating Point Assertions
-- ✅ **CORRECT**: `CHECK_DOUBLE_EQ(a, b)` - for floating point equality
-- ✅ **CORRECT**: `CHECK_DOUBLE_NE(a, b)` - for floating point inequality
-- ❌ **INCORRECT**: `CHECK(a == b)` - for floating point comparisons
+- ✅ **CORRECT**: `FL_CHECK_CLOSE(a, b, epsilon)` - absolute tolerance at `float` precision (both operands are converted to `float`)
+- ✅ **CORRECT**: `FL_CHECK(a == doctest::Approx(b).epsilon(1e-10))` - absolute tolerance in the type of `b`, so use it for `double` (default tolerance `1e-5`)
+- ❌ **INCORRECT**: `FL_CHECK(a == b)` - for floating point comparisons
+- There is no `CHECK_DOUBLE_EQ` / `CHECK_DOUBLE_NE` macro
 
 ### Examples
 ```cpp
 // Good assertion usage
-CHECK_EQ(expected_value, actual_value);
-CHECK_LT(current_index, max_index);
-CHECK_GT(temperature, 0.0);
-CHECK_TRUE(is_initialized);
-CHECK_FALSE(has_error);
-CHECK_STREQ("expected", actual_string);
-CHECK_DOUBLE_EQ(3.14159, pi_value, 0.001);
+FL_CHECK_EQ(expected_value, actual_value);
+FL_CHECK_LT(current_index, max_index);
+FL_CHECK_GT(temperature, 0.0);
+FL_CHECK_TRUE(is_initialized);
+FL_CHECK_FALSE(has_error);
+FL_CHECK_EQ("expected", static_cast<const char*>(actual_c_string));
+FL_CHECK_CLOSE(3.14159, pi_value, 0.001);
 
 // Bad assertion usage
-CHECK(expected_value == actual_value);  // Poor error messages
-CHECK(current_index < max_index);       // Poor error messages
-CHECK(is_initialized);                  // Unclear intent
-CHECK("expected" == actual_string);     // Wrong comparison type
+FL_CHECK(expected_value == actual_value);  // Poor error messages
+FL_CHECK(current_index < max_index);       // Poor error messages
+FL_CHECK(is_initialized);                  // Unclear intent
 ```
 
 **Why:** Using the proper assertion macros provides:
@@ -123,29 +123,29 @@ CHECK("expected" == actual_string);     // Wrong comparison type
 
 ## Test Macro Naming Standards
 
-**🚨 CRITICAL: Always use FL_ prefixed trampolines instead of direct doctest macros**
+**🚨 CRITICAL: Always use FL_ prefixed macros instead of the unprefixed doctest-style aliases**
 
 ### Overview
-All test files must use `FL_CHECK` and `FL_REQUIRE` macro trampolines instead of calling doctest macros directly. This provides a consistent abstraction layer between test code and the underlying test framework (doctest).
+All test files must use the `FL_CHECK` and `FL_REQUIRE` macro families. The test framework is FastLED's own `fl::test` (not doctest); the unprefixed names are doctest-style compatibility aliases.
 
 ### Trampoline Pattern
-The FastLED test suite uses a **trampoline layer** defined in `tests/test.h` that wraps doctest macros:
+The `FL_` macros are defined in `tests/shared/fl_unittest.h`. `tests/test.h` includes it and adds the unprefixed aliases:
 
 ```cpp
-// tests/test.h defines trampolines
-#define FL_CHECK(...)           CHECK(__VA_ARGS__)
-#define FL_CHECK_EQ(a, b)       CHECK_EQ(a, b)
-#define FL_REQUIRE(...)         REQUIRE(__VA_ARGS__)
-// ... and 30+ more variants
+// tests/test.h defines the compatibility aliases
+#define CHECK(expr)             FL_CHECK(expr)
+#define CHECK_EQ(a, b)          FL_CHECK_EQ(a, b)
+#define REQUIRE(expr)           FL_REQUIRE(expr)
+// ... and many more variants
 ```
 
 ### Usage Examples
 
-**✅ CORRECT - Use FL_ prefixed trampolines:**
+**✅ CORRECT - Use FL_ prefixed macros:**
 ```cpp
-#include "test.h"  // Includes trampolines, not doctest.h directly
+#include "test.h"
 
-TEST_CASE("Example test") {
+FL_TEST_CASE("Example test") {
     FL_CHECK_EQ(expected, actual);
     FL_REQUIRE_LT(index, max_size);
     FL_CHECK_TRUE(condition);
@@ -153,9 +153,9 @@ TEST_CASE("Example test") {
 }
 ```
 
-**❌ INCORRECT - Do NOT use doctest macros directly:**
+**❌ INCORRECT - Do NOT use the unprefixed aliases:**
 ```cpp
-#include "doctest.h"  // Wrong - use test.h instead
+#include "doctest.h"  // Wrong - no such header here, use test.h
 
 TEST_CASE("Example test") {
     CHECK_EQ(expected, actual);      // Missing FL_ prefix
@@ -166,7 +166,7 @@ TEST_CASE("Example test") {
 
 ### Complete Trampoline List
 
-All 35+ trampolines follow the pattern: `FL_<DOCTEST_MACRO_NAME>`
+The macros follow the doctest naming with an `FL_` prefix:
 
 **Basic Assertions:**
 - `FL_CHECK(...)` - Basic check
@@ -187,33 +187,21 @@ All 35+ trampolines follow the pattern: `FL_<DOCTEST_MACRO_NAME>`
 - `FL_CHECK_FALSE(x)` / `FL_REQUIRE_FALSE(x)` - Must be false
 
 **Floating Point:**
-- `FL_CHECK_DOUBLE_EQ(a, b)` / `FL_REQUIRE_DOUBLE_EQ(a, b)` - Double equality
-- `FL_CHECK_DOUBLE_NE(a, b)` / `FL_REQUIRE_DOUBLE_NE(a, b)` - Double inequality
+- `FL_CHECK_CLOSE(a, b, epsilon)` / `FL_REQUIRE_CLOSE(a, b, epsilon)` - Within absolute tolerance, compared as `float`; for `double` use `FL_CHECK(a == doctest::Approx(b).epsilon(tolerance))`
 
-**String Comparisons:**
-- `FL_CHECK_STREQ(a, b)` / `FL_REQUIRE_STREQ(a, b)` - String equal
-- `FL_CHECK_STRNE(a, b)` / `FL_REQUIRE_STRNE(a, b)` - String not equal
-
-**Type Traits:**
-- `FL_CHECK_TRAIT(expr)` / `FL_REQUIRE_TRAIT(expr)` - Type trait validation
+**Strings:**
+- `FL_CHECK_NE(haystack.find("needle"), fl::string::npos)` - Substring present in a `fl::string`
 
 **Unary Checks:**
 - `FL_CHECK_UNARY(expr)` / `FL_REQUIRE_UNARY(expr)` - Unary expression
 - `FL_CHECK_UNARY_FALSE(expr)` / `FL_REQUIRE_UNARY_FALSE(expr)` - Unary false
 
 **Throwing Assertions:**
-- `FL_CHECK_THROWS(...)` / `FL_REQUIRE_THROWS(...)` - Must throw any exception
-- `FL_CHECK_THROWS_AS(expr, type)` / `FL_REQUIRE_THROWS_AS(expr, type)` - Must throw specific type
-- `FL_CHECK_THROWS_WITH(expr, str)` / `FL_REQUIRE_THROWS_WITH(expr, str)` - Must throw with message
-- `FL_CHECK_THROWS_WITH_AS(expr, str, type)` / `FL_REQUIRE_THROWS_WITH_AS(expr, str, type)` - Combined
-- `FL_CHECK_NOTHROW(...)` / `FL_REQUIRE_NOTHROW(...)` - Must not throw
+- Do not use `FL_CHECK_THROWS*` / `FL_REQUIRE_THROWS*`. Host tests do not support exceptions: these are stubs that always fail, and `FL_CHECK_NOTHROW` / `FL_REQUIRE_NOTHROW` pass without evaluating the expression.
 
-### Exceptions (DO NOT Convert)
+### Test Structure Macros
 
-**These macros should NOT use FL_ prefix:**
-- `CHECK_CLOSE` / `REQUIRE_CLOSE` - Custom floating point comparison macros (not doctest)
-- `TEST_CASE` / `SUBCASE` / `TEST_SUITE` - Test structure macros (remain unchanged)
-- `DOCTEST_CONFIG_*` - Configuration macros (remain unchanged)
+Use `FL_TEST_CASE` and `FL_SUBCASE`. `TEST_CASE` and `SUBCASE` are compatibility aliases.
 
 ### Template Argument Wrapping
 
@@ -266,9 +254,9 @@ Host C++ tests are split into three tiers. Shared infrastructure (`tests/shared/
 
 | Tier | Path | Runs | Use it for |
 |------|------|------|------------|
-| unit | `tests/unit/**` | every `bash test` / `bash test --cpp` | Fast doctest suites. **New tests go here.** |
-| integration | `tests/integration/**` | `bash test --integration`, or `bash test <name>` | Doctest suites with real pass/fail that are too heavy for every run (seconds of CPU, large sweeps, research tables). |
-| profile | `tests/profile/**` | `bash profile <name>` | Standalone benchmark binaries. Not doctest suites, not pass/fail. |
+| unit | `tests/unit/**` | every `bash test` / `bash test --cpp` | Fast test suites. **New tests go here.** |
+| integration | `tests/integration/**` | `bash test --integration`, or `bash test <name>` | Test suites with real pass/fail that are too heavy for every run (seconds of CPU, large sweeps, research tables). |
+| profile | `tests/profile/**` | `bash profile <name>` | Standalone benchmark binaries. Not test suites, not pass/fail. |
 
 - A test's name never includes its tier: `tests/unit/fl/x/y.cpp` is `fl_x_y`, `tests/unit/misc/containers.cpp` is `containers`. Moving a test between tiers keeps its name, and a name may exist in only one tier (discovery fails otherwise).
 - Integration-tier suites use the same runner, DLL and PCH machinery as unit tests, but they are not built by default and the default `meson test` run excludes their `integration` suite. Their watchdog is 300 s.
@@ -284,7 +272,7 @@ The shared runner calls registered `FL_TEST_CASE`s, so a `main()` under `tests/`
 
 ### PREFERRED APPROACH
 - ✅ **CONSOLIDATE:** Add new test cases to existing related test files
-- ✅ **EXTEND:** Expand existing `TEST_CASE()` blocks with additional scenarios
+- ✅ **EXTEND:** Expand existing `FL_TEST_CASE()` blocks with additional scenarios
 - ✅ **REUSE:** Leverage existing test infrastructure and helper functions
 - ✅ **COMPREHENSIVE:** Create single comprehensive test files that cover entire feature areas
 
@@ -295,26 +283,25 @@ The shared runner calls registered `FL_TEST_CASE`s, so a `main()` under `tests/`
 
 ### Consolidated Test Directories
 
-Some test directories use a **consolidation pattern** where multiple `.cpp` files in a subdirectory are `#include`d into a single parent `.cpp` file that compiles as one test binary. These subdirectories are listed in `EXCLUDED_TEST_DIRS` in `tests/test_config.py` so the auto-discovery system doesn't try to compile them individually.
+Some test directories use a **consolidation pattern** where multiple `.hpp` files in a subdirectory are `#include`d into a single parent `.cpp` file that compiles as one test binary. These subdirectories are listed in `EXCLUDED_TEST_DIRS` in `tests/test_config.py` so the auto-discovery system doesn't try to compile them individually.
 
-**Example:** `tests/unit/fl/fx/2d/` contains individual test files (`animartrix_fp.cpp`, `chasing_spirals.cpp`, etc.) that are all `#include`d by the parent file `tests/unit/fl/fx/2d.cpp`:
+**Example:** `tests/unit/fl/fx/2d/` contains individual test files (`animartrix_fp.hpp`, `chasing_spirals.hpp`, etc.) that are all `#include`d by the parent file `tests/unit/fl/fx/2d.cpp`:
 ```cpp
 // tests/unit/fl/fx/2d.cpp
-// ok standalone // ok cpp include
-#include "2d/animartrix_fp.cpp"
-#include "2d/chasing_spirals.cpp"
-#include "2d/perlin_s8x8_test.cpp"
+// ok cpp include
+#include "tests/unit/fl/fx/2d/animartrix_fp.hpp"
+#include "tests/unit/fl/fx/2d/chasing_spirals.hpp"
+#include "tests/unit/fl/fx/2d/perlin_s8x8_test.hpp"
 ```
 
 **Key points:**
 - The individual files in these directories **do compile** — via the parent consolidation file, not directly
-- The `// ok standalone` comment at the top of these files is a **linter exemption** (tells lint checks the file is valid despite being `#include`d rather than compiled on its own). It is **not** a build system registration mechanism.
+- A `// ok standalone` comment is a **linter exemption** for the test path-structure check (a test file with no matching source file). It is **not** a build system registration mechanism.
 - To add a new test file to a consolidated directory, add it to the parent `.cpp` file's `#include` list
 - Current consolidated directories (see `EXCLUDED_TEST_DIRS` in `tests/test_config.py`):
   - `tests/unit/fl/fx/2d/` → parent: `tests/unit/fl/fx/2d.cpp`
   - `tests/unit/fl/chipsets/encoders/`
   - `tests/unit/fl/log/`
-  - `tests/unit/fl/audio/detectors/`
   - `tests/unit/fl/channels/detail/validation/`
   - `tests/unit/fl/remote/rpc/`
   - `tests/unit/fl/codec/`
@@ -344,7 +331,7 @@ Before creating a new file, always check:
 3. **Final Review:** Remove temporary test files and ensure comprehensive coverage in main test files
 
 ### CONSOLIDATION CHECKLIST
-- [ ] Can this test be added to an existing `TEST_CASE` in the same file?
+- [ ] Can this test be added to an existing `FL_TEST_CASE` in the same file?
 - [ ] Does an existing test file cover the same functional area?
 - [ ] Would this test fit better as a sub-section of a comprehensive test?
 - [ ] Are there duplicate test patterns that can be eliminated?
@@ -387,24 +374,24 @@ class MockTime {
     static uint32_t get() { return value; }
 };
 
-TEST_CASE("Timeout - comprehensive") {
-    SUBCASE("basic") { /* ... */ }
-    SUBCASE("rollover case 1") { /* ... */ }
-    SUBCASE("rollover case 2") { /* ... */ }
-    SUBCASE("edge case 1") { /* ... */ }
+FL_TEST_CASE("Timeout - comprehensive") {
+    FL_SUBCASE("basic") { /* ... */ }
+    FL_SUBCASE("rollover case 1") { /* ... */ }
+    FL_SUBCASE("rollover case 2") { /* ... */ }
+    FL_SUBCASE("edge case 1") { /* ... */ }
     // ... 20 more subcases
 }
 ```
 
 **✅ GOOD - Simple, direct, focused:**
 ```cpp
-TEST_CASE("Timeout - rollover test") {
+FL_TEST_CASE("Timeout - rollover test") {
     // Test critical rollover: starts before 0xFFFFFFFF, ends after 0x00000000
     uint32_t start = 0xFFFFFF00;
     Timeout timeout(start, 512);
 
-    CHECK_FALSE(timeout.done(start));
-    CHECK(timeout.done(start + 512));  // Works across rollover
+    FL_CHECK_FALSE(timeout.done(start));
+    FL_CHECK(timeout.done(start + 512));  // Works across rollover
 }
 ```
 
@@ -439,7 +426,7 @@ When updating existing tests that violate these principles:
 using namespace fl;
 
 
-TEST_CASE("New test - fill in") {
+FL_TEST_CASE("New test - fill in") {
 
 }
 ```
@@ -460,20 +447,20 @@ TEST_CASE("New test - fill in") {
 For test files in `tests/**/*`, use an **anonymous namespace** named after the test:
 
 ```cpp
-// File: tests/unit/fl/chipsets/test_ucs7604.cpp
+// File: tests/unit/fl/chipsets/ucs7604.cpp
 
 #include "test.h"
 #include "FastLED.h"
 
 using namespace fl;
 
-namespace {  // Anonymous namespace for test_ucs7604
+namespace {  // Anonymous namespace for ucs7604
 
 // Helper functions and test fixtures specific to this test
 class MockController { /*...*/ };
 void helperFunction() { /*...*/ }
 
-TEST_CASE("UCS7604 - feature test") {
+FL_TEST_CASE("UCS7604 - feature test") {
     // Test implementation
 }
 

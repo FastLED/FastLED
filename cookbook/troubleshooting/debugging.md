@@ -120,7 +120,7 @@ void setup() {
 
 **Memory guidelines:**
 - Each LED = 3 bytes (RGB)
-- Arduino Uno: 2KB total RAM (max ~500-600 LEDs after overhead)
+- Arduino Uno: 2KB total RAM (at most ~500 LEDs after overhead)
 - Arduino Mega: 8KB total RAM (max ~2000 LEDs after overhead)
 - ESP32/ESP8266: Much more RAM available
 
@@ -192,23 +192,17 @@ void loop() {
 
 ## Check for Data Corruption
 
-Verify LED data array hasn't been corrupted:
+A buffer overrun (writing past `leds[NUM_LEDS - 1]`) corrupts whatever follows the array. Catch it by allocating one extra guard pixel that no effect should touch:
 
 ```cpp
-void validateLEDData() {
-    bool hasError = false;
+CRGB leds[NUM_LEDS + 1];               // last element is the guard
+const CRGB GUARD(1, 2, 3);
 
-    for (int i = 0; i < NUM_LEDS; i++) {
-        // Check for impossible values
-        if (leds[i].r > 255 || leds[i].g > 255 || leds[i].b > 255) {
-            Serial.print("ERROR at LED ");
-            Serial.println(i);
-            hasError = true;
-        }
-    }
+// in setup():  leds[NUM_LEDS] = GUARD;  and pass NUM_LEDS to addLeds()
 
-    if (!hasError) {
-        Serial.println("LED data OK");
+void checkGuard() {
+    if (leds[NUM_LEDS] != GUARD) {
+        Serial.println("ERROR: something wrote past the end of leds[]");
     }
 }
 ```
@@ -280,17 +274,12 @@ void hardwareTest() {
 Check for timing problems with animations:
 
 ```cpp
-unsigned long lastFrameTime = 0;
 unsigned long frameCount = 0;
 
 void loop() {
-    unsigned long now = millis();
-    unsigned long frameTime = now - lastFrameTime;
-    lastFrameTime = now;
-
     EVERY_N_SECONDS(5) {
         Serial.print("Average frame time: ");
-        Serial.print(frameTime);
+        Serial.print(frameCount ? 5000 / frameCount : 0);
         Serial.println("ms");
 
         Serial.print("Frames in 5 sec: ");
@@ -353,4 +342,4 @@ void loop() {
 
 - [Common Issues](common-issues.md) - Quick fixes for frequent problems
 - [Hardware Problems](hardware.md) - Hardware-specific troubleshooting
-- [Main Cookbook](../COOKBOOK.md) - Complete FastLED guide
+- [Main Cookbook](../README.md) - Complete FastLED guide

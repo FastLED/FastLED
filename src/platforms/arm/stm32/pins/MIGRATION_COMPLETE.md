@@ -1,5 +1,7 @@
 # STM32 Pins Directory Reorganization - COMPLETE
 
+> Status: historical working note from 2026-01-27. G0 and U5 support was added later; see [README.md](README.md) for the current layout.
+
 **Date:** 2026-01-27
 **Status:** ✅ All phases complete
 **Result:** 90% code duplication eliminated, 14 boards migrated, extensible architecture
@@ -239,7 +241,6 @@ uv run ci/ci-compile.py stm32f411ce --examples Blink
 - **Architecture guide:** `src/platforms/arm/stm32/pins/README.md`
 - **BRR vs BSRR discussion:** https://www.eevblog.com/forum/microcontrollers/bsrr-in-stm32f4xx-h/
 - **ST Community:** https://community.st.com/t5/stm32-mcus-products/rm0385-has-references-to-nonexistent-gpiox-brr-register/td-p/138531
-- **Original plan:** `src/platforms/arm/stm32/pins/PLAN.md` (if exists)
 
 ## Conclusion
 

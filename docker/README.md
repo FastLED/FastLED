@@ -13,7 +13,7 @@ use native fbuild and do not pull or build this image.
 - `ci/docker_utils/Dockerfile.avr8js` — image definition.
 - `ci/docker_utils/avr8js_docker.py` — Python runner (`DockerAVR8jsRunner`).
 
-See `ci/docker_utils/README.md` for the runner API.
+See `ci/docker_utils/avr8js/README.md` for the runner API.
 
 ### 2. VS Code DevContainer (`.devcontainer/`)
 

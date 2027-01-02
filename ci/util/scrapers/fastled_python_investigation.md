@@ -1,9 +1,12 @@
 # FastLED Python Code Investigation
 
+> Historical snapshot (2025). Dependencies, example internals and results below
+> describe the tree at that time and may no longer match.
+
 ## Overview
 This document summarizes the investigation of existing Python code in the FastLED project, particularly focusing on Playwright integration and web scraping capabilities for the FastLED online tool.
 
-**Location**: All scripts are located in the `ci/ci/scrapers/` directory, organized within the CI infrastructure alongside the existing testing infrastructure, including the original Playwright implementation in `ci/wasm_test.py`.
+**Location**: All scripts are located in the `ci/util/scrapers/` directory, organized within the CI infrastructure alongside the existing testing infrastructure, including the original Playwright implementation in `ci/wasm_test.py`.
 
 ## Existing Python Infrastructure
 
@@ -11,11 +14,10 @@ This document summarizes the investigation of existing Python code in the FastLE
 The project already includes comprehensive dependencies for development and testing:
 - **Playwright**: `playwright` - for browser automation
 - **Testing**: `pytest`, `pytest-xdist` for parallel testing
-- **FastLED**: `fastled>=1.2.26` - the FastLED Python package
-- **FastLED WASM**: `fastled-wasm` - WebAssembly support
+- **FastLED**: `fastled` - the FastLED Python package
 - **HTTP Client**: `httpx` - for HTTP requests
-- **Build Tools**: `uv`, `ziglang`, `ninja`
-- **Code Quality**: `ruff`, `mypy`, `pyright`, `clang-format`, `isort`, `black`
+- **Build Tools**: `uv`, `ninja`
+- **Code Quality**: `ruff`, `clang-format`
 
 ### Existing Playwright Implementation (`ci/wasm_test.py`)
 
@@ -50,7 +52,7 @@ The project includes a comprehensive MCP (Model Context Protocol) server with to
 ## FestivalStick Example Analysis
 
 ### Core Functionality
-The FestivalStick example (`examples/FestivalStick/`) is a sophisticated LED pattern demo featuring:
+The FestivalStick example (`examples/FestivalStick/`, code in `curr.h`) is a sophisticated LED pattern demo featuring:
 
 1. **Corkscrew LED Mapping**: 
    - 19.25 turns, 288 LEDs
@@ -160,7 +162,7 @@ fl::ScreenMap corkscrewScreenMap = corkscrew.toScreenMap(0.2f);
 
 ## Results
 
-✅ **Successfully captured screenshot**: `ci/ci/scrapers/screenshots/festival_stick_20250620_224055.png` (82KB)
+✅ **Successfully captured screenshot**: `ci/util/scrapers/screenshots/festival_stick_20250620_224055.png` (82KB)
 
 The script successfully:
 1. Navigated to https://fastled.onrender.com/docs
@@ -170,28 +172,24 @@ The script successfully:
 
 ## Files Created/Modified
 
-- `ci/ci/scrapers/scrape_festival_stick.py` - Main web scraping script with Playwright automation
-- `ci/ci/scrapers/run_fastled_scraper.py` - Utility script for easy execution with different configurations
-- `ci/ci/scrapers/screenshots/` - Directory containing captured images
-- `ci/ci/scrapers/screenshots/festival_stick_20250620_224055.png` - Successfully captured screenshot (82KB)
-- `ci/ci/scrapers/fastled_python_investigation.md` - This documentation file
+- `ci/util/scrapers/scrape_festival_stick.py` - Main web scraping script with Playwright automation
+- `ci/util/scrapers/run_fastled_scraper.py` - Utility script for easy execution with different configurations
+- `ci/util/scrapers/screenshots/` - Directory containing captured images
+- `ci/util/scrapers/screenshots/festival_stick_20250620_224055.png` - Successfully captured screenshot (82KB)
+- `ci/util/scrapers/fastled_python_investigation.md` - This documentation file
 
 ## Usage Examples
 
 ```bash
 # Run the scraper directly from project root
-uv run ci/ci/scrapers/scrape_festival_stick.py
+uv run ci/util/scrapers/scrape_festival_stick.py
 
-# Use the utility script with options
-uv run ci/ci/scrapers/run_fastled_scraper.py --example FestivalStick --headless --timeout 60
-
-# Make scripts executable and run from project root
-chmod +x ci/ci/scrapers/scrape_festival_stick.py ci/ci/scrapers/run_fastled_scraper.py
-./ci/ci/scrapers/scrape_festival_stick.py
-./ci/ci/scrapers/run_fastled_scraper.py --help
+# Use the utility script. It accepts --example, --headless and --timeout but
+# does not pass them on: the scraper always opens a visible browser.
+uv run python ci/util/scrapers/run_fastled_scraper.py --help
 
 # Or run from within the scrapers directory
-cd ci/ci/scrapers
+cd ci/util/scrapers
 uv run scrape_festival_stick.py
 uv run run_fastled_scraper.py --help
 ```

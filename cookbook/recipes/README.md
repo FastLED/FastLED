@@ -34,6 +34,7 @@ Each recipe is designed to be copied directly into your Arduino sketch. They ass
 #include <FastLED.h>
 
 #define NUM_LEDS 60
+#define DATA_PIN 5
 CRGB leds[NUM_LEDS];
 
 void setup() {

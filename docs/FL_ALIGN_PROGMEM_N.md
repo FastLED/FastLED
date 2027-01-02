@@ -10,20 +10,21 @@
 #include "fastled_progmem.h"
 
 // Traditional 4-byte alignment (safe default)
-FL_ALIGN_PROGMEM(4) const uint32_t lookup_table[256] = { ... };
+FL_ALIGN_PROGMEM(4) const uint32_t lookup_table[256] FL_PROGMEM = { ... };
 
 // Cache-line optimized 64-byte alignment
-FL_ALIGN_PROGMEM(64) const uint32_t optimized_lut[256] = { ... };
+FL_ALIGN_PROGMEM(64) const uint32_t optimized_lut[256] FL_PROGMEM = { ... };
 ```
 
 ## Platform Behavior
 
-| Platform | Behavior | Rationale |
-|----------|----------|-----------|
-| **x86/WASM** | Uses `alignas(N)` for full N-byte alignment | Cache-line optimization improves performance |
-| **ESP32/ESP8266** | Uses `__attribute__((aligned(N)))` | Supports cache-line optimization |
-| **ARM (STM32)** | Uses `__attribute__((aligned(N)))` | Modern ARM benefits from cache alignment |
-| **AVR** | Limited to 4-byte alignment | PROGMEM is flash memory, larger alignment doesn't help |
+| Platform | Expansion |
+|----------|-----------|
+| **Host / x86** (`platforms/null_progmem.h`) | `__attribute__((aligned(N)))` |
+| **WASM** (`platforms/wasm/js_progmem.h`) | `__attribute__((aligned(N)))` |
+| **ARM, ESP32** | `__attribute__((aligned(N)))` |
+| **ESP8266** (`platforms/esp/8266/progmem_esp8266.h`) | Always 4-byte alignment, whatever `N` is |
+| **AVR** | Expands to nothing |
 
 ## Use Cases
 
@@ -33,7 +34,7 @@ For frequently accessed lookup tables, 64-byte alignment ensures the entire arra
 
 ```cpp
 // Sin/Cos LUT with cache-line optimization
-FL_ALIGN_PROGMEM_N(64) const int32_t sinQuarterLut[130] = {
+FL_ALIGN_PROGMEM(64) const int32_t sinQuarterLut[130] = {
     0, 52705570,
     52700279, 52689696,
     // ... 520 bytes total, fits in ~8 cache lines
@@ -56,7 +57,7 @@ struct AnimationState {
 };
 
 // Ensure each state fits in a single cache line
-FL_ALIGN_PROGMEM_N(64) const AnimationState states[16] = { ... };
+FL_ALIGN_PROGMEM(64) const AnimationState states[16] = { ... };
 ```
 
 ### 3. SIMD-Friendly Alignment
@@ -65,28 +66,25 @@ For vectorized operations:
 
 ```cpp
 // 32-byte alignment for AVX2 (256-bit SIMD)
-FL_ALIGN_PROGMEM_N(32) const uint8_t simd_data[256] = { ... };
+FL_ALIGN_PROGMEM(32) const uint8_t simd_data[256] = { ... };
 ```
 
 ## Migration from Old API
 
-The old non-parametrized `FL_ALIGN_PROGMEM` has been replaced with `FL_ALIGN_PROGMEM(N)`:
+The macro takes the alignment as a parameter; always specify it:
 
 ```cpp
-// Old API (deprecated):
-// FL_ALIGN_PROGMEM const uint32_t data[4] = { ... };
-
-// New API (always specify alignment):
-FL_ALIGN_PROGMEM(4) const uint32_t data[4] = { ... };
+FL_ALIGN_PROGMEM(4) const uint32_t data[4] FL_PROGMEM = { ... };
 ```
 
 ## Implementation Details
 
-### Main Header (src/fastled_progmem.h)
+The generic definition is in `src/fastled_progmem.h`, used when no platform
+header has defined the macro first:
 
 ```cpp
 #ifndef FL_ALIGN_PROGMEM
-#if defined(FL_IS_ARM) || defined(ESP32)
+#if defined(FL_IS_ARM) || defined(ESP32) || defined(FASTLED_DOXYGEN)
 #define FL_ALIGN_PROGMEM(N)  __attribute__ ((aligned (N)))
 #else
 #define FL_ALIGN_PROGMEM(N)
@@ -94,39 +92,13 @@ FL_ALIGN_PROGMEM(4) const uint32_t data[4] = { ... };
 #endif
 ```
 
-### Platform-Specific Implementations
+## Example in the Tree
 
-Each platform header defines `FL_ALIGN_PROGMEM_N(N)`:
+`src/fl/math/sin32.cpp.hpp` aligns its lookup table with
+`FL_ALIGN_PROGMEM(64)`.
 
-- **null_progmem.h** (x86/WASM): `__attribute__((aligned(N)))`
-- **progmem_esp8266.h**: `__attribute__((aligned(N)))`
-- **progmem_stm32_*.h**: `__attribute__((aligned(N)))`
-- **wasm/js_progmem.h**: `__attribute__((aligned(N)))`
-
-## Performance Example
-
-From the sincos32_simd optimization (see `.loop/log.txt` lines 531-537):
-
-> 💬 I see that `FL_ALIGN_PROGMEM` provides 4-byte alignment on some platforms but is empty on x86. For cache-line optimization on x86, we'd want 64-byte alignment.
-
-**Potential speedup**: 10-15% for cache-line aligned LUTs in hot paths.
-
-## Testing
-
-The feature is tested in `tests/unit/misc/test_progmem_coverage.cpp`:
-
-```cpp
-// 4-byte aligned (default)
-FL_ALIGN_PROGMEM(4) static const uint32_t test_data[4] = { ... };
-
-// 64-byte aligned (cache-optimized)
-FL_ALIGN_PROGMEM(64) static const uint32_t test_data_64[16] = { ... };
-```
-
-Run the test:
-```bash
-bash test test_progmem_coverage --cpp
-```
+The 10-15% speedup mentioned above for cache-line aligned LUTs in hot paths is
+an estimate; measure with `bash profile <function>`.
 
 ## When to Use
 

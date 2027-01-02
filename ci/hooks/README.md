@@ -48,7 +48,7 @@ The hook blocks these commands to prevent bypassing the build system. Use the re
 | `g++` | Compiler | ❌ **Not supported** | FastLED requires Clang 21.1.5 - GCC is not supported |
 | `gdb` | Debugger | `clang-tool-chain-lldb` | Use FastLED's LLDB wrapper for debugging |
 | `lldb` | Debugger | `clang-tool-chain-lldb` | Use FastLED's LLDB wrapper for debugging |
-| legacy board build tool CLI | Build Tool | `bash compile`, `bash debug`, `bash autoresearch` | The legacy board build tool is banned repo-wide; fbuild is the only backend |
+| The banned board build tool (names in `ci/lint/banned_build_tools.py`) | Build Tool | `bash compile`, `bash debug`, `bash autoresearch` | Banned repo-wide; fbuild is the only board build backend |
 
 **Key Points:**
 - ✅ **Build Tools (ninja/meson)**: Always use `bash test` - the build system manages these internally
@@ -71,6 +71,19 @@ The hook also blocks dangerous patterns:
 - `--no-fingerprint` - Use `bash test --clean` instead
 
 **Rationale:** Makes builds 10-100x slower. Fingerprint cache is reliable and tracks changes correctly.
+
+#### Wrong Python Invocation
+- `uv run python test.py` - Use `bash test` or `uv run test.py` instead
+
+#### Full-Suite Debug Runs
+- `bash test --debug` with no test name - Run `bash test --debug TestName` for one test, or `bash test` for the full suite in quick mode
+
+**Rationale:** Sanitizer builds of the full suite are very slow. `bash test --debug TestName` is allowed.
+
+#### PowerShell SerialPort
+- `powershell ... System.IO.Ports.SerialPort` - Use `uv run fbuild serial probe read <port>` to read output. `bash autoresearch <board>` builds and flashes firmware first, so use it only when you mean to replace what is on the board
+
+**Rationale:** FastLED #3336. PowerShell's SerialPort defaults DTR/RTS to false, which silently drops bytes from USB-VCOM bridges.
 
 #### Build Commands in Command Chains
 - ` meson ` anywhere in command - Use `bash test` instead
@@ -112,8 +125,8 @@ clang++ test.cpp -o test.exe
 
 The hook has been tested with:
 
-✅ All forbidden commands (ninja, meson, clang, clang++, gcc, g++, gdb, lldb, and the legacy board build tool CLI)
-✅ All forbidden patterns (cache deletion, --no-fingerprint, ZCCACHE_DISABLE)
+✅ All forbidden commands (ninja, meson, clang, clang++, gcc, g++, gdb, lldb, and the banned board build tool)
+✅ All forbidden patterns (cache deletion, --no-fingerprint, `uv run python test.py`, full-suite `bash test --debug`, PowerShell SerialPort, `ZCCACHE_DISABLE`)
 ✅ Environment variable override works
 ✅ Normal commands pass through
 

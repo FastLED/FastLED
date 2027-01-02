@@ -14,6 +14,8 @@ Arguments: $ARGUMENTS
 uv run ci/tools/gh_debug.py $ARGUMENTS
 ```
 
+The script requires a run ID or URL. With no argument, first find one with `gh run list --status failure --limit 1`.
+
 This script:
 - **Tries build-summary artifacts first** (small, focused files uploaded by CI — much faster)
 - Falls back to streaming full logs if no summary artifact is available

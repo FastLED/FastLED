@@ -6,9 +6,9 @@ This module provides a simple, fluent HTTP fetch API for FastLED WASM applicatio
 
 ## Features
 
-- **Cross-Platform API**: Unified `fl/fetch.h` header works on WASM and Arduino platforms
-- **Simple Function Interface**: `fl::fetch(url, callback)` - no platform-specific code needed
-- **Fluent API**: Advanced `fetch.get(url).response(callback)` interface for WASM builds
+- **Cross-Platform API**: `fl/net/http/fetch.h` works on WASM and other platforms
+- **Simple Function Interface**: `fl::net::http::fetch(url, callback)`
+- **Fluent API**: `fl::wasm_fetch.get(url).response(callback)` for WASM builds
 - **Concurrent Requests**: Full support for multiple simultaneous HTTP requests (WASM only)
 - **Thread Safety**: Uses mutex-protected request ID system for safe concurrent access
 - **JavaScript Native**: Uses browser's native `fetch()` for maximum compatibility
@@ -21,36 +21,47 @@ This module provides a simple, fluent HTTP fetch API for FastLED WASM applicatio
 
 ### Cross-Platform API (Recommended)
 
+Use `https://` in WASM builds. The browser handles TLS, and it blocks `http://`
+requests from a page that was itself loaded over HTTPS. Native builds have no TLS
+and send plain HTTP even for an `https://` URL, so use an `http://` endpoint there.
+
 ```cpp
-#include "fl/fetch.h"
+#include "FastLED.h"
+#include "fl/net/http/fetch.h"
+
+#ifdef FL_IS_WASM
+const char* const URL = "https://httpbin.org/json";
+#else
+const char* const URL = "http://httpbin.org/json";  // native fetch has no TLS
+#endif
 
 void setup() {
-    // Simple cross-platform fetch - works on WASM and Arduino!
-    fl::fetch("https://httpbin.org/json", [](const fl::response& resp) {
+    fl::net::http::fetch(URL, [](const fl::net::http::Response& resp) {
         if (resp.ok()) {
-            FL_WARN("✅ Success: " << resp.text());
+            FL_WARN("Success: " << resp.text());
         } else {
-            FL_WARN("❌ Error: " << resp.text());
+            FL_WARN("Error: " << resp.text());
         }
     });
 }
 
 void loop() {
-    // FastLED loop continues normally
-    // On WASM: Fetch responses are handled asynchronously via JavaScript
-    // On Arduino: Immediate error response (no network blocking)
+    fl::task::run();  // native builds pump the request from the task scheduler
+    // On WASM, responses arrive asynchronously via JavaScript.
+    // On platforms without networking, the callback gets an immediate error response.
 }
 ```
 
 ### WASM-Specific API (Advanced)
 
 ```cpp
+#include "FastLED.h"
+#include "fl/net/http/fetch.h"
 #include "platforms/wasm/js_fetch.h"  // WASM only
 
 void setup() {
-    // WASM-only fluent API
-    fl::fetch.get("https://httpbin.org/json")
-        .response([](const fl::response& resp) {
+    fl::wasm_fetch.get("https://httpbin.org/json")
+        .response([](const fl::net::http::Response& resp) {
             FL_WARN("Response received: " << resp.text());
         });
 }
@@ -60,37 +71,26 @@ void setup() {
 
 ```cpp
 void setup() {
-    // Multiple requests can be made simultaneously - each gets a unique ID
-    
-    fl::fetch.get("https://httpbin.org/json")
-        .response([](const fl::response& resp) {
+    // Each request gets a unique ID; responses can arrive in any order.
+    fl::wasm_fetch.get("https://httpbin.org/json")
+        .response([](const fl::net::http::Response& resp) {
             FL_WARN("Request 1 completed: " << resp.text());
         });
-    
-    fl::fetch.get("https://fastled.io")
-        .response([](const fl::response& resp) {
+
+    fl::wasm_fetch.get("https://httpbin.org/uuid")
+        .response([](const fl::net::http::Response& resp) {
             FL_WARN("Request 2 completed: " << resp.text());
         });
-    
-    fl::fetch.get("https://httpbin.org/uuid")
-        .response([](const fl::response& resp) {
-            FL_WARN("Request 3 completed: " << resp.text());
-        });
-    
-    // All three requests run concurrently - responses can arrive in any order
-    // No race conditions or lost callbacks!
 }
 ```
 
 ### Error Handling
 
 ```cpp
-fl::fetch.get("https://invalid-url-that-fails.com/test")
-    .response([](const fl::response& resp) {
+fl::wasm_fetch.get("https://invalid-url-that-fails.com/test")
+    .response([](const fl::net::http::Response& resp) {
         if (!resp.ok()) {
             FL_WARN("Request failed: " << resp.text());
-        } else {
-            FL_WARN("Request succeeded: " << resp.text());
         }
     });
 ```
@@ -99,93 +99,64 @@ fl::fetch.get("https://invalid-url-that-fails.com/test")
 
 ### Architecture
 
-1. **C++ Request**: `fl::fetch.get(url).response(callback)` stores callback and calls JavaScript
-2. **JavaScript Fetch**: `EM_JS` function uses native `fetch()` API
+1. **C++ Request**: `fl::wasm_fetch.get(url).response(callback)` stores the callback and calls JavaScript
+2. **JavaScript Fetch**: `js_fetch_async()` in `platforms/wasm/compiler/js_library.js` uses the native `fetch()` API
 3. **Async Response**: JavaScript calls back to C++ via exported functions
-4. **C++ Callback**: Original user callback is invoked with response data
+4. **C++ Callback**: The user callback is invoked with the response
 
 ### Implementation Components
 
-- **`js_fetch.h`**: Header with fluent API classes (`Fetch`, `FetchRequest`)
-- **`js_fetch.cpp`**: Implementation with EM_JS bridge and C++ callbacks
-- **`js_fetch_async()`**: EM_JS function that performs JavaScript fetch with request ID
-- **`js_fetch_success_callback()`**: C++ function called by JavaScript on success (with request ID)
-- **`js_fetch_error_callback()`**: C++ function called by JavaScript on error (with request ID)
+- **`js_fetch.h`**: `WasmFetch` and `WasmFetchRequest`, plus the global `fl::wasm_fetch`
+- **`js_fetch.cpp.hpp`**: Callback storage and the C++ side of the bridge
+- **`js_fetch_async()`**: JavaScript library function (`addToLibrary`) that performs the fetch with a request ID
+- **`js_fetch_success_callback()`**: Called by JavaScript on success (with request ID)
+- **`js_fetch_error_callback()`**: Called by JavaScript on error (with request ID)
 
 ### Concurrent Request Architecture
 
-The fetch system uses a **unique request ID approach** with a **singleton callback manager** to enable multiple simultaneous requests:
-
-1. **Request ID Generation**: Each `fetch.get().response()` call generates a unique `uint32_t` request ID
-2. **Singleton Management**: A private `FetchCallbackManager` singleton handles all callback storage using `fl::Singleton<T>`
-3. **Thread-Safe Storage**: Callbacks are stored directly in `fl::hash_map<uint32_t, FetchResponseCallback>` with move semantics
-4. **JavaScript Coordination**: The EM_JS function receives the request ID and passes it to the JavaScript fetch
-5. **Response Routing**: JavaScript calls back to C++ with the request ID, allowing proper callback retrieval
-6. **Atomic Cleanup**: `takeCallback()` atomically moves and returns the callback via `fl::optional`, preventing race conditions
-
-```cpp
-// Internal singleton class for managing fetch callbacks (private to .cpp file)
-class FetchCallbackManager {
-public:
-    uint32_t generateRequestId();
-    void storeCallback(uint32_t request_id, FetchResponseCallback callback);  // move semantics
-    fl::optional<FetchResponseCallback> takeCallback(uint32_t request_id);    // move semantics
-private:
-    fl::hash_map<uint32_t, FetchResponseCallback> mPendingCallbacks;  // direct storage
-    fl::mutex mCallbacksMutex;
-    uint32_t mNextRequestId;
-};
-
-// Accessed via: fl::Singleton<FetchCallbackManager>::instance()
-```
-
-**Benefits over Global Callback:**
-- ✅ **Unlimited concurrent requests** (was: only 1 at a time)
-- ✅ **No race conditions** (was: 2nd request deleted 1st callback)
-- ✅ **Thread-safe access** (was: unsafe global state)
-- ✅ **Modern C++ memory management** (move semantics, no raw pointers/new/delete)
-- ✅ **Exception-safe** (RAII via fl::function and fl::optional)
-- ✅ **Same fluent API** (no breaking changes)
+Each request gets a unique `u32` ID. A private `WasmFetchCallbackManager` (accessed through `fl::Singleton`) keeps the pending callbacks in an `fl::flat_map` under an `fl::mutex`, and `takeCallback()` removes and returns a callback as an `fl::optional`.
 
 ### JavaScript Integration
 
-The implementation uses these key patterns:
-
 ```javascript
-// EM_JS function in C++
-EM_JS(void, js_fetch_async, (const char* url), {
-    fetch(UTF8ToString(url))
-        .then(response => response.text())
-        .then(text => {
-            // Call back to C++
-            Module._js_fetch_success_callback(stringToUTF8OnStack(text));
-        })
-        .catch(error => {
-            Module._js_fetch_error_callback(stringToUTF8OnStack(error.message));
-        });
-});
+// platforms/wasm/compiler/js_library.js (abridged)
+js_fetch_async: function(requestId, urlPtr) {
+  fetch(UTF8ToString(urlPtr))
+    .then(function(response) {
+      if (!response.ok) {
+        throw new Error('HTTP ' + response.status + ': ' + response.statusText);
+      }
+      return response.text();
+    })
+    .then(function(text) {
+      Module._js_fetch_success_callback(requestId, stringToUTF8OnStack(text));
+    })
+    .catch(function(error) {
+      Module._js_fetch_error_callback(requestId, stringToUTF8OnStack(error.message));
+    });
+},
 ```
 
 ```cpp
 // C++ callback functions exported to JavaScript
-extern "C" EMSCRIPTEN_KEEPALIVE void js_fetch_success_callback(const char* content);
-extern "C" EMSCRIPTEN_KEEPALIVE void js_fetch_error_callback(const char* error_message);
+extern "C" EMSCRIPTEN_KEEPALIVE void js_fetch_success_callback(fl::u32 request_id, const char* content);
+extern "C" EMSCRIPTEN_KEEPALIVE void js_fetch_error_callback(fl::u32 request_id, const char* error_message);
 ```
 
 ## Requirements
 
 ### Build Configuration
 
-The following Emscripten flags are required in `build_flags.toml`:
+The following Emscripten flags are set in `src/platforms/wasm/compiler/build_flags.toml`:
 
 ```toml
-# Export callback functions for JavaScript
+# Export callback functions for JavaScript (list abridged)
 "-sEXPORTED_FUNCTIONS=[..., '_js_fetch_success_callback', '_js_fetch_error_callback']"
 
-# Threading support for background worker execution
+# Threading support
 "-pthread"
-"-sUSE_PTHREADS=1"
 "-sPROXY_TO_PTHREAD"
+"-sPTHREAD_POOL_SIZE=4"
 ```
 
 **Note**: Asyncify flags are NOT required. FastLED WASM uses dedicated Web Workers (PROXY_TO_PTHREAD) for background execution, providing true threading without Asyncify's async emulation. Asyncify was removed in 2025-01 to reduce binary size (44.4% reduction) and fix audio reactive mode issues.
@@ -198,18 +169,19 @@ The following Emscripten flags are required in `build_flags.toml`:
 
 ## Example Projects
 
-- **`examples/Asio/Client/Client.ino`**: Comprehensive network testing with multiple fetch scenarios
+- **`examples/Asio/Client/Client.ino`**: Tutorial for the promise-based `fl::net::http::fetch_get()` API
 
 ## Platform Support
 
-- **WASM/Browser Only**: HTTP fetch is only available in WASM builds running in web browsers
-- **Arduino/Embedded**: Returns immediate error response (HTTP 501 "Not Implemented")
+- **WASM/Browser**: Uses the browser's `fetch()`
+- **Host builds with `FASTLED_HAS_NETWORKING`**: Uses native sockets
+- **Embedded without networking**: Immediate error response (HTTP 501 "Not Implemented")
 
 ## Limitations
 
-- **GET requests only**: Currently supports only HTTP GET method
-- **Text responses**: Optimized for text/JSON responses (binary support possible)
-- **WASM builds only**: No HTTP functionality on Arduino or other embedded platforms
+- **GET requests only** through `wasm_fetch` and the simple `fetch()` callback form
+- **Text responses**: The body is passed as a C string, so binary data is not supported
+- **Status codes**: In WASM, a successful response is reported as 200; failures are reported as status 0
 - **CORS dependent**: Cross-origin requests require proper CORS headers
 
 ## Error Types
@@ -218,11 +190,10 @@ The following Emscripten flags are required in `build_flags.toml`:
 - **HTTP Errors**: 4xx/5xx status codes with status text
 - **JavaScript Errors**: Malformed URLs, browser security restrictions
 
-All errors are delivered to the same callback with "Fetch Error:" prefix for easy identification.
+All WASM errors are delivered to the same callback with a "Fetch Error:" prefix in the body.
 
 ## Implementation Notes
 
 - **Memory Management**: Callbacks are automatically cleaned up after execution
-- **Thread Safety**: Uses single callback storage (one request at a time)
-- **Performance**: Zero-copy string handling where possible
-- **Debugging**: Comprehensive logging via `FL_WARN` for troubleshooting 
+- **Thread Safety**: Mutex-protected map of pending callbacks, one entry per request
+- **Debugging**: Comprehensive logging via `FL_WARN` for troubleshooting

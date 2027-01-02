@@ -26,29 +26,29 @@ uv run ci/setup-js-linting-fast.py
 ```
 
 This will:
-- Download Node.js binary to `.js-tools/node/`
-- Install ESLint to `.js-tools/node_modules/`
-- Create ESLint configuration in `.js-tools/.eslintrc.js`
-- Create fast linting script `.cache/js-tools/lint-js-fast`
+- Download the Node.js binary to `.cache/js-tools/node/`
+- Install ESLint to `.cache/js-tools/node_modules/`
+- Copy `src/platforms/wasm/compiler/.eslintrc.cjs` to `.cache/js-tools/`
+
+The lint script itself is `ci/lint-js-fast` (tracked in git). It runs ESLint and
+TypeScript type checking.
 
 ## Philosophy: Fast Only
 
-**JavaScript linting follows a "fast only" policy:**
-- ✅ **Fast linting available**: Uses Node.js + ESLint (~0.9 seconds)
-- ⚠️ **Fast linting unavailable**: Skips JavaScript linting entirely
-- ❌ **No slow fallback**: Fast linting or no linting at all
+There is one JavaScript linter (Node.js + ESLint, about 0.9 seconds) and no slow
+fallback. If ESLint is missing, `bash lint` runs the setup script and fails if
+the setup fails.
 
 ## Configuration
 
-The fast linter only checks for **critical runtime issues**:
-- `no-debugger` - Prevents debugger statements in production
-- `no-eval` - Prevents eval() security vulnerabilities
-
-**No style enforcement** - focuses on critical issues only for maximum speed.
+The rules live in `src/platforms/wasm/compiler/.eslintrc.cjs`. They include
+`no-debugger`, `no-eval`, `no-unused-vars`, `no-undef`, `eqeqeq`, `no-var`,
+`prefer-const` and `radix` as errors, plus warnings such as `complexity` and
+`max-len`.
 
 ## Integration
 
-JavaScript linting is included by default in `bash lint` when fast linting is available.
+JavaScript linting is included by default in `bash lint`.
 
 ## Performance
 

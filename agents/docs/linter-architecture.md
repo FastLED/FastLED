@@ -6,18 +6,17 @@
 
 The C++ linter is split between two cooperating tiers:
 
-1. **Rust crate `ci/lint_cpp_rs/`** — the default home for all new content-based / regex / line-state checkers. Ships as the `fastled-lint` binary. Files are read once and dispatched in parallel via `rayon` (`MultiCheckerFileProcessor::process_files_with_checkers` in `ci/lint_cpp_rs/src/lint_core/processor_registry_cli.rs`). ~60 checkers run in well under a second across the full src/, examples/, tests/ tree.
+1. **Rust crate `ci/lint_cpp_rs/`** — the default home for all new content-based / regex / line-state checkers. Ships as the `fastled-lint` binary. Files are read once and dispatched in parallel via `rayon` (`MultiCheckerFileProcessor::process_files_with_checkers` in `ci/lint_cpp_rs/src/lint_core/processor_registry_cli.rs`). 80+ checkers run in well under a second across the full src/, examples/, tests/ tree.
 2. **Python orchestrator `ci/lint_cpp/run_all_checkers.py`** — owns the small remaining set of Python-only checkers (see "When to still use Python"), invokes the Rust binary via `ci/lint_cpp/rust_bridge.py`, and merges results. Also hosts the AST ratchets and cross-file structural checks that cannot be expressed as single-file regex passes.
 
 The Python orchestrator is still the entrypoint `bash lint --cpp` calls, but the bulk of the work happens in Rust.
 
 ## How a Run Flows
 
-1. `bash lint --cpp` calls `uv run python -m ci.lint_cpp.run_all_checkers`.
+1. `bash lint --cpp` runs `uv run python ci/lint_cpp/run_all_checkers.py --rust` (`ci/lint/stage_impls.py`).
 2. The orchestrator calls `ci.lint_cpp.rust_binary_cache.ensure_rust_lint_binary()`, which rebuilds the `fastled-lint` binary only when crate sources changed (otherwise reuses the cached build).
 3. The orchestrator calls `run_rust_linter()` (in `rust_bridge.py`) to run the Rust binary in a single subprocess, parses its JSON output, and translates each `LintViolation` into the Python `CheckerResults` shape.
-4. The orchestrator strips Rust-handled checker classes from the Python `checkers_by_scope` table (`remove_rust_supported_checkers()` keyed on `RUST_SUPPORTED_CHECKERS`) so they don't run twice.
-5. The remaining Python-only checkers run, their results are merged with the Rust results, AST ratchets and cross-file passes are run last, and a single combined report is printed.
+4. The remaining Python-only checkers run, their results are merged with the Rust results, AST ratchets and cross-file passes are run last, and a single combined report is printed.
 
 ## Single-File Mode
 
@@ -82,7 +81,7 @@ impl FileContentChecker for YourRuleChecker {
 
 Helpers like `ends_with_any`, `is_under_dir`, `normalize_path`, `split_line_comment`, and `strip_string_literals` live in `ci/lint_cpp_rs/src/lint_core/`. Pre-compiled regexes go in `ci/lint_cpp_rs/src/lint_core/regexes.rs`.
 
-> **Crate layout note.** All `ci/lint_cpp_rs/src/lint_core/*.rs` helpers — plus the `FileContent` struct and the `FileContentChecker` trait — are declared with module-private visibility (`fn`, not `pub fn`). They reach your new checker only because `ci/lint_cpp_rs/src/lib.rs` `include!()`s every source file into a single compilation unit. Treat the whole crate as one big module: add new files under `ci/lint_cpp_rs/src/checkers/`, hook them up with another `include!()` in `lib.rs`, and rely on the existing helpers in-place — do not try to add `pub` qualifiers or import them via `use crate::...` paths. (See `ci/lint_cpp_rs/src/checkers/README.md` for the policy-area grouping.)
+> **Crate layout note.** All `ci/lint_cpp_rs/src/lint_core/*.rs` helpers — plus the `FileContent` struct and the `FileContentChecker` trait — are mostly module-private (`fn`, not `pub fn`; the trait and a few entry points are `pub`). They reach your new checker only because `ci/lint_cpp_rs/src/lib.rs` `include!()`s every source file into a single compilation unit. Treat the whole crate as one big module: add new files under `ci/lint_cpp_rs/src/checkers/`, hook them up with another `include!()` in `lib.rs`, and rely on the existing helpers in-place — do not try to add `pub` qualifiers or import them via `use crate::...` paths. (See `ci/lint_cpp_rs/src/checkers/README.md` for the policy-area grouping.)
 
 **b) Register it in `ci/lint_cpp_rs/src/lint_core/processor_registry_cli.rs`.** Add a short snake_case name and a class-style name in two places:
 
@@ -109,9 +108,7 @@ let mut checkers: Vec<(&'static str, Box<dyn FileContentChecker>)> = vec![
 ];
 ```
 
-**c) Add the class name to `RUST_SUPPORTED_CHECKERS` in `ci/lint_cpp/rust_bridge.py`.** This tells the Python orchestrator to skip any Python instance with that class name during the deprecation window. If there is no Python equivalent (a brand-new rule), still add the name — the set is the canonical list of "owned by Rust" checker classes.
-
-**d) Add an inline Rust unit test.** Follow the pattern in `ci/lint_cpp_rs/src/lint_core/tests.rs`:
+**c) Add an inline Rust unit test.** Follow the pattern in `ci/lint_cpp_rs/src/lint_core/tests.rs`:
 
 ```rust
 #[test]
@@ -140,20 +137,14 @@ The `file(path, content)` helper at the top of `tests.rs` constructs a `FileCont
 
 ```
 uv run python ci/lint_cpp/rust_binary_cache.py   # rebuild the cached binary
-bash lint --cpp                                   # full run, parity-checked
-```
-
-If a Python equivalent of your checker exists (a deprecation port), also run:
-
-```
-FL_LINT_AB=1 bash lint --cpp                      # A/B parity check vs Python oracle
+bash lint --cpp                                   # full run
 ```
 
 ## Why Rust?
 
-- **Speed**: the entire ~60-checker set runs in well under a second across src/, examples/, and tests/ — fast enough that `ci/hooks/lint-on-save.py` runs the full Rust suite per save.
+- **Speed**: the entire 80+ checker set runs in well under a second across src/, examples/, and tests/ — fast enough that `ci/hooks/lint-on-save.py` runs the full Rust suite per save.
 - **Parallelism**: file IO and per-file checker dispatch fan out over `rayon`'s worker pool with zero per-checker setup cost (`processor_registry_cli.rs::process_files_with_checkers`).
-- **Parity-tested**: every Rust checker was ported from the corresponding Python checker and validated under `FL_LINT_AB=1` until parity was clean. The `RUST_SUPPORTED_CHECKERS` set is the trust boundary.
+- **Parity-tested**: every ported checker was validated against its Python original before the original was retired.
 
 ## When to still use Python
 

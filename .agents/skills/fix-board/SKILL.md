@@ -18,7 +18,7 @@ Automatically run the three-phase device workflow (Compile, Upload, Monitor), di
 ## Using debug_attached.py
 
 ```bash
-uv run ci/debug_attached.py esp32dev --timeout 10 --fail-on PANIC --fail-on "guru meditation"
+uv run ci/debug_attached.py <sketch> --env esp32dev --timeout 10 --fail-on PANIC --fail-on "guru meditation"
 ```
 
 ## What Gets Fixed Automatically

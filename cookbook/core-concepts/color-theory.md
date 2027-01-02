@@ -143,9 +143,14 @@ CHSV hsv = CHSV(128, 255, 255);
 leds[0] = hsv;  // Automatic conversion
 ```
 
-### RGB to HSV (Manual)
+### RGB to HSV (Approximate)
 
-FastLED doesn't provide RGB-to-HSV conversion. If needed, use HSV from the start or implement your own converter.
+There is no automatic conversion, but `rgb2hsv_approximate()` gives an approximate result. It is lossy, so keep colors in HSV if you need to change their hue later.
+
+```cpp
+CRGB rgb = CRGB(200, 40, 90);
+CHSV approx = rgb2hsv_approximate(rgb);
+```
 
 ## Practical Examples
 
@@ -192,7 +197,7 @@ void fadeToWhite() {
 ```cpp
 CRGB color1 = CRGB(100, 0, 0);   // Dim red
 CRGB color2 = CRGB(0, 100, 0);   // Dim green
-CRGB result = color1 + color2;   // Yellow (200, 100, 0)
+CRGB result = color1 + color2;   // Dim yellow (100, 100, 0)
 ```
 
 ### Blending
@@ -202,10 +207,10 @@ CRGB color1 = CRGB::Red;
 CRGB color2 = CRGB::Blue;
 
 // Blend 50/50
-CRGB result = blend(color1, color2, 128);  // Purple
+CRGB half = blend(color1, color2, 128);  // Purple
 
 // Blend 75% color2, 25% color1
-CRGB result = blend(color1, color2, 192);
+CRGB mostlyBlue = blend(color1, color2, 192);
 ```
 
 ## Named Colors
@@ -255,7 +260,7 @@ leds[0] = CRGB(255, 64, 32);  // Specific amber color
 // AVOID: Converting back and forth
 CHSV hsv = CHSV(128, 255, 255);
 CRGB rgb = hsv;  // Convert to RGB
-CHSV hsv2 = rgb;  // Can't convert back easily!
+CHSV hsv2 = rgb;  // Compile error: no implicit RGB-to-HSV conversion
 
 // BETTER: Stay in one model when possible
 ```

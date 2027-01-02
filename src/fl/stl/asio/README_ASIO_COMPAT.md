@@ -1,6 +1,7 @@
 # FastLED ↔ Asio Compatibility Layer
 
 FastLED's networking types are designed to be portable to/from Boost.Asio code.
+The `fl::asio::ip::tcp` socket and acceptor exist only when `FASTLED_HAS_NETWORKING` is defined.
 This document maps Asio concepts to their FastLED equivalents.
 
 ## Type Mapping
@@ -19,8 +20,8 @@ This document maps Asio concepts to their FastLED equivalents.
 
 | Asio | FastLED |
 |------|---------|
-| `io_context::run()` | `AsyncManager::update_all()` |
-| `io_context::poll()` | `async_run()` |
+| `io_context::run()` | call `fl::task::run()` repeatedly |
+| `io_context::poll()` | `fl::task::run(0)` |
 | `socket.connect(ep)` | `socket.connect(ep)` |
 | `socket.close()` | `socket.close()` |
 | `socket.shutdown()` | `socket.shutdown()` |
@@ -32,6 +33,15 @@ This document maps Asio concepts to their FastLED equivalents.
 | `acceptor.open(ep)` | `acceptor.open(port)` |
 | `acceptor.listen(backlog)` | `acceptor.listen(backlog)` |
 | `acceptor.accept(peer)` | `acceptor.accept(peer)` |
+
+### `async_*` methods are not asynchronous yet
+
+The `async_*` methods have Asio's signatures but not its behavior. Each one makes a single synchronous call and runs the handler before it returns. Nothing is queued, and `fl::task::run()` does not drive them.
+
+- **`async_read_some`, `async_write_some`, `async_accept`**: do not wait. If the socket is not ready, the handler gets `errc::would_block` at once, where Asio would wait for readiness. Call again later to retry.
+- **`async_connect`**: blocks the caller through DNS lookup and the TCP handshake, up to the operating system's connect timeout.
+- **Partial transfers**: Asio's `async_read` and `async_write` loop until the whole buffer is transferred. These make one attempt and may transfer less, so check `bytes_transferred`.
+- **Re-entrancy**: the handler runs on the caller's stack, so a handler that starts the next operation recurses.
 
 ## Completion Handler Signatures
 
@@ -54,14 +64,14 @@ if (ec) {
 if (ec.code == fl::asio::errc::would_block) { ... }
 if (ec.code == fl::asio::errc::eof) { ... }
 
-// Convert to/from fl::Error
-fl::Error err = ec.to_error();
+// Convert to/from fl::task::Error
+fl::task::Error err = ec.to_error();
 fl::asio::error_code ec2 = fl::asio::error_code::from_error(err);
 ```
 
 ## What's NOT Ported (By Design)
 
-- **No `io_context`** — FastLED's `AsyncManager` + `Scheduler` fill this role
+- **No `io_context`** — `fl::task::run()` (executor + scheduler) fills this role
 - **No completion tokens** — Template metaprogramming too heavy for embedded
 - **No strand** — FastLED is single-threaded per task
 - **No SSL/TLS** — Out of scope

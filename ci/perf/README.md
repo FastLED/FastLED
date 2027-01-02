@@ -80,29 +80,22 @@ uv run python ci/perf/compile_perf.py --threshold=100
 ## GitHub Action
 
 The `.github/workflows/header-perf.yml` workflow:
-- Runs on pushes to master/main that modify header files
-- Runs on pull requests that modify header files
-- Posts performance report as PR comment
+- Runs on pushes to master/main that modify `src/**/*.h` or `src/**/*.hpp` (or the workflow itself)
+- Can be started manually (`workflow_dispatch`); it does not run on pull requests
 - Uploads detailed reports as artifacts
 - Fails if performance exceeds thresholds
 
 ## Thresholds
 
-Current thresholds from `thresholds.json` (ALL thresholds check **CUMULATIVE** times):
+`thresholds.json` currently contains one enforced threshold:
 
-- **Total compile time**: 2000ms max
-- **Header warning threshold**: 50ms cumulative (warns if any header's total include time exceeds this)
-- **Header error threshold**: 150ms cumulative (fails if any header's total include time exceeds this)
-- **Template instantiation**: <15% of total time
-- **Known slow headers**: Specific cumulative thresholds for headers we're actively tracking:
-  - `FastLED.h`: 2000ms cumulative (main user-facing header)
-  - `controller.h`: 900ms cumulative
-  - `cpixel_ledcontroller.h`: 900ms cumulative
-  - `pixeltypes.h`: 800ms cumulative
-  - `fl/str.h`: 650ms cumulative
-  - `crgb.hpp`: 650ms cumulative
+- **`total_compile_time_ms`: 2000** - the only value `--check-thresholds` enforces (`ci/perf/thresholds.json`; `check_thresholds()` at `ci/perf/compile_perf.py:621`). It is checked against the cumulative total.
 
-**Note**: All thresholds are for cumulative times (including nested headers) to reflect real user compilation experience.
+The per-header highlight (`--threshold=MS`, default 50 ms, `compile_perf.py:322`) and the
+150 ms / 50 ms per-header warnings (`compile_perf.py:510-513`) are reported only; they are
+not enforced. Per-header and template-share limits are not in `thresholds.json`.
+
+**Note**: The header times reported here are cumulative (including nested headers) to reflect real user compilation experience.
 
 ## Example Output
 
@@ -165,10 +158,9 @@ PERFORMANCE FLAGS
 ## Integration with CI
 
 The GitHub Action automatically:
-1. Runs on header changes
-2. Posts performance reports to PRs
-3. Uploads artifacts
-4. Checks thresholds and fails if exceeded
+1. Runs on header changes pushed to master/main
+2. Uploads artifacts
+3. Checks thresholds and fails if exceeded
 
 ## Future Enhancements
 

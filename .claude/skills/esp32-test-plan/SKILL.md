@@ -3,7 +3,6 @@ name: esp32-test-plan
 description: Generate a structured multi-layer test plan for FastLED changes targeting ESP32. Covers host unit tests, WASM compile checks, platform compile checks, and hardware validation. Use after defining an implementation contract, before writing any code.
 argument-hint: <feature or change description>
 context: fork
-agent: esp32-test-plan-agent
 ---
 
 Generate a comprehensive test plan for a FastLED ESP32 change, covering all applicable testing layers from host logic to hardware validation.
@@ -96,7 +95,7 @@ bash lint
 # Hardware validation (requires connected ESP32)
 bash autoresearch --rmt          # For RMT-based LED drivers
 bash autoresearch --spi          # For SPI-based LED drivers
-bash autoresearch --parlio       # For PARLIO (ESP32-S3 parallel)
+bash autoresearch --parlio       # For PARLIO (ESP32-P4/C6/H2/C5 parallel)
 ```
 
 ## Step 4: Writing Host Unit Tests for FastLED
@@ -118,13 +117,13 @@ using namespace fl;
 
 namespace {
 
-TEST_CASE("MyFeature - basic operation") {
+FL_TEST_CASE("MyFeature - basic operation") {
     MyFeature f;
     FL_CHECK_EQ(f.compute(0), 0);
     FL_CHECK_EQ(f.compute(255), 255);
 }
 
-TEST_CASE("MyFeature - boundary values") {
+FL_TEST_CASE("MyFeature - boundary values") {
     MyFeature f;
     FL_REQUIRE_TRUE(f.compute(256) <= 255); // no overflow
 }

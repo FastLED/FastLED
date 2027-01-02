@@ -4,6 +4,8 @@
 
 This document defines the hardware resource allocation strategy for STM32 parallel SPI implementations. It covers Timer, DMA, and GPIO resource requirements, allocation strategies, and platform-specific considerations for all STM32 variants.
 
+> **Status:** design guide and allocation plan, not a description of finished drivers. Today only `SpiHw2` (dual) has a hardware implementation, on stream-based DMA families (F2/F4/F7/H7/L4). `SpiHw4` and `SpiHw8` `begin()` return `false`. Where this document and `drivers/` or `stm32_capabilities.h` differ, the code is correct.
+
 ## Table of Contents
 
 1. [Resource Requirements Summary](#resource-requirements-summary)
@@ -125,21 +127,13 @@ sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
 
 ### DMA Controllers Overview
 
-**STM32F1/F4/G4/L4:**
-- 2 DMA controllers (DMA1, DMA2)
-- 8 streams/channels each
-- **Total: 16 DMA channels**
+As described by `stm32_capabilities.h`:
 
-**STM32H7:**
-- 2 MDMA controllers
-- 16 channels each
-- DMAMUX for flexible request routing
-- **Total: 32 DMA channels** (more flexible)
+**Stream-based (F2/F4/F7/H7/L4):** DMA1 and DMA2, 8 streams each (16 total). H7 routes requests through DMAMUX.
 
-**STM32U5:**
-- 4 GPDMA controllers
-- Up to 16 channels per controller
-- **Total: 64 DMA channels** (highly flexible)
+**Channel-based:** F1 has 14 channels across DMA1 and DMA2, G0 has 7, G4 has 16 (G0 and G4 use DMAMUX).
+
+**STM32U5:** GPDMA.
 
 ### DMA Allocation Strategy
 
@@ -422,82 +416,7 @@ __HAL_RCC_GPIOA_IS_CLK_ENABLED()
 
 ## Configuration Examples
 
-### Example 1: Simple Dual-SPI Setup (STM32F4)
-
-**Hardware:**
-- 1x LED strip (WS2812B, 150 LEDs)
-- STM32F401 (Black Pill board)
-
-**Resources:**
-- Timer: TIM2
-- DMA: DMA2 Stream 0-1
-- GPIO: PA5 (clock), PA0 (D0), PA1 (D1)
-
-**Code Snippet:**
-```cpp
-// In user code
-#include "FastLED.h"
-
-#define NUM_LEDS 150
-#define DATA_PIN_0 PA0
-#define DATA_PIN_1 PA1
-#define CLOCK_PIN PA5
-
-CRGB leds[NUM_LEDS];
-
-void setup() {
-    // FastLED will automatically detect and use Dual-SPI
-    FastLED.addLeds<WS2812, DATA_PIN_0>(leds, NUM_LEDS);
-}
-```
-
-### Example 2: Quad-SPI for High LED Count (STM32F4)
-
-**Hardware:**
-- 4x LED strips (WS2812B, 100 LEDs each = 400 total)
-- STM32F411 (WeAct board)
-
-**Resources:**
-- Timer: TIM2
-- DMA: DMA2 Stream 0-3
-- GPIO: PA5 (clock), PA0 (D0), PA1 (D1), PA2 (D2), PA3 (D3)
-
-**Throughput:**
-- Single-SPI: ~800 kHz → 25 µs per LED × 400 LEDs = 10 ms/frame
-- Quad-SPI: ~3.2 MHz effective → 6.25 µs per LED × 400 LEDs = 2.5 ms/frame
-
-### Example 3: Dual Octal-SPI (STM32H7)
-
-**Hardware:**
-- 16x LED strips (APA102, 50 LEDs each = 800 total)
-- STM32H743 (Nucleo-H743ZI)
-
-**Resources:**
-- Timer: TIM2, TIM3
-- DMA: MDMA1 CH0-7 (Bus 0), MDMA2 CH0-7 (Bus 1)
-- GPIO:
-  - Bus 0: PA5 (clock), PB0-7 (D0-D7)
-  - Bus 1: PC6 (clock), PD0-7 (D0-D7)
-
-**Configuration:**
-```cpp
-// FastLED automatically detects and allocates 2 octal-SPI buses
-// No special configuration needed - just add LED strips
-```
-
-### Example 4: Mixed Mode (STM32F4)
-
-**Hardware:**
-- 2x LED strips on Quad-SPI (WS2812B)
-- 2x LED strips on Dual-SPI (SK6812)
-- 1x LED strip on Single-SPI (APA102)
-
-**Resources:**
-- Quad-SPI: TIM2 + DMA2 Stream 0-3 + PA5/PA0-3
-- Dual-SPI: TIM3 + DMA1 Stream 0-1 + PB4/PB0-1
-- Single-SPI: Hardware SPI1 + PA7 (MOSI) + PA5 (SCK)
-
-**Total DMA Usage:** 6 channels out of 16 available
+These drivers sit behind the `SpiHw2` / `SpiHw4` / `SpiHw8` interfaces (`src/platforms/shared/spi_hw_*.h`). Clockless strips added with `FastLED.addLeds<WS2812, ...>()` do not use them.
 
 ---
 
@@ -834,9 +753,9 @@ DMA_Buffer_Size = num_leds × 3 bytes_per_led × (8 bits / num_lanes) × expansi
 
 ## Compilation Results and Platform Support Matrix
 
-### Tested Platforms (November 2025)
+### Compiled Platforms (November 2025)
 
-The following platforms have been successfully compiled and tested with the STM32 parallel SPI implementation:
+The following platforms were compiled with the STM32 parallel SPI code. Hardware testing is pending (see Known Limitations), and the "supported" items below describe compiled code:
 
 #### STM32F1 Family (Blue Pill - stm32f103c8)
 
@@ -875,12 +794,6 @@ The following platforms have been successfully compiled and tested with the STM3
 - ✅ Timer configuration (TIM2, TIM3, TIM4, TIM5)
 - ✅ GPIO helper functions with VERY_HIGH speed
 - ✅ Stream-based DMA fully implemented
-- ✅ Full hardware acceleration operational
-
-**Runtime Behavior:**
-- Full DMA support active
-- Hardware-accelerated parallel SPI working
-- All helper functions operational
 
 **Technical Notes:**
 - F4 uses stream-based DMA (DMA_Stream_TypeDef)
@@ -900,17 +813,11 @@ The following platforms have been successfully compiled and tested with the STM3
 - ✅ Timer configuration (TIM2, TIM3, TIM4, TIM5, TIM8, TIM15)
 - ✅ GPIO helper functions with VERY_HIGH speed
 - ✅ Advanced stream-based DMA with DMAMUX
-- ✅ Full hardware acceleration operational
-
-**Runtime Behavior:**
-- Full DMA support active with DMAMUX flexibility
-- Hardware-accelerated parallel SPI working
-- All helper functions operational
 
 **Technical Notes:**
 - H7 uses stream-based DMA with DMAMUX
 - DMAMUX allows flexible routing of DMA requests
-- 32 DMA channels available (16 per MDMA controller)
+- 16 DMA streams (DMA1 and DMA2)
 - GPIO speed up to 100 MHz
 - Best-in-class platform for parallel SPI
 
@@ -920,15 +827,15 @@ The following platforms have been successfully compiled and tested with the STM3
 |--------|----------|------|----------------|--------|-------|
 | STM32F1 | Channel | ❌ | 50 MHz | ⚠️ Partial | Compiles, no DMA yet |
 | STM32F2 | Stream | ✅ | 60 MHz | 🟢 Expected | Similar to F4 |
-| STM32F4 | Stream | ✅ | 100 MHz | ✅ Tested | Full support |
+| STM32F4 | Stream | ✅ | 100 MHz | ✅ Compiled | `SpiHw2` only |
 | STM32F7 | Stream | ✅ | 100 MHz | 🟢 Expected | Similar to F4 |
 | STM32L4 | Stream | ❌ | 80 MHz | 🟢 Expected | Should work |
-| STM32H7 | Stream+DMAMUX | ✅ | 100 MHz | ✅ Tested | Full support |
+| STM32H7 | Stream+DMAMUX | ✅ | 100 MHz | ✅ Compiled | `SpiHw2` only |
 | STM32G4 | Channel+DMAMUX | ❌ | 170 MHz | 🟢 Expected | High-speed GPIO |
 | STM32U5 | GPDMA | ❌ | 160 MHz | 🟢 Expected | 64 DMA channels |
 
 **Legend:**
-- ✅ Tested: Compiled and verified on hardware
+- ✅ Compiled: builds, not verified on hardware
 - 🟢 Expected: Should work based on architecture (not tested)
 - ⚠️  Partial: Compiles but missing features
 
@@ -968,13 +875,13 @@ The implementation uses comprehensive platform detection to ensure compatibility
 
 ```bash
 # STM32F1 (Blue Pill)
-uv run ci/ci-compile.py stm32f103c8 --examples Blink
+bash compile stm32f103c8 --examples Blink
 
 # STM32F4 (Black Pill)
-uv run ci/ci-compile.py stm32f411ce --examples Blink
+bash compile stm32f411ce --examples Blink
 
 # STM32H7 (Giga R1 M7)
-uv run ci/ci-compile.py stm32h747xi --examples Blink
+bash compile stm32h747xi --examples Blink
 ```
 
 ### Known Limitations

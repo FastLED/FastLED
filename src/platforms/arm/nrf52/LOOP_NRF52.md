@@ -1,6 +1,8 @@
 # NRF52 Parallel SPI Implementation - Detailed Plan
 
-**Status**: Phase 3 Complete - Dual-SPI and Quad-SPI fully integrated with bit-level transposition
+> Status: historical working note, not current documentation. `SpiHw2`/`SpiHw4` are registered (`SpiHw4` on nRF52840/52833 only), but `addLeds<APA102>` stays on the legacy `SPIOutput` path; see [README.md](README.md).
+
+**Status (as written)**: Phase 3 Complete - Dual-SPI and Quad-SPI fully integrated with bit-level transposition
 
 ---
 
@@ -132,7 +134,7 @@ TIMER (generates clock events)
 #### Task 2.1: Create SpiHw2 Implementation (Dual-SPI) ✅ (Iteration 2)
 
 **File**: `src/platforms/arm/nrf52/spi_hw_2_nrf52.h` ✅ CREATED
-**File**: `src/platforms/arm/nrf52/spi_hw_2_nrf52.cpp` ✅ CREATED
+**File**: `src/platforms/arm/nrf52/spi_hw_2_nrf52.cpp.hpp` ✅ CREATED
 
 **Class**: `SPIDualNRF52` (implements `SpiHw2` interface)
 
@@ -178,7 +180,7 @@ private:
 #### Task 2.2: Create SpiHw4 Implementation (Quad-SPI) ✅ (Iteration 4)
 
 **File**: `src/platforms/arm/nrf52/spi_hw_4_nrf52.h` ✅ CREATED
-**File**: `src/platforms/arm/nrf52/spi_hw_4_nrf52.cpp` ✅ CREATED
+**File**: `src/platforms/arm/nrf52/spi_hw_4_nrf52.cpp.hpp` ✅ CREATED
 
 **Class**: `SPIQuadNRF52` (implements `SpiHw4` interface)
 
@@ -234,7 +236,7 @@ private:
 
 #### Task 2.4: Register Hardware Instances
 
-**File**: `src/platforms/arm/nrf52/spi_hw_2_nrf52.cpp` (and `spi_hw_4_nrf52.cpp`)
+**File**: `src/platforms/arm/nrf52/spi_hw_2_nrf52.cpp.hpp` (and `spi_hw_4_nrf52.cpp.hpp`)
 
 Implement the `createInstances()` factory for each interface:
 
@@ -298,17 +300,17 @@ Includes added:
 
 ### Task 3.3: Update LED Chipset Controllers
 
-**Files**: Various chipset headers (e.g., `src/chipsets/apa102.h`, `src/chipsets/sk9822.h`)
+**Files**: Various chipset headers (e.g., `src/fl/chipsets/apa102.h`, which also defines SK9822)
 
 Update SPI output type selection to use proxy on nRF52:
 
 ```cpp
 // In chipsets that use SPI (APA102, SK9822, etc.)
 #if defined(ESP32) || defined(ESP32S2) || defined(ESP32S3) || defined(ESP32C3) || defined(ESP32P4)
-    #include "platforms/esp/32/spi_device_proxy.h"
+    #include "platforms/esp/32/drivers/spi/spi_device_proxy.h"
     using SPIOutput = fl::SPIDeviceProxy<DATA_PIN, CLOCK_PIN, SPI_SPEED>;
 #elif defined(__IMXRT1062__) && defined(ARM_HARDWARE_SPI)
-    #include "platforms/arm/teensy/teensy4_common/spi_device_proxy.h"
+    #include "platforms/arm/mxrt1062/spi_device_proxy.h"
     using SPIOutput = fl::SPIDeviceProxy<DATA_PIN, CLOCK_PIN, SPI_SPEED, SPIObject, SPI_INDEX>;
 #elif defined(NRF52) || defined(NRF52832) || defined(NRF52840) || defined(NRF52833)
     #include "platforms/arm/nrf52/spi_device_proxy.h"
@@ -327,7 +329,7 @@ Update SPI output type selection to use proxy on nRF52:
 
 Create unit tests for nRF52 parallel SPI:
 
-**File**: `tests/test_nrf52_parallel_spi.cpp`
+**File**: `tests/unit/platforms/arm/nrf52/spi_detranspose_nrf52.cpp` (covers de-transposition only)
 
 **Test Cases**:
 1. Proxy initialization and backend selection
@@ -595,8 +597,8 @@ Create unit tests for nRF52 parallel SPI:
 - `src/platforms/shared/spi_manager.h` - Bus manager interface
 - `src/platforms/shared/spi_hw_2.h` - Dual-SPI interface
 - `src/platforms/shared/spi_hw_4.h` - Quad-SPI interface
-- `src/platforms/esp/32/spi_device_proxy.h` - ESP32 proxy reference
-- `src/platforms/arm/teensy/teensy4_common/spi_device_proxy.h` - Teensy proxy reference
+- `src/platforms/esp/32/drivers/spi/spi_device_proxy.h` - ESP32 proxy reference
+- `src/platforms/arm/mxrt1062/spi_device_proxy.h` - Teensy proxy reference
 
 ## Iteration 4 Summary (COMPLETED)
 

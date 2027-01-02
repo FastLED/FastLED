@@ -14,10 +14,6 @@ Given a lint rule description, create a complete, tested checker. Your default d
 2. **Registration** in `ci/lint_cpp_rs/src/lint_core/processor_registry_cli.rs` (in `supported_checker_names()`, `supported_python_checker_names()`, and `create_checkers()`)
 3. **Inline Rust unit tests** added to `ci/lint_cpp_rs/src/lint_core/tests.rs`
 
-Plus one tiny Python edit:
-
-4. **Add the new class name** to `RUST_SUPPORTED_CHECKERS` in `ci/lint_cpp/rust_bridge.py` so the orchestrator knows the rule is owned by Rust.
-
 ## CRITICAL: Read Architecture First
 
 Before writing ANY checker, read these files:
@@ -154,10 +150,6 @@ Three edits in this one file:
 2. **`supported_python_checker_names()`** — add the class-style name (e.g. `"YourRuleChecker"`). This list pairs with the Python orchestrator.
 3. **`create_checkers()`** — add `("your_rule", Box::new(YourRuleChecker)),` to the `checkers` vec. Some checkers register multiple times with different config (see `BannedHeadersChecker` for the canonical example).
 
-Then one edit in `ci/lint_cpp/rust_bridge.py`:
-
-4. **`RUST_SUPPORTED_CHECKERS`** — add `"YourRuleChecker"` to the frozenset. This stops the Python orchestrator from running any Python class with that name (matters during the deprecation window; harmless if no Python equivalent exists).
-
 ## Your Process
 
 1. **Understand the rule**: what pattern to detect, what to allow, what to flag
@@ -165,11 +157,10 @@ Then one edit in `ci/lint_cpp/rust_bridge.py`:
 3. **Read examples**: pick the closest 1-2 existing checkers in `ci/lint_cpp_rs/src/checkers/`
 4. **Write the checker**: add the struct + `impl` to the matching `checkers/*.rs` file
 5. **Write tests**: append inline `#[test]` functions to `ci/lint_cpp_rs/src/lint_core/tests.rs`
-6. **Register**: edit the three sites in `processor_registry_cli.rs` and the one site in `rust_bridge.py`
-7. **Verify build + tests**: `uv run python ci/lint_cpp/rust_binary_cache.py` (rebuilds the cached binary, running the crate tests during cargo build)
+6. **Register**: edit the three sites in `processor_registry_cli.rs`
+7. **Verify build + tests**: `uv run soldr cargo test --manifest-path ci/lint_cpp_rs/Cargo.toml` for the crate tests, then `uv run python ci/lint_cpp/rust_binary_cache.py` to rebuild the cached binary (it builds only, no tests)
 8. **Verify integration**: `bash lint --cpp` — full run, must come back green
-9. **Optional A/B**: if you're porting an existing Python checker, run `FL_LINT_AB=1 bash lint --cpp` to confirm parity with the Python oracle
-10. **Report**: rule statement, files touched, sample violations caught, and any suppression mechanism
+9. **Report**: rule statement, files touched, sample violations caught, and any suppression mechanism
 
 ## Key Rules
 
@@ -185,7 +176,7 @@ Then one edit in `ci/lint_cpp/rust_bridge.py`:
 
 Only use the Python tier (`ci/lint_cpp/`) for cases the Rust binary cannot model:
 
-- **AST ratchets** (libclang / clang-query): copy the pattern in `ci/tools/check_noexcept.py` or `ci/tools/check_array_params.py`. Wire it into `run_noexcept_ast_check` / `run_array_param_ast_check` in `run_all_checkers.py`.
+- **AST ratchets** (libclang / clang-query): copy the pattern in `ci/tools/check_noexcept.py` or `ci/tools/check_array_params.py`. `check_noexcept.py` is wired in through `run_noexcept_ast_check` in `ci/lint_cpp/run_all_checkers.py`.
 - **Cross-file structural checks**: see `ci/lint_cpp_rs/src/checkers/unity_build.rs` and `ci/lint_cpp_rs/src/checkers/structural_passes.rs` for the shape. (These were ported from Python in #3293.)
 
 If you find yourself porting a per-line content rule to Python, stop — write it in Rust instead.

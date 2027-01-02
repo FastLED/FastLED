@@ -41,7 +41,7 @@ Files matching these patterns:
 ### 2. Interrupt Safety
 - [ ] ISR functions marked with `IRAM_ATTR` (ESP32) or proper section attributes
 - [ ] No heap allocation (`malloc`, `new`, `fl::vector`) inside ISRs
-- [ ] No mutex/semaphore take with blocking timeout in ISRs (use `portMAX_DELAY` = 0 only)
+- [ ] ISRs never block: no mutex take, and only `FromISR` semaphore/queue calls
 - [ ] No `printf`, `FL_DBG`, `FL_WARN`, or logging in ISRs
 - [ ] No flash access from ISRs (all ISR code and data in IRAM/DRAM)
 - [ ] ISR-safe queue operations only (`xQueueSendFromISR`, not `xQueueSend`)
@@ -138,7 +138,7 @@ tests/unit/platforms/esp/32/drivers/foo/
 Define the virtual interface in `ifoo_peripheral.h`:
 
 - **No ESP-IDF types** — use `void*`, `u16*`, basic types only
-- All methods `FL_NOEXCEPT override`
+- All methods `FL_NO_EXCEPT override`
 - Buffer management with 64-byte alignment (DMA requirement)
 - Time simulation: `getMicroseconds()`, `delay(ms)`
 - Callback registration: `registerCallback(void* fn, void* ctx)`
@@ -313,13 +313,13 @@ FL_TEST_CASE("FooPeripheralMock - basic transmit") {
 
 ## Driver Registration Priority
 
-In `channel_manager_esp32.cpp.hpp`:
-- PARLIO: 4 (highest)
-- LCD_RGB: 3
-- RMT: 2
-- I2S: 1
-- SPI: 0
-- UART: -1
+`default_bus_priority()` in `src/fl/channels/bus_priorities.h` (higher wins):
+- `FLEX_IO`, instance 0 (PARLIO / I2S / LCD_CAM, per chip): 4
+- `FLEX_IO`, instance 1: 3
+- `FLEX_IO`, other instances, and `RMT`: 2
+- `SPI` and multi-lane SPI: 1
+- `BIT_BANG`: 0
+- `UART`: -1 (instance 0), -2 (others)
 
 ## Buffer Alignment (64-byte for DMA)
 

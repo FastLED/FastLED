@@ -37,7 +37,7 @@ uint16_t readAudioLevel() {
 }
 ```
 
-This function measures the peak-to-peak amplitude of the audio signal over a short time window, giving you a reading of the current volume level.
+This function measures the peak-to-peak amplitude of the audio signal over a short time window, giving you a reading of the current volume level. The numbers here assume a 10-bit ADC (0-1023, as on an Uno). On boards with a 12-bit ADC such as ESP32 (0-4095), change the ranges to match.
 
 ## VU Meter Effect
 
@@ -48,7 +48,8 @@ void vuMeter() {
     uint16_t audioLevel = readAudioLevel();
 
     // Map to LED count (0 to NUM_LEDS)
-    uint8_t numLEDsToLight = map(audioLevel, 0, 1023, 0, NUM_LEDS);
+    // constrain() keeps a loud or high-resolution reading inside the array
+    uint8_t numLEDsToLight = constrain(map(audioLevel, 0, 1023, 0, NUM_LEDS), 0, NUM_LEDS);
 
     // Clear all
     fill_solid(leds, NUM_LEDS, CRGB::Black);
@@ -71,7 +72,7 @@ void vuMeterWithPeak() {
     static unsigned long lastPeakTime = 0;
 
     uint16_t audioLevel = readAudioLevel();
-    uint8_t numLEDsToLight = map(audioLevel, 0, 1023, 0, NUM_LEDS);
+    uint8_t numLEDsToLight = constrain(map(audioLevel, 0, 1023, 0, NUM_LEDS), 0, NUM_LEDS);
 
     // Update peak
     if (numLEDsToLight > peak) {

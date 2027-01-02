@@ -1,7 +1,7 @@
 ---
 name: ci-fix
 description: Scan all CI builds and tests, find failures, fetch error logs, and fix the code. Prioritizes unit tests, example tests, then uno, attiny85, esp32s3, esp32c6, teensy41. Use when CI is red and you need to diagnose and repair build/test failures.
-argument-hint: [--board <name>] [--all]
+argument-hint: [--board <name>] [--failing]
 context: fork
 ---
 
@@ -75,6 +75,6 @@ bash compile wasm --examples Blink
 - The scanner discovers workflows dynamically — no hardcoded list to maintain
 - Workflow patterns: `build_*.yml`, `unit_test_*.yml`, `example_test_*.yml`
 - Use `--board uno,esp32s3` to focus on specific boards
-- Use `--all` flag if you want to see passing builds too (default: only failing with --errors)
+- Use `--failing` to show only failing builds
 - Error logs show up to 5 error blocks per build with surrounding context
 - The priority list is defined in `ci/tools/gh/ci_builds.py` in the `PRIORITY_BOARDS` constant

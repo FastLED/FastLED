@@ -52,7 +52,7 @@ uv run ci/ci-compile.py esp32dev
 **Analyze Platform Defines:**
 ```bash
 # Command line tool
-python3 ci/ci/build_info_analyzer.py --board uno --show-defines
+uv run python -m ci.util.build_info_analyzer --board uno --show-defines
 
 # Via MCP server
 uv run mcp_server.py
@@ -62,7 +62,7 @@ uv run mcp_server.py
 **Compare Platforms:**
 ```bash
 # Command line
-python3 ci/ci/build_info_analyzer.py --compare uno esp32dev
+uv run python -m ci.util.build_info_analyzer --compare uno esp32dev
 
 # Via MCP
 # Use build_info_analysis tool with: board="uno", compare_with="esp32dev"
@@ -72,14 +72,16 @@ python3 ci/ci/build_info_analyzer.py --compare uno esp32dev
 
 **Analyze specific platform:**
 ```bash
-uv run ci/ci/symbol_analysis.py --board uno
-uv run ci/ci/symbol_analysis.py --board esp32dev
-uv run ci/ci/symbol_analysis.py --board teensy31
+uv run ci/util/symbol_analysis.py --board uno
+uv run ci/util/symbol_analysis.py --board esp32dev
+uv run ci/util/symbol_analysis.py --board teensy31
 ```
 
-**Analyze all available platforms:**
+**Analyze several platforms** (compile each board first):
 ```bash
-uv run ci/demo_symbol_analysis.py
+for board in uno esp32dev; do
+    uv run ci/util/symbol_analysis.py --board $board
+done
 ```
 
 **Using MCP Server:**
@@ -90,11 +92,8 @@ uv run mcp_server.py
 # Or use symbol_analysis tool with run_all_platforms: true
 ```
 
-**JSON Output:**
-```bash
-uv run symbol_analysis.py --board esp32dev --output-json
-# Results saved to: .build/esp32dev_symbol_analysis.json
-```
+**JSON Output:** each CLI report is also saved as `.build/<board>_enhanced_symbol_analysis.json`
+(`.build/<board>_symbol_analysis.json` with `--no-enhanced`). The MCP tool takes `output_json: true`.
 
 ## Stack Trace Setup
 
@@ -134,13 +133,6 @@ brew install libunwind
 4. **No-op** (Last resort) - Minimal crash handling
 
 The build system automatically detects and configures the best available option.
-
-### Testing Stack Traces
-Stack trace testing is integrated into the main test suite. Use the crash handler tests via the standard test runner:
-
-```bash
-bash test crash_test  # Run crash handler tests
-```
 
 ### Using in Code
 ```cpp

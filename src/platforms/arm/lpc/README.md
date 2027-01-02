@@ -12,7 +12,7 @@ NXP LPC microcontroller family support. Initial port landed in #2837 ([meta #283
 The LPC family currently covers two ARM cores:
 
 - **Cortex-M0+** (LPC845, LPC804) — bare-metal target via [fbuild](https://github.com/FastLED/fbuild) ≥ v2.2.18. Bit-banged clockless driver shipped; optional hardware-assisted drivers available per chip.
-- **Cortex-M0** (LPC11xx) and **Cortex-M3** (LPC15xx) — family **detection** is wired (`FL_IS_ARM_LPC_11`, `FL_IS_ARM_LPC_15`), but full driver wiring (`led_sysdefs`, `fastpin`, clockless) is pending hardware bring-up. See [#2845](https://github.com/FastLED/FastLED/issues/2845) Stage 4.
+- **Cortex-M0** (LPC11xx) and **Cortex-M3** (LPC15xx) — family detection (`FL_IS_ARM_LPC_11`, `FL_IS_ARM_LPC_15`) and pin code compile. The shared clockless driver covers LPC11Uxx and LPC15xx only; legacy LPC11xx parts (LPC1110/1112/1114/1115) have no clockless driver yet; hardware bring-up is pending. See [#2845](https://github.com/FastLED/FastLED/issues/2845) Stage 4.
 
 ### Supported Platforms
 
@@ -21,7 +21,7 @@ The LPC family currently covers two ARM cores:
 | **LPC845** | LPC845M301 | Cortex-M0+ @ 24 MHz | 24 MHz (FRO direct path) | Bit-bang (default) + optional SCT/DMA channels-API engine ([#3460](https://github.com/FastLED/FastLED/pull/3460), TX→RX byte-match [#3472](https://github.com/FastLED/FastLED/pull/3472), `addLeds<>` route [#3527](https://github.com/FastLED/FastLED/pull/3527)) + optional SPI DMA async ([#3454](https://github.com/FastLED/FastLED/pull/3454)) | ✅ Compiles + AutoResearch RPC bring-up sketch ([#3041](https://github.com/FastLED/FastLED/pull/3041)) + host-side TX→RX byte-match through `engine.show()` ([#3472](https://github.com/FastLED/FastLED/pull/3472)); on-silicon loopback pending [#2880](https://github.com/FastLED/FastLED/issues/2880) |
 | **LPC804** | LPC804M101 | Cortex-M0+ @ 15 MHz | 15 MHz (FRO direct path) | Bit-bang (default) + optional PLU ([#2848](https://github.com/FastLED/FastLED/pull/2848)). **No DMA-async SPI** — LPC804 silicon has no DMA peripheral (NXP `mcux-sdk/devices/LPC804/LPC804.h` has zero `DMA_Type` / `DMA0_BASE`; UM11065 has no DMA chapter). Earlier gate widening in #3500 was reverted; see [`agents/docs/peripheral-existence.md`](../../../../agents/docs/peripheral-existence.md) "Historical anti-example". | ✅ Compiles (`Blink`, `DemoReel100`). AutoResearch does not fit 32 KB flash / 4 KB RAM: its JSON-RPC stack alone needs 45528 B / 5992 B ([#5267](https://github.com/FastLED/FastLED/issues/5267), see `agents/docs/hardware-autoresearch.md`), so there is no on-device bring-up |
 | **LPC11Uxx** | LPC11U24, LPC11U35 | Cortex-M0 | 12 MHz (IRC) | Shared LPC8xx fastpin + M0 C++ clockless (#2872) | ✅ Compiles; hardware bring-up pending |
-| **LPC11xx legacy** | LPC1110, LPC1112, LPC1114, LPC1115 | Cortex-M0 | — | Dedicated `fastpin_arm_lpc11_legacy.h` ([#2878](https://github.com/FastLED/FastLED/pull/2878)) + shared M0 C++ clockless | ✅ Compiles; hardware bring-up pending |
+| **LPC11xx legacy** | LPC1110, LPC1112, LPC1114, LPC1115 | Cortex-M0 | — | Dedicated `fastpin_arm_lpc11_legacy.h` ([#2878](https://github.com/FastLED/FastLED/pull/2878)) only; no clockless driver (`clockless_arm_lpc.h` excludes these parts) | ✅ Compiles; hardware bring-up pending |
 | **LPC15xx** | LPC1517…LPC1549 | Cortex-M3 | 12 MHz (IRC) | Shared LPC8xx fastpin + M3-compatible C++ clockless (#2872) | ✅ Compiles; hardware bring-up pending |
 
 Note: LPC845 clockless `Bus::AUTO` now resolves to the USART DMA engine
@@ -34,7 +34,7 @@ to force the older bit-bang default.
 
 Loopback setup:
 
-1. `fbuild build lpc845 --examples AutoResearch` flashes the consolidated `examples/AutoResearch/AutoResearch.ino` (its low-memory mode auto-engages on LPC8xx via `FL_PLATFORM_HAS_LARGE_MEMORY == 0`).
+1. `bash autoresearch lpc845brk` builds and deploys the consolidated `examples/AutoResearch/AutoResearch.ino` (its low-memory mode auto-engages on LPC8xx via `FL_PLATFORM_HAS_LARGE_MEMORY == 0`).
 2. Jumper a TX pin to an RX pin on the LPC845-BRK header. The `findConnectedPins` scan finds the jumper and the bench drives TX from a push-pull pad; `P0_10`/`P0_11` are open-drain I2C pads and can only be the RX end.
 
 > **Pin discovery is on by default.** `bash autoresearch <board>` auto-sweeps the GPIO matrix for wired loopback pairs before running any driver test — no `--tx-pin`/`--rx-pin` flags required for the canonical fixture. Pass `--no-auto-discover-pins` to opt out (e.g. for known-bad wiring debug or CI determinism). Explicit `--tx-pin <N>`/`--rx-pin <N>` overrides keep working. See [#3296](https://github.com/FastLED/FastLED/issues/3296).
@@ -49,102 +49,11 @@ What the harness asserts:
 
 Once the required checks run green against an LPC845-BRK with the loopback jumper, [#2880](https://github.com/FastLED/FastLED/issues/2880) closes and the table above flips its LPC845 / LPC804 rows to "✅ hardware verified". No human-eyeball scope trace required.
 
-## Register-map authoring note (issue #2990)
+## Register maps
 
-`clockless_arm_lpc_pwm_dma.h` defines tier-3 fallback shim structs
-(`FL_LPC_SCT_Shim`, `FL_LPC_DMA_Shim`, `FL_LPC_SYSCON_Shim`) for build
-configurations where NXP's `<LPC845.h>` is not on the include path.
-Those shims have shipped wrong offsets twice (#3349 fixed `SYSCON`
-`_resv0[16]→[32]` and `DMA_CHANNEL.CFG` bit composition). Any further
-edits to those structs — or to any new LPC register access — MUST follow
-`agents/docs/register-maps.md`: cite both the UM section and the
-vendor CMSIS member name on every line, gate the shim behind the
-vendor typedef's include guard, and spot-check three offsets against
-the real header before merging.
+LPC845 and LPC804 builds use the vendor CMSIS headers (`<LPC845.h>` / `<LPC804.h>`), shipped by `zackees/ArduinoCore-LPC8xx` and included by `led_sysdefs_arm_lpc.h`, which stops the build with an `#error` if they are missing. The earlier hand-rolled SCT/DMA/SYSCON shim structs are gone. New register access must follow `agents/docs/register-maps.md`.
 
-The proper long-term fix is for the **`zackees/ArduinoCore-LPC8xx`
-platform package to ship NXP's full `LPC845.h` CMSIS PAL** (typedefs
-for `SCT_Type`, `DMA_Type`, `SYSCON_Type`, etc.) in
-`variants/lpc845/LPC845.h`. The version currently shipped is a 54-line
-stub containing only IRQ enums + CMSIS-Core configuration constants —
-no peripheral typedefs — which is why the FastLED shims exist in the
-first place. Once the upstream package provides the full vendor
-header, FastLED's `led_sysdefs_arm_lpc.h` can `#include <LPC845.h>`
-directly (tier 1 per `agents/docs/register-maps.md`) and all eight
-shim/raw-offset sites listed below can be migrated to vendor typedefs
-without FastLED vendoring anything.
-
-### Hand-rolled register-map remediation list (PR #3349 follow-up)
-
-> **Tracking issue:** [#3437](https://github.com/FastLED/FastLED/issues/3437) — meta for replacing every site below with vendor CMSIS PAL headers.
-
-@phatpaul (PR [#3349](https://github.com/FastLED/FastLED/pull/3349#issuecomment-4811566535)):
-*"I want to remove all the hand-rolled register maps and require the
-use of the vendor provided CMSIS PAL files to build."* Full audit of
-what needs to move to vendor headers before that PR can finish.
-
-**Tier-1 path (preferred per `agents/docs/register-maps.md`):** wait
-for `zackees/ArduinoCore-LPC8xx` to ship NXP's full `LPC845.h` (and
-`LPC804.h`, `LPC11xx.h`) under `variants/<chip>/`. Then FastLED
-includes the vendor header directly from `led_sysdefs_arm_lpc.h` and
-deletes every shim/raw-offset row below. **No vendoring inside
-FastLED.**
-
-**Tier-2 fallback (FastLED-side vendoring):** only if the upstream
-package declines to ship the full header — copy NXP's
-[mcux-sdk](https://github.com/nxp-mcuxpresso/mcux-sdk) `devices/<chip>/<chip>.h`
-into `src/platforms/arm/lpc/third_party/cmsis/` (BSD-3-Clause; the
-`third_party/` path component is required so the FastLED linter
-exempts it from house-style rules), include from
-`led_sysdefs_arm_lpc.h`, then delete every row below.
-
-#### A. Hand-rolled struct shims (CMSIS-style typedef + `LPC_*` pointer)
-
-These are the dangerous pattern called out in `agents/docs/register-maps.md` —
-re-typed from the user manual, prone to silent offset bugs.
-
-| # | Symbol | Location | Peripheral | Replace with |
-|---|--------|----------|------------|--------------|
-| ✅ 1 | `FL_LPC_SCT_Shim` + `#define LPC_SCT` | `clockless_arm_lpc_pwm_dma.h:225,269` | LPC845 SCT (UM11029 §16) | `LPC_SCT_Type` from `LPC845.h` |
-| ✅ 2 | `FL_LPC_DMA_Shim` + `FL_LPC_DMA_ChannelShim` + `#define LPC_DMA` | `clockless_arm_lpc_pwm_dma.h:273,279,310` | LPC845 DMA (UM11029 §17) | `LPC_DMA_Type` from `LPC845.h` |
-| ✅ 3 | `FL_LPC_SYSCON_Shim` + `#define LPC_SYSCON` | `clockless_arm_lpc_pwm_dma.h:314,321` | LPC845 SYSCON (UM11029 §4.6) | `LPC_SYSCON_Type` from `LPC845.h` |
-| ✅ 4 | `FL_LPC_SPI_Type` (no `LPC_SPI*` define — driver casts pSPIX itself) | `spi_arm_lpc.h:60-72` | LPC8xx SPI0/SPI1 (UM11029 §"SPI") | `LPC_SPI_Type` from `LPC845.h` / `LPC804.h` |
-| ⏳ 5 | `FL_LPC11_LEGACY_GPIO_Type` + `#define LPC_GPIO0..3` | `fastpin_arm_lpc11_legacy.h:57-82` | LPC11xx legacy GPIO @ 0x50000000 (UM10398 §9) | `LPC_GPIO_Type` from `LPC11xx.h` / `LPC1100.h` |
-
-#### B. Raw `base + offset` MMIO with embedded register-map knowledge
-
-Not literal structs, but the same problem in flatter form: numeric base
-addresses + hand-typed offset constants + `reg(base, off)` helpers. Every
-offset is a hand-typed source of truth that a vendor header would
-generate.
-
-| # | Location | Peripheral(s) | Replace with |
-|---|----------|---------------|--------------|
-| ⏳ 6 | `FL_LPC_GPIO_*_OFFSET` constants + `lpc_gpio_*()` fallback helpers, `fastpin_arm_lpc.h:55-86` | Modern LPC GPIO @ 0xA0000000 (LPC8xx), 0x50000000 (LPC11Uxx), 0x1C000000 (LPC15xx) | File already prefers vendor `LPC_GPIO` / `GPIO` / `LPC_GPIO_PORT` when on the include path — once CMSIS is required, delete the `#else` fallback path |
-| ✅ 7 | `kPluBase`, `kSysconBase`, `kOff*` offsets + `reg32(base, off)` helper, `clockless_arm_lpc_plu.h:82-180` | LPC804 PLU (UM11065 §12) + SYSCON | `LPC_PLU_Type`, `LPC_SYSCON_Type` from `LPC804.h` |
-| ⏳ 8 | `kSctBase`, `kDmaBase`, `kSwmBase`, `kSysconBase`, dozens of `kOff*` constants + `reg(base, off)` helper, `rx_sct_capture.cpp.hpp:80-220` | LPC845 SCT + DMA + SWM + SYSCON | `LPC_SCT_Type`, `LPC_DMA_Type`, `LPC_SWM_Type`, `LPC_SYSCON_Type` from `LPC845.h` |
-
-**Status: 5/8 sites migrated** in PR #3438 (sites 1, 2, 3, 4, 7).
-Deferred:
-
-- ⏳ **Site 5** — LPC11xx-legacy GPIO. No CI workflow exists for
-  LPC1110/1112/1114/1115 yet (compile-only family). Migration deferred
-  until that family enters CI; pattern will be the same once a vendor
-  CMSIS header for LPC11xx is on the include path.
-- ⏳ **Site 6** — `fastpin_arm_lpc.h` already prefers vendor `LPC_GPIO`
-  / `GPIO` when it is on the include path (which it now always is for
-  LPC845/LPC804). The `#else` raw-offset fallback is retained for
-  LPC11Uxx / LPC15xx until those families get full vendor CMSIS
-  vendoring. No functional gap on LPC845/LPC804 today.
-- ⏳ **Site 8** — `rx_sct_capture.cpp.hpp` (~48 register accesses).
-  Opt-in driver (FASTLED_LPC_RX_SCT_DMA). Not exercised by default
-  CI builds. Migration is mechanically straightforward (same pattern
-  as sites 1-3) but large; tracked as a follow-up PR.
-
-Closing the remaining 3 = deleting them, replacing every access site
-with the vendor typedef'd pointer, and bumping
-`agents/docs/register-maps.md` to retire LPC8xx as its
-worked anti-example.
+Some hand-written register access remains: the legacy LPC11xx GPIO struct in `fastpin_arm_lpc11_legacy.h`, the raw GPIO offset fallback in `fastpin_arm_lpc.h` (LPC11Uxx / LPC15xx), and base-plus-offset access in `rx_sct_capture.cpp.hpp` (bases checked against the vendor header by static asserts). History: [#3437](https://github.com/FastLED/FastLED/issues/3437).
 
 ## Files (quick pass)
 
@@ -155,7 +64,7 @@ worked anti-example.
 - ~~`clockless_arm_lpc_pwm_dma.h`~~ — **retired** in #3517 Phase A.3. The classic `ClocklessController<>` template that supplied the SCT+DMA fast path is now the channels-API adapter `clockless_channel_lpc.h`, and `addLeds<WS2812>()` under `FASTLED_LPC_PWM_DMA=1` routes through `ChannelEngineLpcSctDma` via `BusTraits<Bus::BIT_BANG>`. Legacy header removed to avoid two-code-path divergence. Slimmed onto `fl::SlimBridgeController` under #4586: `ClocklessController<>` is now a thin subclass parameterized on `BusTraits<Bus::BIT_BANG>`, the constructor registers with `ChannelManager`, and per-frame `driver->show()` calls are gone — `ChannelManager`'s end-of-show flush drains the driver once per `FastLED.show()`.
 - `spi_arm_lpc.h` — LPC845 / LPC804 hardware SPI driver for **APA102 / SK9822 / WS2801** clocked strips. Targets the LPC8xx SPI peripheral (UM11029 §"SPI") in master / MSB-first / mode-0 / 8-bit configuration. SPI0 default; users route to SPI1 via the `pSPIX` template arg. Pin routing through the LPC Switch Matrix is the user's responsibility (matching the bit-bang clockless driver's "FastPin sees raw GPIO" convention). Closes #2845 Stage 4 item 3.
 - `spi_arm_lpc_dma.h` — **LPC845-only** hardware SPI + single-channel DMA async driver ([#3454](https://github.com/FastLED/FastLED/pull/3454)). Same MSB-first / mode-0 / 8-bit SPI framing as the polled `spi_arm_lpc.h`, but the TX byte stream is fed by one DMA0 channel (default: channel 4 for SPI0, override to 6 for SPI1). Opt-in via `FASTLED_LPC_SPI_DMA`; falls back to the polled driver otherwise. LPC804 is not supported — a compile-time `#error` fires if `FASTLED_LPC_SPI_DMA` is set on an LPC804 build (silicon has no DMA peripheral).
-- `drivers/sct_dma/channel_engine_lpc_sct_dma.{h,cpp.hpp}` — Channels-API `IChannelDriver` for the LPC845 SCT + DMA clockless engine ([#3460](https://github.com/FastLED/FastLED/pull/3460)). Wraps the same SCT/DMA machinery as `clockless_arm_lpc_pwm_dma.h` but plugs into the portable `ChannelManager` dispatch, with async `pollAndAdvance()` chunk progression (no busy-wait in `show()`). Host-side TX→RX byte-match test through `engine.show()` verified in [#3472](https://github.com/FastLED/FastLED/pull/3472).
+- `drivers/sct_dma/channel_engine_lpc_sct_dma.{h,cpp.hpp}` — Channels-API `IChannelDriver` for the LPC845 SCT + DMA clockless engine ([#3460](https://github.com/FastLED/FastLED/pull/3460)). It plugs into the portable `ChannelManager` dispatch, with async `pollAndAdvance()` chunk progression (no busy-wait in `show()`). Host-side TX→RX byte-match test through `engine.show()` verified in [#3472](https://github.com/FastLED/FastLED/pull/3472).
 - `drivers/sct_dma/lpc_sct_dma_runtime.{h,cpp.hpp}` — Runtime SCT+DMA transmitter ([#5265](https://github.com/FastLED/FastLED/issues/5265)). SCT output 0 drives the pin through SWM `SCT_OUT0`. One DMA channel, triggered by the T1H event through SCT_DMA0, writes each next bit's clear-event mask into `SCT0->OUT[0].CLR`. Two linked descriptors reload each other, so the stream runs without gaps between chunks; the DMA interrupt refills the free one, and a final linked descriptor halts the SCT after the last bit. The DMA can't write GPIO on the LPC845 (GPIO is on the CPU-only IOP bus; on silicon a DMA write to `GPIO->SET[0]` raises ERRINT), which is why the earlier GPIO SET/CLR design hung. A DMA error on the channel (a bad descriptor) would leave the SCT clocking the last mask, so the transmitter registers with the ISR hub to hear about its errors too and halts the SCT at once. On silicon, with an error forced at the first chunk reload, the frame stops 5 bits into the second chunk (101 bits), with or without `poll()` during the frame; before, it ran to 144 bits with polling and on to the end of the 480-bit capture without it ([#5278](https://github.com/FastLED/FastLED/issues/5278)).
 - `drivers/sct_dma/lpc_ctimer_pulse_capture.{h,cpp.hpp}` — CTIMER0 + DMA high-time capture, used by `--pwm-dma-cl` to measure the transmitter on the wire (the transmitter owns the only SCT, so the SCT RX capture can't run alongside it). A rise later than a set gap after the previous one stops the capture, so a frame that idles mid-way comes up short. Its per-bit DMA copy must land between one bit's fall and the next one's; at 1250 ns bits that window (T3 + T0H, 19 ticks at 24 MHz) is too short on the bit where the TX reloads a descriptor ([#5276](https://github.com/FastLED/FastLED/issues/5276)), so `--pwm-dma-cl` captures use WS2812 T0H/T1H with a 1450 ns low phase.
 - `drivers/sct_dma/bus_traits.h` — `BusTraits<Bus::BIT_BANG>` specialization routing LPC845 bit-bang bus to the SCT/DMA channels engine when `FASTLED_LPC_PWM_DMA` is set; kept behind `!FL_IS_ARM_LPC_845` in the shared bit-bang traits to avoid duplicate specialization.
@@ -189,8 +98,8 @@ Build-time opt-ins (default off). Define before including `FastLED.h` or via bui
 LPC8xx targets are built with [fbuild](https://github.com/FastLED/fbuild) (no third-party platform package upstream for `lpc845` / `lpc804`):
 
 ```bash
-fbuild build lpc845 --examples Blink
-fbuild build lpc804 --examples Blink
+bash compile lpc845 --examples Blink
+bash compile lpc804 --examples Blink
 ```
 
 The fbuild assets (board JSON, linker script, SystemInit, vector table) live in `crates/fbuild-config/assets/boards/json/lpc8{04,45}.json` and `crates/fbuild-build/src/nxplpc/assets/` in the fbuild repo. The board-validation script ([fbuild#421/#422](https://github.com/FastLED/fbuild/issues/421)) explicitly tallies these as fbuild-native (no third-party upstream).

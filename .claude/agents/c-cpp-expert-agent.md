@@ -38,12 +38,12 @@ Read `agents/docs/cpp-standards.md` for project-specific conventions:
 ### STL Availability
 FastLED provides its own STL replacements in `src/fl/stl/`:
 - `fl::vector<T>` — dynamic array (no exceptions, embedded-safe)
-- `fl::string` — string type (no SSO, heap-backed)
+- `fl::string` — string type (inline small-string buffer, copy-on-write heap storage beyond it)
 - `fl::unique_ptr<T>` — ownership pointer
 - `fl::shared_ptr<T>` — reference-counted pointer
 - `fl::span<T>` — non-owning view (preferred for function parameters)
-- `fl::type_traits` — type traits (enable_if, is_same, etc.)
-- `fl::fixed_point<>` — fixed-point arithmetic types
+- `fl/stl/type_traits.h` — `fl::enable_if`, `fl::is_same`, etc.
+- `fl::fixed_point<>` — fixed-point arithmetic types (`src/fl/math/fixed_point.h`)
 
 **Rule**: Use `fl::` types, not `std::` types. Check `src/fl/stl/` before using any standard library feature.
 
@@ -94,9 +94,10 @@ constexpr uint8_t gamma8(uint8_t x) {
 **C++14 constexpr** (guard with `#if __cplusplus >= 201402L`):
 ```cpp
 #if __cplusplus >= 201402L
-constexpr auto buildLUT() {
-    fl::array<uint8_t, 256> lut{};
-    for (int i = 0; i < 256; ++i) lut[i] = gamma8(i);
+struct Lut { uint8_t v[256]; };  // fl::array::operator[] is not constexpr
+constexpr Lut buildLUT() {
+    Lut lut{};
+    for (int i = 0; i < 256; ++i) lut.v[i] = gamma8(i);
     return lut;
 }
 #endif

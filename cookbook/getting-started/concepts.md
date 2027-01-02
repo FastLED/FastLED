@@ -41,10 +41,10 @@ FastLED supports two main color models:
 Each color channel ranges from 0-255:
 
 ```cpp
-CRGB color = CRGB(255, 0, 0);      // Red
-CRGB color = CRGB(0, 255, 0);      // Green
-CRGB color = CRGB(0, 0, 255);      // Blue
-CRGB color = CRGB(255, 255, 255);  // White
+CRGB red   = CRGB(255, 0, 0);
+CRGB green = CRGB(0, 255, 0);
+CRGB blue  = CRGB(0, 0, 255);
+CRGB white = CRGB(255, 255, 255);
 ```
 
 ### HSV (Hue, Saturation, Value)
@@ -72,9 +72,18 @@ leds[0] = hsv1;
 Every FastLED program follows this pattern:
 
 ```cpp
+#include <FastLED.h>
+
+#define NUM_LEDS    60
+#define DATA_PIN    6
+#define LED_TYPE    WS2812B
+#define COLOR_ORDER GRB
+
+CRGB leds[NUM_LEDS];
+
 void setup() {
     // 1. Initialize FastLED (runs once)
-    FastLED.addLeds<LED_TYPE, DATA_PIN>(leds, NUM_LEDS);
+    FastLED.addLeds<LED_TYPE, DATA_PIN, COLOR_ORDER>(leds, NUM_LEDS);
     FastLED.setBrightness(50);
 }
 
@@ -123,7 +132,7 @@ void setup() {
 - `RGB` - Some WS2811
 - `BGR` - APA102
 
-If your colors are wrong, try different `COLOR_ORDER` values.
+If you omit `COLOR_ORDER`, clockless chipsets such as `WS2812B` default to `RGB`, which swaps red and green on most strips, so pass `GRB` explicitly. If your colors are wrong, try different `COLOR_ORDER` values.
 
 ## Brightness Control
 
@@ -131,7 +140,7 @@ Control overall brightness (0-255):
 
 ```cpp
 void setup() {
-    FastLED.addLeds<LED_TYPE, LED_PIN>(leds, NUM_LEDS);
+    FastLED.addLeds<LED_TYPE, LED_PIN, COLOR_ORDER>(leds, NUM_LEDS);
     FastLED.setBrightness(50);  // 0-255 (50 = ~20% brightness)
 }
 ```

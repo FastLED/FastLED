@@ -33,12 +33,12 @@ All bitmap fonts are **BETA PREVIEW**. If you choose to use these fonts, keep in
 
 ## Usage
 
-All fonts are in the `fl` namespace and use `FL_PROGMEM` for memory optimization on embedded platforms.
+The bitmap fonts are in the `fl` namespace and use `FL_PROGMEM` for memory optimization on embedded platforms. The Covenant 5x5 TTF data is in `fl::ttf`.
 
 ```cpp
 #include "fl/font/console_font_5x8.h"  // Bitmap font
 #include "fl/font/truetype.h"           // TrueType support
 
 // Use fl::console_font_5x8 for bitmap rendering
-// Use fl::TrueType classes for vector font rendering
+// Use fl::Font and fl::FontRenderer for vector font rendering
 ```

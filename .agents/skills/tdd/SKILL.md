@@ -27,7 +27,7 @@ $ARGUMENTS
 - Read `agents/tests.md` for full conventions
 - Use `FL_` prefixed assertion macros (e.g., `FL_CHECK_EQ`, `FL_REQUIRE_TRUE`)
 - Include `test.h` and `FastLED.h`
-- Use `namespace fl;` and anonymous namespace wrapper
+- Use `using namespace fl;` and an anonymous namespace wrapper
 - Mirror source structure for file placement: `src/fl/foo.h` -> `tests/unit/fl/foo.cpp`
 - Keep tests **simple** — no mocks, no helper classes, minimal setup
 

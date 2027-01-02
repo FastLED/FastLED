@@ -23,10 +23,10 @@ Run the fbuild-backed upload and monitor commands, capture their output, diagnos
    - Use `--fail-on` flags to detect specific error keywords (e.g., `PANIC`, `guru meditation`, `ERROR`)
 
 2. **Command Usage**
-   - Basic: `uv run ci/debug_attached.py esp32dev --timeout 10`
-   - With keyword detection: `uv run ci/debug_attached.py esp32dev --timeout 10 --fail-on PANIC --fail-on "guru meditation"`
-   - Specific port: `uv run ci/debug_attached.py esp32dev --upload-port COM3 --timeout 10`
-   - Redirect output: `uv run ci/debug_attached.py esp32dev --timeout 10 > pio_board_debug_$(date +%Y%m%d_%H%M%S).log 2>&1`
+   - Basic: `uv run ci/debug_attached.py <sketch> --env esp32dev --timeout 10`
+   - With keyword detection: `uv run ci/debug_attached.py <sketch> --env esp32dev --timeout 10 --fail-on PANIC --fail-on "guru meditation"`
+   - Specific port: `uv run ci/debug_attached.py <sketch> --env esp32dev --upload-port COM3 --timeout 10`
+   - Redirect output: `uv run ci/debug_attached.py <sketch> --env esp32dev --timeout 10 > pio_board_debug_$(date +%Y%m%d_%H%M%S).log 2>&1`
 
 3. **Log Analysis**
    - Read the captured log file (focus on last 100-200 lines for runtime errors)
@@ -104,7 +104,7 @@ LOGFILE="pio_board_debug_$(date +%Y%m%d_%H%M%S).log"
 
 # Run all three phases: Compile → Upload → Monitor (10 second timeout)
 # With keyword detection for common ESP32 errors
-uv run ci/debug_attached.py esp32dev --timeout 10 \
+uv run ci/debug_attached.py <sketch> --env esp32dev --timeout 10 \
   --fail-on PANIC \
   --fail-on "guru meditation" \
   --fail-on "E (" \
@@ -119,7 +119,7 @@ uv run ci/debug_attached.py esp32dev --timeout 10 \
 ### Exit Code Handling
 ```bash
 # Run and handle different outcomes
-uv run ci/debug_attached.py esp32dev --timeout 10 > "$LOGFILE" 2>&1
+uv run ci/debug_attached.py <sketch> --env esp32dev --timeout 10 > "$LOGFILE" 2>&1
 EXIT_CODE=$?
 
 if [ $EXIT_CODE -eq 0 ]; then
@@ -135,7 +135,7 @@ fi
 ### Port Detection
 ```bash
 # List available serial ports
-fbuild port
+fbuild port scan
 ```
 
 ### Analyzing Logs for Error Patterns
@@ -164,7 +164,7 @@ tail -n 200 pio_board_debug_*.log
 - **Fix Options**:
   1. Reduce the number of simultaneous outputs (use fewer pins)
   2. Implement channel pooling/reuse (destroy unused channels before creating new ones)
-  3. Check worker pool implementation - ensure workers are properly released after use
+  3. Check `src/platforms/esp/32/drivers/rmt/rmt_5/channel_driver_rmt.cpp.hpp` - ensure channels are released after use
   4. Add error handling for channel creation failures (graceful degradation)
   5. Consider using time-multiplexing (serialize outputs instead of parallel)
 
@@ -179,7 +179,7 @@ tail -n 200 pio_board_debug_*.log
 
 ### Port Not Found
 - **Pattern**: `Could not open port /dev/ttyUSB0`, `[Errno 2] No such file`
-- **Fix**: Run `fbuild port`, update `platformio.ini` with correct port, check USB connection
+- **Fix**: Run `fbuild port scan`, update `platformio.ini` with correct port, check USB connection
 
 ### Permission Denied
 - **Pattern**: `[Errno 13] Permission denied: '/dev/ttyUSB0'`
@@ -238,7 +238,7 @@ Use TodoWrite to create a checklist like:
 Here's a detailed example of detecting and fixing RMT channel exhaustion errors:
 
 ### 1. Error Detection
-After running `uv run ci/debug_attached.py esp32dev --timeout 10`, analyze logs:
+After running `uv run ci/debug_attached.py <sketch> --env esp32dev --timeout 10`, analyze logs:
 ```bash
 # The script captures output and provides summary automatically
 # Exit code 1 indicates failure was detected
@@ -284,18 +284,17 @@ Depending on diagnosis:
 4. **Add error handling**: Gracefully handle channel allocation failures
 
 ### 6. Code Analysis
-Examine worker pool implementation:
+Examine the RMT channel driver:
 ```bash
-# Read worker pool code
-cat src/platforms/esp/32/drivers/rmt/rmt_5/rmt5_worker_pool.cpp
-
-# Look for lifecycle management
-grep -A5 -B5 "acquire\|release\|create\|destroy" src/platforms/esp/32/drivers/rmt/rmt_5/rmt5_worker_pool.cpp
+# Channel lifecycle and memory accounting
+grep -n "acquire\|release\|create\|destroy" \
+  src/platforms/esp/32/drivers/rmt/rmt_5/channel_driver_rmt.cpp.hpp \
+  src/platforms/esp/32/drivers/rmt/rmt_5/rmt_memory_manager.cpp.hpp
 ```
 
 ### 7. Apply Fix
 Example fixes:
-- Ensure `releaseWorker()` is called after transmission completes
+- Ensure channels are released after transmission completes
 - Add channel limit checks before creating workers
 - Implement worker reuse instead of creating new ones
 - Add timeout-based cleanup for stale workers
@@ -305,7 +304,7 @@ After applying fix:
 ```bash
 # Run full three-phase workflow to verify fix
 LOGFILE="pio_board_verify_$(date +%Y%m%d_%H%M%S).log"
-uv run ci/debug_attached.py esp32dev --timeout 10 \
+uv run ci/debug_attached.py <sketch> --env esp32dev --timeout 10 \
   --fail-on PANIC \
   --fail-on "guru meditation" \
   --fail-on "no free tx channels" \

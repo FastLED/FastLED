@@ -463,7 +463,9 @@ Pick the narrowest validation level that proves the claim:
   low-memory echo. This proves build, deploy, reset, serial, and minimal RPC.
 - **Basic features:** use existing special modes such as `--simd`,
   `--coroutine`, `--ieee754`, `--net`, `--ota`, `--ble`, or a direct
-  `RpcClient` call to a bound method listed by `help` / `rpc.discover`.
+  `RpcClient` call to a bound method listed by `rpc.discover`. Low-memory
+  firmware does not include `rpc.discover`: read its `remote.bind` calls in
+  `examples/AutoResearch/AutoResearchLowMemory.h` instead.
 - **Driver behavior:** use `bash autoresearch <board> --<driver>` and let the
   host generate JSON-RPC `runSingleTest` / `runParallelTest` commands.
 - **Public FastLED API behavior:** route through the user-facing API under test
@@ -796,7 +798,7 @@ before debugging unrelated AutoResearch transport layers.
 
 ### Common Options
 - `--skip-lint` - Skip linting for faster iteration
-- `--timeout <seconds>` - Custom timeout (default: 120s)
+- `--timeout <seconds>` - Custom timeout (default: 30s, with an advisory banner; `--no-timeout` disables it)
 - `--help` - See all options
 
 ### Build Backend
@@ -877,10 +879,12 @@ bash autoresearch --all --strip-sizes 100,500,3000
 
 **Strip Size Presets:**
 - `tiny` - 10, 100 LEDs
-- `small` - 100, 500 LEDs (default)
+- `small` - 100, 500 LEDs
 - `medium` - 300, 1000 LEDs
 - `large` - 500, 3000 LEDs
 - `xlarge` - 1000, 5000 LEDs (high-memory devices only)
+
+Without `--strip-sizes`, each lane has 100 LEDs.
 
 ### Lane Configuration
 Configure number of lanes for autoresearch testing via JSON-RPC:
@@ -893,7 +897,7 @@ bash autoresearch --lcd --lanes 4                      # Test with exactly 4 lan
 bash autoresearch --rmt --lanes 1-4                    # Test with 1 to 4 lanes (tests all combinations)
 bash autoresearch --spi --lanes 2-8                    # Test with 2 to 8 lanes
 
-# Set per-lane LED counts (NEW)
+# Set per-lane LED counts (currently broken, see below)
 bash autoresearch --lcd --lane-counts 100,200,300      # 3 lanes with 100, 200, 300 LEDs per lane
 bash autoresearch --parlio --lane-counts 50,100        # 2 lanes with 50 and 100 LEDs per lane
 
@@ -901,7 +905,9 @@ bash autoresearch --parlio --lane-counts 50,100        # 2 lanes with 50 and 100
 bash autoresearch --lcd --lanes 2 --strip-sizes 100,300  # 2 lanes, strips of 100 and 300 LEDs
 ```
 
-**Default:** 1-8 lanes (firmware default)
+**Default:** 1 lane.
+
+`--lane-counts` currently sends the `setLaneSizes` RPC, which the firmware no longer binds (see "Not bound" below), so the call fails.
 
 ### Color Pattern Configuration
 Configure custom RGB color pattern for autoresearch testing:
@@ -915,7 +921,7 @@ bash autoresearch --lcd --color-pattern 112233         # Dark blue (RGB: 17, 34,
 bash autoresearch --parlio --lane-counts 100,200 --color-pattern ff0000  # 2 lanes, red color
 ```
 
-**Note:** Custom color patterns require firmware support via the `setSolidColor` RPC command. This command may need to be implemented in the firmware if not already available.
+**Note:** `--color-pattern` sends the `setSolidColor` RPC, which the AutoResearch firmware does not currently bind, so the call fails until that binding is added.
 
 ### Error Handling
 If you run `bash autoresearch` without specifying a driver or special mode, it
@@ -954,7 +960,7 @@ Driver selection happens at runtime via JSON-RPC (no recompilation needed). You 
 **When a crash is suspected without a stack trace:**
 1. Investigate whether a stack trace dumper / crash handler is implemented for the target platform
 2. If no crash handler exists, attempt to implement one (e.g., ESP32 `esp_system` panic handler, custom `abort()` hook)
-3. If implementing a crash handler, leave a comment in `platformio.ini` documenting the investigation outcome
+3. If implementing a crash handler, leave a `;` comment in `platformio.ini` documenting the investigation outcome (comment-only lines are exempt from the root-file lockdown; any other added line is not, see `build-system.md`)
 4. Re-run the failing test to capture the stack trace
 5. If the crash handler cannot be implemented, document the limitation in the test results
 
@@ -995,21 +1001,31 @@ For full documentation, see `uv run ci/debug_attached.py --help`
 
 ### Example JSON-RPC Test Script
 ```python
+import asyncio
+
 from ci.rpc_client import RpcClient
 
-with RpcClient("/dev/ttyUSB0") as client:
-    # Pre-flight check (testGpioConnection expects [txPin, rxPin])
-    result = client.send("testGpioConnection", args=[1, 2])
-    if not result["connected"]:
-        exit(1)  # Fail-fast: hardware not connected
 
-    # Run a single-driver test (ASYNC — final response arrives via sendAsyncResponse)
-    result = client.send("runSingleTest", args={
-        "driver": "PARLIO",
-        "laneSizes": [100],
-        "pattern": "MSB_LSB_A",
-    })
-    exit(0 if result["success"] else 1)
+async def main() -> int:
+    async with RpcClient("/dev/ttyUSB0") as client:
+        # Pre-flight check (testGpioConnection expects [txPin, rxPin])
+        result = await client.send("testGpioConnection", args=[1, 2])
+        if not result["connected"]:
+            return 1  # Fail-fast: hardware not connected
+
+        # Run a single-driver test (ASYNC: final response arrives via sendAsyncResponse)
+        result = await client.send("runSingleTest", args={
+            "driver": "PARLIO",
+            "laneSizes": [100],
+            "pattern": "MSB_LSB_A",
+            "pinTx": 1,  # the pins probed above
+            "pinRx": 2,
+        })
+        # "success" means the command ran; "passed" is the test verdict
+        return 0 if result["success"] and result["passed"] else 1
+
+
+raise SystemExit(asyncio.run(main()))
 ```
 
 ### EXTENSIBLE TESTING
@@ -1019,22 +1035,29 @@ The autoresearch system uses bidirectional JSON-RPC over serial for hardware-in-
 - Configure variable lane sizes and test patterns programmatically
 
 ### Discovering the live RPC surface
-Two device-side discovery rails are always available — prefer these over any hand-written method list, since the firmware is the source of truth:
+The firmware is the source of truth, so ask the device instead of relying on a hand-written method list:
 
-- `rpc.discover` (built-in) — returns the full OpenRPC schema for every bound method.
-- `help` (no args) — returns a flat manifest array of `{name, phase, args, returns, description}`.
+- `rpc.discover` (built-in, not compiled on low-memory targets) — returns every bound method as `{schema: [[name, returnType, [[param, type], ...], mode], ...]}`. Only this list is live.
+- `help` (no args) — returns `{success, totalFunctions, functions}`, where `functions` is an array of `{name, phase, args, returns, description}`. This is a fixed table in the firmware: use it for descriptions, not to decide what is callable. It still lists methods that are not bound, such as `setDrivers` and `reset`, which return `-32601`.
 
 ```python
+import asyncio
+
 from ci.rpc_client import RpcClient
 
-with RpcClient("/dev/ttyUSB0") as client:
-    for fn in client.send("help"):
-        print(f"{fn['phase']:>22}  {fn['name']:<28}  {fn['args']}")
+
+async def list_rpcs() -> None:
+    async with RpcClient("/dev/ttyUSB0") as client:
+        for name, returns, params, *_ in (await client.send("rpc.discover", args=[]))["schema"]:
+            print(f"{name:<28}  {params} -> {returns}")
+
+
+asyncio.run(list_rpcs())
 ```
 
 ### JSON-RPC Commands (current `bind()` registrations)
 
-Source of truth: `examples/AutoResearch/AutoResearchRemote.cpp` `mRemote->bind("...")` calls. Re-derive this table from `help` / `rpc.discover` rather than memorizing it.
+Source of truth: `examples/AutoResearch/AutoResearchRemote.cpp` `mRemote->bind("...")` calls. Re-derive this table from `rpc.discover` rather than memorizing it.
 
 **Phase 1 — Status & basic control**
 
@@ -1045,7 +1068,7 @@ Source of truth: `examples/AutoResearch/AutoResearchRemote.cpp` `mRemote->bind("
 | `drivers` | `[]` | `[{name, priority, enabled}, ...]` |
 | `debugTest` | any | `{success, received: <args>}` (echoes args; used to validate RPC plumbing) |
 | `setDebug` | `[bool]` | `{success}` (toggle verbose logging) |
-| `help` | `[]` | `[{name, phase, args, returns, description}, ...]` |
+| `help` | `[]` | `{success, totalFunctions, functions: [{name, phase, args, returns, description}, ...]}` |
 
 **Phase 2 — Pin configuration & GPIO probe**
 
@@ -1113,18 +1136,19 @@ RESULT: {"type":"test_complete","passed":true,"totalTests":4,"passedTests":4,"du
 
 ### Variable Lane Configurations
 ```python
+# Inside an `async with RpcClient(...)` block.
 # Uniform: all lanes same size — pass identical entries
-client.send("runSingleTest", args={"driver": "RMT", "laneSizes": [100]*4, "pattern": "MSB_LSB_A"})
+await client.send("runSingleTest", args={"driver": "RMT", "laneSizes": [100]*4, "pattern": "MSB_LSB_A"})
 
 # Asymmetric: different sizes per lane
-client.send("runSingleTest", args={"driver": "PARLIO", "laneSizes": [300, 200, 100, 50], "pattern": "SOLID_RGB"})
+await client.send("runSingleTest", args={"driver": "PARLIO", "laneSizes": [300, 200, 100, 50], "pattern": "SOLID_RGB"})
 ```
 
 ### Extending the Protocol
 The JSON-RPC architecture allows agents to easily add new test functionality:
 1. Add a `mRemote->bind("yourMethod", ...)` registration in `examples/AutoResearch/AutoResearchRemote.cpp`.
 2. Add a matching entry to the `help` handler (same file) so the manifest stays self-describing.
-3. Client code can then call it via `rpc_client.send("yourMethod", ...)` — no Python wrapper required.
+3. Client code can then call it via `await rpc_client.send("yourMethod", args=...)` — no Python wrapper required.
 
 **Files**:
 - `examples/AutoResearch/AutoResearchRemote.cpp` — firmware RPC handlers (source of truth)
@@ -1135,12 +1159,18 @@ The JSON-RPC architecture allows agents to easily add new test functionality:
 
 A second RX capture backend exists for the Teensy 4.x family alongside the default FlexPWM path. It uses the iMXRT1062 **FLEXIO1** peripheral with a 16-bit timer in edge-restart mode and an eDMA shifter for raw inter-edge tick capture. Brought up across PRs #2765 (skeleton), #2766 (FLEXIO1 hardware), #2767 (square-wave bench), and #2769 (ObjectFLED loopback) per the [#2764](https://github.com/FastLED/FastLED/issues/2764) plan.
 
+**Research code: do not rely on it for captures.** Later work ([#3066](https://github.com/FastLED/FastLED/issues/3066)) found that FlexIO cannot latch a timer count on a pin edge; see the warning at the top of `src/platforms/arm/teensy/teensy4_common/rx_flexio_channel.cpp.hpp`. Use FlexPWM.
+
 ### Selecting the backend
 
-Two opt-in paths — both leave `RxBackend::PLATFORM_DEFAULT` resolving to FlexPWM, so existing AutoResearch flows are untouched:
+Opt in explicitly. `RxBackend::PLATFORM_DEFAULT` still resolves to FlexPWM, so existing AutoResearch flows are untouched:
 
 ```cpp
 // C++ from a sketch — explicit RxBackend
+#include "fl/channels/rx/channel.h"
+#include "fl/channels/rx/config.h"
+
+// inside a function:
 fl::RxChannelConfig cfg(rx_pin, fl::RxBackend::FLEXIO);
 auto rx = fl::RxChannel::create(cfg);
 ```

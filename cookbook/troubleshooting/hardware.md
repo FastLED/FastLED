@@ -42,7 +42,7 @@ In-depth troubleshooting guide for hardware-related LED issues including wiring,
 
 - **Use separate power supply (don't power from microcontroller)**
   - Microcontroller pins can't supply enough current
-  - Arduino 5V pin: max ~200mA (only 3-4 LEDs at full brightness)
+  - Arduino 5V pin: only a few hundred mA (a handful of LEDs at full white)
   - Always use external power supply for LED strips
 
 ## Recommended Wiring Diagram
@@ -86,7 +86,7 @@ Power Supply (+) --[1000µF capacitor]-- Power Supply (-)
    - Required for ESP8266, some ESP32 boards
    - Many WS2812B need 3.5V+ logic high
    - 74HCT245 or dedicated level shifter modules
-   - Alternative: Use first LED as level shifter (power it at 3.3V)
+   - Alternative: power a sacrificial first LED through a diode (about 4.3V) so it accepts 3.3V data and re-drives the rest
 
 4. **Try lower data pin impedance**
    - Some pins have better drive strength
@@ -129,12 +129,8 @@ Solutions:
 // Disable interrupts during FastLED.show()
 // (FastLED does this automatically on most platforms)
 
-// Avoid WiFi/Bluetooth during LED updates on ESP32
-#ifdef ESP32
-  esp_wifi_stop();  // Before FastLED.show()
-  FastLED.show();
-  esp_wifi_start(); // After
-#endif
+// On ESP32, Wi-Fi activity can disturb LED timing.
+// See "ESP32 Specific Issues" below.
 ```
 
 ## Problem: LEDs Don't Turn On
@@ -205,7 +201,9 @@ Hardware solutions:
 Even if data signal is good, insufficient power causes issues:
 - Add power injection every 50-100 LEDs
 - Connect 5V and GND directly to strip at injection points
-- Don't connect multiple power supplies in parallel (unless same model)
+- With several supplies, give each one its own section of strip: cut the 5V line
+  between sections, but keep all grounds and the data line connected. An uncut
+  strip ties the 5V outputs together and current can flow between supplies
 ```
 
 ## ESP32 Specific Issues
@@ -214,63 +212,38 @@ Even if data signal is good, insufficient power causes issues:
 
 **Cause:** WiFi interrupts interfere with LED timing
 
-**Solution 1 - Disable WiFi During Updates:**
+**Solution 1 - Use a DMA-capable driver:**
+
+FastLED picks an ESP32 output driver automatically (RMT on most chips). Drivers that stream by DMA (for example I2S, SPI, PARLIO, or RMT with DMA where the chip supports it) tolerate Wi-Fi interrupts better than interrupt-refilled ones. Availability depends on the chip; see the [ESP32 platform notes](../../src/platforms/esp/32/README.md). Restarting Wi-Fi around every frame is not a fix: it drops the connection.
+
+**Solution 2 - Run LEDs in a dedicated task:**
 ```cpp
-void loop() {
-    // Pause WiFi
-    #ifdef ESP32
-    esp_wifi_stop();
-    #endif
-
-    updateLEDs();
-    FastLED.show();
-
-    #ifdef ESP32
-    esp_wifi_start();
-    #endif
-
-    // Do WiFi tasks
-    delay(10);
-}
-```
-
-**Solution 2 - Use RMT Peripheral (Better):**
-```cpp
-// FastLED automatically uses RMT on ESP32 if pin supports it
-// RMT is immune to WiFi interference
-// Use pins: 2, 4, 5, 12-19, 21-23, 25-27, 32-33
-#define LED_PIN 16  // RMT-capable pin
-```
-
-**Solution 3 - Run LEDs on Second Core:**
-```cpp
-// Use separate task on second CPU core
 void ledTask(void* parameter) {
     while (true) {
         updateLEDs();
         FastLED.show();
-        delay(20);
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
 
 void setup() {
-    // Start LED task on core 0 (Arduino uses core 1)
+    // Core 1 on dual-core chips: the Wi-Fi stack runs on core 0
     xTaskCreatePinnedToCore(
         ledTask,   // Function
         "LEDs",    // Name
         10000,     // Stack size
         NULL,      // Parameters
-        1,         // Priority
+        2,         // Priority
         NULL,      // Task handle
-        0          // Core (0 or 1)
+        1          // Core (use 0 on single-core chips)
     );
 }
 ```
 
 ### ESP32 Pin Selection
 ```
-Good pins for LEDs (RMT support):
-- GPIO 2, 4, 5
+Good pins for LEDs (original ESP32; other variants differ):
+- GPIO 4 (GPIO 5 is a strapping pin on the classic ESP32)
 - GPIO 12-19
 - GPIO 21-23
 - GPIO 25-27
@@ -424,7 +397,7 @@ Use a multimeter to verify hardware:
 2. Test ground connection: microcontroller GND to strip GND
 3. Should beep (indicating connection)
 4. Test data connection: microcontroller pin to strip DATA
-5. Should beep
+5. With a series resistor, use resistance mode: expect about the resistor value (220-470 ohms)
 ```
 
 ## Common Wiring Mistakes
@@ -463,5 +436,5 @@ Avoid these frequent errors:
 
 - [Common Issues](common-issues.md) - Quick reference for frequent problems
 - [Debugging Tips](debugging.md) - Software debugging techniques
-- [Main Cookbook](../COOKBOOK.md) - Complete FastLED guide
-- [Getting Started - Hardware Requirements](../COOKBOOK.md#hardware-requirements) - Initial setup
+- [Main Cookbook](../README.md) - Complete FastLED guide
+- [Getting Started - Hardware Requirements](../getting-started/hardware.md) - Initial setup

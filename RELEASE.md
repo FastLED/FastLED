@@ -1,6 +1,6 @@
 # FastLED Release howto
 
-*Pushing a fastled release, the short version, last updated May 2024*
+*Pushing a FastLED release, the short version*
 
 ## How to release (automated)
 
@@ -68,9 +68,9 @@ Update the version number in the following files:
 
 #### src/FastLED.h
 Three places need updating:
-- Line ~20: `#define FASTLED_VERSION 3010003` (format: XYYYZZZZ where X=major, YYY=minor, ZZZ=patch)
-- Line ~24: `#pragma message "FastLED version 3.010.003"`
-- Line ~26: `#warning FastLED version 3.010.003  (Not really a warning, just telling you here.)`
+- `#define FASTLED_VERSION 3010003` (format: XYYYZZZ where X=major, YYY=minor, ZZZ=patch)
+- `#pragma message "FastLED version 3.010.003"`
+- `#warning FastLED version 3.010.003  (Not really a warning, just telling you here.)`
 
 #### docs/Doxyfile
 - Find `PROJECT_NUMBER` (around line 51)

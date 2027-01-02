@@ -118,9 +118,10 @@ Create effects that move from one strip to another.
 void waveAcrossStrips() {
     static uint8_t pos = 0;
 
+    // Uses the three named strips from above (NUM_STRIPS == 3)
     // Calculate position on virtual combined strip
     uint16_t totalLEDs = NUM_STRIPS * LEDS_PER_STRIP;
-    uint16_t virtualPos = map(pos, 0, 255, 0, totalLEDs);
+    uint16_t virtualPos = map(pos, 0, 255, 0, totalLEDs - 1);  // last valid index
 
     // Clear all
     fill_solid(strip1, LEDS_PER_STRIP, CRGB::Black);
@@ -260,7 +261,7 @@ Make sure your microcontroller has sufficient RAM.
 ### Pin Selection
 
 Choose pins that support hardware features on your platform:
-- ESP32: Use RMT-capable pins for best performance
+- ESP32: Any output-capable GPIO works; avoid flash, input-only and strapping pins, and PSRAM pins on modules that have it (GPIO16 and GPIO17 on the original ESP32). Check your board's reserved pins
 - Arduino: Any digital pin works
 - Teensy: Any pin, excellent parallel output
 - ESP8266: Limited pins, use GPIO carefully

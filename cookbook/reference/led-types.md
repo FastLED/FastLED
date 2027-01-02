@@ -66,17 +66,18 @@ FastLED.addLeds<LED_TYPE, DATA_PIN, CLOCK_PIN, COLOR_ORDER>(leds, NUM_LEDS);
 ### SK6812 (RGBW)
 
 ```cpp
-// Note: FastLED doesn't natively support RGBW, use workaround:
+// The buffer stays CRGB; setRgbw() derives the white channel on output.
+// Platform support varies; see examples/RGBW.
 #define LED_TYPE SK6812
 #define COLOR_ORDER GRB
-FastLED.addLeds<LED_TYPE, DATA_PIN, COLOR_ORDER>(leds, NUM_LEDS);
+FastLED.addLeds<LED_TYPE, DATA_PIN, COLOR_ORDER>(leds, NUM_LEDS).setRgbw();
 ```
 
 **Characteristics:**
 - Similar to WS2812B
 - RGBW variant available (adds white channel)
 - Good for white light applications
-- FastLED treats as RGB only
+- For RGBW strips call `.setRgbw()`; without it FastLED sends 3 bytes per pixel and colors shift along the strip
 
 ### WS2813
 
@@ -167,7 +168,7 @@ void testColorOrder() {
 - Good white light quality
 
 **Cons:**
-- Limited FastLED RGBW support
+- RGBW output support varies by platform
 - Slightly more expensive than WS2812B
 
 ### Use WS2813 when:
@@ -204,7 +205,7 @@ Timing Tolerance: ±150ns
 Data Rate:        Variable, up to 20 MHz
 Color Depth:      8-bit per channel + 5-bit global brightness
 Voltage:          5V (±0.5V)
-Current per LED:  ~20mA at full white
+Current per LED:  ~60mA at full white (planning figure)
 Protocol:         SPI-like (clock + data)
 Timing Tolerance: Not critical (clocked)
 ```
@@ -284,4 +285,4 @@ Power Supply GND     ───────────────────> 
 - [← Back to Reference](README.md)
 - [API Quick Reference](api.md)
 - [Pin Configurations](pins.md)
-- [← Back to Cookbook](../COOKBOOK.md)
+- [← Back to Cookbook](../README.md)

@@ -36,11 +36,10 @@ config = get_cache_config("cpp_lint")
 # Create cache instance
 cache = TwoLayerFingerprintCache(config.cache_dir, config.name)
 
-# Check if files need processing
-file_paths = [Path("src/main.cpp"), Path("src/utils.h")]
-if cache.check_needs_update(file_paths):
+# Check if files need processing (arguments are glob patterns)
+if cache.check_needs_update(include=["src/**/*.cpp", "src/**/*.h"]):
     # Files changed - run linting
-    run_linting(file_paths)
+    run_linting()
     # Mark success after linting completes
     cache.mark_success()
 else:
@@ -65,7 +64,7 @@ print(config.get_cache_filename())  # "cpp_test_debug.json"
 
 ### 1. TwoLayerFingerprintCache (Recommended for Linting)
 
-Efficient two-layer detection (mtime + MD5) for batch file operations.
+Efficient two-layer detection (mtime + blake3) for batch file operations.
 
 **Use when:**
 - Monitoring many files (dozens to hundreds)
@@ -74,21 +73,21 @@ Efficient two-layer detection (mtime + MD5) for batch file operations.
 
 **Features:**
 - Layer 1: Fast mtime comparison
-- Layer 2: MD5 content verification
+- Layer 2: blake3 content verification (`ci/fingerprint/core.py:447-457`)
 - Smart mtime updates (avoids rehashing touched files)
-- File locking for concurrent access
+- Locking and pending state are handled by the `zccache-fingerprint` CLI (`core.py:13`)
 
 **Example:**
 ```python
 from ci.fingerprint import TwoLayerFingerprintCache
 
 cache = TwoLayerFingerprintCache(Path(".cache"), "cpp_lint")
-needs_update = cache.check_needs_update(file_paths)
+needs_update = cache.check_needs_update(include=["src/**/*.cpp"])
 ```
 
 ### 2. HashFingerprintCache (Recommended for Build Systems)
 
-Single SHA256 hash for all files, optimized for concurrent access.
+Single blake3 hash for all files, optimized for concurrent access.
 
 **Use when:**
 - Need single cache decision for entire project
@@ -96,17 +95,16 @@ Single SHA256 hash for all files, optimized for concurrent access.
 - Timestamp tracking is useful
 
 **Features:**
-- Single SHA256 hash of all file paths + mtimes
-- File locking prevents race conditions
-- Optional timestamp file for change detection
-- Compare-and-swap for safe updates
+- Single blake3 hash of the whole monitored file set (all-or-nothing, `core.py:588`)
+- Locking is handled by the `zccache-fingerprint` CLI
+- Optional timestamp file for change detection (`timestamp_file`, `core.py:598`)
 
 **Example:**
 ```python
 from ci.fingerprint import HashFingerprintCache
 
 cache = HashFingerprintCache(Path(".cache"), "examples")
-needs_update = cache.check_needs_update(file_paths)
+needs_update = cache.check_needs_update(include=["examples/**/*.ino"])
 ```
 
 ### 3. FingerprintCache (Legacy)
@@ -139,6 +137,7 @@ The `config.py` module defines standard caches:
 | `python_test` | Hash | No | Python unit tests |
 | `examples` | Hash | Yes | Example compilation |
 | `all` | Hash | No | Entire src/ directory |
+| `native_build` | Hash | No | Native host compilation |
 
 ### Custom Cache Configuration
 
@@ -197,7 +196,7 @@ All caches follow the safe pattern to avoid race conditions:
 
 ```python
 # 1. Compute and store fingerprint BEFORE processing
-if cache.check_needs_update(file_paths):
+if cache.check_needs_update(include=patterns):
     # Fingerprint is stored internally
 
     # 2. Run the operation (files may change during this)
@@ -209,13 +208,15 @@ if cache.check_needs_update(file_paths):
 
 **Why this works:**
 - Fingerprint is computed before processing starts
-- Stored in temporary `.pending` file
-- `mark_success()` saves the pre-computed value
+- The `zccache-fingerprint` CLI stores the pending fingerprint
+- `mark_success()` promotes the pending fingerprint to the main cache (`core.py:541`)
 - Race-safe even if files change during processing
 
 ## Migration Guide
 
 ### Migrating from Old Imports
+
+The modules below were removed; the paths are kept only to document the old API.
 
 **Before:**
 ```python
@@ -262,9 +263,8 @@ cache = TwoLayerFingerprintCache(config.cache_dir, config.name)
 
 Both `TwoLayerFingerprintCache` and `HashFingerprintCache` support concurrent access:
 
-- **File locking**: Uses SQLite-backed `LockDatabase` for inter-process locking
-- **Pending pattern**: Temporary `.pending` files prevent corruption
-- **Atomic updates**: Compare-and-swap prevents race conditions
+- **File locking**: Handled by the `zccache-fingerprint` CLI (`ci/fingerprint/core.py:13`)
+- **Pending pattern**: The CLI keeps pending state until `mark_success()` promotes it
 
 **Safe for:**
 - Multiple test runners in parallel

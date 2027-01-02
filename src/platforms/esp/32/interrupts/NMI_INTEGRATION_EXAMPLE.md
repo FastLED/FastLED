@@ -1,5 +1,7 @@
 # ESP32 NMI Integration Example
 
+> **Status (design example):** not wired into FastLED. `rmt5_worker.h` and its NMI refill path do not exist in this tree; only the shim macros in `ASM_2_C_SHIM.h` do.
+
 ## Overview
 
 This document provides complete examples showing how to integrate Level 7 NMI (Non-Maskable Interrupt) handling for RMT buffer refill operations on ESP32 Xtensa platforms (ESP32, ESP32-S2, ESP32-S3).

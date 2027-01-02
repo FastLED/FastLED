@@ -2,7 +2,7 @@
 
 ## Namespace and Headers
 - **Use `fl::` namespace** instead of `std::`
-- **If you want to use a stdlib header like <type_traits>, look check for equivalent in `fl/type_traits.h`
+- **If you want to use a stdlib header like `<type_traits>`**, check for the equivalent under `fl/stl/` first (e.g. `fl/stl/type_traits.h`).
 - **Vector type usage**: Use `fl::vector<T>` for dynamic arrays. The implementation is in `src/fl/stl/vector.h`.
 
 ## `fl::net` Namespace Convention
@@ -34,8 +34,8 @@ An **API object** is a public-facing wrapper header that lives alongside a direc
 
 **File layout:**
 ```
-src/fl/stl/fixed_point.h        ← API object (public interface)
-src/fl/stl/fixed_point/          ← implementation directory
+src/fl/math/fixed_point.h       ← API object (public interface)
+src/fl/math/fixed_point/         ← implementation directory
     s16x16.h                     ← concrete type
     base.h                       ← shared internals
     ...
@@ -50,10 +50,10 @@ src/fl/stl/fixed_point/          ← implementation directory
 6. **Free functions live in the API header.** ADL-enabled free functions (e.g. `fl::sin()`, `fl::floor()`) are SFINAE-gated to the wrapper type, giving users a natural calling convention.
 7. **Cross-type interactions live in the API header.** Operations spanning multiple concrete types (e.g. `s0x32 * s16x16 → s16x16`) are defined at the bottom, after all types are visible.
 
-**Exemplar:** `src/fl/stl/fixed_point.h` wrapping `src/fl/stl/fixed_point/`
+**Exemplar:** `src/fl/math/fixed_point.h` wrapping `src/fl/math/fixed_point/`
 
 ## Platform Dispatch Headers
-- FastLED uses dispatch headers in `src/platforms/` (e.g., `int.h`, `io_arduino.h`) that route to platform-specific implementations via coarse-to-fine detection. See `src/platforms/README.md` for details.
+- FastLED uses dispatch headers in `src/platforms/` (e.g., `int.h`, `io_arduino.h`) that route to platform-specific implementations via coarse-to-fine detection. See `src/platforms/readme.md` for details.
 - **All ESP32 variants use native SDK APIs, including console I/O.** Select the required SDK capability, such as `FL_HAS_INCLUDE("driver/gpio.h")`. ESP platform source must not include or probe for `Arduino.h`/`WProgram.h`, or include the Arduino serial bridge (`platforms/arduino/io_arduino.hpp`), even in an inactive branch or an optional backend. `EspArduinoHeaderChecker` runs in normal `./lint` and enforces this throughout `src/platforms/esp/`. Application sketches may still include Arduino headers and explicitly use Arduino `Serial`. Framework/chip identification macros and host-mock selection remain valid; they must not select an Arduino device implementation. See `src/platforms/esp/32/ARCHITECTURE.md` → "No Environment Directories (Arduino vs ESP-IDF)".
 - **Keep Arduino UART compatibility narrow.** A version-scoped small C HAL bootstrap may repair initialization with an application-linked Serial object on older cores. Detect that object through an address-only weak reference; do not acquire a strong HardwareSerial dependency or select an Arduino console backend. Heavy Arduino stream and USB class headers remain prohibited.
 - **Keep native console transport ownership explicit.** UART uses the SDK UART driver; hardware USB Serial/JTAG uses its own SDK driver with `FASTLED_ESP_FORCE_USB_SERIAL_JTAG=1` and `ARDUINO_USB_CDC_ON_BOOT=0` globally. Arduino HWCDC installs a competing ISR/RX queue and must not start. Native TinyUSB CDC is opt-in with `FL_ESP_USE_TINYUSB_CDC=1` and requires `ARDUINO_USB_CDC_ON_BOOT`, `ARDUINO_USB_MSC_ON_BOOT`, `ARDUINO_USB_DFU_ON_BOOT`, and `ARDUINO_USB_ON_BOOT` all zero, plus board-provided `USB_VID`/`USB_PID` from the existing board registry. Do not attach a native reader to Arduino-owned TinyUSB callbacks or substitute JTAG for a TinyUSB board route. Keep console IRQs at level 1 so RMT level 3 can preempt them; validate RPC traffic and LED output together. USB compilation is not USB hardware validation.
@@ -407,7 +407,7 @@ Two failures, both invisible for a long time:
 Tracking issue for the per-platform audit: **#4018**.
 
 ## Warning and Debug Output
-- **Use proper warning macros** from `fl/stl/compiler_control.h`
+- **Use proper warning macros** from `fl/log/log.h`
 - **Use `FL_DBG("message" << var)`** for debug prints (easily stripped in release builds)
 - **Use `FL_WARN("message" << var)`** for warnings (persist into release builds)
 - **Avoid `fl::printf`, `fl::print`, `fl::println`** - prefer FL_DBG/FL_WARN macros instead
@@ -422,12 +422,11 @@ Tracking issue for the per-platform audit: **#4018**.
       #include <new.h>
   #endif
   ```
-  - Example: `src/fl/async.cpp.hpp` (includes `<new.h>` early to prevent conflicts)
   - This ensures the compiler uses the correct `__guard*` signature
 - **Alternative Solution (header files)**: Move static initialization to corresponding `.cpp` file
-  - Example: See `src/platforms/shared/spi_hw_1.{h,cpp}` for the correct pattern
+  - Example: See `src/platforms/shared/spi_hw_1.{h,cpp.hpp}` for the correct pattern
 - **Exception**: Statics inside template functions are allowed (each template instantiation gets its own static, avoiding conflicts)
-- **Linter**: Enforced by `StaticInHeaderChecker` in the Rust crate (`ci/lint_cpp_rs/src/checkers/style.rs`) for critical directories (`src/platforms/shared/`, `src/fl/`, `src/fx/`)
+- **Linter**: Enforced by `StaticInHeaderChecker` in the Rust crate (`ci/lint_cpp_rs/src/checkers/basic.rs`) on `.h` / `.hpp` headers (not `.cpp.hpp`)
 - **Suppression**: Add `// okay static in header` comment if absolutely necessary (use sparingly)
 
 ## Peripheral Mocks: Singleton + `MockWrapper` Forwarder (REQUIRED)
@@ -448,7 +447,7 @@ Tracking issue for the per-platform audit: **#4018**.
 - **Rule:** Any parallel-IO peripheral driver (FlexIO, ObjectFLED, ESP32 PARLIO, LCD_CAM, I2S, etc.) MUST put its SPI mode and its clockless mode in the SAME `ChannelEngine` — do NOT fork into separate `ChannelEngineXxx` + `ChannelEngineXxxSPI` classes, separate `Bus::X` + `Bus::X_SPI` enum values, or separate `BusTraits<>` specializations.
 - **How:** The unified engine's `getCapabilities()` returns `Capabilities(true, true)`. Both `BusSupports<Bus::X, ClocklessChipset>` and `BusSupports<Bus::X, SpiChipsetConfig>` specialize to `fl::true_type`. `canHandle()` accepts both `data->isClockless()` and `data->isSpi()` channels (gated by pin / timing routability for each mode). `show()` routes per-channel — if the prior channel ran clockless and the current channel is SPI, reconfigure the peripheral (shifter / timer / DMA TCD) before transmitting.
 - **Why:** The peripheral itself can only run in one mode at a time, so the mode switch always happens AT show-time anyway. Forking duplicates Bus enum entries, priority-table rows, registration calls, `_build.cpp.hpp` includes, and `BusTraits<>` specializations for zero behavioral benefit. The peripheral is the dispatch boundary, not the mode.
-- **Exception:** genuinely separate peripherals (e.g. ESP32 LPSPI vs I2S_SPI are different silicon blocks with completely different register surfaces) get separate drivers. The "parallel-IO" qualifier excludes the different-peripheral-same-protocol case.
+- **Exception:** genuinely separate peripherals (e.g. ESP32 SPI vs I2S are different silicon blocks with completely different register surfaces) get separate drivers. The "parallel-IO" qualifier excludes the different-peripheral-same-protocol case.
 - **History:** Established 2026-06-27 during #3428 FlexIO-SPI/ObjectFLED-SPI implementation. Initial design forked into separate FLEX_IO_SPI / OBJECT_FLED_SPI bus slots; user reverted because forking made the maintenance surface 4× larger with no benefit. See `src/fl/channels/README.md` → "Rule: Parallel-IO peripherals — one engine for both clockless and SPI modes" for the full pattern + reference code.
 
 ## Runtime driver selection is `Bus::FLEX_IO` — legacy chipset templates are not (REQUIRED)
@@ -480,7 +479,7 @@ Tracking issue for the per-platform audit: **#4018**.
     "mode": "clockless"
   }
   ```
-- **Caveat — mind the `Bus::FLEX_IO, 0` binding on classic ESP32 today:** as of 2026-07-01, the `Bus::FLEX_IO, 0` slot on classic ESP32 routes to the **I2S-SPI** driver (`src/platforms/esp/32/drivers/i2s_spi/`), NOT the Yves parallel-out clockless driver (`src/platforms/esp/32/drivers/i2s/clockless_i2s_esp32.h`). The unified clockless-plus-SPI engine that would make the parallel-out clockless reachable via `Bus::FLEX_IO, 0` is tracked in [FastLED#3512 Phase 4](https://github.com/FastLED/FastLED/issues/3512). Until Phase 4 lands, an AutoResearch harness or test harness that wants to validate the Yves clockless parallel-out driver cannot reach it through the modern channel API — that harness is genuinely blocked on Phase 4. Do NOT invent a workaround by reaching for `ClocklessI2S<>` directly; write the harness once Phase 4 makes it reachable via `Bus::FLEX_IO, 0`.
+- **Classic ESP32 bindings:** `Bus::FLEX_IO, 0` is the unified I2S1 engine (`ChannelEngineI2sEsp32Dev`, clockless and SPI) and `Bus::FLEX_IO, 1` is the same engine on I2S0. See `src/platforms/esp/32/drivers/i2s_spi/bus_traits.h`. The legacy `ClocklessI2S<>` template and `FASTLED_ESP32_I2S` define have been removed.
 - **Rationale:** the whole point of the parallel-IO unified-engine rule (previous section) is that the `Bus::FLEX_IO` slot dispatches per-silicon to the right peripheral in the right mode, and users select drivers at runtime rather than compile-time. If a test harness reaches for one specific chipset template, that harness only works for one specific driver — and every future driver has to grow its own harness. One `Bus::FLEX_IO` harness works across every parallel-IO driver on every silicon, with subtype info flowing through the device-info JSON.
 - **History:** Established 2026-07-01 during [FastLED#3515 Phase B](https://github.com/FastLED/FastLED/issues/3515) drafting. Agent initially reached for `ClocklessI2S<>` directly to write an I2S-specific harness; user rejected because the modern channel-manager surface makes I2S "just a `Bus::FLEX_IO` implementation," and subtype info belongs in a device-info JSON, not baked into the harness. See [FastLED#3516](https://github.com/FastLED/FastLED/issues/3516) meta and the surrounding refactor phases.
 
@@ -528,7 +527,7 @@ Tracking issue for the per-platform audit: **#4018**.
 
 **Rationale**: `CFastLED` is the discoverable surface — users see `FastLED.setBrightness()`, `FastLED.setMaxRefreshRate()`, `FastLED.setPowerModel()` in every sketch and expect every other knob to live there too. Free-function-only configuration ratchets the API surface into a second, undocumented place that users won't find and that drifts out of sync with the god instance.
 
-**Exemplar** (`src/FastLED.h:1455`):
+**Exemplar** (`CFastLED::setPowerModel` in `src/FastLED.h`):
 ```cpp
 // Free function in fl:: namespace — does the work, testable in isolation
 namespace fl { void set_power_model(const PowerModelRGB& m) noexcept; }
@@ -543,8 +542,8 @@ class CFastLED {
 
 **Rules**:
 1. ❌ **NEVER ship a new `fl::set_*` / `fl::enable_*` / `fl::disable_*` / `fl::use_*` free function that mutates library-wide state without a matching `CFastLED::setX()` / `enableX()` wrapper.**
-   - ❌ Bad: `fl::set_input_gamut(&profile, fl::InputGamut::Rec709);` as the documented call site
-   - ✅ Good: `FastLED.setInputGamut(&profile, fl::InputGamut::Rec709);` (god instance), with a `fl::set_input_gamut(...)` free function backing it
+   - ❌ Bad: `fl::set_power_model(model);` as the documented call site
+   - ✅ Good: `FastLED.setPowerModel(model);` (god instance), with a `fl::set_power_model(...)` free function backing it
 2. ✅ **The wrapper is a `inline` one-liner that delegates** — no logic, no validation, no error handling. The free function holds all behavior.
 3. ✅ **Per-object configuration (e.g. one strip's diode profile, one controller's correction) MAY live on the per-object API.** This rule targets *library-wide / process-wide / default-profile* state.
 4. ✅ **Documentation, examples, and PR descriptions reference the god-instance form.** The free function is an implementation detail.
@@ -804,10 +803,10 @@ virtual fl::shared_ptr<StreamingPipelineQ16> colorPipeline() const FL_NO_EXCEPT;
      ```
    - ✅ Good:
      ```cpp
-     #include "fl/gfx/rgbw_colorimetric.h"
+     #include "fl/gfx/colorimetric_response.h"
      FL_TEST_CASE("hermite basis sums to 1") {
-         float out[2];
-         fl::gfx::hermite_basis(0.5f, out);
+         float out[4];
+         fl::colorimetric_response::hermite_basis(0.5f, out);
          FL_CHECK_CLOSE(out[0] + out[1], 1.0f, 1e-6f);
      }
      ```

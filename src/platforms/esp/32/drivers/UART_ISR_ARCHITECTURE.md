@@ -173,7 +173,8 @@ Without proper ISR configuration:
 ### The Robust Configuration (USE THIS)
 
 ```cpp
-ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_LEVEL3
+ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_LEVEL1  // console
+ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_LEVEL3  // data port, no RMT output running
 ```
 
 #### ESP_INTR_FLAG_IRAM (0x400)
@@ -216,34 +217,25 @@ Bytes safely moved to ring buffer
 
 | Level   | Priority | Use Case                    |
 |---------|----------|-----------------------------|
-| LEVEL1  | Lowest   | ❌ Can be masked (fragile)  |
+| LEVEL1  | Lowest   | ✅ **Console UART** (lets RMT level 3 preempt it) |
 | LEVEL2  | Low      | Background tasks            |
-| LEVEL3  | Medium   | ✅ **Debug/console UART**   |
+| LEVEL3  | Medium   | Data UART when no RMT output is running |
 | LEVEL4  | High     | Time-critical sensors       |
 | LEVEL5  | Highest  | Safety-critical hardware    |
 
-**LEVEL3 is ideal for debug UART:**
-- ✅ High enough to preempt most code
-- ✅ Doesn't starve other critical ISRs
-- ✅ Debug prints work during execution
+**Keep the console at LEVEL1 when FastLED drives LEDs over RMT.** The RMT refill
+interrupt runs at level 3. A level-3 UART interrupt cannot be preempted by it, so
+console traffic can corrupt LED output. Use LEVEL3 only for a data port that
+matters more than RMT timing.
 
-### Our Configuration (Console UART)
+### FastLED's Console UART
 
-```cpp
-// UartConfig defaults
-intrPriority = UartIntrPriority::LEVEL3;  // High priority
-intrFlags = UartIntrFlags::IRAM;          // ISR in IRAM
-
-// Converts to:
-ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_LEVEL3
-```
-
-This ensures:
-- ✅ Debug prints work **during Wi-Fi operations**
-- ✅ Debug prints work **during flash writes**
-- ✅ Debug prints work **during FreeRTOS scheduler stalls**
-- ✅ Debug prints work **during critical sections**
-- ✅ Debug prints work **when you need them most**
+FastLED's console opens UART0 with `UartConfig::minimal()`: level 1, ISR in
+flash, no event queue, 256-byte buffers. `UartConfig` defaults to the same. Level
+1 lets the RMT level-3 interrupt preempt console traffic. To keep the console
+working during flash operations, add `UartIntrFlags::IRAM` and stay at level 1.
+`UartConfig::reliable()` selects level 3 with an IRAM ISR, so do not use it for
+the console while RMT drives LEDs.
 
 ---
 
@@ -251,9 +243,10 @@ This ensures:
 
 | Configuration           | Behavior                       |
 |-------------------------|--------------------------------|
-| No queue + LEVEL1       | ❌ Fast but fragile            |
+| No queue + LEVEL1       | Console default; loses data during flash operations |
+| No queue + IRAM+LEVEL1  | ✅ **Best for console UART**   |
 | Queue + LEVEL1          | ❌ Event-driven but lossy      |
-| No queue + IRAM+LEVEL3  | ✅ **Best for debug UART**     |
+| No queue + IRAM+LEVEL3  | ✅ Data port without RMT output |
 | Queue + IRAM+LEVEL3     | ✅ Best for diagnostics+safety |
 
 ---
@@ -319,23 +312,18 @@ At 115200 baud:
 
 ## 5️⃣ Practical Examples
 
-### Console UART (Our Default)
+### Console UART
 
 ```cpp
-UartConfig config = UartConfig::console();
-// Defaults to:
-//   intrPriority = LEVEL3 (high priority)
-//   intrFlags = IRAM (survives flash ops)
+fl::UartConfig config = fl::UartConfig::minimal();
+config.intrFlags = fl::UartIntrFlags::IRAM;  // survives flash ops
+// minimal() leaves:
+//   intrPriority = LEVEL1 (RMT level 3 can preempt it)
 //   eventQueueSize = 0 (polling mode)
 //   rxBufferSize = 256 (22ms cushion @ 115200)
 
-UartEsp32 uart(config);
+fl::UartEsp32 uart(config);
 ```
-
-**Result:**
-- ✅ Debug prints ALWAYS work
-- ✅ No event queue overhead
-- ✅ Simple polling with uart_read_bytes()
 
 ### High-Reliability Binary Protocol
 
@@ -358,20 +346,18 @@ UartEsp32 uart(config);
 - ✅ Event-driven RX
 - ✅ Hardware flow control prevents overrun
 
-### Low-Overhead (NOT RECOMMENDED)
+### Low-Overhead (the defaults)
 
 ```cpp
-UartConfig config = UartConfig::lowOverhead();
-// Defaults to:
+UartConfig config = UartConfig::minimal();
+// Defaults:
 //   intrPriority = LEVEL1 (lowest)
 //   intrFlags = NONE (no IRAM)
 ```
 
 **Result:**
-- ⚠️  Fragile under load
 - ⚠️  ISR blocked during flash ops
-- ⚠️  Can lose data
-- ⚠️  Only use for non-critical streams
+- ⚠️  Can lose data under load
 
 ---
 
@@ -410,7 +396,7 @@ UartConfig config = UartConfig::lowOverhead();
    config.intrFlags = UartIntrFlags::IRAM;
    ```
 
-2. ✅ **Increase ISR priority**
+2. ✅ **Increase ISR priority** (not for the console, and not while RMT drives LEDs)
    ```cpp
    config.intrPriority = UartIntrPriority::LEVEL3;
    ```
@@ -429,18 +415,17 @@ UartConfig config = UartConfig::lowOverhead();
 
 ## 8️⃣ TL;DR
 
-### For Debug/Console UART (Our Default)
+### For a Robust Debug UART
 
 ```cpp
-UartConfig config = UartConfig::console();
-// Automatically sets:
-// - LEVEL3 priority (high)
+UartConfig config = UartConfig::minimal();
+config.intrFlags = UartIntrFlags::IRAM;
+// Result:
+// - LEVEL1 priority (RMT level 3 can preempt it)
 // - IRAM ISR (survives flash ops)
 // - No event queue (polling)
 // - 256 byte buffers
 ```
-
-**This configuration ensures debug output is rock-solid.**
 
 ### Why It Matters
 
@@ -449,17 +434,19 @@ UartConfig config = UartConfig::console();
 
 - **Interrupt flags** = How survivable your ISR is under load
   - `0` = Lowest priority, safest, but **weakest** ❌
-  - `ESP_INTR_FLAG_IRAM | LEVEL3` = Essential for reliability ✅
+  - `ESP_INTR_FLAG_IRAM | LEVEL1` = Console: survives flash ops, yields to RMT ✅
+  - `ESP_INTR_FLAG_IRAM | LEVEL3` = Data port with no RMT output running
 
 ### The Critical Insight
 
 On ESP32, the **default ISR configuration is dangerously fragile**.
 
-For debug UART, you **MUST** use:
-- ✅ IRAM ISR (ESP_INTR_FLAG_IRAM)
-- ✅ High priority (LEVEL3 or higher)
+For a debug UART that must not drop output, use:
+- ✅ IRAM ISR (ESP_INTR_FLAG_IRAM), so output survives flash operations
+- ✅ LEVEL1 while FastLED drives LEDs over RMT, so the level-3 RMT interrupt can preempt it
+- LEVEL3 only when no RMT output is running
 
-Otherwise, your debug prints will vanish exactly when you need them most.
+Without the IRAM ISR, debug prints can vanish during flash operations, exactly when you need them most.
 
 ---
 

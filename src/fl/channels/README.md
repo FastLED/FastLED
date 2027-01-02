@@ -27,7 +27,7 @@ Two complementary dispatch modes are available (introduced by issue #2428, refin
   - `FastLED.addLeds<WS2812, 4, GRB, fl::Bus::RMT>(leds, NUM)` — every `addLeds<>` variant takes an optional trailing `fl::Bus B = fl::Bus::AUTO` template parameter (#2460).
 
   Naming `Bus::X` at the call site is what links the driver's translation unit, so `--gc-sections` drops every driver the sketch doesn't reference. Unsupported bus/chipset combinations produce `static_assert` errors. An erased `ChannelConfig` with the wrong chipset family returns `nullptr` before registering a driver.
-- **Runtime selection** — `FastLED.add(cfg)` is **non-template**. Pick the driver by setting `cfg.options.mBus = fl::Bus::RMT` (typed `enum class`). `add(cfg)` does not link every driver on the platform: it binds the buses enabled with `FastLED.enable<fl::Bus::X>()` (or everything after `FastLED.enableAllDrivers()`), falls back to the platform `DefaultBus` when `mBus == Bus::AUTO` and no bus was explicitly enabled (unless `FL_CHANNEL_DEFAULT_DRIVERS=0`), and when none can serve the channel emits a rate-limited warning (at most once per second while `add(cfg)` executes, when warning logging is enabled). Custom/mock drivers (whose names aren't in the `fl::Bus` enum) bind via priority dispatch — register the mock with `manager.addDriver()` and either let it win by priority, or use `manager.setExclusiveDriver(name)` to force-select.
+- **Runtime selection** — `FastLED.add(cfg)` is **non-template**. Pick the driver by setting `cfg.options.mBus = fl::Bus::RMT` (typed `enum class`). `add(cfg)` does not link every driver on the platform: it binds the buses enabled with `FastLED.enable<fl::Bus::X>()` (or everything after `FastLED.enableAllDrivers()`), falls back to the platform `DefaultBus` when `mBus == Bus::AUTO` and no bus was explicitly enabled (unless `FL_CHANNEL_DEFAULT_DRIVERS=0`), and when none can serve the channel emits a rate-limited warning (at most once per second while `add(cfg)` executes, when warning logging is enabled). Custom/mock drivers (whose names aren't in the `fl::Bus` enum) bind via priority dispatch — register the mock with `manager.addDriver()` and either let it win by priority, or use `manager.setExclusiveDriverByName(name)` to force-select.
 
 **Why `Channel` still derives from `CPixelLEDController<RGB>`:** `FastLED.add(ChannelPtr)` puts the channel on the `CLEDController` draw list via `addToDrawList()` (`DeferRegister`), and the MY9221 `addLeds<>` path returns a `Channel` as a `CLEDController&`. Removing the base would need a separate channel draw list in `FastLED.show()` and a slim/managed MY9221 path.
 
@@ -54,7 +54,7 @@ auto channel = FastLED.add<fl::Bus::AUTO>(cfg);
 
 An existing erased SPI configuration instead uses `FastLED.add<fl::Bus::AUTO, fl::SpiChipsetConfig>(cfg)`. The optional third template argument selects a bus instance supported by that platform and chipset family. The template selection takes precedence over the config's runtime `mBus` options.
 
-This removes unrelated driver singleton allocations, registration callback storage, and registry entries. The selected driver, channel, manager, and frame buffers still own their normal storage. `FastLED.remove(channel)` releases FastLED's channel reference; driver singletons remain available for reuse. Existing `FastLED.add(cfg)` retains its runtime selection behavior and enrolls every available driver.
+This removes unrelated driver singleton allocations, registration callback storage, and registry entries. The selected driver, channel, manager, and frame buffers still own their normal storage. `FastLED.remove(channel)` releases FastLED's channel reference; driver singletons remain available for reuse. The non-template `FastLED.add(cfg)` keeps its runtime selection behavior; it does not enroll every driver (see "Runtime Bus Selection" below).
 
 ---
 
@@ -231,9 +231,9 @@ void setup() {
     auto timing = fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
 
     fl::ChannelConfig config1("left_strip", fl::ClocklessChipset(PIN1, timing),
-        fl::span<CRGB>(leds1, NUM_LEDS), RGB);
+        fl::span<CRGB>(leds1, NUM_LEDS), GRB);
     fl::ChannelConfig config2("right_strip", fl::ClocklessChipset(PIN2, timing),
-        fl::span<CRGB>(leds2, NUM_LEDS), RGB);
+        fl::span<CRGB>(leds2, NUM_LEDS), GRB);
 
     // Register channels with FastLED
     auto ch1 = FastLED.add(config1);
@@ -266,9 +266,9 @@ CRGB leds1[60];
 CRGB leds2[60];
 
 void setup() {
-    // Each addLeds<> internally constructs a ChannelConfig.
-    FastLED.addLeds<WS2812, 16>(leds1, 60);
-    FastLED.addLeds<WS2812, 17>(leds2, 60);
+    // Each addLeds<> registers a controller that uses the channel driver layer.
+    FastLED.addLeds<WS2812, 16, GRB>(leds1, 60);
+    FastLED.addLeds<WS2812, 17, GRB>(leds2, 60);
 }
 
 void loop() {
@@ -302,7 +302,7 @@ void setup() {
         fl::ChannelConfig(fl::makeClockless<fl::TIMING_WS2813>(4),
                           fl::span<CRGB>(leds, NUM_LEDS), GRB),
         fl::ChannelConfig(fl::makeClockless<fl::TIMING_WS2812_800KHZ>(5),
-                          fl::span<CRGB>(leds, NUM_LEDS), RGB),
+                          fl::span<CRGB>(leds, NUM_LEDS), GRB),
         fl::ChannelConfig(fl::makeClockless<fl::TIMING_WS2811_400KHZ>(6),
                           fl::span<CRGB>(leds, NUM_LEDS), BRG),
     };
@@ -330,7 +330,7 @@ The `fl::Bus` enum (in `fl/channels/bus.h`) is the portable identifier that flow
 | `fl::Bus::X` | Portable string (`busName(X)`) | Typical concrete driver |
 |---|---|---|
 | `RMT` | `"RMT"` | ESP32 RMT4/RMT5 |
-| `FLEX_IO` | `"FLEX_IO"` | PARLIO, LCD_CAM, I2S, Teensy FlexIO/ObjectFLED |
+| `FLEX_IO` | `"FLEX_IO"` | PARLIO, LCD_CAM, I2S, Teensy FlexIO/ObjectFLED, RP2040/RP2350 PIO |
 | `SPI` | `"SPI"` | Platform SPI path |
 | `DUAL_SPI` | `"DUAL_SPI"` | Platform dual-SPI path |
 | `QUAD_SPI` | `"QUAD_SPI"` | Platform quad-SPI path |
@@ -358,7 +358,7 @@ void setup() {
     auto timing = fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
     fl::ChannelConfigOf<fl::ClocklessChipset> cfg{
         fl::ClocklessChipset(16, timing),
-        fl::span<CRGB>(leds, 60), RGB};
+        fl::span<CRGB>(leds, 60), GRB};
 
     // Compile-time bus pinning via TypedChannel — the single template entry
     // point. Typos like fl::Bus::RTM are compile errors, and the only driver
@@ -406,7 +406,7 @@ Non-Channel-API controllers (older `ClocklessController` subclasses that pre-dat
 
 `FastLED.add(cfg)` is non-template (#2459). Pick the driver via `cfg.options.mBus`:
 
-- **`cfg.options.mBus = fl::Bus::RMT`** — pin to a specific driver. The dispatch looks up `busName(mBus)` in `ChannelManager`.
+- **`cfg.options.mBus = fl::Bus::RMT`** — pin to a specific driver. The dispatch looks up the concrete driver name, `busDriverName(mBus, mBusWhich, isSpi)`, in `ChannelManager`.
 - **`cfg.options.mBus = fl::Bus::AUTO`** (the default) — `ChannelManager` picks the highest-priority driver that `canHandle` the chipset.
 
 For **custom / third-party / mock drivers** whose names aren't in the `fl::Bus` enum, register the driver with `manager.addDriver(priority, driver)` and either (a) clear competing drivers first so priority dispatch picks it, or (b) call `manager.setExclusiveDriverByName(name)` for process-wide binding (the by-name escape hatch — `manager.setExclusiveDriver(fl::Bus)` is the typed form for built-in drivers).
@@ -423,7 +423,7 @@ fl::Bus userPreferredBus();            // declared elsewhere -- reads config / U
 void setup() {
     auto timing = fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
     fl::ChannelConfig cfg(fl::ClocklessChipset(16, timing),
-        fl::span<CRGB>(leds, 60), RGB);
+        fl::span<CRGB>(leds, 60), GRB);
 
     cfg.options.mBus = userPreferredBus();   // data-driven choice
     FastLED.enableAllDrivers();               // any mBus may be chosen at runtime
@@ -431,13 +431,13 @@ void setup() {
 }
 ```
 
-If `cfg.options.mBus` names a driver that — for whatever reason — isn't in the manager's registry, `Channel::showPixels` emits a one-shot `FL_ERROR` listing the resolution options (`fl::enableDrivers<fl::Bus::X>()`, `FastLED.enableAllDrivers()`, or the `FastLED.addLeds<..., fl::Bus::X>(...)` shape) and falls back to AUTO/priority dispatch (#2455, #2460).
+If `cfg.options.mBus` names a driver that — for whatever reason — isn't in the manager's registry, `Channel::showPixels` warns once per second with `FL_WARN_EVERY(1000, ...)`, naming the fix (`FastLED.enable<fl::Bus::X>()` or `FastLED.enableAllDrivers()`), and falls back to AUTO/priority dispatch (#2455, #2460).
 
 Passing `fl::Bus::AUTO` (the default) skips the pinning step and lets `ChannelManager` pick by priority — identical to constructing the config without touching `cfg.options.mBus`.
 
 ### Opt-In Driver Registration (`enableDrivers<>` / `enableAllDrivers` / `setExclusiveDriver<>`)
 
-**Default behaviour: no driver auto-registration.** Only the platform-default driver TU (named by the legacy clockless `addLeds<>()` controller's `fl::SlimBridgeController` registration via `BusTraits<DefaultBus<Chipset>>::instancePtr()`) is linked into the binary; every other driver is `--gc-sections`-eligible until something names its `BusTraits<Bus::X>::instancePtr()`. This is the binary-size fix for #2420 / #2421 — the old `FASTLED_DISABLE_LEGACY_DRIVER_REGISTRY` macro has been removed; the default IS the opt-in path.
+**Default behaviour on ESP32 and the host stub: no driver auto-registration** (some other platforms register defaults; see "Extreme Driver Control" below). Only the platform-default driver TU (named by the legacy clockless `addLeds<>()` controller's `fl::SlimBridgeController` registration via `BusTraits<DefaultBus<Chipset>>::instancePtr()`) is linked into the binary; every other driver is `--gc-sections`-eligible until something names its `BusTraits<Bus::X>::instancePtr()`. This is the binary-size fix for #2420 / #2421 — the old `FASTLED_DISABLE_LEGACY_DRIVER_REGISTRY` macro has been removed; the default IS the opt-in path.
 
 To register additional drivers at runtime, sketches pick one of three opt-in calls:
 
@@ -496,7 +496,7 @@ By default the first `ChannelManager::instance()` call (any `FastLED.add(cfg)`,
 `Channel` dispatch or driver query) runs `platforms::initChannelDrivers()`,
 which registers the platform's **default** Channel-API drivers. On Teensy 4.x
 that is ObjectFLED; on RP2040/RP2350 the hardware SPI, UART and PIO drivers;
-on SAMD, nRF52 and STM32 hardware SPI (ESP32 and the host stub register none). Those defaults are linked **in
+on SAMD and STM32 hardware SPI; on nRF52 PWM and hardware SPI (ESP32 and the host stub register none). Those defaults are linked **in
 addition** to whatever bus you pick, so overriding the bus does not by itself
 remove the default driver from the binary.
 
@@ -516,7 +516,7 @@ only if one of these names it:
 | `FastLED.enable<fl::Bus::X>()` | links bus X; built on first `FastLED.add(cfg)` |
 | `FastLED.addLeds<..., fl::Bus::X>(...)` | links and registers bus X for that strip |
 | `FastLED.addLeds<CHIPSET, PIN>(...)` (no bus) | links the platform `DefaultBus` only |
-| `FastLED.enableAllDrivers()` | catch-all: every driver on the platform |
+| `FastLED.enableAllDrivers()` | catch-all: every driver on ESP32, ESP8266, Teensy 4.x, LPC, nRF52 and the host/WASM builds; registers nothing on other platforms (RP2040/RP2350, SAMD, STM32), so name buses with `enable<>()` there |
 
 ```cpp
 // build_flags = -DFL_CHANNEL_DEFAULT_DRIVERS=0
@@ -547,17 +547,19 @@ Engines are tried in priority order (highest first) until one accepts the channe
 
 | Engine | Priority | Platforms | Notes |
 |--------|----------|-----------|-------|
-| **I2S** (unified) | 10 | ESP32-dev (original) | I2S1 wave8 clockless bank (16 lanes) + SPI-chipset delegation, `Bus::FLEX_IO` instance 0 |
-| **LCD_SPI** | 10 | ESP32-S3 | LCD_CAM SPI driver for true SPI chipsets |
-| **I2S0** (second bank) | 9 | ESP32-dev (original) | Second 16-lane wave8 clockless bank on I2S0 (`Bus::FLEX_IO` instance 1) — 32 parallel lanes total; contended with the clocked-SPI use of I2S0 (port-claim registry, first mode wins) |
-| **PARLIO** | 4 | ESP32-P4, C6, H2, C5 | Parallel I/O with hardware timing |
-| **LCD_RGB** | 3 | ESP32-P4 | LCD RGB peripheral (parallel clockless) |
-| **RMT** | 2 (Recommended default) | All ESP32 variants | Reliable, broad chipset support |
-| **LCD_CLOCKLESS** | 2 | ESP32-S3 | LCD_CAM clockless (replaces the misnamed I2S) |
-| **I2S** | 1 | ESP32-S3 | LCD_CAM via legacy I80 bus (experimental) |
-| **SPI** | 0 | ESP32, S2, S3 | DMA-based, deprioritized due to reliability |
-| **UART** | -1 | All ESP32 variants | Wave10/wave4 frame-geometry encoding, per-chipset selection |
+| **I2S** | 4 | ESP32-dev (original) | I2S1 wave8 clockless bank (16 lanes) + SPI-chipset delegation, `Bus::FLEX_IO` instance 0 |
+| **LCD_SPI** | 4 | ESP32-S3 | LCD_CAM SPI driver for true SPI chipsets (`Bus::FLEX_IO`) |
+| **LCD_CLOCKLESS** | 4 | ESP32-S3 | LCD_CAM clockless (`Bus::FLEX_IO`) |
+| **PARLIO** | 4 | ESP32-P4, C6, H2, C5 | Parallel I/O with hardware timing (`Bus::FLEX_IO`) |
+| **I2S0** (second bank) | 3 | ESP32-dev (original) | Second 16-lane wave8 clockless bank on I2S0 (`Bus::FLEX_IO` instance 1), 32 parallel lanes total; contended with the clocked-SPI use of I2S0 (port-claim registry, first mode wins) |
+| **LCD_RGB** | 3 | ESP32-P4 | LCD RGB peripheral (parallel clockless, `Bus::FLEX_IO` instance 1) |
+| **RMT** | 2 | ESP32 variants with RMT | Default clockless bus except on P4, C6, H2, C5 (PARLIO there) |
+| **SPI** | 1 | ESP32 variants with clockless-SPI support | Clockless-over-SPI (`Bus::SPI`) |
+| **BIT_BANG** | 0 | All | GPIO toggling fallback |
+| **UART** | -1 | ESP32 variants with UART driver support | Wave10/wave4 frame-geometry encoding, per-chipset selection |
 | **UART2** (second lane) | -2 | ESP32-dev (original) | Second concurrent UART lane on the UART2 block (`Bus::UART` instance 1); UART0 stays reserved for the console |
+
+A driver appears in the registry only after something links and registers it (see "Opt-In Driver Registration").
 
 **Classic-ESP32 32-lane operation (FastLED#3576 Phase 1):** the I2S engines are capacity-aware — the primary bank accepts at most 16 clockless channels per frame, so the 17th+ channel overflows to the `I2S0` second bank, then to RMT. Each I2S block is a shared resource between its clockless bank and the clocked-SPI driver: ownership is arbitrated at `initialize()` time by the port-claim registry (`platforms/esp/32/drivers/i2s/i2s_port_claim.h`) — whichever mode claims a block first per session keeps it, and the other driver's channels fall through the priority list cleanly.
 
@@ -565,15 +567,15 @@ Engines are tried in priority order (highest first) until one accepts the channe
 
 | Engine | Priority | Notes |
 |--------|----------|-------|
-| **FLEX_IO** | 1 | FlexIO2 driver |
-| **OBJECT_FLED** | 1 | ObjectFLED driver |
+| **OBJECT_FLED** | 4 | ObjectFLED driver, `Bus::FLEX_IO` instance 0 (default) |
+| **FLEX_IO** | 8 via `enableAllDrivers()`, otherwise 3 | FlexIO2 driver, `Bus::FLEX_IO` instance 1 |
 
 **Portable fallbacks:**
 
 | Engine | Priority | Notes |
 |--------|----------|-------|
 | **BIT_BANG** | 0 | Cycle-counted GPIO toggling fallback |
-| **STUB** | 0 | Native/host/test stub driver |
+| **STUB** | 0 | Stub driver registered by WASM and platforms without a native driver |
 
 ### Overriding Engine Selection
 
@@ -586,10 +588,6 @@ For testing or performance tuning, you can control driver selection:
 CRGB leds[60];
 
 void setup() {
-    auto timing = fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
-    fl::ChannelConfig config(16, timing, fl::span<CRGB>(leds, 60), RGB);
-    FastLED.add(config);
-
     // The three methods below are independent alternatives -- pick one
     // strategy per program. They are shown together for reference only;
     // calling them all in sequence (as written here) makes the later
@@ -624,6 +622,11 @@ void setup() {
     // does NOT expose a setDriverPriority() forwarder.
     fl::ChannelManager::instance().setDriverPriority("RMT", 9000);     // Increase priority
     fl::ChannelManager::instance().setDriverPriority("PARLIO", 8000);  // Set below RMT
+
+    // Add channels after the driver is chosen.
+    auto timing = fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
+    fl::ChannelConfig config(16, timing, fl::span<CRGB>(leds, 60), GRB);
+    FastLED.add(config);
 
     // Query available drivers (sorted by priority, high to low)
     for (size_t i = 0; i < FastLED.getDriverCount(); i++) {
@@ -665,6 +668,11 @@ capturing/validating LED waveforms. Backends (`fl::RxBackend`):
 | `RMT` | ESP32 family | Symbol-accurate; on **classic ESP32** the RMT receiver has no ping-pong/DMA, so a capture is one-shot into channel RAM — ~256 symbols ≈ 10 WS2812 LEDs max |
 | `I2S_RX` | classic ESP32 | 1-bit oversampler: I2S0 master-RX samples the pin at 16 MHz (62.5 ns) into a circular DMA ring; capture length is RAM-bound (~165 WS2812 LEDs), 16× the RMT ceiling. Contends for I2S0 with the second clockless bank / clocked-SPI driver via the port-claim registry — `begin()` fails cleanly when I2S0 is busy |
 | `ISR` | ESP32 family | GPIO-interrupt edge timestamping (lower precision) |
+| `PARLIO_RX` | ESP32-C6 and other PARLIO chips | 1-bit DMA oversampling at 16 MHz |
+| `FLEXPWM` | Teensy 4.x | FlexPWM capture |
+| `FLEXIO` | Teensy 4.x | FlexIO1 capture; research code. The driver header calls the design architecturally blocked (`rx_flexio_channel.cpp.hpp`, #3066), so use `FLEXPWM` |
+| `PIO` | RP2040 / RP2350 | PIO receive |
+| `LPC_SCT_CAPTURE` | LPC845 | SCT input capture + DMA; the capture path is still a skeleton |
 
 The backend chosen at channel creation is sticky: re-arming via
 `RxChannel::begin()` preserves it (carry `channel->backend()` into the new
@@ -707,7 +715,7 @@ void setup() {
     // Create channel (triggers onChannelCreated)
     auto timing = fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
     fl::ChannelConfig config("my_strip", fl::ClocklessChipset(5, timing),
-        fl::span<CRGB>(leds, 60), RGB);
+        fl::span<CRGB>(leds, 60), GRB);
     FastLED.add(config);
 }
 
@@ -720,6 +728,7 @@ void loop() {
 **Available events:**
 - `onChannelCreated` - After channel construction
 - `onChannelAdded` - After adding to FastLED controller list
+- `onChannelDataEncoded` - After pixel data is encoded into the channel's `ChannelData`
 - `onChannelEnqueued` - After data enqueued to driver
 - `onChannelConfigured` - After `applyConfig()` called
 - `onChannelRemoved` - After removing from controller list
@@ -795,13 +804,14 @@ void setup() {
 }
 ```
 
-**Note:** Gamma correction only affects 16-bit UCS7604 modes (`TIMING_UCS7604_800KHZ` with 16-bit, `TIMING_UCS7604_1600KHZ`). 8-bit mode passes values through unchanged.
+**Note:** Gamma correction only affects 16-bit UCS7604 modes (`TIMING_UCS7604_800KHZ`, `TIMING_UCS7604_1600KHZ`). 8-bit mode (`TIMING_UCS7604_8BIT_800KHZ`) passes values through unchanged.
 
 ### Runtime Reconfiguration
 
 Change LED settings at runtime without recreating channels using `applyConfig()`:
 
 ```cpp
+CRGB leds[60];
 fl::ChannelPtr channel;
 
 void setup() {
@@ -852,28 +862,31 @@ Bind specific channels to specific drivers via the typed `mBus` field — useful
 
 // Two strips with different chipset timings
 CRGB ws2812_strip[NUM_LEDS];
-CRGB ws2816_strip[NUM_LEDS];
+CRGB ws2811_strip[NUM_LEDS];
 
 void setup() {
+    // Explicit mBus values must be enabled before add().
+    FastLED.enable<fl::Bus::RMT>().enable<fl::Bus::SPI>();
+
     // WS2812 strips bound to RMT driver
     fl::ChannelOptions ws2812_opts;
     ws2812_opts.mBus = fl::Bus::RMT;       // typed, preferred (#2459)
     auto timing_ws2812 = fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
     FastLED.add(fl::ChannelConfig(16, timing_ws2812,
-        fl::span<CRGB>(ws2812_strip, NUM_LEDS), RGB, ws2812_opts));
+        fl::span<CRGB>(ws2812_strip, NUM_LEDS), GRB, ws2812_opts));
 
-    // WS2816 strips bound to SPI driver (transmits in parallel with RMT)
-    fl::ChannelOptions ws2816_opts;
-    ws2816_opts.mBus = fl::Bus::SPI;
-    auto timing_ws2816 = fl::makeTimingConfig<fl::TIMING_WS2816>();
-    FastLED.add(fl::ChannelConfig(18, timing_ws2816,
-        fl::span<CRGB>(ws2816_strip, NUM_LEDS), RGB, ws2816_opts));
+    // WS2811 strips bound to SPI driver (transmits in parallel with RMT)
+    fl::ChannelOptions ws2811_opts;
+    ws2811_opts.mBus = fl::Bus::SPI;
+    auto timing_ws2811 = fl::makeTimingConfig<fl::TIMING_WS2811_400KHZ>();
+    FastLED.add(fl::ChannelConfig(18, timing_ws2811,
+        fl::span<CRGB>(ws2811_strip, NUM_LEDS), RGB, ws2811_opts));
 }
 
 void loop() {
     // Different effects on each strip
     fill_rainbow(ws2812_strip, NUM_LEDS, 0, 255 / NUM_LEDS);
-    fill_solid(ws2816_strip, NUM_LEDS, CRGB::Blue);
+    fill_solid(ws2811_strip, NUM_LEDS, CRGB::Blue);
 
     FastLED.show();  // Both drivers transmit simultaneously
     delay(20);
@@ -885,7 +898,7 @@ void loop() {
 - Testing specific driver implementations
 - Debugging hardware-specific behavior
 
-**`mBus` is typed.** `cfg.options.mBus` is an `enum class` (#2459), so typos like `fl::Bus::RTM` are compile errors. The canonical driver name is derived via `busName(B)` — string literals never appear at the call site.
+**`mBus` is typed.** `cfg.options.mBus` is an `enum class` (#2459), so typos like `fl::Bus::RTM` are compile errors. The concrete driver name is derived via `busDriverName(B, ...)`; string literals never appear at the call site.
 
 **Bus-miss diagnostic (#2456 / #2459 / #2460):** when `cfg.options.mBus != fl::Bus::AUTO` names a driver that is not registered, is disabled, or cannot handle the chipset, `Channel::showPixels()` falls back to the highest-priority enabled driver that can, and warns with `FL_WARN_EVERY(1000, ...)` naming the fallback and the fix for as long as the miss lasts. Legacy `addLeds<>` bridges do the same when their driver is disabled. The diagnostic uses `ChannelManager::findDriverByName()` (silent lookup) to distinguish two cases:
 
@@ -907,7 +920,7 @@ Both APIs are first-class and route through the same `ChannelManager` / driver l
 
 **Template `addLeds<>` API (`FastLED.addLeds<Chipset, PIN, ...>(...)`):**
 - One-line convenience for short sketches.
-- Internally constructs a `ChannelConfig`; no behavioral difference from the Channel API.
+- Clockless and most SPI variants use slim bridge controllers over the same drivers rather than creating a runtime `Channel` object, so there is no `ChannelPtr` to reconfigure.
 - Optional trailing `fl::Bus B` template parameter pins the driver and triggers linker keep-alive.
 
 **Prefer the Channel API when:**
@@ -930,8 +943,8 @@ Engines handle different chipset timings in two modes:
 
 ```cpp
 // Automatic - no configuration needed
-FastLED.addLeds<WS2812, 16>(leds1, 60);  // 800kHz timing
-FastLED.addLeds<WS2816, 17>(leds2, 60);  // Different timing
+FastLED.addLeds<WS2812, 16, GRB>(leds1, 60);  // 800kHz timing
+FastLED.addLeds<WS2816, 17, GRB>(leds2, 60);  // Different timing
 
 FastLED.show();  // Sequential transmission through same driver
 ```
@@ -963,7 +976,7 @@ CRGB leds[300];
 
 void setup() {
     auto timing = fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
-    fl::ChannelConfig config(16, timing, fl::span<CRGB>(leds, 300), RGB);
+    fl::ChannelConfig config(16, timing, fl::span<CRGB>(leds, 300), GRB);
     FastLED.add(config);
 }
 
@@ -1078,20 +1091,20 @@ Inherit from `fl::IChannelDriver` and implement these methods:
 class MyCustomEngine : public fl::IChannelDriver {
 public:
     /// Check if driver can handle this channel type
-    bool canHandle(const ChannelDataPtr& data) const override {
+    bool canHandle(const ChannelDataPtr& data) const FL_NO_EXCEPT override {
         // Example: Only accept clockless chipsets
         return data && data->isClockless();
     }
 
     /// Enqueue channel data for transmission (ephemeral, per-frame)
-    void enqueue(ChannelDataPtr channelData) override {
+    void enqueue(ChannelDataPtr channelData) FL_NO_EXCEPT override {
         if (channelData) {
             mEnqueuedChannels.push_back(channelData);
         }
     }
 
     /// Trigger transmission of enqueued channels
-    void show() override {
+    void show() FL_NO_EXCEPT override {
         if (mEnqueuedChannels.empty()) {
             return;
         }
@@ -1112,7 +1125,7 @@ public:
     }
 
     /// Query driver state and perform maintenance
-    DriverState poll() override {
+    DriverState poll() FL_NO_EXCEPT override {
         // Check hardware status
         if (isHardwareBusy()) {
             return DriverState::BUSY;
@@ -1133,14 +1146,14 @@ public:
         return DriverState::READY;
     }
 
-    /// Driver name — matched against `busName(cfg.options.mBus)` for compile-time
-    /// or runtime bus pinning. Use UPPER_SNAKE_CASE.
-    fl::string getName() const override {
+    /// Driver name in UPPER_SNAKE_CASE. A custom name is not in `fl::Bus`, so the driver is
+    /// bound by priority or with `setExclusiveDriverByName("MY_ENGINE")`.
+    fl::string getName() const FL_NO_EXCEPT override {
         return fl::string::from_literal("MY_ENGINE");
     }
 
     /// Declare capabilities (clockless, SPI, or both)
-    Capabilities getCapabilities() const override {
+    Capabilities getCapabilities() const FL_NO_EXCEPT override {
         return Capabilities(true, false);  // Clockless only
     }
 
@@ -1169,15 +1182,14 @@ The `isInUse` flag prevents channels from modifying their data while the driver 
 - Without protection, channels could overwrite data mid-transmission
 - The safety check in `Channel::showPixels()` prevents this:
   ```cpp
-  if (mChannelData->isInUse()) {
-      FL_ASSERT(false, "Skipping update - buffer in use by driver");
-      return;
+  if (mChannelData->isInUse() && !waitForInUseBuffer()) {
+      return;  // driver never released the buffer
   }
   ```
 
 **Example (correct pattern):**
 ```cpp
-void show() override {
+void show() FL_NO_EXCEPT override {
     // Mark in-use BEFORE transmission
     for (auto& channel : mEnqueuedChannels) {
         channel->setInUse(true);  // ✅ Prevent modification
@@ -1188,7 +1200,7 @@ void show() override {
     startHardware();
 }
 
-DriverState poll() override {
+DriverState poll() FL_NO_EXCEPT override {
     if (hardwareComplete()) {
         // Clear in-use AFTER transmission
         for (auto& channel : mTransmittingChannels) {
@@ -1280,9 +1292,9 @@ void setupCustomEngine() {
 - Priority values are just integers — no predefined ranges required.
 
 **Driver selection (`ChannelManager::selectDriverForChannel`):**
-1. `Channel::showPixels()` derives a bus key from `cfg.options.mBus` via `busName(mBus)` and passes it to `selectDriverForChannel`. When `mBus != Bus::AUTO`, the manager does a silent `findDriverByName(busKey)` lookup first.
+1. `Channel::showPixels()` derives a bus key from `cfg.options.mBus` via `busDriverName()` and passes it to `selectDriverForChannel`. When `mBus != Bus::AUTO`, the manager does a silent `findDriverByName(busKey)` lookup first.
    - On hit: that driver is returned (no priority iteration).
-   - On miss: `Channel::showPixels()` emits a one-shot `FL_ERROR` (see "Bus-miss diagnostic" above) and falls through to priority dispatch.
+   - On miss (not registered, disabled, or cannot handle the chipset): `Channel::showPixels()` emits a rate-limited warning (see "Bus-miss diagnostic" above) and falls through to priority dispatch.
 2. Otherwise (`mBus == Bus::AUTO` or bus-miss fallback): the manager iterates drivers by priority (high to low) and returns the first that `canHandle()`s the channel data.
 3. Callers can override via `cfg.options.mBus` (per-channel, runtime), `fl::TypedChannel<Bus, Chipset>::create()` or `FastLED.addLeds<..., fl::Bus::X>` (compile-time, links only the named driver), or `FastLED.setExclusiveDriver<fl::Bus::X>()` (process-wide, compile-time TU-link; must be called before `addLeds<>`).
 
@@ -1297,7 +1309,7 @@ void setupCustomEngine() {
 **`show()` must wait for READY before starting a new frame.** The correct pattern is a simple spin on `poll()`:
 
 ```cpp
-void show() override {
+void show() FL_NO_EXCEPT override {
     // Wait for previous frame to finish.
     while (poll() != DriverState::READY) {
         // poll() drives the state machine and clears in-use flags.
@@ -1345,15 +1357,15 @@ void show() override {
 Reference implementations in the codebase:
 
 **Simple (good starting point):**
-- `src/platforms/esp/32/drivers/uart/channel_engine_uart.cpp.hpp` - UART Wave8 encoding
+- `src/platforms/esp/32/drivers/uart/channel_driver_uart.cpp.hpp` - UART wave encoding
 - `src/platforms/stub/clockless_channel_stub.h` - Stub driver for testing
 
 **Advanced (full-featured):**
-- `src/platforms/esp/32/drivers/rmt/rmt_5/channel_engine_rmt.cpp.hpp` - RMT with ISR callbacks
-- `src/platforms/esp/32/drivers/parlio/channel_engine_parlio.cpp.hpp` - PARLIO with chipset grouping
+- `src/platforms/esp/32/drivers/rmt/rmt_5/channel_driver_rmt.cpp.hpp` - RMT with ISR callbacks
+- `src/platforms/esp/32/drivers/parlio/channel_driver_parlio.cpp.hpp` - PARLIO with chipset grouping
 
 **Key differences:**
-- UART: Simple blocking transmission
+- UART: Simple wave encoding, completion reported through `poll()`
 - RMT: ISR-driven async transmission with channel pooling
 - PARLIO: Multi-lane parallel output with chipset grouping
 
@@ -1370,7 +1382,11 @@ FL_TEST_CASE("MyEngine: Basic enqueue and transmission") {
     auto driver = fl::make_shared<MyCustomEngine>();
 
     // Create test data
-    auto data = fl::ChannelData::create(5, timing, fl::move(encodedData));
+    auto timing = fl::makeTimingConfig<fl::TIMING_WS2812_800KHZ>();
+    fl::vector_psram<uint8_t> encodedData;
+    encodedData.push_back(0xFF);
+    auto data = fl::ChannelData::create(
+        fl::ClocklessChipset(5, timing), fl::move(encodedData));
 
     // Enqueue
     driver->enqueue(data);
@@ -1411,7 +1427,7 @@ See `tests/unit/fl/channels/driver.cpp` for more test examples.
 - `fl/channels/driver.h` — `IChannelDriver` interface and `DriverState` machine.
 
 **Examples:**
-- `examples/BlinkParallel.ino` - Parallel LED strip example
+- `examples/BlinkParallel/BlinkParallel.ino` - Parallel LED strip example
 
 ## Reducing Binary Size
 
