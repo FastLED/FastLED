@@ -577,11 +577,11 @@ def _reclaim_stale_port_locks(ports: "list[str]") -> bool:
     from ci.util.fbuild_runner import daemon_used_by_others, get_fbuild_executable
 
     fbuild_exe = get_fbuild_executable()
-    if fbuild_exe and daemon_used_by_others(fbuild_exe, ports):
+    if fbuild_exe is None or daemon_used_by_others(fbuild_exe, ports):
         # A restart would end other agents' serial sessions and deploys.
         print(
-            f"  Port(s) {', '.join(locked)} still held, but the fbuild daemon is "
-            f"in use by others; not restarting it"
+            f"  Port(s) {', '.join(locked)} still held, but the fbuild daemon may "
+            f"be in use by others; not restarting it"
         )
         return False
     print(

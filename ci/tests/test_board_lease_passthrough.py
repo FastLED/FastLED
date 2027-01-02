@@ -91,6 +91,7 @@ LOCKS_FINISHED = "Port Locks: (none)\nProject Locks:\n  /some/project [FREE]\n"
 @pytest.mark.parametrize(
     ("locks", "stops"),
     [
+        ("", False),  # the command failed
         (LOCKS_IDLE, True),
         (LOCKS_OWN, True),
         (LOCKS_FINISHED, True),
@@ -111,7 +112,9 @@ def test_p4_deploy_never_stops_a_daemon_others_use(
         @staticmethod
         def run(command: list[str], **_kwargs: object) -> types.SimpleNamespace:
             ran.append(command[1:])
-            return types.SimpleNamespace(stdout=locks, stderr="", returncode=0)
+            return types.SimpleNamespace(
+                stdout=locks, stderr="", returncode=0 if locks else 1
+            )
 
     for name in ("FBUILD_USE_ESPFLASH_VERIFY", "FBUILD_USE_ESPFLASH_WRITE"):
         monkeypatch.delenv(name, raising=False)
@@ -127,7 +130,7 @@ def test_p4_deploy_never_stops_a_daemon_others_use(
 
 
 @pytest.mark.parametrize(
-    ("locks", "restarts"), [(LOCKS_OWN, True), (LOCKS_OTHER, False)]
+    ("locks", "restarts"), [(LOCKS_OWN, True), (LOCKS_OTHER, False), ("", False)]
 )
 def test_reclaiming_ports_never_stops_a_daemon_others_use(
     monkeypatch: pytest.MonkeyPatch, locks: str, restarts: bool
@@ -137,7 +140,9 @@ def test_reclaiming_ports_never_stops_a_daemon_others_use(
     class _Runner:
         @staticmethod
         def run(_command: list[str], **_kwargs: object) -> types.SimpleNamespace:
-            return types.SimpleNamespace(stdout=locks, stderr="", returncode=0)
+            return types.SimpleNamespace(
+                stdout=locks, stderr="", returncode=0 if locks else 1
+            )
 
     monkeypatch.setattr(fbuild_runner, "get_fbuild_executable", lambda: "fbuild")
     monkeypatch.setattr(fbuild_runner, "RunningProcess", _Runner)

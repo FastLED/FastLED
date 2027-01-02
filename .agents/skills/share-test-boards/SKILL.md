@@ -61,9 +61,12 @@ Work under the lease by naming it. Without the id, fbuild refuses you too:
 
 ```bash
 # Set it in the same call: agent shells forget variables between calls.
-FBUILD_LEASE_ID=<lease_id> bash autoresearch ...
-fbuild deploy ... --lease-id <lease_id>   # also: reset, monitor
+FBUILD_LEASE_ID=<lease_id> bash autoresearch <board> --upload-port <PORT> ...
+fbuild deploy ... -p <PORT> --lease-id <lease_id>   # also: reset, monitor
 ```
+
+Always name the port. Left to choose, these commands can pick, and probe,
+somebody else's board.
 
 A `--net-peer` run sends that one id to both boards. Lease only the main board
 and claim the companion on the message board; if the companion has a lease of

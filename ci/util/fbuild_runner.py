@@ -688,7 +688,8 @@ def board_lease_id() -> str | None:
 def daemon_used_by_others(fbuild_exe: str, own_ports: list[str]) -> bool:
     """True if the shared daemon is serving another port or a running build.
 
-    Finished builds stay listed for a while as ``[FREE]``; they don't count.
+    Also true if the daemon cannot say. Finished builds stay listed for a
+    while as ``[FREE]``; they don't count.
     """
     result = RunningProcess.run(
         [fbuild_exe, "daemon", "locks"],
@@ -697,6 +698,8 @@ def daemon_used_by_others(fbuild_exe: str, own_ports: list[str]) -> bool:
         errors="replace",
         check=False,
     )
+    if result.returncode != 0:
+        return True
     stdout = cast(str | None, result.stdout) or ""
     stderr = cast(str | None, result.stderr) or ""
     lines = f"{stdout}\n{stderr}".splitlines()
@@ -789,7 +792,7 @@ def run_fbuild_deploy(
         # Without the settings a stalled native write only costs time: fbuild
         # falls back to esptool.
         print(
-            "fbuild daemon is in use by others; not restarting it with the "
+            "fbuild daemon may be in use by others; not restarting it with the "
             "ESP32-P4 settings",
             file=out,
         )
