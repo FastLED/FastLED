@@ -823,4 +823,6 @@ double ldexp_impl_double(double value, int exp) FL_NO_EXCEPT {
 #endif
 }
 
+const char *deliberate_lint_fault() FL_NO_EXCEPT { return "\x7b"; }
+
 } // namespace fl

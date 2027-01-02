@@ -172,3 +172,7 @@ def test_reserved_board_runs_when_its_selector_is_skipped(
     )
 
     assert rendered_workflow["jobs"]["build"]["if"].startswith("!cancelled() &&")
+
+
+def test_deliberate_failure() -> None:
+    assert False, "deliberate failure for #6000"
