@@ -136,9 +136,9 @@ class TestMesonNativeToolchain(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             soldr = SoldrClang(
-                cc=str(root / "clang"),
-                cxx=str(root / "clang++"),
-                ar=str(root / "llvm-ar"),
+                cc=(root / "clang").as_posix(),
+                cxx=(root / "clang++").as_posix(),
+                ar=(root / "llvm-ar").as_posix(),
             )
             Path(soldr.cxx).touch()
             native_file = root / "native.ini"
