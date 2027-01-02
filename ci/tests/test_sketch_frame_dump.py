@@ -327,6 +327,62 @@ void loop() {
     assert shown - {b"\0\0\0"} == {b"\xff\0\0", b"\0\xff\0"}
 
 
+def test_before_frame_task_changes_are_recorded(
+    host_driver: _HostDriver, tmp_path: Path
+) -> None:
+    """The task paints blue after loop() writes red, and blue is what is sent."""
+    program = host_driver("""
+CRGB a[1];
+fl::task::Handle painter;
+void setup() {
+    FastLED.addLeds<WS2812, 2>(a, 1);
+    painter = fl::task::before_frame().then([]() { a[0] = CRGB::Blue; });
+}
+void loop() { a[0] = CRGB::Red; FastLED.show(); }
+""")
+    _, data = _load().run_mode(program, 0, "task", 60, 0, 6, tmp_path)
+    shown = {data[i : i + 3] for i in range(0, len(data), 3)}
+    assert shown - {b"\0\0\0"} == {b"\0\0\xff"}
+
+
+@pytest.mark.parametrize(
+    ("nested", "colour"),
+    [
+        ("FastLED.showColor(CRGB::Blue);", b"\0\0\xff"),
+        ("FastLED.show();", b"\0\xff\0"),
+    ],
+)
+def test_nested_shows_keep_their_own_colours(
+    host_driver: _HostDriver, tmp_path: Path, nested: str, colour: bytes
+) -> None:
+    """A listener shows during showColor(Red) while the buffer stays green."""
+    program = host_driver(
+        """
+CRGB a[1] = {CRGB(0, 255, 0)};
+struct Nested : fl::EngineEvents::Listener {
+    bool busy = false;
+    void onBeginFrame() override {
+        if (busy) return;
+        busy = true;
+        """
+        + nested
+        + """
+        delay(40);
+        busy = false;
+    }
+} nested;
+void setup() {
+    FastLED.addLeds<WS2812, 2>(a, 1);
+    fl::EngineEvents::addListener(&nested);
+}
+void loop() { FastLED.showColor(CRGB::Red); delay(40); }
+"""
+    )
+    _, data = _load().run_mode(program, 0, "nested", 60, 0, 20, tmp_path)
+    shown = {data[i : i + 3] for i in range(0, len(data), 3)}
+    assert shown - {b"\0\0\0"} == {b"\xff\0\0", colour}
+
+
 def test_fps_too_low_for_the_header_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as stopped:
         _load().main(

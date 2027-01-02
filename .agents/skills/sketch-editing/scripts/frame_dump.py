@@ -56,7 +56,9 @@ int gTicks = 0;
 int gShows = 0;
 int gLeds = -1;
 bool gPumping = false;
-const CRGB *gSolid = nullptr;  // set while showColor() runs
+int gDepth = 0;  // show() calls in progress
+const CRGB *gSolid = nullptr;  // what showColor() sends, at this depth
+int gSolidDepth = 0;
 fl::vector<CRGB> gHeld;  // what the strip is showing now
 FILE *gOut = nullptr;
 
@@ -92,29 +94,27 @@ void fail(const char *message) {
     _Exit(4);
 }
 struct Capture : public fl::EngineEvents::Listener {
-    fl::vector<CRGB> sent;  // what this frame puts on the strips
-    int longest = 0;
-
-    // Runs after the sketch's own listeners and before anything is sent, so
-    // later changes to the LED buffer do not count.
-    void onBeginFrame() override {
-        sent.clear();
-        longest = 0;
+    void onBeginFrame() override { ++gDepth; }
+    // Registered to run first. FastLED calls this right after sending, so no
+    // sketch code has run since the pixels went out.
+    void onEndFrame() override {
+        ++gShows;
+        sample();  // time that passed before this show belongs to the old colours
+        const CRGB *solid = gSolidDepth == gDepth ? gSolid : nullptr;
+        --gDepth;
+        fl::vector<CRGB> sent;
+        int longest = 0;
         for (CLEDController *c = CLEDController::head(); c; c = c->next()) {
             // FastLED skips a disabled controller, so its strip keeps its colours.
             const bool on = c->getEnabled();
             if (on && c->size() > longest) longest = c->size();
             for (int i = 0; i < c->size(); ++i) {
                 const size_t at = sent.size();
-                sent.push_back(on                  ? (gSolid ? *gSolid : c->leds()[i])
+                sent.push_back(on                  ? (solid ? *solid : c->leds()[i])
                                : at < gHeld.size() ? gHeld[at]
                                                    : CRGB(0, 0, 0));
             }
         }
-    }
-    void onEndShowLeds() override {
-        ++gShows;
-        sample();  // time that passed before this show belongs to the old colours
         gHeld = sent;
         // Parallel WS2812 strips cost the longest strip. Serial outputs take longer.
         gNowMs += longest * 0.03 + 0.3;
@@ -123,12 +123,18 @@ struct Capture : public fl::EngineEvents::Listener {
 };
 }  // namespace frame_dump
 // These library calls send one colour without writing it to the LED buffer, so
-// tell the capture which colour it is and leave the sketch's buffer alone.
+// tell the capture which colour it is and leave the sketch's buffer alone. A
+// listener can show again during a show, so the colour belongs to one depth.
 void CFastLED::showColor(const CRGB &color, fl::u8 scale) FL_NO_EXCEPT {
+    using namespace frame_dump;
     const CRGB solid = color;
-    frame_dump::gSolid = &solid;
+    const CRGB *outer = gSolid;
+    const int outer_depth = gSolidDepth;
+    gSolid = &solid;
+    gSolidDepth = gDepth + 1;
     show(scale);
-    frame_dump::gSolid = nullptr;
+    gSolid = outer;
+    gSolidDepth = outer_depth;
 }
 void CFastLED::clear(bool writeData) FL_NO_EXCEPT {
     if (writeData) showColor(CRGB(0, 0, 0), 0);
@@ -157,7 +163,7 @@ int main(int argc, char **argv) {
         }
     });
     Capture capture;
-    fl::EngineEvents::addListener(&capture, -1000);  // after the sketch's listeners
+    fl::EngineEvents::addListener(&capture, 0x7fffffff);  // before all others
     setup();
     // The host driver bit-bangs the LED waveform in real time. Only the colours
     // are needed here, so leave it out.
