@@ -42,7 +42,9 @@ def run(
     builds: list[list[str]] = []
     ran: list[str] = []
 
-    def compile_meson(build_dir: Path, *, targets: list[str], **_: object):
+    def compile_meson(
+        build_dir: Path, *, targets: list[str], **_: object
+    ) -> CompileResult:
         builds.append(targets)
         return CompileResult(compiles, "" if compiles else "boom", [], None)
 

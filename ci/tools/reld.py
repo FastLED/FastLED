@@ -21,12 +21,19 @@ import platform
 import shutil
 import tarfile
 import tempfile
+import time
 import zipfile
+from http.client import HTTPResponse
 from pathlib import Path, PurePosixPath
+from typing import cast
 from urllib.request import urlopen
 
 
 VERSION = "0.2.3"
+# A stalled connection is dropped and tried again instead of holding up the
+# build: one CI job spent 100 s here without a word (#4543).
+STALL_TIMEOUT_SECONDS = 20
+ATTEMPTS = 3
 # reld v0.2.3 SHA256SUMS, one entry per supported host triple.
 SHA256: dict[str, str] = {
     "x86_64-unknown-linux-gnu": "33927b4b243c418ce81094ccb0741ddd4d06cf77fc2b56d29d9cc8a6b8ff297d",
@@ -123,6 +130,27 @@ def _sha256(path: Path) -> str:
     return hasher.hexdigest()
 
 
+def _download(url: str, output: Path) -> None:
+    """Fetch ``url`` and say how long it took."""
+    print(f"[reld] Downloading {url}", flush=True)
+    for attempt in range(1, ATTEMPTS + 1):
+        start = time.monotonic()
+        try:
+            opened = cast(HTTPResponse, urlopen(url, timeout=STALL_TIMEOUT_SECONDS))
+            with opened as response, output.open("wb") as out:
+                shutil.copyfileobj(response, out)
+        except OSError as error:
+            elapsed = time.monotonic() - start
+            print(f"[reld] Attempt {attempt} failed after {elapsed:.1f}s: {error}")
+            if attempt == ATTEMPTS:
+                raise
+            continue
+        size = output.stat().st_size / 1e6
+        elapsed = time.monotonic() - start
+        print(f"[reld] Downloaded {size:.1f} MB in {elapsed:.1f}s", flush=True)
+        return
+
+
 def executable_name(triple: str) -> str:
     return "reld.exe" if "windows" in triple else "reld"
 
@@ -141,8 +169,7 @@ def ensure_reld(cache_root: Path = CACHE_ROOT) -> Path:
     staging = Path(tempfile.mkdtemp(prefix=f".{root}-", dir=cache_root))
     try:
         archive = staging / name
-        with urlopen(url, timeout=300) as response, archive.open("wb") as out:
-            shutil.copyfileobj(response, out)
+        _download(url, archive)
         digest = _sha256(archive)
         if digest != SHA256[triple]:
             raise ValueError(f"SHA-256 mismatch for {name}: {digest}")

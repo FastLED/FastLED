@@ -150,6 +150,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: |
+            ci/lint_cpp_rs/target/debug/fastled-lint
             ci/lint_cpp_rs/target/*/debug/fastled-lint
             .cache/rust_lint_binary.fingerprint
           key: rust-lint-binary-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'ci/lint_cpp_rs/Cargo.*', 'ci/lint_cpp_rs/*.yaml', 'ci/lint_cpp_rs/*.txt', 'ci/lint_cpp_rs/src/**') }}
@@ -162,8 +163,13 @@ jobs:
         # native-Python fingerprint that the build-on-change wrapper
         # consults at lint time. See FastLED #3288.
         # Also the fallback when the binary cache above has no entry.
+        # Hosted runners only. Our own servers keep soldr's cache between jobs:
+        # there the 365 MB download took 82 s, and the linter's tests took
+        # 38 s with it and 36 s without it (one run each, #4543).
         id: rust-lint-cache
-        if: steps.rust-lint-binary.outputs.cache-hit != 'true'
+        if: >-
+          steps.rust-lint-binary.outputs.cache-hit != 'true'
+          && runner.environment == 'github-hosted'
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -441,6 +447,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: |
+            ci/lint_cpp_rs/target/debug/fastled-lint
             ci/lint_cpp_rs/target/*/debug/fastled-lint
             .cache/rust_lint_binary.fingerprint
           key: rust-lint-binary-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'ci/lint_cpp_rs/Cargo.*', 'ci/lint_cpp_rs/*.yaml', 'ci/lint_cpp_rs/*.txt', 'ci/lint_cpp_rs/src/**') }}
@@ -475,6 +482,7 @@ jobs:
             .cache/ci-passes
             .cache/ci-passes-complete
             .cache/rust_lint_binary.fingerprint
+            ci/lint_cpp_rs/target/debug/fastled-lint
             ci/lint_cpp_rs/target/*/debug/fastled-lint
           include-hidden-files: true
           if-no-files-found: error

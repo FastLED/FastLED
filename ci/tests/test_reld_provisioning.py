@@ -101,3 +101,33 @@ def test_installed_reld_is_reused(
 
     monkeypatch.setattr(reld, "urlopen", _no_download)
     assert reld.ensure_reld(tmp_path) == installed
+
+
+def test_a_stalled_download_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tries: list[int] = []
+
+    def _stalls_once(url: str, timeout: int) -> io.BytesIO:
+        tries.append(timeout)
+        if len(tries) == 1:
+            raise TimeoutError("timed out")
+        return io.BytesIO(b"archive")
+
+    monkeypatch.setattr(reld, "urlopen", _stalls_once)
+    reld._download("https://example.invalid/reld", tmp_path / "out")
+    assert (tmp_path / "out").read_bytes() == b"archive"
+    assert tries == [reld.STALL_TIMEOUT_SECONDS] * 2
+    printed = capsys.readouterr().out
+    assert "Attempt 1 failed" in printed and "Downloaded" in printed
+
+
+def test_a_dead_server_still_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _stalls(url: str, timeout: int) -> io.BytesIO:
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(reld, "urlopen", _stalls)
+    with pytest.raises(TimeoutError):
+        reld._download("https://example.invalid/reld", tmp_path / "out")
