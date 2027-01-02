@@ -165,6 +165,8 @@ class EspFetchBackendImpl {
             int received = esp_http_client_read(client, &byte, 1);
             last_errno = errno;
             last_read = received;
+            // ESP-IDF 4.4 also returns 0 at once when the peer has closed.
+            if (received == 0) vTaskDelay(1);
             return received;
         }
         bool retry() const FL_NO_EXCEPT {
