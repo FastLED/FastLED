@@ -1000,6 +1000,14 @@ struct WorkerContext {
         fl::net::wifi_portal::bytesToLowerHex(key, desired_hex);
         fl::net::wifi_portal::crypto::scrub(key);
 
+        // stop() sets mStopRequested under this lock, so nothing is saved after it
+        // returns. The next poll after a start() brings the key again.
+        fl::lock_guard<fl::mutex> lock{mCommitMu};
+        if (mStopRequested.load()) {
+            fl::net::wifi_portal::crypto::scrub(
+                {static_cast<u8*>(static_cast<void*>(desired_hex)), sizeof(desired_hex)});
+            return;
+        }
         char existing_hex[fl::net::link::kSha256HexLen + 1] = {};
         size_t existing_len = sizeof(existing_hex);
         const bool same =
@@ -1022,7 +1030,8 @@ struct WorkerContext {
     }
 
     void clearStoredFleetKey() FL_NO_EXCEPT {
-        if (!mNvsOpen) {
+        fl::lock_guard<fl::mutex> lock{mCommitMu};
+        if (!mNvsOpen || mStopRequested.load()) {
             return;
         }
         if (nvs_erase_key(mNvsHandle, "fkey") == ESP_OK &&
