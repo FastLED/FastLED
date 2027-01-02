@@ -504,9 +504,10 @@ fn is_digit_separator_quote(bytes: &[u8], cursor: usize) -> bool {
     }
     let token_start = bytes[..cursor]
         .iter()
-        .rposition(|byte| !is_ascii_identifier_byte(*byte) && *byte != b'\'')
+        .rposition(|byte| !is_ascii_identifier_byte(*byte) && !matches!(*byte, b'\'' | b'.'))
         .map_or(0, |index| index + 1);
-    bytes[token_start].is_ascii_digit()
+    let digit = token_start + usize::from(bytes[token_start] == b'.');
+    bytes[digit].is_ascii_digit()
 }
 
 fn strip_string_literals(code: &str) -> String {

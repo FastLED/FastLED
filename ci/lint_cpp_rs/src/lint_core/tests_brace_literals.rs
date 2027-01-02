@@ -104,7 +104,8 @@ mod brace_literal_tests {
     fn character_literal_after_a_keyword_is_not_a_digit_separator() {
         assert_eq!(code_only_lines(&["case'a': break; }".to_string()]), ["case   : break; }"]);
         assert_eq!(code_only_lines(&["f(u8'a'); }".to_string()]), ["f(u8   ); }"]);
-        for number in ["x = 1'000'000; }", "x = 0xA'b; }", "x = a+0b1'0; }", "x = .5'0; }"] {
+        assert_eq!(code_only_lines(&["v[0].a'b'; }".to_string()]), ["v[0].a   ; }"]);
+        for number in ["x = 1'000'000; }", "x = 0xA'b; }", "x = a+0b1'0; }", "x = .5'0; }", "x = 0x1.a'bp0; }", "x = 0x1.1'bp+1'0; }"] {
             assert_eq!(code_only_lines(&[number.to_string()]), [number]);
         }
         let src = "class W {\n    void f(char c) {\n        switch (c) {\n        case'a': break; }\n    }\n};\nenum Mode { A };\n";
