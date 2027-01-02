@@ -181,9 +181,22 @@ def test_checks_beside_the_build_still_fail_the_job() -> None:
     # No two of them may change the Python environment at the same time.
     sync = next(step for step in steps if step.get("id") == "sync")
     assert "UV_NO_SYNC=1" in sync["run"]
-    report = steps[names.index("Results by part")]["env"]
-    for name in checks:
-        assert f"${{{{ steps.{name}.outcome }}}}" in report.values(), name
+    report = steps[names.index("Results by part")]["env"].values()
+    for name, step in checks.items():
+        # A skipped background step has no outcome, so each one that can be
+        # skipped on Linux needs the reason of its `if` spelled out.
+        condition = step.get("if", "").removeprefix("runner.os == 'Linux'")
+        condition = condition.removeprefix(" && ")
+        skips = {
+            "": "",
+            "!inputs.full-suite": "inputs.full-suite",
+            f"steps.plan.outputs.{name} != 'skip'": (
+                f"steps.plan.outputs.{name} == 'skip'"
+            ),
+        }
+        reason = skips[condition]
+        fallback = f" || ({reason} && 'skipped')" if reason else ""
+        assert f"${{{{ steps.{name}.outcome{fallback} }}}}" in report, name
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a CI step in bash")
@@ -227,6 +240,64 @@ def test_the_result_step_reports_every_part(tmp_path: Path, outcome: str) -> Non
     assert f"| C++ lint | {outcome or 'none'} |" in lines
     # The parts after the failed one are still listed.
     assert "| CI prerequisites | success |" in lines
+
+
+def _part_value(expr: str, outcomes: dict[str, str], true: set[str]) -> str:
+    """What GitHub puts in one env value of "Results by part"."""
+    if expr.startswith("${{ inputs.full-suite && steps.run_tests.outcome"):
+        return outcomes.get("run_smoke", "")
+    found = re.fullmatch(
+        r"\$\{\{ steps\.(\w+)\.outcome(?: \|\| \((.+) && 'skipped'\))? \}\}", expr
+    )
+    assert found, expr
+    step, reason = found.groups()
+    if outcomes.get(step, ""):
+        return outcomes[step]
+    if reason is None:
+        return ""
+    return "skipped" if reason in true else "false"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a CI step in bash")
+def test_only_a_skipped_background_step_may_lack_a_result(tmp_path: Path) -> None:
+    """A skipped background step has no outcome; that failed job 165110071592."""
+    steps = workflow("template_unit_test.yml")["jobs"]["build"]["steps"]
+    report = native_steps()["Results by part"]
+    ids = {step["id"] for step in steps if "id" in step}
+    assert set(re.findall(r"steps\.(\w+)\.", str(report["env"]))) <= ids
+    passed = dict.fromkeys(ids, "success")
+    linters = {
+        "steps.plan.outputs.js_lint == 'skip'",
+        "steps.plan.outputs.rust_lint_tests == 'skip'",
+    }
+
+    def run(outcomes: dict[str, str], true: set[str]) -> tuple[int, str]:
+        parts = {k: _part_value(v, outcomes, true) for k, v in report["env"].items()}
+        summary = tmp_path / "summary.md"
+        summary.unlink(missing_ok=True)
+        result = RunningProcess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", report["run"]],
+            cwd=str(tmp_path),
+            env={**os.environ, **parts, "GITHUB_STEP_SUMMARY": str(summary)},
+            check=False,
+            timeout=60,
+        )
+        return result.returncode, summary.read_text(encoding="utf-8")
+
+    skipped = passed | {"js_lint": "", "rust_lint_tests": ""}
+    code, table = run(skipped, linters)
+    assert code == 0, table
+    assert "| JavaScript lint | skipped |" in table
+    assert "| C++ linter's own tests | skipped |" in table
+    # Without the reason to skip it, a missing result fails.
+    assert run(skipped, set())[0] != 0
+    background = [s["id"] for s in steps if "background" in s]
+    for step in background:
+        if step != "fetch_linker":
+            for outcome in ("failure", "cancelled"):
+                assert run(passed | {step: outcome}, linters)[0] != 0, step
+    for step in ("run_smoke", "run_examples", "run_windows"):
+        assert run(passed | {step: ""}, linters)[0] != 0, step
 
 
 def test_a_native_pass_needs_all_three_parts() -> None:

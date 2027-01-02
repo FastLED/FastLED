@@ -426,6 +426,8 @@ jobs:
         id: background
         wait-all:
 
+      # A background step that its `if` skipped has no outcome at all. Say
+      # `skipped` only for the reason in that `if`; else no result fails.
       - name: Results by part
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         env:
@@ -433,12 +435,12 @@ jobs:
           EXAMPLES: ${{ steps.run_examples.outcome }}
           WINDOWS: ${{ steps.run_windows.outcome }}
           PYTHON_LINT: ${{ steps.python_lint.outcome }}
-          JS_LINT: ${{ steps.js_lint.outcome }}
+          JS_LINT: ${{ steps.js_lint.outcome || (steps.plan.outputs.js_lint == 'skip' && 'skipped') }}
           CPP_LINT: ${{ steps.cpp_lint.outcome }}
-          LINTER_TESTS: ${{ steps.rust_lint_tests.outcome }}
+          LINTER_TESTS: ${{ steps.rust_lint_tests.outcome || (steps.plan.outputs.rust_lint_tests == 'skip' && 'skipped') }}
           DOC_BUDGET: ${{ steps.doc_budget.outcome }}
-          PYTHON_SMOKE: ${{ steps.python_smoke.outcome }}
-          PREREQUISITES: ${{ steps.prerequisites.outcome }}
+          PYTHON_SMOKE: ${{ steps.python_smoke.outcome || (inputs.full-suite && 'skipped') }}
+          PREREQUISITES: ${{ steps.prerequisites.outcome || (inputs.full-suite && 'skipped') }}
         run: |
           {
             echo "### Results"
