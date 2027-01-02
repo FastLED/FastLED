@@ -120,7 +120,7 @@ jobs:
           uv run python ci/lint/check_size_thresholds.py
           uv run python ci/lint/blink_lockdown.py
           uv run python ci/lint/root_project_ini_lockdown.py
-        shell: bash
+        shell: bash ci/background_check.sh {0}
 
       # Checks whose inputs have not changed since they passed on master are
       # skipped (ci/ci_skip.py). The full suite and manual runs never skip.
@@ -158,7 +158,7 @@ jobs:
           grep -q 'ESLint completed successfully' js-lint.log
           grep -q 'TypeScript type checking completed successfully' js-lint.log
           uv run python -m ci.ci_skip passed js_lint
-        shell: bash
+        shell: bash ci/background_check.sh {0}
 
       # `bash lint --cpp` needs only the finished binary, a few MB. The whole
       # target directory below is for building the linter's own tests.
@@ -222,7 +222,7 @@ jobs:
         run: |
           uv run soldr cargo test --release --manifest-path ci/lint_cpp_rs/Cargo.toml
           uv run python -m ci.ci_skip passed rust_lint_tests
-        shell: bash
+        shell: bash ci/background_check.sh {0}
 
       # Linux lint takes clang-query from soldr (ci/meson/native_launchers.py).
       # soldr has no LLVM bundle for macOS.
@@ -261,7 +261,7 @@ jobs:
             bash lint --cpp
           } 2>&1 | tee "$RUNNER_TEMP/cpp-lint.log"
           grep 'AST lint tool: ' "$RUNNER_TEMP/cpp-lint.log"
-        shell: bash
+        shell: bash ci/background_check.sh {0}
 
       - name: Python tests (ci/tests)
         # Complete ~1,500-test suite for ci-full/release. A deterministic
@@ -306,7 +306,7 @@ jobs:
         background: true
         if: runner.os == 'Linux'
         run: uv run pytest -q --tb=short tests/test_binary_size_docs.py
-        shell: bash
+        shell: bash ci/background_check.sh {0}
 
       - name: Python smoke tests
         id: python_smoke
@@ -317,7 +317,7 @@ jobs:
           mapfile -t smoke_py < "$RUNNER_TEMP/smoke_py.txt"
           test "${#smoke_py[@]}" -gt 0
           uv run pytest -q --tb=short "${smoke_py[@]}"
-        shell: bash
+        shell: bash ci/background_check.sh {0}
 
       - name: CI prerequisite and compile-deadline regressions
         id: prerequisites
@@ -328,6 +328,18 @@ jobs:
             ci/tests/test_setup_js_linting_fast.py \
             ci/tests/test_ast_lint_prerequisite.py \
             ci/tests/test_compile_deadline.py
+        shell: bash ci/background_check.sh {0}
+
+      # Hosted runners have 4 CPUs and 16 GB, too little for the checks and the
+      # native build at once. A step cannot be in the background on some runners
+      # only, so wait here. The result still comes from the wait further down.
+      - name: Let the checks finish first on a small runner
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 15
+        continue-on-error: true
+        run: |
+          sleep 5
+          while compgen -G "$RUNNER_TEMP/checks/*" > /dev/null; do sleep 2; done
         shell: bash
 
       - name: Run All Unit Tests

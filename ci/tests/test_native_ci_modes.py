@@ -164,8 +164,12 @@ def test_checks_beside_the_build_still_fail_the_job() -> None:
         "python_smoke",
         "prerequisites",
     }
+    small = names.index("Let the checks finish first on a small runner")
+    assert steps[small]["if"] == "runner.environment == 'github-hosted'"
     for name, step in checks.items():
         assert "continue-on-error" not in step, name
+        assert step["shell"] == "bash ci/background_check.sh {0}", name
+        assert steps.index(step) < small < names.index("Run Native Unit Smoke")
     # Exactly one wait, for all of them, after the native parts.
     waits = [i for i, step in enumerate(steps) if "wait-all" in step or "wait" in step]
     assert len(waits) == 1 and "wait-all" in steps[waits[0]]
@@ -180,6 +184,29 @@ def test_checks_beside_the_build_still_fail_the_job() -> None:
     report = steps[names.index("Results by part")]["env"]
     for name in checks:
         assert f"${{{{ steps.{name}.outcome }}}}" in report.values(), name
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a CI step in bash")
+@pytest.mark.parametrize(
+    ("script", "code"),
+    [("true", 0), ("false; true", 1), ("false | true", 1), ("exit 3", 3)],
+)
+def test_the_background_shell_keeps_the_result(
+    tmp_path: Path, script: str, code: int
+) -> None:
+    (tmp_path / "step.sh").write_text(
+        f'ls "$RUNNER_TEMP/checks" | grep -q . || exit 9\n{script}\n', encoding="utf-8"
+    )
+    shell = WORKFLOWS.parents[1] / "ci" / "background_check.sh"
+    result = RunningProcess.run(
+        ["bash", str(shell), str(tmp_path / "step.sh")],
+        cwd=str(tmp_path),
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path)},
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == code
+    assert not list((tmp_path / "checks").iterdir()), "the marker was left behind"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a CI step in bash")
