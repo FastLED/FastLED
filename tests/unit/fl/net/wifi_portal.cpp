@@ -1,5 +1,6 @@
 #include "test.h"
 
+#include "fl/net/link/protocol.h"
 #include "fl/net/wifi_portal.h"
 #include "fl/net/wifi_portal/protocol.h"
 #include "fl/stl/cstring.h"
@@ -395,6 +396,7 @@ FL_TEST_CASE("wifi_portal - CredentialTxn RAM-test commit, auth rollback, and ti
     FL_CHECK_EQ(txn.onWifiConnected("NewWiFi"), TxnAction::COMMIT);
     txn.markCommitted();
     FL_CHECK(!txn.isActive());
+    FL_CHECK_EQ(txn.pending().mPass[0], 0);
 
     txn.start(c, 0xFFFFFF00u, 1000u);
     FL_CHECK_EQ(txn.pollTimeout(0xFFFFFF80u), TxnAction::NONE);
@@ -446,6 +448,12 @@ FL_TEST_CASE("wifi_portal - Link and portal use the same pairing key") {
     FL_REQUIRE(deriveFleetKeyFromToken(
         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", expected));
     FL_CHECK(constantTimeEquals(key, expected));
+    fl::net::link::PollJob job;
+    const char* claim = "{\"fleet_token\":\"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq\"}";
+    FL_REQUIRE(fl::net::link::parseClaimResponse(claim, fl::strlen(claim), job));
+    FL_REQUIRE(job.has_fleet_token);
+    FL_REQUIRE(deriveFleetKeyFromToken(job.fleet_token, key));
+    FL_CHECK(constantTimeEquals(key, expected));
     FL_REQUIRE(deriveFleetKeyFromToken(
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", key));
     FL_CHECK_EQ(key[0], 1u);
@@ -465,8 +473,7 @@ FL_TEST_CASE("wifi_portal - one-shot encrypted credential handoff") {
     FL_CHECK_FALSE(server.issue({}, "Kitchen", meshClient, meshNonce, 1, reply));
     FL_CHECK_FALSE(server.issue(key, "Kitchen", "short", meshNonce, 1, reply));
     const size_t issued = server.issue(key, "Kitchen", meshClient, meshNonce, 1, reply);
-    FL_CHECK(issued);
-    if (!issued) return;
+    FL_REQUIRE(issued);
     FL_CHECK_FALSE(client.verify(wrong, "Kitchen", meshClient, asBytes(reply)));
     FL_CHECK_FALSE(client.verify(key, "Bedroom", meshClient, asBytes(reply)));
     FL_CHECK_FALSE(client.verify(key, "Kitchen", meshNonce, asBytes(reply)));
@@ -530,6 +537,82 @@ FL_TEST_CASE("wifi_portal - one-shot encrypted credential handoff") {
     FL_CHECK_EQ(fl::strcmp(src.mPass, dst.mPass), 0);
 }
 
+FL_TEST_CASE("wifi_portal - a sibling cannot evict private records from a full table") {
+    CredentialTable table;
+    for (size_t i = 0; i < kMaxSavedNetworks; ++i) {
+        char ssid[] = "Private0";
+        ssid[7] += i;
+        FL_REQUIRE(table.upsert(ssid, "original", 1, false));
+        FL_REQUIRE(table.setShareAllowed(ssid, false));
+    }
+    Credentials incoming, result;
+    fl::memcpy(incoming.mSsid, "Guest", 6);
+    fl::memcpy(incoming.mPass, "replacement", 12);
+    u8 key[32] = {1};
+    WifiChallenge server, client;
+    char reply[kChallengeBufCap], post[kPeerPostBufCap];
+    FL_REQUIRE(server.issue(key,"Kitchen",meshClient,meshNonce,1,reply));
+    FL_REQUIRE(client.verify(key,"Kitchen",meshClient,asBytes(reply)));
+    FL_REQUIRE(client.seal(key,"Demo",incoming,1,post));
+    FL_CHECK_FALSE(server.open(key,asBytes(post),2,table,result));
+}
+
+FL_TEST_CASE("wifi_portal - lost ACK retry uses new keys and rotation discards pending state") {
+    u8 key[32] = {1}, rotated[32] = {2};
+    PeerSessionTable a, b;
+    PeerFloodGuard ga, gb;
+    char wire[kBeaconBufCap], reply[kBeaconBufCap], ack[kBeaconBufCap], plain[161];
+    PeerPacket packet, stale;
+    const char* initiator = "AAAAAAAAAAAAAAAAAA";
+    const char* responder = "BBBBBBBBBBBBBBBBBB";
+    u8 first[32];
+    for (u32 now : {1u, 12001u}) {
+        FL_REQUIRE(a.start(key,initiator,responder,now,ga,meshRandom,wire));
+        FL_REQUIRE(parsePeerPacket(asBytes(wire),packet));
+        FL_REQUIRE_EQ(b.receive(key,responder,packet,"1",now,gb,meshRandom,reply,plain),
+                      MeshAction::REPLY);
+        FL_REQUIRE(parsePeerPacket(asBytes(reply),packet));
+        FL_REQUIRE_EQ(a.receive(key,initiator,packet,"2",now,ga,meshRandom,ack,plain),
+                      MeshAction::OPEN_REPLY);
+        FL_REQUIRE(parsePeerPacket(asBytes(ack),packet));
+        const auto* session = a.findEstablished(responder);
+        FL_REQUIRE(session);
+        if (now == 1) {
+            stale = packet;
+            fl::memcpy(first, session->mSend, sizeof(first));
+            continue;
+        }
+        FL_CHECK_FALSE(constantTimeEquals(first, session->mSend));
+        FL_CHECK_EQ(b.receive(key,responder,stale,"1",now,gb,meshRandom,reply,plain),MeshAction::DROP);
+        FL_REQUIRE_EQ(b.receive(key,responder,packet,"1",now,gb,meshRandom,reply,plain),MeshAction::OPEN);
+        char max_payload[kMaxPeerMessageLen + 1] = {};
+        fl::memset(max_payload, 'x', kMaxPeerMessageLen);
+        FL_REQUIRE(a.sealMessage(initiator,responder,max_payload,now,wire));
+        FL_REQUIRE(parsePeerPacket(asBytes(wire),packet));
+        FL_REQUIRE_EQ(b.receive(key,responder,packet,"1",now,gb,meshRandom,reply,plain),MeshAction::MESSAGE);
+        FL_CHECK_EQ(fl::strcmp(plain,max_payload),0);
+        FL_CHECK_EQ(b.receive(key,responder,packet,"1",now,gb,meshRandom,reply,plain),MeshAction::DROP);
+        FL_CHECK_EQ(plain[0], 0);
+        // Seed the live session near exhaustion without sending billions of datagrams.
+        auto* live = const_cast<PeerSession*>(session);  // ok const cast: a owns mutable storage
+        live->mTxSeq = 0xfffffffdu;
+        FL_REQUIRE(a.sealMessage(initiator,responder,max_payload,now,wire));
+        FL_REQUIRE(parsePeerPacket(asBytes(wire),packet));
+        FL_CHECK_EQ(packet.mSeq,0xfffffffeu);
+        FL_CHECK_FALSE(a.sealMessage(initiator,responder,max_payload,now,wire));
+        FL_CHECK_EQ(live->mTxSeq,0xfffffffeu);
+    }
+    FL_REQUIRE(a.start(key,initiator,responder,12002,ga,meshRandom,wire));
+    FL_REQUIRE(parsePeerPacket(asBytes(wire),packet));
+    FL_REQUIRE_EQ(b.receive(key,responder,packet,"1",12002,gb,meshRandom,reply,plain),MeshAction::REPLY);
+    FL_REQUIRE(parsePeerPacket(asBytes(reply),packet));
+    a.clear();
+    b.clear();
+    FL_CHECK_EQ(b.countActive(),0);
+    FL_CHECK_EQ(a.receive(rotated,initiator,packet,"2",12003,ga,meshRandom,ack,plain),MeshAction::DROP);
+    FL_CHECK_EQ(a.receive(key,initiator,packet,"2",12003,ga,meshRandom,ack,plain),MeshAction::DROP);
+}
+
 FL_TEST_CASE("wifi_portal - signed callbacks survive an SOS flood") {
     BulletinMessage q[2], signed_msg;
     size_t n = 0;
@@ -554,8 +637,7 @@ FL_TEST_CASE("wifi_portal - encrypted LAN packets and authenticated recovery") {
     using Action = MeshAction;
     FL_CHECK_FALSE(a.start({}, "A", "B", 1, ga, meshRandom, wire));
     const size_t started = a.start(key, "A", "B", 1, ga, meshRandom, wire);
-    FL_CHECK(started);
-    if (!started) return;
+    FL_REQUIRE(started);
     FL_REQUIRE(parsePeerPacket(asBytes(wire), c));
     auto receiveB = [&](const PeerPacket& packet) {
         return b.receive(key, "B", packet, "1", 2, gb, meshRandom, reply, plain);
@@ -656,11 +738,10 @@ FL_TEST_CASE("wifi_portal - DENY requires an active matching challenge") {
     for (int i = 0; i < 8; ++i) {
         char peer[] = "N0";
         peer[1] += i;
-        FL_CHECK(b.upsertEstablished(peer,"1",key,meshNonce,1));
+        FL_REQUIRE(b.upsertEstablished(peer,"1",key,meshNonce,1));
     }
     const size_t started = a.start(key,"A","B",1,ga,meshRandom,wire);
-    FL_CHECK(started);
-    if (!started) return;
+    FL_REQUIRE(started);
     FL_REQUIRE(parsePeerPacket(asBytes(wire),c));
     FL_REQUIRE_EQ(b.receive(key,"B",c,"1",2,gb,meshRandom,reply,plain), MeshAction::REPLY);
     FL_REQUIRE(parsePeerPacket(asBytes(reply),deny));
@@ -1235,7 +1316,7 @@ FL_TEST_CASE("wifi_portal - JSON unicode escapes keep the SSID") {
         asBytes(lone), creds, err, sizeof(err)));
 }
 
-FL_TEST_CASE("wifi_portal - full peer list and oversized messages stay well formed") {
+FL_TEST_CASE("wifi_portal - full peer list stays well formed") {
     PeerTable peers;
     for (int i = 0; i < 8; ++i) {
         char name[] = "AAAAAAAAAAAAAAAAA0";
@@ -1271,23 +1352,18 @@ FL_TEST_CASE("wifi_portal - sharing is off by default") {
     FL_CHECK(!mayShareCredentials(opts, true));
 }
 
-FL_TEST_CASE("wifi_portal - no fleet key means no credential sharing in any mode") {
-    const PeerAuthMode modes[] = {PeerAuthMode::AUTO, PeerAuthMode::REQUIRED,
-                                  PeerAuthMode::PERMISSIVE};
+FL_TEST_CASE("wifi_portal - credential sharing requires both opt-in and a fleet key") {
     CredentialTable tbl;
     FL_REQUIRE(tbl.upsert("HomeNet", "password1", 100u, true));
-    for (PeerAuthMode mode : modes) {
-        Options opts;
-        opts.enable_peer_sharing = true;
-        opts.peer_auth_mode = mode;
-        FL_CHECK(!mayShareCredentials(opts, false));
-        FL_CHECK(!mayShareNetwork(opts, false, tbl, "HomeNet"));
-        FL_CHECK(mayShareCredentials(opts, true));
-        FL_CHECK(mayShareNetwork(opts, true, tbl, "HomeNet"));
-        opts.enable_peer_sharing = false;
-        FL_CHECK(!mayShareCredentials(opts, true));
-        FL_CHECK(!mayShareNetwork(opts, true, tbl, "HomeNet"));
-    }
+    Options opts;
+    opts.enable_peer_sharing = true;
+    FL_CHECK(!mayShareCredentials(opts, false));
+    FL_CHECK(!mayShareNetwork(opts, false, tbl, "HomeNet"));
+    FL_CHECK(mayShareCredentials(opts, true));
+    FL_CHECK(mayShareNetwork(opts, true, tbl, "HomeNet"));
+    opts.enable_peer_sharing = false;
+    FL_CHECK(!mayShareCredentials(opts, true));
+    FL_CHECK(!mayShareNetwork(opts, true, tbl, "HomeNet"));
 }
 
 FL_TEST_CASE("wifi_portal - an unticked share box is kept and honored") {

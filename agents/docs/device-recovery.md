@@ -4,14 +4,25 @@ When an installed ESP32 controller stops answering `fbuild deploy --ota <name>` 
 
 ## Wi-Fi Credential Sharing Is Opt-In
 
-Sibling devices hand out or accept a Wi-Fi password only when both sides have
-`Options::enable_peer_sharing = true` (off by default) and a fleet key. This
-holds in every `PeerAuthMode`. A network whose share box was unticked on the
-setup page is never shared. Without these, recover a stranded device through its
-own setup page.
+Sibling devices exchange credentials only when both have the same fleet key
+and enable `Options::enable_peer_sharing` (off by default). Unticking a
+network's share box protects it against outgoing sharing and incoming
+replacement. Use the device's own setup page to recover it without a key.
 
-The password is not encrypted on the setup network: the AP is open and the
-handoff is plain HTTP, so anyone in radio range can capture it, fleet key or not.
+Use the random 64-hex key from `fbuild` pairing. Link and WifiPortal decode
+that key directly. They hash other tokens with SHA-256 and reject tokens
+shorter than 20 characters. Length alone cannot prevent offline guessing.
+An explicit sketch key takes precedence over Link. Changing the active key
+discards handshakes and sessions.
+
+Mesh v2 authenticates the setup AP challenge and encrypts the fixed-size
+sibling handoff with ChaCha20-Poly1305. LAN messages use separate keys per
+direction. Discovery beacons remain unsigned. SSID control bulletins use
+a four-byte HMAC tag with replay and rate limits. SOS can be unsigned.
+
+Two risks remain. The phone setup form sends the password over an open AP.
+Mesh v2 has no forward secrecy. Anyone who records a handoff and later
+obtains the fleet key can decrypt the recording.
 
 ## 1. Confirm Fleet Inventory on FastLED Link
 
@@ -39,7 +50,11 @@ Mesh routers like **Eero 6** can drop `255.255.255.255` limited broadcasts betwe
 {"t":"fl_peer","name":"zzzProbe","ip":"<HOST_LAN_IP>","rssi":-50}
 ```
 
-A `fl_chal` packet confirms LAN reachability and reports the device name in `from`. Silence is inconclusive. Even with the correct name ordering, a node can skip the challenge if the session already exists, the session table is full, or handshake backoff is active. Response time depends on how often the application calls `portal.poll()`.
+A paired device can send a `fl_chal` packet naming itself in `from`. This
+confirms LAN reachability. Only a fleet member can authenticate the challenge
+and complete the session. Silence is inconclusive. A device without a key
+will stay silent, and an existing session, capacity limits or backoff can
+suppress challenges. Timing depends on how often the sketch calls `portal.poll()`.
 
 ## 4. Scan the 2.4 GHz RF Spectrum with an Attached Bench ESP32
 

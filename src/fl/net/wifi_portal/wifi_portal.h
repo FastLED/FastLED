@@ -76,23 +76,6 @@ enum class Status : u8 {
     ERROR = 7,
 };
 
-/// Peer authentication policy. Wi-Fi credential sharing
-/// (`GET /api/peer-challenge` + `POST /api/peer-wifi`) requires a fleet key in
-/// every mode; without one nothing is sent or accepted. The modes differ only
-/// for the RAM-only UDP message sessions.
-enum class PeerAuthMode : u8 {
-    /// Automatic (default): if a fleet secret key (256-bit SHA-256 key from
-    /// fbuild/fastled.dev pairing or setFleetToken()) is present, require
-    /// mutual rotating-XOR + MurmurHash3 challenge-response; if unpaired,
-    /// message sessions are unauthenticated.
-    AUTO = 0,
-    /// Fail closed: message sessions also require a fleet key.
-    REQUIRED = 1,
-    /// Permissive. Currently adds nothing for credential sharing, which needs a
-    /// fleet key regardless; it only relaxes the UDP message sessions.
-    PERMISSIVE = 2,
-};
-
 /// Opcodes for the 802.11 SSID Bulletin-Board "Punch-Through" Broadcast Beacon
 /// (`FLB1-<O><SSSS>-<NNNN>-<TTTTTTTT>-<AAAA>`, <= 32 ASCII bytes).
 /// Semantics: "ignore this SSID name for internet; check the bulletin board /
@@ -149,7 +132,7 @@ struct Snapshot {
     bool mRolledBack = false;
     bool mScanning = false;
     bool mRoamingFrozen = false;   ///< True when anti-flap budget exhausted or inhibited
-    bool mHasFleetKey = false;     ///< True when a SHA-256 fleet secret key is loaded
+    bool mHasFleetKey = false;     ///< True when a 256-bit fleet key is loaded
     bool mCanShare = false;        ///< Sharing is enabled and a fleet key is loaded
     bool mLinkHealthy = true;      ///< False when L3/Link health watchdog detects zombie Wi-Fi
     bool mBulletinBroadcastActive = false;  ///< True while emitting an FLB1-* SSID beacon
@@ -190,10 +173,6 @@ struct Options {
     /// over Link. begin() rejects a nonempty token shorter than 20 characters.
     /// Length alone cannot protect a predictable token from offline guessing.
     const char* fleet_token = nullptr;
-
-    /// Peer authentication mode. Does not relax credential sharing; see
-    /// `PeerAuthMode`.
-    PeerAuthMode peer_auth_mode = PeerAuthMode::AUTO;
 
     /// Wait this long while STA is disconnected before bringing up Setup AP.
     /// Avoids flashing an AP during brief router reboots. When no saved SSID
@@ -371,7 +350,7 @@ class WifiPortal {
     /// Returns false if the local key could not be erased from storage.
     bool clearFleetToken() FL_NO_EXCEPT;
 
-    /// Return true if a 32-byte SHA-256 fleet secret key is currently loaded.
+    /// Return true if a 256-bit fleet key is currently loaded.
     bool hasFleetKey() const FL_NO_EXCEPT;
 
     /// Send an encrypted and authenticated P2P message over an established

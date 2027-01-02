@@ -124,7 +124,7 @@ enum class PeerSessionState : u8 {
 };
 
 /// Single ephemeral bidirectional peer session stored in RAM only.
-/// Any live host can reproduce the session key on demand after reboot.
+/// Reboot discards all keys. A fresh handshake is required.
 struct PeerSession {
     char mName[25] = {};
     char mIp[16] = {};
@@ -143,9 +143,9 @@ enum class PeerPacketType : u8 {
     CHALLENGE = 2,  ///< "fl_chal": initiator sends client challenge + ephemeral key half
     RESPONSE = 3,   ///< "fl_resp": responder proves fleet key + sends nonce + key half
     ACK = 4,        ///< "fl_ack":  initiator proves derived session key -> bidirectional open
-    MESSAGE = 5,    ///< "fl_msg":  authenticated bidirectional P2P message with seq
+    MESSAGE = 5,    ///< "fl_msg": encrypted payload and authenticated sequence
     REKEY = 6,      ///< "fl_rekey": peer lost RAM session (e.g. reboot) -> trigger re-handshake
-    DENY = 7,       ///< "fl_deny": peer session cap reached (locked at 8 unless Link-unlocked)
+    DENY = 7,       ///< "fl_deny": authenticated refusal of a specific challenge
 };
 
 /// Parsed LAN UDP packet (beacon, handshake, or authenticated P2P message).
@@ -265,7 +265,9 @@ class CredentialTable {
 
     /// Add or update an SSID. Never evicts `mLastGood` when full.
     bool upsert(const char* ssid, const char* pass, u8 priority,
-                bool mark_last_good = false) FL_NO_EXCEPT;
+                bool mark_last_good = false, bool from_peer = false) FL_NO_EXCEPT;
+    /// A peer must not replace or evict a private network.
+    bool canStorePeer(const char* ssid) const FL_NO_EXCEPT;
 
     /// Remove an SSID and scrub its password bytes from RAM.
     bool remove(const char* ssid) FL_NO_EXCEPT;

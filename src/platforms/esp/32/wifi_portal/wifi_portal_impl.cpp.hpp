@@ -2284,12 +2284,17 @@ class Esp32WifiPortal : public IWifiPortal {
             active_cfg.sta.bssid_set = false;
         }
 
+        bool reject_peer = false;
         bool commit_txn = false;
         bool persist_table = false;
         Credentials committed;
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
-            if (mState->mTxn.onWifiConnected(conn_ssid) == TxnAction::COMMIT) {
+            const auto& pending = mState->mTxn.pending();
+            if (mState->mTxn.isActive() && pending.mFromPeer[0] &&
+                !mState->mCredTable.canStorePeer(pending.mSsid)) {
+                reject_peer = true;
+            } else if (mState->mTxn.onWifiConnected(conn_ssid) == TxnAction::COMMIT) {
                 commit_txn = true;
                 committed = mState->mTxn.pending();
                 mState->mTxn.markCommitted();
@@ -2297,7 +2302,7 @@ class Esp32WifiPortal : public IWifiPortal {
                     mState->mRoam.recordSwitch(now);
                 }
                 mState->mCredTable.upsert(committed.mSsid, committed.mPass,
-                                          committed.mPriority, true);
+                                          committed.mPriority, true, committed.mFromPeer[0] != 0);
                 if (committed.mShareChoiceMade) {
                     mState->mCredTable.setShareAllowed(committed.mSsid,
                                                        committed.mShareWithPeers);
@@ -2351,6 +2356,11 @@ class Esp32WifiPortal : public IWifiPortal {
             }
         }
 
+        if (reject_peer) {
+            scrubBuffer(&active_cfg, sizeof(active_cfg));
+            rollbackCredentials("Network protected from peer updates", false, now);
+            return;
+        }
         if (commit_txn) {
             wifi_config_t flash_cfg = {};
             copyToWifiConfig(committed.mSsid, committed.mPass, flash_cfg);
@@ -2460,8 +2470,9 @@ class Esp32WifiPortal : public IWifiPortal {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             if (mState->mReqApplyCreds && !mState->mTxn.isActive() &&
                 mState->mSharePhase == SharePhase::NONE) {
-                req_apply = true;
-                creds = mState->mQueuedCreds;
+                req_apply = !mState->mQueuedCreds.mFromPeer[0] ||
+                    mState->mCredTable.canStorePeer(mState->mQueuedCreds.mSsid);
+                if (req_apply) creds = mState->mQueuedCreds;
                 mState->mReqApplyCreds = false;
                 scrubBuffer(&mState->mQueuedCreds, sizeof(mState->mQueuedCreds));
             } else if (mState->mReqForceReconnect && !mState->mTxn.isActive() &&
@@ -2943,7 +2954,8 @@ class Esp32WifiPortal : public IWifiPortal {
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             const char* failed_ssid = mState->mTxn.pending().mSsid;
-            if (failed_ssid[0] != '\0') {
+            if (failed_ssid[0] && (!mState->mTxn.pending().mFromPeer[0] ||
+                                    mState->mCredTable.canStorePeer(failed_ssid))) {
                 mState->mCredTable.recordFailure(failed_ssid, auth_failed, now,
                                                  mState->mOptions.backoff_base_ms,
                                                  mState->mOptions.backoff_max_ms);

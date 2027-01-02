@@ -494,7 +494,7 @@ void CredentialTxn::cancel() FL_NO_EXCEPT {
 }
 
 void CredentialTxn::markCommitted() FL_NO_EXCEPT {
-    mActive = false;
+    cancel();
 }
 
 TxnAction CredentialTxn::onWifiConnected(const char* connected_ssid) FL_NO_EXCEPT {
@@ -532,8 +532,19 @@ void CredentialTable::clear() FL_NO_EXCEPT {
     mCount = 0u;
 }
 
+bool CredentialTable::canStorePeer(const char* ssid) const FL_NO_EXCEPT {
+    if (!ssid || !ssid[0]) return false;
+    if (const auto* saved = find(ssid)) return !saved->mNoShare;
+    if (mCount < kMaxSavedNetworks) return true;
+    for (size_t i = 0; i < mCount; ++i) {
+        if (!mEntries[i].mPinned && !mEntries[i].mNoShare) return true;
+    }
+    return false;
+}
+
 bool CredentialTable::upsert(const char* ssid, const char* pass, u8 priority,
-                             bool mark_last_good) FL_NO_EXCEPT {
+                             bool mark_last_good, bool from_peer) FL_NO_EXCEPT {
+    if (from_peer && !canStorePeer(ssid)) return false;
     if (!ssid || ssid[0] == '\0') return false;
     const size_t slen = fl::strlen(ssid);
     if (slen > kMaxSsidLen) return false;
@@ -553,6 +564,7 @@ bool CredentialTable::upsert(const char* ssid, const char* pass, u8 priority,
         size_t victim = kMaxSavedNetworks;
         u8 min_prio = 255u;
         for (size_t i = 0u; i < mCount; ++i) {
+            if (from_peer && mEntries[i].mNoShare) continue;
             if (mEntries[i].mLastGood || mEntries[i].mPinned) continue;
             if (victim >= kMaxSavedNetworks || mEntries[i].mPriority <= min_prio) {
                 min_prio = mEntries[i].mPriority;
@@ -564,6 +576,7 @@ bool CredentialTable::upsert(const char* ssid, const char* pass, u8 priority,
         if (victim >= kMaxSavedNetworks) {
             min_prio = 255u;
             for (size_t i = 0u; i < mCount; ++i) {
+                if (from_peer && mEntries[i].mNoShare) continue;
                 if (mEntries[i].mPinned) continue;
                 if (victim >= kMaxSavedNetworks || mEntries[i].mPriority <= min_prio) {
                     min_prio = mEntries[i].mPriority;
@@ -611,7 +624,6 @@ bool CredentialTable::setShareAllowed(const char* ssid, bool allowed) FL_NO_EXCE
 }
 
 bool mayShareCredentials(const Options& opts, bool has_fleet_key) FL_NO_EXCEPT {
-    // peer_auth_mode is deliberately not consulted: no mode shares without a key.
     return opts.enable_peer_sharing && has_fleet_key;
 }
 
@@ -2079,8 +2091,7 @@ bool WifiChallenge::open(MeshKey key, fl::span<const u8> body, u32 now,
         sc.consume(',') && field("priority") && sc.readInt(priority) && priority >= 0 && priority <= 255 &&
         sc.consume(',') && field("hops") && sc.readInt(hops) && hops >= 0 && hops <= 8 &&
         sc.consume('}') && !sc.peek(extra);
-    const auto* saved = valid ? table.find(parsed.mSsid) : nullptr;
-    const bool accept = valid && (!saved || !saved->mNoShare);
+    const bool accept = valid && table.canStorePeer(parsed.mSsid);
     if (accept) {
         copyStr(parsed.mFromPeer,sizeof(parsed.mFromPeer),from);
         parsed.mGeneration = static_cast<u32>(gen);
@@ -2312,7 +2323,7 @@ bool parseBeaconJson(fl::span<const u8> payload, BeaconMessage& out) FL_NO_EXCEP
 }
 
 // ---------------------------------------------------------------------------
-// Fixed 8-Slot RAM PeerSessionTable (Tenure-Protected Anti-Thrash LRU Cache)
+// Eight established sessions plus two independently expiring inbound handshakes.
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -3051,7 +3062,7 @@ using Action = MeshAction;
 
 size_t packetSize(int n, fl::span<char> out) FL_NO_EXCEPT {
     // fl::snprintf can return bytes stored even on truncation.
-    return n > 0 && static_cast<size_t>(n) < out.size() && out[n-1] == '}'
+    return n > 0 && static_cast<size_t>(n) < out.size() && out[n-1] == '\x7d'
                ? static_cast<size_t>(n) : 0;
 }
 
@@ -3154,6 +3165,7 @@ MeshAction PeerSessionTable::receive(MeshKey key, const char* me, const PeerPack
                                      const char* ip, u32 now, PeerFloodGuard& guard,
                                      MeshRandom random, fl::span<char> out,
                                      fl::span<char> plaintext) FL_NO_EXCEPT {
+    scrubMem(plaintext.data(), plaintext.size());
     const char* peer = p.mFrom;
     if (key.size() != 32 || !meshName(me) || !meshName(peer) || !fl::strcmp(peer,me)) return Action::DROP;
     const auto* current = findEstablished(peer);
