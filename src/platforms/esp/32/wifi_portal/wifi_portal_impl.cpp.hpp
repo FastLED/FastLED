@@ -151,6 +151,7 @@ using fl::net::wifi_portal::parseWifiPostJson;
 using fl::net::wifi_portal::portalHtml;
 using fl::net::wifi_portal::portalHtmlLen;
 using fl::net::wifi_portal::sanitizeDeviceName;
+using fl::net::wifi_portal::shareHops;
 
 constexpr u8 kDisconnectsForRadioCycle = 4u;
 constexpr u32 kStaRetryIntervalMs = 15000u;
@@ -2511,7 +2512,8 @@ class Esp32WifiPortal : public IWifiPortal {
                                   mState->mHomeWifiCfg.sta.password,
                                   sizeof(mState->mHomeWifiCfg.sta.password));
                     mState->mShareCreds.mGeneration = ++mState->mGenerationCounter;
-                    mState->mShareCreds.mHopsLeft = mState->mOptions.max_share_hops;
+                    mState->mShareCreds.mHopsLeft =
+                        shareHops(mState->mOptions, mState->mCredTable, home_ssid);
                     mState->mShareCreds.mShareWithPeers = true;
                     mState->mShareTarget = heal_target;
                     mState->mShareAttempts = 1u;
@@ -2697,6 +2699,8 @@ class Esp32WifiPortal : public IWifiPortal {
                                     mState->mCredTable, committed.mSsid) &&
                     committed.mHopsLeft > 0u && !committed.mIsRoamSwitch) {
                     mState->mShareCreds = committed;
+                    mState->mShareCreds.mHopsLeft =
+                        shareHops(mState->mOptions, mState->mCredTable, committed.mSsid);
                     mState->mPeers.resetSharedForGeneration(committed.mGeneration);
                     mState->mSharePhase = SharePhase::START_SCAN;
                     mState->mSharePhaseStartMs = now + mState->mOptions.portal_hold_after_save_ms;
@@ -2892,7 +2896,8 @@ class Esp32WifiPortal : public IWifiPortal {
                 copySsidBytes(mState->mShareCreds.mPass, sizeof(mState->mShareCreds.mPass),
                               cur.sta.password, sizeof(cur.sta.password));
                 mState->mShareCreds.mGeneration = ++mState->mGenerationCounter;
-                mState->mShareCreds.mHopsLeft = mState->mOptions.max_share_hops;
+                mState->mShareCreds.mHopsLeft =
+                    shareHops(mState->mOptions, mState->mCredTable, cur_ssid);
                 mState->mShareCreds.mShareWithPeers = true;
                 mState->mPeers.resetSharedForGeneration(mState->mShareCreds.mGeneration);
                 mState->mSharePhase = SharePhase::START_SCAN;

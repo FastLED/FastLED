@@ -2122,6 +2122,73 @@ FL_TEST_CASE("wifi_portal mesh - a hop limit is not a user choice") {
     FL_CHECK(mayShareNetwork(opts, true, table, "Home"));
 }
 
+FL_TEST_CASE("wifi_portal mesh - later sharing keeps to the hops left") {
+    Options opts;
+    opts.enable_peer_sharing = true;
+    CredentialTable table;
+    Credentials net = credentials("Home", "password1");
+    const auto commit = [&](const char* from, u8 hops) {
+        fl::memset(net.mFromPeer, 0, sizeof(net.mFromPeer));
+        fl::memcpy(net.mFromPeer, from, fl::strlen(from));
+        net.mHopsLeft = hops;
+        FL_REQUIRE(table.commit(net));
+        u8 blob[kCredentialBlobCap];
+        const size_t n = table.encodeBlob(blob);
+        FL_REQUIRE(table.decodeBlob({blob, n}));
+        return shareHops(opts, table, "Home");
+    };
+    FL_CHECK_EQ(shareHops(opts, table, "Home"), 0);  // Not saved
+    for (u8 hops = 0; hops <= kMaxShareHops; ++hops) {
+        FL_CHECK_EQ(commit("Demo", hops), hops < 3 ? hops : 3);
+        FL_CHECK_EQ(mayShareNetwork(opts, true, table, "Home"), hops > 0);
+    }
+    FL_CHECK_EQ(commit("Demo", 1), 1);
+    opts.max_share_hops = 255;
+    FL_CHECK_EQ(shareHops(opts, table, "Home"), 1);
+    // The owner's own entry gets the whole budget, whatever it says.
+    FL_CHECK_EQ(commit("", 0), kMaxShareHops);
+    opts.max_share_hops = 0;
+    FL_CHECK_EQ(shareHops(opts, table, "Home"), 0);
+    FL_CHECK_FALSE(mayShareNetwork(opts, true, table, "Home"));
+}
+
+FL_TEST_CASE("wifi_portal mesh - a table saved before hop counts still loads") {
+    Options opts;
+    CredentialTable table;
+    FL_REQUIRE(table.upsert("Home", "password1", 90, true));
+    u8 blob[kCredentialBlobCap];
+    const size_t n = table.encodeBlob(blob);
+    FL_REQUIRE_EQ(n, 112u);
+    const auto load = [&](u8 version, u8 flags) {
+        blob[4] = version;
+        blob[8 + 99] = flags;
+        u32 crc = 0xffffffffu;  // Standard CRC-32, to write a blob by hand
+        for (size_t i = 0; i < n - 4; ++i) {
+            crc ^= blob[i];
+            for (int b = 0; b < 8; ++b) crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0u);
+        }
+        crc = ~crc;
+        for (int i = 0; i < 4; ++i) blob[n - 4 + i] = static_cast<u8>(crc >> (8 * i));
+        CredentialTable loaded;
+        FL_REQUIRE(loaded.decodeBlob({blob, n}));
+        FL_CHECK_EQ(fl::strcmp(loaded.find("Home")->mPass, "password1"), 0);
+        FL_CHECK_EQ(loaded.find("Home")->mPriority, 90);
+        return shareHops(opts, loaded, "Home");
+    };
+    FL_CHECK_EQ(load(1, 1), 3);
+    FL_CHECK_EQ(load(2, 1 | 2), 3);
+    FL_CHECK_EQ(load(2, 1 | 8), 0);  // Was marked "do not pass on"
+    FL_CHECK_EQ(load(2, 1 | (2 << 4)), 1);
+
+    // Firmware without counts still sees "do not pass on".
+    Credentials last = credentials("Home", "password1");
+    last.mFromPeer[0] = 'D';
+    FL_REQUIRE(table.commit(last));
+    FL_REQUIRE_EQ(table.encodeBlob(blob), n);
+    FL_CHECK_EQ(blob[4], 2);
+    FL_CHECK((blob[8 + 99] & 8) != 0);
+}
+
 FL_TEST_CASE("wifi_portal mesh - hop counts stay within the packet") {
     FL_CHECK_EQ(clampShareHops(0), 0);
     FL_CHECK_EQ(clampShareHops(3), 3);

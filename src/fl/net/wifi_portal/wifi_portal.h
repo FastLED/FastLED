@@ -205,6 +205,8 @@ struct Options {
 
     /// Maximum multi-hop propagation depth when sharing credentials to
     /// `FastLED-*-Setup` siblings (prevents infinite relay loops). At most 8.
+    /// A network received from a sibling keeps the hops it has left, also after a
+    /// restart. 0 never passes a network on.
     u8 max_share_hops = 3u;
 
     /// Share Wi-Fi credentials with `FastLED-*-Setup` siblings, and accept them

@@ -30,6 +30,9 @@ constexpr u8 kCredFlagLastGood = 1u;
 constexpr u8 kCredFlagPinned = 2u;
 constexpr u8 kCredFlagNoShare = 4u;
 constexpr u8 kCredFlagHopLimited = 8u;
+// The high four bits hold the hops left plus one. 0 is a record without a count:
+// the owner's own entry, or one saved before counts were kept.
+constexpr u8 kCredHopsShift = 4u;
 constexpr i8 kFastRecoveryMinRssi = -75;
 
 inline void scrubMem(void* ptr, size_t len) FL_NO_EXCEPT {
@@ -656,7 +659,7 @@ bool CredentialTable::commit(const Credentials& creds) FL_NO_EXCEPT {
     for (size_t i = 0u; i < mCount; ++i) {
         NetworkRecord& rec = mEntries[i];
         if (fl::strcmp(rec.mSsid, creds.mSsid) != 0) continue;
-        rec.mHopLimited = from_peer && creds.mHopsLeft == 0u;
+        rec.mHopsLeft = from_peer ? clampShareHops(creds.mHopsLeft) : kHopsNotLimited;
         if (creds.mShareChoiceMade && !from_peer) rec.mNoShare = !creds.mShareWithPeers;
     }
     return true;
@@ -682,7 +685,15 @@ bool mayShareCredentials(const Options& opts, bool has_fleet_key) FL_NO_EXCEPT {
 bool mayShareNetwork(const Options& opts, bool has_fleet_key,
                      const CredentialTable& table, const char* ssid) FL_NO_EXCEPT {
     const NetworkRecord* rec = table.find(ssid);
-    return rec && !rec->mNoShare && !rec->mHopLimited && mayShareCredentials(opts, has_fleet_key);
+    return rec && !rec->mNoShare && shareHops(opts, table, ssid) > 0u &&
+           mayShareCredentials(opts, has_fleet_key);
+}
+
+u8 shareHops(const Options& opts, const CredentialTable& table, const char* ssid) FL_NO_EXCEPT {
+    const NetworkRecord* rec = table.find(ssid);
+    if (!rec) return 0u;
+    const u8 most = clampShareHops(opts.max_share_hops);
+    return rec->mHopsLeft < most ? rec->mHopsLeft : most;
 }
 
 bool CredentialTable::remove(const char* ssid) FL_NO_EXCEPT {
@@ -994,7 +1005,11 @@ size_t CredentialTable::encodeBlob(fl::span<u8> out) const FL_NO_EXCEPT {
         if (mEntries[i].mLastGood) flags |= kCredFlagLastGood;
         if (mEntries[i].mPinned) flags |= kCredFlagPinned;
         if (mEntries[i].mNoShare) flags |= kCredFlagNoShare;
-        if (mEntries[i].mHopLimited) flags |= kCredFlagHopLimited;
+        const u8 hops = mEntries[i].mHopsLeft;
+        if (hops == 0u) flags |= kCredFlagHopLimited;  // Firmware without counts reads this
+        if (hops != kHopsNotLimited) {
+            flags |= static_cast<u8>((clampShareHops(hops) + 1u) << kCredHopsShift);
+        }
         out[off + 99u] = flags;
         off += kEntrySize;
     }
@@ -1035,10 +1050,11 @@ bool CredentialTable::decodeBlob(fl::span<const u8> blob) FL_NO_EXCEPT {
         if (upsert(ssid, pass, prio, last_good)) {
             if (pinned) pin(ssid, true);
             if ((flags & kCredFlagNoShare) != 0u) setShareAllowed(ssid, false);
+            const u8 count = static_cast<u8>(flags >> kCredHopsShift);
+            u8 hops = count ? clampShareHops(static_cast<u8>(count - 1u)) : kHopsNotLimited;
+            if ((flags & kCredFlagHopLimited) != 0u) hops = 0u;
             for (size_t k = 0u; k < mCount; ++k) {
-                if (fl::strcmp(mEntries[k].mSsid, ssid) == 0) {
-                    mEntries[k].mHopLimited = (flags & kCredFlagHopLimited) != 0u;
-                }
+                if (fl::strcmp(mEntries[k].mSsid, ssid) == 0) mEntries[k].mHopsLeft = hops;
             }
         }
         scrubMem(pass, sizeof(pass));

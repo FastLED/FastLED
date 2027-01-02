@@ -88,6 +88,7 @@ static constexpr size_t kChallengeNonceHexLen = 32u;
 static constexpr size_t kMaxChallengeClientLen = 64u;
 static constexpr u32 kChallengeNonceTtlMs = 30000u;
 static constexpr size_t kStoredChallenges = 3u;
+static constexpr u8 kHopsNotLimited = 0xffu;            // NetworkRecord::mHopsLeft of the owner's own entry
 static constexpr u8 kMaxShareHops = 8u;                 // Largest hop count a handoff may carry
 
 /// Bring `Options::max_share_hops` into the range a handoff packet allows.
@@ -217,7 +218,8 @@ struct NetworkRecord {
     bool mLastGood = false;
     bool mPinned = false;  ///< Golden fallback slot; never evicted when full
     bool mNoShare = false; ///< User unticked sharing for this network
-    bool mHopLimited = false; ///< Came from a sibling with no hops left: do not pass on
+    /// How much further it may travel. 0 came with the last hop: do not pass on.
+    u8 mHopsLeft = kHopsNotLimited;
     // RAM-only backoff & telemetry state (never persisted to NVS -> never permanently bricks)
     u8 mConsecutiveFailures = 0u;
     bool mAuthFailed = false;
@@ -353,7 +355,7 @@ class CredentialTable {
     bool pin(const char* ssid, bool pinned) FL_NO_EXCEPT;
 
     /// Save credentials that connected. Only a real user choice sets `mNoShare`.
-    /// The hop limit follows the latest handoff, and a user entry lifts it.
+    /// The hops left follow the latest handoff, and a user entry lifts the limit.
     bool commit(const Credentials& creds) FL_NO_EXCEPT;
 
     /// Record the user's choice to let `ssid` be shared with siblings.
@@ -979,9 +981,13 @@ bool parseForgetPostJson(fl::span<const u8> payload, char* ssid_out, size_t ssid
 bool mayShareCredentials(const Options& opts, bool has_fleet_key) FL_NO_EXCEPT;
 
 /// `mayShareCredentials` plus the per-network choice: `ssid` must be saved and
-/// the user must not have unticked sharing for it.
+/// the user must not have unticked sharing for it, and it must have a hop left.
 bool mayShareNetwork(const Options& opts, bool has_fleet_key,
                      const CredentialTable& table, const char* ssid) FL_NO_EXCEPT;
+
+/// How many hops a saved network may still travel: what it arrived with, and at
+/// most `max_share_hops`. 0 if it is not saved.
+u8 shareHops(const Options& opts, const CredentialTable& table, const char* ssid) FL_NO_EXCEPT;
 
 size_t formatStatusJson(const Snapshot& snap, char* out, size_t cap) FL_NO_EXCEPT;
 size_t formatScanJson(bool scanning, fl::span<const ScanEntry> nets,
