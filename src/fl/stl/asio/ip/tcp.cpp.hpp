@@ -302,29 +302,6 @@ size_t socket::write_some(fl::span<const u8> buffer, error_code &ec) FL_NO_EXCEP
     return static_cast<size_t>(result);
 }
 
-void socket::async_read_some(fl::span<u8> buffer, io_handler handler) FL_NO_EXCEPT {
-    error_code ec;
-    size_t n = read_some(buffer, ec);
-    if (handler) {
-        handler(ec, n);
-    }
-}
-
-void socket::async_write_some(fl::span<const u8> buffer, io_handler handler) FL_NO_EXCEPT {
-    error_code ec;
-    size_t n = write_some(buffer, ec);
-    if (handler) {
-        handler(ec, n);
-    }
-}
-
-void socket::async_connect(const endpoint &ep, connect_handler handler) FL_NO_EXCEPT {
-    error_code ec = connect(ep);
-    if (handler) {
-        handler(ec);
-    }
-}
-
 void socket::set_non_blocking(bool mode) FL_NO_EXCEPT {
     if (mFd != -1) {
         set_nonblocking(mFd, mode);
@@ -450,13 +427,6 @@ error_code acceptor::accept(socket &peer) FL_NO_EXCEPT {
     peer.assign(clientFd);
 
     return error_code();
-}
-
-void acceptor::async_accept(socket &peer, connect_handler handler) FL_NO_EXCEPT {
-    error_code ec = accept(peer);
-    if (handler) {
-        handler(ec);
-    }
 }
 
 void acceptor::close() FL_NO_EXCEPT {

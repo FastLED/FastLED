@@ -27,28 +27,9 @@ This document maps Asio concepts to their FastLED equivalents.
 | `socket.shutdown()` | `socket.shutdown()` |
 | `read_some(buf, ec)` | `socket.read_some(buf, ec)` |
 | `write_some(buf, ec)` | `socket.write_some(buf, ec)` |
-| `async_read(s, buf, handler)` | `s.async_read_some(buf, handler)` |
-| `async_write(s, buf, handler)` | `s.async_write_some(buf, handler)` |
-| `async_connect(s, ep, handler)` | `s.async_connect(ep, handler)` |
 | `acceptor.open(ep)` | `acceptor.open(port)` |
 | `acceptor.listen(backlog)` | `acceptor.listen(backlog)` |
 | `acceptor.accept(peer)` | `acceptor.accept(peer)` |
-
-### `async_*` methods are not asynchronous yet
-
-The `async_*` methods have Asio's signatures but not its behavior. Each one makes a single synchronous call and runs the handler before it returns. Nothing is queued, and `fl::task::run()` does not drive them.
-
-- **`async_read_some`, `async_write_some`, `async_accept`**: do not wait. If the socket is not ready, the handler gets `errc::would_block` at once, where Asio would wait for readiness. Call again later to retry.
-- **`async_connect`**: blocks the caller through DNS lookup and the TCP handshake, up to the operating system's connect timeout.
-- **Partial transfers**: Asio's `async_read` and `async_write` loop until the whole buffer is transferred. These make one attempt and may transfer less, so check `bytes_transferred`.
-- **Re-entrancy**: the handler runs on the caller's stack, so a handler that starts the next operation recurses.
-
-## Completion Handler Signatures
-
-| Asio Handler Concept | FastLED Equivalent |
-|---------------------|-------------------|
-| `void(error_code, size_t)` (ReadHandler/WriteHandler) | `fl::asio::io_handler` |
-| `void(error_code)` (ConnectHandler/AcceptHandler) | `fl::asio::connect_handler` |
 
 ## Error Handling
 
@@ -71,6 +52,7 @@ fl::asio::error_code ec2 = fl::asio::error_code::from_error(err);
 
 ## What's NOT Ported (By Design)
 
+- **No `async_*` operations**: poll instead. `read_some`, `write_some` and `accept` return `errc::would_block` at once when the socket is not ready, so call them again later, for example from an `fl::task::every_ms()` task. `connect` blocks through DNS lookup and the TCP handshake. For HTTP requests that do not block, use `fl::net::http::fetch_get()`.
 - **No `io_context`** — `fl::task::run()` (executor + scheduler) fills this role
 - **No completion tokens** — Template metaprogramming too heavy for embedded
 - **No strand** — FastLED is single-threaded per task
