@@ -30,9 +30,6 @@ from ci.tools.check_array_params import (
 from ci.tools.check_array_params import (
     _read_source_signature as _array_read_source_signature,
 )
-from ci.tools.check_array_params import (
-    _scope_tus as _array_scope_tus,
-)
 from ci.tools.check_associative import Access, build_matchers, parse_hits
 from ci.tools.check_dynamic_init import (
     WARNING_FLAG,
@@ -47,12 +44,10 @@ from ci.tools.check_noexcept import (
     _compiler_args,
     _find_clang_query,
     _raise_on_query_errors,
+    _scope_tus,
 )
 from ci.tools.check_noexcept import (
     _read_source_signature as _noexcept_read_source_signature,
-)
-from ci.tools.check_noexcept import (
-    _scope_tus as _noexcept_scope_tus,
 )
 from ci.tools.check_noexcept import (
     _signature_is_exempt as _noexcept_signature_is_exempt,
@@ -203,18 +198,8 @@ def find_combined_hits(
             "clang-query not found. Install LLVM or the clang-tool-chain package."
         )
 
-    # Both modules expose _scope_tus; either resolves the same set today.
-    # Use noexcept's since it's the authoritative TU enumerator.
-    tus = _noexcept_scope_tus(scope)
-    # Sanity-check that the array-param resolver agrees - they should be
-    # identical lists, but skew here would silently drop array-param
-    # coverage on TUs the noexcept enumerator missed (and vice versa).
-    if [t for t, _ in tus] != [t for t, _ in _array_scope_tus(scope)]:
-        print(
-            "warning: noexcept and array-param TU enumerators disagree; "
-            "falling back to noexcept's list",
-            file=sys.stderr,
-        )
+    # The array-param check takes its units from the same enumerator.
+    tus = _scope_tus(scope)
 
     for tu, _ in tus:
         if not (PROJECT_ROOT / tu).exists():
