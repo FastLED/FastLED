@@ -4,9 +4,12 @@
 #include "fl/net/wifi_portal.h"
 #include "fl/net/wifi_portal/crypto.h"
 #include "fl/net/wifi_portal/protocol.h"
+#include "fl/net/wifi_portal/radio_share.h"
 #include "fl/stl/cstring.h"
+#include "fl/stl/function.h"
 #include "fl/stl/span.h"
 #include "fl/stl/stdint.h"
+#include "fl/stl/thread.h"
 
 using namespace fl::net::wifi_portal;
 
@@ -2723,4 +2726,53 @@ FL_TEST_CASE("wifi_portal setup page - other websites cannot use it") {
     FL_CHECK_EQ(ask("POST /api/peer-wifi2", OURS), V::REFUSE);
 #undef OURS
 #undef JSON
+}
+
+FL_TEST_CASE("wifi_portal - Link and the portal take turns on the radio") {
+    RadioShare radio;
+    const auto pause = []() FL_NO_EXCEPT { std::this_thread::yield(); };  // okay std namespace
+    const auto inOtherTask = [](const fl::function<bool()>& work) {
+        bool result = false;
+        std::thread task([&]() { result = work(); });  // okay std namespace
+        task.join();
+        return result;
+    };
+
+    // The portal is inside stop(), about to turn the driver off.
+    radio.mutex().lock();
+    FL_CHECK_FALSE(radio.hasLink());
+    FL_CHECK_FALSE(inOtherTask([&]() { return radio.addLink(3, pause); }));  // Gives up, no deadlock
+    FL_CHECK_FALSE(radio.hasLink());
+    fl::atomic<bool> asked{false};
+    bool added = false;
+    bool link_during_stop = false;
+    std::thread link([&]() {  // okay std namespace
+        asked.store(true);
+        added = radio.addLink(0xffffffffu, pause);
+    });
+    while (!asked.load()) pause();
+    for (int i = 0; i < 1000; ++i) link_during_stop = link_during_stop || radio.hasLink();
+    radio.mutex().unlock();
+    link.join();
+    FL_CHECK_FALSE(link_during_stop);
+    FL_CHECK(added);
+    FL_CHECK(radio.hasLink());  // The next stop() leaves the driver on
+    radio.removeLink();
+    FL_CHECK_FALSE(radio.hasLink());
+
+    // The portal cannot claim the station between Link's check and its writes.
+    FL_REQUIRE(radio.lockForLink(1, pause));
+    FL_CHECK_FALSE(radio.portalOwnsSta());
+    FL_CHECK_FALSE(inOtherTask([&]() {
+        if (!radio.mutex().try_lock()) return false;
+        radio.setPortalOwnsSta(true);
+        radio.mutex().unlock();
+        return true;
+    }));
+    radio.mutex().unlock();
+
+    radio.setPortalActive(true);
+    radio.setPortalOwnsSta(true);
+    radio.setPortalActive(false);
+    FL_CHECK_FALSE(radio.portalOwnsSta());
 }

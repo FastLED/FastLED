@@ -355,10 +355,10 @@ struct QueuedPeerSessionEvent {
 };
 
 struct SharedState {
-    // Held by begin(), stop(), poll() and whatever else drives the radio or saves
-    // the table, so stop() never runs inside them. Take it before mMutex. The
-    // event callbacks use mMutex only.
-    fl::recursive_mutex mRadioMutex;
+    // esp32_wifi_sta::PortalRadioLock is held by begin(), stop(), poll() and whatever
+    // else drives the radio, saves the table or loads the fleet key, so stop()
+    // never runs inside them. Link uses it too. Take it before mMutex. The event
+    // callbacks use mMutex only.
     fl::mutex mMutex;
     Options mOptions;
     Snapshot mSnapshot;
@@ -516,7 +516,7 @@ class Esp32WifiPortal : public IWifiPortal {
 
     bool begin(const Options& options) FL_NO_EXCEPT override {
         if (!mState) return false;
-        fl::unique_lock<fl::recursive_mutex> radio(mState->mRadioMutex);
+        esp32_wifi_sta::PortalRadioLock radio;
         stop();
         if (options.fleet_token && options.fleet_token[0] && fl::strlen(options.fleet_token) < 20) {
             FL_WARN("[WifiPortal] rejected short fleet token");
@@ -661,7 +661,7 @@ class Esp32WifiPortal : public IWifiPortal {
 
     void stop() FL_NO_EXCEPT override {
         if (!mState) return;
-        fl::unique_lock<fl::recursive_mutex> radio(mState->mRadioMutex);
+        esp32_wifi_sta::PortalRadioLock radio;
 
         esp_event_handler_instance_t wifi_inst = nullptr;
         esp_event_handler_instance_t ip_inst = nullptr;
@@ -673,6 +673,7 @@ class Esp32WifiPortal : public IWifiPortal {
         bool was_portal = false;
         // Link may have started on the driver this portal set up. Then leave it on,
         // still marked as ours: a later begin() and stop() without Link turns it off.
+        // Link needs the radio lock to start, so this cannot change until we return.
         const bool keep_wifi = esp32_wifi_sta::isLinkActive();
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
@@ -813,7 +814,7 @@ class Esp32WifiPortal : public IWifiPortal {
     }
 
     bool pollLocked() FL_NO_EXCEPT {
-        fl::unique_lock<fl::recursive_mutex> radio(mState->mRadioMutex);
+        esp32_wifi_sta::PortalRadioLock radio;
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             if (!mState->mActive) return false;
@@ -875,7 +876,7 @@ class Esp32WifiPortal : public IWifiPortal {
 
     bool addNetwork(const char* ssid, const char* pass, u8 priority) FL_NO_EXCEPT override {
         if (!mState || !ssid || ssid[0] == '\0') return false;
-        fl::unique_lock<fl::recursive_mutex> radio(mState->mRadioMutex);
+        esp32_wifi_sta::PortalRadioLock radio;
         bool ok = false;
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
@@ -894,7 +895,7 @@ class Esp32WifiPortal : public IWifiPortal {
     bool removeNetwork(const char* ssid) FL_NO_EXCEPT override {
         if (!mState || !ssid || ssid[0] == '\0') return false;
         const u32 now = nowMs32();
-        fl::unique_lock<fl::recursive_mutex> radio(mState->mRadioMutex);
+        esp32_wifi_sta::PortalRadioLock radio;
         char station[33] = {};
         wifi_config_t cfg = {};
         if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK) copyConfigSsid(station, cfg);
@@ -986,7 +987,7 @@ class Esp32WifiPortal : public IWifiPortal {
 
     bool pinNetwork(const char* ssid, bool pinned) FL_NO_EXCEPT override {
         if (!mState || !ssid || ssid[0] == '\0') return false;
-        fl::unique_lock<fl::recursive_mutex> radio(mState->mRadioMutex);
+        esp32_wifi_sta::PortalRadioLock radio;
         bool ok = false;
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
@@ -1074,6 +1075,7 @@ class Esp32WifiPortal : public IWifiPortal {
 
     bool setFleetToken(const char* token) FL_NO_EXCEPT override {
         if (!mState || !token || token[0] == '\0') return false;
+        esp32_wifi_sta::PortalRadioLock radio;
         u8 key[kFleetKeyBytes] = {};
         if (!deriveFleetKeyFromToken(token, fl::span<u8, kFleetKeyBytes>(key))) {
             return false;
@@ -1106,6 +1108,7 @@ class Esp32WifiPortal : public IWifiPortal {
 
     bool clearFleetToken() FL_NO_EXCEPT override {
         if (!mState) return false;
+        esp32_wifi_sta::PortalRadioLock radio;
         char ns[16] = {};
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);

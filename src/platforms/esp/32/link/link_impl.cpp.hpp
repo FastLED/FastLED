@@ -420,6 +420,7 @@ struct WorkerContext {
         : mCallbacks(fl::move(cbs)),
           mNvsHandle(0),
           mNvsOpen(false),
+          mHoldsDriver(false),
           mManageWifi(false),
           mUsesTls(true),
           mAllowLan(true),
@@ -443,11 +444,12 @@ struct WorkerContext {
         mBearer[0] = '\0';
         mPendingJobId[0] = '\0';
         mPendingJobSha[0] = '\0';
-        esp32_wifi_sta::linkStarted();  // WifiPortal::stop() leaves the driver on
     }
 
     ~WorkerContext() FL_NO_EXCEPT {
-        esp32_wifi_sta::linkStopped();
+        if (mHoldsDriver) {
+            esp32_wifi_sta::linkStopped();
+        }
         if (mNvsOpen) {
             nvs_close(mNvsHandle);
             mNvsHandle = 0;
@@ -457,6 +459,13 @@ struct WorkerContext {
             vSemaphoreDelete(mExitSem);
             mExitSem = nullptr;
         }
+    }
+
+    /// From here until this context is destroyed, WifiPortal::stop() leaves the
+    /// Wi-Fi driver on.
+    bool holdDriver() FL_NO_EXCEPT {
+        mHoldsDriver = esp32_wifi_sta::linkStarted();
+        return mHoldsDriver;
     }
 
     void setStatus(fl::net::link::Status st) FL_NO_EXCEPT {
@@ -859,6 +868,10 @@ struct WorkerContext {
 
     bool initWifiSta(const char* ssid, const char* wifi_pass,
                      const char* hostname) FL_NO_EXCEPT {
+        esp32_wifi_sta::LinkRadioLock radio;
+        if (!radio) {
+            return false;
+        }
         esp_err_t err = esp_netif_init();
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
             return false;
@@ -1438,8 +1451,10 @@ struct WorkerContext {
     }
 
     FL_NO_INLINE void flushStaForStandaloneRecovery() FL_NO_EXCEPT {
-        // A sibling handoff may own STA while the Setup AP is closed.
-        if (esp32_wifi_sta::isPortalStaOwned()) {
+        // Keep the lock until the last write, so that the portal cannot start a
+        // credential test between this check and the writes.
+        esp32_wifi_sta::LinkRadioLock radio;
+        if (!radio || esp32_wifi_sta::isPortalActive() || esp32_wifi_sta::isPortalStaOwned()) {
             return;
         }
         wifi_config_t cur = {};
@@ -1461,6 +1476,13 @@ struct WorkerContext {
         volatile u8* p = static_cast<volatile u8*>(static_cast<void*>(&cur));
         for (size_t i = 0u; i < sizeof(cur); ++i) {
             p[i] = 0u;
+        }
+    }
+
+    void connectStaUnlessPortalOwnsIt() FL_NO_EXCEPT {
+        esp32_wifi_sta::LinkRadioLock radio;
+        if (radio && !esp32_wifi_sta::isPortalStaOwned()) {
+            esp_wifi_connect();
         }
     }
 
@@ -1489,7 +1511,7 @@ struct WorkerContext {
                     (now - last_wifi_retry_ms) >= retry_wait) {
                     last_wifi_retry_ms = now;
                     wifi_retried_once = true;
-                    esp_wifi_connect();
+                    connectStaUnlessPortalOwnsIt();
                 }
                 vTaskDelay(pdMS_TO_TICKS(250));
                 continue;
@@ -1617,6 +1639,7 @@ struct WorkerContext {
 
     nvs_handle_t mNvsHandle;
     bool mNvsOpen;
+    bool mHoldsDriver;
     bool mManageWifi;
     bool mUsesTls;
     bool mAllowLan;
@@ -1799,6 +1822,10 @@ private:
         if (!ctx || !ctx->mExitSem) {
             return false;
         }
+        if (!ctx->holdDriver()) {
+            ctx->reportError("Wi-Fi is busy; try again");
+            return false;
+        }
         const char* base = options.base_url ? options.base_url : kDefaultBaseUrl;
         if (!fl::net::link::isValidBaseUrl(base, options.allow_insecure_http)) {
             ctx->reportError("Invalid FastLED Link base URL");
@@ -1845,7 +1872,8 @@ private:
             return false;
         }
 
-        // Register once on the render thread, before starting any OTA worker.
+        // Registers once, on whichever task starts Link first. Rendering may go
+        // on meanwhile.
         (void)fl::Singleton<LedIdleFlashGate>::instance();
 
         // Publish the pending start BEFORE invoking user callbacks so a
