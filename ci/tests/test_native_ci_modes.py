@@ -182,8 +182,14 @@ def test_checks_beside_the_build_still_fail_the_job() -> None:
     sync = next(step for step in steps if step.get("id") == "sync")
     assert "UV_NO_SYNC=1" in sync["run"]
     report = steps[names.index("Results by part")]["env"]
-    for name in checks:
-        assert f"${{{{ steps.{name}.outcome }}}}" in report.values(), name
+    # A skipped background step has an empty outcome, which would fail the job.
+    for name, step in checks.items():
+        skipped = ""
+        if f"steps.plan.outputs.{name} != 'skip'" in step.get("if", ""):
+            skipped = f"steps.plan.outputs.{name} == 'skip' && 'skipped' || "
+        elif "!inputs.full-suite" in step.get("if", ""):
+            skipped = "inputs.full-suite && 'skipped' || "
+        assert f"${{{{ {skipped}steps.{name}.outcome }}}}" in report.values(), name
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a CI step in bash")

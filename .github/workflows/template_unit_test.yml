@@ -428,17 +428,19 @@ jobs:
 
       - name: Results by part
         if: ${{ !cancelled() && runner.os == 'Linux' }}
+        # A background step that is skipped has an empty outcome, not "skipped",
+        # so those with a condition of their own repeat it here.
         env:
           UNIT: ${{ inputs.full-suite && steps.run_tests.outcome || steps.run_smoke.outcome }}
           EXAMPLES: ${{ steps.run_examples.outcome }}
           WINDOWS: ${{ steps.run_windows.outcome }}
           PYTHON_LINT: ${{ steps.python_lint.outcome }}
-          JS_LINT: ${{ steps.js_lint.outcome }}
+          JS_LINT: ${{ steps.plan.outputs.js_lint == 'skip' && 'skipped' || steps.js_lint.outcome }}
           CPP_LINT: ${{ steps.cpp_lint.outcome }}
-          LINTER_TESTS: ${{ steps.rust_lint_tests.outcome }}
+          LINTER_TESTS: ${{ steps.plan.outputs.rust_lint_tests == 'skip' && 'skipped' || steps.rust_lint_tests.outcome }}
           DOC_BUDGET: ${{ steps.doc_budget.outcome }}
-          PYTHON_SMOKE: ${{ steps.python_smoke.outcome }}
-          PREREQUISITES: ${{ steps.prerequisites.outcome }}
+          PYTHON_SMOKE: ${{ inputs.full-suite && 'skipped' || steps.python_smoke.outcome }}
+          PREREQUISITES: ${{ inputs.full-suite && 'skipped' || steps.prerequisites.outcome }}
         run: |
           {
             echo "### Results"
