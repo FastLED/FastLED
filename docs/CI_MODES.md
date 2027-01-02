@@ -58,6 +58,9 @@ Linux. Full native unit/Python breadth moves to `ci-full`. Run
 `bash ci-native cpp` or `bash ci-native py` to inspect the exact smoke list.
 The C++ targets are built together and run one at a time with
 `./test --unit --exact-tests <target>...`; a failing one does not stop the others.
+The list includes `fl_net_http_native_tls`, the only test that checks that HTTPS
+rejects a bad certificate. It adds about 7 seconds, and it is compiled but empty
+on Windows.
 One Linux job runs all of it. The C++ smoke targets and the example gate share
 one Meson build and its `fastled.so`. The job summary lists the unit tests, the
 examples and the Windows build separately, and the examples run even when the

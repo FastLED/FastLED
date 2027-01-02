@@ -99,6 +99,10 @@ FL_TEST_CASE("native HTTPS offline security and framing") {
         }
     } stop{child};
     const fl::string root(directory);
+    // "untrusted" goes through the system store. The real one holds over 100
+    // certificates, which took more than 15 s under ASAN on a busy CI host.
+    FL_REQUIRE_EQ(setenv("SSL_CERT_FILE", (root + "/system.pem").c_str(), 1), 0);
+    FL_REQUIRE_EQ(setenv("SSL_CERT_DIR", directory, 1), 0);
     auto available = native_tls_test_runtime();
     if (!available->ready()) {
         std::cout << "SKIP: native HTTPS needs OpenSSL 3 or 1.1 with all required TLS symbols; no usable runtime was found" << std::endl; // okay std namespace: explicit test skip
