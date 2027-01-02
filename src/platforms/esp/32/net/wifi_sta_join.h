@@ -8,10 +8,13 @@ namespace fl {
 namespace platforms {
 
 // Invariants: mRequested alone owns retries; mApUp alone records the AP.
-// Association/IP events are trusted only after our FIFO lifecycle barrier.
+// Association/IP events are trusted after our FIFO barrier, or the bounded
+// stop-post failure fallback (which still requires association before IP).
 // Each caller teardown/start advances mGeneration; only its matching barrier
 // can unblock events and kick one join. Older barriers and raw START/STOP events
 // cannot consume a newer request. No counters guess which module emitted START.
+// Raw lifecycle events cannot distinguish a delayed owned start/stop from an
+// external restart. While we own retries, retain ownership for either case.
 // The caller serializes these updates with the event callback.
 struct WifiStaJoin {
     net::wifi::Status mStatus = net::wifi::Status::IDLE;
@@ -54,18 +57,23 @@ struct WifiStaJoin {
     }
 
     void barrierPostFailed(unsigned generation) FL_NO_EXCEPT {
-        if (generation == mGeneration && mRequested) {
+        if (generation != mGeneration) { return; }
+        if (mRequested) {
             failed(true);
+        } else if (mStatus == net::wifi::Status::IDLE ||
+                   mStatus == net::wifi::Status::AP_ACTIVE) {
+            // No marker will arrive after stop's timeout. Require a fresh
+            // association before IP, but do not hide later external joins.
+            mPendingBarrier = false;
         }
     }
 
     void started() FL_NO_EXCEPT {
-        if (!mPendingBarrier) { mRequested = false; }
+        // An untagged START cannot revoke an accepted owned join.
     }
 
     void stopped() FL_NO_EXCEPT {
-        if (mPendingBarrier) { return; }
-        mRequested = false;
+        if (mPendingBarrier || mRequested) { return; }
         mAssociated = false;
         // Teardown notifications cannot hide a failed caller operation.
         if (mStatus == net::wifi::Status::CONNECTING ||

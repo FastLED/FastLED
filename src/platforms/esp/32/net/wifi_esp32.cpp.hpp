@@ -89,8 +89,10 @@ void wifiEventHandler(void *, esp_event_base_t base, i32 id, void *data) FL_NO_E
 // This orders already queued events, not events the closed driver may post later.
 // Enqueue-before-return is not a documented esp_wifi_start/stop API guarantee.
 bool postLifecycleBarrier(unsigned generation) FL_NO_EXCEPT {
+    // The SDK forces a nonblocking send when invoked by the event-loop task.
+    // Other callers may wait briefly for a full queue without holding mMutex.
     const bool posted = esp_event_post(wifiLifecycleEvent(), 0, &generation,
-                                       sizeof(generation), 0) == ESP_OK;
+                                       sizeof(generation), pdMS_TO_TICKS(100)) == ESP_OK;
     if (!posted) {
         WifiState& state = wifiState();
         fl::unique_lock<fl::mutex> lock(state.mMutex);

@@ -40,6 +40,12 @@ struct WifiOrdering {
             if (kick) {
                 FL_CHECK_NE(mLastKick, event.mRequest);
                 mLastKick = event.mRequest;
+                // The closed driver may deliver its lifecycle events after our
+                // marker. They cannot cancel this accepted join or its retries.
+                mJoin.started();
+                mJoin.stopped();
+                FL_CHECK_TRUE(mJoin.mRequested);
+                FL_CHECK_EQ(mJoin.mStatus, Status::CONNECTING);
             }
             break;
         }
@@ -101,6 +107,10 @@ struct WifiOrdering {
             mJoin.failed(true);
             append(Barrier, mRequest);
             mRunning = false; mDriverAssociated = false;
+        } else if (action == 11 && mWaiting && !mJoin.mRequested && !mFailed) {
+            // Queue-full timeout after stop must not hide future external joins.
+            mJoin.barrierPostFailed(mRequest);
+            mWaiting = false;
         }
         FL_CHECK_EQ(mJoin.mApUp, mAp);
         FL_CHECK_EQ(mJoin.mPendingBarrier, mWaiting);
@@ -114,7 +124,7 @@ void checkWifiOrderings(const WifiOrdering &state, unsigned depth) {
         while (drained.mCount != 0) { drained.deliver(); }
         return;
     }
-    for (unsigned action = 0; action < 11; ++action) {
+    for (unsigned action = 0; action < 12; ++action) {
         WifiOrdering next = state;
         next.action(action);
         checkWifiOrderings(next, depth - 1);
@@ -123,6 +133,32 @@ void checkWifiOrderings(const WifiOrdering &state, unsigned depth) {
 } // anonymous namespace
 
 FL_TEST_FILE(FL_FILEPATH) {
+
+FL_TEST_CASE("wifi late lifecycle events preserve owned retries") {
+    using fl::net::wifi::Status;
+    fl::platforms::WifiStaJoin join;
+    FL_REQUIRE_TRUE(join.barrier(join.begin()));
+    join.started(); join.stopped();
+    FL_CHECK_TRUE(join.mRequested);
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
+    join.associated(); join.gotIp();
+    join.started(); join.stopped();
+    FL_CHECK_TRUE(join.mRequested);
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+    FL_CHECK_TRUE(join.disconnected());
+}
+
+FL_TEST_CASE("wifi failed stop marker permits later external joins") {
+    using fl::net::wifi::Status;
+    fl::platforms::WifiStaJoin join;
+    const unsigned generation = join.stop();
+    join.barrierPostFailed(generation);
+    FL_CHECK_FALSE(join.mPendingBarrier);
+    join.gotIp(); // An old IP alone still cannot resurrect a stopped station.
+    FL_CHECK_EQ(join.mStatus, Status::IDLE);
+    join.started(); join.associated(); join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+}
 
 FL_TEST_CASE("wifi: failed lifecycle event posting cannot leave a join connecting") {
     using fl::net::wifi::Status;
@@ -144,7 +180,7 @@ FL_TEST_CASE("wifi: failed lifecycle event posting cannot leave a join connectin
 }
 
 FL_TEST_CASE("wifi all short FIFO orderings preserve lifecycle invariants") {
-    // All 161,051 five-action words, including failure after teardown.
+    // All 248,832 five-action words, including failed stop marker delivery.
     checkWifiOrderings(WifiOrdering{}, 5);
 }
 
