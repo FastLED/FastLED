@@ -34,6 +34,8 @@
 #include "fl/stl/noexcept.h"
 #include "fl/stl/thread.h"
 #include "fl/stl/unique_ptr.h"
+#include "fl/stl/atomic.h"
+#include "platforms/wasm/micros.h"
 
 // Forward-declare pthread_exit (stable POSIX C ABI). Avoids pulling
 // <pthread.h> into a header — that include is banned project-wide in favor
@@ -48,9 +50,8 @@
 // `[all].compiler_flags` in build_flags.toml). On Emscripten, `pthread_exit`
 // under that configuration calls `_emscripten_thread_exit` followed by
 // `emscripten_unwind_to_js_event_loop` — it does NOT walk the C++ stack and
-// does NOT run destructors for objects living on it. With `-pthread`
-// `-sPROXY_TO_PTHREAD` the same is true; `pthread_exit` is thread-local but
-// still skips C++ unwinding.
+// does NOT run destructors for objects living on it. The same is true with
+// `-pthread`: `pthread_exit` is thread-local but still skips C++ unwinding.
 //
 // Implications for destroyContext():
 //
@@ -88,17 +89,17 @@ namespace platforms {
 
 /// Per-context state for the pthread-based coroutine platform.
 ///
-/// Lifetime: the platform owns this struct directly. The worker thread holds
-/// only a raw `self` pointer, but contextSwitch() observes `exit_requested`
-/// after every wake and calls `pthread_exit()` so the worker is fully torn
-/// down (with no further access to *this) before destroyContext() proceeds
-/// with `join()`. See destroyContext() comments for the teardown protocol.
+/// The platform owns this context until a started worker has been joined.
+/// Destroying an unstarted worker instead detaches it and transfers ownership:
+/// its initial exit path deletes the context without calling user code.
 struct PthreadCoroCtx {
+    fl::atomic<bool> started{false};
     fl::unique_ptr<fl::thread> thread;     ///< null for the runner context (no OS thread)
     fl::mutex mutex;                        ///< Guards `signaled` / `exit_requested`
     fl::condition_variable cv;              ///< Park spot for this thread
     bool signaled = false;                  ///< Set true to wake this context
     bool exit_requested = false;            ///< Set true to terminate the thread
+    bool self_owned = false;                ///< Detached before startup; worker deletes on exit
     void (*entry_fn)() = nullptr;           ///< User-supplied entry trampoline
 };
 
@@ -110,6 +111,7 @@ struct PthreadCoroCtx {
 /// contextSwitch() calling pthread_exit() — the thread terminates without
 /// returning here.
 inline void pthread_coro_thread_main(PthreadCoroCtx* self) FL_NO_EXCEPT {
+    self->started.store(true);
     {
         fl::unique_lock<fl::mutex> lk(self->mutex);
         self->cv.wait(lk, [self] { return self->signaled; });
@@ -118,6 +120,9 @@ inline void pthread_coro_thread_main(PthreadCoroCtx* self) FL_NO_EXCEPT {
             // Initial-wait exit — destroyContext() called before the
             // coroutine ever ran. Drop the lock and exit cleanly so
             // destroyContext()'s join() can return.
+            const bool self_owned = self->self_owned;
+            lk.unlock();
+            if (self_owned) delete self; // ok bare allocation - detached context lifetime
             return;
         }
     }
@@ -152,7 +157,7 @@ public:
         if (!ctx) return;
 
         if (ctx->thread) {
-            // Teardown protocol — guarantees the worker has fully stopped
+            // Started-worker teardown guarantees the worker has fully stopped
             // touching *ctx before we free it.
             //
             //   1. Set `exit_requested` and `signaled` under the lock.
@@ -174,6 +179,16 @@ public:
                 fl::lock_guard<fl::mutex> lk(ctx->mutex);
                 ctx->exit_requested = true;
                 ctx->signaled = true;
+                // A new worker may need this thread's event loop to start.
+                // Detach before publishing ownership under the same lock. It
+                // will see the exit signal and delete its context on startup.
+                // If the event loop never resumes, the context stays retained.
+                if (!ctx->started.load()) {
+                    ctx->thread->detach();
+                    ctx->self_owned = true;
+                    ctx->cv.notify_all();
+                    return;
+                }
             }
             ctx->cv.notify_all();
 
@@ -189,6 +204,7 @@ public:
         auto* from = static_cast<PthreadCoroCtx*>(from_ctx_p);
         auto* to = static_cast<PthreadCoroCtx*>(to_ctx_p);
         if (!from || !to) return;
+        if (!from->thread && to->thread && !to->started.load()) return;
 
         // Pass the baton to `to`.
         {
@@ -219,7 +235,7 @@ public:
 
     fl::u32 micros() const FL_NO_EXCEPT override {
         // emscripten_get_now() returns milliseconds as double
-        return static_cast<fl::u32>(emscripten_get_now() * 1000.0);
+        return wasm_wrapping_micros(emscripten_get_now());
     }
 };
 

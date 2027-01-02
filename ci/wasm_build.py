@@ -33,7 +33,7 @@ import sys
 import time
 from pathlib import Path
 
-from running_process import PIPE, RunningProcess
+from running_process import PIPE, CompletedProcess, RunningProcess
 
 from ci.wasm_flags import get_link_flags, get_sketch_compile_flags
 from ci.wasm_tools import run_emcc
@@ -1200,8 +1200,22 @@ def compile_sketch(
     library_archive = build_dir / "ci" / "meson" / "wasm" / "libfastled.a"
     # Find the .ino file that the wrapper #includes
     example_name = wrapper_path.stem.replace("_wrapper", "")
-    example_dir = resolve_example_dir(example_name)
-    ino_file = example_dir / f"{Path(example_name).name}.ino"
+    # The wrapper records the resolved sketch, including scratch paths outside
+    # examples/. Its basename alone loses that identity.
+    included_ino = next(
+        (
+            line[len('#include "') : -1]
+            for line in wrapper_path.read_text().splitlines()
+            if line.startswith('#include "') and line.endswith('.ino"')
+        ),
+        None,
+    )
+    ino_file = (
+        Path(included_ino)
+        if included_ino
+        else resolve_example_dir(example_name) / f"{Path(example_name).name}.ino"
+    )
+    example_dir = ino_file.parent
     if object_path.exists():
         object_mtime = object_path.stat().st_mtime
         wrapper_mtime = wrapper_path.stat().st_mtime
@@ -1316,6 +1330,68 @@ def _link_cache_key(library_archive: Path) -> str:
     return hashlib.sha256(content).hexdigest()[:16]
 
 
+def _sketch_glue_key(sketch_object: Path) -> str | None:
+    """Hash external imports and definitions, not code bytes or timestamps.
+
+    Local code edits can reuse glue. New imports and public definitions may
+    change JS-library dependencies or KEEPALIVE exports and require emcc.
+    """
+    from ci.meson.build_config import resolve_wasm_native_entries
+
+    nm = resolve_wasm_native_entries(PROJECT_ROOT).nm
+    try:
+        result: CompletedProcess[str] = RunningProcess.run(
+            [nm, "--extern-only", "--format=posix", str(sketch_object)],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except (OSError, RuntimeError):
+        return None
+    if result.returncode != 0:
+        # Some native launchers invoke the Unix shell entry point as Python.
+        # Use the very same installed emnm implementation directly in that
+        # case; never substitute an unrelated host nm for WASM symbols.
+        emscripten_root = os.environ.get("EMSCRIPTEN_ROOT")
+        script = (
+            Path(emscripten_root) / "tools" / "emnm.py" if emscripten_root else None
+        )
+        if script is None or not script.exists():
+            return None
+        result = RunningProcess.run(
+            [
+                sys.executable,
+                str(script),
+                "--extern-only",
+                "--format=posix",
+                str(sketch_object),
+            ],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if result.returncode != 0:
+            return None
+    symbols: set[str] = set()
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 2:
+            category = "undefined" if fields[1] in ("U", "w", "v") else "defined"
+            symbols.add(f"{category} {fields[0]}")
+    return hashlib.sha256("\n".join(sorted(symbols)).encode()).hexdigest()
+
+
+def _glue_link_key(library_archive: Path, sketch_object: Path) -> str | None:
+    sketch_key = _sketch_glue_key(sketch_object)
+    return (
+        None
+        if sketch_key is None
+        else _link_cache_key(library_archive) + ":" + sketch_key
+    )
+
+
 def _intercept_emcc_link(
     emcc_args: list[str],
     sketch_object: Path,
@@ -1330,8 +1406,8 @@ def _intercept_emcc_link(
     Uses EMCC_VERBOSE=1 to make emcc print the wasm-ld command to stderr,
     then saves it (with placeholders) for future fast re-linking via _fast_link().
 
-    This is a one-time operation per build directory — subsequent links use
-    _fast_link() which runs wasm-ld directly (~0.2s vs ~1.1s).
+    Cache this per sketch and glue symbol surface. Later code-only edits use
+    _fast_link(), which runs wasm-ld directly.
     """
     from ci.wasm_tools import get_emcc
 
@@ -1396,7 +1472,9 @@ def _intercept_emcc_link(
     # Save cache key so _fast_link() can detect stale caches
     if library_archive is not None and library_archive.exists():
         cache_key_file = build_dir / "wasm_ld_args.key"
-        cache_key_file.write_text(_link_cache_key(library_archive), encoding="utf-8")
+        key = _glue_link_key(library_archive, sketch_object)
+        if key is not None:
+            cache_key_file.write_text(key, encoding="utf-8")
     (build_dir / "js_glue_fingerprint").write_text(
         _compute_js_glue_fingerprint(), encoding="utf-8"
     )
@@ -1449,14 +1527,14 @@ def _fast_link(
         _clear_link_cache(build_dir)
         return False
 
-    # Invalidate cache if the library archive changed since last capture
+    # Code-only sketch edits retain glue; changed symbol surfaces do not.
     cache_key_file = build_dir / "wasm_ld_args.key"
     if library_archive is not None and library_archive.exists():
-        current_key = _link_cache_key(library_archive)
+        current_key = _glue_link_key(library_archive, sketch_object)
         if cache_key_file.exists():
             stored_key = cache_key_file.read_text(encoding="utf-8").strip()
-            if stored_key != current_key:
-                print("[WASM] Library changed — invalidating linker cache")
+            if current_key is None or stored_key != current_key:
+                print("[WASM] Link inputs changed — invalidating linker cache")
                 _clear_link_cache(build_dir)
                 return False
         else:
@@ -1517,8 +1595,9 @@ def link_wasm(
     1. Fast path: reuse cached JS glue + run wasm-ld directly (~0.2s)
     2. Full path: run emcc to generate JS glue + wasm (~1.1s), then cache
 
-    The JS glue is identical across all sketches (no EM_ASM/EM_JS), so after
-    one full link the JS is cached and subsequent links skip emcc entirely.
+    The JS glue and exported roots depend on both library and sketch inputs.
+    Reuse it for the same sketch when the library key and sketch import/global
+    symbol surface are unchanged. Code-only edits still need a wasm-ld link.
 
     Returns True on success.
     """
@@ -1531,6 +1610,10 @@ def link_wasm(
     # Intermediate linked output in per-sketch cache
     cached_js = sketch_cache_dir / "fastled.js"
     cached_wasm = sketch_cache_dir / "fastled.wasm"
+    # Imports, KEEPALIVE exports and JS-library dependencies depend on the
+    # linked sketch. Never reuse a fetching sketch's glue for no-fetch Blink.
+    link_cache_dir = sketch_cache_dir / "link"
+    link_cache_dir.mkdir(parents=True, exist_ok=True)
 
     # Check if linking needed (compare inputs vs cached output)
     if cached_js.exists() and cached_wasm.exists():
@@ -1539,7 +1622,11 @@ def link_wasm(
             sketch_object.stat().st_mtime > output_mtime
             or library_archive.stat().st_mtime > output_mtime
         )
-        if not inputs_newer:
+        if (
+            not inputs_newer
+            and _js_glue_fingerprint_matches(link_cache_dir)
+            and _link_environment_fingerprint_matches(link_cache_dir, mode)
+        ):
             _copy_linked_output(sketch_cache_dir, output_js)
             print("[WASM] Link output up-to-date (cached)")
             return True
@@ -1554,7 +1641,7 @@ def link_wasm(
     needs_separate_dwarf = any("SEPARATE_DWARF" in f for f in link_flags)
     if not uses_asyncify and not needs_separate_dwarf:
         if _fast_link(
-            sketch_object, cached_wasm, build_dir, mode, library_archive, verbose
+            sketch_object, cached_wasm, link_cache_dir, mode, library_archive, verbose
         ):
             _copy_linked_output(sketch_cache_dir, output_js)
             print(f"[WASM] Output: {output_js}")
@@ -1586,7 +1673,7 @@ def link_wasm(
         emcc_args,
         sketch_object,
         cached_wasm,
-        build_dir,
+        link_cache_dir,
         str(PROJECT_ROOT),
         mode,
         library_archive,
@@ -1596,8 +1683,8 @@ def link_wasm(
         _clear_linked_output(sketch_cache_dir, output_js)
         return False
 
-    # Cache JS glue for fast re-linking (identical across all sketches)
-    cached_js_glue = build_dir / "fastled_glue.js"
+    # Cache JS glue for code-only edits of this sketch's symbol surface.
+    cached_js_glue = link_cache_dir / "fastled_glue.js"
     shutil.copy2(str(cached_js), str(cached_js_glue))
 
     _copy_linked_output(sketch_cache_dir, output_js)

@@ -304,6 +304,7 @@ flags = [
 
     # WebAssembly Configuration
     "-sWASM=1",                                # Generate WebAssembly output (not asm.js)
+    "-sABORTING_MALLOC=0",                     # Fixed heap: return null on allocation refusal (already the default with growth)
     # Dynamic main/side modules must agree on i64 import/export types. Quick
     # mode overrides this below for its faster non-BigInt ABI.
     "-sWASM_BIGINT=1",                          # Explicit default ABI for all link modes
@@ -318,7 +319,9 @@ flags = [
     # Firefox, Chromium). See issue #2452 for the migration history from
     # JSPI to pthreads.
     "-pthread",                              # Enable Emscripten pthreads (SAB + Web Workers)
-    "-sPROXY_TO_PTHREAD",                    # Run main() on a worker pthread so it can block
+    # setup()/loop() are driven by exported calls on the frontend worker.
+    # main() returns immediately; proxying that dummy main creates a second
+    # runtime identity and an exit callback racing setup()'s blocking await.
     "-sPTHREAD_POOL_SIZE=4",                 # Pre-allocate 4 workers (tune after benchmarking)
 ]
 
@@ -347,7 +350,7 @@ flags = [
     
     # JavaScript Interop - C Functions
     # Note: _extern_setup and _extern_loop are now compatibility functions; _main is the primary entry point
-    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_main','_extern_setup','_extern_loop','_fastled_declare_files','_getStripPixelData','_getFrameData','_getScreenMapData','_freeFrameData','_getFrameVersion','_hasNewFrameData','_js_fetch_success_callback','_js_fetch_error_callback','_pushAudioSamples']",
+    "-sEXPORTED_FUNCTIONS=['_malloc','_free','_main','_extern_setup','_extern_loop','_fastled_declare_files','_getStripPixelData','_getFrameData','_getScreenMapData','_freeFrameData','_getFrameVersion','_hasNewFrameData','_pushAudioSamples']",
     
     # Runtime Behavior
     "-sEXIT_RUNTIME=0",                      # Keep runtime alive after main() exits

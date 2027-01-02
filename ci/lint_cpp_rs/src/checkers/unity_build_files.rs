@@ -203,9 +203,9 @@ fn check_build_file_content(
         // A single implementation may need an archive boundary even though
         // its siblings remain in their directory's unity build.
         if name == "fl.net.http.fetch.cpp" {
-            if impl_includes != ["fl/net/http/fetch.cpp.hpp"] {
+            if impl_includes != ["fl/net/http/fetch.cpp.hpp", "platforms/wasm/js_fetch.cpp.hpp"] {
                 violations.push(format!(
-                    "{rel_file}: Standalone fetch unit must include only fl/net/http/fetch.cpp.hpp."
+                    "{rel_file}: Standalone fetch unit must include fetch.cpp.hpp and its WASM bridge."
                 ));
             }
             continue;

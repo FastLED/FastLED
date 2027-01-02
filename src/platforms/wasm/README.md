@@ -9,7 +9,7 @@ WebAssembly/browser platform with C++ ↔ JavaScript bridges and a pure data‑e
 
 ## Threading Architecture (Worker Thread Mode)
 
-**FastLED WASM uses dedicated Web Workers** (PROXY_TO_PTHREAD) for background execution. Asyncify was removed in 2025-01 to reduce binary size (44.4% reduction) and fix audio reactive mode issues.
+FastLED runs setup and loop on the frontend Web Worker. main returns immediately. Coroutine pthreads and the lazy fetch helper use separate workers. Asyncify was removed in 2025-01 to reduce binary size (44.4% reduction) and fix audio reactive mode issues.
 
 ### Multithreading Support
 
@@ -26,7 +26,7 @@ WASM uses the **stub platform threading profile** (identical to host testing bui
 
 Build flags in `compiler/build_flags.toml` provide pthread support:
 - `-pthread` (compiler and linker)
-- `-sPROXY_TO_PTHREAD` (run main() on a pthread)
+- `-sPTHREAD_POOL_SIZE=4` prewarms four workers. The pool may grow when the sketch yields to its event loop.
 
 **Design principle**: WASM and stub platform share identical threading configuration, ensuring consistent behavior between WASM browser builds and desktop testing environments.
 

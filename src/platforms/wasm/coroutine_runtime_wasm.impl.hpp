@@ -31,6 +31,7 @@
 // IWYU pragma: end_keep
 
 namespace fl {
+FL_LINK_WEAK void wasm_fetch_await_pump() FL_NO_EXCEPT;
 namespace platforms {
 
 //=============================================================================
@@ -40,6 +41,7 @@ namespace platforms {
 class CoroutineRuntimeWasm : public ICoroutineRuntime {
 public:
     void pumpCoroutines(fl::u32 us) FL_NO_EXCEPT override {
+        if (wasm_fetch_await_pump) wasm_fetch_await_pump();
         if (CoroutineContext::isInsideCoroutine()) {
             // Called from within a coroutine — yield back to runner
             CoroutineContext::suspend();
@@ -57,9 +59,8 @@ public:
     /// shared counter from a JS callback.
     ///
     /// emscripten_atomic_wait_u32 is only valid off the browser main UI
-    /// thread, but with -sPROXY_TO_PTHREAD both main() and every coroutine
-    /// run on worker pthreads, so any caller that reaches this path is on
-    /// a parkable thread.
+    /// thread. The frontend drives setup()/loop() on a Web Worker, and
+    /// coroutines use worker pthreads; both are parkable threads.
     void suspendMainthread(fl::u32 us) FL_NO_EXCEPT override {
         // Inside a coroutine: hand the baton back to the runner so other
         // coroutines (and the main loop) keep progressing — same as default.
@@ -84,8 +85,8 @@ public:
 
     /// Wake every pthread parked in suspendMainthread().
     /// Called from async callbacks (currently js_fetch_success_callback /
-    /// js_fetch_error_callback) after they have committed Promise state, so
-    /// the awaiting pthread re-checks promptly.
+    /// js_fetch_error_callback) after mailbox publication and by the creator
+    /// after delivery, so the awaiting pthread re-checks promptly.
     void wakeWaiters() FL_NO_EXCEPT override {
         mWakeupCounter.fetch_add(1);
         // emscripten_atomic_notify expects a 64-bit count; pass a sentinel

@@ -1,199 +1,149 @@
-# FastLED WASM JavaScript Fetch API
+# Browser HTTP fetch
 
-## Overview
+Use `fl/net/http/fetch.h` and pump `fl::task::run()` in the sketch loop.
+`fetch_get`, `fetch_post`, other method helpers, and `FetchOptions` use the
+browser's native Fetch API. The compatibility facade
+`fl::wasm_fetch.get(url).response(callback)` uses the same path.
 
-This module provides a simple, fluent HTTP fetch API for FastLED WASM applications using **native JavaScript fetch()** with async callbacks to C++. The implementation allows JavaScript to handle HTTP requests and call back into async C++ functions when responses arrive.
+Requests reuse `FetchUrl`, `valid_request` and `reserved_header` from
+`fetch_rules.h`. A scheme-less address means **https://**, never a URL relative
+to the page. Only HTTP and HTTPS are allowed. Explicit HTTP is permitted subject
+to the browser's mixed-content policy. HTTPS never falls back to HTTP.
+CR, LF and NUL in URLs, methods or header fields are rejected before dispatch;
+request and response bodies preserve arbitrary bytes, including NUL.
 
-## Features
+Methods, caller headers and binary request bodies are forwarded. Browser Fetch
+rejects unsupported methods and GET/HEAD bodies. Host, Connection,
+Content-Length and Transfer-Encoding are omitted using the shared reserved
+header rule. Browsers additionally control forbidden request headers such as
+Cookie, Origin, Referer, Accept-Encoding, Access-Control-Request-*, Sec-*,
+Proxy-*, Date, Expect, Trailer, Upgrade and Via; these may be dropped or refused.
+User-Agent handling varies by browser. Do not depend on overriding a browser
+controlled header. Browser cookies/credentials follow Fetch's default
+same-origin credential policy, and CORS/preflight rules still apply.
 
-- **Cross-Platform API**: `fl/net/http/fetch.h` works on WASM and other platforms
-- **Simple Function Interface**: `fl::net::http::fetch(url, callback)`
-- **Fluent API**: `fl::wasm_fetch.get(url).response(callback)` for WASM builds
-- **Concurrent Requests**: Full support for multiple simultaneous HTTP requests (WASM only)
-- **Thread Safety**: Uses mutex-protected request ID system for safe concurrent access
-- **JavaScript Native**: Uses browser's native `fetch()` for maximum compatibility
-- **Async Callbacks**: JavaScript can call back into C++ async functions
-- **Error Handling**: Comprehensive error reporting for network and HTTP errors
-- **CORS Support**: Works with CORS-enabled endpoints
-- **Memory Safe**: Automatic cleanup of callbacks and resources with no race conditions
+HTTP errors are responses: 404 and 500 resolve with the real status, status
+text, browser-visible headers and binary body. Status text can be empty (for
+example with HTTP/2). Headers use browser-normalized lowercase names and
+combined values. CORS hides unexposed response headers, and Set-Cookie is never
+exposed to JavaScript. This API cannot recover metadata hidden by the browser.
+Transport, CORS, redirect, timeout, allocation and size errors **reject** the
+promise. The callback API matches desktop: it calls back once with a synthetic
+500 Internal Server Error response whose body describes the failure.
+Diagnostics contain fixed descriptions, never URLs, headers or body data.
 
-## Usage
+## Redirect policy
 
-### Cross-Platform API (Recommended)
+Desktop can return an unfollowed 3xx response. Browsers cannot reliably expose
+one: `redirect: 'manual'` produces an opaque redirect with status zero.
+This bridge uses **`redirect: 'error'`** and rejects all redirects, including
+same-origin and HTTPS-to-HTTPS redirects. It never follows an HTTPS-to-HTTP
+redirect, even if an intermediate hop would have returned to HTTPS. This is a
+conservative browser limitation, not full desktop redirect parity. Opaque and
+opaque-redirect responses are explicitly rejected, never empty successes.
 
-Use `https://` in WASM builds. The browser handles TLS, and it blocks `http://`
-requests from a page that was itself loaded over HTTPS. Native builds have no TLS
-and send plain HTTP even for an `https://` URL, so use an `http://` endpoint there.
+## Deadlines, memory and threading
 
-```cpp
-#include "FastLED.h"
-#include "fl/net/http/fetch.h"
+The whole-request timeout defaults to **5000 ms** (also for nonpositive timeout
+values). An AbortController deadline includes receiving the entire body. The
+JS timer is cleared on success, failure, abort and allocation failure. C++ also
+checks the elapsed deadline on the pumping thread, including dispatch delay.
+The fetch helper's event loop runs independently of a blocked sketch thread.
 
-#ifdef FL_IS_WASM
-const char* const URL = "https://httpbin.org/json";
-#else
-const char* const URL = "http://httpbin.org/json";  // native fetch has no TLS
-#endif
+The browser-specific `kWasmFetchBodyLimit` is **16 MiB decoded response body**.
+Header limits come from `FetchWorker`: **16 KiB
+response header wire representation**, and **16 KiB status text**. Request
+header wire representation is also limited to 16 KiB. A 1 MiB body is accepted.
+The stream is bounded as chunks arrive; it is never read with an unbounded
+`text()` or `arrayBuffer()`. Content-Length is not used to validate decoded
+bytes, since browsers decompress responses and can hide framing headers.
+Each response buffer crossing into WASM uses malloc/free, with allocation
+failure reported without allocating an error string.
+WASM uses a fixed 250 MiB heap with growth disabled and links with
+`ABORTING_MALLOC=0` so allocator refusal returns null instead of terminating
+the module. When memory growth is enabled Emscripten already defaults to
+non-aborting malloc, so the explicit setting is redundant in that configuration.
+Body lengths are explicit; no strlen or asynchronous stack-string allocations
+are used. Transient JS chunk
+storage plus the transfer buffer and C++ mailbox can coexist within these
+limits (a browser stream may itself yield a larger chunk before rejection).
 
-void setup() {
-    fl::net::http::fetch(URL, [](const fl::net::http::Response& resp) {
-        if (resp.ok()) {
-            FL_WARN("Success: " << resp.text());
-        } else {
-            FL_WARN("Error: " << resp.text());
-        }
-    });
-}
+The first request lazily creates one helper pthread. An owned request copies
+the URL, method, headers and body before `emscripten_proxy_async` hands it to
+that thread. `js_fetch_async` has no main-thread proxy: Fetch and its callbacks
+run on the helper's event loop, kept alive with
+`emscripten_exit_with_live_runtime`. Coroutine-first bootstrap is itself queued
+asynchronously to the runtime thread, so creating the helper never blocks the
+coroutine waiting for the sketch thread. Failure to create or enqueue work
+rejects cleanly. Four workers are prewarmed, but the pool can grow. The helper
+uses one worker after the first fetch. Three coroutine workers can then start
+without growing the pool. More coroutines start on a later event-loop turn.
+The runner skips workers that have not started instead of handing them the
+baton and blocking startup. If an await blocks the sketch before a new helper
+worker can start, its request times out cleanly. Destroying an unstarted coroutine
+detaches its worker and transfers context ownership under its mutex. When that
+worker starts, it observes the exit signal, skips user code and deletes its
+context. No join or timer waits for startup. If the event loop never resumes,
+the worker cannot start and that retained context cannot be reclaimed.
 
-void loop() {
-    fl::task::run();  // native builds pump the request from the task scheduler
-    // On WASM, responses arrive asynchronously via JavaScript.
-    // On platforms without networking, the callback gets an immediate error response.
-}
-```
+`main()` returns immediately; it is not proxied to another pthread. The real
+frontend already drives setup/loop on its own Web Worker. Proxying the dummy
+main created a second runtime identity and an exit message racing setup await.
+The frontend worker can safely park on Atomics while the helper services Fetch.
 
-### WASM-Specific API (Advanced)
+Helper callbacks copy results into mutex-protected mailboxes and wake waiters;
+they never complete promises or invoke user callbacks. The sketch pump can
+deliver any ready request, including an asynchronous request whose coroutine
+has returned. A coroutine awaiting its own request can drain that request's
+creator-thread entries without entering Scheduler or Executor. The cooperative
+runner parks the sketch thread while a coroutine runs, so these delivery paths
+cannot concurrently access Promise state. Registry removal under its mutex
+selects exactly one delivery before invoking callbacks. Delivery also wakes
+waiters after completing the promise. Mailboxes ignore duplicate publications;
+late callbacks after registry removal are harmless.
 
-```cpp
-#include "FastLED.h"
-#include "fl/net/http/fetch.h"
-#include "platforms/wasm/js_fetch.h"  // WASM only
+`fl::task::await`, including nested task callbacks, only drains fetch mailboxes.
+The platform runtime pump also drains them for `await_top_level`. Neither hook
+recursively runs the scheduler. Promises transferred to arbitrary independent
+pthread consumers need caller synchronization; the Promise API's callback
+registration/update methods are not a general concurrent-consumer interface.
 
-void setup() {
-    fl::wasm_fetch.get("https://httpbin.org/json")
-        .response([](const fl::net::http::Response& resp) {
-            FL_WARN("Response received: " << resp.text());
-        });
-}
-```
+The weak hooks have no storage or registration in no-fetch sketches. The bridge
+is isolated with the existing standalone fetch translation unit, so Blink does
+not retain helper, registry, thread-identity or network code. Linker glue and
+export/import caches are per sketch: a fetching sketch's cached roots must not
+be reused for Blink.
 
-### Concurrent Requests
+## Why a helper thread
 
-```cpp
-void setup() {
-    // Each request gets a unique ID; responses can arrive in any order.
-    fl::wasm_fetch.get("https://httpbin.org/json")
-        .response([](const fl::net::http::Response& resp) {
-            FL_WARN("Request 1 completed: " << resp.text());
-        });
+The helper pthread lets setup, loop, coroutine await and await_top_level wait
+while Fetch runs. It costs one worker only after the first request. The sketch
+thread keeps sole ownership of Scheduler and Executor. Promise delivery follows
+the cooperative ownership rules above.
 
-    fl::wasm_fetch.get("https://httpbin.org/uuid")
-        .response([](const fl::net::http::Response& resp) {
-            FL_WARN("Request 2 completed: " << resp.text());
-        });
-}
-```
+Fetch on the browser main thread would need a second message protocol in every
+host page because the module does not run there. It would also run on the UI
+thread.
 
-### Error Handling
+Running setup and loop on a pthread would free the event loop for all async
+browser work. But the frontend calls extern_loop, pushAudioSamples,
+processUiInput and getFrameData synchronously on one thread. Each call would
+need a handshake or locks. postMessage in js_library would change owner too.
 
-```cpp
-fl::wasm_fetch.get("https://invalid-url-that-fails.com/test")
-    .response([](const fl::net::http::Response& resp) {
-        if (!resp.ok()) {
-            FL_WARN("Request failed: " << resp.text());
-        }
-    });
-```
+Coroutine await must yield. The wrapping clock now makes that yield return
+within the runner's time budget. Yielding alone cannot help setup, loop or
+await_top_level because those calls do not return to the event loop.
 
-## Technical Details
+## Regression tests
 
-### Architecture
+`bash test platforms_wasm_js_fetch_state` tests shared preparation and mailbox delivery
+on the host. `PYTEST_ADDOPTS='-k test_wasm_fetch_library' bash test --py --verbose`
+runs the production JS library in Node against a local server, with an emulated
+Emscripten heap/ABI. It does not establish browser CORS or pthread integration.
+`bash compile wasm --examples Blink` checks the actual WASM build and its
+unused-fetch footprint.
 
-1. **C++ Request**: `fl::wasm_fetch.get(url).response(callback)` stores the callback and calls JavaScript
-2. **JavaScript Fetch**: `js_fetch_async()` in `platforms/wasm/compiler/js_library.js` uses the native `fetch()` API
-3. **Async Response**: JavaScript calls back to C++ via exported functions
-4. **C++ Callback**: The user callback is invoked with the response
-
-### Implementation Components
-
-- **`js_fetch.h`**: `WasmFetch` and `WasmFetchRequest`, plus the global `fl::wasm_fetch`
-- **`js_fetch.cpp.hpp`**: Callback storage and the C++ side of the bridge
-- **`js_fetch_async()`**: JavaScript library function (`addToLibrary`) that performs the fetch with a request ID
-- **`js_fetch_success_callback()`**: Called by JavaScript on success (with request ID)
-- **`js_fetch_error_callback()`**: Called by JavaScript on error (with request ID)
-
-### Concurrent Request Architecture
-
-Each request gets a unique `u32` ID. A private `WasmFetchCallbackManager` (accessed through `fl::Singleton`) keeps the pending callbacks in an `fl::flat_map` under an `fl::mutex`, and `takeCallback()` removes and returns a callback as an `fl::optional`.
-
-### JavaScript Integration
-
-```javascript
-// platforms/wasm/compiler/js_library.js (abridged)
-js_fetch_async: function(requestId, urlPtr) {
-  fetch(UTF8ToString(urlPtr))
-    .then(function(response) {
-      if (!response.ok) {
-        throw new Error('HTTP ' + response.status + ': ' + response.statusText);
-      }
-      return response.text();
-    })
-    .then(function(text) {
-      Module._js_fetch_success_callback(requestId, stringToUTF8OnStack(text));
-    })
-    .catch(function(error) {
-      Module._js_fetch_error_callback(requestId, stringToUTF8OnStack(error.message));
-    });
-},
-```
-
-```cpp
-// C++ callback functions exported to JavaScript
-extern "C" EMSCRIPTEN_KEEPALIVE void js_fetch_success_callback(fl::u32 request_id, const char* content);
-extern "C" EMSCRIPTEN_KEEPALIVE void js_fetch_error_callback(fl::u32 request_id, const char* error_message);
-```
-
-## Requirements
-
-### Build Configuration
-
-The following Emscripten flags are set in `src/platforms/wasm/compiler/build_flags.toml`:
-
-```toml
-# Export callback functions for JavaScript (list abridged)
-"-sEXPORTED_FUNCTIONS=[..., '_js_fetch_success_callback', '_js_fetch_error_callback']"
-
-# Threading support
-"-pthread"
-"-sPROXY_TO_PTHREAD"
-"-sPTHREAD_POOL_SIZE=4"
-```
-
-**Note**: Asyncify flags are NOT required. FastLED WASM uses dedicated Web Workers (PROXY_TO_PTHREAD) for background execution, providing true threading without Asyncify's async emulation. Asyncify was removed in 2025-01 to reduce binary size (44.4% reduction) and fix audio reactive mode issues.
-
-### Browser Requirements
-
-- Modern browser with native `fetch()` support
-- JavaScript enabled
-- CORS configuration for cross-origin requests
-
-## Example Projects
-
-- **`examples/Asio/Client/Client.ino`**: Tutorial for the promise-based `fl::net::http::fetch_get()` API
-
-## Platform Support
-
-- **WASM/Browser**: Uses the browser's `fetch()`
-- **Host builds with `FASTLED_HAS_NETWORKING`**: Uses native sockets
-- **Embedded without networking**: Immediate error response (HTTP 501 "Not Implemented")
-
-## Limitations
-
-- **GET requests only** through `wasm_fetch` and the simple `fetch()` callback form
-- **Text responses**: The body is passed as a C string, so binary data is not supported
-- **Status codes**: In WASM, a successful response is reported as 200; failures are reported as status 0
-- **CORS dependent**: Cross-origin requests require proper CORS headers
-
-## Error Types
-
-- **Network Errors**: Connection failures, timeouts, DNS resolution failures
-- **HTTP Errors**: 4xx/5xx status codes with status text
-- **JavaScript Errors**: Malformed URLs, browser security restrictions
-
-All WASM errors are delivered to the same callback with a "Fetch Error:" prefix in the body.
-
-## Implementation Notes
-
-- **Memory Management**: Callbacks are automatically cleaned up after execution
-- **Thread Safety**: Mutex-protected map of pending callbacks, one entry per request
-- **Debugging**: Comprehensive logging via `FL_WARN` for troubleshooting
+These tests do not start a browser. A browser check must load `fastled.js` in a
+Web Worker, as the frontend does, and pass `mainScriptUrlOrBlob` with the address
+of `fastled.js`. Without it, each pthread worker loads the host script and
+starts a second copy of the sketch, which makes the results meaningless.

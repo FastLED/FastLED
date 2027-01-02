@@ -21,8 +21,15 @@
 #include "fl/stl/chrono.h"
 #include "fl/stl/noexcept.h"
 #include "fl/system/timeout.h"
+#include "platforms/wasm/is_wasm.h"
+#include "fl/stl/compiler_control.h"
 
 namespace fl {
+#ifdef FL_IS_WASM
+// Optional fetch task pump. A weak reference does not pull networking into
+// sketches that only await unrelated work.
+FL_LINK_WEAK void wasm_fetch_await_pump() FL_NO_EXCEPT;
+#endif
 namespace platforms {
 
 /// @brief Default wall-clock bound for `await()`, in milliseconds.
@@ -84,6 +91,9 @@ fl::task::PromiseResult<T> await(
     // failing a promise that was about to complete.
     const fl::Timeout deadline(fl::millis(), timeout_ms);
     while (!promise.is_completed()) {
+#ifdef FL_IS_WASM
+        if (wasm_fetch_await_pump) wasm_fetch_await_pump();
+#endif
         promise.update();
         if (promise.is_completed()) break;
         if (deadline.done(fl::millis())) {
