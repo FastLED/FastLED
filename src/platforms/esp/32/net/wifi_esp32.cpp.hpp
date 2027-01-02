@@ -349,7 +349,13 @@ void stop() FL_NO_EXCEPT {
     state.sta_netif = nullptr;
     state.ap_netif = nullptr;
 #endif
-    (void)postLifecycleBarrier(generation);
+    if (state.handlers_registered) {
+        (void)postLifecycleBarrier(generation);
+    } else {
+        // Nobody would receive the marker, and no old events can reach us.
+        fl::unique_lock<fl::mutex> lock(state.mMutex);
+        state.mJoin.barrierPostFailed(generation);
+    }
 }
 
 Status status() FL_NO_EXCEPT {
