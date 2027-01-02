@@ -21,6 +21,7 @@ SCRIPT = REPO / ".agents" / "skills" / "sketch-editing" / "scripts" / "frame_dum
 
 
 class _FrameDump(Protocol):
+    LIBRARY: str
     WRAPPER: str
     DRIVER: str
 
@@ -124,7 +125,7 @@ class _HostDriver(Protocol):
 def host_driver(tmp_path: Path) -> _HostDriver:
     """Compile tiny sketches outside examples against the existing host library."""
     module = _load()
-    library = REPO / ".build/meson-quick/ci/meson/native/fastled.so"
+    library = REPO / ".build/meson-quick/ci/meson/native" / module.LIBRARY
     if not library.exists():
         pytest.skip("build FlowRing with bash test --examples FlowRing --full first")
 
@@ -302,6 +303,38 @@ void loop() { hold(CRGB::Red); hold(CRGB::Blue); }
     assert 25 <= rows.count(b"\0\0\xff") <= 35
 
 
+def test_end_frame_listener_changes_come_after_the_frame(
+    host_driver: _HostDriver, tmp_path: Path
+) -> None:
+    """A listener paints blue after each send; the strip showed red and green."""
+    program = host_driver("""
+CRGB a[1]; int n = 0;
+struct Painter : fl::EngineEvents::Listener {
+    void onEndFrame() override { a[0] = CRGB::Blue; }
+} painter;
+void setup() {
+    FastLED.addLeds<WS2812, 2>(a, 1);
+    fl::EngineEvents::addListener(&painter);
+}
+void loop() {
+    if (n && a[0] != CRGB(CRGB::Blue)) _Exit(9);  // the listener's write survives
+    if (n++ % 2) { a[0] = CRGB::Red; FastLED.show(); }
+    else FastLED.showColor(CRGB(0, 255, 0));
+}
+""")
+    _, data = _load().run_mode(program, 0, "listener", 60, 0, 8, tmp_path)
+    shown = {data[i : i + 3] for i in range(0, len(data), 3)}
+    assert shown - {b"\0\0\0"} == {b"\xff\0\0", b"\0\xff\0"}
+
+
+def test_fps_too_low_for_the_header_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        _load().main(
+            ["Demo", str(tmp_path / "x.bin"), "--fps", "0.04", "--seconds", "50"]
+        )
+    assert stopped.value.code == 2  # a usage error, before any build
+
+
 def test_led_count_change_is_rejected(host_driver: _HostDriver, tmp_path: Path) -> None:
     program = host_driver("""
 CRGB a[2]; int n = 0;
@@ -354,7 +387,7 @@ def test_library_freshness_uses_build_evidence(
     source = tmp_path / "src"
     source.mkdir()
     (source / "new.h").write_text("// newer than library")
-    library = tmp_path / "fastled.so"
+    library = tmp_path / module.LIBRARY
     library.write_bytes(b"library")
     os.utime(library, (1, 1))
     monkeypatch.setattr(module, "REPO", tmp_path)
@@ -410,11 +443,11 @@ def test_cached_library_link_timestamp_is_used(
     header = source / "new.h"
     header.write_text("// checkout touch")
     os.utime(header, ns=(20, 20))
-    library = tmp_path / "fastled.so"
+    library = tmp_path / module.LIBRARY
     library.write_bytes(b"cached link")
     os.utime(library, ns=(1, 1))
     (tmp_path / ".ninja_log").write_text(
-        "# ninja log v5\n0\t1\t30\tci/meson/native/fastled.so\thash\n"
+        f"# ninja log v5\n0\t1\t30\tci/meson/native/{module.LIBRARY}\thash\n"
     )
     monkeypatch.setattr(module, "REPO", tmp_path)
     monkeypatch.setattr(module, "BUILD", tmp_path)

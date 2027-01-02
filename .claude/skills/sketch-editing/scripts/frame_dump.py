@@ -56,6 +56,7 @@ int gTicks = 0;
 int gShows = 0;
 int gLeds = -1;
 bool gPumping = false;
+const CRGB *gSolid = nullptr;  // set while showColor() runs
 fl::vector<CRGB> gHeld;  // what the strip is showing now
 FILE *gOut = nullptr;
 
@@ -91,46 +92,47 @@ void fail(const char *message) {
     _Exit(4);
 }
 struct Capture : public fl::EngineEvents::Listener {
-    void onEndShowLeds() override {
-        ++gShows;
-        sample();  // time that passed before this show belongs to the old colours
-        fl::vector<CRGB> held;
-        int longest = 0;
+    fl::vector<CRGB> sent;  // what this frame puts on the strips
+    int longest = 0;
+
+    // Runs after the sketch's own listeners and before anything is sent, so
+    // later changes to the LED buffer do not count.
+    void onBeginFrame() override {
+        sent.clear();
+        longest = 0;
         for (CLEDController *c = CLEDController::head(); c; c = c->next()) {
             // FastLED skips a disabled controller, so its strip keeps its colours.
-            const bool sent = c->getEnabled();
-            if (sent && c->size() > longest) longest = c->size();
+            const bool on = c->getEnabled();
+            if (on && c->size() > longest) longest = c->size();
             for (int i = 0; i < c->size(); ++i) {
-                const size_t at = held.size();
-                held.push_back(sent                ? c->leds()[i]
+                const size_t at = sent.size();
+                sent.push_back(on                  ? (gSolid ? *gSolid : c->leds()[i])
                                : at < gHeld.size() ? gHeld[at]
                                                    : CRGB(0, 0, 0));
             }
         }
-        gHeld = held;
+    }
+    void onEndShowLeds() override {
+        ++gShows;
+        sample();  // time that passed before this show belongs to the old colours
+        gHeld = sent;
         // Parallel WS2812 strips cost the longest strip. Serial outputs take longer.
         gNowMs += longest * 0.03 + 0.3;
         sample();
     }
 };
 }  // namespace frame_dump
-// The event has no colour payload, so replace the two library calls that send a
-// colour without writing it to the LED buffer. Each fills the buffer and shows it.
-void CFastLED::clear(bool writeData) FL_NO_EXCEPT {
-    clearData();
-    if (writeData) show();
-}
+// These library calls send one colour without writing it to the LED buffer, so
+// tell the capture which colour it is and leave the sketch's buffer alone.
 void CFastLED::showColor(const CRGB &color, fl::u8 scale) FL_NO_EXCEPT {
-    fl::vector<CRGB> saved;
-    for (CLEDController *c = CLEDController::head(); c; c = c->next())
-        for (int i = 0; i < c->size(); ++i) saved.push_back(c->leds()[i]);
-    // Strips can share one buffer, so save everything before filling.
-    for (CLEDController *c = CLEDController::head(); c; c = c->next())
-        for (int i = 0; i < c->size(); ++i) c->leds()[i] = color;
+    const CRGB solid = color;
+    frame_dump::gSolid = &solid;
     show(scale);
-    size_t n = 0;
-    for (CLEDController *c = CLEDController::head(); c; c = c->next())
-        for (int i = 0; i < c->size(); ++i) c->leds()[i] = saved[n++];
+    frame_dump::gSolid = nullptr;
+}
+void CFastLED::clear(bool writeData) FL_NO_EXCEPT {
+    if (writeData) showColor(CRGB(0, 0, 0), 0);
+    clearData();
 }
 int main(int argc, char **argv) {
     using namespace frame_dump;
@@ -155,7 +157,7 @@ int main(int argc, char **argv) {
         }
     });
     Capture capture;
-    fl::EngineEvents::addListener(&capture);
+    fl::EngineEvents::addListener(&capture, -1000);  // after the sketch's listeners
     setup();
     // The host driver bit-bangs the LED waveform in real time. Only the colours
     // are needed here, so leave it out.
@@ -370,8 +372,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", type=parse_mode, action="append", help="NAME=CODE")
     parser.add_argument("--png-dir", type=Path, help="Write one space-time PNG per mode")
     args = parser.parse_args(argv, namespace=_Args())
-    if args.fps <= 0 or args.seconds * args.fps < 2 or args.warmup < 0:
-        parser.error("need a positive --fps, at least two frames and --warmup >= 0")
+    # The dump header stores FPS in tenths.
+    if round(args.fps * 10) < 1 or args.seconds * args.fps < 2 or args.warmup < 0:
+        parser.error("need --fps of at least 0.1, two frames and --warmup >= 0")
 
     modes = args.mode or [(args.sketch, "")]
     names = [png_name(name) for name, _ in modes]
