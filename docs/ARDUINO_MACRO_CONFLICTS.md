@@ -74,12 +74,13 @@ double round_impl_double(double value) {
 
 **When to use:** Function definitions or header sections where you need to declare functions with conflicting names.
 
-### Solution 3: Using fl/undef.h (For Headers)
+### Solution 3: Using fl/stl/undef.h (For Headers)
 
-FastLED provides `fl/undef.h` which undefines common conflicting macros:
+FastLED provides `fl/stl/undef.h` which undefines common conflicting macros
+(`min`, `max`, `abs`, `round`, `radians`, `degrees`):
 
 ```cpp
-#include "fl/undef.h"  // Undefines min, max, abs, round
+#include "fl/stl/undef.h"
 
 // Now safe to declare functions with these names
 static T min() { ... }
@@ -88,29 +89,17 @@ static T max() { ... }
 
 **Note:** This permanently removes the macros in that compilation unit. Use push/pop if you need to restore them.
 
-## Files Fixed in This Project
+## Examples in the Tree
 
-The following files were fixed to prevent Arduino macro conflicts:
+Parentheses at call sites:
+- `src/fl/math/traverse_grid.h`
+- `src/fl/math/noise/noise_woryley.cpp.hpp`
+- `src/fl/task/task.cpp.hpp`
+- `src/fl/video/pixel_stream.cpp.hpp`
+- `src/fl/channels/spi/parallel_device.h`
 
-### Using Parentheses for Calls:
-- `src/fl/stl/unordered_map_lru.h` - `(fl::numeric_limits<u32>::max)()`
-- `src/fl/noise_woryley.cpp.hpp` - `(fl::numeric_limits<i32>::max)()`
-- `src/fl/task.cpp.hpp` - `(numeric_limits<uint32_t>::max)()` (2 locations)
-- `src/fl/video/pixel_stream.cpp.hpp` - `(fl::numeric_limits<int32_t>::max)()`
-- `src/fl/channels/spi/parallel_device.h` - Default parameter `(fl::numeric_limits<uint32_t>::max)()`
-- `src/fl/json.cpp.hpp` - Multiple `(max)()` and `(min)()` calls
-- `src/fl/traverse_grid.h` - 8 instances of `(max)()` in ternary expressions
-- `src/platforms/arm/d21/spi_hw_2_samd21.cpp.hpp` - Default parameter
-- `src/platforms/arm/d51/spi_hw_2_samd51.cpp.hpp` - Default parameter
-- `src/platforms/arm/d51/spi_hw_4_samd51.cpp.hpp` - Default parameter
-- `src/platforms/arm/nrf52/spi_hw_2_nrf52.cpp.hpp` - Comparison expressions
-
-### Using Push/Pop Macros:
-- `src/fl/stl/malloc.cpp.hpp` - `abs()` function definition
-- `src/fl/stl/math.cpp.hpp` - `round_impl_float()` and `round_impl_double()` functions
-
-### Already Using Push/Pop:
-- `src/fl/stl/limits.h` - Uses push/pop around numeric_limits definitions
+Push/pop around a function definition:
+- `src/fl/math/math.cpp.hpp` (`round`)
 
 ## Best Practices
 
@@ -125,9 +114,8 @@ The following files were fixed to prevent Arduino macro conflicts:
 
 ## Related Files
 
-- `src/fl/undef.h` - Utility header for undefining conflicting macros
-- `src/fl/stl/limits.h` - Already uses push/pop pattern for numeric_limits definitions
-- `src/third_party/arduinojson/json.h` - Example of macro handling in third-party code
+- `src/fl/stl/undef.h` - Utility header for undefining conflicting macros
+- `src/fl/stl/limits.h` - `#undef`s `min`/`max` before defining `numeric_limits`
 
 ## References
 

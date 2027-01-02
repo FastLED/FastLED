@@ -6,9 +6,9 @@ The automatic parallel output driver enables **seamless parallel LED control** o
 
 - ✅ Works with standard `FastLED.addLeds()` calls
 - ✅ Automatically detects consecutive GPIO pins
-- ✅ Groups them for efficient parallel output (2, 4, or 8 pins)
+- ✅ Groups them for efficient parallel output (batches of 2, 4, or 8 pins)
 - ✅ Runs non-consecutive (independent) strips concurrently on their own lanes (#4620)
-- ✅ Uses the same `ChannelEngineRpPio` (PIO0) owner as the default path and the Channel API
+- ✅ Uses the same `ChannelEngineRpPio` owner as the default path and the Channel API
 
 `FASTLED_RP2040_CLOCKLESS_PIO_AUTO` maps WS2812 `addLeds<>()` onto the same slim bridge as the default path. Consecutive pins with matching LED count and timing are batched into one multi-lane state machine. The old `RectangularDrawBuffer` group manager and CPU transpose step have been removed.
 
@@ -52,26 +52,24 @@ void loop() {
 
 ### Automatic Pin Grouping
 
-When `FastLED.show()` is called, the driver:
+When `FastLED.show()` is called, the engine walks the strips **in the order they were added** and batches adjacent ones:
 
-1. **Collects all registered pins** from `addLeds()` calls
-2. **Sorts pins numerically** (e.g., [5, 2, 4, 3] → [2, 3, 4, 5])
-3. **Detects consecutive runs**:
-   - [2, 3, 4, 5] → Single 4-pin group
-   - [2, 3, 5, 6] → Two 2-pin groups
-   - [2, 5, 10] → Three independent single-lane strips (still concurrent)
-4. **Batches** consecutive pins with matching length and timing into one multi-lane PIO state machine
-5. **Outputs all lanes** through `ChannelEngineRpPio` on PIO0
+1. The next strip joins the batch only if its pin is exactly one higher than the previous one and it has the same timing and byte count
+2. A run is cut to the largest of 8, 4, 2 or 1 lanes; the remaining strips start the next batch
+3. Each batch is one PIO state machine and DMA job. Up to 4 jobs run at once; further jobs wait for a free slot
+
+Add strips in ascending pin order so that they can be batched.
 
 ### Parallel Group Sizes
 
-| Consecutive Pins | Group Size | PIO Output Mode |
-|------------------|------------|-----------------|
-| 2 pins | 2-lane parallel | Multi-lane SM |
-| 3 pins | 3-lane batch | Multi-lane SM |
-| 4 pins | 4-lane parallel | Multi-lane SM |
-| 5-7 pins | 5- to 7-lane batch | Multi-lane SM |
-| 8+ pins | 8-lane parallel | Multi-lane SM |
+| Consecutive Pins | Batches |
+|------------------|---------|
+| 2 | 2 lanes |
+| 3 | 2 + 1 |
+| 4 | 4 lanes |
+| 5 | 4 + 1 |
+| 6 | 4 + 2 |
+| 8 | 8 lanes |
 
 Non-consecutive pins become independent lanes that still run concurrently (#4620).
 
@@ -79,13 +77,13 @@ Non-consecutive pins become independent lanes that still run concurrently (#4620
 
 ```cpp
 // Pins: 2, 3, 4, 5, 10, 11, 15
-FastLED.addLeds<WS2812, 2>(...);  // ┐
-FastLED.addLeds<WS2812, 3>(...);  // ├─ Group 1: 4-lane parallel (GPIO 2-5)
-FastLED.addLeds<WS2812, 4>(...);  // │
-FastLED.addLeds<WS2812, 5>(...);  // ┘
-FastLED.addLeds<WS2812, 10>(...); // ┬─ Group 2: 2-lane parallel (GPIO 10-11)
-FastLED.addLeds<WS2812, 11>(...); // ┘
-FastLED.addLeds<WS2812, 15>(...); // ── Group 3: Sequential (GPIO 15 alone)
+FastLED.addLeds<WS2812, 2, GRB>(...);  // ┐
+FastLED.addLeds<WS2812, 3, GRB>(...);  // ├─ Group 1: 4-lane parallel (GPIO 2-5)
+FastLED.addLeds<WS2812, 4, GRB>(...);  // │
+FastLED.addLeds<WS2812, 5, GRB>(...);  // ┘
+FastLED.addLeds<WS2812, 10, GRB>(...); // ┬─ Group 2: 2-lane parallel (GPIO 10-11)
+FastLED.addLeds<WS2812, 11, GRB>(...); // ┘
+FastLED.addLeds<WS2812, 15, GRB>(...); // ── Group 3: Single lane (GPIO 15 alone)
 ```
 
 **Resources Used:**
@@ -138,14 +136,7 @@ GPIO 1, 3, 5     (non-consecutive - independent lanes, run concurrently)
 
 ### Frame Rate
 
-**WS2812B timing limits:**
-- 100 LEDs × 4 strips = ~12 ms per frame
-- **Maximum ~83 FPS** (timing limited, not CPU limited)
-
-**Practical frame rates:**
-- 50 FPS: 20 ms delay (recommended)
-- 60 FPS: 16.7 ms delay
-- 83 FPS: No delay (WS2812 timing limit)
+WS2812B sends one LED in about 30 µs, so a 100-LED batch takes about 3 ms plus the reset gap, however many lanes it has. Frame rate is limited by the longest job, not by the total LED count, as long as the jobs run concurrently.
 
 ### Memory Usage
 
@@ -158,15 +149,12 @@ Pixel buffers are owned by the channel engine: roughly one encoded buffer per mu
 
 ### Resource Usage
 
-**Per parallel group:**
-- 1 PIO state machine (from 8 available: 2 PIOs × 4 SMs)
-- 1 DMA channel (from 12 available)
-- ~32 PIO instructions for timing program
+**Per batch:**
+- 1 PIO state machine (2 PIOs × 4 SMs on RP2040, 3 × 4 on RP2350)
+- 1 DMA channel
+- a short PIO program
 
-**Example: 4-pin + 2-pin + 1-pin groups:**
-- 2 PIO state machines for the 4-pin and 2-pin batches
-- 2 DMA channels
-- plus 1 more SM + DMA channel for the 1-pin lane
+**Example: pins 2-5, 10-11 and 15:** three batches, each with its own state machine and DMA channel.
 
 ## Usage
 
@@ -204,24 +192,22 @@ void loop() {
 
 2. **Maximum 12 DMA channels** (shared with other peripherals)
    - Each parallel group uses 1 DMA channel
-   - Sequential groups may share resources
+   - Jobs beyond the 4 concurrent slots wait their turn
 
-3. **Maximum 8 PIO state machines** (2 PIOs × 4 SMs)
+3. **PIO state machines** (8 on RP2040, 12 on RP2350)
    - Each parallel group uses 1 SM
    - Shared with other PIO-based features (SPI, I2C, etc.)
 
 ### Software Constraints
 
-1. **Variable strip lengths supported** but padded to maximum
-   - If strips have different LED counts, all are padded to the longest
-   - Example: [50, 100, 75] LEDs → all padded to 100 LEDs internally
+1. **Variable strip lengths supported**, but strips with different byte counts are not batched together (no padding)
 
 2. **RGBW mode fully supported** ✅
    - RGBW uses 4 bytes per LED vs 3 for RGB
    - Buffer sizes increase accordingly (4 bytes vs 3 bytes per LED)
-   - Mixed RGB/RGBW strips in same parallel group supported (see RGBW section below)
+   - RGB and RGBW strips are not batched together (see RGBW section below)
 
-3. **Sequential fallback** uses the same timing-safe PIO/DMA engine in
+3. **Unbatched strips** use the same timing-safe PIO/DMA engine in
    single-lane mode, so mixed consecutive/non-consecutive layouts remain fully
    functional.
 
@@ -229,7 +215,7 @@ void loop() {
 
 ### "Failed to claim PIO state machine"
 
-**Cause:** All 8 PIO state machines are in use by other peripherals.
+**Cause:** All PIO state machines are in use.
 
 **Solutions:**
 - Reduce number of parallel groups (use fewer consecutive pins)
@@ -275,7 +261,7 @@ void setup() {
 }
 
 void addMoreStrips() {
-    // Add more strips later (auto-regroups on next show())
+    // Add more strips later (regrouped on next show())
     FastLED.addLeds<WS2812, 4, GRB>(leds3, 100);
     FastLED.addLeds<WS2812, 5, GRB>(leds4, 100);
     // Next FastLED.show() will detect 4-pin group
@@ -327,45 +313,11 @@ void setup() {
 
 #### Mixed RGB and RGBW Strips
 
-You can mix RGB and RGBW strips in the same parallel group:
-
-```cpp
-CRGB rgb_leds[100];
-CRGB rgbw_leds[100];
-
-void setup() {
-    // GPIO 2: RGB strip (WS2812)
-    FastLED.addLeds<WS2812, 2, GRB>(rgb_leds, 100);
-
-    // GPIO 3: RGBW strip (SK6812)
-    FastLED.addLeds<WS2812, 3, GRB>(rgbw_leds, 100).setRgbw(RgbwDefault());
-
-    // These will be grouped for parallel output
-}
-```
-
-**Important:** When mixing RGB and RGBW strips in a parallel group:
-- The entire group operates in RGBW mode (4 bytes per LED)
-- RGB strips have their W channel set to 0 (no visible effect)
-- This simplifies hardware configuration (single PIO program per group)
-- Slight memory overhead for RGB strips, but negligible in practice
+You can use RGB and RGBW strips in the same sketch, but they are sent as separate jobs because their byte counts differ (3 vs 4 bytes per LED).
 
 #### RGBW Performance
 
-**Frame time impact:**
-- RGBW: ~33% more data to transfer (4 bytes vs 3)
-- PIO timing: ~1.25 µs per byte (WS2812 protocol)
-- 100 RGBW LEDs: ~500 µs vs ~375 µs for RGB
-
-### Debug Output
-
-Enable FastLED debug output to see grouping decisions:
-
-```cpp
-#define FASTLED_DEBUG_LEVEL 1
-#define FASTLED_RP2040_CLOCKLESS_PIO_AUTO 1
-#include <FastLED.h>
-```
+RGBW sends about 33% more data than RGB. At about 1.25 µs per bit, 100 LEDs take about 4 ms for RGBW and 3 ms for RGB.
 
 ## Technical Details
 
@@ -373,14 +325,14 @@ Enable FastLED debug output to see grouping decisions:
 
 1. **User calls FastLED.show()**
 2. Each `addLeds<>()` controller is a `fl::SlimBridgeController` that enqueues a channel onto `ChannelEngineRpPio`
-3. The engine batches consecutive pins with matching length and timing into multi-lane state machines
+3. The engine batches adjacently added strips on consecutive pins with matching length and timing
 4. Output starts via PIO + DMA, and independent batches run concurrently
 
 ### Architecture Diagram
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
-│ User Code: FastLED.addLeds<WS2812, PIN>()                       │
+│ User Code: FastLED.addLeds<WS2812, PIN, GRB>()                  │
 └──────────────────┬───────────────────────────────────────────────┘
                    │
                    ▼
@@ -390,7 +342,7 @@ Enable FastLED debug output to see grouping decisions:
                    │
                    ▼
 ┌──────────────────────────────────────────────────────────────────┐
-│ ChannelEngineRpPio (PIO0, shared with Channel API)              │
+│ ChannelEngineRpPio (shared with Channel API)                    │
 │ - Batches consecutive pins w/ matching length + timing          │
 │ - One multi-lane SM + DMA per batch; batches run concurrently   │
 └─────────────────────────────────────────────────────────────────┘

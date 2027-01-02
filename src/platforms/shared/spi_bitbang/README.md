@@ -20,12 +20,12 @@ providers and are not covered by that workaround.
 
 FastLED provides two software SPI implementations using the same bit-banging logic:
 
-1. **ISR-based SPI** (`*_isr_*.hpp`): Async execution via timer interrupts
+1. **ISR-based SPI** (`spi_isr_*.h`): Async execution via timer interrupts
    - Non-blocking operation (main thread remains responsive)
    - Uses timer ISR to drive bit-banging at ~1.6MHz
    - Good for complex applications with multiple concurrent tasks
 
-2. **Blocking SPI** (`*_blocking_*.hpp`): Inline execution on main thread
+2. **Blocking SPI** (`spi_block_*.h`): Inline execution on main thread
    - Simpler API (no ISR setup/teardown)
    - Lower overhead (no interrupt context switching)
    - Better timing precision (no interrupt jitter)
@@ -77,6 +77,8 @@ Both implementations share the **same bit-banging logic** and **256-entry LUT de
 | 2-way | 2 (D0-D1) | 1 | `SpiIsr2` | `spi_isr_2.h` |
 | 4-way | 4 (D0-D3) | 1 | `SpiIsr4` | `spi_isr_4.h` |
 | 8-way | 8 (D0-D7) | 1 | `SpiIsr8` | `spi_isr_8.h` |
+| 16-way | 16 | 1 | `SpiIsr16` | `spi_isr_16.h` |
+| 32-way | 32 | 1 | `SpiIsr32` | `spi_isr_32.h` |
 
 ### Blocking Implementations (Inline, Main Thread)
 
@@ -86,6 +88,12 @@ Both implementations share the **same bit-banging logic** and **256-entry LUT de
 | 2-way | 2 (D0-D1) | 1 | `SpiBlock2` | `spi_block_2.h` |
 | 4-way | 4 (D0-D3) | 1 | `SpiBlock4` | `spi_block_4.h` |
 | 8-way | 8 (D0-D7) | 1 | `SpiBlock8` ✨ | `spi_block_8.h` ✨ |
+| 16-way (only D0-D7 carry data) | 16 | 1 | `SpiBlock16` | `spi_block_16.h` |
+| 32-way (unusable on single-bank targets) | 32 | 1 | `SpiBlock32` | `spi_block_32.h` |
+
+`SpiBlock16` sends one byte per step, so lanes 8-15 are always driven low.
+`SpiBlock32::setPinMapping()` always returns `false` on single-bank targets, since
+32 data pins leave no pin for the clock. See [Pin mapping rules](#pin-mapping-rules).
 
 ### When to Use Each Width
 
@@ -113,7 +121,7 @@ Both implementations share the **same bit-banging logic** and **256-entry LUT de
 
 ### ISR Implementation
 - **`spi_isr_engine.h`** - C interface for ISR driver (formerly `fl_parallel_spi_isr_rv.h`)
-- **`spi_isr_engine.cpp`** - RISC-V optimized ISR implementation
+- **`spi_isr_engine.cpp.hpp`** - RISC-V optimized ISR implementation
 - **`spi_isr_1.h`** - 1-way ISR wrapper (formerly `parallel_spi_isr_single_esp32c3.hpp`)
 - **`spi_isr_2.h`** - 2-way ISR wrapper (formerly `parallel_spi_isr_dual_esp32c3.hpp`)
 - **`spi_isr_4.h`** - 4-way ISR wrapper (formerly `parallel_spi_isr_quad_esp32c3.hpp`)
@@ -127,12 +135,12 @@ Both implementations share the **same bit-banging logic** and **256-entry LUT de
 
 ### Platform Support
 - **`spi_platform.h`** - Platform abstraction layer (ESP32 vs host)
-- **`../esp/32/spi_platform_esp32.cpp`** - ESP32 platform-specific implementation
+- **`../../esp/32/drivers/spi/spi_platform_esp32.cpp.hpp`** - ESP32 platform-specific implementation
 
 ### Host Simulation (Testing)
 - **`host_sim.h`** - Host simulation API (formerly `fl_parallel_spi_host_sim.h`)
-- **`host_sim.cpp`** - Ring buffer capture for GPIO events
-- **`host_timer.cpp`** - Timer simulation for testing
+- **`host_sim.cpp.hpp`** - Ring buffer capture for GPIO events
+- **`host_timer.cpp.hpp`** - Timer simulation for testing
 
 ## 🚀 Usage Examples
 
@@ -297,66 +305,16 @@ Both ISR and blocking implementations include **host simulation** for testing on
 
 ### Running Tests
 
+Unit tests for this folder live in `tests/unit/platforms/shared/spi_bitbang/` (pin mapping, platform layer, software SPI).
+
 ```bash
-# Blocking SPI tests (18 test cases total)
-uv run test.py test_spi_blocking  # All blocking variants (single/dual/quad)
-
-# ISR-based SPI tests (26 test cases total)
-uv run test.py test_parallel_spi_isr_single  # 1-way ISR tests (10 test cases)
-uv run test.py test_parallel_spi_isr_dual    # 2-way ISR tests (9 test cases)
-uv run test.py test_parallel_spi_isr_quad    # 4-way ISR tests (7 test cases)
-
-# Test coverage includes:
-# - Basic transmission
-# - Clock toggling verification
-# - Data pattern verification (all fundamental patterns)
-# - Multi-byte sequences
-# - Edge cases (zero bytes, max bytes, etc.)
-# - LUT initialization correctness
-# - Multiple pin configurations
+bash test spi_pin_mapping
+bash test spi_platform
 ```
-
-### Test Files
-
-**Blocking SPI Tests:**
-- **`tests/test_spi_blocking.cpp`** - 18 test cases covering all blocking variants
-  - 5 single-lane tests
-  - 6 dual-lane tests
-  - 7 quad-lane tests
-
-**ISR-Based SPI Tests:**
-- **`tests/test_parallel_spi_isr_single.cpp`** - 10 test cases for 1-way ISR
-- **`tests/test_parallel_spi_isr_dual.cpp`** - 9 test cases for 2-way ISR
-- **`tests/test_parallel_spi_isr_quad.cpp`** - 7 test cases for 4-way ISR
 
 ## 📖 Examples
 
-Complete Arduino examples are provided for both ISR and blocking implementations:
-
-### Blocking SPI Examples (Simple, Inline Execution)
-- **`examples/SpecialDrivers/ESP/ParallelSPI/Esp32C3_SingleSPI_Blocking/`** - 1-way blocking
-- **`examples/SpecialDrivers/ESP/ParallelSPI/Esp32C3_DualSPI_Blocking/`** - 2-way blocking
-- **`examples/SpecialDrivers/ESP/ParallelSPI/Esp32C3_QuadSPI_Blocking/`** - 4-way blocking
-
-Each blocking example demonstrates:
-- Pin configuration display
-- Test pattern data (all fundamental bit patterns)
-- Simple `transmit()` call
-- Transmission timing measurement
-- Effective bit rate calculation
-
-### ISR-Based SPI Examples (Async, Non-Blocking)
-- **`examples/SpecialDrivers/ESP/ParallelSPI/Esp32C3_SingleSPI_ISR/`** - 1-way ISR
-- **`examples/SpecialDrivers/ESP/ParallelSPI/Esp32C3_DualSPI_ISR/`** - 2-way ISR
-- **`examples/SpecialDrivers/ESP/ParallelSPI/Esp32C3_QuadSPI_ISR/`** - 4-way ISR
-- **`examples/SpecialDrivers/ESP/ParallelSPI/Esp32C3_SPI_ISR/`** - 8-way ISR
-
-Each ISR example includes:
-- Pin configuration display
-- Test data initialization
-- ISR setup and execution
-- Transfer completion monitoring
-- Optional GPIO event log validation (define `FL_SPI_ISR_VALIDATE`)
+There are no dedicated ISR or blocking driver examples. The usage snippets above are the reference.
 
 ## 🔧 Technical Details
 
@@ -422,35 +380,7 @@ GPIO writes are abstracted through macros that select ESP32 hardware or host sim
 
 ## 🔄 Relationship to Hardware SPI
 
-### SPIBusManager Hierarchy
-
-FastLED's `SPIBusManager` automatically selects the best SPI implementation:
-
-1. **Hardware SPI Preferred** (when available):
-   - ESP32-P4: Hardware Octal-SPI for up to 8 devices (IDF 5.0+)
-   - ESP32-S3: Hardware Quad-SPI for 3-4 devices
-   - ESP32-C3: Hardware Dual-SPI for 2 devices
-   - ESP32: Hardware Single-SPI for 1 device
-
-2. **Software ISR Fallback** (when needed):
-   - Hardware unavailable on platform
-   - Hardware initialization fails
-   - All hardware SPI buses exhausted
-   - Manual override for testing
-
-### Hardware Octal-SPI (ESP32-P4 + IDF 5.0+)
-
-The ESP32-P4 supports **hardware octal-SPI** for driving up to 8 parallel LED strips simultaneously via DMA. This is ~40× faster than software implementations with zero CPU usage during transmission.
-
-**Key Differences from Software Implementations:**
-- **Performance**: DMA-accelerated, completes 8×100 LED strips in <500µs
-- **CPU Usage**: 0% during transmission (vs. 100% for blocking, or ISR overhead)
-- **Platform**: ESP32-P4 only with IDF 5.0+ (older platforms use software fallback)
-- **Implementation**: Located in `src/platforms/esp/32/spi_hw_8_esp32.cpp` and `src/platforms/shared/spi_transposer.*`
-
-For detailed hardware octal-SPI information, see:
-- `src/platforms/esp/32/README.md` - Hardware octal-SPI overview
-- `src/platforms/shared/README.md` - Transposer infrastructure
+These drivers are separate from the hardware `SpiHwN` interfaces in `platforms/shared/`. See the capability matrix in [`../../readme.md`](../../readme.md) for which platforms register hardware SPI, and `src/platforms/shared/README.md` for the transposer.
 
 ### Primary Use Cases for Software ISR
 
@@ -459,42 +389,14 @@ For detailed hardware octal-SPI information, see:
 3. **Fallback**: When hardware SPI unavailable
 4. **Low-level debugging**: Inspect GPIO events with ring buffer
 
-## 📚 Additional Documentation
-
-- **`LOOP.md`** (project root) - Project iteration loop and task tracking
-- **`FEATURE_QUAD_SPI_EXTRA.md`** - Hardware Quad-SPI design documentation
-- **`TASK.md`** - QEMU infrastructure and testing
-
-## 🏆 Success Metrics
-
-### ISR-Based Implementation
-- ✅ **26 unit tests passing** across all ISR widths (1/2/4/8-way)
-- ✅ **4 complete implementations** (single/dual/quad/octo)
-- ✅ **Host simulation working** with ring buffer capture
-- ✅ **Examples created** for all ISR widths
-
-### Blocking Implementation
-- ✅ **18 unit tests passing** across all blocking widths (1/2/4-way)
-- ✅ **3 complete implementations** (single/dual/quad)
-- ✅ **Host simulation compatibility** with same test infrastructure
-- ✅ **Examples created** for all blocking widths
-
-### Combined
-- ✅ **44 total unit tests** validating both implementations
-- ✅ **7 complete driver variants** (4 ISR + 3 blocking)
-- ✅ **Shared bit-banging logic** between ISR and blocking
-- ✅ **Both implementations coexist** peacefully
-
 ## 🤝 Contributing
 
 When adding new width variants or modifying implementations:
 
-1. Ensure all tests pass:
-   - `uv run test.py test_spi_blocking` (blocking variants)
-   - `uv run test.py test_parallel_spi_isr_*` (ISR variants)
+1. Run the tests listed under "Running Tests"
 2. Follow existing code patterns:
-   - ISR: See `parallel_spi_isr_quad_esp32c3.hpp` as reference
-   - Blocking: See `parallel_spi_blocking_quad.hpp` as reference
+    - ISR: see `spi_isr_4.h`
+    - Blocking: see `spi_block_4.h`
 3. Update this README with any architectural changes
 4. Add unit tests for new functionality
 
@@ -525,15 +427,9 @@ When adding new width variants or modifying implementations:
 **ISR Advantages:**
 - Main thread remains responsive
 - Good for multi-tasking applications
-- Well-tested in production
 
 **Blocking Advantages:**
 - Simpler to understand and use
 - Lower CPU overhead
 - More predictable timing
 - Easier to debug
-
----
-
-**Last Updated**: 2025-10-13
-**Status**: Production Ready ✅ (Both ISR and Blocking Implementations)

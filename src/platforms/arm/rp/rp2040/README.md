@@ -7,15 +7,15 @@ Raspberry Pi Pico (RP2040) support.
 - `fastpin_arm_rp2040.h`: Pin helpers.
 - `rp2040_pin.h`: SIO pin template and software SPI policy, free of SDK includes so a host test can compile it.
 - `clockless_arm_rp2040.h`: Clockless driver using PIO.
-- `pio_asm.h`, `pio_gen.h`: PIO assembly and program generator for T1/T2/T3‑tuned clockless output.
+- `../rpcommon/pio_asm.h`, `../rpcommon/pio_gen.h`: PIO assembly and program generator for T1/T2/T3‑tuned clockless output.
 - `led_sysdefs_arm_rp2040.h`: System defines for RP2040.
-- `spi_hw_2_rp2040.cpp`: Dual-lane (2-bit) parallel SPI driver using PIO + DMA.
-- `spi_hw_4_rp2040.cpp`: Quad-lane (4-bit) parallel SPI driver using PIO + DMA.
-- `spi_hw_8_rp2040.cpp`: Octal-lane (8-bit) parallel SPI driver using PIO + DMA.
+- `../rpcommon/spi_hw_2_rp.cpp.hpp`: Dual-lane (2-bit) parallel SPI driver using PIO + DMA.
+- `../rpcommon/spi_hw_4_rp.cpp.hpp`: Quad-lane (4-bit) parallel SPI driver using PIO + DMA.
+- `../rpcommon/spi_hw_8_rp.cpp.hpp`: Octal-lane (8-bit) parallel SPI driver using PIO + DMA.
 
 Notes:
 - Uses PIO program assembled at runtime; ensure T1/T2/T3 match LED timing.
- - `clockless_arm_rp2040.h` configures wrap targets and delays via `pio_gen.h`; changes to timing require regenerating the program.
+ - `../rpcommon/clockless_rp_pio.h` and the PIO channel engine use `pio_gen.h` for wrap targets and delays; changes to timing require regenerating the program.
 
 ## Automatic Parallel Clockless Output (NEW!)
 
@@ -53,8 +53,8 @@ void loop() {
 ### How It Works
 
 The driver automatically:
-1. Routes each WS2812 `addLeds()` through the slim bridge onto `ChannelEngineRpPio` (PIO0), the same engine the default path uses
-2. Batches consecutive pins with matching length and timing into one multi-lane state machine
+1. Routes each WS2812 `addLeds()` through the slim bridge onto `ChannelEngineRpPio`, the same engine the default path uses
+2. Batches strips added in ascending consecutive-pin order with matching length and timing into one multi-lane state machine
 3. Runs independent strips concurrently (#4620)
 
 The old `RectangularDrawBuffer` group manager and transpose step have been removed.
@@ -93,7 +93,7 @@ Unlike traditional hardware SPI controllers that only support single-lane operat
 - **PIO-based**: Each SPI controller uses one PIO state machine to drive multiple data pins synchronously
 - **DMA transfers**: Non-blocking asynchronous data transfers using dedicated DMA channels
 - **Clock generation**: Configurable SPI clock frequency (up to 25 MHz)
-- **Two controllers**: SPI0 and SPI1 (two independent PIO state machines available)
+- **Two logical buses per width**: bus 0 and bus 1 are registered for each of `SpiHw2`, `SpiHw4` and `SpiHw8`; each active one needs its own PIO state machine
 
 ### Pin Requirements
 
@@ -122,21 +122,26 @@ Each active SPI controller allocates:
 
 ```cpp
 #include <FastLED.h>
+#include "platforms/shared/spi_hw_2.h"
 
 // Configure dual-lane SPI for 2 LED strips
-SpiHw2::Config config;
-config.bus_num = 0;           // Use SPI0 (PIO state machine 0)
+fl::SpiHw2::Config config;
+config.bus_num = 0;               // Logical bus 0
 config.clock_speed_hz = 4000000;  // 4 MHz
-config.sck_pin = 2;           // Clock pin
-config.data_pins[0] = 3;      // First strip data pin
-config.data_pins[1] = 4;      // Second strip data pin
+config.clock_pin = 2;             // Clock pin
+config.data0_pin = 3;             // First strip data pin
+config.data1_pin = 4;             // Second strip data pin (must be data0_pin + 1)
 
-auto controllers = SpiHw2::getAll();
+const auto& controllers = fl::SpiHw2::getAll();
 if (!controllers.empty()) {
     controllers[0]->begin(config);
-    // Ready to transmit data
+    // The controller is configured
 }
 ```
+
+**Known limitation:** `acquireDMABuffer()` currently returns a buffer that
+`transmit()` does not read, so data written to it is not sent
+(`../rpcommon/spi_hw_2_rp.cpp.hpp`).
 
 ### Performance Characteristics
 
@@ -149,12 +154,12 @@ if (!controllers.empty()) {
 
 - **RP2040** (Raspberry Pi Pico): Fully supported
 - **RP2350** (Raspberry Pi Pico 2): Fully supported
-- Platform detection uses `PICO_RP2040` and `PICO_RP2350` macros
+- Platform detection uses the `PICO_RP2040` / `ARDUINO_ARCH_RP2040` and `PICO_RP2350` / `ARDUINO_ARCH_RP2350` macros
 
 ### Limitations
 
 - Data pins must be consecutive GPIO numbers for multi-lane modes
-- Maximum 2 independent controllers (limited by PIO state machine availability)
+- Two registered buses per lane width; concurrent use is limited by free PIO state machines and DMA channels
 - PIO program space is shared with other PIO-based features (e.g., clockless LED drivers)
 
 ## Optional feature defines

@@ -1,5 +1,7 @@
 # Remote Stream I/O Investigation
 
+> Status: historical; the recommended `RpcStream` / `attachStream()` design did not ship. `fl::Remote` takes `RequestSource`/`ResponseSink` callbacks instead, and does have `pull()` and `push()` (from its `fl::Server` base); serial factories are in [fl/remote/transport/serial.h](../src/fl/remote/transport/serial.h).
+
 ## Current State
 
 ### Problems
@@ -253,7 +255,7 @@ size_t Remote::update(u32 currentTimeMs) {
 ```cpp
 void setup() {
     Serial.begin(115200);
-    FastLED.addLeds<WS2812, DATA_PIN>(leds, NUM_LEDS);
+    FastLED.addLeds<WS2812, DATA_PIN, GRB>(leds, NUM_LEDS);
 
     // Register functions
     remote.bind("setLed", [](int i, int r, int g, int b) {

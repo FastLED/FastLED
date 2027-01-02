@@ -2,6 +2,8 @@
 
 Teensy 3.0/3.1/3.2 support (MK20DX family).
 
+The `clockless_arm_k20.h`, `fastled_arm_k20.h`, `fastpin_arm_k20.h`, `fastspi_arm_k20.h` and `led_sysdefs_arm_k20.h` files in this directory are compatibility shims. The implementations live in [`../teensy/teensy31_32/`](../teensy/teensy31_32/README.md).
+
 ## Files (quick pass)
 - `fastled_arm_k20.h`: Aggregator; includes pin/SPI/clockless and helper controllers.
 - `fastpin_arm_k20.h`: Pin helpers.
@@ -15,11 +17,11 @@ Teensy 3.0/3.1/3.2 support (MK20DX family).
 
 Notes:
 - DWT cycle counter is used for precise timing; interrupt windows are checked to punt frames when overrun.
- - Consider `FASTLED_ALLOW_INTERRUPTS=1` for responsiveness; long ISRs risk jitter and retries.
+ - `FASTLED_ALLOW_INTERRUPTS` defaults to `1`; long ISRs risk jitter and retries.
 
 ## Optional feature defines
 
-- **`FASTLED_USE_PROGMEM`**: Default `1` on some Teensy3 cores.
+- **`FASTLED_USE_PROGMEM`**: Default `1`.
 - **`FASTLED_ALLOW_INTERRUPTS`**: Default `1`. Enables `FASTLED_ACCURATE_CLOCK`.
 
 Place defines before including `FastLED.h`.

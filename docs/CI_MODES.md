@@ -11,9 +11,9 @@ requests, the merge queue and pushes to `master`:
 
 | Changed files | Boards built |
 |---|---|
-| One platform's directory, e.g. `src/platforms/esp/32` | That platform's board only |
+| One platform's directory, e.g. `src/platforms/esp/32` | That platform's board only (files directly in `src/platforms/esp/` build `esp32s3` and `esp8266`) |
 | Several platforms' directories | One board for each |
-| Shared code: `src/fl`, any other `src/`, `examples/`, `src/platforms/shared`, `src/platforms/arm/common` | `uno` only |
+| Shared code: `src/fl`, any other `src/`, `examples/`, `src/platforms/shared`, `src/platforms/arm/common`, build files such as `library.json` and `CMakeLists.txt` | `uno` only |
 | A path under `src/` that the table does not know | `uno` only |
 | Docs, tests, CI and agent files; host-only code (`stub`, `wasm`, `posix`, `win`, `apple`) | None |
 
@@ -79,7 +79,9 @@ The binaries are never run, so CI does not catch a test that compiles for
 Windows but fails there: wrong paths, file locking, threads, sockets, timing,
 or a crash. Run `bash test` on a Windows machine to find those.
 
-An internal PR labeled `ci-full` runs all 109 jobs in 90 selected workflows.
+An internal PR labeled `ci-full` runs every job in the selector catalog. The
+label buys one run: `ci-labels.yml` removes it as soon as it is applied, so
+re-add it to request another.
 It also re-runs complete native Linux and hosted Intel+Apple Silicon macOS unit
 suites, the full Linux Python suite, and Linux/macOS example suites, and
 compiles all of it for Windows, on the same merge result. `labeled`/`unlabeled` retrigger these
@@ -108,9 +110,10 @@ metadata and never select jobs. Fork PRs cannot execute board or selection
 jobs.
 
 `master` merges through a GitHub merge queue. `CI summary` in `ci-labels.yml`
-is the one required check: on PRs it covers label and catalog validation, and on
-`merge_group` it also covers the Linux native smoke run, its Windows compile, and
-Linux `CompileTests` against the exact merge result. Fork PRs skip `validate`, so a green `CI summary`
+is the one required check: on PRs it covers label and catalog validation and the
+boards the change builds, and on `merge_group` it also covers the Linux native
+smoke run, its Windows compile, Linux `CompileTests` against the exact merge
+result, and a check for unresolved CodeRabbit threads. Fork PRs skip `validate`, so a green `CI summary`
 on a fork PR does not confirm label or catalog validation. Add labels before
 enqueueing to get broader PR coverage; labels do not expand the queue run.
 
@@ -128,7 +131,7 @@ ESP32-S3 timeout after its compilation succeeded, so it was not a full pass.
 The selected native smoke subset further reduces routine cost, but remains a
 measured candidate, not acceptance. The final exact-SHA ordinary PR and
 `master` events must each use <10% of their matched *full* event's raw
-runner-minutes before the pilot can merge. The full event
+runner-minutes for the pilot to be accepted. The full event
 must prove every selected cell and every hosted Mac variant on that same SHA.
 `tests/meson.build` currently names three serial tests, but only
 `channel_driver_uart` is live; the custom streaming runner does not consume

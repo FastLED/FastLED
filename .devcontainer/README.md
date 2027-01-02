@@ -7,7 +7,7 @@ This devcontainer configuration enables running FastLED development in the cloud
 ### GitHub Codespaces
 
 1. Navigate to the [FastLED repository](https://github.com/FastLED/FastLED)
-2. Click **Code** → **Codespaces** → **Create codespace on main**
+2. Click **Code** → **Codespaces** → **Create codespace on master**
 3. Wait 2-3 minutes for the container to build
 4. Start developing! All dependencies are pre-installed
 
@@ -39,9 +39,10 @@ uv run test.py
 uv run test.py --cpp
 
 # Run QEMU emulation via fbuild's native runner
-uv run ci/stage_fbuild_project.py --board esp32s3 --example Blink --define FASTLED_ESP32_IS_QEMU
+uv run ci/stage_fbuild_project.py --board esp32s3 --example BlinkParallel \
+  --define FASTLED_ESP32_IS_QEMU --build-dir .build/fbuild/esp32s3
 uv run fbuild test-emu --emulator qemu --environment esp32s3 --timeout 120 \
-  --halt-on-success 'Blink setup complete - starting blink loop' \
+  --halt-on-success 'Initialized 4 LED strips with 256 LEDs each' \
   --halt-on-error 'Guru Meditation|abort\(\)|Backtrace:|TEST_SUITE_COMPLETE: FAIL|QEMU_LCD_CLOCKLESS_REGISTRATION: FAIL' \
   .build/fbuild/esp32s3
 
@@ -53,7 +54,7 @@ uv run ci/ci-compile.py esp32s3 --examples Blink
 bash lint
 
 # Compile WASM
-uv run ci/wasm_compile.py examples/Blink --just-compile
+uv run ci/wasm_compile.py examples/Blink
 ```
 
 ## Hardware Limitations

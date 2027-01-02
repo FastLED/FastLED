@@ -10,7 +10,9 @@ The FastLED library includes a powerful cli that can compile to any device. It w
 
 The FastLED compiler cli can be invoked at the project root.
 
-```bash (MacOS/Linux, windows us git-bsh or compile.bat)
+On macOS and Linux run these in a shell. On Windows use git-bash or `compile.bat`.
+
+```bash
 git clone https://github.com/fastled/fastled
 cd fastled
 ./compile uno  # Compiles Blink by default (linux/macos/git-bash)
@@ -26,7 +28,7 @@ cd fastled
 # for compiling + running unit tests via ./test. The compiler (soldr's
 # clang on Linux, clang-tool-chain on macOS and Windows) will be
 # automatically installed when you run the tests.
-````
+```
 
 
 ### Testing platforms and examples
@@ -97,127 +99,17 @@ This will:
 
 *Changes in non platform specific code can be tested quickly in our webcompiler by invoking the script `./wasm` at the project root*
 
-## VSCode Debugging Guide
+## Debugging
 
-FastLED includes comprehensive VSCode debugging support with LLDB and Clang-generated debug symbols, providing professional-grade step-through debugging capabilities for the test suite.
+FastLED has built-in crash handlers that print stack traces with function names and line numbers, and in many cases that output is enough. When a test fails, re-run it in debug mode, which enables the address, leak and undefined-behavior sanitizers:
 
-**Note:** FastLED also includes built-in crash handlers that automatically provide excellent stack traces with function names, line numbers, and full call stacks. For many debugging scenarios, the automatic crash output is sufficient.
-
-### Quick Start
-
-1. **Prerequisites**: Ensure you have VSCode with the C/C++ extension installed
-2. **Open a test file**: e.g., `tests/test_allocator.cpp`
-3. **Set breakpoints**: Click the left margin next to line numbers
-4. **Press F5**: Automatically debugs the corresponding test executable
-5. **Debug**: Use F10 (step over), F11 (step into), F5 (continue)
-
-### Available Debug Configurations
-
-#### 🎯 **"Debug FastLED Test (Current File)"** ⭐ *Most Common*
-- **When to use**: When you have any test file open (e.g., `test_allocator.cpp`)
-- **What it does**: Automatically detects and debugs the corresponding test executable
-- **How to use**: Open any `test_*.cpp` file and press `F5`
-
-#### 🔧 **Specific Test Configurations**
-- **"Debug test_allocator"** - Memory allocation and deallocation debugging
-- **"Debug test_math"** - Mathematical functions and color calculations
-- **"Debug test_fastled"** - Core FastLED functionality and API
-- **"Debug test_hsv16"** - Color space conversions and accuracy
-- **"Debug test_corkscrew"** - LED layout and geometric calculations
-
-#### 🎛️ **Advanced Configurations**
-- **"Debug with Specific Test Filter"** - Run only specific test cases
-  - Example: Filter "allocator_inlined" to debug only those tests
-- **"Debug with Custom Args"** - Pass custom command-line arguments
-  - Example: `--verbose`, `--list-test-cases`, etc.
-
-### Debugging Features
-
-#### Step Commands
-- **F5**: Continue execution
-- **F10**: Step over (execute current line)
-- **F11**: Step into (enter function calls)
-- **Shift+F11**: Step out (exit current function)
-- **Ctrl+Shift+F5**: Restart debugging
-- **Shift+F5**: Stop debugging
-
-#### Variable Inspection
-- **Variables panel**: See all local variables and their values
-- **Watch panel**: Add expressions to monitor continuously
-- **Hover inspection**: Hover over variables to see values
-- **Debug console**: Type expressions to evaluate
-
-### Build Tasks for Debugging
-
-Access via `Ctrl+Shift+P` → "Tasks: Run Task":
-
-- **"Build FastLED Tests"** - Quick incremental build (default: `Ctrl+Shift+B`)
-- **"Build FastLED Tests (Full)"** - Complete build including Python tests
-- **"Build Single Test"** - Build and run specific test only
-- **"Clean Build"** - Remove all build artifacts and rebuild
-
-### Debugging Tips for FastLED
-
-#### Memory Issues
-```cpp
-// Use test_allocator for memory debugging
-// Set breakpoints on allocate/deallocate functions
-// Watch pointer values in Variables panel
-// Monitor memory patterns for corruption
+```bash
+bash test <TestName> --debug
 ```
 
-#### Color Conversion Issues
-```cpp
-// Use test_hsv16 for color space debugging
-// Watch RGB/HSV values during conversion
-// Step through algorithms with F11
-// Compare expected vs actual in Watch panel
-```
+The repo also ships VSCode launch configurations and tasks in `.vscode/`, including "🎯 Auto Debug (Smart File Detection)".
 
-#### Template Debugging
-```cpp
-// Clang generates excellent template debug info
-// Step into template functions with F11
-// Watch template parameters in Variables panel
-// Use Call Stack to understand instantiation chain
-```
-
-### Technical Setup
-
-#### Clang + LLDB Benefits
-This setup provides the **best of both worlds**:
-- **Clang's superior symbol generation**: Better template debugging, modern C++ support
-- **LLDB's native LLVM integration**: Seamless debugging with Clang-compiled binaries
-- **Cross-platform compatibility**: Works on Linux, macOS, Windows
-- **Advanced features**: Python scripting, data formatters, modern C++ support
-
-For detailed LLDB usage, see `agents/docs/lldb-debugging.md`.
-
-#### Debug Build Configuration
-The FastLED test system automatically uses optimal debug settings:
-- **Compiler**: Clang via soldr on Linux, clang-tool-chain on macOS and Windows (automatically installed)
-- **Debug info**: `-g3` (full debug information including macros)
-- **Optimization**: `-O0` (no optimization for accurate debugging)
-- **Frame pointers**: `-fno-omit-frame-pointer` (for accurate stack traces)
-
-### Troubleshooting
-
-#### "Program not found" Error
-1. **Build first**: Run "Build FastLED Tests" task
-2. **Check executable exists**: `ls tests/.build/bin/test_*`
-3. **Verify path**: Ensure executable path in launch.json is correct
-
-#### Breakpoints Not Hit
-1. **Check file paths**: Ensure source file matches executable
-2. **Verify compilation**: Code might be optimized out
-3. **Try function breakpoints**: Sometimes more reliable than line breakpoints
-
-#### Variables Show "Optimized Out"
-1. **Use debug build**: Already configured with `-O0` (no optimization)
-2. **Check variable scope**: Variable might be out of scope
-3. **Try different breakpoint**: Move breakpoint to where variable is active
-
-For complete debugging documentation, see [DEBUGGING.md](DEBUGGING.md).
+For more, see [agents/docs/debugging.md](agents/docs/debugging.md) and [agents/docs/lldb-debugging.md](agents/docs/lldb-debugging.md).
 
 
 ## Once you are done

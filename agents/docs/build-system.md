@@ -29,7 +29,7 @@ All board compiles use `fbuild`. Do not add board allowlists or legacy-backend f
 
 ### Board examples run on explicit CI labels (#4543)
 
-`bash compile <board> smoke` remains available for local focused validation: it builds `tests/unit/platforms/_standard/SMOKE_SKETCHES.txt` plus every example the PR changes (diffed against `GITHUB_BASE_REF`, or `FASTLED_SMOKE_BASE_REF` locally). Routine PR and master events skip the costly board workflows. An internal PR with `ci-full` or a matching `ci-platform:` label runs each selected board's full example set, including esp32s3, teensy41, and uno. Use `bash ci-labels list --json` to choose a label. The smoke manifest still records sketches that uniquely caught real defects; do not remove an entry without replacement evidence.
+`bash compile <board> smoke` remains available for local focused validation: it builds `tests/unit/platforms/_standard/SMOKE_SKETCHES.txt` plus every example the PR changes (diffed against `GITHUB_BASE_REF`, or `FASTLED_SMOKE_BASE_REF` locally). Routine PR and master events skip the costly board workflows (the `boards` job in `ci-labels.yml` still builds `Blink` for the boards a change touches, see `docs/CI_MODES.md`). An internal PR with `ci-full` or a matching `ci-platform:` label runs each selected board's full example set, including esp32s3, teensy41, and uno. Use `bash ci-labels list --json` to choose a label. The smoke manifest still records sketches that uniquely caught real defects; do not remove an entry without replacement evidence.
 
 ### Immutable fbuild artifacts (#4715)
 
@@ -59,14 +59,14 @@ fbuild instead of deleting directories from a consuming workflow.
 
 ### Root `./platformio.ini` is a frozen surface (#3274)
 
-Root `./platformio.ini` is owned by `bash autoresearch` and `bash debug`. CI compile, size-check, bloat, and regression tests consume `ci/boards.py` — NOT root `platformio.ini`. The two surfaces are orthogonal and must NOT be conflated.
+Root `./platformio.ini` is owned by `bash debug`. CI compile, size-check, bloat, and regression tests consume `ci/boards.py` — NOT root `platformio.ini`. The two surfaces are orthogonal and must NOT be conflated.
 
 Rules:
 
 - **No new CI code path may depend on `./platformio.ini`.** Reading, parsing, or importing it from anywhere under `ci/` (other than `ci/autoresearch/` and `ci/debug_attached.py`) is forbidden. See parent #3274.
-- **Every change to `./platformio.ini` requires justification.** Each added non-comment line must carry an adjacent `; justification: <reason>` comment plus `; added-in: PR-<NNN>` (or 40-char SHA). The `bash lint` root-ini lockdown stage and the matching CodeRabbit rule (`.coderabbit.yaml` path: `platformio.ini`) enforce this.
+- **Every change to `./platformio.ini` requires justification.** Each added non-comment line must carry an adjacent `; justification: <reason>` comment plus `; added-in: PR-<NNN>` (or 40-char SHA). The `bash lint` root-ini lockdown stage and the matching CodeRabbit rule (`.coderabbit.yaml` path: `platformio.ini`) check this. Comment, blank and `[section]` lines are exempt. The lint stage only warns unless `FASTLED_LINT_ROOT_INI_ERROR=1` is set, and is a no-op on `master`.
 - **When porting a flag from root → `ci/boards.py`, do NOT remove it from root.** Both surfaces independently need it (CI vs. local-dev). Removing from one because it's "now in the other" silently breaks the audience the file actually serves.
-- **Roadmap:** `bash autoresearch` is on a path to stop consuming this file entirely and synthesise its own `platformio.ini` from `ci/boards.py` prior to launch (see #3281). Once that lands, root `./platformio.ini` becomes append-only for `bash debug` use cases with a clear path to retirement. Any new functionality should plan for this — prefer extending `ci/boards.py` first and only touch root if `bash debug` truly needs it.
+- **`bash autoresearch` no longer needs this file in its default path:** since #3281 it synthesises its own `platformio.ini` from `ci/boards.py`. Any new functionality should prefer extending `ci/boards.py` first and only touch root if `bash debug` truly needs it.
 
 ### Use These Commands
 
@@ -97,7 +97,7 @@ CXX=... meson setup builddir         # WRONG - use bash scripts
 
 1. **Runtime Debugging** - When the build is already complete:
    ```bash
-   # ✅ ALLOWED - debugging already-built executables
+   # ✅ ALLOWED - debugging already-built executables (.exe suffix is Windows only)
    uv run clang-tool-chain-lldb .build/meson-debug/tests/runner.exe
    gdb .build/meson-debug/examples/example-Blink.exe
    ```
@@ -175,7 +175,7 @@ bash test tests/unit/fl/stl/move                # Build system revalidates autom
 # ❌ WRONG - Never disable fingerprint caching
 uv run test.py --no-fingerprint
 bash test --no-fingerprint
-uv run test.py tests/unit/fl/async --no-fingerprint
+uv run test.py tests/unit/fl/task/promise --no-fingerprint
 
 # ❌ WRONG - This makes builds extremely slow
 uv run test.py --no-fingerprint --cpp
@@ -186,12 +186,12 @@ uv run test.py --no-fingerprint --cpp
 ```bash
 # ✅ CORRECT - Let fingerprint caching work
 bash test
-bash test tests/unit/fl/async
+bash test tests/unit/fl/task/promise
 bash test --cpp
 
 # ✅ CORRECT - Use --clean if you suspect cache issues
 bash test --clean                    # Clean rebuilds, but keeps fingerprint cache
-bash test --clean tests/unit/fl/async     # Selective clean rebuild
+bash test --clean tests/unit/fl/task/promise     # Selective clean rebuild
 ```
 
 ### Rationale: Why --no-fingerprint Is Forbidden
@@ -242,7 +242,7 @@ clang-tool-chain provides a uniform GNU-style build environment across all platf
 
 ## zccache
 - **NEVER disable zccache**: Do NOT set `ZCCACHE_DISABLE=1` or disable zccache in any way
-  - If zccache fails: Investigate and fix the root cause (e.g., `zccache stop` to reset the daemon — see the Windows mitigation in `.github/workflows/template_unit_test.yml`)
+  - If zccache fails: Investigate and fix the root cause (e.g., `zccache stop` to reset the daemon)
   - Never use: `ZCCACHE_DISABLE=1` as a workaround for zccache errors
   - Rationale: zccache provides critical compilation performance optimization - disabling it dramatically slows down builds
 
@@ -253,7 +253,7 @@ clang-tool-chain provides a uniform GNU-style build environment across all platf
 **Why**: Auto-discovery is convenient until the tool walks a scratch dir we don't care about. FastLED's `.venv/` is ~100k Python files; the zccache `meson configure` walk traversed it on every invocation and cost ~5s of pure overhead. Explicit declaration is faster (we know what we have), more precise (no over-invalidation from unrelated touches), and forces the integration to be reviewable — the input set lives in code, not in the tool's heuristics.
 
 **Concrete instances in this repo** (`ci/meson/meson_setup_execute.py`):
-- `FASTLED_MESON_BUILD_FILES`: the canonical 7-entry tuple naming every `meson.build` (top-level, `tests/`, `tests/profile/`, `examples/`, `ci/meson/{native,shared,wasm}/`). Passed as repeated `--input-file` entries with `--no-walk` so the wrapper skips its recursive `--source-dir` traversal entirely.
+- `FASTLED_MESON_BUILD_FILES`: the canonical tuple naming the configure-time inputs (the `meson.build` files for top-level, `tests/`, `tests/profile/`, `examples/` and `ci/meson/{compile_tests,native,shared,wasm}/`, plus `meson.options` and `ci/examples/example_groups.py`). Passed as repeated `--input-file` entries with `--no-walk` so the wrapper skips its recursive `--source-dir` traversal entirely.
 - `_write_zccache_input_sidecar`: persists FastLED's `SourceHashes` (src / test / source-glob digests) to `.build/.zccache-meson-inputs-<mode>.hash` and feeds the path in as one more `--input-file`. This is the source-aware half of invalidation — `--no-walk` covers the build-script half (`meson.build` content), the sidecar covers the `.cpp`/`.h` half.
 
 **Result**: cold-with-cache reconfigure dropped from ~5.6s (walked hit) to **0.62s** (no-walk hit, measured on master post-#2761). Cold miss is still ~13s.
@@ -301,4 +301,4 @@ clang-tool-chain provides a uniform GNU-style build environment across all platf
 **Current Architecture** (after refactoring):
 - `meson.build` (root): Source discovery + library compilation (still has duplication - needs refactoring)
 - `tests/meson.build`: Uses `organize_tests.py` for test discovery (refactored)
-- `examples/meson.build`: fbuild board target registration (clean)
+- `examples/meson.build`: Host builds of the example DLLs

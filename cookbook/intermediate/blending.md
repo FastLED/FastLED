@@ -161,8 +161,8 @@ void blurExample() {
 **Blur Amount Guide:**
 - **10-30**: Subtle smoothing
 - **50-100**: Moderate blur, good for most effects
-- **150-200**: Heavy blur, very smooth
-- **255**: Maximum blur
+- **150-172**: Heavy blur, 172 is the most even spread
+- **173-255**: Wider spread, but increasingly flickery
 
 ### Blur for Smoothing
 
@@ -288,9 +288,9 @@ Add easing for more natural motion:
 ```cpp
 uint8_t easeInOutCubic(uint8_t t) {
     if (t < 128) {
-        return ((uint16_t)t * t * t) >> 14;
+        return ((uint32_t)t * t * t) >> 14;
     } else {
-        uint16_t t2 = 255 - t;
+        uint32_t t2 = 255 - t;  // 32-bit: the cube overflows 16 bits
         return 255 - (((t2 * t2 * t2) >> 14));
     }
 }
@@ -469,6 +469,8 @@ FastLED.show();
 #define DATA_PIN 6
 
 CRGB leds[NUM_LEDS];
+
+void blendedChase();  // defined below loop()
 
 void setup() {
     FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);

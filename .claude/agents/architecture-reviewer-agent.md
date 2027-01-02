@@ -60,7 +60,7 @@ When reviewing additions to `src/fl/channels/bus.h` (Bus enum) or `src/platforms
 5. **`canHandle()` accepts both chipset types** (clockless and SPI), gated by per-mode pin / timing routability checks.
 6. **`show()` routes per-channel** based on `data->isClockless()` vs `data->isSpi()`. Mode changes between consecutive channels reconfigure the peripheral (shifter / timer / DMA TCD) before transmitting — never silently drop a channel of the "wrong" mode.
 
-**Exception (rule does NOT apply):** genuinely separate peripherals — e.g. ESP32 LPSPI vs I2S_SPI are different silicon blocks with completely different register surfaces, separate DMA, separate clock trees. Two drivers is correct there. The "parallel-IO" qualifier restricts the rule to **shared peripheral, different mode**.
+**Exception (rule does NOT apply):** genuinely separate peripherals — e.g. ESP32 SPI vs I2S are different silicon blocks with completely different register surfaces, separate DMA, separate clock trees. Two drivers is correct there. The "parallel-IO" qualifier restricts the rule to **shared peripheral, different mode**.
 
 **History:** Established 2026-06-27 during the #3428 FlexIO-SPI / ObjectFLED-SPI implementation. The initial draft forked into `Bus::FLEX_IO_SPI` + `Bus::OBJECT_FLED_SPI` enum slots and separate `ChannelEngineFlexIOSPI` / `ChannelEngineObjectFLEDSPI` engines; user reverted to the unified pattern because forking made the maintenance surface 4× larger with no behavioral benefit. The peripheral is the dispatch boundary, not the mode.
 
@@ -82,14 +82,14 @@ Layer 3: Core            src/fl/            Core library
 Layer 2: Platform HAL    src/platforms/     Platform abstraction
                          src/platforms/esp/ ESP32 drivers
                          src/platforms/arm/ ARM drivers
-Layer 1: Third Party     src/fl/third_party/ External deps
+Layer 1: Third Party     src/third_party/    External deps
 ```
 
 ### Layer Rules
 
 1. **No upward dependencies**: Platform code (Layer 2) must NOT include core headers (Layer 3) except through defined interfaces
 2. **No lateral dependencies**: `src/fl/net/` should not depend on `src/fl/stl/` internal implementation details
-3. **Third party isolation**: `src/fl/third_party/` must not depend on ANY FastLED code
+3. **Third party isolation**: `src/third_party/` must not depend on ANY FastLED code
 4. **Platform dispatch**: Platform-specific code uses the `.cpp.hpp` dispatch pattern, not `#ifdef` scattered through core
 5. **API Object Pattern**: Public headers wrap implementation directories — users never include implementation files directly
 
@@ -134,21 +134,21 @@ Search for these patterns:
 - For every new public function declaration in `src/fl/**/*.h` whose name matches `^set_|^enable_|^disable_|^use_` and that mutates library-wide / global / namespace-scope state:
   - Grep `src/FastLED.h` for a `CFastLED` method that delegates to it.
   - If no wrapper exists, flag as **HIGH severity architectural violation** with this language:
-    > "New global setter `fl::<name>` lacks a `CFastLED::<wrapperName>()` wrapper. The documented user-facing API for library-wide configuration is `FastLED.setX(...)`, not `fl::set_x(...)`. Add an `inline` one-liner on `CFastLED` that delegates to this free function (see exemplar `CFastLED::setPowerModel` in `src/FastLED.h:1455` → `fl::set_power_model`). Rationale: `agents/docs/cpp-standards.md` → 'Public Settings Pattern'."
-- Strict for new code. A small transitional allowlist (`PUBLIC_SETTINGS_GRANDFATHERED` in `ci/lint_cpp_rs/src/checkers/public_settings.rs::PublicSettingsPatternChecker`) exempts a handful of legacy bare setters (`fl::set_input_gamut` #2710, `fl::enable_rgbw_colorimetric_lut`, `fl::set_rgbww_colorimetric_profile`) until their wrappers land. Entries are removed as each name is wrapped; new additions do NOT get grandfathered.
+    > "New global setter `fl::<name>` lacks a `CFastLED::<wrapperName>()` wrapper. The documented user-facing API for library-wide configuration is `FastLED.setX(...)`, not `fl::set_x(...)`. Add an `inline` one-liner on `CFastLED` that delegates to this free function (see exemplar `CFastLED::setPowerModel` in `src/FastLED.h` → `fl::set_power_model`). Rationale: `agents/docs/cpp-standards.md` → 'Public Settings Pattern'."
+- Strict for new code. A small transitional allowlist (`PUBLIC_SETTINGS_GRANDFATHERED` in `ci/lint_cpp_rs/src/checkers/public_settings.rs::PublicSettingsPatternChecker`) exempts a handful of legacy bare setters (`fl::set_rgbw_colorimetric_profile`, `fl::set_input_gamut`, `fl::enable_rgbw_colorimetric_lut`, `fl::disable_rgbw_colorimetric_lut`, `fl::set_rgbww_colorimetric_profile`). Entries are removed as each name is wrapped; new additions do NOT get grandfathered.
 - Rule does not apply to: helpers, constructors, factories, per-object configuration, anonymous-namespace / `fl::detail::` internals, functions that only mutate caller-owned objects (e.g. `fl::fill_solid(span, color)`).
 
 ### 4. Check Dependency Direction
 
 **Allowed dependencies** (-> means "may depend on"):
 - `examples/` -> `FastLED.h` only
-- `src/fl/` -> `src/fl/stl/`, `src/fl/third_party/`
+- `src/fl/` -> `src/fl/stl/`, `src/third_party/`
 - `src/platforms/` -> `src/fl/` (through defined interfaces)
 - `tests/` -> anything in `src/`
 
 **Forbidden dependencies**:
 - `src/fl/stl/` -> `src/fl/` (STL replacements must be standalone)
-- `src/fl/third_party/` -> anything in `src/fl/` or `src/platforms/`
+- `src/third_party/` -> anything in `src/fl/` or `src/platforms/`
 - `src/fl/` -> `src/platforms/` (core must not know about specific platforms)
 
 ### 5. Check Platform Dispatch

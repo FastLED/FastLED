@@ -121,7 +121,7 @@ The fire effect uses a heat simulation approach:
 
 **Blue/Green Fire:**
 ```cpp
-// Use LavaColors_p or create custom palette for different fire colors
+// Use OceanColors_p (or a custom palette) for a cool-colored fire
 leds[j] = ColorFromPalette(OceanColors_p, scale8(heat[j], 240));
 ```
 

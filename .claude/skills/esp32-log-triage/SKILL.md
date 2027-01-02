@@ -3,7 +3,6 @@ name: esp32-log-triage
 description: Parse and classify ESP32 serial log output to identify FastLED-related errors, RMT/I2S/SPI driver faults, timing violations, RTOS issues, and crash signatures. Use when debugging unexpected device behavior, boot failures, or LED output problems on ESP32.
 argument-hint: <paste serial log output or describe the symptom>
 context: fork
-agent: esp32-log-triage-agent
 ---
 
 Systematically analyze ESP32 serial log output to identify and classify issues, with special focus on FastLED driver faults, LED timing errors, and RTOS problems.
@@ -39,7 +38,6 @@ Severity levels (E > W > I > D > V):
 E (rmt): rmt_ll_write_memory: ...         → RMT buffer write fault
 E (RMT): install_rmt failed               → RMT channel allocation failure
 W (RMT): RMT timeout                      → LED strip not responding
-E (FastLED): RMT encoder error            → Timing encoding failed
 rmt: rmt_config_err                       → Wrong RMT clock or resolution
 ```
 
@@ -57,7 +55,7 @@ E (SPI): spi_device_transmit failed       → Transmission error
 W (SPI): DMA not aligned                  → Buffer alignment issue for DMA
 ```
 
-### PARLIO Driver (ESP32-S3 parallel output)
+### PARLIO Driver (ESP32-P4/C6/H2/C5 parallel output)
 ```
 E (PARLIO): parlio_tx_unit_init failed    → PARLIO DMA setup error
 E (PARLIO): parlio clock config failed    → Clock source conflict
@@ -140,13 +138,7 @@ Search for `Guru Meditation`, `LoadProhibited`, `StoreProhibited`, `abort()` —
 
 ### Step 4: Check FastLED Initialization Sequence
 
-A healthy FastLED ESP32 boot looks like:
-```
-I (xxx) FastLED: Registered N LEDs on pin Y
-I (xxx) rmt: rmt channel N ... successfully
-```
-
-If either of these is missing, FastLED never initialized correctly.
+FastLED does not print a fixed registration banner at boot, so do not treat a missing line as a failed initialization. Default builds compile `FL_WARN` out (and `NDEBUG` builds `FL_ERROR` too), so rebuild with `-DFL_LOG_LEVEL=2` before collecting the log. Then look for FastLED warnings (`FL_WARN` / `FL_ERROR` output) and confirm the first `FastLED.show()` returns.
 
 ### Step 5: Decode Backtrace (if crash)
 

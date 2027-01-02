@@ -3,7 +3,6 @@ name: feature-contract
 description: Generate a structured implementation contract before making any code changes to FastLED. Defines scope, affected files, API changes, platform impact, risk assessment, and test plan. Use before implementing any feature, bug fix, driver addition, or refactoring.
 argument-hint: <feature or bug description>
 context: fork
-agent: feature-contract-agent
 ---
 
 Generate an implementation contract for a FastLED change. The contract must be reviewed before any code is written.

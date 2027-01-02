@@ -13,112 +13,55 @@ FastLED supports multiple STM32 Arduino cores:
 
 ## Files (quick pass)
 - `fastled_arm_stm32.h`: Aggregator; includes pin and clockless.
-- `fastpin_arm_stm32.h`, `fastpin_arm_stm_legacy.h`, `fastpin_arm_stm_new.h`: Pin helpers/variants.
+- `fastpin_arm_stm32.h` and `pins/`: Pin helpers and per-family/board pin maps (see `pins/README.md`).
 - `clockless_arm_stm32.h`: Clockless driver for STM32.
 - `armpin.h`: Generic ARM pin template utilities.
 - `cm3_regs.h`: Tier-3 legacy libmaple/Roger Clark fallback for cores without CMSIS. Existing vendor CMSIS definitions take precedence, including CMSIS 6 on the Zephyr-based Uno Q. Comparator member names avoid STM32 HAL macros; the clockless driver uses CMSIS 6 `DCB` or older `CoreDebug` to enable tracing.
 - `led_sysdefs_arm_stm32.h`: System defines for STM32.
 
 Notes:
-- Some families prefer different pin backends (legacy/new); choose the appropriate header for your core.
+- Pin map selection is handled by the dispatcher in `pins/`.
  - Many STM32 Arduino cores map `pinMode` to HAL; direct register variants in `fastpin_*` may differ across series.
 - Roger Clark's core requires special handling for ARM detection and placement new operator (handled automatically).
 
 ## SPI Hardware Manager
 
-The STM32 platform uses a unified hardware manager pattern for initializing SPI controllers. This provides a clean, maintainable architecture with feature flags and priority-based registration.
+`drivers/spi_hw_manager_stm32.cpp.hpp` defines `fl::platforms::initSpiHardware()`, which registers the multi-lane SPI drivers (`SpiHw2`, `SpiHw4`, `SpiHw8`; two buses each). The driver files are compiled before the manager by `drivers/_build.cpp.hpp`. STM32 registers no `SpiHw1`.
 
-### Manager File
-
-`src/platforms/arm/stm32/spi_hw_manager_stm32.cpp.hpp`
-
-This file contains the `initSpiHardware()` function that initializes all available SPI hardware on STM32 platforms.
-
-### Architecture
-
-The manager follows a helper function pattern with feature flags:
+The manager registers the widest drivers first:
 
 ```cpp
-namespace fl {
-namespace detail {
-
-constexpr int PRIORITY_HW_8 = 8;  // 8-lane (Timer+DMA)
-constexpr int PRIORITY_HW_4 = 7;  // 4-lane (Timer+DMA)
-constexpr int PRIORITY_HW_2 = 6;  // 2-lane (Timer+DMA)
-
-static void addSpiHw8IfPossible() {
-#if FASTLED_STM32_HAS_TIM5
-    // Include and register 8-lane Timer+DMA implementation
-    #include "platforms/arm/stm32/spi_hw_8_stm32.cpp.hpp"
-    // Register instances for each timer
-    FL_DBG("STM32: Added TIM5 SpiHw8 controller");
-#endif
-}
-
-}  // namespace detail
-
-namespace platform {
-
-void initSpiHardware() {
-    FL_DBG("STM32: Initializing SPI hardware");
-
-    // Register in priority order (highest to lowest)
-    detail::addSpiHw8IfPossible();   // Priority 8
-    detail::addSpiHw4IfPossible();   // Priority 7
-    detail::addSpiHw2IfPossible();   // Priority 6
-    // Note: SpiHw1 uses generic fallback, not hardware-accelerated
-
-    FL_DBG("STM32: SPI hardware initialized");
-}
-
-}  // namespace platform
-}  // namespace fl
+detail::addSpiHw8IfPossible();
+detail::addSpiHw4IfPossible();
+detail::addSpiHw2IfPossible();
 ```
 
-### Feature Flags
+### Capability Macros
 
-The manager uses these feature flags to conditionally compile hardware support:
+Defined in `stm32_capabilities.h`:
 
-- `FASTLED_STM32_HAS_TIM1` - Timer 1 available (F1, F2, F4, F7, H7, L4)
-- `FASTLED_STM32_HAS_TIM5` - Timer 5 available (F2, F4, F7, H7)
-- `FASTLED_STM32_HAS_TIM8` - Timer 8 available (F1, F2, F4, F7, H7)
-- `FASTLED_STM32_DMA_CHANNEL_BASED` - DMA uses channel architecture (F1, L4)
-- `FASTLED_STM32_DMA_STREAM_BASED` - DMA uses stream architecture (F2, F4, F7, H7)
+- `FL_STM32_HAS_SPI_HW_2`, `FL_STM32_HAS_SPI_HW_4`, `FL_STM32_HAS_SPI_HW_8`: set only for stream-based DMA builds, and never under the Mbed framework
+- `FASTLED_STM32_DMA_STREAM_BASED`: F2, F4, F7, H7, L4
+- `FASTLED_STM32_DMA_CHANNEL_BASED`: F1, G0, G4
+- `FASTLED_STM32_DMA_GPDMA_BASED`: U5
 
 ### Hardware Implementation
 
-STM32 SPI hardware uses Timer + DMA for parallel output:
-
-**Timer Configuration:**
-- Advanced timers (TIM1, TIM5, TIM8) generate SPI clock and data signals
-- PWM mode creates precise bit timings for SPI protocol
-- Multiple channels enable parallel data lanes
-
-**DMA Configuration:**
-- Memory-to-peripheral transfer handles data transmission
-- Stream-based (F2/F4/F7/H7) or channel-based (F1/L4) architecture
-- Double buffering for smooth frame transmission
+The drivers generate the clock with a timer in PWM mode and move data to GPIO with DMA streams. `SpiHw2` selects TIM2 to TIM5 by bus number.
 
 ### Platform Support
 
-| STM32 Family | SpiHw2 | SpiHw4 | SpiHw8 | Timers | DMA Architecture |
-|--------------|--------|--------|--------|--------|------------------|
-| STM32F1 | ✅ | ✅ | ❌ | TIM1, TIM8 | Channel-based |
-| STM32F2 | ✅ | ✅ | ✅ | TIM1, TIM5, TIM8 | Stream-based |
-| STM32F4 | ✅ | ✅ | ✅ | TIM1, TIM5, TIM8 | Stream-based |
-| STM32F7 | ✅ | ✅ | ✅ | TIM1, TIM5, TIM8 | Stream-based |
-| STM32H7 | ✅ | ✅ | ✅ | TIM1, TIM5, TIM8 | Stream-based |
-| STM32L4 | ✅ | ✅ | ❌ | TIM1, TIM8 | Channel-based |
+| STM32 Family | SpiHw2 | SpiHw4 | SpiHw8 |
+|--------------|--------|--------|--------|
+| F2, F4, F7, H7, L4 | ✅ | registered only | registered only |
+| F1, G0, G4, U5 | ❌ | ❌ | ❌ |
+| Any family on Mbed | ❌ | ❌ | ❌ |
 
-**Note:** 8-lane support requires TIM5, which is only available on F2/F4/F7/H7 families.
+**Current limitation:** `SpiHw4` and `SpiHw8` instances are registered, but their `begin()` returns `false` ("Timer/DMA initialization not yet implemented"). Only `SpiHw2` has a hardware implementation.
 
 ### Lazy Initialization
 
-Hardware is only initialized on first access to `SpiHwN::getAll()`, following the Meyer's Singleton pattern:
-- No static constructors run at startup
-- Avoids initialization order issues
-- Zero overhead if SPI hardware is not used
-- Thread-safe via static local variables
+Hardware is only registered on first access to `SpiHwN::getAll()`.
 
 ## RGBW Support
 

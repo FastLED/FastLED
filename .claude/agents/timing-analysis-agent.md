@@ -22,7 +22,7 @@ Search the codebase for timing-relevant constants:
 - Frame rate targets or vsync periods
 
 Key files to check:
-- `src/fl/chipsets.h` — LED chipset timing definitions
+- `src/fl/chipsets/led_timing.h` — LED chipset timing definitions
 - `src/platforms/esp/32/drivers/` — Platform driver implementations
 - `src/fl/channels/` — Channel engine and DMA pipeline
 

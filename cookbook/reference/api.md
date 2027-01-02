@@ -70,9 +70,9 @@ uint16_t fps = FastLED.getFPS();  // Get current frame rate
 
 ```cpp
 // Create colors
-CRGB color = CRGB(r, g, b);         // RGB
-CHSV color = CHSV(h, s, v);         // HSV
-CRGB color = CRGB::Red;             // Named colors
+CRGB rgb = CRGB(r, g, b);           // RGB
+CHSV hsv = CHSV(h, s, v);           // HSV
+CRGB named = CRGB::Red;             // Named colors
 ```
 
 ### Color Manipulation
@@ -102,7 +102,7 @@ fill_gradient_RGB(leds, NUM_LEDS, color1, color2, color3);
 
 ```cpp
 fadeToBlackBy(leds, NUM_LEDS, amount);     // Fade toward black
-fadeLightBy(leds, NUM_LEDS, amount);       // Same as fadeToBlackBy
+fadeLightBy(leds, NUM_LEDS, amount);       // Like fadeToBlackBy, but never fades fully to black
 nscale8(leds, NUM_LEDS, scale);            // Scale brightness
 ```
 
@@ -117,14 +117,14 @@ blur1d(leds, NUM_LEDS, amount);            // Blur 1D array
 ### Scaling
 
 ```cpp
-uint8_t scale8(uint8_t i, uint8_t scale);              // i * scale / 255
+uint8_t scale8(uint8_t i, uint8_t scale);              // about i * scale / 256
 uint16_t scale16(uint16_t i, uint16_t scale);          // 16-bit version
 ```
 
 ### Mapping
 
 ```cpp
-uint8_t map(value, fromLow, fromHigh, toLow, toHigh);
+long map(value, fromLow, fromHigh, toLow, toHigh);     // Arduino core function
 ```
 
 ### Adding/Subtracting with Saturation
@@ -138,14 +138,16 @@ uint8_t qsub8(uint8_t i, uint8_t j);                   // Subtract, min 0
 
 ```cpp
 uint8_t sin8(uint8_t theta);                           // Fast 8-bit sine
-uint16_t sin16(uint16_t theta);                        // 16-bit sine
+int16_t sin16(uint16_t theta);                         // 16-bit sine, signed
 ```
 
 ### Beat Functions
 
 ```cpp
 uint8_t beat8(uint16_t bpm);                           // Sawtooth
-uint8_t beatsin8(uint16_t bpm, uint8_t min, uint8_t max);  // Sine wave
+// Sine wave; all arguments after bpm are optional
+uint8_t beatsin8(uint16_t bpm, uint8_t min = 0, uint8_t max = 255,
+                 uint32_t timebase = 0, uint8_t phase_offset = 0);
 ```
 
 ## Random Functions
@@ -205,4 +207,4 @@ CRGB color = ColorFromPalette(palette, index, brightness, blendType);
 - [← Back to Reference](README.md)
 - [Pin Configurations](pins.md)
 - [LED Types](led-types.md)
-- [← Back to Cookbook](../COOKBOOK.md)
+- [← Back to Cookbook](../README.md)

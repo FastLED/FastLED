@@ -1,6 +1,6 @@
 ---
 name: sketch-editing
-description: Create or edit a FastLED sketch (an .ino and its sibling files under examples/ or a user sketch folder) with a live web-compiler preview, MCU frame-time/instruction-budget discipline, WS2812 low-end colour quality, physical-scale flow pacing, and autonomous Wi-Fi OTA / dusk-to-dawn installation patterns. Use whenever a task writes or changes a sketch, designs effects or animations, or iterates on how a sketch looks or performs. Mandate - no sketch is uploaded (committed to a shared branch, pushed, put in a PR, merged, or flashed to a board) without an explicit request from the developer.
+description: Create or edit a FastLED sketch (an .ino and its sibling files under examples/ or a user sketch folder) with a live web-compiler preview, visual analysis of how it looks and moves (CLI screenshots, space-time images, flow metrics), MCU frame-time/instruction-budget discipline, WS2812 low-end colour quality, physical-scale flow pacing, and autonomous Wi-Fi OTA / dusk-to-dawn installation patterns. Use whenever a task writes or changes a sketch, designs effects or animations, iterates on how a sketch looks or performs, or must judge, compare or prove how a sketch looks, moves, flows or flashes. Mandate - no sketch is uploaded (committed to a shared branch, pushed, put in a PR, merged, or flashed to a board) without an explicit request from the developer.
 ---
 
 # Sketch editing
@@ -68,7 +68,7 @@ hardware-deployment work (keeps routine edits lean):
 | When you are doing... | Read / run |
 | --- | --- |
 | Designing effects, tuning FPS, fixing WS2812 low-end banding, calibrating strip speed, or triaging white flashes | `references/perf-and-perceptual-flow.md` |
-| Auditing rendered frame smoothness, physical speed, wire shimmer, and single-frame flash impulses on host | `uv run python .agents/skills/sketch-editing/scripts/flow_analyzer.py <dump.bin> --leds-per-meter <N> --strict` (add `--visible-leds <M>` only when visible LEDs are a leading prefix `[0..M)`, or crop the dump first) |
+| Judging how a sketch looks and moves, or proving a visual change: CLI screenshots, space-time images (`scripts/frame_dump.py`), flow metrics (`scripts/flow_analyzer.py`) | `references/visual-analysis.md` |
 | Building a wall-powered, headless, Wi-Fi OTA (`fl::net::Link`), or dusk-to-dawn (`fl::net::WorldClock` + `fl::DuskToDawn`) installation | `references/autonomous-installations.md` |
 
 ## Sensor and strip diagnostics
@@ -84,11 +84,14 @@ Keep sampling and servicing OTA between frames.
 
 The developer wants to watch the sketch change as you edit it. Create the
 sketch directory and a minimal `.ino` that compiles, then launch the web
-compiler in watch mode against the local library right away:
+compiler in watch mode from the repository root right away:
 
 ```bash
-uv run fastled examples/<Sketch> --fastled-path .
+uv run fastled examples/<Sketch>
 ```
+
+From the repository root it builds against this checkout. `--fastled-path .`
+is only needed from outside the repository root, and it fails on some hosts.
 
 It recompiles on every save ("Recompilation successful!") and keeps serving
 the same `http://127.0.0.1:<port>/` URL, so the browser tab hot-reloads.
@@ -132,22 +135,19 @@ lacks the sketch deletes the folder under the watcher.
   only exceptional stalls well above the strip's normal frame period (e.g.
   `max(100 ms, 2 * max(wire_time_ms, render_time_ms))`) so both long strips
   and CPU-bound frames preserve real-time speed while stalls do not teleport.
-- For WS2812 low-end two-tier dithering, MCU instruction budgets, perceptual
-  flow comfort bands, and `MaxStep1f` (`--max-step-1f`) flash-impulse checks,
-  read `references/perf-and-perceptual-flow.md`.
+- For WS2812 low-end two-tier dithering, MCU instruction budgets and the
+  perceptual flow comfort band, read `references/perf-and-perceptual-flow.md`.
 
 ### 4. Verify before reporting
 
 - `bash test --examples <Sketch> --full` builds and runs it on the host.
 - `bash lint`.
-- For serene/ambient flowing effects on target MCUs, audit frame budget and
-  perceptual flow (`uv run python .agents/skills/sketch-editing/scripts/flow_analyzer.py <dump.bin> --leds-per-meter <N> --strict`, passing the real strip density and adding `--visible-leds <M>` only when visible LEDs form a leading prefix of the dump); for
-  intentionally static, beat-flash, or strobe effects, check the metrics that
-  fit the design (e.g. FPS, `WJmp99`, or `--no-impulse-gate`). For standalone
-  appliances, complete the headless/OTA checklist in
+- Look at it and measure it with `references/visual-analysis.md`: CLI
+  screenshots, a space-time image and the flow metrics. Use its tools; do not
+  write your own. A passing build is not evidence that it looks right.
+- The comfort band is for serene, ambient effects. For static, beat-flash or
+  strobe effects, check only the metrics that fit the design.
+- For standalone appliances, complete the headless/OTA checklist in
   `references/autonomous-installations.md`.
-- Look at it. A screenshot of the live preview, or the developer's own eyes
-  on the hot-reloading tab / target strip, is the evidence that it looks
-  right. A passing build is not.
 
 Then report and ask, as above.

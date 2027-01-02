@@ -21,11 +21,11 @@ Analyze code paths for performance issues, interpret profiling results, and prov
 
 ### Hot Paths (called every frame)
 - `CLEDController::show()` — main LED update pipeline
-- `ChannelEngine::poll()` — async DMA pipeline state machine
+- `IChannelDriver::poll()` — async DMA pipeline state machine
 - `encodeChunk()` — pixel data encoding (RMT/SPI)
-- `ScreenMap::mapLed()` — coordinate transformation per pixel
+- `ScreenMap::mapToIndex()` — coordinate transformation per pixel
 - Color math: `blend8`, `scale8`, `qadd8`, `qsub8`
-- Gamma correction: `gamma_video[]` lookup per channel per pixel
+- Gamma correction: `applyGamma_video()` / gamma LUTs per channel per pixel
 
 ### Medium Paths (called per-operation)
 - `drawLine()`, `drawDisc()`, `drawRing()` — graphics primitives

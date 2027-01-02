@@ -1,5 +1,7 @@
 # Audio Reactive Visualizations
 
+Note: the code is in `advanced.h`, which `Audio.ino` does not include; include it from your own sketch to run it.
+
 This example demonstrates various audio-reactive visualization modes using FastLED. It processes real-time audio input and creates stunning visual effects synchronized to music.
 
 ## Features
@@ -33,7 +35,7 @@ This example demonstrates various audio-reactive visualization modes using FastL
 ## Hardware Requirements
 
 - **Controller**: ESP32, Teensy, or other platform with sufficient memory
-- **LED Matrix**: 100x100 pixels (10,000 LEDs total)
+- **LED Matrix**: 64x64 pixels (4,096 LEDs); 32x32 in the WASM build
 - **Memory**: Requires `SKETCH_HAS_LARGE_MEMORY` (not suitable for Arduino UNO)
 - **Audio Input**: Microphone or line-in audio source
 
@@ -42,7 +44,7 @@ This example demonstrates various audio-reactive visualization modes using FastL
 ```
 LED Matrix:
 - Data Pin: GPIO 3 (configurable via LED_PIN)
-- Power: 5V (ensure adequate power supply for 10,000 LEDs!)
+- Power: 5V (4,096 LEDs can draw far more than a small supply provides)
 - Ground: Common ground with controller
 
 Audio Input:
@@ -53,8 +55,8 @@ Audio Input:
 
 ### Display Settings
 ```cpp
-#define WIDTH 100          // Matrix width
-#define HEIGHT 100         // Matrix height
+#define WIDTH 64           // Matrix width (32 on WASM)
+#define HEIGHT 64          // Matrix height (32 on WASM)
 #define LED_PIN 3          // Data pin for LEDs
 #define LED_TYPE WS2812B   // LED chipset
 #define COLOR_ORDER GRB    // Color order
@@ -82,6 +84,10 @@ Audio Input:
 - **Fade Speed** - Trail effect speed (0 - 255)
 - **Color Palette** - Choose color scheme
 - **Mirror Mode** - Enable symmetrical display
+
+### Pitch Detection
+- **Pitch Detection** - Enable pitch detection
+- **Show Pitch Visualizer** - Draw the detected note
 
 ### Beat Detection
 - **Beat Detection** - Enable/disable beat detection
@@ -130,7 +136,7 @@ For different matrix sizes, modify:
 ## Memory Usage
 
 This example uses approximately:
-- 30KB for LED buffer (100x100 RGB)
+- 12KB for LED buffer (64x64 RGB)
 - 2KB for FFT data
 - 1KB for audio buffers
 - Additional memory for effect buffers

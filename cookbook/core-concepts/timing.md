@@ -245,18 +245,9 @@ if (millis() >= lastUpdate + interval) {
 
 Some operations can interfere with LED timing:
 
-```cpp
-void loop() {
-    // Disable interrupts during critical LED update
-    noInterrupts();
-    FastLED.show();
-    interrupts();
+FastLED handles interrupts inside `show()` as each platform requires, so do not wrap `FastLED.show()` in `noInterrupts()`/`interrupts()`: interrupt-driven and DMA drivers (such as those on ESP32) need interrupts to run.
 
-    // Other code
-}
-```
-
-On ESP32, WiFi can interfere. Consider disabling WiFi during `FastLED.show()`.
+On ESP32, Wi-Fi activity can cause glitches with some drivers. See [Hardware Problems](../troubleshooting/hardware.md#esp32-specific-issues).
 
 ## Performance Optimization
 

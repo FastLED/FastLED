@@ -1,5 +1,7 @@
 # ESP32 NMI Safety Verification Report
 
+> **Status (historical report):** the call chain verified here (`rmt5_worker`) is no longer in the tree, so these results do not apply to the current RMT driver.
+
 **Date**: 2025-11-06
 **Phase**: Iteration 3 - Implementation Testing and Validation
 **Status**: ✅ ALL SAFETY CHECKS PASSED

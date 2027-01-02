@@ -12,7 +12,7 @@
 | 6. Defer DMA ownership | DMA targets: identify early reuse across cancellation orders missed by descriptor tests | High effort for bounded frame, descriptor and device models. Runtime unknown. |
 | 7. Defer resource proofs | Linker measurements on embedded targets do not bound stack or live buffers | High maintenance for bounded recursion, ISR nesting, SDK frames and queue depth. Runtime unknown. |
 
-**Next step:** run `bash tools/verify-power` in FastLED on relevant arithmetic edits with a 10 s warm wall budget including probes. A solver timeout is **unknown**, not a pass. The [pilot](https://github.com/FastLED/FastLED/issues/5565#issuecomment-7884035296) proved the digest-guarded translation under its assumptions, not arbitrary C++ or generated machine code. Changing the final comparison from `>=` to `>` gives 84 instead of 85 for `(1, 3)`. Review the translation, specification, verifier and target probes before reusing that result.
+**Next step:** run `bash tools/verify-power` in FastLED on relevant arithmetic edits with a 10 s warm wall budget including probes (it reads the `uno` and `esp32dev` compilers from `.build/fbuild/<board>/build_info.json`, so build both first). A solver timeout is **unknown**, not a pass. The [pilot](https://github.com/FastLED/FastLED/issues/5565#issuecomment-7884035296) proved the digest-guarded translation under its assumptions, not arbitrary C++ or generated machine code. Changing the final comparison from `>=` to `>` gives 84 instead of 85 for `(1, 3)`. Review the translation, specification, verifier and target probes before reusing that result.
 
 ## Which evidence survives a rebuild?
 

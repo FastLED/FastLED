@@ -13,8 +13,8 @@ Teensy 4.0/4.1 (IMXRT1062) support.
 - `clockless.h`: legacy `addLeds<>()` clockless controller, a `fl::SlimBridgeController` over `ChannelEngineObjectFLED`.
 - `clockless_objectfled.h`: rectangular-frame sizing helpers used by `ChannelEngineObjectFLED`.
 - `led_sysdefs_arm_mxrt1062.h`: System defines for RT1062.
-- `spi_hw_4_mxrt1062.cpp`: Quad-SPI (4-lane) LPSPI driver.
-- `spi_hw_2_mxrt1062.cpp`: Dual-SPI (2-lane) LPSPI driver.
+- `spi_hw_4_mxrt1062.cpp.hpp`: Quad-SPI (4-lane) LPSPI driver.
+- `spi_hw_2_mxrt1062.cpp.hpp`: Dual-SPI (2-lane) LPSPI driver.
 
 ## Legacy `addLeds<>()` routing
 
@@ -46,49 +46,14 @@ Teensy 4.x features the **LPSPI (Low Power Serial Peripheral Interface)** periph
 
 ### Current Implementation Status
 
-FastLED provides complete dual-lane and quad-lane SPI drivers for Teensy 4.x:
+FastLED has dual-lane and quad-lane LPSPI drivers for Teensy 4.x. Neither multi-lane mode is validated on hardware:
 
-- **Dual-SPI (2 lanes)**: ⚠️ **POTENTIALLY FIXED (Iteration 4) - Hardware testing required**
-- **Quad-SPI (4 lanes)**: ⚠️ **Hardware ready, pin configuration incomplete**
+- **Dual-SPI (2 lanes)**: implemented, including `CFGR1.OUTCFG` setup; hardware testing required
+- **Quad-SPI (4 lanes)**: pin configuration incomplete (see below)
 
-#### What Works
+The drivers (`spi_hw_2_mxrt1062.cpp.hpp` and `spi_hw_4_mxrt1062.cpp.hpp`) set `TCR.WIDTH` for 1, 2 or 4 bit transfers.
 
-The Teensy 4.x LPSPI drivers (`spi_hw_2_mxrt1062.cpp` and `spi_hw_4_mxrt1062.cpp`) include:
-
-1. **Complete TCR.WIDTH configuration** - Hardware correctly switches between 1-bit, 2-bit, and 4-bit modes
-2. **Direct register access** - Efficient LPSPI peripheral control
-3. **Bus management** - Automatic routing through SPI Bus Manager
-4. **Bit-interleaving** - Optimized parallel data transmission
-
-#### Dual-SPI Status: Potentially Fixed (Iteration 4)
-
-**⚠️ TESTING REQUIRED**: Dual-SPI on Teensy 4.x has received a potential fix in iteration 4 but requires hardware testing:
-
-**The Fix (Iteration 4)**: Added CFGR1 register configuration to enable OUTCFG (bit 26), which allows the LPSPI hardware to control the SDI (MISO) pin as an output in dual-mode.
-
-**What Was Changed**:
-1. Set `CFGR1.OUTCFG = 1` after `SPI.begin()` to enable pin tristating for multi-bit SPI
-2. Added pin validation to ensure correct pin combinations
-3. LPSPI hardware configures `TCR.WIDTH = 0b01` for dual-mode (already existed)
-4. Pin configuration remains `PINCFG = 0` (kLPSPI_SdiInSdoOut) - hardware auto-handles direction
-
-**Hardware Testing Needed**:
-1. Connect LED strips to pins 11 and 12 (with shared clock on pin 13)
-2. Use a logic analyzer to verify both pins output data
-3. Define `FL_LOG_SPI_ENABLED` to see debug output
-
-**Previous Workaround** (if fix doesn't work): Use separate SPI buses:
-```cpp
-// If dual-SPI still doesn't work, use separate buses:
-
-// Use separate SPI buses:
-FastLED.addLeds<APA102, 11, 13>(leds1, NUM_LEDS);  // SPI (bus 0): pins 11,13
-FastLED.addLeds<APA102, 26, 27>(leds2, NUM_LEDS);  // SPI1 (bus 1): pins 26,27
-```
-
-**Technical Details**: See `RESEARCH.md` and iteration summaries in `.agent_task/` for complete analysis.
-
-
+`FastLED.addLeds<APA102, ...>()` does not use these drivers: on Teensy 4.x clocked chipsets go through the Channel API (`FASTLED_SPI_USES_CHANNEL_API`). Reach the multi-lane LPSPI hardware through `fl::Spi`, shown below.
 
 #### Hardware Limitation: Quad-Mode Pin Availability
 
@@ -122,69 +87,73 @@ Each LPSPI peripheral supports:
 - **Dual-lane (2-bit)**: 2× throughput using D0 and D1
 - **Quad-lane (4-bit)**: 4× throughput using D0, D1, D2, and D3
 
-### Dual-SPI Usage (⚠️ TESTING REQUIRED - See Status Above)
+### Dual-SPI Usage (⚠️ TESTING REQUIRED)
 
-**Note**: Due to pin configuration issues, dual-SPI on Teensy 4.x is currently non-functional. The code below shows the intended usage pattern, but users should use separate SPI buses (SPI, SPI1, SPI2) instead until the IOMUXC configuration is fixed:
+Not validated on hardware. `fl::Spi` with two data pins uses `SpiHw2`. The pins are fixed per bus; for bus 0 (`SPI`) they are clock 13, D0 11 and D1 12. `write()` sends raw bytes, so the buffers must already contain the chipset framing (start and end frames).
 
 ```cpp
 #include <FastLED.h>
+#include "fl/channels/spi.h"
 
-#define CLOCK_PIN 13  // SCK
-#define NUM_LEDS 100
+const int DATA_PINS[] = {11, 12};  // D0 (MOSI), D1 (MISO)
 
-CRGB leds_strip1[NUM_LEDS];
-CRGB leds_strip2[NUM_LEDS];
+const int NUM_LEDS = 100;
+const int END_BYTES = (NUM_LEDS / 32 + 1) * 4;
+const int FRAME_BYTES = 4 + NUM_LEDS * 4 + END_BYTES;  // 420
+fl::u8 lane0[FRAME_BYTES];
+fl::u8 lane1[FRAME_BYTES];         // all lanes must be the same size
+
+// Write one complete APA102 frame: start frame, LEDs, end frame.
+void buildFrame(fl::u8* out, CRGB color) {
+    for (int i = 0; i < 4; i++) *out++ = 0x00;
+    for (int i = 0; i < NUM_LEDS; i++) {
+        *out++ = 0xE0 | 31;        // full 5-bit brightness
+        *out++ = color.b;
+        *out++ = color.g;
+        *out++ = color.r;
+    }
+    for (int i = 0; i < END_BYTES; i++) *out++ = 0xFF;
+}
 
 void setup() {
-    // Add 2 strips sharing clock pin 13
-    // FastLED auto-detects and enables Dual-SPI (2 parallel lanes)
-    FastLED.addLeds<APA102, 11, CLOCK_PIN>(leds_strip1, NUM_LEDS);  // D0 = pin 11 (MOSI)
-    FastLED.addLeds<APA102, 12, CLOCK_PIN>(leds_strip2, NUM_LEDS);  // D1 = pin 12 (MISO)
+    buildFrame(lane0, CRGB(32, 0, 0));
+    buildFrame(lane1, CRGB(0, 0, 32));
 }
 
 void loop() {
-    // Set colors independently
-    fill_rainbow(leds_strip1, NUM_LEDS, 0, 7);
-    fill_rainbow(leds_strip2, NUM_LEDS, 128, 7);
-
-    // Both strips transmit in parallel via LPSPI hardware
-    FastLED.show();
+    static fl::Spi spi(13, DATA_PINS);
+    if (!spi.ok()) {
+        return;
+    }
+    spi.write(fl::span<const fl::u8>(lane0), fl::span<const fl::u8>(lane1));
+    spi.wait();
 }
 ```
 
 ### Quad-SPI Implementation Requirements
 
-To enable full quad-mode support, the following steps are required (see `LP_SPI.md` in project root for detailed technical guide):
+To enable full quad-mode support, the following steps are required:
 
 1. **Pin Mapping Research** - Identify which processor pins provide PCS2/PCS3 functions
 2. **IOMUXC Configuration** - Implement direct register manipulation to configure D2/D3 pins:
    - `IOMUXC_SW_MUX_CTL` registers (alternate function selection)
    - `IOMUXC_SW_PAD_CTL` registers (electrical properties)
    - `SELECT_INPUT` registers (signal routing)
-3. **Integration** - Add pin configuration calls to `spi_hw_4_mxrt1062.cpp::init()`
+3. **Integration** - Add pin configuration calls to `spi_hw_4_mxrt1062.cpp.hpp`
 4. **Custom Hardware** - Design PCB or breakout to expose PCS2/PCS3 pins
 5. **Testing** - Validate with logic analyzer and real LED strips
 
-**Status**: Implementation roadmap documented in `LP_SPI.md`. Hardware constraints make this a **low priority** feature (requires custom PCBs, not accessible to most users).
+**Status**: Hardware constraints make this a **low priority** feature (requires custom PCBs, not accessible to most users).
 
 ### Technical References
 
-- **LPSPI Implementation Guide**: See `LP_SPI.md` in project root for complete quad-mode implementation details
 - **Advanced SPI System**: See `src/platforms/README_SPI_ADVANCED.md` for multi-lane SPI architecture
 - **NXP Reference Manual**: [i.MX RT1060 Reference Manual (Chapter 29: LPSPI)](https://www.pjrc.com/teensy/IMXRT1060RM_rev2.pdf)
 - **Teensy Core Library**: Arduino/hardware/teensy/avr/cores/teensy4/ (SPI.cpp, imxrt.h)
 
-### Platform Comparison: Multi-Lane SPI Support
-
-| Platform | Dual-SPI | Quad-SPI | Notes |
-|----------|----------|----------|-------|
-| **Teensy 4.x** | ⚠️ | ⚠️ | Both experimental - pin configuration issues; use separate SPI buses instead |
-| ESP32 | ✅ | ✅ | Full support on standard dev boards |
-| ESP32-S2/S3 | ✅ | ✅ | Full support |
-| ESP32-C3/C6 | ✅ | ❌ | Dual-SPI only (2 lanes max) |
+See the capability matrix in [`src/platforms/readme.md`](../../../readme.md) for multi-lane SPI on other platforms.
 
 ## Notes
 - Very high CPU frequency; clockless output is generated by the ObjectFLED DMA engine (FlexIO/DMA timing), so bit timing does not depend on CPU cycle counting or interrupt latency.
 - OctoWS2811 and SmartMatrix can offload large parallel outputs; ensure pin mappings and DMA settings match board wiring.
 - For multi-strip LED projects on Teensy 4.x, see the Channel API documentation.
-- For SPI-based LED strips (APA102, SK9822, LPD8806), dual-SPI provides 2× performance on standard boards without modifications.

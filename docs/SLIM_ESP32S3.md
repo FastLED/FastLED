@@ -2,7 +2,7 @@
 
 A reference page for users who want to shrink their FastLED release-build flash footprint on ESP32-S3 (and to a large extent ESP32-S2, ESP32-C3, ESP32-C6, ESP32-H2, ESP32-P4 — anywhere the Arduino-ESP32 + ESP-IDF stack is in play).
 
-Every knob on this page is **opt-in via a build flag, sdkconfig override, or a single-include shim**. There are no source-level changes a user has to make.
+Every knob on this page is **opt-in via a build flag or sdkconfig override**. There are no source-level changes a user has to make.
 
 ## TL;DR
 
@@ -23,7 +23,11 @@ board_build.sdkconfig_defaults =
     ${PROJECT_LIBDEPS_DIR}/${PIOENV}/FastLED/tools/sdkconfig_for_smallest_fastled.defaults
 ```
 
-That combination drops the NEOPIXEL Blink baseline from ~388 KB to ~320-325 KB on a typical release build, and another ~15 KB on top if the project doesn't use Bluetooth (uncomment `CONFIG_BT_ENABLED=n` in the overlay).
+**Note:** fbuild rejects the sdkconfig overlay for Arduino builds
+([FastLED/fbuild#1499](https://github.com/FastLED/fbuild/pull/1499)); the
+`board_build.sdkconfig_defaults` lines only apply to toolchains that honor them.
+
+Current sizes are in [Current measurements](#current-measurements): the default `Blink` is 321,296 B and the chip-report flag brings it to 316,352 B. The overlay has no current number; against the June 2026 tree it took `Blink` from 339,962 B to 280,738 B. Projects that don't use Bluetooth can also uncomment `CONFIG_BT_ENABLED=n` in the overlay (projected at about 15 KB).
 
 ## Baseline & how to measure
 
@@ -67,14 +71,14 @@ overlay has no current number: fbuild rejects it for Arduino builds
 | 3 | `-DFL_RMT_STATIC_ALLOCATION=1` | `build_flags`; one fixed FastLED TX strip initialized in `setup()`, with no late add/remove, pin/timing reconfiguration, or RMT5 RX allocation | **−4,395 B symbol flash, −108 B RAM** versus the default dynamic Blink build; see the isolated before/after audit below | ✅ | PR #2846; issue #4567 |
 | 4 | `-DFASTLED_SUPPRESS_ARDUINO_CHIP_DEBUG_REPORT=1` | `build_flags`; replaces the Arduino-ESP32 chip-report printers with empty ones | **−4,944 B measured** (321,296 → 316,352 B `firmware.bin`) | ✅ | #2894, #2886 |
 | 5 | `CONFIG_BT_ENABLED=n` | uncomment the situational block in `tools/sdkconfig_for_smallest_fastled.defaults` | ~15 KB (if currently on) | 📊 | — |
-| 6 | `-DFASTLED_DISABLE_SPI_CHIPSETS=1` | `build_flags`; drops the SPI dispatch branch in `Channel::showPixels`. **Constraint:** clockless-only sketches; calling `FastLED.addLeds<APA102, ...>` (or any SPI chipset) under this flag silently emits nothing. | ~1.0-1.2 KB | 📊 | #2913 |
-| 7 | `-DFASTLED_DISABLE_UCS7604=1` | `build_flags`; drops the UCS7604 cases in `Channel::showPixels`'s clockless switch. **Constraint:** WS2812-only sketches; calling `FastLED.addLeds<UCS7604, ...>` under this flag silently emits nothing. | **−3,804 B measured** (339,962 → 336,158 B; 6-9× projection) | ✅ | #2920 |
+| 6 | `-DFASTLED_DISABLE_SPI_CHIPSETS=1` | `build_flags`; removes the SPI encoders that `EncoderAvailability` hands to a `Channel` built from a `ChannelConfig`. **Constraint:** clockless-only for those channels; a SPI `ChannelConfig` channel under this flag silently emits nothing. | ~1.0-1.2 KB | 📊 | #2913 |
+| 7 | `-DFASTLED_DISABLE_UCS7604=1` | `build_flags`; removes the UCS7604 encoder that `EncoderAvailability` hands to a `Channel` built from a `ChannelConfig`. **Constraint:** a UCS7604 `ChannelConfig` channel under this flag silently emits nothing. | **−3,804 B measured** (339,962 → 336,158 B; 6-9× projection) | ✅ | #2920 |
 | 8 | `-DFASTLED_DISABLE_DYNAMIC_DRIVER=1` | `build_flags`; gates out `Channel::resolveDynamicDriver()` and its `ChannelManager::findDriverByName` / `selectDriverForChannel` lookup chain. **Constraint:** legacy `addLeds<>` flow only (every `addLeds<>` flavor pre-binds in its ctor). Channels created via manager-based `Channel::create(cfg)` without pre-binding silently emit nothing. | **−937 B measured** (339,962 → 339,025 B) | ✅ | #2926 |
-| 9 | `-DFASTLED_DISABLE_CHANNEL_EVENTS=1` | `build_flags`; replaces the 7 `fl::function_list` event slots in `fl::ChannelEvents` with no-op fallbacks. **Constraint:** user-registered listeners via `events.onChannelXxx.add(...)` are silently dropped — the registration compiles (returns -1) but the callback never fires. | **−8,034 B measured** (339,962 → 331,928 B; 4-8× projection) | ✅ | #2931 |
+| 9 | `-DFASTLED_DISABLE_CHANNEL_EVENTS=1` | `build_flags`; replaces the `fl::function_list` event slots in `fl::ChannelEvents` with no-op fallbacks. **Constraint:** user-registered listeners via `events.onChannelXxx.add(...)` are silently dropped — the registration compiles (returns -1) but the callback never fires. | **−8,034 B measured** (339,962 → 331,928 B; 4-8× projection) | ✅ | #2931 |
 
 **Legend:** ✅ measured against a recorded baseline · 📊 projected from the top-25 symbol attribution in #2886.
 
-Row 1 is empirically confirmed by the 2026-06-06 audit (see the [#2886 audit comment](https://github.com/FastLED/FastLED/issues/2886#issuecomment-4641413123) and the Stage 6 gate baseline at `tests/data/esp32s3_bloat_baseline.txt`). Rows 2-5 stay 📊 until a measured build with their flag / overlay enabled is recorded.
+Row 1 is empirically confirmed by the 2026-06-06 audit (see the [#2886 audit comment](https://github.com/FastLED/FastLED/issues/2886#issuecomment-4641413123) and the Stage 6 gate baseline at `tests/data/esp32s3_bloat_baseline.txt`). Rows marked 📊 stay projected until a measured build with their flag / overlay enabled is recorded.
 
 > **Row 1 cascade.** PRs #2908/#2911/#2918/#2925/#2929/#2943/#2951/#2953 stacked
 > diagnostic-only cold-helper gates on top of #2890's Stage 1. Each individually
@@ -92,7 +96,7 @@ Row 1 is empirically confirmed by the 2026-06-06 audit (see the [#2886 audit com
 
 **Where the savings come from (per #2886 top-25):**
 
-- ~58 KB from the `ClocklessIdf5` ctor's transitive `FL_WARN` rodata pool (75 sites in `channel_driver_rmt.cpp.hpp`, 59 in `rmt_memory_manager.cpp.hpp`, 6 in `manager.cpp.hpp`, 5 in `channel.cpp.hpp`).
+- ~58 KB from the `ClocklessIdf5` ctor's transitive `FL_WARN` rodata pool (`channel_driver_rmt.cpp.hpp`, `rmt_memory_manager.cpp.hpp`, `manager.cpp.hpp`, `channel.cpp.hpp`).
 - Additional ~5-10 KB scattered across smaller call sites (`createChannel`, `reconfigureForNetwork`, `handleAllocateTxFailure`, `Rmt5EncoderImpl::initialize`).
 
 **To restore full logs** (e.g. for field debugging): add `-DFL_LOG_LEVEL=2` (or the legacy `-DFASTLED_LOG_VERBOSITY=1`) to `build_flags`.
@@ -140,13 +144,13 @@ The ledger change saves 108 B of symbol RAM in static mode; symbol flash falls b
 
 ### 4. `FASTLED_SUPPRESS_ARDUINO_CHIP_DEBUG_REPORT=1`
 
-**Mechanism:** `src/extras/suppress_arduino_chip_debug_report.cpp.hpp` provides empty weak definitions of `printBeforeSetupInfo()` and `printAfterSetupInfo()`. The core only calls them when `shouldPrintChipDebugReport()` returns true, which it does not by default, but that hook is weak, so the compiler cannot drop the calls and the printers stay linked. With the flag set, the linker finds FastLED's definitions before it reaches the core archive and never extracts the vendor object. If a toolchain links the core first, the vendor printers stay and nothing breaks.
+**Mechanism:** `src/extras/suppress_arduino_chip_debug_report.cpp.hpp` provides empty weak definitions of `printBeforeSetupInfo()` and `printAfterSetupInfo()`, and a `shouldPrintChipDebugReport()` that returns false. The core only calls them when `shouldPrintChipDebugReport()` returns true, which it does not by default, but that hook is weak, so the compiler cannot drop the calls and the printers stay linked. With the flag set, the linker finds FastLED's definitions before it reaches the core archive and never extracts the vendor object. If a toolchain links the core first, the vendor printers stay and nothing breaks.
 
-**Why not on by default?** Users can turn the report on, with a debug core log level or by defining the hook, to investigate brownouts, wake-up sources or PSRAM detection. The flag removes it in both cases.
+**Why not on by default?** Users can turn the report on, with a debug core log level or by defining the hook, to investigate brownouts, wake-up sources or PSRAM detection. The flag empties the printers in both cases. FastLED's shim defines the hook itself, so do not define your own alongside the flag.
 
 ## Situational notes
 
-- **Stages 1+2 stack with `FL_RMT_STATIC_ALLOCATION`** — they target different parts of the binary (the FL_WARN string pool vs. the dynamic RMT scaffolding). Combining all three is the smallest-build path.
+- **Stages 1+2 stack with `FL_RMT_STATIC_ALLOCATION`** — they target different parts of the binary (the FL_WARN string pool and the Arduino chip report vs. the dynamic RMT scaffolding). Combining all three is the smallest-build path.
 - **The sdkconfig overlay only fires if your project's `sdkconfig_defaults` references it.** Adding the overlay file to your library install is not enough; you have to list it under `board_build.sdkconfig_defaults`.
 - **`PROJECT_LIBDEPS_DIR` resolution varies by project layout.** If the substitution above doesn't resolve, fall back to the absolute path to the installed FastLED package.
 
@@ -171,9 +175,9 @@ bash bloat esp32s3 --build --compare        # default vs. slim, side by side
 
 **Note:** the default `bash bloat esp32s3` image is built **without** `-DNDEBUG` / `FASTLED_LOG_VERBOSITY=0`, so `FL_LOG_LEVEL` resolves to 1 (errors only since #4712; see `src/fl/log/log.h`). It is not the log-off release config described above. For reference, default Blink at `0811ca88af` measured 374,588 B attributed / 459,560 B `firmware.bin` (#4564).
 
-The slim profile applies `FASTLED_LOG_VERBOSITY=0` plus `tools/sdkconfig_for_smallest_fastled.defaults`, and fails if `libespcoredump.a` or `diag_log_add` remain linked. It writes `.build/symbols/esp32s3-slim/` (`report.json`, `report.md`, and `provenance.json` recording the applied flags and overlay). Because slim disables field-debug logs and coredumps it is opt-in; the ordinary ratchet baseline `tests/data/esp32s3_bloat_baseline.txt` still tracks the default image and is unchanged.
+The slim profile applies `FASTLED_LOG_VERBOSITY=0` plus `tools/sdkconfig_for_smallest_fastled.defaults`, and fails if `FASTLED_LOG_VERBOSITY=0` did not reach the compile commands. Coredump and diagnostics code left over from the prebuilt Arduino-ESP32 framework is reported as a warning. It writes `.build/symbols/esp32s3-slim/` (`report.json`, `report.md`, and `provenance.json` recording the applied flags and overlay). Because slim disables field-debug logs and coredumps it is opt-in; the ordinary ratchet baseline `tests/data/esp32s3_bloat_baseline.txt` still tracks the default image and is unchanged.
 
-Compare two builds with `uv run python .claude/symbolaudit/diff.py <old.json> <new.json>` (added / removed / grew / shrunk symbols per archive). The full tooling reference is in [`agents/docs/binary-size-analysis.md`](../agents/docs/binary-size-analysis.md).
+The full tooling reference is in [`agents/docs/binary-size-analysis.md`](../agents/docs/binary-size-analysis.md).
 
 ## Roadmap
 
@@ -181,11 +185,11 @@ Status of every Stage on the multi-stage plan tracked in [#2886](https://github.
 
 - **Stage 0–3, 6** — ✅ shipped (see the [Per-stage detail](#per-stage-detail) section above and the [Related](#related) links below).
 - **Stage 4** — ✅ audited / no action (#2901). The four targets were authored before Stage 1 collapsed the FL_WARN string pool; re-audited against post-Stage-1 master, each is either already correctly gated or has nothing further to recover:
-  - `Channel::showPixels` — the `has_no_runtime_scaling_v<>` trait the #2886 description named does not exist in the source. The actual dispatch in `src/fl/chipsets/encoders/pixel_iterator.h:202-216` is a three-way runtime branch against compact 5-line encoders (`encodeWS2812_RGB` / `_RGBW` / `_RGBWW` in `src/fl/chipsets/encoders/ws2812.h:35-96`). The encoder bodies are too small to be worth a build-flag-gated removal.
-  - `ChannelEngineRMTImpl::reconfigureForNetwork` — body at `src/platforms/esp/32/drivers/rmt/rmt_5/channel_driver_rmt.cpp.hpp:1128-1236` is the channel destroy / recreate sequence around a Network state transition. Of 10 diagnostic emissions, 8 are FL_DBG (already gated by `FASTLED_HAS_DBG`) and 2 are FL_WARN (no-op'd by Stage 1 in release builds). The remaining bytes are essential peripheral teardown.
-  - `ChannelManager::addDriver` — the entire `capStr` builder block at `src/fl/channels/manager.cpp.hpp:117-132` is already wrapped in `#if FASTLED_HAS_DBG`. Verification only; no fix needed.
-  - `RmtMemoryManager::handleAllocateTxFailure` — at `src/platforms/esp/32/drivers/rmt/rmt_5/rmt_memory_manager.cpp.hpp:417-478`, already a `FL_NO_INLINE` cold helper. The 5 FL_LOG_RMT + 10 FL_WARN sites are no-op'd by `FASTLED_LOG_VERBOSITY=0`, and the size_t computations at lines 451-454 that fed those FL_WARNs are DCE'd by the optimizer.
-- **Stage 5** — ✅ audited / no action (#2901). The body at `src/fl/stl/basic_string.cpp.hpp:193-283` is the COW + inline-vs-heap storage state machine: four branches (non-owning, unique-heap, COW-heap, inline + inline→heap transition). No formatted-stream machinery in the body to drop; the projected ~0.5-1 KB overestimated.
+  - `Channel::showPixels` — the `has_no_runtime_scaling_v<>` trait the #2886 description named does not exist in the source. The actual dispatch in `src/fl/chipsets/encoders/pixel_iterator.h` is a three-way runtime branch against compact 5-line encoders (`encodeWS2812_RGB` / `_RGBW` / `_RGBWW` in `src/fl/chipsets/encoders/ws2812.h`). The encoder bodies are too small to be worth a build-flag-gated removal.
+  - `ChannelEngineRMTImpl::reconfigureForNetwork` — body in `src/platforms/esp/32/drivers/rmt/rmt_5/channel_driver_rmt.cpp.hpp` is the channel destroy / recreate sequence around a Network state transition. Its diagnostics are FL_DBG (already gated by `FASTLED_HAS_DBG`) and FL_WARN (no-op'd by Stage 1 in release builds). The remaining bytes are essential peripheral teardown.
+  - `ChannelManager::addDriver` — the entire `capStr` builder block in `src/fl/channels/manager.cpp.hpp` is already wrapped in `#if FASTLED_HAS_DBG`. Verification only; no fix needed.
+  - `RmtMemoryManager::handleAllocateTxFailure` — in `src/platforms/esp/32/drivers/rmt/rmt_5/rmt_memory_manager.cpp.hpp`, already a `FL_NO_INLINE` cold helper. Its FL_LOG_RMT and FL_WARN sites are no-op'd by `FASTLED_LOG_VERBOSITY=0`, and the size_t computations that fed those FL_WARNs are DCE'd by the optimizer.
+- **Stage 5** — ✅ audited / no action (#2901). The body in `src/fl/stl/basic_string.cpp.hpp` is the COW + inline-vs-heap storage state machine: four branches (non-owning, unique-heap, COW-heap, inline + inline→heap transition). No formatted-stream machinery in the body to drop; the projected ~0.5-1 KB overestimated.
 
 ### Next round of structural savings — see [#2856](https://github.com/FastLED/FastLED/issues/2856)
 

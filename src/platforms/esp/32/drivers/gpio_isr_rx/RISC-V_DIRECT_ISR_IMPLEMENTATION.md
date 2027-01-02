@@ -1,5 +1,7 @@
 # RISC-V Direct Vectored ISR Implementation for GPIO Edge Capture
 
+> **Status (design notes):** direct vectored interrupts were not shipped. The driver registers its assembly handler with `esp_intr_alloc()` at level 3 (see `README.md` in this directory), and ESP32-C3 is not supported (no MCPWM).
+
 **Target Platforms:** ESP32-C3, ESP32-C6, ESP32-H2 (RISC-V architecture)
 **Performance Goal:** <120ns interrupt latency (~100ns typical @ 160MHz)
 **Implementation Status:** ✅ Research validated, ready for implementation

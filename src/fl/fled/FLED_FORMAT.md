@@ -33,6 +33,8 @@ header is exactly 12 bytes.
 | 12 | `json_length` | `json_bytes` | UTF-8 | JSON envelope, with no NUL terminator and no BOM. |
 | `12 + json_length` | remaining bytes | `frame_payload` | bytes | Concatenated frame data using `pixel_format`. |
 
+FastLED's readers reject a `json_length` larger than 1 MiB (1,048,576 bytes).
+
 The payload begins at `12 + json_length`. For video content, the frame count is
 derived from the remaining file size:
 

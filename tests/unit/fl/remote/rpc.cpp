@@ -1,5 +1,6 @@
 // Combined RPC tests — one test binary for all RPC tests
 // ok cpp include
+#include "test.h"
 #include "tests/unit/fl/remote/rpc/base64.hpp"
 #include "tests/unit/fl/remote/rpc/response_send.hpp"
 #include "tests/unit/fl/remote/rpc/rpc.hpp"

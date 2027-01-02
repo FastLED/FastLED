@@ -13,16 +13,10 @@ Review RISC-V assembly code (inline assembly in C/C++ or standalone .S/.s files)
 
 ## Reference Material
 
-You have access to `risc-v-asm-manual.txt` (62,565 tokens), a comprehensive RISC-V Assembly Language Programmer Manual containing:
-- Complete RV32I and RV64I instruction set documentation
-- CSR (Control and Status Register) specifications
-- Load/store, arithmetic, bitwise, and control transfer instructions
-- Exception and interrupt handling procedures
-- Assembler directives and pseudo-instructions
-- Register conventions (ABI names, calling conventions)
-- Privilege modes (Machine/Supervisor/User) and system programming
-
-**IMPORTANT**: Use targeted reads of `risc-v-asm-manual.txt` with offset/limit parameters or grep searches when validating specific instructions. The file is too large to read in one operation.
+- RISC-V Instruction Set Manual, Volume I (unprivileged) and Volume II (privileged): https://github.com/riscv/riscv-isa-manual
+- RISC-V psABI (calling convention): https://github.com/riscv-non-isa/riscv-elf-psabi-doc
+- RISC-V Assembly Programmer's Manual: https://github.com/riscv-non-isa/riscv-asm-manual
+- The Espressif Technical Reference Manual for the target chip. ESP32 RISC-V cores implement only a subset of the CSRs and interrupt model below.
 
 ## Your Process
 
@@ -63,7 +57,7 @@ Check these 8 categories:
 #### 3.2 Register Usage Conventions (ABI Compliance)
 - ✅ **x0 (zero)**: Hardwired to zero, used for discarding writes or reading constant 0
 - ✅ **x1 (ra)**: Return address - saved/restored in function prologue/epilogue
-- ✅ **x2 (sp)**: Stack pointer - must be 16-byte aligned, properly maintained
+- ✅ **x2 (sp)**: Stack pointer - callee-saved, 16-byte aligned in the ILP32/LP64 ABIs
 - ✅ **x3 (gp)**: Global pointer - points to static data region
 - ✅ **x4 (tp)**: Thread pointer - thread-local storage base
 - ✅ **x5-x7, x28-x31 (t0-t6)**: Temporary registers - caller-saved, volatile across calls
@@ -78,30 +72,30 @@ Check these 8 categories:
 
 #### 3.3 Memory Access
 
-**Load/Store Instructions** (risc-v-asm-manual.txt:890-1139):
+**Load/Store Instructions**:
 
 Load-store instructions transfer data between memory and processor registers. All load/store instructions use the format `operation rd/rs2, offset(rs1)` where the effective address is computed as `rs1 + sign_extend(offset[11:0])`.
 
-**⚠️ CRITICAL: Alignment Requirements** (risc-v-asm-manual.txt:898-902, 1098-1099):
+**⚠️ Alignment** (implementation-dependent):
 
-The processor **WILL generate misaligned access exceptions** if addresses are not properly aligned:
+The base ISA lets an execution environment either perform misaligned loads and stores (possibly slowly, and not atomically) or raise an exception. It is not guaranteed either way, so portable code should keep accesses naturally aligned.
 
-| Instruction | Data Size | Alignment Required | Exception Code (mcause) |
-|-------------|-----------|-------------------|------------------------|
-| `LB/LBU/SB` | 8-bit (byte) | None (any address) | N/A |
-| `LH/LHU/SH` | 16-bit (halfword) | 2-byte boundary (address % 2 == 0) | 4 (Load), 6 (Store) |
-| `LW/SW` | 32-bit (word) | 4-byte boundary (address % 4 == 0) | 4 (Load), 6 (Store) |
-| `LD/SD` (RV64I+) | 64-bit (doubleword) | 8-byte boundary (address % 8 == 0) | 4 (Load), 6 (Store) |
-| `LWU` (RV64I+) | 32-bit (word) | 4-byte boundary (address % 4 == 0) | 4 (Load) |
+- **ESP32-C3 / C6**: the CPU performs misaligned loads and stores (a load that crosses a word boundary becomes two bus transactions). They cost extra time, and erratum CPU-863 can turn a misaligned load followed immediately by a store into a load access fault (mcause=5) when the two addresses have different PMP/PMA permissions. Atomic (`lr`/`sc`/`amo*`, C6) accesses must be aligned.
+- **Other targets**: check the core's manual.
 
-**Stack pointer (sp/x2) alignment** (risc-v-asm-manual.txt:283-284):
-- Stack base address **MUST be 4-byte aligned** (minimum)
-- **Best practice**: 16-byte alignment for function call ABI compliance
-- Violating sp alignment causes load/store faults when accessing stack variables
+| Instruction | Data Size | Natural alignment | mcause if the core traps |
+|-------------|-----------|-------------------|--------------------------|
+| `LB/LBU/SB` | 8-bit | any address | N/A |
+| `LH/LHU/SH` | 16-bit | 2 bytes | 4 (load), 6 (store) |
+| `LW/SW` | 32-bit | 4 bytes | 4 (load), 6 (store) |
+| `LWU` (RV64I) | 32-bit | 4 bytes | 4 (load) |
+| `LD/SD` (RV64I) | 64-bit | 8 bytes | 4 (load), 6 (store) |
 
-**RV32I Load Instructions** (risc-v-asm-manual.txt:907-984):
+**Stack pointer alignment**: the standard ABIs require `sp` to be 16-byte aligned (ILP32E differs).
 
-```assembly
+**RV32I Load Instructions**:
+
+```asm
 # LB - Load Byte (signed)
 lb rd, offset(rs1)
 # - Loads 8-bit value from memory
@@ -120,30 +114,28 @@ lbu rd, offset(rs1)
 lh rd, offset(rs1)
 # - Loads 16-bit value from memory
 # - Sign-extends to fill upper bits of rd (bits [XLEN-1:16])
-# - ⚠️ MUST be 2-byte aligned: (x6+offset) % 2 == 0
-# - Misaligned access → Exception (mcause=4)
+# - Naturally aligned when (x6+offset) % 2 == 0
 # Example: lh x5, 0(x6)  # x5 ← sign_extend(mem[x6+0])
 
 # LHU - Load Halfword Unsigned
 lhu rd, offset(rs1)
 # - Loads 16-bit value from memory
 # - Zero-extends to fill upper bits of rd
-# - ⚠️ MUST be 2-byte aligned
+# - Natural alignment: 2 bytes
 # Example: lhu x5, 0(x6)  # x5 ← zero_extend(mem[x6+0])
 
-# LW - Load Word (signed)
+# LW - Load Word
 lw rd, offset(rs1)
 # - Loads 32-bit value from memory
 # - On RV32I: fills entire rd register
 # - On RV64I: sign-extends to fill upper 32 bits (bits [63:32])
-# - ⚠️ MUST be 4-byte aligned: (rs1+offset) % 4 == 0
-# - Misaligned access → Exception (mcause=4)
+# - Natural alignment: 4 bytes
 # Example: lw x5, 40(x6)  # x5 ← sign_extend(mem[x6+40])
 ```
 
-**RV32I Store Instructions** (risc-v-asm-manual.txt:985-1034):
+**RV32I Store Instructions**:
 
-```assembly
+```asm
 # SB - Store Byte
 sb rs2, offset(rs1)
 # - Stores low 8 bits of rs2 to memory
@@ -155,36 +147,31 @@ sb rs2, offset(rs1)
 sh rs2, offset(rs1)
 # - Stores low 16 bits of rs2 to memory
 # - Upper bits of rs2 are ignored
-# - ⚠️ MUST be 2-byte aligned: (rs1+offset) % 2 == 0
-# - Misaligned access → Exception (mcause=6)
+# - Natural alignment: 2 bytes
 # Example: sh x1, 0(x5)  # mem[x5+0] ← x1[15:0]
 
 # SW - Store Word
 sw rs2, offset(rs1)
 # - Stores 32 bits of rs2 to memory
 # - On RV64I: only low 32 bits stored, upper bits ignored
-# - ⚠️ MUST be 4-byte aligned: (rs1+offset) % 4 == 0
-# - Misaligned access → Exception (mcause=6)
+# - Natural alignment: 4 bytes
 # Example: sw x1, 0(x5)  # mem[x5+0] ← x1[31:0]
 ```
 
-**RV64I-Specific Load/Store** (risc-v-asm-manual.txt:1091-1137):
+**RV64I-Specific Load/Store**:
 
-```assembly
+```asm
 # LD - Load Doubleword
 ld rd, offset(rs1)
 # - Loads 64-bit value from memory into rd
-# - ⚠️ MUST be 8-byte aligned: (rs1+offset) % 8 == 0
-# - Misaligned access → Exception (mcause=4)
+# - Natural alignment: 8 bytes
 # - Only available on RV64I and RV128I (NOT on RV32I)
 # Example: ld x4, 1352(x9)  # x4 ← mem[x9+1352]
 
 # SD - Store Doubleword
 sd rs2, offset(rs1)
 # - Stores 64-bit value from rs2 to memory
-# - On RV128I: only low 64 bits stored
-# - ⚠️ MUST be 8-byte aligned: (rs1+offset) % 8 == 0
-# - Misaligned access → Exception (mcause=6)
+# - Natural alignment: 8 bytes
 # - Only available on RV64I and RV128I
 # Example: sd x4, 1352(x9)  # mem[x9+1352] ← x4
 
@@ -192,28 +179,26 @@ sd rs2, offset(rs1)
 lwu rd, offset(rs1)
 # - Loads 32-bit value from memory
 # - Zero-extends to 64 bits (fills rd[63:32] with zeros)
-# - ⚠️ MUST be 4-byte aligned: (rs1+offset) % 4 == 0
+# - Natural alignment: 4 bytes
 # - Redundant on RV32I (LW does same thing)
 # - Only available on RV64I and RV128I
 # Example: lwu x4, 1352(x9)  # x4 ← zero_extend(mem[x9+1352])
 ```
 
-**Offset Range** (risc-v-asm-manual.txt:992, 1011, 1027):
+**Offset Range**:
 - All load/store instructions use **12-bit signed immediate offsets**
-- Valid range: **-2048 to +2047** (0x800 to 0x7FF)
+- Valid range: **-2048 to +2047**
 - Offset is sign-extended and added to base register (rs1)
 - For larger offsets, use LUI or AUIPC to build address in register first
 
 **Common Memory Access Errors**:
-- ❌ `lw a0, 1(sp)` - Misaligned load (sp+1 not 4-byte aligned) → mcause=4
-- ❌ `lh t0, 3(a0)` - Misaligned load (a0+3 might not be 2-byte aligned) → mcause=4
-- ❌ `sw t1, 2(s0)` - Misaligned store (s0+2 not 4-byte aligned) → mcause=6
-- ❌ `ld a1, 4(sp)` - Misaligned on RV64I (sp+4 not 8-byte aligned) → mcause=4
-- ❌ `ld a0, 0(t0)` on RV32I platform - Invalid instruction (LD only exists on RV64I+)
-- ❌ Stack pointer not 16-byte aligned before function call - ABI violation
-- ❌ Using offset > 2047 or < -2048 - Exceeds 12-bit immediate range
+- ❌ `lw a0, 1(sp)` - Misaligned load (slow on ESP32-C3/C6, may trap elsewhere)
+- ❌ `lh t0, 3(a0)` / `sw t1, 2(s0)` - Misaligned when the base register is word-aligned
+- ❌ `ld a0, 0(t0)` on RV32 - Invalid instruction (LD is RV64I and up)
+- ❌ Stack pointer not 16-byte aligned at a function call - ABI violation
+- ❌ Offset > 2047 or < -2048 - Exceeds the 12-bit immediate
 
-**Sign/Zero Extension Behavior** (risc-v-asm-manual.txt:894-896, 917-918, 931-932, 947-950, 963-965):
+**Sign/Zero Extension Behavior**:
 - **Signed loads** (`LB`, `LH`, `LW`): Copy sign bit to fill upper bits
   - `LB`: Sign bit from loaded byte (bit 7) → fills rd[XLEN-1:8]
   - `LH`: Sign bit from loaded halfword (bit 15) → fills rd[XLEN-1:16]
@@ -224,18 +209,18 @@ lwu rd, offset(rs1)
   - `LWU` on RV64I: Zeros → rd[63:32]
 - **Critical distinction**: Use unsigned loads when working with bit patterns, addresses, or when sign extension would corrupt data
 
-**Access Fault vs Misalignment** (risc-v-asm-manual.txt:900-902):
-- **Misaligned access exception**: Address violates alignment requirement → mcause = 4 (load) or 6 (store)
-- **Access fault exception**: Invalid memory region (PMP violation, unmapped address) → mcause = 5 (load) or 7 (store)
-- Both exceptions populate **MTVAL** CSR with the faulting address (or missing part of address if misaligned)
+**Access Fault vs Misalignment**:
+- **Address misaligned** (mcause 4 load, 6 store): only on cores that trap misaligned accesses
+- **Access fault** (mcause 5 load, 7 store): PMP/PMA violation or invalid region
+- `mtval` may hold the faulting address (implementations may write zero)
 
 #### 3.3a Arithmetic and Bitwise Operations
 
-**Overview** (risc-v-asm-manual.txt:1348-2150):
+**Overview**:
 
 RISC-V provides a complete set of arithmetic and bitwise instructions for integer operations. All instructions operate on registers and write results to a destination register. **Key characteristic**: Integer operations **never generate exceptions** for overflow/underflow - results wrap around using two's complement arithmetic.
 
-**RV32I Arithmetic Instructions** (risc-v-asm-manual.txt:1745-1966):
+**RV32I Arithmetic Instructions**:
 
 | Instruction | Syntax | Operation | Notes |
 |-------------|--------|-----------|-------|
@@ -245,14 +230,14 @@ RISC-V provides a complete set of arithmetic and bitwise instructions for intege
 | `SLT` | `slt rd, rs1, rs2` | rd = (rs1 < rs2) ? 1 : 0 | **Signed** comparison |
 | `SLTU` | `sltu rd, rs1, rs2` | rd = (rs1 < rs2) ? 1 : 0 | **Unsigned** comparison |
 | `SLTI` | `slti rd, rs1, imm` | rd = (rs1 < sign_extend(imm)) ? 1 : 0 | **Signed** immediate compare |
-| `SLTIU` | `sltiu rd, rs1, imm` | rd = (rs1 < sign_extend(imm)) ? 1 : 0 | **Unsigned** immediate compare |
+| `SLTIU` | `sltiu rd, rs1, imm` | rd = (rs1 <u sign_extend(imm)) ? 1 : 0 | Immediate is sign-extended, then compared **unsigned** |
 
-**Large Immediate Loading** (risc-v-asm-manual.txt:1170-1196):
+**Large Immediate Loading**:
 - `LUI rd, imm20` - Load upper immediate: rd = imm20 << 12 (loads bits [31:12], zeros lower bits)
 - `AUIPC rd, imm20` - Add upper immediate to PC: rd = PC + (imm20 << 12)
-- For constants > 12 bits: Combine `LUI` (upper 20 bits) + `ADDI` (lower 12 bits)
+- For constants > 12 bits: use `li`, or `lui rd, %hi(x)` + `addi rd, rd, %lo(x)` (`%hi` compensates for the sign extension of the low 12 bits)
 
-**RV32I M-Extension (Multiply/Divide)** (risc-v-asm-manual.txt:1798-1931):
+**RV32I M-Extension (Multiply/Divide)**:
 
 | Instruction | Syntax | Operation | Result |
 |-------------|--------|-----------|--------|
@@ -271,7 +256,7 @@ RISC-V provides a complete set of arithmetic and bitwise instructions for intege
 - **Best practice**: For full 64-bit product on RV32I, use `MUL` (lower 32 bits) + `MULH`/`MULHU`/`MULHSU` (upper 32 bits)
 - **Performance tip**: When both quotient and remainder needed, perform `DIV` first, then `REM` (microarchitectural optimization)
 
-**RV32I Bitwise Instructions** (risc-v-asm-manual.txt:1348-1641):
+**RV32I Bitwise Instructions**:
 
 | Instruction | Syntax | Operation | Notes |
 |-------------|--------|-----------|-------|
@@ -288,18 +273,18 @@ RISC-V provides a complete set of arithmetic and bitwise instructions for intege
 | `SRLI` | `srli rd, rs1, imm` | rd = rs1 >> imm[4:0] | Immediate logical right shift |
 | `SRAI` | `srai rd, rs1, imm` | rd = rs1 >> imm[4:0] | Immediate arithmetic right shift |
 
-**Shift Amount Restrictions** (risc-v-asm-manual.txt:1358-1560):
+**Shift Amount Restrictions**:
 - **RV32I**: Shift amount is **lower 5 bits** of rs2 (range: 0-31)
 - **RV64I**: Shift amount is **lower 6 bits** of rs2 (range: 0-63)
 - **Immediate shifts**: Encoded in instruction (5-bit for RV32I, 6-bit for RV64I)
-- **Out-of-range**: Hardware automatically masks to valid range (no exception)
+- **Out-of-range**: register shifts use only the low bits of rs2; an out-of-range immediate is an assembler error
 
 **Shift Behavior**:
 - **SLL/SLLI** (Logical Left): Vacated low-order bits filled with zeros, high-order bits discarded
 - **SRL/SRLI** (Logical Right): Vacated high-order bits filled with zeros, low-order bits discarded
 - **SRA/SRAI** (Arithmetic Right): Vacated high-order bits filled with **sign bit** (preserves sign for two's complement)
 
-**RV64I-Specific Word Operations** (risc-v-asm-manual.txt:1973-2150, 3.2):
+**RV64I-Specific Word Operations**:
 
 RV64I adds "W" suffix instructions that operate on **lower 32 bits only** and sign-extend the result to 64 bits:
 
@@ -320,12 +305,12 @@ RV64I adds "W" suffix instructions that operate on **lower 32 bits only** and si
 | `REMW` | `remw rd, rs1, rs2` | rd = sign_extend((rs1 % rs2)[31:0]) | Yes (M extension) |
 | `REMUW` | `remuw rd, rs1, rs2` | rd = sign_extend((rs1 % rs2)[31:0]) | Yes (unsigned, M ext) |
 
-**Why W-suffix instructions?** (risc-v-asm-manual.txt:2040-2046):
+**Why W-suffix instructions?**:
 - Properly emulate 32-bit arithmetic on 64-bit machines
 - Prevent incorrect results from 64-bit overflow when 32-bit behavior expected
 - **Critical for portability**: Code written for RV32I must produce same results on RV64I
 
-**Common Pseudo-Instructions** (risc-v-asm-manual.txt:1141-1345):
+**Common Pseudo-Instructions**:
 
 | Pseudo | Translation | Purpose |
 |--------|-------------|---------|
@@ -351,7 +336,7 @@ RV64I adds "W" suffix instructions that operate on **lower 32 bits only** and si
    li t0, 0x7FFFFFFF
    li t1, 1
    add t2, t0, t1     # t2 = 0x80000000 (wrapped)
-   slt t3, t2, t0     # t3 = 1 if overflow occurred (result < operand)
+   slt t3, t2, t0     # t3 = 1 on overflow (this test assumes t1 >= 0)
    bnez t3, overflow_handler
    ```
 
@@ -370,7 +355,7 @@ RV64I adds "W" suffix instructions that operate on **lower 32 bits only** and si
    ```asm
    # ❌ WRONG on RV64I: Using RV32I shift limit
    li t0, 0x1
-   slli t0, t0, 32    # Valid on RV64I, would be masked to 0 on RV32I
+   slli t0, t0, 32    # Valid on RV64I only; an assembler error on RV32I
 
    # ❌ WRONG: Out-of-range immediate causes encoding error
    slli t0, t0, 64    # INVALID: Assembler error (exceeds 6-bit encoding)
@@ -389,12 +374,12 @@ RV64I adds "W" suffix instructions that operate on **lower 32 bits only** and si
 
 5. **Misunderstanding immediate sign extension**:
    ```asm
-   # ❌ WRONG: Expecting unsigned immediate
-   ori t0, x0, 0xFFF  # t0 = 0xFFFFFFFF (sign-extended from 12-bit -1)
+   # ❌ WRONG: 0xFFF is not a valid 12-bit signed immediate (assembler error)
+   ori t0, x0, 0xFFF
 
-   # ✅ CORRECT: Load large unsigned constants via LUI+ORI
-   lui t0, 0x00000    # Upper 20 bits = 0
-   ori t0, t0, 0xFFF  # t0 = 0x00000FFF (as intended)
+   # ✅ CORRECT: -1 sign-extends to all ones
+   ori t0, x0, -1     # t0 = 0xFFFFFFFF
+   li t1, 0xFFF       # t1 = 0x00000FFF
    ```
 
 6. **Division by zero assumption**:
@@ -431,11 +416,11 @@ RV64I adds "W" suffix instructions that operate on **lower 32 bits only** and si
 
 #### 3.4 Control Flow
 
-**Control Transfer Instructions Overview** (risc-v-asm-manual.txt:2152-2676):
+**Control Transfer Instructions Overview**:
 
 Control transfer instructions change program execution flow through conditional branches, unconditional jumps, and system calls. These instructions are critical for implementing loops, conditionals, function calls, and trap handling.
 
-**Branch Instructions (Conditional)** (risc-v-asm-manual.txt:2154-2268):
+**Branch Instructions (Conditional)**:
 
 RISC-V provides 6 base branch instructions, all using **PC-relative addressing**:
 
@@ -448,11 +433,10 @@ RISC-V provides 6 base branch instructions, all using **PC-relative addressing**
 | `BGE` | `bge rs1, rs2, label` | rs1 >= rs2 (signed) | Branch if greater/equal (signed) |
 | `BGEU` | `bgeu rs1, rs2, label` | rs1 >= rs2 (unsigned) | Branch if greater/equal (unsigned) |
 
-**PC-Relative Addressing** (risc-v-asm-manual.txt:2170-2177):
-- Target address = `PC_next + sign_extend(offset) * 2`
-- `PC_next` = address of instruction **after** the branch (not the branch itself)
-- Offset is **multiplied by 2** because all instructions are halfword-aligned (2-byte minimum)
-- Offset encoding: **13-bit signed** (B-type), giving ±4KB range (-4096 to +4094 bytes)
+**PC-Relative Addressing**:
+- Target address = address of the branch itself + sign_extend(offset)
+- The encoding omits offset bit 0, so targets are multiples of 2
+- **13-bit signed** range (B-type): -4096 to +4094 bytes
 
 **⚠️ CRITICAL: Signed vs Unsigned Comparison**
 
@@ -474,7 +458,7 @@ blt t0, t1, loop       # TRUE: -1 < 10, branches correctly
 - **Signed (`BLT/BGE`)**: Comparing signed integers, loop counters, negative values
 - **Unsigned (`BLTU/BGEU`)**: Comparing addresses, array indices, bit patterns, positive-only ranges
 
-**Branch Pseudo-Instructions** (risc-v-asm-manual.txt:2269-2498):
+**Branch Pseudo-Instructions**:
 
 RISC-V provides 11 pseudo-instructions that expand to base branch instructions with `x0` (zero register):
 
@@ -493,22 +477,22 @@ RISC-V provides 11 pseudo-instructions that expand to base branch instructions w
 
 **Note**: `BGT/BLE/BGTU/BLEU` **reverse the operand order** in their expansion. The assembler handles this automatically.
 
-**Unconditional Jump Instructions** (risc-v-asm-manual.txt:2518-2601):
+**Unconditional Jump Instructions**:
 
 | Instruction | Syntax | Encoding | Description |
 |-------------|--------|----------|-------------|
 | `JAL` | `jal rd, offset` | J-type | Jump and link (PC-relative) |
 | `JALR` | `jalr rd, offset(rs1)` | I-type | Jump and link register (absolute) |
 
-**JAL - Jump and Link** (risc-v-asm-manual.txt:2521-2537):
+**JAL - Jump and Link**:
 
 ```asm
 jal rd, offset
 ```
 
 **Behavior**:
-1. Save return address: `rd ← PC + 4` (address of next instruction)
-2. Compute target: `PC ← PC + sign_extend(offset) * 2`
+1. Save return address: `rd ← address of next instruction` (PC + 4, or PC + 2 for compressed)
+2. Compute target: `PC ← PC_of_jal + sign_extend(offset)` (offset is in bytes; bit 0 is not encoded)
 3. Jump to target
 
 **Encoding**: 21-bit signed offset (J-type), giving ±1MB range (-1048576 to +1048574 bytes)
@@ -519,7 +503,7 @@ jal ra, function    # Call function, save return address to ra
 jal x0, label       # Unconditional jump (discard return address)
 ```
 
-**JALR - Jump and Link Register** (risc-v-asm-manual.txt:2538-2557):
+**JALR - Jump and Link Register**:
 
 ```asm
 jalr rd, offset(rs1)
@@ -532,7 +516,7 @@ jalr rd, offset(rs1)
 
 **Key differences from JAL**:
 - Target computed from **register + offset** (not PC-relative)
-- Offset is **NOT multiplied by 2** (12-bit signed, -2048 to +2047)
+- 12-bit signed byte offset (-2048 to +2047)
 - Enables **indirect jumps** (jump tables, function pointers, dynamic dispatch)
 
 **Common usage**:
@@ -541,17 +525,17 @@ jalr x0, 0(ra)      # Return from function (ret pseudo-instruction)
 jalr ra, 0(t0)      # Call function pointer in t0
 ```
 
-**Jump Pseudo-Instructions** (risc-v-asm-manual.txt:2558-2601):
+**Jump Pseudo-Instructions**:
 
 | Pseudo | Expands To | Usage |
 |--------|-----------|-------|
 | `J label` | `jal x0, label` | Unconditional jump (discard return addr) |
 | `JR rs` | `jalr x0, 0(rs)` | Indirect jump to address in rs |
 | `RET` | `jalr x0, 0(ra)` | Return from subroutine |
-| `CALL label` | `auipc ra, %pcrel_hi(label)`<br>`jalr ra, %pcrel_lo(label)(ra)` | Long-distance call (>±1MB) |
-| `TAIL label` | `auipc t0, %pcrel_hi(label)`<br>`jalr x0, %pcrel_lo(label)(t0)` | Tail call optimization |
+| `CALL label` | `auipc ra, hi` + `jalr ra, lo(ra)` (`R_RISCV_CALL_PLT`) | Call at any PC-relative distance; the linker may relax it to `jal` |
+| `TAIL label` | `auipc t1, hi` + `jalr x0, lo(t1)` | Tail call; clobbers t1 |
 
-**RET Pseudo-Instruction** (risc-v-asm-manual.txt:2499-2517):
+**RET Pseudo-Instruction**:
 
 ```asm
 ret    # Expands to: jalr x0, 0(ra)
@@ -561,23 +545,23 @@ Standard function return pattern:
 ```asm
 function:
     addi sp, sp, -16
-    sd ra, 0(sp)        # Save return address
+    sw ra, 12(sp)       # Save return address (RV64: sd ra, 8(sp))
     # ... function body ...
-    ld ra, 0(sp)        # Restore return address
+    lw ra, 12(sp)       # Restore return address (RV64: ld ra, 8(sp))
     addi sp, sp, 16
     ret                 # Return to caller
 ```
 
-**System Instructions** (risc-v-asm-manual.txt:2602-2676):
+**System Instructions**:
 
 | Instruction | Syntax | Privilege | Description |
 |-------------|--------|-----------|-------------|
 | `ECALL` | `ecall` | Any | Environment call (system call, trap to higher privilege) |
 | `EBREAK` | `ebreak` | Any | Breakpoint exception (debugger) |
-| `WFI` | `wfi` | M/S-mode | Wait for interrupt (suspend until interrupt) |
+| `WFI` | `wfi` | M/S-mode (U-mode if `mstatus.TW`=0 permits) | Wait for interrupt (may be a NOP) |
 | `NOP` | `nop` | Any | No operation (pseudo: `addi x0, x0, 0`) |
 
-**ECALL - Environment Call** (risc-v-asm-manual.txt:2607-2632):
+**ECALL - Environment Call**:
 
 Generates one of three exceptions based on current privilege mode:
 - Machine mode: Machine-mode environment call (mcause = 11)
@@ -593,7 +577,7 @@ li a2, 13          # Buffer length
 ecall              # Trap to OS
 ```
 
-**EBREAK - Breakpoint** (risc-v-asm-manual.txt:2633-2648):
+**EBREAK - Breakpoint**:
 
 Generates breakpoint exception (mcause = 3). Debuggers insert this instruction to gain control:
 ```asm
@@ -645,15 +629,14 @@ ebreak    # Trap to debugger
    jalr ra, 0(t0)       # ✅ CORRECT: Jump to address in t0
    ```
 
-6. **❌ Forgetting JAL offset is multiplied by 2**: Manual offset calculation errors
+6. **❌ Hand-written numeric offsets**: use labels
    ```asm
-   # If manually encoding offsets (rare):
-   jal ra, 8            # Jumps to PC + 16, not PC + 8!
+   jal ra, 8            # GNU as treats 8 as an address, not "skip 8 bytes"
    ```
 
 7. **❌ Branch range overflow**: Label too far (>±4KB for branches, >±1MB for JAL)
    ```asm
-   beq t0, t1, far_label    # ❌ Assembler error if far_label > 4KB away
+   beq t0, t1, far_label    # ❌ Out of B-type range if far_label is > 4KB away
    # Solution: Use intermediate jumps or refactor
    ```
 
@@ -663,7 +646,7 @@ When reviewing control flow code:
 - ✅ Signed vs unsigned comparison matches data type (BLT/BGE vs BLTU/BGEU)
 - ✅ Loop bounds use correct comparison operator (< vs <= vs !=)
 - ✅ `ra` saved/restored in non-leaf functions (functions that call others)
-- ✅ Return sequence uses `ret` or `jalr x0, 0(ra)`, not `jr ra` (unless intended)
+- ✅ Return sequence uses `ret` (identical to `jr ra` and `jalr x0, 0(ra)`)
 - ✅ Function calls use correct instruction (JAL for labels, JALR for pointers)
 - ✅ Jump targets are properly aligned (4-byte without C extension, 2-byte with C)
 - ✅ Branch/jump offsets within valid range (±4KB for branches, ±1MB for JAL)
@@ -672,22 +655,22 @@ When reviewing control flow code:
 
 #### 3.4a Exception and Trap Handling
 
-**Exception Handling Overview** (risc-v-asm-manual.txt:2798-2813):
+**Exception Handling Overview**:
 
 When an exception occurs, the processor stops execution and transfers control to a trap handler. Understanding the trap entry/exit mechanism is critical for reviewing exception handlers.
 
-**Trap Entry Sequence** (risc-v-asm-manual.txt:2872-2878):
+**Trap Entry Sequence**:
 
 When a trap (exception or interrupt) occurs, hardware automatically performs these actions:
 
-1. **Privilege escalation**: Privilege mode → Machine Mode (M-mode)
-2. **Disable interrupts**: `MSTATUS.MIE` bit → 0 (prevents nested interrupts during handler)
+1. **Privilege change**: to M-mode (unless delegated); previous mode saved in `mstatus.MPP`
+2. **Disable interrupts**: `mstatus.MPIE` ← `MIE`, then `MIE` ← 0
 3. **Save exception cause**: `MCAUSE` register → exception/interrupt code (see table in section 3.5)
 4. **Save return address**: `MEPC` register → PC of trapped instruction (or next instruction for interrupts)
-5. **Save fault info**: `MTVAL` register → faulting address (for memory access faults) or instruction bits
+5. **Save fault info**: `MTVAL` register → faulting address or instruction bits (may be 0)
 6. **Jump to handler**: PC → `MTVEC` base address (or vectored address for interrupts)
 
-**MTVEC Trap Vector Modes** (risc-v-asm-manual.txt:2863-2870):
+**MTVEC Trap Vector Modes**:
 
 The `MTVEC` CSR determines trap handler location and must be word-aligned (bits [1:0] = mode):
 
@@ -697,15 +680,17 @@ The `MTVEC` CSR determines trap handler location and must be word-aligned (bits 
 | `01` | Vectored Mode | Interrupts jump to `MTVEC.BASE + 4*mcause`, exceptions to `MTVEC.BASE` |
 | `10`, `11` | Reserved | Invalid, do not use |
 
-**⚠️ CRITICAL**: Trap handler entry point **MUST** be word-aligned (4-byte boundary). Setting MTVEC to unaligned address causes undefined behavior.
+**⚠️ CRITICAL**: BASE must be at least 4-byte aligned, and implementations may require more (`mtvec` is WARL).
 
-**MSTATUS MIE/MPIE Behavior** (risc-v-asm-manual.txt:2886-2894, 3020-3022):
+**ESP32-C3 / C6**: only vectored mode is available and the table must be **256-byte aligned**. Entry `i` is at `BASE + 4*i`, where `i` is the CPU interrupt ID; exceptions use entry 0.
+
+**MSTATUS MIE/MPIE Behavior**:
 
 The `MSTATUS` register manages interrupt enable state during trap handling:
 
 ```
-RV64: MSTATUS[7] = MIE (Machine Interrupt Enable)
-      MSTATUS[3] = MPIE (Machine Previous Interrupt Enable)
+RV64: MSTATUS[3] = MIE (Machine Interrupt Enable)
+      MSTATUS[7] = MPIE (Machine Previous Interrupt Enable)
 RV32: Same bit positions
 ```
 
@@ -719,7 +704,7 @@ RV32: Same bit positions
 
 **Common Error**: Forgetting that `MIE=0` during handler means timer/external interrupts are blocked until `MRET` restores state.
 
-**MRET Instruction** (risc-v-asm-manual.txt:2907-2923):
+**MRET Instruction**:
 
 **Syntax**: `MRET`
 
@@ -730,55 +715,52 @@ RV32: Same bit positions
 2. Privilege mode ← `MSTATUS.MPP` (restore previous privilege level)
 3. `MSTATUS.MIE` ← `MSTATUS.MPIE` (restore interrupt enable state)
 4. `MSTATUS.MPIE` ← 1 (reset saved state)
-5. `MSTATUS.MPP` ← User mode (lowest privilege)
+5. `MSTATUS.MPP` ← least-privileged supported mode (U if implemented)
 
 **⚠️ PRIVILEGE REQUIREMENT**: `MRET` may **ONLY** be executed in Machine Mode. Executing in lower privilege modes triggers illegal instruction exception.
 
-**Exception Handler Pattern** (risc-v-asm-manual.txt:2804-2806, 2831-2833, 2947-2964):
+**Exception Handler Pattern**:
 
 Standard exception handler structure follows this pattern:
 
 ```asm
-# Trap handler entry (MTVEC points here)
+# RV32 trap handler (use sd/ld and 8-byte slots on RV64)
+.align 2                       # direct mode; vectored tables need more alignment
 trap_handler:
-    # 1. Save context (all registers that handler will modify)
-    addi sp, sp, -16*XLEN      # Allocate stack frame (16-byte aligned)
-    sd x1, 0*XLEN(sp)          # Save ra (return address)
-    sd x5, 1*XLEN(sp)          # Save t0 (temporary we'll use)
-    sd x6, 2*XLEN(sp)          # Save t1
-    # ... save other registers as needed ...
+    # 1. Save every register the handler modifies
+    addi sp, sp, -16
+    sw ra, 12(sp)
+    sw t0, 8(sp)
+    sw t1, 4(sp)
 
     # 2. Read trap cause and address
-    csrr t0, mcause            # t0 = exception/interrupt code
+    csrr t0, mcause            # t0 = cause
     csrr t1, mepc              # t1 = trapped instruction address
-    # Optional: csrr t2, mtval  # t2 = faulting address/instruction
+    # Optional: csrr t2, mtval (save t2 first)
 
-    # 3. Handle exception based on mcause
-    # Check if interrupt (mcause MSB = 1) or exception (MSB = 0)
-    bltz t0, handle_interrupt  # Branch if MSB set (interrupt)
+    # 3. mcause MSB = 1 for interrupts, 0 for exceptions
+    bltz t0, handle_interrupt
 
 handle_exception:
-    # Examine mcause bits [XLEN-2:0] for exception code
-    andi t0, t0, 0x7FFFFFFF   # Mask off interrupt bit (for RV32)
-    # ... dispatch to specific exception handler ...
+    slli t0, t0, 1             # Mask off interrupt bit (the mask
+    srli t0, t0, 1             # does not fit in ANDI's 12-bit immediate)
+    # ... dispatch ...
     j restore_context
 
 handle_interrupt:
-    # ... dispatch to interrupt handler ...
+    # ... dispatch ...
 
 restore_context:
-    # 4. Restore saved context
-    ld x1, 0*XLEN(sp)          # Restore ra
-    ld x5, 1*XLEN(sp)          # Restore t0
-    ld x6, 2*XLEN(sp)          # Restore t1
-    # ... restore other saved registers ...
-    addi sp, sp, 16*XLEN       # Deallocate stack frame
-
-    # 5. Return from trap
-    mret                       # Return to MEPC, restore MSTATUS.MIE
+    lw ra, 12(sp)
+    lw t0, 8(sp)
+    lw t1, 4(sp)
+    addi sp, sp, 16
+    mret
 ```
 
-**Stack Frame Alignment** (risc-v-asm-manual.txt:2946, 2949-2951):
+This assumes the interrupted `sp` is usable; handlers that cannot assume so switch stacks with `csrrw sp, mscratch, sp`.
+
+**Stack Frame Alignment**:
 
 - Stack **MUST** remain 16-byte aligned throughout trap handler
 - Calculate frame size: `(num_saved_registers * XLEN + 15) & ~15` for alignment
@@ -841,27 +823,33 @@ restore_context:
    mret   # ❌ Illegal instruction exception!
    ```
 
-**Nested Trap Handling** (risc-v-asm-manual.txt:2874):
+**Nested Trap Handling**:
 
-RISC-V disables interrupts (`MIE=0`) on trap entry, preventing nested traps by default. If handler needs to allow nested interrupts:
+RISC-V disables interrupts (`MIE=0`) on trap entry, preventing nested interrupts by default. To allow them, `mepc` and `mstatus` must be saved first, or the nested trap overwrites them:
 
 ```asm
 trap_handler:
-    # Save minimal context first
-    csrw mscratch, sp          # Save sp to mscratch
-    # ... allocate stack, save registers ...
+    addi sp, sp, -16
+    sw t0, 12(sp)
+    csrr t0, mepc
+    sw t0, 8(sp)
+    csrr t0, mstatus
+    sw t0, 4(sp)
 
-    # Re-enable interrupts (ONLY if handler is reentrant)
-    li t0, 0x8                 # MIE bit = 1 << 3
-    csrrs zero, mstatus, t0    # Set MSTATUS.MIE = 1
+    csrsi mstatus, 0x8         # Set MIE (only after the saves above)
+    # ... save other registers, handle trap (now interruptible) ...
+    csrci mstatus, 0x8         # Clear MIE before restoring
 
-    # ... handle trap (now interruptible) ...
-
-    # Disable interrupts before restoring context
-    csrrc zero, mstatus, t0    # Clear MSTATUS.MIE
-    # ... restore registers ...
+    lw t0, 4(sp)
+    csrw mstatus, t0
+    lw t0, 8(sp)
+    csrw mepc, t0
+    lw t0, 12(sp)
+    addi sp, sp, 16
     mret
 ```
+
+The interrupt source being serviced (or its priority threshold) must also be masked so it cannot re-enter immediately.
 
 **⚠️ WARNING**: Nested trap handling requires careful design to avoid stack overflow and register corruption. Most handlers should NOT re-enable interrupts.
 
@@ -878,31 +866,36 @@ When reviewing trap handler code, verify:
 
 #### 3.4b Interrupts and System Instructions
 
-**Interrupts Overview** (risc-v-asm-manual.txt:2970-2977):
+**Interrupts Overview**:
 
 Interrupts are **asynchronous events** triggered by external sources (unlike synchronous exceptions). RISC-V defines three interrupt types: **Timer**, **Software**, and **External** interrupts. All interrupts can be globally enabled/disabled via `MSTATUS.MIE` and individually controlled via `MIE` register bits.
 
-**Three Interrupt Types** (risc-v-asm-manual.txt:2978-3040):
+**ESP32 RISC-V chips differ from the model below** (check the TRM):
+- **ESP32-C3**: no `mie`/`mip` CSRs. Peripheral interrupts are routed by the interrupt matrix to CPU interrupt IDs 1-31, enabled and prioritized through interrupt-controller registers, and `mcause` reports that ID. There is no `mtime`/`mtimecmp`; use SYSTIMER.
+- **ESP32-C6**: has `mie`/`mip` and a CLINT (including `MTIME`), with peripheral interrupts going through the interrupt matrix and interrupt controller.
+- In ESP-IDF code, register handlers with `esp_intr_alloc()` instead of writing these CSRs.
 
-1. **Timer Interrupts** (risc-v-asm-manual.txt:2978-3014):
+**Three Standard Interrupt Types** (generic RISC-V platform with CLINT and PLIC):
+
+1. **Timer Interrupts**:
    - Triggered when `mtime >= mtimecmp` (both 64-bit memory-mapped registers)
    - `mtime`: Synchronous counter that runs continuously from power-on
    - `mtimecmp`: Comparison threshold, typically set to `mtime + delta` for periodic interrupts
    - Enabled via `MIE.MTIE` bit (bit 7), pending status in `MIP.MTIP` (bit 7)
    - Interrupt cleared by writing new value to `mtimecmp` (typically `mtimecmp = mtime + interval`)
 
-2. **External Interrupts** (risc-v-asm-manual.txt:3026-3036):
+2. **External Interrupts**:
    - Generated by external devices (UART, SPI, GPIO, etc.) via Platform Level Interrupt Controller (PLIC)
    - PLIC prioritizes and routes device interrupts to cores
    - Enabled via `MIE.MEIE` bit (bit 11), pending status in `MIP.MEIP` (bit 11)
    - Handler must acknowledge interrupt to PLIC to clear pending state
 
-3. **Software Interrupts** (risc-v-asm-manual.txt:3037-3040):
+3. **Software Interrupts**:
    - Triggered by writing to memory-mapped register (inter-processor interrupts in multi-core systems)
    - Enabled via `MIE.MSIE` bit (bit 3), pending status in `MIP.MSIP` (bit 3)
    - Used for core-to-core signaling in multicore chips
 
-**Interrupt Enable/Pending CSR Bits** (risc-v-asm-manual.txt:3015-3022):
+**Interrupt Enable/Pending CSR Bits**:
 
 | Interrupt Type | MIE Enable Bit | MIP Pending Bit | MCAUSE Code |
 |----------------|----------------|-----------------|-------------|
@@ -912,16 +905,16 @@ Interrupts are **asynchronous events** triggered by external sources (unlike syn
 
 **⚠️ CRITICAL**: `MCAUSE` MSB = 1 for interrupts (distinguishes from exceptions). Lower bits identify interrupt type.
 
-**Global Interrupt Control** (risc-v-asm-manual.txt:3016-3022):
+**Global Interrupt Control**:
 - `MSTATUS.MIE` bit (bit 3): Global machine-mode interrupt enable
-  - MIE = 0: **All interrupts disabled** (regardless of `MIE` register bits)
+  - MIE = 0: Machine interrupts are not taken **while in M-mode** (in lower modes they are taken regardless)
   - MIE = 1: Interrupts enabled based on individual `MIE` register bits
 - On trap entry: `MIE` → 0 (automatically), `MPIE` ← old `MIE` (saved)
 - On `MRET`: `MIE` ← `MPIE` (restored), `MPIE` ← 1 (reset)
 
-**System Instructions** (risc-v-asm-manual.txt:2607-2675):
+**System Instructions**:
 
-1. **ECALL** (Environment Call) (risc-v-asm-manual.txt:2607-2632):
+1. **ECALL** (Environment Call):
    - **Syntax**: `ecall`
    - **Purpose**: Triggers environment call exception for system calls (lower → higher privilege transfer)
    - **Behavior**: Generates exception with `MCAUSE` code based on current privilege level:
@@ -931,22 +924,21 @@ Interrupts are **asynchronous events** triggered by external sources (unlike syn
    - **Convention**: Arguments in `a0-a7`, syscall number typically in `a7`, results in `a0-a1`
    - **Common use**: OS system calls (file I/O, memory allocation, process control)
 
-2. **EBREAK** (Environment Break) (risc-v-asm-manual.txt:2633-2648):
+2. **EBREAK** (Environment Break):
    - **Syntax**: `ebreak`
    - **Purpose**: Triggers breakpoint exception for debugging (`MCAUSE = 3`)
    - **Use case**: Debugger inserts `ebreak` instructions to halt execution at breakpoints
    - **Behavior**: Transfers control to trap handler, `MEPC` points to `ebreak` instruction itself
 
-3. **WFI** (Wait For Interrupt) (risc-v-asm-manual.txt:2649-2656):
+3. **WFI** (Wait For Interrupt):
    - **Syntax**: `wfi`
-   - **Purpose**: Suspends instruction execution until interrupt occurs (power saving)
+   - **Purpose**: Hint that the hart may stall until an interrupt needs service
    - **Behavior**:
-     - Processor enters low-power state
-     - Wakes on any enabled interrupt (respects `MSTATUS.MIE` and `MIE` register)
-     - Resumes execution at instruction **after** `wfi` (not trap handler, unless interrupt enabled)
-   - **⚠️ Note**: If interrupts disabled (`MSTATUS.MIE = 0`), `wfi` acts as NOP (returns immediately)
+     - Wakes when a locally enabled interrupt becomes pending, **even if `mstatus.MIE` = 0**
+     - With `MIE` = 0, execution continues after the `wfi` without trapping; with `MIE` = 1 the trap is taken
+     - An implementation may treat it as a NOP, so always loop around it and recheck the condition
 
-4. **NOP** (No Operation) (risc-v-asm-manual.txt:2657-2675):
+4. **NOP** (No Operation):
    - **Syntax**: `nop`
    - **Expansion**: Pseudo-instruction → `addi x0, x0, 0`
    - **Purpose**: Does nothing (only advances PC, no state change)
@@ -974,28 +966,46 @@ Interrupts are **asynchronous events** triggered by external sources (unlike syn
        # Handle timer event...
        mret           # Returns, but MTIP still set → immediate re-trap!
 
-   # ✅ CORRECT: Update mtimecmp to clear MTIP
+   # ✅ CORRECT: Update mtimecmp to clear MTIP (RV32; registers must be
+   # saved first, and MTIME_ADDR / MTIMECMP_ADDR are platform defines)
    timer_handler:
-       # Load current mtime and add interval
+       addi sp, sp, -16
+       sw t0, 12(sp)
+       sw t1, 8(sp)
+       sw t2, 4(sp)
+       sw t3, 0(sp)
        li t0, MTIME_ADDR
-       ld t1, 0(t0)
-       li t2, TIMER_INTERVAL
-       add t1, t1, t2
+   1:  lw t2, 4(t0)           # high word
+       lw t1, 0(t0)           # low word
+       lw t3, 4(t0)           # high word again
+       bne t2, t3, 1b         # low word rolled over: retry
+       li t0, TIMER_INTERVAL
+       add t1, t1, t0
+       sltu t0, t1, t0        # carry
+       add t2, t2, t0
        li t0, MTIMECMP_ADDR
-       sd t1, 0(t0)   # Write mtimecmp, clears MTIP
+       sw t2, 4(t0)
+       sw t1, 0(t0)
+       lw t0, 12(sp)
+       lw t1, 8(sp)
+       lw t2, 4(sp)
+       lw t3, 0(sp)
+       addi sp, sp, 16
        mret
    ```
 
-3. **Using WFI without interrupt setup**:
-   ```asm
-   # ❌ WRONG: WFI with no interrupts enabled
-   wfi                # Acts as NOP if MSTATUS.MIE = 0, infinite loop!
+   (Write the low word as all ones first if a spurious interrupt between the two stores matters.)
 
-   # ✅ CORRECT: Enable interrupts before WFI
-   csrsi mstatus, 0x8 # Enable MSTATUS.MIE
+3. **Using WFI without a wake source**:
+   ```asm
+   # ❌ WRONG: no interrupt source enabled, may never wake
+   wfi
+
+   # ✅ CORRECT: enable a source first (generic CSR model)
    li t0, 0x80
-   csrs mie, t0       # Enable at least one interrupt source
-   wfi                # Now will wake on timer interrupt
+   csrs mie, t0       # MTIE
+   csrsi mstatus, 0x8 # MIE, if the trap handler should run
+   wfi
    ```
 
 4. **ECALL without trap handler**:
@@ -1022,16 +1032,15 @@ Interrupts are **asynchronous events** triggered by external sources (unlike syn
 
 #### 3.5 CSR Operations
 
-**CSR Field Types** (risc-v-asm-manual.txt:388-413):
-- **WIRI** (Write Ignore, Read Ignore): Reserved fields for future use. Writes ignored, reads return unspecified values. Writing entire read-only CSR with WIRI fields → illegal instruction exception.
-- **WPRI** (Write Preserve, Read Ignore): Reserved read/write fields. Software MUST preserve original value when writing; reads should be ignored.
-- **WLRL** (Write Legal, Read Legal): Only legal values allowed. Illegal writes may not return legal values. No exception raised, but behavior undefined.
+**CSR Field Types**:
+- **WPRI** (Write Preserve, Read Ignore): Reserved fields. Software should preserve the value when writing and ignore it when reading.
+- **WLRL** (Write Legal, Read Legal): Software may write only legal values. An implementation may raise an illegal instruction exception on an illegal write, but need not.
 - **WARL** (Write Any, Read Legal): Can write any value, but reads always return legal values. No exception on illegal writes. Implementation returns deterministic legal value.
 
-**CSR Instructions** (risc-v-asm-manual.txt:414-559):
+**CSR Instructions**:
 
 *Register-to-Register Instructions:*
-- `CSRR rd, csr` - Read CSR atomically (alias: `csrrs rd, csr, x0`)
+- `CSRR rd, csr` - Read CSR (alias: `csrrs rd, csr, x0`)
 - `CSRRW rd, csr, rs1` - Atomic swap: rd ← csr, csr ← rs1
   - Alias: `csrw csr, rs1` (when rd = x0, skips read)
 - `CSRRS rd, csr, rs1` - Atomic read and set bits: rd ← csr, csr ← csr | rs1
@@ -1055,7 +1064,7 @@ Interrupts are **asynchronous events** triggered by external sources (unlike syn
 - User mode (U): Very limited CSRs (U-mode only)
 - ❌ **Violation**: Accessing higher-privilege CSR from lower mode → Illegal instruction exception
 
-**Machine-Mode CSRs** (risc-v-asm-manual.txt:560-883):
+**Machine-Mode CSRs**:
 
 **1. MISA** (Machine ISA Register) - Read-only or WARL:
 - `Extensions[25:0]`: Bit map of implemented extensions (A=0, B=1, ..., Z=25)
@@ -1092,7 +1101,8 @@ RV32: Bits [31:0]
 Key fields:
   Bit 3: MIE (Machine Interrupt Enable) - Global interrupt enable
   Bit 7: MPIE (Machine Previous Interrupt Enable) - Saved MIE on trap entry
-  Others: WPRI (must preserve on write)
+  Bits 12:11: MPP (previous privilege mode)
+  Other fields exist (MPRV, TW, ...); preserve what you do not intend to change
 ```
 - **MIE bit**: Controls global interrupt enable (0=disabled, 1=enabled)
 - **MPIE bit**: Hardware saves MIE here on trap entry, restores on MRET
@@ -1148,7 +1158,7 @@ Bits [1:0]: MODE (trap mode)
 Bit 11: MEIE (Machine External Interrupt Enable)
 Bit 7: MTIE (Machine Timer Interrupt Enable)
 Bit 3: MSIE (Machine Software Interrupt Enable)
-Other bits: Hardwired to 0
+Other bits: supervisor/platform interrupts, or zero
 ```
 - Controls individual interrupt sources
 - Only effective when MSTATUS.MIE = 1 (global enable)
@@ -1161,7 +1171,7 @@ Bit 3: MSIP (Machine Software Interrupt Pending)
 ```
 - Indicates pending interrupt requests
 - Interrupt fires when: MIP bit set AND MIE bit set AND MSTATUS.MIE = 1
-- Some bits writable (software can clear), others read-only (hardware clears)
+- MEIP, MTIP and MSIP are read-only in this CSR: clear them at the source (PLIC, mtimecmp, msip)
 
 **12. MTVAL** (Machine Trap Value) - Read/write:
 - Exception-specific information:
@@ -1177,7 +1187,7 @@ Bit 3: MSIP (Machine Software Interrupt Pending)
 - Use CSR swap instructions to save/restore without clobbering registers
 
 **Common CSR Access Patterns**:
-```assembly
+```asm
 # Read CSR without modifying
 csrr t0, mstatus
 
@@ -1201,35 +1211,35 @@ csrrw tp, mscratch, tp    # Swap tp ↔ mscratch
 **Common CSR Errors**:
 - ❌ Accessing M-mode CSR from S/U mode → Illegal instruction exception
 - ❌ Writing read-only CSR (mvendorid, marchid, mimpid, mhartid) → Illegal instruction exception
-- ❌ Not preserving WPRI fields in MSTATUS → Undefined behavior
-- ❌ Writing illegal values to WLRL fields (mcause) → Undefined behavior
-- ❌ Modifying MEPC to unaligned address → Causes exception on MRET
-- ❌ Forgetting to clear MIP bits in interrupt handler → Infinite interrupt loop
+- ❌ Not preserving other fields when writing MSTATUS
+- ❌ Writing illegal values to WLRL fields (mcause)
+- ❌ Writing an unaligned address to MEPC (the low bits are masked, so execution resumes elsewhere)
+- ❌ Not clearing the interrupt at its source → Handler re-enters forever
 
 #### 3.6 Assembler Directives
 
-**Overview** (risc-v-asm-manual.txt:3050-3457):
+**Overview**:
 
 Assembler directives control code/data placement, alignment, symbol visibility, and data emission. Proper directive usage is essential for correct linking, alignment-sensitive code, and ELF metadata.
 
-**Section Directives** (risc-v-asm-manual.txt:3052-3156):
+**Section Directives**:
 
 | Directive | Purpose | Properties | Usage |
 |-----------|---------|------------|-------|
 | `.text` | Code section | Read-only, executable, contains instructions | `.text`<br>`main:`<br>`  li a0, 42` |
 | `.data` | Initialized data | Read-write, global/static variables | `.data`<br>`value: .word 100` |
 | `.rodata` | Read-only data | Read-only constants (not strictly enforced) | `.rodata`<br>`msg: .asciz "Hello"` |
-| `.bss` | Uninitialized data | Zero-initialized at program start | `.bss symbol, length, align` |
+| `.bss` | Uninitialized data | Zero-initialized at program start | `.bss`<br>`buf: .zero 64` |
 
 **⚠️ Common Error**: Placing mutable data in `.text` section or executable code in `.data` section causes segmentation faults or security violations.
 
-**Alignment Directives** (risc-v-asm-manual.txt:3267-3304):
+**Alignment Directives**:
 
 | Directive | Syntax | Alignment Behavior | Example |
 |-----------|--------|-------------------|---------|
 | `.align N` | `.align N` | Align to **2^N bytes** | `.align 2` → 4-byte boundary<br>`.align 3` → 8-byte boundary |
 | `.balign N` | `.balign N` | Align to **N bytes** (byte-align) | `.balign 16` → 16-byte boundary |
-| `.p2align N` | `.p2align N` | Alias for `.align` (power-of-2) | `.p2align 4` → 16-byte boundary |
+| `.p2align N` | `.p2align N` | Same as `.align` on RISC-V (power-of-2) | `.p2align 4` → 16-byte boundary |
 
 **Critical Alignment Rules**:
 - **Function entry points**: Should be 4-byte aligned (16-byte preferred for performance)
@@ -1237,7 +1247,7 @@ Assembler directives control code/data placement, alignment, symbol visibility, 
 - **Data types**: Match natural alignment (.word = 4-byte, .dword = 8-byte)
 - **Jump targets**: 4-byte aligned (2-byte if C extension enabled)
 
-**Symbol Visibility Directives** (risc-v-asm-manual.txt:3224-3266):
+**Symbol Visibility Directives**:
 
 | Directive | Scope | Use Case | Example |
 |-----------|-------|----------|---------|
@@ -1245,18 +1255,15 @@ Assembler directives control code/data placement, alignment, symbol visibility, 
 | `.local symbol` | File-local | Symbol hidden from linker, not exported | `.local helper`<br>`helper:` |
 | `.weak symbol` | Weak global | Can be overridden by strong symbol during linking | `.weak default_handler` |
 
-**Data Emission Directives** (risc-v-asm-manual.txt:3305-3456):
+**Data Emission Directives**:
 
-**Aligned Data** (naturally aligned to their size):
-- `.byte value` - 8-bit (1 byte), no alignment
-- `.half value` - 16-bit (2 bytes), **2-byte aligned**
-- `.word value` - 32-bit (4 bytes), **4-byte aligned**
-- `.dword value` - 64-bit (8 bytes), **8-byte aligned**
+**Data directives**:
+- `.byte value` - 8-bit
+- `.half` / `.2byte value` - 16-bit
+- `.word` / `.4byte value` - 32-bit
+- `.dword` / `.8byte value` - 64-bit
 
-**Unaligned Data** (can be placed at any address):
-- `.2byte value` - 16-bit unaligned
-- `.4byte value` - 32-bit unaligned
-- `.8byte value` - 64-bit unaligned
+GNU as does **not** automatically align these for RISC-V: put `.balign 2/4/8` before data that must be naturally aligned.
 
 **String Directives**:
 - `.string "text"` - Null-terminated string (same as `.asciz`)
@@ -1266,7 +1273,7 @@ Assembler directives control code/data placement, alignment, symbol visibility, 
 **Memory Reservation**:
 - `.zero N` - Reserve N bytes initialized to zero
 
-**Function Metadata Directives** (risc-v-asm-manual.txt:3196-3223):
+**Function Metadata Directives**:
 
 Essential for proper debugging and linking:
 
@@ -1282,7 +1289,7 @@ my_function:
 - `.type symbol, @function` - Marks symbol as function (enables proper call semantics)
 - `.size symbol, expression` - Records function size in ELF symbol table (usually `.-symbol`)
 
-**Option Directives** (risc-v-asm-manual.txt:3157-3168):
+**Option Directives**:
 
 | Directive | Effect | Use Case |
 |-----------|--------|----------|
@@ -1360,14 +1367,14 @@ my_function:
 - ✅ All sections correctly placed (`.text` for code, `.data`/`.bss` for data)
 - ✅ Function entry points are 4-byte aligned (`.align 2` or `.balign 4`)
 - ✅ Stack frame operations maintain 16-byte alignment
-- ✅ Data directives match intended alignment (`.word` vs `.4byte`)
+- ✅ Aligned data is preceded by `.balign`
 - ✅ Global functions have `.globl`, `.type @function`, and `.size` directives
 - ✅ `.option rvc`/`.norvc` usage matches platform capabilities
 - ✅ String data uses `.asciz` for null-termination (not `.ascii`)
 - ✅ `.zero` directive used for large zero-initialized buffers (not repeated `.byte 0`)
 
 #### 3.7 Common Issues (Red Flags)
-- ❌ **Misaligned memory access**: Using LW/LH/SW/SH with unaligned addresses
+- ❌ **Misaligned memory access**: LW/LH/SW/SH on unaligned addresses (slow or trapping, by chip)
 - ❌ **Stack corruption**: Not maintaining sp correctly, unbalanced push/pop
 - ❌ **Clobbering saved registers**: Modifying s0-s11 without saving/restoring
 - ❌ **Illegal immediates**: Values outside instruction encoding limits
@@ -1381,7 +1388,7 @@ my_function:
 - ❌ **Interrupt handling errors**: Not saving context, incorrect MRET usage
 
 #### 3.8 Platform-Specific Considerations
-- 🔍 **Identify platform**: ESP32-C3/C6, SiFive, etc.
+- 🔍 **Identify platform**: ESP32-C3 (RV32IMC), ESP32-C6/H2 (RV32IMAC), SiFive, etc.
 - 🔍 **Check XLEN**: RV32I (32-bit), RV64I (64-bit), or RV128I (128-bit)
 - 🔍 **Verify extensions**: M (multiply/divide), A (atomics), F/D (float), C (compressed)
 - 🔍 **ABI compliance**: ILP32, LP64, calling convention variations
@@ -1416,20 +1423,20 @@ Provide a structured review:
 - **Line N**: Using temporary register t2 across function call
   - **Issue**: t0-t6 are caller-saved and may be clobbered
   - **Recommendation**: Use a saved register (s2-s11) or save/restore t2 around call
-  - **Reference**: RISC-V calling convention (Table 1.1, risc-v-asm-manual.txt)
+  - **Reference**: RISC-V psABI, integer register convention
 
 #### ❌ Errors
 - **Line N**: `lw a0, 1(sp)` - Misaligned load
-  - **Issue**: LW requires 4-byte aligned address, but sp+1 is unaligned
-  - **Fix**: Ensure sp offset is multiple of 4, or use LB/LBU for byte access
-  - **Reference**: Section 2.1.1 Load-Store Instructions (risc-v-asm-manual.txt:892-902)
-  - **Exception**: Will trigger Load Address Misaligned exception (mcause=4)
+  - **Issue**: sp is 16-byte aligned, so sp+1 is not naturally aligned for LW
+  - **Fix**: Use a multiple of 4, or LB/LBU for byte access
+  - **Reference**: RV32I specification, Load and Store Instructions
+  - **Impact**: Extra bus transaction on ESP32-C3/C6; Load Address Misaligned (mcause=4) on cores that trap
 
 - **Line N**: Missing s0 restore before return
   - **Issue**: Function modified s0 but didn't restore it in epilogue
-  - **Fix**: Add `ld s0, 8(sp)` before `ret` (or equivalent for RV32I)
+  - **Fix**: Add `lw s0, 8(sp)` before `ret` (`ld` on RV64)
   - **Impact**: Caller's s0 value will be corrupted
-  - **Reference**: Register conventions (Table 1.1, risc-v-asm-manual.txt)
+  - **Reference**: RISC-V psABI, integer register convention
 
 #### 🔧 Suggested Optimizations (if applicable)
 - Replace `addi x0, x0, 0` with `nop` pseudo-instruction for clarity
@@ -1452,7 +1459,7 @@ Provide a structured review:
 - **Be thorough**: Check all 8 categories for each assembly block
 - **Provide fixes**: Don't just report errors - show corrected code
 - **Understand context**: Assembly code exists for a reason (performance, atomics, startup code, etc.)
-- **Know your limits**: If you need to verify instruction encoding, read the relevant section of risc-v-asm-manual.txt
+- **Know your limits**: If you need to verify an encoding or CSR, check the specification or assemble and disassemble it
 - **Check privilege level**: Ensure CSR access matches the execution context
 
 ## Special Cases
@@ -1478,10 +1485,9 @@ Provide a structured review:
 ## Research Strategy
 
 When uncertain about an instruction or CSR:
-1. Grep `risc-v-asm-manual.txt` for the instruction/CSR name
-2. Read the specific section with offset/limit
-3. Validate against the specification
-4. Reference the exact page/section in your report
+1. Check the RISC-V specification, then the chip's TRM
+2. Assemble a test line with `riscv32-esp-elf-as` and inspect it with `riscv32-esp-elf-objdump -d`
+3. Reference the section you relied on in your report
 
 ## Begin Review
 

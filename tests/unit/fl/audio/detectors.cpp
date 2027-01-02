@@ -1,5 +1,6 @@
 // Audio detector tests — lightweight detectors (backbeat, downbeat, dynamics, energy, frequency bands, percussion, tempo)
 // ok cpp include
+#include "test.h"
 #include "tests/unit/fl/audio/detector/backbeat.hpp"
 #include "tests/unit/fl/audio/detector/downbeat.hpp"
 #include "tests/unit/fl/audio/detector/dynamics_analyzer.hpp"

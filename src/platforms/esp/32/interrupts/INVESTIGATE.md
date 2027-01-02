@@ -1,5 +1,7 @@
 # ESP32 Interrupt Assembly Investigation
 
+> **Status:** open investigation notes; the RMT driver does not depend on these handlers.
+
 ## Overview
 
 The ESP32 interrupt handling files in this directory contain **UNTESTED** assembly implementations that require thorough investigation and validation before use. This document provides a structured approach to research and implement proper assembly directives for each ESP32 architecture.

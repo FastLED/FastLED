@@ -19,7 +19,7 @@ Everything here is in namespace `fl::task` and is pulled in by `#include <FastLE
 CRGB leds[NUM_LEDS];
 
 void setup() {
-    FastLED.addLeds<WS2812, 6>(leds, NUM_LEDS);
+    FastLED.addLeds<WS2812, 6, GRB>(leds, NUM_LEDS);
 
     // Two blinkers on independent schedules
     fl::task::every_ms(700).then([] {
@@ -101,9 +101,9 @@ The 1 ms default yield is what keeps a busy render loop from starving the networ
 | `fl::task::at_framerate(int fps)` | `fps` times a second, forever |
 | `fl::task::before_frame()` | Before every FastLED render, until canceled |
 | `fl::task::after_frame()` | After every FastLED render, until canceled |
-| `fl::task::coroutine(const CoroutineConfig&)` | Once, on its own OS task (see below) |
+| `fl::task::coroutine(const CoroutineConfig&)` | Once, on its own stack (see below) |
 
-Each builder has an overload taking a `TracePoint` — pass the `FL_TRACE` macro and the
+Each builder except `coroutine()` (which takes `CoroutineConfig::trace`) has an overload taking a `TracePoint` — pass the `FL_TRACE` macro and the
 scheduler can name the task in warnings, which is worth doing once you have more than a
 few:
 
@@ -190,14 +190,14 @@ if (result.ok()) {
 | | Where | Cost |
 |---|---|---|
 | `await_top_level(p)` | Arduino `loop()` / `main()`, every platform | Busy-waits, calling `run(1000)` in a loop — other tasks still run, but the CPU is spinning |
-| `await(p)` | Inside a coroutine — ESP32 and host builds | Blocks that coroutine only, at zero CPU cost; everything else keeps running |
+| `await(p)` | Inside a coroutine, on platforms with coroutine support (see the table below) | Blocks that coroutine only, at zero CPU cost; everything else keeps running |
 
 Prefer `await()` when you have a coroutine to put the work on. `await_top_level()` refuses
 to nest more than a few levels deep and gives up rather than hanging forever.
 
 ## Coroutines
 
-A coroutine is a real OS task (a FreeRTOS task on ESP32, a `std::thread` on host builds),
+A coroutine runs on its own stack (a FreeRTOS task on ESP32, a `std::thread` on host builds),
 so it can block on `await()` without stalling the animation.
 
 ```cpp
@@ -235,6 +235,7 @@ scope. From inside the body, `fl::task::exit_current()` self-deletes.
 | AVR / small MCUs | ✅ | ✅ | ❌ no-op |
 | ESP32 family | ✅ | ✅ | ✅ FreeRTOS task |
 | Teensy 4.x | ✅ | ✅ | ✅ |
+| nRF52 with FreeRTOS | ✅ | ✅ | ✅ |
 | Other Arduino / ARM | ✅ | ✅ | ❌ no-op |
 | Host / stub (tests) | ✅ | ✅ | ✅ `std::thread` |
 | WASM | ✅ | ✅ | ✅ |
@@ -259,8 +260,8 @@ Code using coroutines still compiles everywhere; where there is no support,
 | `task.h` | `Handle`, the builders, `CoroutineConfig` |
 | `scheduler.h` | `Scheduler` — task storage and dispatch |
 | `executor.h` | `run()`, `ExecFlags`, `Runner`, `await`, `await_top_level` |
-| `promise.h` | `Promise<T>` |
-| `promise_result.h` | `PromiseResult<T>`, `Error` |
+| `promise.h` | `Promise<T>`, `Error` |
+| `promise_result.h` | `PromiseResult<T>` |
 
 ## See also
 

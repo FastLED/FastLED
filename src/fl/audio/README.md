@@ -1,12 +1,17 @@
 # FastLED Audio
 
+All audio types live in the `fl::audio` namespace: `fl::audio::Processor`,
+`fl::audio::Config`, `fl::audio::IInput`, `fl::audio::Sample`,
+`fl::audio::Context`, `fl::audio::Detector`, and the built-in detectors and their
+result structs in `fl::audio::detector`.
+
 ## Quick Start Examples
 
-### Easiest: `FastLED.add(AudioConfig)` (Recommended)
+### Easiest: `FastLED.add(fl::audio::Config)` (Recommended)
 
 The simplest way to get audio-reactive LEDs. `FastLED.add()` creates the microphone,
-wires up a scheduler task that auto-reads samples, and returns an `AudioProcessor`
-ready for callbacks. No manual `update()` loop needed — audio is pumped automatically
+wires up a scheduler task that auto-reads samples, and returns a
+`fl::shared_ptr<fl::audio::Processor>` ready for callbacks. No manual `update()` loop needed — audio is pumped automatically
 during `FastLED.show()`.
 
 ```cpp
@@ -21,26 +26,22 @@ during `FastLED.show()`.
 #define I2S_CLK 4
 
 CRGB leds[NUM_LEDS];
+fl::shared_ptr<fl::audio::Processor> audio;  // kept so loop() can poll it
 
 void setup() {
     FastLED.addLeds<WS2812B, LED_PIN, GRB>(leds, NUM_LEDS);
     FastLED.setBrightness(128);
 
     // One line: create mic + auto-pump task
-    // FastLED stores the AudioProcessor internally, so no global needed
-    auto config = fl::AudioConfig::CreateInmp441(I2S_WS, I2S_SD, I2S_CLK, fl::Right);
-    auto audio = FastLED.add(config);
-    audio->setAutoGainEnabled(true);
+    auto config = fl::audio::Config::CreateInmp441(
+        I2S_WS, I2S_SD, I2S_CLK, fl::audio::AudioChannel::Right);
+    audio = FastLED.add(config);
+    if (!audio) return;      // mic could not be created
+    audio->setGain(2.0f);    // Optional digital gain
 
     // Flash white on every beat
     audio->onBeat([] {
         fill_solid(leds, NUM_LEDS, CRGB::White);
-    });
-
-    // Map bass level to hue
-    audio->onBass([](float level) {
-        uint8_t hue = static_cast<uint8_t>(level * 160);
-        fill_solid(leds, NUM_LEDS, CHSV(hue, 255, 255));
     });
 
     // Dim to black on silence
@@ -48,30 +49,37 @@ void setup() {
         fill_solid(leds, NUM_LEDS, CRGB::Black);
     });
 
-    // audio goes out of scope here — that's fine, FastLED keeps it alive.
     // Use FastLED.remove(audio) if you ever need to tear it down.
 }
 
 void loop() {
     fadeToBlackBy(leds, NUM_LEDS, 20);
+    if (audio) {
+        // Map bass level to hue and brightness on the first quarter of the
+        // strip, so it stays dark without audio. getBassLevel() is normalized
+        // to 0.0 - 1.0; the onBass() callback passes raw band energy instead.
+        float bass = audio->getBassLevel();
+        fill_solid(leds, NUM_LEDS / 4, CHSV(bass * 160, 255, bass * 255));
+    }
     FastLED.show();  // Audio is auto-pumped here
 }
 ```
 
-**How it works:** `FastLED.add(config)` internally calls `IAudioInput::create()`, starts
-the mic, stores the `AudioProcessor` in an internal list, and creates a
+**How it works:** `FastLED.add(config)` internally calls `fl::audio::IInput::create()`, starts
+the mic, stores the `Processor` (there is one slot: a second `add()` replaces the
+first, with a warning), and creates a
 `fl::task::every_ms(1)` that drains all buffered samples and feeds them to the
-`AudioProcessor`. The task runs during `FastLED.show()` via
+`Processor`. The task runs during `FastLED.show()` via
 end-frame → `async_run()` → `Scheduler::update()`. Use `FastLED.remove(audio)` to
-tear down a specific processor, or let it live for the lifetime of the program.
+tear down the processor, or let it live for the lifetime of the program.
 
 **Platform behavior:**
 - **ESP32 / Teensy** (`FASTLED_HAS_AUDIO_INPUT == 1`): Real I2S mic is created and pumped.
 - **Host / WASM / AVR** (`FASTLED_HAS_AUDIO_INPUT == 0`): Returns a valid but inert
-  `AudioProcessor` — callbacks never fire, polling getters return zero. Code compiles
-  everywhere without `#ifdef`.
+  `Processor` from `FastLED.add(config)` — it receives no samples, so callbacks never
+  fire. Code compiles everywhere without `#ifdef`.
 
-**Test injection:** On any platform, pass a custom `IAudioInput` directly:
+**Test injection:** On any platform, pass a custom `fl::audio::IInput` directly:
 ```cpp
 auto fakeInput = fl::make_shared<MyTestAudioSource>();
 auto audio = FastLED.add(fakeInput);  // works on host/stub too
@@ -80,7 +88,7 @@ auto audio = FastLED.add(fakeInput);  // works on host/stub too
 ### High-Level: Beat-Reactive LEDs (Manual Update)
 
 If you need more control over when samples are read (e.g., reading from a buffer
-at a specific rate), you can create the `AudioProcessor` yourself and call
+at a specific rate), you can create the `fl::audio::Processor` yourself and call
 `update()` manually.
 
 ```cpp
@@ -94,23 +102,22 @@ using namespace fl;
 #define DATA_PIN 5
 
 CRGB leds[NUM_LEDS];
-AudioProcessor audio;
-shared_ptr<IAudioInput> mic;
-uint8_t gHue = 0;
+audio::Processor processor;
+shared_ptr<audio::IInput> mic;
 bool gBeat = false;
 
 void setup() {
     FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);
 
     // Create microphone input (ESP32 + INMP441)
-    auto config = AudioConfig::CreateInmp441(
+    auto config = audio::Config::CreateInmp441(
         15,  // WS pin
         32,  // SD pin
         14,  // SCK pin
-        Left
+        audio::AudioChannel::Left
     );
     string errorMsg;
-    mic = IAudioInput::create(config, &errorMsg);
+    mic = audio::IInput::create(config, &errorMsg);
     if (!mic) {
         // Handle error - check errorMsg
         return;
@@ -118,28 +125,22 @@ void setup() {
     mic->start();
 
     // Register event callbacks
-    audio.onBeat([]() {
+    processor.onBeat([]() {
         gBeat = true;
-    });
-
-    audio.onBass([](float level) {
-        // level is 0.0 - 1.0
-        fill_solid(leds, NUM_LEDS / 3, CHSV(0, 255, level * 255));
-    });
-
-    audio.onMid([](float level) {
-        fill_solid(leds + NUM_LEDS / 3, NUM_LEDS / 3, CHSV(96, 255, level * 255));
-    });
-
-    audio.onTreble([](float level) {
-        fill_solid(leds + 2 * NUM_LEDS / 3, NUM_LEDS / 3, CHSV(160, 255, level * 255));
     });
 }
 
 void loop() {
-    AudioSample sample = mic->read();
+    audio::Sample sample = mic->read();
     if (sample.isValid()) {
-        audio.update(sample);  // Manual update
+        processor.update(sample);  // Manual update
+
+        // These getters are normalized to 0.0 - 1.0. The onBass(), onMid() and
+        // onTreble() callbacks pass raw band energy instead.
+        const int third = NUM_LEDS / 3;
+        fill_solid(leds, third, CHSV(0, 255, processor.getBassLevel() * 255));
+        fill_solid(leds + third, third, CHSV(96, 255, processor.getMidLevel() * 255));
+        fill_solid(leds + 2 * third, third, CHSV(160, 255, processor.getTrebleLevel() * 255));
     }
 
     if (gBeat) {
@@ -168,41 +169,41 @@ using namespace fl;
 #define DATA_PIN 5
 
 CRGB leds[NUM_LEDS];
-AudioProcessor audio;
-shared_ptr<IAudioInput> mic;
+audio::Processor processor;
+shared_ptr<audio::IInput> mic;
 CRGB gFlashColor = CRGB::Black;
 
 void setup() {
     FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);
 
-    auto config = AudioConfig::CreateInmp441(15, 32, 14, Left);
+    auto config = audio::Config::CreateInmp441(15, 32, 14, audio::AudioChannel::Left);
     string errorMsg;
-    mic = IAudioInput::create(config, &errorMsg);
+    mic = audio::IInput::create(config, &errorMsg);
     if (!mic) return;
     mic->start();
 
     // Each drum hit triggers a different color
-    audio.onKick([]() {
+    processor.onKick([]() {
         gFlashColor = CRGB::Red;
     });
 
-    audio.onSnare([]() {
+    processor.onSnare([]() {
         gFlashColor = CRGB::Yellow;
     });
 
-    audio.onHiHat([]() {
+    processor.onHiHat([]() {
         gFlashColor = CRGB::Cyan;
     });
 
-    audio.onTom([]() {
+    processor.onTom([]() {
         gFlashColor = CRGB::Purple;
     });
 }
 
 void loop() {
-    AudioSample sample = mic->read();
+    audio::Sample sample = mic->read();
     if (sample.isValid()) {
-        audio.update(sample);
+        processor.update(sample);
     }
 
     if (gFlashColor != CRGB(CRGB::Black)) {
@@ -217,7 +218,7 @@ void loop() {
 
 ### High-Level: Polling API (No Callbacks)
 
-If you prefer polling over callbacks, `AudioProcessor` also provides getter methods that return `uint8_t`-scaled values (0-255), perfect for direct LED control.
+If you prefer polling over callbacks, `fl::audio::Processor` also provides getter methods. Levels are `float` values from 0.0 to 1.0; multiply by 255 for LED values.
 
 ```cpp
 #include "FastLED.h"
@@ -230,49 +231,44 @@ using namespace fl;
 #define DATA_PIN 5
 
 CRGB leds[NUM_LEDS];
-AudioProcessor audio;
-shared_ptr<IAudioInput> mic;
+audio::Processor processor;
+shared_ptr<audio::IInput> mic;
 
 void setup() {
     FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);
 
-    auto config = AudioConfig::CreateInmp441(15, 32, 14, Left);
+    auto config = audio::Config::CreateInmp441(15, 32, 14, audio::AudioChannel::Left);
     string errorMsg;
-    mic = IAudioInput::create(config, &errorMsg);
+    mic = audio::IInput::create(config, &errorMsg);
     if (!mic) return;
     mic->start();
 }
 
 void loop() {
-    AudioSample sample = mic->read();
+    audio::Sample sample = mic->read();
     if (sample.isValid()) {
-        audio.update(sample);
+        processor.update(sample);
     }
 
-    // Poll values directly - all return 0-255
-    uint8_t bass   = audio.getBassLevel();
-    uint8_t mid    = audio.getMidLevel();
-    uint8_t treble = audio.getTrebleLevel();
-    uint8_t energy = audio.getEnergy();
+    // Poll values directly - levels are float 0.0-1.0
+    uint8_t bass   = processor.getBassLevel() * 255;
+    uint8_t energy = processor.getEnergy() * 255;
 
     // Map bass to hue, energy to brightness
     fill_solid(leds, NUM_LEDS, CHSV(bass, 255, energy));
 
-    // Strobe on beat
-    if (audio.isBeat()) {
-        fill_solid(leds, NUM_LEDS, CRGB::White);
-    }
+    // There is no isBeat() getter: use onBeat() for beat events
 
     // Percussion polling
-    if (audio.isKick()) {
+    if (processor.isKick()) {
         fill_solid(leds, NUM_LEDS / 3, CRGB::Red);
     }
-    if (audio.isSnare()) {
+    if (processor.isSnare()) {
         fill_solid(leds + NUM_LEDS / 3, NUM_LEDS / 3, CRGB::Yellow);
     }
 
     // Tempo-aware effects
-    float bpm = audio.getBPM();
+    float bpm = processor.getBPM();
     // Use bpm to sync animation speed
 
     FastLED.show();
@@ -285,19 +281,20 @@ A dead-simple WLED-compatible equalizer: 16 frequency bins normalized to 0.0-1.0
 
 ```cpp
 #include "FastLED.h"
+#include "fl/audio/detector/equalizer.h"
 
 #define NUM_LEDS 16
 CRGB leds[NUM_LEDS];
-fl::shared_ptr<fl::AudioProcessor> audio;
+fl::shared_ptr<fl::audio::Processor> audio;
 
 void setup() {
     FastLED.addLeds<WS2812B, 2, GRB>(leds, NUM_LEDS);
 
-    auto config = fl::AudioConfig::CreateInmp441(7, 8, 4, fl::Right);
+    auto config = fl::audio::Config::CreateInmp441(7, 8, 4, fl::audio::AudioChannel::Right);
     audio = FastLED.add(config);
 
     // Callback: get everything in one struct
-    audio->onEqualizer([](const fl::Equalizer& eq) {
+    audio->onEqualizer([](const fl::audio::detector::Equalizer& eq) {
         // eq.bass, eq.mid, eq.treble, eq.volume, eq.zcf — all 0.0-1.0
         // eq.bins — span<const float, 16>, each 0.0-1.0
         for (int i = 0; i < 16; ++i) {
@@ -329,20 +326,19 @@ void loop() {
 }
 ```
 
-**Bin layout (WLED-compatible):**
+**Bin layout (WLED-compatible):** 16 logarithmically spaced bins covering 90 Hz to 5120 Hz by default (`EqualizerConfig::minFreq` / `maxFreq`). The ranges below are approximate for those defaults.
 | Bins | Range | Getter |
 |------|-------|--------|
-| 0-3 | ~60-320 Hz (bass) | `getEqBass()` |
-| 4-10 | ~320-2560 Hz (mid) | `getEqMid()` |
-| 11-15 | ~2560-5120 Hz (treble) | `getEqTreble()` |
+| 0-3 | ~90-200 Hz (bass) | `getEqBass()` |
+| 4-10 | ~260-1330 Hz (mid) | `getEqMid()` |
+| 11-15 | ~1740-5120 Hz (treble) | `getEqTreble()` |
 
-### VibeDetector: MilkDrop-Inspired Self-Normalizing Audio Analysis
+### Vibe Detector: MilkDrop-Inspired Self-Normalizing Audio Analysis
 
-`VibeDetector` provides self-normalizing, FPS-independent bass/mid/treb levels with
+The Vibe detector (`fl::audio::detector::Vibe`) provides self-normalizing, FPS-independent bass/mid/treb levels with
 asymmetric attack/decay smoothing. The algorithm is a direct port of Ryan Geiss's
 `DoCustomSoundAnalysis()` from [MilkDrop](https://www.geisswerks.com/milkdrop/) v2.25c
-— the legendary Winamp visualizer. See `MILK_DROP_AUDIO_REACTIVE.md` for a detailed
-technical analysis of the original algorithm.
+— the legendary Winamp visualizer. 
 
 Key properties:
 - **Self-normalizing**: Levels hover around 1.0 regardless of volume, mic sensitivity, or genre
@@ -393,13 +389,13 @@ float beatIntensity = bass - bassAtt;
 // Binary beat: true/false
 bool beat = bass > bassAtt;
 // Or use the convenience method:
-bool beat = audio->isVibeBassSpike();
+bool spike = audio->isVibeBassSpike();
 
 // Scale an effect proportionally to the music's dynamics:
 float zoom = 1.0f + 0.1f * (bass - 1.0f);
 
 // Decay that responds to bass hits:
-uint8_t decay = 240 + static_cast<uint8_t>(bass * 10);
+uint8_t decay = static_cast<uint8_t>(fl::clamp(240.0f + bass * 10.0f, 0.0f, 255.0f));
 ```
 
 #### Choosing Between Vibe and Other Band APIs
@@ -425,13 +421,14 @@ uint8_t decay = 240 + static_cast<uint8_t>(bass * 10);
 #define I2S_CLK 4
 
 CRGB leds[NUM_LEDS];
-fl::shared_ptr<fl::AudioProcessor> audio;
+fl::shared_ptr<fl::audio::Processor> audio;
 
 void setup() {
     FastLED.addLeds<WS2812B, LED_PIN, GRB>(leds, NUM_LEDS);
     FastLED.setBrightness(128);
 
-    auto config = fl::AudioConfig::CreateInmp441(I2S_WS, I2S_SD, I2S_CLK, fl::Right);
+    auto config = fl::audio::Config::CreateInmp441(
+        I2S_WS, I2S_SD, I2S_CLK, fl::audio::AudioChannel::Right);
     audio = FastLED.add(config);
 
     // Flash white on bass spike (rising edge only)
@@ -440,7 +437,7 @@ void setup() {
     });
 
     // React to all three bands every frame
-    audio->onVibeLevels([](const fl::VibeLevels& v) {
+    audio->onVibeLevels([](const fl::audio::detector::VibeLevels& v) {
         // v.bass/mid/treb hover around 1.0; >1 means louder than recent average
         uint8_t hue = static_cast<uint8_t>(v.mid * 80);
         uint8_t brightness = static_cast<uint8_t>(constrain(v.vol * 200, 0, 255));
@@ -508,7 +505,7 @@ audio->onVibeTrebSpike([] { /* high-frequency hit (hi-hat, cymbal) */ });
 
 ### Mid-Level: Custom Detector
 
-Create your own detector by subclassing `AudioDetector`. This gives you direct access to `AudioContext` for FFT data while integrating into the update loop.
+Create your own detector by subclassing `fl::audio::Detector`. This gives you direct access to `fl::audio::Context` for FFT data while integrating into the update loop.
 
 ```cpp
 #include "FastLED.h"
@@ -516,55 +513,58 @@ Create your own detector by subclassing `AudioDetector`. This gives you direct a
 #include "fl/audio/audio_context.h"
 #include "fl/audio/audio_detector.h"
 #include "fl/audio/audio_processor.h"
+#include "fl/audio/fft/fft.h"
 
 using namespace fl;
 
 // Custom detector that triggers when a specific frequency band spikes
-class SparkleDetector : public AudioDetector {
+class SparkleDetector : public audio::Detector {
 public:
     bool triggered = false;
     float intensity = 0.0f;
 
     // Tell the system we need FFT data
-    bool needsFFT() const override { return true; }
-    const char* getName() const override { return "SparkleDetector"; }
+    bool needsFFT() const FL_NO_EXCEPT override { return true; }
+    const char* getName() const FL_NO_EXCEPT override { return "SparkleDetector"; }
 
-    void update(shared_ptr<AudioContext> context) override {
+    void update(shared_ptr<audio::Context> context) FL_NO_EXCEPT override {
         // Access cached FFT (computed once, shared across all detectors)
-        const FFTBins& bins = context->getFFT(16);
+        auto bins = context->getFFT(16);
+        span<const float> raw = bins->raw();  // unnormalized magnitudes
+        if (raw.size() < 16) return;
 
-        // Check high-frequency bins (bins 12-15) for sparkle trigger
-        float highEnergy = 0.0f;
-        for (int i = 12; i < 16; i++) {
-            highEnergy += bins.bins_raw[i];
+        // Share of the spectrum in the high bins (12-15) triggers a sparkle
+        float high = 0.0f, total = 0.0f;
+        for (int i = 0; i < 16; i++) {
+            total += raw[i];
+            if (i >= 12) high += raw[i];
         }
-        highEnergy /= 4.0f;
-
-        triggered = (highEnergy > 0.6f);
-        intensity = highEnergy;
+        intensity = total > 0.0f ? high / total : 0.0f;
+        triggered = (intensity > 0.4f);
     }
 
-    void fireCallbacks() override {
+    void fireCallbacks() FL_NO_EXCEPT override {
         // Called after all detectors have updated - safe to trigger effects
         // (In this simple example we just set flags read in loop())
     }
 
-    void reset() override {
+    void reset() FL_NO_EXCEPT override {
         triggered = false;
         intensity = 0.0f;
     }
 };
 ```
 
-### Mid-Level: Multi-Detector with AudioContext
+### Mid-Level: Multi-Detector with audio::Context
 
-Create an `AudioContext` manually to share FFT data across multiple detectors. This demonstrates the two-phase update/fireCallbacks loop.
+Create an `fl::audio::Context` manually to share FFT data across multiple detectors. This demonstrates the two-phase update/fireCallbacks loop.
 
 ```cpp
 #include "FastLED.h"
 #include "fl/audio/input.h"
 #include "fl/audio/audio_context.h"
 #include "fl/audio/audio_detector.h"
+#include "fl/audio/fft/fft.h"
 
 using namespace fl;
 
@@ -572,36 +572,46 @@ using namespace fl;
 #define DATA_PIN 5
 
 CRGB leds[NUM_LEDS];
-shared_ptr<IAudioInput> mic;
+shared_ptr<audio::IInput> mic;
 
-// Two simple detectors that share the same AudioContext
-class BassMonitor : public AudioDetector {
+// Two simple detectors that share the same audio::Context
+class BassMonitor : public audio::Detector {
 public:
     float level = 0.0f;
-    bool needsFFT() const override { return true; }
-    const char* getName() const override { return "BassMonitor"; }
+    bool needsFFT() const FL_NO_EXCEPT override { return true; }
+    const char* getName() const FL_NO_EXCEPT override { return "BassMonitor"; }
 
-    void update(shared_ptr<AudioContext> context) override {
-        const FFTBins& bins = context->getFFT(16);
-        // Average first 4 bins (low frequencies)
-        level = 0.0f;
-        for (int i = 0; i < 4; i++) level += bins.bins_raw[i];
-        level /= 4.0f;
+    void update(shared_ptr<audio::Context> context) FL_NO_EXCEPT override {
+        auto bins = context->getFFT(16);
+        span<const float> raw = bins->raw();
+        if (raw.size() < 16) return;
+        // Share of the spectrum in the first 4 bins (low frequencies)
+        float low = 0.0f, total = 0.0f;
+        for (int i = 0; i < 16; i++) {
+            total += raw[i];
+            if (i < 4) low += raw[i];
+        }
+        level = total > 0.0f ? low / total : 0.0f;  // 0.0-1.0
     }
 };
 
-class TrebleMonitor : public AudioDetector {
+class TrebleMonitor : public audio::Detector {
 public:
     float level = 0.0f;
-    bool needsFFT() const override { return true; }
-    const char* getName() const override { return "TrebleMonitor"; }
+    bool needsFFT() const FL_NO_EXCEPT override { return true; }
+    const char* getName() const FL_NO_EXCEPT override { return "TrebleMonitor"; }
 
-    void update(shared_ptr<AudioContext> context) override {
-        const FFTBins& bins = context->getFFT(16);
-        // Average last 4 bins (high frequencies)
-        level = 0.0f;
-        for (int i = 12; i < 16; i++) level += bins.bins_raw[i];
-        level /= 4.0f;
+    void update(shared_ptr<audio::Context> context) FL_NO_EXCEPT override {
+        auto bins = context->getFFT(16);
+        span<const float> raw = bins->raw();
+        if (raw.size() < 16) return;
+        // Share of the spectrum in the last 4 bins (high frequencies)
+        float high = 0.0f, total = 0.0f;
+        for (int i = 0; i < 16; i++) {
+            total += raw[i];
+            if (i >= 12) high += raw[i];
+        }
+        level = total > 0.0f ? high / total : 0.0f;  // 0.0-1.0
     }
 };
 
@@ -611,19 +621,19 @@ TrebleMonitor trebleMonitor;
 void setup() {
     FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);
 
-    auto config = AudioConfig::CreateInmp441(15, 32, 14, Left);
+    auto config = audio::Config::CreateInmp441(15, 32, 14, audio::AudioChannel::Left);
     string errorMsg;
-    mic = IAudioInput::create(config, &errorMsg);
+    mic = audio::IInput::create(config, &errorMsg);
     if (!mic) return;
     mic->start();
 }
 
 void loop() {
-    AudioSample sample = mic->read();
+    audio::Sample sample = mic->read();
     if (!sample.isValid()) return;
 
     // Create a shared context - FFT is computed once, shared by both detectors
-    auto context = make_shared<AudioContext>(sample);
+    auto context = make_shared<audio::Context>(sample);
 
     // Phase 1: Update all detectors (reads from context, no side effects)
     bassMonitor.update(context);
@@ -650,7 +660,7 @@ void loop() {
 
 ### Low-Level: Direct FFT Access
 
-For full control, use `AudioSample` and `FFT` directly. This is useful when you want to build your own visualizer or analysis pipeline.
+For full control, use `fl::audio::Sample` and `fl::audio::fft::FFT` directly. This is useful when you want to build your own visualizer or analysis pipeline.
 
 ```cpp
 #include "FastLED.h"
@@ -664,31 +674,36 @@ using namespace fl;
 #define DATA_PIN 5
 
 CRGB leds[NUM_LEDS];
-shared_ptr<IAudioInput> mic;
-FFT fft;
+shared_ptr<audio::IInput> mic;
+audio::fft::FFT fft;
 
 void setup() {
     FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);
 
-    auto config = AudioConfig::CreateInmp441(15, 32, 14, Left);
+    auto config = audio::Config::CreateInmp441(15, 32, 14, audio::AudioChannel::Left);
     string errorMsg;
-    mic = IAudioInput::create(config, &errorMsg);
+    mic = audio::IInput::create(config, &errorMsg);
     if (!mic) return;
     mic->start();
 }
 
 void loop() {
-    AudioSample sample = mic->read();
+    audio::Sample sample = mic->read();
     if (!sample.isValid()) return;
 
     // Run FFT - 16 bins mapped to 16 LEDs
-    FFTBins bins(16);
-    FFT_Args args(512, 16, 174.6f, 4698.3f, 44100);
+    audio::fft::Bins bins(16);
+    audio::fft::Args args(512, 16, 174.6f, 4698.3f, 44100);
     fft.run(sample.pcm(), &bins, args);
 
+    // Scale the unnormalized magnitudes against the loudest bin
+    span<const float> raw = bins.raw();
+    float peak = 1.0f;
+    for (fl::size i = 0; i < raw.size(); i++) peak = fl::max(peak, raw[i]);
+
     // Map FFT bins directly to LED brightness
-    for (int i = 0; i < NUM_LEDS; i++) {
-        uint8_t brightness = constrain(bins.bins_raw[i] * 255, 0, 255);
+    for (int i = 0; i < NUM_LEDS && i < static_cast<int>(raw.size()); i++) {
+        uint8_t brightness = static_cast<uint8_t>(raw[i] / peak * 255);
         leds[i] = CHSV(i * 16, 255, brightness);
     }
 
@@ -698,7 +713,7 @@ void loop() {
 
 ### Low-Level: Raw PCM Analysis
 
-For the simplest audio reactivity without FFT, use `AudioSample` properties directly.
+For the simplest audio reactivity without FFT, use `fl::audio::Sample` properties directly.
 
 ```cpp
 #include "FastLED.h"
@@ -711,20 +726,20 @@ using namespace fl;
 #define DATA_PIN 5
 
 CRGB leds[NUM_LEDS];
-shared_ptr<IAudioInput> mic;
+shared_ptr<audio::IInput> mic;
 
 void setup() {
     FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);
 
-    auto config = AudioConfig::CreateInmp441(15, 32, 14, Left);
+    auto config = audio::Config::CreateInmp441(15, 32, 14, audio::AudioChannel::Left);
     string errorMsg;
-    mic = IAudioInput::create(config, &errorMsg);
+    mic = audio::IInput::create(config, &errorMsg);
     if (!mic) return;
     mic->start();
 }
 
 void loop() {
-    AudioSample sample = mic->read();
+    audio::Sample sample = mic->read();
     if (!sample.isValid()) return;
 
     float rms = sample.rms();       // Volume level (RMS amplitude)
@@ -760,12 +775,12 @@ void setup() {
     Serial.begin(115200);
 
     // Create a shared engine (holds anti-aliasing tables)
-    auto engine = ISynthEngine::create(32, 16);
+    auto engine = audio::ISynthEngine::create(32, 16);
 
     // Create oscillators
-    auto saw = ISynthOscillator::create(engine, SynthShape::Sawtooth);
-    auto sq  = ISynthOscillator::create(engine, SynthShape::Square);
-    auto tri = ISynthOscillator::create(engine, SynthShape::Triangle);
+    auto saw = audio::ISynthOscillator::create(engine, audio::SynthShape::Sawtooth);
+    auto sq  = audio::ISynthOscillator::create(engine, audio::SynthShape::Square);
+    auto tri = audio::ISynthOscillator::create(engine, audio::SynthShape::Triangle);
 
     // Generate 256 samples of a 440 Hz tone at 44.1 kHz
     float buffer[256];
@@ -773,8 +788,8 @@ void setup() {
     saw->generateSamples(buffer, 256, freq);
 
     // Custom waveform via SynthParams(reflect, peakTime, halfHeight, zeroWait)
-    SynthParams custom(1, 0.3f, 0.5f, 0.1f);
-    auto osc = ISynthOscillator::create(engine, custom);
+    audio::SynthParams custom(1, 0.3f, 0.5f, 0.1f);
+    auto osc = audio::ISynthOscillator::create(engine, custom);
     osc->generateSamples(buffer, 256, freq);
 }
 
@@ -791,23 +806,23 @@ void loop() {
 ┌──────────────────────────────────────────────┐
 │  Your Sketch (.ino)                          │
 ├──────────────────────────────────────────────┤
-│  FastLED.add(AudioConfig)  (integration)     │  ← Easiest
+│  FastLED.add(audio::Config)  (integration)   │  ← Easiest
 │    auto-pump via fl::task::every_ms(1)       │
-│    returns shared_ptr<AudioProcessor>        │
+│    returns shared_ptr<audio::Processor>      │
 ├──────────────────────────────────────────────┤
-│  AudioProcessor    (high-level facade)       │  ← Manual control
+│  audio::Processor  (high-level facade)       │  ← Manual control
 │    callbacks:  onBeat(), onBass(), ...       │
-│    polling:    isBeat(), getBassLevel(), ... │
+│    polling:    getBPM(), getBassLevel(), ... │
 ├──────────────────────────────────────────────┤
-│  AudioContext      (shared FFT cache)        │  ← Intermediate
-│  AudioDetector     (base class)              │
+│  audio::Context    (shared FFT cache)        │  ← Intermediate
+│  audio::Detector   (base class)              │
 │  Detectors:  Beat, Vocal, Percussion, ...   │
 ├──────────────────────────────────────────────┤
-│  AudioSample       (PCM + RMS + ZCF)         │  ← Low-level
-│  FFT / FFTBins     (spectrum analysis)       │
+│  audio::Sample     (PCM + RMS + ZCF)         │  ← Low-level
+│  audio::fft::FFT / Bins  (spectrum analysis) │
 │  SoundLevelMeter   (dBFS / SPL calibration)  │
 ├──────────────────────────────────────────────┤
-│  IAudioInput       (hardware abstraction)    │  ← Platform
+│  audio::IInput     (hardware abstraction)    │  ← Platform
 │    I2S, PDM, Teensy Audio Library            │
 └──────────────────────────────────────────────┘
 ```
@@ -816,10 +831,10 @@ void loop() {
 
 | Level | Use when... | Key classes |
 |-------|-------------|-------------|
-| **Easiest (FastLED.add)** | You want audio-reactive LEDs with zero boilerplate | `FastLED.add(AudioConfig)` |
-| **High (AudioProcessor)** | You want manual control over when samples are processed | `AudioProcessor` |
-| **Mid (AudioContext)** | You're writing a custom detector or need shared FFT caching | `AudioContext`, `AudioDetector` |
-| **Low (AudioSample/FFT)** | You want raw spectrum data or PCM-level control | `AudioSample`, `FFT`, `FFTBins` |
+| **Easiest (FastLED.add)** | You want audio-reactive LEDs with zero boilerplate | `FastLED.add(fl::audio::Config)` |
+| **High (Processor)** | You want manual control over when samples are processed | `audio::Processor` |
+| **Mid (Context)** | You're writing a custom detector or need shared FFT caching | `audio::Context`, `audio::Detector` |
+| **Low (Sample/FFT)** | You want raw spectrum data or PCM-level control | `audio::Sample`, `audio::fft::FFT`, `audio::fft::Bins` |
 | **Output (Synth)** | You need to generate audio waveforms | `ISynthEngine`, `ISynthOscillator` |
 
 ---
@@ -830,31 +845,31 @@ void loop() {
 
 When you call `audio.update(sample)`, three stages run in sequence:
 
-1. **Signal Conditioning** — Raw PCM is cleaned: DC offset removal, spike filtering, noise gate. This stage modifies the sample before any analysis.
+1. **Signal Conditioning** — Raw PCM is cleaned: DC offset removal, spike filtering, noise gate, then the optional digital gain (`setGain`). This stage modifies the sample before any analysis.
 
-2. **Detector Update** — Each active detector's `update(context)` is called with a shared `AudioContext`. Detectors read FFT/PCM data and compute their internal state, but do **not** fire callbacks yet. The FFT is computed lazily on first access and cached — if three detectors all call `context->getFFT(16)`, the FFT runs only once.
+2. **Detector Update** — Each active detector's `update(context)` is called with a shared `audio::Context`. Detectors read FFT/PCM data and compute their internal state, but do **not** fire callbacks yet. The FFT is computed lazily on first access and cached — if three detectors all call `context->getFFT(16)`, the FFT runs only once.
 
 3. **Callback Firing** — After all detectors have finished updating, each detector's `fireCallbacks()` is called. This two-phase design prevents callback code from interfering with other detectors' analysis within the same frame.
 
 ### Lazy Creation
 
-Detectors are created only when you register a callback or call a polling getter. If you only use `onBeat()` and `getBassLevel()`, only `BeatDetector` and `FrequencyBands` are instantiated. The rest consume zero memory.
+Detectors are created only when you register a callback or call a polling getter. If you only use `onBeat()` and `getBassLevel()`, only the `Beat` and `FrequencyBands` detectors are instantiated. The rest consume zero memory.
 
 ### FFT Caching
 
-`AudioContext` caches FFT results per frame. Multiple detectors requesting the same FFT parameters share a single computation. This is why the mid-level API passes a `shared_ptr<AudioContext>` — it's the shared cache.
+`audio::Context` caches FFT results per frame. Multiple detectors requesting the same FFT parameters share a single computation. This is why the mid-level API passes a `shared_ptr<audio::Context>` — it's the shared cache.
 
 ---
 
-## AudioProcessor Event Reference
+## audio::Processor Event Reference
 
 ### Callbacks
 
 | Category | Callbacks |
 |----------|-----------|
-| **Beat** | `onBeat(void())`, `onBeatPhase(float)`, `onOnset(float)`, `onTempoChange(float, float)` |
+| **Beat** | `onBeat()`, `onBeatPhase(float)`, `onOnset(float)`, `onTempoChange(float, float)` |
 | **Tempo** | `onTempo(float)`, `onTempoWithConfidence(float, float)`, `onTempoStable()`, `onTempoUnstable()` |
-| **Frequency** | `onBass(float)`, `onMid(float)`, `onTreble(float)`, `onFrequencyBands(float, float, float)` |
+| **Frequency** | `onBass(float)`, `onMid(float)`, `onTreble(float)`, `onFrequencyBands(float, float, float)` (raw band energy, not 0-1) |
 | **Energy** | `onEnergy(float)`, `onNormalizedEnergy(float)`, `onPeak(float)`, `onAverageEnergy(float)` |
 | **Transient** | `onTransient()`, `onTransientWithStrength(float)`, `onAttack(float)` |
 | **Silence** | `onSilence(u8)`, `onSilenceStart()`, `onSilenceEnd()`, `onSilenceDuration(u32)` |
@@ -871,147 +886,149 @@ Detectors are created only when you register a callback or call a polling getter
 | **Buildup** | `onBuildupStart()`, `onBuildupProgress(float)`, `onBuildupPeak()`, `onBuildupEnd()`, `onBuildup(Buildup)` |
 | **Drop** | `onDrop()`, `onDropEvent(Drop)`, `onDropImpact(float)` |
 | **Equalizer** | `onEqualizer(const Equalizer&)` |
+| **Vibe** | `onVibeLevels(const VibeLevels&)`, `onVibeBassSpike()`, `onVibeMidSpike()`, `onVibeTrebSpike()` |
+
+Struct and enum argument types (`Equalizer`, `Chord`, `Key`, `Mood`, `Buildup`,
+`Drop`, `VibeLevels`, `PercussionType`) are in `fl::audio::detector`. Include the
+matching `fl/audio/detector/*.h` header to access their members.
 
 ### Polling Getters
 
-```cpp
-// Beat Detection
-audio.isBeat();              // u8 - Beat detected this frame?
-audio.getBeatConfidence();   // u8 - Beat confidence 0-255
-audio.getBPM();              // float - Estimated BPM
+Levels, confidences and strengths are `float` values from 0.0 to 1.0 unless noted.
 
-// Frequency Bands (0-255)
-audio.getBassLevel();
-audio.getMidLevel();
-audio.getTrebleLevel();
+```cpp
+// Beat (use onBeat() for the beat event; there is no isBeat())
+audio.getBeatConfidence();     // float
+audio.getBPM();                // float - estimated BPM
+
+// Frequency bands
+audio.getBassLevel();          // float (also getMidLevel, getTrebleLevel)
+audio.getBassRaw();            // float - unnormalized (also getMidRaw, getTrebleRaw)
 
 // Energy
-audio.getEnergy();           // u8 - Overall energy 0-255
-audio.getPeakLevel();        // u8 - Peak level 0-255
+audio.getEnergy();             // float
+audio.getPeakLevel();          // float
 
 // Percussion
-audio.isKick();              // u8 - Kick drum detected?
-audio.isSnare();             // u8 - Snare detected?
-audio.isHiHat();             // u8 - Hi-hat detected?
-audio.isTom();               // u8 - Tom detected?
+audio.isKick();                // bool (also isSnare, isHiHat, isTom)
 
 // Vocal
-audio.isVocalActive();       // u8 - Vocals present?
-audio.getVocalConfidence();  // u8 - Vocal confidence 0-255
+audio.getVocalConfidence();    // float
 
 // Silence
-audio.isSilent();            // u8 - Silence detected?
-audio.getSilenceDuration();  // u32 - Silence duration in ms
+audio.isSilent();              // bool
+audio.getSilenceDuration();    // u32 - milliseconds
 
 // Transient
-audio.isTransient();         // u8 - Transient detected?
-audio.getTransientStrength();// u8 - Transient strength 0-255
+audio.getTransientStrength();  // float
 
 // Dynamics
-audio.isCrescendo();         // u8 - Volume increasing?
-audio.isDiminuendo();        // u8 - Volume decreasing?
-audio.getDynamicTrend();     // u8 - Trend direction 0-255
+audio.isCrescendo();           // bool
+audio.isDiminuendo();          // bool
+audio.getDynamicTrend();       // float -1.0 to 1.0
 
 // Pitch
-audio.getPitch();            // float - Pitch in Hz
-audio.getPitchConfidence();  // u8 - Confidence 0-255
-audio.isVoiced();            // u8 - Pitched sound detected?
+audio.getPitch();              // float - Hz
+audio.getPitchConfidence();    // float
 
 // Tempo
-audio.getTempoBPM();         // float - Tempo in BPM
-audio.getTempoConfidence();  // u8 - Tempo confidence 0-255
-audio.isTempoStable();       // u8 - Tempo locked?
+audio.getTempoBPM();           // float
+audio.getTempoConfidence();    // float
 
 // Note
-audio.getCurrentNote();      // u8 - MIDI note number
-audio.getNoteVelocity();     // u8 - Note velocity 0-255
-audio.isNoteActive();        // u8 - Note currently playing?
+audio.getCurrentNote();        // u8 - MIDI note number
+audio.getNoteVelocity();       // float
+audio.getNoteConfidence();     // float
 
-// Downbeat / Structure
-audio.isDownbeat();          // u8 - Downbeat this frame?
-audio.getCurrentBeatNumber();// u8 - Beat within measure
-audio.getMeasurePhase();     // u8 - Phase through measure 0-255
+// Downbeat / structure
+audio.getDownbeatConfidence(); // float
+audio.getCurrentBeatNumber();  // u8 - beat within measure
+audio.getMeasurePhase();       // float
 
 // Backbeat
-audio.getBackbeatConfidence(); // u8 - Backbeat confidence 0-255
-audio.getBackbeatStrength();   // u8 - Backbeat strength 0-255
+audio.getBackbeatConfidence(); // float
+audio.getBackbeatStrength();   // float
 
 // Buildup / Drop (EDM)
-audio.isBuilding();          // u8 - Buildup in progress?
-audio.getBuildupProgress();  // u8 - Buildup progress 0-255
-audio.getBuildupIntensity(); // u8 - Buildup intensity 0-255
-audio.getDropImpact();       // u8 - Drop impact 0-255
+audio.getBuildupProgress();    // float
+audio.getBuildupIntensity();   // float
+audio.getDropImpact();         // float
 
 // Chord / Key / Mood
-audio.hasChord();            // u8 - Chord detected?
-audio.getChordConfidence();  // u8 - Chord confidence 0-255
-audio.hasKey();              // u8 - Key detected?
-audio.getKeyConfidence();    // u8 - Key confidence 0-255
-audio.getMoodValence();      // u8 - Happy/sad 0-255
-audio.getMoodArousal();      // u8 - Calm/energetic 0-255
+audio.getChordConfidence();    // float
+audio.getKeyConfidence();      // float
+audio.getMoodValence();        // float -1.0 to 1.0
+audio.getMoodArousal();        // float
 
-// Equalizer (WLED-style, all 0.0-1.0)
-audio.getEqBass();           // float - Bass level 0.0-1.0
-audio.getEqMid();            // float - Mid level 0.0-1.0
-audio.getEqTreble();         // float - Treble level 0.0-1.0
-audio.getEqVolume();         // float - Volume 0.0-1.0 (AGC-normalized)
-audio.getEqZcf();            // float - Zero-crossing factor 0.0-1.0
-audio.getEqBin(0);           // float - Bin 0 level 0.0-1.0 (16 bins total)
+// Vibe (~1.0 = average, unbounded): see the Vibe section above
+
+// Equalizer (WLED-style)
+audio.getEqBass();             // float (also getEqMid, getEqTreble)
+audio.getEqVolume();           // float - AGC-normalized
+audio.getEqZcf();              // float - zero-crossing factor
+audio.getEqBin(0);             // float - 16 bins (0-15)
+audio.getEqDominantFreqHz();   // float - Hz
+audio.getEqVolumeDb();         // float - approximate dB
+audio.getEqDominantMagnitude();// float - magnitude of the strongest bin
+audio.getEqVolumeNormFactor(); // float - volume normalization factor
+audio.getEqAutoGain();         // float - current equalizer gain
+audio.getEqIsSilence();        // bool
 ```
 
 ---
 
 ## Writing a Custom Detector
 
-To create your own detector that integrates with `AudioProcessor`:
+`fl::audio::Processor` has no public method for registering a custom detector, so
+you run your detector yourself against an `fl::audio::Context`.
 
-### Step 1: Subclass `AudioDetector`
+### Step 1: Subclass `fl::audio::Detector`
 
 ```cpp
 #include "fl/audio/audio_detector.h"
 #include "fl/audio/audio_context.h"
+#include "fl/audio/fft/fft.h"
 
-class MyDetector : public fl::AudioDetector {
+class MyDetector : public fl::audio::Detector {
 public:
     // Declare FFT needs (return true if your detector uses frequency data)
-    bool needsFFT() const override { return true; }
+    bool needsFFT() const FL_NO_EXCEPT override { return true; }
 
     // Return true if you need multiple frames of FFT history
-    bool needsFFTHistory() const override { return false; }
+    bool needsFFTHistory() const FL_NO_EXCEPT override { return false; }
 
     // Unique name for debugging
-    const char* getName() const override { return "MyDetector"; }
+    const char* getName() const FL_NO_EXCEPT override { return "MyDetector"; }
 
     // Phase 1: Read from context, compute internal state
     // Do NOT fire callbacks or cause side effects here
-    void update(fl::shared_ptr<fl::AudioContext> context) override {
-        const fl::FFTBins& bins = context->getFFT(16);
-        // ... analyze bins, update internal state ...
+    void update(fl::shared_ptr<fl::audio::Context> context) FL_NO_EXCEPT override {
+        auto bins = context->getFFT(16);
+        // ... analyze bins->raw(), update internal state ...
     }
 
     // Phase 2: Fire callbacks, set flags, trigger effects
-    // Called after ALL detectors have updated
-    void fireCallbacks() override {
+    void fireCallbacks() FL_NO_EXCEPT override {
         // ... notify listeners ...
     }
 
     // Optional: handle sample rate changes
-    void setSampleRate(int rate) override { mSampleRate = rate; }
+    void setSampleRate(int rate) FL_NO_EXCEPT override { mSampleRate = rate; }
 
     // Optional: reset state
-    void reset() override { /* ... */ }
+    void reset() FL_NO_EXCEPT override { /* ... */ }
 
 private:
     int mSampleRate = 44100;
 };
 ```
 
-### Step 2: Use with AudioContext
+### Step 2: Use with audio::Context
 
 Wire your detector into a manual update loop (see the Multi-Detector example above), or use it standalone:
 
 ```cpp
-auto context = fl::make_shared<fl::AudioContext>(sample);
+auto context = fl::make_shared<fl::audio::Context>(sample);
 myDetector.update(context);
 myDetector.fireCallbacks();
 ```
@@ -1020,13 +1037,14 @@ myDetector.fireCallbacks();
 
 ## Signal Conditioning
 
-`AudioProcessor` includes a three-stage signal conditioning pipeline. Each stage can be enabled/disabled independently.
+`fl::audio::Processor` runs a signal conditioner (on by default), a digital gain
+(`setGain`, default 1.0) and an optional noise floor tracker (off by default).
 
 ### Enable/Disable
 
 ```cpp
 audio.setSignalConditioningEnabled(true);   // DC removal, spike filter, noise gate
-audio.setAutoGainEnabled(true);             // Automatic gain control
+audio.setGain(2.0f);                        // Digital gain multiplier
 audio.setNoiseFloorTrackingEnabled(true);   // Adaptive noise floor
 ```
 
@@ -1042,13 +1060,13 @@ audio.setNoiseFloorTrackingEnabled(true);   // Adaptive noise floor
 | `spikeThreshold` | `10000` | Absolute sample value beyond which samples are rejected |
 | `noiseGateOpenThreshold` | `500` | Signal must exceed this to open the gate |
 | `noiseGateCloseThreshold` | `300` | Signal must fall below this to close the gate |
-| `dcRemovalAlpha` | `0.99f` | Time constant (higher = slower DC adaptation) |
 
-**AutoGainConfig** — Adaptive gain using PI controller with peak envelope tracking (WLED-style):
+**AutoGainConfig** — Adaptive gain using PI controller with peak envelope tracking (WLED-style). This configures the standalone `fl::audio::AutoGain` class (`fl/audio/auto_gain.h`); `Processor` does not run it:
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `preset` | `AGCPreset_Normal` | Behavior preset: Normal, Vivid, Lazy, or Custom |
+| `enabled` | `true` | Enable the gain stage |
+| `preset` | `AGCPreset::AGCPreset_Normal` | Behavior preset: Normal, Vivid, Lazy, or Custom |
 | `minGain` | `1/64` | Minimum gain multiplier |
 | `maxGain` | `32.0f` | Maximum gain multiplier |
 | `targetRMSLevel` | `8000.0f` | Target RMS level after gain (0-32767) |
@@ -1072,6 +1090,7 @@ audio.setNoiseFloorTrackingEnabled(true);   // Adaptive noise floor
 
 | Field | Default | Description |
 |-------|---------|-------------|
+| `enabled` | `true` | Enable noise floor tracking |
 | `decayRate` | `0.99f` | How slowly the floor decays (higher = more stable) |
 | `attackRate` | `0.001f` | How quickly the floor rises when signal is low |
 | `hysteresisMargin` | `100.0f` | Floor must drop by this before it can rise again |
@@ -1083,51 +1102,57 @@ audio.setNoiseFloorTrackingEnabled(true);   // Adaptive noise floor
 
 ```cpp
 // Noisy environment: raise thresholds, slower adaptation
-SignalConditionerConfig scConfig;
+fl::audio::SignalConditionerConfig scConfig;
 scConfig.spikeThreshold = 15000;
 scConfig.noiseGateOpenThreshold = 1000;
 scConfig.noiseGateCloseThreshold = 700;
 audio.configureSignalConditioner(scConfig);
 
-// Quiet venue: vivid preset for faster adaptation
-AutoGainConfig agcConfig;
-agcConfig.preset = AGCPreset_Vivid;
+// Quiet venue: vivid preset for faster adaptation (standalone AutoGain)
+fl::audio::AutoGainConfig agcConfig;
+agcConfig.preset = fl::audio::AGCPreset::AGCPreset_Vivid;
 agcConfig.targetRMSLevel = 12000.0f;
-audio.configureAutoGain(agcConfig);
+static fl::audio::AutoGain agc(agcConfig);  // keep one instance: it adapts over time
+// then, for each sample in your manual update loop:
+fl::audio::Sample leveled = agc.process(sample);
+audio.update(leveled);
 
 // Outdoor use: wide hysteresis to handle wind noise
-NoiseFloorTrackerConfig nfConfig;
+fl::audio::NoiseFloorTrackerConfig nfConfig;
 nfConfig.hysteresisMargin = 300.0f;
 nfConfig.decayRate = 0.995f;
 audio.configureNoiseFloorTracker(nfConfig);
+audio.setNoiseFloorTrackingEnabled(true);
 ```
 
 ---
 
 ## Detector Quick Reference
 
+Class names are in `fl::audio::detector`.
+
 | Detector | FFT? | History? | Key Callbacks | Key Polling |
 |----------|------|----------|---------------|-------------|
-| **BeatDetector** | Yes | No | `onBeat()`, `onOnset(float)` | `isBeat()`, `getBeatConfidence()` |
-| **TempoAnalyzer** | No | No | `onTempo(float)`, `onTempoStable()` | `getTempoBPM()`, `isTempoStable()` |
+| **Beat** | Yes | Yes | `onBeat()`, `onOnset(float)` | `getBeatConfidence()`, `getBPM()` |
+| **TempoAnalyzer** | Yes | Yes | `onTempo(float)`, `onTempoStable()` | `getTempoBPM()`, `getTempoConfidence()` |
 | **EqualizerDetector** | Yes | No | `onEqualizer(const Equalizer&)` | `getEqBass()`, `getEqMid()`, `getEqTreble()`, `getEqVolume()`, `getEqZcf()`, `getEqBin(int)` |
 | **FrequencyBands** | Yes | No | `onBass(float)`, `onMid(float)`, `onTreble(float)` | `getBassLevel()`, `getMidLevel()`, `getTrebleLevel()` |
 | **EnergyAnalyzer** | No | No | `onEnergy(float)`, `onPeak(float)` | `getEnergy()`, `getPeakLevel()` |
-| **TransientDetector** | Yes | No | `onTransient()`, `onAttack(float)` | `isTransient()`, `getTransientStrength()` |
-| **SilenceDetector** | No | No | `onSilenceStart()`, `onSilenceEnd()` | `isSilent()`, `getSilenceDuration()` |
+| **Transient** | Yes | No | `onTransient()`, `onAttack(float)` | `getTransientStrength()` |
+| **Silence** | No | No | `onSilenceStart()`, `onSilenceEnd()` | `isSilent()`, `getSilenceDuration()` |
 | **DynamicsAnalyzer** | No | No | `onCrescendo()`, `onDiminuendo()` | `isCrescendo()`, `isDiminuendo()` |
-| **PitchDetector** | Yes | No | `onPitch(float)`, `onVoiced(u8)` | `getPitch()`, `isVoiced()` |
-| **NoteDetector** | Yes | No | `onNoteOn(u8, u8)`, `onNoteOff(u8)` | `getCurrentNote()`, `isNoteActive()` |
-| **DownbeatDetector** | No | No | `onDownbeat()`, `onMeasureBeat(u8)` | `isDownbeat()`, `getCurrentBeatNumber()` |
-| **BackbeatDetector** | No | No | `onBackbeat(u8, float, float)` | `getBackbeatConfidence()` |
-| **VocalDetector** | Yes | No | `onVocalStart()`, `onVocalEnd()` | `isVocalActive()`, `getVocalConfidence()` |
-| **PercussionDetector** | Yes | No | `onKick()`, `onSnare()`, `onHiHat()`, `onTom()` | `isKick()`, `isSnare()`, `isHiHat()`, `isTom()` |
-| **ChordDetector** | Yes | Yes | `onChord(Chord)`, `onChordChange(Chord)` | `hasChord()`, `getChordConfidence()` |
-| **KeyDetector** | Yes | Yes | `onKey(Key)`, `onKeyChange(Key)` | `hasKey()`, `getKeyConfidence()` |
+| **Pitch** | No | No | `onPitch(float)`, `onVoiced(u8)` | `getPitch()`, `getPitchConfidence()` |
+| **Note** | No | No | `onNoteOn(u8, u8)`, `onNoteOff(u8)` | `getCurrentNote()`, `getNoteVelocity()` |
+| **Downbeat** | Yes | No | `onDownbeat()`, `onMeasureBeat(u8)` | `getDownbeatConfidence()`, `getCurrentBeatNumber()` |
+| **Backbeat** | Yes | No | `onBackbeat(u8, float, float)` | `getBackbeatConfidence()` |
+| **Vocal** | Yes | No | `onVocalStart()`, `onVocalEnd()` | `getVocalConfidence()` |
+| **Percussion** | Yes | No | `onKick()`, `onSnare()`, `onHiHat()`, `onTom()` | `isKick()`, `isSnare()`, `isHiHat()`, `isTom()` |
+| **ChordDetector** | Yes | Yes | `onChord(Chord)`, `onChordChange(Chord)` | `getChordConfidence()` |
+| **KeyDetector** | Yes | No | `onKey(Key)`, `onKeyChange(Key)` | `getKeyConfidence()` |
 | **MoodAnalyzer** | Yes | Yes | `onMood(Mood)`, `onValenceArousal(float, float)` | `getMoodValence()`, `getMoodArousal()` |
-| **BuildupDetector** | Yes | No | `onBuildupStart()`, `onBuildupPeak()` | `isBuilding()`, `getBuildupProgress()` |
+| **BuildupDetector** | Yes | No | `onBuildupStart()`, `onBuildupPeak()` | `getBuildupProgress()`, `getBuildupIntensity()` |
 | **DropDetector** | Yes | No | `onDrop()`, `onDropImpact(float)` | `getDropImpact()` |
-| **VibeDetector** | Yes | No | `onVibeLevels(const VibeLevels&)`, `onVibeBassSpike()`, `onVibeMidSpike()`, `onVibeTrebSpike()` | `getVibeBass()`, `getVibeMid()`, `getVibeTreb()`, `getVibeVol()`, `isVibeBassSpike()` |
+| **Vibe** | Yes | No | `onVibeLevels(const VibeLevels&)`, `onVibeBassSpike()`, `onVibeMidSpike()`, `onVibeTrebSpike()` | `getVibeBass()`, `getVibeMid()`, `getVibeTreb()`, `getVibeVol()`, `isVibeBassSpike()` |
 
 ---
 
@@ -1135,9 +1160,10 @@ audio.configureNoiseFloorTracker(nfConfig);
 
 | Platform | Microphone | Configuration |
 |----------|-----------|---------------|
-| **ESP32** | INMP441 (I2S) | `AudioConfig::CreateInmp441(ws, sd, clk, channel)` |
-| **ESP32** | PDM mic | `AudioConfig(AudioConfigPdm(din, clk, i2s_num))` |
-| **Teensy** | I2S mic | `AudioConfig::CreateTeensyI2S(port, channel)` |
+| **ESP32** | INMP441 (I2S) | `fl::audio::Config::CreateInmp441(ws, sd, clk, channel)` |
+| **ESP32** | ICS43434 / generic MEMS (I2S) | `fl::audio::Config::CreateIcs43434(...)` / `CreateGenericMEMS(...)` |
+| **ESP32** | PDM mic | `fl::audio::Config::CreatePdm(din, clk)` (SPM1423: `CreateSpm1423Pdm(din, clk)`) |
+| **Teensy** | I2S mic | `fl::audio::Config::CreateTeensyI2S(port, channel)` |
 
 ---
 
@@ -1146,17 +1172,20 @@ audio.configureNoiseFloorTracker(nfConfig);
 ```
 fl/audio/
 ├── README.md                    # This file
-├── input.h                      # AudioConfig, IAudioInput (hardware abstraction)
+├── audio.h                      # Sample, SoundLevelMeter
+├── input.h                      # Config, IInput (hardware abstraction)
 ├── audio_context.h/.cpp.hpp     # Shared FFT cache (lazy evaluation)
 ├── audio_detector.h             # Base class for all detectors
 ├── audio_processor.h/.cpp.hpp   # High-level facade (callbacks + polling + auto-pump)
+├── audio_manager.h/.cpp.hpp     # Backs FastLED.add(audio::Config)
 ├── synth.h/.cpp.hpp             # Bandlimited waveform synthesizer
 ├── auto_gain.h/.cpp.hpp         # Automatic gain control
 ├── signal_conditioner.h/.cpp.hpp # Signal conditioning pipeline
 ├── noise_floor_tracker.h/.cpp.hpp # Adaptive noise floor
 ├── frequency_bin_mapper.h/.cpp.hpp # FFT bin frequency mapping
 ├── spectral_equalizer.h/.cpp.hpp # Spectral equalization
-└── detectors/                   # All detector implementations
+├── fft/                         # fft::FFT, fft::Bins, fft::Args
+└── detector/                    # All detector implementations
     ├── beat.h         # Beat detection
     ├── vocal.h        # Vocal presence detection
     ├── percussion.h   # Kick/snare/hihat/tom detection
@@ -1170,7 +1199,7 @@ fl/audio/
     ├── backbeat.h     # Backbeat detection
     ├── buildup.h      # Buildup detection (EDM)
     ├── drop.h         # Drop detection (EDM)
-    ├── vibe.h/.cpp.hpp # MilkDrop-inspired self-normalizing audio analysis
+    ├── vibe.h         # MilkDrop-inspired self-normalizing audio analysis
     ├── transient.h    # Transient / attack detection
     ├── silence.h      # Silence detection
     ├── dynamics_analyzer.h # Crescendo / diminuendo

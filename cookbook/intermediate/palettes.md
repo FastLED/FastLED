@@ -47,7 +47,7 @@ CRGBPalette16 palette = RainbowColors_p;  // Built-in rainbow palette
 
 - **RainbowColors_p**: Full spectrum rainbow
 - **RainbowStripeColors_p**: Rainbow with black stripes
-- **PartyColors_p**: Vibrant party colors (purple, orange, blue)
+- **PartyColors_p**: Vibrant party colors (purple, red, orange, yellow, blue; no green)
 - **CloudColors_p**: Soft blue and white for cloud effects
 - **LavaColors_p**: Red, orange, and yellow for fire effects
 - **OceanColors_p**: Blue and aqua for water effects
@@ -88,6 +88,15 @@ CRGBPalette16 oceanPalette = ocean_gp;
 ```cpp
 // Create palette from specific CRGB colors
 CRGBPalette16 myPalette = CRGBPalette16(
+    CRGB::Red,
+    CRGB::Orange,
+    CRGB::Yellow,
+    CRGB::Green,
+    CRGB::Blue,
+    CRGB::Purple,
+    CRGB::Pink,
+    CRGB::White,
+    // Continue until all 16 entries are listed
     CRGB::Red,
     CRGB::Orange,
     CRGB::Yellow,
@@ -187,10 +196,17 @@ void palettePulse() {
 Smoothly transition between different palettes:
 
 ```cpp
+#include <FastLED.h>
+
+#define NUM_LEDS 60
+#define DATA_PIN 6
+
+CRGB leds[NUM_LEDS];
 CRGBPalette16 currentPalette;
 CRGBPalette16 targetPalette;
 
 void setup() {
+    FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);
     currentPalette = RainbowColors_p;
     targetPalette = LavaColors_p;
 }
@@ -203,8 +219,13 @@ void loop() {
 
     // Change target palette periodically
     EVERY_N_SECONDS(5) {
-        targetPalette = targetPalette == RainbowColors_p ?
-                        LavaColors_p : RainbowColors_p;
+        static bool useLava = true;
+        useLava = !useLava;
+        if (useLava) {
+            targetPalette = LavaColors_p;
+        } else {
+            targetPalette = RainbowColors_p;
+        }
     }
 
     // Use current palette
@@ -265,6 +286,10 @@ CRGB leds[NUM_LEDS];
 CRGBPalette16 currentPalette;
 CRGBPalette16 targetPalette;
 TBlendType currentBlending = LINEARBLEND;
+
+// Defined below loop()
+void FillLEDsFromPaletteColors(uint8_t colorIndex);
+void ChangePalettePeriodically();
 
 void setup() {
     FastLED.addLeds<WS2812B, DATA_PIN, GRB>(leds, NUM_LEDS);

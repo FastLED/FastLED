@@ -12,7 +12,7 @@ SAMD51 (Feather/Itsy M4, Wio Terminal) support.
 
 Notes:
 - Higher clock speeds and interrupt policy can affect jitter; prefer short critical sections.
- - Typical settings: `FASTLED_USE_PROGMEM=0`; consider enabling interrupts with careful ISR timing.
+ - Typical settings: `FASTLED_USE_PROGMEM=0`; `FASTLED_ALLOW_INTERRUPTS` already defaults to `1`.
 
 ## Optional feature defines
 

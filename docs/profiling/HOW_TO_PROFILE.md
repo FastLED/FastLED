@@ -12,7 +12,7 @@ This guide documents the profiling workflow used for optimizing Chasing Spirals 
 4. [Running Benchmarks](#running-benchmarks)
 5. [Statistical Analysis](#statistical-analysis)
 6. [Accuracy Validation](#accuracy-validation)
-7. [Docker-Based Profiling](#docker-based-profiling)
+7. [Docker-Based Profiling](#docker-based-profiling-retired)
 8. [Best Practices](#best-practices)
 
 ---
@@ -20,12 +20,13 @@ This guide documents the profiling workflow used for optimizing Chasing Spirals 
 ## Quick Start
 
 ```bash
+# Binaries below have no suffix on Linux/macOS and end in .exe on Windows.
 # 1. Create a profiler in tests/profile/profile_myfeature.cpp
 # 2. Compile with profile mode
-uv run test.py profile_myfeature --cpp --build-mode profile --build
+uv run test.py profile_myfeature --cpp --build-mode profile
 
 # 3. Run 20 iterations for statistics
-for i in {1..20}; do .build/meson-profile/tests/profile_myfeature.exe; done
+for i in {1..20}; do .build/meson-profile/tests/profile/profile_myfeature; done
 
 # 4. Run accuracy tests
 uv run test.py myfeature --cpp
@@ -45,6 +46,7 @@ Create `tests/profile/profile_myfeature.cpp`:
 #include "FastLED.h"
 #include <chrono>
 #include <cstdio>
+#include "fl/stl/cstring.h"
 
 using namespace fl;
 
@@ -78,9 +80,9 @@ int main(int argc, char *argv[]) {
     if (argc > 1) {
         do_variant1 = false;
         do_variant2 = false;
-        if (::strcmp(argv[1], "variant1") == 0) {
+        if (fl::strcmp(argv[1], "variant1") == 0) {
             do_variant1 = true;
-        } else if (::strcmp(argv[1], "variant2") == 0) {
+        } else if (fl::strcmp(argv[1], "variant2") == 0) {
             do_variant2 = true;
         } else {
             do_variant1 = true;
@@ -137,48 +139,46 @@ int main(int argc, char *argv[]) {
 
 FastLED supports 4 build modes optimized for different use cases:
 
-### Profile Mode (Default for Benchmarking)
+### Profile Mode
 
 ```bash
-uv run test.py profile_myfeature --cpp --build-mode profile --build
+uv run test.py profile_myfeature --cpp --build-mode profile
 ```
 
-**Flags**: `-Os -g`
-- **Purpose**: Realistic production performance with debug symbols
-- **Output**: `.build/meson-profile/tests/profile_myfeature.exe`
-- **Use case**: Performance benchmarking (what users experience)
+**Flags**: `-O1 -gdwarf-4`
+- **Purpose**: Profiling with symbols that callgrind can attribute
+- **Output**: `.build/meson-profile/tests/profile/profile_myfeature`
+- **Use case**: Profiling. `bash profile` defaults to release mode
 
 ### Quick Mode (Default for Tests)
 
 ```bash
-uv run test.py profile_myfeature --cpp --build-mode quick --build
+uv run test.py profile_myfeature --cpp --build-mode quick
 ```
 
-**Flags**: `-O1 -g1`
+**Flags**: `-O0 -g0`
 - **Purpose**: Fast iteration during development
 - **Use case**: Quick smoke tests
 
 ### Debug Mode (Deep Debugging)
 
 ```bash
-uv run test.py profile_myfeature --cpp --build-mode debug --build
+uv run test.py profile_myfeature --cpp --build-mode debug
 ```
 
-**Flags**: `-O0 -g3 -fsanitize=address,undefined`
+**Flags**: `-Og -g3 -fsanitize=address,undefined`
 - **Purpose**: Find memory bugs, undefined behavior
 - **Sanitizers**: ASan (address), UBSan (undefined behavior)
-- **Binary size**: 3.3x larger than quick mode
 - **Use case**: Crash debugging, memory corruption
 
 ### Release Mode (Maximum Performance)
 
 ```bash
-uv run test.py profile_myfeature --cpp --build-mode release --build
+uv run test.py profile_myfeature --cpp --build-mode release
 ```
 
-**Flags**: `-O2 -DNDEBUG`
+**Flags**: `-O3 -DNDEBUG` with thin LTO
 - **Purpose**: Maximum optimization testing
-- **Binary size**: Smallest (20% smaller than quick)
 - **Use case**: Performance ceiling analysis
 
 ---
@@ -188,7 +188,7 @@ uv run test.py profile_myfeature --cpp --build-mode release --build
 ### Single Run
 
 ```bash
-.build/meson-profile/tests/profile_myfeature.exe
+.build/meson-profile/tests/profile/profile_myfeature
 ```
 
 ### Multiple Runs for Statistics (Recommended)
@@ -196,7 +196,7 @@ uv run test.py profile_myfeature --cpp --build-mode release --build
 ```bash
 # Run 20 iterations and extract timing
 for i in {1..20}; do
-    .build/meson-profile/tests/profile_myfeature.exe | grep "Variant2"
+    .build/meson-profile/tests/profile/profile_myfeature | grep "Variant2"
 done
 ```
 
@@ -212,7 +212,7 @@ Variant2: 200 frames in 14100 us (70.5 us/frame)
 
 ```bash
 # Profile only variant2 (faster)
-.build/meson-profile/tests/profile_myfeature.exe variant2
+.build/meson-profile/tests/profile/profile_myfeature variant2
 ```
 
 ### Automated Statistical Analysis
@@ -239,7 +239,7 @@ if values:
 
 **Usage:**
 ```bash
-for i in {1..20}; do .build/meson-profile/tests/profile_myfeature.exe variant2; done | python .loop/analyze_perf.py
+for i in {1..20}; do .build/meson-profile/tests/profile/profile_myfeature variant2; done | python .loop/analyze_perf.py
 ```
 
 ---
@@ -281,7 +281,7 @@ for i in {1..20}; do .build/meson-profile/tests/profile_myfeature.exe variant2; 
 sleep 10
 
 # Run with process priority (Windows)
-start /high .build/meson-profile/tests/profile_myfeature.exe
+start /high .build/meson-profile/tests/profile/profile_myfeature
 
 # Linux: use nice/taskset for CPU pinning
 taskset -c 0 nice -n -20 ./profile_myfeature
@@ -511,7 +511,7 @@ kcachegrind callgrind.out.12345
 MANUAL_INLINE int lerp(...) { ... }
 
 // ✅ Let compiler decide
-FASTLED_FORCE_INLINE int lerp(...) { ... }
+inline int lerp(...) { ... }
 ```
 
 **From Chasing Spirals optimization:**
@@ -557,16 +557,15 @@ Complete workflow from the real optimization that achieved 7.9% speedup:
 
 ### Step 2: Compile and Run
 
+This is a record of the original experiment. The profiler in the tree today has
+different variants (`float`, `q31`, `q31_simd`; there is no `q16`):
+
 ```bash
-uv run test.py profile_chasing_spirals --cpp --build-mode profile --build
+uv run test.py profile_chasing_spirals --cpp --build-mode profile
 
-# Run 20 iterations for each variant
+# Run 20 iterations of a variant
 for i in {1..20}; do
-    .build/meson-profile/tests/profile_chasing_spirals.exe q31 | grep "Q31 (original)"
-done
-
-for i in {1..20}; do
-    .build/meson-profile/tests/profile_chasing_spirals.exe q16 | grep "Q16"
+    .build/meson-profile/tests/profile/profile_chasing_spirals q31 | grep "Q31 (original)"
 done
 ```
 
@@ -581,29 +580,10 @@ done
 
 ### Step 4: Validate Accuracy
 
-```bash
-uv run test.py animartrix2 --cpp
-```
-
-**Q16 Results:**
+**Q16 Results (original experiment):**
 - t=1000: avg_err = **0.0048%** (threshold < 1.5%) ✅
 - t=1000: max_err = **1** (threshold ≤ 8) ✅
 - High time: avg_err < 0.1% ✅
-
-### Step 5: Document
-
-Created comprehensive documentation:
-- `PERLIN_OPTIMIZATION_RESULTS.md` - Failed attempts (Phases 1-3)
-- `CHASING_SPIRALS_PERFORMANCE_AUDIT.md` - Performance breakdown
-- `OPTIMIZATION_SUMMARY.md` - Executive summary
-
-### Step 6: Make Default
-
-Updated `src/fl/fx/2d/animartrix2.hpp` line 117:
-```cpp
-{ANIM2_CHASING_SPIRALS, "CHASING_SPIRALS",
- &q16::Chasing_Spirals_Q16_Batch4_ColorGrouped},
-```
 
 ---
 
@@ -622,7 +602,7 @@ Updated `src/fl/fx/2d/animartrix2.hpp` line 117:
 2. **Buffer overflow**
    ```cpp
    // Check array bounds
-   FL_CHECK(i < total_pixels, "Index out of bounds");
+   FL_CHECK_MESSAGE(i < total_pixels, "Index out of bounds");
    ```
 
 3. **Type overflow**
@@ -685,12 +665,12 @@ For deep performance analysis:
 
 ```bash
 # Compile with profile mode
-uv run test.py profile_myfeature --cpp --build-mode profile --build
+uv run test.py profile_myfeature --cpp --build-mode profile
 
 # Run under callgrind
 valgrind --tool=callgrind \
          --callgrind-out-file=callgrind.out \
-         .build/meson-profile/tests/profile_myfeature baseline
+         .build/meson-profile/tests/profile/profile_myfeature baseline
 
 # Analyze with kcachegrind (GUI)
 kcachegrind callgrind.out
