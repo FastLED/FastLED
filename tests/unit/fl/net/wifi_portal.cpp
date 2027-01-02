@@ -2435,13 +2435,13 @@ FL_TEST_CASE("wifi_portal setup password - derivation") {
     for (u8 i = 0; i < 32; ++i) key[i] = i;
     char password[kSetupPasswordLen + 1], other[kSetupPasswordLen + 1], hex[65];
     FL_REQUIRE(deriveSetupPassword(key, password));
-    FL_CHECK_EQ(fl::strcmp(password, "8xpv-tfka-eha1-0pxm"), 0);
+    FL_CHECK_EQ(fl::strcmp(password, "8xpvtfka"), 0);
     FL_REQUIRE(deriveSetupPassword(kFleet, other));
-    FL_CHECK_EQ(fl::strcmp(other, "85n1-7zhf-wd5q-0bff"), 0);
+    FL_CHECK_EQ(fl::strcmp(other, "85n17zhf"), 0);
 
     // No group of the password shows up in the key.
     FL_REQUIRE(bytesToLowerHex(key, hex));
-    for (size_t i = 0; i < kSetupPasswordLen; i += 5) {
+    for (size_t i = 0; i < kSetupPasswordLen; i += 4) {
         char group[5] = {password[i], password[i + 1], password[i + 2], password[i + 3], 0};
         FL_CHECK_FALSE(fl::strstr(hex, group));
     }

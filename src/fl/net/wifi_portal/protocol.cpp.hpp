@@ -1991,14 +1991,12 @@ bool deriveSetupPassword(MeshKey fleet_key, fl::span<char> out) FL_NO_EXCEPT {
         !deriveMeshKey(fleet_key, {}, "setup-ap", secret.bytes)) return false;
     // No i, l, o or u: people read this aloud and type it on a phone.
     static constexpr char kAlphabet[] = "0123456789abcdefghjkmnpqrstvwxyz";
-    size_t w = 0;
-    for (size_t i = 0; i < 16; ++i) {
-        if (i > 0 && i % 4 == 0) out[w++] = '-';
+    for (size_t i = 0; i < kSetupPasswordLen; ++i) {
         const size_t bit = i * 5;
         const u32 pair = (static_cast<u32>(secret.bytes[bit / 8]) << 8) | secret.bytes[bit / 8 + 1];
-        out[w++] = kAlphabet[(pair >> (11 - bit % 8)) & 31];
+        out[i] = kAlphabet[(pair >> (11 - bit % 8)) & 31];
     }
-    out[w] = '\0';
+    out[kSetupPasswordLen] = '\0';
     return true;
 }
 

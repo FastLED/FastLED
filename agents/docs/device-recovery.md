@@ -26,7 +26,8 @@ obtains the fleet key can decrypt the recording.
 ## The Setup Network's Password
 
 A controller with a fleet key protects `FastLED-<Name>-Setup` with WPA2. The
-password is derived from the fleet key and looks like `xxxx-xxxx-xxxx-xxxx`.
+password is derived from the fleet key and is 8 characters long, for example
+`8xpvtfka`. It never contains `i`, `l`, `o` or `u`.
 
 - It is the same on every controller in the fleet. Anyone given it once can use
   any setup network in the fleet until the fleet key changes.

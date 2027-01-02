@@ -84,6 +84,11 @@ describe the design as stronger than this.
 - **The setup password is shared.** Someone who was given it once can use any
   setup network in the fleet until the key changes. They can also read what a
   phone sends there if they record it joining, because the network uses WPA2.
+- **The setup password is short.** It has 8 characters (40 bits), so that people
+  can type it on a phone. Someone who records a phone joining can try every
+  password on their own computer, which takes days on one fast graphics card.
+  With it they can use any setup network in the fleet, as above. They do not get
+  the fleet key and do not become a member.
 
 ## Where the code stands
 

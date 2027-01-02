@@ -513,12 +513,14 @@ enum class MeshStart : u8 {
 };
 class PeerFloodGuard;
 
-static constexpr size_t kSetupPasswordLen = 19u;
+static constexpr size_t kSetupPasswordLen = 8u;
 static constexpr u32 kPortalSocketWaitMs = 5000u;
 
-/// The setup network's password: 80 bits derived from the fleet key, written
-/// xxxx-xxxx-xxxx-xxxx. It is the same on every controller in the fleet and does
-/// not reveal the key. Returns false and an empty string without a 32-byte key.
+/// The setup network's password: 8 characters (40 bits) derived from the fleet
+/// key. That is short enough to type on a phone, and WPA2 accepts nothing
+/// shorter. Someone who records a phone joining can guess it offline with fast
+/// hardware. It is the same on every controller in the fleet and does not reveal
+/// the key. Returns false and an empty string without a 32-byte key.
 bool deriveSetupPassword(MeshKey fleet_key, fl::span<char> out) FL_NO_EXCEPT;
 
 /// Result of reading the fleet key from storage. A controller that never had a
