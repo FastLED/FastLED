@@ -14,6 +14,7 @@ FL_TEST_CASE("wifi station replacement ignores old events and bounds retries") {
     fl::platforms::WifiStaJoin join;
     join.begin();
     FL_CHECK_TRUE(join.started());
+    join.associated();
     join.gotIp();
     FL_CHECK_TRUE(join.keepConnection(true));
     FL_CHECK_FALSE(join.keepConnection(false));
@@ -36,6 +37,7 @@ FL_TEST_CASE("wifi station replacement ignores old events and bounds retries") {
     FL_CHECK_EQ(join.mStatus, Status::FAILED);
     join.begin();
     FL_CHECK_TRUE(join.started());
+    join.associated();
     join.gotIp();
     FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
 
@@ -51,8 +53,38 @@ FL_TEST_CASE("wifi station replacement ignores old events and bounds retries") {
     FL_CHECK_EQ(join.mStatus, Status::IDLE);
     join.begin();
     FL_CHECK_TRUE(join.started());
+    join.associated();
     join.gotIp();
     FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+}
+
+FL_TEST_CASE("wifi station ignores events between unlocked driver steps") {
+    using fl::net::wifi::Status;
+    fl::platforms::WifiStaJoin join;
+    join.begin();
+    join.associated(); // Old network while the driver is stopping.
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
+    FL_CHECK_FALSE(join.disconnected());
+    FL_REQUIRE_TRUE(join.started());
+    join.gotIp(); // An old queued IP event is not a new association.
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
+    join.associated();
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+    join.stop(); // Publish stop before any SDK teardown call.
+    join.associated();
+    join.gotIp();
+    FL_CHECK_FALSE(join.started());
+    FL_CHECK_FALSE(join.disconnected());
+    FL_CHECK_EQ(join.mStatus, Status::IDLE);
+    join.begin();
+    join.begin(); // A previous START can still be queued during replacement.
+    FL_CHECK_FALSE(join.started());
+    join.associated();
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
+    FL_CHECK_TRUE(join.started());
 }
 
 FL_TEST_CASE("wifi stub: status is UNSUPPORTED and calls are safe no-ops") {

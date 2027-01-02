@@ -13,12 +13,14 @@ struct WifiStaJoin {
     unsigned mPendingStarts = 0;
     unsigned mRetries = 0;
     bool mRequested = false;
+    bool mAssociated = false;
 
     bool keepConnection(bool sameCredentials) const FL_NO_EXCEPT {
         return sameCredentials && mStatus == net::wifi::Status::CONNECTED;
     }
 
     void begin() FL_NO_EXCEPT {
+        mAssociated = false;
         mRequested = true;
         mStatus = net::wifi::Status::CONNECTING;
         mRetries = 0;
@@ -34,6 +36,18 @@ struct WifiStaJoin {
             mStatus == net::wifi::Status::CONNECTING;
     }
 
+    void associated() FL_NO_EXCEPT {
+        if (mRequested && mPendingStarts == 0) {
+            mAssociated = true;
+        }
+    }
+
+    void stop() FL_NO_EXCEPT {
+        mRequested = false;
+        mAssociated = false;
+        mStatus = net::wifi::Status::IDLE;
+    }
+
     void failed() FL_NO_EXCEPT {
         mRequested = false;
         mStatus = net::wifi::Status::FAILED;
@@ -47,13 +61,14 @@ struct WifiStaJoin {
             failed();
             return false;
         }
+        mAssociated = false;
         ++mRetries;
         mStatus = net::wifi::Status::CONNECTING;
         return true;
     }
 
     void gotIp() FL_NO_EXCEPT {
-        if (mRequested && mPendingStarts == 0 &&
+        if (mRequested && mAssociated && mPendingStarts == 0 &&
             mStatus == net::wifi::Status::CONNECTING) {
             mRetries = 0;
             mStatus = net::wifi::Status::CONNECTED;

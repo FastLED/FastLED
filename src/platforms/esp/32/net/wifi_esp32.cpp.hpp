@@ -39,8 +39,12 @@ namespace wifi {
 namespace {
 
 struct WifiState {
+    // Lock order: callers take mOperationMutex then briefly mMutex; the event
+    // task takes only mMutex. Callers release mMutex before every SDK call.
+    fl::mutex mOperationMutex;
     fl::mutex mMutex;
     fl::platforms::WifiStaJoin mJoin;
+    // Caller-only driver flags and interfaces are guarded by mOperationMutex.
     esp_netif_t *sta_netif = nullptr;
     esp_netif_t *ap_netif = nullptr;
     bool driver_started = false;
@@ -61,6 +65,8 @@ void wifiEventHandler(void *, esp_event_base_t base, i32 id, void *) FL_NO_EXCEP
             if (state.mJoin.started() && esp_wifi_connect() != ESP_OK) {
                 state.mJoin.failed();
             }
+        } else if (id == WIFI_EVENT_STA_CONNECTED) {
+            state.mJoin.associated();
         } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
             if (state.mJoin.disconnected() && esp_wifi_connect() != ESP_OK) {
                 state.mJoin.failed();
@@ -137,7 +143,7 @@ fl::string netifIp(const char *if_key) FL_NO_EXCEPT {
 
 bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
     WifiState& state = wifiState();
-    fl::unique_lock<fl::mutex> lock(state.mMutex);
+    fl::unique_lock<fl::mutex> operation(state.mOperationMutex);
     if (ssid == nullptr || *ssid == '\0') {
         return false;
     }
@@ -180,16 +186,19 @@ bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
         fl::strncmp(newSsid, oldSsid, sizeof(cfg.sta.ssid)) == 0 &&
         fl::strncmp(newPassword, oldPassword, sizeof(cfg.sta.password)) == 0;
     previous.clear();
-    if (state.mJoin.keepConnection(same)) {
-        return true;
+    {
+        fl::unique_lock<fl::mutex> lock(state.mMutex);
+        if (state.mJoin.keepConnection(same)) {
+            return true;
+        }
+        state.mJoin.begin();
     }
-
     state.sta_requested = true;
-    state.mJoin.begin();
     // Disconnect events are optional when idle or still joining. STOP/START
     // gives every replacement a netif teardown and one ordered join trigger.
     if (state.driver_started) {
         if (esp_wifi_stop() != ESP_OK) {
+            fl::unique_lock<fl::mutex> lock(state.mMutex);
             state.mJoin.failed();
             --state.mJoin.mPendingStarts;
             return false;
@@ -197,6 +206,7 @@ bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
         state.driver_started = false;
     }
     if (!applyMode()) {
+        fl::unique_lock<fl::mutex> lock(state.mMutex);
         state.mJoin.failed();
         --state.mJoin.mPendingStarts;
         return false;
@@ -205,6 +215,7 @@ bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
     config.clear();
     if (err != ESP_OK) {
         FL_WARN("wifi: STA set_config failed: " << esp_err_to_name(err));
+        fl::unique_lock<fl::mutex> lock(state.mMutex);
         state.mJoin.failed();
         --state.mJoin.mPendingStarts;
         return false;
@@ -212,6 +223,7 @@ bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
     err = esp_wifi_start();
     if (err != ESP_OK) {
         FL_WARN("wifi: start failed: " << esp_err_to_name(err));
+        fl::unique_lock<fl::mutex> lock(state.mMutex);
         state.mJoin.failed();
         --state.mJoin.mPendingStarts;
         return false;
@@ -222,7 +234,7 @@ bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
 
 bool startAp(const char *ssid, const char *password, u8 channel) FL_NO_EXCEPT {
     WifiState& state = wifiState();
-    fl::unique_lock<fl::mutex> lock(state.mMutex);
+    fl::unique_lock<fl::mutex> operation(state.mOperationMutex);
     if (ssid == nullptr || *ssid == '\0') {
         return false;
     }
@@ -270,6 +282,7 @@ bool startAp(const char *ssid, const char *password, u8 channel) FL_NO_EXCEPT {
         return false;
     }
     state.driver_started = true;
+    fl::unique_lock<fl::mutex> lock(state.mMutex);
     if (state.mJoin.mStatus == Status::IDLE ||
         state.mJoin.mStatus == Status::UNSUPPORTED) {
         state.mJoin.mStatus = Status::AP_ACTIVE;
@@ -279,8 +292,11 @@ bool startAp(const char *ssid, const char *password, u8 channel) FL_NO_EXCEPT {
 
 void stop() FL_NO_EXCEPT {
     WifiState& state = wifiState();
-    fl::unique_lock<fl::mutex> lock(state.mMutex);
-    state.mJoin.mRequested = false;
+    fl::unique_lock<fl::mutex> operation(state.mOperationMutex);
+    {
+        fl::unique_lock<fl::mutex> lock(state.mMutex);
+        state.mJoin.stop();
+    }
     state.sta_requested = false;
     state.ap_active = false;
     if (state.driver_started) {
@@ -299,7 +315,6 @@ void stop() FL_NO_EXCEPT {
     state.sta_netif = nullptr;
     state.ap_netif = nullptr;
 #endif
-    state.mJoin.mStatus = Status::IDLE;
 }
 
 Status status() FL_NO_EXCEPT {
@@ -313,11 +328,11 @@ bool isConnected() FL_NO_EXCEPT {
 }
 
 fl::string ipAddress() FL_NO_EXCEPT {
-    return wifiState().sta_netif ? netifIp("WIFI_STA_DEF") : fl::string();
+    return netifIp("WIFI_STA_DEF");
 }
 
 fl::string apIpAddress() FL_NO_EXCEPT {
-    return wifiState().ap_netif ? netifIp("WIFI_AP_DEF") : fl::string();
+    return netifIp("WIFI_AP_DEF");
 }
 
 } // namespace wifi

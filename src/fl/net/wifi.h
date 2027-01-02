@@ -8,7 +8,12 @@
 /// surface for bringing a network interface up so the rest of
 /// `fl::net` (fetch, HTTP server, remote RPC) has something to run on.
 ///
-/// All calls are asynchronous and non-blocking: `connectSta()` starts a
+/// On ESP32, connectSta(), startAp() and stop() serialize callers from different
+/// tasks. Do not call them from ESP-IDF event handlers: defer to an application
+/// task, because driver operations may wait for the event loop. status() and
+/// isConnected() are safe in event handlers. No call waits for a join event.
+///
+/// All joins are asynchronous: `connectSta()` starts a
 /// join and returns; poll `status()` / `isConnected()`. On platforms
 /// without WiFi (host builds, WiFi-less MCUs like ESP32-H2) every call
 /// is a no-op stub that reports `Status::UNSUPPORTED`.
