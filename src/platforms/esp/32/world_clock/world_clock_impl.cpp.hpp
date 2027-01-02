@@ -13,6 +13,8 @@
 
 #ifdef FL_WORLD_CLOCK_HAS_PLATFORM_IMPL
 
+#include "platforms/esp/32/net/wifi_sta_config.hpp"
+
 // Pure ESP-IDF headers (never include Arduino.h in src/platforms/esp/)
 // IWYU pragma: begin_keep
 #include <esp_event.h>
@@ -293,6 +295,7 @@ inline bool ensureWifiStaStarted(const char* ssid,
     }
     if (ssid && ssid[0] != '\0') {
         wifi_config_t cfg = {};
+        preferStrongestWifiAp(cfg.sta);
         const size_t slen = fl::strlen(ssid);
         const size_t scopy = slen < sizeof(cfg.sta.ssid) ? slen : sizeof(cfg.sta.ssid);
         fl::memcpy(cfg.sta.ssid, ssid, scopy);

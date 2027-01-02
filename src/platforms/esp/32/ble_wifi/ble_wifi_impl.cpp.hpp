@@ -19,6 +19,8 @@
 
 #ifdef FL_BLE_WIFI_HAS_PLATFORM_IMPL
 
+#include "platforms/esp/32/net/wifi_sta_config.hpp"
+
 // Pure ESP-IDF & NimBLE C headers (never include Arduino.h under src/platforms/esp/)
 // IWYU pragma: begin_keep
 #include <esp_event.h>
@@ -1129,6 +1131,7 @@ class Esp32BleWifiImpl : public IBleWifi {
 
         // Build candidate wifi_config_t
         wifi_config_t cand_cfg = {};
+        preferStrongestWifiAp(cand_cfg.sta);
         const size_t slen = fl::strlen(creds.mSsid);
         const size_t plen = fl::strlen(creds.mPassword);
         fl::memcpy(cand_cfg.sta.ssid, creds.mSsid,

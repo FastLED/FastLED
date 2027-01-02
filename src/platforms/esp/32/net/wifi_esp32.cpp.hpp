@@ -20,6 +20,7 @@
 #include "fl/stl/noexcept.h"
 #include "fl/stl/singleton.h"
 #include "platforms/esp/32/net/netif_ip.h"
+#include "platforms/esp/32/net/wifi_sta_config.hpp"
 
 FL_EXTERN_C_BEGIN
 // IWYU pragma: begin_keep
@@ -156,6 +157,7 @@ bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
 
     wifi_config_t cfg;
     fl::memset(&cfg, 0, sizeof(cfg));
+    fl::platforms::preferStrongestWifiAp(cfg.sta);
     fl::strncpy(reinterpret_cast<char *>(cfg.sta.ssid), ssid, // ok reinterpret cast - IDF field is uint8_t[]
                 sizeof(cfg.sta.ssid) - 1);
     if (password != nullptr) {

@@ -25,6 +25,8 @@
 // Pure ESP-IDF OTA implementation (no Arduino framework required)
 #ifdef FL_ESP_OTA_SUPPORTED
 
+#include "platforms/esp/32/net/wifi_sta_config.hpp"
+
 // ESP-IDF headers (available in both Arduino and pure ESP-IDF builds)
 // IWYU pragma: begin_keep
 #include <esp_http_server.h>
@@ -890,6 +892,7 @@ private:
 
         // Configure WiFi credentials
         wifi_config_t wifi_config = {};
+        preferStrongestWifiAp(wifi_config.sta);
         strncpy((char*)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid) - 1);
         strncpy((char*)wifi_config.sta.password, password, sizeof(wifi_config.sta.password) - 1);
         wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
