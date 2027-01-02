@@ -85,6 +85,9 @@ credentials in an entry.
 4. Use `stale_after` for a claim that is right now but can change. When it is
    due, recheck the claim, then update it, or delete the file if it no longer
    teaches anything.
+5. After any change to a title or description, and after deleting a file, run the
+   `--fix` command and `bash lint` from "Adding an entry". Lint fails until the
+   list matches the files.
 
 ## Concepts
 

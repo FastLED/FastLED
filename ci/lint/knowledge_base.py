@@ -53,8 +53,8 @@ def _unquoted(value: str) -> str:
 
 
 def _is_cut_by_comment(value: str) -> bool:
-    """YAML ends a plain value at ` #`: the rest would be a comment."""
-    return value[:1] not in ("'", '"') and re.search(r"\s#", value) is not None
+    """YAML ends a plain value at ` #`, also when the value starts with `#`."""
+    return value[:1] not in ("'", '"') and re.search(r"(^|\s)#", value) is not None
 
 
 def concept_list(bundle: Path) -> str:
@@ -84,7 +84,7 @@ def _file_problems(bundle: Path) -> list[str]:
         for key in REQUIRED_KEYS:
             if not _unquoted(fields.get(key, "")):
                 found.append(f"{rel}: frontmatter has no non-empty `{key}`")
-        for key in ("title", "description"):
+        for key in REQUIRED_KEYS:
             if _is_cut_by_comment(fields.get(key, "")):
                 found.append(f"{rel}: quote `{key}`: YAML ends a plain value at ` #`")
     return found

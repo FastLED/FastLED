@@ -68,3 +68,13 @@ def test_issue_number_needs_quotes(tmp_path: Path) -> None:
     knowledge_base.fix(root)
     text = (root / "index.md").read_text(encoding="utf-8")
     assert "- [A](a.md): fails since #12\n" in text
+
+
+def test_value_that_is_only_a_comment_fails(tmp_path: Path) -> None:
+    text = "---\ntype: # a\ntitle: #1 b\ndescription: #12 explains this\n---\n"
+    root = _bundle(tmp_path, a=text)
+    assert [line.split(": ")[1] for line in knowledge_base.problems(root)] == [
+        "quote `type`",
+        "quote `title`",
+        "quote `description`",
+    ]
