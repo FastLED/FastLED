@@ -89,8 +89,9 @@ public:
     }
     using filebuf::seek;
     void close() FL_NO_EXCEPT override {
-        if (_file.isOpen()) {
-            _file.close();
+        // Closing writes out cached data, so it can fail too.
+        if (_file.isOpen() && !_file.close()) {
+            mWriteFailed = true;
         }
     }
     bool is_eof() const FL_NO_EXCEPT override {
@@ -109,6 +110,8 @@ class SDFileHandle : public filebuf {
 private:
     File _file;
     string _path;
+    // Written bytes that are not flushed yet are missing from _file.size().
+    fl::size_t mWrittenEnd = 0;
     bool mWriteFailed = false;
 
 public:
@@ -129,7 +132,8 @@ public:
     }
     fl::size_t size() const FL_NO_EXCEPT override {
         auto f = const_cast<File&>(_file);
-        return f.size();
+        const fl::size_t stored = f.size();
+        return stored > mWrittenEnd ? stored : mWrittenEnd;
     }
     fl::size_t read(char *dst, fl::size_t bytesToRead) FL_NO_EXCEPT override {
         return _file.read(reinterpret_cast<u8*>(dst), bytesToRead); // ok reinterpret cast
@@ -138,6 +142,8 @@ public:
     fl::size_t write(const char *data, fl::size_t count) FL_NO_EXCEPT override {
         const fl::size_t done = _file.write(reinterpret_cast<const u8*>(data), count); // ok reinterpret cast
         mWriteFailed = mWriteFailed || done != count;
+        const fl::size_t position = tell();
+        if (done && position > mWrittenEnd) mWrittenEnd = position;
         return done;
     }
     fl::size_t tell() FL_NO_EXCEPT override {
@@ -154,8 +160,7 @@ public:
             auto f = const_cast<File&>(_file);
             return _file.seek(f.position() + pos);
         }
-        auto f = const_cast<File&>(_file);
-        return _file.seek(f.size() + pos);
+        return _file.seek(size() + pos);
     }
     using filebuf::seek;
     void close() FL_NO_EXCEPT override {
@@ -228,6 +233,9 @@ public:
 #ifdef FL_IS_ESP8266
         // FILE_WRITE appends here, and would ignore seek().
         File file = SD.open(name, static_cast<u8>(FILE_WRITE & ~O_APPEND));
+#elif defined(FL_IS_RP)
+        // FILE_WRITE appends here too.
+        File file = SD.open(name, "w+");
 #else
         File file = SD.open(name, FILE_WRITE);
 #endif

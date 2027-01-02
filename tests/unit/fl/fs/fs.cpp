@@ -24,6 +24,7 @@
 #include "fl/fs/fs.h"
 #include "fl/fx/video.h"
 #include "fl/math/screenmap.h"
+#include "fl/stl/detail/memory_file_handle.h"
 #ifdef FASTLED_TESTING
 #include "platforms/stub/fs_stub.hpp"
 #include "fl/stl/stdint.h"
@@ -277,6 +278,18 @@ FL_TEST_CASE("FileSystem - openWrite creates, seeks and replaces") {
     FL_REQUIRE(fs.readText("out.bin", &content));
     FL_CHECK_EQ(content, fl::string("hi"));
     FL_CHECK_FALSE(fs.openWrite("no_such_dir/out.bin"));
+}
+
+FL_TEST_CASE("ofstream - the end of the file is not an error when writing") {
+    // Empty, this reports end-of-file, as a new file on an SD card does.
+    fl::ofstream out(fl::make_shared<fl::memorybuf>(4));
+    FL_CHECK_TRUE(out.good());
+    out.write("ab", 2);
+    FL_CHECK_TRUE(out.good());
+    // Only two more bytes fit.
+    out.write("cdef", 4);
+    FL_CHECK_FALSE(out.good());
+    FL_CHECK_TRUE(out.fail());
 }
 
 FL_TEST_CASE("FileSystem - a missing medium is reported") {
