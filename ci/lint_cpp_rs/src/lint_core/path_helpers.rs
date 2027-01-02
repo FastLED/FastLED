@@ -197,18 +197,6 @@ fn strip_inline_block_comments(line: &str) -> String {
     result
 }
 
-fn strip_comments_preserving_lines(lines: &[String]) -> String {
-    let mut in_block_comment = CommentScanState::default();
-    lines
-        .iter()
-        .map(|line| {
-            let visible = strip_block_comments_from_line(line, &mut in_block_comment);
-            split_line_comment(&visible).to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn is_ascii_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
@@ -280,42 +268,40 @@ fn namespace_include_message(
     }
 }
 
-/// `code` with string and character literal contents blanked, so that braces
-/// used as data (`'}'`, `"{"`) do not count as scope braces.
-fn blank_literal_contents(code: &str) -> String {
-    strip_string_literals(&mask_raw_strings(code))
-}
-
-fn blank_literals_preserving_lines(code: &str) -> String {
-    code.split('\n')
-        .map(blank_literal_contents)
-        .collect::<Vec<_>>()
-        .join("\n")
+/// The code on each line: comments and string/character literals become spaces.
+/// State carries across lines, and line numbers and byte columns are kept, so
+/// positions found here index into the original lines too. Checkers that track
+/// scopes must read only this; mixing it with raw text lets data such as
+/// `"namespace fl {}"` or `'}'` shift the scope.
+fn code_only_lines(lines: &[String]) -> Vec<String> {
+    let mut state = CommentScanState::default();
+    lines
+        .iter()
+        .map(|line| mask_macro_prefix_literals_and_comments(line, &mut state))
+        .collect()
 }
 
 fn namespace_braces_are_balanced(lines: &[String]) -> bool {
-    let stripped = blank_literals_preserving_lines(&strip_comments_preserving_lines(lines));
+    let stripped = code_only_lines(lines).join("\n");
     stripped.matches('{').count() == stripped.matches('}').count()
 }
 
 fn namespace_include_thorough_violations(lines: &[String]) -> Vec<(usize, String)> {
-    let stripped_content = strip_comments_preserving_lines(lines);
-    let stripped_lines: Vec<&str> = stripped_content.split('\n').collect();
+    let code_lines = code_only_lines(lines);
     let mut violations = Vec::new();
     let mut namespace_stack: Vec<(usize, String)> = Vec::new();
     let mut last_namespace: Option<(usize, String)> = None;
 
     for (index, original_line) in lines.iter().enumerate() {
         let line_number = index + 1;
-        let line_no_comments = stripped_lines.get(index).copied().unwrap_or("");
-        let stripped = line_no_comments.trim();
+        let code = code_lines[index].as_str();
+        let stripped = code.trim();
         if stripped.is_empty() {
             continue;
         }
 
-        let scope_code = blank_literal_contents(line_no_comments);
-        let open_braces = scope_code.matches('{').count();
-        let close_braces = scope_code.matches('}').count();
+        let open_braces = code.matches('{').count();
+        let close_braces = code.matches('}').count();
 
         if stripped.contains("using namespace")
             && regex_namespace_include_using().is_match(stripped)

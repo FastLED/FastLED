@@ -23,25 +23,14 @@ impl FileContentChecker for EnumClassChecker {
 
     fn check_file_content(&self, file_content: &FileContent) -> Vec<(usize, String)> {
         let mut violations = Vec::new();
-        let mut in_multiline_comment = false;
         let mut brace_depth = 0_i32;
         let mut class_struct_enter_depths: Vec<i32> = Vec::new();
         let mut pending_class_struct = false;
 
+        let code_lines = code_only_lines(&file_content.lines);
         for (index, line) in file_content.lines.iter().enumerate() {
             let stripped = line.trim();
-            if line.contains("/*") {
-                in_multiline_comment = true;
-            }
-            if line.contains("*/") {
-                in_multiline_comment = false;
-                continue;
-            }
-            if in_multiline_comment || stripped.starts_with("//") {
-                continue;
-            }
-
-            let code_part = split_line_comment(line);
+            let code_part = code_lines[index].as_str();
             if regex_class_struct().is_match(code_part) {
                 let before_brace = code_part.split('{').next().unwrap_or(code_part);
                 if !before_brace.contains(';') {
@@ -49,7 +38,7 @@ impl FileContentChecker for EnumClassChecker {
                 }
             }
 
-            for ch in blank_literal_contents(code_part).chars() {
+            for ch in code_part.chars() {
                 if ch == '{' {
                     if pending_class_struct {
                         class_struct_enter_depths.push(brace_depth);
@@ -205,8 +194,7 @@ impl FileContentChecker for LoggingInIramChecker {
             return Vec::new();
         }
 
-        let cleaned_content =
-            blank_literals_preserving_lines(&strip_comments_preserving_lines(&file_content.lines));
+        let cleaned_content = code_only_lines(&file_content.lines).join("\n");
         let mut violations = Vec::new();
 
         for function_match in regex_iram_function().captures_iter(&cleaned_content) {

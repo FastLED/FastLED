@@ -57,8 +57,8 @@ The Rust checker chunks are grouped by related policy area:
   reachable as fl::name" case of `tests/unit/fl/stl/adl_barrier.cpp` (FastLED#4851).
 - `printable_escape.rs`: no numeric escape (`'\x7d'`, `'\175'`, `'\u007d'`) for a
   printable ASCII character in the files listed in `PRINTABLE_ESCAPE_FILES`;
-  write `'}'`. Checkers that count braces must run `blank_literal_contents()`
-  first, so a brace in a literal never needs hiding.
+  write `'}'`. Checkers that track scopes must read `code_only_lines()`, not
+  raw text, so a brace in a literal never needs hiding.
 - `int_template.rs`: bare `int` as a template argument in production code
   (FastLED#4540).
 - `file_legal.rs`: `FASTLED-FILE-LEGAL-BEGIN/END` header checks; the policy is in `ci/lint_cpp_rs/file_legal_policy.yaml`.

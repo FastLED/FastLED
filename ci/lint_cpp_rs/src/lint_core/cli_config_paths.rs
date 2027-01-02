@@ -491,11 +491,22 @@ fn strip_block_comments_from_line(line: &str, state: &mut CommentScanState) -> S
     visible
 }
 
+/// True when the `'` at `cursor` separates digits (`1'000`) rather than opening
+/// a character literal. Adjacent hex digits are not enough: in `case'a'` the
+/// token before the quote is a keyword, so that token must be a number.
 fn is_digit_separator_quote(bytes: &[u8], cursor: usize) -> bool {
-    cursor > 0
-        && cursor + 1 < bytes.len()
-        && bytes[cursor - 1].is_ascii_hexdigit()
-        && bytes[cursor + 1].is_ascii_hexdigit()
+    if cursor == 0
+        || cursor + 1 >= bytes.len()
+        || !bytes[cursor - 1].is_ascii_hexdigit()
+        || !bytes[cursor + 1].is_ascii_hexdigit()
+    {
+        return false;
+    }
+    let token_start = bytes[..cursor]
+        .iter()
+        .rposition(|byte| !is_ascii_identifier_byte(*byte) && *byte != b'\'')
+        .map_or(0, |index| index + 1);
+    bytes[token_start].is_ascii_digit()
 }
 
 fn strip_string_literals(code: &str) -> String {
