@@ -1,10 +1,10 @@
 #pragma once
 
 #include "fl/net/http/stream_transport.h"
+#include "fl/stl/bit_cast.h"
 #include "fl/stl/json.h"
 #include "fl/stl/string.h"
 #include "fl/stl/cstring.h"
-#include "fl/stl/stdio.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/compiler_control.h"  // IWYU pragma: keep - FL_UNUSED
 
@@ -65,75 +65,60 @@ HttpStreamTransport::~HttpStreamTransport() FL_NO_EXCEPT {
 }
 
 fl::string HttpStreamTransport::idToString(const fl::json& id) FL_NO_EXCEPT {
-    if (id.is_int()) {
-        char buf[32];
-        fl::snprintf(buf, sizeof(buf), "%d", id.as_int().value());
-        return fl::string(buf);
-    }
-    if (id.is_string()) {
-        return id.as_string().value();
-    }
-    // Fallback for other types - use string representation
+    // JSON serialization preserves all integer bits and distinguishes 1 from "1".
     return id.to_string();
 }
 
-void HttpStreamTransport::parseChunkedMessages() FL_NO_EXCEPT {
+void HttpStreamTransport::consumeReceived(fl::span<const u8> data) FL_NO_EXCEPT {
+    mReader.feed(data);
+    if (const char* error = parseChunkedMessages(mReader)) {
+        disconnectWithError(error);
+    }
+}
+
+const char* HttpStreamTransport::parseChunkedMessages(ChunkedReader& reader) FL_NO_EXCEPT {
     for (;;) {
-        size_t chunkSize = mReader.nextChunkSize();
+        size_t chunkSize = reader.nextChunkSize();
         if (chunkSize == 0) {
             break;
         }
 
-        u8 stackBuf[128];
-        fl::vector<u8> heapBuf;
-        fl::span<u8> outSpan;
-        if (chunkSize <= sizeof(stackBuf)) {
-            outSpan = fl::span<u8>(stackBuf, sizeof(stackBuf));
-        } else {
-            heapBuf.resize(chunkSize);
-            if (heapBuf.size() < chunkSize) {
-                // Fail explicitly rather than leaving an unpopped chunk
-                // blocking all subsequent messages.
-                disconnectWithError("Chunk buffer allocation failed");
-                break;
-            }
-            outSpan = heapBuf;
+        // Read directly into the JSON input instead of staging a second copy.
+        fl::string jsonStr;
+        jsonStr.resize(chunkSize);
+        if (jsonStr.size() != chunkSize) {
+            return "Chunk buffer allocation failed";
         }
-
-        ChunkedReadResult result = mReader.readChunk(outSpan);
-        if (!result.hasData()) {
+        fl::span<u8> out(fl::bit_cast<u8*>(jsonStr.c_str_mutable()), chunkSize);
+        if (!reader.readChunk(out).hasData()) {
             break;
         }
 
-        fl::string jsonStr(reinterpret_cast<const char*>(result.mData.data()), result.mData.size()); // ok reinterpret cast
-        fl::json json = fl::json::parse(jsonStr.c_str());
-        if (json.is_null()) {
-            continue;
+        fl::json json = fl::json::parse(jsonStr);
+        if (!json.is_null() && !dispatchMessage(json)) {
+            mIncomingQueue.push_back(fl::move(json));
         }
-
-        // Filter heartbeats
-        if (json["method"].as_string() == "rpc.ping") {
-            mLastHeartbeatReceived = getCurrentTimeMs();
-            continue;
-        }
-
-        mLastHeartbeatReceived = getCurrentTimeMs();
-
-        // Try to dispatch to pending calls/streams by id
-        if (json.contains("id") && !json["id"].is_null()) {
-            fl::string idKey = idToString(json["id"]);
-
-            if (resolveRpc(json, idKey)) {
-                continue;  // Consumed by pending call
-            }
-            if (resolveRpcStream(json, idKey)) {
-                continue;  // Consumed by pending stream
-            }
-        }
-
-        // Not matched - add to incoming queue for readRequest()
-        mIncomingQueue.push_back(fl::move(json));
     }
+    // A single receive can contain valid replies followed by a malformed
+    // chunk size. Only fail calls still pending after dispatching those replies.
+    return reader.hasError() ? "Malformed chunk size" : nullptr;
+}
+
+bool HttpStreamTransport::dispatchMessage(const fl::json& json) FL_NO_EXCEPT {
+    mLastHeartbeatReceived = getCurrentTimeMs();
+    {
+        const auto method = json["method"].as_string();
+        if (method && *method == "rpc.ping") {
+            return true;
+        }
+    }
+
+    const auto id = json["id"];
+    if (id.is_null()) {
+        return false;
+    }
+    const fl::string idKey = idToString(id);
+    return resolveRpc(json, idKey) || resolveRpcStream(json, idKey);
 }
 
 bool HttpStreamTransport::resolveRpc(const fl::json& msg, const fl::string& idKey) FL_NO_EXCEPT {
@@ -237,9 +222,16 @@ fl::task::Promise<fl::json> HttpStreamTransport::rpc(const fl::json& fullRequest
     }
 
     fl::string idKey = idToString(fullRequest["id"]);
+    if (mPendingCalls.contains(idKey) || mPendingStreams.contains(idKey)) {
+        p.complete_with_error(fl::task::Error("Duplicate request ID"));
+        return p;
+    }
     PendingCall pc;
     pc.promise = p;
-    mPendingCalls.insert(idKey, fl::move(pc));
+    if (!mPendingCalls.try_set(idKey, fl::move(pc))) {
+        p.complete_with_error(fl::task::Error("No capacity"));
+        return p;
+    }
 
     writeResponse(fullRequest);
     return p;
@@ -265,10 +257,17 @@ StreamHandle HttpStreamTransport::rpcStream(const fl::json& fullRequest) FL_NO_E
     }
 
     fl::string idKey = idToString(fullRequest["id"]);
+    if (mPendingCalls.contains(idKey) || mPendingStreams.contains(idKey)) {
+        p.complete_with_error(fl::task::Error("Duplicate request ID"));
+        return StreamHandle(p, updateCb);
+    }
     PendingStream ps;
     ps.promise = p;
     ps.updateCallback = updateCb;
-    mPendingStreams.insert(idKey, fl::move(ps));
+    if (!mPendingStreams.try_set(idKey, fl::move(ps))) {
+        p.complete_with_error(fl::task::Error("No capacity"));
+        return StreamHandle(p, updateCb);
+    }
 
     writeResponse(fullRequest);
     return StreamHandle(p, updateCb);
@@ -281,7 +280,6 @@ fl::optional<fl::json> HttpStreamTransport::readRequest() FL_NO_EXCEPT {
 
     // Process incoming data and drain into queue
     processIncomingData();
-    parseChunkedMessages();
 
     // Pop from incoming queue
     if (mIncomingQueue.empty()) {
@@ -363,7 +361,6 @@ void HttpStreamTransport::update(u32 currentTimeMs) FL_NO_EXCEPT {
 
     // Process incoming data and drain messages (resolves promises)
     processIncomingData();
-    parseChunkedMessages();
 }
 
 void HttpStreamTransport::setOnConnect(StateCallback callback) FL_NO_EXCEPT {
@@ -474,7 +471,7 @@ bool HttpStreamTransport::processIncomingData() FL_NO_EXCEPT {
     }
 
     // Feed data to chunked reader
-    mReader.feed(rxSpan.subspan(0, static_cast<size_t>(bytesRead)));
+    consumeReceived(rxSpan.subspan(0, static_cast<size_t>(bytesRead)));
 
     return true;
 }

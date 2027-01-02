@@ -42,7 +42,7 @@ void EngineListener::onStripAdded(CLEDController *strip, u32 num_leds) {
     // Use ActiveStripData's IdTracker for consistent ID management
     ActiveStripData &active_strips = ActiveStripData::Instance();
     int id = active_strips.getIdTracker().getOrCreateId(strip);
-    jsOnStripAdded(id, num_leds);
+    if (id >= 0) jsOnStripAdded(id, num_leds);
 }
 
 void EngineListener::onCanvasUiSet(CLEDController *strip,
@@ -51,7 +51,7 @@ void EngineListener::onCanvasUiSet(CLEDController *strip,
     // This eliminates the need for per-frame polling on the JS side
     ActiveStripData &active_strips = ActiveStripData::Instance();
     int controller_id = active_strips.getIdTracker().getOrCreateId(strip);
-    _jsSetCanvasSize(controller_id, screenmap);
+    if (controller_id >= 0) _jsSetCanvasSize(controller_id, screenmap);
 }
 
 } // namespace fl

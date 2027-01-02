@@ -65,6 +65,10 @@ bool RectangularDrawBuffer::onQueuingDone() FL_NO_EXCEPT {
         fl::PSRamAllocator<u8>::Free(old_ptr);
         u8 *ptr = fl::PSRamAllocator<u8>::Alloc(total_bytes);
         mAllLedsBufferUint8.reset(ptr);
+        if (!ptr) {
+            mAllLedsBufferUint8Size = 0;
+            return false;
+        }
     }
     mAllLedsBufferUint8Size = total_bytes;
     u32 offset = 0;
@@ -72,7 +76,10 @@ bool RectangularDrawBuffer::onQueuingDone() FL_NO_EXCEPT {
         u8 pin = it->mPin;
         span<u8> slice(mAllLedsBufferUint8.get() + offset,
                             max_bytes_in_strip);
-        mPinToLedSegment[pin] = slice;
+        if (!mPinToLedSegment.try_set(pin, slice)) {
+            mPinToLedSegment.clear();
+            return false;
+        }
         offset += max_bytes_in_strip;
     }
     return true;

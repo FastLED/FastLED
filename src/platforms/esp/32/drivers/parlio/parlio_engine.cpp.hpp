@@ -10,6 +10,7 @@
 #include "platforms/is_platform.h"
 #ifdef FL_IS_ESP32
 #include "platforms/esp/32/feature_flags/enabled.h"
+#include "esp_attr.h"  // IWYU pragma: keep
 #endif
 
 // Compile on ESP32 with PARLIO support OR on stub platform for testing
@@ -113,15 +114,6 @@ namespace detail {
 #ifndef FL_ESP_PARLIO_CLOCK_FREQ_HZ
 #define FL_ESP_PARLIO_CLOCK_FREQ_HZ 8000000 // 8.0 MHz
 #endif // defined(FL_ESP_PARLIO_CLOCK_FREQ_HZ)
-
-// PARLIO ISR priority level
-// - Level 3 is the highest priority for C interrupt handlers on ESP32
-// - Level 4+ requires assembly handlers and is not supported by ESP-IDF PARLIO driver
-// - WiFi runs at level 4, so PARLIO ISRs may be preempted during WiFi activity
-// - Configurable via build flag: -DFL_ESP_PARLIO_ISR_PRIORITY=<level>
-#ifndef FL_ESP_PARLIO_ISR_PRIORITY
-#define FL_ESP_PARLIO_ISR_PRIORITY 3  // Priority level 3 (recommended max for C handlers)
-#endif
 
 // ESP32-C6 PARLIO hardware transaction queue depth limit
 // CRITICAL: This value CANNOT be changed - it is a hardware limitation
@@ -259,9 +251,8 @@ calculateBufferByteCount(const BufferPopulationParams& params) FL_NO_EXCEPT {
     size_t available_capacity = params.ringBufferCapacity - fixed_overhead;
     size_t max_input_bytes_per_buffer = available_capacity / expansionFactor;
 
-    // CRITICAL: If ALL data fits in one buffer, use single buffer to avoid DMA gap.
-    // The PARLIO peripheral has a ~20µs gap between DMA buffer transitions
-    // (hardware limitation) that corrupts WS2812 signal timing.
+    // If all data fits in one buffer, use one: the line idles between two
+    // buffers until an ESP-IDF interrupt has started the next one.
     // calculateRingBufferCapacity() already sizes buffers to hold full frames
     // when possible, so honor that by using effective_ring_count=1 here.
     if (max_input_bytes_per_buffer >= params.totalBytes) {
@@ -539,7 +530,10 @@ void ParlioEngine::debugTaskFunction(void* arg) FL_NO_EXCEPT {
 // - Third suspect: Did you increase execution time?
 //
 // ============================================================================
-FL_OPTIMIZE_FUNCTION bool FL_IRAM
+#ifdef FL_IS_ESP32
+IRAM_ATTR
+#endif
+FL_OPTIMIZE_FUNCTION bool
 ParlioEngine::txDoneCallback(void* tx_unit,
                               const void *edata, void *user_ctx) FL_NO_EXCEPT {
     // ⚠️  ISR CONTEXT - NO LOGGING ALLOWED - SEE FUNCTION HEADER ⚠️
@@ -1367,6 +1361,7 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
                           mTimingT1Ns == timing.t1_ns &&
                           mTimingT2Ns == timing.t2_ns &&
                           mTimingT3Ns == timing.t3_ns &&
+                          mResetUs == timing.reset_us &&
                           mAllowWave3 == timing.allow_wave3);
     if (mInitialized && mPeripheral && mPeripheral->isInitialized() && config_matches) {
         // Config matches but check if this frame needs different ring buffers
@@ -1856,6 +1851,20 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
         mLaneStride = computed_lane_stride;
     } else {
         mLaneStride = laneStride;
+    }
+
+    // On C6 under Wi-Fi load the line stayed LOW for up to 42.9 us
+    // between transfers (#5860). Allow 7.1 us margin. Check the actual
+    // slot after allocation fallback, before submitting any data.
+    // A reset of 0 means the chip's value is not specified: send it.
+    constexpr u32 kMinStreamingResetUs = 50;
+    if (mEncodingMode == EncodingMode::CLOCKLESS && mResetUs != 0 &&
+        mResetUs < kMinStreamingResetUs &&
+        !fitsOneRingBuffer(mLaneStride)) {
+        FL_ERROR("PARLIO: frame not sent, " << mResetUs
+                 << " us reset is too short for gaps between DMA transfers; "
+                    "the frame must fit one DMA buffer");
+        return false;
     }
 
     // The ring may have been sized for a capped length

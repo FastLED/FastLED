@@ -45,6 +45,23 @@ def test_unspawnable_uv_ast_wrapper_is_fatal(monkeypatch: pytest.MonkeyPatch) ->
         run_all_checkers._require_ast_tool()
 
 
+def test_ast_lint_names_the_clang_query_it_uses(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(check_noexcept, "_find_clang_query", lambda: ["/llvm/query"])
+    monkeypatch.setattr(check_noexcept, "_compiler_args", lambda: [])
+    monkeypatch.setattr(
+        run_all_checkers.RunningProcess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0, stdout="LLVM:\n  LLVM version 21.1.5\n", stderr=""
+        ),
+    )
+    run_all_checkers._require_ast_tool()
+    expected = "AST lint tool: /llvm/query (LLVM version 21.1.5)\n"
+    assert capsys.readouterr().out == expected
+
+
 class _FakeDaemon:
     """In-process stand-in for zccache's daemon, keyed like the real one."""
 
@@ -109,13 +126,21 @@ def test_combined_ast_checks_tool_before_warm_cache(
 
     monkeypatch.setattr(run_all_checkers, "_require_ast_tool", probe)
     monkeypatch.setattr(
-        check_ast_combined, "find_combined_hits", lambda scope: ([], [])
+        check_ast_combined,
+        "find_combined_hits",
+        lambda scope: check_ast_combined.CombinedHits([], [], []),
     )
 
     first = run_all_checkers.run_combined_ast_check()
-    assert not first[0].has_violations()
-    assert not first[1].has_violations()
-    assert {name for name, _ in daemon.entries} == {"noexcept_ast", "array_param_ast"}
+    assert not first.noexcept.has_violations()
+    assert not first.array_param.has_violations()
+    assert {name for name, _ in daemon.entries} == {
+        "noexcept_ast",
+        "array_param_ast",
+        "dynamic_init_ast",
+        "constant_globals_ast",
+        "associative_ast",
+    }
 
     with pytest.raises(check_noexcept.NoexceptCheckError, match="missing"):
         run_all_checkers.run_combined_ast_check()
@@ -348,15 +373,17 @@ def test_combined_lint_reports_every_noexcept_hit(
     hit = _missing_hit()
     monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: "1")
     monkeypatch.setattr(
-        check_ast_combined, "find_combined_hits", lambda scope: ([hit], [])
+        check_ast_combined,
+        "find_combined_hits",
+        lambda scope: check_ast_combined.CombinedHits([hit], [], []),
     )
     monkeypatch.setattr(
         ast_cache, "cached_ast_check", lambda **options: options["runner"]()
     )
 
-    noexcept_results, array_results = run_all_checkers.run_combined_ast_check()
-    assert noexcept_results.has_violations()
-    assert not array_results.has_violations()
+    results = run_all_checkers.run_combined_ast_check()
+    assert results.noexcept.has_violations()
+    assert not results.array_param.has_violations()
 
 
 @pytest.fixture(autouse=True)
@@ -421,7 +448,9 @@ def test_missing_definition_specification_is_red_then_matching_is_green(
         "void guaranteed() FL_NO_EXCEPT;\nvoid guaranteed() FL_NO_EXCEPT {}\n",
         encoding="utf-8",
     )
-    assert run(clang_query, str(fixture), ".*") == (([], []) if combined else [])
+    assert run(clang_query, str(fixture), ".*") == (
+        check_ast_combined.CombinedHits([], [], []) if combined else []
+    )
 
 
 def test_body_annotation_cannot_exempt_enclosing_function(
@@ -537,11 +566,13 @@ def test_combined_inventory_deduplicates_physical_hits_across_tus(
     monkeypatch.setattr(
         check_ast_combined,
         "_run_combined_clang_query",
-        lambda *args: ([first, second], [array_first, array_second]),
+        lambda *args: check_ast_combined.CombinedHits(
+            [first, second], [array_first, array_second], []
+        ),
     )
-    noexcept_hits, array_hits = check_ast_combined.find_combined_hits("all")
-    assert noexcept_hits == [first, second]
-    assert array_hits == [array_first, array_second]
+    hits = check_ast_combined.find_combined_hits("all")
+    assert hits.noexcept == [first, second]
+    assert hits.array_param == [array_first, array_second]
 
 
 def test_windows_friend_lookup_requires_global_fastled_qualification() -> None:
@@ -815,3 +846,150 @@ def test_windows_ast_profile_failure_is_not_silently_ignored(
         check_noexcept.NoexceptCheckError, match="missing native sysroot"
     ):
         check_noexcept._compiler_args()
+
+
+def test_associative_scope_and_deduplication(tmp_path: Path) -> None:
+    from ci.tools.check_associative import parse_hits
+
+    allowed = [
+        "examples/App/src/helper.hpp",
+        "examples/App/foo.cpp",
+        "src/app.ino",
+        "src/fl/demo.INO",
+        "src/third_party/lib.h",
+        "src/platforms/vendor/a.cpp",
+        "tests/unit/fl/foo.cpp",
+        "../downstream/src/app.cpp",
+        "src/../examples/src/a.h",
+    ]
+    lines = [f'{path}:7:2: note: "map_subscript" binds here' for path in allowed]
+    lines.extend(
+        [
+            'src/fl/foo.h:7:2: note: "map_subscript" binds here',
+            'src\\fl\\foo.h:7:2: note: "map_subscript" binds here',
+            f'{tmp_path}/src/fl/foo.h:7:19: note: "map_subscript" binds here',
+        ]
+    )
+    hits = parse_hits("\n".join(lines), tmp_path)
+    assert sorted((hit.path, hit.column) for hit in hits) == [
+        ("src/fl/foo.h", 2),
+        ("src/fl/foo.h", 19),
+    ]
+
+
+def test_associative_resolved_calls(tmp_path: Path) -> None:
+    from running_process import PIPE, CompletedProcess, RunningProcess
+
+    from ci.tools.check_associative import parse_hits
+
+    src = tmp_path / "src" / "sample.cpp"
+    src.parent.mkdir()
+    src.write_text(
+        """#include <fl/stl/flat_map.h>
+#include <fl/stl/unordered_set.h>
+using M = fl::flat_map<int,int>;
+#define GET(m) m[2]
+template<class T> int read(T& m) {return m[4];}
+void use(M& m, fl::unordered_set<int>& s, fl::vector<int>& v) {
+ m[1]++; m.operator[](3) = GET(m);
+ int a[2]; a[0] = read(m); v[0] = 1;
+ s.insert(1);
+ if (s.emplace(2)) return;
+ m.update(2, 1);
+ if (m.try_set(3, 2)) return;
+ if (m.update(3, 2)) return;
+ if (v.empty()) s.emplace(4);
+ (void)s.insert(9);
+ s.insert(a[0]);
+ m.get_or_insert_default(4);
+ const auto ok = s.insert(1);
+ if (ok) return;
+ switch (a[0]) {
+ case 0: s.insert(4); break;
+ default: s.insert(5);
+ }
+ label: ((s.insert(6)));
+ for (s.insert(7); ok; s.insert(8)) ((s.insert(9)));
+ (s.insert(10), s.insert(11));
+ ok ? s.insert(12) : s.insert(13);
+ if ((s.insert(14), s.insert(15))) return;
+ if (ok ? s.insert(16) : s.insert(17)) return;
+ using R = decltype((s.insert(18), 0));
+ (s.insert(19), 0);
+ (void)sizeof((s.insert(20), 0));
+ (void)noexcept((s.insert(21), 0));
+ (void)sizeof(int[(s.insert(22), 2)]);
+ int vla[(s.insert(23), 2)];
+ int b[(sizeof((s.insert(24), 0)), a[0])];
+ int c[(decltype((s.insert(25), 0))(1), a[0])];
+}
+""",
+        encoding="utf-8",
+    )
+    result: CompletedProcess[str] = RunningProcess.run(
+        [
+            *check_noexcept._find_clang_query(),
+            str(src),
+            "--",
+            *check_noexcept._compiler_args(),
+        ],
+        input=check_ast_combined._build_combined_query(".*src.*"),
+        stdout=PIPE,
+        stderr=PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    output = result.stdout + "\n" + result.stderr
+    check_noexcept._raise_on_query_errors(result.returncode, output)
+    assert sorted(hit.line for hit in parse_hits(output, tmp_path)) == [
+        5,
+        7,
+        7,
+        7,
+        9,
+        11,
+        13,
+        14,
+        15,
+        16,
+        17,
+        21,
+        22,
+        24,
+        25,
+        25,
+        25,
+        26,
+        26,
+        27,
+        27,
+        28,
+        31,
+        34,
+        35,
+    ]
+
+
+def test_associative_cache_and_single_file(
+    daemon: _FakeDaemon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ci.tools.check_associative import Access
+
+    monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: "test")
+    hits = check_ast_combined.CombinedHits(
+        [],
+        [],
+        [],
+        {
+            Access("src/fl/a.h", 7, 1, "map_subscript"),
+            Access("src/fl/b.h", 4, 9, "unchecked_write"),
+        },
+    )
+    monkeypatch.setattr(check_ast_combined, "find_combined_hits", lambda scope: hits)
+    all_hits = run_all_checkers.run_combined_ast_check().associative
+    assert len(all_hits.violations) == 2
+    one = run_all_checkers.associative_for_file("src/fl/a.h")
+    assert list(one.violations) == [str(run_all_checkers.PROJECT_ROOT / "src/fl/a.h")]
+    assert not run_all_checkers.associative_for_file("examples/a.ino").has_violations()

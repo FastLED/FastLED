@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 
 from running_process import PIPE, RunningProcess
 
+from ci.meson.native_launchers import resolve_host_cxx, soldr_clang_requested
+
 
 ROOT = Path(__file__).resolve().parents[2]
 ERROR_TEXT = "FastLED #4994: NEED_CXX_BITS on ESP32/ESP8266 breaks thread-safe local statics with LTO"
@@ -18,6 +20,9 @@ ERROR_TEXT = "FastLED #4994: NEED_CXX_BITS on ESP32/ESP8266 breaks thread-safe l
 
 def _find_cxx() -> str | None:
     """Locate the C++ driver used by the native build."""
+    if soldr_clang_requested():
+        # A launcher left in .cached may belong to the other provider.
+        return resolve_host_cxx()
     suffix = ".exe" if sys.platform == "win32" else ""
     launcher = ROOT / ".cached" / "clang-native" / f"ctc-clang++{suffix}"
     if launcher.is_file():

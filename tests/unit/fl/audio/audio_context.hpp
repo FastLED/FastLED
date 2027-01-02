@@ -10,6 +10,7 @@
 #include "fl/stl/span.h"
 #include "fl/stl/vector.h"
 #include "tests/unit/fl/audio/test_helpers.h"
+#include "test_malloc_budget.h"
 
 using namespace fl;
 
@@ -369,4 +370,28 @@ FL_TEST_CASE("audio::Context - an FFT result without memory has no bins") {
         total += pitchClass;
     }
     FL_CHECK_GT(total, 0.0f);
+}
+
+FL_TEST_CASE("audio::Context returns uncached bins when the cache index cannot grow #5941") {
+    const audio::Sample sample = audio::test::makeSample(440.0f, 0);
+    bool sawUncached = false;
+    for (int allowed = 0; allowed < 128; ++allowed) {
+        audio::Context context(sample);
+        fl::shared_ptr<const fl::audio::fft::Bins> bins;
+        bool refused;
+        {
+            fl_test::MallocBudget budget(allowed);
+            bins = context.getFFT(16);
+            refused = budget.refused();
+        }
+        FL_REQUIRE(bins);
+        if (refused && !context.hasFFT() && bins->linear().size() > 0) {
+            sawUncached = true;
+        }
+        // With memory back, the result is cached and reused.
+        auto again = context.getFFT(16);
+        FL_CHECK(again.get() == context.getFFT(16).get());
+        if (!refused) break;
+    }
+    FL_CHECK(sawUncached);
 }

@@ -3,7 +3,7 @@
 #include "fl/net/http/chunked_encoding.h"
 #include "fl/stl/stdio.h"  // fl::snprintf — avoids _svfprintf_r (#2773 item 1.1)
 #include "fl/stl/string.h"
-#include "fl/stl/cstdlib.h"
+#include "fl/stl/limits.h"
 #include "fl/stl/noexcept.h"
 
 namespace fl {
@@ -13,10 +13,13 @@ namespace http {
 // ChunkedReader implementation
 
 ChunkedReader::ChunkedReader() FL_NO_EXCEPT
-    : mState(READ_SIZE), mChunkSize(0), mBytesRead(0) {
+    : mState(READ_SIZE), mChunkSize(0), mBytesRead(0), mHasError(false) {
 }
 
 void ChunkedReader::feed(fl::span<const u8> data) FL_NO_EXCEPT {
+    if (mHasError || mState == STATE_FINAL) {
+        return;
+    }
     mBuffer.insert(mBuffer.end(), data.begin(), data.end());
 
     // Process buffer based on current state
@@ -112,11 +115,16 @@ bool ChunkedReader::isFinal() const FL_NO_EXCEPT {
     return mState == STATE_FINAL;
 }
 
+bool ChunkedReader::hasError() const FL_NO_EXCEPT {
+    return mHasError;
+}
+
 void ChunkedReader::reset() FL_NO_EXCEPT {
     mState = READ_SIZE;
     mBuffer.clear();
     mChunkSize = 0;
     mBytesRead = 0;
+    mHasError = false;
     mChunks.clear();
     mCurrentChunk.clear();
 }
@@ -125,29 +133,57 @@ bool ChunkedReader::parseChunkSize(size_t& outSize) FL_NO_EXCEPT {
     // Find CRLF in buffer
     for (size_t i = 0; i + 1 < mBuffer.size(); i++) {
         if (mBuffer[i] == '\r' && mBuffer[i + 1] == '\n') {
-            // Found CRLF, parse hex size
-            fl::string sizeStr(reinterpret_cast<const char*>(mBuffer.data()), i); // ok reinterpret cast
-
-            // Parse hex (ignore chunk extensions after ';')
-            size_t semicolon = sizeStr.find(';');
-            if (semicolon != fl::string::npos) {
-                sizeStr = sizeStr.substr(0, semicolon);
+            // Find optional ';' chunk-extension delimiter in O(i) without copying.
+            size_t end = i;
+            bool hasExt = false;
+            for (size_t k = 0; k < i; k++) {
+                if (mBuffer[k] == ';') {
+                    end = k;
+                    hasExt = true;
+                    break;
+                }
             }
-
-            // Convert hex to size_t
-            char* end = nullptr;
-            outSize = static_cast<size_t>(strtoul(sizeStr.c_str(), &end, 16));
-            if (end == sizeStr.c_str()) {
-                // Invalid hex
+            // Per RFC 9112 §7.1.1, BWS (SP/HTAB) is only permitted before ';'.
+            if (hasExt) {
+                while (end > 0 && (mBuffer[end - 1] == ' ' || mBuffer[end - 1] == '\t')) {
+                    end--;
+                }
+            }
+            if (end == 0) {
+                mHasError = true;
                 return false;
             }
+
+            // Strictly parse unsigned hex without overflow, sign, or trailing junk
+            const size_t maxSize = (fl::numeric_limits<size_t>::max)();
+            size_t parsedSize = 0;
+            for (size_t j = 0; j < end; j++) {
+                char c = static_cast<char>(mBuffer[j]);
+                size_t digit = 0;
+                if (c >= '0' && c <= '9') {
+                    digit = static_cast<size_t>(c - '0');
+                } else if (c >= 'a' && c <= 'f') {
+                    digit = static_cast<size_t>(c - 'a') + 10;
+                } else if (c >= 'A' && c <= 'F') {
+                    digit = static_cast<size_t>(c - 'A') + 10;
+                } else {
+                    mHasError = true;
+                    return false;
+                }
+                if (parsedSize > (maxSize - digit) / 16) {
+                    mHasError = true;
+                    return false;
+                }
+                parsedSize = parsedSize * 16 + digit;
+            }
+            outSize = parsedSize;
 
             // Consume size line + CRLF
             consume(i + 2);
             return true;
         }
     }
-    // No CRLF found
+    // No CRLF found (incomplete line; retry on next feed)
     return false;
 }
 

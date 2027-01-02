@@ -81,6 +81,7 @@ namespace fl {
         // This allows saving the configuration of the SPIM instance
         // upon select(), and restoring the configuration upon release().
         struct spim_config {
+            u32 enable;
             u32 inten;
             u32 shorts;
             u32 sck_pin;
@@ -102,6 +103,7 @@ namespace fl {
 
         } m_SpiSavedConfig;
         void saveSpimConfig() FL_NO_EXCEPT {
+            m_SpiSavedConfig.enable         = FASTLED_NRF52_SPIM->ENABLE;
             m_SpiSavedConfig.inten          = FASTLED_NRF52_SPIM->INTENSET;
             m_SpiSavedConfig.shorts         = FASTLED_NRF52_SPIM->SHORTS;
             m_SpiSavedConfig.sck_pin        = FASTLED_NRF52_SPIM->PSEL.SCK;
@@ -120,7 +122,9 @@ namespace fl {
 #endif
         }
         void restoreSpimConfig() FL_NO_EXCEPT {
-            // 0. ASSERT() the SPIM instance is not enabled
+            // SPIM must be disabled before modifying PSEL/CONFIG/FREQUENCY
+            // registers per nRF52840 PS (#5919).
+            nrf_spim_disable(FASTLED_NRF52_SPIM);
 
             FASTLED_NRF52_SPIM->INTENCLR        = 0xFFFFFFFF;
             FASTLED_NRF52_SPIM->INTENSET        = m_SpiSavedConfig.inten;
@@ -139,6 +143,7 @@ namespace fl {
             FASTLED_NRF52_SPIM->PSELDCX         = m_SpiSavedConfig.dcx_pin;
             FASTLED_NRF52_SPIM->DCXCNT          = m_SpiSavedConfig.dcx_config;
 #endif
+            FASTLED_NRF52_SPIM->ENABLE          = m_SpiSavedConfig.enable;
         }
 
     public:
@@ -154,8 +159,8 @@ namespace fl {
 
         /// initialize the SPI subssytem
         void init() FL_NO_EXCEPT {
-            // 0. ASSERT() the SPIM instance is not enabled / in use
-            //ASSERT(m_SPIM->ENABLE != (SPIM_ENABLE_ENABLE_Enabled << SPIM_ENABLE_ENABLE_Pos));
+            // 0. Ensure SPIM is disabled before modifying PSEL/FREQUENCY/CONFIG
+            nrf_spim_disable(FASTLED_NRF52_SPIM);
 
             // 1. set pins to output/H0H1 drive/etc.
             Nrf52HwPin<_DATA_PIN>::setOutput();
@@ -244,6 +249,7 @@ namespace fl {
                 );
 
             waitFully();
+            s_NeedToWait = true;
             nrf_spim_task_trigger(
                 FASTLED_NRF52_SPIM,
                 NRF_SPIM_TASK_START
@@ -267,6 +273,7 @@ namespace fl {
                 );
 
             waitFully();
+            s_NeedToWait = true;
             nrf_spim_task_trigger(
                 FASTLED_NRF52_SPIM,
                 NRF_SPIM_TASK_START
@@ -298,6 +305,7 @@ namespace fl {
                 len
                 );
             waitFully();
+            s_NeedToWait = true;
             nrf_spim_task_trigger(
                 FASTLED_NRF52_SPIM,
                 NRF_SPIM_TASK_START

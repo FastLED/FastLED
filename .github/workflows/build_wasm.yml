@@ -176,6 +176,8 @@ jobs:
           echo "Happy coding! - Zach Vorhies"
 
       - name: Install dependencies and live-server
+        env:
+          UV_HTTP_RETRIES: "5"
         run: |
           uv sync
           npm install -g live-server

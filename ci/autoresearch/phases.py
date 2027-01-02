@@ -27,6 +27,7 @@ from ci.autoresearch.context import (
     QuietContext,
     RunContext,
     default_pins_for_environment,
+    display_longest_low,
     display_objectfled_diagnostics,
     display_pattern_details,
     display_tight_timing,
@@ -5252,6 +5253,7 @@ async def _run_rpc_tests(ctx: RunContext, qctx: QuietContext) -> int:
                             )
                         print(f"   Duration: {duration_str}")
 
+                    display_longest_low(test_data)
                     display_tight_timing(test_data)
                     display_power_frames(test_data)
                     display_objectfled_diagnostics(test_data)
@@ -5319,6 +5321,7 @@ async def _run_rpc_tests(ctx: RunContext, qctx: QuietContext) -> int:
                                     f"{first_pattern['rpPioGpioTransitions']}"
                                 )
 
+                    display_longest_low(test_data)
                     display_tight_timing(test_data)
                     display_power_frames(test_data)
                     display_objectfled_diagnostics(test_data)

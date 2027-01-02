@@ -28,6 +28,20 @@ basic_string::~basic_string() FL_DTOR_NOEXCEPT {}
 string_view::string_view(const basic_string& str) FL_NO_EXCEPT
     : mData(str.c_str()), mSize(str.size()) {}
 
+namespace {
+// Empty when the holder or its characters were refused. Test this before
+// wrapping in not_null, which asserts on an empty pointer. Every caller leaves
+// the string unchanged on refusal.
+template <typename... Args>
+StringHolderPtr makeStringHolder(Args... args) FL_NO_EXCEPT {
+    StringHolderPtr holder = fl::make_shared<StringHolder>(args...);
+    if (holder && !holder->data()) {
+        holder.reset();
+    }
+    return holder;
+}
+} // namespace
+
 // ======= ACCESSORS =======
 
 const char* basic_string::c_str() const FL_NO_EXCEPT {
@@ -35,6 +49,11 @@ const char* basic_string::c_str() const FL_NO_EXCEPT {
         const ConstView& view = mStorage.get<ConstView>();
         if (view.data && view.length > 0 && view.data[view.length] != '\0') {
             const_cast<basic_string*>(this)->materialize();
+            if (mStorage.is<ConstView>()) {
+                // Out of memory. Empty the string so that no reader sees the
+                // old length over a shorter buffer.
+                const_cast<basic_string*>(this)->clear(true);
+            }
         }
     }
     return constData();
@@ -51,8 +70,14 @@ char* basic_string::c_str_mutable() FL_NO_EXCEPT {
         void accept(NotNullStringHolderPtr& heap) FL_NO_EXCEPT {
             if (heap.get().use_count() > 1) {
                 // COW: detach from shared data before returning mutable pointer
-                self->mStorage = NotNullStringHolderPtr(
-                    fl::make_shared<StringHolder>(heap->data(), self->mLength));
+                StringHolderPtr holder =
+                    makeStringHolder(heap->data(), self->mLength);
+                if (!holder) {
+                    // Out of memory. The shared characters are not writable.
+                    result = nullptr;
+                    return;
+                }
+                self->mStorage = NotNullStringHolderPtr(holder);
                 result = self->heapData()->data();
             } else {
                 result = heap->data();
@@ -60,11 +85,19 @@ char* basic_string::c_str_mutable() FL_NO_EXCEPT {
         }
         void accept(ConstLiteral&) FL_NO_EXCEPT {
             self->materialize();
+            if (self->isNonOwning()) {
+                result = nullptr; // out of memory
+                return;
+            }
             result = self->hasHeapData() ? self->heapData()->data()
                                          : self->inlineBufferPtr();
         }
         void accept(ConstView&) FL_NO_EXCEPT {
             self->materialize();
+            if (self->isNonOwning()) {
+                result = nullptr; // out of memory
+                return;
+            }
             result = self->hasHeapData() ? self->heapData()->data()
                                          : self->inlineBufferPtr();
         }
@@ -98,7 +131,12 @@ char& basic_string::operator[](fl::size index) FL_NO_EXCEPT {
         dummy = '\0';
         return dummy;
     }
-    return c_str_mutable()[index];
+    char* data = c_str_mutable();
+    if (!data) { // out of memory: the write is discarded
+        dummy = '\0';
+        return dummy;
+    }
+    return data[index];
 }
 
 char& basic_string::at(fl::size pos) FL_NO_EXCEPT {
@@ -107,7 +145,12 @@ char& basic_string::at(fl::size pos) FL_NO_EXCEPT {
         dummy = '\0';
         return dummy;
     }
-    return c_str_mutable()[pos];
+    char* data = c_str_mutable();
+    if (!data) { // out of memory: the write is discarded
+        dummy = '\0';
+        return dummy;
+    }
+    return data[pos];
 }
 
 const char& basic_string::at(fl::size pos) const FL_NO_EXCEPT {
@@ -176,7 +219,9 @@ void basic_string::materialize() FL_NO_EXCEPT {
             inlineBufferPtr()[len] = '\0';
             mStorage.reset();
         } else {
-            mStorage = NotNullStringHolderPtr(fl::make_shared<StringHolder>(data, len));
+            StringHolderPtr holder = makeStringHolder(data, len);
+            if (!holder) return; // out of memory: stay non-owning
+            mStorage = NotNullStringHolderPtr(holder);
         }
     } else if (mStorage.is<ConstView>()) {
         const ConstView& view = mStorage.get<ConstView>();
@@ -193,15 +238,14 @@ void basic_string::materialize() FL_NO_EXCEPT {
             inlineBufferPtr()[len] = '\0';
             mStorage.reset();
         } else {
-            mStorage = NotNullStringHolderPtr(fl::make_shared<StringHolder>(view.data, len));
+            StringHolderPtr holder = makeStringHolder(view.data, len);
+            if (!holder) return; // out of memory: stay non-owning
+            mStorage = NotNullStringHolderPtr(holder);
         }
     }
 }
 
 NotNullStringHolderPtr& basic_string::heapData() FL_NO_EXCEPT {
-    if (!mStorage.is<NotNullStringHolderPtr>()) {
-        mStorage = NotNullStringHolderPtr(fl::make_shared<StringHolder>(0));
-    }
     return mStorage.get<NotNullStringHolderPtr>();
 }
 
@@ -242,10 +286,11 @@ fl::size basic_string::write(const char* str, fl::size n) FL_NO_EXCEPT {
             mStorage.reset();
             mLength = newLen;
         } else {
-            NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(newLen));
-            if (!newData->hasCapacity(newLen)) {
+            StringHolderPtr holder = makeStringHolder(newLen);
+            if (!holder) {
                 return mLength;
             }
+            NotNullStringHolderPtr newData(holder);
             if (existingLen > 0 && existingData) {
                 fl::memcpy(newData->data(), existingData, existingLen);
             }
@@ -283,10 +328,11 @@ fl::size basic_string::write(const char* str, fl::size n) FL_NO_EXCEPT {
         return mLength;
     } else if (hasHeapData()) {
         // Copy-on-write
-        NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(newLen));
-        if (!newData->hasCapacity(newLen)) {
+        StringHolderPtr holder = makeStringHolder(newLen);
+        if (!holder) {
             return mLength;
         }
+        NotNullStringHolderPtr newData(holder);
         {
             const NotNullStringHolderPtr& heap = heapData();
             fl::memcpy(newData->data(), heap->data(), mLength);
@@ -307,10 +353,11 @@ fl::size basic_string::write(const char* str, fl::size n) FL_NO_EXCEPT {
         return mLength;
     }
     // Transition from inline to heap
-    NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(newLen));
-    if (!newData->hasCapacity(newLen)) {
+    StringHolderPtr holder = makeStringHolder(newLen);
+    if (!holder) {
         return mLength;
     }
+    NotNullStringHolderPtr newData(holder);
     {
         fl::memcpy(newData->data(), inlineBufferPtr(), mLength);
         fl::memcpy(newData->data() + mLength, str, n);
@@ -333,17 +380,37 @@ fl::size basic_string::write(const fl::u32& val) FL_NO_EXCEPT {
     return write(buf, len);
 }
 
+#if !FL_PLATFORM_HAS_LARGE_MEMORY
+// Decimal digits of a 64-bit value, by long division over 16-bit limbs. A plain
+// 64-bit division would link `__udivmoddi4` + `__clzdi2` (~1.5 KB on Cortex-M0+,
+// #3224 Tier 3G); this one needs only 32-bit divisions, and every value is exact.
+static int decimalFromU64(u64 val, char* out) FL_NO_EXCEPT {
+    char digits[20];
+    int count = 0;
+    do {
+        fl::u32 remainder = 0;
+        u64 quotient = 0;
+        for (int shift = 48; shift >= 0; shift -= 16) {
+            const fl::u32 part = (remainder << 16) | static_cast<fl::u16>(val >> shift);
+            quotient = (quotient << 16) | (part / 10u);
+            remainder = part % 10u;
+        }
+        digits[count++] = static_cast<char>('0' + remainder);
+        val = quotient;
+    } while (val != 0);
+    for (int i = 0; i < count; ++i) {
+        out[i] = digits[count - 1 - i];
+    }
+    return count;
+}
+#endif
+
 fl::size basic_string::write(const u64& val) FL_NO_EXCEPT {
     char buf[64] = {0};
 #if FL_PLATFORM_HAS_LARGE_MEMORY
     int len = fl::utoa64(val, buf, 10);
 #else
-    // Low-memory gate per #3224 Tier 3G: route through the 32-bit utoa to
-    // avoid `__udivmoddi4` + `__clzdi2` (libgcc-nofp's 64-bit divmod cascade,
-    // ~1.5 KB on Cortex-M0+). Values larger than UINT32_MAX saturate.
-    int len = fl::utoa32(val > 0xFFFFFFFFull ? 0xFFFFFFFFu
-                                              : static_cast<fl::u32>(val),
-                         buf, 10);
+    int len = decimalFromU64(val, buf);
 #endif
     return write(buf, len);
 }
@@ -353,14 +420,13 @@ fl::size basic_string::write(const i64& val) FL_NO_EXCEPT {
 #if FL_PLATFORM_HAS_LARGE_MEMORY
     int len = fl::itoa64(val, buf, 10);
 #else
-    // Low-memory gate per #3224 Tier 3G: route through the 32-bit itoa to
-    // avoid `__udivmoddi4` + `__clzdi2`. Values outside INT32 range saturate
-    // to INT32_MIN / INT32_MAX. Sketches that need full int64 formatting on
-    // Low-memory can opt in by defining FL_PLATFORM_HAS_LARGE_MEMORY=1.
-    fl::i32 narrow = val >  2147483647LL ?  2147483647
-                   : val < -2147483648LL ? -2147483648
-                                          : static_cast<fl::i32>(val);
-    int len = fl::itoa(narrow, buf, 10);
+    int len = 0;
+    u64 magnitude = static_cast<u64>(val);
+    if (val < 0) {
+        buf[len++] = '-';
+        magnitude = 0u - magnitude;
+    }
+    len += decimalFromU64(magnitude, buf + len);
 #endif
     return write(buf, len);
 }
@@ -380,37 +446,24 @@ fl::size basic_string::write(const fl::i8 val) FL_NO_EXCEPT {
 // ======= COPY =======
 
 void basic_string::copy(const char* str) FL_NO_EXCEPT {
-    fl::size len = fl::strlen(str);
-    mLength = len;
-    if (len + 1 <= mInlineCapacity) {
-        if (!isInline()) {
-            mStorage.reset();
-        }
-        fl::memcpy(inlineBufferPtr(), str, len + 1);
-    } else {
-        if (hasHeapData() && heapData().get().use_count() <= 1) {
-            heapData()->copy(str, len);
-            return;
-        }
-        mStorage = NotNullStringHolderPtr(fl::make_shared<StringHolder>(str));
-    }
+    copy(str, fl::strlen(str));
 }
 
 void basic_string::copy(const char* str, fl::size len) FL_NO_EXCEPT {
-    mLength = len;
     if (len + 1 <= mInlineCapacity) {
+        // str may point into the heap buffer released below.
+        fl::memmove(inlineBufferPtr(), str, len);
+        inlineBufferPtr()[len] = '\0';
         if (!isInline()) {
             mStorage.reset();
         }
-        fl::memcpy(inlineBufferPtr(), str, len);
-        inlineBufferPtr()[len] = '\0';
-    } else {
-        if (hasHeapData() && heapData().get().use_count() <= 1) {
-            heapData()->copy(str, len);
-            return;
-        }
-        mStorage = NotNullStringHolderPtr(fl::make_shared<StringHolder>(str, len));
+    } else if (!(hasHeapData() && heapData().get().use_count() <= 1 &&
+                 heapData()->copy(str, len))) {
+        StringHolderPtr holder = makeStringHolder(str, len);
+        if (!holder) return; // out of memory
+        mStorage = NotNullStringHolderPtr(holder);
     }
+    mLength = len;
 }
 
 void basic_string::copy(const basic_string& other) FL_NO_EXCEPT {
@@ -427,7 +480,13 @@ void basic_string::copy(const basic_string& other) FL_NO_EXCEPT {
         char* dst = inlineBufferPtr();
         fl::memcpy(dst, src, len + 1);
     } else {
-        mStorage = NotNullStringHolderPtr(fl::make_shared<StringHolder>(other.c_str()));
+        // A non-owning string needs both a holder and a character buffer.
+        // Commit neither the storage nor its length if either allocation fails.
+        const char *src = other.constData();
+        if (!src) return;
+        StringHolderPtr holder = makeStringHolder(src, len);
+        if (!holder) return;
+        mStorage = NotNullStringHolderPtr(holder);
     }
     mLength = len;
 }
@@ -448,16 +507,7 @@ fl::size basic_string::copy(char* dest, fl::size count, fl::size pos) const FL_N
 // ======= ASSIGN =======
 
 void basic_string::assign(const char* str, fl::size len) FL_NO_EXCEPT {
-    mLength = len;
-    if (len + 1 <= mInlineCapacity) {
-        if (!isInline()) {
-            mStorage.reset();
-        }
-        fl::memcpy(inlineBufferPtr(), str, len);
-        inlineBufferPtr()[len] = '\0';
-    } else {
-        mStorage = NotNullStringHolderPtr(fl::make_shared<StringHolder>(str, len));
-    }
+    copy(str, len);
 }
 
 basic_string& basic_string::assign(const basic_string& str) FL_NO_EXCEPT {
@@ -483,8 +533,8 @@ basic_string& basic_string::assign(fl::size count, char c) FL_NO_EXCEPT {
         clear();
         return *this;
     }
-    mLength = count;
     if (count + 1 <= mInlineCapacity) {
+        mLength = count;
         if (!isInline()) {
             mStorage.reset();
         }
@@ -493,7 +543,10 @@ basic_string& basic_string::assign(fl::size count, char c) FL_NO_EXCEPT {
         }
         inlineBufferPtr()[count] = '\0';
     } else {
-        mStorage = NotNullStringHolderPtr(fl::make_shared<StringHolder>(count));
+        StringHolderPtr holder = makeStringHolder(count);
+        if (!holder) return *this; // out of memory
+        mStorage = NotNullStringHolderPtr(holder);
+        mLength = count;
         NotNullStringHolderPtr& ptr = heapData();
         for (fl::size i = 0; i < count; ++i) {
             ptr->data()[i] = c;
@@ -501,6 +554,13 @@ basic_string& basic_string::assign(fl::size count, char c) FL_NO_EXCEPT {
         ptr->data()[count] = '\0';
     }
     return *this;
+}
+
+basic_string& basic_string::assign(iterator first, iterator last) FL_NO_EXCEPT {
+    if (first == iterator(nullptr) || last == iterator(nullptr)) {
+        return *this;
+    }
+    return assign<iterator>(first, last);
 }
 
 basic_string& basic_string::assign(basic_string&& str) FL_NO_EXCEPT {
@@ -527,10 +587,11 @@ void basic_string::reserve(fl::size newCapacity) FL_NO_EXCEPT {
             return;
         }
     }
-    NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(newCapacity));
-    if (!newData->hasCapacity(newCapacity)) {
+    StringHolderPtr holder = makeStringHolder(newCapacity);
+    if (!holder) {
         return;
     }
+    NotNullStringHolderPtr newData(holder);
     fl::memcpy(newData->data(), c_str(), mLength);
     newData->data()[mLength] = '\0';
     mStorage = newData;
@@ -538,7 +599,9 @@ void basic_string::reserve(fl::size newCapacity) FL_NO_EXCEPT {
 
 void basic_string::clear(bool freeMemory) FL_NO_EXCEPT {
     mLength = 0;
-    if (isNonOwning() || (freeMemory && hasHeapData())) {
+    if (isNonOwning() ||
+        (hasHeapData() &&
+         (freeMemory || heapData().get().use_count() > 1))) {
         mStorage.reset();
         inlineBufferPtr()[0] = '\0';
     } else {
@@ -556,7 +619,9 @@ void basic_string::shrink_to_fit() FL_NO_EXCEPT {
             mStorage.reset();
             return;
         }
-        NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(mLength));
+        StringHolderPtr holder = makeStringHolder(mLength);
+        if (!holder) return;
+        NotNullStringHolderPtr newData(holder);
         fl::memcpy(newData->data(), heap->data(), mLength + 1);
         mStorage = newData;
     }
@@ -794,8 +859,10 @@ void basic_string::push_ascii(char c) FL_NO_EXCEPT { write(c); }
 
 void basic_string::pop_back() FL_NO_EXCEPT {
     if (mLength > 0) {
+        char* data = c_str_mutable();
+        if (!data) return; // out of memory
         mLength--;
-        c_str_mutable()[mLength] = '\0';
+        data[mLength] = '\0';
     }
 }
 
@@ -808,6 +875,7 @@ basic_string& basic_string::insert(fl::size pos, fl::size count, char ch) FL_NO_
     // Materialize non-owning storage before modifying
     if (isNonOwning()) {
         materialize();
+        if (isNonOwning()) return *this; // out of memory
     }
 
     fl::size newLen = mLength + count;
@@ -815,7 +883,9 @@ basic_string& basic_string::insert(fl::size pos, fl::size count, char ch) FL_NO_
     // Handle COW
     if (hasHeapData() && heapData().get().use_count() > 1) {
         const NotNullStringHolderPtr& heap = heapData();
-        NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(newLen));
+        StringHolderPtr holder = makeStringHolder(newLen);
+        if (!holder) return *this; // out of memory
+        NotNullStringHolderPtr newData(holder);
         if (pos > 0) fl::memcpy(newData->data(), heap->data(), pos);
         for (fl::size i = 0; i < count; ++i) newData->data()[pos + i] = ch;
         if (pos < mLength) fl::memcpy(newData->data() + pos + count, heap->data() + pos, mLength - pos);
@@ -850,7 +920,9 @@ basic_string& basic_string::insert(fl::size pos, fl::size count, char ch) FL_NO_
         }
     }
     if (!canInsertInPlace) {
-        NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(newLen));
+        StringHolderPtr holder = makeStringHolder(newLen);
+        if (!holder) return *this; // out of memory
+        NotNullStringHolderPtr newData(holder);
         const char* src = c_str();
         if (pos > 0) fl::memcpy(newData->data(), src, pos);
         for (fl::size i = 0; i < count; ++i) newData->data()[pos + i] = ch;
@@ -887,6 +959,7 @@ basic_string& basic_string::insert(fl::size pos, const char* s, fl::size count) 
     // Materialize non-owning storage before modifying
     if (isNonOwning()) {
         materialize();
+        if (isNonOwning()) return *this; // out of memory
     }
 
     fl::size newLen = mLength + count;
@@ -894,7 +967,9 @@ basic_string& basic_string::insert(fl::size pos, const char* s, fl::size count) 
     // Handle COW
     if (hasHeapData() && heapData().get().use_count() > 1) {
         const NotNullStringHolderPtr& heap = heapData();
-        NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(newLen));
+        StringHolderPtr holder = makeStringHolder(newLen);
+        if (!holder) return *this; // out of memory
+        NotNullStringHolderPtr newData(holder);
         if (pos > 0) fl::memcpy(newData->data(), heap->data(), pos);
         fl::memcpy(newData->data() + pos, s, count);
         if (pos < mLength) fl::memcpy(newData->data() + pos + count, heap->data() + pos, mLength - pos);
@@ -929,7 +1004,9 @@ basic_string& basic_string::insert(fl::size pos, const char* s, fl::size count) 
         }
     }
     if (!canInsertInPlace) {
-        NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(newLen));
+        StringHolderPtr holder = makeStringHolder(newLen);
+        if (!holder) return *this; // out of memory
+        NotNullStringHolderPtr newData(holder);
         const char* src = c_str();
         if (pos > 0) fl::memcpy(newData->data(), src, pos);
         fl::memcpy(newData->data() + pos, s, count);
@@ -952,10 +1029,17 @@ basic_string& basic_string::erase(fl::size pos, fl::size count) FL_NO_EXCEPT {
     }
     if (actualCount == 0) return *this;
 
+    if (isNonOwning()) {
+        materialize();
+        if (isNonOwning()) return *this; // out of memory
+    }
+
     // Handle COW
     if (hasHeapData() && heapData().get().use_count() > 1) {
         const NotNullStringHolderPtr& heap = heapData();
-        NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(mLength - actualCount));
+        StringHolderPtr holder = makeStringHolder(mLength - actualCount);
+        if (!holder) return *this; // out of memory
+        NotNullStringHolderPtr newData(holder);
         if (pos > 0) fl::memcpy(newData->data(), heap->data(), pos);
         fl::size remainingLen = mLength - pos - actualCount;
         if (remainingLen > 0) {
@@ -1000,6 +1084,7 @@ basic_string& basic_string::replace(fl::size pos, fl::size count, const char* s,
     // Materialize non-owning storage before modifying
     if (isNonOwning()) {
         materialize();
+        if (isNonOwning()) return *this; // out of memory
     }
 
     fl::size actualCount = count;
@@ -1011,7 +1096,9 @@ basic_string& basic_string::replace(fl::size pos, fl::size count, const char* s,
     // Handle COW
     if (hasHeapData() && heapData().get().use_count() > 1) {
         const NotNullStringHolderPtr& heap = heapData();
-        NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(newLen));
+        StringHolderPtr holder = makeStringHolder(newLen);
+        if (!holder) return *this; // out of memory
+        NotNullStringHolderPtr newData(holder);
         if (pos > 0) fl::memcpy(newData->data(), heap->data(), pos);
         fl::memcpy(newData->data() + pos, s, count2);
         fl::size remainingLen = mLength - pos - actualCount;
@@ -1057,7 +1144,9 @@ basic_string& basic_string::replace(fl::size pos, fl::size count, const char* s,
         }
     }
     if (!canReplaceInPlace) {
-        NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(newLen));
+        StringHolderPtr holder = makeStringHolder(newLen);
+        if (!holder) return *this; // out of memory
+        NotNullStringHolderPtr newData(holder);
         const char* src = c_str();
         if (pos > 0) fl::memcpy(newData->data(), src, pos);
         fl::memcpy(newData->data() + pos, s, count2);
@@ -1083,6 +1172,7 @@ basic_string& basic_string::replace(fl::size pos, fl::size count, fl::size count
     // Materialize non-owning storage before modifying
     if (isNonOwning()) {
         materialize();
+        if (isNonOwning()) return *this; // out of memory
     }
 
     fl::size actualCount = count;
@@ -1094,7 +1184,9 @@ basic_string& basic_string::replace(fl::size pos, fl::size count, fl::size count
     // Handle COW
     if (hasHeapData() && heapData().get().use_count() > 1) {
         const NotNullStringHolderPtr& heap = heapData();
-        NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(newLen));
+        StringHolderPtr holder = makeStringHolder(newLen);
+        if (!holder) return *this; // out of memory
+        NotNullStringHolderPtr newData(holder);
         if (pos > 0) fl::memcpy(newData->data(), heap->data(), pos);
         for (fl::size i = 0; i < count2; ++i) newData->data()[pos + i] = ch;
         fl::size remainingLen = mLength - pos - actualCount;
@@ -1140,7 +1232,9 @@ basic_string& basic_string::replace(fl::size pos, fl::size count, fl::size count
         }
     }
     if (!canReplaceInPlace) {
-        NotNullStringHolderPtr newData = NotNullStringHolderPtr(fl::make_shared<StringHolder>(newLen));
+        StringHolderPtr holder = makeStringHolder(newLen);
+        if (!holder) return *this; // out of memory
+        NotNullStringHolderPtr newData(holder);
         const char* src = c_str();
         if (pos > 0) fl::memcpy(newData->data(), src, pos);
         for (fl::size i = 0; i < count2; ++i) newData->data()[pos + i] = ch;
@@ -1304,10 +1398,13 @@ void basic_string::swapWith(basic_string& other) FL_NO_EXCEPT {
             fl::swap(mLength, other.mLength);
         } else {
             // Capacity mismatch: promote to heap where needed
-            NotNullStringHolderPtr thisData(
-                fl::make_shared<StringHolder>(inlineBufferPtr(), mLength));
-            NotNullStringHolderPtr otherData(
-                fl::make_shared<StringHolder>(other.inlineBufferPtr(), other.mLength));
+            StringHolderPtr thisHolder =
+                makeStringHolder(inlineBufferPtr(), mLength);
+            StringHolderPtr otherHolder =
+                makeStringHolder(other.inlineBufferPtr(), other.mLength);
+            if (!thisHolder || !otherHolder) return; // out of memory
+            NotNullStringHolderPtr thisData(thisHolder);
+            NotNullStringHolderPtr otherData(otherHolder);
             fl::size thisLen = mLength;
             fl::size otherLen = other.mLength;
             if (thisFits) {
@@ -1328,6 +1425,11 @@ void basic_string::swapWith(basic_string& other) FL_NO_EXCEPT {
     } else if (thisInline) {
         // this inline, other non-inline
         fl::size thisLen = mLength;
+        StringHolderPtr thisHolder;
+        if (thisLen + 1 > other.mInlineCapacity) {
+            thisHolder = makeStringHolder(inlineBufferPtr(), thisLen);
+            if (!thisHolder) return; // out of memory
+        }
         // Take other's non-inline storage
         mStorage = fl::move(other.mStorage);
         mLength = other.mLength;
@@ -1336,8 +1438,7 @@ void basic_string::swapWith(basic_string& other) FL_NO_EXCEPT {
         if (thisLen + 1 <= other.mInlineCapacity) {
             fl::memcpy(other.inlineBufferPtr(), inlineBufferPtr(), thisLen + 1);
         } else {
-            other.mStorage = NotNullStringHolderPtr(
-                fl::make_shared<StringHolder>(inlineBufferPtr(), thisLen));
+            other.mStorage = NotNullStringHolderPtr(thisHolder);
         }
         other.mLength = thisLen;
     } else {
@@ -1485,15 +1586,17 @@ void basic_string::resize(fl::size count) FL_NO_EXCEPT { resize(count, char()); 
 
 void basic_string::resize(fl::size count, char ch) FL_NO_EXCEPT {
     if (count < mLength) {
+        char* data = c_str_mutable();
+        if (!data) return; // out of memory
         mLength = count;
-        c_str_mutable()[mLength] = '\0';
+        data[mLength] = '\0';
     } else if (count > mLength) {
         fl::size additional_chars = count - mLength;
         reserve(count);
         char* data_ptr = c_str_mutable();
         // Materialize literal/view storage before checking its writable space.
         // A failed heap growth must leave the existing bytes and length intact.
-        if (capacity() <= count) { return; }
+        if (!data_ptr || capacity() <= count) { return; }
         for (fl::size i = 0; i < additional_chars; ++i) {
             data_ptr[mLength + i] = ch;
         }

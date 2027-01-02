@@ -77,6 +77,61 @@ FL_TEST_CASE("WaveSimulation1D_Real clamps speed to CFL bound [0, 1.0]") {
     FL_CHECK_CLOSE(sim.getSpeed(), 0.42f, 0.001f);
 }
 
+FL_TEST_CASE("Wave2D budgets both padded grids and falls back as a pair") {
+    const fl::size cells = 130 * 130;
+    const fl::size free_bytes = 4 * cells * sizeof(i16);
+    auto* fast = psram_memory_resource(); // Distinct resource on the host.
+    fl::vector<i16> a, b;
+    FL_SUBCASE("128x128 fits half the free RAM") {
+        wave_detail::allocateGrids(a, b, cells, free_bytes, fast);
+        FL_CHECK_EQ(a.get_resource(), fast);
+        FL_CHECK_EQ(b.get_resource(), fast);
+        FL_CHECK_EQ(a.size(), cells);
+        FL_CHECK_EQ(b.size(), cells);
+    }
+    FL_SUBCASE("only one contiguous block is available") {
+        struct OneBlock final : memory_resource {
+            int attempts = 0;
+            int releases = 0;
+            void* do_allocate(fl::size bytes) FL_NO_EXCEPT override {
+                return ++attempts == 1 ? fl::malloc(bytes) : nullptr;
+            }
+            void do_deallocate(void* ptr, fl::size) FL_NO_EXCEPT override {
+                ++releases;
+                fl::free(ptr);
+            }
+        } limited;
+        fl::vector<i16> first, second;
+        wave_detail::allocateGrids(first, second, cells, free_bytes, &limited);
+        FL_CHECK_EQ(limited.attempts, 2);
+        FL_CHECK_EQ(limited.releases, 1);
+        FL_CHECK_EQ(first.get_resource(), default_memory_resource());
+        FL_CHECK_EQ(second.get_resource(), default_memory_resource());
+        FL_CHECK_EQ(first.size(), cells);
+        FL_CHECK_EQ(second.size(), cells);
+    }
+    FL_SUBCASE("growing an automatic pair rechecks the SRAM budget") {
+        wave_detail::allocateGrids(a, b, 10 * 10, free_bytes, fast);
+        FL_REQUIRE_EQ(a.get_resource(), fast);
+        FL_REQUIRE_EQ(b.get_resource(), fast);
+        wave_detail::allocateGrids(a, b, 202 * 202, 512 * 1024, fast);
+        FL_CHECK_EQ(a.get_resource(), default_memory_resource());
+        FL_CHECK_EQ(b.get_resource(), default_memory_resource());
+        FL_CHECK_EQ(a.size(), 202 * 202);
+        FL_CHECK_EQ(b.size(), 202 * 202);
+    }
+    FL_SUBCASE("keep half free") {
+        wave_detail::allocateGrids(a, b, cells, free_bytes - 1, fast);
+        FL_CHECK_EQ(a.get_resource(), default_memory_resource());
+        FL_CHECK_EQ(b.get_resource(), default_memory_resource());
+    }
+    FL_SUBCASE("cap the pair even on a large heap") {
+        wave_detail::allocateGrids(a, b, 200 * 200, 512 * 1024, fast);
+        FL_CHECK_EQ(a.get_resource(), default_memory_resource());
+        FL_CHECK_EQ(b.get_resource(), default_memory_resource());
+    }
+}
+
 FL_TEST_CASE("WaveSimulation2D_Real survives saturated checkerboard at max CFL") {
     // Worst case for the inner-loop Q15 multiply: speed at the CFL bound
     // (0.5) and every cell saturated alternating between +1.0 and -1.0

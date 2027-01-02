@@ -4,6 +4,7 @@
 #include "fl/log/log.h"
 #include "fl/system/sketch_macros.h"  // FL_PLATFORM_HAS_LARGE_MEMORY -- gates scheduled-RPC + result-tracking
 #include "fl/remote/rpc/rpc.h"
+#include "fl/remote/rpc/rpc_registry.h"
 #include "fl/remote/rpc/server.h"
 #include "fl/remote/types.h"
 #include "fl/net/rpc_scheduler.h"
@@ -46,7 +47,7 @@ void Remote::sendAsyncResponse(const char* method, const fl::json& result) FL_NO
         return;
     }
 
-    int requestId = it->second.requestId;
+    const fl::json requestId = it->second.requestId;
     mAsyncRequests.erase(it);
 
     // Build JSON-RPC response
@@ -58,7 +59,7 @@ void Remote::sendAsyncResponse(const char* method, const fl::json& result) FL_NO
     // Send via response sink
     if (mResponseSink) {
         mResponseSink(response);
-        FL_DBG("Sent async response for " << method << " (id=" << requestId << ")");
+        FL_DBG("Sent async response for " << method << " (id=" << requestId.to_string() << ")");
     }
 }
 
@@ -70,7 +71,7 @@ void Remote::sendStreamUpdate(const char* method, const fl::json& update) FL_NO_
         return;
     }
 
-    int requestId = it->second.requestId;
+    const fl::json requestId = it->second.requestId;
     // Don't erase - stream is still active
 
     // Build JSON-RPC response with "update" marker
@@ -85,7 +86,7 @@ void Remote::sendStreamUpdate(const char* method, const fl::json& update) FL_NO_
     // Send via response sink
     if (mResponseSink) {
         mResponseSink(response);
-        FL_DBG("Sent stream update for " << method << " (id=" << requestId << ")");
+        FL_DBG("Sent stream update for " << method << " (id=" << requestId.to_string() << ")");
     }
 }
 
@@ -97,7 +98,7 @@ void Remote::sendStreamFinal(const char* method, const fl::json& result) FL_NO_E
         return;
     }
 
-    int requestId = it->second.requestId;
+    const fl::json requestId = it->second.requestId;
     mAsyncRequests.erase(it);  // Stream complete - remove request
 
     // Build JSON-RPC response with "stop" marker
@@ -113,7 +114,7 @@ void Remote::sendStreamFinal(const char* method, const fl::json& result) FL_NO_E
     // Send via response sink
     if (mResponseSink) {
         mResponseSink(response);
-        FL_DBG("Sent stream final for " << method << " (id=" << requestId << ")");
+        FL_DBG("Sent stream final for " << method << " (id=" << requestId.to_string() << ")");
     }
 }
 #else  // !FL_PLATFORM_HAS_LARGE_MEMORY
@@ -192,9 +193,11 @@ fl::json Remote::processRpc(const fl::json& request) FL_NO_EXCEPT {
     // #3224 Tier 1B.
     if (request.contains("id") && request.contains("method")) {
         fl::string methodName = request["method"].as_string().value_or("");
-        int requestId = request["id"].as_int().value_or(0);
-        mAsyncRequests[methodName] = {requestId, receivedAt};
-        FL_DBG("Stored request ID for " << methodName.c_str() << " (id=" << requestId << ")");
+        const fl::json requestId = request["id"];
+        if (!mAsyncRequests.try_set(methodName, AsyncRequest{requestId, receivedAt})) {
+            return detail::makeJsonRpcError(-32603, "Request tracking failed", requestId);
+        }
+        FL_DBG("Stored request ID for " << methodName.c_str() << " (id=" << requestId.to_string() << ")");
     }
 #endif
 

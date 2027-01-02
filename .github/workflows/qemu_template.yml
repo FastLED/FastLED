@@ -164,6 +164,8 @@ jobs:
           python-version-file: ".python-version"
 
       - name: Install project dependencies (includes fbuild)
+        env:
+          UV_HTTP_RETRIES: "5"
         run: uv sync
 
       - name: Stage ${{ inputs.sketch }} for native fbuild

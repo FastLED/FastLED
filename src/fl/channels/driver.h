@@ -20,6 +20,7 @@
 
 #include "fl/channels/worker_config.h"
 #include "fl/stl/atomic.h"
+#include "fl/stl/compiler_control.h"
 #include "fl/stl/noexcept.h"
 #include "fl/stl/shared_ptr.h"
 #include "fl/stl/span.h"
@@ -70,7 +71,8 @@ public:
         bool isValid() const FL_NO_EXCEPT { return callback != nullptr; }
         explicit operator bool() const FL_NO_EXCEPT { return isValid(); }
 
-        void invoke() const FL_NO_EXCEPT {
+        // Force-inlined so it runs from the calling ISR's own section.
+        FASTLED_FORCE_INLINE void invoke() const FL_NO_EXCEPT {
             if (callback != nullptr) {
                 callback(context);
             }
@@ -118,7 +120,7 @@ public:
             retire(mSnapshot.exchange(nullptr, fl::memory_order_acq_rel));
         }
 
-        void invoke() const FL_NO_EXCEPT {
+        FASTLED_FORCE_INLINE void invoke() const FL_NO_EXCEPT {
             Snapshot* snapshot = mSnapshot.load(fl::memory_order_acquire);
             if (snapshot == nullptr) {
                 return;

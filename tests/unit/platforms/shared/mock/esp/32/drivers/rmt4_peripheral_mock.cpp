@@ -22,6 +22,7 @@
 #include "fl/stl/cstddef.h"
 #include "fl/stl/stdint.h"
 #include "test.h"
+#include "test_malloc_budget.h"
 
 using namespace fl;
 using namespace fl::detail;
@@ -399,3 +400,37 @@ FL_TEST_CASE("RMT4 mock - reset clears all per-channel state and flags") {
 }
 
 #endif // FASTLED_STUB_IMPL
+
+FL_TEST_CASE("RMT4 mock - refused channel state is reported and leaves no entry #5942") {
+    resetMockState();
+    auto &mock = Rmt4PeripheralMock::instance();
+    FL_REQUIRE(mock.setGpio(1, 7, false));
+
+    const int refused = fl_test::firstRefusedKey(
+        [&](int channel) { return mock.installDriver(channel); }, 100);
+    FL_REQUIRE_GE(refused, 100);
+    bool configured, uninstalled, threshold, intr, gpio, repeated;
+    {
+        fl_test::MallocBudget deny;
+        configured = mock.configureChannel(Rmt4ChannelConfig(refused, 18, 2, 2, 64));
+        uninstalled = mock.uninstallDriver(refused);
+        threshold = mock.setTxThresholdIntrEnable(refused, true, 8);
+        intr = mock.setTxIntrEnable(refused, true);
+        gpio = mock.setGpio(refused, 9, false);
+        repeated = mock.setGpio(1, 8, true);  // existing channel: no memory needed
+    }
+    FL_CHECK_FALSE(configured);
+    FL_CHECK_FALSE(uninstalled);
+    FL_CHECK_FALSE(threshold);
+    FL_CHECK_FALSE(intr);
+    FL_CHECK_FALSE(gpio);
+    FL_CHECK_TRUE(repeated);
+    FL_CHECK_FALSE(mock.getChannelState(refused).any_call_recorded);
+    FL_CHECK_EQ(mock.getChannelState(1).last_gpio_pin, 8);
+
+    FL_REQUIRE(mock.installDriver(refused));
+    FL_CHECK_TRUE(mock.getChannelState(refused).driver_installed);
+    resetMockState();
+    FL_CHECK_FALSE(mock.getChannelState(refused).any_call_recorded);
+    FL_CHECK_FALSE(mock.getChannelState(1).any_call_recorded);
+}

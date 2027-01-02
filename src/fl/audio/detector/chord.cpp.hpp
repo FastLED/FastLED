@@ -54,12 +54,17 @@ void ChordDetector::initializeTemplateMap() FL_NO_EXCEPT {
     // Pre-compute lookup map from ChordType to ChordTemplate*
     // Avoids linear search through kChordTemplates (9 searches per frame)
     for (int i = 0; i < kNumChordTemplates; i++) {
-        mTemplateMap[static_cast<int>(kChordTemplates[i].type)] = &kChordTemplates[i];
+        if (!mTemplateMap.try_set(static_cast<int>(kChordTemplates[i].type), &kChordTemplates[i])) return;
     }
 }
 
 void ChordDetector::update(shared_ptr<Context> context) FL_NO_EXCEPT {
     u32 timestamp = context->getTimestamp();
+
+    // The constructor stops at the first entry that cannot be stored.
+    if (mTemplateMap.size() < static_cast<fl::size>(kNumChordTemplates)) {
+        initializeTemplateMap();
+    }
 
     // Calculate chroma features
     fl::memcpy(mChroma, context->getChroma().data(), sizeof(mChroma));

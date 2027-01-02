@@ -217,6 +217,8 @@ jobs:
 
       - name: Sync project dependencies
         if: steps.relevance.outputs.run == 'true'
+        env:
+          UV_HTTP_RETRIES: "5"
         run: uv sync
 
       - name: Recover the baseline as it stands on the merge base

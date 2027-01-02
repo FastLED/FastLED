@@ -235,11 +235,31 @@ def insert_tool_aliases(
 # ---------------------------------------------------------------------------
 
 
-def _fbuild_output_dir(build_dir: Path) -> Optional[Path]:
-    """Newest of ``.fbuild/build/{release,debug}`` that holds a firmware.elf."""
+def linked_firmware_elf(project_dir: Path, output: str) -> Path | None:
+    """Use this sketch's fbuild artifact report, never a file timestamp."""
+    root = (project_dir / ".fbuild" / "build").resolve()
+    paths: set[Path] = set()
+    for line in output.splitlines():
+        _, marker, artifact = line.partition("Artifact: ")
+        if not marker:
+            continue
+        path = Path(artifact.rsplit(" (", 1)[0].strip())
+        if path.name != "firmware.elf":
+            continue
+        elf = (project_dir / path).resolve()
+        if elf.is_relative_to(root):
+            paths.add(elf)
+    return paths.pop() if len(paths) == 1 else None
+
+
+def _fbuild_output_dir(build_dir: Path, env_name: str) -> Path | None:
+    """Find a linked ELF in fbuild’s flat or environment-specific layout."""
     root = build_dir / ".fbuild" / "build"
     candidates = [
-        d for d in (root / "release", root / "debug") if (d / "firmware.elf").exists()
+        profile
+        for base in (root, root / env_name)
+        for profile in (base / "release", base / "debug")
+        if (profile / "firmware.elf").is_file()
     ]
     if not candidates:
         return None
@@ -379,7 +399,7 @@ def generate_build_info_json_from_existing_build(
         True if the file was written
     """
     try:
-        out_dir = _fbuild_output_dir(build_dir)
+        out_dir = _fbuild_output_dir(build_dir, board.board_name)
         if out_dir is None:
             print(
                 f"Warning: no fbuild firmware.elf under {build_dir / '.fbuild' / 'build'}; "

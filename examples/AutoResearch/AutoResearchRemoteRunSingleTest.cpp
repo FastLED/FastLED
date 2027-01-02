@@ -17,6 +17,7 @@
 #include "Common.h"
 #include "AutoResearchTest.h"
 #include "AutoResearchHelpers.h"
+#include "AutoResearchPlatform.h"
 #include "fl/stl/sstream.h"
 #include "fl/stl/unique_ptr.h"
 #include "fl/stl/optional.h"
@@ -1133,10 +1134,9 @@ fl::json AutoResearchRemoteControl::runSingleTestImpl(const fl::json& args) {
             // Clock pin must avoid TX, RX, and DC (21) pins.
             int data_pin = pin_tx;
             int clock_pin = pin_rx + 1;
-            // Use 2.4MHz SPI clock (matches I2S LCD_CAM default, ~417ns/bit)
-            // Lower frequencies (e.g., 800kHz) fail with ESP_ERR_NOT_SUPPORTED
-            // on the I80 panel IO.
-            fl::SpiChipsetConfig spi_cfg(data_pin, clock_pin, fl::SpiEncoder::apa102(2400000));
+            // Use platform SPI validation clock (matches AutoResearchTest.cpp decoder).
+            fl::SpiChipsetConfig spi_cfg(data_pin, clock_pin,
+                                         fl::SpiEncoder::apa102(autoresearch::defaultSpiValidationClockHz()));
             tx_configs.push_back(fl::ChannelConfig(
                 spi_cfg,
                 fl::span<CRGB>(leds->data(), leds->size()),
@@ -1421,17 +1421,22 @@ fl::json AutoResearchRemoteControl::runSingleTestImpl(const fl::json& args) {
     uint32_t duration_ms = millis() - start_ms;
     int capture_evidence_bytes = 0;
     int capture_evidence_raw_edges = 0;
+    uint32_t longest_low_ns = 0;
     for (fl::size ri = 0; ri < run_results.size(); ri++) {
         const auto& rr = run_results[ri];
         if (rr.capturedBytes > 0) {
             capture_evidence_bytes += rr.capturedBytes;
         }
+        longest_low_ns = fl::max(longest_low_ns, rr.longestLowNs);
         if (rr.rawEdgesAfterWait > capture_evidence_raw_edges) {
             capture_evidence_raw_edges = rr.rawEdgesAfterWait;
         }
     }
 
     // ========== RESPONSE ==========
+    if (longest_low_ns != 0) {
+        response.set("longestLowNs", static_cast<int64_t>(longest_low_ns));
+    }
     const auto heap_after = fl::getFreeHeap();
     response.set("heapBeforeInternal", static_cast<int64_t>(heap_before.free_sram));
     response.set("heapBeforePsram", static_cast<int64_t>(heap_before.free_psram));

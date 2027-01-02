@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from ci.boards import ALL, create_board
+from ci.nightly_boards import nightly_workflows
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -105,3 +106,23 @@ def test_build_badges_do_not_use_dangling_star_footnotes() -> None:
         r"build_[^/)]+\.yml\)\*",
         readme,
     )
+
+
+def test_badges_follow_the_event_that_runs_the_workflow() -> None:
+    """Board workflows skip pushes, so `?event=push` shows a stale old result."""
+    readme = README.read_text(encoding="utf-8")
+    queries: dict[str, str] = dict(
+        re.findall(r"actions/workflows/([^/)]+\.yml)/badge\.svg([^)]*)\)", readme)
+    )
+    # The macOS suites have no push trigger at all.
+    dispatched = {
+        *nightly_workflows(),
+        "unit_test_macos.yml",
+        "example_test_macos.yml",
+    }
+    stale = {
+        workflow: query
+        for workflow, query in queries.items()
+        if workflow in dispatched and query != "?branch=master&event=workflow_dispatch"
+    }
+    assert not stale

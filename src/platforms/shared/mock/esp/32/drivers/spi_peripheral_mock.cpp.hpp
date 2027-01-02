@@ -101,7 +101,7 @@ public:
     size_t getBusInitializeCount() const FL_NO_EXCEPT override;
     size_t getBusFreeCount() const FL_NO_EXCEPT override;
     size_t getDeviceRemoveCount() const FL_NO_EXCEPT override;
-    void simulatePinReroute(int pin) FL_NO_EXCEPT override;
+    bool simulatePinReroute(int pin) FL_NO_EXCEPT override;
     void reset() FL_NO_EXCEPT override;
 
 private:
@@ -199,12 +199,12 @@ bool SpiPeripheralMockImpl::initializeBus(const SpiBusConfig& config) FL_NO_EXCE
     }
 
     // Store configuration
+    if (config.mosi_pin >= 0 && !mPinRouting.try_set(config.mosi_pin, kSpiRouting)) {
+        return false;
+    }
     mBusConfig = config;
     mInitialized = true;
     mBusInitializeCount++;
-    if (config.mosi_pin >= 0) {
-        mPinRouting[config.mosi_pin] = kSpiRouting;
-    }
 
     return true;
 }
@@ -305,6 +305,9 @@ bool SpiPeripheralMockImpl::queueTransaction(const SpiTransaction& trans) FL_NO_
     TransactionRecord record;
     if (trans.tx_buffer != nullptr && byte_count > 0) {
         record.buffer_copy.resize(byte_count);
+        if (record.buffer_copy.size() != byte_count) {
+            return false; // out of memory
+        }
         fl::memcpy(record.buffer_copy.data(), trans.tx_buffer, byte_count);
     }
     record.length_bits = trans.length_bits;
@@ -313,10 +316,19 @@ bool SpiPeripheralMockImpl::queueTransaction(const SpiTransaction& trans) FL_NO_
     record.timestamp_us = fl::micros();
 
     // Store in history
+    const size_t history_size = mHistory.size();
     mHistory.push_back(fl::move(record));
+    if (mHistory.size() == history_size) {
+        return false; // out of memory
+    }
 
     // Queue transaction for processing
+    const size_t queue_size = mQueuedTransactions.size();
     mQueuedTransactions.push_back(trans);
+    if (mQueuedTransactions.size() == queue_size) {
+        mHistory.pop_back();
+        return false; // out of memory
+    }
 
     // Update state
     mTransactionCount++;
@@ -563,8 +575,8 @@ size_t SpiPeripheralMockImpl::getDeviceRemoveCount() const FL_NO_EXCEPT {
     return mDeviceRemoveCount;
 }
 
-void SpiPeripheralMockImpl::simulatePinReroute(int pin) FL_NO_EXCEPT {
-    mPinRouting[pin] = kOtherPeripheral;
+bool SpiPeripheralMockImpl::simulatePinReroute(int pin) FL_NO_EXCEPT {
+    return mPinRouting.try_set(pin, kOtherPeripheral);
 }
 
 void SpiPeripheralMockImpl::reset() FL_NO_EXCEPT {

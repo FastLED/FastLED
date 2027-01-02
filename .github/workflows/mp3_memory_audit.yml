@@ -159,6 +159,8 @@ jobs:
           sudo apt-get install -y llvm valgrind
 
       - name: Install project dependencies
+        env:
+          UV_HTTP_RETRIES: "5"
         run: uv sync
 
       - name: Verify codec allocation hooks

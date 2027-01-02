@@ -36,6 +36,7 @@
 #include "fl/stl/assert.h"
 #include "fl/stl/unique_ptr.h"
 #include "fl/log/log.h"
+#include "platforms/arm/nrf52/pin_map_nrf52.h"
 
 // Include NRF52 SDK headers
 FL_EXTERN_C_BEGIN
@@ -232,9 +233,13 @@ static u8 get_timer_max_channels(int index) FL_NO_EXCEPT {
     return (index >= 3) ? 6 : 4;
 }
 
-// Allocate a timer channel
+// Allocate a timer channel (skip TIMER0, which is reserved by Nordic
+// SoftDevice S140; see #5918).
 static bool allocate_timer_channel(int& timer_idx, u8& channel) FL_NO_EXCEPT {
-    for (int i = 0; i < MAX_TIMER_INSTANCES; i++) {
+    for (int i = 1; i < MAX_TIMER_INSTANCES; i++) {
+        if (!get_timer_instance(i)) {
+            continue;
+        }
         u8 max_channels = get_timer_max_channels(i);
         for (u8 ch = 0; ch < max_channels; ch++) {
             if (!timer_allocated[i][ch]) {
@@ -544,7 +549,7 @@ int attach_timer_handler(const isr_config_t& config, isr_handle_t* out_handle) F
         nrf_timer_task_trigger(timer, NRF_TIMER_TASK_START);
     }
 
-    FL_DBG("Timer started at " << config.frequency_hz << " Hz on TIMER" << timer_idx << " channel " << (static_cast<int>(channel)));
+    FL_DBG("Timer started at " << config.frequency_hz << " Hz on TIMER" << timer_idx << " channel " << (static_cast<fl::i32>(channel)));
 
     // Release ownership - pointer is now managed by the C API (timer_handles + out_handle)
     handle_owner.release();
@@ -566,6 +571,13 @@ int attach_external_handler(u8 pin, const isr_config_t& config, isr_handle_t* ou
         return -1;  // Invalid parameter
     }
 
+    // Translate Arduino pin index to Nordic physical P0/P1 pin (#5918).
+    u32 hw_pin = 0;
+    if (!fl::platforms::nrf52ResolvePin(static_cast<fl::i32>(pin), hw_pin)) {
+        FL_WARN("attachExternalHandler: invalid pin " << static_cast<fl::i32>(pin));
+        return -1;
+    }
+
     // Allocate a GPIOTE channel
     i8 gpiote_ch = allocate_gpiote_channel();
     if (gpiote_ch < 0) {
@@ -584,7 +596,7 @@ int attach_external_handler(u8 pin, const isr_config_t& config, isr_handle_t* ou
 
     handle_data->is_timer = false;
     handle_data->gpiote_channel = gpiote_ch;
-    handle_data->gpio_pin = pin;
+    handle_data->gpio_pin = static_cast<u8>(hw_pin);
     handle_data->user_handler = config.handler;
     handle_data->user_data = config.user_data;
 
@@ -592,7 +604,7 @@ int attach_external_handler(u8 pin, const isr_config_t& config, isr_handle_t* ou
     gpiote_handles[gpiote_ch] = handle_data;
 
     // Configure GPIO pin as input
-    nrf_gpio_cfg_input(pin, NRF_GPIO_PIN_NOPULL);
+    nrf_gpio_cfg_input(hw_pin, NRF_GPIO_PIN_NOPULL);
 
     // Determine GPIOTE polarity from flags
     nrf_gpiote_polarity_t polarity;
@@ -605,7 +617,7 @@ int attach_external_handler(u8 pin, const isr_config_t& config, isr_handle_t* ou
     }
 
     // Configure GPIOTE channel
-    fastled_gpiote_event_configure(static_cast<u32>(gpiote_ch), pin, polarity);
+    fastled_gpiote_event_configure(static_cast<u32>(gpiote_ch), hw_pin, polarity);
     fastled_gpiote_event_enable(static_cast<u32>(gpiote_ch));
 
     // Enable GPIOTE interrupt
@@ -616,7 +628,7 @@ int attach_external_handler(u8 pin, const isr_config_t& config, isr_handle_t* ou
     NVIC_SetPriority(GPIOTE_IRQn, nvic_priority) FL_NO_EXCEPT;
     NVIC_EnableIRQ(GPIOTE_IRQn) FL_NO_EXCEPT;
 
-    FL_DBG("GPIO interrupt attached on pin " << (static_cast<int>(pin)) << " GPIOTE channel " << (static_cast<int>(gpiote_ch)));
+    FL_DBG("GPIO interrupt attached on pin " << (static_cast<fl::i32>(pin)) << " GPIOTE channel " << (static_cast<fl::i32>(gpiote_ch)));
 
     // Release ownership - pointer is now managed by the C API (gpiote_handles + out_handle)
     handle_owner.release();

@@ -1,13 +1,16 @@
+#include "ci/sensor_boards/sensor_rpc.h"
 
 
 #include "fl/remote/remote.h"
 #include "fl/stl/cctype.h"
+#include "fl/stl/limits.h"
 #include "fl/stl/stdint.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/optional.h"
 #include "fl/stl/span.h"
 #include "fl/stl/string_view.h"
 #include "test.h"
+#include "test_malloc_budget.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -50,6 +53,50 @@ struct TestIO {
         requestIndex = 0;
     }
 };
+
+FL_TEST_CASE("Remote: async and stream replies preserve JSON IDs") {
+    TestIO io;
+    fl::Remote remote([&io]() { return io.pullRequest(); },
+                      [&io](const fl::json& r) { io.pushResponse(r); });
+    remote.bind("slow", []() {}, fl::RpcMode::ASYNC);
+    auto request = makeRequest("slow");
+    request.set("id", static_cast<fl::i64>(5000000000LL));
+    remote.processRpc(request);
+    io.responses.clear();
+    remote.sendAsyncResponse("slow", fl::json(7));
+    FL_REQUIRE_EQ(io.responses.size(), 1u);
+    FL_CHECK_EQ(io.responses[0]["id"].as_int().value_or(0), 5000000000LL);
+
+    request.set("id", "00042");
+    remote.processRpc(request);
+    io.responses.clear();
+    remote.sendStreamUpdate("slow", fl::json(8));
+    remote.sendStreamFinal("slow", fl::json(9));
+    FL_REQUIRE_EQ(io.responses.size(), 2u);
+    for (const auto& response : io.responses) {
+        FL_CHECK_EQ(response["id"].as_string().value_or(""), "00042");
+    }
+}
+
+FL_TEST_CASE("Remote: integer strings must fit signed 64 bits") {
+    fl::Remote remote({}, {});
+    remote.bind("echo", [](fl::i64 value) { return value; });
+    auto call = [&](const char* text) {
+        auto params = fl::json::array();
+        params.push_back(fl::json(text));
+        return remote.processRpc(makeRequest("echo", params));
+    };
+    FL_CHECK_TRUE(call("").contains("error"));
+    FL_CHECK_TRUE(call(" -").contains("error"));
+    FL_CHECK_TRUE(call("12x").contains("error"));
+    FL_CHECK_TRUE(call("18446744073709551632").contains("error"));
+    FL_CHECK_TRUE(call("9223372036854775808").contains("error"));
+    FL_CHECK_TRUE(call("-9223372036854775809").contains("error"));
+    FL_CHECK_EQ(call(" \f\v+9223372036854775807")["result"].as_int().value_or(0),
+                fl::numeric_limits<fl::i64>::max());
+    FL_CHECK_EQ(call("-9223372036854775808")["result"].as_int().value_or(0),
+                fl::numeric_limits<fl::i64>::min());
+}
 
 FL_TEST_CASE("Remote: an async call keeps its request ID while other methods run") {
     // Each request with an ID is stored and removed again, so other methods
@@ -1739,4 +1786,101 @@ FL_TEST_CASE("Remote: Async RPC - Sync vs Async behavior difference") {
         FL_REQUIRE(ackResult["acknowledged"].as_bool().value() == true);
     }
 }
+
+struct SensorBench {
+    static fl::string stored;
+    static unsigned writes;
+    static bool fail;
+    fl::string device = "bench";
+    unsigned uptime() const { return 100u; }
+    bool allowed(int gpio) const { return gpio == 6 || gpio == 9; }
+    int level(int gpio) const { return gpio == 6 ? 0 : 1; }
+    bool load(fl::string& text) const { text = stored; return true; }
+    bool save(const fl::string& text) const {
+        ++writes;
+        if (fail) return false;
+        stored = text;
+        return true;
+    }
+};
+fl::string SensorBench::stored;
+unsigned SensorBench::writes = 0;
+bool SensorBench::fail = false;
+
+FL_TEST_CASE("sensor settings persist only explicit valid changes") {
+    SensorBench::stored.clear();
+    SensorBench::writes = 0;
+    SensorBench::fail = false;
+    auto call = [](bool writable, const char* method, const char* body) {
+        fl::Remote remote([]() -> fl::optional<fl::json> { return fl::nullopt; },
+                          [](const fl::json&) {});
+        sensor_rpc::bind(remote, SensorBench{}, writable);
+        auto req = fl::json::object();
+        req.set("method", method);
+        req.set("id", 1);
+        auto params = fl::json::array();
+        params.push_back(fl::json::parse(body));
+        req.set("params", params);
+        return remote.processRpc(req);
+    };
+    const char* valid = R"({"device":"bench","settings":{"v":1,"pir":9,"ir":6,"intervalMs":500}})";
+    FL_CHECK(call(false, "sensorConfigSave", valid).contains("error"));
+    FL_CHECK(call(false, "sensorConfigGet", "{}")["result"].contains("settings"));
+    FL_CHECK(call(false, "sensorConfigGet", "{}")["result"]["settings"].is_null());
+    FL_CHECK_EQ(call(false, "sensorRead", "{}")["result"]["levels"]["9"].as_int().value_or(-1), 1);
+    const char* invalid[] = {
+        R"({"device":"bench","settings":{"v":1,"pir":9,"ir":6}})",
+        R"({"device":42,"settings":{"v":1,"pir":9,"ir":6,"intervalMs":500}})",
+        R"({"device":"other","settings":{"v":1,"pir":9,"ir":6,"intervalMs":500}})",
+        R"({"device":"bench","settings":{"v":true,"pir":9,"ir":6,"intervalMs":500}})",
+        R"({"device":"bench","settings":{"v":1,"pir":9,"ir":9,"intervalMs":500}})",
+        R"({"device":"bench","settings":{"v":1,"pir":4,"ir":6,"intervalMs":500}})",
+        R"({"device":"bench","settings":{"v":1,"pir":9,"ir":6,"intervalMs":1}})"
+    };
+    for (const char* body : invalid) {
+        FL_CHECK_FALSE(call(true, "sensorConfigSave", body)["result"]["success"].as_bool().value_or(true));
+    }
+    FL_CHECK_EQ(SensorBench::writes, 0u);
+    SensorBench::fail = true;
+    FL_CHECK_FALSE(call(true, "sensorConfigSave", valid)["result"]["success"].as_bool().value_or(true));
+    SensorBench::fail = false;
+    FL_CHECK(call(true, "sensorConfigSave", valid)["result"]["changed"].as_bool().value_or(false));
+    FL_CHECK_FALSE(call(true, "sensorConfigSave", valid)["result"]["changed"].as_bool().value_or(true));
+    FL_CHECK_EQ(SensorBench::writes, 2u);
+    FL_CHECK_EQ(call(false, "sensorConfigGet", "{}")["result"]["settings"]["pir"].as_int().value_or(-1), 9);
+    SensorBench::stored = "{";
+    FL_CHECK_FALSE(call(false, "sensorConfigGet", "{}")["result"]["success"].as_bool().value_or(true));
+}
+
+FL_TEST_CASE("Remote: an async call it cannot track is refused, not run #5941") {
+    fl::Remote remote({}, {});
+    int calls = 0;
+    for (int i = 0; i < 32; ++i) {
+        fl::string name = "pending";
+        name += fl::to_string(i);
+        remote.bind(name.c_str(), [&calls]() { ++calls; }, fl::RpcMode::ASYNC);
+    }
+    bool sawRefusal = false;
+    for (int i = 0; i < 32 && !sawRefusal; ++i) {
+        fl::string name = "pending";
+        name += fl::to_string(i);
+        const fl::json request = makeRequest(name.c_str(), fl::json::array(), 100 + i);
+        const int before = calls;
+        fl::json response;
+        {
+            // Only the pending-request table is large enough to be refused.
+            fl_test::MallocBudget budget(0, 1024);
+            response = remote.processRpc(request);
+        }
+        if (response.contains("error")) {
+            sawRefusal = true;
+            FL_CHECK_EQ(calls, before);
+            FL_CHECK_EQ(response["error"]["code"] | 0, -32603);
+            remote.processRpc(request);  // recovers
+            FL_CHECK_EQ(calls, before + 1);
+        }
+    }
+    FL_CHECK(sawRefusal);
+}
+
 } // FL_TEST_FILE

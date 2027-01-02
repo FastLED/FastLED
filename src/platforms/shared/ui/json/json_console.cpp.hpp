@@ -164,8 +164,7 @@ void JsonConsole::parseCommand(const fl::string& command) FL_NO_EXCEPT {
         return;
     }
     
-    // Work around fl::string::substring bug - it includes the end index when it shouldn't
-    fl::string name = command.substring(0, static_cast<fl::size>(colonPos - 1));
+    fl::string name = command.substring(0, static_cast<fl::size>(colonPos));
     fl::string valueStr = command.substring(static_cast<fl::size>(colonPos + 1), command.size());
     
     FL_WARN("JsonConsole::parseCommand: Raw name: '" << name.c_str() << "'");
@@ -302,7 +301,9 @@ void JsonConsole::updateComponentMapping(const char* jsonStr) FL_NO_EXCEPT {
                 auto idOpt = component["id"].as_int();
                 
                 if (nameOpt.has_value() && idOpt.has_value()) {
-                    mComponentNameToId[*nameOpt] = static_cast<int>(*idOpt);
+                    // The mapping is a lookup cache rebuilt on every update:
+                    // out of memory leaves the rest unreachable by name.
+                    if (!mComponentNameToId.try_set(*nameOpt, static_cast<int>(*idOpt))) break;
                 }
             }
         }

@@ -71,6 +71,13 @@ hardware-deployment work (keeps routine edits lean):
 | Auditing rendered frame smoothness, physical speed, wire shimmer, and single-frame flash impulses on host | `uv run python .agents/skills/sketch-editing/scripts/flow_analyzer.py <dump.bin> --leds-per-meter <N> --strict` (add `--visible-leds <M>` only when visible LEDs are a leading prefix `[0..M)`, or crop the dump first) |
 | Building a wall-powered, headless, Wi-Fi OTA (`fl::net::Link`), or dusk-to-dawn (`fl::net::WorldClock` + `fl::DuskToDawn`) installation | `references/autonomous-installations.md` |
 
+## Sensor and strip diagnostics
+
+Use [visual verification](../sensor-discovery/visual-verification.md) for
+sensor bring-up. Drive diagnostic animation with elapsed time and no
+blocking delays. Distinguish a timed sweep from testing each address.
+Keep sampling and servicing OTA between frames.
+
 ## Workflow
 
 ### 1. Start the live preview as soon as the folder exists

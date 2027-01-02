@@ -158,6 +158,8 @@ jobs:
         cache-dependency-glob: "**/pyproject.toml"
 
     - name: Sync project environment
+      env:
+        UV_HTTP_RETRIES: "5"
       run: uv sync
 
     - name: Verify clang-tool-chain installation

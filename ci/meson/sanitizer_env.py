@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-from ci.meson.native_launchers import resolve_soldr_tool
+from ci.meson import native_launchers
 from ci.util.timestamp_print import ts_print as _ts_print
 
 
@@ -45,20 +45,39 @@ def _merge_asan_option(
     return ":".join(tokens)
 
 
+def _sanitizer_environment() -> dict[str, str]:
+    env = os.environ.copy()
+    symbolizer = native_launchers.resolve_soldr_tool("llvm-symbolizer")
+    if symbolizer is None:
+        # Other hosts and the alternate Linux provider still need their runtime paths.
+        from clang_tool_chain import prepare_sanitizer_environment
+
+        return prepare_sanitizer_environment(
+            base_env=env, compiler_flags=["-fsanitize=address"]
+        )
+
+    env.setdefault("ASAN_SYMBOLIZER_PATH", symbolizer)
+    if any(
+        env.get(flag, "").lower() in ("1", "true", "yes")
+        for flag in ("CLANG_TOOL_CHAIN_NO_AUTO", "CLANG_TOOL_CHAIN_NO_SANITIZER_ENV")
+    ):
+        return env
+
+    env.setdefault("ASAN_OPTIONS", "fast_unwind_on_malloc=0:symbolize=1:detect_leaks=1")
+    env.setdefault("LSAN_OPTIONS", "fast_unwind_on_malloc=0:symbolize=1")
+    # Linux debug binaries link with -shared-libasan. Ask the same compiler
+    # for its runtime so the loader never picks a different LLVM installation.
+    runtime = native_launchers._soldr_print("--print-file-name=libclang_rt.asan.so")
+    paths = env.get("LD_LIBRARY_PATH", "")
+    directory = str(Path(runtime).parent)
+    if paths.split(os.pathsep, 1)[0] != directory:
+        env["LD_LIBRARY_PATH"] = directory + os.pathsep + paths if paths else directory
+    return env
+
+
 def setup_sanitizer_env(source_dir: Path, verbose: bool) -> None:
     """Configure platform-compatible ASan/LSan options for debug builds."""
-    from clang_tool_chain import (
-        prepare_sanitizer_environment,  # noqa: PLC0415 - lazy: ~60ms on non-debug
-    )
-
-    base_env = os.environ.copy()
-    symbolizer = resolve_soldr_tool("llvm-symbolizer")
-    if symbolizer is not None:
-        base_env.setdefault("ASAN_SYMBOLIZER_PATH", symbolizer)
-    sanitizer_env = prepare_sanitizer_environment(
-        base_env=base_env,
-        compiler_flags=["-fsanitize=address"],
-    )
+    sanitizer_env = _sanitizer_environment()
 
     if sys.platform == "darwin":
         # Apple's Xcode ASan runtime on the macos-26 runner rejects

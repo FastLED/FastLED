@@ -2,6 +2,7 @@
 
 #include "fl/stl/type_traits.h"
 #include "fl/stl/int.h"
+#include "fl/stl/cstring.h"
 #include "fl/stl/compiler_control.h"
 #include "fl/stl/bit_cast.h"
 #include "fl/stl/string.h"
@@ -33,9 +34,9 @@ static inline u32 MurmurHash3_x86_32(const void *key, fl::size len,
     const u32 c2 = 0x1b873593;
 
     // body
-    const u32 *blocks = reinterpret_cast<const u32 *>(data); // ok reinterpret cast
     for (int i = 0; i < nblocks; ++i) {
-        u32 k1 = blocks[i];
+        u32 k1;
+        fl::memcpy(&k1, data + i * 4, sizeof(k1));
         k1 *= c1;
         k1 = (k1 << 15) | (k1 >> 17);
         k1 *= c2;

@@ -32,7 +32,7 @@ on:
       fbuild_version:
         type: string
         required: false
-        default: "2.5.60"
+        default: "2.5.61"
       prefer_setup_fbuild:
         description: Use the fbuild binary installed by the setup action instead of the uv dependency.
         type: boolean

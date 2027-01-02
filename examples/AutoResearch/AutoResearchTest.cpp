@@ -10,6 +10,7 @@
 #if FL_PLATFORM_HAS_LARGE_MEMORY
 
 #include "AutoResearchTest.h"
+#include "AutoResearchPlatform.h"
 
 #include "platforms/arm/rp/is_rp.h"
 // kRpPioRxEdgeCapacity bounds the static DMA/edge pool the RP PIO RX device
@@ -302,13 +303,35 @@ static size_t decodeSpiEdges(fl::shared_ptr<fl::RxChannel> rx_channel,
         return 0;
     }
 
-    // Convert bits to bytes (MSB first)
-    size_t total_bytes = bits.size() / 8;
+    // Locate the APA102 32-bit zero start frame (0x00000000) followed by the
+    // first LED frame header (starts with 111). Some hardware SPI blocks
+    // (e.g. Nordic nRF52 SPIM) briefly float/drive MOSI HIGH on peripheral
+    // enable before clocking out the 32-bit zero start frame, so scan for a
+    // run of >= 32 consecutive zero bits and align byte packing on the first
+    // '1' bit immediately after it.
+    size_t bit_offset = 0;
+    {
+        size_t zero_run = 0;
+        for (size_t i = 0; i < bits.size(); ++i) {
+            if (bits[i] == 0) {
+                ++zero_run;
+            } else {
+                if (zero_run >= 32) {
+                    bit_offset = i;
+                    break;
+                }
+                zero_run = 0;
+            }
+        }
+    }
+
+    // Convert bits to bytes (MSB first) starting at bit_offset
+    size_t total_bytes = (bits.size() - bit_offset) / 8;
     fl::vector<uint8_t> raw_bytes(total_bytes);
     for (size_t i = 0; i < total_bytes; i++) {
         uint8_t byte_val = 0;
         for (int bit = 7; bit >= 0; bit--) {
-            size_t bit_idx = i * 8 + (7 - bit);
+            size_t bit_idx = bit_offset + i * 8 + (7 - bit);
             if (bit_idx < bits.size() && bits[bit_idx]) {
                 byte_val |= (1 << bit);
             }
@@ -417,6 +440,33 @@ void collectRawEdgeDiagnostics(fl::shared_ptr<fl::RxChannel> rx_channel,
         sample << (sample_edges[i].high ? 'H' : 'L') << sample_edges[i].ns;
     }
     diagnostics->rawEdgeSample = sample.str();
+}
+
+// Longest LOW between two bits of the captured frame. A LOW of reset_ns ends the
+// frame, as it does for the decoder; the capture can hold the next frame too.
+uint32_t longestLowInFrame(const fl::shared_ptr<fl::RxChannel>& rx_channel,
+                           uint32_t reset_ns) {
+    fl::EdgeTime edges[128];
+    uint32_t longest = 0;
+    uint32_t low = 0;
+    bool in_frame = false; // the idle LOW before the first bit does not count
+    size_t offset = 0;
+    while (const size_t count = rx_channel->getRawEdgeTimes(edges, offset)) {
+        for (size_t i = 0; i < count; ++i) {
+            if (edges[i].high) {
+                if (low >= reset_ns) {
+                    return longest;
+                }
+                longest = fl::max(longest, low);
+                low = 0;
+                in_frame = true;
+            } else if (in_frame) {
+                low += edges[i].ns;
+            }
+        }
+        offset += count;
+    }
+    return longest;
 }
 
 // Resolve the UART wire geometry the RX decoder must match.
@@ -907,8 +957,8 @@ dumpRawEdgeTiming(rx_channel, timing, fl::EdgeRange(0, 32));
     bool is_i2s_spi_driver = (fl::strcmp(driver_name, "I2S_SPI") == 0);
     bool is_spi_unified_driver = (fl::strcmp(driver_name, "SPI_UNIFIED") == 0);
     if (is_lcd_spi_driver || is_i2s_spi_driver || is_spi_unified_driver) {
-        // SPI clock used for validation: 2.4MHz (matches ValidationRemote.cpp)
-        const uint32_t spi_clock_hz = 2400000;
+        // SPI clock used for validation (matches AutoResearchRemoteRunSingleTest.cpp)
+        const uint32_t spi_clock_hz = autoresearch::defaultSpiValidationClockHz();
         AR_FL_WARN("[CAPTURE] SPI chipset decode: clock=" << spi_clock_hz << " Hz");
         size_t decoded = decodeSpiEdges(rx_channel, rx_buffer, spi_clock_hz);
         if (decoded == 0) {
@@ -932,6 +982,11 @@ dumpRawEdgeTiming(rx_channel, timing, fl::EdgeRange(0, 32));
             decode_result.ok() ? -1 : static_cast<int>(decode_result.error());
         diagnostics->decodeBytes =
             decode_result.ok() ? static_cast<int>(decode_result.value()) : 0;
+        // The decoder accepts gaps up to gap_tolerance_ns, so report them.
+        if (decode_result.ok() && fl::strcmp(driver_name, "PARLIO") == 0) {
+            diagnostics->longestLowNs =
+                longestLowInFrame(rx_channel, rx_timing.reset_min_us * 1000);
+        }
     }
 
     if (!decode_result.ok()) {
@@ -1170,7 +1225,7 @@ void runMultiTest(const char* test_name,
     fl::vector<fl::RunResult> run_results;
     int total_passed = 0;
     int total_failed = 0;
-    bool retained_success = false;
+    size_t success_index = static_cast<size_t>(-1);
 
     // Multi-lane limitation: Only test Lane 0
     size_t channels_to_test = config.tx_configs.size() > 1 ? 1 : config.tx_configs.size();
@@ -1535,16 +1590,16 @@ void runMultiTest(const char* test_name,
             ++total_failed;
         }
 
-        // The RPC response includes only failed pattern details. Keeping every
-        // successful result during a long frame soak needlessly grows the
-        // transient heap (and used to make the 16-frame RP PIO run wedge).
-        // Retain one representative successful capture for byte-evidence;
-        // retain every failure so its full postmortem remains available.
-        if (!result.passed || !retained_success || multi_config.num_runs == 1) {
-            if (result.passed) {
-                retained_success = true;
-            }
+        // Keep every failure and the success with the longest LOW. The
+        // RPC takes the maximum over these results. Keep each measurement
+        // with its original frame, even when the first frame failed.
+        if (!result.passed) {
             run_results.push_back(fl::move(result));
+        } else if (success_index >= run_results.size()) {
+            success_index = run_results.size();
+            run_results.push_back(fl::move(result));
+        } else if (result.longestLowNs > run_results[success_index].longestLowNs) {
+            run_results[success_index] = fl::move(result);
         }
         FastLED.watchdog().feed();
     }
