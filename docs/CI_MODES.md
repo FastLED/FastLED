@@ -56,6 +56,8 @@ They run a named native unit smoke inventory from `ci/native_ci.py`, the small
 Python color/CI guard smoke inventory, and the `CompileTests` examples, all on
 Linux. Full native unit/Python breadth moves to `ci-full`. Run
 `bash ci-native cpp` or `bash ci-native py` to inspect the exact smoke list.
+The C++ targets are built together and run one at a time with
+`./test --unit --exact-tests <target>...`; a failing one does not stop the others.
 One Linux job runs all of it. The C++ smoke targets and the example gate share
 one Meson build and its `fastled.so`. The job summary lists the unit tests, the
 examples and the Windows build separately, and the examples run even when the

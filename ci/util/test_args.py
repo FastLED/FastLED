@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Optional, cast
 
 from ci.util.test_types import TestArgs
 from ci.util.timestamp_print import ts_print
@@ -46,6 +46,16 @@ def parse_args(args: Optional[list[str]] = None) -> TestArgs:
         help=(
             "Build and run the C++ integration tier (tests/integration/) instead of "
             "the default unit tier. A named test runs in whichever tier it lives in."
+        ),
+    )
+    parser.add_argument(
+        "--exact-tests",
+        nargs="+",
+        default=[],
+        metavar="TARGET",
+        help=(
+            "Build several C++ unit tests together by exact Meson target name, then "
+            "run them one at a time. All of them run, even after a failure."
         ),
     )
     parser.add_argument("--py", action="store_true", help="Run Python tests only")
@@ -272,7 +282,32 @@ def parse_args(args: Optional[list[str]] = None) -> TestArgs:
         else None,
         setup_only=parsed_args.setup_only,
         integration=parsed_args.integration,
+        exact_tests=cast("list[str]", parsed_args.exact_tests),
     )
+
+    # --exact-tests is a C++ unit run of these targets and nothing else.
+    if test_args.exact_tests:
+        if (
+            test_args.test
+            or test_args.examples is not None
+            or test_args.py
+            or test_args.full
+            or test_args.integration
+            or test_args.check
+            or test_args.setup_only
+            or test_args.list_tests
+            or test_args.run is not None
+        ):
+            parser.error(
+                "--exact-tests cannot be combined with a test name, --examples, "
+                "--py, --full, --integration, --check, --setup-only, "
+                "--list-tests or --run"
+            )
+        repeated = len(set(test_args.exact_tests)) != len(test_args.exact_tests)
+        if repeated or not all(test_args.exact_tests):
+            parser.error("--exact-tests needs distinct, non-empty target names")
+        test_args.cpp = True
+        test_args.unit = True
 
     # --integration is a C++-only run of the integration tier.
     if test_args.integration:

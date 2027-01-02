@@ -1608,6 +1608,8 @@ def runner(
         active_flags: list[str] = []
         if args.test:
             active_flags.append(f"test={args.test}")
+        if args.exact_tests:
+            active_flags.append(f"exact_tests={','.join(args.exact_tests)}")
         if args.examples:
             # Format list as comma-separated values instead of Python list syntax
             active_flags.append(f"examples={','.join(args.examples)}")
@@ -1697,6 +1699,7 @@ def runner(
                 test_file_filter=test_file_filter,
                 log_failures=args.log_failures,
                 integration=args.integration,
+                exact_tests=args.exact_tests,
             )
 
             if not result.success:
@@ -1725,7 +1728,9 @@ def runner(
                     num_tests_passed=result.num_tests_passed,
                     duration_seconds=result.duration,
                     test_name="cpp_unit_tests",
-                    scope="partial" if (test_name or test_file_filter) else "full",
+                    scope="partial"
+                    if (test_name or test_file_filter or args.exact_tests)
+                    else "full",
                     num_examples_run=result.num_examples_run,
                     num_examples_passed=result.num_examples_passed,
                     examples_included=result.examples_included,
@@ -1825,7 +1830,9 @@ def runner(
                     num_tests_passed=result.num_tests_passed,
                     duration_seconds=result.duration,
                     test_name="cpp_unit_tests",
-                    scope="partial" if (test_name or test_file_filter) else "full",
+                    scope="partial"
+                    if (test_name or test_file_filter or args.exact_tests)
+                    else "full",
                     num_examples_run=result.num_examples_run,
                     num_examples_passed=result.num_examples_passed,
                     examples_included=result.examples_included,
