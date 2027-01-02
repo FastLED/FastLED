@@ -38,7 +38,7 @@ defined.
 | **Bidirectional streaming** | Yes | Yes |
 | **Standard protocol** | Custom | HTTP/1.1 + JSON-RPC 2.0 |
 | **Web browser support** | No | No (`fetch()` cannot send the required chunked request) |
-| **Automatic reconnection** | No | No for the client (see [Reconnection](#reconnection-strategies)) |
+| **Automatic reconnection** | No | No (see [Reconnection](#reconnection-strategies)) |
 | **Heartbeat/keepalive** | No | Yes |
 | **Firewall-friendly** | N/A | Yes (uses port 80/8080) |
 
@@ -106,6 +106,13 @@ void loop() {
     transport->acceptClients();   // Accept new connections; update() does not
     transport->update(millis());  // Handle network I/O
     remote.update(millis());      // Process RPC requests
+
+    if (!transport->isConnected()) {
+        // The listener stops after 60 s (the default timeout) without received
+        // data. update() must see the stop before connect() restarts it.
+        transport->update(millis());
+        transport->connect();
+    }
 }
 ```
 
@@ -267,12 +274,17 @@ void disconnectClient(u32 clientId);
 auto transport = fl::make_shared<fl::net::http::HttpStreamServer>(8080);
 transport->setHeartbeatInterval(60000); // 60s heartbeat
 transport->setTimeout(120000);          // 120s timeout
-transport->setOnConnect([]() { Serial.println("Client connected"); });
+transport->setOnConnect([]() { Serial.println("Listening"); });
 
 void loop() {
     transport->acceptClients();
     transport->update(millis());
     remote.update(millis());
+
+    if (!transport->isConnected()) {  // see Reconnection Strategies
+        transport->update(millis());
+        transport->connect();
+    }
 }
 ```
 
@@ -532,12 +544,12 @@ Server → Client: {"jsonrpc":"2.0","result":{"value":5,"stop":true},"id":3}
 auto transport = fl::make_shared<fl::net::http::HttpStreamServer>(8080);
 
 transport->setOnConnect([]() {
-    Serial.println("Client connected");
-    // Optional: send welcome message, reset state, etc.
+    Serial.println("Connected");  // on a server: the listener is running
+    // Optional: reset state, etc.
 });
 
 transport->setOnDisconnect([]() {
-    Serial.println("Client disconnected");
+    Serial.println("Disconnected");  // on a server: the listener stopped
     // Optional: save state, clean up resources, etc.
 });
 
@@ -549,8 +561,10 @@ void loop() {
         // Process normally
         remote.update(millis());
     } else {
-        // Show "waiting for connection" on LEDs
+        // The listener stopped: show it on the LEDs, then restart
         FastLED.showColor(CRGB::Red);
+        transport->update(millis());  // must see the stop before connect()
+        transport->connect();
     }
 }
 ```
@@ -558,7 +572,7 @@ void loop() {
 #### Manual Connection Control
 
 ```cpp
-// Server: disconnect all clients
+// Server: disconnect all clients and stop listening
 transport->disconnect();
 
 // Client: disconnect and reconnect
@@ -627,9 +641,30 @@ transport->setOnDisconnect([]() {
 
 #### Default Behavior
 - `HttpStreamClient` does not re-open its socket after a disconnect
-- `HttpStreamServer` restarts its listener
+- `HttpStreamServer` does not restart its listener. When no data arrives within the
+  timeout (60 seconds by default), `update()` drops all clients and stops
+  listening, and the sketch must call `connect()` again
 - `HttpConnection` computes an exponential backoff delay (1s up to 30s), but it
   does no I/O itself
+
+#### Server Restart Logic
+
+Call `update()` once after the listener stops and before `connect()`. Without it
+the transport never notices the stop, keeps its old receive time, and shuts the
+new listener down on the next `update()`.
+
+```cpp
+void loop() {
+    transport->acceptClients();
+    transport->update(millis());
+    remote.update(millis());
+
+    if (!transport->isConnected()) {
+        transport->update(millis());  // registers the stop, runs onDisconnect
+        transport->connect();         // listen again
+    }
+}
+```
 
 #### Client Reconnection Logic
 

@@ -463,7 +463,7 @@ Pick the narrowest validation level that proves the claim:
   low-memory echo. This proves build, deploy, reset, serial, and minimal RPC.
 - **Basic features:** use existing special modes such as `--simd`,
   `--coroutine`, `--ieee754`, `--net`, `--ota`, `--ble`, or a direct
-  `RpcClient` call to a bound method listed by `help` / `rpc.discover`.
+  `RpcClient` call to a bound method listed by `rpc.discover`.
 - **Driver behavior:** use `bash autoresearch <board> --<driver>` and let the
   host generate JSON-RPC `runSingleTest` / `runParallelTest` commands.
 - **Public FastLED API behavior:** route through the user-facing API under test
@@ -1033,10 +1033,10 @@ The autoresearch system uses bidirectional JSON-RPC over serial for hardware-in-
 - Configure variable lane sizes and test patterns programmatically
 
 ### Discovering the live RPC surface
-Two device-side discovery rails are always available — prefer these over any hand-written method list, since the firmware is the source of truth:
+The firmware is the source of truth, so ask the device instead of relying on a hand-written method list:
 
-- `rpc.discover` (built-in) — returns the full OpenRPC schema for every bound method.
-- `help` (no args) — returns `{success, totalFunctions, functions}`, where `functions` is an array of `{name, phase, args, returns, description}`.
+- `rpc.discover` (built-in, not compiled on low-memory targets) — returns every bound method as `{schema: [[name, returnType, [[param, type], ...], mode], ...]}`. Only this list is live.
+- `help` (no args) — returns `{success, totalFunctions, functions}`, where `functions` is an array of `{name, phase, args, returns, description}`. This is a fixed table in the firmware: use it for descriptions, not to decide what is callable. It still lists methods that are not bound, such as `setDrivers` and `reset`, which return `-32601`.
 
 ```python
 import asyncio
@@ -1046,8 +1046,8 @@ from ci.rpc_client import RpcClient
 
 async def list_rpcs() -> None:
     async with RpcClient("/dev/ttyUSB0") as client:
-        for fn in (await client.send("help", args=[]))["functions"]:
-            print(f"{fn['phase']:>22}  {fn['name']:<28}  {fn['args']}")
+        for name, returns, params, *_ in (await client.send("rpc.discover", args=[]))["schema"]:
+            print(f"{name:<28}  {params} -> {returns}")
 
 
 asyncio.run(list_rpcs())
@@ -1055,7 +1055,7 @@ asyncio.run(list_rpcs())
 
 ### JSON-RPC Commands (current `bind()` registrations)
 
-Source of truth: `examples/AutoResearch/AutoResearchRemote.cpp` `mRemote->bind("...")` calls. Re-derive this table from `help` / `rpc.discover` rather than memorizing it.
+Source of truth: `examples/AutoResearch/AutoResearchRemote.cpp` `mRemote->bind("...")` calls. Re-derive this table from `rpc.discover` rather than memorizing it.
 
 **Phase 1 — Status & basic control**
 
@@ -1066,7 +1066,7 @@ Source of truth: `examples/AutoResearch/AutoResearchRemote.cpp` `mRemote->bind("
 | `drivers` | `[]` | `[{name, priority, enabled}, ...]` |
 | `debugTest` | any | `{success, received: <args>}` (echoes args; used to validate RPC plumbing) |
 | `setDebug` | `[bool]` | `{success}` (toggle verbose logging) |
-| `help` | `[]` | `[{name, phase, args, returns, description}, ...]` |
+| `help` | `[]` | `{success, totalFunctions, functions: [{name, phase, args, returns, description}, ...]}` |
 
 **Phase 2 — Pin configuration & GPIO probe**
 

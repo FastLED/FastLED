@@ -183,6 +183,13 @@ void loop() {
     server.acceptClients();  // update() does not accept connections
     server.update(millis());
     remote.update(millis());
+
+    if (!server.isConnected()) {
+        // The listener stops after 60 s (the default timeout) without received
+        // data. update() must see the stop before connect() restarts it.
+        server.update(millis());
+        server.connect();
+    }
 }
 ```
 
@@ -218,7 +225,7 @@ The wire format (request and response headers, ACK, stream updates, heartbeat) i
 - `RECONNECTING`: Waiting for the next attempt (exponential backoff)
 - `CLOSED`: Connection permanently closed (no reconnect)
 
-This is the `HttpConnection` state machine. The owner performs the actual retry; `HttpStreamClient` does not currently reconnect on its own, while `HttpStreamServer` restarts its listener.
+This is the `HttpConnection` state machine. The owner performs the actual retry; neither `HttpStreamClient` nor `HttpStreamServer` currently does this on its own, so call `connect()` again as the usage examples above show.
 
 **Timeouts**:
 - Stream transport timeout (`setTimeout`, default 60s): max time without received data before disconnect

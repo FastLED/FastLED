@@ -55,11 +55,11 @@ void setup() {
 void loop() {
     fadeToBlackBy(leds, NUM_LEDS, 20);
     if (audio) {
-        // Map bass level to hue on the first quarter of the strip.
-        // getBassLevel() is normalized to 0.0 - 1.0; the onBass() callback
-        // passes the raw band energy instead.
-        uint8_t hue = static_cast<uint8_t>(audio->getBassLevel() * 160);
-        fill_solid(leds, NUM_LEDS / 4, CHSV(hue, 255, 255));
+        // Map bass level to hue and brightness on the first quarter of the
+        // strip, so it stays dark without audio. getBassLevel() is normalized
+        // to 0.0 - 1.0; the onBass() callback passes raw band energy instead.
+        float bass = audio->getBassLevel();
+        fill_solid(leds, NUM_LEDS / 4, CHSV(bass * 160, 255, bass * 255));
     }
     FastLED.show();  // Audio is auto-pumped here
 }

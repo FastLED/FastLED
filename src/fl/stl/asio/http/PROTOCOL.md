@@ -350,7 +350,7 @@ Client                Server
 
 **Trigger**: Connection lost (timeout, network error, server restart)
 
-**FastLED implementation note**: `HttpStreamClient` does not yet reconnect by itself; the sketch must call `connect()` again. `HttpStreamServer` restarts its listener. The backoff schedule below is what this specification asks of a client.
+**FastLED implementation note**: `HttpStreamClient` does not yet reconnect by itself; the sketch must call `connect()` again. `HttpStreamServer` stops listening after a receive timeout and does not restart by itself either; see the [server example](#server) below. The backoff schedule below is what this specification asks of a client.
 
 **Exponential Backoff**:
 - Attempt 1: 1 second delay
@@ -601,6 +601,13 @@ void loop() {
     server.acceptClients();  // update() does not accept connections
     server.update(millis());
     remote.update(millis());
+
+    if (!server.isConnected()) {
+        // The listener stops after 60 s (the default timeout) without received
+        // data. update() must see the stop before connect() restarts it.
+        server.update(millis());
+        server.connect();
+    }
 }
 ```
 

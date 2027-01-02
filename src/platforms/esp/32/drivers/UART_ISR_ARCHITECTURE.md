@@ -442,10 +442,11 @@ config.intrFlags = UartIntrFlags::IRAM;
 On ESP32, the **default ISR configuration is dangerously fragile**.
 
 For a debug UART that must not drop output, use:
-- ✅ IRAM ISR (ESP_INTR_FLAG_IRAM)
-- ✅ High priority (LEVEL3 or higher)
+- ✅ IRAM ISR (ESP_INTR_FLAG_IRAM), so output survives flash operations
+- ✅ LEVEL1 while FastLED drives LEDs over RMT, so the level-3 RMT interrupt can preempt it
+- LEVEL3 only when no RMT output is running
 
-Otherwise, your debug prints will vanish exactly when you need them most.
+Without the IRAM ISR, debug prints can vanish during flash operations, exactly when you need them most.
 
 ---
 

@@ -258,8 +258,9 @@ taskkill /PID <PID> /F
 
 **Solution**: Ensure the server is running before testing:
 ```bash
-# Terminal 1: Run server
-.build/meson-quick/examples/example-Server.exe
+# Terminal 1: Run the persistent build (see Usage, steps 1 and 2)
+FASTLED_DISABLE_TIMEOUT_WATCHDOG=1 .build/meson-quick/examples/example_runner \
+    .build/meson-quick/examples/example-Server.so
 
 # Terminal 2: Run test client
 uv run python examples/Asio/Server/test_client.py

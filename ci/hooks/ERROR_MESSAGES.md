@@ -30,7 +30,7 @@ All error messages now include three parts:
 | `--no-fingerprint` | --no-fingerprint is forbidden - makes builds 10-100x slower, use 'bash test --clean' instead. To override this check, use: FL_AGENT_ALLOW_ALL_CMDS=1 ... |
 | `uv run python test.py` | uv run python test.py is forbidden - use 'bash test' or 'uv run test.py' instead. To override this check, use: FL_AGENT_ALLOW_ALL_CMDS=1 ... |
 | `bash test --debug` | bash test --debug (full suite) is forbidden - debug builds with sanitizers are very slow. Either run a single test: 'bash test --debug TestName', or full suite in quick mode: 'bash test'. To override: FL_AGENT_ALLOW_ALL_CMDS=1 bash test --debug |
-| PowerShell `System.IO.Ports.SerialPort` | PowerShell [System.IO.Ports.SerialPort] is forbidden for device monitoring (FastLED #3336). Use `bash autoresearch <board>` or `ci/util/serial_probe.py` |
+| PowerShell `System.IO.Ports.SerialPort` | PowerShell [System.IO.Ports.SerialPort] is forbidden for device monitoring (FastLED #3336). Use `bash autoresearch <board>` or `ci/util/serial_probe.py`. (Note, not part of the message: to only read output, use `uv run fbuild serial probe read <port>`. AutoResearch builds and flashes firmware first.) |
 
 ## Environment Variable Error Messages
 

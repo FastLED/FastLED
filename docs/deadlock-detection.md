@@ -77,9 +77,12 @@ debugger dump. To get one, build the test as above and run it through the wrappe
 (the last argument is the timeout in seconds):
 
 ```bash
-uv run python tests/test_wrapper.py .build/meson-quick/tests/runner \
-    .build/meson-quick/tests/<TestName>.so 20
+FASTLED_DISABLE_TIMEOUT_WATCHDOG=1 uv run python tests/test_wrapper.py \
+    .build/meson-quick/tests/runner .build/meson-quick/tests/<TestName>.so 20
 ```
+
+The variable turns off the runner's own 20-second watchdog, which could otherwise
+end the process before the wrapper attaches its debugger.
 
 Use `.dylib` on macOS, and `runner.exe` with `.dll` on Windows.
 

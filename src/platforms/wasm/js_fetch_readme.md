@@ -21,15 +21,22 @@ This module provides a simple, fluent HTTP fetch API for FastLED WASM applicatio
 
 ### Cross-Platform API (Recommended)
 
-Native builds send plain HTTP with no TLS, even for an `https://` URL, so use an
-`http://` endpoint there. The browser handles HTTPS for WASM builds.
+Use `https://` in WASM builds. The browser handles TLS, and it blocks `http://`
+requests from a page that was itself loaded over HTTPS. Native builds have no TLS
+and send plain HTTP even for an `https://` URL, so use an `http://` endpoint there.
 
 ```cpp
 #include "FastLED.h"
 #include "fl/net/http/fetch.h"
 
+#ifdef FL_IS_WASM
+const char* const URL = "https://httpbin.org/json";
+#else
+const char* const URL = "http://httpbin.org/json";  // native fetch has no TLS
+#endif
+
 void setup() {
-    fl::net::http::fetch("http://httpbin.org/json", [](const fl::net::http::Response& resp) {
+    fl::net::http::fetch(URL, [](const fl::net::http::Response& resp) {
         if (resp.ok()) {
             FL_WARN("Success: " << resp.text());
         } else {

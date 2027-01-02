@@ -71,12 +71,14 @@ uv run python examples/Asio/Client/test_server.py
 
 ## Async Approaches Explained
 
+The snippets use `https://`, which works in the WASM build. Native builds have no TLS, so change the URLs to `http://` there (see [Custom Headers](#custom-headers)).
+
 ### APPROACH 1: Promise-based (.then/.catch)
 
 JavaScript-like async pattern with method chaining:
 
 ```cpp
-fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("http://fastled.io");
+fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("https://fastled.io");
 promise.then([](const fl::net::http::Response& response) {
     if (response.ok()) {
         FL_WARN("Success: " << response.text());
@@ -96,7 +98,7 @@ promise.then([](const fl::net::http::Response& response) {
 Synchronous-style code that blocks until completion:
 
 ```cpp
-fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("http://fastled.io");
+fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("https://fastled.io");
 fl::task::PromiseResult<fl::net::http::Response> result = fl::task::await_top_level(promise);
 
 if (result.ok()) {
@@ -119,7 +121,7 @@ if (result.ok()) {
 Promise pattern with automatic JSON parsing:
 
 ```cpp
-fl::net::http::fetch_get("http://httpbin.org/json").then([](const fl::net::http::Response& response) {
+fl::net::http::fetch_get("https://httpbin.org/json").then([](const fl::net::http::Response& response) {
     if (response.is_json()) {
         fl::json data = response.json();
         fl::string author = data["slideshow"]["author"] | fl::string("unknown");
@@ -141,7 +143,7 @@ fl::net::http::fetch_get("http://httpbin.org/json").then([](const fl::net::http:
 Await pattern with JSON responses:
 
 ```cpp
-fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("http://httpbin.org/get");
+fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("https://httpbin.org/get");
 fl::task::PromiseResult<fl::net::http::Response> result = fl::task::await_top_level(promise);
 
 if (result.ok() && result.value().is_json()) {
@@ -164,9 +166,9 @@ Make HTTP GET request:
 
 ```cpp
 // Simple GET
-fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("http://example.com");
+fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("https://example.com");
 
-// With options (timeout, headers, etc.)
+// With options (timeout, headers, etc.): native builds only, so http://
 fl::net::http::FetchOptions opts("");
 opts.timeout(5000).header("User-Agent", "FastLED");
 fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("http://example.com", opts);
@@ -262,7 +264,7 @@ if (!result.ok()) {
 
 ```cpp
 fl::net::http::FetchOptions opts("");
-opts.header("Authorization", "Bearer token123")
+opts.header("Authorization", "Bearer test-token")
     .header("X-Custom", "value")
     .timeout(10000);  // 10 seconds
 
@@ -273,16 +275,16 @@ Custom headers and the timeout work in native builds only. The WASM build
 ignores both: it fetches the URL with the browser's defaults.
 
 **Native builds have no TLS.** An `https://` URL is not rejected; the request is
-sent unencrypted. Use `http://` URLs, and do not send tokens or passwords over a
-network you do not trust.
+sent unencrypted. Use `http://` URLs there, and send only test tokens: anyone on
+the network path can read them.
 
 ### Multiple Parallel Requests
 
 ```cpp
 // Start multiple requests (non-blocking)
-fl::net::http::fetch_get("http://api1.com/data").then(handle_api1);
-fl::net::http::fetch_get("http://api2.com/data").then(handle_api2);
-fl::net::http::fetch_get("http://api3.com/data").then(handle_api3);
+fl::net::http::fetch_get("https://api1.com/data").then(handle_api1);
+fl::net::http::fetch_get("https://api2.com/data").then(handle_api2);
+fl::net::http::fetch_get("https://api3.com/data").then(handle_api3);
 
 // All requests run in parallel!
 ```

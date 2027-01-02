@@ -104,7 +104,7 @@ The classes live in namespace `fl::net::http`.
 - **JSON-RPC 2.0**: Messages use JSON-RPC 2.0 envelopes
 - **Long-lived connections**: Persistent connections with keep-alive
 - **Heartbeat protocol**: `rpc.ping` notification every N seconds (configurable)
-- **Reconnect backoff**: `HttpConnection` tracks exponential backoff (1s → 2s → 4s → max 30s); the server restarts its listener, the client does not reconnect by itself
+- **Reconnect backoff**: `HttpConnection` tracks exponential backoff (1s → 2s → 4s → max 30s); neither the server nor the client reconnects by itself
 - **Timeout detection**: Disconnects if no data received within timeout
 
 **Key Property**: Network-based transport with heartbeat and timeout detection
@@ -198,6 +198,13 @@ void loop() {
     transport->acceptClients();   // Accept new connections; update() does not
     transport->update(millis());  // Handle HTTP I/O
     remote.update(millis());      // Process RPC requests
+
+    if (!transport->isConnected()) {
+        // The listener stops after 60 s (the default timeout) without received
+        // data. update() must see the stop before connect() restarts it.
+        transport->update(millis());
+        transport->connect();
+    }
 }
 ```
 
