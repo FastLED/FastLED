@@ -77,6 +77,10 @@ class FileSystem {
 
     fl::ifstream
     openRead(const char *path) FL_NO_EXCEPT; // Returns closed ifstream if file could not be opened.
+    // Create the file, or empty it if it exists. Null if it cannot be written.
+    // The file closes when the last copy of the handle is gone. For a stream:
+    // fl::ofstream out(fs.openWrite(path));
+    filebuf_ptr openWrite(const char *path) FL_NO_EXCEPT;
     Video
     openVideo(const char *path, fl::size pixelsPerFrame, float fps = 30.0f,
               fl::size nFrameHistory = 0) FL_NO_EXCEPT; // Null if video could not be opened.

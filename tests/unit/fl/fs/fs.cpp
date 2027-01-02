@@ -249,6 +249,51 @@ public:
     }
 };
 
+FL_TEST_CASE("FileSystem - openWrite creates, seeks and replaces") {
+    fl::string dir = "test_filesystem_write";
+    TestDirGuard guard(dir);
+    FL_REQUIRE(fl::StubFileSystem::createDirectory(dir));
+    guard.addFile("test_filesystem_write/out.bin");
+    fl::setTestFileSystemRoot(dir.c_str());
+    fl::FileSystem fs;
+    FL_REQUIRE(fs.beginSd(5));
+    fl::string content;
+    {
+        fl::filebuf_ptr file = fs.openWrite("out.bin");
+        FL_REQUIRE(file);
+        FL_CHECK_EQ(file->write("hello world", 11), fl::size(11));
+        FL_REQUIRE(file->seek(0, fl::seek_dir::beg));
+        FL_CHECK_EQ(file->write("J", 1), fl::size(1));
+        FL_CHECK_FALSE(file->has_error());
+    }
+    FL_REQUIRE(fs.readText("out.bin", &content));
+    FL_CHECK_EQ(content, fl::string("Jello world"));
+    { // opening again starts over
+        fl::filebuf_ptr file = fs.openWrite("out.bin");
+        FL_REQUIRE(file);
+        file->write("hi", 2);
+    }
+    content.clear();
+    FL_REQUIRE(fs.readText("out.bin", &content));
+    FL_CHECK_EQ(content, fl::string("hi"));
+    FL_CHECK_FALSE(fs.openWrite("no_such_dir/out.bin"));
+}
+
+FL_TEST_CASE("FileSystem - a missing medium is reported") {
+    class Missing : public fl::FsImpl {
+      public:
+        bool begin() FL_NO_EXCEPT override { return false; }
+        void end() FL_NO_EXCEPT override {}
+        fl::filebuf_ptr openRead(const char *) FL_NO_EXCEPT override {
+            return fl::filebuf_ptr();
+        }
+    };
+    fl::FileSystem fs;
+    FL_CHECK_FALSE(fs.openWrite("x"));
+    FL_CHECK_FALSE(fs.begin(fl::make_shared<Missing>()));
+    FL_CHECK_FALSE(fs.openWrite("x")); // read-only unless a backend says so
+}
+
 FL_TEST_CASE("FileSystem test with binary file loading") {
     // Test loading a binary JPEG file to verify byte-accurate reading
 

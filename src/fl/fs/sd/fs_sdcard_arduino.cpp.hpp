@@ -12,7 +12,7 @@
 // not on the include path, so the platform failed to build at all with
 // "fatal error: SPI.h: No such file or directory". Every header this block
 // needs has to be in the condition that admits it.
-#if !defined(FL_IS_TEENSY) && FL_HAS_INCLUDE(<SD.h>) && FL_HAS_INCLUDE(<fs.h>) &&      \
+#if !defined(FL_IS_TEENSY) && FL_HAS_INCLUDE(<SD.h>) && FL_HAS_INCLUDE(<FS.h>) &&      \
     FL_HAS_INCLUDE(<SPI.h>)
 
 // IWYU pragma: begin_keep
@@ -45,6 +45,7 @@ class SdFatFileHandle : public filebuf {
 private:
     SdFile _file;
     string _path;
+    bool mWriteFailed = false;
 
 public:
     SdFatFileHandle(SdFile file, const char* path) FL_NO_EXCEPT : _file(fl::move(file)), _path(path) {}
@@ -69,8 +70,11 @@ public:
     }
     using filebuf::read;
     fl::size_t write(const char *data, fl::size_t count) FL_NO_EXCEPT override {
-        (void)data; (void)count;
-        return 0;
+        // Some versions return a negative number on failure.
+        const long written = static_cast<long>(_file.write(data, count));
+        const fl::size_t done = written > 0 ? static_cast<fl::size_t>(written) : 0;
+        mWriteFailed = mWriteFailed || done != count;
+        return done;
     }
     fl::size_t tell() FL_NO_EXCEPT override {
         return _file.curPosition();
@@ -93,16 +97,19 @@ public:
         auto f = const_cast<SdFatFileHandle*>(this);
         return f->_file.available() <= 0;
     }
-    bool has_error() const FL_NO_EXCEPT override { return false; }
-    void clear_error() FL_NO_EXCEPT override {}
-    int error_code() const FL_NO_EXCEPT override { return 0; }
-    const char* error_message() const FL_NO_EXCEPT override { return "No error"; }
+    bool has_error() const FL_NO_EXCEPT override { return mWriteFailed; }
+    void clear_error() FL_NO_EXCEPT override { mWriteFailed = false; }
+    int error_code() const FL_NO_EXCEPT override { return mWriteFailed ? 1 : 0; }
+    const char* error_message() const FL_NO_EXCEPT override {
+        return mWriteFailed ? "SD card write failed" : "No error";
+    }
 };
 #else
 class SDFileHandle : public filebuf {
 private:
     File _file;
     string _path;
+    bool mWriteFailed = false;
 
 public:
     SDFileHandle(File file, const char* path) FL_NO_EXCEPT : _file(file), _path(path) {}
@@ -129,8 +136,9 @@ public:
     }
     using filebuf::read;
     fl::size_t write(const char *data, fl::size_t count) FL_NO_EXCEPT override {
-        (void)data; (void)count;
-        return 0;
+        const fl::size_t done = _file.write(reinterpret_cast<const u8*>(data), count); // ok reinterpret cast
+        mWriteFailed = mWriteFailed || done != count;
+        return done;
     }
     fl::size_t tell() FL_NO_EXCEPT override {
         auto f = const_cast<File&>(_file);
@@ -159,10 +167,12 @@ public:
         auto f = const_cast<File&>(_file);
         return f.available() <= 0;
     }
-    bool has_error() const FL_NO_EXCEPT override { return false; }
-    void clear_error() FL_NO_EXCEPT override {}
-    int error_code() const FL_NO_EXCEPT override { return 0; }
-    const char* error_message() const FL_NO_EXCEPT override { return "No error"; }
+    bool has_error() const FL_NO_EXCEPT override { return mWriteFailed; }
+    void clear_error() FL_NO_EXCEPT override { mWriteFailed = false; }
+    int error_code() const FL_NO_EXCEPT override { return mWriteFailed ? 1 : 0; }
+    const char* error_message() const FL_NO_EXCEPT override {
+        return mWriteFailed ? "SD card write failed" : "No error";
+    }
 };
 #endif
 
@@ -207,6 +217,27 @@ public:
 #endif
     }
 
+    filebuf_ptr openWrite(const char *name) FL_NO_EXCEPT override {
+#ifdef USE_SDFAT
+        SdFile file;
+        if (!file.open(name, O_RDWR | O_CREAT | O_TRUNC)) {
+            return filebuf_ptr();
+        }
+        return fl::make_shared<SdFatFileHandle>(fl::move(file), name);
+#else
+#ifdef FL_IS_ESP8266
+        // FILE_WRITE appends here, and would ignore seek().
+        File file = SD.open(name, static_cast<u8>(FILE_WRITE & ~O_APPEND));
+#else
+        File file = SD.open(name, FILE_WRITE);
+#endif
+        if (!file) {
+            return filebuf_ptr();
+        }
+        return fl::make_shared<SDFileHandle>(fl::move(file), name);
+#endif
+    }
+
 };
 
 // Implementation of the factory function to create SD card filesystem
@@ -218,4 +249,4 @@ inline FsImplPtr make_sdcard_filesystem(int cs_pin) FL_NO_EXCEPT {
 
 #define FASTLED_HAS_SDCARD_ARDUINO_IMPL 1
 
-#endif  // !defined(FL_IS_TEENSY) && FL_HAS_INCLUDE(<SD.h>) && FL_HAS_INCLUDE(<fs.h>)
+#endif  // !defined(FL_IS_TEENSY) && FL_HAS_INCLUDE(<SD.h>) && FL_HAS_INCLUDE(<FS.h>)

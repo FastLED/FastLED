@@ -51,7 +51,17 @@ public:
     int error_code() const FL_NO_EXCEPT override { return mError; }
     const char* error_message() const FL_NO_EXCEPT override { return mError ? "Embedded storage I/O error" : "No error"; }
     void clear_error() FL_NO_EXCEPT override { mError = 0; }
-    fl::size write(const char*, fl::size) FL_NO_EXCEPT override { return 0; }
+    fl::size write(const char* data, fl::size count) FL_NO_EXCEPT override {
+        if (!is_open() || (!data && count)) { mError = EBADF; return 0; }
+        fl::size done = 0;
+        while (done < count) {
+            const auto bytes = ::write(mFd, data + done, count - done);
+            if (bytes <= 0) { mError = bytes < 0 ? errno : ENOSPC; break; }
+            done += static_cast<fl::size>(bytes);
+            mPosition += static_cast<fl::size>(bytes);
+        }
+        return done;
+    }
     fl::size read(char* dst, fl::size count) FL_NO_EXCEPT override {
         if (!is_open() || (!dst && count)) { mError = EBADF; return 0; }
         if (!count) return 0;
@@ -96,8 +106,15 @@ public:
     }
     void end() FL_NO_EXCEPT override { mMount.reset(); }
     filebuf_ptr openRead(const char* path) FL_NO_EXCEPT override {
+        return open(path, O_RDONLY);
+    }
+    filebuf_ptr openWrite(const char* path) FL_NO_EXCEPT override {
+        return open(path, O_RDWR | O_CREAT | O_TRUNC);
+    }
+private:
+    filebuf_ptr open(const char* path, int flags) FL_NO_EXCEPT {
         if (!mMount || !path || !*path) return filebuf_ptr();
-        // Reject parent traversal so a read cannot leave this storage root.
+        // Reject parent traversal so a file cannot leave this storage root.
         string logical{path};
         if (logical.size() != fl::strlen(path)) return filebuf_ptr();
         for (fl::size i = 0; i < logical.size(); ++i) {
@@ -109,7 +126,7 @@ public:
         if (*path != '/') full += '/';
         full += logical;
         if (full.size() != 9u + (*path != '/' ? 1u : 0u) + logical.size()) return filebuf_ptr();
-        const int fd = ::open(full.c_str(), O_RDONLY);
+        const int fd = ::open(full.c_str(), flags, 0666);
         if (fd < 0) return filebuf_ptr();
         struct stat info = {};
         if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) {
