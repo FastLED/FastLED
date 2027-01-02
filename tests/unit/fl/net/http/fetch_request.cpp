@@ -257,27 +257,23 @@ FL_TEST_CASE("fetch Host includes nondefault port") {
 }
 
 FL_TEST_CASE("fetch large response has bounded allocation work") {
-    for (bool chunked : {false, true}) {
-        fl::HttpServer server;
-        fl::string body;
-        for (int i = 0; i < 2 * 1024; ++i) body.append(fl::string(1024, 'x'));
-        fl::string wire = chunked ? "200000\r\n" + body + "\r\n0\r\n\r\n" : body;
-        server.get("/large", [&wire, chunked](const fl::http_request&) {
-            auto response = fl::http_response::ok(wire);
-            if (chunked) response.header("Transfer-Encoding", "chunked");
-            return response;
-        });
-        FL_REQUIRE(server.start(kPort));
-        static size_t allocated;
-        allocated = 0;
-        fl::libc_impl::set_malloc_hook([](size_t n) { allocated += n; return true; });
-        auto result = pump(fl::net::http::fetch_get("http://localhost:48917/large"), server);
-        fl::libc_impl::set_malloc_hook(nullptr);
-        FL_REQUIRE_MESSAGE(result.ok(), result.error_message());
-        FL_CHECK_EQ(result.value().text(), body);
-        FL_CHECK_LT(allocated, 128u * 1024 * 1024);
-        server.stop();
-    }
+    fl::HttpServer server;
+    fl::string body;
+    for (int i = 0; i < 2 * 1024; ++i) body.append(fl::string(1024, 'x'));
+    server.get("/large", [&body](const fl::http_request&) {
+        auto response = fl::http_response::ok(body);
+        return response;
+    });
+    FL_REQUIRE(server.start(kPort));
+    static size_t allocated;
+    allocated = 0;
+    fl::libc_impl::set_malloc_hook([](size_t n) { allocated += n; return true; });
+    auto result = pump(fl::net::http::fetch_get("http://localhost:48917/large"), server);
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE_MESSAGE(result.ok(), result.error_message());
+    FL_CHECK_EQ(result.value().text(), body);
+    FL_CHECK_LT(allocated, 128u * 1024 * 1024);
+    server.stop();
 }
 
 FL_TEST_CASE("fetch rejects invalid framing and accepts bodyless statuses") {
@@ -296,6 +292,41 @@ FL_TEST_CASE("fetch rejects invalid framing and accepts bodyless statuses") {
         FL_CHECK_EQ(result.ok(), scenario >= 2);
         if (result.ok()) FL_CHECK_TRUE(result.value().text().empty());
         server.stop();
+    }
+}
+
+FL_TEST_CASE("fetch accepts case insensitive HTTP scheme") {
+    fl::HttpServer server;
+    server.get("/", [](const fl::http_request&) { return fl::http_response::ok("ok"); });
+    FL_REQUIRE(server.start(kPort));
+    auto result = pump(fl::net::http::fetch_get("HTTP://localhost:48917/"), server);
+    FL_CHECK_TRUE(result.ok());
+}
+
+FL_TEST_CASE("fetch rejects conflicting response framing and trims whitespace") {
+    for (int mode = 0; mode < 5; ++mode) {
+        fl::HttpServer server;
+        server.get("/", [mode](const fl::http_request&) {
+            auto response = fl::http_response::ok("hello");
+            if (mode == 0) response.header("Content-Length", "1");
+            if (mode == 1) response.header("Transfer-Encoding", "chunked").body("5\r\nhello\r\n0\r\n\r\n");
+            if (mode == 2) response.header("Content-Length", " \t5\t ");
+            if (mode == 3) response.header("Content-Length", "0005");
+            if (mode == 4) response.header("Content-Length", "5").header("Transfer-Encoding", "chunked").body("5\r\nhello\r\n0\r\n\r\n");
+            return response;
+        });
+        FL_REQUIRE(server.start(kPort));
+        auto result = pump(fl::net::http::fetch_get("http://localhost:48917/"), server);
+        FL_CHECK_EQ(result.ok(), mode == 2 || mode == 3);
+    }
+}
+
+FL_TEST_CASE("fetch accepts uppercase schemes without explicit ports") {
+    for (const char* address : {"HTTP://localhost/", "HTTPS://localhost/"}) {
+        auto promise = fl::task::Promise<fl::net::http::Response>::create();
+        fl::net::http::FetchRequest request(address, fl::net::http::FetchOptions(address), promise);
+        FL_CHECK_FALSE(promise.is_rejected());
+        FL_CHECK_EQ(request.get_state(), fl::net::http::FetchRequest::DNS_LOOKUP);
     }
 }
 

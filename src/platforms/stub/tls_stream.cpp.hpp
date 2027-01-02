@@ -1,9 +1,11 @@
 // IWYU pragma: private
 #pragma once
+#include "platforms/is_platform.h"
+#ifdef FASTLED_HAS_NETWORKING
+
 #include "fl/stl/noexcept.h"
 #include "platforms/stub/tls_stream.h"
 
-#include "platforms/is_platform.h"
 #include "fl/stl/span.h"
 #include "fl/stl/shared_ptr.h"
 #include "fl/stl/atomic.h"
@@ -85,7 +87,7 @@ private:
         static fl::shared_ptr<OpenSslLoader> api = fl::make_shared<OpenSslLoader>(); // okay static in header: shared process runtime
         mApi = api;
 #endif
-        if (!mApi->ready()) return false;
+        if (!mApi || !mApi->ready()) return false;
         mContext = mApi->SSL_CTX_new(mApi->TLS_client_method());
         if (!mContext) { mError = "HTTPS context creation failed"; return false; }
         mApi->SSL_CTX_set_verify(mContext, 1, nullptr); // SSL_VERIFY_PEER
@@ -175,11 +177,13 @@ private:
 };
 TlsStream::TlsStream() FL_NO_EXCEPT : mImpl(fl::make_shared<TlsStreamImpl>()) {}
 TlsStream::~TlsStream() FL_NO_EXCEPT = default;
-void TlsStream::begin(int fd, const fl::string& host) FL_NO_EXCEPT { mImpl->begin(fd, host, mImpl); }
-bool TlsStream::ready() const FL_NO_EXCEPT { return mImpl->ready(); }
-bool TlsStream::started() const FL_NO_EXCEPT { return mImpl->started(); }
-int TlsStream::handshake() FL_NO_EXCEPT { return mImpl->handshake(); }
-int TlsStream::read(fl::span<char> out) FL_NO_EXCEPT { return mImpl->read(out); }
-int TlsStream::write(fl::span<const char> data) FL_NO_EXCEPT { return mImpl->write(data); }
-const char* TlsStream::error() const FL_NO_EXCEPT { return mImpl->error(); }
+void TlsStream::begin(int fd, const fl::string& host) FL_NO_EXCEPT { if (mImpl) mImpl->begin(fd, host, mImpl); }
+bool TlsStream::ready() const FL_NO_EXCEPT { return !mImpl || mImpl->ready(); }
+bool TlsStream::started() const FL_NO_EXCEPT { return mImpl && mImpl->started(); }
+int TlsStream::handshake() FL_NO_EXCEPT { return mImpl ? mImpl->handshake() : -1; }
+int TlsStream::read(fl::span<char> out) FL_NO_EXCEPT { return mImpl ? mImpl->read(out) : -1; }
+int TlsStream::write(fl::span<const char> data) FL_NO_EXCEPT { return mImpl ? mImpl->write(data) : -1; }
+const char* TlsStream::error() const FL_NO_EXCEPT { return mImpl ? mImpl->error() : "HTTPS stream allocation failed"; }
 } } // namespace fl::platforms
+
+#endif // FASTLED_HAS_NETWORKING

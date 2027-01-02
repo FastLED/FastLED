@@ -108,6 +108,7 @@ private:
     bool mChunked = false;
     bool mHasLength = false;
     bool mNoBody = false;
+    bool mFramingError = false;
     Response mResponse;
     ChunkedReader mChunkReader;
     fl::string mDecodedBody;

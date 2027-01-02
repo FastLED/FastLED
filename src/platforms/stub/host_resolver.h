@@ -1,5 +1,8 @@
 // IWYU pragma: private
 #pragma once
+#include "platforms/is_platform.h"
+#ifdef FASTLED_HAS_NETWORKING
+
 #include "fl/stl/int.h"
 #include "fl/stl/shared_ptr.h"
 #include "fl/stl/string.h"
@@ -18,5 +21,8 @@ public:
 private:
     struct Result;
     fl::shared_ptr<Result> mResult;
+    bool mStarted = false;
 };
 } } // namespace fl::platforms
+
+#endif // FASTLED_HAS_NETWORKING

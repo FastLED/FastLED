@@ -379,11 +379,29 @@ FL_TEST_CASE("chunked size extension and trailers across small feeds") {
     FL_CHECK_LT(fl::chrono::duration_cast<fl::chrono::seconds>(fl::chrono::steady_clock::now() - start).count(), 10);
     FL_REQUIRE(reader.hasChunk());
     fl::u8 out[1];
-    FL_CHECK_TRUE(reader.readChunk(out).hasData());
+    FL_REQUIRE_TRUE(reader.readChunk(out).hasData());
     FL_CHECK_EQ(out[0], 'z');
     FL_CHECK_TRUE(reader.isFinal());
     reader.reset();
     reader.feed(asSpan("1\r\na\r\n0\r\n\r\n"));
     FL_CHECK_TRUE(reader.isFinal());
+}
+FL_TEST_CASE("chunked feed and drain keeps queue storage bounded") {
+    fl::net::http::ChunkedReader reader;
+    static size_t largest;
+    largest = 0;
+    fl::libc_impl::set_malloc_hook([](size_t n) {
+        if (n > largest) largest = n;
+        return true;
+    });
+    fl::u8 out[1];
+    bool valid = true;
+    for (int i = 0; i < 100000; ++i) {
+        reader.feed(asSpan("1\r\nx\r\n"));
+        if (!reader.readChunk(out).hasData() || out[0] != 'x') valid = false;
+    }
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_CHECK_TRUE(valid);
+    FL_CHECK_LE(largest, 4096u);
 }
 } // FL_TEST_FILE

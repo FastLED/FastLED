@@ -1,4 +1,7 @@
 #pragma once
+#include "platforms/is_platform.h"
+#ifdef FASTLED_HAS_NETWORKING
+
 // IWYU pragma: private
 #include "platforms/stub/host_resolver.h"
 #include "fl/stl/noexcept.h"
@@ -6,7 +9,6 @@
 #include "fl/stl/atomic.h"
 #include "fl/stl/shared_ptr.h"
 #include "fl/stl/string.h"
-#include "platforms/is_platform.h"
 #ifdef FL_IS_WIN
 #include "platforms/win/socket_win.h"
 #else
@@ -24,7 +26,9 @@ struct HostResolver::Result {
 HostResolver::HostResolver() FL_NO_EXCEPT = default;
 HostResolver::~HostResolver() FL_NO_EXCEPT = default;
 void HostResolver::start(const fl::string& host) FL_NO_EXCEPT {
+    mStarted = true;
     mResult = fl::make_shared<Result>();
+    if (!mResult) return;
     auto result = mResult;
     fl::thread([result, host]() {
         addrinfo hints{};
@@ -39,8 +43,10 @@ void HostResolver::start(const fl::string& host) FL_NO_EXCEPT {
         result->ready.store(true);
     }).detach();
 }
-bool HostResolver::started() const FL_NO_EXCEPT { return bool(mResult); }
-bool HostResolver::ready() const FL_NO_EXCEPT { return mResult && mResult->ready.load(); }
-bool HostResolver::ok() const FL_NO_EXCEPT { return ready() && mResult->ok; }
-fl::u32 HostResolver::address() const FL_NO_EXCEPT { return mResult->address; }
+bool HostResolver::started() const FL_NO_EXCEPT { return mStarted; }
+bool HostResolver::ready() const FL_NO_EXCEPT { return mStarted && (!mResult || mResult->ready.load()); }
+bool HostResolver::ok() const FL_NO_EXCEPT { return mResult && ready() && mResult->ok; }
+fl::u32 HostResolver::address() const FL_NO_EXCEPT { return mResult ? mResult->address : 0; }
 } } // namespace fl::platforms
+
+#endif // FASTLED_HAS_NETWORKING

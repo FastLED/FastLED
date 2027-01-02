@@ -1243,4 +1243,17 @@ FL_TEST_CASE("fl::deque - push fails safely when allocation fails") {
     }
 }
 
+FL_TEST_CASE("deque sliding window keeps capacity bounded") {
+    fl::deque<SmallChunkTag> queue;
+    queue.push_back(SmallChunkTag(-1));
+    size_t peak = 0;
+    for (int i = 0; i < 20000; ++i) {
+        queue.push_back(SmallChunkTag(i));
+        FL_REQUIRE_EQ(queue.size(), 2u);
+        FL_CHECK_EQ(queue.front().v, i - 1);
+        queue.pop_front();
+        if (queue.capacity() > peak) peak = queue.capacity();
+    }
+    FL_CHECK_LE(peak, 16u);
+}
 } // FL_TEST_FILE

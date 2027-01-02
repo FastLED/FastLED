@@ -36,7 +36,7 @@ ca = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
 (root / "ca.pem").write_bytes(ca.public_bytes(serialization.Encoding.PEM))
 (root / "key.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
 
-modes = ["success", "untrusted", "expired", "wrong", "old", "truncated", "chunked", "slow", "dropped", "http", "redirect", "ip", "no_length", "bad_final", "missing", "symbol", "implicit", "head", "empty"]
+modes = ["ows_length", "ows_chunked", "success", "untrusted", "expired", "wrong", "old", "truncated", "chunked", "slow", "dropped", "http", "redirect", "ip", "no_length", "bad_final", "missing", "symbol", "implicit", "head", "empty", "large_chunked"]
 listeners: list[socket.socket] = []
 
 def serve(listener: socket.socket, mode: str, context: ssl.SSLContext) -> None:
@@ -65,6 +65,12 @@ def serve(listener: socket.socket, mode: str, context: ssl.SSLContext) -> None:
             body = body[:-2]
         if mode == "chunked":
             body = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhe\r\n3\r\nllo\r\n0\r\n\r\n"
+        if mode == "ows_length":
+            body = b"HTTP/1.1 200 OK\r\nContent-Length:\t5 \t\r\n\r\nhello"
+        if mode == "ows_chunked":
+            body = b"HTTP/1.1 200 OK\r\nTransfer-Encoding:\tchunked \t\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+        if mode == "large_chunked":
+            body = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n200000\r\n" + b"x" * (2 * 1024 * 1024) + b"\r\n0\r\n\r\n"
         if mode == "no_length":
             body = b"HTTP/1.1 200 OK\r\n\r\nhello"
         if mode == "bad_final":

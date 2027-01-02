@@ -1,5 +1,8 @@
 // IWYU pragma: private
 #pragma once
+#include "platforms/is_platform.h"
+#ifdef FASTLED_HAS_NETWORKING
+
 #include "fl/stl/noexcept.h"
 #include "fl/stl/shared_ptr.h"
 #include "fl/stl/span.h"
@@ -25,3 +28,5 @@ private:
     fl::shared_ptr<TlsStreamImpl> mImpl;
 };
 } } // namespace fl::platforms
+
+#endif // FASTLED_HAS_NETWORKING
