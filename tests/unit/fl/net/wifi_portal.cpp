@@ -2678,31 +2678,65 @@ FL_TEST_CASE("wifi_portal setup password - never in a message") {
 // ---------------------------------------------------------------------------
 
 namespace {
-/// Strings and brackets are closed, and nothing is missing after a comma.
-bool wholeJson(const char* s) FL_NO_EXCEPT {
-    int depth = 0;
-    bool text = false;
-    char last = 0;
-    for (; *s; ++s) {
-        const char c = *s;
-        if (text) {
-            if (static_cast<u8>(c) < 0x20) return false;
-            if (c == '\\') {
-                if (!*++s) return false;
-            } else if (c == '"') {
-                text = false;
-            }
-            continue;
-        }
-        if (c == '"') text = true;
-        if (c == '{' || c == '[') ++depth;
-        if (c == '}' || c == ']') {
-            if (last == ',' || last == ':') return false;
-            if (--depth == 0) return s[1] == '\0';
-        }
-        last = c;
+/// Strict JSON parser (RFC 8259). fl::json also accepts text that browsers refuse,
+/// such as a comma before a closing bracket.
+struct JsonParser {
+    const char* p;
+
+    bool eat(char c) FL_NO_EXCEPT { return *p == c && ++p; }
+    bool word(const char* w) FL_NO_EXCEPT {
+        const size_t n = fl::strlen(w);
+        if (fl::strncmp(p, w, n) != 0) return false;
+        p += n;
+        return true;
     }
-    return false;
+    bool digits() FL_NO_EXCEPT {
+        const char* start = p;
+        while (*p >= '0' && *p <= '9') ++p;
+        return p != start;
+    }
+    bool number() FL_NO_EXCEPT {
+        eat('-');
+        if (!eat('0') && !digits()) return false;
+        return !eat('.') || digits();
+    }
+    bool string() FL_NO_EXCEPT {
+        if (!eat('"')) return false;
+        while (!eat('"')) {
+            if (static_cast<u8>(*p) < 0x20) return false;
+            if (!eat('\\')) {
+                ++p;
+            } else if (eat('u')) {
+                for (int i = 0; i < 4; ++i, ++p) {
+                    if (!*p || !fl::strchr("0123456789abcdefABCDEF", *p)) return false;
+                }
+            } else if (!*p || !fl::strchr("\"\\/bfnrt", *p++)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    /// The items up to `close`, with `key` names if they are members.
+    bool items(char close, bool key) FL_NO_EXCEPT {
+        if (eat(close)) return true;
+        do {
+            if (key && !(string() && eat(':'))) return false;
+            if (!value()) return false;
+        } while (eat(','));
+        return eat(close);
+    }
+    bool value() FL_NO_EXCEPT {
+        if (eat('{')) return items('}', true);
+        if (eat('[')) return items(']', false);
+        if (*p == '"') return string();
+        return word("true") || word("false") || word("null") || number();
+    }
+};
+
+/// One object and nothing after it. The formatters write no spaces.
+bool wholeJson(const char* s) FL_NO_EXCEPT {
+    JsonParser json{s};
+    return *s == '{' && json.value() && *json.p == '\0';
 }
 
 /// 31 copies of `filler`, then a letter that tells them apart.
@@ -2717,6 +2751,10 @@ FL_TEST_CASE("wifi_portal - JSON stays whole with hostile names") {
     FL_REQUIRE(wholeJson("{\"a\":[1,{\"b\":\"\\\"\"}]}"));
     FL_REQUIRE_FALSE(wholeJson("{\"a\":[1,]}"));
     FL_REQUIRE_FALSE(wholeJson("{\"a\":\"b"));
+    FL_REQUIRE_FALSE(wholeJson("{\"nets\":[{\"ssid\":\"Home\"}{\"ssid\":\"Guest\"}]}"));
+    FL_REQUIRE_FALSE(wholeJson("{\"nets\":[1}}"));
+    FL_REQUIRE_FALSE(wholeJson("{\"a\":1}}"));
+    FL_REQUIRE_FALSE(wholeJson("{\"a\":\"\x01\"}"));
     char json[kScanBufCap];
     for (char filler : {'x', '"', '\x01'}) {
         ScanEntry nets[kMaxScanEntries];
