@@ -1394,6 +1394,7 @@ void PeerTable::upsertOnlinePeer(const char* name, const char* ip, i8 rssi, u32 
         ++mCount;
     }
     PeerInfo& p = mPeers[idx];
+    if (fl::strcmp(p.mName, name) != 0) p = PeerInfo{};  // Another peer took this entry
     copyStr(p.mName, sizeof(p.mName), name);
     p.mApSsid[0] = '\0';
     copyStr(p.mIp, sizeof(p.mIp), ip);
@@ -1430,6 +1431,7 @@ void PeerTable::upsertSetupPeer(const char* name, const char* ap_ssid, i8 rssi, 
     }
     PeerInfo& p = mPeers[idx];
     if (!secured && p.mSecured && now_ms - p.mLastSeenMs <= kPeerExpiryMs) return;
+    if (fl::strcmp(p.mName, name) != 0) p = PeerInfo{};
     p.mSecured = secured;
     copyStr(p.mName, sizeof(p.mName), name);
     copyStr(p.mApSsid, sizeof(p.mApSsid), ap_ssid);

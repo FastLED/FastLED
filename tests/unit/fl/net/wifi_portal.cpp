@@ -389,6 +389,44 @@ FL_TEST_CASE("wifi_portal - PeerTable selection, dedup, generation tracking, and
     FL_CHECK_EQ(pt.count(), 0u);
 }
 
+FL_TEST_CASE("wifi_portal - a new peer does not inherit the old one's flags") {
+    PeerTable pt;
+    const auto find = [&](const char* name) {
+        for (size_t i = 0; i < pt.count(); ++i) {
+            if (fl::strcmp(pt.data()[i].mName, name) == 0) return pt.data()[i];
+        }
+        return PeerInfo{};
+    };
+    const auto share = [&](const char* name, const char* ap) {
+        pt.upsertSetupPeer(name, ap, -50, 1000u, true);
+        pt.markShared(ap, 1u);
+    };
+    share("Old", "FastLED-Old-Setup");
+    pt.upsertOnlinePeer("Old", "192.168.1.9", -50, 2000u, true);
+    FL_CHECK(find("Old").mShared);  // The same peer keeps them
+
+    pt.upsertOnlinePeer("New", "192.168.1.9", -50, 3000u);
+    FL_CHECK_EQ(pt.count(), 1u);
+    FL_CHECK_EQ(fl::strcmp(find("New").mIp, "192.168.1.9"), 0);
+    FL_CHECK_FALSE(find("New").mShared);
+    FL_CHECK_FALSE(find("New").mSecured);
+
+    // A full table reuses the oldest entry.
+    pt.clear();
+    for (size_t i = 0; i < kMaxPeers; ++i) {
+        char name[8] = {'P', static_cast<char>('a' + i)};
+        char ap[33];
+        formatSetupApSsid(name, ap, sizeof(ap));
+        share(name, ap);
+        pt.upsertOnlinePeer(name, "", -50, 2000u, true);
+    }
+    FL_REQUIRE_EQ(pt.countShared(), kMaxPeers);
+    pt.upsertOnlinePeer("New", "192.168.1.77", -50, 3000u);
+    FL_CHECK_EQ(pt.count(), kMaxPeers);
+    FL_CHECK_FALSE(find("New").mShared);
+    FL_CHECK_EQ(pt.countShared(), kMaxPeers - 1);
+}
+
 FL_TEST_CASE("wifi_portal - CredentialTxn RAM-test commit, auth rollback, and timeout") {
     CredentialTable table;
     Credentials done;
