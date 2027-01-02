@@ -7,7 +7,7 @@ import signal
 import sys
 import time
 from collections import deque
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, cast
@@ -678,6 +678,7 @@ def compile_meson(
     quiet: bool = False,
     verbose: bool = False,
     build_mode: Optional[str] = None,
+    targets: Sequence[str] = (),
 ) -> CompileResult:
     """
     Compile using Meson.
@@ -689,6 +690,7 @@ def compile_meson(
         verbose: Enable verbose output with section banners
         build_mode: Build mode string for display (e.g., "quick", "debug", "release").
                     If None, derived from build directory name.
+        targets: Several targets to build in one command, instead of `target`.
 
     Returns:
         CompileResult with success flag and error_output (empty on success).
@@ -739,7 +741,13 @@ def compile_meson(
             error_log_file=None,
         )
 
-    if target:
+    if targets:
+        assert target is None
+        cmd.extend(targets)
+        if not quiet:
+            print_banner("Compile", "📦", verbose=verbose)
+            print(f"Compiling: {', '.join(targets)}")
+    elif target:
         cmd.append(target)
         if not quiet:
             print_banner("Compile", "📦", verbose=verbose)

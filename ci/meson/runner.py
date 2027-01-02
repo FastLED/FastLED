@@ -18,6 +18,7 @@ import argparse
 import glob
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Optional
 
@@ -35,6 +36,7 @@ from ci.meson.sequential_runner import (
     DirectTestContext,
     SequentialCompileContext,
     run_direct_test,
+    run_exact_tests,
     run_sequential_compile,
 )
 from ci.meson.streaming_runner import StreamingContext, run_streaming_path
@@ -95,6 +97,7 @@ def run_meson_build_and_test(
     test_file_filter: Optional[str] = None,
     log_failures: Optional[Path] = None,
     integration: bool = False,
+    exact_tests: Sequence[str] = (),
 ) -> MesonTestResult:
     """
     Complete Meson build and test workflow.
@@ -114,6 +117,8 @@ def run_meson_build_and_test(
         integration: Build and run the integration tier (tests/integration/)
             instead of the default unit tier. Ignored when test_name is set,
             since a named test runs whichever tier it lives in.
+        exact_tests: Exact target names to build together and run one at a time,
+            instead of `test_name` or a whole tier.
 
     Returns:
         MesonTestResult with success status, duration, and test counts
@@ -192,6 +197,30 @@ def run_meson_build_and_test(
     build_timer.checkpoint("meson_setup_done")
     perform_ninja_maintenance(build_dir)
     build_timer.checkpoint("ninja_maintenance_done")
+
+    if exact_tests:
+        try:
+            with libfastled_build_lock(build_dir=build_dir):
+                return run_exact_tests(
+                    exact_tests,
+                    source_dir=source_dir,
+                    build_dir=build_dir,
+                    build_mode=build_mode,
+                    verbose=verbose,
+                    log_failures=log_failures,
+                    start_time=start_time,
+                    build_timer=build_timer,
+                    phase_tracker=phase_tracker,
+                )
+        except TimeoutError as e:
+            _ts_print(f"[MESON] {e}", file=sys.stderr)
+            return MesonTestResult(
+                success=False,
+                duration=time.time() - start_time,
+                num_tests_run=0,
+                num_tests_passed=0,
+                num_tests_failed=0,
+            )
 
     # Resolve test name candidates (only when a specific test was requested).
     meson_test_name: Optional[str] = None

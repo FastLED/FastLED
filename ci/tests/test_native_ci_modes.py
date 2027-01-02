@@ -193,12 +193,12 @@ SMOKE_STEPS = ("Python smoke tests", "Run Native Unit Smoke")
 
 
 def run_smoke_step(
-    tmp_path: Path, name: str, inventory: str, test_exit: int = 0
+    tmp_path: Path, name: str, inventory: str, test_exit: int = 0, omit: str = "-"
 ) -> tuple[int, list[str]]:
     """Run a real smoke step with stub commands; return its exit code and tests.
 
     `inventory` is the body of the stub `ci-native`. The stub test commands log
-    their arguments, then exit with `test_exit`.
+    their arguments, then exit with `test_exit`. They report no pass for `omit`.
     """
     steps = workflow("template_unit_test.yml")["jobs"]["build"]["steps"]
     script = next(step["run"] for step in steps if step.get("name") == name)
@@ -207,7 +207,12 @@ def run_smoke_step(
     bin_dir.mkdir()
     runner_temp.mkdir()
     log = tmp_path / "ran.txt"
-    runner = f'#!/usr/bin/env bash\necho "$@" >> "{log}"\nexit {test_exit}\n'
+    # Like the real runner, name each test that passed.
+    runner = (
+        f'#!/usr/bin/env bash\necho "$@" >> "{log}"\n'
+        f"[ {test_exit} = 0 ] || exit {test_exit}\n"
+        f'for arg in "$@"; do [ "$arg" = "{omit}" ] || echo "passed: $arg"; done\n'
+    )
     (tmp_path / "ci-native").write_text(inventory)
     for stub in (tmp_path / "test", bin_dir / "uv"):
         stub.write_text(runner)
@@ -248,6 +253,16 @@ def test_smoke_step_fails_when_a_test_fails(tmp_path: Path, name: str) -> None:
     code, ran = run_smoke_step(tmp_path, name, "echo one\n", test_exit=3)
     assert code == 3
     assert len(ran) == 1
+
+
+@posix_only
+def test_native_smoke_fails_when_a_listed_test_reports_no_pass(tmp_path: Path) -> None:
+    code, ran = run_smoke_step(
+        tmp_path, "Run Native Unit Smoke", "printf 'one\\ntwo\\n'\n", omit="two"
+    )
+    assert code != 0
+    assert len(ran) == 1  # One command for the whole list.
+    assert "--exact-tests one two" in ran[0]
 
 
 @posix_only

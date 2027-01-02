@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, cast
@@ -584,3 +585,79 @@ def run_direct_test(ctx: DirectTestContext) -> MesonTestResult:
             num_tests_passed=0,
             num_tests_failed=1,
         )
+
+
+def run_exact_tests(
+    names: Sequence[str],
+    *,
+    source_dir: Path,
+    build_dir: Path,
+    build_mode: str,
+    verbose: bool,
+    log_failures: Optional[Path],
+    start_time: float,
+    build_timer: BuildTimer,
+    phase_tracker: PhaseTracker,
+) -> MesonTestResult:
+    """Build these targets with one command, then run each of them in turn.
+
+    A failing test does not stop the others. The result is a success only if
+    every named test ran and passed.
+    """
+    joined = ", ".join(names)
+    phase_tracker.set_phase("COMPILE", target=joined, path="sequential")
+    # Full names, so that no example or library can answer to one of them.
+    compiled = compile_meson(
+        build_dir,
+        targets=[f"tests/{name}" for name in ("runner", *names)],
+        verbose=verbose,
+        build_mode=build_mode,
+    )
+    build_timer.checkpoint("compile_done")
+    if not compiled.success:
+        print_error(f"[MESON] ❌ Build FAILED for: {joined}")
+        print_error(compiled.error_output)
+        if log_failures is not None:
+            _write_failure_log(
+                log_failures, "exact_tests", "compile", compiled.error_output
+            )
+        return MesonTestResult(
+            success=False,
+            duration=time.time() - start_time,
+            num_tests_run=0,
+            num_tests_passed=0,
+            num_tests_failed=0,
+        )
+
+    failed: list[str] = []
+    for name in names:
+        result = run_direct_test(
+            DirectTestContext(
+                source_dir=source_dir,
+                build_dir=build_dir,
+                meson_test_name=name,
+                build_mode=build_mode,
+                verbose=verbose,
+                log_failures=log_failures,
+                start_time=start_time,
+                build_timer=build_timer,
+                phase_tracker=phase_tracker,
+            )
+        )
+        # A missing executable reports no test at all; that is a failure too.
+        if not result.success or result.num_tests_passed != 1:
+            failed.append(name)
+
+    for name in names:
+        print(f"{'FAILED' if name in failed else 'passed'}: {name}")
+    return _apply_phase_timing(
+        MesonTestResult(
+            success=not failed,
+            duration=time.time() - start_time,
+            num_tests_run=len(names),
+            num_tests_passed=len(names) - len(failed),
+            num_tests_failed=len(failed),
+            failed_test_names=failed,
+        ),
+        build_timer,
+    )

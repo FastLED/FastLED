@@ -310,9 +310,17 @@ jobs:
           bash ci-native cpp > "$RUNNER_TEMP/smoke_cpp.txt"
           mapfile -t smoke_cpp < "$RUNNER_TEMP/smoke_cpp.txt"
           test "${#smoke_cpp[@]}" -gt 0
+          # One command: each start of ./test costs up to 20 s before it builds.
+          ./test --clang --no-parallel --unit --verbose --build-mode "$FASTLED_BUILD_MODE" --log-failures failures --exact-tests "${smoke_cpp[@]}" 2>&1 | tee test.log
+          # Every listed test must have reported its own pass.
           for target in "${smoke_cpp[@]}"; do
-            ./test --clang --no-parallel --unit "$target" --verbose --build-mode "$FASTLED_BUILD_MODE" --log-failures failures 2>&1 | tee -a test.log
+            grep -qxE "([0-9.]+ )?passed: $target" test.log
           done
+          # A cold compiler cache makes this step several times slower. Say why.
+          head -n 400 .build/meson-debug-thin/zccache-session.log 2>/dev/null |
+            grep -E 'warning|reason:' | sed -E 's/.*\(reason: (.*)\)$/cache miss: \1/' |
+            sort | uniq -c | sort -rn | head -n 5 || true
+          echo "CPUs: $(nproc), load: $(cut -d' ' -f1-3 /proc/loadavg), free memory: $(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo) GB"
         shell: bash
 
       # Reuses the library that the unit tests have just built. It also runs
