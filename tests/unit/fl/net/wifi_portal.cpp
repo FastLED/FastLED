@@ -2487,3 +2487,104 @@ FL_TEST_CASE("wifi_portal setup password - never in a message") {
     FL_CHECK_FALSE(portal.copySetupPassword(password));
     FL_CHECK_EQ(password[0], '\0');
 }
+
+// ---------------------------------------------------------------------------
+// Saving, forgetting and listing networks
+// ---------------------------------------------------------------------------
+
+namespace {
+/// Strings and brackets are closed, and nothing is missing after a comma.
+bool wholeJson(const char* s) FL_NO_EXCEPT {
+    int depth = 0;
+    bool text = false;
+    char last = 0;
+    for (; *s; ++s) {
+        const char c = *s;
+        if (text) {
+            if (static_cast<u8>(c) < 0x20) return false;
+            if (c == '\\') {
+                if (!*++s) return false;
+            } else if (c == '"') {
+                text = false;
+            }
+            continue;
+        }
+        if (c == '"') text = true;
+        if (c == '{' || c == '[') ++depth;
+        if (c == '}' || c == ']') {
+            if (last == ',' || last == ':') return false;
+            if (--depth == 0) return s[1] == '\0';
+        }
+        last = c;
+    }
+    return false;
+}
+
+/// 31 copies of `filler`, then a letter that tells them apart.
+void hardSsid(char (&out)[33], char filler, size_t i) FL_NO_EXCEPT {
+    fl::memset(out, filler, 31);
+    out[31] = static_cast<char>('a' + i);
+    out[32] = '\0';
+}
+}  // namespace
+
+FL_TEST_CASE("wifi_portal - JSON stays whole with hostile names") {
+    FL_REQUIRE(wholeJson("{\"a\":[1,{\"b\":\"\\\"\"}]}"));
+    FL_REQUIRE_FALSE(wholeJson("{\"a\":[1,]}"));
+    FL_REQUIRE_FALSE(wholeJson("{\"a\":\"b"));
+    char json[kScanBufCap];
+    for (char filler : {'x', '"', '\x01'}) {
+        ScanEntry nets[kMaxScanEntries];
+        CredentialTable table;
+        PeerTable peers;
+        for (size_t i = 0; i < kMaxScanEntries; ++i) hardSsid(nets[i].mSsid, filler, i);
+        for (size_t i = 0; i < kMaxSavedNetworks; ++i) {
+            char ssid[33];
+            hardSsid(ssid, filler, i);
+            FL_REQUIRE(table.upsert(ssid, "password1", 255, true));
+        }
+        peers.upsertSetupPeer("Kitchen", "FastLED-Kitchen-Setup", -80, 1, true);
+
+        formatScanJson(false, nets, peers, json, sizeof(json));
+        FL_CHECK(wholeJson(json));
+        FL_CHECK(fl::strstr(json, "\"ssid\""));
+        formatSavedNetworksJson(table, 1, json, kNetworksBufCap);
+        FL_CHECK(wholeJson(json));
+        FL_CHECK(fl::strstr(json, "\"ssid\""));
+        // Ordinary names and quotes must not push a saved network off the list.
+        if (filler != '\x01') FL_CHECK(fl::strstr(json, "xxxxf\"") || fl::strstr(json, "\\\"f\""));
+
+        // Any size gives whole JSON or nothing.
+        for (size_t cap = 1; cap <= sizeof(json); ++cap) {
+            if (formatScanJson(true, nets, peers, json, cap)) FL_CHECK(wholeJson(json));
+            if (formatSavedNetworksJson(table, 1, json, cap)) FL_CHECK(wholeJson(json));
+            if (formatPeersJson(peers, json, cap)) FL_CHECK(wholeJson(json));
+        }
+    }
+}
+
+FL_TEST_CASE("wifi_portal - the longest status fits its buffer") {
+    Snapshot snap;
+    fl::memset(snap.mDeviceName, 'N', sizeof(snap.mDeviceName) - 1);
+    fl::memset(snap.mApSsid, 'A', sizeof(snap.mApSsid) - 1);
+    fl::memset(snap.mSsid, 1, sizeof(snap.mSsid) - 1);
+    fl::memset(snap.mIp, '9', sizeof(snap.mIp) - 1);
+    fl::memset(snap.mLastError, 'e', sizeof(snap.mLastError) - 1);
+    snap.mRssi = -128;
+    snap.mSavedNetworkCount = snap.mPeerCount = snap.mPeerSessionCount = 255;
+    snap.mQuarantinedIpCount = snap.mPeersSharedCount = 255;
+    snap.mEstimatedSwarmSize = 65535;
+    snap.mDroppedFloodPackets = 0xffffffffu;
+    char json[kStatusBufCap];
+    const size_t n = formatStatusJson(snap, json, sizeof(json));
+    FL_CHECK_EQ(n, fl::strlen(json));
+    FL_CHECK(wholeJson(json));
+    FL_CHECK(fl::strstr(json, "\"err\":\"eee"));
+    for (size_t cap = 1; cap <= sizeof(json); ++cap) {
+        if (formatStatusJson(snap, json, cap)) FL_CHECK(wholeJson(json));
+    }
+}
+
+FL_TEST_CASE("wifi_portal - the setup page is plain ASCII") {
+    for (const char* p = portalHtml(); *p; ++p) FL_REQUIRE(static_cast<u8>(*p) < 0x80);
+}

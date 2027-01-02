@@ -85,7 +85,7 @@ If the workstation lacks a Wi-Fi radio, use an attached bench ESP32 (via `fbuild
 
 Modern firmware running `fl::net::WifiPortal` + `fl::net::Link` includes four self-healing layers (tracked in FastLED/FastLED#5895):
 
-1. **Eero 6 / Mesh STA Hygiene**: `WIFI_ALL_CHANNEL_SCAN`, `WIFI_CONNECT_AP_BY_SIGNAL`, `bssid_set=false`, `pmf_cfg={capable=true, required=false}`, `WIFI_PS_NONE`, dual-broadcast (subnet-directed + limited) beacons, and streaming full-spectrum AP scans (`esp_wifi_scan_get_ap_record`) that never truncate dense 80+ AP environments.
+1. **Eero 6 / Mesh STA Hygiene**: `WIFI_ALL_CHANNEL_SCAN`, `WIFI_CONNECT_AP_BY_SIGNAL`, `bssid_set=false`, `pmf_cfg={capable=true, required=false}`, `WIFI_PS_NONE`, dual-broadcast (subnet-directed + limited) beacons, and full-spectrum AP scans read one record at a time. A scan reads at most 128 access points on ESP-IDF 5.1 and later, and 18 on 5.0. The rest are dropped.
 2. **Zombie-Connected L3 Watchdog (`LinkHealthWatchdog`)**: `fl::net::Link` automatically feeds broker/SNTP poll health into `WifiPortal` via `platforms/esp/32/wifi_sta_lock.h` (and yields STA ownership while the portal/handoff is active). Sustained L3 failure escalates progressively:
    - **Level 1**: BSSID/PMKSA flush + reconnect
    - **Level 2**: Full `esp_wifi_stop()`/`esp_wifi_start()` radio cycle + failover to an alternate distinct saved SSID (`selectAlternateCandidate`)

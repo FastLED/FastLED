@@ -156,6 +156,19 @@ class StrWriter {
 
     size_t len() const FL_NO_EXCEPT { return mLen; }
 
+    // End a list row. Drops it unless it is whole and `tail` more characters fit.
+    bool closeRow(size_t row_start, size_t tail) FL_NO_EXCEPT {
+        if (appendChar('\x7d') && mLen + tail < mCap) return true;
+        rewind(row_start);
+        return false;
+    }
+
+    // Returns the length, or 0 and an empty string if the text did not fit.
+    size_t finish(const char* tail) FL_NO_EXCEPT {
+        if (!appendStr(tail)) rewind(0u);
+        return mLen;
+    }
+
     // Drop everything written after `len`.
     void rewind(size_t len) FL_NO_EXCEPT {
         if (!mBuf || len >= mLen) return;
@@ -431,7 +444,7 @@ inline fl::span<const char> portalHtmlSpan() FL_NO_EXCEPT {
         "function esc(s){return String(s||'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));}"
         "async function refreshStatus(){"
         "try{const r=await fetch('/api/status');const d=await r.json();"
-        "$('dev').textContent='FastLED · '+(d.device||'Device');"
+        "$('dev').textContent='FastLED \\u00b7 '+(d.device||'Device');"
         "$('shareRow').style.display=d.can_share?'':'none';"
         "$('ap').textContent='Setup AP: '+(d.ap_ssid||'');"
         "const p=$('st');p.className='pill '+(d.wifi?'ok':(d.err?'err':''));"
@@ -443,8 +456,8 @@ inline fl::span<const char> portalHtmlSpan() FL_NO_EXCEPT {
         "const box=$('saved');box.innerHTML='';"
         "if(!list.length){box.textContent='No saved networks yet.';return;}"
         "list.forEach(n=>{const row=document.createElement('div');row.className='net';"
-        "const left=document.createElement('div');left.textContent=String(n.ssid||'')+(n.last_good?' ★':'');"
-        "const sub=document.createElement('div');sub.className='dim';sub.textContent='Priority '+n.priority+(n.backed_off?' · backoff':'');"
+        "const left=document.createElement('div');left.textContent=String(n.ssid||'')+(n.last_good?' \\u2605':'');"
+        "const sub=document.createElement('div');sub.className='dim';sub.textContent='Priority '+n.priority+(n.backed_off?' \\u00b7 backoff':'');"
         "left.appendChild(sub);"
         "const btn=document.createElement('button');btn.className='btnSm';btn.textContent='Forget';btn.onclick=()=>doForget(n.ssid);"
         "row.appendChild(left);row.appendChild(btn);box.appendChild(row);});"
@@ -456,10 +469,10 @@ inline fl::span<const char> portalHtmlSpan() FL_NO_EXCEPT {
         "d=await (await fetch('/api/scan?cached=1')).json();}"
         "const box=$('nets');box.innerHTML='';"
         "(d.nets||[]).forEach(n=>{const b=document.createElement('div');b.className='net';"
-        "b.innerHTML='<span>'+esc(n.ssid)+'</span><span class=dim>'+(n.open?'Open':'WPA')+' · '+n.rssi+' dBm</span>';"
+        "b.innerHTML='<span>'+esc(n.ssid)+'</span><span class=dim>'+(n.open?'Open':'WPA')+' \\u00b7 '+n.rssi+' dBm</span>';"
         "b.onclick=()=>{$('ssid').value=n.ssid;$('pass').focus();};box.appendChild(b);});"
         "const pb=$('peers');const sibs=d.siblings||[];"
-        "pb.innerHTML=sibs.length?sibs.map(s=>'<div class=net><span>'+esc(s.name)+'</span><span class=dim>'+(s.needs_wifi?'Needs Wi-Fi':'Online '+esc(s.ip||''))+' · '+s.rssi+' dBm</span></div>').join(''):'No other FastLED devices detected nearby.';"
+        "pb.innerHTML=sibs.length?sibs.map(s=>'<div class=net><span>'+esc(s.name)+'</span><span class=dim>'+(s.needs_wifi?'Needs Wi-Fi':'Online '+esc(s.ip||''))+' \\u00b7 '+s.rssi+' dBm</span></div>').join(''):'No other FastLED devices detected nearby.';"
         "}catch(e){$('nets').textContent='Scan failed';}"
         "$('scanBtn').disabled=false;$('scanBtn').textContent='Scan 2.4 GHz Networks';}"
         "async function doSave(){const ssid=$('ssid').value;const pass=$('pass').value;const priority=parseInt($('prio').value,10)||150;"
@@ -636,6 +649,8 @@ bool CredentialTable::setShareAllowed(const char* ssid, bool allowed) FL_NO_EXCE
     }
     return false;
 }
+
+u8 clampShareHops(u8 hops) FL_NO_EXCEPT { return hops < kMaxShareHops ? hops : kMaxShareHops; }
 
 bool mayShareCredentials(const Options& opts, bool has_fleet_key) FL_NO_EXCEPT {
     return opts.enable_peer_sharing && has_fleet_key;
@@ -2301,8 +2316,7 @@ size_t formatStatusJson(const Snapshot& snap, char* out, size_t cap) FL_NO_EXCEP
     w.appendJsonString(snap.mIp);
     w.appendStr(",\"err\":");
     w.appendJsonString(snap.mLastError);
-    w.appendChar('}');
-    return w.len();
+    return w.finish("}");
 }
 
 size_t formatScanJson(bool scanning, fl::span<const ScanEntry> nets,
@@ -2311,12 +2325,12 @@ size_t formatScanJson(bool scanning, fl::span<const ScanEntry> nets,
     w.appendStr("{\"scanning\":");
     w.appendStr(scanning ? "true" : "false");
     w.appendStr(",\"nets\":[");
+    static constexpr char kSiblings[] = "],\"siblings\":[";
     bool first = true;
     for (size_t i = 0u; i < nets.size() && i < kMaxScanEntries; ++i) {
         if (nets[i].mSsid[0] == '\0') continue;
-        if (w.len() + 96u >= cap) break;
+        const size_t row_start = w.len();
         if (!first) w.appendChar(',');
-        first = false;
         w.appendStr("{\"ssid\":");
         w.appendJsonString(nets[i].mSsid);
         w.appendStr(",\"rssi\":");
@@ -2325,9 +2339,10 @@ size_t formatScanJson(bool scanning, fl::span<const ScanEntry> nets,
         w.appendU32(nets[i].mChannel);
         w.appendStr(",\"open\":");
         w.appendStr(nets[i].mOpen ? "true" : "false");
-        w.appendChar('}');
+        if (!w.closeRow(row_start, sizeof(kSiblings) + 1u)) break;
+        first = false;
     }
-    w.appendStr("],\"siblings\":[");
+    w.appendStr(kSiblings);
     bool first_p = true;
     const PeerInfo* pdata = peers.data();
     for (size_t i = 0u; i < peers.count(); ++i) {
@@ -2345,15 +2360,10 @@ size_t formatScanJson(bool scanning, fl::span<const ScanEntry> nets,
         w.appendStr(pdata[i].mNeedsWifi ? "true" : "false");
         w.appendStr(",\"shared\":");
         w.appendStr(pdata[i].mShared ? "true" : "false");
-        // Keep the row only if it is whole and "]}" and the NUL still fit.
-        if (!w.appendChar('}') || w.len() + 3u > cap) {
-            w.rewind(row_start);
-            break;
-        }
+        if (!w.closeRow(row_start, 2u)) break;
         first_p = false;
     }
-    w.appendStr("]}");
-    return w.len();
+    return w.finish("]}");
 }
 
 size_t formatPeersJson(const PeerTable& peers, char* out, size_t cap) FL_NO_EXCEPT {
@@ -2375,14 +2385,9 @@ size_t formatPeersJson(const PeerTable& peers, char* out, size_t cap) FL_NO_EXCE
         w.appendStr(pdata[i].mNeedsWifi ? "true" : "false");
         w.appendStr(",\"shared\":");
         w.appendStr(pdata[i].mShared ? "true" : "false");
-        // Keep the row only if it is whole and "]}" and the NUL still fit.
-        if (!w.appendChar('}') || w.len() + 3u > cap) {
-            w.rewind(row_start);
-            break;
-        }
+        if (!w.closeRow(row_start, 2u)) break;
     }
-    w.appendStr("]}");
-    return w.len();
+    return w.finish("]}");
 }
 
 size_t formatSavedNetworksJson(const CredentialTable& table, u32 now_ms,
@@ -2391,7 +2396,7 @@ size_t formatSavedNetworksJson(const CredentialTable& table, u32 now_ms,
     w.appendStr("{\"networks\":[");
     const NetworkRecord* data = table.data();
     for (size_t i = 0u; i < table.count(); ++i) {
-        if (w.len() + 96u >= cap) break;
+        const size_t row_start = w.len();
         if (i > 0u) w.appendChar(',');
         w.appendStr("{\"ssid\":");
         w.appendJsonString(data[i].mSsid);
@@ -2403,10 +2408,9 @@ size_t formatSavedNetworksJson(const CredentialTable& table, u32 now_ms,
         w.appendStr(table.isBackedOff(data[i], now_ms) ? "true" : "false");
         w.appendStr(",\"failures\":");
         w.appendU32(data[i].mConsecutiveFailures);
-        w.appendChar('}');
+        if (!w.closeRow(row_start, 2u)) break;
     }
-    w.appendStr("]}");
-    return w.len();
+    return w.finish("]}");
 }
 
 size_t formatBeaconJson(const char* device_name, const char* ip, i8 rssi,
@@ -2469,6 +2473,8 @@ void installKeys(PeerSession& s, Key32 root, bool initiator) FL_NO_EXCEPT {
     if (!initiator) deriveMeshKey(root, {}, "ack", s.mAck);
 }
 }
+
+PeerSessionTable::~PeerSessionTable() FL_NO_EXCEPT { clear(); }
 
 void PeerSessionTable::clear() FL_NO_EXCEPT {
     scrubMem(mSlots,sizeof(mSlots));
@@ -3181,6 +3187,8 @@ bool PeerHealScheduler::hasSignedSos(const char* name, u32 now_ms) const FL_NO_E
     return false;
 }
 
+void PeerHealScheduler::endPause() FL_NO_EXCEPT { mFailStreak = 0u; }
+
 bool PeerHealScheduler::isPaused(u32 now_ms) const FL_NO_EXCEPT {
     if (mFailStreak < 2u) return false;
     u32 pause = kPeerHealPauseBaseMs << (mFailStreak - 2u);
@@ -3708,6 +3716,14 @@ bool verifyBulletinSignature(fl::span<const u8, kFleetKeyBytes> fleet_key,
         fl::span<const u8>(static_cast<const u8*>(static_cast<const void*>(msg.mTagHex)), 8u));
     scrubMem(expected, sizeof(expected));
     return ok;
+}
+
+void BulletinSequence::restore(u16 stored) FL_NO_EXCEPT { mLast = mReserved = stored; }
+
+u16 BulletinSequence::reserve() FL_NO_EXCEPT {
+    mReserved = static_cast<u16>(mLast + kBulletinSeqBlock);
+    if (mReserved == 0u) mReserved = 1u;  // Zero means nothing stored
+    return mReserved;
 }
 
 u16 BulletinSequence::next() FL_NO_EXCEPT {

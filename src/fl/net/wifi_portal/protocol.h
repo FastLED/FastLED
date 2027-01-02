@@ -26,10 +26,10 @@ namespace wifi_portal {
 
 static constexpr size_t kMaxSsidLen = 32u;
 static constexpr size_t kMaxPassLen = 64u;
-static constexpr size_t kStatusBufCap = 512u;
+static constexpr size_t kStatusBufCap = 768u;
 static constexpr size_t kScanBufCap = 1280u;
 static constexpr size_t kPeersBufCap = 1024u;
-static constexpr size_t kNetworksBufCap = 768u;
+static constexpr size_t kNetworksBufCap = 896u;
 static constexpr size_t kPeerPostBufCap = 1600u;
 static constexpr size_t kChallengeBufCap = 320u;
 static constexpr size_t kBeaconBufCap = 512u;
@@ -91,7 +91,7 @@ static constexpr size_t kStoredChallenges = 3u;
 static constexpr u8 kMaxShareHops = 8u;                 // Largest hop count a handoff may carry
 
 /// Bring `Options::max_share_hops` into the range a handoff packet allows.
-inline u8 clampShareHops(u8 hops) FL_NO_EXCEPT { return hops < kMaxShareHops ? hops : kMaxShareHops; }
+u8 clampShareHops(u8 hops) FL_NO_EXCEPT;
 
 /// SSID prefix & suffix for idiomatic FastLED Setup AP discovery.
 /// Example: "FastLED-Kitchen-Setup", "FastLED-Demo-Setup".
@@ -561,7 +561,7 @@ void enqueueBulletin(fl::span<BulletinMessage> queue, size_t& count,
 class PeerSessionTable {
   public:
     PeerSessionTable() FL_NO_EXCEPT = default;
-    ~PeerSessionTable() FL_NO_EXCEPT { clear(); }
+    ~PeerSessionTable() FL_NO_EXCEPT;
     PeerSessionTable(const PeerSessionTable&) FL_NO_EXCEPT = delete;
     PeerSessionTable& operator=(const PeerSessionTable&) FL_NO_EXCEPT = delete;
     /// Write a CHALLENGE for `peer` at `ip` into `out`. Returns 0 if none may start.
@@ -796,7 +796,7 @@ class PeerHealScheduler {
     void noteSignedSos(u16 source_hash, u32 now_ms) FL_NO_EXCEPT;
     bool isPaused(u32 now_ms) const FL_NO_EXCEPT;
     /// New credentials were committed, so older failures say nothing.
-    void endPause() FL_NO_EXCEPT { mFailStreak = 0u; }
+    void endPause() FL_NO_EXCEPT;
 
     /// Record a heal attempt on `ap_ssid` (succeeded, failed, or evil-twin
     /// rejected) and apply exponential per-AP cooldown.
@@ -942,14 +942,10 @@ bool verifyBulletinSignature(fl::span<const u8, kFleetKeyBytes> fleet_key,
 class BulletinSequence {
   public:
     /// `stored` is the last value from `reserve()`, or 0.
-    void restore(u16 stored) FL_NO_EXCEPT { mLast = mReserved = stored; }
+    void restore(u16 stored) FL_NO_EXCEPT;
     bool needsReserve() const FL_NO_EXCEPT { return mLast == mReserved; }
     /// Take the next block. Store the result before calling `next()`.
-    u16 reserve() FL_NO_EXCEPT {
-        mReserved = static_cast<u16>(mLast + kBulletinSeqBlock);
-        if (mReserved == 0u) mReserved = 1u;  // Zero means nothing stored
-        return mReserved;
-    }
+    u16 reserve() FL_NO_EXCEPT;
     /// Never returns a number beyond the block, or 0 when it is used up.
     u16 next() FL_NO_EXCEPT;
 
