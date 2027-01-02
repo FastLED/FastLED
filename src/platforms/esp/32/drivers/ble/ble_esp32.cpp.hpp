@@ -6,6 +6,7 @@
 #pragma once
 
 #include "fl/net/ble.h"
+#include "fl/net/wifi.h"
 #include "platforms/esp/is_esp.h"
 
 #if FL_BLE_AVAILABLE && defined(FL_IS_ESP32)
@@ -24,6 +25,11 @@
 // NimBLE C headers (all ESP-IDF, no Arduino dependency)
 FL_EXTERN_C_BEGIN
 // IWYU pragma: begin_keep
+#if FL_WIFI_AVAILABLE
+#include <esp_wifi.h>
+// Weak: a Bluetooth-only sketch must not link the Wi-Fi driver for this.
+FL_LINK_WEAK esp_err_t esp_wifi_set_ps(wifi_ps_type_t type);
+#endif
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
@@ -342,6 +348,13 @@ TransportState* createTransport(const char* deviceName) FL_NO_EXCEPT {
     // Set static state pointer for on_sync callback (which has no void* arg)
     s_bleState = state;
 
+#if FL_WIFI_AVAILABLE
+    // Sharing the radio needs modem sleep. Without Wi-Fi there is nothing to
+    // set, and Bluetooth starts either way.
+    if (esp_wifi_set_ps != nullptr) {
+        (void)esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    }
+#endif
     // Initialize NimBLE stack (IDF 5+ API)
     int rc = nimble_port_init();
     if (rc != 0) {

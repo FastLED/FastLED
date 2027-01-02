@@ -13,6 +13,8 @@
 
 #ifdef FL_WORLD_CLOCK_HAS_PLATFORM_IMPL
 
+#include "platforms/esp/32/net/wifi_sta_config.hpp"
+
 // Pure ESP-IDF headers (never include Arduino.h in src/platforms/esp/)
 // IWYU pragma: begin_keep
 #include <esp_event.h>
@@ -293,6 +295,7 @@ inline bool ensureWifiStaStarted(const char* ssid,
     }
     if (ssid && ssid[0] != '\0') {
         wifi_config_t cfg = {};
+        preferStrongestWifiAp(cfg.sta);
         const size_t slen = fl::strlen(ssid);
         const size_t scopy = slen < sizeof(cfg.sta.ssid) ? slen : sizeof(cfg.sta.ssid);
         fl::memcpy(cfg.sta.ssid, ssid, scopy);
@@ -302,13 +305,31 @@ inline bool ensureWifiStaStarted(const char* ssid,
                 plen < sizeof(cfg.sta.password) ? plen : sizeof(cfg.sta.password);
             fl::memcpy(cfg.sta.password, pass, pcopy);
         }
-        if (esp_wifi_set_config(WIFI_IF_STA, &cfg) != ESP_OK) {
-            return false;
+        const esp_err_t configError = esp_wifi_set_config(WIFI_IF_STA, &cfg);
+        volatile u8 *bytes = reinterpret_cast<volatile u8 *>(&cfg); // ok reinterpret cast - scrub credential copy
+        for (size_t i = 0; i < sizeof(cfg); ++i) { bytes[i] = 0; }
+        if (configError != ESP_OK) { return false; }
+    } else {
+        wifi_config_t saved = {};
+        // Best effort: the saved network still works with the old scan settings.
+        if (esp_wifi_get_config(WIFI_IF_STA, &saved) == ESP_OK) {
+            const bool changed = saved.sta.scan_method != WIFI_ALL_CHANNEL_SCAN ||
+                                 saved.sta.sort_method != WIFI_CONNECT_AP_BY_SIGNAL;
+            preferStrongestWifiAp(saved.sta);
+            if (changed) { (void)esp_wifi_set_config(WIFI_IF_STA, &saved); }
         }
+        volatile u8 *bytes = reinterpret_cast<volatile u8 *>(&saved); // ok reinterpret cast - scrub credential copy
+        for (size_t i = 0; i < sizeof(saved); ++i) { bytes[i] = 0; }
     }
+    u16 inactive_seconds = 0;
+    const bool station_was_stopped =
+        esp_wifi_get_inactive_time(WIFI_IF_STA, &inactive_seconds) == ESP_ERR_WIFI_NOT_STARTED;
     err = esp_wifi_start();
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         return false;
+    }
+    if (station_was_stopped && err == ESP_OK) {
+        applyWifiStationPowerDefault();
     }
     (void)esp_wifi_connect();
     return true;

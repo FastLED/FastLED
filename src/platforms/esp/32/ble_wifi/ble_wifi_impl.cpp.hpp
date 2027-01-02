@@ -19,6 +19,8 @@
 
 #ifdef FL_BLE_WIFI_HAS_PLATFORM_IMPL
 
+#include "platforms/esp/32/net/wifi_sta_config.hpp"
+
 // Pure ESP-IDF & NimBLE C headers (never include Arduino.h under src/platforms/esp/)
 // IWYU pragma: begin_keep
 #include <esp_event.h>
@@ -976,9 +978,13 @@ class Esp32BleWifiImpl : public IBleWifi {
             br.mNimbleSynced = false;
         }
 
-        esp_err_t ret = nimble_port_init();
+        // NimBLE initialization enables the controller; coexistence needs modem sleep.
+        esp_err_t ret = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+        if (ret == ESP_OK) {
+            ret = nimble_port_init();
+        }
         if (ret != ESP_OK) {
-            FL_WARN("[BleWifi] nimble_port_init failed err=" << static_cast<i32>(ret));
+            FL_WARN("[BleWifi] Bluetooth start failed err=" << static_cast<i32>(ret));
             fl::unique_lock<fl::mutex> lock{br.mBridgeMutex};
             if (br.mActive.get() == st.get()) {
                 br.mActive.reset();
@@ -1129,6 +1135,7 @@ class Esp32BleWifiImpl : public IBleWifi {
 
         // Build candidate wifi_config_t
         wifi_config_t cand_cfg = {};
+        preferStrongestWifiAp(cand_cfg.sta);
         const size_t slen = fl::strlen(creds.mSsid);
         const size_t plen = fl::strlen(creds.mPassword);
         fl::memcpy(cand_cfg.sta.ssid, creds.mSsid,
