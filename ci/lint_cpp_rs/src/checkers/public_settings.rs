@@ -118,8 +118,9 @@ impl FileContentChecker for PublicSettingsPatternChecker {
             }
 
             let code = split_line_comment(line);
-            let opens = code.matches('{').count();
-            let closes = code.matches('}').count();
+            let scope_code = blank_literal_contents(code);
+            let opens = scope_code.matches('{').count();
+            let closes = scope_code.matches('}').count();
 
             if opens > 0 {
                 let first_kind = classify_scope_open(code.trim(), &scope_stack);

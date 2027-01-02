@@ -210,7 +210,7 @@ fn scan_namespace_scope_decls(file_content: &FileContent) -> Vec<NamespaceScopeD
         let opens_extern_c = trimmed.contains("extern \"C\"") && trimmed.contains('{');
 
         // Now walk braces in the code-part-of-line to update depth.
-        for ch in code.chars() {
+        for ch in blank_literal_contents(&code).chars() {
             match ch {
                 '{' => {
                     depth += 1;

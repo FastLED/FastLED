@@ -355,8 +355,9 @@ impl FileContentChecker for StaticInHeaderChecker {
             }
 
             let code_part = split_line_comment(line);
-            let open_braces = code_part.matches('{').count() as isize;
-            let close_braces = code_part.matches('}').count() as isize;
+            let scope_code = blank_literal_contents(code_part);
+            let open_braces = scope_code.matches('{').count() as isize;
+            let close_braces = scope_code.matches('}').count() as isize;
 
             if code_part.contains("template") && regex_template().is_match(code_part) {
                 in_template_function = true;

@@ -49,7 +49,7 @@ impl FileContentChecker for EnumClassChecker {
                 }
             }
 
-            for ch in code_part.chars() {
+            for ch in blank_literal_contents(code_part).chars() {
                 if ch == '{' {
                     if pending_class_struct {
                         class_struct_enter_depths.push(brace_depth);
@@ -205,7 +205,8 @@ impl FileContentChecker for LoggingInIramChecker {
             return Vec::new();
         }
 
-        let cleaned_content = strip_comments_preserving_lines(&file_content.lines);
+        let cleaned_content =
+            blank_literals_preserving_lines(&strip_comments_preserving_lines(&file_content.lines));
         let mut violations = Vec::new();
 
         for function_match in regex_iram_function().captures_iter(&cleaned_content) {

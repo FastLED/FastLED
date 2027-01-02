@@ -280,8 +280,21 @@ fn namespace_include_message(
     }
 }
 
+/// `code` with string and character literal contents blanked, so that braces
+/// used as data (`'}'`, `"{"`) do not count as scope braces.
+fn blank_literal_contents(code: &str) -> String {
+    strip_string_literals(&mask_raw_strings(code))
+}
+
+fn blank_literals_preserving_lines(code: &str) -> String {
+    code.split('\n')
+        .map(blank_literal_contents)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn namespace_braces_are_balanced(lines: &[String]) -> bool {
-    let stripped = strip_comments_preserving_lines(lines);
+    let stripped = blank_literals_preserving_lines(&strip_comments_preserving_lines(lines));
     stripped.matches('{').count() == stripped.matches('}').count()
 }
 
@@ -300,8 +313,9 @@ fn namespace_include_thorough_violations(lines: &[String]) -> Vec<(usize, String
             continue;
         }
 
-        let open_braces = line_no_comments.matches('{').count();
-        let close_braces = line_no_comments.matches('}').count();
+        let scope_code = blank_literal_contents(line_no_comments);
+        let open_braces = scope_code.matches('{').count();
+        let close_braces = scope_code.matches('}').count();
 
         if stripped.contains("using namespace")
             && regex_namespace_include_using().is_match(stripped)

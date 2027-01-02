@@ -152,7 +152,7 @@ impl FileContentChecker for CtypeGlobalChecker {
                 fl_namespace_depth += 1;
                 brace_depth_at_fl_namespace.push(brace_depth);
             }
-            for ch in code_part.chars() {
+            for ch in blank_literal_contents(code_part).chars() {
                 if ch == '{' {
                     brace_depth += 1;
                 } else if ch == '}' {
