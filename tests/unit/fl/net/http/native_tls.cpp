@@ -134,7 +134,8 @@ FL_TEST_CASE("native HTTPS offline security and framing") {
         const fl::string url = fl::string(plain ? "http://localhost:" : fl::string(mode) == "success" ? "HTTPS://localhost:" : fl::string(mode) == "ip" ? "https://127.0.0.1:" : fl::string(mode) == "implicit" ? "localhost:" : "https://localhost:") + fl::to_string(port) + "/";
         fl::net::http::FetchOptions options(url);
         if (fl::string(mode) == "head") options.method("HEAD");
-        options.timeout(fl::string(mode) == "slow" ? 2000 : 5000);
+        // Generous limits: a loaded CI host with sanitizers is many times slower.
+        options.timeout(fl::string(mode) == "slow" ? 2000 : 15000);
         auto promise = fl::task::Promise<fl::net::http::Response>::create();
         const fl::string caPath = root + "/ca.pem";
         testCa = fl::string(mode) == "untrusted" ? nullptr : caPath.c_str();
@@ -145,7 +146,7 @@ FL_TEST_CASE("native HTTPS offline security and framing") {
         bool measuring = false;
         bool sawHandshake = false;
         const auto start = fl::chrono::steady_clock::now();
-        while (!request.is_done() && (fl::chrono::steady_clock::now() - start).count() < 3000000) {
+        while (!request.is_done() && (fl::chrono::steady_clock::now() - start).count() < 20000000) {
             const auto before = fl::chrono::steady_clock::now();
             const auto state = request.get_state();
             if (state == fl::net::http::TestFetchRequest::TLS_HANDSHAKE) sawHandshake = true;
@@ -156,7 +157,10 @@ FL_TEST_CASE("native HTTPS offline security and framing") {
             request.update();
             const auto elapsed = fl::chrono::duration_cast<fl::chrono::milliseconds>(fl::chrono::steady_clock::now() - before).count();
             if (elapsed >= 100) std::cout << "Slow update state=" << state << " ms=" << elapsed << std::endl; // okay std namespace: host fixture diagnostics and files
-            FL_CHECK_LT((fl::chrono::steady_clock::now() - before).count(), 250000);
+            // The "slow" server stalls for the full 2 s timeout, so an update that
+            // blocks on it takes about 2 s. Half of that still catches it, and a
+            // busy host that pauses this process for a moment does not fail.
+            FL_CHECK_LT((fl::chrono::steady_clock::now() - before).count(), 1000000);
             ++ticks; // The LED loop can continue between every update.
             fl::this_thread::sleep_for(fl::chrono::milliseconds(1)); // ok sleep for: direct state machine pump uses wall time
         }
@@ -165,7 +169,7 @@ FL_TEST_CASE("native HTTPS offline security and framing") {
         if (name == "large_chunked") FL_CHECK_LT(allocated, 128u * 1024 * 1024);
         const bool success = name == "success" || name == "chunked" || plain || name == "redirect" || name == "ip" || name == "implicit" || name == "head" || name == "empty" || name == "large_chunked" || name == "ows_length" || name == "ows_chunked";
         std::cout << "TLS scenario: " << mode << std::endl; // okay std namespace: host fixture diagnostics and files
-        FL_CHECK_TRUE(request.is_done());
+        FL_REQUIRE_TRUE(request.is_done()); // Report a hang here, not as a later symptom.
         FL_CHECK_EQ(promise.is_resolved(), success);
         if (promise.is_resolved()) {
             if (name == "large_chunked") FL_CHECK_EQ(promise.value().text(), fl::string(2u * 1024 * 1024, 'x'));

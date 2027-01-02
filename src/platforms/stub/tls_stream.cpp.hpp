@@ -94,15 +94,19 @@ private:
         if (mApi->SSL_CTX_ctrl(mContext, 123, 0x0303, nullptr) != 1) {
             mError = "HTTPS needs TLS 1.2 or newer"; return false;
         }
-        if (mApi->SSL_CTX_set_default_verify_paths(mContext) != 1) {
-            mError = "HTTPS CA store could not be loaded"; return false;
-        }
 #ifdef FL_NATIVE_TLS_TEST_CA
-        // This expression exists only in the test's separately compiled copy.
-        if (!mTestCa.empty() && mApi->SSL_CTX_load_verify_locations(mContext, mTestCa.c_str(), nullptr) != 1) {
+        // Only in the test's separately compiled copy. A test CA replaces the
+        // system store: loading that takes seconds under a sanitizer.
+        const bool system_store = mTestCa.empty();
+        if (!system_store && mApi->SSL_CTX_load_verify_locations(mContext, mTestCa.c_str(), nullptr) != 1) {
             mError = "HTTPS test CA could not be loaded"; return false;
         }
+#else
+        const bool system_store = true;
 #endif
+        if (system_store && mApi->SSL_CTX_set_default_verify_paths(mContext) != 1) {
+            mError = "HTTPS CA store could not be loaded"; return false;
+        }
         mSsl = mApi->SSL_new(mContext);
         if (!mSsl || mApi->SSL_set_fd(mSsl, fd) != 1) {
             mError = "HTTPS socket setup failed"; return false;

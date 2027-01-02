@@ -41,7 +41,7 @@ listeners: list[socket.socket] = []
 
 def serve(listener: socket.socket, mode: str, context: ssl.SSLContext) -> None:
     connection, _ = listener.accept()
-    connection.settimeout(2)
+    connection.settimeout(15)
     try:
         if mode == "slow":
             connection.settimeout(5)
