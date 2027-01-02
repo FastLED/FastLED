@@ -158,7 +158,7 @@ class StrWriter {
 
     // End a list row. Drops it unless it is whole and `tail` more characters fit.
     bool closeRow(size_t row_start, size_t tail) FL_NO_EXCEPT {
-        if (appendChar('\x7d') && mLen + tail < mCap) return true;
+        if (appendChar('}') && mLen + tail < mCap) return true;
         rewind(row_start);
         return false;
     }
@@ -365,16 +365,16 @@ class JsonScanner {
             bool trunc = false;
             return readString(nullptr, 0u, trunc);
         }
-        if (ch == '\x7b') {
+        if (ch == '{') {
             ++mPos;
-            if (consume('\x7d')) return true;
+            if (consume('}')) return true;
             while (true) {
                 bool trunc = false;
                 if (!readString(nullptr, 0u, trunc) || !consume(':') ||
                     !skipValue(depth + 1)) {
                     return false;
                 }
-                if (consume('\x7d')) return true;
+                if (consume('}')) return true;
                 if (!consume(',')) return false;
             }
         }
@@ -388,7 +388,7 @@ class JsonScanner {
             }
         }
         while (mPos < mLen && !isSpace(mData[mPos]) &&
-               mData[mPos] != ',' && mData[mPos] != '\x7d' && mData[mPos] != ']') {
+               mData[mPos] != ',' && mData[mPos] != '}' && mData[mPos] != ']') {
             ++mPos;
         }
         return true;
@@ -2020,7 +2020,7 @@ size_t WifiChallenge::issue(MeshKey key, const char* name, const char* client,
     const int n = fl::snprintf(out.data(), out.size(),
         "{\"name\":\"%s\",\"client\":\"%s\",\"nonce\":\"%s\",\"auth\":\"fl-mesh-2\",\"proof\":\"%s\"}",
         name, client, nonce, proof);
-    if (n <= 0 || static_cast<size_t>(n) >= out.size() || out[n-1] != '\x7d') return 0;
+    if (n <= 0 || static_cast<size_t>(n) >= out.size() || out[n-1] != '}') return 0;
     copyStr(mName, sizeof(mName), name);
     copyStr(mClient, sizeof(mClient), client);
     copyStr(mNonce, sizeof(mNonce), nonce);
@@ -2118,13 +2118,13 @@ bool parseWifiPostJson(fl::span<const u8> payload, Credentials& out,
     }
     const char* raw = static_cast<const char*>(static_cast<const void*>(payload.data()));
     JsonScanner sc(raw, payload.size());
-    if (!sc.consume('\x7b')) {
+    if (!sc.consume('{')) {
         copyStr(err_buf, err_cap, "invalid json");
         return false;
     }
     bool saw_ssid = false;
     bool trunc = false;
-    if (!sc.consume('\x7d')) {
+    if (!sc.consume('}')) {
         while (true) {
             char key[24] = {};
             if (!sc.readString(key, sizeof(key), trunc) || !sc.consume(':')) {
@@ -2173,7 +2173,7 @@ bool parseWifiPostJson(fl::span<const u8> payload, Credentials& out,
                     return false;
                 }
             }
-            if (sc.consume('\x7d')) break;
+            if (sc.consume('}')) break;
             if (!sc.consume(',')) {
                 copyStr(err_buf, err_cap, "malformed json");
                 return false;
@@ -2197,13 +2197,13 @@ bool parseForgetPostJson(fl::span<const u8> payload, char* ssid_out, size_t ssid
     }
     const char* raw = static_cast<const char*>(static_cast<const void*>(payload.data()));
     JsonScanner sc(raw, payload.size());
-    if (!sc.consume('\x7b')) {
+    if (!sc.consume('{')) {
         copyStr(err_buf, err_cap, "invalid json");
         return false;
     }
     bool saw = false;
     bool trunc = false;
-    if (!sc.consume('\x7d')) {
+    if (!sc.consume('}')) {
         while (true) {
             char key[16] = {};
             if (!sc.readString(key, sizeof(key), trunc) || !sc.consume(':')) {
@@ -2220,7 +2220,7 @@ bool parseForgetPostJson(fl::span<const u8> payload, char* ssid_out, size_t ssid
                 copyStr(err_buf, err_cap, "bad value");
                 return false;
             }
-            if (sc.consume('\x7d')) break;
+            if (sc.consume('}')) break;
             if (!sc.consume(',')) {
                 copyStr(err_buf, err_cap, "malformed json");
                 return false;
@@ -2497,10 +2497,10 @@ bool parseBeaconJson(fl::span<const u8> payload, BeaconMessage& out) FL_NO_EXCEP
     if (payload.empty()) return false;
     const char* raw = static_cast<const char*>(static_cast<const void*>(payload.data()));
     JsonScanner sc(raw, payload.size());
-    if (!sc.consume('\x7b')) return false;
+    if (!sc.consume('{')) return false;
     bool valid_type = false;
     bool trunc = false;
-    if (!sc.consume('\x7d')) {
+    if (!sc.consume('}')) {
         while (true) {
             char key[16] = {};
             if (!sc.readString(key, sizeof(key), trunc) || !sc.consume(':')) return false;
@@ -2521,7 +2521,7 @@ bool parseBeaconJson(fl::span<const u8> payload, BeaconMessage& out) FL_NO_EXCEP
             } else {
                 if (!sc.skipValue()) return false;
             }
-            if (sc.consume('\x7d')) break;
+            if (sc.consume('}')) break;
             if (!sc.consume(',')) return false;
         }
     }
@@ -3348,7 +3348,7 @@ using Action = MeshAction;
 
 size_t packetSize(int n, fl::span<char> out) FL_NO_EXCEPT {
     // fl::snprintf can return bytes stored even on truncation.
-    return n > 0 && static_cast<size_t>(n) < out.size() && out[n-1] == '\x7d'
+    return n > 0 && static_cast<size_t>(n) < out.size() && out[n-1] == '}'
                ? static_cast<size_t>(n) : 0;
 }
 
