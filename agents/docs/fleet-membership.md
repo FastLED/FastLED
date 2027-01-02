@@ -32,9 +32,11 @@ firmware updates.
    network, plain text or a skipped check. The setup page answers only on the
    setup network, never on the normal Wi-Fi.
 6. **Every action between members carries its own proof.** Full rights do not
-   mean trusting whatever arrives. Check that a member sent the message, that it is meant for
-   this controller and that it is not a replay. The setup page is the one
-   exception: there, joining the setup network with its password is the proof.
+   mean trusting whatever arrives. Check that a member sent the message, that it
+   is meant for this controller and that it is not a replay. The setup page is
+   the one exception: there, joining the setup network with its password is the
+   proof. It must still refuse a change that another website made the browser
+   send.
 7. **Traffic between members is encrypted.** This includes credentials, messages
    and firmware, because sketches can contain passwords. Nothing turns it off.
    The one exception is discovery: the announcements controllers use to find
@@ -91,6 +93,7 @@ This policy is the target. The code does not meet all of it yet.
 | Key check, encrypted credential sharing and messages | In review, [#5892](https://github.com/FastLED/FastLED/pull/5892) |
 | Setup password from the fleet key | Planned for #5892. The setup network is open there today |
 | Setup page only on the setup network | Planned for #5892 |
+| Setup page refuses requests from other websites | Planned for #5892 |
 | Discovery beacons and SSID bulletins | In review, #5892. Beacons are plain text and unsigned. Bulletins are signed but not encrypted. One can be replayed to a receiver that has restarted, so rule 6 is not fully met. An unsigned request for credentials (SOS) can only start a scan |
 | Updates between members | Not started |
 | Replacing the fleet key on every member | Not designed. Each controller has to be given the new key |
