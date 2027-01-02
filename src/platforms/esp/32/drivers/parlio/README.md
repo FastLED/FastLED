@@ -7,7 +7,7 @@ for clocked ones (APA102, SK9822, WS2801).
 | Chip | Data lines | Checked on hardware |
 |---|---:|---|
 | ESP32-C6 | 16 | yes, with `bash autoresearch esp32c6 --parlio --wire-check` |
-| ESP32-P4 | 16 | not since these limits were measured |
+| ESP32-P4 | 16 | clockless strips, with `bash autoresearch esp32p4 --parlio --wire-check` |
 | ESP32-H2, ESP32-C5 | 8 | no |
 
 Other ESP32 chips have no PARLIO unit that FastLED can use.

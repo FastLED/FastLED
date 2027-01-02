@@ -13,7 +13,8 @@ outside the window of its own frame goes unseen.
 
 Strips that do not fit one transfer together are sent in groups. For those the
 capture spans the whole frame, once for every strip, so that a pulse on a strip
-that is waiting for its turn is found as well.
+that is waiting for its turn is found as well. An ESP32-P4 does not make groups:
+there, several strips go out in pieces together (FastLED#5810).
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
 
 # Pass limit from the issue. A normal bit is LOW for about 1.1 us at most.
 MAX_LOW_NS = 10_000
+WINDOW_STEP_US = 10_000  # kWindowStepUs on the device
 ROUNDS = 5  # passes over all capture windows of a frame
 CLOCKED_FRAMES = 20
 # WS2801 has no start or end frame. It latches when the clock rests for 500 us,
@@ -40,9 +42,38 @@ CLOCKED_FRAMES = 20
 WS2801_MAX_LOW_NS = 250_000
 RPC_TIMEOUT_S = 30.0
 
-# ESP32-C6 GPIOs for the strips that are not captured. Flash, USB and the boot
-# button are left out. Two more than needed, since TX and RX may be among them.
-SPARE_PINS = (2, 3, 6, 7, 10, 11, 18, 19, 20, 21, 22, 23, 15, 16, 17, 0, 1)
+
+@dataclass(frozen=True)
+class WireChip:
+    # GPIOs for the strips that are not captured. Flash, USB and boot pins are
+    # left out. Two more than needed, since TX and RX may be among them.
+    spare_pins: tuple[int, ...]
+    # Samples / 8 to ignore at the start of a window: what the receiver still
+    # holds from the window before it.
+    skip_bytes: int
+    # False: strips that are too long for one transfer go out in pieces together.
+    splits_groups: bool = True
+    # False: the capture of ``parlioClockedCheck`` does not work on the chip.
+    clocked: bool = True
+
+
+C6 = WireChip(
+    (2, 3, 6, 7, 10, 11, 18, 19, 20, 21, 22, 23, 15, 16, 17, 0, 1), skip_bytes=64
+)
+# Measured: up to 192 bytes every window after a cut-off one begins with old
+# samples, at 256 some do, at 512 none (40 of 40 and 270 of 270 windows correct).
+P4 = WireChip(
+    (1, 2, 3, 4, 20, 21, 22, 23, 26, 27, 32, 33, 46, 47, 48, 0, 5, 6),
+    skip_bytes=512,
+    splits_groups=False,
+    # It returned the samples of the case before: 17,224 clock edges in a frame
+    # of 3,360 that followed one of 17,216.
+    clocked=False,
+)
+
+
+def chip_for(environment: str | None) -> WireChip:
+    return P4 if "esp32p4" in (environment or "").lower() else C6
 
 
 @dataclass(frozen=True)
@@ -115,6 +146,21 @@ CASES = (
     WireCase(300, take_pin=True),
 )
 
+# A P4 takes its DMA buffers from PSRAM too, which `max_block` does not limit, so
+# those cases would not test what they name. Instead: frames of 3 pieces, which
+# are all queued at once, and of 6 and 7, which are refilled by an interrupt.
+P4_CASES = (
+    *(case for case in CASES if not case.max_block),
+    WireCase(256, lanes=16, span_ms=15, one_transfer=False),
+    WireCase(512, lanes=16, span_ms=23, one_transfer=False),
+    WireCase(700, lanes=9, span_ms=28, one_transfer=False),
+    WireCase(700, lanes=16, span_ms=28, one_transfer=False),
+)
+
+
+def cases_for(chip: WireChip) -> tuple[WireCase, ...]:
+    return CASES if chip.splits_groups else P4_CASES
+
 
 @dataclass(frozen=True)
 class ClockedCase:
@@ -169,7 +215,15 @@ def block_needed(case: WireCase) -> int:
     return case.leds * 24 * width + case.leds * 3 * case.lanes + 1024
 
 
-def evaluate(case: WireCase, result: JsonObject, watch: int = 0) -> WireVerdict:
+def skip_bytes(case: WireCase, chip: WireChip) -> int:
+    """A frame seen in one window follows no cut-off one, and needs its head."""
+    one_window = case.span_ms == 0 and case.leds * 24 * 1.225 < WINDOW_STEP_US
+    return C6.skip_bytes if one_window else chip.skip_bytes
+
+
+def evaluate(
+    case: WireCase, result: JsonObject, watch: int = 0, chip: WireChip = C6
+) -> WireVerdict:
     label = f"{case.lanes} x {case.leds} LEDs"
     if case.counts:
         label = f"{'+'.join(str(n) for n in case.counts)} LEDs"
@@ -223,16 +277,19 @@ def evaluate(case: WireCase, result: JsonObject, watch: int = 0) -> WireVerdict:
         ok = fewest == most == 1 or (short and fewest > 1)
     else:
         ok = fewest > 1
-    # Only the pieces of one strip have a gap between them.
-    if case.one_transfer or case.lanes > 1:
+    # Only pieces have a gap between them. Groups do not.
+    grouped = case.lanes > 1 and (chip.splits_groups or case.mixed)
+    if case.one_transfer or grouped:
         ok = ok and 0 <= low_ns < MAX_LOW_NS
     return WireVerdict(ok, summary)
 
 
-def extra_pins(case: WireCase, tx: int | None, rx: int | None) -> list[int]:
+def extra_pins(
+    case: WireCase, tx: int | None, rx: int | None, chip: WireChip = C6
+) -> list[int]:
     """Pins for the strips besides TX. Raises if there are too few."""
     needed = case.lanes - 1
-    pins = [pin for pin in SPARE_PINS if pin not in (tx, rx)][:needed]
+    pins = [pin for pin in chip.spare_pins if pin not in (tx, rx)][:needed]
     if len(pins) < needed:
         raise ValueError(f"{case.lanes} strips need {needed} spare pins")
     return pins
@@ -283,6 +340,7 @@ async def run_wire_check(
     """Run every case. True = pass."""
     print("\nPARLIO wire check (FastLED#5803)")
     tx, rx = ctx.effective_tx_pin, ctx.effective_rx_pin
+    chip = chip_for(ctx.final_environment)
     passed = True
 
     def judge(verdict: WireVerdict) -> bool:
@@ -294,8 +352,8 @@ async def run_wire_check(
         )
         return verdict.ok
 
-    for case in CASES:
-        lane_pins: list[JsonValue] = [*extra_pins(case, tx, rx)]
+    for case in cases_for(chip):
+        lane_pins: list[JsonValue] = [*extra_pins(case, tx, rx, chip)]
         for watch in range(case.lanes if case.span_ms and not case.mixed else 1):
             response = await client.send(
                 "parlioWireCheck",
@@ -310,12 +368,18 @@ async def run_wire_check(
                     "maxBlock": case.max_block,
                     "mixedTiming": case.mixed,
                     "takePin": case.take_pin,
+                    "skipBytes": skip_bytes(case, chip),
                 },
                 timeout=RPC_TIMEOUT_S,
             )
-            verdict = evaluate(case, as_object(cast(JsonValue, response.data)), watch)
+            verdict = evaluate(
+                case, as_object(cast(JsonValue, response.data)), watch, chip
+            )
             passed = judge(verdict) and passed
-    clock_pin, data_pin = extra_pins(WireCase(1, lanes=3), tx, rx)
+    if not chip.clocked:
+        qctx.emit("PARLIO WIRE clocked cases NOT RUN: no working capture on this chip")
+        return passed
+    clock_pin, data_pin = extra_pins(WireCase(1, lanes=3), tx, rx, chip)
     for clocked in CLOCKED_CASES:
         response = await client.send(
             "parlioClockedCheck",

@@ -7,13 +7,17 @@ import pytest
 from ci.autoresearch.args import Args
 from ci.autoresearch.context import display_longest_low
 from ci.autoresearch.parlio_wire import (
-    CASES,
-    SPARE_PINS,
+    C6,
+    P4,
     ClockedCase,
     WireCase,
+    WireChip,
+    cases_for,
+    chip_for,
     evaluate,
     evaluate_clocked,
     extra_pins,
+    skip_bytes,
 )
 from ci.autoresearch.test_rmt_wifi_stress import mode_error
 from ci.util.json_types import JsonObject
@@ -109,13 +113,44 @@ def test_an_empty_line_says_why() -> None:
     assert "driven 0" in dead.message
 
 
-def test_every_case_has_its_pins_and_lengths() -> None:
-    assert len(set(SPARE_PINS)) == len(SPARE_PINS)
-    for case in CASES:
-        for tx, rx in ((1, 0), (0, 1), (2, 3), (15, 23)):
-            pins = extra_pins(case, tx, rx)
+@pytest.mark.parametrize("chip", [C6, P4])
+def test_every_case_has_its_pins_and_lengths(chip: WireChip) -> None:
+    assert len(set(chip.spare_pins)) == len(chip.spare_pins)
+    for case in cases_for(chip):
+        for tx, rx in ((1, 0), (0, 1), (2, 3), (5, 6), (15, 23)):
+            pins = extra_pins(case, tx, rx, chip)
             assert not {tx, rx} & set(pins)
         assert not case.counts or len(case.counts) == case.lanes
+
+
+def test_a_p4_skips_old_samples_but_keeps_the_head_of_a_short_frame() -> None:
+    assert skip_bytes(WireCase(1000), P4) == 512
+    assert skip_bytes(WireCase(169, lanes=9, span_ms=40), P4) == 512
+    assert skip_bytes(WireCase(308), P4) == 64
+    assert {skip_bytes(case, C6) for case in cases_for(C6)} == {64}
+
+
+def test_strips_sent_in_pieces_on_a_p4_report_their_gap_but_need_correct_data() -> None:
+    assert chip_for("esp32p4") is P4
+    assert chip_for("esp32c6") is chip_for(None) is C6
+    wide = WireCase(256, lanes=16, span_ms=15, one_transfer=False)
+    assert wide in cases_for(P4)
+    pieces: JsonObject = {
+        "minTransfers": 3,
+        "maxTransfers": 3,
+        "longestLowNs": 29_500,
+    }
+    verdict = evaluate(wide, _result(**pieces), chip=P4)
+    assert verdict.ok
+    assert "29.5 us" in verdict.message
+    assert not evaluate(wide, _result(**pieces)).ok  # a C6 sends groups
+    assert not evaluate(wide, _result(goodWindows=19, **pieces), chip=P4).ok
+    assert not evaluate(wide, _result(), chip=P4).ok  # was not in pieces
+    fits = WireCase(169, lanes=9, span_ms=40)
+    assert not evaluate(fits, _result(longestLowNs=10_000), chip=P4).ok
+    timings = WireCase(100, lanes=2, span_ms=20, one_transfer=False, mixed=True)
+    groups: JsonObject = {**pieces, "minTransfers": 2, "maxTransfers": 2}
+    assert not evaluate(timings, _result(**groups), chip=P4).ok
 
 
 def test_a_frame_that_ended_late_fails() -> None:
