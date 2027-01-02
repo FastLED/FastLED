@@ -35,7 +35,10 @@ struct WifiStaJoin {
     bool started() FL_NO_EXCEPT {
         if (mPreparing && mPendingStarts == 1) { return false; }
         if (mPendingStarts == 0) {
-            if (mPendingStops == 0) { mBlocked = false; }
+            if (mPendingStops == 0) {
+                mBlocked = false;
+                mRequested = false;
+            }
             return false;
         }
         --mPendingStarts;
@@ -49,6 +52,9 @@ struct WifiStaJoin {
     }
 
     void stopped() FL_NO_EXCEPT {
+        if (mPendingStops == 0 && mPendingStarts == 0) {
+            mRequested = false;
+        }
         if (mPendingStops != 0) {
             --mPendingStops;
         }
