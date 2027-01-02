@@ -181,9 +181,22 @@ def test_checks_beside_the_build_still_fail_the_job() -> None:
     # No two of them may change the Python environment at the same time.
     sync = next(step for step in steps if step.get("id") == "sync")
     assert "UV_NO_SYNC=1" in sync["run"]
-    report = steps[names.index("Results by part")]["env"]
-    for name in checks:
-        assert f"${{{{ steps.{name}.outcome }}}}" in report.values(), name
+    report = steps[names.index("Results by part")]["env"].values()
+    for name, step in checks.items():
+        # A skipped background step has no outcome, so each one that can be
+        # skipped on Linux needs the reason of its `if` spelled out.
+        condition = step.get("if", "").removeprefix("runner.os == 'Linux'")
+        condition = condition.removeprefix(" && ")
+        skips = {
+            "": "",
+            "!inputs.full-suite": "inputs.full-suite",
+            f"steps.plan.outputs.{name} != 'skip'": (
+                f"steps.plan.outputs.{name} == 'skip'"
+            ),
+        }
+        reason = skips[condition]
+        fallback = f" || ({reason} && 'skipped')" if reason else ""
+        assert f"${{{{ steps.{name}.outcome{fallback} }}}}" in report, name
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a CI step in bash")
