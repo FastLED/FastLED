@@ -499,17 +499,25 @@ void CredentialTxn::start(const Credentials& creds, u32 now_ms, u32 timeout_ms) 
     mStartedMs = now_ms;
     mTimeoutMs = (timeout_ms == 0u) ? 15000u : timeout_ms;
     mActive = true;
+    mInDriver = false;
+}
+
+TxnAction CredentialTxn::onDriverConfig(bool accepted) FL_NO_EXCEPT {
+    if (!mActive) return TxnAction::NONE;
+    mInDriver = accepted;
+    return accepted ? TxnAction::NONE : TxnAction::ROLLBACK_REFUSED;
 }
 
 void CredentialTxn::cancel() FL_NO_EXCEPT {
     scrubMem(mPending.mPass, sizeof(mPending.mPass));
     mPending = Credentials{};
     mActive = false;
+    mInDriver = false;
 }
 
 TxnAction CredentialTxn::onWifiConnected(const char* connected_ssid, CredentialTable& table,
                                          Credentials& committed) FL_NO_EXCEPT {
-    if (!mActive || !connected_ssid || connected_ssid[0] == '\0') {
+    if (!mActive || !mInDriver || !connected_ssid || connected_ssid[0] == '\0') {
         return TxnAction::NONE;
     }
     if (fl::strcmp(connected_ssid, mPending.mSsid) != 0) return TxnAction::NONE;

@@ -2719,6 +2719,18 @@ class Esp32WifiPortal : public IWifiPortal {
         }
     }
 
+    // The station left its network. Offline time counts from the first loss.
+    void goOfflineLocked(u32 now) FL_NO_EXCEPT {
+        if (mState->mSnapshot.mWifiConnected) mState->mDisconnectedSinceMs = now;
+        mState->mRoam.onDisconnected();
+        mState->mHealSched.onOffline();
+        mState->mHealthWd.onOffline();
+        mState->mSnapshot.mWifiConnected = false;
+        mState->mSnapshot.mIp[0] = '\0';
+        mState->mSnapshot.mRssi = 0;
+        mState->mStatusDirty = true;
+    }
+
     void handleDisconnected(u8 reason, const char* disc_ssid, u32 now) FL_NO_EXCEPT {
         bool do_rollback = false;
         bool strict_auth = isStrictPasswordFailure(reason);
@@ -2747,7 +2759,6 @@ class Esp32WifiPortal : public IWifiPortal {
                 }
             } else {
                 if (mState->mSnapshot.mWifiConnected) {
-                    mState->mDisconnectedSinceMs = now;
                     mState->mCredTable.recordFailure(mState->mSnapshot.mSsid, strict_auth, now,
                                                      mState->mOptions.backoff_base_ms,
                                                      mState->mOptions.backoff_max_ms);
@@ -2759,16 +2770,10 @@ class Esp32WifiPortal : public IWifiPortal {
                                                      mState->mOptions.backoff_max_ms);
                     mState->mFailoverAttemptSsid[0] = '\0';
                 }
-                mState->mRoam.onDisconnected();
-                mState->mHealSched.onOffline();
-                mState->mHealthWd.onOffline();
+                goOfflineLocked(now);
                 if (mState->mConsecutiveDisconnects < 250u) {
                     ++mState->mConsecutiveDisconnects;
                 }
-                mState->mSnapshot.mWifiConnected = false;
-                mState->mSnapshot.mIp[0] = '\0';
-                mState->mSnapshot.mRssi = 0;
-                mState->mStatusDirty = true;
             }
         }
         if (do_rollback) {
@@ -3275,6 +3280,7 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mReqForceReconnect = false;
             mState->mReqForceRadioCycle = false;
             mState->mTxn.start(creds, now, mState->mOptions.connect_timeout_ms);
+            goOfflineLocked(now);  // Disconnects below. Only a new connection ends this.
             mState->mLastTxnRetryMs = now;
             mState->mSnapshot.mTestingCredentials = true;
             mState->mSnapshot.mRolledBack = false;
@@ -3286,10 +3292,18 @@ class Esp32WifiPortal : public IWifiPortal {
 
         esp_wifi_disconnect();
         esp_wifi_set_storage(WIFI_STORAGE_RAM);
-        esp_wifi_set_config(WIFI_IF_STA, &cand);
-        esp_wifi_connect();
-
+        const bool accepted = esp_wifi_set_config(WIFI_IF_STA, &cand) == ESP_OK;
         scrubBuffer(&cand, sizeof(cand));
+        TxnAction action = TxnAction::NONE;
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            action = mState->mTxn.onDriverConfig(accepted);
+        }
+        if (action == TxnAction::ROLLBACK_REFUSED) {
+            rollbackCredentials("Wi-Fi settings refused; rolled back", false, now);
+            return;
+        }
+        esp_wifi_connect();
     }
 
     void rollbackCredentials(const char* err_msg, bool auth_failed, u32 now) FL_NO_EXCEPT {
@@ -3323,8 +3337,12 @@ class Esp32WifiPortal : public IWifiPortal {
         esp_wifi_disconnect();
         esp_wifi_set_storage(WIFI_STORAGE_FLASH);
         if (had_prev) {
-            writeFlashNetwork(prev);
-            esp_wifi_connect();
+            // If this fails the driver still holds the candidate, so don't connect.
+            if (writeFlashNetwork(prev)) {
+                esp_wifi_connect();
+            } else {
+                FL_WARN("[WifiPortal] could not restore the previous network");
+            }
         }
         scrubBuffer(&prev, sizeof(prev));
     }

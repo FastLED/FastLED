@@ -206,6 +206,7 @@ enum class TxnAction : u8 {
     ROLLBACK_TIMEOUT = 2,
     ROLLBACK_AUTH_FAIL = 3,
     ROLLBACK_NO_ROOM = 4,  ///< The saved table refused the network
+    ROLLBACK_REFUSED = 5,  ///< The Wi-Fi driver refused the settings
 };
 
 /// Internal saved Wi-Fi network slot inside CredentialTable.
@@ -278,6 +279,11 @@ class CredentialTxn {
     void start(const Credentials& creds, u32 now_ms, u32 timeout_ms) FL_NO_EXCEPT;
     void cancel() FL_NO_EXCEPT;
 
+    /// Report whether the Wi-Fi driver took the new settings. Until it has, a
+    /// connection comes from the old settings and proves nothing. Connect only
+    /// after NONE.
+    TxnAction onDriverConfig(bool accepted) FL_NO_EXCEPT;
+
     /// Saves the tested network in `table`. After COMMIT the test is over and
     /// `committed` holds the credentials. After ROLLBACK_NO_ROOM it is still
     /// active, and nothing was saved.
@@ -296,6 +302,7 @@ class CredentialTxn {
     u32 mStartedMs = 0u;
     u32 mTimeoutMs = 15000u;
     bool mActive = false;
+    bool mInDriver = false;
 };
 
 /// Where a network is kept besides the saved table. SSIDs, "" for none.

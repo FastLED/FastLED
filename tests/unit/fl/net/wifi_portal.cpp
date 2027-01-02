@@ -399,12 +399,23 @@ FL_TEST_CASE("wifi_portal - CredentialTxn RAM-test commit, auth rollback, and ti
 
     txn.start(c, 5000u, 15000u);
     FL_CHECK(txn.isActive());
+    // The same name on the old settings proves nothing about the new password.
+    FL_CHECK_EQ(txn.onWifiConnected("NewWiFi", table, done), TxnAction::NONE);
+    FL_CHECK_EQ(txn.onDriverConfig(false), TxnAction::ROLLBACK_REFUSED);
+    FL_CHECK_EQ(txn.onWifiConnected("NewWiFi", table, done), TxnAction::NONE);
+    FL_CHECK_FALSE(table.find("NewWiFi"));
+    txn.cancel();
+    FL_CHECK_EQ(txn.onDriverConfig(true), TxnAction::NONE);
+
+    txn.start(c, 5000u, 15000u);
+    FL_CHECK_EQ(txn.onDriverConfig(true), TxnAction::NONE);
     FL_CHECK_EQ(txn.onWifiConnected("OldWiFi", table, done), TxnAction::NONE);
     FL_CHECK_EQ(txn.onWifiConnected("NewWiFi", table, done), TxnAction::COMMIT);
     FL_CHECK(!txn.isActive());
     FL_CHECK_EQ(txn.pending().mPass[0], 0);
 
     txn.start(c, 0xFFFFFF00u, 1000u);
+    FL_CHECK_EQ(txn.onWifiConnected("NewWiFi", table, done), TxnAction::NONE);  // A new test
     FL_CHECK_EQ(txn.pollTimeout(0xFFFFFF80u), TxnAction::NONE);
     FL_CHECK_EQ(txn.pollTimeout(0x00000400u), TxnAction::ROLLBACK_TIMEOUT);
 
@@ -2668,6 +2679,7 @@ FL_TEST_CASE("wifi_portal - a network the table refuses is not reported as saved
         FL_REQUIRE(table.pin(name, true));
     }
     txn.start(credentials("New", "password1"), 1, 15000);
+    FL_REQUIRE_EQ(txn.onDriverConfig(true), TxnAction::NONE);
     FL_CHECK_EQ(txn.onWifiConnected("Other", table, done), TxnAction::NONE);
     FL_CHECK_EQ(txn.onWifiConnected("New", table, done), TxnAction::ROLLBACK_NO_ROOM);
     FL_CHECK(txn.isActive());  // So the caller can roll it back
