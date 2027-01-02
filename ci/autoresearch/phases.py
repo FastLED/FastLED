@@ -4477,6 +4477,8 @@ async def _run_coroutine_tests(ctx: RunContext) -> int:
                         else f"{Fore.RED}FAIL{Style.RESET_ALL}"
                     )
                     print(f"     {status} {test_name} ({duration}ms)")
+                    if "detail" in test_result:
+                        print(f"          {test_result['detail']}")
                     if not success and "error" in test_result:
                         print(f"          {test_result['error']}")
 

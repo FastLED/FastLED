@@ -33,7 +33,6 @@ FL_EXTERN_C_BEGIN
 #include "freertos/task.h"
 // IWYU pragma: end_keep
 // IWYU pragma: begin_keep
-#include "esp_heap_caps.h"
 #include "fl/stl/noexcept.h"
 // IWYU pragma: end_keep
 // IWYU pragma: begin_keep
@@ -83,17 +82,6 @@ public:
 // Task Coroutine — direct FreeRTOS tasks
 //=============================================================================
 
-/// @brief Custom deleter for heap_caps_malloc'd memory (internal RAM)
-struct HeapCapsDeleter {
-    void operator()(void* ptr) const FL_NO_EXCEPT {
-        if (ptr) heap_caps_free(ptr);
-    }
-};
-
-/// @brief Typed unique_ptr aliases for FreeRTOS internal-RAM allocations
-using UniqueStackBuf = fl::unique_ptr<StackType_t[], HeapCapsDeleter>;
-using UniqueTcb = fl::unique_ptr<StaticTask_t, HeapCapsDeleter>;
-
 /// @brief ESP32 task coroutine using direct FreeRTOS tasks
 class TaskCoroutineESP32 : public ICoroutineTask {
 public:
@@ -116,8 +104,6 @@ private:
     fl::string mName;
     TaskFunction mFunction;
     TaskHandle_t mTask = nullptr;
-    UniqueStackBuf mStackBuf;
-    UniqueTcb mTaskTcb;
     fl::atomic<bool> mCompleted{false};
     fl::atomic<bool> mShouldStop{false};
 };
@@ -176,45 +162,14 @@ TaskCoroutinePtr TaskCoroutineESP32::create(
     impl->mName = fl::move(name);
     impl->mFunction = fl::move(function);
 
-#if ESP_IDF_VERSION_4_OR_HIGHER
-    // IDF 4.0+: Allocate stack + TCB in internal RAM — SPIRAM crashes on ESP32-P4
-    impl->mStackBuf.reset(static_cast<StackType_t*>(
-        heap_caps_malloc(stack_size * sizeof(StackType_t),
-                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
-    impl->mTaskTcb.reset(static_cast<StaticTask_t*>(
-        heap_caps_malloc(sizeof(StaticTask_t),
-                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
-    if (!impl->mStackBuf || !impl->mTaskTcb) {
-        FL_WARN("TaskCoroutineESP32: Failed to allocate stack/TCB for '" << impl->mName << "'");
-        task.reset();
-        return nullptr;
-    }
-
-    impl->mTask = xTaskCreateStaticPinnedToCore(
-        task_entry,
-        impl->mName.c_str(),
-        stack_size,
-        impl,                       // param = this
-        tskIDLE_PRIORITY + priority,
-        impl->mStackBuf.get(),
-        impl->mTaskTcb.get(),
-        affinity);
-#else
-    // IDF 3.x: xTaskCreateStaticPinnedToCore may not be available
-    // (configSUPPORT_STATIC_ALLOCATION not guaranteed). Use dynamic
-    // allocation variant instead.
-    BaseType_t rc = xTaskCreatePinnedToCore(
-        task_entry,
-        impl->mName.c_str(),
-        stack_size,
-        impl,                       // param = this
-        tskIDLE_PRIORITY + priority,
-        &impl->mTask,
-        affinity);
-    if (rc != pdPASS) {
+    // FreeRTOS may finish deleting a task later, from the idle task of the core
+    // it last ran on. Let it own the stack and TCB (both in internal RAM), so
+    // stop() cannot free them too early.
+    if (xTaskCreatePinnedToCore(task_entry, impl->mName.c_str(), stack_size,
+                                impl, tskIDLE_PRIORITY + priority,
+                                &impl->mTask, affinity) != pdPASS) {
         impl->mTask = nullptr;
     }
-#endif
 
     if (!impl->mTask) {
         FL_WARN("TaskCoroutineESP32: Failed to create FreeRTOS task for '" << impl->mName << "'");
@@ -227,12 +182,19 @@ TaskCoroutinePtr TaskCoroutineESP32::create(
 
 TaskCoroutineESP32::~TaskCoroutineESP32() {
     stop();
-    // mStackBuf and mTaskTcb are freed automatically by unique_ptr destructors
 }
 
 void TaskCoroutineESP32::stop() FL_NO_EXCEPT {
     if (!mTask) return;
     mShouldStop.store(true);
+    if (mTask != xTaskGetCurrentTaskHandle()) {
+        // It may be executing on the other core right now. Get it off the CPU
+        // before its stack and this object are freed.
+        vTaskSuspend(mTask);
+        while (eTaskGetState(mTask) == eRunning) {
+            vTaskDelay(1);
+        }
+    }
     vTaskDelete(mTask);
     mTask = nullptr;
     mCompleted.store(true);
@@ -256,12 +218,15 @@ TaskCoroutinePtr createTaskCoroutine(fl::string name,
 }
 
 //=============================================================================
-// Static exitCurrent — delete current FreeRTOS task
+// Static exitCurrent — park the current FreeRTOS task
 //=============================================================================
 
 void ICoroutineTask::exitCurrent() FL_NO_EXCEPT {
-    vTaskDelete(nullptr);  // Delete the calling task
-    while (true) {}        // Should never reach here
+    // Stay deletable: stop() still holds this task's handle, and would use
+    // freed memory if the task deleted itself here.
+    while (true) {
+        vTaskDelay(portMAX_DELAY);
+    }
 }
 
 } // namespace platforms

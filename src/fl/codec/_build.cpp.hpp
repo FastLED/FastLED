@@ -2,6 +2,8 @@
 /// @brief Unity build header for fl/codec/ directory
 /// Includes all implementation files in alphabetical order
 
+#include "fl/codec/adpcm_encoder.cpp.hpp"
+#include "fl/codec/audio_encoder.cpp.hpp"
 #include "fl/codec/file_system_codecs.cpp.hpp"
 #include "fl/codec/gif.cpp.hpp"
 #include "fl/codec/h264.cpp.hpp"
