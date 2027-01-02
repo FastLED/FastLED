@@ -124,6 +124,25 @@ void checkWifiOrderings(const WifiOrdering &state, unsigned depth) {
 
 FL_TEST_FILE(FL_FILEPATH) {
 
+FL_TEST_CASE("wifi: failed lifecycle event posting cannot leave a join connecting") {
+    using fl::net::wifi::Status;
+    fl::platforms::WifiStaJoin join;
+    const unsigned old = join.begin();
+    const unsigned current = join.begin();
+    join.barrierPostFailed(old);
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
+    join.barrierPostFailed(current);
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    FL_CHECK_FALSE(join.mRequested);
+    join.associated();
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    FL_CHECK_FALSE(join.barrier(current));
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    const unsigned next = join.begin();
+    FL_CHECK_TRUE(join.barrier(next));
+}
+
 FL_TEST_CASE("wifi all short FIFO orderings preserve lifecycle invariants") {
     // All 161,051 five-action words, including failure after teardown.
     checkWifiOrderings(WifiOrdering{}, 5);

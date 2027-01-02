@@ -44,7 +44,6 @@ esp_event_base_t wifiLifecycleEvent() FL_NO_EXCEPT {
 }
 
 struct WifiState {
-    esp_event_base_t const mLifecycleEvent = "FASTLED_WIFI_LIFECYCLE_EVENT";
     // Lock order: callers take mOperationMutex then briefly mMutex; the event
     // task takes only mMutex. Callers release mMutex before every SDK call.
     fl::mutex mOperationMutex;
@@ -53,7 +52,7 @@ struct WifiState {
     // Caller-only driver flags and interfaces are guarded by mOperationMutex.
     esp_netif_t *sta_netif = nullptr;
     esp_netif_t *ap_netif = nullptr;
-    bool driver_started = false;
+    // Station mode intent survives relinquishing the join's retry ownership.
     bool sta_requested = false;
     bool handlers_registered = false;
 };
@@ -87,11 +86,17 @@ void wifiEventHandler(void *, esp_event_base_t base, i32 id, void *data) FL_NO_E
     }
 }
 
-// After synchronous driver lifecycle calls, post a tagged event on the same
-// default-loop FIFO to separate our join from older, untagged driver events.
+// This orders already queued events, not events the closed driver may post later.
+// Enqueue-before-return is not a documented esp_wifi_start/stop API guarantee.
 bool postLifecycleBarrier(unsigned generation) FL_NO_EXCEPT {
-    return esp_event_post(wifiLifecycleEvent(), 0, &generation,
-                          sizeof(generation), 0) == ESP_OK;
+    const bool posted = esp_event_post(wifiLifecycleEvent(), 0, &generation,
+                                       sizeof(generation), 0) == ESP_OK;
+    if (!posted) {
+        WifiState& state = wifiState();
+        fl::unique_lock<fl::mutex> lock(state.mMutex);
+        state.mJoin.barrierPostFailed(generation);
+    }
+    return posted;
 }
 
 /// One-time driver + netif + event plumbing. Idempotent.
@@ -239,9 +244,9 @@ bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
         state.sta_requested = false;
         if (keepAp) {
             (void)esp_wifi_set_mode(WIFI_MODE_AP);
-            state.driver_started = esp_wifi_start() == ESP_OK;
+            const bool apStarted = esp_wifi_start() == ESP_OK;
             fl::unique_lock<fl::mutex> lock(state.mMutex);
-            state.mJoin.setApUp(state.driver_started);
+            state.mJoin.setApUp(apStarted);
         }
         (void)postLifecycleBarrier(generation);
         return false;
@@ -249,7 +254,6 @@ bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
     if (stopError != ESP_OK && stopError != ESP_ERR_WIFI_NOT_STARTED) {
         return failJoin();
     }
-    state.driver_started = false;
     if (!applyMode(keepAp)) {
         return failJoin();
     }
@@ -264,7 +268,6 @@ bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
         FL_WARN("wifi: start failed: " << esp_err_to_name(err));
         return failJoin();
     }
-    state.driver_started = true;
     fl::platforms::applyWifiStationPowerDefault();
     if (!postLifecycleBarrier(generation)) {
         return failJoin();
@@ -317,7 +320,6 @@ bool startAp(const char *ssid, const char *password, u8 channel) FL_NO_EXCEPT {
         FL_WARN("wifi: start failed: " << esp_err_to_name(err));
         return false;
     }
-    state.driver_started = true;
     fl::unique_lock<fl::mutex> lock(state.mMutex);
     state.mJoin.setApUp(true);
     return true;
@@ -334,7 +336,6 @@ void stop() FL_NO_EXCEPT {
     state.sta_requested = false;
     (void)esp_wifi_stop();
     (void)applyMode(false);
-    state.driver_started = false;
     // Release the interfaces too, as Arduino's WiFi.mode(WIFI_OFF) does. The RMT
     // driver takes a registered Wi-Fi interface as "Wi-Fi active", so keeping
     // them would hold strips on the reduced channel count for good (#5712).

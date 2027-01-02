@@ -53,6 +53,12 @@ struct WifiStaJoin {
         return mRequested && mStatus == net::wifi::Status::CONNECTING;
     }
 
+    void barrierPostFailed(unsigned generation) FL_NO_EXCEPT {
+        if (generation == mGeneration && mRequested) {
+            failed(true);
+        }
+    }
+
     void started() FL_NO_EXCEPT {
         if (!mPendingBarrier) { mRequested = false; }
     }
