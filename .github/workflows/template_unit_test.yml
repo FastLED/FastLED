@@ -92,10 +92,26 @@ jobs:
         # on platforms that never run JS lint (~45-65s wasted per job).
         env:
           UV_HTTP_RETRIES: "5"
-        run: uv sync
+        # Later steps run side by side, and none of them may sync again.
+        run: |
+          uv sync
+          echo "UV_NO_SYNC=1" >> "$GITHUB_ENV"
+        shell: bash
+
+      # The steps with `background: true` run while the native build goes on.
+      # Each keeps its own log. "Wait for the background checks" fails the job
+      # if any of them failed, after the native results are known as well.
+      - name: Fetch the linker
+        id: fetch_linker
+        if: runner.os == 'Linux'
+        background: true
+        continue-on-error: true  # The build fetches it itself if this fails.
+        run: uv run python -c "from ci.tools.reld import ensure_reld; ensure_reld()"
         shell: bash
 
       - name: Python lint and lockdown checks
+        id: python_lint
+        background: true
         if: runner.os == 'Linux'
         run: |
           uv run ruff check --output-format=concise ci/ test.py
@@ -129,6 +145,8 @@ jobs:
         shell: bash
 
       - name: JavaScript lint
+        id: js_lint
+        background: true
         if: runner.os == 'Linux' && steps.plan.outputs.js_lint != 'skip'
         run: |
           set -o pipefail
@@ -179,6 +197,14 @@ jobs:
           restore-keys: |
             rust-lint-${{ runner.os }}-
 
+      # Both steps below need cargo, which refuses to run twice at once. After
+      # this only the linter's own tests use it. Does nothing if the cache had
+      # the linter. If the build fails, the C++ lint reports it.
+      - name: Build the C++ linter
+        continue-on-error: true
+        run: uv run python -m ci.lint_cpp.rust_binary_cache
+        shell: bash
+
       - name: Rust C++ linter unit tests
         # The crate carries ~53 tests covering real rule behaviour -- the
         # SRC00x subprocess codes, SingletonElision/PreferConstexpr's
@@ -190,6 +216,8 @@ jobs:
         # crate's own 1,000-line-per-file rule (unity_build.rs had reached
         # 1,205) and a doctest that tried to compile a C++ snippet as Rust.
         # Both are fixed in the same change.
+        id: rust_lint_tests
+        background: true
         if: steps.plan.outputs.rust_lint_tests != 'skip'
         run: |
           uv run soldr cargo test --release --manifest-path ci/lint_cpp_rs/Cargo.toml
@@ -226,6 +254,8 @@ jobs:
         # linter's unit tests after a change in src/.
         # The last line fails the step if lint passed without its AST checks.
         # No `^`: cargo's output can end without a newline just before it.
+        id: cpp_lint
+        background: true
         run: |
           {
             bash lint --cpp
@@ -272,11 +302,15 @@ jobs:
         # that no runner collects is a comment, not a gate - an entry page can
         # grow past its byte ceiling and still merge green. Cheap: one file of
         # pure filesystem assertions, Linux only.
+        id: doc_budget
+        background: true
         if: runner.os == 'Linux'
         run: uv run pytest -q --tb=short tests/test_binary_size_docs.py
         shell: bash
 
       - name: Python smoke tests
+        id: python_smoke
+        background: true
         if: runner.os == 'Linux' && !inputs.full-suite
         run: |
           bash ci-native py > "$RUNNER_TEMP/smoke_py.txt"
@@ -286,6 +320,8 @@ jobs:
         shell: bash
 
       - name: CI prerequisite and compile-deadline regressions
+        id: prerequisites
+        background: true
         if: runner.os == 'Linux' && !inputs.full-suite
         run: |
           uv run pytest -q --tb=short \
@@ -374,25 +410,50 @@ jobs:
         run: uv run python -m ci.ci_skip passed windows_sources
         shell: bash
 
+      - name: Wait for the background checks
+        id: background
+        wait-all:
+
       - name: Results by part
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         env:
           UNIT: ${{ inputs.full-suite && steps.run_tests.outcome || steps.run_smoke.outcome }}
           EXAMPLES: ${{ steps.run_examples.outcome }}
           WINDOWS: ${{ steps.run_windows.outcome }}
+          PYTHON_LINT: ${{ steps.python_lint.outcome }}
+          JS_LINT: ${{ steps.js_lint.outcome }}
+          CPP_LINT: ${{ steps.cpp_lint.outcome }}
+          LINTER_TESTS: ${{ steps.rust_lint_tests.outcome }}
+          DOC_BUDGET: ${{ steps.doc_budget.outcome }}
+          PYTHON_SMOKE: ${{ steps.python_smoke.outcome }}
+          PREREQUISITES: ${{ steps.prerequisites.outcome }}
         run: |
           {
-            echo "### Native results"
+            echo "### Results"
             echo
             echo "| Part | Result |"
             echo "|---|---|"
-            echo "| C++ unit tests | $UNIT |"
-            echo "| Examples | $EXAMPLES |"
-            echo "| Windows build | $WINDOWS |"
           } >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$UNIT" == failure ]]; then echo "::error title=C++ unit tests::failed"; fi
-          if [[ "$EXAMPLES" == failure ]]; then echo "::error title=Examples::failed"; fi
-          if [[ "$WINDOWS" == failure ]]; then echo "::error title=Windows build::failed"; fi
+          bad=0
+          part() {
+            echo "| $1 | ${2:-none} |" >> "$GITHUB_STEP_SUMMARY"
+            case "$2" in
+              success | skipped) ;;
+              *) echo "::error title=$1::${2:-no result}"; bad=1 ;;
+            esac
+          }
+          part "C++ unit tests" "$UNIT"
+          part "Examples" "$EXAMPLES"
+          part "Windows build" "$WINDOWS"
+          part "Python lint" "$PYTHON_LINT"
+          part "JavaScript lint" "$JS_LINT"
+          part "C++ lint" "$CPP_LINT"
+          part "C++ linter's own tests" "$LINTER_TESTS"
+          part "Doc budgets" "$DOC_BUDGET"
+          part "Python smoke tests" "$PYTHON_SMOKE"
+          part "CI prerequisites" "$PREREQUISITES"
+          # The wait above fails the job. So does this, should it ever not.
+          exit "$bad"
         shell: bash
 
       - name: Linux native build bytes
