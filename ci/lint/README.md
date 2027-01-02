@@ -27,6 +27,7 @@ ci/lint/
 ├── check_size_thresholds.py # Freezes size-check workflow thresholds
 ├── clang_tidy/              # clang-tidy support (noexcept_platforms.py)
 ├── duration_tracker.py      # Timing and summary table generation
+├── knowledge_base.py        # docs/knowledge/ frontmatter and index list
 ├── orchestrator.py          # Parallel execution engine
 ├── output_capture.py        # Thread-safe output buffering
 ├── pch_strict_flags.py      # PCH builds keep strict validation flags

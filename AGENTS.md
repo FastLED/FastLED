@@ -43,6 +43,7 @@
 | Test-Driven Development (TDD) | Use `/tdd` or `/tdd-implement` skills |
 | Editing `.fled` container docs or `src/fl/fled/` | `agents/docs/fled-format.md` |
 | Hardware autoresearch / `bash autoresearch` | `agents/docs/hardware-autoresearch.md` |
+| Chasing a failure, or finished work that taught you something not obvious from the code | `docs/knowledge/index.md` (one indexed file per lesson: how to find, add, correct and retire entries) |
 | Hardware driver bring-up evidence or postmortems | `agents/docs/driver-bringup-postmortems.md` |
 | Debugging a C++ crash | `agents/docs/debugging.md` |
 | PCH failures: `redefinition of` / `redefines default argument` in a PCH header, stale `test_pch.h.pch`, tests that only pass after `--clean` | `/pch-debug` skill (probe before cleaning; never add include guards to hide it) |
@@ -191,7 +192,7 @@ See `agents/docs/workflow.md` for full workflow orchestration and task managemen
 
 - **Plan first** for non-trivial tasks (3+ steps) — use plan mode
 - **Subagents** for research, exploration, and parallel analysis
-- **Self-improvement**: Update `agents/tasks/lessons.md` after corrections
+- **Self-improvement**: Search `docs/knowledge/index.md` before debugging. Update `agents/tasks/lessons.md` after corrections, and add a lesson that helps other tasks to `docs/knowledge/`
 - **Verify before done** — prove it works with tests, logs, demonstrations
 - **Test simplicity**: Keep tests simple, avoid mocks. See `agents/tests.md`
 - **On-device / hardware tests go through `examples/AutoResearch/AutoResearch.ino`** — prefer reusing or augmenting its existing test harness (e.g. `AutoResearchSimd.h`, run via `bash autoresearch <board> --simd`/`--parlio`/etc.) rather than creating a new `.ino` in `examples/`. New example sketches bloat the CI compile matrix; AutoResearch already has the RPC/serial plumbing.

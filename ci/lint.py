@@ -18,6 +18,7 @@ from ci.lint.banned_linkers import run_banned_linkers_lint
 from ci.lint.blink_lockdown import run as run_blink_lockdown
 from ci.lint.check_size_thresholds import run as run_size_thresholds_check
 from ci.lint.duration_tracker import DurationTracker
+from ci.lint.knowledge_base import run as run_knowledge_base_lint
 from ci.lint.orchestrator import LintOrchestrator
 from ci.lint.pch_strict_flags import run_pch_strict_flags_lint
 from ci.lint.root_project_ini_lockdown import (
@@ -344,6 +345,15 @@ def create_stages(args: LintArgs) -> list[LintStage]:
                 name="agent_config_sync",
                 display_name="AGENT CONFIG IN SYNC",
                 run_fn=run_agent_config_sync,
+                timeout=10.0,
+            )
+        )
+        # docs/knowledge/ entries need frontmatter and a matching index list.
+        stages.append(
+            LintStage(
+                name="knowledge_base",
+                display_name="KNOWLEDGE BASE INDEX",
+                run_fn=run_knowledge_base_lint,
                 timeout=10.0,
             )
         )
