@@ -984,7 +984,7 @@ class Esp32BleWifiImpl : public IBleWifi {
             ret = nimble_port_init();
         }
         if (ret != ESP_OK) {
-            FL_WARN("[BleWifi] nimble_port_init failed err=" << static_cast<i32>(ret));
+            FL_WARN("[BleWifi] Bluetooth start failed err=" << static_cast<i32>(ret));
             fl::unique_lock<fl::mutex> lock{br.mBridgeMutex};
             if (br.mActive.get() == st.get()) {
                 br.mActive.reset();
