@@ -512,6 +512,36 @@ static constexpr u32 kPortalSocketWaitMs = 5000u;
 /// not reveal the key. Returns false and an empty string without a 32-byte key.
 bool deriveSetupPassword(MeshKey fleet_key, fl::span<char> out) FL_NO_EXCEPT;
 
+/// Result of reading the fleet key from storage. A controller that never had a
+/// key gives NONE. Every other failure is UNREADABLE and says nothing about
+/// whether there is a key.
+enum class StoredKey : u8 { NONE, FOUND, UNREADABLE };
+
+static constexpr u32 kKeyRetryMs = 2000u;
+
+/// Decides when the fleet key is read from storage and what the result means.
+class FleetKeyLoad {
+  public:
+    /// Read now, as at start.
+    void reset() FL_NO_EXCEPT { *this = FleetKeyLoad{}; }
+    /// The sketch set the key. Storage is not read again.
+    void onExplicit() FL_NO_EXCEPT;
+    /// True at start, after Link reports a new `generation`, and now and then
+    /// while storage cannot be read.
+    bool due(u32 generation, u32 now_ms) const FL_NO_EXCEPT;
+    /// Returns true if the result replaces the current key: with the one found,
+    /// or with no key after NONE. Returns false to keep the current key.
+    bool onRead(StoredKey result, bool explicit_key, u32 generation, u32 now_ms) FL_NO_EXCEPT;
+    bool unreadable() const FL_NO_EXCEPT { return mUnreadable; }
+
+  private:
+    u32 mGeneration = 0u;
+    u32 mReadMs = 0u;
+    bool mStarted = false;
+    bool mExplicit = false;
+    bool mUnreadable = false;
+};
+
 enum class ApPurpose : u8 {
     SETUP,     ///< People and siblings join it
     BULLETIN,  ///< Only its name matters. Nobody may join.
@@ -528,17 +558,22 @@ struct ApSettings {
 class SetupApControl {
   public:
     /// Settings for an access point about to start. Returns false if it must not
-    /// start: a key is loaded but gives no password, or a bulletin has no
-    /// randomness. Only a setup network without any fleet key is open.
+    /// start: a key is loaded but gives no password, no key is loaded because
+    /// storage cannot be read, or a bulletin has no randomness. Only the setup
+    /// network of a controller known to have no fleet key is open.
     bool choose(ApPurpose purpose, MeshKey key, MeshRandom random, ApSettings& out) FL_NO_EXCEPT;
     /// Report every key change, including to and from no key.
     void onKey(MeshKey before, MeshKey after) FL_NO_EXCEPT;
+    /// Storage cannot be read, and `held` is the key in use. Without one, a
+    /// running open network must stop. The next onKey() ends this.
+    void onKeyUnreadable(MeshKey held) FL_NO_EXCEPT;
     /// True if the key changed since the last settings for SETUP.
     bool mustRestart() const FL_NO_EXCEPT { return mRunning != mKeys; }
 
   private:
     u32 mKeys = 0u;
     u32 mRunning = 0u;
+    bool mUnknown = false;
 };
 
 enum class PortalSocketAction : u8 {

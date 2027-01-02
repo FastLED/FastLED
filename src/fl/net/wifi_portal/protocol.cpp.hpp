@@ -1989,13 +1989,42 @@ bool SetupApControl::choose(ApPurpose purpose, MeshKey key, MeshRandom random,
         scrubMem(out.mPassword, sizeof(out.mPassword));
         return false;
     }
+    if (!out.mSecured && mUnknown) return false;
     if (out.mSecured && !deriveSetupPassword(key, out.mPassword)) return false;
     mRunning = mKeys;
     return true;
 }
 
 void SetupApControl::onKey(MeshKey before, MeshKey after) FL_NO_EXCEPT {
+    mUnknown = false;
     if (!constantTimeEquals(before, after)) ++mKeys;
+}
+
+void SetupApControl::onKeyUnreadable(MeshKey held) FL_NO_EXCEPT {
+    if (!mUnknown && held.empty()) ++mKeys;
+    mUnknown = true;
+}
+
+void FleetKeyLoad::onExplicit() FL_NO_EXCEPT {
+    mStarted = mExplicit = true;
+    mUnreadable = false;
+}
+
+bool FleetKeyLoad::due(u32 generation, u32 now_ms) const FL_NO_EXCEPT {
+    if (!mStarted) return true;
+    if (mExplicit) return false;
+    return generation != mGeneration ||
+           (mUnreadable && static_cast<u32>(now_ms - mReadMs) >= kKeyRetryMs);
+}
+
+bool FleetKeyLoad::onRead(StoredKey result, bool explicit_key, u32 generation,
+                          u32 now_ms) FL_NO_EXCEPT {
+    mStarted = true;
+    mGeneration = generation;
+    mReadMs = now_ms;
+    mUnreadable = result == StoredKey::UNREADABLE;
+    mExplicit = explicit_key && result == StoredKey::FOUND;
+    return !mUnreadable;
 }
 
 PortalSocketAction judgePortalSockets(int bound, int ap, u32 unbound_ms) FL_NO_EXCEPT {

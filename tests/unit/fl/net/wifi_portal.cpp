@@ -2407,6 +2407,71 @@ FL_TEST_CASE("wifi_portal setup password - a key change restarts the network") {
     FL_CHECK(control.mustRestart());
 }
 
+FL_TEST_CASE("wifi_portal setup password - unreadable key storage never opens the network") {
+    using S = StoredKey;
+    FleetKeyLoad load;
+    SetupApControl control;
+    ApSettings ap;
+    FL_CHECK(load.due(0, 0));
+
+    FL_SUBCASE("a controller that never had a key") {
+        FL_REQUIRE(load.onRead(S::NONE, false, 0, 1000));
+        control.onKey({}, {});
+        FL_CHECK(control.choose(ApPurpose::SETUP, {}, nullptr, ap));
+        FL_CHECK_FALSE(ap.mSecured);
+        FL_CHECK_FALSE(load.due(0, 999999));
+        FL_CHECK(load.due(1, 1001));  // Link saved one
+    }
+    FL_SUBCASE("without a key in use, nothing starts until a read works") {
+        FL_CHECK_FALSE(load.onRead(S::UNREADABLE, false, 0, 1000));
+        FL_CHECK(load.unreadable());
+        control.onKeyUnreadable({});
+        FL_CHECK_FALSE(control.choose(ApPurpose::SETUP, {}, nullptr, ap));
+        FL_CHECK(control.choose(ApPurpose::BULLETIN, {}, fixedRandom, ap));
+        FL_CHECK_FALSE(load.due(0, 1000 + kKeyRetryMs - 1));
+        FL_CHECK(load.due(0, 1000 + kKeyRetryMs));
+        FL_SUBCASE("a key") {
+            FL_REQUIRE(load.onRead(S::FOUND, false, 0, 4000));
+            control.onKey({}, kFleet);
+            FL_REQUIRE(control.choose(ApPurpose::SETUP, kFleet, nullptr, ap));
+            FL_CHECK(ap.mSecured);
+        }
+        FL_SUBCASE("no key after all") {
+            FL_REQUIRE(load.onRead(S::NONE, false, 0, 4000));
+            control.onKey({}, {});
+            FL_CHECK(control.choose(ApPurpose::SETUP, {}, nullptr, ap));
+        }
+        FL_CHECK_FALSE(load.unreadable());
+        FL_CHECK_FALSE(load.due(0, 999999));
+    }
+    FL_SUBCASE("a running open network stops") {
+        FL_REQUIRE(control.choose(ApPurpose::SETUP, {}, nullptr, ap));
+        control.onKeyUnreadable({});
+        FL_CHECK(control.mustRestart());
+        FL_CHECK_FALSE(control.choose(ApPurpose::SETUP, {}, nullptr, ap));
+    }
+    FL_SUBCASE("the last good key stays in use") {
+        FL_REQUIRE(load.onRead(S::FOUND, false, 0, 1000));
+        control.onKey({}, kFleet);
+        FL_REQUIRE(control.choose(ApPurpose::SETUP, kFleet, nullptr, ap));
+        FL_CHECK_FALSE(load.onRead(S::UNREADABLE, false, 1, 2000));
+        control.onKeyUnreadable(kFleet);
+        FL_CHECK_FALSE(control.mustRestart());
+        FL_REQUIRE(control.choose(ApPurpose::SETUP, kFleet, nullptr, ap));
+        FL_CHECK(ap.mSecured);
+        FL_CHECK(load.due(1, 2000 + kKeyRetryMs));
+    }
+    FL_SUBCASE("a key saved by the sketch is not read again") {
+        FL_REQUIRE(load.onRead(S::FOUND, true, 0, 1000));
+        FL_CHECK_FALSE(load.due(1, 999999));
+        load.reset();
+        FL_CHECK_FALSE(load.onRead(S::UNREADABLE, true, 0, 1000));
+        load.onExplicit();
+        FL_CHECK_FALSE(load.unreadable());
+        FL_CHECK_FALSE(load.due(1, 999999));
+    }
+}
+
 FL_TEST_CASE("wifi_portal setup page - sockets follow the access point's interface") {
     using A = PortalSocketAction;
     FL_CHECK_EQ(judgePortalSockets(0, 0, 0), A::WAIT);

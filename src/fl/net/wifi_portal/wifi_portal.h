@@ -134,6 +134,7 @@ struct Snapshot {
     bool mScanning = false;
     bool mRoamingFrozen = false;   ///< True when anti-flap budget exhausted or inhibited
     bool mHasFleetKey = false;     ///< True when a 256-bit fleet key is loaded
+    bool mKeyUnreadable = false;   ///< Key storage failed. A key already loaded stays in use
     bool mCanShare = false;        ///< Sharing is enabled and a fleet key is loaded
     bool mLinkHealthy = true;      ///< False when L3/Link health watchdog detects zombie Wi-Fi
     bool mBulletinBroadcastActive = false;  ///< True while emitting an FLB1-* SSID beacon
@@ -296,10 +297,14 @@ struct Options {
 ///
 /// With a fleet key the setup network is WPA2, with one password for the whole
 /// fleet: see copySetupPassword(). Anyone given it can use every setup network in
-/// the fleet until the key changes. It does not reveal the key. The password is
-/// also printed on the log each time the setup network starts, so remove it
-/// before you share a log. Without a key the setup network has no password, and
-/// anyone nearby can change the Wi-Fi settings.
+/// the fleet until the key changes. It does not reveal the key.
+/// copySetupPassword() is the reliable way to get it. Builds with `FL_LOG_LEVEL` 1 or higher also
+/// print it on the log each time the setup network starts, so remove it before
+/// you share a log. Release builds default to 0 and print nothing. Without a key
+/// the setup network has no password, and anyone nearby can change the Wi-Fi
+/// settings. If storage cannot be read, the portal cannot know whether there is a
+/// key: it keeps the one it has, or opens no setup network until a read works.
+/// See Snapshot::mKeyUnreadable.
 class WifiPortal {
   public:
     WifiPortal() FL_NO_EXCEPT;
@@ -375,7 +380,8 @@ class WifiPortal {
     /// Copy the setup network's password into `out` (20 bytes or more), so the
     /// sketch can show it to the owner. It is the same on every controller in the
     /// fleet, and changes only with the fleet key. Returns false and an empty
-    /// string without a fleet key: the setup network is then open.
+    /// string without a fleet key: the setup network is then open, or off while
+    /// Snapshot::mKeyUnreadable is set.
     bool copySetupPassword(fl::span<char> out) const FL_NO_EXCEPT;
 
     /// Send an encrypted and authenticated P2P message over an established

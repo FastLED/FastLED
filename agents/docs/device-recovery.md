@@ -38,6 +38,12 @@ password is derived from the fleet key and looks like `xxxx-xxxx-xxxx-xxxx`.
 - Siblings visit only password-protected setup networks. Updating half a fleet
   leaves the other half with open setup networks that are no longer visited.
 
+If the controller cannot read its key storage, it keeps the key it has loaded and
+tries again every two seconds. With no key loaded it opens no setup network until a
+read works, because it cannot tell whether it has a fleet key. `FL_LOG_LEVEL` 1 or
+higher logs the error, and `Snapshot::mKeyUnreadable` is set. If storage never
+recovers, flash the controller over USB.
+
 A controller without a fleet key still opens an unprotected setup network. Anyone
 nearby can then change its Wi-Fi, and the setup form is sent unencrypted. The
 setup page answers on the setup network only, never on the home network. It works

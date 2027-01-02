@@ -52,6 +52,7 @@ namespace platforms {
 
 namespace {
 
+using fl::net::wifi_portal::FleetKeyLoad;
 using fl::net::wifi_portal::ForgetPlan;
 using fl::net::wifi_portal::HttpVerdict;
 using fl::net::wifi_portal::judgeHttpRequest;
@@ -107,6 +108,7 @@ using fl::net::wifi_portal::Snapshot;
 using fl::net::wifi_portal::SoftApBeaconMux;
 using fl::net::wifi_portal::SoftApRole;
 using fl::net::wifi_portal::Status;
+using fl::net::wifi_portal::StoredKey;
 using fl::net::wifi_portal::SwarmEstimator;
 using fl::net::wifi_portal::TxnAction;
 using fl::net::wifi_portal::buildCaptiveDnsResponse;
@@ -405,8 +407,7 @@ struct SharedState {
     // Explicit sketch keys take precedence over Link's committed key.
     u8 mFleetKey[kFleetKeyBytes] = {};
     bool mHasFleetKey = false;
-    bool mExplicitKey = false;
-    u32 mLinkGeneration = 0;
+    FleetKeyLoad mKeyLoad;
     WifiChallengeSet mServerChallenges;
     WifiChallenge mClientChallenge;
     bool mBoxCurrent = false;
@@ -602,7 +603,7 @@ class Esp32WifiPortal : public IWifiPortal {
                              : "fl_link");
             scrubBuffer(mState->mFleetKey, sizeof(mState->mFleetKey));
             mState->mHasFleetKey = false;
-            mState->mExplicitKey = false;
+            mState->mKeyLoad.reset();
             mState->mServerChallenges.clear();
             mState->mClientChallenge = {};
 
@@ -629,7 +630,15 @@ class Esp32WifiPortal : public IWifiPortal {
         // and auto-seed ESP-IDF's native WIFI_STORAGE_FLASH STA config as anchor.
         loadCredentialTableFromNvs();
         seedNativeFlashStaIntoTable();
-        loadFleetKeyFromNvs(options.fleet_token);
+        if (options.fleet_token && options.fleet_token[0]) {
+            u8 key[kFleetKeyBytes] = {};
+            deriveFleetKeyFromToken(options.fleet_token, key);  // Its length was checked above
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            installExplicitKeyLocked(key);
+            scrubBuffer(key, sizeof(key));
+        } else {
+            loadFleetKey();
+        }
 
         esp_err_t e1 = esp_event_handler_instance_register(
             WIFI_EVENT, ESP_EVENT_ANY_ID, &Esp32WifiPortal::onWifiEvent,
@@ -818,8 +827,8 @@ class Esp32WifiPortal : public IWifiPortal {
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             if (!mState->mActive) return false;
-            refreshFleetKeyLocked();
         }
+        refreshFleetKey();
 
         const u32 now = nowMs32();
 
@@ -1092,7 +1101,7 @@ class Esp32WifiPortal : public IWifiPortal {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             copyFixedStr(ns, sizeof(ns),
                          mState->mNvsTableNs[0] != '\0' ? mState->mNvsTableNs : "fl_wifi");
-            installFleetKeyLocked(key, true);
+            installExplicitKeyLocked(key);
         }
         bool saved = false;
         nvs_handle_t h = 0;
@@ -1114,7 +1123,6 @@ class Esp32WifiPortal : public IWifiPortal {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             copyFixedStr(ns, sizeof(ns),
                          mState->mNvsTableNs[0] != '\0' ? mState->mNvsTableNs : "fl_wifi");
-            installFleetKeyLocked({}, false);
         }
         bool saved = false;
         nvs_handle_t h = 0;
@@ -1124,8 +1132,13 @@ class Esp32WifiPortal : public IWifiPortal {
                     (err == ESP_OK && nvs_commit(h) == ESP_OK);
             nvs_close(h);
         }
-        loadFleetKeyFromNvs(nullptr);
-        return saved;
+        if (!saved) return false;  // The key is still stored, so keep using it
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            installFleetKeyLocked({});
+        }
+        loadFleetKey();
+        return true;
     }
 
     bool hasFleetKey() const FL_NO_EXCEPT override {
@@ -1351,26 +1364,32 @@ class Esp32WifiPortal : public IWifiPortal {
         return saved;
     }
 
-    bool readFleetKeyFromNamespace(const char* ns, fl::span<u8, kFleetKeyBytes> out_key) FL_NO_EXCEPT {
-        if (!ns || ns[0] == '\0') return false;
+    // Only "not found" means there is no key. Anything else may hide one.
+    static StoredKey readFleetKeyFromNamespace(const char* ns, fl::span<u8, kFleetKeyBytes> out_key,
+                                               esp_err_t& err) FL_NO_EXCEPT {
+        if (!ns || ns[0] == '\0') return StoredKey::NONE;
         nvs_handle_t h = 0;
-        if (nvs_open(ns, NVS_READONLY, &h) != ESP_OK) {
-            return false;
+        err = nvs_open(ns, NVS_READONLY, &h);
+        if (err == ESP_ERR_NVS_NOT_INITIALIZED && nvs_flash_init() == ESP_OK) {
+            err = nvs_open(ns, NVS_READONLY, &h);
         }
+        if (err == ESP_ERR_NVS_NOT_FOUND) return StoredKey::NONE;
+        if (err != ESP_OK) return StoredKey::UNREADABLE;
         char stored[129] = {};
         size_t len = sizeof(stored);
-        const esp_err_t err = nvs_get_str(h, kNvsFleetKeyName, stored, &len);
+        err = nvs_get_str(h, kNvsFleetKeyName, stored, &len);
         nvs_close(h);
-        if (err != ESP_OK || stored[0] == '\0') {
-            scrubBuffer(stored, sizeof(stored));
-            return false;
+        StoredKey result = StoredKey::UNREADABLE;
+        if (err == ESP_ERR_NVS_NOT_FOUND || (err == ESP_OK && stored[0] == '\0')) {
+            result = StoredKey::NONE;
+        } else if (err == ESP_OK && deriveFleetKeyFromToken(stored, out_key)) {
+            result = StoredKey::FOUND;
         }
-        const bool ok = deriveFleetKeyFromToken(stored, out_key);
         scrubBuffer(stored, sizeof(stored));
-        return ok;
+        return result;
     }
 
-    void installFleetKeyLocked(MeshKey key, bool explicit_key) FL_NO_EXCEPT {
+    void installFleetKeyLocked(MeshKey key) FL_NO_EXCEPT {
         mState->mSessions.clear();
         mState->mServerChallenges.clear();
         mState->mClientChallenge = {};
@@ -1393,34 +1412,74 @@ class Esp32WifiPortal : public IWifiPortal {
         if (mState->mHasFleetKey) fl::memcpy(mState->mFleetKey, key.data(), key.size());
         mState->mSnapshot.mHasFleetKey = mState->mHasFleetKey;
         mState->mSnapshot.mCanShare = mayShareCredentials(mState->mOptions, mState->mHasFleetKey);
-        mState->mExplicitKey = explicit_key;
         mState->mStatusDirty = true;
     }
 
-    void reloadLinkKeyLocked(u32 generation) FL_NO_EXCEPT {
-        u8 key[kFleetKeyBytes] = {};
-        const bool found = readFleetKeyFromNamespace(mState->mLinkNvsNs, key);
-        installFleetKeyLocked(MeshKey(key, found ? sizeof(key) : 0), false);
-        mState->mLinkGeneration = generation;
-        scrubBuffer(key, sizeof(key));
+    void installExplicitKeyLocked(MeshKey key) FL_NO_EXCEPT {
+        installFleetKeyLocked(key);
+        mState->mKeyLoad.onExplicit();
+        mState->mSnapshot.mKeyUnreadable = false;
     }
 
-    void refreshFleetKeyLocked() FL_NO_EXCEPT {
+    // Call without the state lock held. Loads take the radio lock, so they never
+    // overlap setFleetToken() or stop().
+    void refreshFleetKey() FL_NO_EXCEPT {
+        const auto due = [this]() {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            return mState->mActive &&
+                   mState->mKeyLoad.due(esp32_wifi_sta::fleetKeyGeneration(), nowMs32());
+        };
+        if (!due()) return;
+        esp32_wifi_sta::PortalRadioLock radio;
+        if (due()) loadFleetKey();
+    }
+
+    // Read the saved key, or else Link's. Storage is read without the state lock,
+    // because the event callbacks need that lock. Call with the radio lock held.
+    void loadFleetKey() FL_NO_EXCEPT {
+        char own_ns[16] = {};
+        char link_ns[16] = {};
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            copyFixedStr(own_ns, sizeof(own_ns), mState->mNvsTableNs);
+            copyFixedStr(link_ns, sizeof(link_ns), mState->mLinkNvsNs);
+        }
+        // Taken before the read, so a change during the read causes another one.
         const u32 generation = esp32_wifi_sta::fleetKeyGeneration();
-        if (!mState->mExplicitKey && mState->mLinkGeneration != generation)
-            reloadLinkKeyLocked(generation);
-    }
-
-    void loadFleetKeyFromNvs(const char* explicit_token) FL_NO_EXCEPT {
-        fl::unique_lock<fl::mutex> lock(mState->mMutex);
         u8 key[kFleetKeyBytes] = {};
-        if ((explicit_token && explicit_token[0]) ? deriveFleetKeyFromToken(explicit_token, key)
-                : readFleetKeyFromNamespace(mState->mNvsTableNs, key)) {
-            installFleetKeyLocked(key, true);
-        } else {
-            reloadLinkKeyLocked(esp32_wifi_sta::fleetKeyGeneration());
+        esp_err_t err = ESP_OK;
+        bool own = true;
+        StoredKey result = readFleetKeyFromNamespace(own_ns, key, err);
+        if (result == StoredKey::NONE) {
+            own = false;
+            result = readFleetKeyFromNamespace(link_ns, key, err);
+        }
+        bool failed = false;
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            if (mState->mKeyLoad.onRead(result, own, generation, nowMs32())) {
+                const MeshKey found(key, result == StoredKey::FOUND ? sizeof(key) : 0u);
+                if (mState->mHasFleetKey && !found.empty() &&
+                    fl::memcmp(mState->mFleetKey, key, sizeof(key)) == 0) {
+                    mState->mSetupAp.onKey(found, found);  // Unchanged, so keep the sessions
+                } else {
+                    installFleetKeyLocked(found);
+                }
+            } else {
+                mState->mSetupAp.onKeyUnreadable(mState->meshKey());
+            }
+            const bool unreadable = mState->mKeyLoad.unreadable();
+            if (mState->mSnapshot.mKeyUnreadable != unreadable) {
+                mState->mSnapshot.mKeyUnreadable = unreadable;
+                mState->mStatusDirty = true;
+                failed = unreadable;
+            }
         }
         scrubBuffer(key, sizeof(key));
+        if (failed) {
+            FL_ERROR("[WifiPortal] cannot read the fleet key, err=" << static_cast<i32>(err)
+                     << ". Keeping the current key if there is one, and trying again");
+        }
     }
 
     void seedNativeFlashStaIntoTable() FL_NO_EXCEPT {
@@ -1631,7 +1690,7 @@ class Esp32WifiPortal : public IWifiPortal {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             key_changed = purpose == ApPurpose::SETUP && mState->mSetupAp.mustRestart();
             if (!mState->mSetupAp.choose(purpose, mState->meshKey(), random, ap)) {
-                FL_WARN("[WifiPortal] no password for the access point, not starting it");
+                FL_WARN("[WifiPortal] no password, or key storage unreadable: access point not started");
                 return false;
             }
         }
@@ -2127,9 +2186,9 @@ class Esp32WifiPortal : public IWifiPortal {
             char nonce[33], buf[kChallengeBufCap];
             size_t len = 0;
             const MeshRandom random = meshEntropy();
+            refreshFleetKey();
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                refreshFleetKeyLocked();
                 if (random && mayShareCredentials(mState->mOptions, mState->mHasFleetKey) &&
                     extractQueryParam(req.mQuery, "c", client_str, sizeof(client_str)) &&
                     random(fl::span<char, 33>(nonce))) {
@@ -2149,9 +2208,9 @@ class Esp32WifiPortal : public IWifiPortal {
 
         if (is_post && fl::strcmp(req.mPath, "/api/peer-wifi") == 0) {
             Credentials creds;
+            refreshFleetKey();
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                refreshFleetKeyLocked();
                 const bool allowed = mayShareCredentials(mState->mOptions, mState->mHasFleetKey);
                 const bool proof_ok = mState->mServerChallenges.open(
                     allowed ? mState->meshKey() : MeshKey(), {body, body_len}, now,
@@ -3490,8 +3549,8 @@ class Esp32WifiPortal : public IWifiPortal {
             const char* body_sep = fl::strstr(mState->mShareRx, "\r\n\r\n");
             if (body_sep && isHttp200Response(mState->mShareRx)) {
                 const char* body_ptr = body_sep + 4;
+                refreshFleetKey();
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                refreshFleetKeyLocked();
                 char expected[25];
                 allow_post = mayShareCredentials(mState->mOptions, mState->mHasFleetKey) &&
                     parseSetupApSsid(mState->mShareTarget.mApSsid, expected, sizeof(expected)) &&
@@ -3523,10 +3582,10 @@ class Esp32WifiPortal : public IWifiPortal {
             char body[kPeerPostBufCap] = {};
             size_t body_len = 0u;
             bool allowed = false;
+            refreshFleetKey();
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
                 // Last check: the key or the user's choice may have changed.
-                refreshFleetKeyLocked();
                 allowed = mayShareNetwork(mState->mOptions, mState->mHasFleetKey,
                                           mState->mCredTable, mState->mShareCreds.mSsid);
                 const u8 next_hops = (mState->mShareCreds.mHopsLeft > 0u)
@@ -3588,9 +3647,9 @@ class Esp32WifiPortal : public IWifiPortal {
                 return;
             }
             ssize_t n = 0;
+            refreshFleetKey();
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                refreshFleetKeyLocked();
                 if (mState->mBoxCurrent && mayShareNetwork(mState->mOptions, mState->mHasFleetKey,
                         mState->mCredTable, mState->mShareCreds.mSsid)) {
                     n = lwip_send(mState->mShareFd, mState->mShareTx + mState->mShareTxSent,
@@ -4046,8 +4105,8 @@ class Esp32WifiPortal : public IWifiPortal {
     bool sendPeerChallengeUdp(const char* peer, const char* ip, u32 now) FL_NO_EXCEPT {
         char buf[kBeaconBufCap];
         const MeshRandom random = meshEntropy();
+        refreshFleetKey();
         fl::unique_lock<fl::mutex> lock(mState->mMutex);
-        refreshFleetKeyLocked();
         const size_t len = mState->mSessions.start(mState->meshKey(),
             mState->mSnapshot.mDeviceName, peer, ip, MeshStart::REQUEST, now,
             mState->mFloodGuard, random, buf);
@@ -4056,10 +4115,10 @@ class Esp32WifiPortal : public IWifiPortal {
 
     bool sendEncryptedPeerMsg(const char* peer, const char* payload, u32 now) FL_NO_EXCEPT {
         char buf[kBeaconBufCap], ip[16];
+        refreshFleetKey();
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             if (!mState->mActive || !mState->mSnapshot.mWifiConnected) return false;
-            refreshFleetKeyLocked();
             const PeerSession* session = mState->mSessions.findEstablished(peer);
             if (!session || !session->mIp[0]) return false;
             const size_t len = mState->mSessions.sealMessage(mState->mSnapshot.mDeviceName,
@@ -4085,9 +4144,9 @@ class Esp32WifiPortal : public IWifiPortal {
                                pkt.mType == PeerPacketType::CHALLENGE ||
                                pkt.mType == PeerPacketType::REKEY;
         const MeshRandom random = may_start ? meshEntropy() : nullptr;
+        refreshFleetKey();
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
-            refreshFleetKeyLocked();
             const MeshAction action = mState->mSessions.receive(
                 mState->meshKey(), mState->mSnapshot.mDeviceName, pkt, ip, now,
                 mState->mFloodGuard, random, reply, plaintext);
