@@ -31,8 +31,10 @@ password is derived from the fleet key and looks like `xxxx-xxxx-xxxx-xxxx`.
 - It is the same on every controller in the fleet. Anyone given it once can use
   any setup network in the fleet until the fleet key changes.
 - It does not reveal the fleet key.
-- Read it with `WifiPortal::copySetupPassword()`, or on the serial log: it is
-  printed each time the setup network starts. Remove it before sharing a log.
+- Read it with `WifiPortal::copySetupPassword()`. Builds with `FL_LOG_LEVEL` 1 or
+  higher also print it on the serial log each time the setup network starts, so
+  remove it before sharing a log. Release builds default to `FL_LOG_LEVEL=0` and
+  print nothing.
 - When the key changes, a running setup network restarts with the new password
   and phones on it must join again.
 - Siblings visit only password-protected setup networks. Updating half a fleet
@@ -109,4 +111,7 @@ Modern firmware running `fl::net::WifiPortal` + `fl::net::Link` includes four se
 
 If a controller is running older firmware without `WifiPortal` (e.g., `Link` + `BleWifi` only) and fails to appear on LAN or 2.4 GHz Wi-Fi after a power cycle:
 - From a nearby phone or bench ESP32, scan for the `BleWifi` GATT service `f1ed0001-35b9-4e6c-8a72-6f7772696e67` (`FL_BLE_WIFI_SERVICE_UUID`). Connect to read the `STATUS` JSON and push working 2.4 GHz credentials.
-- If neither BLE nor Wi-Fi recovers, USB-flash the latest `WifiPortal` + `Link` firmware once via `fbuild deploy`; all future recovery then works autonomously over the air.
+- If neither BLE nor Wi-Fi recovers, USB-flash the latest `WifiPortal` + `Link` firmware once via `fbuild deploy`. Later recovery over the air is not automatic in every case:
+  - The firmware must call `WifiPortal::poll()`, and at least one saved network must work. The portal then reconnects and fails over by itself.
+  - To get new Wi-Fi credentials from a sibling, both controllers need the same fleet key and `Options::enable_peer_sharing = true` (off by default), both with password-protected setup networks. The sibling must be online, in radio range, and allowed to pass its network on.
+  - Otherwise the controller ends by opening its setup network, and a person must join it and enter the Wi-Fi settings.
