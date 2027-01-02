@@ -1,185 +1,206 @@
-// Host-side tests for the fl::net::wifi connection API (FastLED#3576
-// Phase 6). The host build has no WiFi silicon, so this exercises the
-// stub contract: every call must be a safe no-op reporting UNSUPPORTED
-// — sketches using the API must run unmodified on WiFi-less targets.
-
+// Host tests for the Wi-Fi API stub and the ESP32 station lifecycle reducer.
 #include "test.h"
 #include "fl/net/wifi.h"
+#include "fl/stl/array.h"
 #include "platforms/esp/32/net/wifi_sta_join.h"
+
+namespace { // Anonymous namespace for wifi
+// Hardware/API actions append events; delivery may interleave with calls but
+// always removes the FIFO head. The queue's request tags independently identify
+// which private barrier is allowed to kick a join (raw STARTs never are).
+struct WifiOrdering {
+    enum Kind { Start, Stop, Associate, Ip, Disconnect, Barrier };
+    struct Event { Kind mKind; unsigned mRequest; };
+    fl::platforms::WifiStaJoin mJoin;
+    fl::array<Event, 24> mQueue{};
+    unsigned mCount = 0;
+    unsigned mRequest = 0;
+    unsigned mLastKick = 0;
+    bool mWaiting = false;
+    bool mRunning = false;
+    bool mDriverAssociated = false;
+    bool mAp = false;
+
+    void append(Kind kind, unsigned request = 0) {
+        mQueue[mCount++] = {kind, request};
+    }
+    void deliver() {
+        using fl::net::wifi::Status;
+        const Event event = mQueue[0];
+        for (unsigned i = 1; i < mCount; ++i) { mQueue[i - 1] = mQueue[i]; }
+        --mCount;
+        const bool requested = mJoin.mRequested;
+        switch (event.mKind) {
+        case Barrier: {
+            const bool current = mWaiting && event.mRequest == mRequest;
+            const bool kick = mJoin.barrier(event.mRequest);
+            FL_CHECK_EQ(kick, current && requested);
+            if (current) { mWaiting = false; }
+            if (kick) {
+                FL_CHECK_NE(mLastKick, event.mRequest);
+                mLastKick = event.mRequest;
+            }
+            break;
+        }
+        case Start: mJoin.started(); break;
+        case Stop: mJoin.stopped(); break;
+        case Associate: mJoin.associated(); break;
+        case Ip: mJoin.gotIp(); break;
+        case Disconnect:
+            FL_CHECK_EQ(mJoin.disconnected(), requested && !mWaiting);
+            if (!requested && !mWaiting) {
+                FL_CHECK_EQ(mJoin.mStatus, mAp ? Status::AP_ACTIVE : Status::IDLE);
+            }
+            break;
+        }
+        FL_CHECK_EQ(mJoin.mPendingBarrier, mWaiting);
+        if (mWaiting) { FL_CHECK_FALSE(mJoin.mAssociated); }
+        if (mJoin.mStatus == Status::CONNECTED) {
+            FL_CHECK_FALSE(mWaiting);
+            FL_CHECK_TRUE(mJoin.mAssociated);
+        }
+    }
+    void action(unsigned action) {
+        if (action == 0) { // Own connect, including replacement of a queued start.
+            ++mRequest; mWaiting = true;
+            FL_CHECK_EQ(mJoin.begin(), mRequest);
+            if (mRunning) { append(Stop); }
+            append(Start);
+            append(Barrier, mRequest);
+            mRunning = true; mDriverAssociated = false;
+        } else if (action == 1 && !mRunning) { // External start.
+            append(Start); mRunning = true; mDriverAssociated = false;
+        } else if (action == 2 && mRunning) { // External stop.
+            append(Stop); mRunning = false; mDriverAssociated = false;
+        } else if (action == 3 && mRunning && !mDriverAssociated) {
+            append(Associate); mDriverAssociated = true;
+        } else if (action == 4 && mDriverAssociated) { append(Ip);
+        } else if (action == 5 && mRunning) {
+            append(Disconnect); mDriverAssociated = false;
+        } else if (action == 6) { // Own stop, followed by its private FIFO barrier.
+            ++mRequest; mWaiting = true;
+            FL_CHECK_EQ(mJoin.stop(), mRequest);
+            mAp = false;
+            if (mRunning) { append(Stop); }
+            append(Barrier, mRequest);
+            mRunning = false; mDriverAssociated = false;
+        } else if (action == 7 || action == 8) {
+            mAp = action == 7; mJoin.setApUp(mAp);
+        } else if (action == 9 && mCount != 0) { deliver(); }
+        FL_CHECK_EQ(mJoin.mApUp, mAp);
+        FL_CHECK_EQ(mJoin.mPendingBarrier, mWaiting);
+    }
+};
+
+void checkWifiOrderings(const WifiOrdering &state, unsigned depth) {
+    if (depth == 0) {
+        WifiOrdering drained = state;
+        while (drained.mCount != 0) { drained.deliver(); }
+        return;
+    }
+    for (unsigned action = 0; action < 10; ++action) {
+        WifiOrdering next = state;
+        next.action(action);
+        checkWifiOrderings(next, depth - 1);
+    }
+}
+} // anonymous namespace
 
 FL_TEST_FILE(FL_FILEPATH) {
 
-FL_TEST_CASE("wifi station replacement ignores old events and bounds retries") {
-    using fl::net::wifi::Status;
-    fl::platforms::WifiStaJoin join;
-    join.begin();
-    FL_CHECK_TRUE(join.started());
-    join.associated();
-    join.gotIp();
-    FL_CHECK_TRUE(join.keepConnection(true));
-    FL_CHECK_FALSE(join.keepConnection(false));
-    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+FL_TEST_CASE("wifi all short FIFO orderings preserve lifecycle invariants") {
+    // All 100,000 five-action words, then fully drain every resulting FIFO.
+    checkWifiOrderings(WifiOrdering{}, 5);
+}
 
-    join.begin();
-    FL_CHECK_FALSE(join.disconnected());
-    join.gotIp();
+FL_TEST_CASE("wifi adopts an unchanged external connection") {
+    fl::platforms::WifiStaJoin join;
+    join.started(); join.associated(); join.gotIp();
+    join.mRetries = 4;
+    FL_REQUIRE_TRUE(join.keepConnection(true));
+    FL_CHECK_TRUE(join.mRequested);
     FL_CHECK_EQ(join.mRetries, 0u);
-    FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
-    // A second caller can replace a join before its START was dispatched.
-    join.begin();
-    FL_CHECK_FALSE(join.started());
-    FL_CHECK_FALSE(join.disconnected());
-    FL_CHECK_TRUE(join.started());
-    for (unsigned i = 0; i < 6; ++i) {
-        FL_CHECK_TRUE(join.disconnected());
-    }
-    FL_CHECK_FALSE(join.disconnected());
-    FL_CHECK_EQ(join.mStatus, Status::FAILED);
-    join.begin();
-    FL_CHECK_TRUE(join.started());
-    join.associated();
-    join.gotIp();
-    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
-
-    join.begin();
-    join.failed();
-    --join.mPendingStarts; // esp_wifi_start failed: no START will arrive.
-    FL_CHECK_FALSE(join.disconnected());
-    join.begin();
-    FL_CHECK_TRUE(join.started());
-    join.mRequested = false; // stop() before a late GOT_IP.
-    join.mStatus = Status::IDLE;
-    join.gotIp();
-    FL_CHECK_EQ(join.mStatus, Status::IDLE);
-    join.begin();
-    FL_CHECK_TRUE(join.started());
-    join.associated();
-    join.gotIp();
-    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+    FL_CHECK_EQ(join.mGeneration, 0u); // No driver restart/barrier.
+    FL_CHECK_TRUE(join.disconnected());
 }
 
-FL_TEST_CASE("wifi station ignores events between unlocked driver steps") {
-    using fl::net::wifi::Status;
+FL_TEST_CASE("wifi external lifecycle cannot consume an owned join") {
     fl::platforms::WifiStaJoin join;
-    join.begin();
-    join.associated(); // Old network while the driver is stopping.
-    join.gotIp();
-    FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
-    FL_CHECK_FALSE(join.disconnected());
-    FL_REQUIRE_TRUE(join.started());
-    join.gotIp(); // An old queued IP event is not a new association.
-    FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
-    join.associated();
-    join.gotIp();
-    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
-    join.stop(); // Publish stop before any SDK teardown call.
-    join.associated();
-    join.gotIp();
-    FL_CHECK_FALSE(join.started());
-    FL_CHECK_FALSE(join.disconnected());
-    FL_CHECK_EQ(join.mStatus, Status::IDLE);
-    join.begin();
-    join.begin(); // A previous START can still be queued during replacement.
-    FL_CHECK_FALSE(join.started());
-    join.associated();
-    join.gotIp();
-    FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
-    FL_CHECK_TRUE(join.started());
+    const unsigned first = join.begin();
+    join.started(); // External START queued before our STOP.
+    join.stopped();
+    join.started(); // Actual first owned START.
+    const unsigned second = join.begin(); // Second quick caller before barrier.
+    FL_CHECK_FALSE(join.barrier(first));
+    join.stopped(); join.started();
+    FL_CHECK_TRUE(join.barrier(second));
+    FL_CHECK_FALSE(join.barrier(second)); // Exactly one connect kick.
+    join.associated(); join.gotIp();
+    FL_CHECK_EQ(join.mStatus, fl::net::wifi::Status::CONNECTED);
 }
 
-FL_TEST_CASE("wifi observes external station without owning reconnect") {
+FL_TEST_CASE("wifi external station termination preserves the access point") {
     using fl::net::wifi::Status;
     fl::platforms::WifiStaJoin join;
-    FL_CHECK_FALSE(join.started());
+    join.setApUp(true);
     join.associated();
-    join.gotIp();
-    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
     FL_CHECK_FALSE(join.disconnected());
-    FL_CHECK_NE(join.mStatus, Status::CONNECTED);
-}
-
-FL_TEST_CASE("wifi observes an external join after its own join failed") {
-    using fl::net::wifi::Status;
-    fl::platforms::WifiStaJoin join;
-    join.mStatus = Status::AP_ACTIVE;
-    FL_CHECK_FALSE(join.disconnected()); // A failed external attempt.
     FL_CHECK_EQ(join.mStatus, Status::AP_ACTIVE);
-    join.begin();
-    FL_REQUIRE_TRUE(join.started());
-    for (unsigned i = 0; i < 6; ++i) {
-        FL_CHECK_TRUE(join.disconnected());
-    }
-    FL_CHECK_FALSE(join.disconnected());
-    FL_CHECK_FALSE(join.disconnected());
-    FL_CHECK_EQ(join.mStatus, Status::FAILED);
-    join.associated(); // BleWifi joins with new credentials, without a restart.
-    join.gotIp();
-    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+    join.associated(); join.stopped();
+    FL_CHECK_EQ(join.mStatus, Status::AP_ACTIVE);
+    join.setApUp(false);
+    join.associated(); join.stopped();
+    FL_CHECK_EQ(join.mStatus, Status::IDLE);
+    join.setApUp(true);
+    const unsigned generation = join.begin();
+    join.disconnected(); join.stopped();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
+    FL_CHECK_TRUE(join.barrier(generation));
 }
 
-FL_TEST_CASE("wifi stop boundary separates external and replacement events") {
+FL_TEST_CASE("wifi stop and replacement reject old association and IP events") {
     using fl::net::wifi::Status;
     fl::platforms::WifiStaJoin join;
-    join.associated();
-    join.gotIp();
-    join.stop();
-    join.expectStop();
-    join.associated();
-    join.gotIp();
+    join.associated(); join.gotIp();
+    const unsigned stopped = join.stop();
+    join.associated(); join.gotIp(); join.started(); join.stopped();
     FL_CHECK_EQ(join.mStatus, Status::IDLE);
-    join.stopped();
-    join.associated();
-    join.gotIp();
-    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
-    join.begin(true);
-    FL_CHECK_FALSE(join.started()); // External queued START before our stop.
-    join.expectStop();
-    join.associated();
+    const unsigned replacement = join.begin();
+    FL_CHECK_FALSE(join.barrier(stopped));
+    join.associated(); join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
+    FL_REQUIRE_TRUE(join.barrier(replacement));
     join.gotIp();
     FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
-    FL_CHECK_EQ(join.mRetries, 0u);
-    join.stopped();
-    join.mPreparing = false;
-    FL_REQUIRE_TRUE(join.started());
-    join.associated();
-    join.gotIp();
+    join.associated(); join.gotIp();
     FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
-    join.stop();
-    join.stopped();
-    join.begin();
-    FL_REQUIRE_TRUE(join.started());
+    const unsigned stopAgain = join.stop();
+    FL_CHECK_FALSE(join.barrier(stopAgain));
+    join.associated(); join.gotIp(); // A later external join stays visible.
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+    FL_CHECK_FALSE(join.disconnected());
+    FL_CHECK_EQ(join.mStatus, Status::IDLE);
 }
 
-FL_TEST_CASE("wifi failed and AP-only teardown reject stale station events") {
+FL_TEST_CASE("wifi bounded retries and failed teardown preserve later external joins") {
     using fl::net::wifi::Status;
     fl::platforms::WifiStaJoin join;
-    join.begin();
-    join.failed(true);
-    --join.mPendingStarts;
-    join.associated();
-    join.gotIp();
+    FL_REQUIRE_TRUE(join.barrier(join.begin()));
+    for (unsigned i = 0; i < 6; ++i) { FL_CHECK_TRUE(join.disconnected()); }
+    FL_CHECK_FALSE(join.disconnected());
     FL_CHECK_EQ(join.mStatus, Status::FAILED);
-    join.stop(); // AP-only: no station STOP event is promised.
-    FL_CHECK_FALSE(join.started()); // A later external station can start.
-    join.associated();
-    join.gotIp();
+    FL_CHECK_FALSE(join.disconnected());
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    join.associated(); join.gotIp();
     FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
-    join.begin();
-    join.expectStop();
-    FL_CHECK_FALSE(join.started()); // Never join before the old STOP boundary.
-}
-
-FL_TEST_CASE("wifi external stop relinquishes reconnect ownership") {
-    fl::platforms::WifiStaJoin join;
-    join.begin();
-    FL_REQUIRE_TRUE(join.started());
-    join.associated();
-    join.gotIp();
-    join.stopped(); // An unrequested stop comes from the external owner.
-    FL_CHECK_FALSE(join.mRequested);
-    FL_CHECK_FALSE(join.started());
-    join.associated();
-    join.gotIp();
+    const unsigned failed = join.begin();
+    join.failed(true);
+    join.associated(); join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    FL_CHECK_FALSE(join.barrier(failed));
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    join.started(); join.associated(); join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
     FL_CHECK_FALSE(join.disconnected());
 }
 

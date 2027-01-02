@@ -7,106 +7,98 @@
 namespace fl {
 namespace platforms {
 
-// Caller serializes this state with its driver operations and event callback.
+// Invariants: mRequested alone owns retries; mApUp alone records the AP.
+// Association/IP events are trusted only after our FIFO lifecycle barrier.
+// Each caller teardown/start advances mGeneration; only its matching barrier
+// can unblock events and kick one join. Older barriers and raw START/STOP events
+// cannot consume a newer request. No counters guess which module emitted START.
+// The caller serializes these updates with the event callback.
 struct WifiStaJoin {
     net::wifi::Status mStatus = net::wifi::Status::IDLE;
-    unsigned mPendingStarts = 0;
     unsigned mRetries = 0;
+    unsigned mGeneration = 0;
     bool mRequested = false;
     bool mAssociated = false;
-    unsigned mPendingStops = 0;
-    bool mBlocked = false;
-    bool mPreparing = false;
+    bool mApUp = false;
+    bool mPendingBarrier = false;
 
-    bool keepConnection(bool sameCredentials) const FL_NO_EXCEPT {
-        return sameCredentials && mStatus == net::wifi::Status::CONNECTED;
+    bool keepConnection(bool sameCredentials) FL_NO_EXCEPT {
+        if (!sameCredentials || mStatus != net::wifi::Status::CONNECTED) { return false; }
+        mRequested = true;
+        mRetries = 0;
+        return true;
     }
 
-    void begin(bool preparing = false) FL_NO_EXCEPT {
-        mPreparing = preparing;
-        mBlocked = false;
+    void setApUp(bool up) FL_NO_EXCEPT {
+        mApUp = up;
+        if (!mRequested && !mAssociated &&
+            (mStatus == net::wifi::Status::IDLE || mStatus == net::wifi::Status::AP_ACTIVE)) {
+            mStatus = up ? net::wifi::Status::AP_ACTIVE : net::wifi::Status::IDLE;
+        }
+    }
+
+    unsigned begin() FL_NO_EXCEPT {
+        ++mGeneration;
+        mPendingBarrier = true;
         mAssociated = false;
         mRequested = true;
         mStatus = net::wifi::Status::CONNECTING;
         mRetries = 0;
-        ++mPendingStarts;
+        return mGeneration;
     }
 
-    bool started() FL_NO_EXCEPT {
-        if (mPreparing && mPendingStarts == 1) { return false; }
-        if (mPendingStarts == 0) {
-            if (mPendingStops == 0) {
-                mBlocked = false;
-                mRequested = false;
-            }
-            return false;
-        }
-        --mPendingStarts;
-        return mRequested && mPendingStops == 0 && mPendingStarts == 0 &&
-            mStatus == net::wifi::Status::CONNECTING;
+    bool barrier(unsigned generation) FL_NO_EXCEPT {
+        if (!mPendingBarrier || generation != mGeneration) { return false; }
+        mPendingBarrier = false;
+        return mRequested && mStatus == net::wifi::Status::CONNECTING;
     }
 
-    // STA_STOP drains old association/IP events before external joins are trusted.
-    void expectStop() FL_NO_EXCEPT {
-        ++mPendingStops;
+    void started() FL_NO_EXCEPT {
+        if (!mPendingBarrier) { mRequested = false; }
     }
 
     void stopped() FL_NO_EXCEPT {
-        if (mPendingStops == 0 && mPendingStarts == 0) {
-            mRequested = false;
-        }
-        if (mPendingStops != 0) {
-            --mPendingStops;
-        }
-        if (mPendingStops == 0) {
-            mBlocked = false;
-        }
+        if (mPendingBarrier) { return; }
+        mRequested = false;
         mAssociated = false;
-        if (!mRequested && mStatus == net::wifi::Status::CONNECTED) {
-            mStatus = net::wifi::Status::IDLE;
-        }
+        mStatus = mApUp ? net::wifi::Status::AP_ACTIVE : net::wifi::Status::IDLE;
     }
 
     void associated() FL_NO_EXCEPT {
-        if (!mBlocked && mPendingStops == 0 && mPendingStarts == 0) {
+        if (!mPendingBarrier) {
             mAssociated = true;
             mStatus = net::wifi::Status::CONNECTING;
         }
     }
 
-    void stop() FL_NO_EXCEPT {
-        mPreparing = false;
-        mBlocked = true;
+    unsigned stop() FL_NO_EXCEPT {
+        ++mGeneration;
+        mPendingBarrier = true;
         mRequested = false;
         mAssociated = false;
+        mApUp = false;
         mStatus = net::wifi::Status::IDLE;
+        return mGeneration;
     }
 
-    // staleEvents: the driver was torn down, so old events may still be queued.
-    // Otherwise a later join by another module must stay visible.
+    // A failed teardown still needs its barrier to drain old driver events.
     void failed(bool staleEvents = false) FL_NO_EXCEPT {
-        mBlocked = staleEvents;
+        mPendingBarrier = staleEvents;
         mAssociated = false;
-        mPreparing = false;
         mRequested = false;
         mStatus = net::wifi::Status::FAILED;
     }
 
     bool disconnected() FL_NO_EXCEPT {
-        if (mBlocked || mPendingStops != 0 || mPendingStarts != 0) {
-            return false;
-        }
+        if (mPendingBarrier) { return false; }
         if (!mRequested) {
-            if (mAssociated) {
-                mStatus = net::wifi::Status::IDLE;
+            if (mAssociated || mStatus != net::wifi::Status::FAILED) {
+                mStatus = mApUp ? net::wifi::Status::AP_ACTIVE : net::wifi::Status::IDLE;
             }
             mAssociated = false;
             return false;
         }
-        if (mRetries == 6) {
-            failed();
-            return false;
-        }
+        if (mRetries == 6) { failed(); return false; }
         mAssociated = false;
         ++mRetries;
         mStatus = net::wifi::Status::CONNECTING;
@@ -114,8 +106,7 @@ struct WifiStaJoin {
     }
 
     void gotIp() FL_NO_EXCEPT {
-        if (!mBlocked && mPendingStops == 0 && mAssociated && mPendingStarts == 0 &&
-            mStatus == net::wifi::Status::CONNECTING) {
+        if (!mPendingBarrier && mAssociated && mStatus == net::wifi::Status::CONNECTING) {
             mRetries = 0;
             mStatus = net::wifi::Status::CONNECTED;
         }
