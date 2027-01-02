@@ -9,7 +9,7 @@ import struct
 import sys
 import zlib
 from pathlib import Path
-from types import ModuleType
+from typing import Protocol, cast
 
 import pytest
 
@@ -18,13 +18,23 @@ REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / ".agents" / "skills" / "sketch-editing" / "scripts" / "frame_dump.py"
 
 
-def _load() -> ModuleType:
+class _FrameDump(Protocol):
+    WRAPPER: str
+
+    def parse_mode(self, text: str) -> tuple[str, str]: ...
+    def compile_command(self, sketch: str) -> tuple[list[str], Path]: ...
+    def write_png(self, path: Path, rows: list[bytes], width: int) -> None: ...
+    def png_name(self, mode: str) -> str: ...
+    def main(self, argv: list[str]) -> int | None: ...
+
+
+def _load() -> _FrameDump:
     spec = importlib.util.spec_from_file_location("sketch_frame_dump", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules["sketch_frame_dump"] = module
     spec.loader.exec_module(module)
-    return module
+    return cast(_FrameDump, module)
 
 
 def test_mode_splits_at_the_first_equals_sign() -> None:

@@ -24,12 +24,13 @@ import json
 import os
 import shlex
 import struct
-import subprocess
 import sys
 import tempfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from running_process import RunningProcess, TimeoutExpired
 
 
 REPO = Path(__file__).resolve().parents[4]
@@ -166,7 +167,7 @@ def build(sketch: str, modes: list[tuple[str, str]], work: Path) -> Path:
     ]
     library = BUILD / "ci" / "meson" / "native" / "fastled.so"
     program = work / "frame_dump"
-    compiled = subprocess.run(
+    compiled = RunningProcess.run(
         command
         + [str(driver), *siblings, str(library)]
         + [f"-Wl,-rpath,{library.parent}", "-o", str(program)],
@@ -204,7 +205,7 @@ def run_mode(
     """Render one mode and return its LED count and raw RGB frames."""
     raw = work / f"{index}.rgb"
     try:
-        run = subprocess.run(
+        run = RunningProcess.run(
             [str(program), str(index), str(fps), str(warmup), str(frames), str(raw)],
             cwd=REPO,
             capture_output=True,
@@ -213,7 +214,7 @@ def run_mode(
             errors="replace",
             timeout=TIMEOUT_S,
         )
-    except subprocess.TimeoutExpired:
+    except TimeoutExpired:
         raise SystemExit(
             f"{name}: did not show {warmup + frames} frames in {TIMEOUT_S} s. Check "
             "that loop() calls FastLED.show() and does not wait on real time or input."
