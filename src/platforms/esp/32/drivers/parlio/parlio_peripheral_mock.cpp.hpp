@@ -127,6 +127,7 @@ public:
     bool ownsPins() const FL_NO_EXCEPT override { return !mPinsTaken; }
     size_t getStarvedCount() const FL_NO_EXCEPT override;
     size_t getActiveDmaAllocationCount() const FL_NO_EXCEPT override;
+    size_t getBuffersBeforeRefillCallback() const FL_NO_EXCEPT override { return mBuffersBeforeRefill; }
     const fl::vector<TransmissionRecord>& getTransmissionHistory() const FL_NO_EXCEPT override;
     void clearTransmissionHistory() FL_NO_EXCEPT override;
     fl::span<const u8> getTransmissionDataForPin(int gpio_pin) const FL_NO_EXCEPT override;
@@ -166,6 +167,8 @@ private:
     void (*mRefillCallback)(void*) = nullptr; // set per frame, cleared by enable()
     void* mRefillCtx = nullptr;
     bool mRefillRequested = false;
+    bool mRefillSeen = false; // setRefillCallback() was called since reset()
+    size_t mBuffersBeforeRefill = 0;
     bool mRefillStall = false;
     int mEndsInTransmit = 0; // counts down to 1
     u32 mEndsUs = 0;
@@ -452,6 +455,7 @@ bool ParlioPeripheralMockImpl::registerTxDoneCallback(void* callback, void* user
 }
 
 bool ParlioPeripheralMockImpl::setRefillCallback(void (*callback)(void*), void* user_ctx) FL_NO_EXCEPT {
+    mRefillSeen = true;
     mRefillCallback = callback;
     mRefillCtx = user_ctx;
     return true;
@@ -529,6 +533,7 @@ u8* ParlioPeripheralMockImpl::allocateDmaBuffer(size_t size) FL_NO_EXCEPT {
         FL_WARN("ParlioPeripheralMock: Failed to allocate buffer (" << aligned_size << " bytes)");
     } else {
         mActiveDmaAllocations++;
+        mBuffersBeforeRefill += mRefillSeen ? 0 : 1;
     }
     return static_cast<u8*>(buffer);
 }
@@ -679,6 +684,8 @@ fl::span<const u8> ParlioPeripheralMockImpl::getTransmissionDataForPin(int gpio_
 }
 
 void ParlioPeripheralMockImpl::reset() FL_NO_EXCEPT {
+    mRefillSeen = false;
+    mBuffersBeforeRefill = 0;
     mInitialized = false;
     mEnabled = false;
     mTransmitting = false;

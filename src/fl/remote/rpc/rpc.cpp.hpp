@@ -77,7 +77,7 @@ void Rpc::bindAsync(const char* name,
     entry.mInvoker = fl::make_shared<PlaceholderInvoker>();
     if (!entry.isComplete()) return; // out of memory
 
-    if (!mRegistry.try_set(key, fl::move(entry))) return;
+    (void)storeEntry(key, fl::move(entry));
 }
 
 // =============================================================================
@@ -108,7 +108,7 @@ void Rpc::bindStreaming(const char* name, fl::StreamingRpcHandler fn) FL_NO_EXCE
     entry.mInvoker = fl::make_shared<PlaceholderInvoker>();
     if (!entry.isComplete()) return; // out of memory
 
-    if (!mRegistry.try_set(key, fl::move(entry))) return;
+    (void)storeEntry(key, fl::move(entry));
 #else
     (void)name;
     (void)fn;
@@ -206,7 +206,8 @@ json Rpc::handle(const json& request) FL_NO_EXCEPT {
     }
 
     // Check if this is an async function
-    const detail::RpcEntry& entry = it->second;
+    const detail::RpcSlotRef slot = it->second;
+    const detail::RpcEntry& entry = detail::entryOf(slot);
 #if FL_PLATFORM_HAS_LARGE_MEMORY
     if (entry.mIsStreaming) {
         if (!mResponseStreamSink) {
@@ -342,7 +343,8 @@ fl::optional<json> Rpc::handle_maybe(const json& request) FL_NO_EXCEPT {
                 if (it != mRegistry.end()) {
                     json params = request.contains("params") ? request["params"] : json::parse("[]");
                     if (params.is_array()) {
-                        it->second.mInvoker->invoke(params);
+                        const detail::RpcSlotRef slot = it->second;
+                        detail::entryOf(slot).mInvoker->invoke(params);
                     }
                 }
             }
@@ -360,16 +362,16 @@ fl::optional<json> Rpc::handle_maybe(const json& request) FL_NO_EXCEPT {
 fl::vector<fl::string> Rpc::tags() const FL_NO_EXCEPT {
     fl::vector<fl::string> result;
     for (auto it = mRegistry.begin(); it != mRegistry.end(); ++it) {
-        for (fl::size i = 0; i < it->second.mTags.size(); ++i) {
+        for (fl::size i = 0; i < detail::entryOf(it->second).mTags.size(); ++i) {
             bool found = false;
             for (fl::size j = 0; j < result.size(); ++j) {
-                if (result[j] == it->second.mTags[i]) {
+                if (result[j] == detail::entryOf(it->second).mTags[i]) {
                     found = true;
                     break;
                 }
             }
             if (!found) {
-                result.push_back(it->second.mTags[i]);
+                result.push_back(detail::entryOf(it->second).mTags[i]);
             }
         }
     }
@@ -386,11 +388,11 @@ json Rpc::methods() const FL_NO_EXCEPT {
         // Format: ["methodName", "returnType", [["param1", "type1"], ["param2", "type2"]], "mode"]
         json methodTuple = json::array();
         methodTuple.push_back(it->first.c_str());  // Method name
-        methodTuple.push_back(it->second.mSchemaGenerator->resultTypeName());  // Return type
-        methodTuple.push_back(it->second.mSchemaGenerator->params());  // Params array
+        methodTuple.push_back(detail::entryOf(it->second).mSchemaGenerator->resultTypeName());  // Return type
+        methodTuple.push_back(detail::entryOf(it->second).mSchemaGenerator->params());  // Params array
 
         // Add mode (sync or async)
-        const char* modeStr = (it->second.mMode == RpcMode::ASYNC) ? "async" : "sync";
+        const char* modeStr = (detail::entryOf(it->second).mMode == RpcMode::ASYNC) ? "async" : "sync";
         methodTuple.push_back(modeStr);
 
         arr.push_back(methodTuple);
@@ -416,9 +418,9 @@ void Rpc::writeSchema(fl::JsonStreamWriter& writer) const FL_NO_EXCEPT {
     for (auto it = mRegistry.begin(); it != mRegistry.end(); ++it) {
         writer.beginArray();
         writer.value(it->first.c_str());
-        writer.value(it->second.mSchemaGenerator->resultTypeName());
-        writer.value(it->second.mSchemaGenerator->params());
-        writer.value((it->second.mMode == RpcMode::ASYNC) ? "async" : "sync");
+        writer.value(detail::entryOf(it->second).mSchemaGenerator->resultTypeName());
+        writer.value(detail::entryOf(it->second).mSchemaGenerator->params());
+        writer.value((detail::entryOf(it->second).mMode == RpcMode::ASYNC) ? "async" : "sync");
         writer.endArray();
     }
     writer.endArray();

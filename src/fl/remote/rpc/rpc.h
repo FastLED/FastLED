@@ -290,11 +290,11 @@ public:
         if (it == mRegistry.end()) {
             return BindResult<Sig>(fl::expected<RpcFn<Sig>, BindError>::failure(BindError::NotFound));
         }
-        if (it->second.mTypeTag != detail::TypeTag<Sig>::id()) {
+        if (detail::entryOf(it->second).mTypeTag != detail::TypeTag<Sig>::id()) {
             return BindResult<Sig>(fl::expected<RpcFn<Sig>, BindError>::failure(BindError::SignatureMismatch));
         }
         auto* holder = static_cast<detail::TypedCallableHolder<Sig>*>(
-            it->second.mTypedCallable.get());
+            detail::entryOf(it->second).mTypedCallable.get());
         if (!holder) {
             return BindResult<Sig>(fl::expected<RpcFn<Sig>, BindError>::failure(BindError::NotFound));
         }
@@ -380,7 +380,7 @@ public:
         }
         auto it = mRegistry.find(key);
         if (it != mRegistry.end()) {
-            if (it->second.mTypeTag != detail::TypeTag<Sig>::id()) {
+            if (detail::entryOf(it->second).mTypeTag != detail::TypeTag<Sig>::id()) {
                 return false;
             }
         }
@@ -419,11 +419,22 @@ public:
         (void)paramNames;
 #endif
 
-        return mRegistry.try_set(key, fl::move(entry));
+        return storeEntry(key, fl::move(entry));
     }
 
 private:
-    fl::unordered_map<fl::string, detail::RpcEntry> mRegistry;
+    /// Adds or replaces a method. False if memory was refused; a method of that
+    /// name that was there before then stays.
+    bool storeEntry(const fl::string& key, detail::RpcEntry&& entry) FL_NO_EXCEPT {
+#if FL_PLATFORM_HAS_LARGE_MEMORY
+        auto slot = fl::make_shared<detail::RpcEntry>(fl::move(entry));
+        return slot && mRegistry.try_set(key, fl::move(slot));
+#else
+        return mRegistry.try_set(key, fl::move(entry));
+#endif
+    }
+
+    fl::unordered_map<fl::string, detail::RpcSlot> mRegistry;
     fl::function<void(const fl::json&)> mResponseSink;  // For sending ACK responses
 #if FL_PLATFORM_HAS_LARGE_MEMORY
     fl::ResponseStreamSink mResponseStreamSink;

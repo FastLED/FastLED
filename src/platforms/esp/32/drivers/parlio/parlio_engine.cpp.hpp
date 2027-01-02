@@ -1503,6 +1503,10 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
     if (!mIsrContext) {
         mIsrContext = fl::make_unique<ParlioIsrContext>();
     }
+    // Also kept for good, so made before the large buffers. At the first frame
+    // in pieces it would split the largest free block. That frame tries again
+    // if this fails.
+    (void)mPeripheral->setRefillCallback(&ParlioEngine::refillCallback, this);
 
     // Validate pin count matches data width
     if (pins.size() != dataWidth) {
@@ -1682,6 +1686,7 @@ bool ParlioEngine::initializeSpi(const fl::vector<int>& pins,
     if (!mIsrContext) {
         mIsrContext = fl::make_unique<ParlioIsrContext>();
     }
+    (void)mPeripheral->setRefillCallback(&ParlioEngine::refillCallback, this);
 
     // PARLIO clock = 2× SPI clock (2 ticks per SPI bit: low + high)
     u32 parlioClockHz = spiClockHz * 2;
