@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Optional, cast
 
 from ci.util.test_types import TestArgs
 from ci.util.timestamp_print import ts_print
@@ -282,7 +282,7 @@ def parse_args(args: Optional[list[str]] = None) -> TestArgs:
         else None,
         setup_only=parsed_args.setup_only,
         integration=parsed_args.integration,
-        exact_tests=parsed_args.exact_tests,
+        exact_tests=cast("list[str]", parsed_args.exact_tests),
     )
 
     # --exact-tests is a C++ unit run of these targets and nothing else.
