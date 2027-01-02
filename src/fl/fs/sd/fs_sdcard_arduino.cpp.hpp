@@ -29,7 +29,9 @@
 #endif
 
 
+#include "fl/stl/cstring.h"
 #include "fl/stl/memory.h"
+#include "fl/stl/string.h"
 #include "fl/fs/fs.h"
 #include "fl/stl/type_traits.h"
 #include "fl/stl/noexcept.h"
@@ -124,7 +126,7 @@ public:
 
     bool is_open() const FL_NO_EXCEPT override {
         auto f = const_cast<File&>(_file);
-        return f;
+        return static_cast<bool>(f);
     }
     bool available() const FL_NO_EXCEPT override {
         auto f = const_cast<File&>(_file);
@@ -165,6 +167,12 @@ public:
     using filebuf::seek;
     void close() FL_NO_EXCEPT override {
         if (_file) {
+            // The vendor close() hides a failed final write. Flush first, then see
+            // whether everything arrived.
+            if (mWrittenEnd) {
+                _file.flush();
+                if (_file.size() < mWrittenEnd) mWriteFailed = true;
+            }
             _file.close();
         }
     }
@@ -186,6 +194,21 @@ private:
     int _cs_pin;
 #ifdef USE_SDFAT
     SdFat _sd;
+#else
+    // Path for SD.open(), or empty if there is none. ESP32 rejects paths
+    // without a leading slash.
+    static string vendorPath(const char *name) FL_NO_EXCEPT {
+        string path;
+        if (!name || !*name) return path;
+#ifdef FL_IS_ESP32
+        if (*name != '/') path = "/";
+#endif
+        const fl::size_t expected = path.size() + fl::strlen(name);
+        path += name;
+        // Never open a truncated path if allocation failed.
+        if (path.size() != expected) path.clear();
+        return path;
+    }
 #endif
 
 public:
@@ -214,7 +237,9 @@ public:
         }
         return fl::make_shared<SdFatFileHandle>(fl::move(file), name);
 #else
-        File file = SD.open(name, FILE_READ);
+        const string path = vendorPath(name);
+        if (path.empty()) return filebuf_ptr();
+        File file = SD.open(path.c_str(), FILE_READ);
         if (!file) {
             return filebuf_ptr();
         }
@@ -230,14 +255,16 @@ public:
         }
         return fl::make_shared<SdFatFileHandle>(fl::move(file), name);
 #else
+        const string path = vendorPath(name);
+        if (path.empty()) return filebuf_ptr();
 #ifdef FL_IS_ESP8266
         // FILE_WRITE appends here, and would ignore seek().
-        File file = SD.open(name, static_cast<u8>(FILE_WRITE & ~O_APPEND));
+        File file = SD.open(path.c_str(), static_cast<u8>(FILE_WRITE & ~O_APPEND));
 #elif defined(FL_IS_RP)
         // FILE_WRITE appends here too.
-        File file = SD.open(name, "w+");
+        File file = SD.open(path.c_str(), "w+");
 #elif defined(FL_IS_ESP32)
-        File file = SD.open(name, FILE_WRITE);
+        File file = SD.open(path.c_str(), FILE_WRITE);
 #else
         // In the classic SD library FILE_WRITE appends to an old file. Stay
         // read-only until such a board has been checked.
