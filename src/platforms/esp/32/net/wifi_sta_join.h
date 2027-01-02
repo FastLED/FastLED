@@ -14,12 +14,17 @@ struct WifiStaJoin {
     unsigned mRetries = 0;
     bool mRequested = false;
     bool mAssociated = false;
+    unsigned mPendingStops = 0;
+    bool mBlocked = false;
+    bool mPreparing = false;
 
     bool keepConnection(bool sameCredentials) const FL_NO_EXCEPT {
         return sameCredentials && mStatus == net::wifi::Status::CONNECTED;
     }
 
-    void begin() FL_NO_EXCEPT {
+    void begin(bool preparing = false) FL_NO_EXCEPT {
+        mPreparing = preparing;
+        mBlocked = false;
         mAssociated = false;
         mRequested = true;
         mStatus = net::wifi::Status::CONNECTING;
@@ -28,7 +33,9 @@ struct WifiStaJoin {
     }
 
     bool started() FL_NO_EXCEPT {
+        if (mPreparing && mPendingStarts == 1) { return false; }
         if (mPendingStarts == 0) {
+            if (mPendingStops == 0) { mBlocked = false; }
             return false;
         }
         --mPendingStarts;
@@ -36,25 +43,52 @@ struct WifiStaJoin {
             mStatus == net::wifi::Status::CONNECTING;
     }
 
+    // STA_STOP drains old association/IP events before external joins are trusted.
+    void expectStop() FL_NO_EXCEPT {
+        ++mPendingStops;
+    }
+
+    void stopped() FL_NO_EXCEPT {
+        if (mPendingStops != 0) {
+            --mPendingStops;
+        }
+        if (mPendingStops == 0) {
+            mBlocked = false;
+        }
+        mAssociated = false;
+        if (!mRequested && mStatus == net::wifi::Status::CONNECTED) {
+            mStatus = net::wifi::Status::IDLE;
+        }
+    }
+
     void associated() FL_NO_EXCEPT {
-        if (mRequested && mPendingStarts == 0) {
+        if (!mBlocked && mPendingStops == 0 && mPendingStarts == 0) {
             mAssociated = true;
+            mStatus = net::wifi::Status::CONNECTING;
         }
     }
 
     void stop() FL_NO_EXCEPT {
+        mPreparing = false;
+        mBlocked = true;
         mRequested = false;
         mAssociated = false;
         mStatus = net::wifi::Status::IDLE;
     }
 
     void failed() FL_NO_EXCEPT {
+        mPreparing = false;
         mRequested = false;
         mStatus = net::wifi::Status::FAILED;
     }
 
     bool disconnected() FL_NO_EXCEPT {
-        if (!mRequested || mPendingStarts != 0) {
+        if (mBlocked || mPendingStops != 0 || mPendingStarts != 0) {
+            return false;
+        }
+        if (!mRequested) {
+            mAssociated = false;
+            mStatus = net::wifi::Status::IDLE;
             return false;
         }
         if (mRetries == 6) {
@@ -68,7 +102,7 @@ struct WifiStaJoin {
     }
 
     void gotIp() FL_NO_EXCEPT {
-        if (mRequested && mAssociated && mPendingStarts == 0 &&
+        if (!mBlocked && mPendingStops == 0 && mAssociated && mPendingStarts == 0 &&
             mStatus == net::wifi::Status::CONNECTING) {
             mRetries = 0;
             mStatus = net::wifi::Status::CONNECTED;

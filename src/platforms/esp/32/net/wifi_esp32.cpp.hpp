@@ -65,6 +65,8 @@ void wifiEventHandler(void *, esp_event_base_t base, i32 id, void *) FL_NO_EXCEP
             if (state.mJoin.started() && esp_wifi_connect() != ESP_OK) {
                 state.mJoin.failed();
             }
+        } else if (id == WIFI_EVENT_STA_STOP) {
+            state.mJoin.stopped();
         } else if (id == WIFI_EVENT_STA_CONNECTED) {
             state.mJoin.associated();
         } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
@@ -191,42 +193,60 @@ bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
         if (state.mJoin.keepConnection(same)) {
             return true;
         }
-        state.mJoin.begin();
+        state.mJoin.begin(true);
     }
     state.sta_requested = true;
     // Disconnect events are optional when idle or still joining. STOP/START
     // gives every replacement a netif teardown and one ordered join trigger.
-    if (state.driver_started) {
-        if (esp_wifi_stop() != ESP_OK) {
+    u16 inactive = 0;
+    wifi_mode_t oldMode = WIFI_MODE_NULL;
+    (void)esp_wifi_get_mode(&oldMode);
+    const bool wasRunning = esp_wifi_get_inactive_time(WIFI_IF_STA, &inactive) == ESP_OK;
+    const bool hadSta = wasRunning && (oldMode == WIFI_MODE_STA || oldMode == WIFI_MODE_APSTA);
+    if (hadSta) {
+        fl::unique_lock<fl::mutex> lock(state.mMutex);
+        state.mJoin.expectStop();
+    }
+    // stop() is idempotent for an initialized, stopped driver (ESP_OK).
+    const esp_err_t stopError = esp_wifi_stop();
+    const auto failJoin = [&]() FL_NO_EXCEPT {
+        {
             fl::unique_lock<fl::mutex> lock(state.mMutex);
             state.mJoin.failed();
             --state.mJoin.mPendingStarts;
-            return false;
         }
-        state.driver_started = false;
-    }
-    if (!applyMode()) {
-        fl::unique_lock<fl::mutex> lock(state.mMutex);
-        state.mJoin.failed();
-        --state.mJoin.mPendingStarts;
+        state.sta_requested = false;
+        if (state.ap_active) {
+            (void)esp_wifi_set_mode(WIFI_MODE_AP);
+            state.driver_started = esp_wifi_start() == ESP_OK;
+        }
         return false;
+    };
+    if (stopError != ESP_OK && stopError != ESP_ERR_WIFI_NOT_STARTED) {
+        if (hadSta) {
+            fl::unique_lock<fl::mutex> lock(state.mMutex);
+            --state.mJoin.mPendingStops;
+        }
+        return failJoin();
+    }
+    state.driver_started = false;
+    if (!applyMode()) {
+        return failJoin();
     }
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &cfg);
     config.clear();
     if (err != ESP_OK) {
         FL_WARN("wifi: STA set_config failed: " << esp_err_to_name(err));
+        return failJoin();
+    }
+    {
         fl::unique_lock<fl::mutex> lock(state.mMutex);
-        state.mJoin.failed();
-        --state.mJoin.mPendingStarts;
-        return false;
+        state.mJoin.mPreparing = false;
     }
     err = esp_wifi_start();
     if (err != ESP_OK) {
         FL_WARN("wifi: start failed: " << esp_err_to_name(err));
-        fl::unique_lock<fl::mutex> lock(state.mMutex);
-        state.mJoin.failed();
-        --state.mJoin.mPendingStarts;
-        return false;
+        return failJoin();
     }
     state.driver_started = true;
     fl::platforms::applyWifiStationPowerDefault();
@@ -300,11 +320,14 @@ void stop() FL_NO_EXCEPT {
     }
     state.sta_requested = false;
     state.ap_active = false;
-    if (state.driver_started) {
-        esp_wifi_stop();
-        applyMode();  // both flags are clear: WIFI_MODE_NULL
-        state.driver_started = false;
+    u16 inactive = 0;
+    if (esp_wifi_get_inactive_time(WIFI_IF_STA, &inactive) == ESP_OK) {
+        fl::unique_lock<fl::mutex> lock(state.mMutex);
+        state.mJoin.expectStop();
     }
+    (void)esp_wifi_stop();
+    (void)applyMode();
+    state.driver_started = false;
     // Release the interfaces too, as Arduino's WiFi.mode(WIFI_OFF) does. The RMT
     // driver takes a registered Wi-Fi interface as "Wi-Fi active", so keeping
     // them would hold strips on the reduced channel count for good (#5712).

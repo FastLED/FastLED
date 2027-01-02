@@ -87,6 +87,50 @@ FL_TEST_CASE("wifi station ignores events between unlocked driver steps") {
     FL_CHECK_TRUE(join.started());
 }
 
+FL_TEST_CASE("wifi observes external station without owning reconnect") {
+    using fl::net::wifi::Status;
+    fl::platforms::WifiStaJoin join;
+    FL_CHECK_FALSE(join.started());
+    join.associated();
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+    FL_CHECK_FALSE(join.disconnected());
+    FL_CHECK_NE(join.mStatus, Status::CONNECTED);
+}
+
+FL_TEST_CASE("wifi stop boundary separates external and replacement events") {
+    using fl::net::wifi::Status;
+    fl::platforms::WifiStaJoin join;
+    join.associated();
+    join.gotIp();
+    join.stop();
+    join.expectStop();
+    join.associated();
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::IDLE);
+    join.stopped();
+    join.associated();
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+    join.begin(true);
+    FL_CHECK_FALSE(join.started()); // External queued START before our stop.
+    join.expectStop();
+    join.associated();
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
+    FL_CHECK_EQ(join.mRetries, 0u);
+    join.stopped();
+    join.mPreparing = false;
+    FL_REQUIRE_TRUE(join.started());
+    join.associated();
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+    join.stop();
+    join.stopped();
+    join.begin();
+    FL_REQUIRE_TRUE(join.started());
+}
+
 FL_TEST_CASE("wifi stub: status is UNSUPPORTED and calls are safe no-ops") {
     using namespace fl::net::wifi;
 
