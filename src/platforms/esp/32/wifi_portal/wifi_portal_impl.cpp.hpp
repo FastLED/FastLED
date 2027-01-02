@@ -709,7 +709,7 @@ class Esp32WifiPortal : public IWifiPortal {
             closeSocket(mState->mBeaconFd);
             scrubBuffer(mState->mFleetKey, sizeof(mState->mFleetKey));
             mState->mHasFleetKey = false;
-            mState->mSnapshot.mHasFleetKey = false;
+            mState->mSnapshot.mHasFleetKey = mState->mSnapshot.mCanShare = false;
             mState->mServerChallenges.clear();
             mState->mClientChallenge = {};
             mState->mSharePhase = SharePhase::NONE;
@@ -1325,6 +1325,7 @@ class Esp32WifiPortal : public IWifiPortal {
         mState->mHasFleetKey = key.size() == kFleetKeyBytes;
         if (mState->mHasFleetKey) fl::memcpy(mState->mFleetKey, key.data(), key.size());
         mState->mSnapshot.mHasFleetKey = mState->mHasFleetKey;
+        mState->mSnapshot.mCanShare = mayShareCredentials(mState->mOptions, mState->mHasFleetKey);
         mState->mExplicitKey = explicit_key;
         mState->mStatusDirty = true;
     }
@@ -1939,8 +1940,6 @@ class Esp32WifiPortal : public IWifiPortal {
             size_t len = 0u;
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                mState->mSnapshot.mCanShare =
-                    mayShareCredentials(mState->mOptions, mState->mHasFleetKey);
                 len = formatStatusJson(mState->mSnapshot, buf, sizeof(buf));
             }
             queueHttpResponse(cl, "200 OK", "application/json", nullptr, buf, len, true);
