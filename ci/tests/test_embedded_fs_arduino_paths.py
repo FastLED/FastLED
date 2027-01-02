@@ -83,7 +83,9 @@ public:
 struct StrictLittleFs {
     unsigned fileOpens = 0;
     File open(const char* name, const char* mode) {
-        if (!std::strcmp(mode, "w")) return File::writable();
+        if (!std::strcmp(mode, "w")) {
+            return std::strcmp(name, "/file.bin") ? File() : File::writable();
+        }
         if (!std::strcmp(name, "/")) return File(true);
         if (!std::strcmp(name, "/file.bin")) { ++fileOpens; return File(false); }
         return File();
