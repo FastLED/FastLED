@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -63,6 +64,33 @@ def test_group_manifest_change_reconfigures_existing_build(tmp_path: Path) -> No
 
     assert check_meson_build_modified(source_dir, build_dir)
     manifest.unlink()
+    assert check_meson_build_modified(source_dir, build_dir)
+
+
+def test_every_input_that_meson_recorded_reconfigures(tmp_path: Path) -> None:
+    """Otherwise ninja reconfigures by itself and leaves relative paths behind."""
+    source_dir = tmp_path / "source"
+    native = source_dir / "ci" / "meson" / "native" / "meson.build"
+    for input_file in (native, *(source_dir / p for p in FASTLED_MESON_BUILD_FILES)):
+        input_file.parent.mkdir(parents=True, exist_ok=True)
+        input_file.write_text("", encoding="utf-8")
+        os.utime(input_file, (50, 50))
+
+    build_dir = tmp_path / "build"
+    record = build_dir / "meson-info" / "intro-buildsystem_files.json"
+    record.parent.mkdir(parents=True)
+    build_ninja = build_dir / "build.ninja"
+    build_ninja.write_text("", encoding="utf-8")
+    os.utime(build_ninja, (100, 100))
+    record.write_text(json.dumps([str(native)]), encoding="utf-8")
+    assert not check_meson_build_modified(source_dir, build_dir)
+
+    os.utime(native, (200, 200))
+    assert check_meson_build_modified(source_dir, build_dir)
+
+    # Reconfiguring writes the record again.
+    os.utime(native, (50, 50))
+    record.write_text("[", encoding="utf-8")
     assert check_meson_build_modified(source_dir, build_dir)
 
 
