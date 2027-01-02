@@ -6,6 +6,7 @@
 #pragma once
 
 #include "fl/net/ble.h"
+#include "fl/net/wifi.h"
 #include "platforms/esp/is_esp.h"
 
 #if FL_BLE_AVAILABLE && defined(FL_IS_ESP32)
@@ -24,6 +25,9 @@
 // NimBLE C headers (all ESP-IDF, no Arduino dependency)
 FL_EXTERN_C_BEGIN
 // IWYU pragma: begin_keep
+#if FL_WIFI_AVAILABLE
+#include <esp_wifi.h>
+#endif
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
@@ -342,6 +346,14 @@ TransportState* createTransport(const char* deviceName) FL_NO_EXCEPT {
     // Set static state pointer for on_sync callback (which has no void* arg)
     s_bleState = state;
 
+#if FL_WIFI_AVAILABLE
+    // Wi-Fi may be uninitialized; Bluetooth-only transports still start normally.
+    const esp_err_t psError = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    if (psError != ESP_OK && psError != ESP_ERR_WIFI_NOT_INIT) {
+        s_bleState = nullptr;
+        return nullptr;
+    }
+#endif
     // Initialize NimBLE stack (IDF 5+ API)
     int rc = nimble_port_init();
     if (rc != 0) {
