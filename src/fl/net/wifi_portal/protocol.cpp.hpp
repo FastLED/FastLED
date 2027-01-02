@@ -1635,6 +1635,28 @@ size_t buildCaptiveDnsResponse(fl::span<const u8> query, u32 ipv4_be,
 // Minimal HTTP/1.1 Parser & Captive Probe Detector
 // ---------------------------------------------------------------------------
 
+namespace {
+fl::span<const char> headerValue(const char* v, size_t len) FL_NO_EXCEPT {
+    while (len > 0u && (v[0] == ' ' || v[0] == '\t')) ++v, --len;
+    while (len > 0u && (v[len - 1u] == ' ' || v[len - 1u] == '\t')) --len;
+    return {v, len};
+}
+
+void note(HeaderCheck& check, bool good) FL_NO_EXCEPT {
+    check = good && check == HeaderCheck::MISSING ? HeaderCheck::GOOD : HeaderCheck::BAD;
+}
+
+bool isOurHost(fl::span<const char> v) FL_NO_EXCEPT {
+    static constexpr char kHost[] = "192.168.4.1:80";  // The port may be left out
+    return (v.size() == 11u || v.size() == 14u) && fl::memcmp(v.data(), kHost, v.size()) == 0;
+}
+
+bool isJsonType(fl::span<const char> v) FL_NO_EXCEPT {
+    if (v.size() > 64u || !startsWithNoCase(v.data(), v.size(), "application/json")) return false;
+    return v.size() == 16u || v[16] == ';' || v[16] == ' ' || v[16] == '\t';
+}
+}  // namespace
+
 bool parseHttpRequest(fl::span<const char> raw_buf, HttpRequest& out) FL_NO_EXCEPT {
     out = HttpRequest{};
     const char* buf = raw_buf.data();
@@ -1703,6 +1725,14 @@ bool parseHttpRequest(fl::span<const char> raw_buf, HttpRequest& out) FL_NO_EXCE
                 }
             }
             out.mContentLength = cl;
+        } else if (startsWithNoCase(buf + pos, l, "host:")) {
+            note(out.mHost, isOurHost(headerValue(buf + pos + 5u, l - 5u)));
+        } else if (startsWithNoCase(buf + pos, l, "origin:")) {
+            const fl::span<const char> v = headerValue(buf + pos + 7u, l - 7u);
+            note(out.mOrigin, v.size() > 7u && fl::memcmp(v.data(), "http://", 7u) == 0 &&
+                                  isOurHost({v.data() + 7u, v.size() - 7u}));
+        } else if (startsWithNoCase(buf + pos, l, "content-type:")) {
+            note(out.mJson, isJsonType(headerValue(buf + pos + 13u, l - 13u)));
         }
         pos = eol;
     }
@@ -2046,6 +2076,18 @@ size_t WifiChallenge::seal(MeshKey key, const char* from, const Credentials& cre
     const size_t end = n + 2 * sizeof(box.data);
     fl::memcpy(out.data()+end,"\"}",3);
     return end+2;
+}
+
+HttpVerdict judgeHttpRequest(const HttpRequest& req) FL_NO_EXCEPT {
+    if (fl::strcmp(req.mPath, "/api/peer-challenge") == 0 ||
+        fl::strcmp(req.mPath, "/api/peer-wifi") == 0) return HttpVerdict::HANDLE;
+    const bool ours = req.mHost == HeaderCheck::GOOD;
+    if (fl::strcmp(req.mMethod, "GET") == 0 || fl::strcmp(req.mMethod, "HEAD") == 0) {
+        return ours ? HttpVerdict::HANDLE : HttpVerdict::REDIRECT;
+    }
+    const bool may_change = fl::strcmp(req.mMethod, "POST") == 0 && ours &&
+                            req.mOrigin != HeaderCheck::BAD && req.mJson == HeaderCheck::GOOD;
+    return may_change ? HttpVerdict::HANDLE : HttpVerdict::REFUSE;
 }
 
 bool isCaptiveProbePath(const char* path) FL_NO_EXCEPT {

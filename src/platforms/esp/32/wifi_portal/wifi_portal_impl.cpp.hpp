@@ -53,6 +53,8 @@ namespace platforms {
 namespace {
 
 using fl::net::wifi_portal::ForgetPlan;
+using fl::net::wifi_portal::HttpVerdict;
+using fl::net::wifi_portal::judgeHttpRequest;
 using fl::net::wifi_portal::NetworkCopies;
 using fl::net::wifi_portal::planForget;
 using fl::net::wifi_portal::ApPurpose;
@@ -1908,12 +1910,24 @@ class Esp32WifiPortal : public IWifiPortal {
                         queueHttpResponse(cl, "413 Payload Too Large", "application/json",
                                           nullptr, kTooLarge, sizeof(kTooLarge) - 1u, false);
                     } else if (cl.mRxLen >= total_needed) {
-                        {
-                            fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                            mState->mLastHttpActivityMs = now;
-                            mState->mHadHttpActivity = true;
+                        const HttpVerdict verdict = judgeHttpRequest(req);
+                        if (verdict == HttpVerdict::REFUSE) {
+                            static const char kRefused[] =
+                                "{\"ok\":false,\"err\":\"open http://192.168.4.1/\"}";
+                            queueHttpResponse(cl, "403 Forbidden", "application/json", nullptr,
+                                              kRefused, sizeof(kRefused) - 1u, false);
+                        } else {
+                            {
+                                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                                mState->mLastHttpActivityMs = now;
+                                mState->mHadHttpActivity = true;
+                            }
+                            if (verdict == HttpVerdict::REDIRECT) {
+                                queueRedirect(cl);
+                            } else {
+                                handleHttpRequest(cl, req, now);
+                            }
                         }
-                        handleHttpRequest(cl, req, now);
                     }
                 } else if (cl.mRxLen >= sizeof(cl.mRx) - 1u) {
                     static const char kHdrTooLarge[] = "{\"ok\":false,\"err\":\"headers too large\"}";
@@ -1953,6 +1967,12 @@ class Esp32WifiPortal : public IWifiPortal {
         cl.mTxHdrLen = (hlen > 0 && static_cast<size_t>(hlen) < sizeof(cl.mTxHdr))
                            ? static_cast<size_t>(hlen)
                            : (sizeof(cl.mTxHdr) - 1u);
+    }
+
+    void queueRedirect(HttpClientSlot& cl) FL_NO_EXCEPT {
+        static const char kHdr[] = "Location: http://192.168.4.1/\r\n";
+        static const char kBody[] = "Redirecting to FastLED Setup...";
+        queueHttpResponse(cl, "302 Found", "text/plain", kHdr, kBody, sizeof(kBody) - 1u, false);
     }
 
     void pumpHttpResponse(HttpClientSlot& cl, u32 now) FL_NO_EXCEPT {
@@ -2183,10 +2203,7 @@ class Esp32WifiPortal : public IWifiPortal {
         }
 
         if (isCaptiveProbePath(req.mPath) || is_get) {
-            static const char kRedirHdr[] = "Location: http://192.168.4.1/\r\n";
-            static const char kRedirBody[] = "Redirecting to FastLED Setup...";
-            queueHttpResponse(cl, "302 Found", "text/plain", kRedirHdr,
-                              kRedirBody, sizeof(kRedirBody) - 1u, false);
+            queueRedirect(cl);
             return;
         }
 

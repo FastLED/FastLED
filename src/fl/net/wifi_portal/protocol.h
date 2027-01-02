@@ -119,6 +119,9 @@ struct ScanEntry {
     bool mOpen = false;
 };
 
+/// BAD also covers a repeated header, which two parsers could read differently.
+enum class HeaderCheck : u8 { MISSING, GOOD, BAD };
+
 /// Parsed minimal HTTP/1.1 request from a captive-portal or sibling client.
 struct HttpRequest {
     char mMethod[8] = {};
@@ -127,6 +130,15 @@ struct HttpRequest {
     size_t mContentLength = 0u;
     size_t mHeaderEnd = 0u;
     bool mHeadersComplete = false;
+    HeaderCheck mHost = HeaderCheck::MISSING;    ///< GOOD: 192.168.4.1
+    HeaderCheck mOrigin = HeaderCheck::MISSING;  ///< GOOD: http://192.168.4.1
+    HeaderCheck mJson = HeaderCheck::MISSING;    ///< GOOD: Content-Type application/json
+};
+
+enum class HttpVerdict : u8 {
+    HANDLE,
+    REDIRECT,  ///< To http://192.168.4.1/
+    REFUSE,    ///< 403, and change nothing
 };
 
 /// Decoded LAN UDP fleet beacon.
@@ -900,6 +912,14 @@ bool hexToBytes(const char* hex, fl::span<u8> out_bytes) FL_NO_EXCEPT;
 ///   - Otherwise require at least 20 random characters and hash with SHA-256.
 bool deriveFleetKeyFromToken(const char* token,
                              fl::span<u8, kFleetKeyBytes> out_key) FL_NO_EXCEPT;
+
+/// Keeps other websites out of the setup page. The captive DNS answers every
+/// name with our address, so a page open on a joined phone can reach us even
+/// under its own name. Under a foreign name everything redirects, so nothing is
+/// served or readable there. A change also needs our Origin, if one is sent, and
+/// JSON, which a browser does not send across sites without asking first. The
+/// sibling endpoints carry their own proof and always pass.
+HttpVerdict judgeHttpRequest(const HttpRequest& req) FL_NO_EXCEPT;
 
 /// Return true if `path` is a known iOS/Android/Windows/macOS captive-portal probe.
 bool isCaptiveProbePath(const char* path) FL_NO_EXCEPT;

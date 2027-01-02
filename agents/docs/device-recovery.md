@@ -40,7 +40,9 @@ password is derived from the fleet key and looks like `xxxx-xxxx-xxxx-xxxx`.
 
 A controller without a fleet key still opens an unprotected setup network. Anyone
 nearby can then change its Wi-Fi, and the setup form is sent unencrypted. The
-setup page answers on the setup network only, never on the home network.
+setup page answers on the setup network only, never on the home network. It works
+only as `http://192.168.4.1/`: other names redirect there, and changes requested by
+another website are refused.
 
 ## 1. Confirm Fleet Inventory on FastLED Link
 

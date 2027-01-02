@@ -2647,3 +2647,80 @@ FL_TEST_CASE("wifi_portal - a forgotten network is gone from every copy") {
     FL_REQUIRE(table.upsert("Good", "password1", 5, true));
     FL_CHECK_EQ(fl::strcmp(table.best()->mSsid, "Good"), 0);
 }
+
+FL_TEST_CASE("wifi_portal setup page - other websites cannot use it") {
+    using V = HttpVerdict;
+    const auto ask = [](const char* line, const char* headers) {
+        char raw[700];
+        fl::snprintf(raw, sizeof(raw), "%s HTTP/1.1\r\n%s\r\n{}", line, headers);
+        HttpRequest req;
+        FL_REQUIRE(parseHttpRequest({raw, fl::strlen(raw)}, req));
+        return judgeHttpRequest(req);
+    };
+#define OURS "Host: 192.168.4.1\r\n"
+#define JSON "Content-Type: application/json\r\n"
+    for (const char* post : {"POST /api/wifi", "POST /api/forget", "POST /api/share"}) {
+        // Our page, with and without what browsers add
+        FL_CHECK_EQ(ask(post, OURS JSON), V::HANDLE);
+        FL_CHECK_EQ(ask(post, OURS JSON "Origin: http://192.168.4.1\r\n"), V::HANDLE);
+        FL_CHECK_EQ(ask(post, "host:192.168.4.1:80 \r\norigin:\thttp://192.168.4.1:80\r\n"
+                              "content-type: Application/JSON; charset=utf-8\r\n"), V::HANDLE);
+
+        for (const char* host : {"", "Host:\r\n", "Host: evil.com\r\n", "Host: 192.168.4.1.evil.com\r\n",
+                                 "Host: 192.168.4.1:81\r\n", "Host: 192.168.4.10\r\n",
+                                 "Host: 192.168.4\r\n", "Host: evil@192.168.4.1\r\n",
+                                 OURS OURS, OURS "Host: evil.com\r\n", "Host: evil.com\r\n" OURS}) {
+            char headers[200];
+            fl::snprintf(headers, sizeof(headers), "%s%s", host, JSON);
+            FL_CHECK_EQ(ask(post, headers), V::REFUSE);
+        }
+        for (const char* origin : {"", "null", "http://evil.com", "https://192.168.4.1",
+                                   "http://192.168.4.1.evil.com", "http://192.168.4.1/",
+                                   "http://192.168.4.1:8080", "192.168.4.1", "abcd://192.168.4.1",
+                                   "http://192.168.4.1\r\nOrigin: http://192.168.4.1",
+                                   "http://192.168.4.1\r\nOrigin: null"}) {
+            char headers[200];
+            fl::snprintf(headers, sizeof(headers), OURS JSON "Origin: %s\r\n", origin);
+            FL_CHECK_EQ(ask(post, headers), V::REFUSE);
+        }
+        for (const char* type : {"", "Content-Type: text/plain\r\n", "Content-Type:\r\n",
+                                 "Content-Type: application/x-www-form-urlencoded\r\n",
+                                 "Content-Type: multipart/form-data\r\n",
+                                 "Content-Type: application/jsonx\r\n",
+                                 "Content-Type: text/plain; application/json\r\n", JSON JSON,
+                                 JSON "Content-Type: text/plain\r\n"}) {
+            char headers[200];
+            fl::snprintf(headers, sizeof(headers), OURS "%s", type);
+            FL_CHECK_EQ(ask(post, headers), V::REFUSE);
+        }
+        // Far too long, even though it starts right
+        char pad[300], headers[500];
+        fl::memset(pad, 'a', sizeof(pad) - 1);
+        pad[sizeof(pad) - 1] = '\0';
+        fl::snprintf(headers, sizeof(headers), OURS "Content-Type: application/json;%s\r\n", pad);
+        FL_CHECK_EQ(ask(post, headers), V::REFUSE);
+        fl::snprintf(headers, sizeof(headers), JSON "Host: 192.168.4.1%s\r\n", pad);
+        FL_CHECK_EQ(ask(post, headers), V::REFUSE);
+    }
+
+    // A browser asks with OPTIONS before it sends JSON across sites.
+    FL_CHECK_EQ(ask("OPTIONS /api/wifi", OURS "Origin: http://evil.com\r\n"), V::REFUSE);
+    FL_CHECK_EQ(ask("PUT /api/wifi", OURS JSON), V::REFUSE);
+
+    // The page and its data exist under our address only.
+    for (const char* get : {"GET /", "GET /index.html", "GET /api/status", "GET /api/scan",
+                            "GET /api/networks", "GET /api/peers"}) {
+        FL_CHECK_EQ(ask(get, OURS), V::HANDLE);
+        FL_CHECK_EQ(ask(get, "Host: captive.apple.com\r\n"), V::REDIRECT);
+        FL_CHECK_EQ(ask(get, OURS "Host: evil.com\r\n"), V::REDIRECT);
+        FL_CHECK_EQ(ask(get, ""), V::REDIRECT);
+    }
+    FL_CHECK_EQ(ask("GET /generate_204", "Host: connectivitycheck.gstatic.com\r\n"), V::REDIRECT);
+
+    // Siblings prove themselves with the fleet key.
+    FL_CHECK_EQ(ask("GET /api/peer-challenge?c=x", OURS), V::HANDLE);
+    FL_CHECK_EQ(ask("POST /api/peer-wifi", OURS), V::HANDLE);
+    FL_CHECK_EQ(ask("POST /api/peer-wifi2", OURS), V::REFUSE);
+#undef OURS
+#undef JSON
+}
