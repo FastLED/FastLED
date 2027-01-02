@@ -21,6 +21,9 @@ namespace fl {
 namespace platforms {
 namespace esp32_wifi_sta {
 
+// Link publishes only committed fleet-key changes.
+void notifyFleetKeyChanged() FL_NO_EXCEPT;
+u32 fleetKeyGeneration() FL_NO_EXCEPT;
 void setPortalActive(bool active) FL_NO_EXCEPT;
 bool isPortalActive() FL_NO_EXCEPT;
 

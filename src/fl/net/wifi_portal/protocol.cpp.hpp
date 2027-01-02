@@ -3120,7 +3120,7 @@ size_t PeerSessionTable::start(MeshKey key, const char* me, const char* peer, u3
     if (!slot || !guard.allowGlobalHandshake(now)) return 0;
     Outbound hs;
     char proof[33];
-    if (!random(hs.client) || !random(hs.half) ||
+    if (!random(fl::span<char, 33>(hs.client)) || !random(fl::span<char, 33>(hs.half)) ||
         !meshMac(key,"lan-chal",Fields().add(me).add(peer).add(hs.client).add(hs.half),proof)) return 0;
     const size_t n = packetSize(fl::snprintf(out.data(),out.size(),
         "{\"t\":\"fl_chal\",\"from\":\"%s\",\"to\":\"%s\",\"c\":\"%s\",\"k\":\"%s\",\"p\":\"%s\"}",
@@ -3167,7 +3167,7 @@ MeshAction PeerSessionTable::receive(MeshKey key, const char* me, const PeerPack
     MeshSecret root;
     if (p.mType == Packet::CHALLENGE) {
         if (!checkMac(key,"lan-chal",Fields().add(peer).add(me).add(p.mClient).add(p.mKeyHalf),p.mProof)
-            || !guard.allowGlobalHandshake(now) || !random) return Action::DROP;
+            || !guard.allowInbound(ip, peer, now) || !guard.allowGlobalHandshake(now) || !random) return Action::DROP;
         // Resolve crossed challenges consistently on both sides.
         for (auto& hs : mOutbound) {
             if (!fl::strcmp(hs.peer,peer) && now-hs.sent <= kPeerSessionPendingTtlMs) {
@@ -3176,7 +3176,7 @@ MeshAction PeerSessionTable::receive(MeshKey key, const char* me, const PeerPack
             }
         }
         char nonce[33], half[33];
-        if (!random(nonce) || !random(half) ||
+        if (!random(fl::span<char, 33>(nonce)) || !random(fl::span<char, 33>(half)) ||
             !sessionRoot(key,peer,me,p.mClient,nonce,p.mKeyHalf,half,root)) return Action::DROP;
         if (!upsertPending(peer,ip,root.bytes,nonce,now)) {
             if (!meshMac(key,"lan-deny",Fields().add(me).add(peer).add(p.mClient),proof)) return Action::DROP;

@@ -22,14 +22,23 @@ struct BridgeState {
     u32 portal_active;
     u32 portal_sta_owned;
     u32 packed_health;
+    u32 fleet_generation;
 };
 
 BridgeState& bridge() FL_NO_EXCEPT {
-    static BridgeState sState = {0u, 0u, 1u};
+    static BridgeState sState = {0u, 0u, 1u, 0u};
     return sState;
 }
 
 }  // namespace
+
+void notifyFleetKeyChanged() FL_NO_EXCEPT {
+    __atomic_add_fetch(&bridge().fleet_generation, 1u, __ATOMIC_RELEASE);
+}
+
+u32 fleetKeyGeneration() FL_NO_EXCEPT {
+    return __atomic_load_n(&bridge().fleet_generation, __ATOMIC_ACQUIRE);
+}
 
 void setPortalActive(bool active) FL_NO_EXCEPT {
     BridgeState& b = bridge();

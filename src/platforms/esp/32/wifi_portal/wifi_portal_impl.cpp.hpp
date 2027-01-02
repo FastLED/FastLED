@@ -33,6 +33,7 @@ extern "C" void phy_bbpll_en_usb(bool en);
 #endif
 
 #include "fl/log/log.h"
+#include "fl/net/wifi_portal/crypto.h"
 #include "fl/net/wifi_portal/protocol.h"
 #include "fl/net/wifi_portal/wifi_portal.h"
 #include "fl/stl/compiler_control.h"
@@ -63,8 +64,10 @@ using fl::net::wifi_portal::HttpRequest;
 using fl::net::wifi_portal::LinkHealthWatchdog;
 using fl::net::wifi_portal::NetworkRecord;
 using fl::net::wifi_portal::Options;
-using fl::net::wifi_portal::PeerAuthMode;
-using fl::net::wifi_portal::PeerChallengeResponse;
+using fl::net::wifi_portal::MeshAction;
+using fl::net::wifi_portal::MeshKey;
+using fl::net::wifi_portal::WifiChallenge;
+using fl::net::wifi_portal::enqueueBulletin;
 using fl::net::wifi_portal::PeerFloodGuard;
 using fl::net::wifi_portal::PeerHealScheduler;
 using fl::net::wifi_portal::PeerInfo;
@@ -86,23 +89,10 @@ using fl::net::wifi_portal::TxnAction;
 using fl::net::wifi_portal::buildCaptiveDnsResponse;
 using fl::net::wifi_portal::bulletinNodeHash;
 using fl::net::wifi_portal::bytesToLowerHex;
-using fl::net::wifi_portal::computeChallengeProof;
-using fl::net::wifi_portal::computePeerAckProof;
-using fl::net::wifi_portal::computePeerMsgProof;
-using fl::net::wifi_portal::computePeerWifiProof;
-using fl::net::wifi_portal::constantTimeEquals;
 using fl::net::wifi_portal::deriveFleetKeyFromToken;
-using fl::net::wifi_portal::derivePeerSessionKey;
 using fl::net::wifi_portal::extractQueryParam;
 using fl::net::wifi_portal::formatBeaconJson;
 using fl::net::wifi_portal::formatBulletinSsid;
-using fl::net::wifi_portal::formatPeerAckUdp;
-using fl::net::wifi_portal::formatPeerChallengeJson;
-using fl::net::wifi_portal::formatPeerChallengeUdp;
-using fl::net::wifi_portal::formatPeerControlUdp;
-using fl::net::wifi_portal::formatPeerMessageUdp;
-using fl::net::wifi_portal::formatPeerResponseUdp;
-using fl::net::wifi_portal::formatPeerWifiJson;
 using fl::net::wifi_portal::mayShareCredentials;
 using fl::net::wifi_portal::mayShareNetwork;
 using fl::net::wifi_portal::formatPeersJson;
@@ -110,25 +100,19 @@ using fl::net::wifi_portal::formatSavedNetworksJson;
 using fl::net::wifi_portal::formatScanJson;
 using fl::net::wifi_portal::formatSetupApSsid;
 using fl::net::wifi_portal::formatStatusJson;
-using fl::net::wifi_portal::hexToBytes;
 using fl::net::wifi_portal::isCaptiveProbePath;
 using fl::net::wifi_portal::isSelfSetupAp;
 using fl::net::wifi_portal::kBeaconBufCap;
 using fl::net::wifi_portal::kChallengeBufCap;
-using fl::net::wifi_portal::kChallengeNonceHexLen;
-using fl::net::wifi_portal::kChallengeNonceTtlMs;
 using fl::net::wifi_portal::kCredentialBlobCap;
 using fl::net::wifi_portal::kFleetKeyBytes;
 using fl::net::wifi_portal::kFleetKeyHexLen;
-using fl::net::wifi_portal::kKeyHalfHexLen;
 using fl::net::wifi_portal::kMaxChallengeClientLen;
 using fl::net::wifi_portal::kMaxPeerMessageLen;
 using fl::net::wifi_portal::kMaxPeerSessions;
 using fl::net::wifi_portal::kMaxScanEntries;
 using fl::net::wifi_portal::kNetworksBufCap;
 using fl::net::wifi_portal::kPeerPostBufCap;
-using fl::net::wifi_portal::kPeerProofHexLen;
-using fl::net::wifi_portal::kPeerSessionPendingTtlMs;
 using fl::net::wifi_portal::kPeersBufCap;
 using fl::net::wifi_portal::kScanBufCap;
 using fl::net::wifi_portal::kStatusBufCap;
@@ -136,18 +120,12 @@ using fl::net::wifi_portal::parseBeaconJson;
 using fl::net::wifi_portal::parseBulletinSsid;
 using fl::net::wifi_portal::parseForgetPostJson;
 using fl::net::wifi_portal::parseHttpRequest;
-using fl::net::wifi_portal::parsePeerChallengeJson;
 using fl::net::wifi_portal::parsePeerPacket;
-using fl::net::wifi_portal::parsePeerWifiJson;
 using fl::net::wifi_portal::parseSetupApSsid;
 using fl::net::wifi_portal::parseWifiPostJson;
 using fl::net::wifi_portal::portalHtml;
 using fl::net::wifi_portal::portalHtmlLen;
 using fl::net::wifi_portal::sanitizeDeviceName;
-using fl::net::wifi_portal::verifyChallengeProof;
-using fl::net::wifi_portal::verifyPeerAckProof;
-using fl::net::wifi_portal::verifyPeerMsgProof;
-using fl::net::wifi_portal::verifyPeerWifiProof;
 
 constexpr u8 kDisconnectsForRadioCycle = 4u;
 constexpr u32 kStaRetryIntervalMs = 15000u;
@@ -163,16 +141,21 @@ constexpr size_t kHttpRxCap = 2048u;
 constexpr size_t kHttpTxCap = 1536u;
 constexpr u32 kHttpClientIdleMs = 4000u;
 constexpr u8 kMaxShareAttemptsPerPass = 4u;
-constexpr u32 kFleetKeyRefreshIntervalMs = 30000u;
-constexpr u32 kPeerHandshakeRetryMs = 15000u;
 constexpr u32 kFloodLogIntervalMs = 30000u;
-constexpr size_t kMaxPendingHandshakes = 4u;
 constexpr size_t kMaxQueuedPeerEvents = 4u;
 constexpr const char* kNvsTableBlobKey = "creds_v1";
 constexpr const char* kNvsFleetKeyName = "fkey";
 
-inline void fillRandomHexBytes(u8* raw, size_t n) FL_NO_EXCEPT {
-    esp_fill_random(raw, n);
+inline bool meshRandomHex(fl::span<char, 33> out) FL_NO_EXCEPT {
+    // Channel queries require a started radio, including on the setup AP.
+    u8 channel = 0;
+    wifi_second_chan_t second = WIFI_SECOND_CHAN_NONE;
+    if (esp_wifi_get_channel(&channel, &second) != ESP_OK || !channel) return false;
+    u8 raw[16];
+    esp_fill_random(raw, sizeof(raw));
+    const bool ok = bytesToLowerHex(raw, out);
+    fl::net::wifi_portal::crypto::scrub(raw);
+    return ok;
 }
 
 inline u32 nowMs32() FL_NO_EXCEPT {
@@ -332,24 +315,6 @@ struct HttpClientSlot {
     }
 };
 
-struct PendingOutboundHandshake {
-    char mPeer[25] = {};
-    char mIp[16] = {};
-    char mClient[kMaxChallengeClientLen + 1u] = {};
-    char mKeyHalf[kKeyHalfHexLen + 1u] = {};
-    u32 mSentMs = 0u;
-    bool mActive = false;
-
-    void reset() FL_NO_EXCEPT {
-        scrubBuffer(mKeyHalf, sizeof(mKeyHalf));
-        mPeer[0] = '\0';
-        mIp[0] = '\0';
-        mClient[0] = '\0';
-        mSentMs = 0u;
-        mActive = false;
-    }
-};
-
 struct QueuedPeerMessage {
     char mFrom[25] = {};
     char mPayload[kMaxPeerMessageLen + 1u] = {};
@@ -398,12 +363,16 @@ struct SharedState {
     char mNvsTableNs[16] = {};
     char mLinkNvsNs[16] = {};
 
-    // Fleet challenge-response secret key (32-byte SHA-256 token hash)
+    // Explicit sketch keys take precedence over Link's committed key.
     u8 mFleetKey[kFleetKeyBytes] = {};
     bool mHasFleetKey = false;
-    u32 mLastFleetKeyRefreshMs = 0u;
-    char mServerNonce[kChallengeNonceHexLen + 1u] = {};
-    u32 mServerNonceIssuedMs = 0u;
+    bool mExplicitKey = false;
+    u32 mLinkGeneration = 0;
+    WifiChallenge mServerChallenge, mClientChallenge;
+    bool mBoxCurrent = false;
+    MeshKey meshKey() const FL_NO_EXCEPT {
+        return MeshKey(mFleetKey, mHasFleetKey ? kFleetKeyBytes : 0);
+    }
 
     // Wi-Fi event flags set from ESP-IDF event loop callback
     bool mEvtGotIp = false;
@@ -457,7 +426,6 @@ struct SharedState {
     int mHttpListenFd = -1;
     int mBeaconFd = -1;
     HttpClientSlot mClients[kMaxHttpClients];
-    PendingOutboundHandshake mOutHandshakes[kMaxPendingHandshakes];
     QueuedPeerMessage mRxMsgQueue[kMaxQueuedPeerEvents];
     size_t mRxMsgCount = 0u;
     QueuedPeerSessionEvent mSessEvtQueue[kMaxQueuedPeerEvents];
@@ -474,9 +442,8 @@ struct SharedState {
     u8 mShareAttempts = 0u;
     u8 mShareMaxAttempts = kMaxShareAttemptsPerPass;
     int mShareFd = -1;
-    char mShareClientStr[kMaxChallengeClientLen + 1u] = {};
-    char mSharePeerNonce[kChallengeNonceHexLen + 1u] = {};
-    char mShareTx[768] = {};
+    char mShareClientStr[33] = {};
+    char mShareTx[kPeerPostBufCap + 192] = {};
     size_t mShareTxLen = 0u;
     size_t mShareTxSent = 0u;
     char mShareRx[512] = {};
@@ -507,6 +474,10 @@ class Esp32WifiPortal : public IWifiPortal {
     bool begin(const Options& options) FL_NO_EXCEPT override {
         if (!mState) return false;
         stop();
+        if (options.fleet_token && options.fleet_token[0] && fl::strlen(options.fleet_token) < 20) {
+            FL_WARN("[WifiPortal] rejected short fleet token");
+            return false;
+        }
 
         esp32_wifi_sta::setPortalActive(true);
         if (!ensureWifiInitialized()) {
@@ -518,6 +489,7 @@ class Esp32WifiPortal : public IWifiPortal {
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             mState->mOptions = options;
+            mState->mOptions.fleet_token = nullptr;
             mState->mSnapshot = Snapshot{};
             mState->mCredTable.clear();
             mState->mRoam.reset();
@@ -548,9 +520,6 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mReqScan = false;
             mState->mLastFloodLogMs = now;
             mState->mLastLoggedDropped = 0u;
-            for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
-                mState->mOutHandshakes[i].reset();
-            }
             mState->mRxMsgCount = 0u;
             mState->mSessEvtCount = 0u;
             mState->mTxn.cancel();
@@ -586,9 +555,9 @@ class Esp32WifiPortal : public IWifiPortal {
                              : "fl_link");
             scrubBuffer(mState->mFleetKey, sizeof(mState->mFleetKey));
             mState->mHasFleetKey = false;
-            mState->mLastFleetKeyRefreshMs = now;
-            mState->mServerNonce[0] = '\0';
-            mState->mServerNonceIssuedMs = 0u;
+            mState->mExplicitKey = false;
+            mState->mServerChallenge = {};
+            mState->mClientChallenge = {};
 
             if (options.device_name && options.device_name[0] != '\0') {
                 sanitizeDeviceName(options.device_name, mState->mSnapshot.mDeviceName,
@@ -687,17 +656,16 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mBulletinTxActive = false;
             mState->mSnapshot.mBulletinBroadcastActive = false;
             mState->mRxBulletinCount = 0u;
-            for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
-                mState->mOutHandshakes[i].reset();
-            }
             mState->mRxMsgCount = 0u;
+            scrubBuffer(mState->mRxMsgQueue, sizeof(mState->mRxMsgQueue));
             mState->mSessEvtCount = 0u;
             scrubBuffer(&mState->mQueuedCreds, sizeof(mState->mQueuedCreds));
             scrubBuffer(&mState->mShareCreds, sizeof(mState->mShareCreds));
             scrubBuffer(mState->mFleetKey, sizeof(mState->mFleetKey));
             mState->mHasFleetKey = false;
             mState->mSnapshot.mHasFleetKey = false;
-            mState->mServerNonce[0] = '\0';
+            mState->mServerChallenge = {};
+            mState->mClientChallenge = {};
             mState->mSharePhase = SharePhase::NONE;
             mState->mActive = false;
             mState->mSnapshot.mPortalActive = false;
@@ -779,6 +747,7 @@ class Esp32WifiPortal : public IWifiPortal {
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             if (!mState->mActive) return;
+            refreshFleetKeyLocked();
         }
 
         const u32 now = nowMs32();
@@ -1005,10 +974,7 @@ class Esp32WifiPortal : public IWifiPortal {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             copyFixedStr(ns, sizeof(ns),
                          mState->mNvsTableNs[0] != '\0' ? mState->mNvsTableNs : "fl_wifi");
-            fl::memcpy(mState->mFleetKey, key, sizeof(key));
-            mState->mHasFleetKey = true;
-            mState->mSnapshot.mHasFleetKey = true;
-            mState->mStatusDirty = true;
+            installFleetKeyLocked(key, true);
         }
         bool saved = false;
         nvs_handle_t h = 0;
@@ -1029,10 +995,7 @@ class Esp32WifiPortal : public IWifiPortal {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             copyFixedStr(ns, sizeof(ns),
                          mState->mNvsTableNs[0] != '\0' ? mState->mNvsTableNs : "fl_wifi");
-            scrubBuffer(mState->mFleetKey, sizeof(mState->mFleetKey));
-            mState->mHasFleetKey = false;
-            mState->mSnapshot.mHasFleetKey = false;
-            mState->mStatusDirty = true;
+            installFleetKeyLocked({}, false);
         }
         bool saved = false;
         nvs_handle_t h = 0;
@@ -1060,7 +1023,7 @@ class Esp32WifiPortal : public IWifiPortal {
         const bool broadcast = (!peer_name || peer_name[0] == '\0' ||
                                 (peer_name[0] == '*' && peer_name[1] == '\0'));
         if (broadcast) {
-            // Snapshot established peer names and send each a signed unicast frame
+            // Snapshot established names and encrypt a unicast frame for each peer.
             char targets[kMaxPeerSessions][25] = {};
             size_t count = 0u;
             {
@@ -1077,14 +1040,14 @@ class Esp32WifiPortal : public IWifiPortal {
             }
             bool any_sent = false;
             for (size_t i = 0u; i < count; ++i) {
-                if (sendSignedPeerMsg(targets[i], payload, now)) {
+                if (sendEncryptedPeerMsg(targets[i], payload, now)) {
                     any_sent = true;
                 }
             }
             return any_sent;
         }
 
-        if (sendSignedPeerMsg(peer_name, payload, now)) {
+        if (sendEncryptedPeerMsg(peer_name, payload, now)) {
             return true;
         }
         // If peer is known online on LAN without a RAM session yet, reproduce
@@ -1246,48 +1209,54 @@ class Esp32WifiPortal : public IWifiPortal {
             scrubBuffer(stored, sizeof(stored));
             return false;
         }
-        bool ok = false;
-        if (fl::strlen(stored) == kFleetKeyHexLen) {
-            ok = hexToBytes(stored, fl::span<u8>(out_key));
-        }
-        if (!ok) {
-            ok = deriveFleetKeyFromToken(stored, out_key);
-        }
+        const bool ok = deriveFleetKeyFromToken(stored, out_key);
         scrubBuffer(stored, sizeof(stored));
         return ok;
     }
 
-    void loadFleetKeyFromNvs(const char* explicit_token) FL_NO_EXCEPT {
+    void installFleetKeyLocked(MeshKey key, bool explicit_key) FL_NO_EXCEPT {
+        mState->mSessions.clear();
+        mState->mServerChallenge = {};
+        mState->mClientChallenge = {};
+        mState->mBoxCurrent = false;
+        if (mState->mReqApplyCreds && mState->mQueuedCreds.mFromPeer[0]) {
+            scrubBuffer(&mState->mQueuedCreds, sizeof(mState->mQueuedCreds));
+            mState->mReqApplyCreds = false;
+        }
+        mState->mFloodGuard.clear();
+        mState->mSnapshot.mPeerSessionCount = 0;
+        mState->mRxMsgCount = mState->mSessEvtCount = mState->mRxBulletinCount = 0;
+        scrubBuffer(mState->mRxMsgQueue, sizeof(mState->mRxMsgQueue));
+        scrubBuffer(mState->mFleetKey, sizeof(mState->mFleetKey));
+        mState->mHasFleetKey = key.size() == kFleetKeyBytes;
+        if (mState->mHasFleetKey) fl::memcpy(mState->mFleetKey, key.data(), key.size());
+        mState->mSnapshot.mHasFleetKey = mState->mHasFleetKey;
+        mState->mExplicitKey = explicit_key;
+        mState->mStatusDirty = true;
+    }
+
+    void reloadLinkKeyLocked(u32 generation) FL_NO_EXCEPT {
         u8 key[kFleetKeyBytes] = {};
-        bool found = false;
-        if (explicit_token && explicit_token[0] != '\0') {
-            found = deriveFleetKeyFromToken(explicit_token, fl::span<u8, kFleetKeyBytes>(key));
-        }
-        char link_ns[16] = {};
-        char wifi_ns[16] = {};
-        {
-            fl::unique_lock<fl::mutex> lock(mState->mMutex);
-            copyFixedStr(link_ns, sizeof(link_ns), mState->mLinkNvsNs);
-            copyFixedStr(wifi_ns, sizeof(wifi_ns), mState->mNvsTableNs);
-        }
-        if (!found) {
-            found = readFleetKeyFromNamespace(link_ns, fl::span<u8, kFleetKeyBytes>(key));
-        }
-        if (!found) {
-            found = readFleetKeyFromNamespace(wifi_ns, fl::span<u8, kFleetKeyBytes>(key));
-        }
-        {
-            fl::unique_lock<fl::mutex> lock(mState->mMutex);
-            if (found) {
-                fl::memcpy(mState->mFleetKey, key, sizeof(key));
-                mState->mHasFleetKey = true;
-                mState->mSnapshot.mHasFleetKey = true;
-            } else {
-                scrubBuffer(mState->mFleetKey, sizeof(mState->mFleetKey));
-                mState->mHasFleetKey = false;
-                mState->mSnapshot.mHasFleetKey = false;
-            }
-            mState->mStatusDirty = true;
+        const bool found = readFleetKeyFromNamespace(mState->mLinkNvsNs, key);
+        installFleetKeyLocked(MeshKey(key, found ? sizeof(key) : 0), false);
+        mState->mLinkGeneration = generation;
+        scrubBuffer(key, sizeof(key));
+    }
+
+    void refreshFleetKeyLocked() FL_NO_EXCEPT {
+        const u32 generation = esp32_wifi_sta::fleetKeyGeneration();
+        if (!mState->mExplicitKey && mState->mLinkGeneration != generation)
+            reloadLinkKeyLocked(generation);
+    }
+
+    void loadFleetKeyFromNvs(const char* explicit_token) FL_NO_EXCEPT {
+        fl::unique_lock<fl::mutex> lock(mState->mMutex);
+        u8 key[kFleetKeyBytes] = {};
+        if ((explicit_token && explicit_token[0]) ? deriveFleetKeyFromToken(explicit_token, key)
+                : readFleetKeyFromNamespace(mState->mNvsTableNs, key)) {
+            installFleetKeyLocked(key, true);
+        } else {
+            reloadLinkKeyLocked(esp32_wifi_sta::fleetKeyGeneration());
         }
         scrubBuffer(key, sizeof(key));
     }
@@ -1706,6 +1675,10 @@ class Esp32WifiPortal : public IWifiPortal {
                 if (parseHttpRequest(fl::span<const char>(cl.mRx, cl.mRxLen), req)) {
                     const size_t total_needed = req.mHeaderEnd + req.mContentLength;
                     if (total_needed >= sizeof(cl.mRx)) {
+                        if (!fl::strcmp(req.mPath, "/api/peer-wifi")) {
+                            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                            mState->mServerChallenge = {};
+                        }
                         static const char kTooLarge[] = "{\"ok\":false,\"err\":\"payload too large\"}";
                         queueHttpResponse(cl, "413 Payload Too Large", "application/json",
                                           nullptr, kTooLarge, sizeof(kTooLarge) - 1u, false);
@@ -1905,84 +1878,38 @@ class Esp32WifiPortal : public IWifiPortal {
 
         if (is_get && fl::strcmp(req.mPath, "/api/peer-challenge") == 0) {
             char client_str[kMaxChallengeClientLen + 1u] = {};
-            if (!extractQueryParam(req.mQuery, "c", client_str, sizeof(client_str))) {
-                if (!extractQueryParam(req.mQuery, "name", client_str, sizeof(client_str))) {
-                    copyFixedStr(client_str, sizeof(client_str), "probe");
-                }
-            }
-            u8 raw_nonce[kChallengeNonceHexLen / 2u] = {};
-            fillRandomHexBytes(raw_nonce, sizeof(raw_nonce));
-            char nonce_hex[kChallengeNonceHexLen + 1u] = {};
-            bytesToLowerHex(fl::span<const u8>(raw_nonce, sizeof(raw_nonce)),
-                            fl::span<char>(nonce_hex, sizeof(nonce_hex)));
-            scrubBuffer(raw_nonce, sizeof(raw_nonce));
-
-            char dev_name[25] = {};
-            char proof_hex[kPeerProofHexLen + 1u] = {};
+            char nonce[33], buf[kChallengeBufCap];
+            size_t len = 0;
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                if (!mayShareCredentials(mState->mOptions, mState->mHasFleetKey)) {
-                    static const char kDis[] = "{\"ok\":false,\"err\":\"peer sharing disabled\"}";
-                    queueHttpResponse(cl, "403 Forbidden", "application/json", nullptr,
-                                      kDis, sizeof(kDis) - 1u, false);
-                    return;
-                }
-                copyFixedStr(dev_name, sizeof(dev_name), mState->mSnapshot.mDeviceName);
-                copyFixedStr(mState->mServerNonce, sizeof(mState->mServerNonce), nonce_hex);
-                mState->mServerNonceIssuedMs = now;
-                if (mState->mHasFleetKey) {
-                    computeChallengeProof(
-                        fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
-                        dev_name, client_str,
-                        fl::span<char, kPeerProofHexLen + 1u>(proof_hex));
+                refreshFleetKeyLocked();
+                if (mayShareCredentials(mState->mOptions, mState->mHasFleetKey) &&
+                    extractQueryParam(req.mQuery, "c", client_str, sizeof(client_str)) &&
+                    meshRandomHex(fl::span<char, 33>(nonce))) {
+                    len = mState->mServerChallenge.issue(mState->meshKey(),
+                        mState->mSnapshot.mDeviceName, client_str, nonce, now, buf);
                 }
             }
-            char buf[kChallengeBufCap] = {};
-            const size_t len = formatPeerChallengeJson(
-                dev_name, client_str, nonce_hex, proof_hex, buf, sizeof(buf));
+            if (!len) {
+                static const char denied[] = "{\"ok\":false}";
+                queueHttpResponse(cl, "403 Forbidden", "application/json", nullptr,
+                                  denied, sizeof(denied)-1, false);
+                return;
+            }
             queueHttpResponse(cl, "200 OK", "application/json", nullptr, buf, len, true);
             return;
         }
 
         if (is_post && fl::strcmp(req.mPath, "/api/peer-wifi") == 0) {
             Credentials creds;
-            char err_msg[48] = {};
-            if (!parsePeerWifiJson(fl::span<const u8>(body, body_len), creds,
-                                   err_msg, sizeof(err_msg))) {
-                char resp[96] = {};
-                const int n = fl::snprintf(resp, sizeof(resp),
-                                           "{\"ok\":false,\"err\":\"%s\"}", err_msg);
-                queueHttpResponse(cl, "400 Bad Request", "application/json", nullptr,
-                                  resp, n > 0 ? static_cast<size_t>(n) : 0u, true);
-                return;
-            }
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                if (!mayShareCredentials(mState->mOptions, mState->mHasFleetKey)) {
-                    static const char kDis[] = "{\"ok\":false,\"err\":\"peer sharing disabled\"}";
-                    queueHttpResponse(cl, "403 Forbidden", "application/json", nullptr,
-                                      kDis, sizeof(kDis) - 1u, false);
-                    scrubBuffer(&creds, sizeof(creds));
-                    return;
-                }
-                const bool nonce_fresh =
-                    mState->mServerNonce[0] != '\0' &&
-                    static_cast<u32>(now - mState->mServerNonceIssuedMs) <= kChallengeNonceTtlMs;
-                const bool nonce_match =
-                    nonce_fresh &&
-                    fl::strlen(creds.mNonce) == kChallengeNonceHexLen &&
-                    constantTimeEquals(
-                        fl::span<const u8>(asBytesPtr(creds.mNonce), kChallengeNonceHexLen),
-                        fl::span<const u8>(asBytesPtr(mState->mServerNonce), kChallengeNonceHexLen));
-                // Single-use nonce: always consume on attempt to prevent replay
-                mState->mServerNonce[0] = '\0';
-                mState->mServerNonceIssuedMs = 0u;
-
-                const bool proof_ok =
-                    mState->mHasFleetKey && nonce_match &&
-                    verifyPeerWifiProof(
-                        fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
-                        creds.mFromPeer, creds.mNonce, creds.mSsid, creds.mPass, creds.mProof);
+                refreshFleetKeyLocked();
+                const bool allowed = mayShareCredentials(mState->mOptions, mState->mHasFleetKey);
+                const bool proof_ok = mState->mServerChallenge.open(
+                    allowed ? mState->meshKey() : MeshKey(), {body, body_len}, now,
+                    mState->mCredTable, creds);
+                scrubBuffer(cl.mRx + req.mHeaderEnd, body_len);
                 if (!proof_ok) {
                     static const char kUnauth[] = "{\"ok\":false,\"err\":\"auth failed\"}";
                     queueHttpResponse(cl, "401 Unauthorized", "application/json", nullptr,
@@ -2091,9 +2018,7 @@ class Esp32WifiPortal : public IWifiPortal {
                         fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
                         mState->mHasFleetKey, now)) {
                     ++mState->mSnapshot.mBulletinsReceived;
-                    if (mState->mRxBulletinCount < kMaxQueuedPeerEvents) {
-                        mState->mRxBulletinQueue[mState->mRxBulletinCount++] = bm;
-                    }
+                    enqueueBulletin(mState->mRxBulletinQueue, mState->mRxBulletinCount, bm);
                     const bool portal_busy =
                         mState->mSnapshot.mPortalActive && mState->mHadHttpActivity &&
                         static_cast<u32>(now - mState->mLastHttpActivityMs) < kPortalHttpQuietMs;
@@ -3182,19 +3107,11 @@ class Esp32WifiPortal : public IWifiPortal {
             }
             setNonBlocking(fd);
 
-            u8 rand_bytes[8] = {};
-            fillRandomHexBytes(rand_bytes, sizeof(rand_bytes));
-            char rand_hex[17] = {};
-            bytesToLowerHex(fl::span<const u8>(rand_bytes, sizeof(rand_bytes)),
-                            fl::span<char>(rand_hex, sizeof(rand_hex)));
-            char dev_name[25] = {};
-            {
-                fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                copyFixedStr(dev_name, sizeof(dev_name), mState->mSnapshot.mDeviceName);
-                mState->mSharePeerNonce[0] = '\0';
+            if (!meshRandomHex(fl::span<char, 33>(mState->mShareClientStr))) {
+                lwip_close(fd);
+                advanceAfterPeerPost(false, now);
+                return;
             }
-            fl::snprintf(mState->mShareClientStr, sizeof(mState->mShareClientStr),
-                         "%s-%s", dev_name, rand_hex);
             const int total = fl::snprintf(
                 mState->mShareTx, sizeof(mState->mShareTx),
                 "GET /api/peer-challenge?c=%s HTTP/1.1\r\n"
@@ -3277,29 +3194,18 @@ class Esp32WifiPortal : public IWifiPortal {
 
             closeSocket(mState->mShareFd);
             bool allow_post = false;
-            char peer_nonce[kChallengeNonceHexLen + 1u] = {};
             const char* body_sep = fl::strstr(mState->mShareRx, "\r\n\r\n");
-            PeerChallengeResponse chal;
-            bool parsed = false;
-            if (body_sep != nullptr && isHttp200Response(mState->mShareRx)) {
-                const char* body_ptr = body_sep + 4u;
-                const size_t blen = fl::strlen(body_ptr);
-                parsed = parsePeerChallengeJson(
-                    fl::span<const u8>(asBytesPtr(body_ptr), blen), chal);
-            }
-            {
+            if (body_sep && isHttp200Response(mState->mShareRx)) {
+                const char* body_ptr = body_sep + 4;
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                if (mayShareCredentials(mState->mOptions, mState->mHasFleetKey) &&
-                    parsed && chal.mHasAuth &&
-                    verifyChallengeProof(
-                        fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
-                        chal.mName, mState->mShareClientStr, chal.mProof)) {
-                    allow_post = true;
-                    copyFixedStr(peer_nonce, sizeof(peer_nonce), chal.mNonce);
-                }
+                refreshFleetKeyLocked();
+                char expected[25];
+                allow_post = mayShareCredentials(mState->mOptions, mState->mHasFleetKey) &&
+                    parseSetupApSsid(mState->mShareTarget.mApSsid, expected, sizeof(expected)) &&
+                    mState->mClientChallenge.verify(mState->meshKey(), expected,
+                        mState->mShareClientStr, {asBytesPtr(body_ptr), fl::strlen(body_ptr)});
+                scrubBuffer(mState->mShareClientStr, sizeof(mState->mShareClientStr));
                 if (allow_post) {
-                    copyFixedStr(mState->mSharePeerNonce, sizeof(mState->mSharePeerNonce),
-                                 peer_nonce);
                     mState->mSharePhase = SharePhase::CONNECT_HTTP;
                     mState->mSharePhaseStartMs = now;
                 }
@@ -3327,31 +3233,20 @@ class Esp32WifiPortal : public IWifiPortal {
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
                 // Last check: the key or the user's choice may have changed.
+                refreshFleetKeyLocked();
                 allowed = mayShareNetwork(mState->mOptions, mState->mHasFleetKey,
                                           mState->mCredTable, mState->mShareCreds.mSsid);
                 const u8 next_hops = (mState->mShareCreds.mHopsLeft > 0u)
                                          ? static_cast<u8>(mState->mShareCreds.mHopsLeft - 1u)
                                          : 0u;
-                Credentials out_creds = mState->mShareCreds;
-                copyFixedStr(out_creds.mNonce, sizeof(out_creds.mNonce), mState->mSharePeerNonce);
-                out_creds.mProof[0] = '\0';
-                if (mState->mHasFleetKey && out_creds.mNonce[0] != '\0') {
-                    computePeerWifiProof(
-                        fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
-                        mState->mSnapshot.mDeviceName,
-                        out_creds.mNonce,
-                        out_creds.mSsid,
-                        out_creds.mPass,
-                        fl::span<char, kPeerProofHexLen + 1u>(out_creds.mProof));
-                }
                 if (allowed) {
-                    body_len = formatPeerWifiJson(out_creds,
-                                                  mState->mSnapshot.mDeviceName,
-                                                  next_hops, body, sizeof(body));
+                    body_len = mState->mClientChallenge.seal(mState->meshKey(),
+                        mState->mSnapshot.mDeviceName, mState->mShareCreds, next_hops, body);
+                    mState->mBoxCurrent = body_len != 0;
                 }
-                scrubBuffer(&out_creds, sizeof(out_creds));
             }
-            if (!allowed) {
+            if (!body_len) {
+                scrubBuffer(body, sizeof(body));
                 lwip_close(fd);
                 advanceAfterPeerPost(false, now);
                 return;
@@ -3399,9 +3294,20 @@ class Esp32WifiPortal : public IWifiPortal {
                 advanceAfterPeerPost(false, now);
                 return;
             }
-            const ssize_t n = lwip_send(mState->mShareFd,
-                                        mState->mShareTx + mState->mShareTxSent,
-                                        mState->mShareTxLen - mState->mShareTxSent, 0);
+            ssize_t n = 0;
+            {
+                fl::unique_lock<fl::mutex> lock(mState->mMutex);
+                refreshFleetKeyLocked();
+                if (mState->mBoxCurrent && mayShareNetwork(mState->mOptions, mState->mHasFleetKey,
+                        mState->mCredTable, mState->mShareCreds.mSsid)) {
+                    n = lwip_send(mState->mShareFd, mState->mShareTx + mState->mShareTxSent,
+                                  mState->mShareTxLen - mState->mShareTxSent, 0);
+                }
+            }
+            if (!n) {
+                advanceAfterPeerPost(false, now);
+                return;
+            }
             if (n > 0) {
                 mState->mShareTxSent += static_cast<size_t>(n);
                 if (mState->mShareTxSent >= mState->mShareTxLen) {
@@ -3468,6 +3374,7 @@ class Esp32WifiPortal : public IWifiPortal {
         scrubBuffer(mState->mShareTx, sizeof(mState->mShareTx));
         fl::unique_lock<fl::mutex> lock(mState->mMutex);
         mState->mPeers.markShared(mState->mShareTarget.mApSsid, mState->mShareCreds.mGeneration);
+        mState->mClientChallenge = {};
         mState->mHealSched.recordAttempt(mState->mShareTarget.mApSsid, delivered, now,
                                          mState->mOptions.peer_heal_cooldown_ms);
         if (delivered) {
@@ -3699,7 +3606,6 @@ class Esp32WifiPortal : public IWifiPortal {
         i8 rssi = 0;
         bool send_due = false;
         bool prune_due = false;
-        bool refresh_key_due = false;
 
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
@@ -3718,18 +3624,8 @@ class Esp32WifiPortal : public IWifiPortal {
                 mState->mLastPruneMs = now;
                 prune_due = true;
             }
-            if (online &&
-                static_cast<u32>(now - mState->mLastFleetKeyRefreshMs) >= kFleetKeyRefreshIntervalMs) {
-                mState->mLastFleetKeyRefreshMs = now;
-                refresh_key_due = true;
-            }
         }
 
-        if (refresh_key_due) {
-            if (!hasFleetKey()) {
-                loadFleetKeyFromNvs(nullptr);
-            }
-        }
 
         if (prune_due) {
             u32 dropped_delta = 0u;
@@ -3740,13 +3636,6 @@ class Esp32WifiPortal : public IWifiPortal {
                 mState->mSessions.pruneExpired(now);
                 mState->mSwarm.tick(now);
                 mState->mFloodGuard.prune(now);
-                for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
-                    if (mState->mOutHandshakes[i].mActive &&
-                        static_cast<u32>(now - mState->mOutHandshakes[i].mSentMs) >
-                            kPeerSessionPendingTtlMs) {
-                        mState->mOutHandshakes[i].reset();
-                    }
-                }
                 syncPeerCountersLocked(now);
                 if (static_cast<u32>(now - mState->mLastFloodLogMs) >= kFloodLogIntervalMs) {
                     const u32 cur_dropped = mState->mFloodGuard.droppedPackets();
@@ -3848,108 +3737,30 @@ class Esp32WifiPortal : public IWifiPortal {
                            asConstSockaddr(&dst), sizeof(dst)) > 0;
     }
 
-    bool sendPeerChallengeUdp(const char* target_peer, const char* target_ip, u32 now) FL_NO_EXCEPT {
-        if (!target_peer || target_peer[0] == '\0' || !target_ip || target_ip[0] == '\0') {
-            return false;
-        }
-        u8 rand_c[8] = {};
-        u8 rand_k[kKeyHalfHexLen / 2u] = {};
-        fillRandomHexBytes(rand_c, sizeof(rand_c));
-        fillRandomHexBytes(rand_k, sizeof(rand_k));
-        char c_hex[17] = {};
-        char k_hex[kKeyHalfHexLen + 1u] = {};
-        bytesToLowerHex(fl::span<const u8>(rand_c, sizeof(rand_c)),
-                        fl::span<char>(c_hex, sizeof(c_hex)));
-        bytesToLowerHex(fl::span<const u8>(rand_k, sizeof(rand_k)),
-                        fl::span<char>(k_hex, sizeof(k_hex)));
-        scrubBuffer(rand_c, sizeof(rand_c));
-        scrubBuffer(rand_k, sizeof(rand_k));
-
-        char my_name[25] = {};
-        char client_str[kMaxChallengeClientLen + 1u] = {};
-        u16 port = 41927u;
-        {
-            fl::unique_lock<fl::mutex> lock(mState->mMutex);
-            if (mState->mFloodGuard.isPeerBackedOff(target_peer, now)) {
-                scrubBuffer(k_hex, sizeof(k_hex));
-                return false;
-            }
-            if (!mState->mFloodGuard.allowGlobalHandshake(now)) {
-                scrubBuffer(k_hex, sizeof(k_hex));
-                return false;
-            }
-            // Rate-limit repeated handshakes to the same peer
-            size_t slot = kMaxPendingHandshakes;
-            for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
-                PendingOutboundHandshake& hs = mState->mOutHandshakes[i];
-                if (hs.mActive && fl::strcmp(hs.mPeer, target_peer) == 0) {
-                    if (static_cast<u32>(now - hs.mSentMs) < kPeerHandshakeRetryMs) {
-                        scrubBuffer(k_hex, sizeof(k_hex));
-                        return false;
-                    }
-                    slot = i;
-                    break;
-                }
-                if (!hs.mActive && slot >= kMaxPendingHandshakes) {
-                    slot = i;
-                }
-            }
-            if (slot >= kMaxPendingHandshakes) {
-                slot = 0u;
-            }
-            copyFixedStr(my_name, sizeof(my_name), mState->mSnapshot.mDeviceName);
-            port = mState->mOptions.beacon_port;
-            fl::snprintf(client_str, sizeof(client_str), "%s-%s", my_name, c_hex);
-
-            PendingOutboundHandshake& hs = mState->mOutHandshakes[slot];
-            hs.reset();
-            copyFixedStr(hs.mPeer, sizeof(hs.mPeer), target_peer);
-            copyFixedStr(hs.mIp, sizeof(hs.mIp), target_ip);
-            copyFixedStr(hs.mClient, sizeof(hs.mClient), client_str);
-            copyFixedStr(hs.mKeyHalf, sizeof(hs.mKeyHalf), k_hex);
-            hs.mSentMs = now;
-            hs.mActive = true;
-        }
-
-        char buf[kBeaconBufCap] = {};
-        const size_t len = formatPeerChallengeUdp(
-            my_name, target_peer, client_str, k_hex, buf, sizeof(buf));
-        scrubBuffer(k_hex, sizeof(k_hex));
-        return sendUdpToIp(target_ip, port, buf, len);
+    bool sendPeerChallengeUdp(const char* peer, const char* ip, u32 now) FL_NO_EXCEPT {
+        char buf[kBeaconBufCap];
+        fl::unique_lock<fl::mutex> lock(mState->mMutex);
+        refreshFleetKeyLocked();
+        const size_t len = mState->mSessions.start(mState->meshKey(),
+            mState->mSnapshot.mDeviceName, peer, now, mState->mFloodGuard, meshRandomHex, buf);
+        return len && sendUdpToIp(ip, mState->mOptions.beacon_port, buf, len);
     }
 
-    bool sendSignedPeerMsg(const char* target_peer, const char* payload, u32 now) FL_NO_EXCEPT {
-        char my_name[25] = {};
-        char target_ip[16] = {};
-        u8 sess_key[kFleetKeyBytes] = {};
-        u32 seq = 0u;
-        u16 port = 41927u;
+    bool sendEncryptedPeerMsg(const char* peer, const char* payload, u32 now) FL_NO_EXCEPT {
+        char buf[kBeaconBufCap], ip[16];
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             if (!mState->mActive || !mState->mSnapshot.mWifiConnected) return false;
-            const PeerSession* s = mState->mSessions.findEstablished(target_peer);
-            if (!s || s->mIp[0] == '\0') return false;
-            fl::memcpy(sess_key, s->mSessionKey, sizeof(sess_key));
-            copyFixedStr(target_ip, sizeof(target_ip), s->mIp);
-            copyFixedStr(my_name, sizeof(my_name), mState->mSnapshot.mDeviceName);
-            port = mState->mOptions.beacon_port;
-            if (!mState->mSessions.nextTxSeq(target_peer, seq, now)) {
-                scrubBuffer(sess_key, sizeof(sess_key));
-                return false;
-            }
+            refreshFleetKeyLocked();
+            const PeerSession* session = mState->mSessions.findEstablished(peer);
+            if (!session || !session->mIp[0]) return false;
+            const size_t len = mState->mSessions.sealMessage(mState->mSnapshot.mDeviceName,
+                                                            peer, payload, now, buf);
+            if (len) return sendUdpToIp(session->mIp, mState->mOptions.beacon_port, buf, len);
+            copyFixedStr(ip, sizeof(ip), session->mIp);
         }
-        char proof[kPeerProofHexLen + 1u] = {};
-        const bool ok = computePeerMsgProof(
-            fl::span<const u8, kFleetKeyBytes>(sess_key),
-            my_name, target_peer, seq, payload,
-            fl::span<char, kPeerProofHexLen + 1u>(proof));
-        scrubBuffer(sess_key, sizeof(sess_key));
-        if (!ok) return false;
-
-        char buf[kBeaconBufCap] = {};
-        const size_t len = formatPeerMessageUdp(
-            my_name, target_peer, seq, payload, proof, buf, sizeof(buf));
-        return sendUdpToIp(target_ip, port, buf, len);
+        sendPeerChallengeUdp(peer, ip, now);
+        return false;
     }
 
     void queueSessionEventLocked(const char* peer_name, bool established) FL_NO_EXCEPT {
@@ -3959,272 +3770,42 @@ class Esp32WifiPortal : public IWifiPortal {
         ev.mEstablished = established;
     }
 
-    void handleInboundPeerPacket(const PeerPacket& pkt, const char* src_ip,
+    void handleInboundPeerPacket(const PeerPacket& pkt, const char* ip,
                                  u16 port, u32 now) FL_NO_EXCEPT {
-        char my_name[25] = {};
-        bool allowed = false;
+        char reply[kBeaconBufCap], plaintext[kMaxPeerMessageLen + 1] = {};
+        MeshAction action;
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
-            copyFixedStr(my_name, sizeof(my_name), mState->mSnapshot.mDeviceName);
-            if (fl::strcmp(pkt.mFrom, my_name) == 0) return;
-            // Hardening gate: per-IP Sybil name-flood & burst quarantine BEFORE
-            // touching PeerTable, PeerSessionTable, SwarmEstimator, or logs!
-            allowed = mState->mFloodGuard.allowInbound(src_ip, pkt.mFrom, now);
-            if (!allowed) {
-                mState->mSnapshot.mDroppedFloodPackets = mState->mFloodGuard.droppedPackets();
-                mState->mSnapshot.mQuarantinedIpCount = mState->mFloodGuard.quarantinedIpCount(now);
-                return;
+            refreshFleetKeyLocked();
+            const char* me = mState->mSnapshot.mDeviceName;
+            if (!fl::strcmp(pkt.mFrom, me)) return;
+            if (pkt.mType != PeerPacketType::CHALLENGE &&
+                !mState->mFloodGuard.allowInbound(ip, pkt.mFrom, now)) return;
+            if (pkt.mType == PeerPacketType::BEACON) {
+                mState->mSwarm.observeIp(ip, now);
+                mState->mPeers.upsertOnlinePeer(pkt.mFrom, ip, pkt.mRssi, now);
             }
-        }
-
-        if (pkt.mType == PeerPacketType::BEACON) {
-            const char* peer_ip = (pkt.mIp[0] != '\0') ? pkt.mIp : src_ip;
-            bool should_initiate = false;
-            {
-                fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                mState->mSwarm.observeIp(peer_ip, now);
-                mState->mPeers.upsertOnlinePeer(pkt.mFrom, peer_ip, pkt.mRssi, now);
-                mState->mSessions.touch(pkt.mFrom, peer_ip, now);
-                syncPeerCountersLocked(now);
-                // Deterministic tie-breaker so only one peer initiates automatically
-                // on discovery when a RAM slot is free (no proactive eviction storm!).
-                if (!mState->mSessions.findEstablished(pkt.mFrom) &&
-                    !mState->mFloodGuard.isPeerBackedOff(pkt.mFrom, now) &&
-                    mState->mSessions.countActive() < kMaxPeerSessions &&
-                    fl::strcmp(my_name, pkt.mFrom) < 0) {
-                    should_initiate = true;
-                }
-            }
-            if (should_initiate) {
-                sendPeerChallengeUdp(pkt.mFrom, peer_ip, now);
-            }
-            return;
-        }
-
-        // All non-beacon packets are addressed unicast to `pkt.mTo`
-        if (pkt.mTo[0] != '\0' && fl::strcmp(pkt.mTo, my_name) != 0) return;
-
-        if (pkt.mType == PeerPacketType::CHALLENGE) {
-            if (pkt.mClient[0] == '\0' || pkt.mKeyHalf[0] == '\0') return;
-            {
-                fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                if (!mState->mFloodGuard.allowGlobalHandshake(now)) {
-                    mState->mSnapshot.mDroppedFloodPackets = mState->mFloodGuard.droppedPackets();
-                    return;
-                }
-            }
-            u8 raw_nonce[kChallengeNonceHexLen / 2u] = {};
-            u8 raw_half[kKeyHalfHexLen / 2u] = {};
-            fillRandomHexBytes(raw_nonce, sizeof(raw_nonce));
-            fillRandomHexBytes(raw_half, sizeof(raw_half));
-            char srv_nonce[kChallengeNonceHexLen + 1u] = {};
-            char srv_half[kKeyHalfHexLen + 1u] = {};
-            bytesToLowerHex(fl::span<const u8>(raw_nonce, sizeof(raw_nonce)),
-                            fl::span<char>(srv_nonce, sizeof(srv_nonce)));
-            bytesToLowerHex(fl::span<const u8>(raw_half, sizeof(raw_half)),
-                            fl::span<char>(srv_half, sizeof(srv_half)));
-            scrubBuffer(raw_nonce, sizeof(raw_nonce));
-            scrubBuffer(raw_half, sizeof(raw_half));
-
-            char proof[kPeerProofHexLen + 1u] = {};
-            u8 sess_key[kFleetKeyBytes] = {};
-            bool accepted = false;
-            {
-                fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                const bool has_key = mState->mHasFleetKey;
-                if (has_key) {
-                    computeChallengeProof(
-                        fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
-                        my_name, pkt.mClient,
-                        fl::span<char, kPeerProofHexLen + 1u>(proof));
-                }
-                if (derivePeerSessionKey(
-                        fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
-                        has_key, pkt.mFrom, my_name, pkt.mClient, srv_nonce,
-                        pkt.mKeyHalf, srv_half,
-                        fl::span<u8, kFleetKeyBytes>(sess_key))) {
-                    accepted = mState->mSessions.upsertPending(
-                        pkt.mFrom, src_ip,
-                        fl::span<const u8, kFleetKeyBytes>(sess_key),
-                        srv_nonce, now);
-                }
-                syncPeerCountersLocked(now);
-            }
-            scrubBuffer(sess_key, sizeof(sess_key));
-
-            char buf[kBeaconBufCap] = {};
-            size_t len = 0u;
-            if (accepted) {
-                len = formatPeerResponseUdp(
-                    my_name, pkt.mFrom, pkt.mClient, srv_nonce, srv_half, proof,
-                    buf, sizeof(buf));
-            } else {
-                len = formatPeerControlUdp("fl_deny", my_name, pkt.mFrom, "busy",
-                                           buf, sizeof(buf));
-            }
-            scrubBuffer(srv_half, sizeof(srv_half));
-            sendUdpToIp(src_ip, port, buf, len);
-            return;
-        }
-
-        if (pkt.mType == PeerPacketType::RESPONSE) {
-            if (pkt.mClient[0] == '\0' || pkt.mNonce[0] == '\0' || pkt.mKeyHalf[0] == '\0') return;
-            char ack_proof[kPeerProofHexLen + 1u] = {};
-            bool send_ack = false;
-            bool send_deny = false;
-            {
-                fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                size_t hs_idx = kMaxPendingHandshakes;
-                for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
-                    const PendingOutboundHandshake& hs = mState->mOutHandshakes[i];
-                    if (hs.mActive && fl::strcmp(hs.mPeer, pkt.mFrom) == 0 &&
-                        fl::strcmp(hs.mClient, pkt.mClient) == 0) {
-                        hs_idx = i;
-                        break;
-                    }
-                }
-                if (hs_idx >= kMaxPendingHandshakes) return;
-
-                const PeerAuthMode mode = mState->mOptions.peer_auth_mode;
-                const bool need_auth =
-                    (mode == PeerAuthMode::REQUIRED) ||
-                    (mode == PeerAuthMode::AUTO && mState->mHasFleetKey);
-                if (need_auth) {
-                    if (!mState->mHasFleetKey || !pkt.mHasAuth ||
-                        !verifyChallengeProof(
-                            fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
-                            pkt.mFrom, pkt.mClient, pkt.mProof)) {
-                        mState->mOutHandshakes[hs_idx].reset();
-                        mState->mFloodGuard.recordPeerBackoff(pkt.mFrom, now);
-                        return;
-                    }
-                }
-
-                u8 sess_key[kFleetKeyBytes] = {};
-                const bool derived = derivePeerSessionKey(
-                    fl::span<const u8, kFleetKeyBytes>(mState->mFleetKey, kFleetKeyBytes),
-                    mState->mHasFleetKey, my_name, pkt.mFrom, pkt.mClient, pkt.mNonce,
-                    mState->mOutHandshakes[hs_idx].mKeyHalf, pkt.mKeyHalf,
-                    fl::span<u8, kFleetKeyBytes>(sess_key));
-                mState->mOutHandshakes[hs_idx].reset();
-
-                if (derived) {
-                    if (mState->mSessions.upsertEstablished(
-                            pkt.mFrom, src_ip,
-                            fl::span<const u8, kFleetKeyBytes>(sess_key),
-                            pkt.mNonce, now)) {
-                        send_ack = computePeerAckProof(
-                            fl::span<const u8, kFleetKeyBytes>(sess_key),
-                            my_name, pkt.mFrom, pkt.mNonce,
-                            fl::span<char, kPeerProofHexLen + 1u>(ack_proof));
-                        mState->mSwarm.observeVerifiedPeer(pkt.mFrom, now);
-                        mState->mFloodGuard.clearPeerBackoff(pkt.mFrom);
-                        queueSessionEventLocked(pkt.mFrom, true);
-                        mState->mStatusDirty = true;
-                    } else {
-                        mState->mFloodGuard.recordPeerBackoff(pkt.mFrom, now);
-                        send_deny = true;
-                    }
-                }
-                scrubBuffer(sess_key, sizeof(sess_key));
-                syncPeerCountersLocked(now);
-            }
-            char buf[kBeaconBufCap] = {};
-            if (send_ack) {
-                const size_t len = formatPeerAckUdp(
-                    my_name, pkt.mFrom, pkt.mNonce, ack_proof, buf, sizeof(buf));
-                sendUdpToIp(src_ip, port, buf, len);
-            } else if (send_deny) {
-                const size_t len = formatPeerControlUdp(
-                    "fl_deny", my_name, pkt.mFrom, "busy", buf, sizeof(buf));
-                sendUdpToIp(src_ip, port, buf, len);
-            }
-            return;
-        }
-
-        if (pkt.mType == PeerPacketType::ACK) {
-            if (pkt.mNonce[0] == '\0' || pkt.mProof[0] == '\0') return;
-            fl::unique_lock<fl::mutex> lock(mState->mMutex);
-            const PeerSession* s = mState->mSessions.find(pkt.mFrom);
-            if (!s || s->mState != PeerSessionState::PENDING) return;
-            if (fl::strcmp(s->mNonce, pkt.mNonce) != 0) return;
-            if (!verifyPeerAckProof(
-                    fl::span<const u8, kFleetKeyBytes>(s->mSessionKey, kFleetKeyBytes),
-                    pkt.mFrom, my_name, pkt.mNonce, pkt.mProof)) {
-                return;
-            }
-            if (mState->mSessions.promoteToEstablished(pkt.mFrom, now)) {
+            action = mState->mSessions.receive(mState->meshKey(), me, pkt, ip, now,
+                mState->mFloodGuard, meshRandomHex, reply, plaintext);
+            if (action == MeshAction::OPEN || action == MeshAction::OPEN_REPLY) {
                 mState->mSwarm.observeVerifiedPeer(pkt.mFrom, now);
                 mState->mFloodGuard.clearPeerBackoff(pkt.mFrom);
                 queueSessionEventLocked(pkt.mFrom, true);
-                syncPeerCountersLocked(now);
                 mState->mStatusDirty = true;
-            }
-            return;
-        }
-
-        if (pkt.mType == PeerPacketType::MESSAGE) {
-            bool need_rekey = false;
-            {
-                fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                const PeerSession* s = mState->mSessions.findEstablished(pkt.mFrom);
-                if (!s) {
-                    // Live host has no RAM session (e.g. rebooted or rotated out) ->
-                    // rate-limited rekey request so sender reproduces key without storm!
-                    need_rekey = mState->mFloodGuard.allowGlobalRekey(now);
-                } else if (verifyPeerMsgProof(
-                               fl::span<const u8, kFleetKeyBytes>(s->mSessionKey, kFleetKeyBytes),
-                               pkt.mFrom, my_name, pkt.mSeq, pkt.mPayload, pkt.mProof) &&
-                           mState->mSessions.acceptRxSeq(pkt.mFrom, pkt.mSeq, src_ip, now)) {
-                    mState->mSwarm.observeVerifiedPeer(pkt.mFrom, now);
-                    if (mState->mRxMsgCount < kMaxQueuedPeerEvents) {
-                        QueuedPeerMessage& q = mState->mRxMsgQueue[mState->mRxMsgCount++];
-                        copyFixedStr(q.mFrom, sizeof(q.mFrom), pkt.mFrom);
-                        copyFixedStr(q.mPayload, sizeof(q.mPayload), pkt.mPayload);
-                    }
+            } else if (action == MeshAction::MESSAGE) {
+                mState->mSwarm.observeVerifiedPeer(pkt.mFrom, now);
+                if (mState->mRxMsgCount < kMaxQueuedPeerEvents) {
+                    auto& q = mState->mRxMsgQueue[mState->mRxMsgCount++];
+                    copyFixedStr(q.mFrom, sizeof(q.mFrom), pkt.mFrom);
+                    copyFixedStr(q.mPayload, sizeof(q.mPayload), plaintext);
                 }
             }
-            if (need_rekey) {
-                char buf[kBeaconBufCap] = {};
-                const size_t len = formatPeerControlUdp(
-                    "fl_rekey", my_name, pkt.mFrom, "no_session", buf, sizeof(buf));
-                sendUdpToIp(src_ip, port, buf, len);
-            }
-            return;
+            scrubBuffer(plaintext, sizeof(plaintext));
+            if (action == MeshAction::REPLY || action == MeshAction::OPEN_REPLY)
+                sendUdpToIp(ip, port, reply, fl::strlen(reply));
+            syncPeerCountersLocked(now);
         }
-
-        if (pkt.mType == PeerPacketType::REKEY) {
-            bool can_rekey = false;
-            {
-                fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                mState->mSessions.remove(pkt.mFrom);
-                for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
-                    if (mState->mOutHandshakes[i].mActive &&
-                        fl::strcmp(mState->mOutHandshakes[i].mPeer, pkt.mFrom) == 0) {
-                        mState->mOutHandshakes[i].reset();
-                    }
-                }
-                can_rekey = !mState->mFloodGuard.isPeerBackedOff(pkt.mFrom, now);
-                syncPeerCountersLocked(now);
-            }
-            if (can_rekey) {
-                // Reproduce a fresh RAM session key on demand (rate-limited inside)
-                sendPeerChallengeUdp(pkt.mFrom, src_ip, now);
-            }
-            return;
-        }
-
-        if (pkt.mType == PeerPacketType::DENY) {
-            fl::unique_lock<fl::mutex> lock(mState->mMutex);
-            for (size_t i = 0u; i < kMaxPendingHandshakes; ++i) {
-                if (mState->mOutHandshakes[i].mActive &&
-                    fl::strcmp(mState->mOutHandshakes[i].mPeer, pkt.mFrom) == 0) {
-                    mState->mOutHandshakes[i].reset();
-                }
-            }
-            // Exponential backoff on busy/deny so N > 8 peers never hammer each other
-            mState->mFloodGuard.recordPeerBackoff(pkt.mFrom, now);
-        }
+        if (action == MeshAction::CHALLENGE) sendPeerChallengeUdp(pkt.mFrom, ip, now);
     }
 
     void syncPeerCountersLocked(u32 now = 0u) FL_NO_EXCEPT {
@@ -4274,6 +3855,7 @@ class Esp32WifiPortal : public IWifiPortal {
                 for (size_t i = 0u; i < rx_msg_count; ++i) {
                     rx_msgs[i] = mState->mRxMsgQueue[i];
                 }
+                scrubBuffer(mState->mRxMsgQueue, sizeof(mState->mRxMsgQueue));
                 mState->mRxMsgCount = 0u;
             }
             if (mState->mSessEvtCount > 0u) {
@@ -4315,6 +3897,7 @@ class Esp32WifiPortal : public IWifiPortal {
                 bulletin_cb(rx_bulletins[i]);
             }
         }
+        scrubBuffer(rx_msgs, sizeof(rx_msgs));
     }
 };
 

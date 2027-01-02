@@ -41,6 +41,8 @@
 #include "fl/log/log.h"
 #include "fl/net/link/link.h"
 #include "fl/net/link/protocol.h"
+#include "fl/net/wifi_portal/protocol.h"
+#include "fl/net/wifi_portal/crypto.h"
 #include "fl/stl/atomic.h"
 #include "fl/stl/compiler_control.h"
 #include "fl/stl/cstring.h"
@@ -987,17 +989,16 @@ struct WorkerContext {
             return;
         }
         char desired_hex[fl::net::link::kSha256HexLen + 1] = {};
-        if (job.has_fleet_key &&
-            fl::net::link::isLowerHex(job.fleet_key, fl::net::link::kSha256HexLen)) {
-            fl::memcpy(desired_hex, job.fleet_key, fl::net::link::kSha256HexLen + 1);
-        } else if (job.has_fleet_token && job.fleet_token[0] != '\0') {
-            if (!hashStringSha256(job.fleet_token,
-                                  fl::span<char, fl::net::link::kSha256HexLen + 1>(desired_hex))) {
-                return;
-            }
-        } else {
+        const char* token = job.has_fleet_key ? job.fleet_key :
+                            job.has_fleet_token ? job.fleet_token : nullptr;
+        if (!token) return;
+        u8 key[32];
+        if (!fl::net::wifi_portal::deriveFleetKeyFromToken(token, key)) {
+            FL_WARN("[Link] rejected short fleet token");
             return;
         }
+        fl::net::wifi_portal::bytesToLowerHex(key, desired_hex);
+        fl::net::wifi_portal::crypto::scrub(key);
 
         char existing_hex[fl::net::link::kSha256HexLen + 1] = {};
         size_t existing_len = sizeof(existing_hex);
@@ -1005,8 +1006,9 @@ struct WorkerContext {
             (nvs_get_str(mNvsHandle, "fkey", existing_hex, &existing_len) == ESP_OK &&
              fl::strcmp(existing_hex, desired_hex) == 0);
         if (!same) {
-            if (nvs_set_str(mNvsHandle, "fkey", desired_hex) == ESP_OK) {
-                nvs_commit(mNvsHandle);
+            if (nvs_set_str(mNvsHandle, "fkey", desired_hex) == ESP_OK &&
+                nvs_commit(mNvsHandle) == ESP_OK) {
+                esp32_wifi_sta::notifyFleetKeyChanged();
             }
         }
         volatile char* vp = desired_hex;
@@ -1023,15 +1025,9 @@ struct WorkerContext {
         if (!mNvsOpen) {
             return;
         }
-        char existing[fl::net::link::kSha256HexLen + 1] = {};
-        size_t existing_len = sizeof(existing);
-        if (nvs_get_str(mNvsHandle, "fkey", existing, &existing_len) == ESP_OK) {
-            nvs_erase_key(mNvsHandle, "fkey");
-            nvs_commit(mNvsHandle);
-        }
-        volatile char* ve = existing;
-        for (size_t i = 0; i < sizeof(existing); ++i) {
-            ve[i] = '\0';
+        if (nvs_erase_key(mNvsHandle, "fkey") == ESP_OK &&
+            nvs_commit(mNvsHandle) == ESP_OK) {
+            esp32_wifi_sta::notifyFleetKeyChanged();
         }
     }
 
