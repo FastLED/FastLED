@@ -272,7 +272,9 @@ def test_the_cpp_lint_step_always_runs() -> None:
     steps = [s for s in re.split(r"\n      - ", text) if command.search(s)]
     assert len(steps) == 1, "ci_skip.py needs one step that runs `bash lint --cpp`"
     keys = set(re.findall(r"^        ([\w-]+):", steps[0], re.MULTILINE))
-    assert keys == {"run", "shell"}, "no `if` and no `continue-on-error`"
+    assert keys == {"id", "background", "run", "shell"}, (
+        "no `if` and no `continue-on-error`"
+    )
     assert "steps.plan" not in steps[0]
     # The step has to be in the job that skips the tests.
     assert text.count("\n    runs-on:") == 1

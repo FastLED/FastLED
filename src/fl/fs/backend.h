@@ -45,6 +45,13 @@ class FsImpl {
     /// Null handle if the file does not exist or cannot be opened.
     virtual filebuf_ptr openRead(const char *path) FL_NO_EXCEPT = 0;
 
+    /// Create the file, or empty it if it exists. Null handle if it cannot be
+    /// written, which is always the case for read-only backends.
+    virtual filebuf_ptr openWrite(const char *path) FL_NO_EXCEPT {
+        (void)path;
+        return filebuf_ptr();
+    }
+
     /// Optional directory listing. Backends that cannot enumerate return
     /// false rather than pretending the medium is empty.
     virtual bool ls(Visitor &visitor) FL_NO_EXCEPT {

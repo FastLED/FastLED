@@ -102,3 +102,49 @@ def test_a_restored_linter_is_made_executable(tmp_path: Path) -> None:
         )
         assert (done.returncode != 0) == (code != 0), name
         assert code != 0 or os.access(binary, os.X_OK)
+
+
+def test_the_queue_run_is_looked_up_again_when_the_listing_lacks_it(
+    tmp_path: Path,
+) -> None:
+    """The listing once lacked a finished queue run right after the merge."""
+    steps = workflow("unit_test_linux.yml")["jobs"]["take-queue-passes"]["steps"]
+    script = next(s["run"] for s in steps if s.get("id") == "find")
+    bash = shutil.which("bash")
+    if bash is None or shutil.which("jq") is None:
+        pytest.skip("needs bash and jq")
+    found = (
+        '{"workflow_runs":[{"id":7,"path":".github/workflows/ci-labels.yml",'
+        '"event":"merge_group","head_sha":"abc",'
+        '"head_repository":{"full_name":"o/r"}}]}'
+    )
+    # gh answers with the run from call number `at` on. Before that, its answer
+    # has no run, or it fails.
+    cases = (
+        (1, "return 0", "7", 1),
+        (3, "return 0", "7", 3),
+        (3, "return 1", "7", 3),
+        (9, "echo '{\"workflow_runs\":[]}'", "", 4),
+        (9, "return 1", "", 4),
+    )
+    for case, (at, early, run, calls) in enumerate(cases):
+        root = tmp_path / str(case)
+        root.mkdir()
+        fakes = f"""
+export GITHUB_REPOSITORY=o/r GITHUB_SHA=abc
+export GITHUB_OUTPUT=output GITHUB_STEP_SUMMARY=summary
+gh() {{
+  echo call >> calls
+  if [ "$(wc -l < calls)" -ge {at} ]; then echo '{found}'; else {early}; fi
+}}
+sleep() {{ echo "$1" >> waits; }}
+"""
+        done = RunningProcess.run(
+            [bash, "-ec", fakes + script], cwd=str(root), check=False, timeout=60
+        )
+        assert done.returncode == 0, (at, early)
+        assert (root / "output").read_text() == f"run={run}\n", (at, early)
+        assert len((root / "calls").read_text().splitlines()) == calls
+        waits = root / "waits"
+        slept = waits.read_text().splitlines() if waits.exists() else []
+        assert slept == ["10"] * (calls - 1)

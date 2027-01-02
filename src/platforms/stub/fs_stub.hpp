@@ -266,6 +266,16 @@ public:
         // Nothing to do
     }
 
+    filebuf_ptr openWrite(const char* path) FL_NO_EXCEPT override {
+        fl::string full_path = mRootPath;
+        full_path.append(path);
+#ifdef FL_IS_WIN
+        fl::replace(full_path.begin(), full_path.end(), '/', '\\');
+#endif
+        auto file = fl::make_shared<fl::detail::posix_filebuf>(full_path.c_str(), "w+b");
+        return file->is_open() ? filebuf_ptr(file) : filebuf_ptr();
+    }
+
     filebuf_ptr openRead(const char* path) FL_NO_EXCEPT override {
         fl::string full_path = mRootPath;
         full_path.append(path);

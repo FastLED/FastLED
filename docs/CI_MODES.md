@@ -61,7 +61,10 @@ The C++ targets are built together and run one at a time with
 One Linux job runs all of it. The C++ smoke targets and the example gate share
 one Meson build and its `fastled.so`. The job summary lists the unit tests, the
 examples and the Windows build separately, and the examples run even when the
-unit tests fail.
+unit tests fail. The lint steps and the Python tests run beside the native
+build as background steps. Each has its own log, and the step "Wait for the
+background checks" fails the job if any of them failed. GitHub-hosted runners are
+too small for that, so there the native build starts after the checks.
 
 **Skipped checks.** A check is skipped when none of its inputs has changed since
 it passed on `master` (`ci/ci_skip.py`). For the C++ tests, the examples and the

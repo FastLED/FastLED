@@ -64,14 +64,20 @@ jobs:
         continue-on-error: true  # Then the commit is tested as before.
         env:
           GH_TOKEN: ${{ github.token }}
+        # Right after a merge the listing can still lack a finished queue run,
+        # so ask a few times before testing the commit again.
         run: |
-          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&event=merge_group" \
-            | jq -r --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
-              [.workflow_runs[]
-               | select(.path == ".github/workflows/ci-labels.yml"
-                        and .event == "merge_group" and .head_sha == $sha
-                        and .head_repository.full_name == $repo)
-               | .id][0] // empty')"
+          for try in 1 2 3 4; do
+            run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&event=merge_group" \
+              | jq -r --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+                [.workflow_runs[]
+                 | select(.path == ".github/workflows/ci-labels.yml"
+                          and .event == "merge_group" and .head_sha == $sha
+                          and .head_repository.full_name == $repo)
+                 | .id][0] // empty')" || run=""
+            if [ -n "$run" ] || [ "$try" = 4 ]; then break; fi
+            sleep 10
+          done
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "Queue run of this commit: ${run:-none, so it is tested now}" >> "$GITHUB_STEP_SUMMARY"
       - name: Download its passes

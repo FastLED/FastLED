@@ -32,9 +32,14 @@ The example **cycles through all 4 approaches** every 10 seconds with LED feedba
 | Blue   | Await-based        | HTTP success (await)       |
 | Blue   | JSON Promise       | JSON parsed (promise)      |
 | Cyan   | JSON Await         | JSON parsed (await)        |
-| Red    | Any                | Network or HTTP error      |
+| Orange | Promise-based      | HTTP error                 |
 | Yellow | JSON Promise       | Non-JSON response          |
 | Orange | JSON Await         | Non-JSON response          |
+| Red    | JSON Promise       | HTTP error                 |
+| Purple | JSON Promise       | Network error              |
+| Red    | All others         | Network error              |
+
+The await approaches do not check the HTTP status, so a 404 also shows blue, cyan or orange.
 
 ## Usage
 
@@ -71,14 +76,20 @@ uv run python examples/Asio/Client/test_server.py
 
 ## Async Approaches Explained
 
-The snippets use `https://`, which works in the WASM build. Native builds have no TLS, so change the URLs to `http://` there (see [Custom Headers](#custom-headers)).
+The snippets use `https://`. In the browser, the browser handles TLS. Native builds on Linux and macOS need the OpenSSL runtime and trusted CA certificates (see [HTTPS in Native Builds](#https-in-native-builds)). See [Platform Support](#platform-support) for the rest.
 
-Two WASM limits affect these snippets:
+In native builds, results arrive when the task scheduler runs. Call `fl::task::run()` in `loop()` to drive it.
 
+Three WASM limits affect these snippets:
+
+- **Await does not work in the browser yet.** `fl::task::await()` and
+  `await_top_level()` block the thread that would receive the reply. They return
+  a timeout error after about 10 seconds. Use `.then()` (approaches 1 and 3).
 - A failed fetch resolves with a response whose status is 0. It does not reject,
-  so `.catch_()` does not run. Check `response.ok()` as well.
+  so `.catch_()` does not run. This includes HTTP errors such as 404. Check
+  `response.ok()` as well.
 - Every successful response is labelled `text/html`, so `is_json()` is false even
-  for JSON, and approaches 3 and 4 skip their parsing. Parse `response.text()`
+  for JSON, and approach 3 skips its parsing. Parse `response.text()`
   with `fl::json::parse()` there instead.
 
 ### APPROACH 1: Promise-based (.then/.catch)
@@ -123,9 +134,9 @@ if (result.ok() && result.value().ok()) {
 **When to use:**
 - ✅ Simple request/response patterns
 - ✅ Traditional imperative code style
-- ✅ Arduino `loop()` context (safe to block)
+- ✅ Native builds, in `loop()` (not in the browser yet)
 
-**⚠️ CRITICAL:** `await_top_level()` blocks execution - ONLY use in `loop()`, NEVER in callbacks!
+**⚠️ CRITICAL:** `await_top_level()` blocks execution - ONLY use in `loop()`, NEVER in callbacks! It gives up after roughly 10 seconds, even if `timeout()` is longer.
 
 ### APPROACH 3: JSON Promise
 
@@ -151,7 +162,7 @@ fl::net::http::fetch_get("https://httpbin.org/json").then([](const fl::net::http
 
 ### APPROACH 4: JSON Await
 
-Await pattern with JSON responses:
+Await pattern with JSON responses (native builds only for now):
 
 ```cpp
 fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("https://httpbin.org/get");
@@ -179,10 +190,10 @@ Make HTTP GET request:
 // Simple GET
 fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("https://example.com");
 
-// With options (timeout, headers, etc.): native builds only, so http://
+// With options (timeout, headers, etc.): the WASM build ignores them
 fl::net::http::FetchOptions opts("");
 opts.timeout(5000).header("User-Agent", "FastLED");
-fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("http://example.com", opts);
+fl::task::Promise<fl::net::http::Response> with_options = fl::net::http::fetch_get("https://example.com", opts);
 ```
 
 ### fl::net::http::Response
@@ -212,15 +223,15 @@ Wraps success or error:
 
 **Methods:**
 - `bool ok()` - Check if successful
-- `const T& value()` - Get success value (throws if error)
-- `const string& error_message()` - Get error message
+- `const T& value()` - Get success value (check `ok()` first: after an error this is a default `T`, and a default `Response` has status 200)
+- `string error_message()` - Get error message
 
 ### fl::json
 
 JSON object with safe access:
 
 **Methods:**
-- `Json operator[](key)` - Access nested value
+- `json operator[](key)` - Access nested value
 - `T operator|(default)` - Get value or default
 - `bool contains(key)` - Check if key exists
 - `bool is_array()` - Check if JSON array
@@ -238,15 +249,16 @@ The example **automatically cycles** through all 4 approaches:
 40s+:   Repeats from Approach 1
 ```
 
+These are the results of a native run. In the browser, approaches 2 and 4 freeze the sketch for about 10 seconds and then show red, and approach 3 shows yellow (see the WASM limits above).
+
 Watch the serial output and LED colors to understand each approach!
 
 ## Platform Support
 
-- ✅ **WASM** - Full networking via browser fetch API
-- ✅ **POSIX** (Linux, macOS) - Native sockets
-- ✅ **Windows** - Native sockets with fcntl emulation
-- ⚠️ **ESP32** - Limited support (different networking API)
-- ❌ **Arduino** - No networking (mock responses only)
+- ✅ **WASM** - HTTP and HTTPS GET through the browser's fetch API, without custom headers, methods or bodies
+- ✅ **Linux, macOS** (native builds) - HTTP, and HTTPS through OpenSSL. HTTPS on macOS has not been tested.
+- ⚠️ **Windows** (native builds) - HTTP only. HTTPS requests fail with an error.
+- ❌ **ESP32, Arduino and other boards** - No fetch. Every request returns status 501 (Not Implemented).
 
 ## Common Patterns
 
@@ -278,16 +290,32 @@ fl::net::http::FetchOptions opts("");
 opts.header("Authorization", "Bearer test-token")
     .header("X-Custom", "value");
 
-fl::net::http::fetch_get("http://api.example.com/data", opts);
+fl::net::http::fetch_get("https://api.example.com/data", opts);
 ```
 
-Custom headers work in native builds only: the WASM build fetches the URL with
-the browser's defaults. `timeout()` has no effect in either build. Native
-requests always allow 5 seconds to connect and 5 seconds between received data.
+Custom headers and `timeout()` work in native builds only. The WASM build fetches
+the URL with the browser's defaults. `Host`, `Connection`, `Content-Length` and
+`Transfer-Encoding` are set for you, and your values for them are dropped.
 
-**Native builds have no TLS.** An `https://` URL is not rejected; the request is
-sent unencrypted. Use `http://` URLs there, and send only test tokens: anyone on
-the network path can read them.
+`timeout()` covers the whole native request: DNS, connecting, TLS and reading the
+response. The default is 5 seconds.
+
+### HTTPS in Native Builds
+
+- **The server is always verified.** TLS 1.2 or newer is required. The certificate
+  chain and the host name or IP address are checked. There is no option to skip this.
+- **HTTPS never falls back to HTTP.** A URL with no scheme uses HTTPS. Write
+  `http://` for a local device without TLS. Anyone on the network path can read
+  an `http://` request, so do not send secrets that way.
+- **Redirects are not followed.** You get the 3xx response.
+
+OpenSSL is loaded by the first HTTPS request. There is nothing to link. Install
+OpenSSL and the CA certificates with your system's package manager:
+
+- **Linux:** `libssl.so.3` or `libssl.so.1.1`. On NixOS you may need to add
+  the OpenSSL `lib` directory to `LD_LIBRARY_PATH`.
+- **macOS:** OpenSSL 3 from Homebrew or MacPorts.
+- **Windows:** not supported yet.
 
 ### Multiple Parallel Requests
 
@@ -302,29 +330,39 @@ fl::net::http::fetch_get("https://api3.com/data").then(handle_api3);
 
 ## Troubleshooting
 
-### WASM: "Network request failed"
+### WASM: status 0 and "Fetch Error: ..."
 
-**Cause:** CORS policy blocking request
+**Cause:** Often the server does not allow cross-origin requests (CORS). It can also be an HTTP error such as 404, or no connection.
 
-**Solution:** Use CORS-enabled endpoints or run local test server:
+**Solution:** Read the message in `response.text()`. Use CORS-enabled endpoints, or the `/json` and `/get` endpoints of the local test server:
 ```bash
 uv run python examples/Asio/Client/test_server.py
 ```
 
-### POSIX/Windows: "Connection refused"
+### Native: "Connection failed", "DNS lookup failed" or "Request timeout"
 
-**Cause:** Firewall or no internet connection
+**Cause:** Firewall, no internet connection, or a server that is down or slow
 
 **Solutions:**
 1. Check firewall settings
 2. Use local test server (localhost bypasses firewall)
 3. Try different URL
+4. Raise `timeout()` for a slow server
 
-### "await_top_level blocked forever"
+### Native: errors that start with "HTTPS"
 
-**Cause:** Used `await_top_level()` in callback context
+| Message | Meaning |
+|---------|---------|
+| `HTTPS needs OpenSSL, which was not found or lacks required symbols` | Install OpenSSL. On Windows, HTTPS is not supported yet. |
+| `HTTPS certificate untrusted or CA store unavailable` | The CA certificates are missing, or none of them signed the server's certificate. |
+| `HTTPS certificate expired` | The server's certificate is out of date, or your computer's clock is wrong. |
+| `HTTPS host mismatch` | The certificate is for a different host name. |
 
-**Solution:** Only use `await_top_level()` in `loop()`, use `.then()` in callbacks
+### "await_top_level timeout - promise did not complete"
+
+**Cause:** `await_top_level()` ran in the browser or inside a callback, or the request took too long
+
+**Solution:** Use `.then()` in the browser and in callbacks. Use `await_top_level()` only in `loop()` of a native build.
 
 ## Next Steps
 

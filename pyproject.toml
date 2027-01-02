@@ -482,7 +482,9 @@ dependencies = [
     # the old <4.10.10 wheel-tag regression cap) and picks up argv spawning into
     # caller-owned handles, interruptible Windows pipe reads, and Tokio 1.53
     # relay compatibility (FastLED#5538).
-    "running-process>=4.10.20",
+    # 4.10.24 reports "process timed out" for a test that has just passed, when
+    # its last output is still arriving.
+    "running-process>=4.10.20,!=4.10.24",
     "nodejs-wheel>=22.0.0",
     "daemoniker>=0.2.3",
     "colorama>=0.4.6",
@@ -652,11 +654,12 @@ indexing = false
 functionSignatureDisplay = "compact"
 
 [tool.uv]
-# CPython only. An existing uv.lock splits the resolution into CPython and PyPy,
-# and fbuild's abi3 wheels do not count for PyPy, so without this line raising
-# the fbuild floor made `uv sync` fail with "No solution found" until the lock
-# was deleted.
-environments = ["platform_python_implementation != 'PyPy'"]
+# CPython on a real machine only. An existing uv.lock splits the resolution into
+# CPython and PyPy, and fbuild's abi3 wheels do not count for PyPy, so without
+# this line raising the fbuild floor made `uv sync` fail with "No solution found"
+# until the lock was deleted. Emscripten (Python in a browser) has the same
+# problem: fastled has no wheel for it.
+environments = ["platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'"]
 # The platforms a resolution must actually be installable on.
 #
 # Without this, uv resolves to the newest version of every dependency and only
