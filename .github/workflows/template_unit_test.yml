@@ -330,6 +330,25 @@ jobs:
             ci/tests/test_compile_deadline.py
         shell: bash ci/background_check.sh {0}
 
+      # CI has no Windows machines. This compiles and links the same tests and
+      # examples for Windows; only the Linux build runs anything. It has its own
+      # build directory and takes no build lock. Routine runs on our own servers
+      # do it beside the native build.
+      - name: Compile the tests for Windows
+        id: run_windows_beside
+        background: true
+        if: >-
+          !cancelled() && runner.os == 'Linux' && inputs.compile-for-windows
+          && !inputs.full-suite && runner.environment != 'github-hosted'
+          && steps.sync.outcome == 'success'
+          && (steps.plan.outputs.native_tests != 'skip'
+              || steps.plan.outputs.windows_sources != 'skip')
+        env:
+          CROSS_SCOPE: ${{ steps.plan.outputs.native_tests == 'skip' && '--sources-only' || '' }}
+        run: |
+          uv run ci/cross_build.py $CROSS_SCOPE
+        shell: bash ci/background_check.sh {0}
+
       # Hosted runners have 4 CPUs and 16 GB, too little for the checks and the
       # native build at once. A step cannot be in the background on some runners
       # only, so wait here. The result still comes from the wait further down.
@@ -395,12 +414,15 @@ jobs:
           ./test --clang --examples --example-group CompileTests --verbose --build-mode "$FASTLED_BUILD_MODE"
         shell: bash
 
-      # CI has no Windows machines. This compiles and links the same tests and
-      # examples for Windows; only the Linux build above runs anything.
-      - name: Compile the tests for Windows
+      # The same compile for full-suite runs and small runners, after the native
+      # build: there it would compete with timed tests for the CPUs. A step
+      # cannot be in the background on some runners only, so there are two.
+      - name: Compile the tests for Windows after the native build
         id: run_windows
         if: >-
-          runner.os == 'Linux' && inputs.compile-for-windows
+          !cancelled() && runner.os == 'Linux' && inputs.compile-for-windows
+          && (inputs.full-suite || runner.environment == 'github-hosted')
+          && steps.sync.outcome == 'success'
           && (steps.plan.outputs.native_tests != 'skip'
               || steps.plan.outputs.windows_sources != 'skip')
         env:
@@ -409,31 +431,37 @@ jobs:
           uv run ci/cross_build.py $CROSS_SCOPE
         shell: bash
 
-      # Only a run that did all three parts may say that they passed.
-      - name: Record the native pass
-        if: >-
-          steps.run_smoke.outcome == 'success' && steps.run_examples.outcome == 'success'
-          && steps.run_windows.outcome == 'success'
-        run: uv run python -m ci.ci_skip passed native_tests
-        shell: bash
-
-      - name: Record the Windows source check
-        if: steps.run_windows.outcome == 'success' && !inputs.full-suite
-        run: uv run python -m ci.ci_skip passed windows_sources
-        shell: bash
-
       - name: Wait for the background checks
         id: background
         wait-all:
 
+      # Only a run that did all three parts may say that they passed. The records
+      # follow the wait because the Windows compile may run in the background.
+      # As before, a failed check elsewhere does not stop one being written.
+      - name: Record the native pass
+        if: >-
+          !cancelled()
+          && steps.run_smoke.outcome == 'success' && steps.run_examples.outcome == 'success'
+          && (steps.run_windows_beside.outcome == 'success' || steps.run_windows.outcome == 'success')
+        run: uv run python -m ci.ci_skip passed native_tests
+        shell: bash
+
+      - name: Record the Windows source check
+        if: >-
+          !cancelled() && !inputs.full-suite
+          && (steps.run_windows_beside.outcome == 'success' || steps.run_windows.outcome == 'success')
+        run: uv run python -m ci.ci_skip passed windows_sources
+        shell: bash
+
       # A background step that its `if` skipped has no outcome at all. Say
-      # `skipped` only for the reason in that `if`; else no result fails.
+      # `skipped` only for the reason in that `if`; else no result fails. The
+      # Windows compile takes the outcome of whichever of its two steps ran.
       - name: Results by part
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         env:
           UNIT: ${{ inputs.full-suite && steps.run_tests.outcome || steps.run_smoke.outcome }}
           EXAMPLES: ${{ steps.run_examples.outcome }}
-          WINDOWS: ${{ steps.run_windows.outcome }}
+          WINDOWS: ${{ steps.run_windows_beside.outcome || (steps.run_windows.outcome != 'skipped' && steps.run_windows.outcome) || ((!inputs.compile-for-windows || (steps.plan.outputs.native_tests == 'skip' && steps.plan.outputs.windows_sources == 'skip')) && 'skipped') }}
           PYTHON_LINT: ${{ steps.python_lint.outcome }}
           JS_LINT: ${{ steps.js_lint.outcome || (steps.plan.outputs.js_lint == 'skip' && 'skipped') }}
           CPP_LINT: ${{ steps.cpp_lint.outcome }}
