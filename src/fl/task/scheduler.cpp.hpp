@@ -39,7 +39,9 @@ int Scheduler::add_task(Handle t) FL_NO_EXCEPT {
         t._set_id(task_id);
         const bool is_frame_task = t._type() == TaskType::kBeforeFrame ||
                                    t._type() == TaskType::kAfterFrame;
+        const size_t previous_size = mTasks.size();
         mTasks.push_back(fl::move(t));
+        if (mTasks.size() == previous_size) return 0;
         if (is_frame_task && !mFrameListenerRegistered) {
             // The dedicated final listener works even where the general
             // EngineEvents listener list is disabled for memory reasons.

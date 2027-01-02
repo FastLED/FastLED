@@ -76,6 +76,9 @@ Not in EXPECTED_BUILD_FILES list."
         let Some(name) = build_file.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
+        if name == "fl.net.http.fetch.cpp" {
+            continue; // Single implementation checked by check_build_file_content.
+        }
         let (dir_path, _) = parse_build_filename(name);
         let mapped = if dir_path.is_empty() {
             src_dir.to_path_buf()
@@ -196,6 +199,17 @@ fn check_build_file_content(
             .captures_iter(&content)
             .filter_map(|capture| capture.get(1).map(|mat| mat.as_str().to_string()))
             .collect();
+
+        // A single implementation may need an archive boundary even though
+        // its siblings remain in their directory's unity build.
+        if name == "fl.net.http.fetch.cpp" {
+            if impl_includes != ["fl/net/http/fetch.cpp.hpp"] {
+                violations.push(format!(
+                    "{rel_file}: Standalone fetch unit must include only fl/net/http/fetch.cpp.hpp."
+                ));
+            }
+            continue;
+        }
 
         if is_recursive {
             let expected_build_hpp = if dir_path.is_empty() {

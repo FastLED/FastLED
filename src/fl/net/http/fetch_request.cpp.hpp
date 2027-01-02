@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fl/net/http/fetch_request.h"
+#include "fl/net/http/fetch_rules.h"
 #include "fl/log/log.h"
 #include "fl/stl/int.h"
 #include "fl/net/http/chunked_encoding.h"
@@ -74,49 +75,9 @@ constexpr fl::uptr kInvalidSocketHandle = static_cast<fl::uptr>(INVALID_SOCKET);
 constexpr int kInvalidSocketHandle = -1;
 #endif
 
-// ASCII case-insensitive equality; HTTP header names are case-insensitive.
-bool header_name_equals(const fl::string& name, const char* reserved) FL_NO_EXCEPT {
-    fl::size i = 0;
-    for (; i < name.size() && reserved[i] != '\0'; ++i) {
-        char a = name[i];
-        char b = reserved[i];
-        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
-        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
-        if (a != b) {
-            return false;
-        }
-    }
-    return i == name.size() && reserved[i] == '\0';
-}
-
-// Leading zeroes do not change a decimal Content-Length value.
-bool same_content_length(const fl::string& a, const fl::string& b) FL_NO_EXCEPT {
-    size_t first_a = 0;
-    size_t first_b = 0;
-    while (first_a + 1 < a.size() && a[first_a] == '0') ++first_a;
-    while (first_b + 1 < b.size() && b[first_b] == '0') ++first_b;
-    return fl::string_view(a.c_str() + first_a, a.size() - first_a) ==
-           fl::string_view(b.c_str() + first_b, b.size() - first_b);
-}
-
-// CR or LF would end the current request line or header and let the rest of
-// the field be read as a new one.
-bool has_line_break(const fl::string& field) FL_NO_EXCEPT {
-    for (fl::size i = 0; i < field.size(); ++i) {
-        if (field[i] == '\r' || field[i] == '\n') {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Headers FetchRequest writes itself: Host, Connection, and the body framing.
-bool is_reserved_request_header(const fl::string& name) FL_NO_EXCEPT {
-    return header_name_equals(name, "host") ||
-           header_name_equals(name, "connection") ||
-           header_name_equals(name, "content-length") ||
-           header_name_equals(name, "transfer-encoding");
-}
+using detail::header_equals;
+using detail::has_line_break;
+using detail::reserved_header;
 
 }  // namespace
 
@@ -137,7 +98,7 @@ bool build_http_request(const RequestOptions& options, const fl::string& path,
     request += " " + path + " HTTP/1.1\r\n";
     request += "Host: " + host + "\r\n";
     for (const auto& header : options.headers) {
-        if (is_reserved_request_header(header.first)) {
+        if (reserved_header(header.first)) {
             continue;
         }
         request += header.first + ": " + header.second + "\r\n";
@@ -171,22 +132,15 @@ FetchRequest::FetchRequest(const fl::string& url, const FetchOptions& opts, fl::
     , mRequestStartTime(fl::millis())
     , mHttps(false)
 {
-    if (!mParsedUrl.isValid() || mParsedUrl.host().empty()) {
-        complete_error("Invalid URL");
+    detail::FetchUrl parsed(url);
+    if (!parsed.valid() || !detail::valid_request(mOptions, url)) {
+        complete_error(parsed.error ? parsed.error : "Invalid request fields");
         return;
     }
-    fl::string scheme(mParsedUrl.scheme().data(), mParsedUrl.scheme().size());
-    if (!header_name_equals(scheme, "http") && !header_name_equals(scheme, "https")) {
-        complete_error("Unsupported URL scheme: expected http or https");
-        return;
-    }
-    mHttps = header_name_equals(scheme, "https");
-    mHostname = fl::string(mParsedUrl.host().data(), mParsedUrl.host().size());
-    mPort = mParsedUrl.port_str().empty() ? (mHttps ? 443 : 80) : mParsedUrl.port();
-    fl::string_view p = mParsedUrl.path();
-    mPath = p.empty() ? fl::string("/") : fl::string(p.data(), p.size());
-    auto query = mParsedUrl.query();
-    if (!query.empty()) mPath += "?" + fl::string(query.data(), query.size());
+    mHttps = parsed.https;
+    mHostname = parsed.host;
+    mPort = parsed.port;
+    mPath = parsed.path;
 }
 
 FetchRequest::~FetchRequest() FL_NO_EXCEPT {
@@ -385,7 +339,7 @@ bool FetchRequest::finish_response(bool closed, bool clean) FL_NO_EXCEPT {
         auto transfer = mResponse.get_header("transfer-encoding");
         auto length = mResponse.get_header("content-length");
         if (!mNoBody && transfer.has_value()) {
-            if (!header_name_equals(transfer.value(), "chunked")) {
+            if (!header_equals(transfer.value(), "chunked")) {
                 complete_error("Unsupported HTTP transfer encoding"); return false;
             }
             mChunked = true;
@@ -503,12 +457,7 @@ Response FetchRequest::parse_http_response(const fl::string& raw) FL_NO_EXCEPT {
             while (val_start < val_end && (data[val_start] == ' ' || data[val_start] == '\t')) ++val_start;
             while (val_end > val_start && (data[val_end - 1] == ' ' || data[val_end - 1] == '\t')) --val_end;
             fl::string value(data + val_start, val_end - val_start);
-            if (name == "content-length") {
-                auto previous = resp.get_header(name);
-                if ((previous.has_value() && !same_content_length(previous.value(), value)) || resp.get_header("transfer-encoding").has_value()) mFramingError = true;
-            } else if (name == "transfer-encoding" && resp.get_header("content-length").has_value()) {
-                mFramingError = true;
-            }
+            if (!mFraming.observe(name, value)) mFramingError = true;
             resp.set_header(name, value);
         }
 

@@ -11,6 +11,7 @@
 #include "fl/stl/function.h"
 #include "fl/stl/move.h"
 #include "fl/stl/vector.h"
+#include "fl/stl/malloc.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -400,6 +401,21 @@ FL_TEST_CASE("timer dispatch tolerates scheduler mutation [task]") {
     }
 
     scheduler.clear_all_tasks();
+}
+
+FL_TEST_CASE("Scheduler reports refused queue allocation") {
+    auto& scheduler = fl::task::Scheduler::instance();
+    scheduler.clear_all_tasks();
+    fl::vector<fl::task::Handle> handles;
+    for (int i = 0; i < 1024; ++i) handles.push_back(fl::task::every_ms(1));
+    bool rejected = false;
+    fl::libc_impl::set_malloc_hook([](size_t) { return false; });
+    for (auto& handle : handles) {
+        if (scheduler.add_task(handle) == 0) { rejected = true; break; }
+    }
+    fl::libc_impl::set_malloc_hook(nullptr);
+    scheduler.clear_all_tasks();
+    FL_CHECK_TRUE(rejected);
 }
 
 } // FL_TEST_FILE

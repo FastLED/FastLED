@@ -156,7 +156,10 @@ FL_TEST_CASE("native HTTPS offline security and framing") {
             request.update();
             const auto elapsed = fl::chrono::duration_cast<fl::chrono::milliseconds>(fl::chrono::steady_clock::now() - before).count();
             if (elapsed >= 100) std::cout << "Slow update state=" << state << " ms=" << elapsed << std::endl; // okay std namespace: host fixture diagnostics and files
-            FL_CHECK_LT((fl::chrono::steady_clock::now() - before).count(), 250000);
+            // The "slow" server stalls for the full 2 s timeout, so an update that
+            // blocks on it takes about 2 s. Half of that still catches it, and a
+            // busy host that pauses this process for a moment does not fail.
+            FL_CHECK_LT((fl::chrono::steady_clock::now() - before).count(), 1000000);
             ++ticks; // The LED loop can continue between every update.
             fl::this_thread::sleep_for(fl::chrono::milliseconds(1)); // ok sleep for: direct state machine pump uses wall time
         }

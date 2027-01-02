@@ -134,6 +134,12 @@ public:
     void set_status_text(const fl::string& status_text) FL_NO_EXCEPT { mStatusText = status_text; }
     void set_text(const fl::string& body) FL_NO_EXCEPT { mBody = body; }  // Backward compatibility
     void set_body(const fl::string& body) FL_NO_EXCEPT { mBody = body; }
+    void set_body(fl::string&& body) FL_NO_EXCEPT { mBody = fl::move(body); }
+    bool try_set_header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT {
+        fl::string copy(value);
+        if (copy.size() != value.size()) return false;
+        return mHeaders.try_set(name, fl::move(copy));
+    }
     void set_header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT {
         if (!mHeaders.try_set(name, fl::string(value))) return;
     }
@@ -195,19 +201,26 @@ struct RequestOptions {
     RequestOptions& operator=(const RequestOptions& other) FL_NO_EXCEPT;
     RequestOptions(RequestOptions&&) FL_NO_EXCEPT = default;
     RequestOptions& operator=(RequestOptions&&) FL_NO_EXCEPT = default;
-    RequestOptions(const fl::string& method_name) FL_NO_EXCEPT : method(method_name) {}
+    RequestOptions(const fl::string& method_name) FL_NO_EXCEPT : method(method_name) {
+        if (method.size() != method_name.size()) headers_ok = false;
+    }
 };
 
 /// Fetch options builder (fluent interface)
 class FetchOptions {
 public:
-    explicit FetchOptions(const fl::string& url) FL_NO_EXCEPT : mUrl(url) {}
+    explicit FetchOptions(const fl::string& url) FL_NO_EXCEPT : mUrl(url) {
+        if (mUrl.size() != url.size()) mOptions.headers_ok = false;
+    }
     FetchOptions(const fl::string& url, const RequestOptions& options)
-        FL_NO_EXCEPT : mUrl(url), mOptions(options) {}
+        FL_NO_EXCEPT : mUrl(url), mOptions(options) {
+        if (mUrl.size() != url.size()) mOptions.headers_ok = false;
+    }
 
     /// Set HTTP method
     FetchOptions& method(const fl::string& http_method) FL_NO_EXCEPT {
         mOptions.method = http_method;
+        if (mOptions.method.size() != http_method.size()) mOptions.headers_ok = false;
         return *this;
     }
 
@@ -217,12 +230,13 @@ public:
     /// Set request body
     FetchOptions& body(const fl::string& data) FL_NO_EXCEPT {
         mOptions.body = data;
+        if (mOptions.body.size() != data.size()) mOptions.headers_ok = false;
         return *this;
     }
 
     /// Set JSON body with proper content type
     FetchOptions& json(const fl::string& json_data) FL_NO_EXCEPT {
-        mOptions.body = json_data;
+        body(json_data);
         header("Content-Type", "application/json");
         return *this;
     }

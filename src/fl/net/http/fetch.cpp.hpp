@@ -1,3 +1,4 @@
+// UNITY_BUILD_EXCLUDE(compiled separately by fl/build/fl.net.http.fetch.cpp)
 #include "fl/net/http/fetch.h"
 #include "fl/stl/move.h"
 #include "fl/stl/singleton.h"
@@ -6,6 +7,7 @@
 #include "fl/stl/unique_ptr.h"  // For make_unique
 #include "fl/task/task.h"  // For fl::task::every_ms
 #include "fl/net/rpc_scheduler.h"  // For fl::net::RpcScheduler
+#include "platforms/esp/32/fetch.h" // ok platform headers  // IWYU pragma: keep
 #include "fl/net/http/fetch_request.h"  // For fl::net::http::FetchRequest
 
 // IWYU pragma: begin_keep
@@ -56,6 +58,7 @@ FetchOptions& FetchOptions::header(const fl::string& name, const fl::string& val
 RequestOptions::RequestOptions(const RequestOptions& other) FL_NO_EXCEPT
     : method(other.method), body(other.body), timeout_ms(other.timeout_ms),
       headers_ok(other.headers_ok) {
+    if (method.size() != other.method.size() || body.size() != other.body.size()) headers_ok = false;
     // Copy actual entries. A refused tree clone may report the source size.
     for (const auto& item : other.headers) {
         if (!store_header(*this, item.first, item.second)) {
@@ -182,6 +185,24 @@ fl::task::Promise<Response> execute_fetch_request(const fl::string& url, const F
     return promise;
 }
 
+#elif defined(FL_FETCH_HAS_ESP_BACKEND)
+using SelectedFetchBackend = fl::platforms::EspFetchBackend;
+
+fl::task::Promise<Response> execute_fetch_request(const fl::string& url, const FetchOptions& request) FL_NO_EXCEPT {
+    if (!request.options().headers_ok) return rejected_headers();
+    return SelectedFetchBackend::start(request.url().empty() ? url : request.url(), request);
+}
+
+void fetch(const fl::string& url, const FetchCallback& callback) FL_NO_EXCEPT {
+    execute_fetch_request(url, FetchOptions(url))
+        .then([callback](const Response& response) { callback(response); })
+        .catch_([callback](const fl::task::Error& error) {
+            Response response(500);
+            response.set_body(error.message);
+            callback(response);
+        });
+}
+
 #else
 // ========== True Stub Implementation (no networking) ==========
 
@@ -256,7 +277,7 @@ void FetchManager::update() FL_NO_EXCEPT {
     cleanup_completed_promises();
     
     // Auto-unregister from async system when no more promises
-    if (mActivePromises.empty()) {
+    if (!has_active_tasks()) {
         task::Executor::instance().unregister_runner(this);
         
         if (mEngineListener) {
