@@ -291,6 +291,14 @@ foreach test_name : test_names
     test_pch,
   ]
   test_cpp_args = shared_test_cpp_args
+  if test_name == 'fl_net_http_native_tls' and host_machine.system() != 'windows'
+    # Compile the real transport under private names with test-only CA injection.
+    # Never put these defines on fastled_lib or on the shared PCH.
+    test_sources = [test_file, '../ci/meson/native/native_tls_test_build.cpp']
+    test_cpp_args = test_abs_include_args + unit_test_compile_args + [
+      '-DTEST_DLL_MODE', '-DFL_NATIVE_TLS_TEST_VARIANT=1',
+    ]
+  endif
   if test_name == 'fl_channels_encoder_availability'
     # Caller macros deliberately differ from the library; never reuse its PCH.
     test_sources = [test_file]
