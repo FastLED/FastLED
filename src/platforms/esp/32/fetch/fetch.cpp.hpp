@@ -79,6 +79,8 @@ class EspFetchBackendImpl {
             if (certificate_time_valid(from) && certificate_time_valid(now) &&
                 certificate_time_compare(now, from) < 0) *flags |= MBEDTLS_X509_BADCERT_FUTURE;
             else *flags |= MBEDTLS_X509_BADCERT_EXPIRED;
+            ctx->result.fail((*flags & MBEDTLS_X509_BADCERT_FUTURE)
+                ? "Certificate not yet valid" : "Certificate expired");
             // Fatal returns abort traversal; a later leaf callback cannot
             // erase an intermediate date failure by clearing its own flags.
             return MBEDTLS_ERR_X509_FATAL_ERROR;
@@ -145,6 +147,18 @@ class EspFetchBackendImpl {
         ~Client() FL_NO_EXCEPT { if (handle) esp_http_client_cleanup(handle); }
     };
 
+    // SDK releases/backports differ in whether the HTTP TLS getter exists.
+    // Dependent lookup selects it when declared, otherwise the legacy fallback.
+    template<typename Handle>
+    static auto last_tls_error(Handle handle, int* error, int* flags, int) FL_NO_EXCEPT
+        -> decltype(esp_http_client_get_and_clear_last_tls_error(handle, error, flags)) {
+        return esp_http_client_get_and_clear_last_tls_error(handle, error, flags);
+    }
+    template<typename Handle>
+    static esp_err_t last_tls_error(Handle, int*, int*, long) FL_NO_EXCEPT {
+        return ESP_OK;
+    }
+
     static void perform(Context& ctx) FL_NO_EXCEPT {
         using namespace fl::net::http::detail;
         bool bundle = false;
@@ -188,7 +202,7 @@ class EspFetchBackendImpl {
         cfg.tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_2;
 #endif
         Client client{cfg};
-        if (!client.handle) { ctx.result.fail("HTTP client allocation failed"); ctx.result.finish(0, false); return; }
+        if (!client.handle) { ctx.result.fail(ctx.url.https ? "HTTPS needs more free memory" : "HTTP client allocation failed"); ctx.result.finish(0, false); return; }
         bool configured = true;
         for (const auto& h : ctx.options.headers) {
             if (!reserved_header(h.first) && esp_http_client_set_header(client.handle, h.first.c_str(), h.second.c_str()) != ESP_OK)
@@ -200,9 +214,15 @@ class EspFetchBackendImpl {
         esp_err_t status = esp_http_client_perform(client.handle);
         int code = esp_http_client_get_status_code(client.handle);
         bool no_body = ctx.result.head || code == 204 || code == 304;
+        int tls_error = 0, tls_flags = 0;
+        int transport_error = status;
+        if (status != ESP_OK) {
+            esp_err_t last = last_tls_error(client.handle, &tls_error, &tls_flags, 0);
+            if (last != ESP_OK && last != ESP_FAIL) transport_error = last;
+        }
         ctx.result.finish_transport(code,
             status == ESP_OK && (no_body || esp_http_client_is_complete_data_received(client.handle)),
-            status == ESP_OK ? nullptr : esp_fetch_error(status, 0, 0));
+            status == ESP_OK ? nullptr : esp_fetch_error(transport_error, tls_error, tls_flags));
     }
 
     static void worker(void* arg) FL_NO_EXCEPT {
@@ -266,9 +286,11 @@ public:
             return promise;
         }
         ctx->bootstrap = ctx;
-        if (xTaskCreate(worker, "fl_fetch", 16384, ctx.get(), tskIDLE_PRIORITY + 1, nullptr) != pdPASS) {
+        // Full TLS handshakes used 3900 bytes in the emulator. Leave headroom
+        // without reserving 16 KiB from the same heap TLS needs for buffers.
+        if (xTaskCreate(worker, "fl_fetch", 8192, ctx.get(), tskIDLE_PRIORITY + 1, nullptr) != pdPASS) {
             ctx->bootstrap.reset();
-            ctx->result.fail("Fetch TLS worker allocation failed");
+            ctx->result.fail(ctx->url.https ? "HTTPS needs more free memory" : "Fetch worker allocation failed");
             ctx->result.finish(0, false);
             ctx->result.exited.store(true);
         }

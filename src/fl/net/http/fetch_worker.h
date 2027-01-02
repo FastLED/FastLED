@@ -75,9 +75,12 @@ struct FetchWorker {
     }
     void finish_transport(int status, bool complete, const char* transport_error) FL_NO_EXCEPT {
         bool no_body = head || status == 204 || status == 304;
-        if (!no_body && !framing.has_length && !framing.chunked)
-            fail("Response requires Content-Length or chunked framing");
+        // Preserve callback errors, then transport diagnostics. Framing is
+        // meaningful only after successful transport and a received status line.
         if (transport_error) fail(transport_error);
+        else if (status <= 0) fail("Missing HTTP status");
+        else if (!no_body && !framing.has_length && !framing.chunked)
+            fail("Response requires Content-Length or chunked framing");
         finish(status, complete);
     }
     void finish(int status, bool complete) FL_NO_EXCEPT {

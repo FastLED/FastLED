@@ -357,8 +357,12 @@ FL_TEST_CASE("fetch portable URL and security prerequisites") {
 
 FL_TEST_CASE("ESP fetch classifies transport failures without SDK mocks") {
     using namespace fl::net::http::detail;
-    for (int tls : {-0x7F00, -0x2880, -0x0010, -0x3F90})
+    for (int tls : {-0x7F00, -0x2880, -0x0010, -0x3F90, -0x006a, -0x3400,
+                    -0x4d80, -0x6180, -0x1180, -0x5180})
         FL_CHECK_EQ(esp_fetch_error(0x7002, tls, 0), "HTTPS needs more free memory");
+    FL_CHECK_EQ(esp_fetch_error(0x101, 0, 0), "HTTPS needs more free memory");
+    FL_CHECK_EQ(esp_fetch_error(-1, 0x7f00, 0), "TLS failure");
+    FL_CHECK_EQ(esp_fetch_error(-1, 0, 0), "HTTP transport failed");
     FL_CHECK_EQ(esp_fetch_error(0x8001, 0, 0), "Host name not found");
     FL_CHECK_EQ(esp_fetch_error(0x7002, 0, 0), "Cannot connect");
     FL_CHECK_EQ(esp_fetch_error(0x7002, -0x2700, 0), "Certificate rejected");
@@ -376,6 +380,13 @@ FL_TEST_CASE("ESP fetch transport failure precedes missing headers framing") {
     callback.fail("Invalid response header");
     callback.finish_transport(0, false, "Cannot connect");
     FL_CHECK_EQ(callback.error, "Invalid response header");
+    FetchWorker date(0, 5000);
+    date.fail("Certificate expired");
+    date.finish_transport(0, false, "Certificate rejected");
+    FL_CHECK_EQ(date.error, "Certificate expired");
+    FetchWorker missing(0, 5000);
+    missing.finish_transport(0, true, nullptr);
+    FL_CHECK_EQ(missing.error, "Missing HTTP status");
     FetchWorker unframed(0, 5000);
     unframed.finish_transport(200, true, nullptr);
     FL_CHECK_EQ(unframed.error, "Response requires Content-Length or chunked framing");
