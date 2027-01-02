@@ -52,6 +52,9 @@ namespace platforms {
 
 namespace {
 
+using fl::net::wifi_portal::ForgetPlan;
+using fl::net::wifi_portal::NetworkCopies;
+using fl::net::wifi_portal::planForget;
 using fl::net::wifi_portal::ApPurpose;
 using fl::net::wifi_portal::ApSettings;
 using fl::net::wifi_portal::PeerJoin;
@@ -436,6 +439,9 @@ struct SharedState {
     bool mHadPrevWifiCfg = false;
     wifi_config_t mHomeWifiCfg = {};
     bool mHasHomeWifiCfg = false;
+    char mFlashSsid[33] = {};      // The network ESP-IDF loads at boot
+    bool mFlashStale = false;      // It was forgotten and must be replaced
+    char mForgottenSsid[33] = {};  // The driver may still rejoin it, which doesn't save it
 
     // Timing state
     u32 mDisconnectedSinceMs = 0u;
@@ -559,6 +565,9 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mRxMsgCount = 0u;
             mState->mSessEvtCount = 0u;
             mState->mTxn.cancel();
+            mState->mFlashSsid[0] = '\0';
+            mState->mForgottenSsid[0] = '\0';
+            mState->mFlashStale = false;
             mState->mActive = true;
             mState->mEvtGotIp = false;
             mState->mEvtDisconnected = false;
@@ -658,6 +667,7 @@ class Esp32WifiPortal : public IWifiPortal {
         wifi_config_t prev_cfg = {};
         wifi_config_t home_cfg = {};
         bool share_active = false;
+        bool flash_stale = false;
         bool was_portal = false;
         // Link may have started on the driver this portal set up. Then leave it on,
         // still marked as ours: the next stop() without Link turns it off.
@@ -682,7 +692,8 @@ class Esp32WifiPortal : public IWifiPortal {
             // A driver this portal owns is deinitialized below instead.
             share_active = mState->mSharePhase != SharePhase::NONE &&
                            mState->mHasHomeWifiCfg && (keep_wifi || !mState->mOwnedWifiInit);
-            if (share_active) {
+            flash_stale = mState->mFlashStale && !rollback_on_stop;
+            if ((share_active || flash_stale) && mState->mHasHomeWifiCfg) {
                 home_cfg = mState->mHomeWifiCfg;
             }
             mState->mReqApplyCreds = false;
@@ -731,6 +742,13 @@ class Esp32WifiPortal : public IWifiPortal {
 
         if (was_portal) {
             esp_wifi_set_mode(WIFI_MODE_STA);
+        }
+        if (flash_stale) {
+            writeFlashNetwork(home_cfg);
+            if (share_active) {  // May be visiting a sibling
+                esp_wifi_disconnect();
+                esp_wifi_connect();
+            }
         }
         esp_netif_t* owned_ap = nullptr;
         esp_netif_t* owned_sta = nullptr;
@@ -814,6 +832,7 @@ class Esp32WifiPortal : public IWifiPortal {
         processQueuedRequests(now);
         pollCredentialTxn(now);
         pollPeerSharing(now);
+        syncFlashNetwork();
         pollLinkHealthWatchdog(now);
         pollBulletinTxAndMux(now);
         pollAutoPortalAndRoam(now);
@@ -861,6 +880,7 @@ class Esp32WifiPortal : public IWifiPortal {
             if (!mState->mActive) return false;
             ok = mState->mCredTable.upsert(ssid, pass, priority, false);
             if (ok) {
+                unforgetLocked(ssid);
                 mState->mSnapshot.mSavedNetworkCount =
                     static_cast<u8>(mState->mCredTable.count());
                 mState->mStatusDirty = true;
@@ -871,57 +891,95 @@ class Esp32WifiPortal : public IWifiPortal {
 
     bool removeNetwork(const char* ssid) FL_NO_EXCEPT override {
         if (!mState || !ssid || ssid[0] == '\0') return false;
+        const u32 now = nowMs32();
         fl::unique_lock<fl::recursive_mutex> radio(mState->mRadioMutex);
-        bool ok = false;
-        bool has_replacement = false;
-        NetworkRecord replacement;
+        char station[33] = {};
+        wifi_config_t cfg = {};
+        if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK) copyConfigSsid(station, cfg);
+        ForgetPlan plan;
+        bool removed = false;
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             if (!mState->mActive) return false;
-            ok = mState->mCredTable.remove(ssid);
-            if (ok) {
-                mState->mSnapshot.mSavedNetworkCount =
-                    static_cast<u8>(mState->mCredTable.count());
-                mState->mStatusDirty = true;
-                u8 best_prio = 0u;
-                for (size_t i = 0u; i < mState->mCredTable.count(); ++i) {
-                    const NetworkRecord& rec = mState->mCredTable.data()[i];
-                    if (!has_replacement || rec.mLastGood || rec.mPriority > best_prio) {
-                        has_replacement = true;
-                        best_prio = rec.mPriority;
-                        replacement = rec;
-                        if (rec.mLastGood) break;
-                    }
-                }
+            char home[33] = {};
+            char rollback[33] = {};
+            if (mState->mHasHomeWifiCfg) copyConfigSsid(home, mState->mHomeWifiCfg);
+            if (mState->mHadPrevWifiCfg) copyConfigSsid(rollback, mState->mPrevWifiCfg);
+            NetworkCopies copies;
+            copies.mHome = home;
+            copies.mRollback = rollback;
+            copies.mFlash = mState->mFlashSsid;
+            copies.mStation = station;
+            if (mState->mReqApplyCreds) copies.mQueued = mState->mQueuedCreds.mSsid;
+            if (mState->mTxn.isActive()) copies.mTesting = mState->mTxn.pending().mSsid;
+            if (mState->mSharePhase != SharePhase::NONE) copies.mSharing = mState->mShareCreds.mSsid;
+            plan = planForget(ssid, copies);
+
+            removed = mState->mCredTable.remove(ssid);
+            if (!removed && !plan.any()) return false;
+            mState->mSnapshot.mSavedNetworkCount = static_cast<u8>(mState->mCredTable.count());
+            mState->mStatusDirty = true;
+            copyFixedStr(mState->mForgottenSsid, sizeof(mState->mForgottenSsid), ssid);
+
+            cfg = {};
+            const NetworkRecord* next = mState->mCredTable.best();
+            if (next) copyToWifiConfig(next->mSsid, next->mPass, cfg);
+            if (plan.mHome) {
+                mState->mHomeWifiCfg = cfg;
+                mState->mHasHomeWifiCfg = next != nullptr;
+            }
+            if (plan.mRollback) {
+                mState->mPrevWifiCfg = cfg;
+                mState->mHadPrevWifiCfg = next != nullptr;
+            }
+            if (plan.mFlash) mState->mFlashStale = true;
+            if (plan.mQueued) {
+                scrubBuffer(&mState->mQueuedCreds, sizeof(mState->mQueuedCreds));
+                mState->mReqApplyCreds = false;
+            }
+            if (plan.mSharing) {
+                // End this pass. PICK_NEXT goes back to the home network if we left it.
+                scrubBuffer(&mState->mShareCreds, sizeof(mState->mShareCreds));
+                scrubBuffer(mState->mShareTx, sizeof(mState->mShareTx));
+                mState->mClientChallenge = {};
+                mState->mShareMaxAttempts = 0u;
+                mState->mSharePhase = SharePhase::PICK_NEXT;
+                mState->mSharePhaseStartMs = now;
             }
         }
-        if (ok) ok = saveCredentialTableToNvs();
-        if (ok) {
-            // Keep native WIFI_STORAGE_FLASH synced so forgotten SSID never resurrects on reboot
-            wifi_config_t flash_cfg = {};
-            if (esp_wifi_get_config(WIFI_IF_STA, &flash_cfg) == ESP_OK) {
-                char flash_ssid[33] = {};
-                copySsidBytes(flash_ssid, sizeof(flash_ssid),
-                              flash_cfg.sta.ssid, sizeof(flash_cfg.sta.ssid));
-                if (fl::strcmp(flash_ssid, ssid) == 0) {
-                    wifi_config_t next_cfg = {};
-                    if (has_replacement) {
-                        copyToWifiConfig(replacement.mSsid, replacement.mPass, next_cfg);
-                    }
-                    esp_wifi_set_storage(WIFI_STORAGE_FLASH);
-                    esp_wifi_set_config(WIFI_IF_STA, &next_cfg);
-                    {
-                        fl::unique_lock<fl::mutex> lock(mState->mMutex);
-                        mState->mHomeWifiCfg = next_cfg;
-                        mState->mHasHomeWifiCfg = has_replacement;
-                    }
-                    scrubBuffer(&next_cfg, sizeof(next_cfg));
-                }
-            }
-            scrubBuffer(&flash_cfg, sizeof(flash_cfg));
+        scrubBuffer(&cfg, sizeof(cfg));
+        if (plan.mSharing) closeSocket(mState->mShareFd);
+        if (plan.mTest) rollbackCredentials("Network forgotten", false, now);
+        syncFlashNetwork();
+        return !removed || saveCredentialTableToNvs();
+    }
+
+    // Replace a forgotten network in ESP-IDF's flash settings. That also changes
+    // the running station, so wait until no test or visit is using it.
+    void syncFlashNetwork() FL_NO_EXCEPT {
+        wifi_config_t cfg = {};
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            if (!mState->mFlashStale || mState->mTxn.isActive() ||
+                mState->mSharePhase != SharePhase::NONE) return;
+            if (mState->mHasHomeWifiCfg) cfg = mState->mHomeWifiCfg;
         }
-        scrubBuffer(&replacement, sizeof(replacement));
-        return ok;
+        writeFlashNetwork(cfg);
+        scrubBuffer(&cfg, sizeof(cfg));
+    }
+
+    // The only place that writes the network ESP-IDF loads at boot.
+    bool writeFlashNetwork(wifi_config_t& cfg) FL_NO_EXCEPT {
+        esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+        if (esp_wifi_set_config(WIFI_IF_STA, &cfg) != ESP_OK) return false;
+        fl::unique_lock<fl::mutex> lock(mState->mMutex);
+        copyConfigSsid(mState->mFlashSsid, cfg);
+        mState->mFlashStale = false;
+        return true;
+    }
+
+    static void copyConfigSsid(char (&out)[33], const wifi_config_t& cfg) FL_NO_EXCEPT {
+        copySsidBytes(out, sizeof(out), cfg.sta.ssid, sizeof(cfg.sta.ssid));
     }
 
     bool pinNetwork(const char* ssid, bool pinned) FL_NO_EXCEPT override {
@@ -1263,6 +1321,10 @@ class Esp32WifiPortal : public IWifiPortal {
         if (!saved) FL_WARN("[WifiPortal] failed to persist bulletin sequence");
     }
 
+    void unforgetLocked(const char* ssid) FL_NO_EXCEPT {
+        if (fl::strcmp(mState->mForgottenSsid, ssid) == 0) mState->mForgottenSsid[0] = '\0';
+    }
+
     bool saveCredentialTableToNvs() FL_NO_EXCEPT {
         u8 blob[kCredentialBlobCap] = {};
         size_t len = 0u;
@@ -1370,6 +1432,7 @@ class Esp32WifiPortal : public IWifiPortal {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             mState->mHomeWifiCfg = cfg;
             mState->mHasHomeWifiCfg = true;
+            copyFixedStr(mState->mFlashSsid, sizeof(mState->mFlashSsid), ssid);
             if (!mState->mCredTable.find(ssid)) {
                 mState->mCredTable.upsert(ssid, pass, 200u, true);
                 mState->mSnapshot.mSavedNetworkCount = static_cast<u8>(mState->mCredTable.count());
@@ -2459,28 +2522,27 @@ class Esp32WifiPortal : public IWifiPortal {
             active_cfg.sta.bssid_set = false;
         }
 
-        bool reject_peer = false;
+        const char* refused = nullptr;
         bool commit_txn = false;
         bool persist_table = false;
         Credentials committed;
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
-            const auto& pending = mState->mTxn.pending();
-            if (mState->mTxn.isActive() && pending.mFromPeer[0] &&
-                !mState->mCredTable.canStorePeer(pending.mSsid)) {
-                reject_peer = true;
-            } else if (mState->mTxn.onWifiConnected(conn_ssid) == TxnAction::COMMIT) {
+            const bool from_peer = mState->mTxn.pending().mFromPeer[0] != '\0';
+            const TxnAction action =
+                mState->mTxn.onWifiConnected(conn_ssid, mState->mCredTable, committed);
+            if (action == TxnAction::ROLLBACK_NO_ROOM) {
+                refused = from_peer ? "Network protected from peer updates"
+                                    : "All saved networks are pinned";
+            } else if (action == TxnAction::COMMIT) {
                 commit_txn = true;
-                committed = mState->mTxn.pending();
-                mState->mTxn.markCommitted();
+                unforgetLocked(committed.mSsid);
                 if (committed.mIsRoamSwitch) {
                     mState->mRoam.recordSwitch(now);
                 }
-                mState->mCredTable.commit(committed);
                 if (!committed.mIsRoamSwitch) mState->mHealSched.endPause();
                 mState->mSnapshot.mSavedNetworkCount =
                     static_cast<u8>(mState->mCredTable.count());
-                persist_table = true;
 
                 mState->mRoam.onConnected(conn_ssid, rssi, now);
                 mState->mHealSched.onOnline(now);
@@ -2493,8 +2555,6 @@ class Esp32WifiPortal : public IWifiPortal {
                 mState->mSnapshot.mLastError[0] = '\0';
                 copyFixedStr(mState->mSnapshot.mSsid, sizeof(mState->mSnapshot.mSsid), conn_ssid);
                 copyFixedStr(mState->mSnapshot.mIp, sizeof(mState->mSnapshot.mIp), ip_str);
-                copyFixedStr(mState->mSavedSsid, sizeof(mState->mSavedSsid), conn_ssid);
-                mState->mSavedCallbackPending = !committed.mIsRoamSwitch;
                 mState->mStatusDirty = true;
             } else if (!mState->mTxn.isActive()) {
                 mState->mFailoverAttemptSsid[0] = '\0';
@@ -2510,7 +2570,8 @@ class Esp32WifiPortal : public IWifiPortal {
                 mState->mHealSched.onOnline(now);
                 mState->mHealthWd.onOnline(now);
                 mState->mConsecutiveDisconnects = 0u;
-                if (active_ssid[0] != '\0' && fl::strcmp(active_ssid, conn_ssid) == 0) {
+                if (active_ssid[0] != '\0' && fl::strcmp(active_ssid, conn_ssid) == 0 &&
+                    fl::strcmp(conn_ssid, mState->mForgottenSsid) != 0) {
                     mState->mHomeWifiCfg = active_cfg;
                     mState->mHasHomeWifiCfg = true;
                 }
@@ -2527,21 +2588,28 @@ class Esp32WifiPortal : public IWifiPortal {
             }
         }
 
-        if (reject_peer) {
+        if (refused) {
             scrubBuffer(&active_cfg, sizeof(active_cfg));
-            rollbackCredentials("Network protected from peer updates", false, now);
+            rollbackCredentials(refused, false, now);
             return;
         }
         if (commit_txn) {
             wifi_config_t flash_cfg = {};
             copyToWifiConfig(committed.mSsid, committed.mPass, flash_cfg);
-            esp_wifi_set_storage(WIFI_STORAGE_FLASH);
-            esp_wifi_set_config(WIFI_IF_STA, &flash_cfg);
+            const bool flash_ok = writeFlashNetwork(flash_cfg);
+            const bool saved = saveCredentialTableToNvs() && flash_ok;
 
             {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
                 mState->mHomeWifiCfg = flash_cfg;
                 mState->mHasHomeWifiCfg = true;
+                if (!saved) {
+                    copyFixedStr(mState->mSnapshot.mLastError, sizeof(mState->mSnapshot.mLastError),
+                                 "Connected, but not saved for a restart");
+                } else if (!committed.mIsRoamSwitch) {
+                    copyFixedStr(mState->mSavedSsid, sizeof(mState->mSavedSsid), conn_ssid);
+                    mState->mSavedCallbackPending = true;
+                }
                 if (mState->mSnapshot.mPortalActive) {
                     mState->mPortalTeardownPending = true;
                     mState->mPortalHoldUntilMs = now + mState->mOptions.portal_hold_after_save_ms;
@@ -3176,7 +3244,7 @@ class Esp32WifiPortal : public IWifiPortal {
         esp_wifi_disconnect();
         esp_wifi_set_storage(WIFI_STORAGE_FLASH);
         if (had_prev) {
-            esp_wifi_set_config(WIFI_IF_STA, &prev);
+            writeFlashNetwork(prev);
             esp_wifi_connect();
         }
         scrubBuffer(&prev, sizeof(prev));
@@ -3607,7 +3675,7 @@ class Esp32WifiPortal : public IWifiPortal {
         esp_wifi_disconnect();
         esp_wifi_set_storage(WIFI_STORAGE_FLASH);
         if (has_home) {
-            esp_wifi_set_config(WIFI_IF_STA, &home);
+            writeFlashNetwork(home);
             esp_wifi_connect();
         }
         scrubBuffer(&home, sizeof(home));

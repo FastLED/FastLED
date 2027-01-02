@@ -193,6 +193,7 @@ enum class TxnAction : u8 {
     COMMIT = 1,
     ROLLBACK_TIMEOUT = 2,
     ROLLBACK_AUTH_FAIL = 3,
+    ROLLBACK_NO_ROOM = 4,  ///< The saved table refused the network
 };
 
 /// Internal saved Wi-Fi network slot inside CredentialTable.
@@ -256,15 +257,20 @@ class LinkHealthWatchdog {
 };
 
 /// Deterministic RAM-test -> commit/rollback transaction tracker.
+class CredentialTable;
+
 class CredentialTxn {
   public:
     CredentialTxn() FL_NO_EXCEPT = default;
 
     void start(const Credentials& creds, u32 now_ms, u32 timeout_ms) FL_NO_EXCEPT;
     void cancel() FL_NO_EXCEPT;
-    void markCommitted() FL_NO_EXCEPT;
 
-    TxnAction onWifiConnected(const char* connected_ssid) FL_NO_EXCEPT;
+    /// Saves the tested network in `table`. After COMMIT the test is over and
+    /// `committed` holds the credentials. After ROLLBACK_NO_ROOM it is still
+    /// active, and nothing was saved.
+    TxnAction onWifiConnected(const char* connected_ssid, CredentialTable& table,
+                              Credentials& committed) FL_NO_EXCEPT;
     TxnAction onAuthFailure() FL_NO_EXCEPT;
     TxnAction pollTimeout(u32 now_ms) FL_NO_EXCEPT;
 
@@ -279,6 +285,29 @@ class CredentialTxn {
     u32 mTimeoutMs = 15000u;
     bool mActive = false;
 };
+
+/// Where a network is kept besides the saved table. SSIDs, "" for none.
+struct NetworkCopies {
+    const char* mHome = "";      ///< Last verified network, restored after a visit
+    const char* mRollback = "";  ///< Restored if the running test fails
+    const char* mFlash = "";     ///< ESP-IDF's own saved network, loaded at boot
+    const char* mStation = "";   ///< What the Wi-Fi driver is set to now
+    const char* mQueued = "";    ///< Waiting to be tested
+    const char* mTesting = "";
+    const char* mSharing = "";   ///< Being handed to siblings
+};
+
+/// Which copies must go for a forgotten network to stay forgotten.
+struct ForgetPlan {
+    bool mHome = false;
+    bool mRollback = false;
+    bool mFlash = false;
+    bool mQueued = false;
+    bool mTest = false;
+    bool mSharing = false;
+    bool any() const FL_NO_EXCEPT;
+};
+ForgetPlan planForget(const char* ssid, const NetworkCopies& copies) FL_NO_EXCEPT;
 
 /// Persistent multi-Wi-Fi credential table with preferential access and
 /// truncated binary exponential backoff (anti-wedge).
@@ -296,6 +325,10 @@ class CredentialTable {
 
     /// Remove an SSID and scrub its password bytes from RAM.
     bool remove(const char* ssid) FL_NO_EXCEPT;
+
+    /// The network to fall back to: the last good one, else the highest
+    /// priority. nullptr if the table is empty.
+    const NetworkRecord* best() const FL_NO_EXCEPT;
 
     /// Pin or unpin an existing SSID as a non-evictable golden fallback slot.
     bool pin(const char* ssid, bool pinned) FL_NO_EXCEPT;

@@ -387,6 +387,8 @@ FL_TEST_CASE("wifi_portal - PeerTable selection, dedup, generation tracking, and
 }
 
 FL_TEST_CASE("wifi_portal - CredentialTxn RAM-test commit, auth rollback, and timeout") {
+    CredentialTable table;
+    Credentials done;
     CredentialTxn txn;
     Credentials c;
     fl::memcpy(c.mSsid, "NewWiFi", 8u);
@@ -394,9 +396,8 @@ FL_TEST_CASE("wifi_portal - CredentialTxn RAM-test commit, auth rollback, and ti
 
     txn.start(c, 5000u, 15000u);
     FL_CHECK(txn.isActive());
-    FL_CHECK_EQ(txn.onWifiConnected("OldWiFi"), TxnAction::NONE);
-    FL_CHECK_EQ(txn.onWifiConnected("NewWiFi"), TxnAction::COMMIT);
-    txn.markCommitted();
+    FL_CHECK_EQ(txn.onWifiConnected("OldWiFi", table, done), TxnAction::NONE);
+    FL_CHECK_EQ(txn.onWifiConnected("NewWiFi", table, done), TxnAction::COMMIT);
     FL_CHECK(!txn.isActive());
     FL_CHECK_EQ(txn.pending().mPass[0], 0);
 
@@ -2587,4 +2588,62 @@ FL_TEST_CASE("wifi_portal - the longest status fits its buffer") {
 
 FL_TEST_CASE("wifi_portal - the setup page is plain ASCII") {
     for (const char* p = portalHtml(); *p; ++p) FL_REQUIRE(static_cast<u8>(*p) < 0x80);
+}
+
+FL_TEST_CASE("wifi_portal - a network the table refuses is not reported as saved") {
+    CredentialTable table;
+    CredentialTxn txn;
+    Credentials done;
+    const char* names[] = {"N0", "N1", "N2", "N3", "N4", "N5"};
+    for (const char* name : names) {
+        FL_REQUIRE(table.upsert(name, "password1", 100, false));
+        FL_REQUIRE(table.pin(name, true));
+    }
+    txn.start(credentials("New", "password1"), 1, 15000);
+    FL_CHECK_EQ(txn.onWifiConnected("Other", table, done), TxnAction::NONE);
+    FL_CHECK_EQ(txn.onWifiConnected("New", table, done), TxnAction::ROLLBACK_NO_ROOM);
+    FL_CHECK(txn.isActive());  // So the caller can roll it back
+    FL_CHECK_EQ(done.mSsid[0], '\0');
+    FL_CHECK_FALSE(table.find("New"));
+
+    FL_REQUIRE(table.pin("N0", false));
+    FL_CHECK_EQ(txn.onWifiConnected("New", table, done), TxnAction::COMMIT);
+    FL_CHECK_FALSE(txn.isActive());
+    FL_CHECK_EQ(fl::strcmp(done.mSsid, "New"), 0);
+    FL_CHECK(table.find("New"));
+}
+
+FL_TEST_CASE("wifi_portal - a forgotten network is gone from every copy") {
+    const auto plan = [](const char* NetworkCopies::*where) {
+        NetworkCopies copies;
+        copies.mHome = copies.mRollback = copies.mFlash = copies.mStation = "Other";
+        copies.mQueued = copies.mTesting = copies.mSharing = "Other";
+        if (where) copies.*where = "Gone";
+        return planForget("Gone", copies);
+    };
+    FL_CHECK_FALSE(plan(nullptr).any());
+    FL_CHECK(plan(&NetworkCopies::mHome).mHome);
+    FL_CHECK_FALSE(plan(&NetworkCopies::mHome).mFlash);
+    FL_CHECK(plan(&NetworkCopies::mRollback).mRollback);
+    FL_CHECK(plan(&NetworkCopies::mQueued).mQueued);
+    FL_CHECK(plan(&NetworkCopies::mTesting).mTest);
+    FL_CHECK(plan(&NetworkCopies::mSharing).mSharing);
+    // Flash is rewritten even while the radio is testing or visiting another network.
+    FL_CHECK(plan(&NetworkCopies::mFlash).mFlash);
+    FL_CHECK(plan(&NetworkCopies::mStation).mFlash);
+    for (auto where : {&NetworkCopies::mHome, &NetworkCopies::mRollback, &NetworkCopies::mFlash,
+                       &NetworkCopies::mStation, &NetworkCopies::mQueued,
+                       &NetworkCopies::mTesting, &NetworkCopies::mSharing}) {
+        FL_CHECK(plan(where).any());
+    }
+    FL_CHECK_FALSE(planForget("", NetworkCopies()).any());
+
+    CredentialTable table;
+    FL_CHECK_FALSE(table.best());
+    FL_REQUIRE(table.upsert("Low", "password1", 10, false));
+    FL_REQUIRE(table.upsert("High", "password1", 200, false));
+    FL_REQUIRE(table.best());
+    FL_CHECK_EQ(fl::strcmp(table.best()->mSsid, "High"), 0);
+    FL_REQUIRE(table.upsert("Good", "password1", 5, true));
+    FL_CHECK_EQ(fl::strcmp(table.best()->mSsid, "Good"), 0);
 }

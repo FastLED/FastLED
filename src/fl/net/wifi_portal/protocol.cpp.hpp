@@ -507,18 +507,33 @@ void CredentialTxn::cancel() FL_NO_EXCEPT {
     mActive = false;
 }
 
-void CredentialTxn::markCommitted() FL_NO_EXCEPT {
-    cancel();
-}
-
-TxnAction CredentialTxn::onWifiConnected(const char* connected_ssid) FL_NO_EXCEPT {
+TxnAction CredentialTxn::onWifiConnected(const char* connected_ssid, CredentialTable& table,
+                                         Credentials& committed) FL_NO_EXCEPT {
     if (!mActive || !connected_ssid || connected_ssid[0] == '\0') {
         return TxnAction::NONE;
     }
-    if (fl::strcmp(connected_ssid, mPending.mSsid) == 0) {
-        return TxnAction::COMMIT;
-    }
-    return TxnAction::NONE;
+    if (fl::strcmp(connected_ssid, mPending.mSsid) != 0) return TxnAction::NONE;
+    if (!table.commit(mPending)) return TxnAction::ROLLBACK_NO_ROOM;
+    committed = mPending;
+    cancel();
+    return TxnAction::COMMIT;
+}
+
+bool ForgetPlan::any() const FL_NO_EXCEPT {
+    return mHome || mRollback || mFlash || mQueued || mTest || mSharing;
+}
+
+ForgetPlan planForget(const char* ssid, const NetworkCopies& copies) FL_NO_EXCEPT {
+    ForgetPlan plan;
+    if (!ssid || !ssid[0]) return plan;
+    const auto holds = [ssid](const char* copy) { return fl::strcmp(copy, ssid) == 0; };
+    plan.mHome = holds(copies.mHome);
+    plan.mRollback = holds(copies.mRollback);
+    plan.mFlash = holds(copies.mFlash) || holds(copies.mStation);
+    plan.mQueued = holds(copies.mQueued);
+    plan.mTest = holds(copies.mTesting);
+    plan.mSharing = holds(copies.mSharing);
+    return plan;
 }
 
 TxnAction CredentialTxn::onAuthFailure() FL_NO_EXCEPT {
@@ -677,6 +692,15 @@ bool CredentialTable::remove(const char* ssid) FL_NO_EXCEPT {
         }
     }
     return false;
+}
+
+const NetworkRecord* CredentialTable::best() const FL_NO_EXCEPT {
+    const NetworkRecord* found = nullptr;
+    for (size_t i = 0u; i < mCount; ++i) {
+        if (mEntries[i].mLastGood) return &mEntries[i];
+        if (!found || mEntries[i].mPriority > found->mPriority) found = &mEntries[i];
+    }
+    return found;
 }
 
 bool CredentialTable::pin(const char* ssid, bool pinned) FL_NO_EXCEPT {
