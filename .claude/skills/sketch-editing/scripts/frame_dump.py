@@ -41,6 +41,7 @@ WRAPPER = "example_dll_wrapper_template.cpp"
 DRIVER = r"""
 #include EXAMPLE_INO_PATH
 #include "fl/stl/chrono.h"
+#include "fl/task/executor.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,11 +53,19 @@ int gSkip = 0;
 int gFrames = 0;
 int gTicks = 0;
 int gShows = 0;
+int gLeds = -1;
+bool gPumping = false;
 fl::vector<CRGB> gHeld;  // what the strip is showing now
 FILE *gOut = nullptr;
 
+void fail(const char *message);
+
 // Sample the strip at a fixed rate up to the current time.
 void sample() {
+    if (gTickMs == 0.0) return;  // setup and mode code are not recording
+    int count = 0;
+    for (CLEDController *c = CLEDController::head(); c; c = c->next()) count += c->size();
+    if (count != gLeds) fail("LED count changed during recording");
     while (gTickMs <= gNowMs) {
         gTickMs += gFrameMs;
         if (gTicks++ < gSkip) continue;
@@ -69,18 +78,41 @@ void sample() {
         }
     }
 }
+void pump() {
+    if (gPumping) return;
+    gPumping = true;
+    fl::task::run(0);
+    gPumping = false;
+}
+void fail(const char *message) {
+    fprintf(stderr, "FRAME_DUMP error: %s\n", message);
+    fflush(stderr);
+    _Exit(4);
+}
 struct Capture : public fl::EngineEvents::Listener {
     void onEndShowLeds() override {
         ++gShows;
         gHeld.clear();
-        for (CLEDController *c = CLEDController::head(); c; c = c->next())
+        int longest = 0;
+        for (CLEDController *c = CLEDController::head(); c; c = c->next()) {
+            if (c->size() > longest) longest = c->size();
             for (int i = 0; i < c->size(); ++i) gHeld.push_back(c->leds()[i]);
-        // A show blocks for about 30 us per LED plus the reset time.
-        gNowMs += gHeld.size() * 0.03 + 0.3;
+        }
+        // Parallel WS2812 strips cost the longest strip. Serial outputs take longer.
+        gNowMs += longest * 0.03 + 0.3;
         sample();
     }
 };
 }  // namespace frame_dump
+// The event has no colour payload. Interpose the host library entry point so
+// both direct showColor() and the library's clear(true) fail instead of lying.
+void CFastLED::clear(bool writeData) FL_NO_EXCEPT {
+    if (writeData) frame_dump::fail("clear(true) is unsupported; fill the LEDs and show()");
+    clearData();
+}
+void CFastLED::showColor(const CRGB &, fl::u8) FL_NO_EXCEPT {
+    frame_dump::fail("showColor() and clear(true) are unsupported; fill the LEDs and show()");
+}
 int main(int argc, char **argv) {
     using namespace frame_dump;
     if (argc != 6) return 2;
@@ -89,28 +121,40 @@ int main(int argc, char **argv) {
     gFrames = atoi(argv[4]);
     gOut = fopen(argv[5], "wb");
     if (!gOut) return 3;
-    fl::inject_time_provider([]() { return (fl::u32)gNowMs; });
-    setDelayFunction([](fl::u32 ms) {
-        gNowMs += ms;
-        if (gTickMs > 0.0) sample();
+    fl::inject_time_provider([]() {
+        // Polling must advance too: refresh throttles and controller reset waits
+        // can spin without delay(). Cast through u64 for defined u32 wrap-around.
+        gNowMs += 0.001;
+        return (fl::u32)(fl::u64)gNowMs;
     });
+    setDelayFunction([](fl::u32 ms) {
+        const double end = gNowMs + ms;
+        while (gNowMs < end) {
+            gNowMs += 1.0;
+            pump();
+            sample();
+        }
+    });
+    Capture capture;
+    fl::EngineEvents::addListener(&capture);
     setup();
     // The host driver bit-bangs the LED waveform in real time. Only the colours
     // are needed here, so leave it out.
     FastLED.setDriverEnabled("BIT_BANG", false);
-    for (CLEDController *c = CLEDController::head(); c; c = c->next())
-        for (int i = 0; i < c->size(); ++i) gHeld.push_back(CRGB::Black);
-    Capture capture;
-    fl::EngineEvents::addListener(&capture);
+    if (gHeld.empty())
+        for (CLEDController *c = CLEDController::head(); c; c = c->next())
+            for (int i = 0; i < c->size(); ++i) gHeld.push_back(CRGB::Black);
     switch (atoi(argv[1])) {
 @CASES@
     }
+    gLeds = (int)gHeld.size();
     gTickMs = gNowMs + gFrameMs;
     for (;;) {
         // One loop() takes at least the frame time measured on the board, and
         // longer if the sketch waits for longer.
         const double end = gNowMs + gFrameMs;
         loop();
+        pump();
         if (gNowMs < end) gNowMs = end;
         sample();
     }
@@ -145,8 +189,47 @@ def compile_command(sketch: str) -> tuple[list[str], Path]:
     raise SystemExit(f"no host build of {sketch}: {hint}")
 
 
+def check_library(sketch: str, library: Path) -> None:
+    """Check the build graph when source mtimes exceed the shared library's.
+
+    zccache restores old output mtimes. Ninja's successful-link record keeps
+    the observed output timestamp before the build's mtime stabilizer runs.
+    A no-work graph also covers checkout touches that need no library relink.
+    """
+    hint = f"run `bash test --examples {sketch} --full` first"
+    if not library.exists():
+        raise SystemExit(f"{library} is missing: {hint}")
+    newest = max(
+        (p.stat().st_mtime_ns for p in (REPO / "src").rglob("*")
+         if p.is_file() and p.suffix in {".h", ".hpp", ".cpp", ".c", ".cc", ".hh"}),
+        default=0,
+    )
+    if newest <= library.stat().st_mtime_ns:
+        return
+    log = BUILD / ".ninja_log"
+    linked = 0
+    if log.exists():
+        for line in log.read_text().splitlines():
+            fields = line.split("\t")
+            if len(fields) == 5 and fields[3] == "ci/meson/native/fastled.so":
+                linked = int(fields[2])
+    if linked >= newest:
+        return
+    result = RunningProcess.run(
+        [sys.executable, "-m", "mesonbuild.mesonmain", "compile", "-C", str(BUILD),
+         "--ninja-args=-n", "fastled"],
+        cwd=REPO, capture_output=True, encoding="utf-8", errors="replace", timeout=30,
+    )
+    output = result.stdout or ""
+    no_work = "ninja: no work to do." in output
+    if result.returncode or not no_work:
+        raise SystemExit(f"library sources are newer than {library}: {hint}")
+
+
 def build(sketch: str, modes: list[tuple[str, str]], work: Path) -> Path:
     command, directory = compile_command(sketch)
+    library = BUILD / "ci" / "meson" / "native" / "fastled.so"
+    check_library(sketch, library)
     cases = "\n".join(
         f"    case {i}: {{ {code} }} break;" for i, (_, code) in enumerate(modes)
     )
@@ -165,7 +248,6 @@ def build(sketch: str, modes: list[tuple[str, str]], work: Path) -> Path:
             for part in p.relative_to(sketch_dir).parts
         )
     ]
-    library = BUILD / "ci" / "meson" / "native" / "fastled.so"
     program = work / "frame_dump"
     compiled = RunningProcess.run(
         command
@@ -223,12 +305,15 @@ def run_mode(
         line for line in run.stdout.splitlines() if line.startswith("FRAME_DUMP ")
     ]
     if run.returncode or not report:
-        sys.stderr.write(run.stdout[-2000:] + run.stderr[-2000:])
-        raise SystemExit(f"{name}: the sketch exited with {run.returncode}")
+        error = ((run.stdout or "") + (run.stderr or ""))[-2000:]
+        raise SystemExit(f"{name}: the sketch exited with {run.returncode}\n{error}")
     leds, shows = (int(value) for value in report[0].split()[1:])
     if not leds or not shows:
         raise SystemExit(f"{name}: {leds} LEDs and {shows} FastLED.show() calls")
-    return leds, raw.read_bytes()
+    data = raw.read_bytes()
+    if len(data) != frames * leds * 3:
+        raise SystemExit(f"{name}: raw length {len(data)} != {frames} * {leds} * 3")
+    return leds, data
 
 
 def png_name(mode: str) -> str:
@@ -253,6 +338,8 @@ class _Args(argparse.Namespace):
 
 
 def main(argv: list[str] | None = None) -> int:
+    if sys.platform == "win32":
+        raise SystemExit("Windows is unsupported; use a Linux or macOS host build")
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )

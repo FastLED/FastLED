@@ -51,11 +51,11 @@ measure speed from them.
 
 `frame_dump.py` runs the sketch on the host with a fake clock and samples what
 the LEDs show at a fixed frame rate. The sketch must be under `examples/`. Build it
-once, then dump:
+once, then dump. Rebuild with the same command after any library edit:
 
 ```bash
 bash test --examples <Sketch> --full
-uv run python .agents/skills/sketch-editing/scripts/frame_dump.py <Sketch> out/<Sketch>.bin \
+uv run --no-sync python .agents/skills/sketch-editing/scripts/frame_dump.py <Sketch> out/<Sketch>.bin \
   --fps 60 --warmup 12 --seconds 8 --png-dir out/flow \
   --mode "Calm=mood.setSelectedIndex(0); reactivity = 0.0f;" \
   --mode "Calm with sound=mood.setSelectedIndex(0);"
@@ -97,6 +97,10 @@ Settings that change the result:
 
 Limits:
 
+- Linux and macOS hosts only. Windows exits before compiling.
+- `showColor()` and `clear(true)` stop with an error because the host event
+  does not expose their output colour. Fill the LED buffer and call `show()`.
+- The LED count must stay fixed during recording.
 - It records the 8-bit buffer given to FastLED, before FastLED's own brightness,
   correction and dithering. A sketch that does its own dithering, such as
   FlowRing, is recorded after that dithering.
@@ -107,8 +111,11 @@ Limits:
 - Several strips are recorded side by side, in the order the sketch added them.
 - Time is simulated. One `loop()` takes at least the frame time set by `--fps`,
   and longer if the sketch calls `delay()`. A `show()` costs the WS2812 wire
-  time, about 30 us per LED. The LEDs are sampled at a steady `--fps`, so a
-  sketch that updates more slowly has repeated rows.
+  time of the longest strip, about 30 us per LED plus 0.3 ms reset. This
+  models parallel outputs; serial outputs take longer. Clock reads advance
+  by 1 us to let refresh waits finish. Delay advances pump tasks each simulated
+  millisecond, and tasks also run once per loop. Sampling stays at `--fps`,
+  so a sketch that updates more slowly has repeated rows.
 - A mode must finish within 60 s of real time. A sketch that never calls
   `FastLED.show()`, or that waits on real time or input, fails with a message.
 

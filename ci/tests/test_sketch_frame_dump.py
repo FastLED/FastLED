@@ -1,10 +1,11 @@
-"""Tests for the sketch-editing frame dumper (no compiler needed)."""
+"""Frame dumper tests, including tiny host sketches when FlowRing is built."""
 
 from __future__ import annotations
 
 import argparse
 import importlib.util
 import json
+import os
 import struct
 import sys
 import zlib
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 import pytest
+from running_process import CompletedProcess, RunningProcess
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -20,6 +22,19 @@ SCRIPT = REPO / ".agents" / "skills" / "sketch-editing" / "scripts" / "frame_dum
 
 class _FrameDump(Protocol):
     WRAPPER: str
+    DRIVER: str
+
+    def check_library(self, sketch: str, library: Path) -> None: ...
+    def run_mode(
+        self,
+        program: Path,
+        index: int,
+        name: str,
+        fps: float,
+        warmup: int,
+        frames: int,
+        work: Path,
+    ) -> tuple[int, bytes]: ...
 
     def parse_mode(self, text: str) -> tuple[str, str]: ...
     def compile_command(self, sketch: str) -> tuple[list[str], Path]: ...
@@ -99,3 +114,229 @@ def test_modes_that_share_a_png_name_are_rejected(
             ["Demo", str(tmp_path / "x.bin"), "--mode", "A-B=", "--mode", "A B="]
         )
     assert "same PNG" in capsys.readouterr().err
+
+
+class _HostDriver(Protocol):
+    def __call__(self, code: str, mode: str = "") -> Path: ...
+
+
+@pytest.fixture
+def host_driver(tmp_path: Path) -> _HostDriver:
+    """Compile tiny sketches outside examples against the existing host library."""
+    module = _load()
+    library = REPO / ".build/meson-quick/ci/meson/native/fastled.so"
+    if not library.exists():
+        pytest.skip("build FlowRing with bash test --examples FlowRing --full first")
+
+    def build(code: str, mode: str = "") -> Path:
+        sketch = tmp_path / "probe.h"
+        sketch.write_text('#include "FastLED.h"\n' + code)
+        driver = tmp_path / "driver.cpp"
+        driver.write_text(
+            module.DRIVER.replace("@CASES@", "case 0: {" + mode + "} break;")
+        )
+        args, directory = module.compile_command("FlowRing")
+        args = [a for a in args if not a.startswith("-DEXAMPLE_INO_PATH=")]
+        program = tmp_path / "probe"
+        result: CompletedProcess[str] = RunningProcess.run(
+            args
+            + [
+                f'-DEXAMPLE_INO_PATH="{sketch}"',
+                str(driver),
+                str(library),
+                f"-Wl,-rpath,{library.parent}",
+                "-o",
+                str(program),
+            ],
+            cwd=directory,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stdout
+        return program
+
+    return build
+
+
+def test_parallel_wire_time(host_driver: _HostDriver, tmp_path: Path) -> None:
+    program = host_driver("""
+CRGB a[100], b[100];
+void setup() { FastLED.addLeds<WS2812, 2>(a, 100); FastLED.addLeds<WS2812, 3>(b, 100); }
+void loop() { a[0].r++; FastLED.show(); a[0].r++; FastLED.show(); }
+""")
+    _, data = _load().run_mode(program, 0, "parallel", 200, 0, 2, tmp_path)
+    assert data[0] == 2  # 3.3 ms shows, sampled at 5 ms
+
+
+def test_mode_show_does_not_consume_warmup(
+    host_driver: _HostDriver, tmp_path: Path
+) -> None:
+    program = host_driver(
+        """
+CRGB a[1];
+void setup() { FastLED.addLeds<WS2812, 2>(a, 1); }
+void loop() { a[0] = CRGB(7, 0, 0); FastLED.show(); }
+""",
+        "a[0] = CRGB(99, 0, 0); FastLED.show();",
+    )
+    _, data = _load().run_mode(program, 0, "mode", 60, 2, 2, tmp_path)
+    assert data == bytes([7, 0, 0]) * 2
+
+
+@pytest.mark.parametrize("start", ["", "frame_dump::gNowMs = 4294967.0;"])
+def test_setup_shows_and_refresh_spins_finish(
+    host_driver: _HostDriver,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    start: str,
+) -> None:
+    module = _load()
+    monkeypatch.setattr(module, "TIMEOUT_S", 2)
+    program = host_driver(
+        """
+CRGB a[1];
+void setup() { FastLED.addLeds<WS2812, 2>(a, 1); FastLED.setMaxRefreshRate(10, false); FastLED.show(); FastLED.show(); }
+void loop() { CMinWait<300> wait; wait.mark(); wait.wait(); FastLED.show(); FastLED.show(); }
+""",
+        start,
+    )
+    assert module.run_mode(program, 0, "setup", 60, 0, 2, tmp_path)[0] == 1
+
+
+@pytest.mark.parametrize(
+    "call", ["FastLED.showColor(CRGB::Red);", "FastLED.clear(true);"]
+)
+def test_constant_shows_are_rejected(
+    host_driver: _HostDriver, tmp_path: Path, call: str
+) -> None:
+    program = host_driver(
+        """
+CRGB a[1];
+void setup() { FastLED.addLeds<WS2812, 2>(a, 1); }
+void loop() { """
+        + call
+        + " }"
+    )
+    with pytest.raises(SystemExit, match="showColor|clear"):
+        _load().run_mode(program, 0, "constant", 60, 0, 2, tmp_path)
+
+
+def test_led_count_change_is_rejected(host_driver: _HostDriver, tmp_path: Path) -> None:
+    program = host_driver("""
+CRGB a[2]; int n = 0;
+void setup() { FastLED.addLeds<WS2812, 2>(a, 1); }
+void loop() { FastLED.show(); if (++n == 2) FastLED[0].setLeds(a, 2); }
+""")
+    with pytest.raises(SystemExit, match="LED count"):
+        _load().run_mode(program, 0, "resize", 60, 0, 5, tmp_path)
+
+
+def test_raw_length_is_checked(tmp_path: Path) -> None:
+    program = tmp_path / "bad"
+    program.write_text('#!/bin/sh\nprintf "FRAME_DUMP 2 1\\n"\nprintf x > "$5"\n')
+    program.chmod(0o755)
+    with pytest.raises(SystemExit, match="length"):
+        _load().run_mode(program, 0, "short", 60, 0, 2, tmp_path)
+
+
+def test_windows_exits_before_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = _load()
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(SystemExit, match="Windows"):
+        module.main(["Demo", str(tmp_path / "x.bin")])
+
+
+def test_delay_pumps_tasks_without_recursion(
+    host_driver: _HostDriver, tmp_path: Path
+) -> None:
+    program = host_driver("""
+#include "fl/task/task.h"
+#include "fl/task/scheduler.h"
+CRGB a[1];
+void setup() {
+ FastLED.addLeds<WS2812, 2>(a, 1);
+ fl::task::Scheduler::instance().add_task(fl::task::every_ms(5).then([]() { a[0].r++; delay(1); }));
+}
+void loop() { delay(20); FastLED.show(); }
+""")
+    _, data = _load().run_mode(program, 0, "tasks", 60, 0, 3, tmp_path)
+    assert max(data) > 0
+
+
+@pytest.mark.parametrize("pending", [True, False])
+def test_library_freshness_uses_build_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pending: bool
+) -> None:
+    module = _load()
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "new.h").write_text("// newer than library")
+    library = tmp_path / "fastled.so"
+    library.write_bytes(b"library")
+    os.utime(library, (1, 1))
+    monkeypatch.setattr(module, "REPO", tmp_path)
+    monkeypatch.setattr(module, "BUILD", tmp_path)
+
+    def dry_run(*args: object, **kwargs: object) -> CompletedProcess[str]:
+        text = "[1/2] Compiling C++ object x.o" if pending else "ninja: no work to do."
+        return CompletedProcess([], 0, text, "")
+
+    monkeypatch.setattr(RunningProcess, "run", dry_run)
+    if pending:
+        with pytest.raises(SystemExit, match="bash test --examples Demo --full"):
+            module.check_library("Demo", library)
+    else:
+        module.check_library("Demo", library)
+
+
+def test_led_count_change_during_delay_is_rejected(
+    host_driver: _HostDriver, tmp_path: Path
+) -> None:
+    program = host_driver("""
+CRGB a[2];
+void setup() { FastLED.addLeds<WS2812, 2>(a, 1); }
+void loop() { FastLED.show(); FastLED[0].setLeds(a, 2); delay(1000); }
+""")
+    with pytest.raises(SystemExit, match="LED count"):
+        _load().run_mode(program, 0, "resize-delay", 60, 0, 5, tmp_path)
+
+
+def test_loop_pumps_tasks_without_delay(
+    host_driver: _HostDriver, tmp_path: Path
+) -> None:
+    program = host_driver("""
+#include "fl/task/task.h"
+#include "fl/task/scheduler.h"
+CRGB a[1];
+void setup() {
+ FastLED.addLeds<WS2812, 2>(a, 1);
+ fl::task::Scheduler::instance().add_task(fl::task::every_ms(5).then([]() { a[0].r++; }));
+}
+void loop() { FastLED.show(); }
+""")
+    _, data = _load().run_mode(program, 0, "loop-tasks", 60, 0, 4, tmp_path)
+    assert data[-3] > 0
+
+
+def test_cached_library_link_timestamp_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = _load()
+    source = tmp_path / "src"
+    source.mkdir()
+    header = source / "new.h"
+    header.write_text("// checkout touch")
+    os.utime(header, ns=(20, 20))
+    library = tmp_path / "fastled.so"
+    library.write_bytes(b"cached link")
+    os.utime(library, ns=(1, 1))
+    (tmp_path / ".ninja_log").write_text(
+        "# ninja log v5\n0\t1\t30\tci/meson/native/fastled.so\thash\n"
+    )
+    monkeypatch.setattr(module, "REPO", tmp_path)
+    monkeypatch.setattr(module, "BUILD", tmp_path)
+    module.check_library("Demo", library)
