@@ -675,6 +675,56 @@ def run_fbuild_upload(
         return False
 
 
+def board_lease_id() -> str | None:
+    """Device lease this workflow holds, from ``FBUILD_LEASE_ID``.
+
+    fbuild refuses deploy, reset and serial attach on a board under an
+    exclusive lease unless the caller names that lease, including the agent
+    that took it. See ``.agents/skills/share-test-boards/SKILL.md``.
+    """
+    return os.environ.get("FBUILD_LEASE_ID", "").strip() or None
+
+
+def daemon_used_by_others(fbuild_exe: str, own_ports: list[str]) -> bool:
+    """True if the shared daemon is serving another port or a running build.
+
+    Also true if the daemon cannot say. fbuild prints ``daemon is not running``
+    and exits 0 when a busy daemon misses its health check, so only a real lock
+    listing counts as an answer. Finished builds stay listed for a while as
+    ``[FREE]``; they don't count.
+    """
+    result = RunningProcess.run(
+        [fbuild_exe, "daemon", "locks"],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if result.returncode != 0:
+        return True
+    stdout = cast(str | None, result.stdout) or ""
+    stderr = cast(str | None, result.stderr) or ""
+    lines = f"{stdout}\n{stderr}".splitlines()
+    if not any(line.startswith("Port Locks:") for line in lines):
+        return True
+    for line in lines:
+        words = line.split()
+        if "[HELD]" in words and words[0] not in own_ports:
+            return True
+        # Pending serial attach: "#1 port=<port> client=<id> age=0s"
+        if words and words[0].startswith("#"):
+            ports = [w.removeprefix("port=") for w in words if w.startswith("port=")]
+            if not ports or ports[0] not in own_ports:
+                return True
+    return False
+
+
+def lease_cli_args() -> list[str]:
+    """``--lease-id`` for an fbuild command, or nothing without a lease."""
+    lease_id = board_lease_id()
+    return ["--lease-id", lease_id] if lease_id else []
+
+
 def run_fbuild_deploy(
     build_dir: Path,
     environment: str | None = None,
@@ -729,6 +779,7 @@ def run_fbuild_deploy(
     ]
     if upload_port:
         cmd.extend(["-p", upload_port])
+    cmd.extend(lease_cli_args())
     if verbose:
         cmd.append("-v")
     if clean:
@@ -743,6 +794,18 @@ def run_fbuild_deploy(
             if not env.get(name):
                 env[name] = "0"
                 force_restart_daemon = True
+    if force_restart_daemon and daemon_used_by_others(
+        fbuild_exe, [upload_port] if upload_port else []
+    ):
+        # Stopping it would end other agents' serial sessions and deploys.
+        # Without the settings a stalled native write only costs time: fbuild
+        # falls back to esptool.
+        print(
+            "fbuild daemon may be in use by others; not restarting it with the "
+            "ESP32-P4 settings",
+            file=out,
+        )
+        force_restart_daemon = False
     if force_restart_daemon:
         RunningProcess.run(
             [fbuild_exe, "daemon", "stop"],
