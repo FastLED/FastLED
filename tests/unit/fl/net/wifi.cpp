@@ -5,8 +5,55 @@
 
 #include "test.h"
 #include "fl/net/wifi.h"
+#include "platforms/esp/32/net/wifi_sta_join.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
+
+FL_TEST_CASE("wifi station replacement ignores old events and bounds retries") {
+    using fl::net::wifi::Status;
+    fl::platforms::WifiStaJoin join;
+    join.begin();
+    FL_CHECK_TRUE(join.started());
+    join.gotIp();
+    FL_CHECK_TRUE(join.keepConnection(true));
+    FL_CHECK_FALSE(join.keepConnection(false));
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+
+    join.begin();
+    FL_CHECK_FALSE(join.disconnected());
+    join.gotIp();
+    FL_CHECK_EQ(join.mRetries, 0u);
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTING);
+    // A second caller can replace a join before its START was dispatched.
+    join.begin();
+    FL_CHECK_FALSE(join.started());
+    FL_CHECK_FALSE(join.disconnected());
+    FL_CHECK_TRUE(join.started());
+    for (unsigned i = 0; i < 6; ++i) {
+        FL_CHECK_TRUE(join.disconnected());
+    }
+    FL_CHECK_FALSE(join.disconnected());
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    join.begin();
+    FL_CHECK_TRUE(join.started());
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+
+    join.begin();
+    join.failed();
+    --join.mPendingStarts; // esp_wifi_start failed: no START will arrive.
+    FL_CHECK_FALSE(join.disconnected());
+    join.begin();
+    FL_CHECK_TRUE(join.started());
+    join.mRequested = false; // stop() before a late GOT_IP.
+    join.mStatus = Status::IDLE;
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::IDLE);
+    join.begin();
+    FL_CHECK_TRUE(join.started());
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+}
 
 FL_TEST_CASE("wifi stub: status is UNSUPPORTED and calls are safe no-ops") {
     using namespace fl::net::wifi;
