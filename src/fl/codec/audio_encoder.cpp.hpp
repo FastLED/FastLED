@@ -8,6 +8,7 @@
 #include "platforms/is_platform.h"
 
 #if defined(FL_IS_ESP32)
+#include "fl/stl/atomic.h"
 #include "fl/task/task.h"
 // FL_CPU_CORES is defined here and has no top-level header.
 // IWYU pragma: begin_keep
@@ -29,7 +30,10 @@ class AudioEncoder::Task {
     Task(fl::function<void()> body, int core, fl::size stackBytes,
          fl::u8 priority) FL_NO_EXCEPT {
         fl::task::CoroutineConfig config;
-        config.func = body;
+        config.func = [this, body]() {
+            mRan.store(true);
+            body();
+        };
         config.name = "fl_audio_enc";
         config.stack_size = stackBytes;
         config.priority = priority;
@@ -45,9 +49,13 @@ class AudioEncoder::Task {
         }
         mHandle.stop();
     }
-    bool started() const FL_NO_EXCEPT { return mHandle.isRunning(); }
+    // It may have finished already, if the codec failed at once.
+    bool started() const FL_NO_EXCEPT {
+        return mHandle.isRunning() || mRan.load();
+    }
 
   private:
+    fl::atomic<bool> mRan{false};
     fl::task::Handle mHandle;
 };
 #elif defined(FL_IS_STUB)
@@ -155,6 +163,7 @@ bool AudioEncoder::begin(const Config &config,
                        out)) {
         return failCodec();
     }
+    mFile = config.closeWhenDone ? out : fl::filebuf_ptr();
     {
         fl::unique_lock<fl::mutex> lock(mMutex);
         mState = State::Running;
@@ -165,6 +174,7 @@ bool AudioEncoder::begin(const Config &config,
         if (!mTask || !mTask->started()) {
             mTask.reset();
             mCodec->end();
+            mFile.reset();
             return fail("Audio encoder: not enough memory for the task");
         }
     }
@@ -214,6 +224,7 @@ bool AudioEncoder::encodeNow(fl::span<const fl::i16> pcm) FL_NO_EXCEPT {
     }
     if (!mCodec->encode(pcm)) {
         mCodec->end(); // let it release its output
+        mFile.reset();
         return failCodec();
     }
     fl::unique_lock<fl::mutex> lock(mMutex);
@@ -222,9 +233,18 @@ bool AudioEncoder::encodeNow(fl::span<const fl::i16> pcm) FL_NO_EXCEPT {
 }
 
 void AudioEncoder::finish() FL_NO_EXCEPT {
-    if (!mCodec->end()) {
+    const bool encoded = mCodec->end();
+    const fl::filebuf_ptr file = fl::move(mFile);
+    if (!encoded) {
         failCodec();
         return;
+    }
+    if (file) {
+        file->close();
+        if (file->has_error()) {
+            fail("Audio encoder: could not save the end of the file");
+            return;
+        }
     }
     fl::unique_lock<fl::mutex> lock(mMutex);
     mState = State::Done;
@@ -256,6 +276,7 @@ bool AudioEncoder::step() FL_NO_EXCEPT {
         mStats.encodedSamples += count;
     } else {
         mCodec->end(); // let it release its output
+        mFile.reset();
         failCodec();
     }
     return true;

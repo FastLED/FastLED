@@ -46,6 +46,11 @@ class AudioEncoder {
         int core = -1;           // 0 or 1 to pick a CPU, -1 for either
         fl::u8 priority = 1;     // 1 is the priority of the Arduino loop()
         fl::size stackBytes = 8192; // for the codec and the file system
+
+        /// Close the file at the end, in the background too. Storage may only
+        /// notice then that the last bytes did not fit. Set false to keep
+        /// using it: a memorybuf, for one, is emptied by closing.
+        bool closeWhenDone = true;
     };
 
     struct Stats {
@@ -108,6 +113,7 @@ class AudioEncoder {
     void runTask() FL_NO_EXCEPT;
 
     IAudioEncoderPtr mCodec;
+    fl::filebuf_ptr mFile; // to close at the end, or null
     fl::unique_ptr<Task> mTask; // null when encode() runs the codec
     fl::mutex mCodecMutex; // taken first; for codec calls without a task
     fl::i16 mChunk[kChunkSamples] = {}; // used by the task

@@ -35,6 +35,7 @@ class AdpcmEncoder : public IAudioEncoder {
     AudioEncoderConfig mConfig;
     fl::string mError;
     fl::size mStart = 0; // where the header sits in mOut
+    bool mSeekable = false;
     fl::u32 mTotalSamples = 0;
     fl::u32 mDataBytes = 0;
     fl::u32 mBlockUsed = 0; // bytes filled in mBlock

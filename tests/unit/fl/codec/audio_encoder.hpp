@@ -95,6 +95,15 @@ inline bool contiguous(const fl::vector<fl::i16> &pcm) {
     return true;
 }
 
+// Storage that only finds out on close that the last bytes did not fit.
+class LateFailure : public fl::memorybuf {
+  public:
+    bool mClosed = false;
+    LateFailure() FL_NO_EXCEPT : fl::memorybuf(8192) {}
+    void close() FL_NO_EXCEPT override { mClosed = true; }
+    bool has_error() const FL_NO_EXCEPT override { return mClosed; }
+};
+
 } // anonymous namespace
 
 FL_TEST_CASE("AudioEncoder - the default records the same ADPCM as the codec") {
@@ -112,6 +121,7 @@ FL_TEST_CASE("AudioEncoder - the default records the same ADPCM as the codec") {
         fl::AudioEncoder enc;
         fl::AudioEncoder::Config c;
         c.background = background;
+        c.closeWhenDone = false; // closing a memorybuf empties it
         FL_REQUIRE(enc.begin(c, out));
         FL_REQUIRE(enc.encode(audio));
         FL_REQUIRE(enc.wait());
@@ -343,7 +353,14 @@ FL_TEST_CASE("AudioEncoder - without a task, end() waits for encode()") {
     while (!codec->encoding.load()) {
         fl::this_thread::sleep_for(fl::chrono::milliseconds(1)); // ok sleep for
     }
-    fl::thread owner([&]() { enc.end(); });
+    fl::atomic<bool> ending{false};
+    fl::thread owner([&]() {
+        ending.store(true);
+        enc.end();
+    });
+    while (!ending.load()) {
+        fl::this_thread::sleep_for(fl::chrono::milliseconds(1)); // ok sleep for
+    }
     fl::this_thread::sleep_for(fl::chrono::milliseconds(20)); // ok sleep for
     codec->hold.store(false);
     capture.join();
@@ -352,4 +369,22 @@ FL_TEST_CASE("AudioEncoder - without a task, end() waits for encode()") {
     FL_CHECK_EQ(codec->ends, 1);
     FL_CHECK_TRUE(enc.wait());
     FL_CHECK_EQ(enc.stats().encodedSamples, 10u);
+}
+
+FL_TEST_CASE("AudioEncoder - reports data lost when the file is closed") {
+    for (bool background : {true, false}) {
+        for (bool close : {true, false}) {
+            auto file = fl::make_shared<LateFailure>();
+            fl::AudioEncoder enc;
+            fl::AudioEncoder::Config c;
+            c.background = background;
+            c.closeWhenDone = close;
+            FL_REQUIRE(enc.begin(c, file));
+            Source source;
+            FL_REQUIRE(source.feed(enc, 100));
+            FL_CHECK_EQ(enc.wait(), !close);
+            FL_CHECK_EQ(enc.hasError(), close);
+            FL_CHECK_EQ(file->mClosed, close);
+        }
+    }
 }

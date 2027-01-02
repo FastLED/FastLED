@@ -107,6 +107,7 @@ bool AdpcmEncoder::begin(const AudioEncoderConfig &config,
     mConfig = config;
     mOut = out;
     mStart = out->tell();
+    mSeekable = out->seek(mStart, seek_dir::beg);
     mTotalSamples = 0;
     mDataBytes = 0;
     mBlockUsed = 0;
@@ -205,7 +206,11 @@ bool AdpcmEncoder::end() FL_NO_EXCEPT {
         }
     }
     const fl::size finish = mStart + adpcm_detail::kHeaderBytes + mDataBytes;
-    if (mOut->seek(mStart, seek_dir::beg)) {
+    if (mSeekable) {
+        // Seeking writes out cached data, so this can fail on a full disk.
+        if (!mOut->seek(mStart, seek_dir::beg)) {
+            return fail("ADPCM: seek failed");
+        }
         if (!writeHeader(mTotalSamples, mDataBytes)) {
             return false;
         }

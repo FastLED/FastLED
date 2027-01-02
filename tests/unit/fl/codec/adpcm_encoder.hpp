@@ -18,6 +18,7 @@ class VectorFile : public fl::filebuf {
     fl::size_t mCapacity = static_cast<fl::size_t>(-1);
     bool mError = false; // takes every byte, but reports an error
     bool mAppend = false; // like fopen("ab"): every write goes to the end
+    bool mSeekFails = false;
 
     bool is_open() const FL_NO_EXCEPT override { return true; }
     void close() FL_NO_EXCEPT override {}
@@ -39,6 +40,9 @@ class VectorFile : public fl::filebuf {
     }
     fl::size_t tell() FL_NO_EXCEPT override { return mPosition; }
     bool seek(fl::size_t pos, fl::seek_dir) FL_NO_EXCEPT override {
+        if (mSeekFails) {
+            return false;
+        }
         mPosition = pos;
         return true;
     }
@@ -236,4 +240,25 @@ FL_TEST_CASE("ADPCM encoder - append mode is reported, not silently broken") {
     FL_REQUIRE(enc.encode(sine(1600, 8000.0f)));
     FL_CHECK_FALSE(enc.end());
     FL_CHECK_TRUE(enc.hasError());
+}
+
+FL_TEST_CASE("AdpcmEncoder - a file that can no longer seek is an error") {
+    auto file = fl::make_shared<VectorFile>();
+    fl::AdpcmEncoder enc;
+    FL_REQUIRE(enc.begin(fl::AudioEncoderConfig(16000, 1), file));
+    fl::i16 pcm[100] = {};
+    FL_REQUIRE(enc.encode(pcm));
+    file->mSeekFails = true; // e.g. the card filled up with bytes unwritten
+    FL_CHECK_FALSE(enc.end());
+    FL_CHECK_TRUE(enc.hasError());
+}
+
+FL_TEST_CASE("AdpcmEncoder - a sink that never could seek is fine") {
+    auto sink = fl::make_shared<VectorFile>();
+    sink->mSeekFails = true;
+    fl::AdpcmEncoder enc;
+    FL_REQUIRE(enc.begin(fl::AudioEncoderConfig(16000, 1), sink));
+    fl::i16 pcm[100] = {};
+    FL_REQUIRE(enc.encode(pcm));
+    FL_CHECK_TRUE(enc.end());
 }
