@@ -119,7 +119,7 @@ if (result.ok()) {
 Promise pattern with automatic JSON parsing:
 
 ```cpp
-fl::net::http::fetch_get("https://httpbin.org/json").then([](const fl::net::http::Response& response) {
+fl::net::http::fetch_get("http://httpbin.org/json").then([](const fl::net::http::Response& response) {
     if (response.is_json()) {
         fl::json data = response.json();
         fl::string author = data["slideshow"]["author"] | fl::string("unknown");
@@ -141,7 +141,7 @@ fl::net::http::fetch_get("https://httpbin.org/json").then([](const fl::net::http
 Await pattern with JSON responses:
 
 ```cpp
-fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("https://httpbin.org/get");
+fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("http://httpbin.org/get");
 fl::task::PromiseResult<fl::net::http::Response> result = fl::task::await_top_level(promise);
 
 if (result.ok() && result.value().is_json()) {
@@ -268,6 +268,13 @@ opts.header("Authorization", "Bearer token123")
 
 fl::net::http::fetch_get("http://api.example.com/data", opts);
 ```
+
+Custom headers and the timeout work in native builds only. The WASM build
+ignores both: it fetches the URL with the browser's defaults.
+
+**Native builds have no TLS.** An `https://` URL is not rejected; the request is
+sent unencrypted. Use `http://` URLs, and do not send tokens or passwords over a
+network you do not trust.
 
 ### Multiple Parallel Requests
 
