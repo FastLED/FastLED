@@ -437,7 +437,7 @@ jobs:
 
       # Only a run that did all three parts may say that they passed. The records
       # follow the wait because the Windows compile may run in the background.
-      # A failed check elsewhere does not take a record away.
+      # As before, a failed check elsewhere does not stop one being written.
       - name: Record the native pass
         if: >-
           !cancelled()
@@ -455,14 +455,13 @@ jobs:
 
       # A background step that its `if` skipped has no outcome at all. Say
       # `skipped` only for the reason in that `if`; else no result fails. The
-      # Windows compile takes the outcome of whichever of its two steps this run
-      # uses.
+      # Windows compile takes the outcome of whichever of its two steps ran.
       - name: Results by part
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         env:
           UNIT: ${{ inputs.full-suite && steps.run_tests.outcome || steps.run_smoke.outcome }}
           EXAMPLES: ${{ steps.run_examples.outcome }}
-          WINDOWS: ${{ (inputs.full-suite || runner.environment == 'github-hosted') && steps.run_windows.outcome || steps.run_windows_beside.outcome || ((!inputs.compile-for-windows || (steps.plan.outputs.native_tests == 'skip' && steps.plan.outputs.windows_sources == 'skip')) && 'skipped') }}
+          WINDOWS: ${{ steps.run_windows_beside.outcome || (steps.run_windows.outcome != 'skipped' && steps.run_windows.outcome) || ((!inputs.compile-for-windows || (steps.plan.outputs.native_tests == 'skip' && steps.plan.outputs.windows_sources == 'skip')) && 'skipped') }}
           PYTHON_LINT: ${{ steps.python_lint.outcome }}
           JS_LINT: ${{ steps.js_lint.outcome || (steps.plan.outputs.js_lint == 'skip' && 'skipped') }}
           CPP_LINT: ${{ steps.cpp_lint.outcome }}
