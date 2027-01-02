@@ -144,6 +144,10 @@ RGB** at the measured target-MCU FPS, evaluate perceptual lightness
 > - *Calibrated serene flow (10/10 `FLOWING`):* `54-63.4 FPS`, `WJmp99 =
 >   0.44-1.59%`, `MaxStep1f <= 15`, `RevHz = 0.02-0.20 Hz`, `v_phys = 0.0-5.7 in/s`,
 >   `MeanL = 16.5-50.7%`.
+> - *Sound changes the result, so calibrate both:* re-measured with the built-in
+>   simulated song playing at 60 FPS, five of the ten moods leave the comfort
+>   band on speed or impulse, while with reactivity at 0 none exceeds the speed
+>   or impulse limits and three are only below the brightness floor.
 
 ### Three speed traps to avoid
 
@@ -165,28 +169,30 @@ RGB** at the measured target-MCU FPS, evaluate perceptual lightness
 
 ## 4. Fast host verification loop (before touching hardware)
 
-You do not need to flash a board on every tuning pass:
+You do not need to flash a board on every tuning pass, and you do not need to
+write a dumper. `visual-analysis.md` has the full procedure and how to read the
+results.
 
-1. Build the host shared library once (`bash test` produces
-   `.build/meson-quick/ci/meson/native/fastled.so`).
-2. Compile a tiny host dumper that steps each mode at its **measured MCU FPS**
-   (not a made-up 60 FPS!) for 6-10 s after a warmup window and writes the
-   binary format expected by `scripts/flow_analyzer.py`:
-   ```cpp
-   // Header: <III (u32 n_modes, u32 n_frames, u32 n_leds)
-   // Per mode: <II (u32 name_len, u32 fps_x10), name bytes,
-   //   then n_frames pairs of [n_leds*3 smooth RGB, n_leds*3 wire RGB].
-   // Compile with: -std=c++17 -O2 -fno-rtti -fno-exceptions -DFASTLED_STUB_IMPL=0
+1. Build the sketch on the host once: `bash test --examples <Sketch> --full`.
+2. Dump each mode with `scripts/frame_dump.py` at its **measured MCU FPS** (not
+   a made-up 60 FPS), after a warm-up longer than the longest crossfade:
+   ```bash
+   uv run python .agents/skills/sketch-editing/scripts/frame_dump.py <Sketch> out/<Sketch>.bin \
+       --fps <measured> --warmup 12 --seconds 8 --png-dir out/flow
    ```
-3. Score every mode in ~1 second with the bundled analyzer:
+3. Score every mode with the bundled analyzer:
    ```bash
    uv run python .agents/skills/sketch-editing/scripts/flow_analyzer.py \
-       /tmp/my_sketch.bin --leds-per-meter 60 --visible-leds 302 --strict
+       out/<Sketch>.bin --leds-per-meter 60 --strict
    ```
 4. For serene/ambient flowing moods, iterate until every mode passes `FLOWING`
    (exit code `0`), then verify on hardware. For intentionally static, strobe,
    or beat-flash modes, inspect the individual metrics relevant to the effect
    (e.g., `FPS`, `WJmp99`, or `--no-impulse-gate`).
+
+Dump format, for other dumpers: little-endian `u32 n_modes, n_frames, n_leds`;
+then per mode `u32 name_len, u32 fps_x10`, the name bytes, and `n_frames`
+pairs of `n_leds*3` smooth RGB bytes and `n_leds*3` wire RGB bytes.
 
 ---
 

@@ -34,6 +34,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
 BUILD = REPO / ".build" / "meson-quick"
+TIMEOUT_S = 60
 WRAPPER = "example_dll_wrapper_template.cpp"
 
 DRIVER = r"""
@@ -43,51 +44,75 @@ DRIVER = r"""
 #include <stdlib.h>
 #include <string.h>
 namespace frame_dump {
+double gNowMs = 1000.0;
+double gFrameMs = 0.0;
+double gTickMs = 0.0;  // when the next frame is sampled
+int gSkip = 0;
+int gFrames = 0;
+int gTicks = 0;
+int gShows = 0;
+fl::vector<CRGB> gHeld;  // what the strip is showing now
+FILE *gOut = nullptr;
+
+// Sample the strip at a fixed rate up to the current time.
+void sample() {
+    while (gTickMs <= gNowMs) {
+        gTickMs += gFrameMs;
+        if (gTicks++ < gSkip) continue;
+        if (gHeld.size()) fwrite(gHeld.data(), 3, gHeld.size(), gOut);
+        if (gTicks == gSkip + gFrames) {
+            fclose(gOut);
+            printf("\nFRAME_DUMP %d %d\n", (int)gHeld.size(), gShows);
+            fflush(stdout);
+            _Exit(0);
+        }
+    }
+}
 struct Capture : public fl::EngineEvents::Listener {
-    FILE *out = nullptr;
-    int shows = 0;
     void onEndShowLeds() override {
-        ++shows;
-        if (!out) return;
+        ++gShows;
+        gHeld.clear();
         for (CLEDController *c = CLEDController::head(); c; c = c->next())
-            fwrite(c->leds(), 3, c->size(), out);
+            for (int i = 0; i < c->size(); ++i) gHeld.push_back(c->leds()[i]);
+        // A show blocks for about 30 us per LED plus the reset time.
+        gNowMs += gHeld.size() * 0.03 + 0.3;
+        sample();
     }
 };
 }  // namespace frame_dump
 int main(int argc, char **argv) {
+    using namespace frame_dump;
     if (argc != 6) return 2;
-    const int mode = atoi(argv[1]);
-    const double frameMs = 1000.0 / atof(argv[2]);
-    const int warmup = atoi(argv[3]);
-    const int frames = atoi(argv[4]);
-    fl::MockTimeProvider clock(1000);
-    fl::inject_time_provider([&clock]() { return clock(); });
-    frame_dump::Capture capture;
-    fl::EngineEvents::addListener(&capture);
+    gFrameMs = 1000.0 / atof(argv[2]);
+    gSkip = atoi(argv[3]);
+    gFrames = atoi(argv[4]);
+    gOut = fopen(argv[5], "wb");
+    if (!gOut) return 3;
+    fl::inject_time_provider([]() { return (fl::u32)gNowMs; });
+    setDelayFunction([](fl::u32 ms) {
+        gNowMs += ms;
+        if (gTickMs > 0.0) sample();
+    });
     setup();
     // The host driver bit-bangs the LED waveform in real time. Only the colours
     // are needed here, so leave it out.
     FastLED.setDriverEnabled("BIT_BANG", false);
-    switch (mode) {
+    for (CLEDController *c = CLEDController::head(); c; c = c->next())
+        for (int i = 0; i < c->size(); ++i) gHeld.push_back(CRGB::Black);
+    Capture capture;
+    fl::EngineEvents::addListener(&capture);
+    switch (atoi(argv[1])) {
 @CASES@
     }
-    double t = 1000.0;
-    for (int i = 0; i < warmup + frames; ++i) {
-        if (i == warmup) {
-            capture.out = fopen(argv[5], "wb");
-            if (!capture.out) return 3;
-            capture.shows = 0;
-        }
-        t += frameMs;
-        clock.set_time((fl::u32)t);
+    gTickMs = gNowMs + gFrameMs;
+    for (;;) {
+        // One loop() takes at least the frame time measured on the board, and
+        // longer if the sketch waits for longer.
+        const double end = gNowMs + gFrameMs;
         loop();
+        if (gNowMs < end) gNowMs = end;
+        sample();
     }
-    fclose(capture.out);
-    int leds = 0;
-    for (CLEDController *c = CLEDController::head(); c; c = c->next()) leds += c->size();
-    printf("\nFRAME_DUMP %d %d\n", leds, capture.shows);
-    fflush(stdout);
-    _Exit(0);
 }
 """
 
@@ -126,11 +151,10 @@ def build(sketch: str, modes: list[tuple[str, str]], work: Path) -> Path:
     )
     driver = work / "driver.cpp"
     driver.write_text(DRIVER.replace("@CASES@", cases), encoding="utf-8")
-    sketch_dir = next(
-        (p.parent for p in (REPO / "examples").rglob(f"{sketch}.ino")), None
-    )
-    if sketch_dir is None:
-        raise SystemExit(f"{sketch}.ino not found under examples/")
+    found = list((REPO / "examples").rglob(f"{sketch}.ino"))
+    if len(found) != 1:
+        raise SystemExit(f"found {len(found)} files named {sketch}.ino in examples/")
+    sketch_dir = found[0].parent
     siblings = [
         str(p)
         for p in sorted(sketch_dir.rglob("*.cpp"))
@@ -179,12 +203,21 @@ def run_mode(
 ) -> tuple[int, bytes]:
     """Render one mode and return its LED count and raw RGB frames."""
     raw = work / f"{index}.rgb"
-    run = subprocess.run(
-        [str(program), str(index), str(fps), str(warmup), str(frames), str(raw)],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        run = subprocess.run(
+            [str(program), str(index), str(fps), str(warmup), str(frames), str(raw)],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        raise SystemExit(
+            f"{name}: did not show {warmup + frames} frames in {TIMEOUT_S} s. Check "
+            "that loop() calls FastLED.show() and does not wait on real time or input."
+        ) from None
     report = [
         line for line in run.stdout.splitlines() if line.startswith("FRAME_DUMP ")
     ]
@@ -192,14 +225,13 @@ def run_mode(
         sys.stderr.write(run.stdout[-2000:] + run.stderr[-2000:])
         raise SystemExit(f"{name}: the sketch exited with {run.returncode}")
     leds, shows = (int(value) for value in report[0].split()[1:])
-    if shows != frames:
-        raise SystemExit(
-            f"{name}: {shows} shows in {frames} loops. The sketch must call "
-            "FastLED.show() exactly once per loop() to be measured."
-        )
-    if not leds:
-        raise SystemExit(f"{name}: the sketch added no LEDs")
+    if not leds or not shows:
+        raise SystemExit(f"{name}: {leds} LEDs and {shows} FastLED.show() calls")
     return leds, raw.read_bytes()
+
+
+def png_name(mode: str) -> str:
+    return "".join(c if c.isalnum() else "_" for c in mode) + ".png"
 
 
 def parse_mode(text: str) -> tuple[str, str]:
@@ -235,6 +267,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("need a positive --fps, at least two frames and --warmup >= 0")
 
     modes = args.mode or [(args.sketch, "")]
+    names = [png_name(name) for name, _ in modes]
+    if len(set(names)) != len(names):
+        parser.error("two modes would write the same PNG; rename one")
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     frames = int(args.seconds * args.fps)
     warmup = int(args.warmup * args.fps)
     dumps: list[bytes] = []
@@ -251,7 +287,12 @@ def main(argv: list[str] | None = None) -> int:
                 for index, (name, _) in enumerate(modes)
             ]
             for job in jobs:
-                n_leds, data = job.result()
+                leds, data = job.result()
+                if n_leds not in (0, leds):
+                    raise SystemExit(
+                        f"modes have {n_leds} and {leds} LEDs; dump them separately"
+                    )
+                n_leds = leds
                 dumps.append(data)
 
     stride = n_leds * 3
@@ -265,8 +306,7 @@ def main(argv: list[str] | None = None) -> int:
                 out.write(row + row)
             if args.png_dir:
                 args.png_dir.mkdir(parents=True, exist_ok=True)
-                safe = "".join(c if c.isalnum() else "_" for c in name)
-                write_png(args.png_dir / f"{safe}.png", rows, n_leds)
+                write_png(args.png_dir / png_name(name), rows, n_leds)
     print(f"{args.out}: {len(modes)} mode(s), {frames} frames, {n_leds} LEDs")
     return 0
 
