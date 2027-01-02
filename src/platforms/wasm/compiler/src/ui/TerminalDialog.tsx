@@ -427,12 +427,19 @@ export function TerminalView({ open, placement, dockHost, onClose, onPlacementCh
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return undefined;
-    const obs = new ResizeObserver(() => resize());
+    // Fitting changes the observed layout, so it waits for the next frame. Inside
+    // the callback the browser reports an undelivered ResizeObserver notification.
+    let frame = 0;
+    const obs = new ResizeObserver(() => {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => resize());
+    });
     obs.observe(container);
     const onHide = () => socketRef.current?.close();
     window.addEventListener('pagehide', onHide);
     return () => {
       obs.disconnect();
+      window.cancelAnimationFrame(frame);
       window.removeEventListener('pagehide', onHide);
     };
   }, [resize]);

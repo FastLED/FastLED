@@ -753,6 +753,51 @@ def test_terminal_keyboard_focus_release(
     expect(page.locator("#terminal-open")).to_be_focused()
 
 
+# Records whether the terminal is fitted while a ResizeObserver callback runs.
+_RECORD_TERMINAL_FITS = """
+    window.__fits = { inObserver: 0, later: 0 };
+    let inObserver = false;
+    const NativeResizeObserver = window.ResizeObserver;
+    window.ResizeObserver = class extends NativeResizeObserver {
+      constructor(callback) {
+        super((...args) => {
+          inObserver = true;
+          try {
+            callback(...args);
+          } finally {
+            inObserver = false;
+          }
+        });
+      }
+    };
+    window.__fastled_create_xterm = () => ({
+      terminal: {
+        cols: 80, rows: 24, buffer: { active: { length: 0, getLine() {} } },
+        open() {}, focus() {}, dispose() {}, write(data, done) { done?.(); },
+        onData() {}, onBinary() {}, getSelection: () => '',
+      },
+      fit: () => { window.__fits[inObserver ? 'inObserver' : 'later'] += 1; },
+    });
+"""
+
+
+def test_terminal_fits_after_the_resize_observer_callback(
+    fresh_page: Page, mock_server_url: str
+) -> None:
+    """Fitting inside the callback makes WebKit report a page error (FastLED/cli#307)."""
+    page = fresh_page
+    page.add_init_script(_RECORD_TERMINAL_FITS)
+    _serve_controls(page, mock_server_url)
+    page.route_web_socket("**/terminal/ws", lambda ws: None)
+    page.goto(f"{mock_server_url}/?terminal=1")
+    page.click("#terminal-open")
+    expect(page.locator("#terminal-status")).to_contain_text("Connected")
+    page.evaluate("() => { window.__fits = { inObserver: 0, later: 0 }; }")
+    page.set_viewport_size({"width": 900, "height": 700})
+    page.wait_for_function("() => window.__fits.inObserver + window.__fits.later > 0")
+    assert page.evaluate("() => window.__fits.inObserver") == 0
+
+
 # --- #5772: real-time sketch logs, docked below the canvas or overlaid on it ---
 
 LOG_VIEW_KEY = "fastled.logView.v1"
