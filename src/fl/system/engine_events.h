@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fl/math/screenmap.h"  // IWYU pragma: keep
+#include "fl/stl/mutex.h"
 #include "fl/stl/singleton.h"
 #include "fl/stl/vector.h"
 #include "fl/math/xymap.h"  // IWYU pragma: keep
@@ -123,7 +124,7 @@ class EngineEvents {
     // when the general listener list is disabled on low-memory platforms.
     static void setFrameTaskListener(Listener *listener) FL_NO_EXCEPT;
 
-    // Safe to add a listeners during a callback.
+    // Safe to add a listener during a callback, or while another thread renders.
     void _addListener(Listener *listener, int priority) FL_NO_EXCEPT;
     // Safe to remove self during a callback.
     void _removeListener(Listener *listener) FL_NO_EXCEPT;
@@ -146,8 +147,11 @@ class EngineEvents {
     };
 
     typedef fl::vector_inlined<Pair, 16> ListenerList;
+    // Guards mListeners. Never held while a listener runs, and no other lock is
+    // taken under it.
+    fl::mutex mListenersMutex;
     ListenerList mListeners;
-
+    ListenerList _copyListeners() FL_NO_EXCEPT;
 
     static EngineEvents *getInstance() FL_NO_EXCEPT;
 

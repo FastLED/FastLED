@@ -1,6 +1,7 @@
 /// @file fl/net/link/protocol.cpp.hpp
 /// @brief Implementation of allocation-free FastLED Link wire protocol helpers.
 
+#include "fl/net/json_unicode.h"
 #include "fl/net/link/protocol.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/noexcept.h"
@@ -137,7 +138,8 @@ struct JsonCursor {
     /// the prefix up to cap - 1 bytes and reports whether truncation occurred.
     bool parseString(char* out, size_t cap, size_t& out_len,
                      bool allow_truncate = false,
-                     bool* was_truncated = nullptr) FL_NO_EXCEPT {
+                     bool* was_truncated = nullptr,
+                     bool decode_unicode = false) FL_NO_EXCEPT {
         skipWs();
         if (was_truncated) {
             *was_truncated = false;
@@ -174,6 +176,20 @@ struct JsonCursor {
                     case 'r': c = '\r'; break;
                     case 't': c = '\t'; break;
                     case 'u': {
+                        if (out && decode_unicode) {
+                            char utf8[4] = {};
+                            size_t n = 0;
+                            const size_t used = fl::net::detail::decodeJsonUnicodeEscape(
+                                cur, static_cast<size_t>(end - cur), utf8, n);
+                            if (used == 0u || pos + n >= cap) {
+                                return false;
+                            }
+                            for (size_t i = 0; i < n; ++i) {
+                                out[pos++] = utf8[i];
+                            }
+                            cur += used;
+                            continue;
+                        }
                         if (end - cur < 4) {
                             return false;
                         }
@@ -565,6 +581,8 @@ bool parsePollResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT 
     bool saw_size = false;
     bool saw_lan_field = false;
     bool saw_lan_value = false;
+    bool saw_fleet_key = false;
+    bool saw_fleet_token = false;
 
     while (true) {
         char key[24];
@@ -619,6 +637,44 @@ bool parsePollResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT 
                 }
                 saw_lan_value = (vlen > 0);
             }
+        } else if (!key_truncated && fl::strcmp(key, "fleet_key") == 0) {
+            if (saw_fleet_key) {
+                return false;
+            }
+            saw_fleet_key = true;
+            cur.skipWs();
+            if (cur.consumeLiteral("null")) {
+                out.fleet_key[0] = '\0';
+            } else {
+                size_t vlen = 0;
+                if (!cur.parseString(out.fleet_key, sizeof(out.fleet_key), vlen,
+                                     false, nullptr, true)) {
+                    return false;
+                }
+                if (vlen > 0) {
+                    if (!isLowerHex(out.fleet_key, kSha256HexLen)) {
+                        clearPollJob(out);
+                        return false;
+                    }
+                    out.has_fleet_key = true;
+                }
+            }
+        } else if (!key_truncated && fl::strcmp(key, "fleet_token") == 0) {
+            if (saw_fleet_token) {
+                return false;
+            }
+            saw_fleet_token = true;
+            cur.skipWs();
+            if (cur.consumeLiteral("null")) {
+                out.fleet_token[0] = '\0';
+            } else {
+                size_t vlen = 0;
+                if (!cur.parseString(out.fleet_token, sizeof(out.fleet_token), vlen,
+                                     false, nullptr, true)) {
+                    return false;
+                }
+                out.has_fleet_token = (vlen > 0);
+            }
         } else {
             if (!cur.skipValue()) {
                 return false;
@@ -638,10 +694,15 @@ bool parsePollResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT 
         return false;
     }
 
-    // If none of the job fields were present (e.g. an object with only unknown
-    // metadata), treat as idle.
+    // If none of the job fields were present (e.g. "{}" or metadata-only such
+    // as {"fleet_key":"..."}), treat as idle while preserving fleet key fields.
     if (!saw_id && !saw_sha && !saw_size && !saw_lan_field) {
-        clearPollJob(out);
+        out.has_job = false;
+        out.has_lan = false;
+        out.size = 0;
+        out.id[0] = '\0';
+        out.sha[0] = '\0';
+        out.lan[0] = '\0';
         return true;
     }
 
@@ -665,6 +726,20 @@ bool parsePollResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT 
         out.has_lan = true;
     }
     out.has_job = true;
+    return true;
+}
+
+bool parseClaimResponse(const char* json, size_t len, PollJob& out) FL_NO_EXCEPT {
+    if (!parsePollResponse(json, len, out)) {
+        return false;
+    }
+    // Claim replies carry optional fleet_key / fleet_token metadata only.
+    out.has_job = false;
+    out.has_lan = false;
+    out.size = 0;
+    out.id[0] = '\0';
+    out.sha[0] = '\0';
+    out.lan[0] = '\0';
     return true;
 }
 

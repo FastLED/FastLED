@@ -18,6 +18,7 @@
 #include "platforms/esp/32/semaphore_esp32.cpp.hpp"
 #include "platforms/esp/32/sntp_lock.cpp.hpp"
 #include "platforms/esp/32/watchdog_esp32.cpp.hpp"
+#include "platforms/esp/32/wifi_sta_lock.cpp.hpp"
 
 // begin sub directory includes
 #include "platforms/esp/32/audio/_build.cpp.hpp"

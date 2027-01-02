@@ -68,12 +68,17 @@ EngineEvents *EngineEvents::getInstance() FL_NO_EXCEPT {
 #endif
 
 #if FASTLED_HAS_ENGINE_EVENTS
+EngineEvents::ListenerList EngineEvents::_copyListeners() FL_NO_EXCEPT {
+    fl::unique_lock<fl::mutex> lock(mListenersMutex);
+    return mListeners;
+}
+
 void EngineEvents::_onPlatformPreLoop() FL_NO_EXCEPT {
-    for (auto &item : mListeners) {
+    for (auto &item : _copyListeners()) {
         auto listener = item.listener;
         listener->onPlatformPreLoop();
     }
-    for (auto &item : mListeners) {
+    for (auto &item : _copyListeners()) {
         auto listener = item.listener;
         listener->onPlatformPreLoop2();
     }
@@ -83,12 +88,14 @@ bool EngineEvents::_hasListener(Listener *listener) FL_NO_EXCEPT {
     auto predicate = [listener](const Pair &pair) {
         return pair.listener == listener;
     };
+    fl::unique_lock<fl::mutex> lock(mListenersMutex);
     return mListeners.find_if(predicate) != mListeners.end();
 }
 
 void EngineEvents::_addListener(Listener *listener, int priority) FL_NO_EXCEPT {
-    if (_hasListener(listener)) {
-        return;
+    fl::unique_lock<fl::mutex> lock(mListenersMutex);
+    for (const auto &item : mListeners) {
+        if (item.listener == listener) return;
     }
     for (auto it = mListeners.begin(); it != mListeners.end(); ++it) {
         if (it->priority < priority) {
@@ -106,6 +113,7 @@ void EngineEvents::_removeListener(Listener *listener) FL_NO_EXCEPT {
     auto predicate = [listener](const Pair &pair) {
         return pair.listener == listener;
     };
+    fl::unique_lock<fl::mutex> lock(mListenersMutex);
     auto it = mListeners.find_if(predicate);
     if (it != mListeners.end()) {
         mListeners.erase(it);
@@ -125,25 +133,26 @@ void EngineEvents::_onEndFrame() FL_NO_EXCEPT {
 }
 
 void EngineEvents::_dispatchFrame(void (Listener::*callback)()) FL_NO_EXCEPT {
-    const fl::size count = mListeners.size();
-    if (count == 0) {
-        return;
-    }
     constexpr fl::size kStackListeners = 16;
-    if (count <= kStackListeners) {
-        // Dispatch only needs addresses, not the registry's priority metadata
-        // or vector storage. Capture every address before invoking user code.
-        fl::array<Listener*, kStackListeners> snapshot;
-        for (fl::size i = 0; i < count; ++i) {
+    // Dispatch only needs addresses, not the registry's priority metadata
+    // or vector storage. Capture every address before invoking user code.
+    fl::array<Listener*, kStackListeners> snapshot;
+    fl::size count = 0;
+    {
+        fl::unique_lock<fl::mutex> lock(mListenersMutex);
+        count = mListeners.size();
+        for (fl::size i = 0; i < count && i < kStackListeners; ++i) {
             snapshot[i] = mListeners[i].listener;
         }
+    }
+    if (count <= kStackListeners) {
         for (fl::size i = 0; i < count; ++i) {
             (snapshot[i]->*callback)();
         }
         return;
     }
     // Larger registries retain their dynamically sized snapshot.
-    ListenerList copy = mListeners;
+    ListenerList copy = _copyListeners();
     for (auto &item : copy) {
         (item.listener->*callback)();
     }
@@ -152,7 +161,7 @@ void EngineEvents::_dispatchFrame(void (Listener::*callback)()) FL_NO_EXCEPT {
 void EngineEvents::_onStripAdded(CLEDController *strip, fl::u32 num_leds) FL_NO_EXCEPT {
     // Make the copy of the listener list to avoid issues with listeners being
     // added or removed during the loop.
-    ListenerList copy = mListeners;
+    ListenerList copy = _copyListeners();
     for (auto &item : copy) {
         auto listener = item.listener;
         listener->onStripAdded(strip, num_leds);
@@ -163,7 +172,7 @@ void EngineEvents::_onCanvasUiSet(CLEDController *strip,
                                   const ScreenMap &screenmap) FL_NO_EXCEPT {
     // Make the copy of the listener list to avoid issues with listeners being
     // added or removed during the loop.
-    ListenerList copy = mListeners;
+    ListenerList copy = _copyListeners();
     for (auto &item : copy) {
         auto listener = item.listener;
         listener->onCanvasUiSet(strip, screenmap);
@@ -173,7 +182,7 @@ void EngineEvents::_onCanvasUiSet(CLEDController *strip,
 void EngineEvents::_onExit() FL_NO_EXCEPT {
     // Make the copy of the listener list to avoid issues with listeners being
     // added or removed during the loop.
-    ListenerList copy = mListeners;
+    ListenerList copy = _copyListeners();
     for (auto &item : copy) {
         auto listener = item.listener;
         listener->onExit();

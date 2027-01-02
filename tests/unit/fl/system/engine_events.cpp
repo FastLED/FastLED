@@ -6,6 +6,8 @@
 #include "fl/stl/shared_ptr.h"
 #include "fl/stl/vector.h"
 #include "fl/system/engine_events.h"
+#include "fl/stl/atomic.h"
+#include "fl/stl/thread.h"
 #include "test.h"
 
 using namespace fl;
@@ -156,6 +158,32 @@ FL_TEST_CASE("Frame snapshots preserve callbacks across the stack limit #5384") 
             FL_CHECK_EQ(calls[i], i * 10 + hook);
         }
     }
+}
+
+FL_TEST_CASE("Listeners may be added while another thread renders") {
+    FrameListeners fixture;
+    struct Counter : EngineEvents::Listener {
+        int calls = 0;
+        void onEndShowLeds() FL_NO_EXCEPT override { ++calls; }
+    } always;
+    EngineEvents::Listener others[20];  // Past the inline storage, so the list moves
+    EngineEvents::addListener(&always, -100);
+    fl::atomic<bool> done{false};
+    std::thread adder([&]() {  // okay std namespace
+        for (int round = 0; round < 300; ++round) {
+            for (auto& other : others) EngineEvents::addListener(&other, 5);
+            for (auto& other : others) EngineEvents::removeListener(&other);
+        }
+        done.store(true);
+    });
+    int frames = 0;
+    do {
+        EngineEvents::onEndShowLeds();
+        ++frames;
+    } while (!done.load());
+    adder.join();
+    EngineEvents::removeListener(&always);
+    FL_CHECK_EQ(always.calls, frames);  // Never skipped or called twice
 }
 
 } // FL_TEST_FILE

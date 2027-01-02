@@ -5,6 +5,7 @@
 
 #include "platforms/esp/32/ota_slot_lock.h"
 #include "platforms/esp/32/sntp_lock.h"
+#include "platforms/esp/32/wifi_sta_lock.h"
 #include "platforms/link.h"
 
 #ifdef FL_LINK_HAS_PLATFORM_IMPL
@@ -40,13 +41,17 @@
 #include "fl/log/log.h"
 #include "fl/net/link/link.h"
 #include "fl/net/link/protocol.h"
+#include "fl/net/wifi_portal/protocol.h"
+#include "fl/net/wifi_portal/crypto.h"
 #include "fl/stl/atomic.h"
 #include "fl/stl/compiler_control.h"
 #include "fl/stl/cstring.h"
 #include "fl/stl/move.h"
 #include "fl/stl/mutex.h"
+#include "fl/stl/singleton.h"
 #include "fl/stl/span.h"
 #include "fl/stl/vector.h"
+#include "fl/system/engine_events.h"
 #include "platforms/esp/32/link/root_certs.h"
 #include "platforms/esp/32/net/netif_ip.h"
 
@@ -57,7 +62,8 @@ namespace {
 
 constexpr const char* kDefaultBaseUrl = "https://fastled.dev/api/link/";
 constexpr time_t kMinValidEpoch = 1700000000;  // 2023-11-14 UTC
-constexpr size_t kChunkBytes = 2048;
+constexpr size_t kChunkBytes = 4096;  // Exact SPI flash sector size (halves erase/write pauses)
+constexpr u32 kOtaFrameYieldMs = 28;  // Let 1-2 clean LED frames render between 4 KB flash writes
 constexpr u32 kWorkerStackBytes = 12288;
 constexpr UBaseType_t kWorkerPriority = 1;
 constexpr u8 kEsp32ImageMagic = 0xE9u;
@@ -202,15 +208,125 @@ struct CallbackSet {
     fl::function<void()> before_reboot;
 };
 
+// The OTA slot serializes all writers, and there is only one render loop.
+// Keep one process-lifetime listener so destroying Link in a worker callback
+// cannot invalidate a listener already copied by an EngineEvents dispatch.
+class LedIdleFlashGate : public fl::EngineEvents::Listener {
+  public:
+    LedIdleFlashGate() FL_NO_EXCEPT
+        : mLedsIdleSem(xSemaphoreCreateBinary()),
+          mFlashDoneSem(xSemaphoreCreateBinary()) {
+        // Run after ChannelManager (priority 0) drains async LED buses.
+        fl::EngineEvents::addListener(this, -100);
+    }
+
+    void onBeginFrame() FL_NO_EXCEPT override {
+        if (!mCheckFrame.load(fl::memory_order_acquire)) {
+            return;
+        }
+        {
+            fl::lock_guard<fl::mutex> lock{mMu};
+            if (mState == GateState::HEADLESS) {
+                // Rendering resumed. Synchronize from the next write onward.
+                mState = GateState::IDLE;
+                mCheckFrame.store(false, fl::memory_order_release);
+                return;
+            }
+            if (mState != GateState::REQUESTED) {
+                return;
+            }
+            // Only the renderer drains a stale release, after its previous
+            // wait ended. A back-to-back worker entry cannot steal that wake.
+            xSemaphoreTake(mFlashDoneSem, 0);
+            mState = GateState::PARKED;
+            xSemaphoreGive(mLedsIdleSem);
+        }
+        xSemaphoreTake(mFlashDoneSem, pdMS_TO_TICKS(kMaxFlashHoldMs));
+        fl::lock_guard<fl::mutex> lock{mMu};
+        if (mState == GateState::PARKED) {
+            // Hold timed out. Do not cancel a newer REQUESTED cycle.
+            mState = GateState::IDLE;
+            mCheckFrame.store(false, fl::memory_order_release);
+        }
+    }
+
+    bool enter() FL_NO_EXCEPT {
+        if (!mLedsIdleSem || !mFlashDoneSem) {
+            return false;
+        }
+        {
+            fl::lock_guard<fl::mutex> lock{mMu};
+            if (mState == GateState::HEADLESS) {
+                return false;
+            }
+            xSemaphoreTake(mLedsIdleSem, 0);
+            mState = GateState::REQUESTED;
+            mCheckFrame.store(true, fl::memory_order_release);
+        }
+        xSemaphoreTake(mLedsIdleSem, pdMS_TO_TICKS(kWaitForFrameMs));
+        fl::lock_guard<fl::mutex> lock{mMu};
+        if (mState == GateState::REQUESTED) {
+            // Pay the timeout once, not once per 4 KiB chunk. Leave the
+            // frame check armed so the first subsequent show() re-enables it.
+            mState = GateState::HEADLESS;
+        }
+        return mState == GateState::PARKED;
+    }
+
+    void leave() FL_NO_EXCEPT {
+        fl::lock_guard<fl::mutex> lock{mMu};
+        if (mState == GateState::PARKED) {
+            mState = GateState::IDLE;
+            mCheckFrame.store(false, fl::memory_order_release);
+            xSemaphoreGive(mFlashDoneSem);
+        }
+    }
+
+  private:
+    enum class GateState : u8 { IDLE, REQUESTED, PARKED, HEADLESS };
+    static constexpr u32 kWaitForFrameMs = 80;
+    static constexpr u32 kMaxFlashHoldMs = 350;
+
+    fl::mutex mMu;
+    fl::atomic<bool> mCheckFrame{false};
+    GateState mState = GateState::IDLE;
+    SemaphoreHandle_t mLedsIdleSem;
+    SemaphoreHandle_t mFlashDoneSem;
+};
+
+class ScopedFlashGate {
+  public:
+    ScopedFlashGate() FL_NO_EXCEPT
+        : mSynced(fl::Singleton<LedIdleFlashGate>::instance().enter()) {}
+
+    ~ScopedFlashGate() FL_NO_EXCEPT {
+        if (mSynced) {
+            fl::Singleton<LedIdleFlashGate>::instance().leave();
+        }
+    }
+
+    bool wasSynced() const FL_NO_EXCEPT { return mSynced; }
+
+    ScopedFlashGate(const ScopedFlashGate&) = delete;
+    ScopedFlashGate& operator=(const ScopedFlashGate&) = delete;
+
+  private:
+    bool mSynced;
+};
+
 class ScopedHttpClient {
 public:
     ScopedHttpClient(const char* url, bool use_tls, const char* root_cert_pem,
-                     const char* bearer_header, int timeout_ms) FL_NO_EXCEPT
+                     const char* bearer_header, int timeout_ms,
+                     int rx_buffer_size = 0) FL_NO_EXCEPT
         : mHandle(nullptr) {
         esp_http_client_config_t cfg = {};
         cfg.url = url;
         cfg.timeout_ms = timeout_ms;
         cfg.disable_auto_redirect = true;
+        if (rx_buffer_size > 0) {
+            cfg.buffer_size = rx_buffer_size;
+        }
         if (use_tls) {
             cfg.cert_pem = root_cert_pem ? root_cert_pem
                                          : link_detail::defaultRootCertPem();
@@ -233,8 +349,9 @@ public:
     esp_http_client_handle_t handle() const FL_NO_EXCEPT { return mHandle; }
 
     int postJson(const char* body, size_t body_len, char* reply, size_t reply_cap,
-                 size_t& out_reply_len) FL_NO_EXCEPT {
+                 size_t& out_reply_len, bool& body_complete) FL_NO_EXCEPT {
         out_reply_len = 0;
+        body_complete = false;
         if (!mHandle || !body || !reply || reply_cap == 0) {
             return -1;
         }
@@ -263,27 +380,30 @@ public:
             return status_code;
         }
 
+        // Headers already prove connectivity. Reject an oversized or incomplete
+        // body without turning a successful HTTP exchange into a Wi-Fi fault.
         const bool is_chunked = esp_http_client_is_chunked_response(mHandle);
         if (!is_chunked && static_cast<size_t>(header_len) >= reply_cap) {
-            return -1;
+            return status_code;
         }
         int actual = esp_http_client_read_response(mHandle, reply,
                                                    static_cast<i32>(reply_cap - 1));
         if (actual < 0 || static_cast<size_t>(actual) >= reply_cap) {
-            return -1;
+            return status_code;
         }
         if (!is_chunked && header_len > 0 && actual != header_len) {
-            return -1;
+            return status_code;
         }
         // Reject silently truncated chunked 200 responses.
         if (is_chunked && !esp_http_client_is_complete_data_received(mHandle)) {
             char extra = 0;
             if (esp_http_client_read(mHandle, &extra, 1) > 0 ||
                 !esp_http_client_is_complete_data_received(mHandle)) {
-                return -1;
+                return status_code;
             }
         }
         reply[actual] = '\0';
+        body_complete = true;
         out_reply_len = static_cast<size_t>(actual);
         return status_code;
     }
@@ -300,6 +420,7 @@ struct WorkerContext {
         : mCallbacks(fl::move(cbs)),
           mNvsHandle(0),
           mNvsOpen(false),
+          mHoldsDriver(false),
           mManageWifi(false),
           mUsesTls(true),
           mAllowLan(true),
@@ -326,6 +447,9 @@ struct WorkerContext {
     }
 
     ~WorkerContext() FL_NO_EXCEPT {
+        if (mHoldsDriver) {
+            esp32_wifi_sta::linkStopped();
+        }
         if (mNvsOpen) {
             nvs_close(mNvsHandle);
             mNvsHandle = 0;
@@ -335,6 +459,13 @@ struct WorkerContext {
             vSemaphoreDelete(mExitSem);
             mExitSem = nullptr;
         }
+    }
+
+    /// From here until this context is destroyed, WifiPortal::stop() leaves the
+    /// Wi-Fi driver on.
+    bool holdDriver() FL_NO_EXCEPT {
+        mHoldsDriver = esp32_wifi_sta::linkStarted();
+        return mHoldsDriver;
     }
 
     void setStatus(fl::net::link::Status st) FL_NO_EXCEPT {
@@ -737,6 +868,10 @@ struct WorkerContext {
 
     bool initWifiSta(const char* ssid, const char* wifi_pass,
                      const char* hostname) FL_NO_EXCEPT {
+        esp32_wifi_sta::LinkRadioLock radio;
+        if (!radio) {
+            return false;
+        }
         esp_err_t err = esp_netif_init();
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
             return false;
@@ -781,6 +916,12 @@ struct WorkerContext {
                                              : sizeof(wifi_cfg.sta.password);
                 fl::memcpy(wifi_cfg.sta.password, wifi_pass, copy_pass);
             }
+            // Anti-wedge Eero 6 / multi-BSSID mesh hygiene
+            wifi_cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+            wifi_cfg.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+            wifi_cfg.sta.bssid_set = false;
+            wifi_cfg.sta.pmf_cfg.capable = true;
+            wifi_cfg.sta.pmf_cfg.required = false;
             if (esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg) != ESP_OK) {
                 return false;
             }
@@ -789,6 +930,7 @@ struct WorkerContext {
         if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
             return false;
         }
+        esp_wifi_set_ps(WIFI_PS_NONE);
         esp_wifi_connect();
         return true;
     }
@@ -857,10 +999,70 @@ struct WorkerContext {
         }
     }
 
+    void persistFleetKeyFromJob(const fl::net::link::PollJob& job) FL_NO_EXCEPT {
+        if (!mNvsOpen) {
+            return;
+        }
+        char desired_hex[fl::net::link::kSha256HexLen + 1] = {};
+        const char* token = job.has_fleet_key ? job.fleet_key :
+                            job.has_fleet_token ? job.fleet_token : nullptr;
+        if (!token) return;
+        u8 key[32];
+        if (!fl::net::wifi_portal::deriveFleetKeyFromToken(token, key)) {
+            FL_WARN("[Link] rejected short fleet token");
+            return;
+        }
+        fl::net::wifi_portal::bytesToLowerHex(key, desired_hex);
+        fl::net::wifi_portal::crypto::scrub(key);
+
+        // stop() sets mStopRequested under this lock, so nothing is saved after it
+        // returns. The next poll after a start() brings the key again.
+        fl::lock_guard<fl::mutex> lock{mCommitMu};
+        if (mStopRequested.load()) {
+            fl::net::wifi_portal::crypto::scrub(
+                {static_cast<u8*>(static_cast<void*>(desired_hex)), sizeof(desired_hex)});
+            return;
+        }
+        char existing_hex[fl::net::link::kSha256HexLen + 1] = {};
+        size_t existing_len = sizeof(existing_hex);
+        const bool same =
+            (nvs_get_str(mNvsHandle, "fkey", existing_hex, &existing_len) == ESP_OK &&
+             fl::strcmp(existing_hex, desired_hex) == 0);
+        if (!same) {
+            if (nvs_set_str(mNvsHandle, "fkey", desired_hex) == ESP_OK &&
+                nvs_commit(mNvsHandle) == ESP_OK) {
+                esp32_wifi_sta::notifyFleetKeyChanged();
+            }
+        }
+        volatile char* vp = desired_hex;
+        for (size_t i = 0; i < sizeof(desired_hex); ++i) {
+            vp[i] = '\0';
+        }
+        volatile char* ve = existing_hex;
+        for (size_t i = 0; i < sizeof(existing_hex); ++i) {
+            ve[i] = '\0';
+        }
+    }
+
+    void clearStoredFleetKey() FL_NO_EXCEPT {
+        fl::lock_guard<fl::mutex> lock{mCommitMu};
+        if (!mNvsOpen || mStopRequested.load()) {
+            return;
+        }
+        if (nvs_erase_key(mNvsHandle, "fkey") == ESP_OK &&
+            nvs_commit(mNvsHandle) == ESP_OK) {
+            esp32_wifi_sta::notifyFleetKeyChanged();
+        }
+    }
+
     /// Isolated in a non-inlined frame so poll_url/body/reply stack buffers
     /// unwind completely before applyFirmware() starts a TLS handshake.
-    FL_NO_INLINE bool fetchPollJob(fl::net::link::PollJob& out_job) FL_NO_EXCEPT {
+    FL_NO_INLINE bool fetchPollJob(fl::net::link::PollJob& out_job,
+                                   bool* out_transport_failed = nullptr) FL_NO_EXCEPT {
         out_job = fl::net::link::PollJob{};
+        if (out_transport_failed) {
+            *out_transport_failed = false;
+        }
         char poll_url[256];
         if (!joinUrl(poll_url, sizeof(poll_url), cStrOrEmpty(mBaseUrl), "poll")) {
             return false;
@@ -875,13 +1077,27 @@ struct WorkerContext {
 
         char reply[512];
         size_t reply_len = 0;
+        bool body_complete = false;
         int http_status = ScopedHttpClient(poll_url, mUsesTls,
                                            customCertOrNull(), mBearer, 8000)
-                              .postJson(body, body_len, reply, sizeof(reply), reply_len);
+                              .postJson(body, body_len, reply, sizeof(reply), reply_len,
+                                        body_complete);
 
         if (mStopRequested.load()) {
             return false;
         }
+
+        // Only transport/DNS/TLS errors (http_status <= 0) indicate L3 zombie
+        // Wi-Fi. Any HTTP status (> 0, including 401 unpaired or 5xx broker
+        // errors) proves L3 + TCP + TLS succeeded and must NEVER thrash Wi-Fi!
+        if (http_status <= 0) {
+            if (out_transport_failed) {
+                *out_transport_failed = true;
+            }
+            esp32_wifi_sta::recordLinkPollHealth(false);
+            return false;
+        }
+        esp32_wifi_sta::recordLinkPollHealth(true);
 
         if (http_status == 401) {
             mClaimed.store(false);
@@ -901,10 +1117,16 @@ struct WorkerContext {
                             ScopedHttpClient(claim_url, mUsesTls,
                                              customCertOrNull(), mBearer, 8000)
                                 .postJson(claim_body, claim_len, reply, sizeof(reply),
-                                          claim_reply_len);
-                        if (claim_status == 200) {
+                                          claim_reply_len, body_complete);
+                        if (claim_status == 200 && body_complete) {
                             // Single-use invite consumed; clear from RAM.
                             mInviteCode.clear();
+                            fl::net::link::PollJob claim_meta;
+                            if (claim_reply_len > 0 &&
+                                fl::net::link::parseClaimResponse(reply, claim_reply_len,
+                                                                  claim_meta)) {
+                                persistFleetKeyFromJob(claim_meta);
+                            }
                         } else if (claim_status == 400 || claim_status == 401) {
                             // Permanently invalid/expired/reused invite code.
                             mInviteCode.clear();
@@ -912,11 +1134,14 @@ struct WorkerContext {
                         }
                     }
                 }
+            } else {
+                // Broker rejected device key (unpaired): remove cached fleet key.
+                clearStoredFleetKey();
             }
             return false;
         }
 
-        if (http_status != 200) {
+        if (http_status != 200 || !body_complete) {
             return false;
         }
 
@@ -929,6 +1154,9 @@ struct WorkerContext {
 
         if (!fl::net::link::parsePollResponse(reply, reply_len, out_job)) {
             return false;
+        }
+        if (out_job.has_fleet_key || out_job.has_fleet_token) {
+            persistFleetKeyFromJob(out_job);
         }
         return true;
     }
@@ -973,7 +1201,7 @@ struct WorkerContext {
             url = job.lan;
             use_tls = false;
             auth = nullptr;  // Security rule: never send device key to LAN peer!
-            timeout_ms = 3000;
+            timeout_ms = 8000;
         } else {
             if (!joinUrl(download_url, sizeof(download_url), cStrOrEmpty(mBaseUrl), "download")) {
                 return false;
@@ -981,14 +1209,15 @@ struct WorkerContext {
             url = download_url;
             use_tls = mUsesTls;
             auth = mBearer;
-            timeout_ms = 12000;
+            timeout_ms = 25000;
         }
 
         setStatus(fl::net::link::Status::DOWNLOADING);
         if (mStopRequested.load()) {
             return false;
         }
-        ScopedHttpClient http{url, use_tls, customCertOrNull(), auth, timeout_ms};
+        ScopedHttpClient http{url, use_tls, customCertOrNull(), auth, timeout_ms,
+                              static_cast<i32>(kChunkBytes)};
         if (!http.handle()) {
             return false;
         }
@@ -1033,9 +1262,23 @@ struct WorkerContext {
         bool ok = true;
 
         while (remaining > 0 && !mStopRequested.load()) {
-            const i32 to_read = static_cast<i32>(remaining < kChunkBytes ? remaining : kChunkBytes);
-            int got = esp_http_client_read(http.handle(), block.data(), to_read);
-            if (got <= 0 || got > to_read || mStopRequested.load()) {
+            const size_t want_chunk = (remaining < kChunkBytes) ? static_cast<size_t>(remaining)
+                                                                : kChunkBytes;
+            size_t filled = 0;
+            while (filled < want_chunk && !mStopRequested.load()) {
+                const i32 to_read = static_cast<i32>(want_chunk - filled);
+                int got = esp_http_client_read(http.handle(), block.data() + filled, to_read);
+                if (got <= 0 || got > to_read || mStopRequested.load()) {
+                    ok = false;
+                    break;
+                }
+                filled += static_cast<size_t>(got);
+                // Yield between partial TCP/TLS reads so loopTask renders smoothly on single-core MCUs.
+                if (filled < want_chunk) {
+                    vTaskDelay(1);
+                }
+            }
+            if (!ok || filled == 0) {
                 ok = false;
                 break;
             }
@@ -1064,21 +1307,42 @@ struct WorkerContext {
 #else
                 const size_t ota_begin_size = job.size;
 #endif
-                if (esp_ota_begin(part, ota_begin_size, &slot) != ESP_OK) {
+                esp_err_t begin_err = ESP_OK;
+                {
+                    ScopedFlashGate gate;
+                    begin_err = esp_ota_begin(part, ota_begin_size, &slot);
+                }
+                if (begin_err != ESP_OK) {
                     reportError("esp_ota_begin failed");
                     ok = false;
                     break;
                 }
                 ota_started = true;
             }
-            if (esp_ota_write(slot, block.data(), static_cast<size_t>(got)) != ESP_OK ||
-                sha256Update(&hash_ctx, block.data(), static_cast<size_t>(got)) != 0) {
+            // Hash in RAM BEFORE acquiring the flash gate so LED pause covers ONLY SPI flash write.
+            if (sha256Update(&hash_ctx, block.data(), filled) != 0) {
                 ok = false;
                 break;
             }
-            remaining -= static_cast<u32>(got);
-            written_total += static_cast<u32>(got);
+            esp_err_t write_err = ESP_OK;
+            bool synced_with_leds = false;
+            {
+                ScopedFlashGate gate;
+                synced_with_leds = gate.wasSynced();
+                write_err = esp_ota_write(slot, block.data(), filled);
+            }
+            if (write_err != ESP_OK) {
+                ok = false;
+                break;
+            }
+            remaining -= static_cast<u32>(filled);
+            written_total += static_cast<u32>(filled);
             reportProgress(written_total, job.size);
+            // When an LED animation is actively rendering, yield briefly so 1-2 clean
+            // uninterrupted frames shift onto the strip before the next 4 KB flash write.
+            if (synced_with_leds && remaining > 0) {
+                vTaskDelay(pdMS_TO_TICKS(kOtaFrameYieldMs));
+            }
         }
 
         // For chunked streams, reject oversized payloads carrying trailing bytes.
@@ -1121,17 +1385,27 @@ struct WorkerContext {
             return false;
         }
 
-        if (esp_ota_end(slot) != ESP_OK) {
+        esp_err_t end_err = ESP_OK;
+        {
+            ScopedFlashGate gate;
+            end_err = esp_ota_end(slot);
+        }
+        if (end_err != ESP_OK) {
             reportError("esp_ota_end failed");
             return false;
         }
 
         // Record pending job metadata without overwriting the currently running
         // image's confirmed "id"/"len"/"sha" until the new image actually boots.
-        if (nvs_set_str(mNvsHandle, "pid", job.id) != ESP_OK ||
-            nvs_set_u32(mNvsHandle, "plen", job.size) != ESP_OK ||
-            nvs_set_str(mNvsHandle, "psha", job.sha) != ESP_OK ||
-            nvs_commit(mNvsHandle) != ESP_OK) {
+        bool nvs_ok = false;
+        {
+            ScopedFlashGate gate;
+            nvs_ok = (nvs_set_str(mNvsHandle, "pid", job.id) == ESP_OK &&
+                      nvs_set_u32(mNvsHandle, "plen", job.size) == ESP_OK &&
+                      nvs_set_str(mNvsHandle, "psha", job.sha) == ESP_OK &&
+                      nvs_commit(mNvsHandle) == ESP_OK);
+        }
+        if (!nvs_ok) {
             erasePendingJobNvs();
             reportError("Failed to record pending job state in NVS");
             return false;
@@ -1149,7 +1423,12 @@ struct WorkerContext {
             mCommitting = true;
         }
 
-        if (esp_ota_set_boot_partition(part) != ESP_OK) {
+        esp_err_t boot_err = ESP_OK;
+        {
+            ScopedFlashGate gate;
+            boot_err = esp_ota_set_boot_partition(part);
+        }
+        if (boot_err != ESP_OK) {
             {
                 fl::lock_guard<fl::mutex> lock{mCommitMu};
                 mCommitting = false;
@@ -1171,31 +1450,39 @@ struct WorkerContext {
         return true;
     }
 
-    void pollBrokerOnce() FL_NO_EXCEPT {
-        fl::net::link::PollJob job;
-        if (!fetchPollJob(job)) {
+    FL_NO_INLINE void flushStaForStandaloneRecovery() FL_NO_EXCEPT {
+        // Keep the lock until the last write, so that the portal cannot start a
+        // credential test between this check and the writes.
+        esp32_wifi_sta::LinkRadioLock radio;
+        if (!radio || esp32_wifi_sta::isPortalActive() || esp32_wifi_sta::isPortalStaOwned()) {
             return;
         }
-        // Defer applying a newer OTA job until any startup pending-image hash
-        // has been resolved and the current trial boot's rollback confirmation
-        // and NVS promotion have completed, so the inactive rollback partition
-        // and pending metadata stay intact.
-        if (mPendingPromotion || mPendingHashUnresolved) {
-            return;
+        wifi_config_t cur = {};
+        if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK && cur.sta.ssid[0] != 0u) {
+            cur.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+            cur.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+            cur.sta.bssid_set = false;
+            cur.sta.pmf_cfg.capable = true;
+            cur.sta.pmf_cfg.required = false;
+            esp_wifi_disconnect();
+            esp_wifi_set_storage(WIFI_STORAGE_RAM);
+            esp_wifi_set_config(WIFI_IF_STA, &cur);
+            esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+            esp_wifi_connect();
+        } else {
+            esp_wifi_disconnect();
+            esp_wifi_connect();
         }
-        if (!job.has_job) {
-            mState.markIdle();
-            return;
+        volatile u8* p = static_cast<volatile u8*>(static_cast<void*>(&cur));
+        for (size_t i = 0u; i < sizeof(cur); ++i) {
+            p[i] = 0u;
         }
+    }
 
-        const fl::net::link::JobAction action = mState.evaluateJob(job, mAllowLan);
-        if (action == fl::net::link::JobAction::APPLY_LAN) {
-            bool slot_busy = false;
-            if (!applyFirmware(job, true, &slot_busy) && !slot_busy) {
-                mState.markLanFailed(job.id);
-            }
-        } else if (action == fl::net::link::JobAction::APPLY_RELAY) {
-            applyFirmware(job, false);
+    void connectStaUnlessPortalOwnsIt() FL_NO_EXCEPT {
+        esp32_wifi_sta::LinkRadioLock radio;
+        if (radio && !esp32_wifi_sta::isPortalStaOwned()) {
+            esp_wifi_connect();
         }
     }
 
@@ -1204,22 +1491,27 @@ struct WorkerContext {
         bool wifi_retried_once = false;
         u64 last_wifi_retry_ms = nowMs();
         u64 last_sntp_retry_ms = 0;
+        u64 sntp_wait_start_ms = 0;
         u64 last_poll_ms = 0;
+        u8 consecutive_poll_fails = 0;
 
         while (!mStopRequested.load()) {
             const u64 now = nowMs();
 
             if (!hasIpAddress()) {
                 mConnected.store(false);
+                sntp_wait_start_ms = 0;
+                consecutive_poll_fails = 0;
                 setStatus(fl::net::link::Status::WAITING_NETWORK);
                 if (mStopRequested.load()) {
                     break;
                 }
                 const u32 retry_wait = wifi_retried_once ? mNetworkRetryMs : kInitialWifiRetryMs;
-                if (mManageWifi && (now - last_wifi_retry_ms) >= retry_wait) {
+                if (mManageWifi && !esp32_wifi_sta::isPortalStaOwned() &&
+                    (now - last_wifi_retry_ms) >= retry_wait) {
                     last_wifi_retry_ms = now;
                     wifi_retried_once = true;
-                    esp_wifi_connect();
+                    connectStaUnlessPortalOwnsIt();
                 }
                 vTaskDelay(pdMS_TO_TICKS(250));
                 continue;
@@ -1233,7 +1525,20 @@ struct WorkerContext {
                 if (mStopRequested.load()) {
                     break;
                 }
+                if (sntp_wait_start_ms == 0) {
+                    sntp_wait_start_ms = now;
+                }
                 if (!sntp_started || (now - last_sntp_retry_ms) >= mSntpRetryMs) {
+                    if (sntp_started && (now - sntp_wait_start_ms) >= mSntpRetryMs) {
+                        // Signal sustained SNTP failure so WifiPortal's zombie L3
+                        // watchdog can escalate instead of deadlocking forever.
+                        esp32_wifi_sta::recordLinkPollHealth(false);
+                        if (mManageWifi && !esp32_wifi_sta::isPortalActive() &&
+                            (now - sntp_wait_start_ms) >= (static_cast<u64>(mSntpRetryMs) * 3u)) {
+                            sntp_wait_start_ms = now;
+                            flushStaForStandaloneRecovery();
+                        }
+                    }
                     if (esp32_sntp::tryAcquire(mSntpRetryMs)) {
                         startSntp();
                         esp32_sntp::release(true);
@@ -1244,6 +1549,7 @@ struct WorkerContext {
                 vTaskDelay(pdMS_TO_TICKS(250));
                 continue;
             }
+            sntp_wait_start_ms = 0;
 
             const u32 interval = mState.relayFallback()
                                      ? (mPollIntervalMs < 1500 ? mPollIntervalMs : 1500)
@@ -1257,7 +1563,41 @@ struct WorkerContext {
                     }
                 }
                 if (!mPendingHashUnresolved) {
-                    pollBrokerOnce();
+                    fl::net::link::PollJob job;
+                    bool transport_failed = false;
+                    if (!fetchPollJob(job, &transport_failed)) {
+                        if (transport_failed) {
+                            if (consecutive_poll_fails < 250u) {
+                                ++consecutive_poll_fails;
+                            }
+                            if (mManageWifi && !esp32_wifi_sta::isPortalActive() &&
+                                consecutive_poll_fails >= 6u) {
+                                consecutive_poll_fails = 0;
+                                flushStaForStandaloneRecovery();
+                            }
+                        } else {
+                            // HTTP response received (e.g. 401 unpaired or 5xx): L3 is alive.
+                            consecutive_poll_fails = 0;
+                        }
+                    } else {
+                        consecutive_poll_fails = 0;
+                        if (!mPendingPromotion && !mPendingHashUnresolved) {
+                            if (!job.has_job) {
+                                mState.markIdle();
+                            } else {
+                                const fl::net::link::JobAction action =
+                                    mState.evaluateJob(job, mAllowLan);
+                                if (action == fl::net::link::JobAction::APPLY_LAN) {
+                                    bool slot_busy = false;
+                                    if (!applyFirmware(job, true, &slot_busy) && !slot_busy) {
+                                        mState.markLanFailed(job.id);
+                                    }
+                                } else if (action == fl::net::link::JobAction::APPLY_RELAY) {
+                                    applyFirmware(job, false);
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1299,6 +1639,7 @@ struct WorkerContext {
 
     nvs_handle_t mNvsHandle;
     bool mNvsOpen;
+    bool mHoldsDriver;
     bool mManageWifi;
     bool mUsesTls;
     bool mAllowLan;
@@ -1481,7 +1822,10 @@ private:
         if (!ctx || !ctx->mExitSem) {
             return false;
         }
-
+        if (!ctx->holdDriver()) {
+            ctx->reportError("Wi-Fi is busy; try again");
+            return false;
+        }
         const char* base = options.base_url ? options.base_url : kDefaultBaseUrl;
         if (!fl::net::link::isValidBaseUrl(base, options.allow_insecure_http)) {
             ctx->reportError("Invalid FastLED Link base URL");
@@ -1527,6 +1871,10 @@ private:
         if (!ctx->initIdentity()) {
             return false;
         }
+
+        // Registers once, on whichever task starts Link first. Rendering may go
+        // on meanwhile.
+        (void)fl::Singleton<LedIdleFlashGate>::instance();
 
         // Publish the pending start BEFORE invoking user callbacks so a
         // re-entrant stop() or restart from onStatus(WAITING_NETWORK) observes
