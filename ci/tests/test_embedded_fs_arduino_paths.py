@@ -60,19 +60,29 @@ class File {
     bool writing = false;
     std::size_t offset = 0;
     std::size_t end = 0;
-    std::size_t stored = 0;
+    // Copies of a File share this, as they do in the vendor class.
+    struct Stat { std::size_t size; bool stale; };
+    std::shared_ptr<Stat> stat = std::make_shared<Stat>(Stat{0, false});
 public:
+    // Size of the file on the medium.
+    static std::size_t& stored() { static std::size_t s = 7; return s; }
     // Bytes the medium can hold. Buffered writes succeed past this.
     static std::size_t& capacity() { static std::size_t c = 1000; return c; }
-    static File writable() { File f(false); f.writing = true; return f; }
+    static File writable() { File f(false); f.writing = true; stored() = 0; return f; }
     File() = default;
-    File(bool directory) : valid(true), directory(directory) {}
+    File(bool directory) : valid(true), directory(directory) { stat->size = stored(); }
     explicit operator bool() const { return valid; }
     bool isDirectory() const { return directory; }
-    void close() { valid = false; }
-    // Like arduino-esp32: written bytes do not count until they are flushed.
-    std::size_t size() const { return directory ? 0 : writing ? stored : 7; }
-    void flush() { stored = end < capacity() ? end : capacity(); }
+    void close() { flush(); valid = false; }
+    // Like arduino-esp32: written bytes do not count until they are flushed, and
+    // only a write, not a flush, makes size() look at the medium again.
+    std::size_t size() const {
+        if (stat->stale) { stat->size = stored(); stat->stale = false; }
+        return directory ? 0 : stat->size;
+    }
+    void flush() {
+        if (valid && writing) stored() = end < capacity() ? end : capacity();
+    }
     std::size_t position() const { return offset; }
     std::size_t available() const { return valid ? size() - offset : 0; }
     bool seek(std::size_t position) { offset = position; return valid; }
@@ -84,7 +94,7 @@ public:
     }
     std::size_t write(const unsigned char*, std::size_t count) {
         if (!valid || !writing) return 0;
-        offset += count; if (offset > end) end = offset;
+        stat->stale = true; offset += count; if (offset > end) end = offset;
         return count;
     }
 };
@@ -174,6 +184,10 @@ def test_arduino_storage_paths_and_writes(
         ' if (file->write("x", 1) != 0 || !file->has_error()) return 11;\n'
         " out->close();\n"
         " if (out->has_error()) return 12;\n"
+        f' auto sized = fs->openWrite("{path}");\n'
+        ' if (sized->write("abcdef", 6) != 6 || sized->size() != 6) return 15;\n'
+        " sized->close();\n"
+        " if (sized->has_error()) return 16;\n"
         # The device fills up with bytes still in the vendor's buffer.
         f' auto full = fs->openWrite("{path}");\n'
         " File::capacity() = 4;\n"
