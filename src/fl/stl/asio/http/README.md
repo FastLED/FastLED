@@ -144,6 +144,7 @@ void loop() {
     // at most every 2 seconds.
     if (!client.isConnected() && now - lastAttempt > 2000) {
         lastAttempt = now;
+        client.update(now);  // registers the disconnect before reconnecting
         client.connect();
     }
     client.update(now);

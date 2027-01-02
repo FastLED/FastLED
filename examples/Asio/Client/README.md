@@ -73,6 +73,14 @@ uv run python examples/Asio/Client/test_server.py
 
 The snippets use `https://`, which works in the WASM build. Native builds have no TLS, so change the URLs to `http://` there (see [Custom Headers](#custom-headers)).
 
+Two WASM limits affect these snippets:
+
+- A failed fetch resolves with a response whose status is 0. It does not reject,
+  so `.catch_()` does not run. Check `response.ok()` as well.
+- Every successful response is labelled `text/html`, so `is_json()` is false even
+  for JSON, and approaches 3 and 4 skip their parsing. Parse `response.text()`
+  with `fl::json::parse()` there instead.
+
 ### APPROACH 1: Promise-based (.then/.catch)
 
 JavaScript-like async pattern with method chaining:
@@ -82,6 +90,8 @@ fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("h
 promise.then([](const fl::net::http::Response& response) {
     if (response.ok()) {
         FL_WARN("Success: " << response.text());
+    } else {
+        FL_WARN("Failed: " << response.status() << " " << response.text());
     }
 }).catch_([](const fl::task::Error& error) {
     FL_WARN("Error: " << error.message);
@@ -101,9 +111,10 @@ Synchronous-style code that blocks until completion:
 fl::task::Promise<fl::net::http::Response> promise = fl::net::http::fetch_get("https://fastled.io");
 fl::task::PromiseResult<fl::net::http::Response> result = fl::task::await_top_level(promise);
 
-if (result.ok()) {
-    const fl::net::http::Response& response = result.value();
-    FL_WARN("Success: " << response.text());
+if (result.ok() && result.value().ok()) {
+    FL_WARN("Success: " << result.value().text());
+} else if (result.ok()) {
+    FL_WARN("Failed: " << result.value().status() << " " << result.value().text());
 } else {
     FL_WARN("Error: " << result.error_message());
 }
@@ -265,14 +276,14 @@ if (!result.ok()) {
 ```cpp
 fl::net::http::FetchOptions opts("");
 opts.header("Authorization", "Bearer test-token")
-    .header("X-Custom", "value")
-    .timeout(10000);  // 10 seconds
+    .header("X-Custom", "value");
 
 fl::net::http::fetch_get("http://api.example.com/data", opts);
 ```
 
-Custom headers and the timeout work in native builds only. The WASM build
-ignores both: it fetches the URL with the browser's defaults.
+Custom headers work in native builds only: the WASM build fetches the URL with
+the browser's defaults. `timeout()` has no effect in either build. Native
+requests always allow 5 seconds to connect and 5 seconds between received data.
 
 **Native builds have no TLS.** An `https://` URL is not rejected; the request is
 sent unencrypted. Use `http://` URLs there, and send only test tokens: anyone on

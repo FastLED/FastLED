@@ -675,6 +675,7 @@ void loop() {
     uint32_t now = millis();
     if (!transport->isConnected() && now - lastAttempt > 2000) {
         lastAttempt = now;
+        transport->update(now);  // registers the disconnect before reconnecting
         transport->connect();
     }
     transport->update(now);

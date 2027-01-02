@@ -463,7 +463,9 @@ Pick the narrowest validation level that proves the claim:
   low-memory echo. This proves build, deploy, reset, serial, and minimal RPC.
 - **Basic features:** use existing special modes such as `--simd`,
   `--coroutine`, `--ieee754`, `--net`, `--ota`, `--ble`, or a direct
-  `RpcClient` call to a bound method listed by `rpc.discover`.
+  `RpcClient` call to a bound method listed by `rpc.discover`. Low-memory
+  firmware does not include `rpc.discover`: read its `remote.bind` calls in
+  `examples/AutoResearch/AutoResearchLowMemory.h` instead.
 - **Driver behavior:** use `bash autoresearch <board> --<driver>` and let the
   host generate JSON-RPC `runSingleTest` / `runParallelTest` commands.
 - **Public FastLED API behavior:** route through the user-facing API under test
