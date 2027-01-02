@@ -198,10 +198,12 @@ bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
     state.sta_requested = true;
     // Disconnect events are optional when idle or still joining. STOP/START
     // gives every replacement a netif teardown and one ordered join trigger.
-    u16 inactive = 0;
+    i8 power = 0;
     wifi_mode_t oldMode = WIFI_MODE_NULL;
     (void)esp_wifi_get_mode(&oldMode);
-    const bool wasRunning = esp_wifi_get_inactive_time(WIFI_IF_STA, &inactive) == ESP_OK;
+    const bool wasRunning = esp_wifi_get_max_tx_power(&power) == ESP_OK;
+    const bool hadAp = wasRunning && (oldMode == WIFI_MODE_AP || oldMode == WIFI_MODE_APSTA);
+    state.ap_active = state.ap_active || hadAp;
     const bool hadSta = wasRunning && (oldMode == WIFI_MODE_STA || oldMode == WIFI_MODE_APSTA);
     if (hadSta) {
         fl::unique_lock<fl::mutex> lock(state.mMutex);
@@ -320,12 +322,20 @@ void stop() FL_NO_EXCEPT {
     }
     state.sta_requested = false;
     state.ap_active = false;
-    u16 inactive = 0;
-    if (esp_wifi_get_inactive_time(WIFI_IF_STA, &inactive) == ESP_OK) {
+    i8 power = 0;
+    wifi_mode_t mode = WIFI_MODE_NULL;
+    (void)esp_wifi_get_mode(&mode);
+    const bool expectStaStop = esp_wifi_get_max_tx_power(&power) == ESP_OK &&
+        (mode == WIFI_MODE_STA || mode == WIFI_MODE_APSTA);
+    if (expectStaStop) {
         fl::unique_lock<fl::mutex> lock(state.mMutex);
         state.mJoin.expectStop();
     }
-    (void)esp_wifi_stop();
+    const esp_err_t stopError = esp_wifi_stop();
+    if (expectStaStop && stopError != ESP_OK) {
+        fl::unique_lock<fl::mutex> lock(state.mMutex);
+        --state.mJoin.mPendingStops;
+    }
     (void)applyMode();
     state.driver_started = false;
     // Release the interfaces too, as Arduino's WiFi.mode(WIFI_OFF) does. The RMT

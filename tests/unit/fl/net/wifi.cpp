@@ -131,6 +131,25 @@ FL_TEST_CASE("wifi stop boundary separates external and replacement events") {
     FL_REQUIRE_TRUE(join.started());
 }
 
+FL_TEST_CASE("wifi failed and AP-only teardown reject stale station events") {
+    using fl::net::wifi::Status;
+    fl::platforms::WifiStaJoin join;
+    join.begin();
+    join.failed();
+    --join.mPendingStarts;
+    join.associated();
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    join.stop(); // AP-only: no station STOP event is promised.
+    FL_CHECK_FALSE(join.started()); // A later external station can start.
+    join.associated();
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+    join.begin();
+    join.expectStop();
+    FL_CHECK_FALSE(join.started()); // Never join before the old STOP boundary.
+}
+
 FL_TEST_CASE("wifi stub: status is UNSUPPORTED and calls are safe no-ops") {
     using namespace fl::net::wifi;
 

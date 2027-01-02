@@ -39,7 +39,7 @@ struct WifiStaJoin {
             return false;
         }
         --mPendingStarts;
-        return mRequested && mPendingStarts == 0 &&
+        return mRequested && mPendingStops == 0 && mPendingStarts == 0 &&
             mStatus == net::wifi::Status::CONNECTING;
     }
 
@@ -77,6 +77,8 @@ struct WifiStaJoin {
     }
 
     void failed() FL_NO_EXCEPT {
+        mBlocked = true;
+        mAssociated = false;
         mPreparing = false;
         mRequested = false;
         mStatus = net::wifi::Status::FAILED;
