@@ -563,8 +563,9 @@ def _reclaim_stale_port_locks(ports: "list[str]") -> bool:
     the daemon drops the stale entry; the lock is daemon-held state, not
     anything at the device. See FastLED/fbuild#1429.
 
-    Called before any client connects, so restarting cannot pull a live
-    session out from under one. Returns whether a restart was performed, and
+    Called before any client of this run connects, and skipped while the
+    daemon serves anybody else, so restarting cannot pull a live session out
+    from under one. Returns whether a restart was performed, and
     says so on stdout: needing this is worth seeing, not smoothing away.
     """
     locked: list[str] = []
@@ -572,6 +573,16 @@ def _reclaim_stale_port_locks(ports: "list[str]") -> bool:
         if port and _port_is_locked(port):
             locked.append(port)
     if not locked:
+        return False
+    from ci.util.fbuild_runner import daemon_used_by_others, get_fbuild_executable
+
+    fbuild_exe = get_fbuild_executable()
+    if fbuild_exe and daemon_used_by_others(fbuild_exe, ports):
+        # A restart would end other agents' serial sessions and deploys.
+        print(
+            f"  Port(s) {', '.join(locked)} still held, but the fbuild daemon is "
+            f"in use by others; not restarting it"
+        )
         return False
     print(
         f"  Port(s) {', '.join(locked)} held by the fbuild daemon for an exited "

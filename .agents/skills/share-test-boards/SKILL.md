@@ -65,6 +65,10 @@ FBUILD_LEASE_ID=<lease_id> bash autoresearch ...
 fbuild deploy ... --lease-id <lease_id>   # also: reset, monitor
 ```
 
+A `--net-peer` run sends that one id to both boards. Lease only the main board
+and claim the companion on the message board; if the companion has a lease of
+its own, its deploy is refused.
+
 A lease only stops tools that go through fbuild. `esptool`, pyserial and the
 chip detection in `bash autoresearch` ignore it, which is why step 2 comes first.
 
@@ -72,7 +76,8 @@ chip detection in `bash autoresearch` ignore it, which is why step 2 comes first
 are both set, `bash autoresearch` restarts the shared daemon to apply them. It
 skips that while `fbuild daemon locks` shows another port or a build in use;
 the deploy still works then, but can be slower. Older checkouts always restart
-it, so agree a time first if yours does.
+it, so agree a time first if yours does. A `--net-peer` run that finds its own
+ports stuck follows the same rule.
 
 ## 4. Wait your turn
 

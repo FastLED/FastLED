@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from ci.autoresearch import net
 from ci.util import fbuild_runner, serial_interface
 
 
@@ -84,6 +85,7 @@ LOCKS_IDLE = "Port Locks: (none)\nProject Locks: (none)\n"
 LOCKS_OWN = "Port Locks:\n  OWN [HELD] open=true\nProject Locks: (none)\n"
 LOCKS_OTHER = "Port Locks:\n  OTHER [HELD] open=true\nProject Locks: (none)\n"
 LOCKS_BUILD = "Port Locks: (none)\nProject Locks:\n  /some/project [HELD]\n"
+LOCKS_FINISHED = "Port Locks: (none)\nProject Locks:\n  /some/project [FREE]\n"
 
 
 @pytest.mark.parametrize(
@@ -91,6 +93,7 @@ LOCKS_BUILD = "Port Locks: (none)\nProject Locks:\n  /some/project [HELD]\n"
     [
         (LOCKS_IDLE, True),
         (LOCKS_OWN, True),
+        (LOCKS_FINISHED, True),
         ("daemon is not running\n", True),
         (LOCKS_OTHER, False),
         (LOCKS_BUILD, False),
@@ -121,3 +124,31 @@ def test_p4_deploy_never_stops_a_daemon_others_use(
     except _Stop:
         pass
     assert (["daemon", "stop"] in ran) is stops
+
+
+@pytest.mark.parametrize(
+    ("locks", "restarts"), [(LOCKS_OWN, True), (LOCKS_OTHER, False)]
+)
+def test_reclaiming_ports_never_stops_a_daemon_others_use(
+    monkeypatch: pytest.MonkeyPatch, locks: str, restarts: bool
+) -> None:
+    calls: list[str] = []
+
+    class _Runner:
+        @staticmethod
+        def run(_command: list[str], **_kwargs: object) -> types.SimpleNamespace:
+            return types.SimpleNamespace(stdout=locks, stderr="", returncode=0)
+
+    monkeypatch.setattr(fbuild_runner, "get_fbuild_executable", lambda: "fbuild")
+    monkeypatch.setattr(fbuild_runner, "RunningProcess", _Runner)
+    monkeypatch.setattr(net, "_port_is_locked", lambda port: port == "OWN")
+    monkeypatch.setattr(
+        fbuild_runner.Daemon, "stop", staticmethod(lambda: calls.append("stop"))
+    )
+    monkeypatch.setattr(
+        fbuild_runner.Daemon,
+        "ensure_running",
+        staticmethod(lambda: calls.append("start")),
+    )
+    assert net._reclaim_stale_port_locks(["OWN", "PEER"]) is restarts
+    assert calls == (["stop", "start"] if restarts else [])

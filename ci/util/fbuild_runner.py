@@ -685,8 +685,11 @@ def board_lease_id() -> str | None:
     return os.environ.get("FBUILD_LEASE_ID", "").strip() or None
 
 
-def daemon_used_by_others(fbuild_exe: str, own_port: str | None) -> bool:
-    """True if the shared daemon is serving another port or a running build."""
+def daemon_used_by_others(fbuild_exe: str, own_ports: list[str]) -> bool:
+    """True if the shared daemon is serving another port or a running build.
+
+    Finished builds stay listed for a while as ``[FREE]``; they don't count.
+    """
     result = RunningProcess.run(
         [fbuild_exe, "daemon", "locks"],
         capture_output=True,
@@ -697,15 +700,10 @@ def daemon_used_by_others(fbuild_exe: str, own_port: str | None) -> bool:
     stdout = cast(str | None, result.stdout) or ""
     stderr = cast(str | None, result.stderr) or ""
     lines = f"{stdout}\n{stderr}".splitlines()
-    for index, line in enumerate(lines):
+    for line in lines:
         words = line.split()
-        if "[HELD]" in words and words[0] != own_port:
+        if "[HELD]" in words and words[0] not in own_ports:
             return True
-        if line.startswith("Project Locks:") and "(none)" not in line:
-            if line.partition(":")[2].strip() or any(
-                later.strip() for later in lines[index + 1 :]
-            ):
-                return True
     return False
 
 
@@ -784,7 +782,9 @@ def run_fbuild_deploy(
             if not env.get(name):
                 env[name] = "0"
                 force_restart_daemon = True
-    if force_restart_daemon and daemon_used_by_others(fbuild_exe, upload_port):
+    if force_restart_daemon and daemon_used_by_others(
+        fbuild_exe, [upload_port] if upload_port else []
+    ):
         # Stopping it would end other agents' serial sessions and deploys.
         # Without the settings a stalled native write only costs time: fbuild
         # falls back to esptool.
