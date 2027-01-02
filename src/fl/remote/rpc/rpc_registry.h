@@ -71,6 +71,23 @@ struct RpcEntry {
 };
 
 // =============================================================================
+// RpcSlot - What the method table stores for each method
+// =============================================================================
+
+#if FL_PLATFORM_HAS_LARGE_MEMORY
+// A pointer, never null. An entry is over 300 bytes: with the entries inside,
+// the table for 120 methods was one block of 96 KB, half of it empty (#5803).
+using RpcSlot = fl::shared_ptr<RpcEntry>;
+// A call keeps its entry alive, so that a method may unbind or replace itself.
+using RpcSlotRef = RpcSlot;
+inline const RpcEntry& entryOf(const RpcSlot& slot) FL_NO_EXCEPT { return *slot; }
+#else
+using RpcSlot = RpcEntry;
+using RpcSlotRef = const RpcEntry&;
+inline const RpcEntry& entryOf(const RpcSlot& slot) FL_NO_EXCEPT { return slot; }
+#endif
+
+// =============================================================================
 // makeJsonRpcError - Helper to create JSON-RPC error responses
 // =============================================================================
 

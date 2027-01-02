@@ -2956,6 +2956,32 @@ FL_TEST_CASE("ChannelDriverPARLIO - the next piece is queued before the last one
     mock.setDmaAllocationLimit(0);
 }
 
+FL_TEST_CASE("ChannelDriverPARLIO - the refill timer is made before the first buffer (#5803)") {
+    // The ESP timer behind the refill is never freed. Made at the first frame
+    // in pieces, when memory is short, it stayed in the middle of the heap.
+    auto& mock = ParlioPeripheralMock::instance();
+    {
+        resetMockFull();
+        fl::ChannelDriverPARLIO driver;
+        const FrameResult frame = sendFrame(driver, 1, 100 * 3);
+        FL_CHECK_EQ(frame.errors, 0);
+        FL_CHECK_EQ(frame.transfers, size_t(1));
+        FL_CHECK_EQ(mock.getBuffersBeforeRefillCallback(), size_t(0));
+    }
+    {
+        resetMockFull();
+        fl::ChannelDriverPARLIO driver;
+        driver.enqueue(fl::ChannelData::create(
+            SpiChipsetConfig{11, 10, SpiEncoder::apa102(6000000)}, fl::vector_psram<u8>(400)));
+        driver.show();
+        for (int i = 0; i < 100 && mock.getTransmitCount() == 0; ++i) {
+            (void)driver.poll();
+        }
+        FL_CHECK_EQ(mock.getTransmitCount(), size_t(1));
+        FL_CHECK_EQ(mock.getBuffersBeforeRefillCallback(), size_t(0));
+    }
+}
+
 FL_TEST_CASE("ChannelDriverPARLIO - a frame whose next piece is late ends with an error") {
     resetMockFull();
     auto& mock = ParlioPeripheralMock::instance();

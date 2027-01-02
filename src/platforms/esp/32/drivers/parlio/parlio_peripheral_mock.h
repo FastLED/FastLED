@@ -203,6 +203,10 @@ public:
 
     virtual size_t getActiveDmaAllocationCount() const FL_NO_EXCEPT = 0;
 
+    /// @brief DMA buffers allocated since reset() before setRefillCallback()
+    /// was first called
+    virtual size_t getBuffersBeforeRefillCallback() const FL_NO_EXCEPT = 0;
+
     //-------------------------------------------------------------------------
     // Waveform Capture (for validation)
     //-------------------------------------------------------------------------
