@@ -98,8 +98,7 @@ bool FileSystem::begin(FsImplPtr platform_filesystem) FL_NO_EXCEPT {
     if (!mFs) {
         return false;
     }
-    mFs->begin();
-    return true;
+    return mFs->begin();
 }
 
 Fled FileSystem::loadFled(const char *path) FL_NO_EXCEPT {
@@ -179,6 +178,9 @@ fl::ifstream FileSystem::openRead(const char *path) FL_NO_EXCEPT {
         return fl::ifstream();
     }
     return fl::ifstream(mFs->openRead(path));
+}
+filebuf_ptr FileSystem::openWrite(const char *path) FL_NO_EXCEPT {
+    return mFs ? mFs->openWrite(path) : filebuf_ptr();
 }
 Video FileSystem::openVideo(const char *path, fl::size pixelsPerFrame, float fps,
                             fl::size nFrameHistory) FL_NO_EXCEPT {

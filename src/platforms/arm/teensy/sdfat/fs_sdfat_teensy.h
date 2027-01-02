@@ -32,6 +32,7 @@ class SdFatFileHandle : public filebuf {
   private:
     sdfat::SdFile mFile;
     fl::string mPath;
+    bool mWriteFailed = false;
 
   public:
     SdFatFileHandle(sdfat::SdFile file, const char *path)
@@ -60,9 +61,9 @@ class SdFatFileHandle : public filebuf {
     using filebuf::read;
 
     fl::size_t write(const char *data, fl::size_t count) FL_NO_EXCEPT override {
-        FASTLED_UNUSED(data);
-        FASTLED_UNUSED(count);
-        return 0;
+        const fl::size_t done = mFile.write(data, count);
+        mWriteFailed = mWriteFailed || done != count;
+        return done;
     }
 
     fl::size_t tell() FL_NO_EXCEPT override {
@@ -95,10 +96,12 @@ class SdFatFileHandle : public filebuf {
         return self->mFile.available() <= 0;
     }
 
-    bool has_error() const override { return false; }
-    void clear_error() override {}
-    int error_code() const override { return 0; }
-    const char *error_message() const override { return "No error"; }
+    bool has_error() const override { return mWriteFailed; }
+    void clear_error() override { mWriteFailed = false; }
+    int error_code() const override { return mWriteFailed ? 1 : 0; }
+    const char *error_message() const override {
+        return mWriteFailed ? "SD card write failed" : "No error";
+    }
 };
 
 class FsSdFatTeensy : public FsImpl {
@@ -127,6 +130,17 @@ class FsSdFatTeensy : public FsImpl {
 
         sdfat::SdFile file;
         if (!file.open(path, O_READ)) {
+            return filebuf_ptr();
+        }
+        return fl::make_shared<SdFatFileHandle>(fl::move(file), path);
+    }
+
+    filebuf_ptr openWrite(const char *path) FL_NO_EXCEPT override {
+        if (!mBegun || !sdfat_state().begun) {
+            return filebuf_ptr();
+        }
+        sdfat::SdFile file;
+        if (!file.open(path, O_RDWR | O_CREAT | O_TRUNC)) {
             return filebuf_ptr();
         }
         return fl::make_shared<SdFatFileHandle>(fl::move(file), path);

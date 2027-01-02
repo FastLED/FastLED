@@ -77,6 +77,7 @@ class LittleFsFileHandle : public filebuf {
     File _file;
     string _path;
     ArduinoEmbeddedToken _mount;
+    bool mWriteFailed = false;
 
   public:
     LittleFsFileHandle(File file, const char *path, ArduinoEmbeddedToken mount) FL_NO_EXCEPT
@@ -107,11 +108,10 @@ class LittleFsFileHandle : public filebuf {
     using filebuf::read;
 
     fl::size_t write(const char *data, fl::size_t count) FL_NO_EXCEPT override {
-        // Read-only, matching the SD backend. Sketches needing to write
-        // should drive the platform LittleFS API directly.
-        FASTLED_UNUSED(data);
-        FASTLED_UNUSED(count);
-        return 0;
+        const fl::size_t done =
+            _file.write(reinterpret_cast<const u8 *>(data), count); // ok reinterpret cast
+        mWriteFailed = mWriteFailed || done != count;
+        return done;
     }
 
     fl::size_t tell() FL_NO_EXCEPT override {
@@ -143,10 +143,12 @@ class LittleFsFileHandle : public filebuf {
         return f.available() <= 0;
     }
 
-    bool has_error() const FL_NO_EXCEPT override { return false; }
-    void clear_error() FL_NO_EXCEPT override {}
-    int error_code() const FL_NO_EXCEPT override { return 0; }
-    const char *error_message() const FL_NO_EXCEPT override { return "No error"; }
+    bool has_error() const FL_NO_EXCEPT override { return mWriteFailed; }
+    void clear_error() FL_NO_EXCEPT override { mWriteFailed = false; }
+    int error_code() const FL_NO_EXCEPT override { return mWriteFailed ? 1 : 0; }
+    const char *error_message() const FL_NO_EXCEPT override {
+        return mWriteFailed ? "LittleFS write failed" : "No error";
+    }
 };
 
 class FsLittleFs : public FsImpl {
@@ -162,6 +164,15 @@ class FsLittleFs : public FsImpl {
     void end() FL_NO_EXCEPT override { _lifetime.end(); }
 
     filebuf_ptr openRead(const char *name) FL_NO_EXCEPT override {
+        return open(name, "r");
+    }
+
+    filebuf_ptr openWrite(const char *name) FL_NO_EXCEPT override {
+        return open(name, "w");
+    }
+
+  private:
+    filebuf_ptr open(const char *name, const char *mode) FL_NO_EXCEPT {
         if (!_lifetime.ready() || !name || !*name) return filebuf_ptr();
         string normalized;
         const char *vendorPath = name;
@@ -172,7 +183,7 @@ class FsLittleFs : public FsImpl {
             if (normalized.size() != fl::strlen(name) + 1) return filebuf_ptr();
             vendorPath = normalized.c_str();
         }
-        File file = LittleFS.open(vendorPath, "r");
+        File file = LittleFS.open(vendorPath, mode);
         if (!file) {
             return filebuf_ptr();
         }
