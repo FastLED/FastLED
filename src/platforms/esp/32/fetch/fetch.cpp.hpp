@@ -1,5 +1,5 @@
-#include "platforms/esp/32/fetch.h"
-
+#include "platforms/esp/32/esp_fetch_backend.h"
+#include "platforms/esp/32/fetch/esp_fetch_rules.hpp"
 #ifdef FL_FETCH_HAS_ESP_BACKEND
 #include "fl/net/http/fetch_worker.h"
 #include "fl/net/http/certificate_dates.h"
@@ -17,6 +17,7 @@
 #include <mbedtls/ssl.h>
 #include <mbedtls/version.h>
 #include <time.h>
+#include <errno.h>
 #if defined(CONFIG_MBEDTLS_CERTIFICATE_BUNDLE) && CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
 #include <esp_crt_bundle.h>
 #endif
@@ -92,9 +93,11 @@ class EspFetchBackendImpl {
     template<unsigned Index> static esp_err_t attach_bundle(void* arg) FL_NO_EXCEPT {
         auto* conf = static_cast<mbedtls_ssl_config*>(arg);
         if (!conf) return ESP_FAIL;
-#if MBEDTLS_VERSION_MAJOR < 3
-        // IDF 4.4 has no HTTP-client version selector. Set TLS 1.2 directly.
+#if MBEDTLS_VERSION_NUMBER < 0x03020000
+        // Old SDKs have no HTTP-client version selector. Require TLS 1.2.
         mbedtls_ssl_conf_min_version(conf, MBEDTLS_SSL_MAJOR_VERSION_3, MBEDTLS_SSL_MINOR_VERSION_3);
+#else
+        mbedtls_ssl_conf_min_tls_version(conf, MBEDTLS_SSL_VERSION_TLS1_2);
 #endif
         // IDF ignores attach's return, so leave fatal denial on any failure.
         mbedtls_ssl_conf_verify(conf, deny_verify, nullptr);
@@ -125,19 +128,7 @@ class EspFetchBackendImpl {
 
     static esp_err_t event(esp_http_client_event_t* event) FL_NO_EXCEPT {
         auto& ctx = *static_cast<Context*>(event->user_data);
-        auto& state = ctx.result;
-        if (state.cancelled.load() || state.expired(fl::millis())) return ESP_FAIL;
-        if (event->event_id == HTTP_EVENT_ON_HEADER) {
-            if (!event->header_key || !event->header_value) { state.fail("Invalid response header"); return ESP_FAIL; }
-            fl::string key(event->header_key), value(event->header_value);
-            if (key.size() != fl::strlen(event->header_key) || value.size() != fl::strlen(event->header_value)) {
-                state.fail("Response header allocation failed"); return ESP_FAIL;
-            }
-            if (!state.header(key, value)) return ESP_FAIL;
-        } else if (event->event_id == HTTP_EVENT_ON_DATA) {
-            if (!state.append(fl::span<const char>(static_cast<const char*>(event->data), event->data_len))) return ESP_FAIL;
-        }
-        return state.error ? ESP_FAIL : ESP_OK;
+        return detail::esp_fetch_event<HTTP_EVENT_ON_HEADER, HTTP_EVENT_ON_DATA>(ctx.result, event, fl::millis());
     }
 
     // Owns the ESP-IDF handle on the worker stack, including early returns.
@@ -159,6 +150,37 @@ class EspFetchBackendImpl {
         return ESP_OK;
     }
 
+    struct BodyTransport {
+        esp_http_client_handle_t client;
+        int last_errno = 0, last_read = 0;
+        int tls_error = 0, tls_flags = 0;
+        esp_err_t transport_error = ESP_OK;
+        explicit BodyTransport(esp_http_client_handle_t handle) FL_NO_EXCEPT : client(handle) {}
+        fl::u32 now() const FL_NO_EXCEPT { return fl::millis(); }
+        bool complete() const FL_NO_EXCEPT { return esp_http_client_is_complete_data_received(client); }
+        void timeout(fl::u32 ms) FL_NO_EXCEPT { esp_http_client_set_timeout_ms(client, static_cast<fl::i32>(ms)); }
+        int read() FL_NO_EXCEPT {
+            char byte;
+            errno = 0;
+            int received = esp_http_client_read(client, &byte, 1);
+            last_errno = errno;
+            last_read = received;
+            return received;
+        }
+        bool retry() const FL_NO_EXCEPT {
+            // New IDF returns its explicit EAGAIN code on a poll timeout;
+            // 4.4 returns zero with errno unchanged. Neither is EOF proof.
+            return detail::esp_fetch_read_retry(last_read, last_errno,
+                ESP_ERR_HTTP_EAGAIN, EAGAIN, ETIMEDOUT);
+        }
+        void close() FL_NO_EXCEPT {
+            // Closing destroys the TLS context, so collect its diagnostics first.
+            if (last_read < 0 && !retry())
+                transport_error = last_tls_error(client, &tls_error, &tls_flags, 0);
+            esp_http_client_close(client);
+        }
+    };
+
     static void perform(Context& ctx) FL_NO_EXCEPT {
         using namespace fl::net::http::detail;
         bool bundle = false;
@@ -171,10 +193,10 @@ class EspFetchBackendImpl {
 #endif
         const char* prerequisite = fetch_prerequisite(ctx.url.https, network,
             ::time(nullptr) >= 1700000000, bundle, true);
-        if (prerequisite) { ctx.result.fail(prerequisite); ctx.result.finish(0, false); return; }
+        if (prerequisite) { ctx.result.fail(prerequisite); ctx.result.finish(0, false, fl::millis()); return; }
         if (!ctx.url.valid() || !valid_request(ctx.options, ctx.url.address)) {
             ctx.result.fail(ctx.url.error ? ctx.url.error : "Invalid request fields");
-            ctx.result.finish(0, false); return;
+            ctx.result.finish(0, false, fl::millis()); return;
         }
         esp_http_client_method_t method = HTTP_METHOD_GET;
         struct Method { const char* name; esp_http_client_method_t value; };
@@ -185,24 +207,37 @@ class EspFetchBackendImpl {
         for (const auto& item : methods) {
             if (ctx.options.method == item.name) { method = item.value; found = true; break; }
         }
-        if (!found) { ctx.result.fail("Unsupported ESP HTTP method"); ctx.result.finish(0, false); return; }
+        if (!found) { ctx.result.fail("Unsupported ESP HTTP method"); ctx.result.finish(0, false, fl::millis()); return; }
+        const size_t tx_size = detail::esp_fetch_tx_size(ctx.options, ctx.url);
+        if (!tx_size) {
+            ctx.result.fail("Request line plus longest header exceeds 16 KiB ESP TX limit");
+            ctx.result.finish(0, false, fl::millis()); return;
+        }
         esp_http_client_config_t cfg = {};
+        cfg.buffer_size_tx = static_cast<fl::i32>(tx_size);
         cfg.url = ctx.url.address.c_str();
         cfg.method = method;
         cfg.disable_auto_redirect = true;
         cfg.skip_cert_common_name_check = false;
-        cfg.timeout_ms = static_cast<fl::i32>(ctx.result.timeout);
+        const fl::u32 now = fl::millis();
+        if (ctx.result.expired(now) || ctx.result.cancelled.load()) {
+            ctx.result.fail("Request cancelled or timed out");
+            ctx.result.finish(0, false, now); return;
+        }
+        cfg.timeout_ms = static_cast<fl::i32>(ctx.result.timeout - (now - ctx.result.start));
         cfg.event_handler = event;
         cfg.user_data = &ctx; // synchronous perform; ctx is owned throughout
 #if defined(CONFIG_MBEDTLS_CERTIFICATE_BUNDLE) && CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
         if (ctx.url.https) cfg.crt_bundle_attach = ctx.slot_index == 0 ? attach_bundle<0> : attach_bundle<1>;
 #endif
-        // IDF >=5 exposes a version selector; attach sets the minimum on IDF 4.4.
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+        // tls_version first shipped in 5.2, with a 5.1.5 backport.
+        // attach_bundle also enforces the minimum on older mbedTLS 2 and 3.
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 2, 0) || \
+    (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 1, 5) && ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 2, 0))
         cfg.tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_2;
 #endif
         Client client{cfg};
-        if (!client.handle) { ctx.result.fail(ctx.url.https ? "HTTPS needs more free memory" : "HTTP client allocation failed"); ctx.result.finish(0, false); return; }
+        if (!client.handle) { ctx.result.fail(ctx.url.https ? "HTTPS needs more free memory" : "HTTP client allocation failed"); ctx.result.finish(0, false, fl::millis()); return; }
         bool configured = true;
         for (const auto& h : ctx.options.headers) {
             if (!reserved_header(h.first) && esp_http_client_set_header(client.handle, h.first.c_str(), h.second.c_str()) != ESP_OK)
@@ -210,19 +245,64 @@ class EspFetchBackendImpl {
         }
         if (!ctx.options.body.empty() && esp_http_client_set_post_field(client.handle,
                 ctx.options.body.c_str(), static_cast<fl::i32>(ctx.options.body.size())) != ESP_OK) configured = false;
-        if (!configured) { ctx.result.fail("Request allocation failed"); ctx.result.finish(0, false); return; }
-        esp_err_t status = esp_http_client_perform(client.handle);
+        if (!configured) { ctx.result.fail("Request allocation failed"); ctx.result.finish(0, false, fl::millis()); return; }
+        // Explicit I/O keeps transport lifetime on this task and lets the
+        // worker observe cancellation between bounded reads. Event callbacks
+        // collect data but never close a client underneath the SDK parser.
+        esp_err_t status = esp_http_client_open(client.handle,
+            static_cast<fl::i32>(ctx.options.body.size()));
+        size_t written = 0;
+        while (status == ESP_OK && !ctx.result.error && written < ctx.options.body.size()) {
+            const fl::u32 tick = fl::millis();
+            if (ctx.result.cancelled.load()) ctx.result.fail("Request cancelled");
+            if (ctx.result.expired(tick)) ctx.result.fail("Request timeout");
+            if (ctx.result.error) break;
+            esp_http_client_set_timeout_ms(client.handle,
+                static_cast<fl::i32>(ctx.result.timeout - (tick - ctx.result.start)));
+            size_t count = ctx.options.body.size() - written;
+            if (count > 512) count = 512;
+            int sent = esp_http_client_write(client.handle, ctx.options.body.c_str() + written,
+                static_cast<fl::i32>(count));
+            if (sent <= 0) { status = ESP_ERR_HTTP_WRITE_DATA; break; }
+            written += static_cast<size_t>(sent);
+        }
+        if (status == ESP_OK && !ctx.result.error) {
+            const fl::u32 tick = fl::millis();
+            if (ctx.result.cancelled.load()) ctx.result.fail("Request cancelled");
+            if (ctx.result.expired(tick)) ctx.result.fail("Request timeout");
+            if (!ctx.result.error) {
+                esp_http_client_set_timeout_ms(client.handle,
+                    static_cast<fl::i32>(ctx.result.timeout - (tick - ctx.result.start)));
+                if (esp_http_client_fetch_headers(client.handle) < 0) status = ESP_ERR_HTTP_FETCH_HEADER;
+            }
+        }
         int code = esp_http_client_get_status_code(client.handle);
         bool no_body = ctx.result.head || code == 204 || code == 304;
-        int tls_error = 0, tls_flags = 0;
-        int transport_error = status;
-        if (status != ESP_OK) {
+        bool complete = false;
+        int body_tls_error = 0, body_tls_flags = 0;
+        int body_transport_error = 0;
+        if (status == ESP_OK && !ctx.result.error) {
+            ctx.result.check_body_length(code);
+            if (no_body) complete = !ctx.result.error;
+            else {
+                BodyTransport transport{client.handle};
+                complete = detail::esp_fetch_read_body(ctx.result, transport);
+                body_tls_error = transport.tls_error;
+                body_tls_flags = transport.tls_flags;
+                body_transport_error = transport.transport_error;
+                if (body_tls_error || body_tls_flags ||
+                    (body_transport_error != ESP_OK && body_transport_error != ESP_FAIL)) status = ESP_FAIL;
+            }
+        }
+        int tls_error = body_tls_error, tls_flags = body_tls_flags;
+        int transport_error = body_transport_error ? body_transport_error : status;
+        if (status != ESP_OK && !body_tls_error && !body_tls_flags && !body_transport_error) {
             esp_err_t last = last_tls_error(client.handle, &tls_error, &tls_flags, 0);
             if (last != ESP_OK && last != ESP_FAIL) transport_error = last;
         }
         ctx.result.finish_transport(code,
-            status == ESP_OK && (no_body || esp_http_client_is_complete_data_received(client.handle)),
-            status == ESP_OK ? nullptr : esp_fetch_error(transport_error, tls_error, tls_flags));
+            status == ESP_OK && complete,
+            status == ESP_OK ? nullptr : esp_fetch_error(transport_error, tls_error, tls_flags), fl::millis());
     }
 
     static void worker(void* arg) FL_NO_EXCEPT {
@@ -333,7 +413,7 @@ public:
             free->task = nullptr;
             ctx->bootstrap.reset();
             ctx->result.fail(ctx->url.https ? "HTTPS needs more free memory" : "Fetch worker allocation failed");
-            ctx->result.finish(0, false);
+            ctx->result.finish(0, false, fl::millis());
             ctx->result.exited.store(true);
         }
         return promise;

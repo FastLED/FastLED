@@ -15,6 +15,7 @@
 #include "fl/net/http/certificate_dates.h"
 #include "fl/stl/asio/http/server.h"
 #include "fl/task/executor.h"
+#include "fl/system/engine_events.h"
 
 FL_TEST_FILE(FL_FILEPATH) {
 
@@ -355,6 +356,68 @@ FL_TEST_CASE("fetch portable URL and security prerequisites") {
     }
 }
 
+FL_TEST_CASE("fetch authority stops before query") {
+    fl::net::http::detail::FetchUrl url("example.com:8443?q=1#private");
+    FL_CHECK_TRUE(url.valid());
+    FL_CHECK_EQ(url.port, 8443);
+    FL_CHECK_EQ(url.path, "/?q=1");
+    FL_CHECK_EQ(url.address, "https://example.com:8443/?q=1");
+}
+
+FL_TEST_CASE("fetch manager tracks requests and engine frames deliver once") {
+    using namespace fl::net::http;
+    fl::HttpServer server;
+    server.get("/", [](const fl::http_request&) { return fl::http_response::ok("ok"); });
+    FL_REQUIRE_TRUE(server.start(kPort));
+    FetchManager::instance().update();
+    const auto before = fetch_active_requests();
+    auto promise = fetch_get("http://localhost:48917/");
+    FL_CHECK_EQ(fetch_active_requests(), before + 1);
+    int deliveries = 0;
+    promise.then([&deliveries](const Response&) { ++deliveries; });
+    for (int i = 0; i < 5000 && !promise.is_completed(); ++i) {
+        server.update();
+        fl::EngineEvents::onEndFrame();
+    }
+    FL_REQUIRE_TRUE(promise.is_resolved());
+    fl::EngineEvents::onEndFrame();
+    FL_CHECK_EQ(deliveries, 1);
+    FL_CHECK_EQ(fetch_active_requests(), before);
+}
+
+FL_TEST_CASE("fetch HEAD and 304 permit representation length above body limit") {
+    for (bool head : {false, true}) {
+        fl::net::http::detail::FetchWorker state(0, 5000);
+        state.head = head;
+        FL_CHECK_TRUE(state.header("Content-Length", "65537"));
+        state.finish(head ? 200 : 304, true, 0);
+        FL_CHECK_TRUE(state.error == nullptr);
+    }
+}
+
+FL_TEST_CASE("fetch worker status text and collected headers survive finish") {
+    fl::net::http::detail::FetchWorker state(0, 5000);
+    FL_REQUIRE_TRUE(state.header("X-Tag", "kept"));
+    state.finish(404, true, 0);
+    FL_CHECK_EQ(state.response.status_text(), "Not Found");
+    FL_REQUIRE_TRUE(state.response.get_header("x-tag").has_value());
+    FL_CHECK_EQ(state.response.get_header("x-tag").value(), "kept");
+}
+
+FL_TEST_CASE("fetch completed work is not timed out by delayed delivery") {
+    fl::net::http::detail::FetchWorker state(0, 5);
+    state.finish(204, true, 0);
+    auto promise = fl::task::Promise<fl::net::http::Response>::create();
+    FL_REQUIRE_TRUE(state.deliver(promise, 10));
+    FL_CHECK_TRUE(promise.is_resolved());
+    fl::net::http::detail::FetchWorker late(0, 5);
+    late.finish(204, true, 5);
+    auto timed_out = fl::task::Promise<fl::net::http::Response>::create();
+    FL_REQUIRE_TRUE(late.deliver(timed_out, 10));
+    FL_REQUIRE_TRUE(timed_out.is_rejected());
+    FL_CHECK_EQ(timed_out.error().message, "Request timeout");
+}
+
 FL_TEST_CASE("ESP fetch classifies transport failures without SDK mocks") {
     using namespace fl::net::http::detail;
     for (int tls : {-0x7F00, -0x2880, -0x0010, -0x3F90, -0x006a, -0x3400,
@@ -378,21 +441,21 @@ FL_TEST_CASE("ESP fetch classifies transport failures without SDK mocks") {
 FL_TEST_CASE("ESP fetch transport failure precedes missing headers framing") {
     using namespace fl::net::http::detail;
     FetchWorker failed(0, 5000);
-    failed.finish_transport(0, false, "Cannot connect");
+    failed.finish_transport(0, false, "Cannot connect", 0);
     FL_CHECK_EQ(failed.error, "Cannot connect");
     FetchWorker callback(0, 5000);
     callback.fail("Invalid response header");
-    callback.finish_transport(0, false, "Cannot connect");
+    callback.finish_transport(0, false, "Cannot connect", 0);
     FL_CHECK_EQ(callback.error, "Invalid response header");
     FetchWorker date(0, 5000);
     date.fail("Certificate expired");
-    date.finish_transport(0, false, "Certificate rejected");
+    date.finish_transport(0, false, "Certificate rejected", 0);
     FL_CHECK_EQ(date.error, "Certificate expired");
     FetchWorker missing(0, 5000);
-    missing.finish_transport(0, true, nullptr);
+    missing.finish_transport(0, true, nullptr, 0);
     FL_CHECK_EQ(missing.error, "Missing HTTP status");
     FetchWorker unframed(0, 5000);
-    unframed.finish_transport(200, true, nullptr);
+    unframed.finish_transport(200, true, nullptr, 0);
     FL_CHECK_EQ(unframed.error, "Response requires Content-Length or chunked framing");
 }
 
@@ -402,22 +465,23 @@ FL_TEST_CASE("fetch worker framing size cancellation and loop handoff") {
     FetchWorker state(0, 5000);
     FL_CHECK_TRUE(state.header("Content-Length", "5"));
     FL_CHECK_TRUE(state.append(fl::span<const char>("hello", 5)));
-    state.finish(200, true);
+    state.finish(200, true, 0);
     auto promise = fl::task::Promise<Response>::create();
     FL_CHECK_FALSE(promise.is_completed()); // worker never owns a promise
     FL_CHECK_TRUE(state.deliver(promise, 1));
-    FL_CHECK_TRUE(promise.is_resolved());
+    FL_REQUIRE_TRUE(promise.is_resolved());
     FL_CHECK_EQ(promise.value().text(), "hello");
     FetchWorker truncated(0, 5000);
     FL_CHECK_TRUE(truncated.header("content-length", "6"));
     FL_CHECK_TRUE(truncated.append(fl::span<const char>("hello", 5)));
-    truncated.finish(200, false);
+    truncated.finish(200, false, 0);
     FL_CHECK_TRUE(truncated.error != nullptr);
     FetchWorker conflict(0, 5000);
     FL_CHECK_TRUE(conflict.header("content-length", "5"));
     FL_CHECK_FALSE(conflict.header("transfer-encoding", "chunked"));
     FetchWorker oversized(0, 5000);
-    FL_CHECK_FALSE(oversized.header("content-length", "65537"));
+    FL_CHECK_TRUE(oversized.header("content-length", "65537"));
+    FL_CHECK_FALSE(oversized.check_body_length(200));
     FetchWorker limit(0, 5000);
     fl::string body(65536, 'x');
     FL_CHECK_TRUE(limit.append(fl::span<const char>(body.c_str(), body.size())));
@@ -481,7 +545,7 @@ FL_TEST_CASE("fetch admission retains two workers through cancellation and DNS t
     FL_CHECK_TRUE(worker.cancelled.load());
     FL_CHECK_FALSE(worker.done.load()); // simulated DNS is still stuck
     FL_CHECK_EQ(admission.acquire(), -1); // timeout does not release its stack
-    worker.finish(0, false);
+    worker.finish(0, false, 105);
     admission.release(0); // release only after the worker has returned
     FL_CHECK_EQ(admission.acquire(), 0);
     admission.release(-1);
@@ -497,9 +561,9 @@ FL_TEST_CASE("fake fetch transport publishes only to the loop and survives a dro
         void poll(FetchWorker& state) {
             if (step++ == 0) return; // DNS has not returned
             if (!state.header("Content-Length", "2") || !state.append(fl::span<const char>("ok", 2))) {
-                state.finish(0, false); return;
+                state.finish(0, false, 0); return;
             }
-            state.finish(200, true);
+            state.finish(200, true, 0);
         }
     } transport;
     auto worker = fl::make_shared<FetchWorker>(0, 5000);
@@ -531,7 +595,7 @@ FL_TEST_CASE("fetch poll never releases a request before delivering its result")
         fl::atomic<bool> go{false};
         fl::thread worker([&state, &go]() {
             while (!go.load()) {}
-            state.finish(204, true);
+            state.finish(204, true, 0);
             state.exited.store(true);
         });
         go.store(true);

@@ -17,6 +17,15 @@
 /// up to about 25 ms at a time until it is done, and a request takes 1 to 5
 /// seconds. Raise timeout() if loop() itself is busy for most of each frame.
 ///
+/// ESP32 sizes its transmit buffer from the request line plus the longest
+/// header (including SDK headers), with 64 bytes of margin and a 512-byte
+/// minimum. Requests needing more than 16 KiB are rejected with
+/// "Request line plus longest header exceeds 16 KiB ESP TX limit".
+/// The worker checks cancellation/deadlines between body reads, with idle body
+/// reads capped at 250 ms. Callbacks never close the transport while its parser
+/// is active. Connect, response-header parsing and DNS remain SDK-controlled;
+/// an unfinished SDK call keeps its worker slot until it returns.
+///
 /// **WASM Optimization:** On WASM platforms, `delay()` automatically pumps all async tasks 
 /// (fetch, timers, etc.) in 1ms intervals, making delay time useful for processing async operations.
 ///
@@ -145,12 +154,8 @@ public:
     void set_status_text(const fl::string& status_text) FL_NO_EXCEPT { mStatusText = status_text; }
     void set_text(const fl::string& body) FL_NO_EXCEPT { mBody = body; }  // Backward compatibility
     void set_body(const fl::string& body) FL_NO_EXCEPT { mBody = body; }
-    void set_body(fl::string&& body) FL_NO_EXCEPT { mBody = fl::move(body); }
-    bool try_set_header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT {
-        fl::string copy(value);
-        if (copy.size() != value.size()) return false;
-        return mHeaders.try_set(name, fl::move(copy));
-    }
+    void set_body(fl::string&& body) FL_NO_EXCEPT;
+    bool try_set_header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT;
     void set_header(const fl::string& name, const fl::string& value) FL_NO_EXCEPT {
         if (!mHeaders.try_set(name, fl::string(value))) return;
     }
@@ -179,10 +184,21 @@ private:
     static fl::string get_default_status_text(int status) FL_NO_EXCEPT {  // okay static in header
         switch (status) {
             case 200: return "OK";
+            case 201: return "Created";
+            case 202: return "Accepted";
+            case 204: return "No Content";
+            case 301: return "Moved Permanently";
+            case 302: return "Found";
+            case 303: return "See Other";
+            case 304: return "Not Modified";
+            case 307: return "Temporary Redirect";
+            case 308: return "Permanent Redirect";
             case 400: return "Bad Request";
             case 401: return "Unauthorized";
             case 403: return "Forbidden";
             case 404: return "Not Found";
+            case 408: return "Request Timeout";
+            case 429: return "Too Many Requests";
             case 500: return "Internal Server Error";
             case 501: return "Not Implemented";
             case 502: return "Bad Gateway";
