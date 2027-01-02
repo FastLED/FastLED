@@ -324,6 +324,7 @@ ParlioEngine::ParlioEngine() FL_NO_EXCEPT
       mTimingT2Ns(0),
       mTimingT3Ns(0),
       mAllowWave3(true),
+      mAllowGaps(true),
       mResetUs(0),
       mUseWave3(false),
       mClockFreqHz(8000000),
@@ -1362,7 +1363,8 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
                           mTimingT2Ns == timing.t2_ns &&
                           mTimingT3Ns == timing.t3_ns &&
                           mResetUs == timing.reset_us &&
-                          mAllowWave3 == timing.allow_wave3);
+                          mAllowWave3 == timing.allow_wave3 &&
+                          mAllowGaps == timing.allow_gaps);
     if (mInitialized && mPeripheral && mPeripheral->isInitialized() && config_matches) {
         // Config matches but check if this frame needs different ring buffers
         bool ring_reallocated = false;
@@ -1490,6 +1492,7 @@ bool ParlioEngine::initializeForLaneBytes(size_t dataWidth,
     mTimingT2Ns = timing.t2_ns;
     mTimingT3Ns = timing.t3_ns;
     mAllowWave3 = timing.allow_wave3;
+    mAllowGaps = timing.allow_gaps;
     mResetUs = timing.reset_us;
 
     // Validate data width
@@ -1857,13 +1860,13 @@ bool ParlioEngine::beginTransmission(const u8* scratchBuffer,
     // between transfers (#5860). Allow 7.1 us margin. Check the actual
     // slot after allocation fallback, before submitting any data.
     // A reset of 0 means the chip's value is not specified: send it.
+    // Some chips latch in such a pause whatever reset is configured (#5956).
     constexpr u32 kMinStreamingResetUs = 50;
-    if (mEncodingMode == EncodingMode::CLOCKLESS && mResetUs != 0 &&
-        mResetUs < kMinStreamingResetUs &&
-        !fitsOneRingBuffer(mLaneStride)) {
-        FL_ERROR("PARLIO: frame not sent, " << mResetUs
-                 << " us reset is too short for gaps between DMA transfers; "
-                    "the frame must fit one DMA buffer");
+    const bool short_reset = mResetUs != 0 && mResetUs < kMinStreamingResetUs;
+    if (mEncodingMode == EncodingMode::CLOCKLESS &&
+        (!mAllowGaps || short_reset) && !fitsOneRingBuffer(mLaneStride)) {
+        FL_ERROR("PARLIO: frame not sent, this chipset can latch in the gaps "
+                    "between DMA transfers; the frame must fit one DMA buffer");
         return false;
     }
 

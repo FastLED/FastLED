@@ -330,6 +330,7 @@ private:
     u32 mTimingT2Ns;
     u32 mTimingT3Ns;
     bool mAllowWave3;  ///< False if the chipset datasheet rules out wave3
+    bool mAllowGaps;   ///< False if the chipset latches during a pause between transfers
     u32 mResetUs;  // Reset time in microseconds
 
     // Only the selected encoding table is live between initializations.

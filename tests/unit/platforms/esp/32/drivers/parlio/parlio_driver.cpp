@@ -26,6 +26,7 @@
 #include "fl/stl/cstddef.h"
 #include "fl/stl/new.h"
 #include "fl/channels/data.h"
+#include "fl/channels/slim_bridge_controller.h"
 #include "fl/channels/config.h"
 #include "fl/channels/wave3.h"
 #include "fl/channels/wave8.h"
@@ -2878,9 +2879,10 @@ FL_TEST_CASE("ChannelDriverPARLIO - TM1812 must fit one transfer") {
     fl::ChannelDriverPARLIO driver;
     const auto timing = fl::makeTimingConfig<fl::TIMING_TM1812_RGBWW_800KHZ>();
     size_t bytes = 120000;
-    FL_SUBCASE("same waveform with a shorter reset") {
+    FL_SUBCASE("same waveform on a chip that tolerates pauses") {
         auto longer = timing;
         longer.reset_us = 50;
+        longer.allow_gaps = true;
         FL_CHECK_GT(sendFrame(driver, 1, bytes, longer).transfers, size_t(1));
     }
     FL_SUBCASE("no contiguous DMA block") {
@@ -2897,6 +2899,21 @@ FL_TEST_CASE("ChannelDriverPARLIO - TM1812 must fit one transfer") {
     FL_CHECK_EQ(small.errors, 0);
 }
 
+// allow_gaps alone must reconfigure the engine: two timings that differ in
+// nothing else may not share a cached setting.
+FL_TEST_CASE("ChannelDriverPARLIO - a change of allow_gaps alone is applied") {
+    resetMockFull();
+    fl::ChannelDriverPARLIO driver;
+    const auto gapless = fl::makeTimingConfig<fl::TIMING_TM1809_800KHZ>();
+    auto tolerant = gapless;
+    tolerant.allow_gaps = true;
+    FL_CHECK_GT(sendFrame(driver, 1, 120000, tolerant).transfers, size_t(1));
+
+    const auto rejected = sendFrame(driver, 1, 120000, gapless);
+    FL_CHECK_EQ(rejected.transfers, size_t(0));
+    FL_CHECK_EQ(rejected.errors, 1);
+}
+
 // A reset time of 0 means that the chip's value is not specified. Such a strip
 // must be sent, not refused as if it latched at once.
 FL_TEST_CASE("ChannelDriverPARLIO - an unspecified reset time may use several transfers") {
@@ -2910,6 +2927,33 @@ FL_TEST_CASE("ChannelDriverPARLIO - an unspecified reset time may use several tr
     FL_CHECK(frame.ready);
     FL_CHECK_EQ(frame.bytes, fl::detail::ParlioEngine::calculatorFor(1, timing)
                                  .dmaBufferSize(120000, timing.reset_us));
+}
+
+// addLeds<TM1809/TM1812/TM1804> raises the reset time to its 280 us WAIT_TIME,
+// but these chips latch after a pause of a few us (#5956).
+struct Tm1809DriverTraits {
+    static fl::IChannelDriver& instance() {
+        static fl::ChannelDriverPARLIO driver;
+        return driver;
+    }
+    static void registerWithManager() {}
+};
+
+FL_TEST_CASE("ChannelDriverPARLIO - addLeds TM1809 timing must fit one transfer") {
+    resetMockFull();
+    fl::ChannelDriverPARLIO driver;
+    static fl::SlimBridgeController<1, fl::TIMING_TM1809_800KHZ, RGB, 280,
+                                    Tm1809DriverTraits> controller;
+    const auto timing = controller.channelData()->getTiming();
+    FL_REQUIRE_EQ(timing.reset_us, fl::u32(280));
+
+    const auto rejected = sendFrame(driver, 1, 120000, timing);
+    FL_CHECK_EQ(rejected.transfers, size_t(0));
+    FL_CHECK_EQ(rejected.errors, 1);
+
+    const auto small = sendFrame(driver, 1, 120, timing);
+    FL_CHECK_EQ(small.transfers, size_t(1));
+    FL_CHECK_EQ(small.errors, 0);
 }
 
 FL_TEST_CASE("ChannelDriverPARLIO - smaller pieces are used when the usual ones are not free") {
