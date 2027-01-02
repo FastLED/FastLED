@@ -496,5 +496,5 @@ FL_TEST_CASE("fill_rainbow has no isolated off-colour pixel (issue #668)") {
 
 // Planted fault (#4543): only the Windows compile sees this. Do not merge.
 #ifdef _WIN32
-static_assert(false, "planted Windows-only fault");
+FL_STATIC_ASSERT(false, "planted Windows-only fault");
 #endif

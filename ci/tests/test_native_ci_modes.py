@@ -430,6 +430,20 @@ def test_only_a_passed_windows_compile_passes_and_is_recorded(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs a CI step in bash")
+@pytest.mark.parametrize(("hosted", "full", "used"), WINDOWS_MODES)
+def test_a_windows_compile_that_should_have_run_never_reads_skipped(
+    tmp_path: Path, hosted: bool, full: bool, used: str
+) -> None:
+    """Neither step ran, and no `if` gives a reason: say so, do not pass it."""
+    ids = {step["id"] for step in native_steps().values() if "id" in step}
+    outcomes = dict.fromkeys(ids, "success")
+    outcomes |= {"run_windows_beside": "", "run_windows": "skipped"}
+    code, table = _report(tmp_path, _context(outcomes, hosted=hosted, full=full))
+    row = next(line for line in table.splitlines() if "Windows build" in line)
+    assert code != 0 and "skipped" not in row, used
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a CI step in bash")
 def test_a_windows_compile_with_nothing_to_do_reads_skipped(tmp_path: Path) -> None:
     ids = {step["id"] for step in native_steps().values() if "id" in step}
     outcomes = dict.fromkeys(ids, "success")
