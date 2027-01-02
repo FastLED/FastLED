@@ -14,6 +14,7 @@ from pathlib import Path
 from running_process import RunningProcess
 
 from ci.rpc_client import RpcClient, RpcError, RpcTimeoutError
+from ci.util.fbuild_runner import lease_cli_args
 from ci.util.serial_interface import create_serial_interface
 
 
@@ -44,6 +45,7 @@ async def reset_board(environment: str, port: str, project: Path) -> None:
     """Reset the board. ``project`` must hold the platformio.ini that defines
     ``environment``; the root one covers only a few of the supported boards."""
     command = ["fbuild", "reset", str(project), "-e", environment, "-p", port]
+    command += lease_cli_args()
     for attempt in range(12):
         result = RunningProcess.run(
             command,

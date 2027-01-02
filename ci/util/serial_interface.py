@@ -20,7 +20,7 @@ from typing import Protocol, runtime_checkable
 
 import serial as pyserial
 
-from ci.util.fbuild_runner import ensure_fbuild_daemon
+from ci.util.fbuild_runner import board_lease_id, ensure_fbuild_daemon
 from ci.util.global_interrupt_handler import handle_keyboard_interrupt
 
 
@@ -156,6 +156,7 @@ class FbuildSerialAdapter:
             "baud_rate": baud_rate,
             "auto_reconnect": auto_reconnect,
             "verbose": verbose,
+            "lease_id": board_lease_id(),
         }
         self._monitor = self._new_monitor()
         self._executor = ThreadPoolExecutor(max_workers=1)
@@ -408,6 +409,7 @@ class NativeFbuildSerialAdapter:
             "baud_rate": baud_rate,
             "auto_reconnect": auto_reconnect,
             "verbose": verbose,
+            "lease_id": board_lease_id(),
         }
         self._monitor = self._new_monitor()
         self._pending_lines: deque[str] = deque()

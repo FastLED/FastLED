@@ -52,6 +52,7 @@ from ci.rpc_client import (
 )
 from ci.util.blocker_alert import blocker_alert
 from ci.util.crash_trace_decoder import CrashTraceDecoder
+from ci.util.fbuild_runner import lease_cli_args
 from ci.util.global_interrupt_handler import (
     handle_keyboard_interrupt,
     is_interrupted,
@@ -3689,6 +3690,7 @@ def _build_and_deploy_nxplpc(
     ]
     if upload_port:
         deploy_cmd += ["--port", upload_port]
+    deploy_cmd += lease_cli_args()
     if verbose:
         deploy_cmd.append("--verbose")
     result = RunningProcess.run(deploy_cmd, env=env, cwd=str(build_dir))

@@ -49,6 +49,7 @@
 | Debugging a C++ crash | `agents/docs/debugging.md` |
 | PCH failures: `redefinition of` / `redefines default argument` in a PCH header, stale `test_pch.h.pch`, tests that only pass after `--clean` | `/pch-debug` skill (probe before cleaning; never add include guards to hide it) |
 | Investigating binary size / flash bloat | `agents/docs/binary-size-analysis.md` |
+| Using any attached board (probe, reset, flash, serial) while other agents may be on it | `/share-test-boards` skill (`.agents/skills/share-test-boards/SKILL.md`): check who holds it, take a lease that names you, find and contact the holder, release |
 | Landing a platform fix that was tested on a real board, without waiting for CI | `/attest-platform-fix` skill (`.agents/skills/attest-platform-fix/SKILL.md`): build and deploy from Linux through fbuild, pass on the board, record the proof on the PR, then merge past the queue |
 | Counting instructions/cycles on ESP32 RISC-V (C3/C6/H2), judging a per-change optimisation | `/esp-perf-counters` skill (`.agents/skills/esp-perf-counters/SKILL.md`): accept per-change wins on instruction count, not wall time |
 | Checking or ingesting colour-profile artifacts | `agents/docs/color-profile-artifacts.md` (freshness findings are **status, not errors** — exempt from the fix-immediately policy; ingest only on explicit maintainer request) |

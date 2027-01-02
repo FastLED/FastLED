@@ -21,6 +21,8 @@ from typing import Any
 
 from fbuild.api import SerialMonitor
 
+from ci.util.fbuild_runner import board_lease_id
+
 
 class TestPhase(Enum):
     """Test execution phase."""
@@ -130,6 +132,7 @@ class AutoResearchAgent:
             baud_rate=baudrate,
             auto_reconnect=True,
             verbose=False,
+            lease_id=board_lease_id(),
         )
         self._monitor.__enter__()  # Manual context manager entry
         self.timeout = timeout
