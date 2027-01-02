@@ -23,10 +23,11 @@ struct BridgeState {
     u32 portal_sta_owned;
     u32 packed_health;
     u32 fleet_generation;
+    u32 links;
 };
 
 BridgeState& bridge() FL_NO_EXCEPT {
-    static BridgeState sState = {0u, 0u, 1u, 0u};
+    static BridgeState sState = {0u, 0u, 1u, 0u, 0u};
     return sState;
 }
 
@@ -58,6 +59,18 @@ void setPortalStaOwned(bool owned) FL_NO_EXCEPT {
 
 bool isPortalStaOwned() FL_NO_EXCEPT {
     return __atomic_load_n(&bridge().portal_sta_owned, __ATOMIC_ACQUIRE) != 0u;
+}
+
+void linkStarted() FL_NO_EXCEPT {
+    __atomic_add_fetch(&bridge().links, 1u, __ATOMIC_ACQ_REL);
+}
+
+void linkStopped() FL_NO_EXCEPT {
+    __atomic_sub_fetch(&bridge().links, 1u, __ATOMIC_ACQ_REL);
+}
+
+bool isLinkActive() FL_NO_EXCEPT {
+    return __atomic_load_n(&bridge().links, __ATOMIC_ACQUIRE) != 0u;
 }
 
 void recordLinkPollHealth(bool healthy) FL_NO_EXCEPT {

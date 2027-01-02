@@ -30,6 +30,11 @@ bool isPortalActive() FL_NO_EXCEPT;
 void setPortalStaOwned(bool owned) FL_NO_EXCEPT;
 bool isPortalStaOwned() FL_NO_EXCEPT;
 
+// Link uses the Wi-Fi driver from start to worker exit. Balanced calls.
+void linkStarted() FL_NO_EXCEPT;
+void linkStopped() FL_NO_EXCEPT;
+bool isLinkActive() FL_NO_EXCEPT;
+
 void recordLinkPollHealth(bool healthy) FL_NO_EXCEPT;
 u32 currentLinkPollHealthSeq() FL_NO_EXCEPT;
 bool consumeLinkPollHealth(u32& last_seen_seq, bool& out_healthy) FL_NO_EXCEPT;

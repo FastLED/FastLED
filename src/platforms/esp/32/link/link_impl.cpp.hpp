@@ -443,9 +443,11 @@ struct WorkerContext {
         mBearer[0] = '\0';
         mPendingJobId[0] = '\0';
         mPendingJobSha[0] = '\0';
+        esp32_wifi_sta::linkStarted();  // WifiPortal::stop() leaves the driver on
     }
 
     ~WorkerContext() FL_NO_EXCEPT {
+        esp32_wifi_sta::linkStopped();
         if (mNvsOpen) {
             nvs_close(mNvsHandle);
             mNvsHandle = 0;
