@@ -85,6 +85,10 @@ LOCKS_IDLE = "Port Locks: (none)\nProject Locks: (none)\n"
 LOCKS_OWN = "Port Locks:\n  OWN [HELD] open=true\nProject Locks: (none)\n"
 LOCKS_OTHER = "Port Locks:\n  OTHER [HELD] open=true\nProject Locks: (none)\n"
 LOCKS_BUILD = "Port Locks: (none)\nProject Locks:\n  /some/project [HELD]\n"
+LOCKS_ATTACH = (
+    "Port Locks: (none)\nPending Serial Attaches:\n"
+    "  #1 port={} client=peer age=0s\nProject Locks: (none)\n"
+)
 LOCKS_FINISHED = "Port Locks: (none)\nProject Locks:\n  /some/project [FREE]\n"
 
 
@@ -95,7 +99,10 @@ LOCKS_FINISHED = "Port Locks: (none)\nProject Locks:\n  /some/project [FREE]\n"
         (LOCKS_IDLE, True),
         (LOCKS_OWN, True),
         (LOCKS_FINISHED, True),
-        ("daemon is not running\n", True),
+        ("daemon is not running\n", False),  # also printed for a busy daemon
+        (LOCKS_ATTACH.format("OWN"), True),
+        (LOCKS_ATTACH.format("OTHER"), False),
+        (LOCKS_ATTACH.format("unknown"), False),
         (LOCKS_OTHER, False),
         (LOCKS_BUILD, False),
     ],

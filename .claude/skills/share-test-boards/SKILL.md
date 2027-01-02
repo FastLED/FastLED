@@ -61,12 +61,15 @@ Work under the lease by naming it. Without the id, fbuild refuses you too:
 
 ```bash
 # Set it in the same call: agent shells forget variables between calls.
-FBUILD_LEASE_ID=<lease_id> bash autoresearch <board> --upload-port <PORT> ...
+FBUILD_LEASE_ID=<lease_id> bash autoresearch <board> --upload-port SER=<usb serial> ...
 fbuild deploy ... -p <PORT> --lease-id <lease_id>   # also: reset, monitor
 ```
 
-Always name the port. Left to choose, these commands can pick, and probe,
-somebody else's board.
+Always name the board. Left to choose, these commands can pick, and probe,
+somebody else's. `bash autoresearch` takes `SER=<usb serial>` for
+`--upload-port` and `--peer-upload-port`; use it, because a build can take
+minutes and another board can get the port name meanwhile. Use the port name
+only for a board without a USB serial.
 
 A `--net-peer` run sends that one id to both boards. Lease only the main board
 and claim the companion on the message board; if the companion has a lease of

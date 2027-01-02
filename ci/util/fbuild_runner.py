@@ -688,8 +688,10 @@ def board_lease_id() -> str | None:
 def daemon_used_by_others(fbuild_exe: str, own_ports: list[str]) -> bool:
     """True if the shared daemon is serving another port or a running build.
 
-    Also true if the daemon cannot say. Finished builds stay listed for a
-    while as ``[FREE]``; they don't count.
+    Also true if the daemon cannot say. fbuild prints ``daemon is not running``
+    and exits 0 when a busy daemon misses its health check, so only a real lock
+    listing counts as an answer. Finished builds stay listed for a while as
+    ``[FREE]``; they don't count.
     """
     result = RunningProcess.run(
         [fbuild_exe, "daemon", "locks"],
@@ -703,10 +705,17 @@ def daemon_used_by_others(fbuild_exe: str, own_ports: list[str]) -> bool:
     stdout = cast(str | None, result.stdout) or ""
     stderr = cast(str | None, result.stderr) or ""
     lines = f"{stdout}\n{stderr}".splitlines()
+    if not any(line.startswith("Port Locks:") for line in lines):
+        return True
     for line in lines:
         words = line.split()
         if "[HELD]" in words and words[0] not in own_ports:
             return True
+        # Pending serial attach: "#1 port=<port> client=<id> age=0s"
+        if words and words[0].startswith("#"):
+            ports = [w.removeprefix("port=") for w in words if w.startswith("port=")]
+            if not ports or ports[0] not in own_ports:
+                return True
     return False
 
 
