@@ -19,6 +19,8 @@ class CaptureEncoder : public fl::IAudioEncoder {
     int ends = 0;
     int failAfter = -1;
     fl::atomic<bool> hold{false};
+    fl::atomic<bool> encoding{false};
+    bool overlapped = false; // end() ran during encode()
     bool failBegin = false;
     bool failEnd = false;
     bool failed = false;
@@ -38,16 +40,19 @@ class CaptureEncoder : public fl::IAudioEncoder {
             failed = true;
             return false;
         }
+        encoding.store(true);
         while (hold.load()) { // as slow as an SD card can be
             fl::this_thread::sleep_for(fl::chrono::milliseconds(1)); // ok sleep for
         }
         for (fl::i16 s : in) {
             pcm.push_back(s);
         }
+        encoding.store(false);
         return true;
     }
     bool end() FL_NO_EXCEPT override {
         ++ends;
+        overlapped = overlapped || encoding.load();
         failed = failed || failEnd;
         return !failed;
     }
@@ -324,4 +329,27 @@ FL_TEST_CASE("AudioEncoder - capture from another thread") {
         ordered = ordered && codec->pcm[i] > codec->pcm[i - 1];
     }
     FL_CHECK_TRUE(ordered);
+}
+
+FL_TEST_CASE("AudioEncoder - without a task, end() waits for encode()") {
+    auto codec = fl::make_shared<CaptureEncoder>();
+    fl::AudioEncoder enc;
+    auto c = settings(codec);
+    c.background = false;
+    FL_REQUIRE(enc.begin(c, nullptr));
+    codec->hold.store(true);
+    Source source;
+    fl::thread capture([&]() { source.feed(enc, 10); });
+    while (!codec->encoding.load()) {
+        fl::this_thread::sleep_for(fl::chrono::milliseconds(1)); // ok sleep for
+    }
+    fl::thread owner([&]() { enc.end(); });
+    fl::this_thread::sleep_for(fl::chrono::milliseconds(20)); // ok sleep for
+    codec->hold.store(false);
+    capture.join();
+    owner.join();
+    FL_CHECK_FALSE(codec->overlapped);
+    FL_CHECK_EQ(codec->ends, 1);
+    FL_CHECK_TRUE(enc.wait());
+    FL_CHECK_EQ(enc.stats().encodedSamples, 10u);
 }

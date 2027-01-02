@@ -122,11 +122,11 @@ bool AudioEncoder::begin(const Config &config,
         return false;
     }
     mTask.reset(); // the last recording's, already done
-    mBackground = config.background && Task::kSupported;
+    const bool background = config.background && Task::kSupported;
     if (config.channels == 0) {
         return fail("Audio encoder: bad channel count");
     }
-    if (mBackground) {
+    if (background) {
         if (config.core < -1 ||
             (Task::kCores > 1 && config.core >= Task::kCores)) {
             return fail("Audio encoder: no such CPU core");
@@ -137,6 +137,9 @@ bool AudioEncoder::begin(const Config &config,
     }
     mCodec = config.codec ? config.codec
                           : IAudioEncoderPtr(fl::make_shared<AdpcmEncoder>());
+    if (!mCodec) {
+        return fail("Audio encoder: not enough memory");
+    }
     {
         fl::unique_lock<fl::mutex> lock(mMutex);
         mError.clear();
@@ -144,8 +147,9 @@ bool AudioEncoder::begin(const Config &config,
         mTail = 0;
         mChannels = config.channels;
         mInputEnded = false;
+        mBackground = background;
         // Without a ring there is nowhere to keep audio until the codec is up.
-        mState = mBackground ? State::Opening : State::Idle;
+        mState = background ? State::Opening : State::Idle;
     }
     if (!mCodec->begin(AudioEncoderConfig(config.sampleRate, config.channels),
                        out)) {
@@ -155,7 +159,7 @@ bool AudioEncoder::begin(const Config &config,
         fl::unique_lock<fl::mutex> lock(mMutex);
         mState = State::Running;
     }
-    if (mBackground) {
+    if (background) {
         mTask = fl::make_unique<Task>([this]() { runTask(); }, config.core,
                                       config.stackBytes, config.priority);
         if (!mTask || !mTask->started()) {
@@ -168,10 +172,11 @@ bool AudioEncoder::begin(const Config &config,
 }
 
 bool AudioEncoder::encode(fl::span<const fl::i16> pcm) FL_NO_EXCEPT {
+    fl::unique_lock<fl::mutex> lock(mMutex);
     if (!mBackground) {
+        lock.unlock();
         return encodeNow(pcm);
     }
-    fl::unique_lock<fl::mutex> lock(mMutex);
     if (!busy(mState) || mInputEnded) {
         return false;
     }
@@ -196,17 +201,22 @@ bool AudioEncoder::encode(fl::span<const fl::i16> pcm) FL_NO_EXCEPT {
 }
 
 bool AudioEncoder::encodeNow(fl::span<const fl::i16> pcm) FL_NO_EXCEPT {
-    if (mState != State::Running) {
-        return false;
-    }
-    if (pcm.size() % mChannels) {
-        mStats.droppedSamples += static_cast<fl::u32>(pcm.size());
-        return false;
+    fl::unique_lock<fl::mutex> codec(mCodecMutex);
+    {
+        fl::unique_lock<fl::mutex> lock(mMutex);
+        if (mState != State::Running) {
+            return false;
+        }
+        if (pcm.size() % mChannels) {
+            mStats.droppedSamples += static_cast<fl::u32>(pcm.size());
+            return false;
+        }
     }
     if (!mCodec->encode(pcm)) {
         mCodec->end(); // let it release its output
         return failCodec();
     }
+    fl::unique_lock<fl::mutex> lock(mMutex);
     mStats.encodedSamples += static_cast<fl::u32>(pcm.size());
     return true;
 }
@@ -266,7 +276,9 @@ void AudioEncoder::runTask() FL_NO_EXCEPT {
 
 void AudioEncoder::end() FL_NO_EXCEPT {
     if (!mBackground) {
-        if (mState == State::Running) {
+        // encode() may still be running on another thread.
+        fl::unique_lock<fl::mutex> codec(mCodecMutex);
+        if (isBusy()) {
             finish();
         }
         return;

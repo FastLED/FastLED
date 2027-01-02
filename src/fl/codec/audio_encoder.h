@@ -109,7 +109,7 @@ class AudioEncoder {
 
     IAudioEncoderPtr mCodec;
     fl::unique_ptr<Task> mTask; // null when encode() runs the codec
-    bool mBackground = false;
+    fl::mutex mCodecMutex; // taken first; for codec calls without a task
     fl::i16 mChunk[kChunkSamples] = {}; // used by the task
 
     mutable fl::mutex mMutex; // guards everything below
@@ -120,6 +120,7 @@ class AudioEncoder {
     fl::u32 mTail = 0; // oldest sample; the count is mStats.backlogSamples
     fl::u8 mChannels = 1;
     State mState = State::Idle;
+    bool mBackground = false; // only begin() changes it
     bool mInputEnded = false;
 };
 
