@@ -23,9 +23,9 @@ struct AudioEncoderConfig {
 
 /// PCM goes in, encoded bytes come out of `out`.
 ///
-/// An encoder may be slower than real time. Wrap it in SpooledEncoder when the
-/// caller, such as a microphone task, cannot wait. Call all methods from one
-/// thread unless the implementation says otherwise.
+/// This is what a codec implements; sketches use AudioEncoder, which runs one
+/// in the background. Methods may take as long as they need and are called by
+/// one thread at a time, though not always the same one.
 class IAudioEncoder {
   public:
     virtual ~IAudioEncoder() FL_NO_EXCEPT = default;

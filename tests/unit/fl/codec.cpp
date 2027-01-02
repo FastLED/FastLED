@@ -12,5 +12,5 @@
 #include "tests/unit/fl/codec/mpeg1.hpp"
 #include "tests/unit/fl/codec/pixel.hpp"
 #include "tests/unit/fl/codec/decode_file.hpp"
-#include "tests/unit/fl/codec/spooled_encoder.hpp"
+#include "tests/unit/fl/codec/audio_encoder.hpp"
 #include "tests/unit/fl/codec/vorbis.hpp"

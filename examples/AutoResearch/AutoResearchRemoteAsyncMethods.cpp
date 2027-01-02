@@ -31,7 +31,7 @@
 #include "fl/task/promise.h"
 #include "fl/math/simd.h"
 #include "AutoResearchSimd.h"
-#include "AutoResearchSpooledEncoder.h"
+#include "AutoResearchAudioEncoder.h"
 #include "AutoResearchAnimartrixBench.h"
 #include "AutoResearchWave8Expand.h"
 #include "AutoResearchParlioEncode.h"
@@ -526,15 +526,15 @@ void AutoResearchRemoteControl::bindAsyncMethods(fl::Remote& remote) {
         return r;
     });
 
-    // Test: SpooledEncoder's task on each CPU core
-    remote.bind("testSpooledEncoder", [](const fl::json& args) -> fl::json {
+    // Test: AudioEncoder's task on each CPU core
+    remote.bind("testAudioEncoder", [](const fl::json& args) -> fl::json {
         (void)args;
-#if defined(FL_IS_ESP32)  // ok platform specific - SpooledEncoder::startTask() needs FreeRTOS
-        return autoresearch_spooled::run();
+#if defined(FL_IS_ESP32)  // ok platform specific - its task needs FreeRTOS
+        return autoresearch_audio_encoder::run();
 #else
         fl::json r = fl::json::object();
         r.set("success", true);
-        r.set("detail", "skipped: no SpooledEncoder task on this platform");
+        r.set("detail", "skipped: no AudioEncoder task on this platform");
         r.set("durationMs", static_cast<int64_t>(0));
         return r;
 #endif
@@ -567,7 +567,7 @@ void AutoResearchRemoteControl::bindAsyncMethods(fl::Remote& remote) {
             "testCoroutinePromiseCatchCallback",
             "testCoroutineChainedAwait",
             "testCoroutineExit",
-            "testSpooledEncoder"
+            "testAudioEncoder"
         };
         const int num_tests = 10;
 

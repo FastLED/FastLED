@@ -50,6 +50,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
         "Apa102HD",
         "Async",
         "Audio",
+        "AudioEncoder",
         "AudioInput",
         "AudioReactive",
         "BeatDetection",

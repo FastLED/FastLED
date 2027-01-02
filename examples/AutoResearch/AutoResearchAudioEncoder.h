@@ -1,11 +1,11 @@
 #pragma once
 
-// On-device check for fl::SpooledEncoder: does the task run on the requested
+// On-device check for fl::AudioEncoder: does the task run on the requested
 // CPU core, does encode() return without waiting for a slow encoder, and does
 // stopping the task leave memory intact? Needs no wiring.
 
 #include "fl/codec/adpcm_encoder.h"
-#include "fl/codec/spooled_encoder.h"
+#include "fl/codec/audio_encoder.h"
 #include "fl/math/math.h"
 #include "fl/stl/chrono.h"
 #include "fl/stl/detail/memory_file_handle.h"
@@ -16,7 +16,7 @@
 #include "fl/system/heap.h"
 #include <Arduino.h>
 
-namespace autoresearch_spooled {
+namespace autoresearch_audio_encoder {
 
 inline int currentCore() {
 #if defined(FL_IS_ESP32) // ok platform specific - only ESP32 pins tasks to a core
@@ -67,7 +67,8 @@ inline fl::json run() {
     fl::sstream detail;
     fl::string error;
     const fl::u32 begun = fl::millis();
-    const fl::AudioEncoderConfig format(16000, 1);
+    fl::AudioEncoder::Config config;
+    config.bufferMs = 500; // kSamples
     constexpr int kSamples = 8000;
     constexpr int kBlock = 160; // 10 ms
     fl::vector<fl::i16> block;
@@ -75,12 +76,13 @@ inline fl::json run() {
 
     for (int core = 0; core < coreCount() && error.empty(); ++core) {
         auto probe = fl::make_shared<SlowProbe>();
-        fl::SpooledEncoder enc(probe, kSamples);
-        if (!enc.startTask(core)) {
-            error = "startTask failed";
+        fl::AudioEncoder enc;
+        config.codec = probe;
+        config.core = core;
+        if (!enc.begin(config, nullptr)) {
+            enc.hasError(&error);
             break;
         }
-        enc.begin(format, nullptr);
         fl::u32 worst = 0;
         fl::i16 next = 0;
         for (int at = 0; at < kSamples; at += kBlock) {
@@ -93,7 +95,7 @@ inline fl::json run() {
             delay(2); // five times real time, so a backlog builds up
         }
         const fl::u32 backlog = enc.stats().backlogSamples;
-        const bool ended = enc.end();
+        const bool ended = enc.wait();
         detail << "core " << core << ": ran on mask " << probe->coresSeen
                << ", worst encode() " << worst << " us, backlog " << backlog
                << "; ";
@@ -109,27 +111,19 @@ inline fl::json run() {
         }
     }
 
-    // Start and stop in mid-stream. Memory freed too early shows up as a
-    // crash, memory never freed as a shrinking heap.
+    // Every recording starts and stops a task. Memory freed too early shows up
+    // as a crash, memory never freed as a shrinking heap.
     if (error.empty()) {
-        auto probe = fl::make_shared<SlowProbe>();
-        fl::SpooledEncoder enc(probe, kSamples);
+        fl::AudioEncoder enc;
+        config.codec = nullptr; // ADPCM
         fl::u32 before = 0;
         for (int i = 0; i < 50 && error.empty(); ++i) {
-            if (!enc.startTask(i % coreCount())) {
-                error = "startTask failed while cycling";
+            config.core = i % coreCount();
+            auto file = fl::make_shared<fl::memorybuf>(1024);
+            if (!enc.begin(config, file) || !enc.encode(block) || !enc.wait()) {
+                enc.hasError(&error);
+                error = error.empty() ? fl::string("recording failed") : error;
             }
-            if (!enc.isBusy()) {
-                enc.begin(format, nullptr);
-                fl::i16 next = 0;
-                for (fl::i16 &s : block) {
-                    s = next++;
-                }
-                enc.encode(block);
-                enc.endInput();
-            }
-            delay(i % 3);
-            enc.stopTask();
             delay(2); // let the idle task free what it must
             if (i == 9) {
                 before = fl::getFreeHeap().total();
@@ -137,9 +131,9 @@ inline fl::json run() {
         }
         const fl::i32 lost = static_cast<fl::i32>(before) -
                              static_cast<fl::i32>(fl::getFreeHeap().total());
-        detail << "50 restarts lost " << lost << " bytes; ";
+        detail << "50 recordings lost " << lost << " bytes; ";
         if (error.empty() && lost > 2000) {
-            error = "restarting leaks memory";
+            error = "recording leaks memory";
         }
     }
 
@@ -147,7 +141,7 @@ inline fl::json run() {
     if (error.empty()) {
         auto file = fl::make_shared<fl::memorybuf>(kSamples / 2 + 1000);
         fl::AdpcmEncoder adpcm;
-        adpcm.begin(format, file);
+        adpcm.begin(fl::AudioEncoderConfig(16000, 1), file);
         fl::u32 us = 0;
         for (int at = 0; at < kSamples; at += kBlock) {
             for (int i = 0; i < kBlock; ++i) {
@@ -172,4 +166,4 @@ inline fl::json run() {
     return r;
 }
 
-} // namespace autoresearch_spooled
+} // namespace autoresearch_audio_encoder
