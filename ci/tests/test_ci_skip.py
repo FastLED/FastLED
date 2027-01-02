@@ -76,6 +76,35 @@ def test_any_input_change_runs(tree: Path, change: Callable[[Path], object]) -> 
     assert not skips(tree)
 
 
+def busy_checks(monkeypatch: pytest.MonkeyPatch, times: int) -> None:
+    """Make the next ``times`` checks end as zccache-fp does on a busy host."""
+    real = ci_skip.Record._run
+    left = [times]
+
+    def run(record: ci_skip.Record, *args: str) -> int:
+        if "check" in args and left[0]:
+            left[0] -= 1
+            return 2
+        return real(record, *args)
+
+    monkeypatch.setattr(ci_skip.Record, "_run", run)
+    monkeypatch.setattr(ci_skip, "RETRY_PAUSE_SECONDS", 0.0)
+
+
+def test_a_check_that_ends_early_is_asked_again(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    busy_checks(monkeypatch, ci_skip.CHECK_ATTEMPTS - 1)
+    assert skips(tree)
+
+
+def test_a_check_that_keeps_failing_runs(
+    tree: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    busy_checks(monkeypatch, ci_skip.CHECK_ATTEMPTS)
+    assert not skips(tree)
+
+
 def test_a_failing_check_runs_again(tree: Path) -> None:
     (tree / "src/a.h").write_text("broken")
     assert not skips(tree)

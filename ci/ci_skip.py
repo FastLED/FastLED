@@ -25,6 +25,7 @@ import json
 import os
 import platform
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib import metadata
@@ -164,6 +165,13 @@ def context(name: str) -> str:
     return hashlib.sha256("\0".join(facts).encode("utf-8")).hexdigest()[:20]
 
 
+# How often to ask zccache-fp, and how much longer to wait each time. On a busy
+# host its directory walk can end early, which it reports as an error
+# (forge-ci/zccache#2620). Nothing is recorded after such a check.
+CHECK_ATTEMPTS = 5
+RETRY_PAUSE_SECONDS = 1.0
+
+
 class Record:
     """One check's last pass, as a file that CI can carry between machines.
 
@@ -206,7 +214,14 @@ class Record:
         for pattern in exclude:
             args += ["--exclude", pattern]
         # 0 is "changed", 1 is "unchanged", anything else is an error.
-        return self._run(*args) == 1
+        code = self._run(*args)
+        for attempt in range(1, CHECK_ATTEMPTS):
+            if code in (0, 1):
+                break
+            print(f"zccache-fp check failed (exit {code}), asking again")
+            time.sleep(attempt * RETRY_PAUSE_SECONDS)
+            code = self._run(*args)
+        return code == 1
 
     def passed(self) -> bool:
         """Store the inputs `unchanged` saw. False when it never looked."""
