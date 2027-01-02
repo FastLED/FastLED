@@ -27,6 +27,8 @@ FL_EXTERN_C_BEGIN
 // IWYU pragma: begin_keep
 #if FL_WIFI_AVAILABLE
 #include <esp_wifi.h>
+// Weak: a Bluetooth-only sketch must not link the Wi-Fi driver for this.
+FL_LINK_WEAK esp_err_t esp_wifi_set_ps(wifi_ps_type_t type);
 #endif
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -347,11 +349,10 @@ TransportState* createTransport(const char* deviceName) FL_NO_EXCEPT {
     s_bleState = state;
 
 #if FL_WIFI_AVAILABLE
-    // Wi-Fi may be uninitialized; Bluetooth-only transports still start normally.
-    const esp_err_t psError = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
-    if (psError != ESP_OK && psError != ESP_ERR_WIFI_NOT_INIT) {
-        s_bleState = nullptr;
-        return nullptr;
+    // Sharing the radio needs modem sleep. Without Wi-Fi there is nothing to
+    // set, and Bluetooth starts either way.
+    if (esp_wifi_set_ps != nullptr) {
+        (void)esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     }
 #endif
     // Initialize NimBLE stack (IDF 5+ API)

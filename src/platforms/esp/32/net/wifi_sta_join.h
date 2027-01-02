@@ -82,8 +82,10 @@ struct WifiStaJoin {
         mStatus = net::wifi::Status::IDLE;
     }
 
-    void failed() FL_NO_EXCEPT {
-        mBlocked = true;
+    // staleEvents: the driver was torn down, so old events may still be queued.
+    // Otherwise a later join by another module must stay visible.
+    void failed(bool staleEvents = false) FL_NO_EXCEPT {
+        mBlocked = staleEvents;
         mAssociated = false;
         mPreparing = false;
         mRequested = false;
@@ -95,8 +97,10 @@ struct WifiStaJoin {
             return false;
         }
         if (!mRequested) {
+            if (mAssociated) {
+                mStatus = net::wifi::Status::IDLE;
+            }
             mAssociated = false;
-            mStatus = net::wifi::Status::IDLE;
             return false;
         }
         if (mRetries == 6) {

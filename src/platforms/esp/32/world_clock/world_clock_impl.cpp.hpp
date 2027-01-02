@@ -262,8 +262,9 @@ inline u32 currentStaSsidHash() FL_NO_EXCEPT {
 
 inline bool ensureWifiStaStarted(const char* ssid,
                                  const char* pass) FL_NO_EXCEPT {
-    const bool alreadyConnected = staHasIp();
-    if (alreadyConnected && ssid && ssid[0] != '\0') { return true; }
+    if (staHasIp()) {
+        return true;
+    }
     if (!ensureNvsReady()) {
         return false;
     }
@@ -310,18 +311,16 @@ inline bool ensureWifiStaStarted(const char* ssid,
         if (configError != ESP_OK) { return false; }
     } else {
         wifi_config_t saved = {};
-        esp_err_t configError = esp_wifi_get_config(WIFI_IF_STA, &saved);
-        if (configError == ESP_OK) {
+        // Best effort: the saved network still works with the old scan settings.
+        if (esp_wifi_get_config(WIFI_IF_STA, &saved) == ESP_OK) {
             const bool changed = saved.sta.scan_method != WIFI_ALL_CHANNEL_SCAN ||
                                  saved.sta.sort_method != WIFI_CONNECT_AP_BY_SIGNAL;
             preferStrongestWifiAp(saved.sta);
-            if (changed) { configError = esp_wifi_set_config(WIFI_IF_STA, &saved); }
+            if (changed) { (void)esp_wifi_set_config(WIFI_IF_STA, &saved); }
         }
         volatile u8 *bytes = reinterpret_cast<volatile u8 *>(&saved); // ok reinterpret cast - scrub credential copy
         for (size_t i = 0; i < sizeof(saved); ++i) { bytes[i] = 0; }
-        if (configError != ESP_OK) { return false; }
     }
-    if (alreadyConnected) { return true; }
     u16 inactive_seconds = 0;
     const bool station_was_stopped =
         esp_wifi_get_inactive_time(WIFI_IF_STA, &inactive_seconds) == ESP_ERR_WIFI_NOT_STARTED;

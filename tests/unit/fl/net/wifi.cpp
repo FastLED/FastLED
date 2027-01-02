@@ -98,6 +98,25 @@ FL_TEST_CASE("wifi observes external station without owning reconnect") {
     FL_CHECK_NE(join.mStatus, Status::CONNECTED);
 }
 
+FL_TEST_CASE("wifi observes an external join after its own join failed") {
+    using fl::net::wifi::Status;
+    fl::platforms::WifiStaJoin join;
+    join.mStatus = Status::AP_ACTIVE;
+    FL_CHECK_FALSE(join.disconnected()); // A failed external attempt.
+    FL_CHECK_EQ(join.mStatus, Status::AP_ACTIVE);
+    join.begin();
+    FL_REQUIRE_TRUE(join.started());
+    for (unsigned i = 0; i < 6; ++i) {
+        FL_CHECK_TRUE(join.disconnected());
+    }
+    FL_CHECK_FALSE(join.disconnected());
+    FL_CHECK_FALSE(join.disconnected());
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    join.associated(); // BleWifi joins with new credentials, without a restart.
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+}
+
 FL_TEST_CASE("wifi stop boundary separates external and replacement events") {
     using fl::net::wifi::Status;
     fl::platforms::WifiStaJoin join;
@@ -135,7 +154,7 @@ FL_TEST_CASE("wifi failed and AP-only teardown reject stale station events") {
     using fl::net::wifi::Status;
     fl::platforms::WifiStaJoin join;
     join.begin();
-    join.failed();
+    join.failed(true);
     --join.mPendingStarts;
     join.associated();
     join.gotIp();

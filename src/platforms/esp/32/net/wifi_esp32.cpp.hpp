@@ -214,7 +214,7 @@ bool connectSta(const char *ssid, const char *password) FL_NO_EXCEPT {
     const auto failJoin = [&]() FL_NO_EXCEPT {
         {
             fl::unique_lock<fl::mutex> lock(state.mMutex);
-            state.mJoin.failed();
+            state.mJoin.failed(true);
             --state.mJoin.mPendingStarts;
         }
         state.sta_requested = false;
