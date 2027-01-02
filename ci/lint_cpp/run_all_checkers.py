@@ -721,6 +721,8 @@ def run_array_param_ast_check(file_path: str | None = None) -> CheckerResults:
             scope = "platforms"
         elif rel_file.startswith("src/third_party/"):
             scope = "third_party"
+        elif rel_file.startswith("src/") and "/" not in rel_file[4:]:
+            scope = "root"
         else:
             return CheckerResults()
 

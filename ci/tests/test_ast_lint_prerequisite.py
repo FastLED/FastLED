@@ -557,8 +557,7 @@ def test_combined_inventory_deduplicates_physical_hits_across_tus(
     monkeypatch.setattr(
         check_ast_combined, "_find_clang_query", lambda: ["clang-query"]
     )
-    monkeypatch.setattr(check_ast_combined, "_noexcept_scope_tus", lambda scope: tus)
-    monkeypatch.setattr(check_ast_combined, "_array_scope_tus", lambda scope: tus)
+    monkeypatch.setattr(check_ast_combined, "_scope_tus", lambda scope: tus)
     first = check_noexcept.NoexceptHit("src/shared.h", 10, "void f();", "void f();")
     second = check_noexcept.NoexceptHit("src/shared.h", 20, "void f();", "void f();")
     array_first = ArrayParamHit("src/shared.h", 30, "", "void g(int a[]);", ())
@@ -573,6 +572,58 @@ def test_combined_inventory_deduplicates_physical_hits_across_tus(
     hits = check_ast_combined.find_combined_hits("all")
     assert hits.noexcept == [first, second]
     assert hits.array_param == [array_first, array_second]
+
+
+@pytest.mark.parametrize("scope", ["all", "fl", "platforms", "root", "third_party"])
+def test_array_check_parses_the_same_units_as_noexcept(scope: str) -> None:
+    assert check_array_params._scope_tus(scope) == check_noexcept._scope_tus(scope)
+
+
+def test_standalone_array_check_counts_a_declaration_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tus = [("first.cpp", ".*"), ("second.cpp", ".*")]
+    for filename, _ in tus:
+        (tmp_path / filename).write_text("")
+    hit = check_array_params.ArrayParamHit("src/shared.h", 30, "", "g(int a[]);", ())
+    monkeypatch.setattr(check_array_params, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(check_array_params, "_find_clang_query", lambda: ["query"])
+    monkeypatch.setattr(check_array_params, "_scope_tus", lambda scope: tus)
+    monkeypatch.setattr(check_array_params, "_run_clang_query", lambda *args: [hit])
+    assert check_array_params.find_decayed_array_params("all") == [hit]
+
+
+def test_combined_pass_has_one_unit_list_to_agree_on(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(check_ast_combined, "_find_clang_query", lambda: ["query"])
+    monkeypatch.setattr(
+        check_ast_combined,
+        "_run_combined_clang_query",
+        lambda *args: check_ast_combined.CombinedHits([], [], []),
+    )
+    check_ast_combined.find_combined_hits("all")
+    assert "disagree" not in capsys.readouterr().err
+
+
+def test_single_root_header_gets_the_array_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scopes: list[str] = []
+
+    def find(scope: str) -> list[check_array_params.ArrayParamHit]:
+        scopes.append(scope)
+        return []
+
+    monkeypatch.setattr(check_array_params, "find_decayed_array_params", find)
+    monkeypatch.setattr(run_all_checkers, "_require_ast_tool", lambda: "clang")
+    monkeypatch.setattr(
+        ast_cache, "cached_ast_check", lambda **kwargs: kwargs["runner"]()
+    )
+    run_all_checkers.run_array_param_ast_check(
+        str(check_noexcept.PROJECT_ROOT / "src" / "FastLED.h")
+    )
+    assert scopes == ["root"]
 
 
 def test_windows_friend_lookup_requires_global_fastled_qualification() -> None:
