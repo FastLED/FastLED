@@ -108,6 +108,7 @@ struct PeerInfo {
     i8 mRssi = 0;             ///< Signal strength in dBm
     bool mNeedsWifi = false;  ///< True if seen advertising FastLED-<Name>-Setup
     bool mShared = false;     ///< True if credentials were shared in current gen
+    bool mSecured = false;    ///< Its setup network needs a password (WPA2 or better)
     u32 mLastSeenMs = 0u;     ///< Monotonic timestamp (ms) of last observation
 };
 
@@ -177,6 +178,10 @@ struct Options {
     /// Use the random 64-hex key from fbuild pairing. An explicit key wins
     /// over Link. begin() rejects a nonempty token shorter than 20 characters.
     /// Length alone cannot protect a predictable token from offline guessing.
+    ///
+    /// The setup network's password is derived from this key, so it is the same
+    /// on every controller in the fleet and changes when the key does. Without a
+    /// key the setup network is open.
     const char* fleet_token = nullptr;
 
     /// Wait this long while STA is disconnected before bringing up Setup AP.
@@ -206,7 +211,8 @@ struct Options {
     /// user can opt a network out on the setup page.
     ///
     /// Sibling handoffs use ChaCha20-Poly1305 without forward secrecy.
-    /// The phone setup form still sends the password over an open AP.
+    /// Helpers join a setup network with the password derived from the fleet key
+    /// and never visit an open one.
     bool enable_peer_sharing = false;
 
     /// Periodically scan while online (after `min_dwell_ms`, with per-device
@@ -287,6 +293,13 @@ struct Options {
 
 /// High-level Wi-Fi captive portal recovery, multi-Wi-Fi credential table, and
 /// opt-in fleet sharing service.
+///
+/// With a fleet key the setup network is WPA2, with one password for the whole
+/// fleet: see copySetupPassword(). Anyone given it can use every setup network in
+/// the fleet until the key changes. It does not reveal the key. The password is
+/// also printed on the log each time the setup network starts, so remove it
+/// before you share a log. Without a key the setup network has no password, and
+/// anyone nearby can change the Wi-Fi settings.
 class WifiPortal {
   public:
     WifiPortal() FL_NO_EXCEPT;
@@ -358,6 +371,12 @@ class WifiPortal {
 
     /// Return true if a 256-bit fleet key is currently loaded.
     bool hasFleetKey() const FL_NO_EXCEPT;
+
+    /// Copy the setup network's password into `out` (20 bytes or more), so the
+    /// sketch can show it to the owner. It is the same on every controller in the
+    /// fleet, and changes only with the fleet key. Returns false and an empty
+    /// string without a fleet key: the setup network is then open.
+    bool copySetupPassword(fl::span<char> out) const FL_NO_EXCEPT;
 
     /// Send an encrypted and authenticated P2P message over an established
     /// RAM peer session (unicast by peer_name, or nullptr/"*" to broadcast to

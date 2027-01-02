@@ -60,6 +60,7 @@ class IWifiPortal {
     virtual bool setFleetToken(const char* token) FL_NO_EXCEPT = 0;
     virtual bool clearFleetToken() FL_NO_EXCEPT = 0;
     virtual bool hasFleetKey() const FL_NO_EXCEPT = 0;
+    virtual bool copySetupPassword(fl::span<char> out) const FL_NO_EXCEPT = 0;
 
     virtual bool sendPeerMessage(const char* peer_name, const char* payload) FL_NO_EXCEPT = 0;
     virtual bool hasPeerSession(const char* peer_name) const FL_NO_EXCEPT = 0;

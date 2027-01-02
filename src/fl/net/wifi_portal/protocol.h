@@ -419,7 +419,10 @@ class PeerTable {
     /// the same name stays, and only the address is added to it.
     void upsertOnlinePeer(const char* name, const char* ip, i8 rssi, u32 now_ms,
                           bool verified = false) FL_NO_EXCEPT;
-    void upsertSetupPeer(const char* name, const char* ap_ssid, i8 rssi, u32 now_ms) FL_NO_EXCEPT;
+    /// `secured` means WPA2 or better. An open network never replaces a recent
+    /// secured one of the same name, so a copycat cannot hide it.
+    void upsertSetupPeer(const char* name, const char* ap_ssid, i8 rssi, u32 now_ms,
+                         bool secured) FL_NO_EXCEPT;
     void markShared(const char* ap_ssid, u32 generation) FL_NO_EXCEPT;
     void resetSharedForGeneration(u32 generation) FL_NO_EXCEPT;
     void pruneExpired(u32 now_ms, u32 max_age_ms = kPeerExpiryMs) FL_NO_EXCEPT;
@@ -455,6 +458,64 @@ enum class MeshStart : u8 {
     REQUEST,  ///< The sketch, or an authenticated REKEY
 };
 class PeerFloodGuard;
+
+static constexpr size_t kSetupPasswordLen = 19u;
+static constexpr u32 kPortalSocketWaitMs = 5000u;
+
+/// The setup network's password: 80 bits derived from the fleet key, written
+/// xxxx-xxxx-xxxx-xxxx. It is the same on every controller in the fleet and does
+/// not reveal the key. Returns false and an empty string without a 32-byte key.
+bool deriveSetupPassword(MeshKey fleet_key, fl::span<char> out) FL_NO_EXCEPT;
+
+enum class ApPurpose : u8 {
+    SETUP,     ///< People and siblings join it
+    BULLETIN,  ///< Only its name matters. Nobody may join.
+};
+
+struct ApSettings {
+    bool mSecured = false;  ///< WPA2-PSK with `mPassword`, otherwise open
+    char mPassword[33] = {};
+    ~ApSettings() FL_NO_EXCEPT;
+};
+
+/// Decides how this controller's access point is protected, and when the running
+/// setup network no longer matches the fleet key.
+class SetupApControl {
+  public:
+    /// Settings for an access point about to start. Returns false if it must not
+    /// start: a key is loaded but gives no password, or a bulletin has no
+    /// randomness. Only a setup network without any fleet key is open.
+    bool choose(ApPurpose purpose, MeshKey key, MeshRandom random, ApSettings& out) FL_NO_EXCEPT;
+    /// Report every key change, including to and from no key.
+    void onKey(MeshKey before, MeshKey after) FL_NO_EXCEPT;
+    /// True if the key changed since the last settings for SETUP.
+    bool mustRestart() const FL_NO_EXCEPT { return mRunning != mKeys; }
+
+  private:
+    u32 mKeys = 0u;
+    u32 mRunning = 0u;
+};
+
+enum class PortalSocketAction : u8 {
+    KEEP,
+    WAIT,
+    OPEN,     ///< Close what is open and bind to the access point again
+    CLOSE,
+    GIVE_UP,  ///< Turn the setup network off
+};
+/// Setup page sockets are bound to the access point's interface. lwIP gives the
+/// interface a new index each time the access point starts. `bound` is the index
+/// in use and `ap` the current one, both 0 for none.
+PortalSocketAction judgePortalSockets(int bound, int ap, u32 unbound_ms) FL_NO_EXCEPT;
+
+/// How a helper joins a sibling's setup network. The station must also refuse
+/// anything weaker than WPA2.
+struct PeerJoin {
+    char mSsid[33] = {};
+    char mPassword[kSetupPasswordLen + 1u] = {};
+    ~PeerJoin() FL_NO_EXCEPT;
+};
+bool preparePeerJoin(MeshKey key, const PeerInfo& peer, PeerJoin& out) FL_NO_EXCEPT;
 
 /// One setup-page challenge, held by either side.
 struct WifiChallenge {

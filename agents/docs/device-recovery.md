@@ -7,7 +7,7 @@ When an installed ESP32 controller stops answering `fbuild deploy --ota <name>` 
 Sibling devices exchange credentials only when both have the same fleet key
 and enable `Options::enable_peer_sharing` (off by default). Unticking a
 network's share box protects it against outgoing sharing and incoming
-replacement. Use the device's own setup page to recover it without a key.
+replacement. Use the device's own setup page to recover it.
 
 Use the random 64-hex key from `fbuild` pairing. Link and WifiPortal decode
 that key directly. They hash other tokens with SHA-256 and reject tokens
@@ -20,9 +20,27 @@ sibling handoff with ChaCha20-Poly1305. LAN messages use separate keys per
 direction. Discovery beacons remain unsigned. SSID control bulletins use
 a four-byte HMAC tag with replay and rate limits. SOS can be unsigned.
 
-Two risks remain. The phone setup form sends the password over an open AP.
 Mesh v2 has no forward secrecy. Anyone who records a handoff and later
 obtains the fleet key can decrypt the recording.
+
+## The Setup Network's Password
+
+A controller with a fleet key protects `FastLED-<Name>-Setup` with WPA2. The
+password is derived from the fleet key and looks like `xxxx-xxxx-xxxx-xxxx`.
+
+- It is the same on every controller in the fleet. Anyone given it once can use
+  any setup network in the fleet until the fleet key changes.
+- It does not reveal the fleet key.
+- Read it with `WifiPortal::copySetupPassword()`, or on the serial log: it is
+  printed each time the setup network starts. Remove it before sharing a log.
+- When the key changes, a running setup network restarts with the new password
+  and phones on it must join again.
+- Siblings visit only password-protected setup networks. Updating half a fleet
+  leaves the other half with open setup networks that are no longer visited.
+
+A controller without a fleet key still opens an unprotected setup network. Anyone
+nearby can then change its Wi-Fi, and the setup form is sent unencrypted. The
+setup page answers on the setup network only, never on the home network.
 
 ## 1. Confirm Fleet Inventory on FastLED Link
 
@@ -59,7 +77,7 @@ suppress challenges. Timing depends on how often the sketch calls `portal.poll()
 ## 4. Scan the 2.4 GHz RF Spectrum with an Attached Bench ESP32
 
 If the workstation lacks a Wi-Fi radio, use an attached bench ESP32 (via `fbuild port scan`) to scan **all** 2.4 GHz APs (including hidden BSSIDs, up to 100+ APs in dense apartments). Look for:
-- `FastLED-<Name>-Setup` — the stranded controller opened its captive recovery portal (`192.168.4.1`).
+- `FastLED-<Name>-Setup` — the stranded controller opened its captive recovery portal (`192.168.4.1`). It is WPA2-protected if the controller has a fleet key.
 - `FLB1-S<seq>-<src>-<tag>-0000` — the stranded controller is emitting a time-sliced `SOS_NEED_CREDS` 802.11 bulletin beacon (even when single-SoftAP / no duplicate SSIDs are used).
 - Alternate distinct home SSIDs (e.g., `HomeNet-A`, `HomeNet-B`, `IoT-2G`) — verify whether the device could be associated to an isolated/different SSID.
 

@@ -359,8 +359,8 @@ FL_TEST_CASE("wifi_portal - RoamController anti-hysteresis and anti-wedge safegu
 FL_TEST_CASE("wifi_portal - PeerTable selection, dedup, generation tracking, and expiry") {
     PeerTable pt;
     pt.upsertOnlinePeer("Kitchen", "192.168.1.33", -55, 1000u);
-    pt.upsertSetupPeer("Hallway", "FastLED-Hallway-Setup", -72, 1100u);
-    pt.upsertSetupPeer("Demo", "FastLED-Demo-Setup", -48, 1200u);
+    pt.upsertSetupPeer("Hallway", "FastLED-Hallway-Setup", -72, 1100u, true);
+    pt.upsertSetupPeer("Demo", "FastLED-Demo-Setup", -48, 1200u, true);
 
     FL_CHECK_EQ(pt.count(), 3u);
     FL_CHECK_EQ(pt.countNeedingWifi(), 2u);
@@ -943,8 +943,8 @@ FL_TEST_CASE("wifi_portal - bidirectional P2P session key exchange and 8-device 
 
         // Selects strongest distressed FastLED-*-Setup peer not on cooldown
         PeerTable pt;
-        pt.upsertSetupPeer("Hallway", "FastLED-Hallway-Setup", -58, first_scan);
-        pt.upsertSetupPeer("Garage", "FastLED-Garage-Setup", -74, first_scan);
+        pt.upsertSetupPeer("Hallway", "FastLED-Hallway-Setup", -58, first_scan, true);
+        pt.upsertSetupPeer("Garage", "FastLED-Garage-Setup", -74, first_scan, true);
         PeerInfo chosen;
         FL_REQUIRE(sched.selectPeer(pt, first_scan, false, chosen));
         FL_CHECK_EQ(fl::strcmp(chosen.mApSsid, "FastLED-Hallway-Setup"), 0);
@@ -1333,7 +1333,7 @@ FL_TEST_CASE("wifi_portal - full peer list stays well formed") {
         char ap[] = "FastLED-AAAAAAAAAAAAAAAAA0-Setup";
         name[17] = static_cast<char>('0' + i);
         ap[25] = static_cast<char>('0' + i);
-        peers.upsertSetupPeer(name, ap, -50, 1000u);
+        peers.upsertSetupPeer(name, ap, -50, 1000u, true);
     }
     char json[512];
     const size_t n = formatPeersJson(peers, json, sizeof(json));
@@ -2208,7 +2208,7 @@ FL_TEST_CASE("wifi_portal mesh - fake setup access points") {
             fl::snprintf(name, sizeof(name), "Fake%d", i);
             formatSetupApSsid(name, ssid, sizeof(ssid));
             peers.clear();
-            peers.upsertSetupPeer(name, ssid, -20, now);
+            peers.upsertSetupPeer(name, ssid, -20, now, true);
             if (!sched.shouldStartScan(now, true, false, opts)) continue;
             FL_REQUIRE(sched.selectPeer(peers, now, false, target));
             ++visits;
@@ -2233,8 +2233,8 @@ FL_TEST_CASE("wifi_portal mesh - fake setup access points") {
         FL_CHECK_FALSE(sched.isPaused(2000));
     }
     FL_SUBCASE("a signed SOS goes before a stronger signal, for five minutes") {
-        peers.upsertSetupPeer("Loud", "FastLED-Loud-Setup", -20, 1000);
-        peers.upsertSetupPeer("Kitchen", "FastLED-Kitchen-Setup", -80, 1000);
+        peers.upsertSetupPeer("Loud", "FastLED-Loud-Setup", -20, 1000, true);
+        peers.upsertSetupPeer("Kitchen", "FastLED-Kitchen-Setup", -80, 1000, true);
         FL_REQUIRE(sched.selectPeer(peers, 1000, false, target));
         FL_CHECK_EQ(fl::strcmp(target.mName, "Loud"), 0);
         sched.noteSignedSos(bulletinNodeHash("Kitchen"), 1000);
@@ -2251,7 +2251,7 @@ FL_TEST_CASE("wifi_portal mesh - a beacon does not clear a setup AP sighting") {
     PeerTable peers;
     PeerInfo target;
     PeerHealScheduler sched;
-    peers.upsertSetupPeer("Kitchen", "FastLED-Kitchen-Setup", -50, 1000);
+    peers.upsertSetupPeer("Kitchen", "FastLED-Kitchen-Setup", -50, 1000, true);
     for (u32 i = 0; i < 40; ++i) {
         char name[16], ip[16];
         fl::snprintf(name, sizeof(name), "X%u", static_cast<unsigned>(i));
@@ -2295,4 +2295,195 @@ FL_TEST_CASE("wifi_portal mesh - long names stay distinct") {
     char small[5];
     sanitizeDeviceName("Kitchen", small, sizeof(small));
     FL_CHECK_EQ(fl::strcmp(small, "Kitc"), 0);
+}
+
+// ---------------------------------------------------------------------------
+// The setup network's password comes from the fleet key
+// ---------------------------------------------------------------------------
+
+namespace {
+bool fixedRandom(fl::span<char, 33> out) FL_NO_EXCEPT {
+    fl::memcpy(out.data(), "00112233445566778899aabbccddeeff", 33);
+    return true;
+}
+bool noRandom(fl::span<char, 33>) FL_NO_EXCEPT { return false; }
+}  // namespace
+
+FL_TEST_CASE("wifi_portal setup password - derivation") {
+    // Expected values come from Python hmac/hashlib, not from this code.
+    u8 key[32];
+    for (u8 i = 0; i < 32; ++i) key[i] = i;
+    char password[kSetupPasswordLen + 1], other[kSetupPasswordLen + 1], hex[65];
+    FL_REQUIRE(deriveSetupPassword(key, password));
+    FL_CHECK_EQ(fl::strcmp(password, "8xpv-tfka-eha1-0pxm"), 0);
+    FL_REQUIRE(deriveSetupPassword(kFleet, other));
+    FL_CHECK_EQ(fl::strcmp(other, "85n1-7zhf-wd5q-0bff"), 0);
+
+    // No group of the password shows up in the key.
+    FL_REQUIRE(bytesToLowerHex(key, hex));
+    for (size_t i = 0; i < kSetupPasswordLen; i += 5) {
+        char group[5] = {password[i], password[i + 1], password[i + 2], password[i + 3], 0};
+        FL_CHECK_FALSE(fl::strstr(hex, group));
+    }
+
+    const u8 wrong[31] = {1};
+    for (MeshKey bad : {MeshKey(), MeshKey(wrong)}) {
+        fl::memset(password, 'x', sizeof(password));
+        FL_CHECK_FALSE(deriveSetupPassword(bad, password));
+        FL_CHECK_EQ(password[0], '\0');
+    }
+    char small[kSetupPasswordLen] = {'x'};
+    FL_CHECK_FALSE(deriveSetupPassword(key, small));
+    FL_CHECK_EQ(small[0], '\0');
+}
+
+FL_TEST_CASE("wifi_portal setup password - access point settings") {
+    SetupApControl control;
+    ApSettings ap;
+    char password[kSetupPasswordLen + 1];
+    FL_REQUIRE(deriveSetupPassword(kFleet, password));
+    const u8 broken[31] = {1};
+
+    FL_SUBCASE("setup with a key") {
+        FL_REQUIRE(control.choose(ApPurpose::SETUP, kFleet, nullptr, ap));
+        FL_CHECK(ap.mSecured);
+        FL_CHECK_EQ(fl::strcmp(ap.mPassword, password), 0);
+    }
+    FL_SUBCASE("setup without a key is open") {
+        ap.mSecured = true;
+        ap.mPassword[0] = 'x';
+        FL_REQUIRE(control.choose(ApPurpose::SETUP, MeshKey(), nullptr, ap));
+        FL_CHECK_FALSE(ap.mSecured);
+        FL_CHECK_EQ(ap.mPassword[0], '\0');
+    }
+    FL_SUBCASE("setup whose key gives no password does not start") {
+        ap.mPassword[0] = 'x';
+        FL_CHECK_FALSE(control.choose(ApPurpose::SETUP, broken, fixedRandom, ap));
+        FL_CHECK_EQ(ap.mPassword[0], '\0');
+    }
+    FL_SUBCASE("a bulletin always gets a random password") {
+        for (MeshKey key : {MeshKey(), MeshKey(kFleet), MeshKey(broken)}) {
+            FL_REQUIRE(control.choose(ApPurpose::BULLETIN, key, fixedRandom, ap));
+            FL_CHECK(ap.mSecured);
+            FL_CHECK_EQ(fl::strcmp(ap.mPassword, "00112233445566778899aabbccddeeff"), 0);
+            FL_CHECK_FALSE(control.choose(ApPurpose::BULLETIN, key, nullptr, ap));
+            FL_CHECK_FALSE(control.choose(ApPurpose::BULLETIN, key, noRandom, ap));
+            FL_CHECK_EQ(ap.mPassword[0], '\0');
+        }
+    }
+}
+
+FL_TEST_CASE("wifi_portal setup password - a key change restarts the network") {
+    SetupApControl control;
+    ApSettings ap;
+    const u8 second[32] = {8};
+    const auto change = [&](MeshKey before, MeshKey after) {
+        FL_REQUIRE(control.choose(ApPurpose::SETUP, before, nullptr, ap));
+        FL_CHECK_FALSE(control.mustRestart());
+        control.onKey(before, after);
+        return control.mustRestart();
+    };
+    FL_CHECK(change(MeshKey(), kFleet));    // gained
+    FL_CHECK(change(kFleet, second));       // changed
+    FL_CHECK(change(second, MeshKey()));    // lost
+    FL_CHECK_FALSE(change(kFleet, kFleet)); // reloaded, the same
+    FL_CHECK_FALSE(change(MeshKey(), MeshKey()));
+
+    // A bulletin in between does not hide the change, new settings settle it.
+    FL_CHECK(change(MeshKey(), kFleet));
+    FL_REQUIRE(control.choose(ApPurpose::BULLETIN, kFleet, fixedRandom, ap));
+    FL_CHECK(control.mustRestart());
+    FL_REQUIRE(control.choose(ApPurpose::SETUP, kFleet, nullptr, ap));
+    FL_CHECK_FALSE(control.mustRestart());
+
+    // A network that could not start is not taken as up to date.
+    const u8 broken[31] = {1};
+    FL_CHECK(change(kFleet, broken));
+    FL_CHECK_FALSE(control.choose(ApPurpose::SETUP, broken, nullptr, ap));
+    FL_CHECK(control.mustRestart());
+}
+
+FL_TEST_CASE("wifi_portal setup page - sockets follow the access point's interface") {
+    using A = PortalSocketAction;
+    FL_CHECK_EQ(judgePortalSockets(0, 0, 0), A::WAIT);
+    FL_CHECK_EQ(judgePortalSockets(0, 3, 10), A::OPEN);
+    FL_CHECK_EQ(judgePortalSockets(3, 3, 999999), A::KEEP);
+    FL_CHECK_EQ(judgePortalSockets(3, 0, 0), A::CLOSE);   // Access point went down
+    FL_CHECK_EQ(judgePortalSockets(3, 4, 0), A::OPEN);    // Destroyed and made again
+    FL_CHECK_EQ(judgePortalSockets(0, 0, kPortalSocketWaitMs), A::GIVE_UP);
+    FL_CHECK_EQ(judgePortalSockets(0, 3, kPortalSocketWaitMs), A::OPEN);  // poll() was late
+    FL_CHECK_EQ(judgePortalSockets(0, -1, 0), A::WAIT);
+}
+
+FL_TEST_CASE("wifi_portal setup password - helpers skip open networks and join with it") {
+    PeerTable peers;
+    PeerHealScheduler sched;
+    PeerInfo target;
+    PeerJoin join;
+    char password[kSetupPasswordLen + 1];
+    FL_REQUIRE(deriveSetupPassword(kFleet, password));
+
+    peers.upsertSetupPeer("Open", "FastLED-Open-Setup", -10, 1000, false);
+    FL_CHECK_EQ(peers.countNeedingWifi(), 1);  // Still listed for the user
+    for (bool pass : {false, true}) FL_CHECK_FALSE(sched.selectPeer(peers, 1000, pass, target));
+    FL_CHECK_FALSE(preparePeerJoin(kFleet, peers.data()[0], join));
+    FL_CHECK_FALSE(sched.isPaused(1000));
+    FL_CHECK_FALSE(sched.isOnCooldown("FastLED-Open-Setup", 1000));
+
+    peers.upsertSetupPeer("Kitchen", "FastLED-Kitchen-Setup", -80, 1000, true);
+    for (bool pass : {false, true}) {
+        FL_REQUIRE(sched.selectPeer(peers, 1000, pass, target));
+        FL_CHECK_EQ(fl::strcmp(target.mName, "Kitchen"), 0);
+    }
+    FL_REQUIRE(preparePeerJoin(kFleet, target, join));
+    FL_CHECK_EQ(fl::strcmp(join.mSsid, "FastLED-Kitchen-Setup"), 0);
+    FL_CHECK_EQ(fl::strcmp(join.mPassword, password), 0);
+    FL_CHECK_FALSE(preparePeerJoin(MeshKey(), target, join));
+    FL_CHECK_EQ(join.mPassword[0], '\0');
+
+    // An open copy of the same name neither hides the real one nor keeps it alive.
+    peers.upsertSetupPeer("Kitchen", "FastLED-Kitchen-Setup", -5, 2000, false);
+    FL_REQUIRE(sched.selectPeer(peers, 2000, false, target));
+    FL_CHECK_EQ(target.mRssi, -80);
+    FL_CHECK_EQ(target.mLastSeenMs, 1000u);
+    // Later it may take the entry, and a secured one always does.
+    peers.upsertSetupPeer("Kitchen", "FastLED-Kitchen-Setup", -5, 1001 + kPeerExpiryMs, false);
+    FL_CHECK_FALSE(sched.selectPeer(peers, 1001 + kPeerExpiryMs, false, target));
+    peers.upsertSetupPeer("Kitchen", "FastLED-Kitchen-Setup", -60, 1002 + kPeerExpiryMs, true);
+    FL_CHECK(sched.selectPeer(peers, 1002 + kPeerExpiryMs, false, target));
+}
+
+FL_TEST_CASE("wifi_portal setup password - never in a message") {
+    char password[kSetupPasswordLen + 1];
+    FL_REQUIRE(deriveSetupPassword(kFleet, password));
+    Snapshot snap;
+    snap.mHasFleetKey = snap.mCanShare = snap.mPortalActive = true;
+    PeerTable peers;
+    peers.upsertSetupPeer("Kitchen", "FastLED-Kitchen-Setup", -60, 1, true);
+    CredentialTable table;
+    FL_REQUIRE(table.upsert("Home", "password1", 100, true));
+    char json[kScanBufCap];
+    formatStatusJson(snap, json, sizeof(json));
+    FL_CHECK_FALSE(leaks(json, password));
+    formatScanJson(false, {}, peers, json, sizeof(json));
+    FL_CHECK_FALSE(leaks(json, password));
+    formatPeersJson(peers, json, sizeof(json));
+    FL_CHECK_FALSE(leaks(json, password));
+    formatSavedNetworksJson(table, 1, json, sizeof(json));
+    FL_CHECK_FALSE(leaks(json, password));
+    formatBeaconJson("Kitchen", kIpA, -50, json, sizeof(json));
+    FL_CHECK_FALSE(leaks(json, password));
+    MeshNode a("A", kIpA), b("B", kIpB);
+    FL_REQUIRE(a.start("B", kIpB, 1));
+    FL_CHECK_FALSE(leaks(a.out, password));
+    WifiChallengeSet page;
+    Helper h;
+    FL_REQUIRE(h.ask(page, 1));
+    FL_REQUIRE(h.box(credentials("Home", "password1"), 2));
+    FL_CHECK_FALSE(leaks(h.reply, password));
+    FL_CHECK_FALSE(leaks(h.post, password));
+
+    fl::net::WifiPortal portal;
+    FL_CHECK_FALSE(portal.copySetupPassword(password));
+    FL_CHECK_EQ(password[0], '\0');
 }

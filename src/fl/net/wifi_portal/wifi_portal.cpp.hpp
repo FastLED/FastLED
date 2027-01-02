@@ -53,6 +53,10 @@ class NullWifiPortal : public IWifiPortal {
     bool setFleetToken(const char*) FL_NO_EXCEPT override { return false; }
     bool clearFleetToken() FL_NO_EXCEPT override { return false; }
     bool hasFleetKey() const FL_NO_EXCEPT override { return false; }
+    bool copySetupPassword(fl::span<char> out) const FL_NO_EXCEPT override {
+        if (!out.empty()) out[0] = '\0';
+        return false;
+    }
     bool sendPeerMessage(const char*, const char*) FL_NO_EXCEPT override { return false; }
     bool hasPeerSession(const char*) const FL_NO_EXCEPT override { return false; }
     u16 estimatedSwarmSize() const FL_NO_EXCEPT override { return 0u; }
@@ -206,6 +210,13 @@ bool WifiPortal::clearFleetToken() FL_NO_EXCEPT {
 bool WifiPortal::hasFleetKey() const FL_NO_EXCEPT {
     fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
     return impl ? impl->hasFleetKey() : false;
+}
+
+bool WifiPortal::copySetupPassword(fl::span<char> out) const FL_NO_EXCEPT {
+    fl::shared_ptr<platforms::IWifiPortal> impl = mImpl;
+    if (impl) return impl->copySetupPassword(out);
+    if (!out.empty()) out[0] = '\0';
+    return false;
 }
 
 bool WifiPortal::sendPeerMessage(const char* peer_name, const char* payload) FL_NO_EXCEPT {

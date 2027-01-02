@@ -52,6 +52,15 @@ namespace platforms {
 
 namespace {
 
+using fl::net::wifi_portal::ApPurpose;
+using fl::net::wifi_portal::ApSettings;
+using fl::net::wifi_portal::PeerJoin;
+using fl::net::wifi_portal::PortalSocketAction;
+using fl::net::wifi_portal::SetupApControl;
+using fl::net::wifi_portal::deriveSetupPassword;
+using fl::net::wifi_portal::judgePortalSockets;
+using fl::net::wifi_portal::kSetupPasswordLen;
+using fl::net::wifi_portal::preparePeerJoin;
 using fl::net::wifi_portal::BeaconMessage;
 using fl::net::wifi_portal::BulletinInbox;
 using fl::net::wifi_portal::BulletinMessage;
@@ -354,6 +363,12 @@ struct SharedState {
     LinkHealthWatchdog mHealthWd;
     BulletinInbox mBulletinInbox;
     SoftApBeaconMux mApMux;
+    SetupApControl mSetupAp;
+    // Used by poll() only
+    struct ifreq mPortalIface = {};
+    int mPortalIfIndex = 0;  // Interface the page sockets are bound to, 0 for none
+    bool mPortalUnbound = false;
+    u32 mPortalUnboundMs = 0u;
     u16 mOwnNodeHash = 1u;
     BulletinSequence mBulletinSeq;
     bool mBulletinTxActive = false;
@@ -775,7 +790,9 @@ class Esp32WifiPortal : public IWifiPortal {
 
         processWifiEvents(now);
 
+        restartSetupApOnKeyChange(now);
         if (isPortalActive()) {
+            pollPortalSockets(now);
             pollDnsServer();
             pollHttpServer(now);
         }
@@ -1037,6 +1054,13 @@ class Esp32WifiPortal : public IWifiPortal {
         return mState->mHasFleetKey;
     }
 
+    bool copySetupPassword(fl::span<char> out) const FL_NO_EXCEPT override {
+        if (!out.empty()) out[0] = '\0';
+        if (!mState) return false;
+        fl::unique_lock<fl::mutex> lock(mState->mMutex);
+        return deriveSetupPassword(mState->meshKey(), out);
+    }
+
     bool sendPeerMessage(const char* peer_name, const char* payload) FL_NO_EXCEPT override {
         if (!mState || !payload) return false;
         if (fl::strlen(payload) > kMaxPeerMessageLen) return false;
@@ -1272,6 +1296,7 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mReqApplyCreds = false;
         }
         mState->mFloodGuard.clear();
+        mState->mSetupAp.onKey(mState->meshKey(), key);
         mState->mSnapshot.mPeerSessionCount = 0;
         mState->mRxMsgCount = mState->mSessEvtCount = mState->mRxBulletinCount = 0;
         scrubBuffer(mState->mRxMsgQueue, sizeof(mState->mRxMsgQueue));
@@ -1510,12 +1535,24 @@ class Esp32WifiPortal : public IWifiPortal {
         return sta_list.num > 0;
     }
 
-    bool applySingleSoftApSsid(const char* ssid, u8 channel, bool beacon_only) FL_NO_EXCEPT {
+    // Every access point starts here. SetupApControl picks the protection.
+    bool applySingleSoftApSsid(const char* ssid, u8 channel, ApPurpose purpose) FL_NO_EXCEPT {
         if (!ssid || ssid[0] == '\0') return false;
-        if (!esp_netif_get_handle_from_ifkey("WIFI_AP_DEF")) {
-            esp_netif_t* ap = esp_netif_create_default_wifi_ap();
+        const MeshRandom random = purpose == ApPurpose::BULLETIN ? meshEntropy() : nullptr;
+        ApSettings ap;
+        bool key_changed = false;
+        {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
-            mState->mOwnedApNetif = ap;
+            key_changed = purpose == ApPurpose::SETUP && mState->mSetupAp.mustRestart();
+            if (!mState->mSetupAp.choose(purpose, mState->meshKey(), random, ap)) {
+                FL_WARN("[WifiPortal] no password for the access point, not starting it");
+                return false;
+            }
+        }
+        if (!esp_netif_get_handle_from_ifkey("WIFI_AP_DEF")) {
+            esp_netif_t* netif = esp_netif_create_default_wifi_ap();
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            mState->mOwnedApNetif = netif;
         }
         wifi_config_t ap_cfg = {};
         const size_t slen = fl::strlen(ssid);
@@ -1523,13 +1560,24 @@ class Esp32WifiPortal : public IWifiPortal {
         fl::memcpy(ap_cfg.ap.ssid, ssid, copy_len);
         ap_cfg.ap.ssid_len = static_cast<u8>(copy_len);
         ap_cfg.ap.channel = (channel >= 1u && channel <= 11u) ? channel : 1u;
-        ap_cfg.ap.max_connection = beacon_only ? 1u : 4u;
+        ap_cfg.ap.max_connection = purpose == ApPurpose::BULLETIN ? 1u : 4u;
         ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
+        if (ap.mSecured) {
+            ap_cfg.ap.authmode = WIFI_AUTH_WPA2_PSK;
+            ap_cfg.ap.pairwise_cipher = WIFI_CIPHER_TYPE_CCMP;  // The default also allows TKIP
+            ap_cfg.ap.pmf_cfg.capable = true;
+            fl::memcpy(ap_cfg.ap.password, ap.mPassword, fl::strlen(ap.mPassword));
+        }
 
         esp_wifi_set_storage(WIFI_STORAGE_RAM);
         const bool mode_ok = (esp_wifi_set_mode(WIFI_MODE_APSTA) == ESP_OK);
         const bool cfg_ok = mode_ok && (esp_wifi_set_config(WIFI_IF_AP, &ap_cfg) == ESP_OK);
-        if (mode_ok && !cfg_ok && !isPortalActive()) {
+        scrubBuffer(&ap_cfg, sizeof(ap_cfg));
+        if (cfg_ok) {
+            // The driver starts on its previous settings. Nobody who joined then may stay.
+            esp_wifi_deauth_sta(0);
+            if (key_changed) closePortalSockets();
+        } else if (mode_ok && !isPortalActive()) {
             esp_wifi_set_mode(WIFI_MODE_STA);
         }
         esp_wifi_set_storage(WIFI_STORAGE_FLASH);
@@ -1549,17 +1597,14 @@ class Esp32WifiPortal : public IWifiPortal {
             }
         }
 
-        if (!openPortalSockets()) {
-            FL_WARN("[WifiPortal] Setup AP needs both DNS and HTTP listeners");
-            return;
-        }
         esp32_wifi_sta::setPortalStaOwned(true);
-        if (!applySingleSoftApSsid(ap_ssid, ap_channel, false)) {
-            closePortalSockets();
+        if (!applySingleSoftApSsid(ap_ssid, ap_channel, ApPurpose::SETUP)) {
+            stopSetupPortal();
             FL_WARN("[WifiPortal] failed to start Setup AP " << ap_ssid);
             return;
         }
 
+        char password[kSetupPasswordLen + 1u];
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
             mState->mSnapshot.mPortalActive = true;
@@ -1573,8 +1618,31 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mReqScan = true;
             mState->mLastStaRetryMs = now;
             mState->mStatusDirty = true;
+            deriveSetupPassword(mState->meshKey(), password);
         }
-        FL_DBG("[WifiPortal] Setup AP active: " << ap_ssid);
+        // pollPortalSockets() opens the page once the interface exists.
+        mState->mPortalUnbound = false;
+        if (password[0]) {
+            FL_PRINT("[WifiPortal] Setup network " << ap_ssid << " password: "
+                     << static_cast<const char*>(password));
+        } else {
+            FL_DBG("[WifiPortal] Setup AP active without a password: " << ap_ssid);
+        }
+        scrubBuffer(password, sizeof(password));
+    }
+
+    // A network with the old password, or none, must not outlive a key change.
+    void restartSetupApOnKeyChange(u32 now) FL_NO_EXCEPT {
+        bool teardown_pending = false;
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            if (!mState->mSnapshot.mPortalActive || !mState->mSetupAp.mustRestart()) return;
+            teardown_pending = mState->mPortalTeardownPending;
+        }
+        stopSetupPortal();
+        startSetupPortal(now);
+        fl::unique_lock<fl::mutex> lock(mState->mMutex);
+        mState->mPortalTeardownPending = teardown_pending && mState->mSnapshot.mPortalActive;
     }
 
     void stopSetupPortal() FL_NO_EXCEPT {
@@ -1599,42 +1667,42 @@ class Esp32WifiPortal : public IWifiPortal {
         }
     }
 
-    bool openPortalSockets() FL_NO_EXCEPT {
+    // The page answers on the setup network only. Binding the sockets to the
+    // access point's interface makes lwIP drop packets from any other one.
+    static bool bindToInterface(int fd, const struct ifreq& iface) FL_NO_EXCEPT {
+        return fd >= 0 &&
+               lwip_setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, &iface, sizeof(iface)) == 0;
+    }
+
+    static bool openBoundSocket(int& fd, int type, u16 port,
+                                const struct ifreq& iface) FL_NO_EXCEPT {
+        fd = lwip_socket(AF_INET, type, 0);
+        if (fd < 0) return false;
+        int reuse = 1;
+        lwip_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        struct sockaddr_in addr = {};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(port);
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        if (!bindToInterface(fd, iface) || !setNonBlocking(fd) ||
+            lwip_bind(fd, asSockaddr(&addr), sizeof(addr)) != 0) return false;
+        // The lwIP in ESP-IDF 5.0 forgets the interface in listen(), so bind again.
+        return type != SOCK_STREAM ||
+               (lwip_listen(fd, 4) == 0 && bindToInterface(fd, iface));
+    }
+
+    bool openPortalSockets(esp_netif_t* netif, int index) FL_NO_EXCEPT {
         closePortalSockets();
-
-        int dns_fd = lwip_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        if (dns_fd >= 0) {
-            int reuse = 1;
-            lwip_setsockopt(dns_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-            struct sockaddr_in addr = {};
-            addr.sin_family = AF_INET;
-            addr.sin_port = htons(53u);
-            addr.sin_addr.s_addr = htonl(INADDR_ANY);
-            if (setNonBlocking(dns_fd) &&
-                lwip_bind(dns_fd, asSockaddr(&addr), sizeof(addr)) == 0) {
-                mState->mDnsFd = dns_fd;
-            } else {
-                lwip_close(dns_fd);
-            }
+        struct ifreq iface = {};
+        char name[16] = {};
+        if (esp_netif_get_netif_impl_name(netif, name) != ESP_OK || name[0] == '\0') return false;
+        copyFixedStr(iface.ifr_name, sizeof(iface.ifr_name), name);
+        if (openBoundSocket(mState->mDnsFd, SOCK_DGRAM, 53u, iface) &&
+            openBoundSocket(mState->mHttpListenFd, SOCK_STREAM, 80u, iface)) {
+            mState->mPortalIface = iface;
+            mState->mPortalIfIndex = index;
+            return true;
         }
-
-        int http_fd = lwip_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (http_fd >= 0) {
-            int reuse = 1;
-            lwip_setsockopt(http_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-            struct sockaddr_in addr = {};
-            addr.sin_family = AF_INET;
-            addr.sin_port = htons(80u);
-            addr.sin_addr.s_addr = htonl(INADDR_ANY);
-            if (setNonBlocking(http_fd) &&
-                lwip_bind(http_fd, asSockaddr(&addr), sizeof(addr)) == 0 &&
-                lwip_listen(http_fd, 4) == 0) {
-                mState->mHttpListenFd = http_fd;
-            } else {
-                lwip_close(http_fd);
-            }
-        }
-        if (mState->mDnsFd >= 0 && mState->mHttpListenFd >= 0) return true;
         closePortalSockets();
         return false;
     }
@@ -1644,6 +1712,31 @@ class Esp32WifiPortal : public IWifiPortal {
         closeSocket(mState->mHttpListenFd);
         for (size_t i = 0u; i < kMaxHttpClients; ++i) {
             mState->mClients[i].reset();
+        }
+        mState->mPortalIfIndex = 0;
+    }
+
+    void pollPortalSockets(u32 now) FL_NO_EXCEPT {
+        // lwIP keeps reporting the index of a stopped interface, so ask if it is up.
+        esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+        const int index = netif && esp_netif_is_netif_up(netif)
+                              ? esp_netif_get_netif_impl_index(netif) : 0;
+        if (mState->mPortalIfIndex != 0) {
+            mState->mPortalUnbound = false;
+        } else if (!mState->mPortalUnbound) {
+            mState->mPortalUnbound = true;
+            mState->mPortalUnboundMs = now;
+        }
+        const u32 unbound_ms = mState->mPortalUnbound ? now - mState->mPortalUnboundMs : 0u;
+        PortalSocketAction action =
+            judgePortalSockets(mState->mPortalIfIndex, index, unbound_ms);
+        if (action == PortalSocketAction::OPEN && !openPortalSockets(netif, index)) {
+            action = judgePortalSockets(0, 0, unbound_ms);
+        }
+        if (action == PortalSocketAction::CLOSE) closePortalSockets();
+        if (action == PortalSocketAction::GIVE_UP) {
+            FL_WARN("[WifiPortal] no setup page on the Setup AP, turning it off");
+            stopSetupPortal();
         }
     }
 
@@ -1682,7 +1775,10 @@ class Esp32WifiPortal : public IWifiPortal {
             socklen_t peer_len = sizeof(peer);
             int cfd = lwip_accept(mState->mHttpListenFd, asSockaddr(&peer), &peer_len);
             if (cfd < 0) break;
-            setNonBlocking(cfd);
+            if (!bindToInterface(cfd, mState->mPortalIface) || !setNonBlocking(cfd)) {
+                lwip_close(cfd);
+                continue;
+            }
 
             size_t slot = kMaxHttpClients;
             for (size_t i = 0u; i < kMaxHttpClients; ++i) {
@@ -2111,7 +2207,10 @@ class Esp32WifiPortal : public IWifiPortal {
         char peer_name[25] = {};
         if (parseSetupApSsid(ssid, peer_name, sizeof(peer_name))) {
             if (!isSelfSetupAp(ssid, own_ap)) {
-                mState->mPeers.upsertSetupPeer(peer_name, ssid, rec.rssi, now);
+                mState->mPeers.upsertSetupPeer(peer_name, ssid, rec.rssi, now,
+                                               rec.authmode == WIFI_AUTH_WPA2_PSK ||
+                                               rec.authmode == WIFI_AUTH_WPA3_PSK ||
+                                               rec.authmode == WIFI_AUTH_WPA2_WPA3_PSK);
             }
             return;
         }
@@ -2287,13 +2386,8 @@ class Esp32WifiPortal : public IWifiPortal {
         } else if (start_periodic_heal) {
             FL_DBG("[WifiPortal] periodic self-heal -> checking distressed sibling "
                    << heal_target.mApSsid);
-            wifi_config_t peer_cfg = {};
-            copyToWifiConfig(heal_target.mApSsid, "", peer_cfg);
             endBulletinBroadcast();
-            esp_wifi_disconnect();
-            esp_wifi_set_storage(WIFI_STORAGE_RAM);
-            esp_wifi_set_config(WIFI_IF_STA, &peer_cfg);
-            esp_wifi_connect();
+            joinPeerSetupNetwork(heal_target);
         }
         scrubBuffer(&roam_target, sizeof(roam_target));
     }
@@ -2668,6 +2762,22 @@ class Esp32WifiPortal : public IWifiPortal {
         cfg.sta.pmf_cfg.required = false;
     }
 
+    // If this fails, JOIN_PEER times out and records a failed visit.
+    void joinPeerSetupNetwork(const PeerInfo& peer) FL_NO_EXCEPT {
+        PeerJoin join;
+        {
+            fl::unique_lock<fl::mutex> lock(mState->mMutex);
+            if (!preparePeerJoin(mState->meshKey(), peer, join)) return;
+        }
+        wifi_config_t cfg = {};
+        copyToWifiConfig(join.mSsid, join.mPassword, cfg);
+        cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+        esp_wifi_disconnect();
+        esp_wifi_set_storage(WIFI_STORAGE_RAM);
+        if (esp_wifi_set_config(WIFI_IF_STA, &cfg) == ESP_OK) esp_wifi_connect();
+        scrubBuffer(&cfg, sizeof(cfg));
+    }
+
     void performSoftBssidFlushReconnect() FL_NO_EXCEPT {
         wifi_config_t cur = {};
         if (esp_wifi_get_config(WIFI_IF_STA, &cur) == ESP_OK && cur.sta.ssid[0] != 0u) {
@@ -2872,7 +2982,7 @@ class Esp32WifiPortal : public IWifiPortal {
             if (portal_active && softApHasConnectedStations()) {
                 return;
             }
-            if (applySingleSoftApSsid(tx_ssid, ap_channel, true)) {
+            if (applySingleSoftApSsid(tx_ssid, ap_channel, ApPurpose::BULLETIN)) {
                 fl::unique_lock<fl::mutex> lock(mState->mMutex);
                 mState->mBulletinTxActive = true;
                 mState->mBulletinTxEndMs = now + tx_ttl;
@@ -2880,6 +2990,8 @@ class Esp32WifiPortal : public IWifiPortal {
                 mState->mStatusDirty = true;
                 FL_DBG("[WifiPortal] broadcasting punch-through bulletin SSID: " << tx_ssid
                                                                                << " ttl=" << tx_ttl);
+            } else if (portal_active) {
+                restoreApAfterBulletin(true, setup_ssid, ap_channel);
             }
             return;
         }
@@ -2913,9 +3025,9 @@ class Esp32WifiPortal : public IWifiPortal {
             }
             if (role_changed) {
                 if (new_role == SoftApRole::SOS_BULLETIN && sos_ssid[0] != '\0') {
-                    applySingleSoftApSsid(sos_ssid, ap_channel, true);
+                    applySingleSoftApSsid(sos_ssid, ap_channel, ApPurpose::BULLETIN);
                 } else {
-                    applySingleSoftApSsid(setup_ssid, ap_channel, false);
+                    restoreApAfterBulletin(true, setup_ssid, ap_channel);
                 }
             }
         }
@@ -2924,7 +3036,7 @@ class Esp32WifiPortal : public IWifiPortal {
     void restoreApAfterBulletin(bool portal_active, const char* setup_ssid,
                                 u8 ap_channel) FL_NO_EXCEPT {
         if (portal_active) {
-            applySingleSoftApSsid(setup_ssid, ap_channel, false);
+            if (!applySingleSoftApSsid(setup_ssid, ap_channel, ApPurpose::SETUP)) stopSetupPortal();
             return;
         }
         esp_wifi_set_mode(WIFI_MODE_STA);
@@ -3142,12 +3254,7 @@ class Esp32WifiPortal : public IWifiPortal {
             }
             if (found) {
                 FL_DBG("[WifiPortal] sharing Wi-Fi with sibling AP " << next_peer.mApSsid);
-                wifi_config_t peer_cfg = {};
-                copyToWifiConfig(next_peer.mApSsid, "", peer_cfg);
-                esp_wifi_disconnect();
-                esp_wifi_set_storage(WIFI_STORAGE_RAM);
-                esp_wifi_set_config(WIFI_IF_STA, &peer_cfg);
-                esp_wifi_connect();
+                joinPeerSetupNetwork(next_peer);
             } else if (any_attempts) {
                 restoreHomeSta(now);
             } else {

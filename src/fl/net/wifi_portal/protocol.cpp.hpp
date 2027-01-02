@@ -1339,7 +1339,8 @@ void PeerTable::upsertOnlinePeer(const char* name, const char* ip, i8 rssi, u32 
     p.mLastSeenMs = now_ms;
 }
 
-void PeerTable::upsertSetupPeer(const char* name, const char* ap_ssid, i8 rssi, u32 now_ms) FL_NO_EXCEPT {
+void PeerTable::upsertSetupPeer(const char* name, const char* ap_ssid, i8 rssi, u32 now_ms,
+                                bool secured) FL_NO_EXCEPT {
     if (!name || name[0] == '\0' || !ap_ssid || ap_ssid[0] == '\0') return;
     size_t idx = mCount;
     for (size_t i = 0u; i < mCount; ++i) {
@@ -1365,6 +1366,8 @@ void PeerTable::upsertSetupPeer(const char* name, const char* ap_ssid, i8 rssi, 
         ++mCount;
     }
     PeerInfo& p = mPeers[idx];
+    if (!secured && p.mSecured && now_ms - p.mLastSeenMs <= kPeerExpiryMs) return;
+    p.mSecured = secured;
     copyStr(p.mName, sizeof(p.mName), name);
     copyStr(p.mApSsid, sizeof(p.mApSsid), ap_ssid);
     p.mIp[0] = '\0';
@@ -1885,6 +1888,59 @@ template <size_t N> struct MeshBox {
 };
 constexpr size_t kWifiPlain = 672; // 96 bytes escaped as \u00XX plus JSON metadata.
 } // namespace
+
+bool deriveSetupPassword(MeshKey fleet_key, fl::span<char> out) FL_NO_EXCEPT {
+    if (!out.empty()) out[0] = '\0';
+    MeshSecret secret;
+    if (out.size() <= kSetupPasswordLen ||
+        !deriveMeshKey(fleet_key, {}, "setup-ap", secret.bytes)) return false;
+    // No i, l, o or u: people read this aloud and type it on a phone.
+    static constexpr char kAlphabet[] = "0123456789abcdefghjkmnpqrstvwxyz";
+    size_t w = 0;
+    for (size_t i = 0; i < 16; ++i) {
+        if (i > 0 && i % 4 == 0) out[w++] = '-';
+        const size_t bit = i * 5;
+        const u32 pair = (static_cast<u32>(secret.bytes[bit / 8]) << 8) | secret.bytes[bit / 8 + 1];
+        out[w++] = kAlphabet[(pair >> (11 - bit % 8)) & 31];
+    }
+    out[w] = '\0';
+    return true;
+}
+
+ApSettings::~ApSettings() FL_NO_EXCEPT { scrubMem(mPassword, sizeof(mPassword)); }
+PeerJoin::~PeerJoin() FL_NO_EXCEPT { scrubMem(mPassword, sizeof(mPassword)); }
+
+bool SetupApControl::choose(ApPurpose purpose, MeshKey key, MeshRandom random,
+                            ApSettings& out) FL_NO_EXCEPT {
+    scrubMem(out.mPassword, sizeof(out.mPassword));
+    out.mSecured = purpose == ApPurpose::BULLETIN || !key.empty();
+    if (purpose == ApPurpose::BULLETIN) {
+        // Used for this one broadcast and never shown, so nobody can join.
+        if (random && random(fl::span<char, 33>(out.mPassword))) return true;
+        scrubMem(out.mPassword, sizeof(out.mPassword));
+        return false;
+    }
+    if (out.mSecured && !deriveSetupPassword(key, out.mPassword)) return false;
+    mRunning = mKeys;
+    return true;
+}
+
+void SetupApControl::onKey(MeshKey before, MeshKey after) FL_NO_EXCEPT {
+    if (!constantTimeEquals(before, after)) ++mKeys;
+}
+
+PortalSocketAction judgePortalSockets(int bound, int ap, u32 unbound_ms) FL_NO_EXCEPT {
+    if (bound > 0 && bound == ap) return PortalSocketAction::KEEP;
+    if (bound > 0) return ap > 0 ? PortalSocketAction::OPEN : PortalSocketAction::CLOSE;
+    if (ap > 0) return PortalSocketAction::OPEN;
+    return unbound_ms < kPortalSocketWaitMs ? PortalSocketAction::WAIT : PortalSocketAction::GIVE_UP;
+}
+
+bool preparePeerJoin(MeshKey key, const PeerInfo& peer, PeerJoin& out) FL_NO_EXCEPT {
+    scrubMem(out.mPassword, sizeof(out.mPassword));
+    copyStr(out.mSsid, sizeof(out.mSsid), peer.mApSsid);
+    return peer.mSecured && deriveSetupPassword(key, out.mPassword);
+}
 
 size_t WifiChallenge::issue(MeshKey key, const char* name, const char* client,
                             const char* nonce, u32 now, fl::span<char> out) FL_NO_EXCEPT {
@@ -3090,7 +3146,7 @@ bool PeerHealScheduler::selectPeer(const PeerTable& peers, u32 now_ms, bool shar
     const PeerInfo* data = peers.data();
     for (size_t i = 0u; i < peers.count(); ++i) {
         const PeerInfo& p = data[i];
-        if (!p.mNeedsWifi || p.mApSsid[0] == '\0') continue;
+        if (!p.mNeedsWifi || !p.mSecured || p.mApSsid[0] == '\0') continue;
         if (share_pass ? p.mShared : isOnCooldown(p.mApSsid, now_ms)) continue;
         const bool has_sos = hasSignedSos(p.mName, now_ms);
         if (!found || (has_sos != best_signed ? has_sos : p.mRssi > best_rssi)) {
