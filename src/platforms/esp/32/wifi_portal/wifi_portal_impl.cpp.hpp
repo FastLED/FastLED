@@ -672,7 +672,7 @@ class Esp32WifiPortal : public IWifiPortal {
         bool flash_stale = false;
         bool was_portal = false;
         // Link may have started on the driver this portal set up. Then leave it on,
-        // still marked as ours: the next stop() without Link turns it off.
+        // still marked as ours: a later begin() and stop() without Link turns it off.
         const bool keep_wifi = esp32_wifi_sta::isLinkActive();
         {
             fl::unique_lock<fl::mutex> lock(mState->mMutex);
