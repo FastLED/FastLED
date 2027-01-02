@@ -175,7 +175,7 @@ def _resolve_xcode_sdk_root() -> str:
 def detect_compiler_and_cache(
     markers: MarkerPaths, verbose: bool, build_mode: str
 ) -> CompilerDetection:
-    """Detect clang-tool-chain wrappers + zccache + version strings.
+    """Detect the compiler + zccache + version strings.
 
     Cache the compiler version via marker mtimes. Probe the selected zccache
     directly: a fallback binary can predate a marker written for another path.
@@ -189,23 +189,28 @@ def detect_compiler_and_cache(
         )
     cache_name = "zccache"
 
-    clang_wrapper = shutil.which("clang-tool-chain-c")
-    clangxx_wrapper = shutil.which("clang-tool-chain-cpp")
-    llvm_ar_wrapper = shutil.which("clang-tool-chain-ar")
+    # soldr supplies every native tool path, so its builds need no wrappers.
+    clang_wrapper = clangxx_wrapper = llvm_ar_wrapper = ""
+    if not soldr_clang_requested():
+        clang_wrapper = shutil.which("clang-tool-chain-c")
+        clangxx_wrapper = shutil.which("clang-tool-chain-cpp")
+        llvm_ar_wrapper = shutil.which("clang-tool-chain-ar")
 
-    if not clang_wrapper or not clangxx_wrapper or not llvm_ar_wrapper:
-        _ts_print("[MESON] ERROR: clang-tool-chain wrapper commands not found in PATH")
-        _ts_print(
-            "[MESON] Install clang-tool-chain with: uv pip install clang-tool-chain"
-        )
-        _ts_print("[MESON] Missing commands:")
-        if not clang_wrapper:
-            _ts_print("[MESON]   - clang-tool-chain-c")
-        if not clangxx_wrapper:
-            _ts_print("[MESON]   - clang-tool-chain-cpp")
-        if not llvm_ar_wrapper:
-            _ts_print("[MESON]   - clang-tool-chain-ar")
-        raise RuntimeError("clang-tool-chain wrapper commands not available")
+        if not clang_wrapper or not clangxx_wrapper or not llvm_ar_wrapper:
+            _ts_print(
+                "[MESON] ERROR: clang-tool-chain wrapper commands not found in PATH"
+            )
+            _ts_print(
+                "[MESON] Install clang-tool-chain with: uv pip install clang-tool-chain"
+            )
+            _ts_print("[MESON] Missing commands:")
+            if not clang_wrapper:
+                _ts_print("[MESON]   - clang-tool-chain-c")
+            if not clangxx_wrapper:
+                _ts_print("[MESON]   - clang-tool-chain-cpp")
+            if not llvm_ar_wrapper:
+                _ts_print("[MESON]   - clang-tool-chain-ar")
+            raise RuntimeError("clang-tool-chain wrapper commands not available")
 
     apple_debug = sys.platform == "darwin" and build_mode == "debug"
     current_compiler_version = ""
