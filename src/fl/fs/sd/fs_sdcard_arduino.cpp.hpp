@@ -236,8 +236,12 @@ public:
 #elif defined(FL_IS_RP)
         // FILE_WRITE appends here too.
         File file = SD.open(name, "w+");
-#else
+#elif defined(FL_IS_ESP32)
         File file = SD.open(name, FILE_WRITE);
+#else
+        // In the classic SD library FILE_WRITE appends to an old file. Stay
+        // read-only until such a board has been checked.
+        File file;
 #endif
         if (!file) {
             return filebuf_ptr();
