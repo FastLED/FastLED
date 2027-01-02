@@ -7,6 +7,7 @@
 #include "platforms/stub/Arduino.cpp.hpp"
 #include "platforms/stub/fastspi_stub_generic.cpp.hpp"
 #include "platforms/stub/fs_stub.cpp.hpp"
+#include "platforms/stub/host_resolver.cpp.hpp"
 #include "platforms/stub/led_sysdefs_stub.cpp.hpp"
 #include "platforms/stub/platform_time.cpp.hpp"
 #include "platforms/stub/spi_16_stub.cpp.hpp"
@@ -17,3 +18,5 @@
 #include "platforms/stub/spi_hw_manager_stub.cpp.hpp"
 #include "platforms/stub/stub_gpio.cpp.hpp"
 #include "platforms/stub/time_stub.cpp.hpp"
+
+#include "platforms/stub/tls_stream.cpp.hpp"

@@ -1,15 +1,18 @@
 #pragma once
 
 #include "fl/task/promise.h"
+#include "fl/net/http/chunked_encoding.h"
 #include "fl/net/http/fetch.h"  // Includes response class  // IWYU pragma: keep
 #include "fl/stl/string.h"
 #include "fl/stl/url.h"
 #include "fl/stl/int.h"
 #include "fl/stl/noexcept.h"
 #include "platforms/is_platform.h"
+#ifdef FASTLED_HAS_NETWORKING
+#include "platforms/stub/tls_stream.h" // ok platform headers // IWYU pragma: keep
+#include "platforms/stub/host_resolver.h" // ok platform headers // IWYU pragma: keep
+#endif
 
-// Forward declaration for hostent (platform-specific type)
-struct hostent;
 
 namespace fl {
 namespace net {
@@ -35,12 +38,13 @@ bool build_http_request(const RequestOptions& options, const fl::string& path,
 /// Designed to be pumped by fl::task::every_ms() for true async operation.
 ///
 /// State progression:
-///   DNS_LOOKUP -> CONNECTING -> SENDING -> RECEIVING -> COMPLETED/FAILED
+///   DNS_LOOKUP -> CONNECTING -> TLS_HANDSHAKE (HTTPS) -> SENDING -> RECEIVING -> COMPLETED/FAILED
 class FetchRequest {
 public:
     enum State {
-        DNS_LOOKUP,      ///< Resolving hostname (brief blocking ~10-100ms)
+        DNS_LOOKUP,      ///< Resolving hostname on a host worker
         CONNECTING,      ///< Waiting for socket connection (non-blocking)
+        TLS_HANDSHAKE,   ///< Verified TLS negotiation (HTTPS only)
         SENDING,         ///< Sending HTTP request (non-blocking)
         RECEIVING,       ///< Receiving HTTP response (non-blocking)
         COMPLETED,       ///< Successfully completed
@@ -88,19 +92,38 @@ private:
     using SocketHandle = int;
 #endif
     SocketHandle mSocketFd;
-    ::hostent* mDnsResult;  // Use global namespace to avoid conflict
+#ifdef FASTLED_HAS_NETWORKING
+    fl::platforms::HostResolver mResolver;
+#endif
 
     // Send/receive buffers
     fl::string mRequestBuffer;
     fl::string mResponseBuffer;
     size_t mBytesSent;
+    size_t mHeaderScan = 0;
+    size_t mBodyStart = 0;
+    size_t mBodyFed = 0;
+    size_t mContentLength = 0;
+    bool mHeadersParsed = false;
+    bool mChunked = false;
+    bool mHasLength = false;
+    bool mNoBody = false;
+    Response mResponse;
+    ChunkedReader mChunkReader;
+    fl::string mDecodedBody;
 
     // Timeouts
-    u32 mStateStartTime;
+    u32 mRequestStartTime;
+#ifdef FASTLED_HAS_NETWORKING
+    fl::shared_ptr<fl::platforms::TlsStream> mTls;
+#endif
+    bool mHttps;
 
     // State handlers
     void handle_dns_lookup() FL_NO_EXCEPT;
     void handle_connecting() FL_NO_EXCEPT;
+    void handle_tls_handshake() FL_NO_EXCEPT;
+    bool finish_response(bool closed, bool clean) FL_NO_EXCEPT;
     void handle_sending() FL_NO_EXCEPT;
     void handle_receiving() FL_NO_EXCEPT;
 

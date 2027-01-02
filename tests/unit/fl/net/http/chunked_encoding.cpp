@@ -1,3 +1,5 @@
+#include "fl/stl/malloc.h"
+#include "fl/stl/chrono.h"
 #include "test.h"
 #include "fl/net/http/chunked_encoding.h"
 
@@ -330,4 +332,58 @@ FL_TEST_CASE("ChunkedReader: Rejects invalid, signed, and overflowing hex sizes 
     FL_CHECK_EQ(reader.nextChunkSize(), size_t(5));
 }
 
+FL_TEST_CASE("chunked many chunks have bounded allocation work") {
+    fl::string wire;
+    for (int i = 0; i < 2000; ++i) wire += "1\r\nx\r\n";
+    wire += "0\r\n\r\n";
+    static size_t allocated;
+    allocated = 0;
+    fl::libc_impl::set_malloc_hook([](size_t n) { allocated += n; return true; });
+    fl::net::http::ChunkedReader reader;
+    reader.feed(asSpan(wire.c_str(), wire.size()));
+    size_t count = 0;
+    fl::u8 out[1];
+    while (reader.hasChunk()) {
+        if (reader.readChunk(out).hasData()) ++count;
+    }
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_CHECK_EQ(count, 2000);
+    FL_CHECK_TRUE(reader.isFinal());
+    FL_CHECK_LT(allocated, 4u * 1024 * 1024);
+}
+FL_TEST_CASE("chunked large chunk delivered in small pieces") {
+    fl::net::http::ChunkedReader reader;
+    reader.feed(asSpan("200000\r\n"));
+    fl::string piece(1024, 'x');
+    static size_t allocated;
+    allocated = 0;
+    fl::libc_impl::set_malloc_hook([](size_t n) { allocated += n; return true; });
+    for (int i = 0; i < 2048; ++i) reader.feed(asSpan(piece.c_str(), piece.size()));
+    reader.feed(asSpan("\r\n0\r\n\r\n"));
+    fl::libc_impl::set_malloc_hook(nullptr);
+    FL_REQUIRE(reader.hasChunk());
+    FL_CHECK_EQ(reader.nextChunkSize(), 2u * 1024 * 1024);
+    FL_CHECK_TRUE(reader.isFinal());
+    FL_CHECK_LT(allocated, 32u * 1024 * 1024);
+}
+
+FL_TEST_CASE("chunked size extension and trailers across small feeds") {
+    fl::net::http::ChunkedReader reader;
+    fl::string wire = "1;name=";
+    wire += fl::string(131072, 'x');
+    wire += "\r\nz\r\n0\r\nTrailer: ";
+    wire += fl::string(131072, 'y');
+    wire += "\r\n\r\n";
+    const auto start = fl::chrono::steady_clock::now();
+    for (size_t i = 0; i < wire.size(); ++i) reader.feed(asSpan(wire.c_str() + i, 1));
+    FL_CHECK_LT(fl::chrono::duration_cast<fl::chrono::seconds>(fl::chrono::steady_clock::now() - start).count(), 10);
+    FL_REQUIRE(reader.hasChunk());
+    fl::u8 out[1];
+    FL_CHECK_TRUE(reader.readChunk(out).hasData());
+    FL_CHECK_EQ(out[0], 'z');
+    FL_CHECK_TRUE(reader.isFinal());
+    reader.reset();
+    reader.feed(asSpan("1\r\na\r\n0\r\n\r\n"));
+    FL_CHECK_TRUE(reader.isFinal());
+}
 } // FL_TEST_FILE

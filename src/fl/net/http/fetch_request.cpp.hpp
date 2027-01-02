@@ -1,13 +1,12 @@
 #pragma once
 
 #include "fl/net/http/fetch_request.h"
-#include "fl/task/executor.h"
 #include "fl/log/log.h"
 #include "fl/stl/int.h"
+#include "fl/net/http/chunked_encoding.h"
 
 #ifdef FASTLED_HAS_NETWORKING
 
-#include "fl/stl/cstring.h"  // For memcpy
 
 // Platform-specific socket includes
 #ifdef FL_IS_WIN
@@ -52,7 +51,6 @@
     #include <sys/select.h>
     #include <sys/time.h>
     #include <netinet/in.h>
-    #include <netdb.h>
     #include <unistd.h>
     #include <fcntl.h>
     #include <errno.h>
@@ -157,20 +155,27 @@ FetchRequest::FetchRequest(const fl::string& url, const FetchOptions& opts, fl::
     , mPort(80)
     , mPath("/")
     , mSocketFd(kInvalidSocketHandle)
-    , mDnsResult(nullptr)
     , mRequestBuffer()
     , mResponseBuffer()
     , mBytesSent(0)
-    , mStateStartTime(fl::millis())
+    , mRequestStartTime(fl::millis())
+    , mHttps(false)
 {
     if (!mParsedUrl.isValid() || mParsedUrl.host().empty()) {
         complete_error("Invalid URL");
         return;
     }
+    if (mParsedUrl.scheme() != "http" && mParsedUrl.scheme() != "https") {
+        complete_error("Unsupported URL scheme: expected http or https");
+        return;
+    }
+    mHttps = mParsedUrl.scheme() == "https";
     mHostname = fl::string(mParsedUrl.host().data(), mParsedUrl.host().size());
     mPort = mParsedUrl.port();
     fl::string_view p = mParsedUrl.path();
     mPath = p.empty() ? fl::string("/") : fl::string(p.data(), p.size());
+    auto query = mParsedUrl.query();
+    if (!query.empty()) mPath += "?" + fl::string(query.data(), query.size());
 }
 
 FetchRequest::~FetchRequest() FL_NO_EXCEPT {
@@ -178,12 +183,19 @@ FetchRequest::~FetchRequest() FL_NO_EXCEPT {
 }
 
 void FetchRequest::update() FL_NO_EXCEPT {
+    if (!is_done() && fl::millis() - mRequestStartTime >= static_cast<u32>(mOptions.timeout_ms > 0 ? mOptions.timeout_ms : 5000)) {
+        complete_error("Request timeout");
+        return;
+    }
     switch (mState) {
         case DNS_LOOKUP:
             handle_dns_lookup();
             break;
         case CONNECTING:
             handle_connecting();
+            break;
+        case TLS_HANDSHAKE:
+            handle_tls_handshake();
             break;
         case SENDING:
             handle_sending();
@@ -199,19 +211,12 @@ void FetchRequest::update() FL_NO_EXCEPT {
 }
 
 void FetchRequest::handle_dns_lookup() FL_NO_EXCEPT {
-    // Pump async system before DNS to keep server responsive
-    fl::task::run(1000);
-
-    FL_WARN("[FETCH] Resolving hostname: " << mHostname);
-
-    // DNS lookup (blocking 10-100ms, but acceptable)
-    // Note: localhost is typically instant due to OS caching
-    mDnsResult = gethostbyname(mHostname.c_str());
-
-    // Pump async system after DNS to resume server pumping
-    fl::task::run(1000);
-
-    if (!mDnsResult) {
+    if (!mResolver.started()) {
+        mResolver.start(mHostname);
+        return;
+    }
+    if (!mResolver.ready()) return;
+    if (!mResolver.ok()) {
         complete_error("DNS lookup failed");
         return;
     }
@@ -223,24 +228,28 @@ void FetchRequest::handle_dns_lookup() FL_NO_EXCEPT {
         return;
     }
 
+#ifdef SO_NOSIGPIPE
+    int no_sigpipe = 1;
+    setsockopt(mSocketFd, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
+#endif
     // Set non-blocking mode
 #ifdef FL_IS_WIN
     u_long mode = 1;  // 1 = non-blocking
-    ioctlsocket(mSocketFd, FIONBIO, &mode);
+    if (ioctlsocket(mSocketFd, FIONBIO, &mode) != 0) {
+        complete_error("Failed to make socket non-blocking"); return;
+    }
 #else
     int flags = fcntl(mSocketFd, F_GETFL, 0);
-    fcntl(mSocketFd, F_SETFL, flags | O_NONBLOCK);
+    if (flags < 0 || fcntl(mSocketFd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        complete_error("Failed to make socket non-blocking"); return;
+    }
 #endif
 
     // Initiate non-blocking connect
     sockaddr_in server_addr{};
     server_addr.sin_family = AF_INET;
     server_addr.sin_port = htons(static_cast<u16>(mPort));
-    // Use memcpy to extract address pointer — h_addr_list[0] may be misaligned
-    // on some platforms (macOS arm64 UBSan flags this)
-    char *addr_ptr = nullptr;
-    fl::memcpy(&addr_ptr, mDnsResult->h_addr_list, sizeof(addr_ptr));
-    fl::memcpy(&server_addr.sin_addr, addr_ptr, mDnsResult->h_length);
+    server_addr.sin_addr.s_addr = mResolver.address();
 
     FL_WARN("[FETCH] Waiting for connection to " << mHostname << ":" << mPort);
 
@@ -248,7 +257,6 @@ void FetchRequest::handle_dns_lookup() FL_NO_EXCEPT {
     // connect() returns immediately with EINPROGRESS/WSAEWOULDBLOCK (expected)
 
     mState = CONNECTING;
-    mStateStartTime = fl::millis();
 }
 
 void FetchRequest::handle_connecting() FL_NO_EXCEPT {
@@ -261,7 +269,7 @@ void FetchRequest::handle_connecting() FL_NO_EXCEPT {
     timeout.tv_usec = 0;  // Non-blocking check
 
     // nfds is ignored by Winsock and is the highest fd + 1 on POSIX.
-    int result = select(static_cast<int>(mSocketFd + 1), nullptr, &write_fds, nullptr, &timeout);
+    int result = select(static_cast<fl::i32>(mSocketFd + 1), nullptr, &write_fds, nullptr, &timeout);
 
     if (result > 0) {
         // Check for connection errors
@@ -277,39 +285,55 @@ void FetchRequest::handle_connecting() FL_NO_EXCEPT {
         // Connected! Build the HTTP request from the caller's options. This
         // used to hardcode a bare GET, so fetch_post() and custom headers and
         // bodies were silently dropped on native targets.
-        if (!detail::build_http_request(mOptions, mPath, mHostname, &mRequestBuffer)) {
+        fl::string host = mHostname;
+        if (mPort != (mHttps ? 443 : 80)) host += ":" + fl::to_string(mPort);
+        if (!detail::build_http_request(mOptions, mPath, host, &mRequestBuffer)) {
             complete_error("Invalid request: CR or LF in the method, path, host or a header");
             return;
         }
 
         mBytesSent = 0;
-        mState = SENDING;
-        mStateStartTime = fl::millis();
+        if (mHttps) {
+            mTls = fl::make_shared<fl::platforms::TlsStream>();
+            mTls->begin(static_cast<fl::i32>(mSocketFd), mHostname);
+            mState = TLS_HANDSHAKE;
+        } else {
+            mState = SENDING;
+        }
     } else if (result < 0) {
         complete_error("select() failed during connection");
-    } else {
-        // Timeout check (5 seconds)
-        if (fl::millis() - mStateStartTime > 5000) {
-            complete_error("Connection timeout");
-        }
-        // else: Not ready yet, try again on next update()
     }
 }
 
+void FetchRequest::handle_tls_handshake() FL_NO_EXCEPT {
+    if (!mTls->ready()) return;
+    if (!mTls->started()) { complete_error(mTls->error()); return; }
+    int result = mTls->handshake();
+    if (result == 1) mState = SENDING;
+    else if (result != fl::platforms::TlsStream::Again) complete_error(mTls->error());
+}
+
 void FetchRequest::handle_sending() FL_NO_EXCEPT {
-    ssize_t sent = send(mSocketFd,
+    ssize_t sent = mHttps ? mTls->write(fl::span<const char>(mRequestBuffer.c_str() + mBytesSent, mRequestBuffer.size() - mBytesSent)) : send(mSocketFd,
                         mRequestBuffer.c_str() + mBytesSent,
                         mRequestBuffer.size() - mBytesSent,
+#ifdef MSG_NOSIGNAL
+                        MSG_NOSIGNAL);
+#else
                         0);
+#endif
 
     if (sent > 0) {
         mBytesSent += sent;
         if (mBytesSent >= mRequestBuffer.size()) {
             FL_WARN("[FETCH] Waiting for HTTP response...");
             mState = RECEIVING;
-            mStateStartTime = fl::millis();
         }
     } else if (sent < 0) {
+        if (mHttps) {
+            if (sent != fl::platforms::TlsStream::Again) complete_error(mTls->error());
+            return;
+        }
         int err = GET_SOCKET_ERROR();
         if (err != SOCKET_ERROR_WOULD_BLOCK) {
             complete_error("Send failed");
@@ -320,27 +344,77 @@ void FetchRequest::handle_sending() FL_NO_EXCEPT {
 
 void FetchRequest::handle_receiving() FL_NO_EXCEPT {
     char buffer[4096];
-    ssize_t bytes = recv(mSocketFd, buffer, sizeof(buffer), 0);
-
+    ssize_t bytes = mHttps ? mTls->read(buffer) : recv(mSocketFd, buffer, sizeof(buffer), 0);
     if (bytes > 0) {
         mResponseBuffer.append(buffer, static_cast<size_t>(bytes));
-        mStateStartTime = fl::millis();  // Reset timeout on data received
+        finish_response(false, false);
+    } else if (mHttps) {
+        if (bytes != fl::platforms::TlsStream::Again) finish_response(true, bytes == 0);
     } else if (bytes == 0) {
-        // Connection closed - parse response and complete
-        Response resp = parse_http_response(mResponseBuffer);
-        complete_success(resp);
-    } else {
-        int err = GET_SOCKET_ERROR();
-        if (err == SOCKET_ERROR_WOULD_BLOCK) {
-            // Check timeout (5 seconds)
-            if (fl::millis() - mStateStartTime > 5000) {
-                complete_error("Response timeout");
+        finish_response(true, true);
+    } else if (GET_SOCKET_ERROR() != SOCKET_ERROR_WOULD_BLOCK) {
+        complete_error("Receive failed");
+    }
+}
+
+bool FetchRequest::finish_response(bool closed, bool clean) FL_NO_EXCEPT {
+    if (!mHeadersParsed) {
+        size_t end = mResponseBuffer.find("\r\n\r\n", mHeaderScan);
+        if (end == fl::string::npos) {
+            mHeaderScan = mResponseBuffer.size() > 3 ? mResponseBuffer.size() - 3 : 0;
+            if (closed) complete_error("Truncated HTTP headers");
+            return false;
+        }
+        mBodyStart = end + 4;
+        mResponse = parse_http_response(mResponseBuffer.substr(0, mBodyStart));
+        mHeadersParsed = true;
+        mNoBody = mOptions.method == "HEAD" || mResponse.status() == 204 || mResponse.status() == 304;
+        auto transfer = mResponse.get_header("transfer-encoding");
+        auto length = mResponse.get_header("content-length");
+        if (!mNoBody && transfer.has_value()) {
+            if (!header_name_equals(transfer.value(), "chunked")) {
+                complete_error("Unsupported HTTP transfer encoding"); return false;
             }
-            // else: Not ready, try again on next update()
-        } else {
-            complete_error("Receive failed");
+            mChunked = true;
+        } else if (!mNoBody && length.has_value()) {
+            mHasLength = true;
+            if (length.value().empty()) { complete_error("Invalid Content-Length"); return false; }
+            for (char c : length.value()) {
+                if (c < '0' || c > '9' || mContentLength > (static_cast<size_t>(-1) - 9) / 10) {
+                    complete_error("Invalid Content-Length"); return false;
+                }
+                mContentLength = mContentLength * 10 + (c - '0');
+            }
         }
     }
+    size_t received = mResponseBuffer.size() - mBodyStart;
+    bool complete = mNoBody;
+    if (!mNoBody && mChunked) {
+        const char* fresh = mResponseBuffer.c_str() + mBodyStart + mBodyFed;
+        mChunkReader.feed(fl::span<const u8>(reinterpret_cast<const u8*>(fresh), received - mBodyFed)); // ok reinterpret cast: HTTP octets
+        mBodyFed = received;
+        if (mChunkReader.hasError()) { complete_error("Malformed chunked body"); return false; }
+        while (mChunkReader.hasChunk()) {
+            fl::vector<u8> chunk(mChunkReader.nextChunkSize());
+            auto result = mChunkReader.readChunk(chunk);
+            if (!result.hasData()) break;
+            mDecodedBody.append(reinterpret_cast<const char*>(result.mData.data()), result.mData.size()); // ok reinterpret cast: decoded HTTP octets
+        }
+        complete = mChunkReader.isFinal();
+    } else if (!mNoBody && mHasLength) {
+        if (received > mContentLength) { complete_error("Invalid response body length"); return false; }
+        complete = received == mContentLength;
+    } else if (!mNoBody) {
+        complete = closed && clean;
+    }
+    if (complete) {
+        if (mChunked) mResponse.set_body(mDecodedBody);
+        else if (!mNoBody) mResponse.set_body(mResponseBuffer.substr(mBodyStart));
+        complete_success(mResponse);
+        return true;
+    }
+    if (closed) complete_error("Truncated HTTPS/HTTP body or missing close_notify");
+    return false;
 }
 
 Response FetchRequest::parse_http_response(const fl::string& raw) FL_NO_EXCEPT {
@@ -443,6 +517,7 @@ void FetchRequest::complete_error(const char* message) FL_NO_EXCEPT {
 }
 
 void FetchRequest::close_socket() FL_NO_EXCEPT {
+    mTls.reset();
     if (mSocketFd != kInvalidSocketHandle) {
         CLOSE_SOCKET(mSocketFd);
         mSocketFd = kInvalidSocketHandle;

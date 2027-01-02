@@ -20,6 +20,14 @@ void ChunkedReader::feed(fl::span<const u8> data) FL_NO_EXCEPT {
     if (mHasError || mState == STATE_FINAL) {
         return;
     }
+    // Compact only after at least half the buffer has been consumed.
+    if (mOffset && mOffset >= mBuffer.size() / 2) {
+        size_t remaining = mBuffer.size() - mOffset;
+        for (size_t i = 0; i < remaining; ++i) mBuffer[i] = mBuffer[mOffset + i];
+        mBuffer.resize(remaining);
+        mLineScan -= mOffset;
+        mOffset = 0;
+    }
     mBuffer.insert(mBuffer.end(), data.begin(), data.end());
 
     // Process buffer based on current state
@@ -30,8 +38,8 @@ void ChunkedReader::feed(fl::span<const u8> data) FL_NO_EXCEPT {
             if (parseChunkSize(mChunkSize)) {
                 if (mChunkSize == 0) {
                     // Final chunk (size 0)
-                    mState = STATE_FINAL;
-                    return;
+                    mState = READ_FINAL_TRAILERS;
+                    break;
                 } else {
                     // Start reading chunk data
                     mState = READ_DATA;
@@ -46,13 +54,13 @@ void ChunkedReader::feed(fl::span<const u8> data) FL_NO_EXCEPT {
         case READ_DATA: {
             // Read chunk data (mChunkSize bytes)
             size_t remaining = mChunkSize;
-            size_t available = mBuffer.size();
+            size_t available = mBuffer.size() - mOffset;
             if (available >= remaining) {
                 // Complete chunk data available, save to mCurrentChunk
                 mCurrentChunk.clear();
                 mCurrentChunk.reserve(remaining);
                 for (size_t i = 0; i < remaining; i++) {
-                    mCurrentChunk.push_back(mBuffer[i]);
+                    mCurrentChunk.push_back(mBuffer[mOffset + i]);
                 }
                 consume(remaining);
                 mState = READ_TRAILER;
@@ -67,13 +75,24 @@ void ChunkedReader::feed(fl::span<const u8> data) FL_NO_EXCEPT {
             if (hasCRLF()) {
                 consume(2);  // Consume CRLF
                 // Chunk is now complete, add to mChunks
-                mChunks.push_back(mCurrentChunk);
+                mChunks.push_back(fl::move(mCurrentChunk));
                 mCurrentChunk.clear();
                 mState = READ_SIZE;
             } else {
                 // Not enough data for CRLF
                 return;
             }
+            break;
+        }
+        case READ_FINAL_TRAILERS: {
+            // A zero size alone is not a complete body. Consume trailer lines
+            // through the terminating blank line, including across feeds.
+            size_t end = mLineScan;
+            while (end + 1 < mBuffer.size() && !(mBuffer[end] == '\r' && mBuffer[end + 1] == '\n')) ++end;
+            if (end + 1 >= mBuffer.size()) { mLineScan = end; return; }
+            bool blank = end == mOffset;
+            consume(end + 2 - mOffset);
+            if (blank) { mState = STATE_FINAL; return; }
             break;
         }
         case STATE_FINAL:
@@ -100,7 +119,7 @@ ChunkedReadResult ChunkedReader::readChunk(fl::span<u8> out) FL_NO_EXCEPT {
     }
     memcpy(out.data(), front.data(), front.size());
     fl::span<const u8> written(out.data(), front.size());
-    mChunks.erase(mChunks.begin());
+    mChunks.pop_front();
     return ChunkedReadResult(Status::CHUNKED_DATA, written);
 }
 
@@ -122,6 +141,8 @@ bool ChunkedReader::hasError() const FL_NO_EXCEPT {
 void ChunkedReader::reset() FL_NO_EXCEPT {
     mState = READ_SIZE;
     mBuffer.clear();
+    mOffset = 0;
+    mLineScan = 0;
     mChunkSize = 0;
     mBytesRead = 0;
     mHasError = false;
@@ -131,12 +152,13 @@ void ChunkedReader::reset() FL_NO_EXCEPT {
 
 bool ChunkedReader::parseChunkSize(size_t& outSize) FL_NO_EXCEPT {
     // Find CRLF in buffer
-    for (size_t i = 0; i + 1 < mBuffer.size(); i++) {
+    for (size_t i = mLineScan; i + 1 < mBuffer.size(); i++) {
+        mLineScan = i + 1;
         if (mBuffer[i] == '\r' && mBuffer[i + 1] == '\n') {
             // Find optional ';' chunk-extension delimiter in O(i) without copying.
             size_t end = i;
             bool hasExt = false;
-            for (size_t k = 0; k < i; k++) {
+            for (size_t k = mOffset; k < i; k++) {
                 if (mBuffer[k] == ';') {
                     end = k;
                     hasExt = true;
@@ -145,11 +167,11 @@ bool ChunkedReader::parseChunkSize(size_t& outSize) FL_NO_EXCEPT {
             }
             // Per RFC 9112 §7.1.1, BWS (SP/HTAB) is only permitted before ';'.
             if (hasExt) {
-                while (end > 0 && (mBuffer[end - 1] == ' ' || mBuffer[end - 1] == '\t')) {
+                while (end > mOffset && (mBuffer[end - 1] == ' ' || mBuffer[end - 1] == '\t')) {
                     end--;
                 }
             }
-            if (end == 0) {
+            if (end == mOffset) {
                 mHasError = true;
                 return false;
             }
@@ -157,7 +179,7 @@ bool ChunkedReader::parseChunkSize(size_t& outSize) FL_NO_EXCEPT {
             // Strictly parse unsigned hex without overflow, sign, or trailing junk
             const size_t maxSize = (fl::numeric_limits<size_t>::max)();
             size_t parsedSize = 0;
-            for (size_t j = 0; j < end; j++) {
+            for (size_t j = mOffset; j < end; j++) {
                 char c = static_cast<char>(mBuffer[j]);
                 size_t digit = 0;
                 if (c >= '0' && c <= '9') {
@@ -179,7 +201,7 @@ bool ChunkedReader::parseChunkSize(size_t& outSize) FL_NO_EXCEPT {
             outSize = parsedSize;
 
             // Consume size line + CRLF
-            consume(i + 2);
+            consume(i + 2 - mOffset);
             return true;
         }
     }
@@ -188,21 +210,12 @@ bool ChunkedReader::parseChunkSize(size_t& outSize) FL_NO_EXCEPT {
 }
 
 bool ChunkedReader::hasCRLF() const FL_NO_EXCEPT {
-    return mBuffer.size() >= 2 && mBuffer[0] == '\r' && mBuffer[1] == '\n';
+    return mBuffer.size() - mOffset >= 2 && mBuffer[mOffset] == '\r' && mBuffer[mOffset + 1] == '\n';
 }
 
 void ChunkedReader::consume(size_t n) FL_NO_EXCEPT {
-    if (n >= mBuffer.size()) {
-        mBuffer.clear();
-    } else {
-        // fl::vector doesn't have erase(first, last), so create new vector without first n elements
-        fl::vector<u8> newBuffer;
-        newBuffer.reserve(mBuffer.size() - n);
-        for (size_t i = n; i < mBuffer.size(); i++) {
-            newBuffer.push_back(mBuffer[i]);
-        }
-        mBuffer = fl::move(newBuffer);
-    }
+    mOffset += n;
+    mLineScan = mOffset;
 }
 
 // ChunkedWriter implementation

@@ -229,4 +229,74 @@ FL_TEST_CASE("fetch_get still sends a plain GET") {
     server.stop();
 }
 
+FL_TEST_CASE("fetch preserves query and excludes fragment") {
+    fl::HttpServer server;
+    fl::string seen;
+    server.get("/a", [&seen](const fl::http_request& req) {
+        seen = req.query("b").value_or("missing");
+        return fl::http_response::ok(req.path());
+    });
+    FL_REQUIRE(server.start(kPort));
+    auto result = pump(fl::net::http::fetch_get("http://localhost:48917/a?b=1#ignored"), server);
+    FL_REQUIRE_MESSAGE(result.ok(), result.error_message());
+    FL_CHECK_EQ(seen, "1");
+    FL_CHECK_EQ(result.value().text(), "/a");
+    server.stop();
+}
+
+FL_TEST_CASE("fetch Host includes nondefault port") {
+    fl::HttpServer server;
+    server.get("/", [](const fl::http_request& req) {
+        return fl::http_response::ok(req.header("Host").value_or("missing"));
+    });
+    FL_REQUIRE(server.start(kPort));
+    auto result = pump(fl::net::http::fetch_get("http://localhost:48917/"), server);
+    FL_REQUIRE_MESSAGE(result.ok(), result.error_message());
+    FL_CHECK_EQ(result.value().text(), "localhost:48917");
+    server.stop();
+}
+
+FL_TEST_CASE("fetch large response has bounded allocation work") {
+    for (bool chunked : {false, true}) {
+        fl::HttpServer server;
+        fl::string body;
+        for (int i = 0; i < 2 * 1024; ++i) body.append(fl::string(1024, 'x'));
+        fl::string wire = chunked ? "200000\r\n" + body + "\r\n0\r\n\r\n" : body;
+        server.get("/large", [&wire, chunked](const fl::http_request&) {
+            auto response = fl::http_response::ok(wire);
+            if (chunked) response.header("Transfer-Encoding", "chunked");
+            return response;
+        });
+        FL_REQUIRE(server.start(kPort));
+        static size_t allocated;
+        allocated = 0;
+        fl::libc_impl::set_malloc_hook([](size_t n) { allocated += n; return true; });
+        auto result = pump(fl::net::http::fetch_get("http://localhost:48917/large"), server);
+        fl::libc_impl::set_malloc_hook(nullptr);
+        FL_REQUIRE_MESSAGE(result.ok(), result.error_message());
+        FL_CHECK_EQ(result.value().text(), body);
+        FL_CHECK_LT(allocated, 128u * 1024 * 1024);
+        server.stop();
+    }
+}
+
+FL_TEST_CASE("fetch rejects invalid framing and accepts bodyless statuses") {
+    for (int scenario = 0; scenario < 4; ++scenario) {
+        fl::HttpServer server;
+        server.get("/", [scenario](const fl::http_request&) {
+            auto response = fl::http_response::ok("hello");
+            if (scenario == 0) response.header("Transfer-Encoding", "gzip");
+            if (scenario == 1) response.header("Transfer-Encoding", "chunked").body("5\r\nhello\r\n0\r\n");
+            if (scenario == 2) response.status(304);
+            if (scenario == 3) response.status(204);
+            return response;
+        });
+        FL_REQUIRE(server.start(kPort));
+        auto result = pump(fl::net::http::fetch_get("http://localhost:48917/"), server);
+        FL_CHECK_EQ(result.ok(), scenario >= 2);
+        if (result.ok()) FL_CHECK_TRUE(result.value().text().empty());
+        server.stop();
+    }
+}
+
 }  // FL_TEST_FILE
