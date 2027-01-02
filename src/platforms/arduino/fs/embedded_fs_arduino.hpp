@@ -139,7 +139,15 @@ class LittleFsFileHandle : public filebuf {
     using filebuf::seek;
 
     void close() FL_NO_EXCEPT override {
-        if (_file) _file.close();
+        if (_file) {
+            // The vendor close() hides a failed final write. Flush first, then see
+            // whether everything arrived.
+            if (mWrittenEnd) {
+                _file.flush();
+                if (_file.size() < mWrittenEnd) mWriteFailed = true;
+            }
+            _file.close();
+        }
         _mount.reset();
     }
 
