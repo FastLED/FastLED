@@ -6,6 +6,7 @@
 // against a real local fl::HttpServer.
 
 #include "test.h"
+#include "fl/stl/thread.h"
 #include "fl/stl/malloc.h"
 
 #include "fl/net/http/fetch.h"
@@ -476,6 +477,28 @@ FL_TEST_CASE("fake fetch transport publishes only to the loop and survives a dro
     FL_CHECK_TRUE(called);
     FL_REQUIRE_TRUE(producer.is_resolved());
     FL_CHECK_EQ(producer.value().text(), "ok");
+}
+
+FL_TEST_CASE("fetch poll never releases a request before delivering its result") {
+    using namespace fl::net::http;
+    using namespace fl::net::http::detail;
+    // The worker may finish between any two reads in poll(). Race it for real.
+    int lost = 0;
+    for (int i = 0; i < 5000; ++i) {
+        FetchWorker state(0, 5000);
+        auto promise = fl::task::Promise<Response>::create();
+        fl::atomic<bool> go{false};
+        fl::thread worker([&state, &go]() {
+            while (!go.load()) {}
+            state.finish(204, true);
+            state.exited.store(true);
+        });
+        go.store(true);
+        while (!state.poll(promise, 1)) {}
+        if (!promise.is_resolved()) ++lost;
+        worker.join();
+    }
+    FL_CHECK_EQ(lost, 0);
 }
 
 FL_TEST_CASE("fetch response metadata is bounded and allocation refusal is clean") {

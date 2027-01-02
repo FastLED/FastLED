@@ -33,7 +33,6 @@ class EspFetchBackendImpl {
         fl::net::http::detail::FetchUrl url;
         fl::net::http::RequestOptions options;
         fl::shared_ptr<Context> bootstrap;
-        fl::atomic<bool> exited{false};
         unsigned slot_index = 0;
         int (*bundle_verify)(void*, mbedtls_x509_crt*, int, fl::u32*) = nullptr;
         void* bundle_context = nullptr;
@@ -213,7 +212,7 @@ class EspFetchBackendImpl {
         auto* raw = static_cast<Context*>(arg);
         fl::shared_ptr<Context> self = fl::move(raw->bootstrap);
         perform(*self);
-        self->exited.store(true);
+        self->result.exited.store(true);
         // FreeRTOS does not unwind C++ locals on task deletion.
         self.reset();
         vTaskDelete(nullptr);
@@ -244,8 +243,7 @@ public:
             return promise;
         }
         *handle = fl::task::every_ms(1).then([ctx, promise, handle, free, index]() mutable {
-            if (!promise.is_completed()) ctx->result.deliver(promise, fl::millis());
-            if (ctx->exited.load()) {
+            if (ctx->result.poll(promise, fl::millis())) {
                 free->context.reset();
                 free->promise.clear();
                 admission().release(index);
@@ -276,7 +274,7 @@ public:
             ctx->bootstrap.reset();
             ctx->result.fail("Fetch TLS worker allocation failed");
             ctx->result.finish(0, false);
-            ctx->exited.store(true);
+            ctx->result.exited.store(true);
         }
         return promise;
     }

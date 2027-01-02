@@ -33,7 +33,8 @@ struct FetchWorker {
     Response response;
     fl::string body;
     const char* error = nullptr;
-    fl::atomic<bool> done{false}, cancelled{false};
+    // exited is the last thing a worker sets, after done and after its cleanup.
+    fl::atomic<bool> done{false}, cancelled{false}, exited{false};
     u32 start, timeout;
     bool head = false;
 
@@ -93,6 +94,15 @@ struct FetchWorker {
         if (error) promise.complete_with_error(fl::task::Error(error));
         else promise.complete_with_value(fl::move(response));
         return true;
+    }
+    // One step of the polling task. Returns true when the worker is gone and
+    // the promise is settled, so the caller can release the request.
+    bool poll(fl::task::Promise<Response>& promise, u32 now) FL_NO_EXCEPT {
+        // Read exited before done. In the other order the worker can set both
+        // between the two reads, and the result would never be delivered.
+        const bool gone = exited.load();
+        if (!promise.is_completed()) deliver(promise, now);
+        return gone;
     }
 };
 

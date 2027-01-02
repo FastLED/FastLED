@@ -4,7 +4,7 @@
 /// @brief Unified HTTP fetch API for FastLED (cross-platform)
 ///
 /// This API provides both simple callback-based and JavaScript-like promise-based interfaces
-/// for HTTP requests. Works on WASM/browser platforms with real fetch, provides stubs on embedded.
+/// for HTTP requests. Works in the browser, on desktop and on ESP32. Other embedded targets answer 501.
 ///
 /// **WASM Optimization:** On WASM platforms, `delay()` automatically pumps all async tasks 
 /// (fetch, timers, etc.) in 1ms intervals, making delay time useful for processing async operations.
@@ -290,7 +290,8 @@ private:
 /// @param callback Function to call with the response
 /// 
 /// On WASM/browser platforms: Uses native JavaScript fetch() API
-/// On Arduino/embedded platforms: Immediately calls callback with error response
+/// On desktop and ESP32: runs in the background; the callback runs from the task scheduler
+/// On other embedded platforms: immediately calls the callback with a 501 response
 void fetch(const fl::string& url, const FetchCallback& callback) FL_NO_EXCEPT;
 
 /// @brief Make an HTTP GET request with URL string literal (cross-platform)
