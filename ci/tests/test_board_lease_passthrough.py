@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from ci import debug_attached
 from ci.autoresearch import net
 from ci.util import fbuild_runner, serial_interface
 
@@ -164,3 +165,19 @@ def test_reclaiming_ports_never_stops_a_daemon_others_use(
     )
     assert net._reclaim_stale_port_locks(["OWN", "PEER"]) is restarts
     assert calls == (["stop", "start"] if restarts else [])
+
+
+def test_debug_monitor_names_the_lease(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen: dict[str, object] = {}
+
+    def record(**kwargs: object) -> None:
+        seen.update(kwargs)
+        raise SystemExit
+
+    monkeypatch.setenv("FBUILD_LEASE_ID", "lease-1")
+    monkeypatch.setattr(debug_attached, "SerialMonitor", record)
+    with pytest.raises(SystemExit):
+        debug_attached.run_monitor(tmp_path, monitor_port="TEST_PORT")
+    assert seen["lease_id"] == "lease-1"

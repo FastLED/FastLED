@@ -71,6 +71,10 @@ somebody else's. `bash autoresearch` takes `SER=<usb serial>` for
 minutes and another board can get the port name meanwhile. Use the port name
 only for a board without a USB serial.
 
+With fbuild 2.5.61 and older, the resets `bash autoresearch` does between tests
+cannot name the lease, so fbuild can refuse them. Deploy and serial still work.
+fbuild's `main` has the fix.
+
 A `--net-peer` run sends that one id to both boards. Lease only the main board
 and claim the companion on the message board; if the companion has a lease of
 its own, its deploy is refused.

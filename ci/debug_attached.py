@@ -560,18 +560,25 @@ def run_monitor(
         if use_pyserial:
             from ci.util.pyserial_monitor import SerialMonitor as PySerialMonitor
 
-            monitor_cls = PySerialMonitor
+            monitor = PySerialMonitor(
+                port=monitor_port,
+                baud_rate=115200,
+                auto_reconnect=True,
+                verbose=False,
+            )
         else:
-            monitor_cls = (
-                SerialMonitor  # fbuild SerialMonitor (imported at module level)
+            from ci.util.fbuild_runner import board_lease_id
+
+            # fbuild SerialMonitor (imported at module level)
+            monitor = SerialMonitor(
+                port=monitor_port,
+                baud_rate=115200,
+                auto_reconnect=True,
+                verbose=False,
+                lease_id=board_lease_id(),
             )
 
-        with monitor_cls(
-            port=monitor_port,
-            baud_rate=115200,
-            auto_reconnect=True,
-            verbose=False,
-        ) as mon:
+        with monitor as mon:
             print(f"\n✓ Serial monitor attached: {monitor_port} (115200 baud)")
 
             while True:
