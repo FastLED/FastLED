@@ -142,7 +142,7 @@ fn scan_namespace_scope_decls(file_content: &FileContent) -> Vec<NamespaceScopeD
     // equivalent for the purposes of this check.
     let mut depth: i32 = 0;
     let mut namespace_stack: Vec<i32> = Vec::new(); // depths inside `namespace X {`
-    let mut in_multiline_comment = false;
+    let code_lines = code_only_lines(&file_content.lines);
     let mut in_extern_c_block: Vec<i32> = Vec::new(); // depths inside `extern "C" {`
 
     // Track whether the previous non-blank line contained a
@@ -171,32 +171,7 @@ fn scan_namespace_scope_decls(file_content: &FileContent) -> Vec<NamespaceScopeD
         let this_is_comment_only = trimmed.starts_with("//") || trimmed.starts_with("/*");
         prev_line_had_marker = this_line_marker && this_is_comment_only;
 
-        // Strip multi-line comments (handle nested cases with a flag).
-        let mut work = raw.to_string();
-        if in_multiline_comment {
-            if let Some(end) = work.find("*/") {
-                work = work[end + 2..].to_string();
-                in_multiline_comment = false;
-            } else {
-                continue;
-            }
-        }
-        // Also strip any inline `/* ... */` on this line.
-        while let (Some(s), Some(e)) = (work.find("/*"), work.find("*/")) {
-            if s < e {
-                let rest = work[e + 2..].to_string();
-                work.truncate(s);
-                work.push_str(&rest);
-            } else {
-                break;
-            }
-        }
-        if let Some(s) = work.find("/*") {
-            work.truncate(s);
-            in_multiline_comment = true;
-        }
-        // Strip line comment.
-        let code = split_line_comment(&work).to_string();
+        let code = code_lines[index].as_str();
 
         // Preprocessor lines: never variable definitions.
         if trimmed.starts_with('#') {
@@ -369,9 +344,12 @@ fn scan_namespace_scope_decls(file_content: &FileContent) -> Vec<NamespaceScopeD
             || trimmed.starts_with("static constexpr ")
             || trimmed.starts_with("inline constexpr ");
 
-        let rhs = code
-            .find('=')
-            .map(|eq_pos| code[eq_pos + 1..].trim_end_matches(';').trim().to_string());
+        // `code` blanks literals but keeps columns, so take the initializer
+        // text itself from the raw line.
+        let rhs = code.find('=').map(|eq_pos| {
+            let end = code.rfind(';').unwrap_or(code.len()).max(eq_pos + 1);
+            strip_inline_block_comments(&raw[eq_pos + 1..end]).trim().to_string()
+        });
 
         decls.push(NamespaceScopeDecl {
             line_number: index + 1,

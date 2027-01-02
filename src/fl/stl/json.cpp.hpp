@@ -749,7 +749,7 @@ bool unescape_string(const fl::span<const char>& span, fl::vector<char>& result)
 }
 
 // Array optimization helpers (Milestone 9)
-enum ArrayType { ALL_UINT8, ALL_INT16, ALL_FLOATS, GENERIC_ARRAY };
+enum ArrayType { ALL_UINT8, ALL_INT16, ALL_FLOATS, GENERIC_ARRAY };  // ok plain enum
 
 ArrayType classify_array(const json_array& arr) FL_NO_EXCEPT {
     if (arr.empty()) return GENERIC_ARRAY;

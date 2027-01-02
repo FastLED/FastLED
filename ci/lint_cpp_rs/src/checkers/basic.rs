@@ -336,25 +336,14 @@ impl FileContentChecker for StaticInHeaderChecker {
         }
 
         let mut violations = Vec::new();
-        let mut in_multiline_comment = false;
         let mut brace_depth: isize = 0;
         let mut in_function = false;
         let mut in_template_function = false;
 
+        let code_lines = code_only_lines(&file_content.lines);
         for (index, line) in file_content.lines.iter().enumerate() {
             let stripped = line.trim();
-            if line.contains("/*") {
-                in_multiline_comment = true;
-            }
-            if line.contains("*/") {
-                in_multiline_comment = false;
-                continue;
-            }
-            if in_multiline_comment || stripped.starts_with("//") {
-                continue;
-            }
-
-            let code_part = split_line_comment(line);
+            let code_part = code_lines[index].as_str();
             let open_braces = code_part.matches('{').count() as isize;
             let close_braces = code_part.matches('}').count() as isize;
 

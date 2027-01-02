@@ -84,7 +84,6 @@ impl FileContentChecker for PublicSettingsPatternChecker {
 
         let fastled_h = FASTLED_H_CONTENT.get().map(String::as_str).unwrap_or("");
         let mut violations = Vec::new();
-        let mut in_block_comment = false;
 
         // Scope stack: one entry per `{`, pop one per `}`.
         // Entry kinds mirror the Python checker:
@@ -95,29 +94,11 @@ impl FileContentChecker for PublicSettingsPatternChecker {
         //   "other"   — everything else (enum, function body, if, ...)
         let mut scope_stack: Vec<&'static str> = Vec::new();
 
+        let code_lines = code_only_lines(&file_content.lines);
         for (line_number_zero_indexed, line) in file_content.lines.iter().enumerate() {
             let line_number = line_number_zero_indexed + 1;
 
-            // Python collapses `/*` and `*/` independently; mirror that exactly
-            // (any line containing both opens then closes within the same line,
-            // leaving in_block_comment=false at end).
-            if line.contains("/*") {
-                in_block_comment = true;
-            }
-            if line.contains("*/") {
-                in_block_comment = false;
-                continue;
-            }
-            if in_block_comment {
-                continue;
-            }
-
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("//") {
-                continue;
-            }
-
-            let code = split_line_comment(line);
+            let code = code_lines[line_number_zero_indexed].as_str();
             let opens = code.matches('{').count();
             let closes = code.matches('}').count();
 
