@@ -580,7 +580,10 @@ class Esp32WifiPortal : public IWifiPortal {
             mState->mStatusDirty = true;
             mState->mSavedCallbackPending = false;
             mState->mDisconnectedSinceMs = now;
-            mState->mLastStaRetryMs = now;
+            // This portal started the driver, so no other join is in progress:
+            // try a saved network at once instead of after a retry interval.
+            mState->mLastStaRetryMs =
+                mState->mOwnedWifiInit ? now - kStaRetryIntervalMs : now;
             mState->mLastBeaconMs = 0u;
             mState->mLastPruneMs = now;
             mState->mLastRssiSampleMs = now;
