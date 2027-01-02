@@ -66,8 +66,10 @@ one Meson build and its `fastled.so`. The job summary lists the unit tests, the
 examples and the Windows build separately, and the examples run even when the
 unit tests fail. The lint steps and the Python tests run beside the native
 build as background steps. Each has its own log, and the step "Wait for the
-background checks" fails the job if any of them failed. GitHub-hosted runners are
-too small for that, so there the native build starts after the checks.
+background checks" fails the job if any of them failed. Routine runs on our own
+servers also compile for Windows that way; full-suite runs do it after the
+examples. GitHub-hosted runners are too small for all of this, so there the native
+build starts after the checks and the Windows compile follows the examples.
 
 **Skipped checks.** A check is skipped when none of its inputs has changed since
 it passed on `master` (`ci/ci_skip.py`). For the C++ tests, the examples and the
