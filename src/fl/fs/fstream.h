@@ -225,9 +225,10 @@ private:
 
     void updateState() FL_NO_EXCEPT {
         if (mHandle && mHandle->is_open()) {
-            mEof = mHandle->is_eof();
+            // Being at the end of the file is normal when writing.
+            mEof = false;
             mFail = mHandle->has_error() || (mLocalError != 0);
-            mGood = !mEof && !mFail;
+            mGood = !mFail;
         } else {
             mGood = false;
             mEof = false;

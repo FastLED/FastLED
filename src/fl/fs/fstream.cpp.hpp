@@ -169,11 +169,11 @@ void ofstream::close() FL_NO_EXCEPT {
 ofstream& ofstream::write(const char* data, fl::size_t count) FL_NO_EXCEPT {
     if (mHandle && mHandle->is_open()) {
         fl::size_t written = mHandle->write(data, count);
+        updateState();
         if (written != count) {
             mFail = true;
             mGood = false;
         }
-        updateState();
     } else {
         // Writing to closed stream - set bad file error
         mLocalError = fl::io::err_bad_file;
