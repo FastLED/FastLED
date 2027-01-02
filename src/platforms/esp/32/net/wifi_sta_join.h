@@ -60,10 +60,9 @@ struct WifiStaJoin {
         if (generation != mGeneration) { return; }
         if (mRequested) {
             failed(true);
-        } else if (mStatus == net::wifi::Status::IDLE ||
-                   mStatus == net::wifi::Status::AP_ACTIVE) {
-            // No marker will arrive after stop's timeout. Require a fresh
-            // association before IP, but do not hide later external joins.
+        } else {
+            // No marker will arrive after stop() or a failed join. Require a
+            // fresh association before IP, but do not hide later external joins.
             mPendingBarrier = false;
         }
     }

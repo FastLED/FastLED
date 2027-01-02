@@ -292,6 +292,20 @@ FL_TEST_CASE("wifi bounded retries and failed teardown preserve later external j
     FL_CHECK_FALSE(join.disconnected());
 }
 
+FL_TEST_CASE("wifi sees external joins after both failure markers were lost") {
+    using fl::net::wifi::Status;
+    fl::platforms::WifiStaJoin join;
+    const unsigned generation = join.begin();
+    join.barrierPostFailed(generation); // The join's own marker.
+    join.barrierPostFailed(generation); // The cleanup marker.
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    join.gotIp(); // A stale address alone proves nothing.
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    join.associated();
+    join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
+}
+
 FL_TEST_CASE("wifi stub: status is UNSUPPORTED and calls are safe no-ops") {
     using namespace fl::net::wifi;
 
