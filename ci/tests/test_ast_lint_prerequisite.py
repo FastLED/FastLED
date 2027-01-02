@@ -1044,3 +1044,8 @@ def test_associative_cache_and_single_file(
     one = run_all_checkers.associative_for_file("src/fl/a.h")
     assert list(one.violations) == [str(run_all_checkers.PROJECT_ROOT / "src/fl/a.h")]
     assert not run_all_checkers.associative_for_file("examples/a.ino").has_violations()
+
+
+def test_isolated_fetch_translation_unit_is_in_strict_lint_inventory() -> None:
+    units = dict(check_noexcept._fl_subdir_tus())
+    assert units["src/fl/build/fl.net.http.fetch.cpp"] == ".*src.fl.net.http.*"
