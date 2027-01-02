@@ -482,7 +482,9 @@ dependencies = [
     # the old <4.10.10 wheel-tag regression cap) and picks up argv spawning into
     # caller-owned handles, interruptible Windows pipe reads, and Tokio 1.53
     # relay compatibility (FastLED#5538).
-    "running-process>=4.10.20",
+    # 4.10.24 reports "process timed out" for a test that has just passed, when
+    # its last output is still arriving.
+    "running-process>=4.10.20,!=4.10.24",
     "nodejs-wheel>=22.0.0",
     "daemoniker>=0.2.3",
     "colorama>=0.4.6",
