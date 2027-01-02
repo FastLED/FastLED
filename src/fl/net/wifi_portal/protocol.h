@@ -653,6 +653,8 @@ class PeerHealScheduler {
 };
 
 /// Sanitize `device_name` (alphanumeric, '-', '_') into `out` (<= 18 chars).
+/// A longer name keeps its start and gets a hash of the whole ("Kitchen-Ceili-1a2b"),
+/// so that long names stay distinct. A clean name is returned unchanged.
 void sanitizeDeviceName(const char* raw_name, char* out, size_t cap) FL_NO_EXCEPT;
 
 /// Format the idiomatic Setup AP SSID: `FastLED-<Name>-Setup` (<= 32 bytes).

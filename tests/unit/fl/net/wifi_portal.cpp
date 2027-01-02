@@ -1407,3 +1407,28 @@ FL_TEST_CASE("wifi_portal - share choice parsing and status flag") {
     FL_REQUIRE(formatStatusJson(snap, json, sizeof(json)) > 0u);
     FL_CHECK(fl::strstr(json, "\"can_share\":false") != nullptr);
 }
+
+FL_TEST_CASE("wifi_portal mesh - long names stay distinct") {
+    char one[25], two[25], again[25], ssid[33], parsed[25];
+    sanitizeDeviceName("Kitchen Ceiling Lamp 1", one, sizeof(one));
+    sanitizeDeviceName("Kitchen Ceiling Lamp 2", two, sizeof(two));
+    FL_CHECK(fl::strcmp(one, two) != 0);
+    FL_CHECK_EQ(fl::strncmp(one, "Kitchen-Ceili-", 14), 0);
+    FL_CHECK_EQ(fl::strlen(one), 18u);
+    for (const char* raw : {"Kitchen Ceiling Lamp 1", "Living Room", "a -b", "--x--", "x", "   ",
+                            "ABCDEFGHIJKLMNOPQR", "ABCDEFGHIJKLM------------Z", "\xc3\xa9t\xc3\xa9"}) {
+        sanitizeDeviceName(raw, one, sizeof(one));
+        sanitizeDeviceName(one, again, sizeof(again));
+        FL_CHECK_EQ(fl::strcmp(one, again), 0);
+        FL_CHECK(fl::strlen(one) <= 18u);
+        formatSetupApSsid(raw, ssid, sizeof(ssid));
+        FL_REQUIRE(parseSetupApSsid(ssid, parsed, sizeof(parsed)));
+        FL_CHECK_EQ(fl::strcmp(parsed, one), 0);
+    }
+    // Dropped symbols and trailing separators are not truncation.
+    sanitizeDeviceName("ABCDEFGHIJKLMNOPQR!  ", one, sizeof(one));
+    FL_CHECK_EQ(fl::strcmp(one, "ABCDEFGHIJKLMNOPQR"), 0);
+    char small[5];
+    sanitizeDeviceName("Kitchen", small, sizeof(small));
+    FL_CHECK_EQ(fl::strcmp(small, "Kitc"), 0);
+}

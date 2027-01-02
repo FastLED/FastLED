@@ -1423,28 +1423,49 @@ size_t PeerTable::copyTo(fl::span<PeerInfo> out) const FL_NO_EXCEPT {
 
 void sanitizeDeviceName(const char* raw_name, char* out, size_t cap) FL_NO_EXCEPT {
     if (!out || cap == 0u) return;
+    constexpr size_t kSuffix = 5u;  // "-" and four hex digits
     const size_t max_len = (cap - 1u) < 18u ? (cap - 1u) : 18u;
-    size_t w = 0u;
-    if (raw_name) {
-        for (const char* p = raw_name; *p != '\0' && w < max_len; ++p) {
-            const char c = *p;
-            const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                            (c >= '0' && c <= '9') || c == '-' || c == '_';
-            if (ok) {
-                out[w++] = c;
-            } else if (c == ' ' && w > 0u && out[w - 1u] != '-') {
-                out[w++] = '-';
-            }
+    size_t total = 0u;  // Cleaned characters, stored or not
+    size_t keep = 0u;   // The same, without trailing separators
+    char prev = '-';
+    u32 hash = 2166136261u;
+    u32 keep_hash = hash;
+    for (const char* p = raw_name; p && *p != '\0'; ++p) {
+        char c = *p;
+        const bool alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                           (c >= '0' && c <= '9');
+        if (c == ' ') {
+            if (prev == '-') continue;
+            c = '-';
+        } else if (!alnum && c != '-' && c != '_') {
+            continue;
+        }
+        if (total < max_len) out[total] = c;
+        ++total;
+        prev = c;
+        hash = (hash ^ static_cast<u8>(c)) * 16777619u;
+        if (alnum) {
+            keep = total;
+            keep_hash = hash;
         }
     }
-    while (w > 0u && (out[w - 1u] == '-' || out[w - 1u] == '_')) {
-        --w;
-    }
-    if (w == 0u) {
+    if (keep == 0u) {
         copyStr(out, cap, "Node");
         return;
     }
-    out[w] = '\0';
+    if (keep > max_len) {
+        keep = max_len;
+        if (max_len > kSuffix) {
+            keep -= kSuffix;
+            while (keep > 0u && (out[keep - 1u] == '-' || out[keep - 1u] == '_')) --keep;
+            const u16 fold = static_cast<u16>(keep_hash ^ (keep_hash >> 16));
+            const u8 bytes[2] = {static_cast<u8>(fold >> 8), static_cast<u8>(fold)};
+            out[keep++] = '-';
+            bytesToLowerHex(bytes, fl::span<char>(out + keep, cap - keep));
+            return;
+        }
+    }
+    out[keep] = '\0';
 }
 
 size_t formatSetupApSsid(const char* device_name, char* out, size_t cap) FL_NO_EXCEPT {
