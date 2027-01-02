@@ -76,17 +76,19 @@ class LittleFsFileHandle : public filebuf {
   private:
     File _file;
     string _path;
+    string _vendorPath;
     ArduinoEmbeddedToken _mount;
     // Written bytes that are not flushed yet are missing from _file.size().
     fl::size_t mWrittenEnd = 0;
     bool mWriteFailed = false;
 
   public:
-    LittleFsFileHandle(File file, const char *path, ArduinoEmbeddedToken mount) FL_NO_EXCEPT
-        : _file(file), _path(path), _mount(fl::move(mount)) {}
+    LittleFsFileHandle(File file, const char *path, const char *vendorPath,
+                       ArduinoEmbeddedToken mount) FL_NO_EXCEPT
+        : _file(file), _path(path), _vendorPath(vendorPath), _mount(fl::move(mount)) {}
 
     ~LittleFsFileHandle() FL_NO_EXCEPT override {
-        close();
+        if (_file) _file.close();
     }
 
     bool is_open() const FL_NO_EXCEPT override {
@@ -140,13 +142,14 @@ class LittleFsFileHandle : public filebuf {
 
     void close() FL_NO_EXCEPT override {
         if (_file) {
-            // The vendor close() hides a failed final write. Flush first, then see
-            // whether everything arrived.
-            if (mWrittenEnd) {
-                _file.flush();
-                if (_file.size() < mWrittenEnd) mWriteFailed = true;
-            }
             _file.close();
+            // The vendor close() hides a failed final write, and size() of an open
+            // file can be out of date. Look at what was really stored.
+            if (mWrittenEnd) {
+                File stored = LittleFS.open(_vendorPath.c_str(), "r");
+                if (!stored || stored.size() < mWrittenEnd) mWriteFailed = true;
+                if (stored) stored.close();
+            }
         }
         _mount.reset();
     }
@@ -200,7 +203,8 @@ class FsLittleFs : public FsImpl {
         if (!file) {
             return filebuf_ptr();
         }
-        return fl::make_shared<LittleFsFileHandle>(fl::move(file), name, _lifetime.fileLease());
+        return fl::make_shared<LittleFsFileHandle>(fl::move(file), name, vendorPath,
+                                                    _lifetime.fileLease());
     }
 };
 

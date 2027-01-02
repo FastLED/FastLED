@@ -112,12 +112,14 @@ class SDFileHandle : public filebuf {
 private:
     File _file;
     string _path;
+    string _vendorPath;
     // Written bytes that are not flushed yet are missing from _file.size().
     fl::size_t mWrittenEnd = 0;
     bool mWriteFailed = false;
 
 public:
-    SDFileHandle(File file, const char* path) FL_NO_EXCEPT : _file(file), _path(path) {}
+    SDFileHandle(File file, const char* path, const string& vendorPath) FL_NO_EXCEPT
+        : _file(file), _path(path), _vendorPath(vendorPath) {}
     ~SDFileHandle() FL_NO_EXCEPT override {
         if (_file) {
             _file.close();
@@ -167,13 +169,14 @@ public:
     using filebuf::seek;
     void close() FL_NO_EXCEPT override {
         if (_file) {
-            // The vendor close() hides a failed final write. Flush first, then see
-            // whether everything arrived.
-            if (mWrittenEnd) {
-                _file.flush();
-                if (_file.size() < mWrittenEnd) mWriteFailed = true;
-            }
             _file.close();
+            // The vendor close() hides a failed final write, and size() of an open
+            // file can be out of date. Look at what was really stored.
+            if (mWrittenEnd) {
+                File stored = SD.open(_vendorPath.c_str(), FILE_READ);
+                if (!stored || stored.size() < mWrittenEnd) mWriteFailed = true;
+                if (stored) stored.close();
+            }
         }
     }
     bool is_eof() const FL_NO_EXCEPT override {
@@ -243,7 +246,7 @@ public:
         if (!file) {
             return filebuf_ptr();
         }
-        return fl::make_shared<SDFileHandle>(fl::move(file), name);
+        return fl::make_shared<SDFileHandle>(fl::move(file), name, path);
 #endif
     }
 
@@ -273,7 +276,7 @@ public:
         if (!file) {
             return filebuf_ptr();
         }
-        return fl::make_shared<SDFileHandle>(fl::move(file), name);
+        return fl::make_shared<SDFileHandle>(fl::move(file), name, path);
 #endif
     }
 
