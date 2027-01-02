@@ -248,6 +248,13 @@ jobs:
           # Pushes to master keep the default `save: 'true'`.
           save: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
 
+      # Without a .venv, ./compile runs ./install, which also sets up Meson,
+      # Node.js and ESLint. A board build uses none of them.
+      - name: Sync Python environment
+        env:
+          UV_HTTP_RETRIES: "5"
+        run: uv sync
+
       - name: Build FastLED examples with "./compile --no-interactive  ${{ inputs.args }}"
         id: build_examples
         # The ``FASTLED_FAIL_ON_ROOT_MERGE`` tripwire from #3278 was

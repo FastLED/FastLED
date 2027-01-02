@@ -56,3 +56,12 @@ def test_fbuild_locking_uses_the_py310_abi_baseline() -> None:
         assert set(pinned_versions) == {"3.10"}, (
             f"{workflow} must only pin the Python 3.10 ABI baseline"
         )
+
+
+def test_board_builds_create_the_venv_before_compile() -> None:
+    """Without one, ./compile runs ./install and its Meson and Node.js setup."""
+    compile_script = (ROOT / "compile").read_text(encoding="utf-8")
+    assert "if [ ! -d .venv ]; then\n    ./install\n" in compile_script
+    template = ROOT / ".github" / "workflows" / "build_template.yml"
+    steps = template.read_text(encoding="utf-8")
+    assert steps.index("run: uv sync") < steps.index("./compile --no-interactive")
