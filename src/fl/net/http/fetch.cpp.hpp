@@ -89,33 +89,23 @@ static fl::task::Promise<Response> rejected_headers() FL_NO_EXCEPT {
 
 // Use existing WASM fetch infrastructure
 void fetch(const fl::string& url, const FetchCallback& callback) FL_NO_EXCEPT {
-    // Use the existing WASM fetch implementation - no conversion needed since both use fl::response
-    ::fl::wasm_fetch.get(url).response(callback);
+    execute_fetch_request(url, FetchOptions(url))
+        .then([callback](const Response& resp) { callback(resp); })
+        .catch_([callback](const fl::task::Error& err) {
+            Response resp(500, "Internal Server Error");
+            resp.set_body(err.message);
+            callback(resp);
+        });
 }
 
 // Internal helper to execute a fetch request and return a promise
 fl::task::Promise<Response> execute_fetch_request(const fl::string& url, const FetchOptions& request) FL_NO_EXCEPT {
     if (!request.options().headers_ok) return rejected_headers();
-    // Create a promise for this request
-    auto promise = fl::task::Promise<Response>::create();
+    auto promise = ::fl::wasm_fetch_request(
+        request.url().empty() ? url : request.url(), request.options());
     
-    // Register with fetch manager to ensure it's tracked
-    FetchManager::instance().register_promise(promise);
-    
-    // Get the actual URL to use (use request URL if provided, otherwise use parameter URL)
-    fl::string fetch_url = request.url().empty() ? url : request.url();
-    
-    // Convert our request to the existing WASM fetch system
-    auto wasm_request = ::fl::WasmFetchRequest(fetch_url);
-    
-    // Use lambda that captures the promise directly (shared_ptr is safe to copy)
-    // Make the lambda mutable so we can call non-const methods on the captured promise
-    wasm_request.response([promise](const Response& resp) mutable {
-        // Complete the promise directly - no need for double storage
-        if (promise.valid()) {
-            promise.complete_with_value(resp);
-        }
-    });
+    // WASM's locked pending table owns the promise; coroutine callers must not
+    // mutate FetchManager's sketch-thread containers.
     
     return promise;
 }

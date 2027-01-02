@@ -137,7 +137,7 @@ void ensureWasmUiSystemInitialized() {
         FL_WARN("*** ASYNC WASM INITIALIZING UI SYSTEM ***");
         
         // Create UI update handler that posts message to main thread
-        // In PROXY_TO_PTHREAD mode, C++ runs in worker thread, UI manager runs on main thread
+        // C++ runs on the frontend worker; the UI manager runs on the browser main thread
         JsonUiUpdateOutput updateJsHandler = [](const char* jsonStr) {
             if (!jsonStr) {
                 FL_WARN("*** UI UPDATE HANDLER ERROR: Received null jsonStr");

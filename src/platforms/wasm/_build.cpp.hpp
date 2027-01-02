@@ -14,7 +14,6 @@
 #include "platforms/wasm/io_wasm.cpp.hpp"
 #include "platforms/wasm/js.cpp.hpp"
 #include "platforms/wasm/js_bindings.cpp.hpp"
-#include "platforms/wasm/js_fetch.cpp.hpp"
 #include "platforms/wasm/platform_time.cpp.hpp"
 #include "platforms/wasm/timer.cpp.hpp"
 #include "platforms/wasm/ui.cpp.hpp"

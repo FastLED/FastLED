@@ -9,3 +9,4 @@
 // IWYU pragma: end_keep
 
 #include "fl/net/http/fetch.cpp.hpp"
+#include "platforms/wasm/js_fetch.cpp.hpp" // ok platform headers
