@@ -61,7 +61,13 @@ struct WifiStaJoin {
         if (mPendingBarrier) { return; }
         mRequested = false;
         mAssociated = false;
-        mStatus = mApUp ? net::wifi::Status::AP_ACTIVE : net::wifi::Status::IDLE;
+        // Teardown notifications cannot hide a failed caller operation.
+        if (mStatus == net::wifi::Status::CONNECTING ||
+            mStatus == net::wifi::Status::CONNECTED ||
+            mStatus == net::wifi::Status::IDLE ||
+            mStatus == net::wifi::Status::AP_ACTIVE) {
+            mStatus = mApUp ? net::wifi::Status::AP_ACTIVE : net::wifi::Status::IDLE;
+        }
     }
 
     void associated() FL_NO_EXCEPT {

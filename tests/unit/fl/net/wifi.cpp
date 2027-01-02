@@ -20,6 +20,7 @@ struct WifiOrdering {
     bool mRunning = false;
     bool mDriverAssociated = false;
     bool mAp = false;
+    bool mFailed = false;
 
     void append(Kind kind, unsigned request = 0) {
         mQueue[mCount++] = {kind, request};
@@ -44,16 +45,20 @@ struct WifiOrdering {
         }
         case Start: mJoin.started(); break;
         case Stop: mJoin.stopped(); break;
-        case Associate: mJoin.associated(); break;
+        case Associate:
+            mJoin.associated();
+            if (!mWaiting) { mFailed = false; }
+            break;
         case Ip: mJoin.gotIp(); break;
         case Disconnect:
             FL_CHECK_EQ(mJoin.disconnected(), requested && !mWaiting);
-            if (!requested && !mWaiting) {
+            if (!requested && !mWaiting && !mFailed) {
                 FL_CHECK_EQ(mJoin.mStatus, mAp ? Status::AP_ACTIVE : Status::IDLE);
             }
             break;
         }
         FL_CHECK_EQ(mJoin.mPendingBarrier, mWaiting);
+        if (mFailed) { FL_CHECK_EQ(mJoin.mStatus, Status::FAILED); }
         if (mWaiting) { FL_CHECK_FALSE(mJoin.mAssociated); }
         if (mJoin.mStatus == Status::CONNECTED) {
             FL_CHECK_FALSE(mWaiting);
@@ -62,6 +67,7 @@ struct WifiOrdering {
     }
     void action(unsigned action) {
         if (action == 0) { // Own connect, including replacement of a queued start.
+            mFailed = false;
             ++mRequest; mWaiting = true;
             FL_CHECK_EQ(mJoin.begin(), mRequest);
             if (mRunning) { append(Stop); }
@@ -78,6 +84,7 @@ struct WifiOrdering {
         } else if (action == 5 && mRunning) {
             append(Disconnect); mDriverAssociated = false;
         } else if (action == 6) { // Own stop, followed by its private FIFO barrier.
+            mFailed = false;
             ++mRequest; mWaiting = true;
             FL_CHECK_EQ(mJoin.stop(), mRequest);
             mAp = false;
@@ -86,9 +93,18 @@ struct WifiOrdering {
             mRunning = false; mDriverAssociated = false;
         } else if (action == 7 || action == 8) {
             mAp = action == 7; mJoin.setApUp(mAp);
-        } else if (action == 9 && mCount != 0) { deliver(); }
+        } else if (action == 9 && mCount != 0) { deliver();
+        } else if (action == 10) { // Own start fails after synchronous teardown.
+            ++mRequest; mWaiting = true; mFailed = true;
+            FL_CHECK_EQ(mJoin.begin(), mRequest);
+            if (mRunning) { append(Stop); }
+            mJoin.failed(true);
+            append(Barrier, mRequest);
+            mRunning = false; mDriverAssociated = false;
+        }
         FL_CHECK_EQ(mJoin.mApUp, mAp);
         FL_CHECK_EQ(mJoin.mPendingBarrier, mWaiting);
+        if (mFailed) { FL_CHECK_EQ(mJoin.mStatus, fl::net::wifi::Status::FAILED); }
     }
 };
 
@@ -98,7 +114,7 @@ void checkWifiOrderings(const WifiOrdering &state, unsigned depth) {
         while (drained.mCount != 0) { drained.deliver(); }
         return;
     }
-    for (unsigned action = 0; action < 10; ++action) {
+    for (unsigned action = 0; action < 11; ++action) {
         WifiOrdering next = state;
         next.action(action);
         checkWifiOrderings(next, depth - 1);
@@ -109,8 +125,25 @@ void checkWifiOrderings(const WifiOrdering &state, unsigned depth) {
 FL_TEST_FILE(FL_FILEPATH) {
 
 FL_TEST_CASE("wifi all short FIFO orderings preserve lifecycle invariants") {
-    // All 100,000 five-action words, then fully drain every resulting FIFO.
+    // All 161,051 five-action words, including failure after teardown.
     checkWifiOrderings(WifiOrdering{}, 5);
+}
+
+FL_TEST_CASE("wifi failed teardown and AP recovery keep failure visible") {
+    using fl::net::wifi::Status;
+    fl::platforms::WifiStaJoin join;
+    const unsigned generation = join.begin();
+    join.failed(true);
+    join.stopped(); // Queued teardown before the FIFO marker.
+    join.setApUp(true); // Successful AP recovery must not erase the failure.
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    FL_CHECK_FALSE(join.barrier(generation));
+    join.stopped(); // An external/late STOP after the marker also keeps FAILED.
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    join.setApUp(false); // Failed AP recovery must preserve FAILED as well.
+    FL_CHECK_EQ(join.mStatus, Status::FAILED);
+    join.associated(); join.gotIp();
+    FL_CHECK_EQ(join.mStatus, Status::CONNECTED);
 }
 
 FL_TEST_CASE("wifi adopts an unchanged external connection") {
